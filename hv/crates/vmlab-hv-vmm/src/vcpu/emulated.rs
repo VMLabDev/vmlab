@@ -34,7 +34,9 @@ use crate::vm::ExitReason;
 /// deadline of the timer of the CPU, after a write of a timer register, and
 /// at a kick: an interrupt that another thread raises, mail of another vCPU
 /// and a pause kick the core, which leaves its compiled code at the next
-/// block head and takes them there, inside the slice.
+/// block head and takes them there, inside the slice. It ends at the last
+/// whole block that fits, unless something asked for a shorter one, which
+/// ends at its exact instruction (macos-m1 card #3222).
 const SLICE: u64 = 1 << 20;
 /// The slice while the trace log is on.
 const DEBUG_SLICE: u64 = 64;
@@ -964,7 +966,13 @@ impl VcpuBackend for EmulatedVcpu {
             slice = slice.min(deadline.saturating_sub(self.cpu.instructions).max(1));
         }
         CURRENT.with(|current| current.set(Some(self.id)));
-        let stop = self.cpu.run(slice);
+        // A slice that something above made shorter ends at its exact
+        // instruction: the window, the overflow of the PMU, the trace log.
+        let stop = if slice < SLICE {
+            self.cpu.run(slice)
+        } else {
+            self.cpu.run_blocks(slice)
+        };
         CURRENT.with(|current| current.set(None));
         if let Some(watch) = &self.watch {
             watch.ran(self.cpu.instructions);
