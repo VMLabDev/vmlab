@@ -813,12 +813,16 @@ fn init_data_of_another_version_is_refused_and_an_early_doorbell_does_nothing() 
     );
     // The reader says why.
     let vm = KernelVm::new(memory.clone(), REGIONS.ttbs);
-    let refusal = initdata::read(&vm, INIT, initdata::Version::V13_5).unwrap_err().to_string();
+    let refusal = initdata::read(&vm, INIT, initdata::Version::V13_5)
+        .unwrap_err()
+        .to_string();
     assert!(refusal.contains("not G13 at 13.5"), "{refusal}");
     // A pointer that does not map is named.
     write_init_data(&memory, initdata::VER_INFO);
     kwrite(&memory, RUNTIME, &(KVA + PAGES * uat::PAGE).to_le_bytes());
-    let refusal = initdata::read(&vm, INIT, initdata::Version::V13_5).unwrap_err().to_string();
+    let refusal = initdata::read(&vm, INIT, initdata::Version::V13_5)
+        .unwrap_err()
+        .to_string();
     assert!(refusal.starts_with("a pipe channel"), "{refusal}");
 }
 
@@ -952,7 +956,9 @@ fn the_release_chooses_the_interface_of_27_3_1() {
     let at = RUNTIME + table.pipes + 8;
     kwrite(&memory, at, &(ring_state(0) + 0x18).to_le_bytes());
     let vm = KernelVm::new(memory.clone(), REGIONS.ttbs);
-    let refusal = initdata::read(&vm, INIT, initdata::Version::V27_3).unwrap_err().to_string();
+    let refusal = initdata::read(&vm, INIT, initdata::Version::V27_3)
+        .unwrap_err()
+        .to_string();
     assert!(
         refusal.starts_with("a pipe channel is a channel whose"),
         "{refusal}"

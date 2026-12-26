@@ -251,7 +251,11 @@ impl Scene {
 
     /// The init data as the firmware reads it.
     pub fn init_data(&self) -> Result<initdata::InitData, initdata::Refusal> {
-        initdata::read(&KernelVm::new(self.memory.clone(), TTBS), INIT, initdata::Version::V13_5)
+        initdata::read(
+            &KernelVm::new(self.memory.clone(), TTBS),
+            INIT,
+            initdata::Version::V13_5,
+        )
     }
 
     /// `TxChannel::put` of the driver on the device control channel.
