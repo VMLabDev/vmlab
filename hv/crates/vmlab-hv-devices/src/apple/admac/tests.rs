@@ -447,3 +447,18 @@ fn a_saved_state_goes_on_and_a_wrong_one_is_refused() {
     assert!(!other.high());
     assert_eq!(other.admac.position(0), (0, false));
 }
+
+#[test]
+fn the_counter_and_the_reports_are_fast_while_bit_0_of_the_control_is_clear() {
+    let mut rig = Rig::new();
+    assert_eq!(rig.read(CONTROL) & CONTROL_REFERENCE, CONTROL_REFERENCE);
+    rig.setup(0);
+    rig.descriptor(0, IOVA, 100, FLAG_NOTIFY);
+    rig.write(CONTROL, 0);
+    rig.write(TX_EN, 1);
+    rig.at(100);
+    let end = (START + 100 * TICKS) * FAST;
+    assert_eq!(rig.report(0).0, end | COUNTER_TOP);
+    assert_eq!(rig.read(COUNTER_LOW), end as u32);
+    assert_eq!(rig.read(COUNTER_HIGH), ((end | COUNTER_TOP) >> 32) as u32);
+}
