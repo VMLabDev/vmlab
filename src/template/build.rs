@@ -2863,7 +2863,7 @@ fn synth_spec_lab(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::{
         BuildBoot, EffectiveHardware, SealedImage, build_lab_name, claim_workdir, seal_meta,
         source_origin, sweep_workdirs_with, synth_lab, wcl_str,
@@ -3026,6 +3026,112 @@ template "t" { arch = "x86_64" version = "1" disk = 16MiB source "scratch" {} }"
         };
         let report = check::check(&part);
         assert!(report.accepted(), "{report}");
+    }
+
+    /// A made-up template of 27.3.1 with a `login`, built through the real
+    /// seal into a store under `dir`: only the restore image, its keys and
+    /// the agent are the test's own, and no build VM boots.
+    pub(crate) async fn made_up_macos_version(dir: &Path) -> TemplateStore {
+        use crate::template::macos::tests::{LaterImage, made_up_asset, manifest_ipsw};
+        use crate::template::macos::{self, Files, ReleaseImage, Version};
+
+        let (root, work) = (dir.join("root"), dir.join("work"));
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(&work).unwrap();
+        let bytes = manifest_ipsw(&LaterImage::new().files());
+        std::fs::write(root.join("restore.ipsw"), &bytes).unwrap();
+        let known = [made_up_asset(Version::V27_3_1, &bytes)];
+        let def = def(r#"import <vmlab.wcl>
+            template "mac" { arch = "aarch64" version = "27.3.1" board = "j274" profile = "macos-m1"
+              disk = 3074MiB source "image" { path = "restore.ipsw" } gpu { mode = "agx" }
+              login "user" { user = "lab" password = "made-up" } }"#);
+        let prepare: macos::Prepare = std::sync::Arc::new(move |def, root, work, log| {
+            let image = ReleaseImage {
+                release: Version::V27_3_1,
+                path: &macos::restore_image_of(def, root)?,
+                known: &known,
+                files: Files::BuildManifest,
+                host: &LaterImage::host(),
+            };
+            let made = macos::prepare_release(&image, b"agent", def.disk.unwrap(), work, log)?;
+            Ok((made, "made-up".to_string()))
+        });
+        let store = TemplateStore::new(dir.join("templates"));
+        let profiles = crate::profiles::ProfileSet::shipped().unwrap();
+        let log: crate::scripting::OutputSink = std::sync::Arc::new(|_| {});
+        let run = super::BuildRun {
+            version: "27.3.1.0",
+            control: &super::BuildControl::default(),
+            macos: Some(prepare),
+        };
+        super::run_build(&def, &root, &work, &store, &profiles, &log, run)
+            .await
+            .unwrap();
+        store
+    }
+
+    /// TS8 of phase macos-m1 (A3, TB13): a built macOS template with a user
+    /// carries the mark `apple-derived` in its record and as a file, also
+    /// after its record is written again. `export` refuses it and leaves no
+    /// file, and `push` refuses it before it connects to the registry. The
+    /// export of a worktree has its own test (`labd::worktree::export`).
+    #[tokio::test]
+    async fn the_mark_of_a_built_macos_template_stops_export_and_push() {
+        use crate::template::store::{APPLE_DERIVED_FILE, META_FILE, read_meta};
+        let tmp = tempfile::tempdir().unwrap();
+        let store = made_up_macos_version(tmp.path()).await;
+        let installed = store
+            .installed("aarch64", "mac", "27.3.1.0")
+            .unwrap()
+            .unwrap();
+        assert_eq!(installed.meta.logins[0].user, "lab");
+        let set = crate::template::store::template_macos(&installed.dir, &installed.meta).unwrap();
+        assert_eq!((set.files().len(), set.missing().len()), (6, 0));
+        let marked = || {
+            let record = std::fs::read_to_string(installed.dir.join(META_FILE)).unwrap();
+            assert!(record.contains("apple_derived = true"), "{record}");
+            assert!(installed.dir.join(APPLE_DERIVED_FILE).is_file());
+        };
+        marked();
+        // A record that lost the mark gets it back from the file.
+        let mut meta = installed.meta.clone();
+        meta.apple_derived = false;
+        meta.write_to(&installed.dir.join(META_FILE)).unwrap();
+        let read = read_meta(&installed.dir).unwrap();
+        assert!(read.apple_derived);
+        read.write_to(&installed.dir.join(META_FILE)).unwrap();
+        marked();
+
+        let out = tmp.path().join("out");
+        std::fs::create_dir(&out).unwrap();
+        let err = store
+            .export("aarch64", "mac", None, &out.join("mac.tar"))
+            .unwrap_err();
+        assert!(format!("{err:#}").contains("does not export"), "{err:#}");
+        assert_eq!(std::fs::read_dir(&out).unwrap().count(), 0);
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let reference = format!("{}/lab/mac:27.3.1", listener.local_addr().unwrap());
+        let err = crate::oci::Registry::new(&reference)
+            .unwrap()
+            .push(
+                &installed.dir,
+                1024,
+                "aarch64",
+                &tmp.path().join("push"),
+                None,
+                None,
+            )
+            .await
+            .map(|_| ())
+            .unwrap_err();
+        assert!(format!("{err:#}").contains("does not push"), "{err:#}");
+        // A connection would wait in the queue of the listener.
+        assert_eq!(
+            listener.accept().map(|_| ()).unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
     }
 
     /// Two builds of one short name — the same template for two
