@@ -1598,6 +1598,68 @@ fn stop_is_acknowledged_and_start_takes_the_rings_up_again() {
     assert_eq!(ap.copy_edid(&mut dpav), Ok(edid::edid()));
 }
 
+/// G1864 (card #3408), by a trace of the 27.3.1 kernel on this model (mark
+/// TR): to stop a DCP that no client holds, the kernel writes an entry of
+/// three words into the ring of an endpoint, rings with the type of `RECV`
+/// and its write pointer in bits 47 to 16, and waits for the entry that
+/// answers it. The service goes on after the endpoint is awake again.
+#[test]
+fn a_power_message_is_answered_and_the_ring_goes_on() {
+    let mut ap = Ap::under_monitors();
+    let mut dpav = ap.start(DPAV_ENDPOINT);
+    for (count, asked, answer) in [(0u32, 2u32, Some(3u32)), (1, 4, Some(5)), (2, 9, None)] {
+        let words = |message: u32| {
+            [count, 4, message]
+                .iter()
+                .flat_map(|word| word.to_le_bytes())
+                .collect::<Vec<u8>>()
+        };
+        let (tx, rx) = (dpav.tx, dpav.rx);
+        let at = rd32(&ap.memory, tx.header + tx.layout.wptr());
+        let mut entry: Vec<u8> = [QE_MAGIC, 12, CHANNEL, TYPE_NOTIFY]
+            .iter()
+            .flat_map(|word| word.to_le_bytes())
+            .collect();
+        entry.extend_from_slice(&words(asked));
+        wr(&ap.memory, tx.data() + u64::from(at), &entry);
+        let wptr = tx.layout.align(at + 28);
+        wr(
+            &ap.memory,
+            tx.header + tx.layout.wptr(),
+            &wptr.to_le_bytes(),
+        );
+        let from = rd32(&ap.memory, rx.header + rx.layout.wptr());
+        send(
+            &mut ap.asc,
+            DPAV_ENDPOINT,
+            (RECV << 48) | (u64::from(wptr) << 16),
+        );
+        assert_eq!(
+            rd32(&ap.memory, tx.header + tx.layout.rptr()),
+            wptr,
+            "the DCP read the entry"
+        );
+        let to = rd32(&ap.memory, rx.header + rx.layout.wptr());
+        let Some(answer) = answer else {
+            assert_eq!(to, from, "no answer to a message of no known meaning");
+            assert!(poll(&mut ap.asc).is_empty());
+            continue;
+        };
+        assert_eq!(to, rx.layout.align(from + 28));
+        assert_eq!(
+            poll(&mut ap.asc),
+            vec![(DPAV_ENDPOINT, (RECV << 48) | u64::from(to))]
+        );
+        let got = rd(&ap.memory, rx.data() + u64::from(from), 28);
+        assert_eq!(u32_at(&got, 0), QE_MAGIC);
+        assert_eq!(u32_at(&got, 4), 12);
+        assert_eq!(u32_at(&got, 12), TYPE_NOTIFY);
+        assert_eq!(got[16..], words(answer));
+        wr(&ap.memory, rx.header + rx.layout.rptr(), &to.to_le_bytes());
+    }
+    assert_eq!(ap.copy_edid(&mut dpav), Ok(edid::edid()));
+}
+
 /// Y9-2 of card #2838, as the 13.5 kernel holds it (a trace, mark TR):
 /// 60 s after a DCP has no client the driver sends `STOP` to each AFK
 /// endpoint, one after the other as each is acknowledged, polls the CPU
@@ -1609,7 +1671,8 @@ fn stop_is_acknowledged_and_start_takes_the_rings_up_again() {
 #[test]
 fn an_idle_stop_of_the_cpu_keeps_the_conversation_for_the_restart() {
     use crate::apple::asc::{
-        CPU_CTRL, CPU_STATUS, CPU_STATUS_MBOXES_TO_AP_EMPTY, CPU_STATUS_RUNNING, CPU_STATUS_STOPPED,
+        CPU_CTRL, CPU_STATUS, CPU_STATUS_MBOXES_TO_AP_EMPTY, CPU_STATUS_RUNNING,
+        CPU_STATUS_STOPPED, IDLE_STATUS, IDLE_STATUS_IDLE,
     };
     use crate::apple::iomfb;
     use crate::apple::rtkit::{MGMT_HELLO, MGMT_SET_IOP_PWR_STATE_ACK, kind};
@@ -1664,6 +1727,11 @@ fn an_idle_stop_of_the_cpu_keeps_the_conversation_for_the_restart() {
     assert!(!ap.asc.afk(Service::DpAv).unwrap().started());
     let idle = CPU_STATUS_RUNNING | CPU_STATUS_MBOXES_TO_AP_EMPTY;
     assert_eq!(read64(&mut ap.asc, CPU_STATUS) as u32 & idle, idle);
+    // The 27.3.1 kernel polls the idle status instead (G1865).
+    assert_eq!(
+        read64(&mut ap.asc, IDLE_STATUS),
+        u64::from(IDLE_STATUS_IDLE)
+    );
     ap.asc.write(CPU_CTRL, &0u32.to_le_bytes());
     let status = read64(&mut ap.asc, CPU_STATUS) as u32;
     assert_eq!(
