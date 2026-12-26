@@ -1125,6 +1125,12 @@ impl XhciController {
                 if ep == 0 || e.context[0] & 7 == 0 {
                     return Ok((12, slot));
                 }
+                // The packets whose time came since the last poll have gone
+                // over the bus before the command.
+                if kind == 15 && e.iso_next.is_some() {
+                    self.serve(slot, ep, false)?;
+                }
+                let e = &self.state.slots[slot].endpoints[ep];
                 // Review usb-2.md F15: a transfer the backend has finished
                 // and the poll has not collected yet completes its TD here.
                 // The device moved those bytes, so the guest gets them in a

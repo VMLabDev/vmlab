@@ -438,7 +438,10 @@ fn a_stream_that_the_guest_stops_in_the_middle_plays_no_more() {
     for _ in 0..3 {
         assert_eq!(d.event(32).status, 1 << 24);
     }
-    // Stop Endpoint. Packets of the time until then come first.
+    // Stop Endpoint, 10 ms after the last poll. The packets of these 10 ms
+    // come first.
+    let before = played(&server).len();
+    std::thread::sleep(Duration::from_millis(10));
     d.trb(d.command, 0, 0, (15 << 10) | (2 << 16) | (d.slot << 24));
     d.command += 16;
     d.write(0x2000, 0);
@@ -453,6 +456,7 @@ fn a_stream_that_the_guest_stops_in_the_middle_plays_no_more() {
     }
     assert_eq!(events.pop(), Some(26), "Stopped");
     let count = played(&server).len();
+    assert!(count >= before + 9, "{before} {count}");
     std::thread::sleep(Duration::from_millis(5));
     d.hc.poll();
     assert_eq!(played(&server).len(), count);
