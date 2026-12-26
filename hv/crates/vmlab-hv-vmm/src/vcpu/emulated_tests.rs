@@ -1958,8 +1958,11 @@ fn lse_stress(threads: usize, jit: bool) {
         assert_eq!(stop, 0, "cpu {id} found the token {found} in the lock");
         assert_eq!(left, 0, "cpu {id}");
         // Three atomics for each round, and one more for each failed CASA.
-        assert!(counts.machine.atomics >= 3 * rounds, "cpu {id}: {counts:?}");
+        // Compiled code makes them itself where their page hits (card #3217).
+        let atomics = counts.machine.atomics;
+        assert_eq!(atomics >= 3 * rounds, !jit, "cpu {id}: {counts:?}");
         if jit {
+            assert!(atomics < rounds / 100, "cpu {id}: {counts:?}");
             assert!(counts.chained > 0, "cpu {id}: {counts:?}");
         }
     }
@@ -1996,6 +1999,12 @@ fn lse_atomics_lose_no_increment_and_keep_the_lock_on_two_cpus_of_the_jit() {
 #[test]
 fn lse_atomics_lose_no_increment_and_keep_the_lock_on_four_cpus_of_the_jit() {
     lse_stress(4, true);
+}
+
+#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+#[test]
+fn lse_atomics_lose_no_increment_and_keep_the_lock_on_eight_cpus_of_the_jit() {
+    lse_stress(8, true);
 }
 
 // ---- the test VM ------------------------------------------------------------

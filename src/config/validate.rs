@@ -70,6 +70,13 @@ pub trait ValidationContext {
         Ok(())
     }
 
+    /// Does the host GPU of an Apple M1 machine with the M1's GPU import the
+    /// machine's RAM (card #3272)? The refusal when macOS cannot have it. A
+    /// permissive context, and a host that cannot tell, answer `Ok`.
+    fn check_gpu_ram(&self, _vm: &crate::qemu::ResolvedVm) -> Result<(), String> {
+        Ok(())
+    }
+
     /// The host config's default hypervisor per machine kind (PRD §22). A
     /// permissive context uses automatic VM selection and QEMU containers.
     fn hypervisor_defaults(&self) -> HypervisorDefaults {
@@ -431,6 +438,12 @@ pub fn validate(file: &LabFile, ctx: &dyn ValidationContext) -> IssueList {
                 ctx,
                 &mut issues,
             );
+        }
+        // The VM's `gpu {}` or its template's.
+        if let Some(Ok(hardware)) = vm_hardware(vm, ctx)
+            && let Err(why) = ctx.check_gpu_ram(&hardware)
+        {
+            issues.push(Issue::at(vm.gpu.as_ref().map_or(vm.span, |g| g.span), why));
         }
         check_key_store_declaration(
             &format!("vm \"{}\"", vm.name),
@@ -2685,7 +2698,7 @@ pub fn vm_hypervisors(lab: &Lab, ctx: &dyn ValidationContext) -> Vec<(String, Hy
 /// registry template not pulled yet, an unknown profile (reported
 /// elsewhere) — and the daemon's own check, which always resolves, finishes
 /// the refusal.
-fn vm_hardware(
+pub(crate) fn vm_hardware(
     vm: &Vm,
     ctx: &dyn ValidationContext,
 ) -> Option<anyhow::Result<crate::qemu::ResolvedVm>> {
@@ -6901,6 +6914,97 @@ lab "l" { vm "other" { template = "x86_64/t"
             es.iter().any(|e| e.contains("set board = \"j274\"")),
             "{es:#?}"
         );
+    }
+
+    /// Card #3272: validation refuses a macOS machine with the M1's GPU on a
+    /// host whose GPU cannot import its RAM, here by a made-up udmabuf limit
+    /// and a made-up GPU. It says the limit found, the size needed and the
+    /// commands. A GPU that takes the host pointer, a macOS machine without a
+    /// GPU and a Linux guest pass.
+    #[test]
+    fn a_macos_m1_gpu_that_cannot_import_the_ram_is_refused() {
+        use crate::qemu::gpu_ram::{Machine, Verdict, judge};
+        use vmlab_hv_proto::udmabuf::{Device, Udmabuf};
+        struct Host {
+            limit_mib: u64,
+            host_pointer: bool,
+        }
+        impl ValidationContext for Host {
+            fn template_meta(&self, a: &str, n: &str, v: Option<&str>) -> Option<TemplateMeta> {
+                HvHost::kvm().template_meta(a, n, v)
+            }
+            fn profile(&self, name: &str) -> Option<Profile> {
+                HvHost::kvm().profile(name)
+            }
+            fn check_container_hardware(&self, _: &Container) -> Result<(), String> {
+                Ok(())
+            }
+            fn check_script(&self, _: &Path, _: ScriptEntry) -> Result<(), String> {
+                Ok(())
+            }
+            fn check_gpu_ram(&self, vm: &crate::qemu::ResolvedVm) -> Result<(), String> {
+                let Some(machine) = Machine::of(vm) else {
+                    return Ok(());
+                };
+                let host = Udmabuf {
+                    device: Device::Opens,
+                    limit_mib: Some(self.limit_mib),
+                };
+                let gpu = || {
+                    Ok(vmlab_hv_proto::host::GpuRamFacts {
+                        device: "Test GPU".into(),
+                        host_pointer: self.host_pointer,
+                        why: None,
+                    })
+                };
+                match judge(&machine, &host, gpu) {
+                    Verdict::Refused(why) => Err(why),
+                    _ => Ok(()),
+                }
+            }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let m1n1 = dir.path().join("m1n1.macho");
+        std::fs::write(&m1n1, b"macho").unwrap();
+        let errs = |limit_mib: u64, host_pointer: bool, vm: &str| -> Vec<String> {
+            let file = lab(&format!("import <vmlab.wcl>\nlab \"l\" {{ {vm} }}"));
+            let host = Host {
+                limit_mib,
+                host_pointer,
+            };
+            let issues = validate(&file, &host).into_iter();
+            issues.map(|issue| issue.message).collect()
+        };
+        let mac = |body: &str| {
+            format!(
+                r#"vm "mac" {{ template = "aarch64/macos" arch = "aarch64" board = "j274" profile = "macos-m1" {body} }}"#
+            )
+        };
+        let gpu = r#"gpu { mode = "agx" }"#;
+        let es = errs(64, false, &mac(gpu));
+        assert_eq!(es.len(), 1, "{es:#?}");
+        for says in [
+            "vm \"mac\": the host GPU Test GPU",
+            "is 64 MiB",
+            "needs 8192 MiB",
+            "echo 8192 | sudo tee",
+            "/etc/tmpfiles.d/",
+        ] {
+            assert!(es[0].contains(says), "{says}: {es:#?}");
+        }
+        let es = errs(8192, false, &mac(&format!("memory = 16GiB {gpu}")));
+        assert!(
+            es.len() == 1 && es[0].contains("needs 16384 MiB"),
+            "{es:#?}"
+        );
+        assert_eq!(errs(8192, false, &mac(gpu)), [] as [String; 0]);
+        assert_eq!(errs(64, true, &mac(gpu)), [] as [String; 0]);
+        assert_eq!(errs(64, false, &mac("")), [] as [String; 0]);
+        let linux = format!(
+            r#"vm "tux" {{ template = "scratch" disk = 8GiB arch = "aarch64" board = "j274" profile = "asahi" m1n1 = "{}" {gpu} }}"#,
+            m1n1.display()
+        );
+        assert_eq!(errs(64, false, &linux), [] as [String; 0]);
     }
 
     /// Phase macos-m1, A1, A2, A7, C2: a template on the `macos-m1` profile

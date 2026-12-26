@@ -432,6 +432,16 @@ pub trait Hypervisor: Send + Sync + 'static {
     /// anything.
     fn emulator_binary(&self, arch: &str) -> String;
 
+    /// Whether the host GPU of `render` imports the RAM of a machine with
+    /// the Apple M1's GPU (card #3272), asked before the start. It may start
+    /// a process and wait for it. A plan that failed is the start's to
+    /// report.
+    fn gpu_ram(
+        &self,
+        machine: &crate::qemu::gpu_ram::Machine,
+        render: Result<crate::qemu::hostgpu::RenderPlan>,
+    ) -> crate::qemu::gpu_ram::Verdict;
+
     /// The kernel + initramfs this host boots a container micro-VM from
     /// (`guest/build-asset.sh` output). A host probe like the rest of this
     /// trait: where the asset lives is a property of the machine doing the

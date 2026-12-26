@@ -294,6 +294,13 @@ impl Shootdown {
         fence(Ordering::SeqCst);
     }
 
+    /// The count of the CPUs that wait in `WFE` with an exclusive mark, which
+    /// compiled code reads after an atomic of its own (`jit::Context::waiters`):
+    /// its locked instruction is the fence that `nudge` runs before its look.
+    pub(crate) fn waiters(&self) -> &AtomicUsize {
+        &self.watchers
+    }
+
     /// `from` stored where another CPU can hold its mark: wake each CPU
     /// that waits in `WFE` with one, which looks whether its mark is gone.
     #[inline]

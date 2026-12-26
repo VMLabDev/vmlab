@@ -41,12 +41,16 @@ impl Machine {
     /// the 4K granule, and `words` at `CODE`, mapped at its own address.
     /// Every exception ends a run at the call that fills the vector table.
     fn new(words: &[u32]) -> Self {
+        Self::with_state(State::reset(CODE), words)
+    }
+
+    /// The same from `state`, which starts at `CODE`.
+    fn with_state(mut state: State, words: &[u32]) -> Self {
         let mut data = vec![0u8; 0x10_0000];
         data[..words.len() * 4].copy_from_slice(&asm::bytes(words));
         for word in data[0x1000..0x2000].as_chunks_mut::<4>().0 {
             *word = HVC.to_le_bytes();
         }
-        let mut state = State::reset(CODE);
         let regs = &mut state.system.regs;
         regs[sysreg::reg::VBAR_EL1] = VECTORS;
         regs[sysreg::reg::TTBR0_EL1] = ROOT | 1 << 48;
@@ -707,6 +711,94 @@ fn a_store_through_the_fast_tlb_into_a_watched_page_moves_its_stamp() {
     machine.cpu.state.set_x(1, 8);
     machine.run();
     // The store hit, wrote, and moved the stamp of the page.
+    assert_eq!(machine.misses(), misses);
+    assert_eq!(machine.word(DATA + 0x40), 8);
+    let now = machine.cpu.memory.code_stamp(DATA, 4).expect("a stamp");
+    assert_ne!(now.generation, stamp.generation);
+    assert!(!machine.cpu.memory.watch_holds(DATA, word));
+}
+
+/// `LDADD Xs, Xt, [Xn]`.
+fn ldadd(rs: u32, rt: u32, rn: u32) -> u32 {
+    0xf820_0000 | rs << 16 | rn << 5 | rt
+}
+
+/// `CASAL Xs, Xt, [Xn]`.
+fn casal(rs: u32, rt: u32, rn: u32) -> u32 {
+    0xc8e0_fc00 | rs << 16 | rn << 5 | rt
+}
+
+fn atomics(words: &[u32]) -> Machine {
+    Machine::with_state(State::reset_as(CODE, &sysreg::V8_5), words)
+}
+
+/// Card #3217: the first atomic in a page runs in the thunk and fills the
+/// write table of its level, and the ones after it are made in compiled code.
+#[test]
+fn an_atomic_fills_the_write_table_and_the_next_one_is_inline() {
+    let mut machine = atomics(&[ldadd(1, 2, 0), casal(3, 4, 0), HVC]);
+    machine.map(VA, DATA | AF | NO_EXECUTE);
+    machine.cpu.state.set_x(0, VA + 0x40);
+    machine.cpu.state.set_x(1, 5);
+    machine.cpu.state.set_x(3, 5);
+    machine.cpu.state.set_x(4, 9);
+    machine.run();
+    assert_eq!(machine.cpu.taken, None);
+    assert_eq!((machine.cpu.state.x(2), machine.cpu.state.x(3)), (0, 5));
+    assert_eq!(machine.word(DATA + 0x40), 9);
+    assert!(machine.holds(EL1, true, VA) && !machine.holds(EL1, false, VA));
+    // The compare already hit the entry of the add before it.
+    let counts = machine.cpu.jit_counts();
+    assert_eq!((counts.tlb_accesses, counts.tlb_misses), (2, 1));
+    assert_eq!(counts.machine.atomics, 1);
+    // The compare finds 14 now, not 5, and writes nothing.
+    machine.run();
+    assert_eq!((machine.cpu.state.x(2), machine.cpu.state.x(3)), (9, 14));
+    assert_eq!(machine.word(DATA + 0x40), 14);
+    let counts = machine.cpu.jit_counts();
+    assert_eq!((counts.tlb_accesses, counts.tlb_misses), (4, 1));
+    assert_eq!(counts.machine.atomics, 1);
+}
+
+/// An atomic in a page that EL1 may only read never hits, also after a load
+/// filled the read table, and takes the fault of a write.
+#[test]
+fn an_atomic_in_a_page_without_the_write_permission_faults_each_time() {
+    let mut machine = atomics(&[ldr(5, 0), casal(3, 4, 0), HVC]);
+    machine.map(VA, DATA | AF | READ_ONLY | NO_EXECUTE);
+    machine.cpu.state.set_x(0, VA + 0x40);
+    machine.cpu.state.set_x(3, 1);
+    for _ in 0..2 {
+        machine.cpu.taken = None;
+        machine.run();
+        assert_eq!(machine.cpu.taken.expect("a fault").from, CODE + 4);
+        assert!(machine.holds(EL1, false, VA) && !machine.holds(EL1, true, VA));
+        assert_eq!(machine.cpu.state.x(3), 1);
+    }
+}
+
+#[test]
+fn an_inline_atomic_into_a_watched_page_moves_its_stamp_only_where_it_wrote() {
+    let mut machine = atomics(&[casal(3, 4, 0), HVC]);
+    machine.map(VA, DATA | AF | NO_EXECUTE);
+    machine.cpu.state.set_x(0, VA + 0x40);
+    machine.cpu.state.set_x(4, 7);
+    machine.run();
+    assert!(machine.holds(EL1, true, VA));
+    // Another CPU translates code of the page: its watch word is odd.
+    let word = machine.cpu.memory.watch_code(DATA).expect("a watch word");
+    let stamp = machine.cpu.memory.code_stamp(DATA, 4).expect("a stamp");
+    let misses = machine.misses();
+    // The memory holds 7, not 0: no write.
+    machine.cpu.state.set_x(3, 0);
+    machine.run();
+    assert_eq!(machine.cpu.state.x(3), 7);
+    let now = machine.cpu.memory.code_stamp(DATA, 4).expect("a stamp");
+    assert_eq!(now.generation, stamp.generation);
+    assert!(machine.cpu.memory.watch_holds(DATA, word));
+    // It holds 7: the compare writes, and the page ends.
+    machine.cpu.state.set_x(4, 8);
+    machine.run();
     assert_eq!(machine.misses(), misses);
     assert_eq!(machine.word(DATA + 0x40), 8);
     let now = machine.cpu.memory.code_stamp(DATA, 4).expect("a stamp");

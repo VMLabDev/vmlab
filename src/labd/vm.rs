@@ -1360,6 +1360,43 @@ impl VmInstance {
         }
     }
 
+    fn pick_gpu(
+        &self,
+        t: &TemplateParts,
+        host: &crate::config::host::HostConfig,
+    ) -> Result<qemu::hostgpu::RenderPlan> {
+        qemu::hostgpu::render_plan(
+            t.resolved.gpu.as_ref(),
+            Some(&t.resolved.arch),
+            host,
+            &qemu::hostgpu::Sysfs::host(),
+            &crate::paths::data_dir(),
+            self.hypervisor(),
+        )
+        .with_context(|| format!("{}: gpu", self.cfg.name))
+    }
+
+    /// Refuse a macOS machine whose RAM the host GPU cannot import, and say
+    /// it once per start of a Linux one, which lives with copies (card
+    /// #3272).
+    async fn check_gpu_ram(&self, output: Option<&crate::scripting::OutputSink>) -> Result<()> {
+        use qemu::gpu_ram::{Machine, Verdict};
+        let t = self.template();
+        let Some(machine) = Machine::of(&t.resolved) else {
+            return Ok(());
+        };
+        let render = (self.host_config)().and_then(|host| self.pick_gpu(&t, &host));
+        let hv = self.hv.clone();
+        let verdict = tokio::task::spawn_blocking(move || hv.gpu_ram(&machine, render)).await?;
+        match (verdict, output) {
+            (Verdict::Imports, _) => {}
+            (Verdict::Refused(why), _) => bail!("{why}"),
+            (Verdict::Warned(why), Some(output)) => output(format!("warning: {why}\n")),
+            (Verdict::Warned(why), None) => tracing::warn!("{why}"),
+        }
+        Ok(())
+    }
+
     /// The host GPU a `gpu {}` gets and the emulator environment that
     /// follows from it (PRD §5.2): the host config's GPU the lab's
     /// `host_gpu` names, else the host's default, resolved through sysfs. A
@@ -1367,15 +1404,7 @@ impl VmInstance {
     /// (ADR-0008). A name this host lacks warns here, once per start.
     fn render_plan(&self, t: &TemplateParts) -> Result<qemu::hostgpu::RenderPlan> {
         let host = (self.host_config)()?;
-        let plan = qemu::hostgpu::render_plan(
-            t.resolved.gpu.as_ref(),
-            Some(&t.resolved.arch),
-            &host,
-            &qemu::hostgpu::Sysfs::host(),
-            &crate::paths::data_dir(),
-            self.hypervisor(),
-        )
-        .with_context(|| format!("{}: gpu", self.cfg.name))?;
+        let plan = self.pick_gpu(t, &host)?;
         if let Some(policy) = &plan.uncached_memory_policy {
             tracing::info!("{}: {policy}", self.cfg.name);
         }
@@ -2544,6 +2573,7 @@ impl VmInstance {
         // Safety net for paths that don't pull explicitly (restore, wscript):
         // a no-op unless this VM's template download is still pending.
         lab.ensure_pulled(&self.cfg.name).await?;
+        self.check_gpu_ram(output).await?;
         let selection = self.pinned_selection.get_or_init(|| self.selection());
         let migrating = selection.source == SelectionSource::QemuMigration;
         if migrating {
