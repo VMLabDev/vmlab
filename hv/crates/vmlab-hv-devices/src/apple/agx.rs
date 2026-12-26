@@ -1173,6 +1173,8 @@ mod astc_tests;
 #[cfg(test)]
 mod bg_kill_tests;
 #[cfg(test)]
+mod calls_tests;
+#[cfg(test)]
 mod cdm_tests;
 #[cfg(test)]
 mod cmdbuf_tests;

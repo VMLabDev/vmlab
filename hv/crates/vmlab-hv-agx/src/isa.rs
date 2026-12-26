@@ -124,6 +124,11 @@ impl Operand {
         }
     }
 
+    /// The 32-bit register at half `half`.
+    pub(crate) fn register32(half: u16) -> Operand {
+        Operand::new(Kind::Reg, u64::from(half)).size(32)
+    }
+
     fn size(mut self, size: u8) -> Operand {
         self.size = size;
         self

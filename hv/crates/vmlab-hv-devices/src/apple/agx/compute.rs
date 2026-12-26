@@ -402,6 +402,7 @@ impl KernelCache {
                 (Some(va), Some(bytes)) => background::same_bytes(users, job.vm_slot, va, bytes),
                 _ => true,
             }
+            && code.same_functions(users, job.vm_slot, at.0)
         {
             return Ok(program.clone());
         }
