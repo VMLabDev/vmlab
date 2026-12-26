@@ -3640,6 +3640,11 @@ fn user_tree(
         }
         None => None,
     };
+    if monitored {
+        log::warn!(
+            "apple: the tree says no loaded firmware for the two display coprocessors: their model speaks the interface of macOS 13.5 and not the one of this kernel, so the machine has no display (G1462)"
+        );
+    }
     let inputs = macos_tree::Inputs {
         ram_base: map::RAM,
         ram_size: ram,
@@ -3659,8 +3664,11 @@ fn user_tree(
             .iter()
             .any(|disk| disk.bus == DiskBus::AppleNvme)
             .then_some(iboot.ans_firmware),
-        // Both display coprocessors are on every machine of the path.
-        dcp_firmware: Some(iboot.dcp_firmware),
+        // Both display coprocessors are on every machine of the path. Their
+        // model speaks the interface of 13.5, and the driver of 27.3.1
+        // panics on a firmware whose interface is another (card #3258,
+        // G1462): under the monitors no firmware is loaded in them.
+        dcp_firmware: (!monitored).then_some(iboot.dcp_firmware),
         pmp_firmware: iboot.pmp_firmware,
         boot_uuid: boot.as_ref().map(|volume| volume.uuid),
         root_auth,
