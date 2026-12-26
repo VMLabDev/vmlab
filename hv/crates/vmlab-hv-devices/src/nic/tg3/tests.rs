@@ -414,8 +414,7 @@ fn a_received_frame_lands_in_a_standard_buffer_with_its_return_descriptor() {
     let mut good = frame.clone();
     crate::nic::tg3::l4_checksum(&mut good);
     let mut ip = good.clone();
-    let l = layers(&ip).unwrap();
-    ip_checksum(&mut ip, &l);
+    ipv4_header_checksum(&mut ip);
     assert!(nic.dev.receive(&ip));
     // The status block waits for the end of the batch.
     let before = nic.status();
