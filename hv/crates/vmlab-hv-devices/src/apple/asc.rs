@@ -84,6 +84,13 @@ pub const CPU_STATUS_STOPPED: u32 = 1 << 1;
 pub const CPU_STATUS_IRQ_NOT_PENDING: u32 = 1 << 2;
 pub const CPU_STATUS_FIQ_NOT_PENDING: u32 = 1 << 3;
 pub const CPU_STATUS_MBOXES_TO_AP_EMPTY: u32 = 1 << 5;
+/// Whether the coprocessor is idle: the first register of the mailbox
+/// block (G1865, card #3408). The 27.3.1 kernel polls it where the 13.5
+/// kernel polls [`CPU_STATUS`], reads it up to ten times and panics when
+/// each read gives 0; at [`IDLE_STATUS_IDLE`] it goes on and stops the CPU
+/// (mark TR). No public text names the register or its bits.
+pub const IDLE_STATUS: u64 = MAILBOX;
+pub const IDLE_STATUS_IDLE: u32 = 1 << 0;
 
 /// The application endpoint of the test coprocessor.
 pub const TEST_ENDPOINT: u8 = 0x20;
@@ -663,6 +670,10 @@ impl Asc {
                     status |= CPU_STATUS_MBOXES_TO_AP_EMPTY;
                 }
                 u64::from(status)
+            }
+            IDLE_STATUS => {
+                let idle = self.running() && self.mailbox.i2a_empty();
+                u64::from(if idle { IDLE_STATUS_IDLE } else { 0 })
             }
             MAILBOX.. if offset < SIZE => self.mailbox.read(offset - MAILBOX),
             _ => 0,

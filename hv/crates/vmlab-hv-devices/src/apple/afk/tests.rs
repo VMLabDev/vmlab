@@ -1671,7 +1671,8 @@ fn a_power_message_is_answered_and_the_ring_goes_on() {
 #[test]
 fn an_idle_stop_of_the_cpu_keeps_the_conversation_for_the_restart() {
     use crate::apple::asc::{
-        CPU_CTRL, CPU_STATUS, CPU_STATUS_MBOXES_TO_AP_EMPTY, CPU_STATUS_RUNNING, CPU_STATUS_STOPPED,
+        CPU_CTRL, CPU_STATUS, CPU_STATUS_MBOXES_TO_AP_EMPTY, CPU_STATUS_RUNNING,
+        CPU_STATUS_STOPPED, IDLE_STATUS, IDLE_STATUS_IDLE,
     };
     use crate::apple::iomfb;
     use crate::apple::rtkit::{MGMT_HELLO, MGMT_SET_IOP_PWR_STATE_ACK, kind};
@@ -1726,6 +1727,11 @@ fn an_idle_stop_of_the_cpu_keeps_the_conversation_for_the_restart() {
     assert!(!ap.asc.afk(Service::DpAv).unwrap().started());
     let idle = CPU_STATUS_RUNNING | CPU_STATUS_MBOXES_TO_AP_EMPTY;
     assert_eq!(read64(&mut ap.asc, CPU_STATUS) as u32 & idle, idle);
+    // The 27.3.1 kernel polls the idle status instead (G1865).
+    assert_eq!(
+        read64(&mut ap.asc, IDLE_STATUS),
+        u64::from(IDLE_STATUS_IDLE)
+    );
     ap.asc.write(CPU_CTRL, &0u32.to_le_bytes());
     let status = read64(&mut ap.asc, CPU_STATUS) as u32;
     assert_eq!(
