@@ -1417,7 +1417,10 @@ const APPLE_M1_RESETS: [(&str, u64); 8] = [
     ("ID_AA64MMFR1_EL1", 0x0021_1100),
     ("ID_AA64MMFR2_EL1", 0x1000_0011_0000_0010),
     ("ID_AA64MMFR0_EL1", 0x0f10_0002),
-    ("AIDR_EL1", crate::gxf::AIDR_GXF | crate::amx::AIDR_AMX | crate::wkdm::AIDR_WKDM),
+    (
+        "AIDR_EL1",
+        crate::gxf::AIDR_GXF | crate::amx::AIDR_AMX | crate::wkdm::AIDR_WKDM,
+    ),
 ];
 
 /// `APPLE_M1_RESETS` and the `MIDR_EL1` of a core type.
