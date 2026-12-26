@@ -844,8 +844,8 @@ operator's answer Q29 = O2 (MD5). Y2 is sized in cards by MC16 (the section
   breaks TB9, a `provision`, a `playbook` or a `nic` without a `login`, a
   `variant`, a layered source, and a `version` that names no release that
   the build knows (card #3274). A clone inherits no `gpu {}`.
-  *The build of a template with a `login` is refused until TS4 to TS7 of
-  "The finished template" are built: nothing boots its build VM yet.*
+  A template with a `login` boots its build VM with the GPU (TS4 to TS7 of
+  "The finished template", card #3275).
 - **A8. Speed.** Three facts and one unknown.
   - The emulator ran a Debian boot at 279 million instructions per second
     (`3e:` J9), and Linux on this machine reached its shell after 12.6
@@ -2658,7 +2658,7 @@ for the boot of the build VM, which TS4 to TS7 bring):
 **The new text of PRD §22.9, "macOS on the M1"**, in place of the
 sentence "The composed disk is the template's disk; no build VM boots." and of
 the part "a `gpu {}` on a macOS template" of the list of refusals (card
-#3274 wrote what holds without the boots; the rest comes with TS4 to TS7):
+#3274 wrote what holds without the boots, and card #3275 the rest):
 
 > Without a `login` the composed disk is the template's disk and no build VM
 > boots. With one `login` and `gpu { mode = "agx" }` the build boots the
