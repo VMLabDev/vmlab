@@ -349,8 +349,9 @@ macOS 13.5, no GPU, 8 CPUs, on helios with a load of 17 to 30 on 32 CPUs. Spotli
 
 ### 10.5 What is open
 
-- **A tone is not whole each time.** In the last start 4 of 12 tones of 20 s arrived whole. In the first 5 minutes after the boot it was 1 of 8, and later 3 of 4. In the first minutes macOS often stops the stream and starts it again. The tone that failed later lost
-  its sound in the guest, with no stop of the stream.
+- **A tone is not whole each time.** Of the tones of 20 s, 4 of 12 arrived whole in start 5 and 2 of 15 in start 6. In start 5 they were whole more often after the first 5 minutes, and in start 6 they were not: the last 8 all failed. macOS often stops the stream and
+  starts it again.
+- **A tone hung once,** in start 6: the player of the guest waited for ever after 5 s, and the next tone played. The cause is open.
 - **macOS did not follow the feedback.** Each packet had 48 frames while the device asked for 1,000 millionths more. In these tests both clocks were the clock of the host. With a real sound card they differ, and a queue of 640 frames is then empty or full after some minutes.
 - **The fill that the device aims for** is 3/4 of the limit of the sink, and the limit was 2,048 frames in these runs. The queue never reached it, because macOS does not follow. Card U4 has to choose the fill from the numbers and not from the limit.
 - Not tested: 27.3.1, Doom, a real sound card, a pause, sleep, and a snapshot of a running stream with macOS. Save and restore have unit tests.
@@ -360,7 +361,7 @@ macOS 13.5, no GPU, 8 CPUs, on helios with a load of 17 to 30 on 32 CPUs. Spotli
 | | Card | Ends when | Boots |
 |---|---|---|---|
 | U2 | **The switch.** `audio = true` for the `j274` board with the macOS profiles: validation, vmlab-hv, the device on the hub, the name of the node, snapshots. Without it the machine is the same as before | A lab with `audio = true` plays a tone into PipeWire, and a test compares the machine without it with the one of today | 2 |
-| U3 | **Breaks.** Why macOS restarts the stream in the first minutes, and why a lost cycle is followed by more. First candidates: a flag helper that computes each vector operation twice, and completions that come late | 20 tones of 20 s in a row whole, from the first minute after a boot | 5 |
+| U3 | **Breaks.** Why macOS restarts the stream, and why a lost cycle is followed by more. First candidates: a flag helper that computes each vector operation twice, and completions that come late. Also why a player hung once | 20 tones of 20 s in a row whole, from the first minute after a boot | 5 |
 | U4 | **The two clocks.** Make macOS follow the feedback, or let PipeWire correct the rate | 10 minutes with a clock that is 100 millionths off, without a break | 3 |
 | U5 | **Latency.** The click test of section 4, a shorter queue, and one copy if the numbers ask for it | 30 ms (median, quiet host) | 3 |
 | U6 | **Breaks under load.** Doom with sound, 60 s. The priority of the thread that serves the controller | 60 s without a break and 45 ms while Doom runs | 5 |
