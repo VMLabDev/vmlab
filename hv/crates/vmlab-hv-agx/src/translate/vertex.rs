@@ -1011,7 +1011,7 @@ impl Tx<'_> {
         let top = self.m.emit(op::BITWISE_AND, &w, &[top, top_mask]);
         let top = self.m.emit(op::I_MUL, &w, &[top, c8]);
         let first = self.m.emit(op::I_ADD, &w, &[table, top]);
-        let second = self.table_entry(first);
+        let second = self.device_load(first, &w, 8);
         let start = self.m.constant_u64(8 * (TABLE_TOP + TABLE_HEAD));
         let start = self.m.emit(op::I_ADD, &w, &[table, start]);
         let before = self.m.emit(op::I_SUB, &w, &[second, start]);
@@ -1047,22 +1047,6 @@ impl Tx<'_> {
         self.close(after);
     }
 
-    /// The entry of the address table at the device address `at`. Nothing
-    /// writes the table while a submission runs, and the module says so: the
-    /// stores of a kernel, such as those of a thread that saves itself, would
-    /// otherwise make the host read an entry again in every pass of a loop
-    /// (card #3221).
-    fn table_entry(&mut self, at: Id) -> Id {
-        let w = u64_type();
-        let pointer = |to: Type| Type::Pointer(SC_PHYSICAL_STORAGE_BUFFER, Box::new(to));
-        let entry = pointer(Type::ReadOnly(Box::new(w.clone())));
-        let entry = self.m.emit(OP_CONVERT_U_TO_PTR, &entry, &[at]);
-        let first = self.m.constant_u32(0);
-        let word = pointer(w.clone());
-        let word = self.m.emit(op::ACCESS_CHAIN, &word, &[entry, first]);
-        self.m.emit(op::LOAD, &w, &[word, MEMORY_ACCESS_ALIGNED, 8])
-    }
-
     /// [`Tx::device_address`] by the two levels of the table.
     fn table_walk(&mut self, va: Id) -> (Id, Id) {
         let w = u64_type();
@@ -1081,7 +1065,7 @@ impl Tx<'_> {
         let top = self.m.emit(op::BITWISE_AND, &w, &[top, top_mask]);
         let top = self.m.emit(op::I_MUL, &w, &[top, c8]);
         let first = self.m.emit(op::I_ADD, &w, &[table, top]);
-        let second = self.table_entry(first);
+        let second = self.device_load(first, &w, 8);
         let mapped = self.m.emit(op::I_NOT_EQUAL, &b, &[second, c0]);
         let mapped = self.m.emit(op::LOGICAL_AND, &b, &[mapped, inside]);
         let k14 = self.m.constant_u64(14);
@@ -1091,7 +1075,7 @@ impl Tx<'_> {
         let entry = self.m.emit(op::I_MUL, &w, &[entry, c8]);
         let entry = self.m.emit(op::I_ADD, &w, &[second, entry]);
         let entry = self.m.emit(op::SELECT, &w, &[mapped, entry, zero_page]);
-        let page = self.table_entry(entry);
+        let page = self.device_load(entry, &w, 8);
         let present = self.m.emit(op::I_NOT_EQUAL, &b, &[page, c0]);
         let present = self.m.emit(op::LOGICAL_AND, &b, &[present, mapped]);
         let in_page = self.m.constant_u64(PAGE - 1);

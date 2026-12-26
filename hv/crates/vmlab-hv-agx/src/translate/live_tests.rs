@@ -139,27 +139,6 @@ fn an_instruction_that_uses_other_registers_than_its_operands_is_refused() {
     );
 }
 
-/// Card #3221: halves 10 and 11 are written and read inside the outer `if`,
-/// with another `if` between: no thread needs them from the pass before.
-#[test]
-fn a_value_that_a_nested_if_uses_is_not_kept_for_the_threads_outside_it() {
-    let outer = flow(Op::IfIcmp, 1, &[14]);
-    let inner = flow(Op::IfIcmp, 1, &[16]);
-    let pop = flow(Op::PopExec, 1, &[]);
-    let write = ins(Op::Iadd, &[10, 11], &[12]);
-    let (read, after) = (ins(Op::Iadd, &[13], &[10]), ins(Op::Iadd, &[15], &[11]));
-    let nodes = [Node::Loop(vec![
-        Node::Flow(&outer),
-        Node::Run(vec![&write]),
-        Node::Flow(&inner),
-        Node::Run(vec![&read]),
-        Node::Flow(&pop),
-        Node::Run(vec![&after]),
-        Node::Flow(&pop),
-    ])];
-    assert_eq!(set(at_loops(&nodes)[0]), [0, 12, 14, 16]);
-}
-
 /// The numbers of a test, the same in every run.
 struct Numbers(u64);
 
