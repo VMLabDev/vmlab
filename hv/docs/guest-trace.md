@@ -8,8 +8,8 @@ device, where the loud log of P2 has nothing to say, such as a data abort
 at address 0 inside the kernel.
 
 The trace records addresses and the loaded and stored values of the
-running guest. It does not decode or print a word of the guest's code, so
-it stays inside MD2 and MD3 of phase macos-m1. The values in a trace of an
+running guest. It does not decode or print a word of the guest's code.
+The values in a trace of an
 Apple guest are run-time data of that guest: the lines stay on the build
 host, and a report carries names, offsets and counts only (V6, MD10).
 

@@ -21,8 +21,7 @@
 //!
 //! What each row was seen doing, with the instruction count of core 0 at
 //! the access, is in `hv/docs/plans/phase-macos-m1/MS1-REPORT.md`. No
-//! value that the kernel wrote is kept here (MD10). No Apple binary was
-//! disassembled to find any of them (MD2): the stop line names the
+//! value that the kernel wrote is kept here (MD10). The stop line names the
 //! encoding, the PC and the level, and nothing else was read.
 
 use super::cpu::{Access, AppleRow};
