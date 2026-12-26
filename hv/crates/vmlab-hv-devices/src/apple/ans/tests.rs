@@ -642,15 +642,15 @@ fn a_flush_is_answered_before_the_host_synced_only_when_the_maker_syncs() {
         rig.boot_as_linux();
         rig.enable_as_linux();
         rig.io_queues(64);
-        // A write of block 0, then a flush.
+        // A write of block 0, then a flush. The write has a thread of its own,
+        // so the flush is submitted once the write is complete.
         rig.put(DATA, &[0xa5; 4096]);
         rig.stage(1, 1, 0x01, 1, (DATA, 0), [0; 6]);
         rig.stage(1, 2, 0x00, 1, (0, 0), [0; 6]);
         let mut nvme = AnsNvme::new(Arc::new(Mutex::new(rig.ans))).unwrap();
-        for tag in 1u32..=2 {
-            nvme.write(LINEAR_IOSQ_DB, &tag.to_le_bytes());
-        }
+        nvme.write(LINEAR_IOSQ_DB, &1u32.to_le_bytes());
         assert_eq!(wait_posted(&rig.memory, 0), (1, 0), "the write");
+        nvme.write(LINEAR_IOSQ_DB, &2u32.to_le_bytes());
         if !by_maker {
             std::thread::sleep(std::time::Duration::from_millis(100));
             assert_eq!(posted(&rig.memory, 1), None, "the flush waits");

@@ -223,6 +223,41 @@ impl KernelVm {
     }
 }
 
+/// The page tables of a context as [`UserVm::tables`] read them: those of the
+/// first two levels with their addresses, and those of the last level with the
+/// bits of a VA above each.
+pub struct Tables {
+    upper: Vec<(u64, Vec<u8>)>,
+    last: Vec<(u64, u64, Vec<u8>)>,
+}
+
+impl Tables {
+    /// The bytes that they take.
+    pub fn bytes(&self) -> u64 {
+        (self.upper.len() + self.last.len()) as u64 * PAGE
+    }
+}
+
+/// The most bytes of tables that a walk gives back (GR8): those of 32 GiB of
+/// VAs. A guest can name one table in each entry above it.
+pub const MAX_TABLES_BYTES: u64 = 16 << 20;
+
+/// The bytes of the first table that translate a VA of [`VA_BITS`].
+const TOP_BYTES: usize = 8 << (VA_BITS - PAGE_BITS - 2 * LEVEL_BITS);
+
+/// The valid entries of the table `raw`, each its index and its address.
+fn valid(raw: &[u8]) -> impl Iterator<Item = (u64, u64)> {
+    let entries = raw
+        .as_chunks::<8>()
+        .0
+        .iter()
+        .map(|b| u64::from_le_bytes(*b));
+    let valid = |(i, entry): (usize, u64)| {
+        (entry & TYPE_MASK == TYPE_VALID).then_some((i as u64, entry & OUTPUT))
+    };
+    entries.enumerate().filter_map(valid)
+}
+
 /// How many translations the firmware keeps before it drops them all: a
 /// bound on the host memory a guest can make it hold (GR8).
 pub const CACHED_PAGES: usize = 1 << 14;
@@ -486,45 +521,90 @@ impl UserVm {
     /// outside RAM ends the walk below it. `limit` bounds the pages (GR8):
     /// the flag is `false` when the context has more.
     pub fn pages(&self, slot: u32, limit: usize) -> Result<(Vec<(u64, u64)>, bool), Fault> {
+        let (_, pages, complete) = self.tables(slot, limit)?;
+        Ok((pages, complete))
+    }
+
+    /// [`UserVm::pages`], with the tables that it read, unless they take more
+    /// than [`MAX_TABLES_BYTES`].
+    #[allow(clippy::type_complexity)]
+    pub fn tables(
+        &self,
+        slot: u32,
+        limit: usize,
+    ) -> Result<(Option<Tables>, Vec<(u64, u64)>, bool), Fault> {
         let ttb = self.ttb0(slot)?;
-        let mut out = Vec::new();
-        let entries = |table: u64| -> Vec<(u64, u64)> {
-            let mut raw = vec![0u8; PAGE as usize];
-            if self
-                .memory
-                .read_slice(&mut raw, GuestAddress(table))
-                .is_err()
-            {
-                return Vec::new();
-            }
-            raw.as_chunks::<8>()
-                .0
-                .iter()
-                .enumerate()
-                .filter_map(|(index, bytes)| {
-                    let entry = u64::from_le_bytes(*bytes);
-                    (entry & TYPE_MASK == TYPE_VALID).then_some((index as u64, entry & OUTPUT))
-                })
-                .collect()
-        };
         // The top level translates bits 38:36 only.
-        for (i2, l1) in entries(ttb) {
-            if i2 >= 1 << (VA_BITS - PAGE_BITS - 2 * LEVEL_BITS) {
-                break;
-            }
-            for (i1, l0) in entries(l1) {
-                for (i0, page) in entries(l0) {
+        let top = self.table(ttb, TOP_BYTES);
+        let mut tables = Some(Tables {
+            upper: vec![(ttb, top.clone())],
+            last: Vec::new(),
+        });
+        let mut out = Vec::new();
+        for (i2, second) in valid(&top) {
+            let raw = self.table(second, PAGE as usize);
+            for (i1, last) in valid(&raw) {
+                let chunk = i2 << LEVEL_BITS | i1;
+                let raw = self.table(last, PAGE as usize);
+                for (i0, page) in valid(&raw) {
                     if out.len() == limit {
-                        return Ok((out, false));
+                        return Ok((tables, out, false));
                     }
-                    let va = (i2 << (PAGE_BITS + 2 * LEVEL_BITS))
-                        | (i1 << (PAGE_BITS + LEVEL_BITS))
-                        | (i0 << PAGE_BITS);
-                    out.push((va, page));
+                    out.push((chunk << (PAGE_BITS + LEVEL_BITS) | i0 << PAGE_BITS, page));
+                }
+                tables = tables.filter(|t| t.bytes() < MAX_TABLES_BYTES);
+                if let Some(tables) = &mut tables {
+                    tables.last.push((chunk, last, raw));
                 }
             }
+            if let Some(tables) = &mut tables {
+                tables.upper.push((second, raw));
+            }
         }
-        Ok((out, true))
+        Ok((tables, out, true))
+    }
+
+    /// `bytes` bytes of the table at `at`, zeros where it is not RAM.
+    fn table(&self, at: u64, bytes: usize) -> Vec<u8> {
+        let mut raw = vec![0u8; bytes];
+        if self.memory.read_slice(&mut raw, GuestAddress(at)).is_err() {
+            raw.fill(0);
+        }
+        raw
+    }
+
+    /// Bring `had`, the tables of a context as a walk read them, to what guest
+    /// memory holds now (card #3455). Every byte is read again and compared:
+    /// nothing tells the model that the kernel changed an entry. Gives the
+    /// last tables that changed, each as the bits of a VA above it and its
+    /// pages, `None` where a table above them changed: then the context is to
+    /// be walked again.
+    #[allow(clippy::type_complexity)]
+    pub fn changed_tables(&self, had: &mut Tables) -> Option<Vec<(u64, Vec<(u64, u64)>)>> {
+        let mut now = vec![0u8; PAGE as usize];
+        let mut same = |at: u64, raw: &mut Vec<u8>| {
+            let now = &mut now[..raw.len()];
+            if self.memory.read_slice(now, GuestAddress(at)).is_err() {
+                now.fill(0);
+            }
+            let same = *raw == *now;
+            if !same {
+                raw.copy_from_slice(now);
+            }
+            same
+        };
+        if !had.upper.iter_mut().all(|(at, raw)| same(*at, raw)) {
+            return None;
+        }
+        let mut changed = Vec::new();
+        for (chunk, at, raw) in &mut had.last {
+            if !same(*at, raw) {
+                let base = *chunk << (PAGE_BITS + LEVEL_BITS);
+                let pages = valid(raw).map(|(i, page)| (base | i << PAGE_BITS, page));
+                changed.push((*chunk, pages.collect()));
+            }
+        }
+        Some(changed)
     }
 
     /// GZ33l: the guest physical pages that the VAs `start..end` of
