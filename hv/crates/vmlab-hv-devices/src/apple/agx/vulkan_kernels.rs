@@ -641,7 +641,7 @@ impl<'a> Dispatches<'a> {
         unsafe {
             if let Some(table) = self.table.take() {
                 self.marked.extend(table.stored().unwrap_or_default());
-                self.gpu.free_table(&table);
+                self.gpu.free_table(table);
             }
         }
     }

@@ -789,6 +789,13 @@ impl VulkanRenderer {
         (spares.entries().count(), spares.taken)
     }
 
+    /// The address tables that wait for a job, and how many were taken so far.
+    #[cfg(test)]
+    pub(super) fn kept_tables(&self) -> (usize, u64) {
+        let gpu = self.gpu.as_ref().expect("the device is open");
+        (gpu.kept_tables.entries().count(), gpu.kept_tables.taken)
+    }
+
     /// Clear each image that waits for a job to a colour, a depth and a
     /// stencil that no test draws.
     #[cfg(test)]
@@ -1099,6 +1106,7 @@ impl Renderer for VulkanRenderer {
                 gpu.drop_kept_images();
                 gpu.drop_kept_targets();
                 gpu.drop_kept_textures();
+                gpu.drop_kept_tables();
                 gpu.drop_spares();
             }
         }
@@ -2021,17 +2029,74 @@ struct Table {
     copies: Option<Allocation>,
     copied: Vec<(u64, u64)>,
     /// The marks of the pages that the job's shaders store into by address
-    /// (card #3215), with the words of the table and the pages it was made of.
-    marks: Option<Marks>,
+    /// (card #3215).
+    marks: Option<Allocation>,
+    /// The words of the table and the pages it was made of.
+    words: Vec<u64>,
+    pages: Vec<(u64, u64)>,
+    /// The page tables it was made of, for a later job in the address space of
+    /// this table base, `None` where it is of this job alone.
+    of: Option<(u64, uat::Tables)>,
     /// Sixteen zero bytes, the page of an address that maps nothing, for
     /// a translated background program that takes the table (GZ26b3).
     zero: Option<Allocation>,
 }
 
-struct Marks {
-    buffer: Allocation,
+/// An address table between two jobs (card #3455): the page tables that it was
+/// made of, its words, its pages and the buffer that holds the words.
+struct KeptTable {
+    tables: uat::Tables,
     words: Vec<u64>,
     pages: Vec<(u64, u64)>,
+    table: Allocation,
+}
+
+impl KeptTable {
+    /// Put `new`, the pages that the entries of the last table `chunk` map
+    /// now, into the words, the buffer and the pages: `false` where the table
+    /// has no place for them or one of them has no `device` address.
+    ///
+    /// # Safety
+    ///
+    /// The device does not use the buffer.
+    unsafe fn put(
+        &mut self,
+        chunk: u64,
+        new: &[(u64, u64)],
+        device: impl Fn(u64) -> Option<u64>,
+    ) -> bool {
+        let from = self.pages.partition_point(|(va, _)| va >> 25 < chunk);
+        let to = self.pages.partition_point(|(va, _)| va >> 25 <= chunk);
+        if self.pages.len() - (to - from) + new.len() > MAX_TABLE_PAGES {
+            return false;
+        }
+        let second = self.words[chunk as usize];
+        if second == 0 {
+            return new.is_empty();
+        }
+        let at = ((second - self.table.address) / 8) as usize;
+        let words = &mut self.words[at..at + TABLE_SECOND];
+        words.fill(0);
+        for (va, pa) in new {
+            let Some(address) = device(*pa) else {
+                return false;
+            };
+            words[(va >> 14) as usize & (TABLE_SECOND - 1)] = address;
+        }
+        // SAFETY: the function's contract; the buffer holds the words.
+        unsafe {
+            let map = (self.table.map as *mut u64).add(at);
+            std::ptr::copy_nonoverlapping(words.as_ptr(), map, words.len());
+        }
+        self.pages.splice(from..to, new.iter().copied());
+        true
+    }
+
+    /// The bytes of the host that it takes.
+    fn bytes(&self) -> u64 {
+        let pages = std::mem::size_of_val(&self.pages[..]) as u64;
+        self.tables.bytes() + 8 * self.words.len() as u64 + self.table.bytes + pages
+    }
 }
 
 impl Table {
@@ -2042,11 +2107,8 @@ impl Table {
     ///
     /// The device wrote the marks and does no more.
     unsafe fn stored(&self) -> Option<Vec<u64>> {
-        let Marks {
-            buffer,
-            words,
-            pages,
-        } = self.marks.as_ref()?;
+        let buffer = self.marks.as_ref()?;
+        let (words, pages) = (&self.words, &self.pages);
         let count = (words.len() - TABLE_TOP - TABLE_HEAD) / 32;
         // SAFETY: the function's contract; the buffer maps a bit for each
         // entry of the second levels.
@@ -3444,6 +3506,8 @@ pub struct Gpu {
     /// The buffers that no job uses, by their size and whether the host reads
     /// them back (card #3455).
     spare_buffers: RefCell<Spares<(u64, bool), Allocation>>,
+    /// The address tables of the contexts between two jobs, by the table base.
+    kept_tables: Spares<u64, KeptTable>,
     /// The images that no job uses, and those that one does, with their bytes
     /// on the device.
     spare_images: RefCell<Spares<SpareImage, (MadeImage, u64)>>,
@@ -4421,6 +4485,7 @@ impl Gpu {
                     spares::MAX_SPARES,
                 )),
                 lent_images: RefCell::default(),
+                kept_tables: Spares::new(spares::MAX_KEPT_TABLE_BYTES, spares::MAX_KEPT_TABLES),
                 log: Arc::new(PageLog::new(Arc::new(NoWatch))),
                 limits,
                 local_read,
@@ -5519,20 +5584,59 @@ impl Gpu {
         }
     }
 
-    unsafe fn free_table(&self, table: &Table) {
-        // SAFETY: the function's contract.
-        unsafe {
-            self.free(&table.table);
-            if let Some(copies) = &table.copies {
-                self.free(copies);
+    /// Give the table of a job up: its words wait for a later job in the same
+    /// address space. No command uses it.
+    unsafe fn free_table(&mut self, table: Table) {
+        let parts = [table.copies, table.marks, table.zero];
+        let mut gone: Vec<Allocation> = parts.into_iter().flatten().collect();
+        match table.of {
+            Some((base, tables)) => {
+                let kept = KeptTable {
+                    tables,
+                    words: table.words,
+                    pages: table.pages,
+                    table: table.table,
+                };
+                let bytes = kept.bytes();
+                let out = self.kept_tables.keep(base, kept, bytes);
+                gone.extend(out.iter().map(|k| k.table));
             }
-            if let Some(marks) = &table.marks {
-                self.free(&marks.buffer);
-            }
-            if let Some(zero) = &table.zero {
-                self.free(zero);
-            }
+            None => gone.push(table.table),
         }
+        for buffer in &gone {
+            // SAFETY: the function's contract.
+            unsafe { self.free(buffer) };
+        }
+    }
+
+    /// The table of an earlier job in the address space of `base`, with what
+    /// the guest changed in its page tables since, `None` where it is to be
+    /// made again. No command is pending.
+    unsafe fn kept_table(&mut self, users: &UserVm, base: u64) -> Option<KeptTable> {
+        let mut kept = self.kept_tables.take(&base)?;
+        let changed = users.changed_tables(&mut kept.tables);
+        let holds = changed.is_some_and(|changed| {
+            changed.iter().all(|(chunk, pages)| {
+                // SAFETY: the function's contract.
+                unsafe { kept.put(*chunk, pages, |pa| self.device_address(pa)) }
+            })
+        });
+        if holds {
+            return Some(kept);
+        }
+        // SAFETY: the function's contract.
+        unsafe { self.free(&kept.table) };
+        None
+    }
+
+    /// Drop the address tables kept between jobs. No command is pending.
+    unsafe fn drop_kept_tables(&mut self) -> bool {
+        let gone = self.kept_tables.clear();
+        for kept in &gone {
+            // SAFETY: the function's contract.
+            unsafe { self.free(&kept.table) };
+        }
+        !gone.is_empty()
     }
 
     /// Give a buffer back, for a later job. No command uses it.
@@ -5789,7 +5893,7 @@ impl Gpu {
     /// RAM that is not imported and that the job names, its copy's. With
     /// `stores` it has the marks of the pages that the job stores into.
     unsafe fn table(
-        &self,
+        &mut self,
         users: &UserVm,
         slot: u32,
         copy: impl Fn(u64) -> bool,
@@ -5799,9 +5903,34 @@ impl Gpu {
         // SAFETY: the function's contract: handles of this live device and
         // structures that ash builds.
         unsafe {
-            let (pages, complete) = users
-                .pages(slot, MAX_TABLE_PAGES)
-                .map_err(|f| format!("the context {slot}'s tables: {f}"))?;
+            let of_tables = |f| format!("the context {slot}'s tables: {f}");
+            let base = users.ttb0(slot).map_err(of_tables)?;
+            if let Some(kept) = self.kept_table(users, base) {
+                let chunks = (kept.words.len() - TABLE_TOP - TABLE_HEAD) / TABLE_SECOND;
+                let marks = match self.marks(chunks, stores) {
+                    Ok(marks) => marks,
+                    Err(why) => {
+                        self.free(&kept.table);
+                        return Err(why);
+                    }
+                };
+                let mut table = Table {
+                    table: kept.table,
+                    copies: None,
+                    copied: Vec::new(),
+                    marks,
+                    words: kept.words,
+                    pages: kept.pages,
+                    of: Some((base, kept.tables)),
+                    zero: None,
+                };
+                let at = translate::TABLE_MARKS as usize;
+                table.words[at] = table.marks.as_ref().map_or(0, |m| m.address);
+                *(table.table.map as *mut u64).add(at) = table.words[at];
+                return Ok(table);
+            }
+            let (tables, pages, complete) =
+                users.tables(slot, MAX_TABLE_PAGES).map_err(of_tables)?;
             if !complete {
                 return Err(format!(
                     "the context {slot} maps more than {MAX_TABLE_PAGES} pages (GR8)"
@@ -5847,12 +5976,9 @@ impl Gpu {
                 pages.iter().map(|(va, _)| va >> 25).collect();
             let words = TABLE_TOP + TABLE_HEAD + chunks.len() * TABLE_SECOND;
             let made = self.host_buffer(words as u64 * 8).and_then(|table| {
-                let bytes = (chunks.len() * TABLE_SECOND / 8).max(16);
-                let marks = stores.then(|| self.read_back_buffer(bytes as u64));
-                let marks = marks.transpose().inspect_err(|_| self.free(&table))?;
-                if let Some(marks) = &marks {
-                    std::ptr::write_bytes(marks.map, 0, bytes);
-                }
+                let marks = self
+                    .marks(chunks.len(), stores)
+                    .inspect_err(|_| self.free(&table))?;
                 Ok((table, marks))
             });
             let (table, marks) = match made {
@@ -5865,8 +5991,11 @@ impl Gpu {
                 }
             };
             let at = marks.as_ref().map_or(0, |m| m.address);
+            // A page that has no address of its own is of this job alone.
+            let mut whole = true;
             let words = address_table(&pages, table.address, at, |va, pa| {
                 self.device_address(pa).or_else(|| {
+                    whole = false;
                     let copies = copies.as_ref()?;
                     let n = copied.iter().position(|(c, _)| *c == va)?;
                     Some(copies.address + n as u64 * uat::PAGE)
@@ -5877,13 +6006,27 @@ impl Gpu {
                 table,
                 copies,
                 copied,
-                marks: marks.map(|buffer| Marks {
-                    buffer,
-                    words,
-                    pages,
-                }),
+                marks,
+                words,
+                pages,
+                of: tables.filter(|_| whole).map(|tables| (base, tables)),
                 zero: None,
             })
+        }
+    }
+
+    /// The buffer that the shaders of a job that `stores` mark their pages in,
+    /// a bit for each entry of the `chunks` second levels, all clear.
+    unsafe fn marks(&self, chunks: usize, stores: bool) -> VkResult<Option<Allocation>> {
+        let bytes = (chunks * TABLE_SECOND / 8).max(16);
+        // SAFETY: the function's contract; the mapping holds the bytes.
+        unsafe {
+            let marks = stores.then(|| self.read_back_buffer(bytes as u64));
+            let marks = marks.transpose()?;
+            if let Some(marks) = &marks {
+                std::ptr::write_bytes(marks.map, 0, bytes);
+            }
+            Ok(marks)
         }
     }
 
@@ -6247,7 +6390,7 @@ impl Gpu {
                                 Ok(t)
                             }
                             Err(why) => {
-                                self.free_table(&t);
+                                self.free_table(t);
                                 Err(why)
                             }
                         });
@@ -6282,7 +6425,7 @@ impl Gpu {
                         Some(buffer)
                     }
                     Err(why) => {
-                        if let Some(tables) = &tables {
+                        if let Some(tables) = tables {
                             self.free_table(tables);
                         }
                         return Err(why);
@@ -6904,7 +7047,7 @@ impl Gpu {
                 Some(t) if !probe => result.and_then(|()| write_back_copies(users, t, &mut before)),
                 _ => result,
             };
-            if let Some(tables) = &tables {
+            if let Some(tables) = tables {
                 if result.is_ok() {
                     self.stored = tables.stored();
                 }
@@ -9319,7 +9462,7 @@ impl Gpu {
         unsafe {
             self.drop_kept_textures();
             self.drop_kept_targets();
-            self.drop_spares() || any
+            self.drop_kept_tables() | self.drop_spares() | any
         }
     }
 
@@ -11930,6 +12073,7 @@ impl Drop for Gpu {
             self.drop_kept_images();
             self.drop_kept_targets();
             self.drop_kept_textures();
+            self.drop_kept_tables();
             self.drop_spares();
             for pipeline in self
                 .pipelines
