@@ -472,7 +472,9 @@ struct Side {
 pub struct MachineCounts {
     pub exclusive_loads: u64,
     pub exclusive_stores: u64,
-    /// The LSE atomics (phase-aarch64-v8x Y4).
+    /// The LSE atomics (phase-aarch64-v8x Y4) of the interpreter and of the
+    /// thunk. Compiled code does not count those that it makes itself (card
+    /// #3217).
     pub atomics: u64,
     pub code_mails: u64,
     pub code_pages: u64,
@@ -3201,6 +3203,68 @@ fn store<M: Memory, const N: usize>(
     Ok(())
 }
 
+impl Access16 {
+    /// The atomic as compiled code makes it inline (card #3217), for one that
+    /// the host has a locked instruction for.
+    fn inline_atomic(&self) -> Option<jit::Atomic> {
+        let Self::Atomic {
+            address,
+            operands: [operand, expected],
+            result,
+            bytes,
+            op,
+            unprivileged,
+            ..
+        } = *self
+        else {
+            return None;
+        };
+        if bytes > 8 || operand.wide || expected.wide || result.wide {
+            return None;
+        }
+        use vmlab_hv_tcg::Rmw;
+        let op = match crate::lift::atomic::rmw(op, 0) {
+            Rmw::Add => jit::AtomicOp::Add,
+            Rmw::Clear => jit::AtomicOp::Clear,
+            Rmw::Xor => jit::AtomicOp::Xor,
+            Rmw::Set => jit::AtomicOp::Set,
+            Rmw::Swap => jit::AtomicOp::Swap,
+            Rmw::Compare { .. } => jit::AtomicOp::Compare,
+            Rmw::SignedMax | Rmw::SignedMin | Rmw::UnsignedMax | Rmw::UnsignedMin => return None,
+        };
+        Some(jit::Atomic {
+            op,
+            bytes,
+            user: unprivileged,
+            address,
+            operand: operand.slot,
+            expected: expected.slot,
+            result: result.slot,
+        })
+    }
+
+    /// What an atomic that ran did, from the words of its frame: its address,
+    /// its size, the old value and the new one where it wrote.
+    fn atomic_done(&self, frame: &[u64]) -> Option<(u64, u8, u128, Option<u128>)> {
+        let Self::Atomic {
+            address,
+            operands,
+            result,
+            bytes,
+            op,
+            ..
+        } = *self
+        else {
+            return None;
+        };
+        let mask = bits_mask(bytes);
+        let old = result.read(frame) & mask;
+        let rmw = crate::lift::atomic::rmw(op, operands[1].read(frame) & mask);
+        let new = rmw.apply(old, operands[0].read(frame) & mask, usize::from(bytes));
+        Some((frame[usize::from(address)], bytes, old, new))
+    }
+}
+
 impl Body {
     /// Make one effect. The error: the exit to leave through, and why.
     #[inline(always)]
@@ -3384,6 +3448,8 @@ impl Body {
                     .atomic(memory, at, bytes, rmw, operand, user, single)
                     .map_err(|refused| (exit, Failed::store(refused)))?;
                 result.write(frame, old);
+                // Compiled code makes the next one in the page inline.
+                side.fill_fast_after(at, bytes.into(), Kind::Write, user);
             }
         }
         Ok(())
@@ -4230,13 +4296,23 @@ unsafe extern "sysv64" fn thunk<M: Memory>(
         jit::WATCHED => {
             // An inlined store into a page whose watch word it found odd
             // after its write: the stamps move, as `store` moves them.
-            let bytes = bytes();
+            let mut bytes = bytes();
             let mut at = frame[usize::from(op.a)];
             if op.code == Code::Zero {
                 at &= !(ZERO_BLOCK as u64 - 1);
             }
             // An unprivileged store hit in the EL0 table (card #1221).
-            let level = usize::from(!env.side.user && op.aux & UNPRIVILEGED == 0);
+            let mut unprivileged = op.aux & UNPRIVILEGED != 0;
+            if op.code == Code::Access {
+                let access = &compiled.accesses()[op.imm as usize];
+                let Some((address, size, _, Some(_))) = access.atomic_done(frame) else {
+                    // A compare that found another value wrote nothing.
+                    return 0;
+                };
+                (at, bytes) = (address, size);
+                unprivileged = access.inline_atomic().is_some_and(|atomic| atomic.user);
+            }
+            let level = usize::from(!env.side.user && !unprivileged);
             // A pair hits as an access of 8 bytes in one page.
             if let Some(phys) = env
                 .side
@@ -4262,8 +4338,33 @@ unsafe extern "sysv64" fn thunk<M: Memory>(
             }
             return 0;
         }
+        jit::WAITED => {
+            // An inlined atomic, while a CPU waits in `WFE` with a mark.
+            env.side.nudge();
+            return 0;
+        }
         jit::LOGGED => {
             // A hit of a block compiled for a CPU that keeps its accesses.
+            if op.code == Code::Access {
+                let access = &compiled.accesses()[op.imm as usize];
+                if let (Some(log), Some((address, bytes, old, new))) =
+                    (&mut env.side.log, access.atomic_done(frame))
+                {
+                    let mut push = |value, write| {
+                        log.push(Access {
+                            address,
+                            bytes,
+                            value,
+                            write,
+                        });
+                    };
+                    push(old, false);
+                    if let Some(new) = new {
+                        push(new, true);
+                    }
+                }
+                return 0;
+            }
             if op.code == Code::Zero {
                 env.side.log_zero(frame[usize::from(op.a)]);
                 return 0;
@@ -4877,6 +4978,7 @@ impl Compiled {
                     effect.reads.extend(place_words(operands[1]));
                     effect.writes.extend(place_words(result));
                     effect.leave = Some(exit);
+                    effect.atomic = access.inline_atomic();
                 }
             }
         }
@@ -5005,6 +5107,7 @@ fn refill_effects(effects: &mut Vec<jit::Effect>, len: usize) -> &mut [jit::Effe
         effect.condition = None;
         effect.registers = None;
         effect.state = None;
+        effect.atomic = None;
     }
     effects
 }
@@ -5138,6 +5241,10 @@ unsafe fn run_chained<M: Memory>(
         fresh.user_reads = fast.table(0, false);
         fresh.writes = fast.table(level, true);
         fresh.user_writes = fast.table(0, true);
+    }
+    // The CPU keeps its mailboxes while the code runs.
+    if let Some((shootdown, _)) = &env.side.shootdown {
+        fresh.waiters = shootdown.waiters();
     }
     // The context of a CPU of a machine is in its seat, where the other
     // threads kick it (H10c). Another run has it on the stack.
