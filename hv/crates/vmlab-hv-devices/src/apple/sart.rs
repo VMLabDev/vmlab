@@ -20,6 +20,13 @@
 //! through the NVMMU, the TCBs of `ans.rs`, as Linux's driver says. The
 //! meaning of each flag bit is unknown to the open texts; any flag allows
 //! (mark D). The boot stage leaves every entry empty.
+//!
+//! The throttles (card #3260, stop G1500). The kernel of macOS 27 reads
+//! [`THROTTLES`] words from [`THROTTLE`] on, one time and with no write
+//! before it (a trace of our model), and panics on a word of 0. No open
+//! text names them. Under the monitors each reads [`NO_THROTTLE`], a
+//! value of ours and the value of no chip (mark D): every bit set, for a
+//! block that limits nothing, which is what the model does.
 
 use crate::{BusDevice, DeviceError, Resettable, Snapshot};
 
@@ -33,6 +40,11 @@ pub const PADDR: u64 = 0x40;
 /// The fields of the configuration word.
 pub const CONFIG_FLAGS_SHIFT: u32 = 24;
 pub const CONFIG_SIZE: u32 = 0x00ff_ffff;
+/// The words of the throttles, one each 8 bytes, and what they read.
+pub const THROTTLE: u64 = 0x8014;
+pub const THROTTLE_STEP: u64 = 8;
+pub const THROTTLES: u64 = 3;
+pub const NO_THROTTLE: u32 = u32::MAX;
 /// The unit of the size and the address.
 pub const PAGE_SHIFT: u32 = 12;
 
@@ -46,6 +58,7 @@ struct State {
 pub struct Sart {
     config: [u32; ENTRIES],
     paddr: [u32; ENTRIES],
+    throttles: bool,
     id: String,
 }
 
@@ -56,8 +69,16 @@ impl Sart {
         Self {
             config: [0; ENTRIES],
             paddr: [0; ENTRIES],
+            throttles: false,
             id: id.into(),
         }
+    }
+
+    /// The same SART, whose throttle words read [`NO_THROTTLE`] where
+    /// `monitored`: a boot under the monitors, a kernel of macOS 27.
+    pub fn under_monitors(mut self, monitored: bool) -> Self {
+        self.throttles = monitored;
+        self
     }
 
     /// Entry `n`: its flags, its address and its size in bytes.
@@ -86,6 +107,11 @@ impl Sart {
         match offset {
             0x00..0x40 => self.config[index],
             0x40..0x80 => self.paddr[index],
+            _ if self.throttles
+                && (0..THROTTLES).any(|n| offset == THROTTLE + THROTTLE_STEP * n) =>
+            {
+                NO_THROTTLE
+            }
             _ => 0,
         }
     }
