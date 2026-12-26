@@ -1,17 +1,23 @@
-//! The buffers that a GPU job is done with, kept for a later job (phase macos-m1, card #3455).
+//! The buffers and the images that a GPU job is done with, kept for a later
+//! job (phase macos-m1, card #3455).
 //!
-//! A job makes a dozen small buffers, and to make and free one costs a call
-//! into the kernel of the host each. What a job gives back stays
+//! A job makes a dozen small buffers and a few images, and to make and free one
+//! costs a call into the kernel of the host each. What a job gives back stays
 //! here, and a later job that asks for one of the same key takes it.
 //!
 //! No later job may see what an earlier one left. A buffer is filled with
-//! zeros when it is taken.
+//! zeros when it is taken. An image is taken in the undefined layout, as a new
+//! one is, and only for a use that writes all of it before it is read
+//! (`vulkan::Gpu::image_of`).
 
 /// The most bytes of the buffers that wait for a job, and the largest of them
 /// (GR8). A larger one is made and freed as before.
 pub const MAX_SPARE_BUFFER_BYTES: u64 = 64 << 20;
 pub const MAX_SPARE_BUFFER: u64 = 4 << 20;
-/// The most buffers that wait.
+/// The same for the images, in the memory of the device.
+pub const MAX_SPARE_IMAGE_BYTES: u64 = 64 << 20;
+pub const MAX_SPARE_IMAGE: u64 = 8 << 20;
+/// The most buffers, and the most images, that wait.
 pub const MAX_SPARES: usize = 256;
 
 /// The smallest buffer: a page of the host.

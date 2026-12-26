@@ -60,3 +60,24 @@ fn no_job_sees_what_an_earlier_one_left_in_a_buffer() {
     assert_eq!(b.kept.spare_buffers().0, 0);
     assert!(picture(&mut b) == want);
 }
+
+/// The same for the images, which a job takes from the undefined layout: each
+/// one that waits is cleared to values that no draw gives.
+#[test]
+fn no_job_sees_what_an_earlier_one_left_in_an_image() {
+    let Some(mut b) = Bench::new() else { return };
+    let (_, descriptor, _) = textures().swap_remove(0);
+    b.texture(&descriptor);
+    let picture = |b: &mut Bench| Bench::picture(&b.scene, &b.driver, &mut b.kept);
+    let want = picture(&mut b);
+    assert!(b.kept.spare_images().0 > 0, "the job left its images");
+    for _ in 0..3 {
+        b.kept.fill_spare_images();
+        let (_, taken) = b.kept.spare_images();
+        assert!(picture(&mut b) == want, "a job saw the pattern");
+        assert!(b.kept.spare_images().1 > taken, "the job took images");
+    }
+    b.kept.reset();
+    assert_eq!(b.kept.spare_images().0, 0);
+    assert!(picture(&mut b) == want);
+}

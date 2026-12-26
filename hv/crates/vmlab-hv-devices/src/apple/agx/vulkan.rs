@@ -781,6 +781,23 @@ impl VulkanRenderer {
         }
     }
 
+    /// The images that wait for a job, and how many were taken so far.
+    #[cfg(test)]
+    pub(super) fn spare_images(&self) -> (usize, u64) {
+        let gpu = self.gpu.as_ref().expect("the device is open");
+        let spares = gpu.spare_images.borrow();
+        (spares.entries().count(), spares.taken)
+    }
+
+    /// Clear each image that waits for a job to a colour, a depth and a
+    /// stencil that no test draws.
+    #[cfg(test)]
+    pub(super) fn fill_spare_images(&mut self) {
+        let gpu = self.gpu.as_mut().expect("the device is open");
+        // SAFETY: no command uses an image that waits.
+        unsafe { gpu.fill_spare_images() }.unwrap();
+    }
+
     /// The time to build a kernel of `spirv` on the open device.
     #[cfg(test)]
     pub(super) fn time_of_build(&self, spirv: &[u32]) -> std::time::Duration {
@@ -2857,6 +2874,39 @@ struct MsPass {
     samples: u32,
 }
 
+/// What an image was made with ([`Gpu::image_of`]): one of the same serves in
+/// the place of a new one.
+#[derive(Clone, Copy, PartialEq)]
+struct ImageKey {
+    format: vk::Format,
+    width: u32,
+    height: u32,
+    layers: u32,
+    array: bool,
+    usage: vk::ImageUsageFlags,
+    aspects: vk::ImageAspectFlags,
+    samples: u32,
+    words: Option<vk::Format>,
+}
+
+/// The images that a later job may take: those of [`Gpu::image_of`] and those
+/// of [`Gpu::sampled_image`].
+#[derive(Clone, Copy, PartialEq)]
+enum SpareImage {
+    Made(ImageKey),
+    Sampled(HostImage),
+}
+
+impl SpareImage {
+    #[cfg(test)]
+    fn aspects(&self) -> vk::ImageAspectFlags {
+        match self {
+            SpareImage::Made(key) => key.aspects,
+            SpareImage::Sampled(h) => h.aspect(),
+        }
+    }
+}
+
 /// Images with their views and memory, which a job makes and destroys.
 type Made = Vec<MadeImage>;
 /// An image, its view and its memory.
@@ -3394,6 +3444,10 @@ pub struct Gpu {
     /// The buffers that no job uses, by their size and whether the host reads
     /// them back (card #3455).
     spare_buffers: RefCell<Spares<(u64, bool), Allocation>>,
+    /// The images that no job uses, and those that one does, with their bytes
+    /// on the device.
+    spare_images: RefCell<Spares<SpareImage, (MadeImage, u64)>>,
+    lent_images: RefCell<HashMap<vk::Image, (SpareImage, u64)>>,
     log: Arc<PageLog>,
     limits: ComputeLimits,
     /// `dynamicRenderingLocalRead` is on: a fragment shader may read the
@@ -4362,6 +4416,11 @@ impl Gpu {
                     spares::MAX_SPARE_BUFFER_BYTES,
                     spares::MAX_SPARES,
                 )),
+                spare_images: RefCell::new(Spares::new(
+                    spares::MAX_SPARE_IMAGE_BYTES,
+                    spares::MAX_SPARES,
+                )),
+                lent_images: RefCell::default(),
                 log: Arc::new(PageLog::new(Arc::new(NoWatch))),
                 limits,
                 local_read,
@@ -5500,7 +5559,12 @@ impl Gpu {
             // job gave back.
             unsafe { self.destroy_buffer(buffer) };
         }
-        !buffers.is_empty()
+        let images = self.spare_images.borrow_mut().clear();
+        for made in &images {
+            // SAFETY: as above.
+            unsafe { self.destroy_image_of(made.0) };
+        }
+        !buffers.is_empty() || !images.is_empty()
     }
 
     unsafe fn destroy_buffer(&self, allocation: &Allocation) {
@@ -7269,17 +7333,19 @@ impl Gpu {
                         } else {
                             usage
                         };
-                        let made = self.image_of(
+                        // Nothing writes it, so it is never one of an
+                        // earlier job.
+                        let (made, _) = self.new_image(&ImageKey {
                             format,
-                            1,
-                            1,
-                            1,
-                            layers > 1,
+                            width: 1,
+                            height: 1,
+                            layers: 1,
+                            array: layers > 1,
                             usage,
-                            vk::ImageAspectFlags::COLOR,
+                            aspects: vk::ImageAspectFlags::COLOR,
                             samples,
-                            None,
-                        )?;
+                            words: None,
+                        })?;
                         images.push(made);
                         textures.push((*binding, None, images.len() - 1));
                         continue;
@@ -9290,7 +9356,9 @@ impl Gpu {
     /// A 2D image of `format`, size, `layers` and `samples`, with its
     /// memory and a view of `aspects`, of type 2D array when `array`. A
     /// multisampled one may be viewed in its raw format too (GZ26b2c), and one
-    /// with `words` in that format.
+    /// with `words` in that format. It is one of an earlier job where one
+    /// waits: the caller writes all of it before anything reads it, from the
+    /// undefined layout, as it does with a new one.
     #[allow(clippy::too_many_arguments)]
     unsafe fn image_of(
         &self,
@@ -9303,7 +9371,60 @@ impl Gpu {
         aspects: vk::ImageAspectFlags,
         samples: u32,
         words: Option<vk::Format>,
-    ) -> VkResult<(vk::Image, vk::ImageView, vk::DeviceMemory)> {
+    ) -> VkResult<MadeImage> {
+        let key = ImageKey {
+            format,
+            width,
+            height,
+            layers,
+            array,
+            usage,
+            aspects,
+            samples,
+            words,
+        };
+        // SAFETY: the function's contract.
+        unsafe { self.spare_or(SpareImage::Made(key), || self.new_image(&key)) }
+    }
+
+    /// The image of `key` that waits for a job, or the one that `new` makes,
+    /// with its bytes on the device. On a refusal what waits is given up, and
+    /// the host asked again.
+    ///
+    /// # Safety
+    ///
+    /// No command uses what an earlier job gave back.
+    unsafe fn spare_or(
+        &self,
+        key: SpareImage,
+        new: impl Fn() -> VkResult<(MadeImage, u64)>,
+    ) -> VkResult<MadeImage> {
+        let had = self.spare_images.borrow_mut().take(&key);
+        let (made, bytes) = match had {
+            Some(had) => had,
+            None => match new() {
+                // SAFETY: the function's contract.
+                Err(_) if unsafe { self.drop_spares() } => new()?,
+                made => made?,
+            },
+        };
+        self.lent_images.borrow_mut().insert(made.0, (key, bytes));
+        Ok(made)
+    }
+
+    /// A new image of `key`, and its bytes on the device.
+    unsafe fn new_image(&self, key: &ImageKey) -> VkResult<(MadeImage, u64)> {
+        let ImageKey {
+            format,
+            width,
+            height,
+            layers,
+            array,
+            usage,
+            aspects,
+            samples,
+            words,
+        } = *key;
         let formats = [format, words.unwrap_or(format)];
         let mut formats = vk::ImageFormatListCreateInfo::default().view_formats(&formats);
         // SAFETY: the function's contract: handles of this live device and
@@ -9373,7 +9494,7 @@ impl Gpu {
                     }),
                 None,
             ) {
-                Ok(view) => Ok((image, view, memory)),
+                Ok(view) => Ok(((image, view, memory), req.size)),
                 Err(e) => {
                     self.device.destroy_image(image, None);
                     self.device.free_memory(memory, None);
@@ -9403,7 +9524,86 @@ impl Gpu {
         }
     }
 
-    unsafe fn destroy_made(&self, (image, view, memory): MadeImage) {
+    /// Give an image up, for a later job. No command uses it.
+    unsafe fn destroy_made(&self, made: MadeImage) {
+        let lent = self.lent_images.borrow_mut().remove(&made.0);
+        let gone = match lent {
+            Some((key, bytes)) if bytes <= spares::MAX_SPARE_IMAGE => {
+                let mut spares = self.spare_images.borrow_mut();
+                spares.keep(key, (made, bytes), bytes)
+            }
+            _ => vec![(made, 0)],
+        };
+        for (made, _) in gone {
+            // SAFETY: the function's contract.
+            unsafe { self.destroy_image_of(made) };
+        }
+    }
+
+    /// [`VulkanRenderer::fill_spare_images`].
+    #[cfg(test)]
+    unsafe fn fill_spare_images(&self) -> VkResult<()> {
+        let d = &self.device;
+        let colour = vk::ClearColorValue { float32: [0.7; 4] };
+        let zs = vk::ClearDepthStencilValue {
+            depth: 0.7,
+            stencil: 0x5a,
+        };
+        // SAFETY: the function's contract: handles of this live device; the
+        // command buffer is waited for before it is freed.
+        unsafe {
+            let info = vk::CommandBufferAllocateInfo::default()
+                .command_pool(self.pool)
+                .command_buffer_count(1);
+            let cb = d
+                .allocate_command_buffers(&info)
+                .map_err(vkerr("vkAllocateCommandBuffers"))?[0];
+            d.begin_command_buffer(cb, &vk::CommandBufferBeginInfo::default())
+                .map_err(vkerr("vkBeginCommandBuffer"))?;
+            self.time_from(cb, RENDER_TIMESTAMPS);
+            let (to, all) = (
+                vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+                vk::PipelineStageFlags::ALL_COMMANDS,
+            );
+            let spares = self.spare_images.borrow();
+            for (key, ((image, _, _), _), _) in spares.entries() {
+                let (none, write) = (vk::AccessFlags::empty(), vk::AccessFlags::TRANSFER_WRITE);
+                let from = vk::ImageLayout::UNDEFINED;
+                let aspects = key.aspects();
+                // One of blocks takes no clear.
+                if let SpareImage::Sampled(h) = key
+                    && (vk::Format::BC1_RGB_UNORM_BLOCK..=vk::Format::ASTC_12X12_SRGB_BLOCK)
+                        .contains(&h.format.format)
+                {
+                    continue;
+                }
+                let range = vk::ImageSubresourceRange {
+                    aspect_mask: aspects,
+                    level_count: vk::REMAINING_MIP_LEVELS,
+                    ..Self::RANGE
+                };
+                let barrier = vk::ImageMemoryBarrier::default()
+                    .old_layout(from)
+                    .new_layout(to)
+                    .src_access_mask(none)
+                    .dst_access_mask(write)
+                    .image(*image)
+                    .subresource_range(range);
+                let flags = vk::DependencyFlags::empty();
+                d.cmd_pipeline_barrier(cb, all, all, flags, &[], &[], &[barrier]);
+                if aspects == vk::ImageAspectFlags::COLOR {
+                    d.cmd_clear_color_image(cb, *image, to, &colour, &[range]);
+                } else {
+                    d.cmd_clear_depth_stencil_image(cb, *image, to, &zs, &[range]);
+                }
+            }
+            let ran = self.submit_and_wait(cb).map(drop);
+            d.free_command_buffers(self.pool, &[cb]);
+            ran
+        }
+    }
+
+    unsafe fn destroy_image_of(&self, (image, view, memory): MadeImage) {
         // SAFETY: handles of this live device that no command uses.
         unsafe {
             self.device.destroy_image_view(view, None);
@@ -9414,10 +9614,13 @@ impl Gpu {
 
     /// The host image of a texture with its memory and view (GZ10d): every
     /// level and layer, the view the descriptor's levels and swizzle.
-    unsafe fn sampled_image(
-        &self,
-        h: &HostImage,
-    ) -> VkResult<(vk::Image, vk::ImageView, vk::DeviceMemory)> {
+    /// It is one of an earlier job where one waits, as in [`Gpu::image_of`].
+    unsafe fn sampled_image(&self, h: &HostImage) -> VkResult<MadeImage> {
+        // SAFETY: the function's contract.
+        unsafe { self.spare_or(SpareImage::Sampled(*h), || self.new_sampled_image(h)) }
+    }
+
+    unsafe fn new_sampled_image(&self, h: &HostImage) -> VkResult<(MadeImage, u64)> {
         let format = h.format.format;
         // SAFETY: the function's contract: handles of this live device and
         // structures that ash builds.
@@ -9532,7 +9735,7 @@ impl Gpu {
                     }),
                 None,
             ) {
-                Ok(view) => Ok((image, view, memory)),
+                Ok(view) => Ok(((image, view, memory), req.size)),
                 Err(e) => {
                     self.device.destroy_image(image, None);
                     self.device.free_memory(memory, None);
