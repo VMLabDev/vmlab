@@ -25,7 +25,7 @@ use super::fp::vector::{self as fpv, Mask};
 use super::fp::{self, Binary as FpBinary, DOUBLE, Format, HALF, SINGLE, Unary as FpUnary};
 use super::softfloat::Rounding;
 #[cfg(target_arch = "x86_64")]
-mod float;
+pub mod float;
 #[cfg(target_arch = "x86_64")]
 pub mod native;
 use vmlab_hv_tcg_ir::native::{Effects, Helper, HelperFn};

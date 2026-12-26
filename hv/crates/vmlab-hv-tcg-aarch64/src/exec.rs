@@ -4869,7 +4869,7 @@ fn register_call(call: &Call) -> Option<jit::Registers> {
     if result.wide != registers.wide_result || mask != whole {
         return None;
     }
-    let mut args = Vec::with_capacity(6);
+    let mut args = Vec::with_capacity(7);
     for (at, index) in registers.args.iter().enumerate() {
         let place = *call.args.get(usize::from(*index))?;
         if place.wide != (at < registers.wide) {
@@ -4877,13 +4877,13 @@ fn register_call(call: &Call) -> Option<jit::Registers> {
         }
         args.extend(place_words(place));
     }
-    // The emitter has six argument registers, and the record keeps no call
-    // that it takes in them (`Numbers::of`).
-    if args.len() > 6 {
+    // The emitter has six argument registers and one place on the stack, and
+    // the record keeps no call that it takes in them (`Numbers::of`).
+    if args.len() != registers.function.words(args.len()) {
         return None;
     }
     Some(jit::Registers {
-        function: registers.function as usize as u64,
+        function: registers.function.address(),
         args,
         results: place_words(result).collect(),
     })

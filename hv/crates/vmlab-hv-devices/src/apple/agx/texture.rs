@@ -53,6 +53,13 @@ pub enum Dimension {
 /// from 1 and A one, is then Vulkan's `G8_B8R8_2PLANE_420_UNORM`.
 pub const PLANES_420: u64 = 0x42;
 
+/// The `Channels` of an image of two planes of the same size (G1975, card
+/// #3444), mark TR. No public source names the value. All else is as in
+/// [`PLANES_420`]. Seen in the first compute job of 27.3.1: the second plane
+/// has twice the stride of the first and as many rows, up to the last page
+/// that is mapped behind it.
+pub const PLANES_444: u64 = 0x44;
+
 /// The `Channels` of an image of an extended range colour plane and an alpha
 /// plane (stop G162, card #2973), mark TR. No public source names the value.
 /// Public texts name the pair: `b3a8` of Core Video's list, whose first
@@ -65,7 +72,7 @@ pub const PLANE_TILE: u32 = 16;
 
 /// Whether `channels` names an image of two planes.
 pub fn is_planar(channels: u64) -> bool {
-    matches!(channels, PLANES_420 | PLANES_XR10A8)
+    matches!(channels, PLANES_420 | PLANES_444 | PLANES_XR10A8)
 }
 
 /// The element of each value of `Channels`, or `None` for one that Mesa's
@@ -73,8 +80,8 @@ pub fn is_planar(channels: u64) -> bool {
 /// values).
 pub fn element(channels: u64) -> Option<Element> {
     Some(match channels {
-        // R8, and the first plane of two (G52)
-        0x00 | PLANES_420 => Element::pixel(1),
+        // R8, and the first plane of two (G52, G1975)
+        0x00 | PLANES_420 | PLANES_444 => Element::pixel(1),
         // R16, R8G8, the 16-bit packed
         0x09..=0x0e => Element::pixel(2),
         // R32 .. R8G8B8A8
@@ -218,7 +225,7 @@ pub fn buffer_elements(descriptor: &[u8], t: &Texture) -> Option<u64> {
 }
 
 /// G468 (card #3027), mark TR: what the GPU makes of a texture of two planes
-/// ([`PLANES_420`]), by the four bits behind the stride of its second plane.
+/// ([`PLANES_420`], [`PLANES_444`]), by the four bits behind the stride of its second plane.
 /// With 0 a program gets the bytes of the planes. With the others it gets
 /// RGB, of the public matrix of BT.601: seen in the pictures `yuv_two_plane*`
 /// of `hv/scripts/macos-m1-pictures`, which are our own, against those of a
@@ -282,10 +289,11 @@ pub fn second_plane(descriptor: &[u8], t: &Texture) -> Result<Option<(u64, Miptr
             "a texture of two planes with bit {bit} set, past its second stride (G52)"
         ));
     }
+    let part = if t.channels == PLANES_444 { 1 } else { 2 };
     let tree = Miptree::new(Shape {
         element: Element::pixel(2),
-        width: t.shape.width / 2,
-        height: t.shape.height / 2,
+        width: t.shape.width / part,
+        height: t.shape.height / part,
         linear_stride: ((bits(164, 16) << 4) + 16) as u32,
         ..t.shape
     })
@@ -371,7 +379,7 @@ pub fn decode_texture(bytes: &[u8]) -> Result<Texture, String> {
         return Err(name("compressed with no extended word".into()));
     }
     // G52: only the form of the launches that name the value.
-    let planes = channels == PLANES_420;
+    let planes = matches!(channels, PLANES_420 | PLANES_444);
     if planes {
         let why = if dimension != Dimension::D2 || ms || sparse {
             "that is not a plain 2D image"
@@ -381,7 +389,7 @@ pub fn decode_texture(bytes: &[u8]) -> Result<Texture, String> {
             "with more than one level"
         } else if s.get("Type") != 0 || s.flag("sRGB") {
             "of a type other than unorm"
-        } else if !width.is_multiple_of(2) || !height.is_multiple_of(2) {
+        } else if channels == PLANES_420 && !(width.is_multiple_of(2) && height.is_multiple_of(2)) {
             "of an odd width or height"
         } else {
             ""
