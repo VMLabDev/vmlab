@@ -242,7 +242,7 @@ fn the_feedback_keeps_the_queue_at_its_fill() {
     assert!(feedback(384).abs_diff(NOMINAL) <= 5);
     let low = feedback(300);
     assert!(low > NOMINAL + 100 && low - NOMINAL <= limit, "{low}");
-    let high = feedback(1000);
+    let high = feedback(900);
     assert!(high < NOMINAL - 100 && NOMINAL - high <= limit, "{high}");
 }
 
@@ -253,14 +253,14 @@ fn a_sound_server_that_stands_still_leaves_no_long_queue_behind() {
     ask(&mut device, CONFIGURE);
     wait(&mut device, PLAY);
     // The queue in frames, and whether it gets the next packet. Its limit
-    // is 512 frames.
+    // is 512 frames, and a packet has 48: the queue never passes 1024.
     for (frames, takes) in [
-        (1024, true),
-        (1025, false),
-        (1024, false),
+        (976, true),
+        (977, false),
+        (976, false),
         (385, false),
         (384, true),
-        (1024, true),
+        (976, true),
     ] {
         let mut state = server.0.lock().unwrap();
         state.queued = frames * 4;

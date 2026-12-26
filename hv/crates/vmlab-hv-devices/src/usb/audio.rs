@@ -199,9 +199,11 @@ impl UsbAudio {
     /// Whether the queue of the sink takes a packet now. The sound server
     /// can stand still, or come seconds after the start of a stream, and
     /// the feedback would need a minute to take the delay of a full queue
-    /// away. So a queue of twice its limit gets no more until it is at its
-    /// fill again.
-    fn takes(&mut self) -> bool {
+    /// away. So a queue that a packet of `length` bytes would bring past
+    /// twice its limit gets no more until it is at its fill again. That much
+    /// is all that the ring of the PipeWire backend holds at its longest
+    /// limit.
+    fn takes(&mut self, length: usize) -> bool {
         let Output::Open(sink) = &self.output else {
             return false;
         };
@@ -213,7 +215,7 @@ impl UsbAudio {
             self.skipping = queued > fill_target(limit);
             // The mean holds the fill of the time before.
             self.fill = None;
-        } else if queued > 2 * limit {
+        } else if queued + length > 2 * limit {
             log::warn!("USB sound: the sound server is behind, {queued} bytes wait: packets are left out");
             self.skipping = true;
         }
@@ -372,7 +374,7 @@ impl UsbDevice for UsbAudio {
         // Half a frame at the end of a packet is no sound.
         let whole = length / FRAME * FRAME;
         if whole != 0
-            && self.takes()
+            && self.takes(whole)
             && let Output::Open(sink) = &mut self.output
         {
             sink.write_period_with(whole, &mut |out| data.read(out))?;
