@@ -7261,12 +7261,28 @@ lab "l" { vm "other" { template = "x86_64/t"
         };
         let secret = "sécret";
         let mut rows: Vec<(&str, String, Vec<&str>)> = vec![
-            ("13.7.8", image.into(), vec!["version = \"13.7.8\"", "13.5 or 27.3.1"]),
-            ("13.5.2", image.into(), vec!["version = \"13.5.2\"", "13.5 or 27.3.1"]),
+            (
+                "13.7.8",
+                image.into(),
+                vec!["version = \"13.7.8\"", "13.5 or 27.3.1"],
+            ),
+            (
+                "13.5.2",
+                image.into(),
+                vec!["version = \"13.5.2\"", "13.5 or 27.3.1"],
+            ),
             ("27.3.1.2", image.into(), vec!["version = \"27.3.1.2\""]),
             ("1", image.into(), vec!["version = \"1\"", "TB14"]),
-            ("13.5", format!("{image} {login}"), vec!["add `gpu { mode = \"agx\" }`"]),
-            ("13.5", format!("{image} {gpu}"), vec!["there is no `login`"]),
+            (
+                "13.5",
+                format!("{image} {login}"),
+                vec!["add `gpu { mode = \"agx\" }`"],
+            ),
+            (
+                "13.5",
+                format!("{image} {gpu}"),
+                vec!["there is no `login`"],
+            ),
             (
                 "13.5",
                 format!(r#"{image} {login} gpu {{ mode = "vulkan" }}"#),
@@ -7313,7 +7329,11 @@ lab "l" { vm "other" { template = "x86_64/t"
         }
         let long = "a".repeat(32);
         for name in ["Lab", "1ab", "_www", "a b", "a.b", long.as_str()] {
-            rows.push(("13.5", user(name, "x"), vec!["short name of a macOS account"]));
+            rows.push((
+                "13.5",
+                user(name, "x"),
+                vec!["short name of a macOS account"],
+            ));
         }
         let many = "p".repeat(65);
         for password in ["", secret, "a\\tb", many.as_str()] {
@@ -7356,10 +7376,8 @@ lab "l" { vm "other" { template = "x86_64/t"
                 Ok(())
             }
         }
-        let user = lab(
-            r#"import <vmlab.wcl>
-            lab "l" { vm "a" { template = "x86_64/t" login "u" { user = "lab" password = "p" } } }"#,
-        );
+        let user = lab(r#"import <vmlab.wcl>
+            lab "l" { vm "a" { template = "x86_64/t" login "u" { user = "lab" password = "p" } } }"#);
         let user = user.lab.vms[0].logins.clone();
         let warned = |logins: &[Login], gpu: &str| {
             let file = lab(&format!(

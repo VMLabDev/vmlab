@@ -15,13 +15,13 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 use vmlab_hv_proto::MachineDescription;
-use vmlab_hv_proto::machine::{AppleMonitors, AppleRootRamDisk};
 use vmlab_hv_proto::machine::{
     Accel, AppleDcpEndpoint, AppleSmc, Arch, Audio, AudioDevice, Boot, ComPort, CpuPolicy, Disk,
     DiskBus, DiskFormat, Display, DisplayDevice, FirmwareKind, FsShare, FwCfgFile, FwCfgSource,
     GpuMode, HyperV, Machine, MsrPolicy, Nic, NicAttachment, NicModel, PciAddress, PitTicks,
     SerialPort, SerialTransport, Tpm, VfioDevice, VirtualDisplay, WindowDisplay,
 };
+use vmlab_hv_proto::machine::{AppleMonitors, AppleRootRamDisk};
 
 use crate::config::model::GpuMode as VmGpuMode;
 
@@ -1468,7 +1468,10 @@ fn macos_boot(
         device_tree: Some(set.device_tree.clone()),
         stop_at_unknown: false,
         root_ramdisk,
-        monitors: set.monitors.clone().map(|[sptm, txm]| AppleMonitors { sptm, txm }),
+        monitors: set
+            .monitors
+            .clone()
+            .map(|[sptm, txm]| AppleMonitors { sptm, txm }),
         cmdline: String::new(),
     })
 }

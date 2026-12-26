@@ -1773,8 +1773,7 @@ async fn seal_base(
     // beside the disk (phase macos-m1, A2; F4 of the review of MC14): the
     // boot stage of every clone reads it there.
     if hw.is_macos() {
-        super::macos::BootSet::of_version(&work.join("boot-set"), version)
-            .seal_into(&staging)?;
+        super::macos::BootSet::of_version(&work.join("boot-set"), version).seal_into(&staging)?;
     }
     anyhow::ensure!(!cancel.is_cancelled(), "build cancelled");
     store
@@ -2999,7 +2998,10 @@ template "t" { arch = "x86_64" version = "1" disk = 16MiB source "scratch" {} }"
         assert_eq!(meta.agent_version.as_deref(), Some("made-up"));
         assert_eq!(meta.disk, Some(3074 << 20));
 
-        let installed = store.installed("aarch64", "mac", "13.5.0").unwrap().unwrap();
+        let installed = store
+            .installed("aarch64", "mac", "13.5.0")
+            .unwrap()
+            .unwrap();
         assert!(installed.disk_path.exists());
         assert!(installed.dir.join(APPLE_DERIVED_FILE).exists());
         let sealed = BootSet::in_dir(&installed.dir);

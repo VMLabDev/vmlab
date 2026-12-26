@@ -1881,8 +1881,8 @@ pub fn prepare(
         host: &host.apple,
     };
     let size = def.disk.unwrap_or(DEFAULT_DISK);
-    let prepared = prepare_release(&image, &agent.bytes, size, work, log)
-        .with_context(in_template)?;
+    let prepared =
+        prepare_release(&image, &agent.bytes, size, work, log).with_context(in_template)?;
     Ok((prepared, agent.version))
 }
 
@@ -2813,7 +2813,11 @@ pub(crate) mod tests {
             let log = |line: String| said.borrow_mut().push_str(&line);
             let made = prepare_release(&image, b"agent", 3 << 30, work.path(), &log);
             let disk = work.path().join("macos-disk.img");
-            assert_eq!(disk.exists(), made.is_ok(), "a disk exactly when it is built");
+            assert_eq!(
+                disk.exists(),
+                made.is_ok(),
+                "a disk exactly when it is built"
+            );
             let files = made.map(|m| {
                 assert!(m.boot.missing().is_empty());
                 m.boot.files().len()
@@ -2879,7 +2883,13 @@ pub(crate) mod tests {
         ];
         let swapped = super::super::archive_key::tests::host("27.3.1", &swapped);
         for (host, wants) in [
-            (&none, ["\"system\" and \"os-cryptex\" are encrypted", archive_key::SCRIPT]),
+            (
+                &none,
+                [
+                    "\"system\" and \"os-cryptex\" are encrypted",
+                    archive_key::SCRIPT,
+                ],
+            ),
             (&swapped, ["\"27.3.1\" \"system\" does not open", entry]),
         ] {
             let mut known = known.clone();
@@ -2972,7 +2982,16 @@ pub(crate) mod tests {
                 assert_eq!(Version::built(built), Some(version), "{built}");
             }
         }
-        for other in ["", "1", "13", "13.7.8", "13.50", "13.5.", "13.5.x", "27.3.1.2.3"] {
+        for other in [
+            "",
+            "1",
+            "13",
+            "13.7.8",
+            "13.50",
+            "13.5.",
+            "13.5.x",
+            "27.3.1.2.3",
+        ] {
             assert_eq!(Version::declared(other), None, "{other}");
             assert_eq!(Version::built(other), None, "{other}");
         }

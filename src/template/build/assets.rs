@@ -22,7 +22,11 @@ pub(super) async fn check(
         if crate::config::model::is_macos_m1(def.board, def.profile.as_deref()) {
             if let TemplateSource::Image(ArtefactSource::Path { path, .. }) = &def.source {
                 let full = root.join(path);
-                ensure!(full.is_file(), "source path {} must be a file", full.display());
+                ensure!(
+                    full.is_file(),
+                    "source path {} must be a file",
+                    full.display()
+                );
             }
         } else if let TemplateSource::Iso(ArtefactSource::Path { path, .. })
         | TemplateSource::Qcow2(ArtefactSource::Path { path, .. })
