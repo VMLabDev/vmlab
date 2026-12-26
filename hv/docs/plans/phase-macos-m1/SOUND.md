@@ -182,7 +182,7 @@ The report gives the least, the median and the largest of 50 clicks, with the pr
 
 ## 6. The switch, and what stays as it is (point 6)
 
-- **`audio = true` stays the switch.** Today validation refuses it for the J274 (`src/config/hypervisor.rs:707`), and so does vmlab-hv
+- **`audio = true` stays the switch.** Today validation refuses it for the J274 (`src/config/hypervisor.rs:459`), and so does vmlab-hv
   (`hv-vmm/src/apple.rs:1948`). Step 2 opens both for the `j274` board with the macOS profiles, with a new `AudioDevice` for the machine. The node keeps its name, `vmlab.<lab>.<machine>`.
 - **Without it nothing changes.** The six rows of `REMOVALS` that take the sound nodes out (`apple/macos_tree.rs`, `AUDIO_REASON`) get a condition "a machine without audio".
   No model is made and no clock entry is filled. A test compares the filled tree without audio with the one of today, byte by byte. The Linux machine (`asahi`) stays refused.
