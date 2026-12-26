@@ -1,13 +1,13 @@
 # Sound of macOS on the M1 machine: from the DMA buffer of the guest into PipeWire (card #3270)
 
-**What is built:** models of the Mac mini's own sound hardware (the audio DMA engine, the I2S blocks, the speaker amplifier, the headphone
-codec), so that Apple's own drivers play and no driver of ours is in the guest. A playback path in which PipeWire's callback reads the
-DMA buffer of the guest itself.
+**What is built:** models of the Mac mini's own sound hardware for the headphone jack (the audio DMA engine, the I2S blocks, the headphone codec),
+so that Apple's own drivers play and no driver of ours is in the guest. PipeWire's callback reads the DMA buffer of the guest itself.
 **Target latency:** a sound of the guest is at the monitor of the PipeWire node after 30 ms (median, quiet host), and after 45 ms while Doom runs.
 **Copies:** 1, from guest memory to the buffer of PipeWire. The HDA of the x86 machines makes 3.
-**Cards:** 6. The first answers the biggest unknown, a check in Apple's DMA driver that stops the kernel today (section 1.3).
-**What a boot showed:** with the sound nodes back in the device tree and scratch models behind them, macOS 13.5 loads all its sound drivers and
-offers "Mac mini Speakers" as its default output. The first sound that it plays ends in a kernel panic. No tone has been heard yet.
+**Cards:** 6. The first two answer the two unknowns that can stop the plan: a clock check in Apple's DMA driver, and a plug that macOS accepts.
+**Decided by the operator:** the headphones are the only output, a USB sound device is the fallback, and the latency target is the one above (section 1.5).
+**What the boots showed:** with models behind the sound nodes, macOS 13.5 loads its sound drivers. It lists no headphones yet. When the speaker was
+there too, as a probe, macOS chose it, and the first sound ended in a kernel panic. No tone has been heard yet.
 
 Card #3270 built nothing. Marks: **[M]** our own measurement for this card, **[D]** taken from a document or from code, with the place,
 **[G]** a guess that a build step must test. What was run is in [reports/card-3270.md](reports/card-3270.md).
@@ -22,7 +22,7 @@ commit `1c6e5d891462`). A path without another name below is in one of the two, 
 | | Way | Driver in the guest | Cost | Use |
 |---|---|---|---|---|
 | O1 | Emulate the sound hardware of the J274 | Apple's | 6 cards | **Recommended, and what this file designs** |
-| O2 | A USB Audio Class device on the xHCI that the machine has for its keyboard | Apple's USB audio driver, which macOS brings **[M: its kext is on the real Mac]** | About 3 cards **[G]**. One isochronous transfer for each ms, so about 1,000 more USB transfers a second on emulated CPUs, and the buffers of the USB driver on top | The fallback when step 1 of section 8 fails |
+| O2 | A USB Audio Class device on the xHCI that the machine has for its keyboard | Apple's USB audio driver, which macOS brings **[M: its kext is on the real Mac]** | About 3 cards **[G]**. One isochronous transfer for each ms, so about 1,000 more USB transfers a second on emulated CPUs, and the buffers of the USB driver on top | **The fallback, chosen by the operator**, when step B1 or B2 of section 8 fails |
 | O3 | A sound driver of our own | Ours | About 6 cards **[G]**, and one more for each macOS version. It must be signed and allowed in the guest, which changes a security setting of the machine | Only when O1 and O2 both fail, and only by a decision of the operator |
 
 ### 1.2 The parts
@@ -33,25 +33,29 @@ property on `/product/audio` that only 27.3.1 has, `supports-audio-mix` **[M]**.
 
 | Part | Public source | In the machine today |
 |---|---|---|
-| Audio DMA engine (ADMAC), `0x2_3820_0000`, 24 channels, AIC line 626 | `drivers/dma/apple-admac.c`, `proxyclient/m1n1/hw/admac.py`, `t8103.dtsi` | **New** |
+| Audio DMA engine (ADMAC), `0x2_3820_0000`, 12 pairs of channels (24), AIC line 626 | `drivers/dma/apple-admac.c`, `proxyclient/m1n1/hw/admac.py`, `t8103.dtsi` | **New** |
 | I2S clusters `0x2_3840_0000` and their switch `0x2_3830_0000`, AIC lines 619 to 624 | `sound/soc/apple/mca.c`, `hw/mca.py` | **New** |
-| Clock generator of the sample rate (NCO), `0x2_3b04_4000` | `drivers/clk/clk-apple-nco.c` | A plain register file (`hv/crates/vmlab-hv-vmm/src/apple.rs:4638`). Enough until a boot shows that the rate must be read from it |
-| Speaker amplifier TAS5770L, one, I2C bus 1 address `0x31` | `t8103-j274.dts`, `sound/soc/codecs/tas2770.c`, `experiments/speaker_amp.py` | **New**, a register file |
+| Clock generator of the sample rate (NCO), `0x2_3b04_4000` | `drivers/clk/clk-apple-nco.c` | A plain register file (`hv/crates/vmlab-hv-vmm/src/apple.rs:4807`). Enough until a boot shows that the rate must be read from it |
+| Speaker amplifier TAS5770L, one, I2C bus 1 address `0x31` | `t8103-j274.dts`, `sound/soc/codecs/tas2770.c`, `experiments/speaker_amp.py` | Not built. A scratch model of it is used in step B1 only |
 | Headphone codec CS42L83, I2C bus 2 address `0x48`, interrupt on pin 183 | `t8103-j274.dts`, `sound/soc/codecs/cs42l42.c`, `cs42l83-i2c.c`, `hv/trace_codecs.py` | **New** |
 | I2C controllers | | Yes. A chip is an `I2cTarget` (`hv/crates/vmlab-hv-devices/src/apple/i2c.rs:109`) |
 | GPIO pins with interrupts, AIC lines | | Yes (`Pinctrl::open_drain`, `Aic::irq_line`) |
 | DART of the audio DMA (`dart-sio`, stream 2) | `t8103.dtsi` | Yes. Only stream 1 is on at power-on. Stream 2 must be on too, by `set_streams_enabled_at_power_on` (`apple/dart.rs:317`) |
 | Power gates | | Yes, they answer "on" |
-| The SIO coprocessor, for sound on the display | `drivers/dma/apple-sio.c` | No, and not needed for the speaker and the headphones |
+| The SIO coprocessor, for sound on the display | `drivers/dma/apple-sio.c` | No, and not needed for the headphones |
 
 The ADMAC takes descriptors (address, length, flags) through a ring of 4 for each channel. It gives a report for each finished one, with the time of
 the end as a count of a 24 MHz counter **[D: `hw/admac.py`, `apple-admac.c`]**.
 
+**24 channels or 56.** The driver of macOS showed 56 channels in the probe boot, and the public source has 24. Both are right: there are two controllers. The node `admac-sio`
+has 12 pairs (24 channels), and `admac-aop-audio`, the engine of the always-on processor, has 16 pairs (32) **[M: the property `#dma-channels` in the trees of 13.5 and 27.3.1, and the
+channel names in the boot]**. The I2S blocks use the first. **The model has 24 channels.** The second controller gets no model: its driver attached without one, and nothing of the headphones uses it.
+
 ### 1.3 What macOS 13.5 did with scratch models behind these parts [M]
 
-- All drivers attach: 3 I2S clusters, the switch, the DMA controller, the amplifier, the codec and its headset button. `coreaudiod` stays alive.
+- All drivers attach: 3 I2S clusters, the switch, the two DMA controllers, the amplifier, the codec and its headset button. `coreaudiod` stays alive.
 - With the codec nodes and without the speaker nodes, macOS lists no output, and `afplay` ends with an error.
-- With both, it lists one: "Mac mini Speakers", 2 channels, 48,000 Hz, the default output.
+- With the speaker nodes too, it lists one: "Mac mini Speakers", 2 channels, 48,000 Hz, the default output.
 - The scratch codec said "a headphone is plugged in". The driver ran its detection and read the plug type, and still no headphone output came.
 - At the first sound, the DMA driver stops all channels, changes one control register (offset `0x10`, with no public name), and reads the counter
   of the engine 8 times. Then the kernel panics on a check that the driver's clock scale is at least 1. No descriptor was written before that. This is the panic in the
@@ -59,18 +63,29 @@ the end as a count of a 24 MHz counter **[D: `hw/admac.py`, `apple-admac.c`]**.
 - The tree of the restore image has only zeros in the clock table that the node of the DMA engine names (`/arm-io` `clock-frequencies`, its entries 77 and 78).
   With 24 MHz in both, the panic is the same. The table must be filled in any case **[G]**, but it is not the whole cause.
 
-### 1.4 Which output first
+### 1.4 The output: the headphone jack
 
 | | Output | What it needs | Place |
 |---|---|---|---|
-| O4 | Speaker | The amplifier as a register file. macOS already chooses it **[M]** | **First to play** |
-| O5 | Headphone jack | The codec with its registers, its interrupt and a plug that macOS accepts | **Second, and then the default**: true stereo, no speaker filter |
+| O4 | Headphone jack | The codec with its registers, its interrupt, and a plug that macOS accepts | **The only output.** The machine has a headphone plugged in at all times |
+| O5 | Speaker | The amplifier as a register file | Not built. Its nodes stay out of the tree. A scratch model serves step B1 as a probe |
 | O6 | Display (HDMI) | The SIO coprocessor as an RTKit model, its DMA protocol, and the sound endpoint of the display coprocessor | Not planned |
 
-The speaker comes first because it needs the fewest unknowns, not because it sounds best. The Mac mini has one speaker, and macOS shapes the sound
-for it. The filter values belong to the real speaker. The machine never gets calibration values of a real Mac: the nodes stay as the restore image has
-them. Whether macOS plays the speaker with these is tested in step 2 **[G]**. The two outputs share the DMA engine and the I2S blocks, so the second
-costs only the codec. When a plug is in, macOS moves the sound to the headphones by itself.
+The headphones give true stereo with no filter for a speaker, and they need no calibration values. The price is one more unknown. The scratch codec reported a plug, and macOS
+still listed no headphones (section 1.3), with the speaker nodes and without them. The public sources describe the detection of the codec (`cs42l42.c`, `hv/trace_codecs.py`), but not
+what Apple's driver concludes from it. Step B2 answers this, before the machine is built.
+
+**Why the speaker is still in step B1.** The clock check is reached only when macOS has an output. Today only the speaker nodes give it one. So B1 boots with the scratch amplifier and the speaker nodes of this
+card's probe. Both stay on helios and go into no commit. B1 commits the model of the DMA engine only, which the headphones use in the same way. In B1 and B2 the I2S blocks
+are the register files of the probe too, until B3 builds them. A boot of the probe ends at the first panic, so that macOS does not start again by itself.
+
+### 1.5 Decisions of the operator (card #3270, 2026-12-26)
+
+| | Question | Answer |
+|---|---|---|
+| 55 | Which output | Headphones only |
+| 56 | What comes when Apple's drivers cannot be made to play on emulated hardware | A USB sound device, which macOS drives with its own driver (O2) |
+| 57 | The latency target | 30 ms (median, quiet host), and 45 ms while Doom runs |
 
 ## 2. The path of one sample (point 2)
 
@@ -99,9 +114,9 @@ guest writes here                       the position the guest sees: L
 | Address translation | `Dart::translate` (`apple/dart.rs:538`) for each piece that is contiguous. A page is 16 KiB, 2,048 frames of 8 bytes, so a call of 256 frames has at most 2 pieces for a page border and 1 more for the wrap |
 | The wrap of the buffer, and descriptors of any length | The channel keeps the last descriptors and copies piece by piece |
 | Sample format | The DMA carries 24 bits in 32-bit words **[M, on the real Mac]**. PipeWire has this format (`S24_32_LE`), so nothing is converted. A 16-bit stream is `S16_LE` |
-| Channel layout | Headphones: 2 channels, straight. The speaker of the real MacBook has 4 channels in one frame **[M]**. That of the Mac mini is seen in step 1 **[G]**. Picking the channel is done in the same pass |
+| Channel layout | 2 channels on the headphone output of the real Mac **[M]**, so they are copied straight. Step B3 checks the layout on the machine |
 | Sample rate | The rate of the I2S block goes to PipeWire as the rate of the stream, and PipeWire converts. macOS offers 48,000 Hz **[M]** |
-| Volume | The volume of the codec (registers `0x2301`, `0x2303`) and of the amplifier is a factor in the same pass. It is not set as the volume of the PipeWire node, which belongs to the user |
+| Volume | The volume of the codec (registers `0x2301`, `0x2303`) is a factor in the same pass. It is not set as the volume of the PipeWire node, which belongs to the user |
 | A late guest | `D`, see section 3. The callback cannot see that sound is late: it would play what the buffer held 330 ms before |
 | A buffer that goes away while the callback reads | One lock for each channel, held for the translation and the copy, some microseconds. The guest's write that stops the channel takes the same lock, so after it the callback reads nothing more |
 | A page that the guest took out of the DART | Silence for that piece, and a count in the log. No error in the DART register, because a real engine would have read this address earlier, and an error there can stop the kernel |
@@ -111,7 +126,7 @@ What another copy would buy:
 - **At a stop** the last `D` frames are copied one time into a small buffer, so that the end of a short sound is not cut and macOS can free its memory at once.
   This is the one exception, and it happens only at a stop.
 - **A ring** would protect against a guest that frees or writes over sound less than `D` after its time. macOS does not do that on a real Mac with a buffer of 330 ms.
-  If step 4 shows that it clears played frames early, the ring comes back with 1 more copy and the same delay.
+  If step B5 shows that it clears played frames early, the ring comes back with 1 more copy and the same delay.
 
 **A card of its own:** HDA and virtio-snd can use the same pull and save 2 copies and the ring. Their buffers are shorter and the guest sees the position in
 another way, so this is not part of the 6 cards.
@@ -146,7 +161,7 @@ From the call of the program to the monitor of the PipeWire node, headphones, qu
 
 | | Stage | ms | Source |
 |---|---|---|---|
-| L1 | The program waits for the next buffer of macOS: 512 frames, the mean is half | 5.3 | **[G]** 512 is the usual size, step 4 reads it |
+| L1 | The program waits for the next buffer of macOS: 512 frames, the mean is half | 5.3 | **[G]** 512 is the usual size, step B5 reads it |
 | L2 | That buffer is played from its start | 10.7 | **[G]** the same |
 | L3 | Distance that the driver keeps to the position | 2.4 | **[M]** 114 frames on the real Mac |
 | L4 | `D` at its start value | 5.3 | Ours |
@@ -170,22 +185,26 @@ The report gives the least, the median and the largest of 50 clicks, with the pr
 
 ## 5. CPU cost and Doom (point 5)
 
-- **The host side** is one call each 5.3 ms, of 2 KiB, with at most 3 translations, and one timer event for each descriptor. That is under 0.1 % of one CPU **[G]**. PipeWire's
-  thread has no real-time priority, because it gave more gaps with it (card #447, comment in `audio/pipewire.rs`).
+- **The host side** is one call each 5.3 ms, of 2 KiB, with at most 3 translations, and one timer event for each descriptor. That is under 0.1 % of one CPU **[G]**. The
+  callback runs on our own thread of PipeWire's main loop, as for HDA, and that thread has no real-time priority. **Real-time priority was never tested.** Card #447 moved the callback to PipeWire's
+  data thread on a host where that thread had no such priority either, and got more silent quanta (22 against 1 in 60 s) **[D: `hv/crates/vmlab-hv-devices/src/audio/DESIGN.md`]**.
+  In this design the callback does the whole copy, so a late callback is a gap at once. Step B4 therefore measures three forms under load: our thread as it is, the data thread, and the data
+  thread with real-time priority on a host that gives it.
 - **The guest side** costs more: `coreaudiod` runs on emulated CPUs and must fill a buffer each 10.7 ms. Doom at 24.7 pictures a second kept 5.2 of the 32 CPUs of
-  helios busy (mean) **[D: `reports/card-3107.md`]**. That build had no sound, so no number says how late the sound threads of macOS run. Step 4 measures it.
+  helios busy (mean) **[D: `reports/card-3107.md`]**. That build had no sound, so no number says how late the sound threads of macOS run. Step B5 measures it.
 - **The risk is a sound thread that waits, not the load.** A mutex in the emulator or a slow translation of new code can hold one vCPU for some ms. The longest wait
   sets the smallest safe `D`.
-- **The smallest safe queue** is found and not chosen: the test of step 4 reads the same tone at 0, 2, 5, 10, 20 and 40 ms behind the position in one run and counts the breaks in
+- **The smallest safe queue** is found and not chosen: the test of step B5 reads the same tone at 0, 2, 5, 10, 20 and 40 ms behind the position in one run and counts the breaks in
   each. The scratch probe of this card has this method already. `D` starts at the smallest one without a break on a quiet host.
 - If a break stays at 42.7 ms while Doom runs, the cause is a vCPU that stands still, and a longer queue is the wrong repair. That is then a finding for a speed card.
 
 ## 6. The switch, and what stays as it is (point 6)
 
 - **`audio = true` stays the switch.** Today validation refuses it for the J274 (`src/config/hypervisor.rs:459`), and so does vmlab-hv
-  (`hv-vmm/src/apple.rs:1948`). Step 2 opens both for the `j274` board with the macOS profiles, with a new `AudioDevice` for the machine. The node keeps its name, `vmlab.<lab>.<machine>`.
-- **Without it nothing changes.** The six rows of `REMOVALS` that take the sound nodes out (`apple/macos_tree.rs`, `AUDIO_REASON`) get a condition "a machine without audio".
-  No model is made and no clock entry is filled. A test compares the filled tree without audio with the one of today, byte by byte. The Linux machine (`asahi`) stays refused.
+  (`hv-vmm/src/apple.rs:2004`). Step B3 opens both for the `j274` board with the macOS profiles, with a new `AudioDevice` for the machine. The node keeps its name, `vmlab.<lab>.<machine>`.
+- **Without it nothing changes.** The six rows of `REMOVALS` that take the sound nodes out (`apple/macos_tree.rs`, `AUDIO_REASON`) split in two. The two rows of the
+  speaker (under `/arm-io/i2c1` and `/arm-io/mca1/mca1a`) stay on every machine, with a reason of their own: the machine has no speaker. The four others (the codec's control node under `/arm-io/i2c2`, the loopback
+  under `mca0a`, the codec output under `mca3a`, the codec input under `mca3b`) get the condition "a machine without audio". No model is made and no clock entry is filled. A test compares the filled tree without audio with the one of today, byte by byte. The Linux machine (`asahi`) stays refused.
 - **The display's sound** (`DP_AUDIO_REASON`) stays out in both cases.
 - **PulseAudio backend:** the same pull, from its worker thread. It has no clock to follow, so it corrects the speed by the fill level of the server.
 - **Null backend**, for a host with neither: the clock runs without a correction, and nobody reads the sound. macOS sees no difference. The same holds when PipeWire ends while the
@@ -202,8 +221,8 @@ The report gives the least, the median and the largest of 50 clicks, with the pr
 |---|---|---|---|
 | T1 | ADMAC: a small program of ours writes tables, descriptors and a ramp into guest memory. Reports, interrupts, residue, the wrap, a stop in the middle, an unmapped page, 4 descriptors in the ring | No | `just ci::check` |
 | T2 | The reader: a ramp through a fake sink with a clock that is 200 ppm fast, and one that stands still for 100 ms. Each frame comes one time. The count of copies is pinned by a sink that hands out its own buffer and sees one write | No | `just ci::check` |
-| T3 | The codec and amplifier against the public default registers, and the plug interrupt | No | `just ci::check` |
-| T4 | The tree with `audio` and without | No, a made-up tree | `just ci::check` |
+| T3 | The codec against the public default registers, and the plug interrupt | No | `just ci::check` |
+| T4 | The tree with `audio` (the four nodes of the codec and the loopback, and no speaker) and without | No, a made-up tree | `just ci::check` |
 | T5 | A tone of 60 s from macOS, taken at the monitor and compared with its source: no break, on a quiet host and while Doom runs | Yes, on helios only | By hand, with a script in `hv/scripts` |
 | T6 | Latency of 50 clicks (section 4) | Yes, on helios only | The same script |
 | T7 | The operator listens: a system sound, a song of 2 minutes, a video for the lips, Doom with sound, the volume keys. One line for each: good, or what is wrong | Yes | The desktop of the operator |
@@ -214,24 +233,31 @@ The report gives the least, the median and the largest of 50 clicks, with the pr
 
 | | Card | Ends when | Boots | What would show that the direction is wrong |
 |---|---|---|---|---|
-| B1 | **The audio DMA engine, and the clock check.** The ADMAC model with T1. Find what the driver wants from the control register `0x10`, the counter and the clock table | macOS 13.5 plays a tone of 20 s into nothing: descriptors come, reports go, no panic. The descriptor lengths, the channels and the layout of a frame are written down | 6, each restart after a panic counted | The check still fails after 6 boots, or the driver needs a part with no public source. Then O2 |
-| B2 | **The machine with `audio = true`.** I2S blocks, switch, amplifier, clock entries, the tree condition, validation, snapshots, T4 | A lab with `audio = true` shows the speaker, and one without it is the same as before | 3 | macOS wants calibration values before it starts the speaker. Then B5 comes before B4 |
-| B3 | **The pull into PipeWire.** The reader, the speed correction, `D`, the stop, the three backends, T2 | T2 passes, and a synthetic guest plays a tone through a real PipeWire with 1 copy | 0 | The correction cannot hold `D` within 128 frames. Then a pure pull |
-| B4 | **macOS is heard.** B2 and B3 together, T5 and T6, the smallest safe `D`, Doom | 60 s without a break in both cases, latency at or under the target, T7 by the operator | 5 | Breaks at `D` = 42.7 ms, or macOS clears played frames early |
-| B5 | **Headphones.** The codec with its plug, T3 | "External Headphones" is the default, in stereo, and T5 passes there | 5 | The plug is not accepted after 5 boots. Then the speaker stays the output |
-| B6 | **27.3.1.** T5 to T7 on it, and what its drivers ask for in addition | The same numbers as 13.5 | 5 | Its drivers use the SIO coprocessor for the speaker |
+| B1 | **The audio DMA engine, and the clock check.** The model of the ADMAC with T1. Find what the driver wants from the control register `0x10`, the counter and the clock table. The output is the speaker as a scratch probe, in no commit (section 1.4) | macOS 13.5 plays a tone of 20 s into nothing: descriptors come, reports go, no panic. The descriptor lengths are written down | 6, each restart after a panic counted | The check still fails after 6 boots, or the driver needs a part with no public source. **Then O2, the USB sound device** |
+| B2 | **The plug.** The model of the codec with T3. Find which answers of the codec make macOS list the headphones | macOS 13.5, without the speaker nodes, lists the headphones as its default output, with 2 channels | 6 | The headphones are not listed after 6 boots. **Then O2, the USB sound device** |
+| B3 | **The machine with `audio = true`.** I2S blocks, switch, clock entries, the tree conditions, validation, snapshots, T4 | A lab with `audio = true` plays a tone through the headphones into the null backend, and one without it is the same as before. The layout of a frame is written down | 3 | The headphone path asks for something that the speaker of B1 did not |
+| B4 | **The pull into PipeWire.** The reader, the speed correction, `D`, the stop, the thread of the callback, the three backends, T2 | T2 passes, and a synthetic guest plays a tone through a real PipeWire with 1 copy | 0 | The correction cannot hold `D` within 128 frames. Then a pure pull |
+| B5 | **macOS is heard.** B3 and B4 together, T5 and T6, the smallest safe `D`, Doom | 60 s without a break in both cases, latency at or under the target, T7 by the operator | 5 | Breaks at `D` = 42.7 ms, or macOS clears played frames early |
+| B6 | **27.3.1.** T5 to T7 on it, and what its drivers ask for in addition | The same numbers as 13.5 | 5 | Its drivers use the SIO coprocessor for the headphones |
 
-B3 needs no result of B1 and can be built at the same time. B1 is first because everything else is lost work for O1 when its check cannot be passed.
-In B1, three ideas are tried in this order: the control register holds a divider of the counter and must not read as zero; the driver takes its scale from
+**Order.** B1 and B2 come first, because each can end O1 alone. They do not need each other and can run at the same time. If only one can start, it is B1: its register has no public description, and
+all that comes after it (descriptors, reports, the position) is unseen, while the codec has a public driver and a public trace script. B3 starts only when both have passed. B4 needs no boot and no result of B1 or B2, but it is
+of no use for O2 if both fail, so it starts after B1.
+
+**In B1**, three ideas are tried in this order: the control register holds a divider of the counter and must not read as zero; the driver takes its scale from
 another entry of the clock table; it measures the counter against the time of the kernel and wants another rate. A trace of the real Mac's accesses to these registers, names and offsets
 only, is allowed and settles it if the three ideas fail.
+
+**In B2**, the ideas are, in this order: the scratch codec raised its interrupts in a simple way, and the driver waits for the plug event of the public order (tip sense, then the end of the detection); the driver reads the registers
+for the headset button (`0x1b70` to `0x1b7c`) after the plug type, and the default values there mean "no plug"; `coreaudiod` offers the headphones only after some other node is there. A last test puts the
+speaker nodes back as a probe. If macOS lists the headphones only with them, the choice "headphones only" cannot hold as it is, and the operator gets that question before B3.
 
 ## 9. Risks
 
 | | Risk | What is done |
 |---|---|---|
 | R1 | The clock check of the DMA driver (section 1.3) | B1, first |
-| R2 | A thread of macOS is late on emulated CPUs, by more than `D` | Measured in B4. `D` grows |
-| R3 | macOS switches off a speaker without real calibration | B2 shows it. The headphones need none |
+| R2 | A thread of macOS is late on emulated CPUs, by more than `D` | Measured in B5. `D` grows |
+| R3 | macOS does not accept the plug, so it has no output at all | B2, at the start, with O2 as the way out. There is no other output to fall back to |
 | R4 | macOS measures the clock of the device and does not accept its correction | The limit gets smaller, or the correction moves into PipeWire's own rate converter (`pw_stream` rate control), at some CPU cost and no extra copy of ours |
 | R5 | The callback reads guest memory while the guest writes there | Harmless for the host. The worst case is a click |
