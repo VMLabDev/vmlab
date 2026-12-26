@@ -2587,8 +2587,7 @@ impl VmInstance {
         }
         let events = lab.events().clone();
         events.emit("vm.starting", serde_json::json!({"vm": self.cfg.name}));
-        let mut hook =
-            super::boot_clock::lab_hook(&self.cfg.name, self.cfg.clock, events.clone());
+        let mut hook = super::boot_clock::lab_hook(&self.cfg.name, self.cfg.clock, events.clone());
         let hw = &self.template().resolved;
         if super::macos_network::needed(hw.board, hw.profile.as_deref(), self.cfg.nics.len()) {
             hook = super::macos_network::after(hook, self.cfg.name.clone());
