@@ -62,15 +62,18 @@
 //! | `aDC?` | `ui32` | 4 | The description of a channel: a message that writes the channel's number and reads the number of the key that holds its value. |
 //! | `TP8d` | `ioft` | 8 | The value of channel 0, a temperature of the PMU. |
 //!
-//! Marks of these three. TR, a boot of that kernel on this model: the
+//! Marks of these three. TR, boots of that kernel on this model: the
 //! client reads `aDC#`, asks `aDC?` for channel 0, asks for the info of the
 //! key that our answer names, and then reads that key again and again.
 //! With these answers the clock service of that release starts, and the
-//! window server, which waits for it, goes on. D: that there is one
-//! channel, the types of `aDC#` and `aDC?`, and the value of `TP8d`. The guest asks for `TP8d` because our
-//! answer names it: the boot shows that the guest goes on with this name,
-//! and not that a real SMC gives it to channel 0. The type `ioft` is one of
-//! the two types of a sensor that Linux's hwmon driver knows.
+//! window server, which waits for it, goes on. TR too: the kernel needs the
+//! name `TP8d`. One boot with this name goes on (`c3408f1`), and one boot
+//! with a name of our own in its place stops (`c3408p1`): the guest asks for
+//! the info of that key, never reads it, and its clock service finds no
+//! sensor. No boot shows which channel of a real SMC has this key. D: that
+//! there is one channel, the types of `aDC#` and `aDC?`, and the value of
+//! `TP8d`. The type `ioft` is one of the two types of a sensor that Linux's
+//! hwmon driver knows.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
