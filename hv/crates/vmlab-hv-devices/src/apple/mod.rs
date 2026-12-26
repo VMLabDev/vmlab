@@ -46,6 +46,7 @@ pub mod asc;
 pub mod atcphy;
 pub mod bootfb;
 pub mod cd321x;
+pub mod cs42l83;
 pub mod dart;
 pub mod dockchannel;
 pub mod i2c;
