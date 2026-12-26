@@ -2182,15 +2182,17 @@ fn stlr64(rt: u32, rn: u32) -> u32 {
 /// The rounds of store buffering in which neither CPU saw the flag of the
 /// other: each of two CPUs writes its flag of a round with `store`, of X8 to
 /// the address in X10, and then loads the flag of the other with acquire.
+/// `store` is the instruction of the store and what comes between it and the
+/// load.
 #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
-fn blind_rounds(store: u32, jit: bool) -> usize {
+fn blind_rounds(store: &[u32], jit: bool) -> usize {
     const ROUNDS: u64 = 20_000;
     const TURNS: [u64; 2] = [RAM + 0x2000, RAM + 0x2040];
     const FLAGS: [u64; 2] = [RAM + 0x3_0000, RAM + 0x6_0000];
     const LOADED: [u64; 2] = [RAM + 0x9_0000, RAM + 0xc_0000];
     // `ADD Xd, Xn, Xm, LSL #3`.
     let index = |rd: u32, rn: u32, rm: u32| 0x8b00_0c00 | rm << 16 | rn << 5 | rd;
-    let program = vec![
+    let mut program = vec![
         asm::add(6, 6, 1), // 0 the next round
         index(10, 0, 6),   // 1
         index(11, 1, 6),   // 2
@@ -2199,13 +2201,11 @@ fn blind_rounds(store: u32, jit: bool) -> usize {
         ldr64(7, 5),       // 5 wait for the other
         cmp64(7, 6),       // 6
         b_lo(-2),          // 7
-        store,             // 8 x8 to [x10]
-        ldar64(9, 11),     // 9
-        str64(9, 12),      // 10
-        cmp64(6, 3),       // 11
-        b_cond(true, -12), // 12
-        asm::hvc(0),       // 13
     ];
+    program.extend(store); // x8 to [x10]
+    program.extend([ldar64(9, 11), str64(9, 12), cmp64(6, 3)]);
+    program.push(b_cond(true, -(program.len() as i32)));
+    program.push(asm::hvc(0));
     let memory = ram();
     let cpus = [0, 1].map(|me| {
         let other = 1 - me;
@@ -2234,7 +2234,7 @@ fn blind_rounds(store: u32, jit: bool) -> usize {
 fn an_atomic_with_release_is_seen_before_a_later_load_with_acquire() {
     for jit in [true, false, true, false] {
         let swpl = swpal64(8, 13, 10) & !(1 << 23);
-        assert_eq!(blind_rounds(swpl, jit), 0, "jit {jit}");
+        assert_eq!(blind_rounds(&[swpl], jit), 0, "jit {jit}");
     }
 }
 
@@ -2245,8 +2245,24 @@ fn an_atomic_with_release_is_seen_before_a_later_load_with_acquire() {
 #[test]
 fn a_store_with_release_is_seen_before_a_later_load_with_acquire() {
     for jit in [true, false, true, false] {
-        assert_eq!(blind_rounds(stlr64(8, 10), jit), 0, "jit {jit}");
+        assert_eq!(blind_rounds(&[stlr64(8, 10)], jit), 0, "jit {jit}");
     }
+}
+
+/// The same with a plain store and a `DSB` of the store-only kind after it
+/// (card #3410): it holds back later loads too, in each of its four forms.
+#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+#[test]
+fn a_store_before_a_store_only_dsb_is_seen_before_a_later_load() {
+    let mut blind = Vec::new();
+    for (name, crm) in [("ishst", 10), ("st", 14), ("oshst", 2), ("nshst", 6)] {
+        // `DSB #crm`.
+        let dsb = 0xd503_309f | crm << 8;
+        for jit in [true, false, true, false] {
+            blind.push((name, jit, blind_rounds(&[str64(8, 10), dsb], jit)));
+        }
+    }
+    assert!(blind.iter().all(|(.., rounds)| *rounds == 0), "{blind:?}");
 }
 
 /// Message passing: one CPU stores a number and then adds to a flag with
