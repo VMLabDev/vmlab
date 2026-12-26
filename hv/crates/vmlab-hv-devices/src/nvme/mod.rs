@@ -356,6 +356,8 @@ pub struct Nvme {
     /// The types of the M1's namespaces, by their numbers
     /// ([`m1_store::TYPE`]).
     namespace_types: Vec<(u32, u32)>,
+    /// The most entries of an I/O queue: CAP.MQES and 1.
+    max_entries: u32,
     /// Whether the vendor commands of Apple's driver complete
     /// ([`Nvme::with_apple_vendor_commands`]).
     apple_vendor: bool,
@@ -677,6 +679,7 @@ impl Nvme {
             namespaces: NAMESPACES,
             m1_store: None,
             namespace_types: Vec::new(),
+            max_entries: MAX_ENTRIES,
             apple_vendor: false,
             lba_format: 0,
             mdts: MDTS,
@@ -732,6 +735,12 @@ impl Nvme {
     /// namespace and its type ([`m1_store::TYPE`]).
     pub(crate) fn set_namespace_types(&mut self, types: Vec<(u32, u32)>) {
         self.namespace_types = types;
+    }
+
+    /// Say `mqes` in CAP.MQES, 1 to that of [`CAP`]: the most entries of
+    /// an I/O queue, counted from 0.
+    pub(crate) fn set_mqes(&mut self, mqes: u32) {
+        self.max_entries = mqes.clamp(1, MAX_ENTRIES - 1) + 1;
     }
 
     /// The same controller, which completes the vendor commands that
@@ -1409,7 +1418,8 @@ impl Nvme {
     fn register_bytes(&self) -> [u8; 0x40] {
         let mut r = [0; 0x40];
         let intms = self.cqs.lock().mask;
-        r[0..8].copy_from_slice(&CAP.to_le_bytes());
+        let cap = CAP & !0xffff | u64::from(self.max_entries - 1);
+        r[0..8].copy_from_slice(&cap.to_le_bytes());
         r[8..12].copy_from_slice(&VS.to_le_bytes());
         r[0x0c..0x10].copy_from_slice(&intms.to_le_bytes());
         r[0x10..0x14].copy_from_slice(&intms.to_le_bytes());
@@ -1695,7 +1705,7 @@ impl Nvme {
         if qid == 0 || qid > IO_QUEUES || self.cqs.lock().queues[qid].is_some() {
             return done(status::INVALID_QID);
         }
-        if !(2..=MAX_ENTRIES).contains(&size) {
+        if !(2..=self.max_entries).contains(&size) {
             return done(status::INVALID_QSIZE);
         }
         if usize::from(vector) >= VECTORS {
@@ -1727,7 +1737,7 @@ impl Nvme {
         if cqid == 0 || cqid > IO_QUEUES || self.cqs.lock().queues[cqid].is_none() {
             return done(status::INVALID_CQ);
         }
-        if !(2..=MAX_ENTRIES).contains(&size) {
+        if !(2..=self.max_entries).contains(&size) {
             return done(status::INVALID_QSIZE);
         }
         if flags & 1 == 0 || command.prp1 == 0 || !command.prp1.is_multiple_of(self.page_size()) {

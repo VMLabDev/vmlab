@@ -292,6 +292,19 @@ impl Ans {
         self
     }
 
+    /// The same ANS2 with `entries` as its CAP.MQES, where the tree says a
+    /// number (card #3260, stop G1510). The page table monitor of macOS 27
+    /// refuses a driver whose number is another than the tree's, and the
+    /// driver takes CAP.MQES as it is, without the 1 that NVMe adds (a trace:
+    /// 63 for an MQES of 63, and 256, its own most, for 2047). A queue then has
+    /// one entry more than the number, as the 257 of stop S8.
+    pub fn with_queue_entries(mut self, entries: Option<u32>) -> Self {
+        if let Some(entries) = entries {
+            self.nvme.set_mqes(entries);
+        }
+        self
+    }
+
     /// The same ANS2 with the types of its namespaces, each a number of a
     /// namespace and its type (card #3104,
     /// [`crate::nvme::m1_store::TYPE`]).
