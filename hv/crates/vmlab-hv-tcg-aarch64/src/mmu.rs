@@ -52,6 +52,9 @@ pub enum Regime {
     El20,
 }
 
+/// TCR.AS: the ASIDs have 16 bits and not eight.
+const TCR_AS: u64 = 1 << 36;
+
 /// The regimes that a CPU keeps a TLB for.
 pub const REGIMES: usize = 2;
 
@@ -311,11 +314,16 @@ impl Controls {
             granules |= 1 << 16;
         }
         let sctlr = regs[sctlr];
+        // TCR.AS is RES0 on a CPU whose ASIDs have eight bits (ASIDBits 0).
+        let mut tcr = regs[tcr];
+        if (features >> 4) & 15 == 0 {
+            tcr &= !TCR_AS;
+        }
         Self {
             enabled: sctlr & sysreg::sctlr::M != 0,
             wxn: sctlr & sysreg::sctlr::WXN != 0,
             strict_alignment: sctlr & sysreg::sctlr::A != 0,
-            tcr: regs[tcr],
+            tcr,
             ttbr: [regs[ttbr0], regs[ttbr1]],
             mair: regs[mair],
             pa_bits: state.physical_address_bits(),
@@ -362,7 +370,7 @@ impl Controls {
     pub fn asid(&self) -> u16 {
         let ttbr = self.ttbr[usize::from(self.tcr & (1 << 22) != 0)];
         let asid = (ttbr >> 48) as u16;
-        if self.tcr & (1 << 36) != 0 {
+        if self.tcr & TCR_AS != 0 {
             asid
         } else {
             asid & 0xff
@@ -1901,7 +1909,7 @@ impl Mmu {
     /// An ASID of a TLBI argument as the entries hold it: eight bits unless
     /// TCR.AS is set.
     fn asid_of(&self, asid: u16) -> u16 {
-        if self.controls.tcr & (1 << 36) != 0 {
+        if self.controls.tcr & TCR_AS != 0 {
             asid
         } else {
             asid & 0xff
@@ -2389,6 +2397,27 @@ mod tests {
         assert_eq!(needed(Kind::Read, false), PR);
         assert_eq!(needed(Kind::Write, true), UW);
         assert_eq!(needed(Kind::Execute, true), UX);
+    }
+
+    /// A CPU whose ASIDs have eight bits ignores TCR.AS (card #3408): the
+    /// Arm architecture has it RES0 there. `apple-m1` is such a CPU.
+    #[test]
+    fn tcr_as_counts_only_on_a_cpu_with_asids_of_16_bits() {
+        for (model, asid) in [
+            (&sysreg::APPLE_M1_ICESTORM, 0x12),
+            (&sysreg::APPLE_M1_FIRESTORM, 0x12),
+            (&sysreg::V8_5, 0xab12),
+        ] {
+            let mut state = State::reset_as(0, model);
+            for (regime, tcr, ttbr) in [
+                (Regime::El10, "TCR_EL1", "TTBR0_EL1"),
+                (Regime::El20, "TCR_EL2", "TTBR0_EL2"),
+            ] {
+                state.system.regs[sysreg::index(tcr)] = TCR_AS;
+                state.system.regs[sysreg::index(ttbr)] = 0xab12 << 48;
+                assert_eq!(Controls::of(&state, regime).asid(), asid, "{}", model.name);
+            }
+        }
     }
 
     #[test]

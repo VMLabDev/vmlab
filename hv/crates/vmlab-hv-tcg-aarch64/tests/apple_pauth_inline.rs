@@ -215,15 +215,20 @@ fn the_copies_follow_the_keys_the_enables_and_the_level() {
 }
 
 /// Phase macos-m1, card #2836 (S27): with `State::pac_el0_enables` the
-/// bits EnIA, EnDA and EnDB of SCTLR enable their keys at EL0 alone. Above
-/// EL0 the three keys are on with the bits clear, and EnIB still decides
-/// key IB at every level.
+/// bits EnIA, EnIB, EnDA and EnDB of SCTLR enable their keys at EL0 alone.
+/// Above EL0 the four keys are on with the bits clear. EnIB is one of them
+/// since card #3408 (G1861).
 #[test]
-fn the_enables_of_el0_alone_leave_the_keys_ia_da_and_db_on_above_el0() {
+fn the_enables_of_el0_alone_leave_the_four_keys_on_above_el0() {
     const POINTER: u64 = 0x0000_7000_1234_5678;
     const MODIFIER: u64 = 0x77;
     let mut state = State::reset_as(0, &APPLE_M1_ICESTORM);
-    for name in ["APIAKeyLo_EL1", "APDAKeyHi_EL1", "APDBKeyLo_EL1"] {
+    for name in [
+        "APIAKeyLo_EL1",
+        "APIBKeyLo_EL1",
+        "APDAKeyHi_EL1",
+        "APDBKeyLo_EL1",
+    ] {
         state.system.regs[sysreg::index(name)] = 0x1111;
     }
     state.system.regs[reg::SCTLR_EL1] &= !ENABLES;
@@ -245,16 +250,15 @@ fn the_enables_of_el0_alone_leave_the_keys_ia_da_and_db_on_above_el0() {
         assert!(!signs(&state, key), "{key:?}");
     }
     assert_eq!(copy(&state, slot::PAC_IA_FIELD), 0);
-    // With it the three keys are on at EL1, and IB is not.
+    // With it the four keys are on at EL1.
     state.pac_el0_enables = true;
     state.refresh_pac();
-    assert_eq!(pauth::enables(&state), 1 << 31 | 1 << 27 | 1 << 13);
-    for key in [Key::Ia, Key::Da, Key::Db] {
+    assert_eq!(pauth::enables(&state), ENABLES);
+    for key in [Key::Ia, Key::Ib, Key::Da, Key::Db] {
         assert!(signs(&state, key), "{key:?}");
     }
-    assert!(!signs(&state, Key::Ib));
     assert_eq!(copy(&state, slot::PAC_IA_FIELD), 0xffff_0000_0000_0000);
-    assert_eq!(copy(&state, slot::PAC_IB_FIELD), 0);
+    assert_eq!(copy(&state, slot::PAC_IB_FIELD), 0xffff_0000_0000_0000);
     // A pointer with a code is stripped while a key is on.
     let (signed, _) = pauth::run(&state, Operation::Add, Key::Da, POINTER, MODIFIER);
     assert_eq!(
@@ -275,11 +279,10 @@ fn the_enables_of_el0_alone_leave_the_keys_ia_da_and_db_on_above_el0() {
     el0.refresh();
     assert!(signs(&el0, Key::Da));
     assert!(!signs(&el0, Key::Ia));
-    // EnIB enables key IB at both levels.
-    state.system.regs[reg::SCTLR_EL1] |= 1 << 30;
-    state.refresh();
-    assert!(signs(&state, Key::Ib));
-    assert_eq!(copy(&state, slot::PAC_IB_FIELD), 0xffff_0000_0000_0000);
+    assert!(!signs(&el0, Key::Ib));
+    el0.system.regs[reg::SCTLR_EL1] |= 1 << 30;
+    el0.refresh();
+    assert!(signs(&el0, Key::Ib));
 }
 
 #[test]

@@ -1393,9 +1393,11 @@ pub static V8_5_PAUTH: CpuModel = CpuModel {
 /// `helpers::pauth::folded_multiply`, and a guest cannot tell, since it
 /// makes and checks its codes on the same CPU (C4). Not QARMA5: in software
 /// it doubled the boot of a Fedora kernel, which signs nearly every return
-/// address (card Z22, F3). No open text lists the ID register
-/// values of an M1 (C2), so each field that the line does not show is
-/// ours: 40 bits of physical address and 16 bits of ASID, the debug
+/// address (card Z22, F3). An ASID has 8 bits (card #3408): Linux on a Mac
+/// mini M1 prints an ASID allocator of 256 entries, and OpenBSD does not
+/// print `ASID16` on an M1. No open text lists the ID register
+/// values of an M1 (C2), so each other field that the line does not show is
+/// ours: 40 bits of physical address, the debug
 /// counts and the cache type of the table. `AIDR_EL1` (W1, "System
 /// Registers") has AMX (bit 4, card #2974) and GXF (bit 16, m1n1's
 /// `AIDR_EL1_GXF`, card Z18): no `MUL53`, no page compression, no state
@@ -1411,7 +1413,7 @@ const APPLE_M1_RESETS: [(&str, u64); 8] = [
     ("ID_AA64ISAR1_EL1", 0x0111_1021_1102),
     ("ID_AA64MMFR1_EL1", 0x0021_1100),
     ("ID_AA64MMFR2_EL1", 0x1000_0011_0000_0010),
-    ("ID_AA64MMFR0_EL1", 0x0f10_0022),
+    ("ID_AA64MMFR0_EL1", 0x0f10_0002),
     ("AIDR_EL1", crate::gxf::AIDR_GXF | crate::amx::AIDR_AMX),
 ];
 
