@@ -1166,16 +1166,25 @@ impl VulkanRenderer {
                     &tile,
                     &mut self.shaders,
                 )?;
-                let bg = background::background(
-                    users,
-                    job.vm_slot,
-                    &fragment,
-                    &targets,
-                    &tile,
-                    &mut self.shaders,
-                )?;
+                // G1978 (card #3444), mark TR: a word of 0, with none of the
+                // flags of a program's address, names no program. The guest
+                // asks for no start of the tile, and here it is what guest
+                // memory has.
+                let bg = if fragment.bg_usc == 0 {
+                    None
+                } else {
+                    Some(background::background(
+                        users,
+                        job.vm_slot,
+                        &fragment,
+                        &targets,
+                        &tile,
+                        &mut self.shaders,
+                    )?)
+                };
                 // G460: the tile of these holds the encoded colour.
-                for t in targets.iter_mut().filter(|t| bg.srgb.contains(&t.index)) {
+                let srgb = bg.as_ref().map_or(&[][..], |bg| &bg.srgb);
+                for t in targets.iter_mut().filter(|t| srgb.contains(&t.index)) {
                     t.format = t
                         .format
                         .with_srgb()
@@ -1188,7 +1197,7 @@ impl VulkanRenderer {
                             )
                         })?;
                 }
-                Some(bg)
+                bg
             }
             _ => None,
         };

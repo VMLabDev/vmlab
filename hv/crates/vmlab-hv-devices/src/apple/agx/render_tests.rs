@@ -1317,6 +1317,22 @@ fn a_clear_of_mesas_background_program_arrives_in_guest_ram_in_both_layouts() {
     }
 }
 
+/// G1978 (card #3444), mark TR: a job whose word of the background program is 0
+/// has none. It runs, and with no draw its target keeps what memory had.
+#[test]
+fn a_job_with_no_background_program_starts_from_guest_memory() {
+    let scene = guest_scene(PBE0, "r8g8b8a8_unorm", "clear");
+    let params = fuzzing::RUN_FRAGMENT + layout::fragment::JOB_PARAMS1;
+    scene.kwrite32(params + layout::fragment::BG_USC, 0);
+    let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+    if open(&mut renderer).is_none() {
+        return;
+    }
+    let notes = run_job(&scene, &mut renderer);
+    assert!(notes.is_empty(), "{notes:?}");
+    check_targets_of(&scene, &[0], |_, _, _| [0xee; 4]);
+}
+
 /// The halves that the raw clear of [`half_float_target`] writes.
 const HALVES: [u16; 4] = [0x3c00, 0xc000, 0x3555, 0x7bff];
 
