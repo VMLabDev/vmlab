@@ -36,6 +36,7 @@ ci_test hv-gate binary: fixture-second / jit-second
         with tempfile.TemporaryDirectory() as root, \
                 patch.dict(os.environ, VMLAB_TARGET_ROOT=root), \
                 patch("sys.argv", ["ci_test.py", "hv-gate", "--workspace", "--", "--show-output"]), \
+                patch.object(ci_test, "build_hv_binaries", return_value={}), \
                 patch("subprocess.check_output", return_value="host: x86_64-unknown-linux-gnu\n"), \
                 patch("subprocess.Popen") as popen, \
                 contextlib.redirect_stdout(io.StringIO()) as console:
@@ -188,7 +189,7 @@ ci_test hv-gate binary: fixture-second / jit-second
                         self.assertIn(str(root / omitted), str(error.exception).splitlines())
 
     @patch.object(ci_test, "check_hv_revision_inputs")
-    def test_fast_partition_runs_doctests_and_slow_skips_them(self, check_inputs):
+    def test_workspace_shared_builds_and_doctests_by_name_and_partition(self, check_inputs):
         runner_key = "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER"
 
         def build(command, text):
@@ -202,15 +203,22 @@ ci_test hv-gate binary: fixture-second / jit-second
 
         def run(command, **kwargs):
             env = kwargs.get("env", {})
-            if partition == "fast" and "--doc" not in command:
+            if prebuild and "--doc" not in command:
                 self.assertEqual(Path(env["VMLAB_HV_BIN"]).read_text(), "plain")
                 self.assertEqual(Path(env["VMLAB_HV_TESTING_BIN"]).read_text(), "testing")
             return popen.return_value
 
-        for partition in ("fast", "slow"):
-            with self.subTest(partition=partition), tempfile.TemporaryDirectory() as root, \
+        for name, partition, prebuild in (
+            ("hv", "fast", True),
+            ("hv", "slow", False),
+            ("hv-gate", "all", True),
+            ("main", "all", False),
+        ):
+            check_inputs.reset_mock()
+            options = [] if partition == "all" else ["--hv-partition", partition]
+            with self.subTest(name=name, partition=partition), tempfile.TemporaryDirectory() as root, \
                     patch.dict(os.environ, VMLAB_TARGET_ROOT=root), \
-                    patch("sys.argv", ["ci_test.py", "hv", "--hv-partition", partition,
+                    patch("sys.argv", ["ci_test.py", name, *options,
                                        "--workspace", "--exclude", "vmlab"]), \
                     patch("subprocess.check_output", side_effect=build) as commands, \
                     patch("subprocess.Popen", side_effect=run) as popen, \
@@ -219,11 +227,11 @@ ci_test hv-gate binary: fixture-second / jit-second
                 process.stdout = []
                 process.wait.return_value = 0
                 self.assertEqual(ci_test.main(), 0)
-                self.assertEqual(commands.call_count, 3 if partition == "fast" else 1)
+                self.assertEqual(commands.call_count, 3 if prebuild else 1)
+                self.assertEqual(check_inputs.call_count, 1 if prebuild else 0)
                 runner = popen.call_args_list[0].kwargs["env"][runner_key]
                 self.assertEqual(shlex.split(runner)[-2:], ["--run", partition])
-                if partition == "fast":
-                    check_inputs.assert_called_once()
+                if partition != "slow":
                     self.assertEqual(popen.call_count, 2)
                     self.assertEqual(popen.call_args.args[0], [
                         "cargo", "test", "--no-fail-fast", "--workspace", "--exclude", "vmlab", "--doc"])
