@@ -11,6 +11,11 @@
 //! low-pass filter that hides the steps in which packets and callbacks move
 //! the fill. After a step of 100 millionths between the clocks the fill
 //! moves by about 10 frames, and it is back within half a minute.
+//!
+//! The aim of the fill is as short as a quiet host allows, and it grows
+//! when the source comes late (card #3523). Recorded packets of macOS from
+//! 4,891 s at all loads had fewer breaks so than with a fixed aim that is
+//! 1 ms longer.
 
 /// How fast the loop answers, in radians per second.
 const BANDWIDTH: f64 = 0.2;
@@ -19,6 +24,17 @@ const SMOOTHING: f64 = 0.5;
 /// The most that the rate is changed: 2,000 millionths, 3.5 cents. Clocks of
 /// sound cards differ by some hundred.
 pub(crate) const MAX_SPEED: f64 = 0.002;
+/// A callback that leaves less than this, in seconds, says that the source
+/// is late. The aim is then longer by `STEP`, and by `MOST` in all.
+const NEAR: f64 = 0.0015;
+const STEP: f64 = 0.002;
+const MOST: f64 = 0.011;
+/// Callbacks within this time see the same late source.
+const SAME: f64 = 0.02;
+/// The aim shrinks after so many seconds in which the source was not late,
+/// by 0.25 ms in a second.
+const CALM: f64 = 30.0;
+const SHRINK: f64 = 0.000_25;
 /// A sound shorter than the reserve starts at the callback after this many.
 const WAITS: u8 = 2;
 
@@ -39,12 +55,45 @@ pub(crate) struct Follow {
     /// The difference of the two clocks, as far as it is known.
     drift: f64,
     speed: f64,
+    /// What the aim has grown by, in seconds, and how long the source has
+    /// not been late.
+    grown: f64,
+    calm: f64,
 }
 
 impl Follow {
     /// One callback that asks for `requested` frames while `queued` wait. It
-    /// leaves `reserve` frames in the queue when the clocks agree.
+    /// leaves `reserve` frames in the queue, and what the aim has grown by,
+    /// when the clocks agree.
     pub fn take(&mut self, queued: usize, requested: usize, reserve: usize, rate: u32) -> Take {
+        let played = self.playing;
+        let take = self.pull(queued, requested, reserve + self.grown(rate), rate);
+        if played {
+            let left = (queued - take.frames) as f64 / f64::from(rate);
+            self.watch(left, requested as f64 / f64::from(rate));
+        }
+        take
+    }
+
+    /// The frames that the aim has grown by.
+    pub fn grown(&self, rate: u32) -> usize {
+        (self.grown * f64::from(rate)).round() as usize
+    }
+
+    /// A callback left `left` seconds of sound. The next comes in `seconds`.
+    fn watch(&mut self, left: f64, seconds: f64) {
+        if left < NEAR {
+            if self.calm > SAME {
+                self.grown = (self.grown + STEP).min(MOST);
+            }
+            self.calm = 0.0;
+        } else if self.calm > CALM {
+            self.grown = (self.grown - SHRINK * seconds).max(0.0);
+        }
+        self.calm += seconds;
+    }
+
+    fn pull(&mut self, queued: usize, requested: usize, reserve: usize, rate: u32) -> Take {
         if !self.playing && queued != 0 {
             if queued > reserve {
                 // Begin inside the callback, so that the reserve is exact
@@ -138,6 +187,36 @@ mod tests {
         assert_eq!(follow.take(96, 256, 240, RATE), end);
         assert_eq!(follow.take(0, 256, 240, RATE), nothing);
         assert_eq!(follow.speed(), 0.0);
+    }
+
+    /// Callbacks of 256 frames, each with `left` frames more than it takes.
+    fn callbacks(follow: &mut Follow, seconds: f64, left: usize) {
+        for _ in 0..(seconds * 48_000.0 / 256.0) as usize {
+            follow.take(256 + left, 256, 192, RATE);
+        }
+    }
+
+    #[test]
+    fn the_aim_grows_while_the_source_is_late_and_shrinks_slowly_after_it() {
+        let mut follow = Follow::default();
+        callbacks(&mut follow, 60.0, 192);
+        assert_eq!(follow.grown(RATE), 0, "a source in time");
+        // One late packet is seen by one callback or by several.
+        callbacks(&mut follow, 0.02, 70);
+        assert_eq!(follow.grown(RATE), 96);
+        callbacks(&mut follow, 29.0, 240);
+        assert_eq!(follow.grown(RATE), 96, "no change for 30 s");
+        callbacks(&mut follow, 5.0, 240);
+        let less = follow.grown(RATE);
+        assert!((44..=52).contains(&less), "{less}");
+        callbacks(&mut follow, 5.0, 240);
+        assert_eq!(follow.grown(RATE), 0);
+        for _ in 0..20 {
+            callbacks(&mut follow, 1.0, 192);
+            follow.take(100, 256, 192, RATE);
+            callbacks(&mut follow, 0.1, 192);
+        }
+        assert_eq!(follow.grown(RATE), 528, "11 ms at most");
     }
 
     #[test]

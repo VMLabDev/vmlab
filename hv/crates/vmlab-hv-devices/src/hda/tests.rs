@@ -696,6 +696,13 @@ impl HostAudio for LimitHost {
     fn open_playback(&self, _: AudioFormat) -> Result<Box<dyn PlaybackSink>, DeviceError> {
         Ok(Box::new(LimitSink(GraphSink(self.0.clone()), self.1)))
     }
+    fn open_following(
+        &self,
+        _: AudioFormat,
+        _: usize,
+    ) -> Result<Box<dyn PlaybackSink>, DeviceError> {
+        panic!("the HDA has no clock of its own: it goes by the queue (card #3489)")
+    }
     fn open_capture(&self, _: AudioFormat) -> Result<Box<dyn CaptureSource>, DeviceError> {
         Err(DeviceError::Other("no capture".into()))
     }
@@ -712,9 +719,6 @@ impl PlaybackSink for LimitSink {
     }
     fn queue_limit_bytes(&self) -> Option<usize> {
         self.1
-    }
-    fn follow_source(&mut self, _: usize) {
-        panic!("the HDA has no clock of its own: it goes by the queue (card #3489)")
     }
 }
 

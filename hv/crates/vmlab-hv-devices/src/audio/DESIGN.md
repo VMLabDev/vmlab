@@ -27,9 +27,14 @@ the first PCM arrives, so a short one-shot sound still drains. Priming supplies
 silence without consuming or discarding PCM and appears as `priming=true` in
 pull diagnostics. Playback never primes again after starting.
 
-PipeWire process callbacks run on the owning mainloop thread. `RT_PROCESS` is
-deliberately absent: the local listener's Rust state and all stream access stay
-on one thread. The loop waits up to 5 ms for events, but wakes immediately when
+PipeWire process callbacks run on the owning mainloop thread, except those of a
+stream that follows its source (`HostAudio::open_following`, the USB sound
+device). That stream has `RT_PROCESS`: its callback runs on PipeWire's data
+loop, inside the cycle that plays the buffer. Its state belongs to that callback
+alone, what the mainloop thread shares with it is atomic, and the stream is
+disconnected before that state is dropped. Every other stream has no
+`RT_PROCESS`: the local listener's Rust state and all stream access stay on one
+thread, and PipeWire plays each buffer one cycle later. The loop waits up to 5 ms for events, but wakes immediately when
 an event arrives. This does not guarantee real-time scheduling or the 20 ms
 guest-to-speaker target. Measuring that target requires the A4 guest loopback
 harness and a tuned host.
