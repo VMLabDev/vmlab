@@ -129,6 +129,11 @@ impl Operand {
         Operand::new(Kind::Reg, u64::from(half)).size(32)
     }
 
+    /// The integer `value`.
+    pub(crate) fn immediate(value: u32) -> Operand {
+        Operand::new(Kind::Imm, u64::from(value)).size(32)
+    }
+
     fn size(mut self, size: u8) -> Operand {
         self.size = size;
         self

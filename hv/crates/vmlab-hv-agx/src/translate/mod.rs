@@ -83,12 +83,12 @@ pub use bindless::{
     memory_image_loads,
 };
 pub use computed::{
-    BELOW_ZERO_KEY, COMPUTED_LOAD_SLOT, COMPUTED_PBE_SLOT, COMPUTED_PUSH_BYTES, Computed,
-    EMPTY_KEY, MAX_COMPUTED_LOADS, MAX_COMPUTED_PBES, MAX_TABLE_IMAGES, PROBE_BYTES, PROBE_LOST,
-    PROBE_MISSES, PROBE_SLOTS, PROBE_SLOTS_AT, PROBE_TRIES, PUSH_KERNEL_LOOKUP, PUSH_KERNEL_PROBE,
-    PUSH_LOOKUP, PUSH_PROBE, SAMPLER_KEY, SAMPLER_TABLE_BINDING, TABLE_BINDING, TableTag, Tag,
-    below_zero, key_address, key_below_zero, key_is_pbe, key_tag, probe_slot, table_entries,
-    tag_is_vertex, tag_place,
+    BELOW_ZERO_KEY, CALL_KEY, CALL_MISSED, COMPUTED_LOAD_SLOT, COMPUTED_PBE_SLOT,
+    COMPUTED_PUSH_BYTES, Computed, EMPTY_KEY, MAX_COMPUTED_LOADS, MAX_COMPUTED_PBES,
+    MAX_TABLE_IMAGES, PROBE_BYTES, PROBE_LOST, PROBE_MISSES, PROBE_SLOTS, PROBE_SLOTS_AT,
+    PROBE_TRIES, PUSH_KERNEL_LOOKUP, PUSH_KERNEL_PROBE, PUSH_LOOKUP, PUSH_PROBE, SAMPLER_KEY,
+    SAMPLER_TABLE_BINDING, TABLE_BINDING, TableTag, Tag, below_zero, key_address, key_below_zero,
+    key_is_pbe, key_tag, probe_slot, table_entries, tag_is_vertex, tag_place,
 };
 pub use flow::MEMORY_STEPS;
 pub use frag::{
@@ -96,9 +96,10 @@ pub use frag::{
 };
 pub use kernel::{
     DRAW_STATUS_BYTES, DRAW_STATUS_CARRY, DRAW_STATUS_COUNT, DRAW_STATUS_LIMIT, DRAW_STATUS_MOST,
-    DRAW_STATUS_POINT, DRAW_STATUS_POINT_LIMIT, KERNEL_PUSH_BYTES, PUSH_BUDGET, PUSH_DRAW_BUDGET,
-    PUSH_DRAW_STATUS, PUSH_GLOBAL, PUSH_GROUP_BASE, PUSH_RESUME, PUSH_SAVE, PUSH_STATUS,
-    RECORD_HEADER_WORDS, RENDER_CHUNK_SHIFT, SAVED, STATUS_SAVED, STEPS_PUSH_BYTES,
+    DRAW_STATUS_POINT, DRAW_STATUS_POINT_LIMIT, KERNEL_PUSH_BYTES, OVERRUN, PUSH_BUDGET,
+    PUSH_DRAW_BUDGET, PUSH_DRAW_STATUS, PUSH_GLOBAL, PUSH_GROUP_BASE, PUSH_RESUME, PUSH_SAVE,
+    PUSH_STATUS, RECORD_HEADER_WORDS, RENDER_CHUNK_SHIFT, SAVED, STATUS_SAVED, STEPS_PUSH_BYTES,
+    UNCALLED,
 };
 pub use lines::{LineParts, LineStage, MAX_LINE_VIEWS, wide_lines};
 pub use memory::DEVICE_SEQUENCE;
@@ -126,6 +127,7 @@ pub use written::{
 
 use std::collections::{HashMap, HashSet};
 
+use crate::calls;
 use crate::isa::{Instr, Kind, Op, Operand, enum_name};
 use crate::program::Program;
 use crate::spirv::{Id, Module, Type, num, op, u16_type, u32_type};
@@ -1840,6 +1842,16 @@ impl<'a> Tx<'a> {
             Op::LdColorMasks => self.ld_color_masks(ins).map_err(|w| bad(&w))?,
             Op::SampleMask => self.sample_mask(ins).map_err(|w| bad(&w))?,
             Op::ZsEmit => self.zs_emit(ins).map_err(|w| bad(&w))?,
+            // Card #3483: what is left of a call through a register.
+            Op::CallReg if ins.modifier(calls::MARK).is_some() => {
+                if self.stage != Stage::Kernel {
+                    return Err(bad(
+                        "a call through a register outside a kernel, whose functions no probe finds",
+                    ));
+                }
+                let mark = ins.modifier(calls::MARK).unwrap_or(calls::MARK_NONE);
+                self.call_mark(ins, mark).map_err(|w| bad(&w))?;
+            }
             Op::JmpIncomplete | Op::Ret | Op::CallReg | Op::Call => {
                 return Err(bad(
                     "calls and returns are outside the form of slice 2 (GX6)",

@@ -8,7 +8,10 @@ use super::*;
 use crate::exec::{self, DeviceMemory, Grid};
 use crate::isa::decode_one;
 use crate::program::{Program, ProgramError, RunDecoder, decode_run};
-use crate::translate::{Bindings, PAGE, Stage, TABLE_SECOND, TABLE_TOP, translate};
+use crate::translate::{
+    Bindings, CALL_KEY, CALL_MISSED, Computed, PAGE, PROBE_BYTES, PROBE_SLOTS_AT,
+    PUSH_KERNEL_PROBE, PUSH_STATUS, Stage, TABLE_SECOND, TABLE_TOP, UNCALLED, translate,
+};
 
 /// Where the code is, and the page that the kernels write.
 const BASE: u32 = 0x4000;
@@ -16,6 +19,8 @@ const OUT: u64 = 0x10_0000_0000;
 const TABLE: u64 = 0x1000_0000;
 const ZERO: u64 = 0x2000_0000;
 const DEVICE: u64 = 0x4000_0000;
+const STATUS: u64 = 0x5000_0000;
+const PROBE: u64 = 0x6000_0000;
 const UNWRITTEN: u32 = 0xdead_beef;
 const THREADS: u32 = 16;
 
@@ -59,6 +64,11 @@ fn jump_by(op: u8, by: i32) -> Vec<u8> {
 
 fn ret(r: u8) -> Vec<u8> {
     vec![0x14, 2 * r]
+}
+
+/// `call r<r>`, then the `jmp_incomplete` back to it.
+fn call_register(r: u8) -> Vec<u8> {
+    vec![0x04, 2 * r, 0, 0, 0xfe, 0]
 }
 
 /// `stack_load` or `stack_store` of the 32-bit register `r` at byte `at`
@@ -156,7 +166,14 @@ impl Text {
     }
 
     fn place(&self) -> Result<Vec<Instr>, CallError> {
-        place(self.main(), self.labels["main"], &self.functions())
+        place(self.main(), self.labels["main"], &self.functions(), &[])
+    }
+
+    /// The main part, whose calls through a register reach the functions
+    /// `chosen`, by their labels.
+    fn choose(&self, chosen: &[&str]) -> Result<Vec<Instr>, CallError> {
+        let chosen: Vec<u32> = chosen.iter().map(|n| self.labels[n]).collect();
+        place(self.main(), self.labels["main"], &self.functions(), &chosen)
     }
 }
 
@@ -192,6 +209,14 @@ impl DeviceMemory for Memory {
 
 /// The first words of `OUT` after 16 threads in groups of 8 ran `main`.
 fn run(main: Vec<Instr>) -> Vec<u32> {
+    let (out, status, _) = launch(main, Computed::Refused);
+    assert_eq!(status, 0);
+    out
+}
+
+/// What 16 threads in groups of 8 leave that run `main`: the first words of
+/// `OUT`, the status word, and the sorted keys of the probe's set.
+fn launch(main: Vec<Instr>, computed: Computed) -> (Vec<u32>, u32, Vec<u64>) {
     let program = Program {
         preamble: None,
         main,
@@ -199,25 +224,39 @@ fn run(main: Vec<Instr>) -> Vec<u32> {
     let local = [8, 1, 1];
     let bindings = Bindings {
         local_size: local,
+        computed,
         ..Bindings::default()
     };
     let t = translate(&program, Stage::Kernel, &bindings).unwrap();
     let mut memory = Memory((0..PAGE / 4).map(|i| (DEVICE + 4 * i, UNWRITTEN)).collect());
+    memory.0.insert(STATUS, 0);
+    memory
+        .0
+        .extend((0..PROBE_BYTES / 4).map(|i| (PROBE + 4 * i, 0)));
     let mut push = vec![TABLE as u32, 0, ZERO as u32, 0];
     for g in [THREADS, 1, 1] {
         push.extend([g, 0]);
     }
     push.extend([u32::MAX, u32::MAX]);
     push.resize(t.interface.push_bytes as usize / 4, 0);
+    push.resize(push.len().max(PUSH_KERNEL_PROBE as usize / 4 + 2), 0);
+    push[PUSH_STATUS as usize / 4] = STATUS as u32;
+    push[PUSH_KERNEL_PROBE as usize / 4] = PROBE as u32;
     let grid = Grid {
         groups: [THREADS / local[0], 1, 1],
         local,
         limit: None,
     };
     exec::dispatch(&t.spirv, &grid, &[], &push, &mut memory).unwrap();
-    (0..u64::from(THREADS) + 1)
-        .map(|i| memory.0[&(DEVICE + 4 * i)])
-        .collect()
+    let out = (0..u64::from(THREADS) + 1).map(|i| memory.0[&(DEVICE + 4 * i)]);
+    let word = |a: u64| u64::from(memory.0[&a]);
+    let mut keys: Vec<u64> = (PROBE_SLOTS_AT..PROBE_BYTES)
+        .step_by(8)
+        .map(|at| word(PROBE + at) | word(PROBE + at + 4) << 32)
+        .filter(|k| *k != 0)
+        .collect();
+    keys.sort_unstable();
+    (out.collect(), memory.0[&STATUS], keys)
 }
 
 /// The start of a main part: the stack, the thread in `r10` and in `r4`, and
@@ -338,14 +377,14 @@ fn the_program_does_not_depend_on_its_address() {
         .into_iter()
         .map(|(at, code)| (at + 0x100, code))
         .collect();
-    let there = place(text.main(), text.labels["main"] + 0x100, &moved);
+    let there = place(text.main(), text.labels["main"] + 0x100, &moved, &[]);
     assert_eq!(there.unwrap(), text.place().unwrap());
 }
 
 #[test]
 fn code_without_a_call_is_not_changed() {
     let main = assemble(vec![("main", vec![start(16), end()])]).main();
-    let placed = place(main.clone(), BASE, &Functions::new()).unwrap();
+    let placed = place(main.clone(), BASE, &Functions::new(), &[]).unwrap();
     assert_eq!(placed, main);
 }
 
@@ -455,7 +494,7 @@ fn a_call_or_a_jump_to_no_code_of_the_program_is_refused_by_name() {
     assert!(e.contains("outside the code of the guest"), "{e}");
     let near = decode_run(&[jump_by(0x10, 0x40), STOP.to_vec()].concat(), "main").unwrap();
     assert_eq!(targets(&near, BASE), Ok(vec![BASE + 0x40]));
-    let e = place(near, BASE, &Functions::new())
+    let e = place(near, BASE, &Functions::new(), &[])
         .unwrap_err()
         .to_string();
     assert!(e.contains("no function was read"), "{e}");
@@ -476,4 +515,125 @@ fn a_function_without_a_return_is_refused_by_name() {
         RunDecoder::function().decode(&mov(4, 4), "function"),
         Err(ProgramError::NoStop { part: "function" })
     );
+}
+
+/// `double(x) = 2x` and `more(x) = x + 7`, and a main part of two steps: the
+/// first calls `more` in every thread, and the second `double` in thread 0 and
+/// `more` in the others. Each function changes the register of the call.
+fn steps() -> Text {
+    let double = [add(4, 4, 4), ldimm(12, 0), ret(1)].concat();
+    let more = [ldimm(5, 7), add(4, 4, 5), ldimm(12, 0), ret(1)].concat();
+    let (first, second) = (BASE, BASE + double.len() as u32);
+    let calls = [
+        ldimm(12, second),
+        call_register(12),
+        ldimm(12, second),
+        if_zero(10),
+        ldimm(12, first),
+        POP1.to_vec(),
+        call_register(12),
+    ];
+    let text = assemble(vec![
+        ("double", vec![Code(double)]),
+        ("more", vec![Code(more)]),
+        ("main", vec![start(16), Code(calls.concat()), end()]),
+    ]);
+    assert_eq!(
+        (text.labels["double"], text.labels["more"]),
+        (first, second)
+    );
+    text
+}
+
+#[test]
+fn a_call_through_a_register_reaches_the_function_that_each_thread_names() {
+    let text = steps();
+    let line = |b: &[u8]| decode_one(b, 0).unwrap();
+    assert_eq!(line(&call_register(12)).op, Op::CallReg);
+    assert_eq!(line(&call_register(12)[2..]).op, Op::JmpIncomplete);
+    let want = |i: u32| if i == 0 { 14 } else { i + 14 };
+    for chosen in [["double", "more"], ["more", "double"]] {
+        let got = run(text.choose(&chosen).unwrap());
+        for i in 0..THREADS {
+            assert_eq!(got[i as usize], want(i), "thread {i}");
+        }
+    }
+}
+
+/// A thread that calls a function which the program does not have ends
+/// there, and says so. The other threads end as they would.
+#[test]
+fn a_thread_that_calls_an_unknown_function_ends_and_sets_the_status() {
+    let text = steps();
+    let (got, status, keys) = launch(text.choose(&["more"]).unwrap(), Computed::Refused);
+    assert_eq!((status, keys), (UNCALLED, vec![]));
+    assert_eq!(got[0], UNWRITTEN);
+    for i in 1..THREADS {
+        assert_eq!(got[i as usize], i + 14, "thread {i}");
+    }
+    let (got, status, _) = launch(text.choose(&[]).unwrap(), Computed::Refused);
+    assert_eq!(status, UNCALLED);
+    assert!(got.iter().all(|w| *w == UNWRITTEN));
+}
+
+/// The probe names each address that a thread calls, those of no function
+/// of the program with a mark, and writes nothing else.
+#[test]
+fn the_probe_names_the_functions_that_the_threads_call() {
+    let text = steps();
+    let key = |name: &str| CALL_KEY | u64::from(text.labels[name]);
+    let probe = |chosen: &[&str]| launch(text.choose(chosen).unwrap(), Computed::Probe);
+    let (got, status, keys) = probe(&[]);
+    assert_eq!(status, 0);
+    assert!(got.iter().all(|w| *w == UNWRITTEN));
+    let missed = |name: &str| key(name) | CALL_MISSED;
+    assert_eq!(keys, [key("more"), missed("more")]);
+    let (.., keys) = probe(&["more"]);
+    assert_eq!(keys, [key("double"), key("more"), missed("double")]);
+    let (.., keys) = probe(&["double", "more"]);
+    assert_eq!(keys, [key("double"), key("more")]);
+}
+
+/// What a call through a register may not do: end elsewhere than right
+/// before its own `jmp_incomplete`, stand in a shader of a draw, or run a
+/// function inside itself, where the thread ends as at an unknown one.
+#[test]
+fn calls_through_a_register_are_refused_by_name() {
+    let refused = |main: Vec<Instr>, stage: Stage| {
+        let program = Program {
+            preamble: None,
+            main,
+        };
+        let e = translate(&program, stage, &Bindings::default());
+        e.unwrap_err().to_string()
+    };
+    let e = refused(steps().choose(&["more"]).unwrap(), Stage::Fragment);
+    assert!(e.contains("outside a kernel"), "{e}");
+    let mut back = call_register(12);
+    back[4] = 0xfc;
+    let text = assemble(vec![(
+        "main",
+        vec![
+            start(16),
+            Code([vec![0x7e, 0x11, 0x48, 0x0a, 0x80, 0], back].concat()),
+            end(),
+        ],
+    )]);
+    let e = refused(text.choose(&[]).unwrap(), Stage::Kernel);
+    assert!(e.contains("jmp_incomplete"), "{e}");
+
+    let own = [mov(11, 1), ldimm(12, BASE), call_register(12), ret(11)].concat();
+    let text = assemble(vec![
+        ("own", vec![Code(own)]),
+        (
+            "main",
+            vec![
+                start(16),
+                Code([ldimm(12, BASE), call_register(12)].concat()),
+                end(),
+            ],
+        ),
+    ]);
+    let (_, status, _) = launch(text.choose(&["own"]).unwrap(), Computed::Refused);
+    assert_eq!(status, UNCALLED);
 }

@@ -83,6 +83,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, OnceLock};
 
+use vmlab_hv_agx::calls;
 use vmlab_hv_agx::isa::{Kind, Op, Operand};
 use vmlab_hv_agx::program::Program;
 use vmlab_hv_agx::translate::{self, Bindings, Stage, Translation};
@@ -328,7 +329,7 @@ pub fn kernel(
     let what = format!("the kernel of the launch at {:#x}", launch.at);
     let va = target::usc_words(job.usc_base, launch.pipeline as u32);
     let list = background::usc(users, job.vm_slot, va, &what)?;
-    let program = cache.program(users, job, &list, &what)?;
+    let program = cache.program(users, job, &list, &what, None)?;
     Ok(Kernel {
         launch: *launch,
         grid,
@@ -366,6 +367,16 @@ struct CachedKernel {
     resuming: Option<Arc<Resuming>>,
 }
 
+/// One decoded program: the bytes it was decoded from, and (card #3483) the
+/// functions that its calls through a register may reach, by their addresses
+/// from the USC base, sorted.
+#[derive(Debug)]
+struct CachedProgram {
+    code: background::Code,
+    chosen: Vec<u32>,
+    program: Arc<Prepared>,
+}
+
 /// The translated kernels of the jobs so far (GZ19b, F3 of
 /// `GZ19-REPORT.md`), by the guest addresses of their code, each with the
 /// decoded program and the bindings it was translated from. The
@@ -377,7 +388,7 @@ struct CachedKernel {
 pub struct KernelCache {
     /// The programs decoded, by the addresses of their code, with the bytes
     /// they were decoded from.
-    programs: HashMap<CodeAddress, (background::Code, Arc<Prepared>)>,
+    programs: HashMap<CodeAddress, CachedProgram>,
     by_code: HashMap<CodeAddress, Vec<CachedKernel>>,
     len: usize,
     counts: KernelCounts,
@@ -386,17 +397,23 @@ pub struct KernelCache {
 impl KernelCache {
     /// The program that `list` names at the job's USC base: the one decoded
     /// before at the same addresses when the same bytes are there, else
-    /// read and decoded, and kept.
+    /// read and decoded, and kept. `chosen`: the functions that its calls
+    /// through a register may reach, or `None` for those of the program that
+    /// is kept, and for none where its bytes are others by now: the launch's
+    /// probe finds them ([`run`]).
     pub fn program(
         &mut self,
         users: &mut UserVm,
         job: &Job,
         list: &UscList,
         what: &str,
+        chosen: Option<&[u32]>,
     ) -> Result<Arc<Prepared>, String> {
         let at = code_address(job.usc_base, list);
         if list.shader.is_some()
-            && let Some((code, program)) = self.programs.get(&at)
+            && let Some(kept) = self.programs.get(&at)
+            && chosen.is_none_or(|c| c == kept.chosen)
+            && let code = &kept.code
             && background::same_bytes(users, job.vm_slot, at.0, &code.main)
             && match (at.1, &code.preamble) {
                 (Some(va), Some(bytes)) => background::same_bytes(users, job.vm_slot, va, bytes),
@@ -404,17 +421,30 @@ impl KernelCache {
             }
             && code.same_functions(users, job.vm_slot, at.0)
         {
-            return Ok(program.clone());
+            return Ok(kept.program.clone());
         }
+        let chosen = chosen.unwrap_or_default();
         let (program, code) =
-            background::program_code(users, job.vm_slot, job.usc_base, list, what)?;
+            background::program_code(users, job.vm_slot, job.usc_base, list, what, chosen)?;
         self.counts.decoded += 1;
         let program = Arc::new(Prepared::from(program));
         if self.programs.len() >= MAX_CACHED_KERNELS {
             self.programs.clear();
         }
-        self.programs.insert(at, (code, program.clone()));
+        let kept = CachedProgram {
+            code,
+            chosen: chosen.to_vec(),
+            program: program.clone(),
+        };
+        self.programs.insert(at, kept);
         Ok(program)
+    }
+
+    /// The functions that the calls through a register may reach in the
+    /// program that is kept at the addresses of `list`.
+    fn chosen(&self, job: &Job, list: &UscList) -> Vec<u32> {
+        let kept = self.programs.get(&code_address(job.usc_base, list));
+        kept.map_or_else(Vec::new, |p| p.chosen.clone())
     }
 
     /// The translation of `program` as a kernel with `bindings`, its code
@@ -581,7 +611,9 @@ fn pbe_buffer_elements(
 ///
 /// GZ28v: a kernel that takes a descriptor at an offset it computes is
 /// translated in the probe form while `table` is `None`, and in its real
-/// form with the table of the sorted keys its probe found.
+/// form with the table of the sorted keys its probe found. Card #3483: so is
+/// one that calls functions through a register, whose program holds those that
+/// the probe found by then.
 pub fn translate(
     job: &Job,
     users: &mut UserVm,
@@ -663,13 +695,14 @@ fn translate_kernel(
     };
     // GZ28v: the probe form until the launch's probe has run, then the
     // table of the descriptors it found.
+    let samples = kernel
+        .program
+        .computed_samples()
+        .map_err(|e| format!("{what}: {e}"))?;
+    let probed = table.is_some();
+    let table = table.filter(|_| samples != 0);
     bindings.computed = match table {
-        None if kernel
-            .program
-            .computed_samples()
-            .map_err(|e| format!("{what}: {e}"))?
-            != 0 =>
-        {
+        None if !probed && (samples != 0 || calls::by_register(&kernel.program.main)) => {
             translate::Computed::Probe
         }
         None => translate::Computed::Refused,
@@ -1245,7 +1278,9 @@ pub fn run(
             continue;
         }
         let before = std::time::Instant::now();
-        let kernel = kernel(job, users, launch, grid, cache)?;
+        let mut kernel = kernel(job, users, launch, grid, cache)?;
+        let mut search = calls::by_register(&kernel.program.main)
+            .then(|| CallSearch::new(cache.chosen(job, &kernel.list)));
         let mut dispatch = translate(
             job,
             users,
@@ -1267,7 +1302,12 @@ pub fn run(
         // GZ28v: a kernel that takes a descriptor at an offset it computes
         // runs its probe first, after the launches before it, and then
         // its real form with the table of what the probe found.
-        if dispatch.computed == KernelComputed::Probe {
+        //
+        // Card #3483: so does a kernel that calls functions through a
+        // register, at each launch, as the list of the functions is the
+        // guest's to change. Its probe runs again with the functions that it
+        // named, until it names no other.
+        while dispatch.computed == KernelComputed::Probe {
             if pending {
                 device.wait(users)?;
                 pending = false;
@@ -1313,7 +1353,18 @@ pub fn run(
             let before = std::time::Instant::now();
             let made = super::probe_set::read_set(&bytes)
                 .map_err(what)
-                .and_then(|(keys, lost)| {
+                .and_then(|(mut keys, lost)| {
+                    if let Some(search) = &mut search {
+                        let what = format!("the kernel of the launch at {at:#x}");
+                        let named = search.named(&mut keys, lost, &what)?;
+                        if named != search.chosen {
+                            kernel.program =
+                                cache.program(users, job, &kernel.list, &what, Some(&named))?;
+                            search.chosen = named;
+                            let binds = |f| device.binds_storage(f);
+                            return translate(job, users, &kernel, &binds, cache, None);
+                        }
+                    }
                     if lost != 0 {
                         log::warn!(
                             "apple/agx: GX16: the probe of the launch at {at:#x} lost {lost} key(s) of descriptors at computed offsets (rung 3 of GD18{}): their samples give zero",
@@ -1448,6 +1499,76 @@ pub fn run(
         total.saturating_sub(translating).as_micros()
     );
     Ok(())
+}
+
+/// The search for the functions that a launch calls through a register (card
+/// #3483). The guest makes the addresses, so it has an end: at most
+/// [`calls::MAX_FUNCTIONS`] passes, in [`SEARCH_TIME`].
+pub(super) struct CallSearch {
+    started: std::time::Instant,
+    passes: usize,
+    /// The functions that the kernel of the last pass was made with, sorted.
+    chosen: Vec<u32>,
+}
+
+/// The time after which a launch's search for its functions ends: each pass
+/// builds a kernel on the host, and the guest waits for its job.
+const SEARCH_TIME: std::time::Duration = std::time::Duration::from_secs(10);
+
+impl CallSearch {
+    pub(super) fn new(chosen: Vec<u32>) -> CallSearch {
+        CallSearch {
+            started: std::time::Instant::now(),
+            passes: 0,
+            chosen,
+        }
+    }
+
+    /// The addresses of functions among the `keys` of a pass, sorted, which
+    /// are taken out of them.
+    pub(super) fn named(
+        &mut self,
+        keys: &mut Vec<u64>,
+        lost: u32,
+        what: &str,
+    ) -> Result<Vec<u32>, String> {
+        const KIND: u64 = translate::SAMPLER_KEY | translate::BELOW_ZERO_KEY | translate::CALL_KEY;
+        let mut named = Vec::new();
+        let mut again = None;
+        keys.retain(|k| {
+            let call = k & KIND == translate::CALL_KEY;
+            if call {
+                named.push(*k as u32);
+                // A function of the program that a call of it did not reach.
+                if k & translate::CALL_MISSED != 0 && self.chosen.contains(&(*k as u32)) {
+                    again = Some(*k as u32);
+                }
+            }
+            !call
+        });
+        named.sort_unstable();
+        named.dedup();
+        if let Some(f) = again {
+            return Err(format!(
+                "{what}: the function at {f:#x} calls itself, through a register"
+            ));
+        }
+        if lost != 0 {
+            return Err(format!(
+                "{what}: {lost} address(es) of the functions that it calls through a register are lost"
+            ));
+        }
+        self.passes += 1;
+        let over = self.passes > calls::MAX_FUNCTIONS || self.started.elapsed() > SEARCH_TIME;
+        if over && named != self.chosen {
+            return Err(format!(
+                "{what}: the functions that it calls through a register are not all found after {} passes in {} ms",
+                self.passes,
+                self.started.elapsed().as_millis()
+            ));
+        }
+        Ok(named)
+    }
 }
 
 /// The kernels of `launches`, each once for its local size, as they are

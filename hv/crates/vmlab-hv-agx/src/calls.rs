@@ -9,6 +9,21 @@
 //!   call is, and gives every instruction a new offset, by which the later
 //!   passes know it. The threads that do not run the call do not run what
 //!   is in its place, as the execution mask of the caller says.
+//! - **A call through a register** (`call_reg`) jumps to the address in its
+//!   register. The functions it may reach are not in the code: the caller of
+//!   [`place`] names them (`chosen`), and the call becomes a chain of `if` and
+//!   `else` over their addresses, each with its function in it. The register
+//!   says in each thread which one runs, so a function that the guest took
+//!   off its list is not called. Two marks stay in the code ([`MARK`]), which
+//!   the translation takes: one ahead of the chain, by which the probe form
+//!   of a kernel tells the device each address ([`crate::translate`]'s
+//!   `CALL_KEY`), and one in the last `else`, where a thread is that calls
+//!   none of them: it ends, and the job is refused.
+//! - The `jmp_incomplete` right after such a call goes back to it. The chip
+//!   calls for the threads of a group that have one address at a time, until
+//!   every thread has made its call. One thread makes it once, so that jump is
+//!   left out. TR: the one kernel seen has it so, and any other
+//!   `jmp_incomplete` is refused.
 //! - **The return address** is followed through the function: from `r1`, by
 //!   plain moves and by the stack, to the register of its `ret`. A `ret` to
 //!   anything else is refused, and so is one that not every thread of the
@@ -20,14 +35,16 @@
 //!   at each instruction, so each access gets its place from the bottom.
 //! - **The limits** (the guest is hostile): [`MAX_FUNCTIONS`],
 //!   [`MAX_DEPTH`], [`MAX_PLACED_BYTES`] and [`MAX_STACK_WORDS`]. A function
-//!   that calls itself, also by way of another, is refused.
+//!   that calls itself, also by way of another, is refused: by name where the
+//!   call names it, and as an address that is not in the chain where a
+//!   register does.
 //!
 //! An address of code is a 32-bit offset from the USC base, as the word that
 //! names a shader is.
 
 use std::collections::{BTreeMap, HashMap};
 
-use crate::isa::{FORMAT, Instr, Kind, Op, Operand, enum_name};
+use crate::isa::{FORMAT, ICOND, Instr, Kind, Op, Operand, enum_name};
 use crate::program::selections;
 
 /// The most functions of one program.
@@ -44,6 +61,12 @@ const LINK: u16 = 2;
 /// The immediate of a stack access whose index is a register: the byte of
 /// the stack that the index counts from.
 pub const STACK_BASE: &str = "stack_base";
+
+/// The modifier of a `call_reg` that [`place`] left as a mark: [`MARK_CALL`]
+/// ahead of the functions, [`MARK_NONE`] where a thread calls none of them.
+pub const MARK: &str = "mark";
+pub const MARK_CALL: u32 = 0;
+pub const MARK_NONE: u32 = 1;
 
 /// The functions of a program, by their addresses.
 pub type Functions = BTreeMap<u32, Vec<Instr>>;
@@ -68,7 +91,12 @@ fn refuse(ins: &Instr, base: u32, why: impl Into<String>) -> CallError {
 
 /// Whether `code` calls a function.
 pub fn has_calls(code: &[Instr]) -> bool {
-    code.iter().any(|i| i.op == Op::Call)
+    code.iter().any(|i| matches!(i.op, Op::Call | Op::CallReg))
+}
+
+/// Whether `code` calls a function through a register.
+pub fn by_register(code: &[Instr]) -> bool {
+    code.iter().any(|i| i.op == Op::CallReg)
 }
 
 /// The address that the `call` `ins` of code at `base` names.
@@ -87,12 +115,19 @@ pub fn targets(code: &[Instr], base: u32) -> Result<Vec<u32>, CallError> {
 }
 
 /// `main`, which is at `base`, with each function in the place of its calls.
-pub fn place(main: Vec<Instr>, base: u32, functions: &Functions) -> Result<Vec<Instr>, CallError> {
+/// A call through a register may reach the functions at `chosen`.
+pub fn place(
+    main: Vec<Instr>,
+    base: u32,
+    functions: &Functions,
+    chosen: &[u32],
+) -> Result<Vec<Instr>, CallError> {
     if !has_calls(&main) {
         return Ok(main);
     }
     let mut p = Placer {
         functions,
+        chosen,
         out: Vec::new(),
         at: 0,
         inside: Vec::new(),
@@ -124,6 +159,7 @@ type Link = (usize, bool);
 
 struct Placer<'a> {
     functions: &'a Functions,
+    chosen: &'a [u32],
     out: Vec<Instr>,
     /// The offset of the next instruction.
     at: usize,
@@ -189,6 +225,13 @@ impl Placer<'_> {
                     let to = target(ins, base)?;
                     self.call(ins, base, to)?;
                 }
+                Op::CallReg => self.call_register(ins, base)?,
+                // The way back to the call before it, for the threads of the
+                // group that have not made it yet.
+                Op::JmpIncomplete
+                    if n.checked_sub(1).is_some_and(|p| {
+                        code[p].op == Op::CallReg && back(ins) == code[p].offset as i64
+                    }) => {}
                 Op::Ret => {
                     let Some(link) = link else {
                         return Err(refuse(ins, base, "a return outside a function"));
@@ -286,6 +329,37 @@ impl Placer<'_> {
         // The address is of use to nobody after the return.
         self.regs.retain(|_, l| l.0 != link);
         self.stack.retain(|_, l| l.0 != link);
+        Ok(())
+    }
+
+    /// The functions that the call `ins` through a register may reach, each
+    /// where the register holds its address. The nest of the chain is 2, as
+    /// an `else` leaves a thread that ran a function at the nest, and wakes
+    /// only those at 1.
+    fn call_register(&mut self, ins: &Instr, base: u32) -> Result<(), CallError> {
+        let register = ins.srcs[0];
+        let mark = |mark: u32| Instr {
+            mods: vec![(MARK, mark)],
+            ..ins.clone()
+        };
+        self.push(mark(MARK_CALL), ins, base)?;
+        self.conditions += 1;
+        let mut op = Op::IfIcmp;
+        for &to in self.chosen {
+            if self.inside.contains(&to) {
+                continue;
+            }
+            self.push(select(op, register, to), ins, base)?;
+            op = Op::ElseIcmp;
+            self.call(ins, base, to)?;
+        }
+        // The threads that are left: 0 is 0 in each of them.
+        self.push(select(op, Operand::immediate(0), 0), ins, base)?;
+        self.push(mark(MARK_NONE), ins, base)?;
+        self.push(flow(Op::PopExec, Vec::new(), Vec::new()), ins, base)?;
+        self.conditions -= 1;
+        self.forget(LINK..LINK + 2);
+        self.forget([0]);
         Ok(())
     }
 
@@ -423,6 +497,11 @@ fn jump(ins: &Instr) -> i64 {
     ins.offset as i64 + i64::from(ins.immediate("offset").unwrap_or(0) as u32 as i32)
 }
 
+/// The place that the `jmp_incomplete` `ins` names: a signed byte on.
+fn back(ins: &Instr) -> i64 {
+    ins.offset as i64 + i64::from(ins.immediate("offset").unwrap_or(0) as u8 as i8)
+}
+
 /// The bytes of an element of a stack access; 4 for a format that the
 /// translation refuses.
 fn element(ins: &Instr) -> i64 {
@@ -444,6 +523,26 @@ fn ldimm32(half: u16, value: u32) -> Instr {
         imms: vec![("imm", u64::from(value))],
         mods: Vec::new(),
     }
+}
+
+/// A control flow instruction of the nest 2.
+fn flow(op: Op, srcs: Vec<Operand>, mods: Vec<(&'static str, u32)>) -> Instr {
+    Instr {
+        op,
+        offset: 0,
+        bytes: vec![0; 6],
+        dests: Vec::new(),
+        srcs,
+        imms: vec![("nest", 2)],
+        mods,
+    }
+}
+
+/// The `if` or `else` `op` for the threads whose `register` holds `value`.
+fn select(op: Op, register: Operand, value: u32) -> Instr {
+    let equal = ICOND.iter().find(|(_, n)| *n == "ieq").expect("ieq").0;
+    let srcs = vec![register, Operand::immediate(value)];
+    flow(op, srcs, vec![("cond", equal)])
 }
 
 #[cfg(test)]

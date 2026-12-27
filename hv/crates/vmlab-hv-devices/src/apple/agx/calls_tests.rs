@@ -4,9 +4,10 @@
 //! `calls_tests.rs`, against the executor.
 
 use super::cdm_tests::Stream;
+use super::compute::CallSearch;
 use super::fuzzing::{self, Scene};
 use super::queue::Renderer as _;
-use super::render_tests::{UNWRITTEN, put_stream};
+use super::render_tests::{CS_USC, UNWRITTEN, put_stream};
 use super::render_tests::{compute_code_into, compute_job, memfd_memory, node, open, out_words};
 use super::shader_cache::ShaderCache;
 use super::target::UscList;
@@ -103,6 +104,131 @@ fn a_kernel_calls_the_function_that_is_in_memory_at_its_launch() {
             assert_eq!(got, want, "OUT[{i}] with {n}");
         }
     }
+}
+
+/// `call r<r>`, and the `jmp_incomplete` back to it.
+fn call_register(r: u8) -> Vec<u8> {
+    vec![0x04, 2 * r, 0, 0, 0xfe, 0]
+}
+
+/// `load r12, dr2, r0.sx, i32, x`.
+const LOAD: [u8; 8] = [0x05, 0x61, 0x04, 0x04, 0x00, 0xc0, 0x12, 0x00];
+
+/// The offset from the USC base of the code that [`launch`] puts in memory.
+const CODE: u32 = (CS_USC + 0x40 - fuzzing::UVA) as u32;
+
+/// 16 threads of a kernel that goes through a list of three steps in memory
+/// and calls the function that each names. The functions are `f(r4) = r4 + n`
+/// of each `n` of `adds`, and then one that calls itself through a register.
+/// `list`: the places of the functions in the code. Gives what the threads
+/// wrote, or the refusal of the job.
+fn steps(
+    scene: &Scene,
+    renderer: &mut VulkanRenderer,
+    adds: &[u32],
+    list: [u32; 3],
+) -> Result<Vec<u32>, String> {
+    let mut code: Vec<u8> = adds.iter().flat_map(|n| plus(*n)).collect();
+    let own = CODE + code.len() as u32;
+    code.extend(
+        [
+            mov(11, 1),
+            ldimm(12, own),
+            call_register(12),
+            vec![0x14, 22],
+        ]
+        .concat(),
+    );
+    let main = code.len();
+    let (before, after) = around();
+    let step = |at: u64| {
+        let (low, high) = (ldimm(2, at as u32), ldimm(3, (at >> 32) as u32));
+        [low, high, LOAD.to_vec(), call_register(12)].concat()
+    };
+    // The list is after the code, which is as long wherever the list is.
+    let end = main + before.len() + 3 * step(0).len() + after.len();
+    let data = end.next_multiple_of(4);
+    code.extend(before);
+    for k in 0..3 {
+        code.extend(step(CS_USC + 0x40 + data as u64 + 4 * k));
+    }
+    code.extend(after);
+    assert_eq!(code.len(), end);
+    code.resize(data, 0);
+    code.extend(list.iter().flat_map(|at| (CODE + at).to_le_bytes()));
+    launch(scene, code, main as u64);
+    let mut users = UserVm::new(scene.memory.clone(), fuzzing::TTBS);
+    users.bind(fuzzing::VM_SLOT).unwrap();
+    let ran = renderer.run(&compute_job(), &mut users);
+    ran.map_err(|e| format!("{e:?}"))?;
+    Ok(out_words(scene, 32))
+}
+
+/// The functions of a kernel's list are found at each launch: the guest
+/// changes the list, or a function on it, and no byte of the kernel.
+#[test]
+fn a_kernel_calls_the_functions_of_its_list_as_it_is_at_the_launch() {
+    let scene = Scene::with_memory(memfd_memory());
+    let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+    if open(&mut renderer).is_none() {
+        return;
+    }
+    let size = plus(0).len() as u32;
+    let [f, g, h] = [0, size, 2 * size];
+    for (adds, list, sum) in [
+        ([1, 20, 300], [f, g, f], 22),
+        ([1, 20, 300], [f, g, f], 22),
+        ([1, 20, 300], [h, g, g], 340),
+        ([1, 20, 300], [g, g, g], 60),
+        ([1, 50, 300], [g, g, g], 150),
+        ([1, 50, 300], [f, g, h], 351),
+    ] {
+        let got = steps(&scene, &mut renderer, &adds, list).unwrap();
+        for (i, got) in got.into_iter().enumerate() {
+            let want = if i < 16 { i as u32 + sum } else { UNWRITTEN };
+            assert_eq!(got, want, "OUT[{i}] of {adds:?} by {list:?}");
+        }
+    }
+    // An address on no page of the guest, and a function that calls itself.
+    let e = steps(&scene, &mut renderer, &[1, 50, 300], [f, 0x7000_0000, f]).unwrap_err();
+    assert!(e.contains("a function"), "{e}");
+    let e = steps(&scene, &mut renderer, &[1, 50, 300], [f, 3 * size, f]).unwrap_err();
+    assert!(e.contains("calls itself, through a register"), "{e}");
+    // And the kernel runs again after them.
+    let got = steps(&scene, &mut renderer, &[1, 50, 300], [f, f, f]).unwrap();
+    assert_eq!(got[15], 18);
+}
+
+/// The search ends: a set that lost a key, and one that names another
+/// function in every pass, are refused. A key of a descriptor is left alone.
+#[test]
+fn the_search_for_functions_has_an_end() {
+    use vmlab_hv_agx::calls::MAX_FUNCTIONS;
+    use vmlab_hv_agx::translate::{BELOW_ZERO_KEY, CALL_KEY, CALL_MISSED, SAMPLER_KEY};
+    let descriptors = [
+        0x1000,
+        SAMPLER_KEY | CALL_KEY | 1,
+        BELOW_ZERO_KEY | CALL_KEY | 2,
+    ];
+    let mut search = CallSearch::new(vec![0x40]);
+    let mut keys = descriptors.to_vec();
+    keys.extend([
+        CALL_KEY | 0x80,
+        CALL_KEY | 0x40,
+        CALL_KEY | CALL_MISSED | 0x80,
+    ]);
+    assert_eq!(search.named(&mut keys, 0, "a test"), Ok(vec![0x40, 0x80]));
+    assert_eq!(keys, descriptors);
+    let e = search.named(&mut keys, 1, "a test").unwrap_err();
+    assert!(e.contains("are lost"), "{e}");
+
+    let mut search = CallSearch::new(Vec::new());
+    let mut pass = |n: usize| search.named(&mut vec![CALL_KEY | n as u64], 0, "a test");
+    for n in 1..=MAX_FUNCTIONS {
+        assert_eq!(pass(n), Ok(vec![n as u32]));
+    }
+    let e = pass(MAX_FUNCTIONS + 1).unwrap_err();
+    assert!(e.contains("not all found"), "{e}");
 }
 
 /// The cache of the fragment jobs' programs: the same code at another
