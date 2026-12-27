@@ -135,7 +135,8 @@ def main():
     render_skips = 0
     binary = None
     with result.open("w") as output, contextlib.ExitStack() as stack:
-        if name == "hv" and partition != "slow" and "--workspace" in args and "--no-run" not in args:
+        if (name in ("hv", "hv-gate") and partition != "slow"
+                and "--workspace" in args and "--no-run" not in args):
             directory = stack.enter_context(tempfile.TemporaryDirectory(dir=result.parent))
             env.update(build_hv_binaries(directory))
         with subprocess.Popen([*cargo_test, *targets, *harness], env=env, stdout=subprocess.PIPE,

@@ -50,6 +50,7 @@ fn bindings(imageblock: bool) -> Bindings {
         images: vec![(2, Class::Float)],
         imageblock: imageblock.then(|| Imageblock {
             extents: vec![(2, EXTENT)],
+            levels: Vec::new(),
         }),
         ..Bindings::default()
     }
@@ -143,6 +144,25 @@ fn the_compute_blit_writes_each_block_into_the_image_inside_its_extent() {
     assert_eq!(device.writes.len(), 24 * 22);
 }
 
+/// G2064 (card #3484): a sampler has the class of the textures sampled through
+/// it, and none where they are of two. The blit samples ts0 through ss0. The
+/// second sample, of ts1, is our own edit of the first.
+#[test]
+fn a_sampler_has_the_class_of_its_textures() {
+    let mut bindings = bindings(true);
+    bindings.textures.push((1, Class::Uint));
+    let class = |code: &str| {
+        let program = from_parts(&hex(code), None).unwrap();
+        let t = translate(&program, Stage::Kernel, &bindings).unwrap();
+        assert_eq!(t.interface.samplers.len(), 1);
+        t.interface.samplers[0].class
+    };
+    assert_eq!(class(BLIT), Some(Class::Float));
+    let sample = "3111480000620f01";
+    let two = BLIT.replace(sample, &format!("{sample} 3800 3111480001620f01"));
+    assert_eq!(class(&two), None);
+}
+
 #[test]
 fn st_tile_and_imgwblk_need_the_imageblock_in_a_kernel() {
     let program = from_parts(&code(), None).unwrap();
@@ -186,14 +206,124 @@ fn an_imgwblk_writes_the_block_stored_64_bytes_on_only_with_its_bit_67_clear() {
     }
 }
 
+/// G2054, G2059 (card #3484), mark TR: the level of an `imgwblk` in `r5h`,
+/// which a `mov` before it copies from `u0h`. A constant is the module's to
+/// know. The image of ts2 has a level 1 of half the sides, at a slot of its own:
+/// each block goes to the level that the thread names, and at a level past
+/// them nothing is written and the thread sets the word
+/// [`STATUS_LEVEL`](crate::translate::STATUS_LEVEL) by which the renderer
+/// refuses the job.
+#[test]
+fn a_block_goes_to_the_level_its_thread_names_and_a_level_past_them_refuses_the_job() {
+    const STATUS: u64 = 0x5000;
+    const LATER: u32 = 3;
+    #[derive(Default)]
+    struct Watched {
+        texels: HashMap<u32, usize>,
+        words: Vec<(u64, u32)>,
+    }
+    impl DeviceMemory for Watched {
+        fn read(&self, _: u64) -> Option<u32> {
+            None
+        }
+        fn write(&mut self, at: u64, value: u32) -> bool {
+            self.words.push((at, value));
+            true
+        }
+        fn sample(&self, q: &Sample) -> Option<[u32; 4]> {
+            Some(answer(q))
+        }
+        fn write_texel(&mut self, image: u32, _: [u32; 3], _: [u32; 4]) -> bool {
+            *self.texels.entry(image).or_default() += 1;
+            true
+        }
+    }
+    let mut bindings = bindings(true);
+    bindings.images.push((LATER, Class::Float));
+    let block = bindings.imageblock.as_mut().unwrap();
+    block.extents.push((LATER, EXTENT.map(|n| n / 2)));
+    block.levels.push((2, vec![LATER]));
+    let grid = Grid {
+        groups: [2, 1, 1],
+        local: [32, 32, 1],
+        limit: None,
+    };
+    let mut push = vec![0u32; (KERNEL_PUSH_BYTES / 4) as usize];
+    for (c, g) in [64u32, 32, 1].into_iter().enumerate() {
+        push[4 + 2 * c] = g;
+    }
+    push[(crate::translate::PUSH_STATUS / 4) as usize] = STATUS as u32;
+    let first = |n: usize| (2, n);
+    let later = |n: usize| (LATER, n);
+    // `mov r5h, u0h`, `mov r5h, 0`, `mov r5h, 1`, with the level in `u0h`. The
+    // grid starts at 16, 8 of the level: 24 by 22 of level 0 are after it, and
+    // 4 by 7 of level 1.
+    for (mov, level, written, refused) in [
+        ("7e1601098000", 0u32, Some(first(24 * 22)), false),
+        ("7e1601098000", 1, Some(later(4 * 7)), false),
+        ("7e1601098000", 2, None, true),
+        ("7e1601098000", 0x100, None, true),
+        ("7e1601098000", 0xffff, None, true),
+        ("7e1600088000", 9, Some(first(24 * 22)), false),
+        ("7e1601088000", 9, Some(later(4 * 7)), false),
+    ] {
+        let write = format!("{mov} b184840b024a00000a00");
+        let blit = BLIT.replace("b1848480024a00000a00", &write);
+        let program = from_parts(&hex(&blit), None).unwrap();
+        let t = translate(&program, Stage::Kernel, &bindings).unwrap();
+        let mut uniforms = vec![0u32; 10];
+        uniforms[0] = level << 16;
+        uniforms[2] = AT[0];
+        uniforms[3] = AT[1];
+        uniforms[8] = 1.0f32.to_bits();
+        uniforms[9] = 1.0f32.to_bits();
+        let mut device = Watched::default();
+        exec::dispatch(&t.spirv, &grid, &uniforms, &push, &mut device).unwrap();
+        let word = (STATUS + crate::translate::STATUS_LEVEL, 1);
+        assert_eq!(device.words.contains(&word), refused, "{mov}, {level:#x}");
+        assert!(
+            device.words.iter().all(|w| *w == word),
+            "{:?}",
+            device.words
+        );
+        let binding = |slot: u32| {
+            let image = t.interface.images.iter().find(|i| i.slot == slot);
+            image.unwrap().binding
+        };
+        let want: HashMap<u32, usize> = written
+            .into_iter()
+            .map(|(slot, n)| (binding(slot), n))
+            .collect();
+        assert_eq!(device.texels, want, "{mov}, {level:#x}");
+    }
+    // The constant level 2, which the image does not have.
+    let program = from_parts(
+        &hex(&BLIT.replace("b1848480024a00000a00", "b1848482024a00000a00")),
+        None,
+    )
+    .unwrap();
+    let e = translate(&program, Stage::Kernel, &bindings).unwrap_err();
+    assert!(e.to_string().contains("only level 0 to 1"), "{e}");
+}
+
 /// GZ28: the copy kernel of Mesa's Vulkan driver writes its block into a
 /// 2D array, the layer in the third register of the coordinate. The blit
 /// above with its `imgwblk` made `2d_array` and `r4` (the third register
 /// after `r2`, `r3`) set to layer 3 before it writes every texel into that
-/// layer at the places of the 2D blit.
+/// layer at the places of the 2D blit. G2067 (card #3484), mark TR: made `3d`,
+/// into that slice.
 #[test]
 fn a_block_written_into_a_2d_array_lands_in_the_layer_of_its_third_coordinate() {
-    let code = hex(&BLIT.replace("b1848480024a00000a00", "621103000000 b1848480024b00000a00"));
+    lands_in_the_layer("621103000000 b1848480024b00000a00");
+}
+
+#[test]
+fn a_block_written_into_a_3d_image_lands_in_the_slice_of_its_third_coordinate() {
+    lands_in_the_layer("621103000000 b1848480024d00000a00");
+}
+
+fn lands_in_the_layer(imgwblk: &str) {
+    let code = hex(&BLIT.replace("b1848480024a00000a00", imgwblk));
     let program = from_parts(&code, None).unwrap();
     let t = translate(&program, Stage::Kernel, &bindings(true)).unwrap();
     let mut uniforms = vec![0u32; 10];
@@ -245,12 +375,15 @@ fn a_block_written_into_a_2d_array_lands_in_the_layer_of_its_third_coordinate() 
 /// A kernel's block into an image of another dimension is still refused
 /// by name.
 #[test]
-fn a_block_written_into_a_3d_image_is_refused_by_name() {
-    // dim 5 (3d): the low bits of the dimension field are 5.
-    let code = hex(&BLIT.replace("b1848480024a00000a00", "b1848480024d00000a00"));
+fn a_block_written_into_a_cube_is_refused_by_name() {
+    // dim 6 (cube): the low bits of the dimension field are 6.
+    let code = hex(&BLIT.replace("b1848480024a00000a00", "b1848480024e00000a00"));
     let program = from_parts(&code, None).unwrap();
     let e = translate(&program, Stage::Kernel, &bindings(true)).unwrap_err();
-    assert!(e.to_string().contains("other than 2D or a 2D array"), "{e}");
+    assert!(
+        e.to_string().contains("other than 2D, a 2D array or 3D"),
+        "{e}"
+    );
 }
 
 /// GZ28: the copy kernel of Mesa's Vulkan driver sets the tile offset of
@@ -380,6 +513,27 @@ fn an_i16_block_of_a_kernel_with_only_float_images_holds_half_floats() {
     assert!(device.writes.values().all(|w| w[2] == half));
 }
 
+/// G2065 (card #3484), mark TR: the same with raw `i32` of 32-bit registers.
+/// The blit's `st_tile` (`u8norm`, bits 24 to 27) and its `imgwblk` (bits 8 and
+/// 64 to 66) made `i32`. With an integer image the words stay integers.
+#[test]
+fn an_i32_block_of_a_kernel_with_only_float_images_holds_floats() {
+    let code = BLIT
+        .replace("09111204f8048000", "09111202f8048000")
+        .replace("b1848480024a00000a00", "b1848480024a00000900");
+    writes_the_floats_of_its_block(&code);
+    let program = from_parts(&hex(&code), None).unwrap();
+    let bindings = Bindings {
+        images: vec![(2, Class::Uint)],
+        ..bindings(true)
+    };
+    let t = translate(&program, Stage::Kernel, &bindings).unwrap();
+    let mut device = Device::default();
+    run_blit(&t.spirv, &mut device);
+    let word = 0.25f32.to_bits();
+    assert!(device.writes.values().all(|w| w[2] == word));
+}
+
 /// The blit `code`, of two groups of 32 by 32 threads, at [`AT`].
 fn run_blit(spirv: &[u32], device: &mut Device) {
     let mut uniforms = vec![0u32; 10];
@@ -442,6 +596,7 @@ fn part_bindings() -> Bindings {
         images: vec![(0, Class::Float)],
         imageblock: Some(Imageblock {
             extents: vec![(0, [18, 18])],
+            levels: Vec::new(),
         }),
         ..Bindings::default()
     }

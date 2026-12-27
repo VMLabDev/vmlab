@@ -61,6 +61,7 @@ fn job(cases: u32) -> (GuestMemory, UserVm, Fragment, Vec<Target>, Tilebuffer) {
         offsets: vec![(0, 0)],
         samples: 1,
         layered: false,
+        dropped: Vec::new(),
     };
     (memory, users, fragment, vec![target], tile)
 }
