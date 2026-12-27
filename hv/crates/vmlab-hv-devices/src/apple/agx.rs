@@ -106,9 +106,12 @@
 //!   the stream of the vertex job that its barrier names
 //!   ([`QueueState::stream_of`]).
 //! - **A doorbell** notes its queue and starts nothing.
-//! - **A `DestroyContext` of the job's context, a stop of the CPU, a sleep, the
-//!   power domain, the init message**: first every job that is ready ends,
-//!   inside the call, as when the vCPU ran them ([`Firmware::drain`]).
+//! - **A `DestroyContext` of the job's context, a stop of the CPU, the power
+//!   domain, the init message**: first every job that is ready ends, inside the
+//!   call, as when the vCPU ran them ([`Firmware::drain`]).
+//! - **A sleep** does the same for a limited time. No other job starts until
+//!   the firmware wakes, also not at the stop of the CPU that follows, and then
+//!   the queues go on ([`Firmware::sleeps`], card #3578).
 //! - **A halt on request**: a compute job in the air ends or is stopped before
 //!   its next submission, inside the call, and no other starts. With a render
 //!   in the air every job that is ready ends first ([`Firmware::stop_job`],
