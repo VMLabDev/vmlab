@@ -395,6 +395,10 @@ pub struct Bindings {
     /// and 3 of GD18, GZ24): refused, the probe form, or the real draw
     /// with its table.
     pub computed: Computed,
+    /// G2395 (card #3597): the real form puts the key of a sample that
+    /// misses the table into the set of its probe's buffer, which then has
+    /// [`PROBE_BYTES`], as the probe form's.
+    pub missed_keys: bool,
     /// GZ31z: the class of the textures that each computed sample reads,
     /// by its tag ([`key_tag`]), as the renderer found them at the keys of
     /// the probe. A sample whose tag is not here takes the class of

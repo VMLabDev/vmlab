@@ -1077,7 +1077,7 @@ impl VulkanRenderer {
             None,
             None,
             &Textures::default(),
-            Pass::Real,
+            Pass::Real(None),
         )?;
         Ok((
             started.elapsed(),
@@ -1414,6 +1414,8 @@ impl VulkanRenderer {
         let mut probe_ns = 0;
         let mut probe_parts = ProbeParts::default();
         let mut probed_draws = 0;
+        // G2395: the plan before its tables and the keys of its probes.
+        let mut again = None;
         if let Some(p) = plan.as_mut()
             && let Some((probe_plan, at)) = p.probe_plan()
         {
@@ -1482,6 +1484,7 @@ impl VulkanRenderer {
                 vmlab_hv_agx::translate::Dependence::and,
             );
             let resolved = std::time::Instant::now();
+            let unresolved = p.clone();
             let made = draw::resolve(
                 users,
                 job.vm_slot,
@@ -1517,28 +1520,82 @@ impl VulkanRenderer {
                 if made.is_err() { ", refused" } else { "" }
             );
             textures = made?;
+            again = Some((unresolved, probed));
             let now = started.elapsed();
             probe_ns = (now - converted).as_nanos() as u64;
             converted = now;
         }
-        let result = self.gpu.as_mut().unwrap().render(
-            users,
-            job.vm_slot,
-            &targets,
-            extent,
-            samples,
-            layers,
-            program,
-            bg.as_ref(),
-            plan.as_ref(),
-            &textures,
-            Pass::Real,
-        );
+        let stores =
+            bg.as_ref().is_some_and(|b| b.push) || plan.as_ref().is_some_and(|p| p.stores());
+        if stores {
+            // What a pass stored by address stays, so it does not run twice.
+            again = None;
+        }
+        let mut passes = 1;
+        let result = loop {
+            let mut missed = Vec::new();
+            let result = self.gpu.as_mut().unwrap().render(
+                users,
+                job.vm_slot,
+                &targets,
+                extent,
+                samples,
+                layers,
+                program,
+                bg.as_ref(),
+                plan.as_ref(),
+                &textures,
+                Pass::Real(again.is_some().then_some(&mut missed)),
+            );
+            let Some((unresolved, probed)) = again.as_mut() else {
+                break result;
+            };
+            if result.is_err() || missed.is_empty() {
+                break result;
+            }
+            // G2395: the pass wrote nothing back. It runs again with the
+            // textures that it missed; without them when they cannot be had.
+            let resolving = std::time::Instant::now();
+            let mut fuller = unresolved.clone();
+            let made = match draw::add_missed(probed, &missed) {
+                false => Err("no key of them is new".to_string()),
+                true => draw::resolve(
+                    users,
+                    job.vm_slot,
+                    &fragment,
+                    &targets,
+                    &tile,
+                    &mut fuller,
+                    probed,
+                    &mut self.shaders,
+                )
+                .and_then(|()| self.textures(users, job.vm_slot, &fuller)),
+            };
+            log::debug!(
+                "apple/agx: G2395: {} draw(s) missed textures at computed offsets in pass {passes}: table and conversion {} us",
+                missed.len(),
+                resolving.elapsed().as_micros()
+            );
+            match made {
+                Ok(t) => {
+                    textures = t;
+                    plan = Some(fuller);
+                }
+                Err(why) => {
+                    log::warn!(
+                        "apple/agx: G2395: the textures at computed offsets that a pass missed are not in its table: {why}"
+                    );
+                    again = None;
+                }
+            }
+            passes += 1;
+            if passes >= MAX_MISSED_PASSES {
+                again = None;
+            }
+        };
         // GZ26b4: the stores of a spilled render target reach guest RAM
         // behind the watch of the texture cache, as a kernel's do (GD14);
         // GZ30a: so do a vertex shader's, the transform feedback.
-        let stores =
-            bg.as_ref().is_some_and(|b| b.push) || plan.as_ref().is_some_and(|p| p.stores());
         if stores {
             let pages = self.gpu.as_mut().unwrap().stored.take();
             self.stored_by_address(pages);
@@ -3117,12 +3174,27 @@ struct Refresh<'a> {
     convert: &'a mut dyn FnMut(&[usize]) -> VkResult<()>,
 }
 
+/// G2395 (card #3597): the most passes of one job of whose draws miss
+/// textures at computed offsets. Each pass can find those that the texels of
+/// the pass before lead to.
+const MAX_MISSED_PASSES: u32 = 4;
+
 /// Which pass a render is (GZ24): the job's, or the probe of its draws
 /// with a computed texture, which writes nothing back and gives each
 /// draw's set.
 pub enum Pass<'a> {
-    Real,
+    /// The job's. G2395 (card #3597): with a list, a pass whose draws miss a
+    /// texture at a computed offset writes nothing back and leaves the keys
+    /// here, for a pass with a fuller table; without one the misses are zero.
+    Real(Option<&'a mut Vec<draw::Probed>>),
     Probe(&'a mut Vec<draw::Probed>),
+}
+
+impl Pass<'_> {
+    /// Whether a real pass missed textures and runs again (G2395).
+    fn runs_again(&self) -> bool {
+        matches!(self, Pass::Real(Some(missed)) if !missed.is_empty())
+    }
 }
 
 /// The host image of a texture of a job, and the copies that fill it from
@@ -6362,7 +6434,7 @@ impl Gpu {
         bg: Option<&Background>,
         plan: Option<&Plan>,
         textures: &Textures,
-        pass: Pass<'_>,
+        mut pass: Pass<'_>,
     ) -> Result<(), String> {
         self.stored = None;
         self.write_back_ns = 0;
@@ -6388,12 +6460,13 @@ impl Gpu {
                         bg,
                         plan,
                         textures,
-                        pass,
+                        &mut pass,
                         &mut staged,
                     )
                 })
-                .and_then(|()| match probe {
-                    // GZ24: a probe writes nothing back.
+                .and_then(|()| match probe || pass.runs_again() {
+                    // GZ24: a probe writes nothing back; G2395: nor does a
+                    // pass that runs again.
                     true => {
                         for (target, s) in targets.iter().zip(&staged) {
                             s.fill(target);
@@ -6646,7 +6719,7 @@ impl Gpu {
         bg: Option<&Background>,
         plan: Option<&Plan>,
         textures: &Textures,
-        mut pass: Pass<'_>,
+        pass: &mut Pass<'_>,
         staged: &mut [Staged],
     ) -> Result<(), String> {
         let probe = matches!(pass, Pass::Probe(_));
@@ -7312,29 +7385,32 @@ impl Gpu {
                         (Some(why), None) => return Err(why),
                     }
                 };
-                // GD21: each draw's host query into its slot, GD29 of GZ32l
-                // with the parts' before the last added.
-                if let Some(plan) = plan
-                    && queries != vk::QueryPool::null()
-                {
-                    self.occlusion_write_back(users, slot, plan, queries, &rendered.queries)?;
-                }
                 // GZ24: the probe's sets, or the real draws' misses.
                 let read_back = std::time::Instant::now();
                 for (n, mapped) in buffers.probes.iter().enumerate() {
                     let Some((map, len)) = *mapped else { continue };
                     let bytes = std::slice::from_raw_parts(map as *const u8, len);
-                    match &mut pass {
+                    match pass {
                         Pass::Probe(out) => {
                             let (keys, lost) = super::probe_set::read_set(bytes)
                                 .map_err(|e| format!("draw {n}: {e}"))?;
                             out.push(draw::Probed { draw: n, keys, lost });
                         }
-                        Pass::Real => {
+                        Pass::Real(missed) => {
                             let at = PROBE_MISSES as usize;
                             let misses =
                                 u32::from_le_bytes(bytes[at..at + 4].try_into().expect("4 bytes"));
-                            if misses != 0 {
+                            if misses == 0 {
+                                continue;
+                            }
+                            // G2395: for a pass with a fuller table.
+                            if let Some(missed) = missed {
+                                // A set past a table's size gives no key: the
+                                // misses stay.
+                                let (keys, lost) =
+                                    super::probe_set::read_set(bytes).unwrap_or_default();
+                                missed.push(draw::Probed { draw: n, keys, lost });
+                            } else {
                                 // GD38 (GZ33w): with the name of rung 3 and
                                 // the places of a dependent draw.
                                 let note = plan
@@ -7349,11 +7425,22 @@ impl Gpu {
                     }
                 }
                 self.read_back_ns = read_back.elapsed().as_nanos() as u64;
+                if pass.runs_again() {
+                    return Ok(());
+                }
+                // GD21: each draw's host query into its slot, GD29 of GZ32l
+                // with the parts' before the last added.
+                if let Some(plan) = plan
+                    && queries != vk::QueryPool::null()
+                {
+                    self.occlusion_write_back(users, slot, plan, queries, &rendered.queries)?;
+                }
                 Ok(())
             })
             .and_then(|()| match (&zs, &zs_buffer) {
-                // GZ24: a probe writes nothing back.
-                _ if probe => Ok(()),
+                // GZ24: a probe writes nothing back, G2395: nor does a pass
+                // that runs again.
+                _ if probe || pass.runs_again() => Ok(()),
                 (Some((z, host)), Some(buffer)) => zs_store(users, slot, z, host, buffer.map),
                 _ => Ok(()),
             });
@@ -10783,7 +10870,8 @@ impl Gpu {
                 }
                 let mut mapped = None;
                 if plan.computed(d) {
-                    let bytes = if probe { PROBE_BYTES } else { PROBE_SLOTS_AT };
+                    // G2395: the real draw's has the set too, for its misses.
+                    let bytes = PROBE_BYTES;
                     let buffer = self.host_buffer(bytes)?;
                     std::ptr::write_bytes(buffer.map, 0, bytes as usize);
                     push[PUSH_PROBE as usize..PUSH_PROBE as usize + 8]

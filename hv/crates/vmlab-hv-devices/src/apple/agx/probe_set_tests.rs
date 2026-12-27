@@ -941,3 +941,19 @@ fn a_draw_that_searches_functions_is_probed_without_its_depth_test() {
     assert_eq!((one.draws.len(), one.draws[0].fs), (1, 2));
     assert!(plan.draws[1].uses_depth());
 }
+
+/// G2395 (card #3597): the keys that a real draw missed join those of its probe,
+/// and a pass that names no new one is not run again.
+#[test]
+fn the_missed_keys_of_a_draw_join_those_of_its_probe() {
+    let of = |draw, keys: &[u64]| draw::Probed {
+        draw,
+        keys: keys.to_vec(),
+        lost: 0,
+    };
+    let mut probed = vec![of(1, &[8]), of(4, &[16])];
+    assert!(draw::add_missed(&mut probed, &[of(4, &[16, 24])]));
+    assert_eq!(probed, vec![of(1, &[8]), of(4, &[16, 24])]);
+    assert!(!draw::add_missed(&mut probed, &[of(4, &[24])]));
+    assert!(!draw::add_missed(&mut probed, &[of(2, &[32])]), "no probe");
+}

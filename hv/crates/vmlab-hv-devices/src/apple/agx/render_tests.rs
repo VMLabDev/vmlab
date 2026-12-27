@@ -8395,6 +8395,58 @@ fn a_pick_of_64_textures_runs_the_probe_and_the_table_on_the_device() {
     }
 }
 
+/// `pick`'s main part with `links` more samples behind its first: each of the
+/// element that six bits of the red of the texel before name.
+/// `shr r10, r12, 17`, `and r10, r10, 63`, `shl r11, r10, 6`,
+/// `iadd r11, r11, u13` and the first sample again, at `r11`.
+fn chained_pick(links: usize) -> Vec<u8> {
+    const LINK: [u8; 44] = [
+        0xae, 0xa9, 0x00, 0x80, 0x29, 0x11, 0x00, 0x00, 0xfe, 0x29, 0xd4, 0xf2, 0x83, 0x00, 0xae,
+        0x2d, 0x00, 0x40, 0x29, 0x06, 0x00, 0x00, 0x0e, 0x2d, 0xd6, 0xa6, 0x59, 0x00, 0x00, 0x00,
+        0x31, 0xb1, 0x10, 0x0a, 0xd6, 0x62, 0x5f, 0x43, 0x04, 0x00, 0x00, 0x00, 0x38, 0x00,
+    ];
+    let mut code = vk_program("pick");
+    // The main part is at 0x100 and the `if` behind its first sample at 0xd0.
+    let tail = code.split_off(0x100 + 0xd0);
+    for _ in 0..links {
+        code.extend(LINK);
+    }
+    code.extend(tail);
+    code
+}
+
+/// G2395 (card #3597): a draw whose texel names the next texture. The probe
+/// gives zero for each sample, so it sees no texture past the first; the real
+/// pass finds the others, one link in each pass, and only the last pass, which
+/// misses none, is written.
+#[test]
+fn textures_that_the_texels_of_others_name_are_drawn() {
+    let program = vmlab_hv_agx::program::from_parts(&chained_pick(1)[0x100..], None).unwrap();
+    let text: Vec<String> = program.main.iter().map(|i| i.disasm(0)).collect();
+    let text = text.join("\n");
+    for want in ["r12, 17", "r10, 63", "r10, 6", "du8, r11, r1h, r8, r5l"] {
+        assert!(text.contains(want), "{want} in\n{text}");
+    }
+    let next = |i: u32| (f32::from(pick_texel(i)[0]) / 255.0).to_bits() >> 17 & 63;
+    for links in 1..3 {
+        let scene = pick_scene("pick", 0);
+        let code = chained_pick(links);
+        let at = GuestAddress(more_phys(PICK_CODE));
+        scene.memory.write_slice(&code, at).unwrap();
+        let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+        if open(&mut renderer).is_none() {
+            return;
+        }
+        let notes = run_job(&scene, &mut renderer);
+        assert!(notes.is_empty(), "{links}: {notes:?}");
+        let (count, wrong) = pick_wrong(&scene, |x, y| {
+            let first = pick_element(x, y, 0);
+            pick_texel((0..links).fold(first, |i, _| next(i)))
+        });
+        assert_eq!(count, 0, "{links}: {count} pixels wrong: {wrong:#?}");
+    }
+}
+
 /// GZ31a (C1) on the host: the `tex2d` frame of
 /// [`a_pick_of_64_textures_runs_the_probe_and_the_table_on_the_device`],
 /// its texture named as Mesa's Vulkan driver names the view of one level

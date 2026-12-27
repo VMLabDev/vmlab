@@ -3349,6 +3349,7 @@ fn build(
         },
     };
     bindings.computed = computed;
+    bindings.missed_keys = matches!(computed, Computed::Table { .. });
     if let Some(table) = table {
         bindings.table_classes =
             table_classes(table).map_err(|e| format!("{what} at {va:#x}: {e}"))?;
@@ -4613,6 +4614,26 @@ pub(super) fn find_calls(
     }
     again.sort_unstable();
     Ok(again)
+}
+
+/// G2395 (card #3597): add the keys that the samples of real draws missed to
+/// those of their probes. A probe gives zero for each sample, so it does not
+/// see a texture that a draw reads only behind a test of such a texel. False
+/// when no key is new, so a further pass would miss the same.
+pub fn add_missed(probed: &mut [Probed], missed: &[Probed]) -> bool {
+    let mut new = false;
+    for m in missed {
+        let Some(p) = probed.iter_mut().find(|p| p.draw == m.draw) else {
+            continue;
+        };
+        for k in &m.keys {
+            if !p.keys.contains(k) {
+                p.keys.push(*k);
+                new = true;
+            }
+        }
+    }
+    new
 }
 
 /// The real form of each probed draw of `plan` (GZ24): the descriptor at

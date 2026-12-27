@@ -1066,7 +1066,7 @@ impl Tx<'_> {
             ) => {
                 let (key, tag) = self.tagged_key(from, &texture)?;
                 let (index, h) = self.table_lookup(key, images, samplers, false);
-                self.count_miss(h);
+                self.count_miss(h, key);
                 hit = Some(h);
                 if image_load {
                     load_key = Some((key, tag));
@@ -1166,7 +1166,7 @@ impl Tx<'_> {
                 };
                 let key = self.slot_key(true, ss)?;
                 let (index, h) = self.table_lookup(key, images, samplers, true);
-                self.count_miss(h);
+                self.count_miss(h, key);
                 self.iface.table_sampler_other_views |= !s.plain_2d();
                 hit = Some(match hit {
                     Some(t) => self.m.emit(op::LOGICAL_AND, &Type::Bool, &[t, h]),
