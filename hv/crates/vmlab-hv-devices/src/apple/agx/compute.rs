@@ -668,7 +668,9 @@ fn translate_kernel(
         .program
         .image_slots()
         .map_err(|e| format!("{what}: {e}"))?;
-    let local_bytes = local_bytes(&kernel.list).map_err(|e| format!("{what}: {e}"))?;
+    let local_bytes = local_bytes(kernel).map_err(|e| format!("{what}: {e}"))?;
+    let layout = kernel.list.shared.map(|w| w.layout);
+    let compute_layout = layout == Some(target::SHARED_LAYOUT_COMPUTE);
     let imageblock = imageblock(kernel).map_err(|e| format!("{what}: {e}"))?;
     // #1843: the textures it may sample, by the words and by state stores.
     let slots = draw::slot_descriptors(users, job.vm_slot, &kernel.list, &kernel.program, &what)?;
@@ -681,8 +683,6 @@ fn translate_kernel(
         extended,
         &kernel.program,
     );
-    let mut bindings = Bindings {
-        local_size: kernel.grid.local,
     let bound = draw::register_samplers(
         users,
         job.vm_slot,
@@ -691,6 +691,8 @@ fn translate_kernel(
         extended,
         &kernel.program,
     );
+    let mut bindings = Bindings {
+        local_size: kernel.grid.local,
         local_bytes,
         textures: slots.classes.clone(),
         heap_samplers: if job.sampler_heap == 0 {
@@ -882,7 +884,7 @@ fn translate_kernel(
         || !bindings.computed_pbes.is_empty();
     // GZ18c: the extent of each written image of a kernel with an
     // imageblock, which its `imgwblk` does not write past.
-    if imageblock {
+    if let Some(size) = imageblock {
         let extents = found
             .iter()
             .filter(|(_, _, written, _)| *written)
@@ -893,15 +895,17 @@ fn translate_kernel(
             .collect::<Vec<_>>();
         // G70: under the Vertex/compute layout nothing gives the size of
         // the block, which an image of one texel does not ask for.
-        if local_bytes != 0
-            && let Some((ts, [w, h])) = extents.iter().find(|(_, e)| *e != [1, 1])
-        {
+        if compute_layout && let Some((ts, [w, h])) = extents.iter().find(|(_, e)| *e != [1, 1]) {
             return Err(format!(
                 "{what}: slot {ts}: a block of the Vertex/compute layout into an image of \
                  {w} by {h}, whose size of block no word gives (G70)"
             ));
         }
-        bindings.imageblock = Some(translate::Imageblock { extents, levels });
+        bindings.imageblock = Some(translate::Imageblock {
+            size,
+            extents,
+            levels,
+        });
     }
     let written_images: Vec<WrittenImage> = found
         .iter()
@@ -1019,12 +1023,13 @@ fn translate_kernel(
         None => KernelComputed::None,
     };
     // GZ18c: the block of an imageblock is work group memory of the host,
-    // a texel of 16 bytes a thread, counted against the device's limit.
-    let local_bytes = if imageblock {
-        let [x, y, z] = kernel.grid.local;
-        x * y * z * 16
-    } else {
-        local_bytes
+    // a texel of 16 bytes, beside the local memory of the kernel, counted
+    // against the device's limit.
+    let local_bytes = match imageblock {
+        // G70: under this layout the block is all the shared memory.
+        Some([w, h]) if compute_layout => w * h * 16,
+        Some([w, h]) => local_bytes + w * h * 16,
+        None => local_bytes,
     };
     Ok(Dispatch {
         at: kernel.launch.at,
@@ -1104,11 +1109,22 @@ pub fn decompress(users: &mut UserVm, slot: u32, c: &Compressed) -> Result<usize
 
 /// The bytes of local memory a kernel's `USC Shared` word names (GF22,
 /// GZ15): none without the word or its flag. A kernel's layout is
-/// `Vertex/compute`, or that of an imageblock ([`imageblock`]), which holds
-/// no local memory of its own; any other layout is refused by name.
-pub fn local_bytes(list: &UscList) -> Result<u32, String> {
-    match list.shared {
-        Some(w) if w.uses && target::block_size(w.layout).is_some() => Ok(0),
+/// `Vertex/compute`, or that of an imageblock ([`imageblock`]); any other
+/// layout is refused by name.
+///
+/// G2401 (card #3597), mark TR: under the layout of a block the bytes are those
+/// of the block and of the local memory together. Two kernels of 27.3.1 have
+/// 11,520 bytes for a block of 32 by 32 texels of 8 bytes and 3,200 of local
+/// memory, and 9,984 for one of 16 by 32. Their local memory starts at address
+/// 0, as every kernel's does, so all the bytes are taken as its size.
+pub fn local_bytes(kernel: &Kernel) -> Result<u32, String> {
+    let code = kernel.program.preamble.iter().flatten();
+    let mut code = code.chain(&kernel.program.main);
+    match kernel.list.shared {
+        Some(w) if w.uses && target::block_size(w.layout).is_some() => {
+            let local = code.any(|i| matches!(i.op, Op::Lload | Op::Lstore | Op::Latomic));
+            Ok(if local { w.bytes } else { 0 })
+        }
         Some(w) if w.uses => {
             if w.layout != target::SHARED_LAYOUT_COMPUTE {
                 return Err(format!(
@@ -1125,10 +1141,9 @@ pub fn local_bytes(list: &UscList) -> Result<u32, String> {
 /// Whether a kernel has an imageblock (GZ18c): its `st_tile` and `imgwblk`
 /// reach a block of the host's work group memory (`translate/block.rs` of
 /// `vmlab-hv-agx`). The layout of its `USC Shared` word names the size of the
-/// block ([`target::block_size`]). The block of the model is the group, whose
-/// threads fill its part of the block: Metal takes a group that is smaller
-/// than its block, and a kernel of the window server has 9 by 18 threads in
-/// 16 by 32 (G511). A larger group is refused by name, but for the 32x32
+/// block ([`target::block_size`]), which is what this gives. Metal takes a group
+/// that is smaller than its block, and a kernel of the window server has 9 by
+/// 18 threads in 16 by 32 (G511). A larger group is refused by name, but for the 32x32
 /// layout, which Mesa's blit has with its own group.
 ///
 /// G70 of macos-m1 (card #2944): so does the Vertex/compute layout when the
@@ -1136,9 +1151,9 @@ pub fn local_bytes(list: &UscList) -> Result<u32, String> {
 /// (applegpu's `ld_tile` and `st_tile`). That layout names no size of a
 /// block, so only a group of one thread is taken, whose block is one texel,
 /// and none that reaches the same memory as local memory too.
-pub fn imageblock(kernel: &Kernel) -> Result<bool, String> {
+pub fn imageblock(kernel: &Kernel) -> Result<Option<[u32; 2]>, String> {
     let Some(shared) = kernel.list.shared.filter(|w| w.uses) else {
-        return Ok(false);
+        return Ok(None);
     };
     if let Some((w, h)) = target::block_size(shared.layout) {
         let [x, y, z] = kernel.grid.local;
@@ -1147,7 +1162,7 @@ pub fn imageblock(kernel: &Kernel) -> Result<bool, String> {
                 "a block of {w} by {h} in a group of {x} by {y} by {z} (G511)"
             ));
         }
-        return Ok(true);
+        return Ok(Some([w.max(x), h.max(y)]));
     }
     let program = &kernel.program;
     let has = |ops: &[Op]| {
@@ -1159,7 +1174,7 @@ pub fn imageblock(kernel: &Kernel) -> Result<bool, String> {
             .any(|i| ops.contains(&i.op))
     };
     if shared.layout != target::SHARED_LAYOUT_COMPUTE || !has(&[Op::StTile]) {
-        return Ok(false);
+        return Ok(None);
     }
     let [x, y, z] = kernel.grid.local;
     if [x, y, z] != [1, 1, 1] {
@@ -1173,7 +1188,7 @@ pub fn imageblock(kernel: &Kernel) -> Result<bool, String> {
             "st_tile under the Vertex/compute layout in a kernel with local memory (G70)".into(),
         );
     }
-    Ok(true)
+    Ok(Some([1, 1]))
 }
 
 /// GZ31o: a use of `images` is another view of the texels of an image in

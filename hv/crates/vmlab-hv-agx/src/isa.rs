@@ -2022,6 +2022,8 @@ static TABLE: LazyLock<Vec<Spec>> = LazyLock::new(|| {
             .exact("0:7", "10110001")
             // G46 (TR): bit 68, set in a kernel where bit 67 is clear.
             // Mesa and applegpu have it in a run of zeros with no name.
+            // G2401 (card #3597, TR): with it the two halves behind the tile
+            // offset hold a size (`translate/block.rs`).
             .zero("69:77")
             .unread("68")
             // G46 (TR): bit 67, which Mesa writes 1 under the comment

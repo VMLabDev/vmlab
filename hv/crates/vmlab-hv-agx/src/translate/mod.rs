@@ -538,6 +538,9 @@ pub struct StencilTest {
 /// descriptor, in pixels.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Imageblock {
+    /// The width and height of the block, at least those of the group (G2401,
+    /// card #3597).
+    pub size: [u32; 2],
     pub extents: Vec<(u32, [u32; 2])>,
     /// G2059 (card #3484), mark TR: the slots of the levels after 0 of an
     /// image whose `imgwblk` names a level, level 1 first. Each has its
@@ -613,12 +616,12 @@ pub struct Interface {
     /// element `i` slot `i`, not the job's heap (GZ24,
     /// [`Bindings::bound_samplers`]).
     pub heap_bound: bool,
-    /// A sample whose sampler is an element of that array, which a register
-    /// chooses, is of a view that is not a plain 2D one (N1 of #2944): the
-    /// host allows no sampler of unnormalised coordinates there.
     /// The elements of that array whose sampler is bicubic: the module takes
     /// the texels of such a sample itself, each at its centre (G2470).
     pub heap_cubic: Vec<u32>,
+    /// A sample whose sampler is an element of that array, which a register
+    /// chooses, is of a view that is not a plain 2D one (N1 of #2944): the
+    /// host allows no sampler of unnormalised coordinates there.
     pub heap_other_views: bool,
     /// A sample of the program has a reference to compare with (G2270):
     /// without one, no sampler of an array compares.
