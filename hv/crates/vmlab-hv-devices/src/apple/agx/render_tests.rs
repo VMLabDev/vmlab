@@ -11967,6 +11967,10 @@ fn capture_scene_of(
     capture.extend(CAPTURE_STORE);
     if positionless {
         assert_eq!(&pos2[0x38..0x3a], &[0x88, 0x00]);
+        if by_vertex {
+            // `no_var`, the mark of a vertex shader with no outputs.
+            capture.extend([0x51, 0x00, 0x00, 0x80]);
+        }
         capture.extend(&pos2[0x38..]);
     } else {
         capture.extend(&pos2[0x12..]);
@@ -12307,27 +12311,31 @@ fn a_draw_under_rasterizer_discard_runs_the_stores_of_its_vertex_shader() {
 /// G2055 (card #3484), mark TR: a draw whose vertex state word has bits 2, 4
 /// and 5, and that names no viewport, rasterizes nothing and runs the stores
 /// of its vertex shader, as one under the `Cull` word's flag. The second draw
-/// of the scene draws what the first captured.
+/// of the scene draws what the first captured. So it is with a shader that
+/// writes no output and ends with `no_var`.
 #[test]
 fn a_draw_that_discards_by_its_vertex_state_runs_the_stores_of_its_vertex_shader() {
     const RED: [f32; 4] = [1.0, 0.0, 0.0, 1.0];
     const GREEN: [f32; 4] = [0.0, 1.0, 0.0, 1.0];
     let triangle = [[-0.8, -0.8], [0.6, -0.8], [-0.1, 0.8]];
-    let scene = capture_scene_of(&triangle, RED, GREEN, [true, false], false, None, true);
-    let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
-    if open(&mut renderer).is_none() {
-        return;
+    for silent in [false, true] {
+        let discard = [true, false];
+        let scene = capture_scene_of(&triangle, RED, GREEN, discard, silent, None, true);
+        let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+        if open(&mut renderer).is_none() {
+            return;
+        }
+        let notes = run_job(&scene, &mut renderer);
+        assert!(notes.is_empty(), "{silent}: {notes:?}");
+        assert_eq!(renderer.timing().unwrap().draws, 2, "{silent}");
+        let captured: Vec<f32> = read(&scene, CAPTURED, 24)
+            .chunks(4)
+            .map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+            .collect();
+        assert_eq!(captured, triangle.concat(), "{silent}: the captured buffer");
+        let inside = pixel_at(&scene, WIDTH * 45 / 100, HEIGHT * 35 / 100);
+        assert!(near(inside, GREEN), "{silent}: {inside:?}");
     }
-    let notes = run_job(&scene, &mut renderer);
-    assert!(notes.is_empty(), "{notes:?}");
-    assert_eq!(renderer.timing().unwrap().draws, 2);
-    let captured: Vec<f32> = read(&scene, CAPTURED, 24)
-        .chunks(4)
-        .map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]))
-        .collect();
-    assert_eq!(captured, triangle.concat(), "the captured buffer");
-    let inside = pixel_at(&scene, WIDTH * 45 / 100, HEIGHT * 35 / 100);
-    assert!(near(inside, GREEN), "{inside:?}");
 }
 
 /// GZ33m (T8 of GZ33h): the transform feedback of a geometry shader that

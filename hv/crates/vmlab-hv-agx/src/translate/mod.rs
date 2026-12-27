@@ -1804,6 +1804,10 @@ impl<'a> Tx<'a> {
             Op::Dfdx | Op::Dfdy => self.dfdx(ins).map_err(|w| bad(&w))?,
             Op::PixWait | Op::PixRel => {}
             Op::StVar => self.st_var(ins).map_err(|w| bad(&w))?,
+            // G2055 (card #3484): the mark of a vertex shader with no outputs,
+            // as Mesa's compiler ends one (`agx_no_varyings`). A draw that
+            // rasterizes needs a position, and the renderer refuses it.
+            Op::NoVar if self.stage == Stage::Vertex => {}
             Op::NoVar => return Err(bad("no_var: a vertex with no outputs")),
             Op::Load => self.load(ins).map_err(|w| bad(&w))?,
             Op::Store => self.store(ins).map_err(|w| bad(&w))?,
