@@ -2,8 +2,8 @@
 //! writes it (`agx_lower_spill.c`, `agx_compile.c`, `agx_pack.c`, read for
 //! facts under D3).
 //!
-//! - **The stack** is one `Private` array of 16-bit halves of each
-//!   invocation, so no thread sees another's, as the register file is
+//! - **The stack** is one `Private` array of 16-bit halves, each in a word
+//!   of 32 bits, of each invocation, so no thread sees another's, as the register file is
 //!   (`mod.rs`). Mesa's compiler puts one
 //!   `stack_adjust` of the stack's size in 32-bit words at the start of a
 //!   part that spills or keeps an indexed temporary, and a second one with
@@ -38,7 +38,7 @@
 use super::{TexelFormat, Tx};
 use crate::isa::{FORMAT, Instr, Kind, Op, Operand, enum_name};
 use crate::program::Program;
-use crate::spirv::{Id, Type, num, op, u16_type, u32_type};
+use crate::spirv::{Id, Type, num, op, u32_type};
 
 /// The words of the stack that `program` asks for: the largest size of a
 /// `stack_adjust` of either part, 0 where it has none.
@@ -64,9 +64,12 @@ impl Tx<'_> {
         if self.stack_words == 0 {
             return Err("a stack access in a program with no stack_adjust".into());
         }
+        // G2120: a word for each half, as RADV writes an access at an
+        // index of the thread as a tree of `if`s over an array of less than
+        // 256 bytes, and puts a longer one into memory.
         let v = self.m.variable(
             num::SC_PRIVATE,
-            &Type::Array(Box::new(u16_type()), 2 * self.stack_words),
+            &Type::Array(Box::new(u32_type()), 2 * self.stack_words),
         );
         self.stack = Some(v);
         Ok(v)
@@ -120,7 +123,7 @@ impl Tx<'_> {
     fn half_at(&mut self, var: Id, half: Id) -> Id {
         self.m.emit(
             op::ACCESS_CHAIN,
-            &Type::Pointer(num::SC_PRIVATE, Box::new(u16_type())),
+            &Type::Pointer(num::SC_PRIVATE, Box::new(u32_type())),
             &[var, half],
         )
     }
@@ -156,13 +159,11 @@ impl Tx<'_> {
         let n = Self::components(ins, &dest)?;
         let address = self.stack_address(ins, &index)?;
         let u = u32_type();
-        let h = u16_type();
         for c in 0..n {
             let at = self.element(address, c, size);
             let (half, shift) = self.stack_split(at);
             let (inside, ptr) = self.stack_half(half, u32::from(size == 4))?;
-            let lo = self.m.emit(op::LOAD, &h, &[ptr]);
-            let lo = self.m.emit(op::U_CONVERT, &u, &[lo]);
+            let lo = self.m.emit(op::LOAD, &u, &[ptr]);
             let value = match size {
                 4 => {
                     let var = self.stack_var()?;
@@ -171,8 +172,7 @@ impl Tx<'_> {
                     let next = self.m.emit(op::I_ADD, &u, &[half, one]);
                     let next = self.m.emit(op::SELECT, &u, &[inside, next, zero]);
                     let next = self.half_at(var, next);
-                    let hi = self.m.emit(op::LOAD, &h, &[next]);
-                    let hi = self.m.emit(op::U_CONVERT, &u, &[hi]);
+                    let hi = self.m.emit(op::LOAD, &u, &[next]);
                     let sixteen = self.m.constant_u32(16);
                     let hi = self.m.emit(op::SHIFT_LEFT_LOGICAL, &u, &[hi, sixteen]);
                     self.m.emit(op::BITWISE_OR, &u, &[lo, hi])
@@ -204,7 +204,7 @@ impl Tx<'_> {
         let n = Self::components(ins, &value)?;
         let address = self.stack_address(ins, &index)?;
         let u = u32_type();
-        let h = u16_type();
+        let half_mask = self.m.constant_u32(0xffff);
         for c in 0..n {
             let at = self.element(address, c, size);
             let (half, shift) = self.stack_split(at);
@@ -223,24 +223,22 @@ impl Tx<'_> {
             match size {
                 4 => {
                     let var = self.stack_var()?;
-                    let lo = self.m.emit(op::U_CONVERT, &h, &[v]);
+                    let lo = self.m.emit(op::BITWISE_AND, &u, &[v, half_mask]);
                     self.m.emit_void(op::STORE, &[ptr, lo]);
                     let sixteen = self.m.constant_u32(16);
                     let hi = self.m.emit(op::SHIFT_RIGHT_LOGICAL, &u, &[v, sixteen]);
-                    let hi = self.m.emit(op::U_CONVERT, &h, &[hi]);
                     let one = self.m.constant_u32(1);
                     let next = self.m.emit(op::I_ADD, &u, &[half, one]);
                     let next = self.half_at(var, next);
                     self.m.emit_void(op::STORE, &[next, hi]);
                 }
                 2 => {
-                    let lo = self.m.emit(op::U_CONVERT, &h, &[v]);
+                    let lo = self.m.emit(op::BITWISE_AND, &u, &[v, half_mask]);
                     self.m.emit_void(op::STORE, &[ptr, lo]);
                 }
                 _ => {
                     // The other byte of the half keeps its value.
-                    let old = self.m.emit(op::LOAD, &h, &[ptr]);
-                    let old = self.m.emit(op::U_CONVERT, &u, &[old]);
+                    let old = self.m.emit(op::LOAD, &u, &[ptr]);
                     let byte = self.m.constant_u32(0xff);
                     let bits = self.m.emit(op::BITWISE_AND, &u, &[v, byte]);
                     let bits = self.m.emit(op::SHIFT_LEFT_LOGICAL, &u, &[bits, shift]);
@@ -248,7 +246,6 @@ impl Tx<'_> {
                     let keep = self.m.emit(op::NOT, &u, &[hole]);
                     let kept = self.m.emit(op::BITWISE_AND, &u, &[old, keep]);
                     let new = self.m.emit(op::BITWISE_OR, &u, &[kept, bits]);
-                    let new = self.m.emit(op::U_CONVERT, &h, &[new]);
                     self.m.emit_void(op::STORE, &[ptr, new]);
                 }
             }
