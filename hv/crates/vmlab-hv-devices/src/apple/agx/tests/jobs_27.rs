@@ -382,3 +382,67 @@ fn a_compute_job_of_27_3_1_runs_and_completes_its_stamps() {
         assert_eq!(event(&scene, 0), (1, [1 << slot, 0, 0, 0]));
     }
 }
+
+/// Card #3526: the message 0x13 ends a GPU context. The model drops the vertex
+/// stream and the passed barrier of the context that it names, though both
+/// context bytes are 0xff, and its queues. One that names another context or
+/// none drops nothing. The message 0x22 stays without effect, with one line.
+#[test]
+fn a_destroyed_context_of_27_3_1_takes_what_it_left_with_it() {
+    const OLD: u64 = KVA + 0xe_0000;
+    const NEW: u64 = KVA + 0xe_4000;
+    let (mut asc, scene, _) = gpu_with_render();
+    let owner = |context: u64| {
+        for info in [fuzzing::VTX_INFO, fuzzing::FRAG_INFO] {
+            scene.kwrite64(info + 0x7c, context);
+        }
+    };
+    let left = |asc: &mut Asc| {
+        let queues = &asc.agx_function().unwrap().state().queues;
+        (
+            queues.queues.len(),
+            queues.streams.len(),
+            queues.passed.len(),
+        )
+    };
+    let control = |asc: &mut Asc, kind: u32, context: u64| {
+        let ring = fuzzing::ring_messages(fuzzing::DEVICE_CONTROL);
+        let state = fuzzing::ring_state(fuzzing::DEVICE_CONTROL);
+        let at = u64::from(scene.kread32(state + 0x20));
+        scene.kwrite64(ring + at * 0x40 + 0x0c, context);
+        put_device_control_27(&scene.memory, [kind, 0, 0x00ff_ff02]);
+        send(asc, EP_DOORBELL, 0x84 << MSG_SHIFT | DOORBELL_DEVCTRL);
+        assert_eq!(u64::from(scene.kread32(state)), at + 1);
+    };
+    let fragment = |asc: &mut Asc| {
+        let (info, slot) = (fuzzing::FRAG_INFO, fuzzing::FRAG_SLOT);
+        kick(&scene, pipe::FRAGMENT, info, slot);
+        send(asc, EP_DOORBELL, PIPE_DOORBELL | 1);
+    };
+
+    // A queue that waits at its barrier.
+    owner(OLD);
+    fragment(&mut asc);
+    assert_eq!(left(&mut asc), (1, 0, 0));
+    control(&mut asc, 0x13, NEW);
+    assert_eq!(left(&mut asc), (1, 0, 0));
+    control(&mut asc, 0x13, OLD);
+    assert_eq!(left(&mut asc), (0, 0, 0));
+
+    // A vertex job without its fragment job, and a barrier that was passed.
+    kick(&scene, pipe::VERTEX, fuzzing::VTX_INFO, fuzzing::VTX_SLOT);
+    send(&mut asc, EP_DOORBELL, PIPE_DOORBELL);
+    scene.kwrite32(fuzzing::FRAG_RING_STATE + 0x40, 1);
+    fragment(&mut asc);
+    assert_eq!(left(&mut asc), (0, 1, 1));
+    // The queues are a new context's by now.
+    owner(NEW);
+    for (kind, context) in [(0x13, NEW), (0x13, 0), (0x22, OLD), (0x22, OLD)] {
+        control(&mut asc, kind, context);
+        assert_eq!(left(&mut asc), (0, 1, 1), "{kind:#x} {context:#x}");
+    }
+    control(&mut asc, 0x13, OLD);
+    assert_eq!(left(&mut asc), (0, 0, 0));
+    assert_eq!(logged(&mut asc, "device control 0x22"), 1);
+    assert_eq!(logged(&mut asc, "device control 0x13"), 0);
+}

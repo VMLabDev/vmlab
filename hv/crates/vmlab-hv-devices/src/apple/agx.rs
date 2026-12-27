@@ -1048,28 +1048,21 @@ impl Firmware {
                         hardware.renderer.prepare();
                     }
                 }
-                // The numbers below are those of 13.5.
-                Ok(kind) if version != initdata::Version::V13_5 => self.once(format!(
-                    "device control {kind:#x} is taken with no effect: its meaning is not known"
-                )),
-                Ok(device_control::DESTROY_CONTEXT) => {
+                Ok(kind) if kind == version.table().destroy_context.kind => {
                     // A cache flush for the driver when either context
                     // byte is 0xff, and for the model: its translations go
                     // (GF7). Otherwise the queues of the context go too.
-                    let read = || -> Result<(u8, u8, u64), uat::Fault> {
+                    let message = &version.table().destroy_context;
+                    let read = || -> Result<([u8; 2], u64), uat::Fault> {
                         let mut ctx = [0u8; 2];
-                        self.vm
-                            .read(at + device_control_fields::DESTROY_CTX_0, &mut ctx)?;
-                        Ok((
-                            ctx[0],
-                            ctx[1],
-                            self.vm
-                                .read_u64(at + device_control_fields::DESTROY_GPU_CONTEXT)?,
-                        ))
+                        if let Some(flush) = message.flush {
+                            self.vm.read(at + flush, &mut ctx)?;
+                        }
+                        Ok((ctx, self.vm.read_u64(at + message.context)?))
                     };
                     let context = match read() {
-                        Ok((0xff, _, _) | (_, 0xff, _) | (_, _, 0)) => None,
-                        Ok((_, _, context)) => Some(context),
+                        Ok(([0xff, _] | [_, 0xff], _) | (_, 0)) => None,
+                        Ok((_, context)) => Some(context),
                         Err(fault) => {
                             self.once(format!("a DestroyContext does not map: {fault}"));
                             None
@@ -1091,6 +1084,10 @@ impl Firmware {
                         engine.destroy_context(&mut state.queues, context);
                     });
                 }
+                // The numbers below are those of 13.5.
+                Ok(kind) if version != initdata::Version::V13_5 => self.once(format!(
+                    "device control {kind:#x} is taken with no effect: its meaning is not known"
+                )),
                 Ok(device_control::RECOVER_CHANNEL) => {
                     let read = || -> Result<(u32, u64, u32), uat::Fault> {
                         Ok((
