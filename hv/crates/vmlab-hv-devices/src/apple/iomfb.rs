@@ -1088,15 +1088,16 @@ impl Iomfb {
         self.state.events.extend(callbacks);
     }
 
-    /// Whether the only open call is `A500`, held for what is still to be
-    /// said ([`Self::holds`]).
+    /// Whether the only open call is the one before the idle (`A500`, `A550`
+    /// of 27.3.1), held for what is still to be said ([`Self::holds`]).
     fn idling(&self) -> bool {
         matches!(&self.state.frames[..], [frame] if frame.is(self.table, Call::BeforeIdle))
     }
 
-    /// `A500` is not acked while an event is not said or not acked: the
-    /// 13.5 driver acks it inside `A500`, and takes the DCP's power away
-    /// after it ([`IomfbState::quiet`]).
+    /// The call before the idle is not acked while an event is not said or
+    /// not acked: the 13.5 driver acks the event inside `A500`, and takes the
+    /// DCP's power away after it ([`IomfbState::quiet`]). 27.3.1 makes `A550`
+    /// there.
     fn holds(&self) -> bool {
         let swap = self.table.callback_tag(Callback::SwapComplete);
         let event = self.state.completing.as_ref();
@@ -1105,8 +1106,8 @@ impl Iomfb {
     }
 
     /// The next callback of an event goes out on the asynchronous context,
-    /// once no call is open but a held `A500` and the last one there is
-    /// acked.
+    /// once no call is open but the held one before the idle and the last one
+    /// there is acked.
     fn pump(&mut self, rtkit: &mut Rtkit) {
         let open = !self.state.frames.is_empty() && !self.idling();
         if open || self.state.completing.is_some() {
