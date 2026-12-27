@@ -1032,7 +1032,10 @@ mod tests {
                 }
                 thread::sleep(LOOP_TIMEOUT);
             }
-            assert!(!sinks.iter().any(alive), "worker survived daemon disconnect");
+            assert!(
+                !sinks.iter().any(alive),
+                "worker survived daemon disconnect"
+            );
             assert_eq!(PlaybackSink::latency_bytes(&sinks[1]), 0);
             let start = Instant::now();
             drop(sinks);

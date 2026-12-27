@@ -313,6 +313,9 @@ fn an_aim_that_grows_holds_a_source_that_is_often_late() {
     let queue = server.0.lock().unwrap().clone();
     let grown = queue.lock().unwrap().follow.grown(RATE as u32);
     let after = seen.breaks.iter().filter(|&&at| at > 20.0).count();
-    eprintln!("breaks {}, after 20 s {after}, the aim grew by {grown}", seen.breaks.len());
+    eprintln!(
+        "breaks {}, after 20 s {after}, the aim grew by {grown}",
+        seen.breaks.len()
+    );
     assert!(grown > 288 && seen.breaks.len() > after && after <= 2);
 }
