@@ -20,6 +20,8 @@ layout(buffer_reference, std430, buffer_reference_align = 4) buffer Status {
     uint point;
     uint point_limit;
     uint number;
+    uint call;
+    uint unused;
     // The predicate of the parts after this: not 0 while they may run.
     uint go_on;
     // The parts of the submission that are done.

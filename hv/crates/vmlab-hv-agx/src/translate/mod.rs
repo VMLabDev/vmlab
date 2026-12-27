@@ -101,11 +101,11 @@ pub use frag::{
 };
 pub use kernel::STATUS_LEVEL;
 pub use kernel::{
-    DRAW_STATUS_BYTES, DRAW_STATUS_CARRY, DRAW_STATUS_COUNT, DRAW_STATUS_LIMIT, DRAW_STATUS_MOST,
-    DRAW_STATUS_POINT, DRAW_STATUS_POINT_LIMIT, DRAW_STATUS_TEXTURE, KERNEL_PUSH_BYTES, OVERRUN,
-    PUSH_BUDGET, PUSH_DRAW_BUDGET, PUSH_DRAW_STATUS, PUSH_GLOBAL, PUSH_GROUP_BASE, PUSH_RESUME,
-    PUSH_SAVE, PUSH_STATUS, RECORD_HEADER_WORDS, RENDER_CHUNK_SHIFT, SAVED, STATUS_SAVED,
-    STEPS_PUSH_BYTES, UNCALLED,
+    DRAW_STATUS_BYTES, DRAW_STATUS_CALL, DRAW_STATUS_CARRY, DRAW_STATUS_COUNT, DRAW_STATUS_LIMIT,
+    DRAW_STATUS_MOST, DRAW_STATUS_POINT, DRAW_STATUS_POINT_LIMIT, DRAW_STATUS_TEXTURE,
+    KERNEL_PUSH_BYTES, OVERRUN, PUSH_BUDGET, PUSH_DRAW_BUDGET, PUSH_DRAW_STATUS, PUSH_GLOBAL,
+    PUSH_GROUP_BASE, PUSH_RESUME, PUSH_SAVE, PUSH_STATUS, RECORD_HEADER_WORDS, RENDER_CHUNK_SHIFT,
+    SAVED, STATUS_SAVED, STEPS_PUSH_BYTES, UNCALLED,
 };
 pub use lines::{LineParts, LineStage, MAX_LINE_VIEWS, wide_lines};
 pub use memory::DEVICE_SEQUENCE;
@@ -673,6 +673,11 @@ pub struct Interface {
     /// [`DRAW_STATUS_TEXTURE`]. That is a store, so it needs the
     /// `StoresAndAtomics` feature of its stage.
     pub checks_textures: bool,
+    /// G2210 (card #3571): a fragment program that calls functions through a
+    /// register: its push constants are [`STEPS_PUSH_BYTES`], and a thread that
+    /// calls a function which the program was not made with sets
+    /// [`DRAW_STATUS_CALL`], as for [`Interface::checks_textures`].
+    pub checks_calls: bool,
     /// A vertex program writes `Layer` (GZ26b2b), a fragment program reads
     /// it: the host's `shaderOutputLayer`, through
     /// `SPV_EXT_shader_viewport_index_layer`.
@@ -866,6 +871,13 @@ fn translate_as(
         && bindings.computed != Computed::Probe
         && by_register::in_register(program);
     t.iface.checks_textures = t.texture_check;
+    // G2210: the functions of a draw are found by its probe, and the real form
+    // checks that a thread calls no other.
+    let calls = stage == Stage::Fragment && calls::by_register(&program.main);
+    t.call_check = bindings.count_steps && calls && bindings.computed != Computed::Probe;
+    t.iface.checks_calls = t.call_check;
+    t.names_calls = calls && bindings.computed == Computed::Probe;
+    t.iface.computed |= t.names_calls;
     t.mark_writes = bindings.mark_writes;
     if flow::has_control_flow(program) {
         // The flag of the thread's execution, which the control flow
@@ -1100,6 +1112,12 @@ struct Tx<'a> {
     /// G2031: a shader of a draw checks the number of a texture in a register
     /// ([`Interface::checks_textures`]).
     texture_check: bool,
+    /// G2210: a fragment shader of a draw checks the functions that it calls
+    /// through a register ([`Interface::checks_calls`]).
+    call_check: bool,
+    /// G2210: the probe form of such a shader, which puts the functions that it
+    /// calls into the set.
+    names_calls: bool,
     /// The textures that the samples so far choose from by a register, one
     /// for each sample and texture (G2031).
     chosen_from: usize,
@@ -1258,6 +1276,8 @@ impl<'a> Tx<'a> {
             mark_writes: false,
             point_check: false,
             texture_check: false,
+            call_check: false,
+            names_calls: false,
             chosen_from: 0,
             hoisted: None,
             fs: frag::FragState::default(),
@@ -1971,9 +1991,11 @@ impl<'a> Tx<'a> {
             Op::ZsEmit => self.zs_emit(ins).map_err(|w| bad(&w))?,
             // Card #3483: what is left of a call through a register.
             Op::CallReg if ins.modifier(calls::MARK).is_some() => {
-                if self.stage != Stage::Kernel {
+                // G2210: a fragment shader's only in a draw, which runs a probe
+                // and has a word for a thread that calls another function.
+                if self.stage != Stage::Kernel && !self.names_calls && !self.call_check {
                     return Err(bad(
-                        "a call through a register outside a kernel, whose functions no probe finds",
+                        "a call through a register outside a kernel or the fragment shader of a draw, whose functions no probe finds",
                     ));
                 }
                 let mark = ins.modifier(calls::MARK).unwrap_or(calls::MARK_NONE);

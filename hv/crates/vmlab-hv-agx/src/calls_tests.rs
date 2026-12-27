@@ -9,9 +9,9 @@ use crate::exec::{self, DeviceMemory, Grid};
 use crate::isa::decode_one;
 use crate::program::{Program, ProgramError, RunDecoder, decode_run};
 use crate::translate::{
-    Bindings, CALL_KEY, CALL_MISSED, Computed, PAGE, PROBE_BYTES, PROBE_SLOTS_AT,
-    PUSH_KERNEL_PROBE, PUSH_STATUS, Stage, TABLE_SECOND, TABLE_TOP, Translation, UNCALLED,
-    translate, translate_every_copy,
+    Bindings, CALL_KEY, CALL_MISSED, Computed, DRAW_STATUS_BYTES, DRAW_STATUS_CALL, PAGE,
+    PROBE_BYTES, PROBE_SLOTS_AT, PUSH_DRAW_STATUS, PUSH_KERNEL_PROBE, PUSH_PROBE, PUSH_STATUS,
+    Stage, TABLE_SECOND, TABLE_TOP, Translation, UNCALLED, translate, translate_every_copy,
 };
 
 /// Where the code is, and the page that the kernels write.
@@ -822,7 +822,7 @@ fn the_probe_names_what_the_threads_of_the_grid_call_and_no_more() {
 }
 
 /// What a call through a register may not do: end elsewhere than right
-/// before its own `jmp_incomplete`, stand in a shader of a draw, or run a
+/// before its own `jmp_incomplete`, stand in a vertex shader, or run a
 /// function inside itself, where the thread ends as at an unknown one.
 #[test]
 fn calls_through_a_register_are_refused_by_name() {
@@ -834,8 +834,14 @@ fn calls_through_a_register_are_refused_by_name() {
         let e = translate(&program, stage, &Bindings::default());
         e.unwrap_err().to_string()
     };
-    let e = refused(steps().choose(&["more"]).unwrap(), Stage::Fragment);
-    assert!(e.contains("outside a kernel"), "{e}");
+    // No probe finds the functions of a vertex shader, or of a program that is
+    // no draw's.
+    let alone = [ldimm(12, BASE), call_register(12), STOP.to_vec()].concat();
+    let alone = assemble(vec![("main", vec![Code(alone)])]);
+    for stage in [Stage::Vertex, Stage::Fragment] {
+        let e = refused(alone.choose(&[]).unwrap(), stage);
+        assert!(e.contains("outside a kernel"), "{e}");
+    }
     let mut back = call_register(12);
     back[4] = 0xfc;
     let text = assemble(vec![(
@@ -863,4 +869,308 @@ fn calls_through_a_register_are_refused_by_name() {
     ]);
     let (_, status, _) = launch(text.choose(&["own"]).unwrap(), Computed::Refused);
     assert_eq!(status, UNCALLED);
+}
+
+/// The sides of the square that the fragment shaders below draw, and the bytes
+/// from one of their four functions to the next.
+const SIDE: u32 = 8;
+const EACH: usize = 0x80;
+/// The words of `OUT` that the pixels of one row write.
+const ROW: u32 = 16;
+
+/// `imadd r<d>, r<a>, r8, r9`.
+fn scaled(d: u8, a: u8) -> Vec<u8> {
+    let reg = |r: u8| u64::from(2 * r) | 0x240;
+    let word = 0x9e
+        | u64::from(1 | (4 * d)) << 8
+        | reg(a) << 16
+        | 1 << 26
+        | reg(8) << 28
+        | 1 << 38
+        | reg(9) << 40
+        | 1 << 50;
+    word.to_le_bytes().to_vec()
+}
+
+/// `dfdx r<d>, r<s>`.
+fn slope(d: u8, s: u8) -> Vec<u8> {
+    vec![0x0a, 1 | (4 * d), 0x40 | (2 * s), 0x42]
+}
+
+/// What `r11` rises by from a pixel to the next, as a float.
+const STEP: f32 = 1.0 / 16.0;
+
+/// The number of the function that the pixel calls: four in each quad.
+fn number(x: u32, y: u32) -> u32 {
+    (x + 2 * y) & 3
+}
+
+/// Four functions of `r4`, each at its place, and a main part that calls the
+/// one of the pixel's number, from the register `r12`, in `calls`:
+/// `2 r4`; the slope of `r11` over the quad; `g` with a frame on the stack
+/// (`3 (r4 + 3 r5)`); and one that ends the threads of the first row and adds
+/// `r5` in the others.
+fn chooser(calls: Vec<u8>) -> Text {
+    let ends = [
+        if_zero(3),
+        STOP.to_vec(),
+        POP1.to_vec(),
+        add(4, 4, 5),
+        ret(1),
+    ];
+    let four = [
+        ("double", vec![Code([add(4, 4, 4), ret(1)].concat())]),
+        ("slope", vec![Code([slope(4, 11), ret(1)].concat())]),
+        ("f", functions().remove(1).1),
+        ("ends", vec![Code(ends.concat())]),
+    ];
+    let mut parts: Vec<(&'static str, Vec<Piece>)> = Vec::new();
+    for (name, mut code) in four {
+        let size: usize = code
+            .iter()
+            .map(|p| match p {
+                Code(c) => c.len(),
+                Call(_) => 6,
+            })
+            .sum();
+        code.push(Code(vec![0; EACH.checked_sub(size).expect("room")]));
+        parts.push((name, code));
+    }
+    parts.push(functions().remove(0));
+    let main = [
+        adjust(16),
+        // The pixel in `r2` and `r3`, and its number in `r1l`.
+        vec![0xf2, 0x09, 0x10, 0x04, 0xf2, 0x0d, 0x11, 0x04],
+        ldimm(1, 0),
+        vec![
+            0x9e, 0x31, 0x46, 0x26, 0x00, 0x44, 0x06, 0x00, 0x7e, 0x04, 0x03, 0x80, 0x85, 0x00,
+        ],
+        // The address of its function in `r12`.
+        ldimm(8, EACH as u32),
+        ldimm(9, BASE),
+        scaled(12, 1),
+        // `r11`, the bits of the float `1 + x STEP`.
+        ldimm(8, (1.0 + STEP).to_bits() - 1.0f32.to_bits()),
+        ldimm(9, 1.0f32.to_bits()),
+        scaled(11, 2),
+        // The place of the pixel in `r10` and `r4`.
+        ldimm(8, ROW),
+        mov(9, 2),
+        scaled(10, 3),
+        mov(4, 10),
+        ldimm(5, 5),
+        ldimm(0, 0),
+        calls,
+    ];
+    parts.push(("main", vec![Code(main.concat()), end()]));
+    assemble(parts)
+}
+
+const FOUR: [&str; 4] = ["double", "slope", "f", "ends"];
+
+/// What the pixel's function makes of `r4`, or nothing where it ends the
+/// thread.
+fn called(x: u32, y: u32, r4: u32) -> Option<u32> {
+    Some(match number(x, y) {
+        0 => 2 * r4,
+        1 => STEP.to_bits(),
+        2 => 3 * (r4 + 3 * 5),
+        _ if y == 0 => return None,
+        _ => r4 + 5,
+    })
+}
+
+/// A fragment shader of a draw with the main part `main`.
+fn fragment(main: Vec<Instr>, computed: Computed) -> Translation {
+    let program = Program {
+        preamble: None,
+        main,
+    };
+    translate(&program, Stage::Fragment, &draw(computed)).unwrap()
+}
+
+fn draw(computed: Computed) -> Bindings {
+    Bindings {
+        computed,
+        count_steps: true,
+        ..Bindings::default()
+    }
+}
+
+/// What `pixels` leave that run `t`: the page `OUT`, the word of the status
+/// buffer for a call, and the sorted keys of the probe's set.
+fn pixels(
+    t: &Translation,
+    pixels: impl IntoIterator<Item = (u32, u32)>,
+) -> (Vec<u32>, u32, Vec<u64>) {
+    let zeros = (STATUS..STATUS + DRAW_STATUS_BYTES)
+        .chain(PROBE..PROBE + PROBE_BYTES)
+        .step_by(4);
+    let mut words: HashMap<u64, u32> = zeros.map(|a| (a, 0)).collect();
+    words.extend((0..PAGE / 4).map(|i| (DEVICE + 4 * i, UNWRITTEN)));
+    let memory = std::cell::RefCell::new(Memory(words));
+    let mut push = [0u32; crate::translate::STEPS_PUSH_BYTES as usize / 4];
+    push[0] = TABLE as u32;
+    push[2] = ZERO as u32;
+    push[PUSH_PROBE as usize / 4] = PROBE as u32;
+    push[crate::translate::PUSH_DRAW_BUDGET as usize / 4] = u32::MAX;
+    push[PUSH_DRAW_STATUS as usize / 4] = STATUS as u32;
+    // The limit of the render's steps.
+    let limit = STATUS + crate::translate::DRAW_STATUS_LIMIT;
+    memory.borrow_mut().write(limit, u32::MAX);
+    let read = |a: u64| memory.borrow().read(a);
+    let store = |a: u64, v: u32| memory.borrow_mut().write(a, v);
+    let none = |_: u32, _: u32, _: u32, _: u32| [0u32; 4];
+    for (x, y) in pixels {
+        let env = exec::Env {
+            frag_coord: [x as f32 + 0.5, y as f32 + 0.5, 0.0, 1.0],
+            sample_id: 0,
+            invocation: [0; 3],
+            uniforms: &[0; 4],
+            fetch: &none,
+            read: &none,
+            inputs: &exec::no_inputs,
+            vertex: [0; 2],
+            push: &push,
+            memory: &read,
+            sample: &exec::no_samples,
+        };
+        exec::run_device(&t.spirv, &env, &store).unwrap();
+    }
+    let word = |a: u64| memory.borrow().0[&a];
+    let mut keys: Vec<u64> = (PROBE + PROBE_SLOTS_AT..PROBE + PROBE_BYTES)
+        .step_by(8)
+        .map(|a| u64::from(word(a)) | u64::from(word(a + 4)) << 32)
+        .filter(|k| *k != 0)
+        .collect();
+    keys.sort_unstable();
+    let out = (0..u64::from(ROW * SIDE)).map(|i| word(DEVICE + 4 * i));
+    (out.collect(), word(STATUS + DRAW_STATUS_CALL), keys)
+}
+
+fn square() -> impl Iterator<Item = (u32, u32)> + Clone {
+    (0..SIDE).flat_map(|y| (0..SIDE).map(move |x| (x, y)))
+}
+
+/// `OUT` after each pixel wrote `want`, where it wrote.
+fn picture(want: impl Fn(u32, u32) -> Option<u32>) -> Vec<u32> {
+    let mut out = vec![UNWRITTEN; (ROW * SIDE) as usize];
+    for (x, y) in square() {
+        if let Some(v) = want(x, y) {
+            out[(y * ROW + x) as usize] = v;
+        }
+    }
+    out
+}
+
+/// G2210: the four pixels of a quad call four functions through one register: a
+/// plain one, one that takes a derivative of its quad, one that calls another
+/// with a frame on the stack, and one that ends some of its threads.
+#[test]
+fn each_pixel_of_a_quad_calls_its_own_function() {
+    let main = chooser(call_register(12)).choose(&FOUR).unwrap();
+    let t = fragment(main, Computed::Refused);
+    assert!(t.interface.checks_calls && !t.interface.computed);
+    let (out, status, keys) = pixels(&t, square());
+    assert_eq!(out, picture(|x, y| called(x, y, y * ROW + x)));
+    assert_eq!((status, keys), (0, vec![]));
+}
+
+/// The probe of a draw names the functions of all four threads of a quad from
+/// any one of them, because three of them can be helper invocations, whose
+/// atomics do nothing. In a loop each thread names its own.
+#[test]
+fn one_pixel_of_the_probe_names_the_functions_of_its_quad() {
+    let call = call_register(12);
+    let text = chooser(call.clone());
+    let key = |name: &str| CALL_KEY | u64::from(text.labels[name]);
+    let mut all = FOUR.map(key).to_vec();
+    all.sort_unstable();
+    for chosen in [&[][..], &FOUR] {
+        let t = fragment(text.choose(chosen).unwrap(), Computed::Probe);
+        let i = &t.interface;
+        assert!(i.computed && i.quad_swaps && !i.checks_calls);
+        for at in [(0, 0), (1, 0), (0, 1), (5, 3)] {
+            let (out, status, keys) = pixels(&t, [at]);
+            let keys: Vec<u64> = keys.into_iter().filter(|k| k & CALL_MISSED == 0).collect();
+            assert_eq!(keys, all, "{at:?} with {chosen:?}");
+            // The probe stores nothing.
+            assert_eq!((out, status), (picture(|_, _| None), 0));
+        }
+    }
+    // One pass of a loop around the call.
+    let pass = [call, ldimm(7, 0), while_not_zero(7)].concat();
+    let back = -(pass.len() as i32);
+    let looped = [
+        ldimm(8, 0),
+        if_zero(8),
+        pass,
+        jump_by(0x00, back),
+        POP1.to_vec(),
+    ];
+    let text = chooser(looped.concat());
+    let t = fragment(text.choose(&FOUR).unwrap(), Computed::Probe);
+    assert!(!t.interface.quad_swaps);
+    let (.., keys) = pixels(&t, [(4, 0)]);
+    assert_eq!(keys, [CALL_KEY | u64::from(text.labels["double"])]);
+    let t = fragment(text.choose(&FOUR).unwrap(), Computed::Refused);
+    let (out, ..) = pixels(&t, square());
+    assert_eq!(out, picture(|x, y| called(x, y, y * ROW + x)));
+}
+
+/// A pixel that calls a function which the shader was not made with ends, and
+/// its address is in the status buffer. The others are as they were.
+#[test]
+fn a_pixel_that_calls_an_unknown_function_ends_and_names_it() {
+    let text = chooser(call_register(12));
+    let t = fragment(
+        text.choose(&["double", "slope", "ends"]).unwrap(),
+        Computed::Refused,
+    );
+    let (out, status, _) = pixels(&t, square());
+    let known = |x, y| number(x, y) != 2;
+    let want = |x, y| known(x, y).then(|| called(x, y, y * ROW + x)).flatten();
+    assert_eq!(out, picture(want));
+    assert_eq!(status, text.labels["f"] | 1);
+}
+
+/// A long function that a fragment shader calls three times through registers
+/// is in its module once (G2120), and gives what its copies give.
+#[test]
+fn a_long_function_called_through_a_register_is_in_a_fragment_shader_once() {
+    let mut parts = long_functions();
+    let start = [
+        adjust(16),
+        vec![0xf2, 0x09, 0x10, 0x04, 0xf2, 0x0d, 0x11, 0x04],
+        ldimm(8, ROW),
+        mov(9, 2),
+        scaled(10, 3),
+        mov(4, 10),
+        ldimm(5, 5),
+        ldimm(0, 0),
+        ldimm(12, BASE),
+        call_register(12).repeat(3),
+    ];
+    // `long` first, so that it is at `BASE`.
+    parts.rotate_right(1);
+    parts.push(("main", vec![Code(start.concat()), end()]));
+    let program = Program {
+        preamble: None,
+        main: assemble(parts).choose(&["long"]).unwrap(),
+    };
+    let once = translate(&program, Stage::Fragment, &draw(Computed::Refused)).unwrap();
+    let copies = translate_every_copy(&program, Stage::Fragment, &draw(Computed::Refused)).unwrap();
+    assert!(
+        once.spirv.len() * 2 < copies.spirv.len(),
+        "{} words, and {} with every copy",
+        once.spirv.len(),
+        copies.spirv.len()
+    );
+    let want = picture(|x, y| {
+        let r = (0..3).fold((y * ROW + x, 5), |(r4, r5), _| long(r4, r5));
+        Some(r.0)
+    });
+    for t in [once, copies] {
+        assert_eq!(pixels(&t, square()).0, want);
+    }
 }
