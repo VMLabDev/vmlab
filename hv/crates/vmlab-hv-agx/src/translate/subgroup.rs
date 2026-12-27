@@ -536,11 +536,22 @@ impl Tx<'_> {
         self.m.capability(num::CAP_GROUP_QUAD);
         self.iface.quad_swaps = true;
         let v = self.exchange_read(&ins.srcs[0], false)?;
+        Ok(self.swapped(v, lane))
+    }
+
+    /// The 32-bit value `v` of the thread's neighbour `lane` in its quad.
+    pub(super) fn swap_in_quad(&mut self, v: Id, lane: u32) -> Id {
+        self.m.capability(num::CAP_GROUP);
+        self.m.capability(num::CAP_GROUP_QUAD);
+        self.iface.quad_swaps = true;
+        self.swapped(v, lane)
+    }
+
+    fn swapped(&mut self, v: Id, lane: u32) -> Id {
         let scope = self.m.constant_u32(SCOPE_SUBGROUP);
         let direction = self.m.constant_u32(lane - 1);
-        Ok(self
-            .m
-            .emit(op::QUAD_SWAP, &u32_type(), &[scope, v, direction]))
+        self.m
+            .emit(op::QUAD_SWAP, &u32_type(), &[scope, v, direction])
     }
 
     /// The exchange of `ins` (GD13): every thread of the group writes its

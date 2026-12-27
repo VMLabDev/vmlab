@@ -1101,8 +1101,10 @@ fn a_draws_fragment_shader_past_max_code_is_the_case_its_uniforms_reach() {
             &list,
             what,
             Loads::Kept,
+            None,
             &mut Default::default(),
         )
+        .map(|t| (t.program, t.case))
     };
     let (case, reached) = read(&dispatch_code(), Some(REACHED)).unwrap();
     assert!(reached);
