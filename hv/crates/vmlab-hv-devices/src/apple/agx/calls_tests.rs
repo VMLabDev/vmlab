@@ -199,6 +199,42 @@ fn a_kernel_calls_the_functions_of_its_list_as_it_is_at_the_launch() {
     assert_eq!(got[15], 18);
 }
 
+/// The first passes of the search run one thread group. A function that only
+/// a thread of the second group calls is found by the pass over the whole
+/// launch.
+#[test]
+fn a_function_that_only_the_second_group_calls_is_found() {
+    let scene = Scene::with_memory(memfd_memory());
+    let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+    if open(&mut renderer).is_none() {
+        return;
+    }
+    // `load r12, dr2, r10.sx, i32, x`: the thread's own step.
+    let own = [0x05, 0x61, 0x44, 0x04, 0x01, 0xc0, 0x12, 0x00];
+    let line = vmlab_hv_agx::isa::decode_one(&own, 0).unwrap().disasm(0);
+    assert!(line.contains("r10.sx"), "{line}");
+    let mut code = [plus(1), plus(20)].concat();
+    let main = code.len();
+    let (before, after) = around();
+    let calls = [own.to_vec(), call_register(12)].concat();
+    let end = main + before.len() + 12 + calls.len() + after.len();
+    let data = end.next_multiple_of(4);
+    let at = CS_USC + 0x40 + data as u64;
+    let (low, high) = (ldimm(2, at as u32), ldimm(3, (at >> 32) as u32));
+    code.extend([before, low, high, calls, after].concat());
+    code.resize(data, 0);
+    let second = CODE + plus(1).len() as u32;
+    code.extend((0..16).flat_map(|i| if i < 8 { CODE } else { second }.to_le_bytes()));
+    launch(&scene, code, main as u64);
+    let mut users = UserVm::new(scene.memory.clone(), fuzzing::TTBS);
+    users.bind(fuzzing::VM_SLOT).unwrap();
+    renderer.run(&compute_job(), &mut users).unwrap();
+    for (i, got) in out_words(&scene, 16).into_iter().enumerate() {
+        let want = i as u32 + if i < 8 { 1 } else { 20 };
+        assert_eq!(got, want, "OUT[{i}]");
+    }
+}
+
 /// The search ends: a set that lost a key, and one that names another
 /// function in every pass, are refused. A key of a descriptor is left alone.
 #[test]
@@ -229,6 +265,15 @@ fn the_search_for_functions_has_an_end() {
     }
     let e = pass(MAX_FUNCTIONS + 1).unwrap_err();
     assert!(e.contains("not all found"), "{e}");
+
+    // One group until it names no other function, then the whole launch.
+    let mut search = CallSearch::new(Vec::new());
+    assert!(search.goes_on(vec![1]) && search.first_group);
+    assert!(search.goes_on(vec![1]) && !search.first_group);
+    assert!(search.goes_on(vec![1, 2]) && !search.first_group);
+    assert!(!search.goes_on(vec![1, 2]));
+    // A kernel whose functions are kept starts with the whole launch.
+    assert!(!CallSearch::new(vec![1]).first_group);
 }
 
 /// The cache of the fragment jobs' programs: the same code at another

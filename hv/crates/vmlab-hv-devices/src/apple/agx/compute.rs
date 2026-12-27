@@ -1344,6 +1344,9 @@ pub fn run(
             }
             hold(&mut held, images);
             let ran = std::time::Instant::now();
+            if search.as_ref().is_some_and(|s| s.first_group) {
+                dispatch.grid = dispatch.grid.first_group();
+            }
             let bytes = device.probe(users, dispatch)?;
             let run_ns = ran.elapsed().as_nanos() as u64;
             if by_address {
@@ -1357,10 +1360,10 @@ pub fn run(
                     if let Some(search) = &mut search {
                         let what = format!("the kernel of the launch at {at:#x}");
                         let named = search.named(&mut keys, lost, &what)?;
-                        if named != search.chosen {
+                        if search.goes_on(named) {
+                            let chosen = Some(&search.chosen[..]);
                             kernel.program =
-                                cache.program(users, job, &kernel.list, &what, Some(&named))?;
-                            search.chosen = named;
+                                cache.program(users, job, &kernel.list, &what, chosen)?;
                             let binds = |f| device.binds_storage(f);
                             return translate(job, users, &kernel, &binds, cache, None);
                         }
@@ -1509,6 +1512,10 @@ pub(super) struct CallSearch {
     passes: usize,
     /// The functions that the kernel of the last pass was made with, sorted.
     chosen: Vec<u32>,
+    /// The next pass runs one thread group alone. A pass over a whole launch
+    /// takes long, and the first ones only add a function each. The last pass
+    /// always runs the whole launch.
+    pub(super) first_group: bool,
 }
 
 /// The time after which a launch's search for its functions ends: each pass
@@ -1520,6 +1527,7 @@ impl CallSearch {
         CallSearch {
             started: std::time::Instant::now(),
             passes: 0,
+            first_group: chosen.is_empty(),
             chosen,
         }
     }
@@ -1568,6 +1576,19 @@ impl CallSearch {
             ));
         }
         Ok(named)
+    }
+
+    /// Whether another pass follows one that named the functions `named`, and
+    /// then takes the functions for it.
+    pub(super) fn goes_on(&mut self, named: Vec<u32>) -> bool {
+        if self.first_group {
+            self.first_group = named != self.chosen;
+            self.chosen = named;
+            return true;
+        }
+        let other = named != self.chosen;
+        self.chosen = named;
+        other
     }
 }
 
