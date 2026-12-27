@@ -1739,6 +1739,9 @@ impl<'a> Tx<'a> {
                 }
             }
             Op::Ldimm16 | Op::Ldimm32 => {
+                if ins.is_ldimm32_with_kill() {
+                    return Err(bad("kill, which a draw alone takes off (G2397)"));
+                }
                 let d = ins.dests[0];
                 let value = ins.immediate("imm").unwrap_or(0);
                 let c = self.m.constant_u32(value as u32);

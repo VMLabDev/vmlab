@@ -1333,9 +1333,6 @@ struct Spec {
     exact_mask: u128,
     exact_value: u128,
     parts: Vec<Part>,
-    /// Bits the decoder takes, unread, only on the first instruction of a
-    /// part (offset 0), and refuses anywhere else (`Spec::first_only`).
-    first_only: u128,
     /// Bits the decoder takes, unread, at any offset (`Spec::unread`).
     unread: u128,
     /// A flag's bit, and the bits the decoder takes, unread, while that
@@ -1354,7 +1351,6 @@ impl Spec {
             exact_mask: 0,
             exact_value: 0,
             parts: Vec::new(),
-            first_only: 0,
             unread: 0,
             unread_without: (0, 0),
         }
@@ -1377,16 +1373,6 @@ impl Spec {
     /// own. Mark TR (HM4), unproven.
     fn unread_without(mut self, flag: &str, spec: &str) -> Spec {
         self.unread_without = (self.field(flag).mask(), self.field(spec).mask());
-        self
-    }
-
-    /// A bit that no public source names, seen set only on the first
-    /// instruction of a program of Apple's driver (macos-m1 GPU YC5, Q1 of
-    /// the operator, 2026-12-20). The decoder takes it at offset 0 of a
-    /// part and does not read it; anywhere else it stays an unknown bit.
-    /// Mark TR (HM4): a guess one trace supports.
-    fn first_only(mut self, spec: &str) -> Spec {
-        self.first_only |= self.field(spec).mask();
         self
     }
 
@@ -1509,10 +1495,11 @@ static TABLE: LazyLock<Vec<Spec>> = LazyLock::new(|| {
             .exact("0:6 8", "11100010")
             .dest(Dalu, DEST1)
             .imm("imm", "16:47")
-            // G20 of YC5 (TR): bit 62 of the 8-byte form, on the first
-            // instruction of our triangle's fragment shader as Apple's
-            // compiler made it.
-            .first_only("62")
+            // G20 (GPU YC5) and G2397 (card #3580): the applegpu
+            // documentation names bit 62 of the 8-byte form `kill`, "Kill
+            // helper invocations". Mesa's table does not have it. A draw
+            // takes it off, as that of the derivatives (G370).
+            .flag("kill", "62")
             .done(),
         Spec::new(Op::Mfsr, "mov", (4, 4))
             .exact("0:6 15", "01110010")
@@ -2451,6 +2438,13 @@ impl Instr {
         self.mods.iter().find(|(n, _)| *n == name).map(|(_, v)| *v)
     }
 
+    /// Whether this is an `ldimm32` with its `kill` flag, which only a draw
+    /// takes off (G2397). The first instruction of a program is taken without
+    /// it in every program (G20, Q1 of GPU YC5 = O1 of the operator).
+    pub fn is_ldimm32_with_kill(&self) -> bool {
+        self.op == Op::Ldimm32 && self.offset != 0 && self.modifier("kill") == Some(1)
+    }
+
     /// The value of an immediate, by its AGX2 name.
     pub fn immediate(&self, name: &str) -> Option<u64> {
         self.imms.iter().find(|(n, _)| *n == name).map(|(_, v)| *v)
@@ -2562,10 +2556,9 @@ pub fn decode_one(code: &[u8], offset: usize) -> Result<Instr, DecodeError> {
         if len > rest.len() {
             return Err(DecodeError::Truncated { offset });
         }
-        let first = if offset == 0 { s.first_only } else { 0 };
         let (flag, bits) = s.unread_without;
         let without = if masked & flag == 0 { bits } else { 0 };
-        let unknown = masked & !s.known() & !first & !s.unread & !without;
+        let unknown = masked & !s.known() & !s.unread & !without;
         if unknown != 0 {
             return Err(DecodeError::UnknownBit {
                 offset,
@@ -2717,17 +2710,18 @@ mod tests {
     }
 
     #[test]
-    fn the_unnamed_bit_of_a_programs_first_ldimm32_is_taken_there_only() {
-        // YC5 Q1 (operator, 2026-12-20), mark TR: bit 62 of an 8-byte
-        // `ldimm32` (G20, the first instruction of our triangle's fragment
-        // shader as Apple's compiler made it). Neither Mesa's AGX2.xml nor
-        // the applegpu documentation names it. The word is our own: the
-        // table's `ldimm $r0, 65535` with that one bit set.
-        let ldimm = "e281ffff00000040";
-        assert_eq!(line(ldimm), " ldimm    $r0, 65535");
-        // After another instruction the same bit is still unknown.
-        let e = decode_one(&hex(&format!("3800{ldimm}")), 2).unwrap_err();
-        assert!(matches!(e, DecodeError::UnknownBit { bit: 62, .. }), "{e}");
+    fn bit_62_of_ldimm32_is_its_kill_flag() {
+        // G20 (GPU YC5) and G2397 (card #3580): the applegpu documentation
+        // names the bit. The word is our own: the table's `ldimm $r0, 65535`
+        // with it. Bit 63 stays refused.
+        for (word, kill) in [("e281ffff00000000", 0), ("e281ffff00000040", 1)] {
+            let text = [" ldimm    $r0, 65535", " ldimm    $r0, 65535, kill"][kill as usize];
+            assert_eq!(line(word), text);
+            let ins = decode_one(&hex(&format!("3800{word}")), 2).unwrap();
+            assert_eq!(ins.modifier("kill"), Some(kill), "{word}");
+        }
+        let e = decode_one(&hex("e281ffff00000080"), 0).unwrap_err();
+        assert!(matches!(e, DecodeError::UnknownBit { bit: 63, .. }), "{e}");
     }
 
     #[test]

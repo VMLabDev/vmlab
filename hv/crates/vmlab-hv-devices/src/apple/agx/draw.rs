@@ -3044,6 +3044,27 @@ pub fn derivative_kill_unread(program: &mut vmlab_hv_agx::program::Program) -> u
     n
 }
 
+/// G2397 (card #3580, decided under question 29 = G370), mark TR: `ldimm32`
+/// with its `kill` flag (bit 62) in a draw's fragment shader is taken without
+/// it, as [`derivative_kill_unread`] takes that of the derivatives, and for the
+/// same reason: a helper invocation writes no pixel. Seen in the fragment
+/// shaders of 27.3.1 after the language window. A kernel with it is refused by
+/// name. The flag is cleared in both parts, and the count returned.
+pub fn ldimm32_kill_unread(program: &mut vmlab_hv_agx::program::Program) -> usize {
+    use vmlab_hv_agx::isa::Op;
+    let mut n = 0;
+    let parts = program.preamble.iter_mut().chain([&mut program.main]);
+    for ins in parts.flatten().filter(|i| i.op == Op::Ldimm32) {
+        for (name, value) in ins.mods.iter_mut() {
+            if *name == "kill" && *value != 0 {
+                *value = 0;
+                n += 1;
+            }
+        }
+    }
+    n
+}
+
 /// G28 (card #2914, GPU YC10, Q8 = O1 of the operator), mark TR (HM4):
 /// `iterproj` with its `elide` flag (bit 46) in a draw's fragment shader is
 /// taken as `iterproj` without it, as G25 takes `kill`. Seen in the
