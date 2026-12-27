@@ -110,7 +110,10 @@ fn only_the_cores_of_the_m1_have_amx_and_their_id_register_says_so() {
         let state = State::reset_as(0, model);
         assert!(present(&state));
         let aidr = state.system.regs[crate::sysreg::index("AIDR_EL1")];
-        assert_eq!(aidr, crate::gxf::AIDR_GXF | AIDR_AMX);
+        assert_eq!(
+            aidr,
+            crate::gxf::AIDR_GXF | AIDR_AMX | crate::wkdm::AIDR_WKDM
+        );
     }
     let mut other = State::reset_at_el2(0, &V8_5_EL2);
     assert!(!present(&other));
