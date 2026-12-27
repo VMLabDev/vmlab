@@ -880,6 +880,10 @@ pub struct IomfbState {
     /// The driver has made a call since the last blank.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     called: bool,
+    /// The conversation goes on after a stop with a swap owed, and no call
+    /// of the driver is acked yet ([`Iomfb::completes_first`]).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    resumed: bool,
     /// The display is off: the last `A472` gave 0 (card Z27). A section
     /// from before has it on.
     #[serde(default)]
@@ -1103,6 +1107,29 @@ impl Iomfb {
         let event = self.state.completing.as_ref();
         self.idling()
             && (event.is_some_and(|callback| callback.tag != swap) || !self.state.events.is_empty())
+    }
+
+    /// The first call after a stop is not acked while a swap from before the
+    /// stop is owed: its completion goes out and is acked first (stop G2351,
+    /// card #3588, mark TR).
+    ///
+    /// The driver takes the DCP's power away when its last call is over. It
+    /// may handle the completion only then, some milliseconds after it was
+    /// sent, and then it makes the call before the idle inside the
+    /// completion and acks the completion after the stop. That ack finds a
+    /// stopped or a starting DCP, and the guest panics in the handshake. A
+    /// call that is still open keeps the power on.
+    ///
+    /// The call before the idle itself never waits for a completion
+    /// ([`Self::tick`]).
+    fn completes_first(&self) -> bool {
+        let swap = self.table.callback_tag(Callback::SwapComplete);
+        let event = self.state.completing.as_ref();
+        let completing = event.is_some_and(|callback| callback.tag == swap);
+        self.state.resumed
+            && self.state.frames.len() == 1
+            && !self.idling()
+            && (completing || !self.state.owed.is_empty() && self.state.blank == Some(0))
     }
 
     /// The next callback of an event goes out on the asynchronous context,
@@ -1417,7 +1444,10 @@ impl Iomfb {
             matrix: self.state.matrix,
             quiet: false,
             called: false,
-            // A swap still owed completes before the driver's first call.
+            // A swap still owed completes before the driver's first call is
+            // over. The ack of a callback that was open at the stop may
+            // never come, so nothing waits for it.
+            resumed: !kept.owed.is_empty() && kept.completing.is_none(),
             blank: Some(0),
             ..kept
         };
@@ -1959,13 +1989,14 @@ impl Iomfb {
                 rtkit.send_app(ENDPOINT, message);
                 continue;
             }
-            if self.holds() {
+            if self.holds() || self.completes_first() {
                 return;
             }
             // The output goes where the AP wrote the call, after its
             // input, whichever context the call came in: m1n1 reads it
             // there (`DCPCallChannel.call`), and an ack names no place.
             let frame = self.state.frames.pop().unwrap();
+            self.state.resumed = false;
             let at = tx_offset(frame.context).unwrap() + u64::from(frame.offset);
             self.write_at(at + HEADER + frame.input.len() as u64, &frame.output);
             let tag = tag_of(frame.tag);
@@ -2086,9 +2117,10 @@ impl Iomfb {
             }
             return;
         }
+        let awaited = self.completes_first();
         self.state.blank = Some((now / frame + 1) * frame);
         self.state.due = 0;
-        if std::mem::take(&mut self.state.called) && self.state.idles {
+        if std::mem::take(&mut self.state.called) && self.state.idles && !awaited {
             return;
         }
         // A driver that makes `A500` gets one a blank, as G163 has it.
