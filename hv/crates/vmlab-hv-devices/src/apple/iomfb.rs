@@ -123,7 +123,8 @@
 //! display at `A408`. The 13.5 desktop does so for each window, with vsync
 //! and without it. Without it, it draws all these swaps in one surface, which
 //! is on the display already: a picture can still be torn there, as on a real
-//! display.
+//! display. 27.3.1 says the same in the same places of its longer request,
+//! and its call is `A520` (card #3546, mark TR).
 //!
 //! The colour matrix (card Z30, I7). `A422` set_matrix carries the CTM of
 //! a DRM commit that changes it, or the identity, before that commit's
@@ -341,7 +342,8 @@ pub enum Call {
     AbortSwapsDcp,
     RemoveGainMaps,
     SetPowerState,
-    /// `A460` (card #3178): the GPU has drawn the surface of a swap.
+    /// `A460`, `A520` of 27.3.1 (cards #3178, #3546): the GPU has drawn the
+    /// surface of a swap.
     IoFenceNotify,
     /// The getters that Linux does not call (card YC1 of macos-m1).
     GetDfbInfo,
