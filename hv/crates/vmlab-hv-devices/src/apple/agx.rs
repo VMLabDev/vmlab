@@ -128,8 +128,10 @@ pub mod compute;
 pub mod draw;
 pub mod eot;
 pub mod etc;
-#[cfg(test)]
+#[cfg(any(test, fuzzing))]
 pub mod fuzzing;
+#[cfg(any(test, fuzzing))]
+pub mod fuzzing_27;
 pub mod hold;
 pub mod image;
 #[cfg(test)]
