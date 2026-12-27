@@ -234,6 +234,7 @@ fn what_a_number_in_a_register_cannot_be_is_refused_by_name() {
         textures: (0..n).map(|ts| (ts, Class::Float)).collect(),
         bound_textures: (0..n).map(|ts| bound(ts, num::DIM_2D)).collect(),
         null_textures: Vec::new(),
+        native_halves: false,
         ..bindings()
     };
     let most = MAX_REGISTER_TEXTURES as u32;
