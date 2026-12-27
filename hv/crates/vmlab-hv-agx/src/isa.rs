@@ -2154,6 +2154,10 @@ static TABLE: LazyLock<Vec<Spec>> = LazyLock::new(|| {
             .done(),
         Spec::new(Op::Iter, "iter", (4, 8))
             .exact("0:7", "00100001")
+            // G2397 (card #3580, TR, Q9 = O1): bit 50 of the 8-byte form,
+            // as that of `iterproj` below (G362), in fragment programs of
+            // the setup of 27.3.1.
+            .unread("50")
             .dest(Diter, "8:14 56:57 30:31")
             .src(Cf, "16:21 58:59 23")
             .src(Itersample, "32:39 48:49")
@@ -3216,9 +3220,21 @@ mod tests {
             "6180800000000800",
             51,
         );
-        // `iter`, in which no run showed the bit, does not take it.
-        let e = decode_one(&hex("2181000000000400"), 0).unwrap_err();
-        assert!(matches!(e, DecodeError::UnknownBit { bit: 50, .. }), "{e}");
+    }
+
+    #[test]
+    fn bit_50_of_iter_is_taken_unread() {
+        // G2397 (card #3580, the rule of Q9 = O1), mark TR: seen in the
+        // fragment programs of the setup of 27.3.1. Mesa's table has no
+        // name for it, and the applegpu documentation lists it in a field
+        // `unk3` of value 0. The word is our own: an `iter` of the 8-byte
+        // form with that bit set. Bit 51 stays refused.
+        taken_unread(
+            "2181000000000000",
+            "2181000000000400",
+            "2181000000000800",
+            51,
+        );
     }
 
     #[test]
