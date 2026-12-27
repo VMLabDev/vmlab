@@ -1444,6 +1444,37 @@ fn a_clear_of_a_target_of_two_planes_arrives_in_both() {
     }
 }
 
+/// G2053 (card #3484), mark TR: the same clear into the linear form of the
+/// two planes. The bytes between the rows stay as they were.
+#[test]
+fn a_clear_of_a_linear_target_of_two_planes_arrives_in_both() {
+    let scene = guest_scene(PBE0, "r8g8b8a8_unorm", "clear");
+    half_float_target(&scene);
+    let strides = [WIDTH * 4 + 32, WIDTH.next_multiple_of(16) + 16];
+    let alpha = LINEAR + u64::from(strides[0] * HEIGHT);
+    let end = strides[0] * HEIGHT + strides[1] * HEIGHT;
+    assert!(end <= WIDTH * 8 * HEIGHT, "inside the scene's target");
+    write(&scene, LINEAR, &vec![0x5a; end as usize]);
+    let size = (WIDTH, HEIGHT);
+    let pbe = super::target_tests::linear_planes_pbe(size, [LINEAR, alpha], strides);
+    write(&scene, PBE0, &pbe);
+    let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+    if open(&mut renderer).is_none() {
+        return;
+    }
+    let notes = run_job(&scene, &mut renderer);
+    assert!(notes.is_empty(), "{notes:?}");
+    let (word, a) = super::xr::planes(HALVES.map(super::cmdbuf::half));
+    for (va, stride, texel) in [(LINEAR, strides[0], &word[..]), (alpha, strides[1], &[a])] {
+        for y in 0..HEIGHT {
+            let row = read(&scene, va + u64::from(y * stride), stride as usize);
+            let (texels, rest) = row.split_at(WIDTH as usize * texel.len());
+            assert!(texels.chunks(texel.len()).all(|t| t == texel), "row {y}");
+            assert!(rest.iter().all(|b| *b == 0x5a), "behind row {y}");
+        }
+    }
+}
+
 /// G281 (card #2997), mark D for the raw halves of the clear: the same
 /// clear into a target of the wide extended range format. Each half arrives
 /// as the nearest number of ten bits above six zeros, blue first, the
@@ -9862,6 +9893,22 @@ fn a_draw_fetches_both_planes_of_a_texture() {
 /// of its channels, through the swizzle.
 #[test]
 fn a_draw_fetches_the_colour_and_the_alpha_plane_of_a_texture() {
+    let raw = super::texture_tests::xr_planes(16, 6, MS_TEXELS, MS_TEXELS + 0x1000);
+    check_xr_planes_fetch(&raw, [64, 16]);
+}
+
+/// G2053 (card #3484), mark TR: the same of the linear form, with bytes
+/// between the rows of both planes.
+#[test]
+fn a_draw_fetches_both_linear_planes_of_a_texture() {
+    let (at, strides) = ([MS_TEXELS, MS_TEXELS + 0x1000], [96, 48]);
+    let raw = super::texture_tests::linear_xr_planes((16, 6), at, strides);
+    check_xr_planes_fetch(&raw, strides);
+}
+
+/// Fetches the 16 by 6 pixels of the texture `raw`, whose planes are at
+/// [`MS_TEXELS`] and 0x1000 behind it with the strides `strides`.
+fn check_xr_planes_fetch(raw: &[u8], strides: [u32; 2]) {
     let scene = ms_texture_scene(4, 0);
     let write = |va: u64, bytes: &[u8]| {
         scene
@@ -9879,11 +9926,12 @@ fn a_draw_fetches_the_colour_and_the_alpha_plane_of_a_texture() {
             colour.extend_from_slice(&word.to_le_bytes());
             alpha.push(a as u8);
         }
+        colour.resize(((y + 1) * strides[0]) as usize, 0xee);
+        alpha.resize(((y + 1) * strides[1]) as usize, 0xee);
     }
     write(MS_TEXELS, &colour);
     write(MS_TEXELS + 0x1000, &alpha);
-    let raw = super::texture_tests::xr_planes(16, 6, MS_TEXELS, MS_TEXELS + 0x1000);
-    write(PICK_SET, &raw);
+    write(PICK_SET, raw);
     let mut main = vec![0xf2, 0x09, 0x10, 0x04, 0xf2, 0x0d, 0x11, 0x04];
     main.extend(FETCH_2D);
     write(PICK_CODE, &vk_program_with("fetch", Some(&main)));

@@ -251,6 +251,12 @@ pub fn ycbcr(value: u64) -> Result<YCbCr, String> {
     }
 }
 
+/// The bytes from row to row that the 16 bits of `descriptor` from bit `at`
+/// on name: in units of 16 bytes, less 1.
+fn stride(descriptor: &[u8], at: u32) -> u32 {
+    ((super::cmdbuf::bits(descriptor, at, 16) << 4) + 16) as u32
+}
+
 /// The address and the layout of the second plane of `t`, whose descriptor
 /// is `descriptor`, when its `Channels` names two ([`is_planar`]).
 ///
@@ -269,10 +275,16 @@ pub fn second_plane(descriptor: &[u8], t: &Texture) -> Result<Option<(u64, Miptr
     }
     let bits = |start, size| super::cmdbuf::bits(descriptor, start, size);
     if t.channels == PLANES_XR10A8 {
-        // G162: checked by `decode_texture`.
+        // G162: checked by `decode_texture`. G2053: a linear one names the
+        // second stride too.
+        let linear = super::miptree::tiling_of(bits(4, 2)) == Some(Tiling::Linear);
         let tree = Miptree::new(Shape {
             element: Element::pixel(1),
-            linear_stride: t.shape.linear_stride / 4,
+            linear_stride: if linear {
+                stride(descriptor, 164)
+            } else {
+                t.shape.linear_stride / 4
+            },
             ..t.shape
         })
         .map_err(|e| format!("the second plane of a texture: {e}"))?;
@@ -294,7 +306,7 @@ pub fn second_plane(descriptor: &[u8], t: &Texture) -> Result<Option<(u64, Miptr
         element: Element::pixel(2),
         width: t.shape.width / part,
         height: t.shape.height / part,
-        linear_stride: ((bits(164, 16) << 4) + 16) as u32,
+        linear_stride: stride(descriptor, 164),
         ..t.shape
     })
     .map_err(|e| format!("the second plane of a texture: {e}"))?;
@@ -402,18 +414,28 @@ pub fn decode_texture(bytes: &[u8]) -> Result<Texture, String> {
     // (`target::alpha_plane`), read in the layout they are written in
     // (`Target::planes`).
     let xr_planes = channels == PLANES_XR10A8;
+    // G2053 (card #3484), mark TR: the linear form, whose descriptor has the
+    // stride of each plane where [`PLANES_420`] has them.
+    let xr_linear = xr_planes && tiling == Tiling::Linear;
     let mut tiling = tiling;
     if xr_planes {
         let across = u64::from(width.div_ceil(PLANE_TILE) - 1);
         let tiles = [110, 164].map(|at| super::cmdbuf::bits(bytes, at, 14));
         let why = if dimension != Dimension::D2 || ms || sparse || s.flag("Unk mipmapped") {
             "that is not a plain 2D image".to_owned()
-        } else if s.get("Layout") != super::miptree::INTERCHANGE || !compressed {
+        } else if xr_linear && (!extended || compressed || s.flag("Page-aligned layers")) {
+            "that is linear with other flags than an extended word (G2053)".to_owned()
+        } else if !xr_linear && (s.get("Layout") != super::miptree::INTERCHANGE || !compressed) {
             "that is not compressed in the interchange layout".to_owned()
         } else if (first_level, last_level) != (0, 0) {
             "with more than one level".to_owned()
         } else if s.get("Type") != 5 || s.flag("sRGB") {
             "of a type other than XR".to_owned()
+        } else if xr_linear {
+            match super::cmdbuf::bits(bytes, 180, 12) {
+                0 => String::new(),
+                _ => "with bits set past its second plane".to_owned(),
+            }
         } else if tiles != [across; 2] {
             format!(
                 "of {width} pixels with {} and {} tiles in a row",
@@ -425,6 +447,10 @@ pub fn decode_texture(bytes: &[u8]) -> Result<Texture, String> {
         };
         if !why.is_empty() {
             return Err(name(format!("two planes {why} (G162)")));
+        }
+        if xr_linear {
+            let strides = [110, 164].map(|at| stride(bytes, at));
+            super::target::check_plane_strides(width, strides).map_err(name)?;
         }
         tiling = Tiling::Linear;
         compressed = false;
@@ -445,7 +471,9 @@ pub fn decode_texture(bytes: &[u8]) -> Result<Texture, String> {
         compressed,
         samples,
     };
-    if xr_planes {
+    if xr_linear {
+        shape.linear_stride = stride(bytes, 110);
+    } else if xr_planes {
         shape.linear_stride = width.next_multiple_of(PLANE_TILE) * 4;
     } else if tiling == Tiling::Linear {
         // The stride shares bits 126 and 127 with the two flags of a
@@ -453,8 +481,7 @@ pub fn decode_texture(bytes: &[u8]) -> Result<Texture, String> {
         if s.flag("Page-aligned layers") {
             return Err(name("linear with page-aligned layers".into()));
         }
-        let raw = super::cmdbuf::bits(bytes, 110, 16);
-        shape.linear_stride = ((raw << 4) + 16) as u32;
+        shape.linear_stride = stride(bytes, 110);
         if extended && !planes {
             if !matches!(dimension, Dimension::D1Array | Dimension::D2Array) {
                 return Err(name(

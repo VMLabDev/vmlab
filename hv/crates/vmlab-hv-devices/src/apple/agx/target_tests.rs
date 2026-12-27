@@ -1196,6 +1196,61 @@ fn a_target_of_two_planes_names_its_second_in_the_extended_word() {
     }
 }
 
+/// The PBE of [`planes_pbe`] in the linear form of 27.3.1 (G2053, card
+/// #3484), with the strides `strides`.
+pub(super) fn linear_planes_pbe(
+    (width, height): (u32, u32),
+    [colour, alpha]: [u64; 2],
+    strides: [u32; 2],
+) -> [u8; target::PBE_SIZE as usize] {
+    let mut raw = planes_pbe(width, height, colour, alpha);
+    let mut set = |start, size, v| super::cmdbuf::set_bits(&mut raw, start, size, v);
+    set(4, 2, 0);
+    set(59, 1, 0);
+    set(104, 21, u64::from(strides[0]) - 16);
+    set(164, 16, u64::from(strides[1]) / 16 - 1);
+    raw
+}
+
+/// G2053 (card #3484), mark TR: the two planes of G162 in the linear layout,
+/// each with the stride that the descriptor names, and no form of it that the
+/// guest was not seen to send.
+#[test]
+fn a_linear_target_of_two_planes_names_both_strides() {
+    let at = [0x15_0000_0000, 0x15_0010_0000];
+    let raw = linear_planes_pbe((100, 20), at, [448, 128]);
+    let t = target::decode_pbe(0, &raw).unwrap();
+    assert_eq!(t.format, Format::Bgr10A8Planes);
+    let planes = t.planes();
+    let of = |p: &Target| (p.address, linear_stride(p));
+    assert_eq!(
+        planes.iter().map(of).collect::<Vec<_>>(),
+        [(at[0], 448), (at[1], 128)]
+    );
+    // The span has every row, and none behind the last.
+    assert!(planes[1].span() <= 128 * 20);
+    for (start, size, v, why) in [
+        (0, 4, 3, "that is not a plain 2D image"),
+        (59, 1, 1, "that is linear with other flags"),
+        (125, 1, 1, "that is linear with other flags"),
+        (127, 1, 0, "that is linear with other flags"),
+        (100, 4, 1, "with more than one level"),
+        (185, 1, 1, "with bits set past its second plane"),
+        (
+            104,
+            21,
+            384 - 16,
+            "with strides of 384 and 128 bytes for 100",
+        ),
+        (164, 16, 5, "with strides of 448 and 96 bytes for 100"),
+    ] {
+        let mut odd = raw;
+        super::cmdbuf::set_bits(&mut odd, start, size, v);
+        let got = target::decode_pbe(0, &odd).unwrap_err();
+        assert!(got.contains(why), "{why}: {got}");
+    }
+}
+
 /// Stop G281 (card #2997): a target of the wide extended range format is
 /// one image of 64-bit texels, blue in the low bits. On the host it has
 /// red, green, blue and alpha as half floats. With red in the low bits, or

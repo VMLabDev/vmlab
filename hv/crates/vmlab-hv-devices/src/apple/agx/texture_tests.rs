@@ -1345,3 +1345,52 @@ fn a_texture_of_a_colour_and_an_alpha_plane_is_read_as_its_target_is_written() {
         assert!(got.contains(why), "{why}: {got}");
     }
 }
+
+/// [`xr_planes`] in the linear form of 27.3.1 (G2053, card #3484), with the
+/// strides `strides`.
+pub(super) fn linear_xr_planes(
+    (width, height): (u32, u32),
+    [colour, alpha]: [u64; 2],
+    strides: [u32; 2],
+) -> Vec<u8> {
+    let mut raw = xr_planes(width, height, colour, alpha);
+    let compressed = super::cmdbuf::by_name("Texture").field("Compressed").start;
+    let mut set = |start, size, v| super::cmdbuf::set_bits(&mut raw, start, size, v);
+    set(4, 2, 0);
+    set(compressed, 1, 0);
+    set(110, 16, u64::from(strides[0]) / 16 - 1);
+    set(164, 16, u64::from(strides[1]) / 16 - 1);
+    raw
+}
+
+/// G2053 (card #3484), mark TR: the linear form of the texture has the stride
+/// of each plane.
+#[test]
+fn a_linear_texture_of_a_colour_and_an_alpha_plane_names_both_strides() {
+    use super::texture::second_plane;
+    let at = [0x15_0000_0000, 0x15_0001_0000];
+    let raw = linear_xr_planes((100, 20), at, [512, 160]);
+    let t = decode_texture(&raw).unwrap();
+    assert_eq!((t.address, t.acceleration), (at[0], None));
+    assert_eq!(
+        (t.shape.tiling, t.shape.linear_stride),
+        (Tiling::Linear, 512)
+    );
+    let (va, tree) = second_plane(&raw, &t).unwrap().unwrap();
+    assert_eq!((va, tree.shape.linear_stride), (at[1], 160));
+    let compressed = super::cmdbuf::by_name("Texture").field("Compressed").start;
+    for (start, size, v, why) in [
+        (compressed, 1, 1, "that is linear with other flags"),
+        (127, 1, 0, "that is linear with other flags"),
+        (60, 4, 1, "with more than one level"),
+        (13, 3, 0, "of a type other than XR"),
+        (180, 4, 1, "with bits set past its second plane"),
+        (110, 16, 20, "with strides of 336 and 160 bytes for 100"),
+        (164, 16, 5, "with strides of 512 and 96 bytes for 100"),
+    ] {
+        let mut odd = raw.clone();
+        super::cmdbuf::set_bits(&mut odd, start, size, v);
+        let got = decode_texture(&odd).unwrap_err();
+        assert!(got.contains(why), "{why}: {got}");
+    }
+}
