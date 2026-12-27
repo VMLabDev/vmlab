@@ -584,6 +584,9 @@ pub struct Interface {
     /// chooses, is of a view that is not a plain 2D one (N1 of #2944): the
     /// host allows no sampler of unnormalised coordinates there.
     pub heap_other_views: bool,
+    /// A sample of the program has a reference to compare with (G2270):
+    /// without one, no sampler of an array compares.
+    pub compares: bool,
     /// The size of the array of the table of computed textures at
     /// [`TABLE_BINDING`] (GZ24); 0 when the module declares none.
     pub table_images: u32,

@@ -2842,7 +2842,8 @@ pub fn background_samplers(
     i: &translate::Interface,
 ) -> Result<Vec<SamplerUse>, String> {
     let class = i.textures.first().map_or(Class::Float, |t| t.class);
-    let mut one = |ss: u32| -> Result<HostSampler, String> {
+    let mut one = |of: &translate::Sampler| -> Result<HostSampler, String> {
+        let ss = of.slot;
         let at = slot_va(&words.samplers, ss, 0).ok_or("no word names it")?;
         if !words.samplers.iter().any(|w| w.start == ss) {
             return Err("it is not the first of its word".into());
@@ -2851,7 +2852,7 @@ pub fn background_samplers(
         users
             .read(slot, at, &mut bytes)
             .map_err(|f| format!("at {at:#x}: {f}"))?;
-        let sampler = sampling::sampler_of_program(texture::decode_sampler(&bytes)?, i);
+        let sampler = sampling::sampler_of_program(texture::decode_sampler(&bytes)?, i, Some(of));
         sampling::host_sampler(&sampler, None, class, None)
     };
     i.samplers
@@ -2859,7 +2860,7 @@ pub fn background_samplers(
         .map(|s| {
             Ok(SamplerUse {
                 binding: s.binding,
-                sampler: one(s.slot)
+                sampler: one(s)
                     .and_then(|h| sampling::of_views(h, s))
                     .map_err(|e| format!("sampler {}: {e}", s.slot))?,
             })
@@ -3966,8 +3967,10 @@ pub fn sampled(
         })
     };
     // The sampler of state slot `ss`: from a state store, or from the word
-    // that names the slot.
-    let one = |users: &mut UserVm, ss: u32| -> Result<HostSampler, String> {
+    // that names the slot. `of`: the module's sampler that it is for, or an
+    // element of its array.
+    type Of<'a> = Option<&'a translate::Sampler>;
+    let one = |users: &mut UserVm, ss: u32, of: Of| -> Result<HostSampler, String> {
         let from_memory = found.samplers.get(&ss).copied();
         let at = match from_memory {
             Some(_) => 0,
@@ -3989,7 +3992,7 @@ pub fn sampled(
                 }
             };
             let sampler = texture::decode_sampler(&bytes[..SAMPLER_SIZE])?;
-            let sampler = sampling::sampler_of_program(sampler, i);
+            let sampler = sampling::sampler_of_program(sampler, i, of);
             let border = if extended {
                 Some(texture::decode_border(&bytes[SAMPLER_SIZE..])?)
             } else {
@@ -4008,7 +4011,7 @@ pub fn sampled(
     };
     for s in &i.samplers {
         let ss = s.slot;
-        let sampler = one(users, ss)
+        let sampler = one(users, ss, Some(s))
             .and_then(|h| sampling::of_views(h, s))
             .map_err(|e| format!("{what}, sampler {ss}: {e}"))?;
         samplers.push(SamplerUse {
@@ -4025,7 +4028,7 @@ pub fn sampled(
         for ss in 0..i.heap_samplers {
             out.push(match slot_va(&words.samplers, ss, stride) {
                 Some(_) => Some(
-                    one(users, ss)
+                    one(users, ss, None)
                         .and_then(|h| sampling::check_views(&h, !i.heap_other_views).map(|()| h))
                         .map_err(|e| format!("{what}, sampler {ss}: {e}"))?,
                 ),
@@ -4154,9 +4157,12 @@ pub fn padded_keys(mut keys: Vec<u64>) -> Vec<u64> {
 /// program that declares an array of `declared` of them: a sampler of a
 /// state store is 8 bytes with no border (GZ23), taken for the class of
 /// the table's textures; where the probe found none, one default sampler
-/// that no key reaches.
-pub fn table_samplers_of(table: &Table, declared: u32) -> Result<Vec<HostSampler>, String> {
-    if declared == 0 {
+/// that no key reaches. They compare as `i`, the program's interface, says.
+pub fn table_samplers_of(
+    table: &Table,
+    i: &translate::Interface,
+) -> Result<Vec<HostSampler>, String> {
+    if i.table_samplers == 0 {
         return Ok(Vec::new());
     }
     let class = table_class(&table.textures);
@@ -4164,6 +4170,7 @@ pub fn table_samplers_of(table: &Table, declared: u32) -> Result<Vec<HostSampler
     for (n, bytes) in table.samplers.iter().enumerate() {
         let one = || -> Result<HostSampler, String> {
             let sampler = texture::decode_sampler(bytes)?;
+            let sampler = sampling::sampler_of_program(sampler, i, None);
             sampling::host_sampler(&sampler, None, class, None)
         };
         out.push(one().map_err(|e| format!("computed sampler {n}: {e}"))?);
@@ -4203,7 +4210,7 @@ pub fn table_parts(
     what: &str,
 ) -> Result<TableParts, String> {
     let mut out = TableParts {
-        samplers: table_samplers_of(table, i.table_samplers).map_err(|e| format!("{what}: {e}"))?,
+        samplers: table_samplers_of(table, i).map_err(|e| format!("{what}: {e}"))?,
         ..TableParts::default()
     };
     for (n, h) in out.samplers.iter().enumerate() {
