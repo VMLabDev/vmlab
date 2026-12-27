@@ -20,6 +20,7 @@ use std::cell::RefCell;
 use std::collections::BTreeMap;
 
 use vmlab_hv_agx::exec::{self, DeviceMemory, Grid, Sample};
+use vmlab_hv_agx::isa::{FORMAT, Op};
 use vmlab_hv_agx::program::from_parts;
 use vmlab_hv_agx::translate::{Bindings, Class, Imageblock, Stage, TEXTURE_BINDING, translate};
 
@@ -84,11 +85,11 @@ impl DeviceMemory for Blit {
     }
 }
 
-/// The 40 by 30 image in `tiling`, of four-byte elements.
-fn shape(tiling: Tiling) -> Shape {
+/// The 40 by 30 image in `tiling`, of elements of `bytes`.
+fn shape(tiling: Tiling, bytes: u32) -> Shape {
     Shape {
         tiling,
-        element: Element::pixel(4),
+        element: Element::pixel(bytes),
         width: EXTENT[0],
         height: EXTENT[1],
         layers: 1,
@@ -96,7 +97,11 @@ fn shape(tiling: Tiling) -> Shape {
         mipmapped_z: false,
         min_levels: 0,
         stride_levels: 0,
-        linear_stride: if tiling == Tiling::Linear { 192 } else { 0 },
+        linear_stride: if tiling == Tiling::Linear {
+            48 * bytes
+        } else {
+            0
+        },
         linear_layer_stride: 0,
         page_aligned_layers: false,
         compressed: false,
@@ -105,9 +110,26 @@ fn shape(tiling: Tiling) -> Shape {
 }
 
 /// The blit translated with the image of ts2 a storage image (`by_address`
-/// false) or by address, and run over `guest`.
+/// false) or by address, and run over `guest`. Into an image of integers its
+/// block is one of 32-bit words, and by address the write of it has the
+/// rounding toward zero (G2391).
 fn run(image: &WrittenImage, by_address: bool, guest: &mut Blit) {
-    let program = from_parts(&hex(BLIT), None).unwrap();
+    let mut program = from_parts(&hex(BLIT), None).unwrap();
+    if image.class() != Class::Float {
+        let word = FORMAT.iter().find(|(_, n)| *n == "i32").unwrap().0;
+        for ins in &mut program.main {
+            if !matches!(ins.op, Op::StTile | Op::Imgwblk) {
+                continue;
+            }
+            for (name, value) in &mut ins.mods {
+                match *name {
+                    "format" => *value = word,
+                    "rtz" => *value = by_address.into(),
+                    _ => {}
+                }
+            }
+        }
+    }
     let mut bindings = Bindings {
         local_size: [32, 32, 1],
         textures: vec![(0, Class::Float)],
@@ -182,23 +204,26 @@ fn the_pbe_swizzle_names_the_component_each_memory_channel_takes() {
 #[test]
 fn a_block_written_into_an_image_by_address_lands_where_a_storage_image_puts_it() {
     // rgba8 sRGB, which no host storage image holds (GH10), rgba8, and
-    // the RGBX of `texture.vertex`, whose X the block leaves.
-    for (what, srgb, swizzle) in [
-        ("rgba8 sRGB", true, [0, 1, 2, 3]),
-        ("rgba8", false, [0, 1, 2, 3]),
-        ("rgbx8", false, [0, 1, 2, 4]),
+    // the RGBX of `texture.vertex`, whose X the block leaves. The last two are
+    // of integers (G2391).
+    for (what, srgb, swizzle, channels, kind, bytes) in [
+        ("rgba8 sRGB", true, [0, 1, 2, 3], 0x28, 0, 4),
+        ("rgba8", false, [0, 1, 2, 3], 0x28, 0, 4),
+        ("rgbx8", false, [0, 1, 2, 4], 0x28, 0, 4),
+        ("rgba32ui", false, [0, 1, 2, 3], 0x38, 2, 16),
+        ("rgba32i", false, [0, 1, 2, 3], 0x38, 3, 16),
     ] {
         for tiling in [Tiling::Linear, Tiling::Twiddled, Tiling::Gpu] {
             let what = format!("{what}, {tiling:?}");
             let image = WrittenImage {
                 dimension: Dimension::D2,
-                channels: 0x28,
-                kind: 0,
+                channels,
+                kind,
                 swizzle,
                 srgb,
                 level: 0,
                 address: IMAGE,
-                shape: shape(tiling),
+                shape: shape(tiling, bytes),
             };
             let tree = Miptree::new(image.shape).unwrap();
             let format = image.address_image(2, [0, 1, 2, 3]).unwrap().format;
@@ -238,7 +263,7 @@ fn a_block_written_into_an_image_by_address_lands_where_a_storage_image_puts_it(
                 if *w != before.0.words[a] {
                     changed += 1;
                     assert!(
-                        want.contains(a),
+                        want.contains(&(a - a % u64::from(bytes))),
                         "{what}: {a:#x} holds no texel of the block"
                     );
                 }
