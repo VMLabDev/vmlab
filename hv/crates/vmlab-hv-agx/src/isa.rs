@@ -1135,6 +1135,7 @@ pub enum Op {
     MemoryBarrier3,
     UnknownBarrier1,
     UnknownBarrier2,
+    UnknownBarrier3,
     DeviceBarrier1,
     DeviceBarrier2,
     Ballot,
@@ -1147,7 +1148,7 @@ pub enum Op {
 
 /// The memory barriers of GF24: the instructions of AGX2's group "Memory
 /// barrier", with their bits `a`, `b` and `c`.
-const MEMORY_BARRIERS: [(Op, &str, &str, &str, &str); 12] = [
+const MEMORY_BARRIERS: [(Op, &str, &str, &str, &str); 13] = [
     (Op::MemoryBarrier, "memory_barrier", "01", "10", "1001"),
     (Op::ImageBarrier1, "image_barrier_1", "10", "10", "1010"),
     (Op::ImageBarrier2, "image_barrier_2", "11", "10", "1010"),
@@ -1164,6 +1165,11 @@ const MEMORY_BARRIERS: [(Op, &str, &str, &str, &str); 12] = [
     (Op::MemoryBarrier3, "memory_barrier_3", "10", "01", "1001"),
     (Op::UnknownBarrier1, "unknown_barrier_1", "00", "11", "0011"),
     (Op::UnknownBarrier2, "unknown_barrier_2", "00", "11", "0000"),
+    // G2051 (card #3484), mark TR: in kernels of the setup window of 27.3.1,
+    // behind a block image write. No public table names these three fields
+    // together. It is taken as the strongest barrier that the translation
+    // has (the operator's answer to question 74).
+    (Op::UnknownBarrier3, "unknown_barrier_3", "00", "10", "1010"),
     (Op::DeviceBarrier1, "device_barrier_1", "11", "01", "1001"),
     (Op::DeviceBarrier2, "device_barrier_2", "11", "10", "1001"),
 ];

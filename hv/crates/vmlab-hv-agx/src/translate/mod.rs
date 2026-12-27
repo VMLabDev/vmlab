@@ -1834,6 +1834,14 @@ impl<'a> Tx<'a> {
                     ));
                 }
             },
+            Op::UnknownBarrier3 if matches!(self.stage, Stage::Kernel | Stage::Fragment) => {
+                self.strongest_barrier()
+            }
+            Op::UnknownBarrier3 => {
+                return Err(bad(
+                    "a memory barrier outside a kernel or a fragment shader",
+                ));
+            }
             Op::Iter | Op::Iterproj => self.iter(ins).map_err(|w| bad(&w))?,
             Op::Ldcf => self.ldcf(ins).map_err(|w| bad(&w))?,
             Op::LdTile => self.ld_tile(ins).map_err(|w| bad(&w))?,

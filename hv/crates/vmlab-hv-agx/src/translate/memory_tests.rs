@@ -117,6 +117,30 @@ fn a_fragment_shaders_memory_barrier_is_the_hosts() {
     assert_eq!(count(&words, OP_MEMORY_BARRIER), 0);
 }
 
+/// G2051 (card #3484), mark TR: the barrier that no public table names is
+/// the strongest there is: in a kernel the host's barrier of the device's
+/// scope over buffers, images and the group's memory, in a fragment shader
+/// that and the atomic of `memory_barrier`.
+#[test]
+fn the_unnamed_barrier_is_the_strongest() {
+    // The fields 0, 2 and 10 of the group, on their own.
+    let parts: [&[u8]; 2] = [&[0xf5, 0xa2], &STOP];
+    let kernel = translate_code(&code(&parts), Stage::Kernel).unwrap();
+    assert_eq!(count(&kernel, OP_MEMORY_BARRIER), 1);
+    // The constants of its scope and of its semantics.
+    for value in [SCOPE_DEVICE, ALL_MEMORY_SEMANTICS] {
+        assert!(kernel.contains(&value), "{value:#x}");
+    }
+    let fragment = translate_code(&code(&parts), Stage::Fragment).unwrap();
+    assert_eq!(count(&fragment, OP_MEMORY_BARRIER), 1);
+    assert_eq!(count(&fragment, OP_ATOMIC_OR), 1);
+    let e = translate_code(&code(&parts), Stage::Vertex).unwrap_err();
+    assert!(e.contains("outside a kernel or a fragment shader"), "{e}");
+    // Its neighbour with another field stays unknown.
+    let parts: [&[u8]; 2] = [&[0xf5, 0xb2], &STOP];
+    assert!(from_parts(&code(&parts), None).is_err());
+}
+
 /// GZ33g (C4 of GZ33d): a fragment shader's `memory_barrier`, the first of
 /// Mesa's sequence, is also one atomic OR of 0 on the zero bytes, which a
 /// host keeps where it drops `OpMemoryBarrier` (lavapipe in a fragment
