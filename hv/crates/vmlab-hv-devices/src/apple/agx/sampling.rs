@@ -129,6 +129,9 @@ pub enum Decoded {
     /// The two planes of [`super::texture::PLANES_420`] (G52), joined to
     /// four 8-bit channels by [`join_planes`].
     Planes420(super::texture::YCbCr),
+    /// The two planes of [`super::texture::PLANES_420_10`] (G2399), joined to
+    /// four 16-bit channels by [`join_ten_bit_planes`].
+    Planes420Ten,
     /// The two planes of [`super::texture::PLANES_444`] (G1975), joined to
     /// four 8-bit channels by [`join_full_planes`].
     Planes444(super::texture::YCbCr),
@@ -138,6 +141,9 @@ pub enum Decoded {
     /// The wide extended range format of [`super::xr`] (G281), each channel
     /// as a half float.
     Xr10Wide,
+    /// The 32-bit extended range format of [`super::xr`] (G2394), each channel
+    /// as a half float, by [`widen_xr10_packed`].
+    Xr10,
 }
 
 impl Decoded {
@@ -149,7 +155,7 @@ impl Decoded {
             Decoded::Rgb10a2Sint => 8,
             Decoded::Unorm8(channels) => 2 * usize::from(channels),
             Decoded::Planes420(_) | Decoded::Planes444(_) => 4,
-            Decoded::PlanesXr10A8 | Decoded::Xr10Wide => 8,
+            Decoded::Planes420Ten | Decoded::PlanesXr10A8 | Decoded::Xr10Wide | Decoded::Xr10 => 8,
         }
     }
 
@@ -164,9 +170,11 @@ impl Decoded {
             Decoded::Rgb10a2Sint => widen_rgb10a2_sint(host),
             Decoded::Unorm8(_) => widen_unorm8(host),
             Decoded::Planes420(ycbcr) => join_planes(host, tree.shape.width as usize, ycbcr),
+            Decoded::Planes420Ten => join_ten_bit_planes(host, tree.shape.width as usize),
             Decoded::Planes444(ycbcr) => join_full_planes(host, ycbcr),
             Decoded::PlanesXr10A8 => join_xr_planes(host),
             Decoded::Xr10Wide => widen_xr10(host),
+            Decoded::Xr10 => widen_xr10_packed(host),
         }
     }
 }
@@ -213,6 +221,31 @@ pub fn join_planes(host: &[u8], width: usize, ycbcr: super::texture::YCbCr) -> V
             };
             let [r, g, b] = rgb_of(ycbcr, [f32::from(value), chroma(0), chroma(1)]);
             out.extend_from_slice(&[r, g, b, 0xff]);
+        }
+    }
+    out
+}
+
+/// G2399 (card #3580), mark TR: [`join_planes`] with no conversion for channels
+/// of ten bits, each the high bits of a 16-bit word: 1023 is one. The host's
+/// channel has 16 bits, so its value is within 1/131070 of the quotient.
+pub fn join_ten_bit_planes(host: &[u8], width: usize) -> Vec<u8> {
+    let wide = |c: [u8; 2]| {
+        let ten = u32::from(u16::from_le_bytes(c) >> 6);
+        (((ten * 0xffff + 511) / 1023) as u16).to_le_bytes()
+    };
+    // The second plane has half the bytes of the first, in rows of the same
+    // length: a pair for two pixels.
+    let (first, second) = host.split_at(host.len() / 3 * 2);
+    let mut out = Vec::with_capacity(first.len() * 4);
+    for (y, row) in first.chunks_exact(width * 2).enumerate() {
+        let pairs = &second[y / 2 * width * 2..][..width * 2];
+        for (x, &value) in row.as_chunks::<2>().0.iter().enumerate() {
+            let pair = pairs.as_chunks::<4>().0[x / 2];
+            for c in [value, [pair[0], pair[1]], [pair[2], pair[3]]] {
+                out.extend(wide(c));
+            }
+            out.extend([0xff; 2]);
         }
     }
     out
@@ -317,6 +350,22 @@ pub fn widen_xr10(host: &[u8]) -> Vec<u8> {
         .collect()
 }
 
+/// G2394 (card #3580), mark TR: the host form of an image of the 32-bit extended
+/// range format, each pixel as the half floats of its channels, in their order
+/// in memory: blue, green, red, and an alpha of 1 for the two bits of padding,
+/// whatever they hold. A program of 27.3.1 samples such an image.
+pub fn widen_xr10_packed(host: &[u8]) -> Vec<u8> {
+    let tables = super::xr::Tables::get();
+    host.as_chunks::<4>()
+        .0
+        .iter()
+        .flat_map(|word| {
+            let [r0, r1, g0, g1, b0, b1, a0, a1] = tables.halves(*word, 0xff);
+            [b0, b1, g0, g1, r0, r1, a0, a1]
+        })
+        .collect()
+}
+
 /// The host form of an image of 8-bit unorm channels as 16-bit unorm
 /// channels (GZ33i): each byte `v` the 16-bit `v * 257`, the same value,
 /// as `v / 255 = v * 257 / 65535`.
@@ -418,12 +467,13 @@ pub fn host_format(t: &Texture) -> Result<HostFormat, String> {
     use vk::Format as F;
     let srgb = t.srgb;
     let k = t.kind;
-    // Converted on the host CPU: the two planes of G162 joined, and the wide
-    // form of G281.
+    // Converted on the host CPU: the two planes of G162 joined, the wide form
+    // of G281 and the 32-bit form of G2394.
     let extended = match t.channels {
         _ if k != 5 || srgb => Option::None,
         super::texture::PLANES_XR10A8 => Some(Decoded::PlanesXr10A8),
         0x32 => Some(Decoded::Xr10Wide),
+        0x26 => Some(Decoded::Xr10),
         _ => Option::None,
     };
     if extended.is_some() {
@@ -435,7 +485,10 @@ pub fn host_format(t: &Texture) -> Result<HostFormat, String> {
         });
     }
     if k == 5 {
-        return Err("a texture of type XR".into());
+        return Err(format!(
+            "a texture of type XR in channels {:#x}",
+            t.channels
+        ));
     }
     let c8 = |n: usize| -> [Chan; 4] {
         let mut out = [None; 4];
@@ -504,6 +557,12 @@ pub fn host_format(t: &Texture) -> Result<HostFormat, String> {
             format: F::R8G8B8A8_UNORM,
             decoded: Some(Decoded::Planes420(super::texture::ycbcr(t.kind)?)),
             chans: [Unorm(8); 4],
+            host_channel: HOST_CHANNEL_IDENTITY,
+        }),
+        super::texture::PLANES_420_10 if !srgb => Some(HostFormat {
+            format: F::R16G16B16A16_UNORM,
+            decoded: Some(Decoded::Planes420Ten),
+            chans: [Unorm(16); 4],
             host_channel: HOST_CHANNEL_IDENTITY,
         }),
         super::texture::PLANES_444 if !srgb => Some(HostFormat {
@@ -1401,6 +1460,17 @@ pub fn sampler_of_program(
     }
 }
 
+/// The sampler that gives the module the texels of the bicubic `s`, each at its
+/// centre and of level 0 (G2398): the same wrap and nearest filters.
+pub fn of_texels(s: Sampler) -> Sampler {
+    Sampler {
+        magnify: Filter::Nearest,
+        minify: Filter::Nearest,
+        max_anisotropy: 1,
+        ..s
+    }
+}
+
 /// F3 of card #2929: Vulkan allows a sampler of unnormalised coordinates on
 /// a 1D or a 2D view alone (`VUID-vkCmdDraw-None-08609`), so the host
 /// sampler `h` of the module's sampler `s` is refused by name when a sample
@@ -1448,6 +1518,11 @@ pub fn host_sampler(
     class: Class,
     pair: Option<&HostImage>,
 ) -> Result<HostSampler, String> {
+    // G2398: the host has no such filter. The samplers whose texels the module
+    // takes itself come here as nearest ones ([`of_texels`]).
+    if [s.magnify, s.minify].contains(&Filter::Bicubic) {
+        return Err("a bicubic sampler of a form that the module does not filter (G2398)".into());
+    }
     // GZ28r: a sampler of `Pixel coordinates` is Vulkan's of unnormalised
     // coordinates, which Mesa's Vulkan driver packs so
     // (`hk_sampler.c`, `pack_sampler`). Vulkan allows it only on the base

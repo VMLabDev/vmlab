@@ -516,22 +516,19 @@ impl TexelFormat {
     /// G101: whether a store that rounds toward zero is of a format whose
     /// conversion here can: normalised channels (G490) and 32-bit floats,
     /// which it does not change, and half floats (G443, card #3018, seen in the session of
-    /// a user). The others are refused by name: integers, which the table
-    /// gives the other value of the field, and the packed floats, which no
-    /// run showed.
+    /// a user). An integer has no fraction to round, so its store is the same
+    /// in either mode (G2391, card #3580): a kernel of 27.3.1 writes a block of
+    /// 32-bit integers with the mode set (TR). The packed floats are refused
+    /// by name, as no run showed them.
     pub(super) fn check_toward_zero(&self) -> Result<(), String> {
         let rounds = |c: &Channel| match c.kind {
-            ChannelKind::Unorm
-            | ChannelKind::Snorm
-            | ChannelKind::Extended
-            | ChannelKind::ExtendedAlpha => true,
             ChannelKind::Float => matches!(c.bits, 16 | 32),
-            ChannelKind::Uint | ChannelKind::Sint => false,
+            _ => true,
         };
         match self.encoding {
             Encoding::Channels(chans) if chans.iter().flatten().all(rounds) => Ok(()),
             _ => Err(format!(
-                "rtz into {:?}: only normalised channels and floats of 16 or 32 bits (G101)",
+                "rtz into {:?}: not a packed float (G101)",
                 self.encoding
             )),
         }

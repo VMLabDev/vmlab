@@ -2375,11 +2375,14 @@ struct Builder<'a> {
     device: &'a ash::Device,
     fused_fma: bool,
     float_preserve: bool,
+    stage_samplers: u32,
 }
 
 impl Builder<'_> {
     /// [`Gpu::kernel_pipeline`].
     unsafe fn build(&self, spirv: &[u32], layout: &KernelLayout) -> VkResult<KernelPipeline> {
+        let samplers = layout.samplers.len();
+        super::super::draw::check_sampler_count("kernel", samplers, self.stage_samplers)?;
         let host = host_module(spirv, self.fused_fma, self.float_preserve)?;
         let mut k = KernelPipeline {
             module: vk::ShaderModule::null(),
@@ -2798,6 +2801,7 @@ impl Gpu {
             device: &self.device,
             fused_fma: self.features.fused_fma,
             float_preserve: self.features.float_preserve,
+            stage_samplers: self.features.stage_samplers,
         }
     }
 

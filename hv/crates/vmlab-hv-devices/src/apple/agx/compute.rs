@@ -695,6 +695,7 @@ fn translate_kernel(
         // where the view asks for it, as a draw's shader does.
         pixel_samplers: draw::pixel_samplers(&samplers),
         nearest: draw::nearest(&samplers, &slots, &kernel.program),
+        cubic: draw::cubic(&samplers, &slots),
         mark_writes: true,
         ..Bindings::default()
     };
