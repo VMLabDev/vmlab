@@ -119,12 +119,13 @@
 //! in their order. Only a swap on the display is owed a `D589`. A swap that
 //! stayed owed and got its `D589` too early made that driver end the fence of
 //! the next one while the GPU still drew it (card #3182), so nothing of a
-//! waiting swap is answered. Linux gives no times, and its swaps are on the
-//! display at `A408`. The 13.5 desktop does so for each window, with vsync
-//! and without it. Without it, it draws all these swaps in one surface, which
-//! is on the display already: a picture can still be torn there, as on a real
-//! display. A request of 27.3.1 names the surfaces that are drawn, and its call
-//! is `A520` (card #3546, mark TR).
+//! waiting swap is answered. A swap waits as long as the GPU ends jobs, for
+//! 30 s at most (card #3573, [`scanout::FENCE_TOTAL_NS`]). Linux gives no times,
+//! and its swaps are on the display at `A408`. The 13.5 desktop does so for
+//! each window, with vsync and without it. Without it, it draws all these swaps
+//! in one surface, which is on the display already: a picture can still be torn
+//! there, as on a real display. A request of 27.3.1 names the surfaces that are
+//! drawn, and its call is `A520` (card #3546, mark TR).
 //!
 //! The colour matrix (card Z30, I7). `A422` set_matrix carries the CTM of
 //! a DRM commit that changes it, or the identity, before that commit's
@@ -163,6 +164,7 @@ pub mod table;
 
 use std::collections::{BTreeSet, VecDeque};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::apple::rtkit::{Dma, Rtkit};
 pub use elements::IMAGE_SIZE_CM;
@@ -807,9 +809,13 @@ struct Fenced {
     /// before it.
     waits: bool,
     /// The time of the first tick that saw it wait, for
-    /// [`scanout::FENCE_LIMIT_NS`].
+    /// [`scanout::FENCE_TOTAL_NS`].
     #[serde(default)]
     since: Option<u64>,
+    /// The same, or that of the last tick that found a job of the GPU ended,
+    /// for [`scanout::FENCE_LIMIT_NS`].
+    #[serde(default)]
+    moved: Option<u64>,
 }
 
 /// What a snapshot keeps of IOMFB.
@@ -893,6 +899,10 @@ pub struct Iomfb {
     waited: Option<u32>,
     /// The display's own read of a surface that a swap names (card #3178).
     fetch: Option<DmaRead>,
+    /// The count of the jobs that the GPU ended, and what the last tick found
+    /// there. Not state: only a change counts.
+    jobs: Arc<AtomicU64>,
+    jobs_seen: u64,
     /// A display is connected. Not state: the machine says it once.
     connected: bool,
     /// The interface that the AP's driver speaks (card #3267). Not state: the
@@ -923,6 +933,8 @@ impl Iomfb {
             shown: 0,
             waited: None,
             fetch: None,
+            jobs: Arc::default(),
+            jobs_seen: 0,
             connected: true,
             table: &V13_5,
             checksum: 0,
@@ -974,6 +986,13 @@ impl Iomfb {
     /// viewer at the host or without one. `fetch` leaves the bytes alone.
     pub fn set_fetch(&mut self, fetch: DmaRead) {
         self.fetch = Some(fetch);
+    }
+
+    /// `jobs` counts the jobs that the GPU ended: a swap waits for its fence as
+    /// long as they go on ([`scanout::FENCE_LIMIT_NS`], card #3573).
+    pub fn set_job_count(&mut self, jobs: Arc<AtomicU64>) {
+        self.jobs_seen = jobs.load(Ordering::Relaxed);
+        self.jobs = jobs;
     }
 
     /// The callbacks the model makes.
@@ -1275,17 +1294,28 @@ impl Iomfb {
         }
     }
 
-    /// A swap whose fence does not come in [`scanout::FENCE_LIMIT_NS`] goes on
-    /// the display without it (card #3182).
+    /// A swap is given up when its fence does not come (card #3182): in
+    /// [`scanout::FENCE_LIMIT_NS`] with no job of the GPU ended, or in
+    /// [`scanout::FENCE_TOTAL_NS`] in any case (card #3573). It goes on the
+    /// display without it.
     fn end_long_waits(&mut self, now: u64) {
         let mut late = false;
+        let jobs = self.jobs.load(Ordering::Relaxed);
+        let moved = std::mem::replace(&mut self.jobs_seen, jobs) != jobs;
         for next in self.state.fenced.iter_mut().filter(|next| next.waits) {
-            if now.saturating_sub(*next.since.get_or_insert(now)) >= scanout::FENCE_LIMIT_NS {
+            let since = *next.since.get_or_insert(now);
+            let last = next.moved.get_or_insert(since);
+            if moved {
+                *last = now;
+            }
+            let (total, idle) = (now.saturating_sub(since), now.saturating_sub(*last));
+            if idle >= scanout::FENCE_LIMIT_NS || total >= scanout::FENCE_TOTAL_NS {
                 log::warn!(
-                    "{}: swap {} is shown with no fence after {} ms",
+                    "{}: swap {} is given up with no fence after {} ms, {} ms after the last job of the GPU",
                     self.name,
                     next.swap.id,
-                    scanout::FENCE_LIMIT_NS / 1_000_000
+                    total / 1_000_000,
+                    idle / 1_000_000
                 );
                 next.waits = false;
                 late = true;
@@ -1651,11 +1681,17 @@ impl Iomfb {
                     }
                     Some(swap) => {
                         let waits = scanout::waits(self.table.layout, input);
-                        log::debug!("{}: swap {} {:#x}", self.name, swap.id, swap.mask);
+                        log::debug!(
+                            "{}: swap {} {:#x}, waits: {waits}",
+                            self.name,
+                            swap.id,
+                            swap.mask
+                        );
                         self.state.fenced.push_back(Fenced {
                             swap,
                             waits,
                             since: None,
+                            moved: None,
                         });
                         self.latch();
                         true
@@ -1747,6 +1783,9 @@ impl Iomfb {
                 let id = input
                     .get(..4)
                     .map(|b| u32::from_le_bytes(b.try_into().unwrap()));
+                if let Some(id) = id {
+                    log::debug!("{}: the fence of swap {id} came", self.name);
+                }
                 for fenced in &mut self.state.fenced {
                     fenced.waits &= Some(fenced.swap.id) != id;
                 }

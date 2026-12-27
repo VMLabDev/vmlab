@@ -192,11 +192,17 @@ pub fn waits(layout: &Layout, request: &[u8]) -> bool {
     }
 }
 
-/// The longest that a swap waits for its fence, from the first tick that sees
-/// it: the time that the GPU gives a job ([`JOB_DEADLINE_NS`]). A job that
-/// fails or is reset has its fence too, so only a guest that forgets the
-/// call comes here (mark D).
+/// The longest that a swap waits for its fence while the GPU finishes no job
+/// (card #3573): the time that the GPU gives a job ([`JOB_DEADLINE_NS`]). The
+/// swap can stand behind a row of jobs, so each one that ends begins this time
+/// again. A guest that forgets the call comes here (mark D).
 pub const FENCE_LIMIT_NS: u64 = JOB_DEADLINE_NS;
+/// The longest that a swap waits in all, from the first tick that sees it,
+/// however many jobs end meanwhile: a guest that goes on with small jobs holds
+/// the display no longer, nor does a fence that is lost while others draw. Mark
+/// D: three jobs at their deadline, and a quarter of the 120 s after which
+/// macOS ends itself when its window server is silent.
+pub const FENCE_TOTAL_NS: u64 = 3 * JOB_DEADLINE_NS;
 // A surface, `dcp_surface` and 47 bytes of padding.
 const SURF_SIZE: usize = 0x22c;
 const SURF_PREMULTIPLIED: usize = 2;

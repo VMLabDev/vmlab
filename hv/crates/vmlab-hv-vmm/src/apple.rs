@@ -5427,6 +5427,8 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
                 .with_renderer(Box::new(renderer))
                 .with_hold(std::env::var_os(agx::hold::HOLD_ENV).map(Into::into));
         }
+        // Card #3573: a swap waits for its fence while the GPU ends jobs.
+        dcp.lock().set_job_count(firmware.job_count());
         place(
             map::SGX,
             agx::SGX_SIZE,
