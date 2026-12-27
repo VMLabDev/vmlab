@@ -2121,13 +2121,30 @@ impl Engine<'_> {
         state.requested_halt = true;
     }
 
+    /// The driver restarted a queue in a stop: it completed the jobs and
+    /// emptied the ring by itself, sends no `RecoverChannel`, and uses the
+    /// queue again (card #3581, run c3581a5, mark TR). So the queue waits for
+    /// nothing.
+    fn drop_restarted(&mut self, state: &mut QueueState) {
+        let before = state.errored.len();
+        let empty = |queue| self.queue_ring(queue).is_ok_and(|r| r.rptr == r.wptr);
+        state.errored.retain(|e| !empty(e.queue));
+        let restarted = before - state.errored.len();
+        self.said.push(format!(
+            "the driver restarted {restarted} of the {before} failed queues"
+        ));
+    }
+
     /// What the driver wrote to the word of a stop in stages: `true` when the
     /// stop is over.
     fn next_stage(&mut self, state: &mut QueueState, word: u64) -> bool {
         let at = self.fw_status + word;
         let requested = self.fw_status + self.table.halt_words.requested;
         let told = match self.vm.read_u32(at) {
-            Ok(stage::GO_ON) => self.vm.write_u32(at, stage::STOPPED_AGAIN),
+            Ok(stage::GO_ON) => {
+                self.drop_restarted(state);
+                self.vm.write_u32(at, stage::STOPPED_AGAIN)
+            }
             Ok(stage::RUNS) => {
                 state.requested_halt = false;
                 self.said

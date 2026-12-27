@@ -385,7 +385,8 @@ fn a_refused_job_of_27_3_1_costs_no_job_but_itself() {
 /// G2273 (card #3581): the driver of 27.3.1 asks for a halt with its own
 /// message when a job runs too long. The compute job is stopped and gives the
 /// error event, the halt is counted before the write of the message ends, and
-/// the job behind it runs after the recovery.
+/// the jobs behind it, on another queue and on the restarted one,
+/// run after the driver ended the stop.
 #[test]
 fn a_slow_job_of_27_3_1_is_stopped_and_the_next_one_runs() {
     #[derive(Clone, Default)]
@@ -428,11 +429,15 @@ fn a_slow_job_of_27_3_1_is_stopped_and_the_next_one_runs() {
     let done = scene.kread32(stamps(fuzzing::FRAG_SLOT).1);
     scene.kwrite64(fuzzing::BARRIER + 0x04, stamps(fuzzing::FRAG_SLOT).1);
     scene.kwrite32(fuzzing::BARRIER + 0x14, done);
-    recover(&mut asc, &scene, pipe::COMPUTE, info, value);
-    assert_eq!(halts(&scene), (1, 1, 1));
+    // The driver completes the jobs of the queue by itself, empties its ring
+    // and sends no `RecoverChannel`.
+    let state = fuzzing::VTX_RING_STATE;
+    for word in [0x00, 0x30, 0x40] {
+        scene.kwrite32(state + word, 0);
+    }
     restart(&mut asc, &scene);
     assert_eq!(halts(&scene), (1, 0, 0));
-    assert_eq!(scene.kread32(stamps(slot).0), value);
+    assert!(asc.agx_function().unwrap().state().queues.errored.is_empty());
     kick(
         &scene,
         pipe::FRAGMENT,
@@ -442,4 +447,12 @@ fn a_slow_job_of_27_3_1_is_stopped_and_the_next_one_runs() {
     send(&mut asc, EP_DOORBELL, PIPE_DOORBELL | 1);
     asc.agx_function().unwrap().drain();
     assert_eq!(ran(), [pipe::COMPUTE, pipe::FRAGMENT]);
+
+    // The restarted queue takes the next job.
+    scene.kwrite32(state + 0x40, 2);
+    kick(&scene, pipe::COMPUTE, info, slot);
+    send(&mut asc, EP_DOORBELL, PIPE_DOORBELL | 2);
+    asc.agx_function().unwrap().drain();
+    assert_eq!(ran(), [pipe::COMPUTE, pipe::FRAGMENT, pipe::COMPUTE]);
+    assert_eq!(scene.kread32(stamps(slot).0), value);
 }
