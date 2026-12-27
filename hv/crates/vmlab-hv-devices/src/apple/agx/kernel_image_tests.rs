@@ -316,6 +316,76 @@ fn time_of_the_first_submission() {
     }
 }
 
+/// A job whose kernel samples a texture of `width` by `height` pixels and
+/// stores into an image of 256 by 256 behind it.
+fn sampling(width: u32, height: u32) -> Job {
+    let mut job = Job::new(Tiling::Gpu, 4, width, height);
+    let mut to = job.image;
+    to.address += job.tree.size.next_multiple_of(uat::PAGE);
+    (to.shape.width, to.shape.height) = (256, 256);
+    let size = to.miptree().unwrap().size;
+    assert!(to.address + size <= IMAGE_VA + IMAGE_PAGES * uat::PAGE);
+    let texture = encode_texture(&Texture {
+        dimension: job.image.dimension,
+        channels: job.image.channels,
+        kind: job.image.kind,
+        swizzle: job.image.swizzle,
+        srgb: false,
+        first_level: 0,
+        last_level: 0,
+        address: job.image.address,
+        acceleration: None,
+        sparse: false,
+        shape: job.image.shape,
+    });
+    job.write_user(OUT_VA + uat::PAGE, &[texture, encode_pbe(&to)].concat());
+    job.launch([256, 256, 1]);
+    job.tree = job.image.miptree().unwrap();
+    job
+}
+
+/// Card #3581: the log of a job says what its textures were and where their
+/// time went.
+#[test]
+fn a_job_tells_what_the_textures_of_its_kernel_took() {
+    let mut job = sampling(640, 320);
+    let Some(mut renderer) = job.renderer() else {
+        return;
+    };
+    let (_, parts) = job.run(&mut renderer);
+    assert_eq!((parts.sampled, parts.sampled_bytes), (1, job.tree.size));
+    let of = parts.sampled_read + parts.sampled_convert + parts.sampled_make;
+    assert!(!of.is_zero() && of <= parts.textures, "{parts}");
+    let line = parts.to_string();
+    let texture = format!("(1 of {} KiB: read", job.tree.size >> 10);
+    assert!(line.contains(&texture), "{line}");
+}
+
+/// The textures of G2273 (card #3581): the same job again and again, with a
+/// texture near the size of those that took 5.45 s in one boot.
+#[test]
+#[ignore = "a measurement, not a check"]
+fn time_of_the_textures_of_a_kernel() {
+    let mut job = sampling(2880, 1088);
+    let Some(mut renderer) = job.renderer() else {
+        return;
+    };
+    let started = std::time::Instant::now();
+    let mut all: Vec<KernelParts> = Vec::new();
+    while started.elapsed() < std::time::Duration::from_secs(40) {
+        all.push(job.run(&mut renderer).1);
+    }
+    all.sort_by_key(|parts| parts.textures);
+    eprintln!("{} jobs", all.len());
+    for (what, parts) in [
+        ("the fastest", &all[0]),
+        ("the median", &all[all.len() / 2]),
+        ("the slowest", &all[all.len() - 1]),
+    ] {
+        eprintln!("{what}: {parts}");
+    }
+}
+
 /// The layouts of the image, and its size: past the tiles of a page and past
 /// the rows of a band, small enough for a build with no optimisation.
 const LAYOUTS: [Tiling; 3] = [Tiling::Gpu, Tiling::Linear, Tiling::Twiddled];
