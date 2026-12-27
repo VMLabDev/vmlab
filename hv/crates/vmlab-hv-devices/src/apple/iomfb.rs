@@ -359,8 +359,9 @@ pub enum Call {
     DisplayHeight,
     GetDisplaySize,
     IsKeepOnScreen,
-    /// `A500`: the 13.5 driver makes it before it puts the DCP to idle. No
-    /// open text has it, so the name is ours, and it is not in `table.rs`.
+    /// `A500`, `A550` of 27.3.1 (card #3578): the driver makes it before it
+    /// puts the DCP to idle. No open text has it, so the name is ours, and it
+    /// is not in `table.rs`.
     BeforeIdle,
 }
 
@@ -603,6 +604,9 @@ pub const V27_3_1: Table = Table {
         ("A532", Call::RemoveGainMaps),
         ("A535", Call::SetPowerState),
         ("A536", Call::IsKeepOnScreen),
+        // Card #3578, TR: the driver makes it right before it puts the DCP to
+        // idle, as 13.5 makes `A500`.
+        ("A550", Call::BeforeIdle),
     ],
     callbacks: &[
         ("D100", Callback::MatchPmuService),

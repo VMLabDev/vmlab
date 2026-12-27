@@ -743,18 +743,20 @@ impl Firmware {
     }
 
     /// The firmware goes to sleep: its RTKit leaves `ON` at the AP's word.
-    /// It answers the driver's request in the globals by clearing it
-    /// ([`initdata::globals::SLEEP_REQUEST`], G87, mark TR). `true` as
+    /// It answers the driver's request by clearing it
+    /// ([`initdata::SleepRequest`], G87 and G2272, mark TR). `true` as
     /// [`Self::settle`].
     pub fn sleeps(&mut self) -> bool {
         let ring = self.drain();
         let Some(init) = &self.state.init else {
             return ring;
         };
-        let Some(request) = init.version.table().sleep_request else {
+        let request = &init.version.table().sleep_request;
+        let at = init.address + request.structure;
+        let Ok(structure) = self.vm.read_u64(at) else {
             return ring;
         };
-        let request = init.globals + request;
+        let request = structure.wrapping_add(request.word);
         if self.vm.read_u32(request).is_ok_and(|word| word != 0) {
             let done = self.vm.write_u32(request, 0).is_ok();
             log::info!(
