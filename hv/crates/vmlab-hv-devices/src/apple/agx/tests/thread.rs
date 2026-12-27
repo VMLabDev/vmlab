@@ -919,3 +919,71 @@ fn an_order_in_the_file_holds_one_job_of_its_pipe() {
     assert!(matches!(run(pipe::COMPUTE).0, Err(RenderError::Late(_))));
     assert_eq!(seen.0.lock().unwrap().len(), 5);
 }
+
+/// Stop G2350 (card #3578): the firmware goes on with its queues for a limited
+/// time after the request to sleep. What is left then runs after the wake, and
+/// not when the AP stops the CPU and the power domain. The sleep that ends its
+/// queues in time leaves nothing.
+#[test]
+fn a_sleep_keeps_the_work_past_its_limit_for_the_wake() {
+    for late in [true, false] {
+        let ns = Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let step = if late { SLEEP_DRAIN_NS } else { 0 };
+        let next = Arc::new(Mutex::new(None::<Sender<Result<(), RenderError>>>));
+        let t = beside({
+            let (ns, next) = (ns.clone(), next.clone());
+            // A job takes `step`, and the job behind it may end by itself.
+            Box::new(move |_, _| {
+                ns.fetch_add(step, Ordering::SeqCst);
+                if let Some(release) = next.lock().unwrap().take() {
+                    release.send(Ok(())).unwrap();
+                }
+            })
+        });
+        *next.lock().unwrap() = Some(t.release.clone());
+        let clock = Arc::new(move || ns.load(Ordering::SeqCst));
+        let mut gpu = t.gpu.lock();
+        gpu.agx_function().unwrap().set_call_clock(clock);
+        drop(gpu);
+        t.vertex_flies();
+        t.kick(pipe::FRAGMENT, 2);
+        t.waits_for_the_job(
+            |asc| {
+                for kind in [MGMT_SET_AP_PWR_STATE, MGMT_SET_IOP_PWR_STATE] {
+                    send(asc, EP_MGMT, with_kind(kind, u64::from(PWR_IDLE)));
+                }
+                poll(asc);
+                asc.write(asc::CPU_CTRL, &0u32.to_le_bytes());
+                asc.power(false);
+            },
+            |t| assert_eq!(t.vertex_stamp(), fuzzing::VTX_VALUE),
+        );
+        let fragment = || stamp(&t.scene, fuzzing::STAMPS, fuzzing::FRAG_SLOT);
+        let ran = fragment() == fuzzing::FRAG_VALUE;
+        assert_eq!(ran, !late, "the fragment job before the sleep");
+        t.gpu.lock().power(true);
+        super::sleep::warm_start(&mut t.gpu.lock());
+        t.gpu.lock().poll_firmware();
+        eventually("the queues are empty", || idle(&t.gpu));
+        assert_eq!(fragment(), fuzzing::FRAG_VALUE);
+    }
+}
+
+/// The AP wakes a firmware whose CPU it did not stop: the work that waited
+/// starts.
+#[test]
+fn a_wake_with_no_stop_of_the_cpu_goes_on_with_the_queues() {
+    let t = beside(nothing());
+    let power = |state| {
+        let message = with_kind(MGMT_SET_IOP_PWR_STATE, u64::from(state));
+        send(&mut t.gpu.lock(), EP_MGMT, message);
+    };
+    power(PWR_IDLE);
+    t.kick(pipe::VERTEX, 2);
+    std::thread::sleep(A_WHILE);
+    assert!(t.no_job(), "it sleeps");
+    power(PWR_INIT);
+    assert_eq!(t.next_job().pipe, pipe::VERTEX);
+    t.end_job();
+    eventually("the job ends", || idle(&t.gpu));
+}

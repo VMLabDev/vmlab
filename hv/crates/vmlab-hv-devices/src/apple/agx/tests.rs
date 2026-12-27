@@ -20,6 +20,7 @@ use crate::apple::rtkit::*;
 use crate::{IrqLine, Resettable, Snapshot};
 
 mod jobs_27;
+mod sleep;
 mod thread;
 
 const RAM: u64 = 0x8_0000_0000;
