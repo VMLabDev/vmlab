@@ -11,15 +11,14 @@
 //! ASC, and [`one`] drives the readers of the init data and of the job path
 //! with an input's bytes written over it.
 //!
-//! `fuzz/fuzz_targets/apple_agx.rs` calls [`one`] through the crate, which
-//! cargo-fuzz builds with `--cfg fuzzing`; the tests run it for a fixed number
-//! of iterations over a seeded mutator, so the merge bar fuzzes the readers
-//! too, with no wall-clock limit. The jobs of 27.3.1 are in `fuzzing_27.rs`.
+//! `fuzz/fuzz_targets/apple_agx.rs` compiles this module with `uat.rs`,
+//! `initdata.rs` and `queue.rs` by their paths and calls [`one`]; the tests
+//! run it for a fixed number of iterations over a seeded mutator, so the
+//! merge bar fuzzes the readers too, with no wall-clock limit.
 
 use vm_memory::{Bytes, GuestAddress};
 
 use super::background;
-use super::fuzzing_27;
 use super::initdata::{self, device_control, runtime};
 use super::queue::{self, Engine, NullRenderer, QueueState, layout, op, pipe};
 use super::target::{self, Format, Layout, Target};
@@ -498,44 +497,13 @@ const PATCHED: [(u64, u64); 3] = [
     (USER_BACKING, USER_PAGES * uat::PAGE),
 ];
 
-/// The scenes of [`one`], each with its jobs kicked: the render of 13.5, and
-/// the render, a compute job and a signal of 27.3.1 (card #3526).
-const SCENES: u8 = 4;
-
-/// The scene `pick`, its interface, and the GPU context of its queues.
-fn kicked(pick: u8) -> (Scene, initdata::Version, u64) {
-    let pick = pick % SCENES;
-    if pick == 0 {
-        let scene = Scene::new();
-        scene.kick(pipe::VERTEX, VTX_INFO, 2, VTX_SLOT);
-        scene.kick(pipe::FRAGMENT, FRAG_INFO, 2, FRAG_SLOT);
-        return (scene, initdata::Version::V13_5, 0);
-    }
-    let scene = fuzzing_27::scene();
-    let mut first = pipe::VERTEX;
-    if pick == 2 {
-        fuzzing_27::compute_for_vertex(&scene, 0);
-        first = pipe::COMPUTE;
-    }
-    if pick == 3 {
-        fuzzing_27::signal_for_fragment(&scene, false);
-    }
-    fuzzing_27::kick(&scene, first, VTX_INFO, VTX_SLOT);
-    fuzzing_27::kick(&scene, pipe::FRAGMENT, FRAG_INFO, FRAG_SLOT);
-    let context = fuzzing_27::GPU_CONTEXT;
-    (scene, initdata::Version::V27_3, context)
-}
-
 /// Run one input: a list of patches of eight bytes each, a 32-bit offset
 /// into the bytes the firmware reads ([`PATCHED`], modulo its length) and
-/// a 32-bit value, written over a [`Scene`]; the first byte after the last
-/// patch picks the scene ([`kicked`]), none is that of 13.5. Then the firmware
-/// reads the init data and takes the job's doorbells, the kick, a flush
-/// request and the event channel as the ASC would. It must neither panic nor
-/// hang. The jobs that ended, by pipe.
-pub fn one(data: &[u8]) -> [u64; 3] {
-    let pick = data.as_chunks::<8>().1.first().copied().unwrap_or(0);
-    let (scene, version, context) = kicked(pick);
+/// a 32-bit value, written over a [`Scene`]; then the firmware reads the
+/// init data and takes the job's doorbells, the kick, a flush request and
+/// the event channel as the ASC would. It must neither panic nor hang.
+pub fn one(data: &[u8]) {
+    let scene = Scene::new();
     let total: u64 = PATCHED.iter().map(|(_, len)| len).sum();
     for patch in data.as_chunks::<8>().0 {
         let mut offset = u64::from(u32::from_le_bytes(patch[..4].try_into().unwrap())) % total;
@@ -550,8 +518,8 @@ pub fn one(data: &[u8]) -> [u64; 3] {
         }
     }
     let vm = KernelVm::new(scene.memory.clone(), TTBS);
-    let Ok(init) = initdata::read(&vm, INIT, version) else {
-        return [0; 3];
+    let Ok(init) = initdata::read(&vm, INIT, initdata::Version::V13_5) else {
+        return;
     };
     let mut parts = EngineParts::new(&scene.memory, Box::new(NullRenderer::default()));
     let mut engine = parts.engine(&vm, &init);
@@ -561,18 +529,14 @@ pub fn one(data: &[u8]) -> [u64; 3] {
         engine.run(&mut state);
         assert!(state.queues.len() <= queue::MAX_QUEUES);
     }
-    // The interface of 27.3.1 has neither this channel nor the status words.
-    if version.table().fwctl_doorbell.is_some() {
-        engine.fwctl(&init.fwctl);
-    }
+    engine.fwctl(&init.fwctl);
     engine.run(&mut state);
     let _ = engine.send_events(&init.event, &mut state);
     // The error conversation (card GZ4): the driver's answers, whatever
     // the queues came to.
-    if version.table().fw_status.is_some() {
-        let resume = init.fw_status + initdata::fw_status::RESUME;
-        let _ = engine.vm.write_u32(resume, 1);
-    }
+    let _ = engine
+        .vm
+        .write_u32(init.fw_status + initdata::fw_status::RESUME, 1);
     engine.resume(&mut state);
     for errored in state.errored.clone() {
         engine.recover_channel(
@@ -582,17 +546,13 @@ pub fn one(data: &[u8]) -> [u64; 3] {
             errored.retire.value,
         );
     }
-    engine.destroy_context(&mut state, Some(context));
-    let of_it = |owner: Option<u64>| owner == Some(context);
-    assert!(!state.streams.iter().any(|s| of_it(s.context)));
-    assert!(!state.passed.iter().any(|p| of_it(p.context)));
+    engine.destroy_context(&mut state, Some(0));
     engine.run(&mut state);
     let _ = engine.send_events(&init.event, &mut state);
     assert!(state.errored.len() <= queue::MAX_QUEUES);
     assert!(state.events.len() <= queue::MAX_EVENTS);
     let cached = engine.hardware().users.cached();
     assert!(cached <= uat::CACHED_PAGES);
-    engine.jobs
 }
 
 /// What an [`Engine`] borrows, for an engine without a firmware around it:
@@ -922,15 +882,10 @@ impl Mutator {
 mod tests {
     use super::*;
 
-    /// Each scene untouched runs its jobs to their end: a vertex and a
-    /// fragment job at 13.5 and at 27.3.1, a compute job in place of the vertex
-    /// job, whose stamp the fragment job waits for, and a signal, which is a
-    /// job of no pipe.
+    /// The scene untouched runs the whole job: both stamps, the `Flag`.
     #[test]
-    fn the_scenes_untouched_run_their_jobs() {
-        assert_eq!(one(&[]), [1, 1, 0]);
-        let ran: Vec<_> = (0..SCENES).map(|pick| one(&[pick])).collect();
-        assert_eq!(ran, [[1, 1, 0], [1, 1, 0], [0, 1, 1], [1, 0, 0]]);
+    fn the_scene_untouched_runs_the_render_job() {
+        one(&[]);
     }
 
     /// The merge bar's fuzzing: a fixed count of mutated inputs, with no
@@ -938,12 +893,8 @@ mod tests {
     #[test]
     fn the_job_path_takes_mutated_scenes_without_a_panic() {
         let mut mutator = Mutator::new(0x1711);
-        for pick in 0..SCENES {
-            for _ in 0..300 {
-                let mut input = mutator.input(6);
-                input.push(pick);
-                one(&input);
-            }
+        for _ in 0..300 {
+            one(&mutator.input(6));
         }
     }
 

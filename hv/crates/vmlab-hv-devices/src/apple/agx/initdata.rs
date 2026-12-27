@@ -63,7 +63,6 @@ pub struct Table {
     pub event_size: u64,
     /// The size of a device control message.
     pub device_control_size: u64,
-    pub destroy_context: DestroyContext,
     /// The pipe messages, the work queues and the jobs.
     pub jobs: &'static Jobs,
     /// The types of the driver's messages on the doorbell endpoint: a
@@ -76,17 +75,6 @@ pub struct Table {
     pub halt: Option<u64>,
     /// The driver's request to sleep in the globals, where it is known.
     pub sleep_request: Option<u64>,
-}
-
-/// The device control message that ends a GPU context.
-#[derive(Debug, PartialEq, Eq)]
-pub struct DestroyContext {
-    pub kind: u32,
-    /// The kernel VA of the `GpuContextData`, 0 for a cache flush.
-    pub context: u64,
-    /// Two bytes of which a 0xff makes the message a cache flush alone, where
-    /// the interface has that meaning.
-    pub flush: Option<u64>,
 }
 
 /// G13 at 13.5, from the sources above.
@@ -105,11 +93,6 @@ const G13_13_5: Table = Table {
     initialize: device_control::INITIALIZE,
     event_size: event::SIZE,
     device_control_size: device_control::SIZE,
-    destroy_context: DestroyContext {
-        kind: device_control::DESTROY_CONTEXT,
-        context: device_control_fields::DESTROY_GPU_CONTEXT,
-        flush: Some(device_control_fields::DESTROY_CTX_0),
-    },
     jobs: &JOBS_13_5,
     tx_doorbell: super::MSG_TX_DOORBELL,
     pipe_doorbell: None,
@@ -139,15 +122,6 @@ const G13_27_3: Table = Table {
     initialize: 0x15,
     event_size: 0x48,
     device_control_size: 0x40,
-    // Card #3526, TR: in the memory of three boots, one such message names a
-    // context for each time that its queues went away and were made anew, and
-    // none names a context that lives on. The bytes in front of the address
-    // are 0xff in all of them, so they mean no cache flush.
-    destroy_context: DestroyContext {
-        kind: 0x13,
-        context: 0x0c,
-        flush: None,
-    },
     jobs: &JOBS_27_3,
     tx_doorbell: 0x84,
     // The driver rings it after a pipe message, with the number of the pipe.
@@ -240,7 +214,6 @@ pub mod device_control_fields {
     pub const RECOVER_VALUE: u64 = 0x10;
     /// `DestroyContext` at 13.3 and later.
     pub const DESTROY_CTX_0: u64 = 0x11;
-    /// Right after the first one.
     pub const DESTROY_CTX_1: u64 = 0x12;
     pub const DESTROY_GPU_CONTEXT: u64 = 0x14;
 }
