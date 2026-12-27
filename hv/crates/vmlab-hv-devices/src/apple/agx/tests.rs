@@ -121,31 +121,10 @@ fn write_init_data(memory: &GuestMemory, ver: [u16; 4]) {
 
 const MADE_UP_WORDS: [u16; 4] = [1, 2, 3, 4];
 
-/// What Apple's driver of 27.3.1 leaves (card #3261, G1560), with addresses
-/// of ours: no firmware status, and each channel to the firmware as three
-/// state words, 0x10 apart, and the messages.
+/// The init data of 27.3.1 in `memory` ([`fuzzing_27::write_init_data`]).
 fn write_init_data_27(memory: &GuestMemory) {
-    let table = initdata::Version::V27_3.table();
-    // Made-up version words: the model knows none of 27.3.1.
-    write_init_data(memory, MADE_UP_WORDS);
-    kwrite(memory, INIT + 0x28, &[0; 8]);
-    let mut rp = vec![0u8; 0x300];
-    let mut put = |at: u64, value: u64| {
-        rp[at as usize..at as usize + 8].copy_from_slice(&value.to_le_bytes())
-    };
-    for n in 0..=DEVICE_CONTROL as u64 {
-        let at = table.pipes + n * table.tx_size;
-        for word in 0..3 {
-            put(at + word * 8, ring_state(n as usize) + word * 0x10);
-        }
-        put(at + table.tx_ring, ring_messages(n as usize));
-    }
-    let to_driver = [table.event, table.fw_log, table.ktrace, table.stats];
-    for (n, at) in to_driver.into_iter().enumerate() {
-        put(at, ring_state(DEVICE_CONTROL + 1 + n));
-        put(at + 8, ring_messages(DEVICE_CONTROL + 1 + n));
-    }
-    kwrite(memory, RUNTIME, &rp);
+    let memory = memory.clone();
+    fuzzing_27::write_init_data(&Scene { memory }, MADE_UP_WORDS);
 }
 
 /// `TxChannel::put` of the driver of 27.3.1 on its device control channel.
