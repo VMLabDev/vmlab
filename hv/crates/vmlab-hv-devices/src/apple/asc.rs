@@ -626,6 +626,8 @@ impl Asc {
             let delivered = self.rtkit.receive(message.msg1 as u8, message.msg0);
             if on && self.rtkit.iop_power() != PWR_ON {
                 self.after_firmware(Firmware::sleeps);
+            } else if !on && self.rtkit.iop_power() == PWR_ON {
+                self.after_firmware(Firmware::wakes);
             }
             self.follow_epoch();
             self.follow_resume();

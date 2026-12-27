@@ -380,6 +380,9 @@ pub struct FirmwareState {
     /// The last timestamp a job wrote, from which the next carries on.
     #[serde(default)]
     pub last_timestamp: u64,
+    /// The firmware sleeps: no job starts until it wakes (card #3578).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub asleep: bool,
 }
 
 /// Host time in nanoseconds for the timestamps of jobs (GX4): monotonic,
@@ -442,6 +445,13 @@ pub const LONG_CALL_NS: u64 = 1_000_000_000;
 /// (card #3220). A job of a few milliseconds ends by itself in it, so that a
 /// request which meets a new job by chance fails none.
 pub const HALT_GRACE: std::time::Duration = std::time::Duration::from_millis(20);
+
+/// How long the firmware goes on with the jobs that are ready after the AP
+/// told it to sleep (stop G2350, card #3578, mark D). Apple's driver of 27.3.1
+/// gives the whole sleep of the machine 35 s (TR), and a guest that was left
+/// alone had 35 s of renders queued. The job that runs at the limit ends too,
+/// which takes [`queue::JOB_DEADLINE_NS`] at the most.
+pub const SLEEP_DRAIN_NS: u64 = 5_000_000_000;
 
 /// The line of GD35 for a call that ran `jobs` jobs in `took` ns on the
 /// thread `thread`: `None` at or under [`LONG_CALL_NS`] or with no job.
@@ -738,6 +748,7 @@ impl Firmware {
         self.state = FirmwareState {
             magic_pending: self.state.magic_pending,
             fault_info: 0,
+            asleep: false,
             ..kept
         };
     }
@@ -746,8 +757,22 @@ impl Firmware {
     /// It answers the driver's request by clearing it
     /// ([`initdata::SleepRequest`], G87 and G2272, mark TR). `true` as
     /// [`Self::settle`].
+    ///
+    /// The jobs that are ready end first, for [`SLEEP_DRAIN_NS`] at most. What
+    /// is left stays in the queues, which the firmware goes on with when it
+    /// wakes.
     pub fn sleeps(&mut self) -> bool {
-        let ring = self.drain();
+        let since = (self.call_clock)();
+        let mut ring = false;
+        while self.flight.is_some() {
+            ring |= self.settle();
+            self.state.asleep = (self.call_clock)().saturating_sub(since) >= SLEEP_DRAIN_NS;
+            ring |= self.look();
+        }
+        self.state.asleep = true;
+        if !self.state.queues.idle() {
+            log::info!("{}: the firmware sleeps with work in its queues", self.id);
+        }
         let Some(init) = &self.state.init else {
             return ring;
         };
@@ -766,6 +791,13 @@ impl Firmware {
             );
         }
         ring
+    }
+
+    /// The firmware is awake again with no start of its CPU: the AP put its
+    /// RTKit back to `ON`.
+    pub fn wakes(&mut self) -> bool {
+        self.state.asleep = false;
+        self.look()
     }
 
     /// The power domain `ps_gfx` goes off: the GPU keeps nothing.
@@ -847,7 +879,7 @@ impl Firmware {
             hardware: &mut self.hardware,
             thread: self.thread.as_ref(),
             flight: &mut self.flight,
-            held: self.held,
+            held: self.held || self.state.asleep,
             next: &mut self.next,
             handoff: self.regions.handoff,
             ran: &mut self.ran,

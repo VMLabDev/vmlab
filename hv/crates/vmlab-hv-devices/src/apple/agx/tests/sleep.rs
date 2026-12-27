@@ -10,7 +10,7 @@ const UNDRAWN: u8 = 0xee;
 
 /// The AP's side of a warm start: each group of the endpoint map answered with
 /// its own bits, which names the endpoints that it keeps.
-fn warm_start(asc: &mut Asc) {
+pub(super) fn warm_start(asc: &mut Asc) {
     start_cpu(asc);
     send(asc, EP_MGMT, with_kind(MGMT_HELLO_REPLY, 12 | (12 << 16)));
     for _ in 0..2 {
