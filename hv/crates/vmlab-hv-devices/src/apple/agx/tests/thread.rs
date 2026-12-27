@@ -929,22 +929,24 @@ fn a_sleep_keeps_the_work_past_its_limit_for_the_wake() {
     for late in [true, false] {
         let ns = Arc::new(std::sync::atomic::AtomicU64::new(0));
         let step = if late { SLEEP_DRAIN_NS } else { 0 };
+        let next = Arc::new(Mutex::new(None::<Sender<Result<(), RenderError>>>));
         let t = beside({
-            let ns = ns.clone();
+            let (ns, next) = (ns.clone(), next.clone());
+            // A job takes `step`, and the job behind it may end by itself.
             Box::new(move |_, _| {
                 ns.fetch_add(step, Ordering::SeqCst);
+                if let Some(release) = next.lock().unwrap().take() {
+                    release.send(Ok(())).unwrap();
+                }
             })
         });
-        let clock = move || ns.load(Ordering::SeqCst);
+        *next.lock().unwrap() = Some(t.release.clone());
+        let clock = Arc::new(move || ns.load(Ordering::SeqCst));
         let mut gpu = t.gpu.lock();
-        let firmware = gpu.agx_function().unwrap();
-        firmware.set_call_clock(Arc::new(clock));
+        gpu.agx_function().unwrap().set_call_clock(clock);
         drop(gpu);
         t.vertex_flies();
         t.kick(pipe::FRAGMENT, 2);
-        if !late {
-            t.end_job();
-        }
         t.waits_for_the_job(
             |asc| {
                 for kind in [MGMT_SET_AP_PWR_STATE, MGMT_SET_IOP_PWR_STATE] {
@@ -956,17 +958,14 @@ fn a_sleep_keeps_the_work_past_its_limit_for_the_wake() {
             },
             |t| assert_eq!(t.vertex_stamp(), fuzzing::VTX_VALUE),
         );
-        assert_eq!(t.no_job(), late, "the fragment job ran before the sleep");
+        let fragment = || stamp(&t.scene, fuzzing::STAMPS, fuzzing::FRAG_SLOT);
+        let ran = fragment() == fuzzing::FRAG_VALUE;
+        assert_eq!(ran, !late, "the fragment job before the sleep");
         t.gpu.lock().power(true);
         super::sleep::warm_start(&mut t.gpu.lock());
         t.gpu.lock().poll_firmware();
-        if late {
-            assert_eq!(t.next_job().pipe, pipe::FRAGMENT);
-            t.end_job();
-        }
         eventually("the queues are empty", || idle(&t.gpu));
-        let fragment = stamp(&t.scene, fuzzing::STAMPS, fuzzing::FRAG_SLOT);
-        assert_eq!(fragment, fuzzing::FRAG_VALUE);
+        assert_eq!(fragment(), fuzzing::FRAG_VALUE);
     }
 }
 
