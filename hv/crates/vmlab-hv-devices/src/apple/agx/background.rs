@@ -501,7 +501,7 @@ impl Code {
 /// [`program`], with the bytes it was decoded from: the same bytes at the
 /// same addresses decode to the same program (GZ19b). `chosen`: the
 /// addresses, from the USC base, of the functions that its calls through a
-/// register may reach (card #3483), which only a kernel's probe finds.
+/// register may reach (card #3483, G2210), which only a probe finds.
 pub fn program_code(
     users: &mut UserVm,
     slot: u32,
@@ -692,11 +692,21 @@ pub(super) fn cached_program(
     what: &str,
     cache: &mut ShaderCache,
 ) -> Result<Arc<Prepared>, String> {
-    if let Some((program, false)) = cache.program(users, slot, base, list) {
+    if let Some((program, false, _)) = cache.program(users, slot, base, list, Some(&[])) {
         return Ok(program);
     }
     let (program, code) = program_code(users, slot, base, list, what, &[])?;
     Ok(cache.keep(program, code, false))
+}
+
+/// A program for a job, as [`program_or_case`] gives it.
+#[derive(Debug)]
+pub struct Taken {
+    pub program: Arc<Prepared>,
+    /// It is the case that a dispatch reaches.
+    pub case: bool,
+    /// The functions that its calls through a register may reach (G2210).
+    pub chosen: Vec<u32>,
 }
 
 /// [`program`], and whether it is the case that a dispatch reaches: a
@@ -709,6 +719,10 @@ pub(super) fn cached_program(
 /// The case has no jump at all, so the host runs each of its instructions
 /// at most once a thread: the bound of its loops is the run's own
 /// [`eot::MAX_STEPS`], and the bound of the case is [`MAX_CODE`] bytes.
+///
+/// `chosen`: the functions that its calls through a register may reach
+/// (G2210), or `None` for those that the cache kept it with last.
+#[allow(clippy::too_many_arguments)]
 pub fn program_or_case(
     users: &mut UserVm,
     slot: u32,
@@ -716,40 +730,54 @@ pub fn program_or_case(
     list: &UscList,
     what: &str,
     loads: eot::Loads,
+    chosen: Option<&[u32]>,
     cache: &mut ShaderCache,
-) -> Result<(Arc<Prepared>, bool), String> {
+) -> Result<Taken, String> {
     // The background program asks for the values of the loads, a draw's shader
     // keeps them.
     let taker = match loads {
         eot::Loads::Values => Taker::Background,
         eot::Loads::Kept => Taker::Draw,
     };
-    let case = |case: Program| (Arc::new(Prepared::from(case)).taken_by(taker), true);
-    let short = match cache.program(users, slot, base, list) {
-        Some((program, false)) => return Ok((program.taken_by(taker), false)),
-        Some((long, true)) => {
+    let whole = |program: Arc<Prepared>, chosen: Vec<u32>| Taken {
+        program: program.taken_by(taker),
+        case: false,
+        chosen,
+    };
+    let case = |case: Program, chosen: Vec<u32>| Taken {
+        case: true,
+        ..whole(Arc::new(Prepared::from(case)), chosen)
+    };
+    let kept = cache.program(users, slot, base, list, chosen);
+    let chosen = chosen.unwrap_or_default().to_vec();
+    let short = match kept {
+        Some((program, false, chosen)) => return Ok(whole(program, chosen)),
+        Some((long, true, chosen)) => {
             let short = format!("{what}: a program past {MAX_CODE:#x} bytes");
-            return reached_case(users, slot, &long, list, what, short, loads).map(case);
+            return reached_case(users, slot, &long, list, what, short, loads)
+                .map(|p| case(p, chosen));
         }
-        None => match program_code_max(users, slot, base, list, what, MAX_CODE, &[]) {
+        None => match program_code_max(users, slot, base, list, what, MAX_CODE, &chosen) {
             // G473: the background program that stores where a register says
             // is run whatever its length, for the register's value.
             Ok((program, code)) if loads == eot::Loads::Values && placed_stores(&program) => {
-                let long = cache.keep(program, code, true);
+                let long = cache.keep_chosen(program, code, true, &chosen, list.shader);
                 let short = format!("{what}: a tile store placed by a register (G473)");
-                return reached_case(users, slot, &long, list, what, short, loads).map(case);
+                return reached_case(users, slot, &long, list, what, short, loads)
+                    .map(|p| case(p, chosen));
             }
             Ok((program, code)) => {
-                return Ok((cache.keep(program, code, false).taken_by(taker), false));
+                let program = cache.keep_chosen(program, code, false, &chosen, list.shader);
+                return Ok(whole(program, chosen));
             }
             Err((why, false)) => return Err(why),
             Err((short, true)) => short,
         },
     };
-    let (long, code) = program_code_max(users, slot, base, list, what, MAX_RUN_CODE, &[])
+    let (long, code) = program_code_max(users, slot, base, list, what, MAX_RUN_CODE, &chosen)
         .map_err(|(why, _)| format!("{short}; read to {MAX_RUN_CODE:#x} bytes: {why}"))?;
-    let long = cache.keep(long, code, true);
-    reached_case(users, slot, &long, list, what, short, loads).map(case)
+    let long = cache.keep_chosen(long, code, true, &chosen, list.shader);
+    reached_case(users, slot, &long, list, what, short, loads).map(|p| case(p, chosen))
 }
 
 /// Whether `program` has an `st_tile` whose samples and tile offset a
@@ -902,15 +930,17 @@ pub fn background(
         target::usc_words(fragment.usc_base, fragment.bg_usc),
         what,
     )?;
-    let (program, reached) = program_or_case(
+    let taken = program_or_case(
         users,
         slot,
         fragment.usc_base,
         &list,
         what,
         eot::Loads::Values,
+        Some(&[]),
         cache,
     )?;
+    let (program, reached) = (taken.program, taken.case);
     // G26b (card #2903): the USC words of the generic background program
     // name the texture slots of every case; the case the dispatch reaches
     // samples only some of them, and the rest are not bound.
@@ -1041,6 +1071,7 @@ pub fn background(
         imageblock: None,
         point_coord: Default::default(),
         null_textures: Vec::new(),
+        native_halves: false,
         bound_textures: Vec::new(),
         zs_tests: None,
         uniform_values: Vec::new(),
@@ -1212,6 +1243,7 @@ pub fn end_of_tile(
         imageblock: None,
         point_coord: Default::default(),
         null_textures: Vec::new(),
+        native_halves: false,
         bound_textures: Vec::new(),
         zs_tests: None,
         uniform_values,

@@ -102,11 +102,11 @@ pub use frag::{
 };
 pub use kernel::STATUS_LEVEL;
 pub use kernel::{
-    DRAW_STATUS_BYTES, DRAW_STATUS_CARRY, DRAW_STATUS_COUNT, DRAW_STATUS_LIMIT, DRAW_STATUS_MOST,
-    DRAW_STATUS_POINT, DRAW_STATUS_POINT_LIMIT, DRAW_STATUS_TEXTURE, KERNEL_PUSH_BYTES, OVERRUN,
-    PUSH_BUDGET, PUSH_DRAW_BUDGET, PUSH_DRAW_STATUS, PUSH_GLOBAL, PUSH_GROUP_BASE, PUSH_RESUME,
-    PUSH_SAVE, PUSH_STATUS, RECORD_HEADER_WORDS, RENDER_CHUNK_SHIFT, SAVED, STATUS_SAVED,
-    STEPS_PUSH_BYTES, UNCALLED,
+    DRAW_STATUS_BYTES, DRAW_STATUS_CALL, DRAW_STATUS_CARRY, DRAW_STATUS_COUNT, DRAW_STATUS_LIMIT,
+    DRAW_STATUS_MOST, DRAW_STATUS_POINT, DRAW_STATUS_POINT_LIMIT, DRAW_STATUS_TEXTURE,
+    KERNEL_PUSH_BYTES, OVERRUN, PUSH_BUDGET, PUSH_DRAW_BUDGET, PUSH_DRAW_STATUS, PUSH_GLOBAL,
+    PUSH_GROUP_BASE, PUSH_RESUME, PUSH_SAVE, PUSH_STATUS, RECORD_HEADER_WORDS, RENDER_CHUNK_SHIFT,
+    SAVED, STATUS_SAVED, STEPS_PUSH_BYTES, UNCALLED,
 };
 pub use lines::{LineParts, LineStage, MAX_LINE_VIEWS, wide_lines};
 pub use memory::DEVICE_SEQUENCE;
@@ -440,6 +440,12 @@ pub struct Bindings {
     /// level of detail is that of the coordinate's derivatives, and a
     /// cube's face coordinate gives a negative one.
     pub null_textures: Vec<u32>,
+    /// The host converts between a half and a 32-bit float exactly as the
+    /// module asks (G2271, card #3571): it has 16-bit floats and the modes
+    /// `DenormPreserve` and `RoundingModeRTE` for them. The module then has one
+    /// conversion where it else has 20 to 50 integer operations, by which a
+    /// host's compiler takes seconds for a long program.
+    pub native_halves: bool,
     /// G2031 (card #3522): the textures that the state slots of a draw hold,
     /// for a program with a sample whose texture number is in a register
     /// ([`in_register`]). Empty refuses such a sample by name.
@@ -603,6 +609,9 @@ pub struct Interface {
     /// chooses, is of a view that is not a plain 2D one (N1 of #2944): the
     /// host allows no sampler of unnormalised coordinates there.
     pub heap_other_views: bool,
+    /// A sample of the program has a reference to compare with (G2270):
+    /// without one, no sampler of an array compares.
+    pub compares: bool,
     /// The size of the array of the table of computed textures at
     /// [`TABLE_BINDING`] (GZ24); 0 when the module declares none.
     pub table_images: u32,
@@ -692,6 +701,11 @@ pub struct Interface {
     /// [`DRAW_STATUS_TEXTURE`]. That is a store, so it needs the
     /// `StoresAndAtomics` feature of its stage.
     pub checks_textures: bool,
+    /// G2210 (card #3571): a fragment program that calls functions through a
+    /// register: its push constants are [`STEPS_PUSH_BYTES`], and a thread that
+    /// calls a function which the program was not made with sets
+    /// [`DRAW_STATUS_CALL`], as for [`Interface::checks_textures`].
+    pub checks_calls: bool,
     /// A vertex program writes `Layer` (GZ26b2b), a fragment program reads
     /// it: the host's `shaderOutputLayer`, through
     /// `SPV_EXT_shader_viewport_index_layer`.
@@ -885,6 +899,13 @@ fn translate_as(
         && bindings.computed != Computed::Probe
         && by_register::in_register(program);
     t.iface.checks_textures = t.texture_check;
+    // G2210: the functions of a draw are found by its probe, and the real form
+    // checks that a thread calls no other.
+    let calls = stage == Stage::Fragment && calls::by_register(&program.main);
+    t.call_check = bindings.count_steps && calls && bindings.computed != Computed::Probe;
+    t.iface.checks_calls = t.call_check;
+    t.names_calls = calls && bindings.computed == Computed::Probe;
+    t.iface.computed |= t.names_calls;
     t.mark_writes = bindings.mark_writes;
     if flow::has_control_flow(program) {
         // The flag of the thread's execution, which the control flow
@@ -1121,6 +1142,12 @@ struct Tx<'a> {
     /// G2031: a shader of a draw checks the number of a texture in a register
     /// ([`Interface::checks_textures`]).
     texture_check: bool,
+    /// G2210: a fragment shader of a draw checks the functions that it calls
+    /// through a register ([`Interface::checks_calls`]).
+    call_check: bool,
+    /// G2210: the probe form of such a shader, which puts the functions that it
+    /// calls into the set.
+    names_calls: bool,
     /// The textures that the samples so far choose from by a register, one
     /// for each sample and texture (G2031).
     chosen_from: usize,
@@ -1279,6 +1306,8 @@ impl<'a> Tx<'a> {
             mark_writes: false,
             point_check: false,
             texture_check: false,
+            call_check: false,
+            names_calls: false,
             chosen_from: 0,
             hoisted: None,
             fs: frag::FragState::default(),
@@ -1995,9 +2024,11 @@ impl<'a> Tx<'a> {
             Op::ZsEmit => self.zs_emit(ins).map_err(|w| bad(&w))?,
             // Card #3483: what is left of a call through a register.
             Op::CallReg if ins.modifier(calls::MARK).is_some() => {
-                if self.stage != Stage::Kernel {
+                // G2210: a fragment shader's only in a draw, which runs a probe
+                // and has a word for a thread that calls another function.
+                if self.stage != Stage::Kernel && !self.names_calls && !self.call_check {
                     return Err(bad(
-                        "a call through a register outside a kernel, whose functions no probe finds",
+                        "a call through a register outside a kernel or the fragment shader of a draw, whose functions no probe finds",
                     ));
                 }
                 let mark = ins.modifier(calls::MARK).unwrap_or(calls::MARK_NONE);
@@ -2410,6 +2441,17 @@ impl<'a> Tx<'a> {
         self.m.capability(num::CAP_SIGNED_ZERO_INF_NAN_PRESERVE);
         self.m.extension("SPV_KHR_float_controls");
         modes.push(vec![num::MODE_SIGNED_ZERO_INF_NAN_PRESERVE, 32]);
+        if self.bindings.native_halves {
+            for (cap, mode) in [
+                (num::CAP_DENORM_PRESERVE, num::MODE_DENORM_PRESERVE),
+                (num::CAP_ROUNDING_MODE_RTE, num::MODE_ROUNDING_MODE_RTE),
+            ] {
+                self.m.capability(cap);
+                modes.push(vec![mode, 16]);
+            }
+            self.m.capability(num::CAP_FLOAT16);
+            modes.push(vec![num::MODE_SIGNED_ZERO_INF_NAN_PRESERVE, 16]);
+        }
         Translation {
             stage: self.stage,
             spirv: self.m.finish(model, &self.interface, &modes),

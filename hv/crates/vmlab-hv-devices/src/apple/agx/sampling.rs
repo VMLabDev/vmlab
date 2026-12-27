@@ -1441,10 +1441,19 @@ fn address(w: Wrap) -> Result<vk::SamplerAddressMode, String> {
 /// has one, `s` compares nothing: G41 (card #2918, GPU YC12), Apple's
 /// driver enables the comparison `Never` in the samplers of the window
 /// server's draws, whose programs have no `shadow` sample. `Never` is the
-/// default of Metal's `MTLSamplerDescriptor.compareFunction`. A program
-/// with a table of computed textures keeps the sampler as it is.
-pub fn sampler_of_program(s: Sampler, i: &Interface) -> Sampler {
-    let compares = i.table_images != 0 || i.textures.iter().any(|t| t.depth);
+/// default of Metal's `MTLSamplerDescriptor.compareFunction`.
+///
+/// `of`: the module's sampler that `s` is for, whose samples are known (G2270,
+/// card #3571: a program with one comparing sample has other samplers too).
+/// `None`: an element of an array of samplers, of which the program chooses as
+/// it runs. There one comparing sample of the program
+/// (`Interface::compares`) keeps them all as they are.
+pub fn sampler_of_program(
+    s: Sampler,
+    i: &Interface,
+    of: Option<&vmlab_hv_agx::translate::Sampler>,
+) -> Sampler {
+    let compares = of.map_or(i.compares, |of| of.compares);
     Sampler {
         compare: s.compare.filter(|_| compares),
         ..s

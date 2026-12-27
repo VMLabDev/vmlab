@@ -157,14 +157,16 @@
 //! `agx_encode_state`'s `CULL`), `lib/agx_abi.h`. Read for facts under D3,
 //! nothing copied.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::ops::Range;
 use std::sync::Arc;
 
+use vmlab_hv_agx::calls;
 use vmlab_hv_agx::translate::{self, Bindings, Class, Computed, Stage};
 
 use super::background;
 use super::cmdbuf;
+use super::compute;
 use super::image::{self, WrittenImage};
 use super::prepared::Prepared;
 use super::probe_set;
@@ -280,6 +282,14 @@ pub struct Shader {
     /// draw's push constants are [`translate::STEPS_PUSH_BYTES`], with the
     /// status word.
     pub texture_check: bool,
+    /// G2210 (card #3571): the program calls functions through a register: the
+    /// addresses, from the USC base, of the ones that it was made with. The
+    /// probe of its draws finds them ([`find_calls`]).
+    pub calls: Option<Vec<u32>>,
+    /// The shader ends a thread that calls another one
+    /// (`translate::Interface::checks_calls`): its draw's push constants are
+    /// [`translate::STEPS_PUSH_BYTES`], with the status word.
+    pub call_check: bool,
     /// A vertex shader that stores to guest memory (GZ18b): the
     /// rasterization shader of Mesa's geometry shader, which writes the
     /// transform feedback. Its draw needs `vertexPipelineStoresAndAtomics`.
@@ -370,6 +380,8 @@ impl Shader {
             steps: false,
             point_check: false,
             texture_check: false,
+            calls: None,
+            call_check: false,
             stores: false,
             written: Vec::new(),
             probe: None,
@@ -945,7 +957,10 @@ impl Plan {
     pub fn push_bytes(&self, d: &Draw) -> u32 {
         if self.shaders[d.fs].planes.is_some() {
             translate::PLANES_PUSH_BYTES
-        } else if self.counts_steps(d) || self.shaders[d.vs].point_check || self.checks_textures(d)
+        } else if self.counts_steps(d)
+            || self.shaders[d.vs].point_check
+            || self.checks_textures(d)
+            || self.checks_calls(d)
         {
             translate::STEPS_PUSH_BYTES
         } else if self.computed(d) {
@@ -1002,6 +1017,12 @@ impl Plan {
         self.shaders[d.vs].texture_check || self.shaders[d.fs].texture_check
     }
 
+    /// G2210: whether the fragment shader of a draw checks the address of a
+    /// function that it calls through a register.
+    pub fn checks_calls(&self, d: &Draw) -> bool {
+        self.shaders[d.fs].call_check
+    }
+
     /// GD38 (GZ33w): the dependence of the keys of `d`'s two programs.
     pub fn dependence(&self, d: &Draw) -> translate::Dependence {
         self.shaders[d.vs]
@@ -1023,19 +1044,33 @@ impl Plan {
         let at: Vec<usize> = (0..self.draws.len())
             .filter(|n| self.probes(&self.draws[*n]))
             .collect();
-        if at.is_empty() {
-            return None;
+        (!at.is_empty()).then(|| (self.probe_plan_of(&at), at))
+    }
+
+    /// The probe's plan of the draws `at` alone, each of which runs a probe.
+    /// G2210: a draw that calls functions through a register is probed without
+    /// its tests of depth and stencil, as the draws that are left out may write
+    /// what lets more of its threads pass.
+    pub fn probe_plan_of(&self, at: &[usize]) -> Plan {
+        let draw = |n: &usize| {
+            let mut d = self.draws[*n].clone();
+            if self.shaders[d.fs].calls.is_some() {
+                d.zs = zs::State {
+                    depth_compare: Compare::Always,
+                    depth_write: false,
+                    stencil: None,
+                    ..d.zs
+                };
+            }
+            d
+        };
+        Plan {
+            shaders: self.shaders.clone(),
+            draws: at.iter().map(draw).collect(),
+            zs: self.zs,
+            occlusion_base: self.occlusion_base,
+            places: self.places.clone(),
         }
-        Some((
-            Plan {
-                shaders: self.shaders.clone(),
-                draws: at.iter().map(|n| self.draws[*n].clone()).collect(),
-                zs: self.zs,
-                occlusion_base: self.occlusion_base,
-                places: self.places.clone(),
-            },
-            at,
-        ))
     }
 
     /// Whether a shader reads guest memory: the job needs the address
@@ -2863,7 +2898,8 @@ pub fn background_samplers(
     i: &translate::Interface,
 ) -> Result<Vec<SamplerUse>, String> {
     let class = i.textures.first().map_or(Class::Float, |t| t.class);
-    let mut one = |ss: u32| -> Result<HostSampler, String> {
+    let mut one = |of: &translate::Sampler| -> Result<HostSampler, String> {
+        let ss = of.slot;
         let at = slot_va(&words.samplers, ss, 0).ok_or("no word names it")?;
         if !words.samplers.iter().any(|w| w.start == ss) {
             return Err("it is not the first of its word".into());
@@ -2872,7 +2908,7 @@ pub fn background_samplers(
         users
             .read(slot, at, &mut bytes)
             .map_err(|f| format!("at {at:#x}: {f}"))?;
-        let sampler = sampling::sampler_of_program(texture::decode_sampler(&bytes)?, i);
+        let sampler = sampling::sampler_of_program(texture::decode_sampler(&bytes)?, i, Some(of));
         sampling::host_sampler(&sampler, None, class, None)
     };
     i.samplers
@@ -2880,7 +2916,7 @@ pub fn background_samplers(
         .map(|s| {
             Ok(SamplerUse {
                 binding: s.binding,
-                sampler: one(s.slot)
+                sampler: one(s)
                     .and_then(|h| sampling::of_views(h, s))
                     .map_err(|e| format!("sampler {}: {e}", s.slot))?,
             })
@@ -2963,7 +2999,7 @@ fn shader(
         extended,
     };
     let made = build(
-        users, slot, fragment, targets, tile, places, source, None, cache,
+        users, slot, fragment, targets, tile, places, source, None, None, cache,
     )?;
     shaders.push(made);
     known.insert(key, shaders.len() - 1);
@@ -3110,7 +3146,9 @@ fn writes_of(i: &translate::Interface, targets: &[Target]) -> Vec<(u32, u32)> {
 /// The shader of `source`, translated, with its uniforms, textures and
 /// samplers. With `table`, the descriptors of a draw's keys in their
 /// order, it is the real form of a program with a computed texture
-/// (GZ24); without, such a program is in the probe form.
+/// (GZ24); without, such a program is in the probe form. So is a fragment
+/// shader that calls functions through a register (G2210), of which it is made
+/// with those at `chosen`, or with those that the cache kept it with last.
 #[allow(clippy::too_many_arguments)]
 fn build(
     users: &mut UserVm,
@@ -3121,6 +3159,7 @@ fn build(
     places: &mut Vec<background::Unstored>,
     source: Source,
     table: Option<&Table>,
+    chosen: Option<&[u32]>,
     cache: &mut ShaderCache,
 ) -> Result<Shader, String> {
     let Source {
@@ -3139,16 +3178,20 @@ fn build(
     // the draw's uniforms reach. Its loads stay loads, so what it reads for
     // a pixel is what memory holds when the draw runs; what decided a branch
     // is what memory held when the draw was translated, as its uniforms are.
+    let mut calls = None;
     let program = if stage == Stage::Fragment {
-        let (program, _) = background::program_or_case(
+        let taken = background::program_or_case(
             users,
             slot,
             fragment.usc_base,
             &words,
             what,
             super::eot::Loads::Kept,
+            chosen,
             cache,
         )?;
+        let program = taken.program;
+        calls = calls::by_register(&program.main).then_some(taken.chosen);
         background::no_placed_store(&program, &format!("{what} at {va:#x}"))?;
         program
     } else {
@@ -3195,14 +3238,13 @@ fn build(
     let dependence = program
         .dependent_keys()
         .map_err(|e| format!("{what} at {va:#x}: {e}"))?;
+    let computed_samples = program
+        .computed_samples()
+        .map_err(|e| format!("{what} at {va:#x}: {e}"))?;
+    let probed = table.is_some();
+    let table = table.filter(|_| computed_samples != 0);
     let computed = match table {
-        None if program
-            .computed_samples()
-            .map_err(|e| format!("{what} at {va:#x}: {e}"))?
-            != 0 =>
-        {
-            Computed::Probe
-        }
+        None if !probed && (computed_samples != 0 || calls.is_some()) => Computed::Probe,
         None => Computed::Refused,
         Some(table) => Computed::Table {
             images: table.textures.len() as u32,
@@ -3323,6 +3365,9 @@ fn build(
     bindings.cubic = cubic(&samplers, &found);
     // #1889: a draw's shader counts the steps of its loops.
     bindings.count_steps = true;
+    // G2271: the programs that call through a register are long, and the guest
+    // waits while the host builds them.
+    bindings.native_halves = calls.is_some() && cache.native_halves;
     bindings.mark_writes = true;
     // GZ26b3: the spilled render targets a fragment program writes as
     // images, by address.
@@ -3491,6 +3536,8 @@ fn build(
         steps: i.counts_steps,
         point_check: i.checks_point_size,
         texture_check: i.checks_textures,
+        calls,
+        call_check: i.checks_calls,
         stores: i.stores,
         written: match stage {
             Stage::Vertex => Vec::new(),
@@ -4027,7 +4074,7 @@ pub fn sampled(
                 }
             };
             let sampler = texture::decode_sampler(&bytes[..SAMPLER_SIZE])?;
-            let sampler = sampling::sampler_of_program(sampler, i);
+            let sampler = sampling::sampler_of_program(sampler, i, of);
             let border = if extended {
                 Some(texture::decode_border(&bytes[SAMPLER_SIZE..])?)
             } else {
@@ -4208,9 +4255,12 @@ pub fn padded_keys(mut keys: Vec<u64>) -> Vec<u64> {
 /// program that declares an array of `declared` of them: a sampler of a
 /// state store is 8 bytes with no border (GZ23), taken for the class of
 /// the table's textures; where the probe found none, one default sampler
-/// that no key reaches.
-pub fn table_samplers_of(table: &Table, declared: u32) -> Result<Vec<HostSampler>, String> {
-    if declared == 0 {
+/// that no key reaches. They compare as `i`, the program's interface, says.
+pub fn table_samplers_of(
+    table: &Table,
+    i: &translate::Interface,
+) -> Result<Vec<HostSampler>, String> {
+    if i.table_samplers == 0 {
         return Ok(Vec::new());
     }
     let class = table_class(&table.textures);
@@ -4218,6 +4268,7 @@ pub fn table_samplers_of(table: &Table, declared: u32) -> Result<Vec<HostSampler
     for (n, bytes) in table.samplers.iter().enumerate() {
         let one = || -> Result<HostSampler, String> {
             let sampler = texture::decode_sampler(bytes)?;
+            let sampler = sampling::sampler_of_program(sampler, i, None);
             sampling::host_sampler(&sampler, None, class, None)
         };
         out.push(one().map_err(|e| format!("computed sampler {n}: {e}"))?);
@@ -4257,7 +4308,7 @@ pub fn table_parts(
     what: &str,
 ) -> Result<TableParts, String> {
     let mut out = TableParts {
-        samplers: table_samplers_of(table, i.table_samplers).map_err(|e| format!("{what}: {e}"))?,
+        samplers: table_samplers_of(table, i).map_err(|e| format!("{what}: {e}"))?,
         ..TableParts::default()
     };
     for (n, h) in out.samplers.iter().enumerate() {
@@ -4487,6 +4538,83 @@ pub fn dependent_note(dependence: translate::Dependence) -> String {
     }
 }
 
+/// G2210 (card #3571): the searches for the functions that the fragment
+/// shaders of a plan call through a register, by the shader's place in it.
+pub(super) type CallSearches = HashMap<usize, compute::CallSearch>;
+
+/// G2210: what a probe pass of the draws in `probed` says of the functions that
+/// their fragment shaders call through a register. A shader for which its draws
+/// named others than it was made with is made again with those, in its place in
+/// `plan`, and its draws are given back, to be probed again; the others are put
+/// into `settled`, with the keys of their textures. The draws of one shader are
+/// searched as one, so that it is built once.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn find_calls(
+    users: &mut UserVm,
+    slot: u32,
+    fragment: &Fragment,
+    targets: &[Target],
+    tile: &Tilebuffer,
+    plan: &mut Plan,
+    probed: Vec<Probed>,
+    searches: &mut CallSearches,
+    settled: &mut Vec<Probed>,
+    cache: &mut ShaderCache,
+) -> Result<Vec<usize>, String> {
+    let mut of: BTreeMap<usize, Vec<Probed>> = BTreeMap::new();
+    for p in probed {
+        let Some(d) = plan.draws.get(p.draw) else {
+            return Err(format!("draw {}: a probe of no draw", p.draw));
+        };
+        of.entry(d.fs).or_default().push(p);
+    }
+    let mut again = Vec::new();
+    for (fs, mut draws) in of {
+        let (Some(calls), Some(source)) = (plan.shaders[fs].calls.clone(), plan.shaders[fs].probe)
+        else {
+            settled.extend(draws);
+            continue;
+        };
+        let names: Vec<String> = draws.iter().map(|p| p.draw.to_string()).collect();
+        let what = format!("draw {}", names.join(", "));
+        let lost = draws.iter().fold(0u32, |n, p| n.saturating_add(p.lost));
+        // Each draw's calls are taken out of its keys.
+        let mut keys = Vec::new();
+        for p in &mut draws {
+            let (call, other) = p.keys.iter().partition(|k| compute::is_call(**k));
+            p.keys = other;
+            keys.extend::<Vec<u64>>(call);
+        }
+        let search = searches
+            .entry(fs)
+            .or_insert_with(|| compute::CallSearch::of_draws(calls));
+        let named = search.named(&mut keys, lost, &what)?;
+        log::debug!(
+            "apple/agx: {what}: the functions that it calls through a register are at {named:x?}"
+        );
+        if !search.goes_on(named) {
+            settled.extend(draws);
+            continue;
+        }
+        let made = build(
+            users,
+            slot,
+            fragment,
+            targets,
+            tile,
+            &mut plan.places,
+            source,
+            None,
+            Some(search.chosen()),
+            cache,
+        );
+        plan.shaders[fs] = made.map_err(|why| format!("{what}: {why}"))?;
+        again.extend(draws.iter().map(|p| p.draw));
+    }
+    again.sort_unstable();
+    Ok(again)
+}
+
 /// The real form of each probed draw of `plan` (GZ24): the descriptor at
 /// each key of its set, read from guest memory, and its shaders in the
 /// probe form translated again with the table of those, as new shaders of
@@ -4536,6 +4664,7 @@ pub fn resolve(
                 &mut plan.places,
                 source,
                 Some(&descriptors),
+                plan.shaders[*end].calls.clone().as_deref(),
                 cache,
             )
             .map_err(what)?;

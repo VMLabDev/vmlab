@@ -1531,8 +1531,8 @@ pub fn run(
     Ok(())
 }
 
-/// The search for the functions that a launch calls through a register (card
-/// #3483). The guest makes the addresses, so it has an end: at most
+/// The search for the functions that a launch, or the draws of a fragment shader
+/// (G2210), call through a register (card #3483). The guest makes the addresses, so it has an end: at most
 /// [`calls::MAX_FUNCTIONS`] passes, in [`SEARCH_TIME`].
 pub(super) struct CallSearch {
     started: std::time::Instant,
@@ -1549,6 +1549,13 @@ pub(super) struct CallSearch {
 /// builds a kernel on the host, and the guest waits for its job.
 const SEARCH_TIME: std::time::Duration = std::time::Duration::from_secs(10);
 
+/// Whether a key of a probe's set is a function that a call through a register
+/// named.
+pub(super) fn is_call(key: u64) -> bool {
+    const KIND: u64 = translate::SAMPLER_KEY | translate::BELOW_ZERO_KEY | translate::CALL_KEY;
+    key & KIND == translate::CALL_KEY
+}
+
 impl CallSearch {
     pub(super) fn new(chosen: Vec<u32>) -> CallSearch {
         CallSearch {
@@ -1559,6 +1566,20 @@ impl CallSearch {
         }
     }
 
+    /// The search of the draws of one fragment shader (G2210), whose passes all
+    /// run the whole draws.
+    pub(super) fn of_draws(chosen: Vec<u32>) -> CallSearch {
+        CallSearch {
+            first_group: false,
+            ..CallSearch::new(chosen)
+        }
+    }
+
+    /// The functions that the next pass runs with.
+    pub(super) fn chosen(&self) -> &[u32] {
+        &self.chosen
+    }
+
     /// The addresses of functions among the `keys` of a pass, sorted, which
     /// are taken out of them.
     pub(super) fn named(
@@ -1567,11 +1588,10 @@ impl CallSearch {
         lost: u32,
         what: &str,
     ) -> Result<Vec<u32>, String> {
-        const KIND: u64 = translate::SAMPLER_KEY | translate::BELOW_ZERO_KEY | translate::CALL_KEY;
         let mut named = Vec::new();
         let mut again = None;
         keys.retain(|k| {
-            let call = k & KIND == translate::CALL_KEY;
+            let call = is_call(*k);
             if call {
                 named.push(*k as u32);
                 // A function of the program that a call of it did not reach.

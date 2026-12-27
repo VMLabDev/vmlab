@@ -867,34 +867,68 @@ fn a_bicubic_sampler_is_the_modules_in_one_form_only() {
 /// a comparison enabled, as Apple's driver writes the samplers of the
 /// window server's draws (YC10 run s2, YC12 run kyp2: `Never`, 7), in a
 /// program with no sample of a reference is one with no comparison. With
-/// such a sample, or with a table of computed textures, it stays refused.
+/// such a sample it stays refused.
 #[test]
 fn a_comparison_that_no_sample_of_the_program_asks_for_is_not_the_samplers() {
     let mut s = sampler();
     s.pixel_coordinates = true;
     s.wrap = [Wrap::ClampToEdge; 3];
     s.compare = Some(7);
-    let color = image(1, false, Class::Float);
-    let depth = Image {
-        slot: 1,
-        depth: true,
-        ..color
-    };
-    let program = |textures: Vec<Image>, table_images| Interface {
-        textures,
-        table_images,
+    let program = |compares| Interface {
+        compares,
+        // G2270: a table of computed textures says nothing of a comparison.
+        table_images: 1,
         ..Interface::default()
     };
-    let used = sampler_of_program(s, &program(vec![color], 0));
+    let used = sampler_of_program(s, &program(false), None);
     assert_eq!(used, Sampler { compare: None, ..s });
     let h = host_sampler(&used, None, Class::Float, None).unwrap();
     assert!(h.unnormalised && h.compare.is_none());
-    for i in [program(vec![color, depth], 0), program(vec![color], 1)] {
-        let used = sampler_of_program(s, &i);
-        assert_eq!(used, s);
-        let why = host_sampler(&used, None, Class::Float, None).unwrap_err();
-        assert!(why.contains("comparison"), "{why}");
-    }
+    let used = sampler_of_program(s, &program(true), None);
+    assert_eq!(used, s);
+    let why = host_sampler(&used, None, Class::Float, None).unwrap_err();
+    assert!(why.contains("comparison"), "{why}");
+}
+
+/// G2270 (card #3571): a program with one comparing sample, through the sampler
+/// 2, and a sample without a reference through the sampler 1. The first compares
+/// and the second does not; an element of an array compares, as nothing says
+/// which sample takes it.
+#[test]
+fn only_the_sampler_of_the_comparing_sample_compares() {
+    use vmlab_hv_agx::program::from_parts;
+    use vmlab_hv_agx::translate::{Bindings, Stage, translate};
+    let both = [
+        // `smpf r0_r1_r2_r3, ts0, ss1, r0, 0, 2d, xyzw, auto_lod`.
+        &[0x31, 0x01, 0x40, 0, 0, 0x62, 0x0f, 0x01][..],
+        // `smpf r0, ts1, ss2, ^r0, 0, r2, shadow, 2d, x, auto_lod, a`.
+        &[0x31, 0x81, 0xc0, 0, 1, 0x62, 0x01, 0x02, 0, 0, 0x04, 0],
+        &[0x38, 0, 0x88, 0],
+    ]
+    .concat();
+    let program = from_parts(&both, None).unwrap();
+    let text: Vec<String> = program.main.iter().map(|i| i.disasm(0)).collect();
+    assert!(
+        text[0].contains("ts0, ss1") && !text[0].contains("shadow"),
+        "{text:?}"
+    );
+    assert!(
+        text[1].contains("ts1, ss2") && text[1].contains("shadow"),
+        "{text:?}"
+    );
+    let b = Bindings {
+        textures: vec![(0, Class::Float), (1, Class::Float)],
+        ..Bindings::default()
+    };
+    let i = translate(&program, Stage::Fragment, &b).unwrap().interface;
+    let mut s = sampler();
+    s.compare = Some(7);
+    let of = |ss| {
+        let of = i.samplers.iter().find(|x| x.slot == ss).unwrap();
+        sampler_of_program(s, &i, Some(of)).compare
+    };
+    assert_eq!((of(1), of(2)), (None, Some(7)));
+    assert_eq!(sampler_of_program(s, &i, None).compare, Some(7));
 }
 
 #[test]
@@ -1256,6 +1290,7 @@ fn a_border_is_of_the_class_of_the_textures_its_sampler_samples() {
                 divided: false,
                 cubic: false,
                 class,
+                compares: false,
             }],
             ..Interface::default()
         };

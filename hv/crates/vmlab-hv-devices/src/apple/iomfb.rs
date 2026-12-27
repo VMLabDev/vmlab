@@ -359,8 +359,9 @@ pub enum Call {
     DisplayHeight,
     GetDisplaySize,
     IsKeepOnScreen,
-    /// `A500`: the 13.5 driver makes it before it puts the DCP to idle. No
-    /// open text has it, so the name is ours, and it is not in `table.rs`.
+    /// `A500`, `A550` of 27.3.1 (card #3578): the driver makes it before it
+    /// puts the DCP to idle. No open text has it, so the name is ours, and it
+    /// is not in `table.rs`.
     BeforeIdle,
 }
 
@@ -603,6 +604,9 @@ pub const V27_3_1: Table = Table {
         ("A532", Call::RemoveGainMaps),
         ("A535", Call::SetPowerState),
         ("A536", Call::IsKeepOnScreen),
+        // Card #3578, TR: the driver makes it right before it puts the DCP to
+        // idle, as 13.5 makes `A500`.
+        ("A550", Call::BeforeIdle),
     ],
     callbacks: &[
         ("D100", Callback::MatchPmuService),
@@ -1084,15 +1088,16 @@ impl Iomfb {
         self.state.events.extend(callbacks);
     }
 
-    /// Whether the only open call is `A500`, held for what is still to be
-    /// said ([`Self::holds`]).
+    /// Whether the only open call is the one before the idle (`A500`, `A550`
+    /// of 27.3.1), held for what is still to be said ([`Self::holds`]).
     fn idling(&self) -> bool {
         matches!(&self.state.frames[..], [frame] if frame.is(self.table, Call::BeforeIdle))
     }
 
-    /// `A500` is not acked while an event is not said or not acked: the
-    /// 13.5 driver acks it inside `A500`, and takes the DCP's power away
-    /// after it ([`IomfbState::quiet`]).
+    /// The call before the idle is not acked while an event is not said or
+    /// not acked: the 13.5 driver acks the event inside `A500`, and takes the
+    /// DCP's power away after it ([`IomfbState::quiet`]). 27.3.1 makes `A550`
+    /// there.
     fn holds(&self) -> bool {
         let swap = self.table.callback_tag(Callback::SwapComplete);
         let event = self.state.completing.as_ref();
@@ -1101,8 +1106,8 @@ impl Iomfb {
     }
 
     /// The next callback of an event goes out on the asynchronous context,
-    /// once no call is open but a held `A500` and the last one there is
-    /// acked.
+    /// once no call is open but the held one before the idle and the last one
+    /// there is acked.
     fn pump(&mut self, rtkit: &mut Rtkit) {
         let open = !self.state.frames.is_empty() && !self.idling();
         if open || self.state.completing.is_some() {

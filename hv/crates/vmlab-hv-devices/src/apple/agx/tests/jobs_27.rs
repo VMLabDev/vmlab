@@ -270,3 +270,40 @@ fn a_destroyed_context_of_27_3_1_takes_what_it_left_with_it() {
     assert_eq!(logged(&mut asc, "device control 0x22"), 1);
     assert_eq!(logged(&mut asc, "device control 0x13"), 0);
 }
+
+/// G2272 (card #3578): the driver of 27.3.1 finds its request to sleep
+/// answered when the firmware sleeps, and not before. The word is in a
+/// structure that the init data names, here at a page of ours.
+#[test]
+fn the_firmware_of_27_3_1_answers_the_request_to_sleep_when_it_sleeps() {
+    let (mut asc, scene, _) = gpu_with_render();
+    let request = &initdata::Version::V27_3.table().sleep_request;
+    let structure = fuzzing::FW_STATUS + 0x100;
+    let sleeps = |asc: &mut Asc| {
+        for kind in [MGMT_SET_AP_PWR_STATE, MGMT_SET_IOP_PWR_STATE] {
+            assert_eq!(scene.kread32(structure + request.word), 1);
+            send(asc, EP_MGMT, with_kind(kind, u64::from(PWR_IDLE)));
+        }
+        let ack = |kind| (EP_MGMT, with_kind(kind, u64::from(PWR_IDLE)));
+        let want = [MGMT_SET_AP_PWR_STATE, MGMT_SET_IOP_PWR_STATE_ACK].map(ack);
+        assert_eq!(poll(asc), want);
+    };
+    scene.kwrite64(fuzzing::INIT + request.structure, structure);
+    for (n, word) in [0x11, 1, 0x22].into_iter().enumerate() {
+        scene.kwrite32(structure + request.word - 4 + 4 * n as u64, word);
+    }
+    sleeps(&mut asc);
+    let words = [0, 4, 8].map(|n| scene.kread32(structure + request.word - 4 + n));
+    assert_eq!(words, [0x11, 0, 0x22]);
+}
+
+/// The init data is the guest's: a structure that does not map is no request.
+#[test]
+fn a_request_to_sleep_that_does_not_map_stops_no_sleep() {
+    let (mut asc, scene, _) = gpu_with_render();
+    let request = &initdata::Version::V27_3.table().sleep_request;
+    for structure in [0, 0x10, u64::MAX - 3] {
+        scene.kwrite64(fuzzing::INIT + request.structure, structure);
+        assert!(!asc.agx_function().unwrap().sleeps());
+    }
+}

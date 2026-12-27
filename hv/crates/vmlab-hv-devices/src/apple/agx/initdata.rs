@@ -74,8 +74,17 @@ pub struct Table {
     pub pipe_doorbell: Option<u64>,
     pub fwctl_doorbell: Option<u64>,
     pub halt: Option<u64>,
-    /// The driver's request to sleep in the globals, where it is known.
-    pub sleep_request: Option<u64>,
+    pub sleep_request: SleepRequest,
+}
+
+/// The driver's request to sleep: a word that is 0 until the driver writes 1
+/// before it sets the AP's power to idle for the system's sleep. The driver
+/// panics when it still reads 1 after the firmware went to sleep.
+#[derive(Debug, PartialEq, Eq)]
+pub struct SleepRequest {
+    /// Where the init data has the address of the word's structure.
+    pub structure: u64,
+    pub word: u64,
 }
 
 /// The device control message that ends a GPU context.
@@ -115,7 +124,10 @@ const G13_13_5: Table = Table {
     pipe_doorbell: None,
     fwctl_doorbell: Some(super::MSG_FWCTL),
     halt: Some(super::MSG_HALT),
-    sleep_request: Some(globals::SLEEP_REQUEST),
+    sleep_request: SleepRequest {
+        structure: init::GLOBALS,
+        word: globals::SLEEP_REQUEST,
+    },
 };
 
 /// G13 at 27.3.1. No public source: each value is mark TR, read from what
@@ -154,7 +166,12 @@ const G13_27_3: Table = Table {
     pipe_doorbell: Some(0x83),
     fwctl_doorbell: None,
     halt: None,
-    sleep_request: None,
+    // Card #3578, TR: the one status word that goes from 0 to 1 at the sleep,
+    // and with it cleared the driver goes on.
+    sleep_request: SleepRequest {
+        structure: 0xa8,
+        word: 0x08,
+    },
 };
 
 impl Version {
@@ -258,10 +275,8 @@ pub mod globals {
     pub const PENDING_VALID: u32 = 1;
     pub const PENDING_SLOT_SHIFT: u32 = 4;
     /// The driver's request to sleep (G87, card #2958). No text names it:
-    /// it lies in `unk_10e54` of T2 and GW1. Measured on the model: it is
-    /// 0 from the init on, Apple's driver of 13.5 writes 1 just before it
-    /// sets the AP's power to idle for the system's sleep, and it panics
-    /// when it still reads 1 after the firmware went to sleep.
+    /// it lies in `unk_10e54` of T2 and GW1. Measured on the model
+    /// ([`super::SleepRequest`]).
     pub const SLEEP_REQUEST: u64 = 0x1_0fb0;
 }
 

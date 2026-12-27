@@ -898,11 +898,12 @@ impl Tx<'_> {
                 Type::Block(Box::new(Type::Array(Box::new(u64_type()), words))),
                 super::KERNEL_PUSH_BYTES,
             )
-        } else if self.draw_steps || self.point_check || self.texture_check {
+        } else if self.draw_steps || self.point_check || self.texture_check || self.call_check {
             // #1889: the budget and the status word after the two words of
             // a computed texture, which a module without one leaves unread;
-            // N3 of GZ33o: the status word of the point size check, and G2031
-            // that of the check of a texture number.
+            // N3 of GZ33o: the status word of the point size check, G2031
+            // that of the check of a texture number, and G2210 that of the
+            // check of a function.
             let words = super::STEPS_PUSH_BYTES / 8;
             (
                 Type::Block(Box::new(Type::Array(Box::new(u64_type()), words))),

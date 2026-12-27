@@ -59,7 +59,7 @@
 //! nothing copied.
 
 use super::{Stage, Tx, alu::u64_type, descriptor_set};
-use crate::isa::{Instr, Operand};
+use crate::isa::{Instr, Op, Operand};
 use crate::spirv::{Id, Type, num, op, u32_type};
 
 /// The push words of a module with a computed texture: after the address
@@ -167,7 +167,8 @@ pub fn key_address(key: u64) -> u64 {
 pub const BELOW_ZERO_KEY: u64 = 1 << 62;
 
 /// Card #3483: the bit that marks the address of a function in the probe's
-/// set: the 32-bit value of the register of a `call_reg` of a kernel, beside
+/// set: the 32-bit value of the register of a `call_reg` of a kernel or
+/// (G2210) of a fragment shader, beside
 /// the keys of descriptors. [`CALL_MISSED`] marks one that is not among the
 /// functions that the program was made with ([`crate::calls::place`]).
 pub const CALL_KEY: u64 = 1 << 61;
@@ -587,7 +588,54 @@ impl Tx<'_> {
             self.probe_key(key);
         }
         if missed {
-            self.uncalled(self.bindings.computed != Computed::Probe);
+            self.uncalled(self.bindings.computed != Computed::Probe, to);
+        }
+        Ok(())
+    }
+
+    /// Whether `ins` is the mark of a call for which the probe of a draw also
+    /// puts the functions of the thread's neighbours into the set.
+    ///
+    /// Stores and atomics of a helper invocation do nothing (Vulkan), and yet it
+    /// runs the function that it calls: the gradients of its quad read what
+    /// it computes there. So its quad names that function for it. In a loop
+    /// the threads of a quad need not share their passes, and a swap
+    /// between them is not defined: there each thread names its own.
+    pub(super) fn names_neighbours(&self, ins: &Instr) -> bool {
+        self.names_calls
+            && self.loops == 0
+            && ins.op == Op::CallReg
+            && ins.modifier(crate::calls::MARK) == Some(crate::calls::MARK_CALL)
+    }
+
+    /// The functions that the other three threads of the quad call at the mark
+    /// `ins`, for the set: 0 for a thread that is not active, and else the
+    /// address with bit 0 set. An odd address is no function's, and only its
+    /// own thread names it.
+    pub(super) fn neighbour_calls(&mut self, ins: &Instr) -> Result<(), String> {
+        let (u, w, b) = (u32_type(), u64_type(), Type::Bool);
+        let to = self.read(&ins.srcs[0], 0, false).ok_or("register")?;
+        let exec = self.exec.expect("a call through a register has the flag");
+        let active = self.m.emit(op::LOAD, &b, &[exec]);
+        let zero = self.m.constant_u32(0);
+        let one = self.m.constant_u32(1);
+        let odd = self.m.emit(op::BITWISE_AND, &u, &[to, one]);
+        let even = self.m.emit(op::I_EQUAL, &b, &[odd, zero]);
+        let named = self.m.emit(op::LOGICAL_AND, &b, &[active, even]);
+        let marked = self.m.emit(op::BITWISE_OR, &u, &[to, one]);
+        let own = self.m.emit(op::SELECT, &u, &[named, marked, zero]);
+        for lane in 1..=3 {
+            let other = self.swap_in_quad(own, lane);
+            let calls = self.m.emit(op::I_NOT_EQUAL, &b, &[other, zero]);
+            let differs = self.m.emit(op::I_NOT_EQUAL, &b, &[other, own]);
+            let puts = self.m.emit(op::LOGICAL_AND, &b, &[calls, differs]);
+            let end = self.when(puts);
+            let address = self.m.emit(op::BITWISE_XOR, &u, &[other, one]);
+            let address = self.m.emit(op::U_CONVERT, &w, &[address]);
+            let bits = self.m.constant_u64(CALL_KEY);
+            let key = self.m.emit(op::BITWISE_OR, &w, &[address, bits]);
+            self.probe_key(key);
+            self.close(end);
         }
         Ok(())
     }
@@ -829,7 +877,8 @@ impl Tx<'_> {
 
     /// Whether the module takes the push words of a computed texture.
     pub(super) fn takes_computed_push(&self) -> bool {
-        self.found.has_computed() && matches!(self.stage, Stage::Fragment | Stage::Vertex)
+        self.names_calls
+            || self.found.has_computed() && matches!(self.stage, Stage::Fragment | Stage::Vertex)
     }
 }
 

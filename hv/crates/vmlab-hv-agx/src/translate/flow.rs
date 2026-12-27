@@ -401,6 +401,13 @@ impl Tx<'_> {
                             self.barrier().map_err(|w| outside(ins, part, w))?;
                             continue;
                         }
+                        // G2210: the probe of a draw also names what the
+                        // quad's other threads call, outside the selection.
+                        if self.names_neighbours(ins) {
+                            self.guarded(&std::mem::take(&mut piece), part)?;
+                            self.neighbour_calls(ins)
+                                .map_err(|w| outside(ins, part, w))?;
+                        }
                         // GZ16b: a `stop` clears the flag, which the rest of
                         // the run must read again.
                         if ins.op == Op::Stop {

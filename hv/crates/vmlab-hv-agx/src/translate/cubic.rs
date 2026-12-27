@@ -72,7 +72,7 @@ impl Tx<'_> {
         };
         let var = self.texture(slot, image_t.clone(), class, s)?;
         let image = self.m.emit(op::LOAD, &image_t, &[var]);
-        let var = self.sampler(sampler.value as u32, s, false, class)?;
+        let var = self.sampler(sampler.value as u32, s, false, class, false)?;
         let smp = self.m.emit(op::LOAD, &Type::Sampler, &[var]);
         let si_t = Type::SampledImage(Box::new(image_t));
         let si = self.m.emit(op::SAMPLED_IMAGE, &si_t, &[image, smp]);

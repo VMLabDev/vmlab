@@ -752,7 +752,11 @@ pub fn shaders(data: &[u8]) -> bool {
                 image_loads: Vec::new(),
                 local_bytes: 256,
                 address_images: Vec::new(),
-                computed: Default::default(),
+                computed: if data.get(1).is_some_and(|b| b & 8 != 0) {
+                    vmlab_hv_agx::translate::Computed::Probe
+                } else {
+                    vmlab_hv_agx::translate::Computed::Refused
+                },
                 table_classes: Vec::new(),
                 computed_pbes: Vec::new(),
                 computed_loads: Vec::new(),
@@ -762,6 +766,7 @@ pub fn shaders(data: &[u8]) -> bool {
                 imageblock: None,
                 point_coord: Default::default(),
                 null_textures: Vec::new(),
+                native_halves: data.get(1).is_some_and(|b| b & 16 != 0),
                 bound_textures: [0, 3]
                     .map(|slot| vmlab_hv_agx::translate::BoundTexture {
                         slot,

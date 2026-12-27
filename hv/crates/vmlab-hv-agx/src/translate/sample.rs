@@ -131,6 +131,9 @@ pub struct Sampler {
     /// The class of the textures sampled through it, `None` for more than one
     /// (G2064): a fixed border is of that class.
     pub class: Option<Class>,
+    /// A sample through it has a reference to compare with (G2270): the
+    /// host's sampler compares for such a sample alone.
+    pub compares: bool,
 }
 
 /// The image a `dim` names.
@@ -303,13 +306,15 @@ impl Tx<'_> {
     }
 
     /// The sampler of state slot `slot`, for a sample of a view of `shape`,
-    /// whose coordinates the module has `divided` (G523).
+    /// whose coordinates the module has `divided` (G523), and which `compares`
+    /// (G2270).
     pub(super) fn sampler(
         &mut self,
         slot: u32,
         shape: Shape,
         divided: bool,
         class: Class,
+        compares: bool,
     ) -> Result<Id, String> {
         let plain_2d = shape.plain_2d();
         if let Some(id) = self.samplers.get(&(slot, divided)) {
@@ -317,6 +322,7 @@ impl Tx<'_> {
             if let Some(s) = known.find(|s| (s.slot, s.divided) == (slot, divided)) {
                 s.plain_2d &= plain_2d;
                 s.class = s.class.filter(|c| *c == class);
+                s.compares |= compares;
             }
             return Ok(*id);
         }
@@ -339,6 +345,7 @@ impl Tx<'_> {
             divided,
             cubic: self.bindings.cubic.samplers.contains(&slot),
             class: Some(class),
+            compares,
         });
         Ok(var)
     }
@@ -647,7 +654,7 @@ impl Tx<'_> {
             if self.is_cubic(&sampler) {
                 return Err("a level query through a bicubic sampler (G2398)".into());
             }
-            let v = self.sampler(sampler.value as u32, s, false, class)?;
+            let v = self.sampler(sampler.value as u32, s, false, class, false)?;
             self.m.emit(op::LOAD, &Type::Sampler, &[v])
         } else {
             return Err("a sampler that is not a state slot or a register".into());
@@ -850,6 +857,7 @@ impl Tx<'_> {
         }
         let s = shape(ins.modifier("dim").unwrap_or(0))?;
         let shadow = ins.modifier("shadow") == Some(1);
+        self.iface.compares |= shadow;
         let gather = ins.modifier("gather").unwrap_or(0);
         let lod_type = enum_name(crate::isa::LOD_TYPE, ins.modifier("lod_type").unwrap_or(0))
             .ok_or("lod type")?;
@@ -1166,7 +1174,7 @@ impl Tx<'_> {
                 });
                 self.table_sampler(samplers, index)?
             } else {
-                let sampler_var = self.sampler(sampler.value as u32, s, divided, class)?;
+                let sampler_var = self.sampler(sampler.value as u32, s, divided, class, shadow)?;
                 self.m.emit(op::LOAD, &Type::Sampler, &[sampler_var])
             };
             let si_t = Type::SampledImage(Box::new(image_t));

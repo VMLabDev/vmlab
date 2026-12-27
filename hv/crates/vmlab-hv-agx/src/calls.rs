@@ -16,9 +16,16 @@
 //!   says in each thread which one runs, so a function that the guest took
 //!   off its list is not called. Two marks stay in the code ([`MARK`]), which
 //!   the translation takes: one ahead of the chain, by which the probe form
-//!   of a kernel tells the device each address ([`crate::translate`]'s
-//!   `CALL_KEY`), and one in the last `else`, where a thread is that calls
-//!   none of them: it ends, and the job is refused.
+//!   of a kernel or of a draw's fragment shader tells the device each address
+//!   ([`crate::translate`]'s `CALL_KEY`), and one in the last `else`, where a
+//!   thread is that calls none of them: it ends, and the job is refused.
+//! - **In a fragment shader** (G2210, card #3571) the threads of a quad can
+//!   call different functions. Each runs in the place of the call for its own
+//!   threads, so a function that ends a thread, stores to the tile or uses the
+//!   stack does so for them alone, and what it samples with an implicit level
+//!   takes the gradients of the quad, as code under an `if` does. The probe
+//!   runs with helper threads, whose atomics do nothing, so each thread also
+//!   names the functions of the three others of its quad.
 //! - The `jmp_incomplete` right after such a call goes back to it. The chip
 //!   calls for the threads of a group that have one address at a time, until
 //!   every thread has made its call. One thread makes it once, so that jump is
