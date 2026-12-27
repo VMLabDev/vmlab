@@ -12867,6 +12867,11 @@ fn a_storing_fragment_loop_past_its_budget_stores_each_element_once_in_parts() {
     let parts = renderer.last_render_parts().expect("a render in parts");
     eprintln!("GZ32l: the storing loop in {parts} parts");
     assert!(parts > 1, "{parts}");
+    // G2120 (card #3561): several parts in a submission where the device can
+    // check between them, which stops at the first rows that loop.
+    let (submissions, checked) = renderer.last_render_submissions().unwrap();
+    eprintln!("G2120: {submissions} submissions before the last, checked: {checked}");
+    assert_eq!(submissions + 1 < parts, checked, "{submissions} of {parts}");
     for (x, y) in [at(0.0, -0.5), at(0.0, 0.2), at(-0.1, -0.8)] {
         let got = spilled_at(&scene, x, y);
         assert!(near(got, BLUE), "both at ({x}, {y}): {got:?}");
@@ -12897,13 +12902,59 @@ fn a_storing_fragment_loop_past_its_budget_stores_each_element_once_in_parts() {
     );
 }
 
+/// G2211 (card #3561) on a device: a storing loop in parts of one pixel each,
+/// 7,000 of them, is drawn where the device checks between the parts of a
+/// submission, because `cdm::MAX_RENDER_PARTS` bounds the submissions. Where
+/// each part is a submission of its own the render is refused by name.
+#[test]
+fn a_render_of_more_parts_than_the_limit_is_drawn_in_fewer_submissions() {
+    const RED: [f32; 4] = [1.0, 0.0, 0.0, 1.0];
+    let scene = || looping_spill_scene(&[([[-0.9, -0.9], [0.5, -0.9], [-0.2, 0.9]], RED)]);
+    let span = (SPILLED_STRIDE * HEIGHT) as usize;
+    let whole = scene();
+    let mut renderer = VulkanRenderer::new(whole.memory.clone(), node());
+    if open(&mut renderer).is_none() {
+        return;
+    }
+    let notes = run_job(&whole, &mut renderer);
+    assert!(notes.is_empty(), "{notes:?}");
+    let parted = scene();
+    let mut renderer = VulkanRenderer::new(parted.memory.clone(), node());
+    open(&mut renderer).expect("the device opened once");
+    renderer.set_render_part_pixels(Some(1));
+    let (_, checked) = renderer.last_render_submissions().unwrap();
+    let notes = run_job_to(&parted, &mut renderer, checked);
+    if !checked {
+        assert!(
+            notes.iter().any(|n| n.contains("(MAX_RENDER_PARTS")),
+            "{notes:?}"
+        );
+        return;
+    }
+    assert!(notes.is_empty(), "{notes:?}");
+    let parts = renderer.last_render_parts().expect("a render in parts");
+    let (submissions, _) = renderer.last_render_submissions().unwrap();
+    eprintln!("G2211: {parts} parts in {} submissions", submissions + 1);
+    assert_eq!(parts, WIDTH * HEIGHT);
+    assert!(parts > super::cdm::MAX_RENDER_PARTS);
+    assert!(
+        submissions < super::cdm::MAX_RENDER_PARTS / 8,
+        "{submissions}"
+    );
+    assert!(
+        read(&whole, SPILLED, span) == read(&parted, SPILLED, span),
+        "the spilled target differs from the render in larger parts"
+    );
+}
+
 /// GZ32v (GD34 of GS1) on a device: the two overlapping storing loops of
 /// [`a_storing_fragment_loop_past_its_budget_stores_each_element_once_in_parts`]
 /// under a pinned budget of 200,000 steps, a tenth of that test's. (The
 /// spilled scene holds two draws: a third's words would reach the vertex
 /// shader's code.) The render runs in parts from the start (GD30 of
-/// GZ32l); the parts that grew on the empty rows at the top reach the
-/// rows where the two overlap, and one is refused by the count (GR26). A
+/// GZ32l). The test holds them at three rows of pixels, more than the
+/// budget where the two overlap, because parts that the renderer sizes stay
+/// under it (G2120): one is refused by the count (GR26). A
 /// fragment that has stored cannot run again, so the render does not
 /// start again: it ran once, and the refusal names the parts that ran
 /// and stored before the refused one.
@@ -12919,6 +12970,7 @@ fn a_storing_fragment_loop_refused_in_a_part_keeps_the_refusal_and_names_the_par
         return;
     }
     renderer.pin_render_steps(200_000);
+    renderer.set_render_part_pixels(Some(3 * u64::from(WIDTH)));
     let notes = run_job_to(&scene, &mut renderer, false);
     eprintln!("GZ32v: the storing loop refused in a part: {notes:?}");
     assert_eq!(

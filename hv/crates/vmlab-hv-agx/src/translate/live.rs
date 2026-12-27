@@ -135,6 +135,8 @@ fn before(nodes: &[Node], first: usize, after: Later, out: &mut [Halves]) -> Lat
                     inactive: both,
                 };
             }
+            // A kernel that saves its threads shares no function.
+            Node::Shared(_) => unreachable!("see Tx::shares"),
             Node::Loop(body) => {
                 next -= 1 + super::resume::count_loops(body) as usize;
                 loop {
