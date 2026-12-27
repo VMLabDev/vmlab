@@ -24,10 +24,10 @@ use super::content::{
     LAUNCH_PATH, group_dir, parse_firmlinks, restore_objects,
 };
 use super::disk::{
-    BLOB_HEADER, BLOB_SLOT, BootVolume, BootVolumeError, DATA_SUFFIX, Disk, GroupBy, ISC_HARDWARE_NAME,
-    ISC_PARTITION_NAME, ISC_PREBOOT_NAME, ISC_SIZE, ISC_XART_NAME, Inputs, IscUuids, PREBOOT_NAME,
-    SECTOR, SEP_FIRMWARE_PATH, TICKET_HASH, Uuids, VM_NAME, auth_blob, boot_volume, compose,
-    root_hash_member, user_container,
+    BLOB_HEADER, BLOB_SLOT, BootVolume, BootVolumeError, DATA_SUFFIX, Disk, GroupBy,
+    ISC_HARDWARE_NAME, ISC_PARTITION_NAME, ISC_PREBOOT_NAME, ISC_SIZE, ISC_XART_NAME, Inputs,
+    IscUuids, PREBOOT_NAME, SECTOR, SEP_FIRMWARE_PATH, TICKET_HASH, Uuids, VM_NAME, auth_blob,
+    boot_volume, compose, root_hash_member, user_container,
 };
 use super::files::{FileSpec, XattrSpec};
 use super::gpt::{self, APFS_TYPE, DiskSpec};
