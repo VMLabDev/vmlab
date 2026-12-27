@@ -457,10 +457,10 @@ pub const FILLS: &[Fill] = &[
     // it uses `apfs-preboot-uuid`, and it publishes the volume of that
     // identifier (card #2782, stop S7, on our model): with the system
     // volume's it publishes the system volume, with the Preboot volume's
-    // the Preboot volume, which is no root. So the property names the
-    // system volume, as `boot-uuid` does. The published kernel also has a
-    // getter for it (`IOGetApfsPrebootUUID`); whether the folder of the
-    // Preboot volume must carry this name is open (FB12).
+    // the Preboot volume, which is no root. So the property has the same
+    // identifier as `boot-uuid`: the one of the volume group, as on a Mac
+    // (card #3262, stop G1610), which names the folder of the Preboot
+    // volume too (FB12). On a disk of 13.5 it is the system volume's.
     row(
         "V3f",
         "/chosen",

@@ -281,6 +281,16 @@ pub struct BootVolume {
     pub ticket: Option<Result<[u8; TICKET_HASH], String>>,
 }
 
+impl BootVolume {
+    /// The identifier that `boot-uuid` and `apfs-preboot-uuid` of `/chosen`
+    /// have: the group of the volume, as on a Mac (card #3262, stop G1610),
+    /// and the volume's own where it is in no group. The loader of the
+    /// first process opens the directory of the Preboot volume by it.
+    pub fn chosen_uuid(&self) -> [u8; 16] {
+        self.group.unwrap_or(self.uuid)
+    }
+}
+
 /// The size of the hash of a cryptex ticket: a SHA-384 digest.
 pub const TICKET_HASH: usize = 48;
 

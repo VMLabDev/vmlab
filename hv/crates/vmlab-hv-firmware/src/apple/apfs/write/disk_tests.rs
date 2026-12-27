@@ -24,7 +24,7 @@ use super::content::{
     LAUNCH_PATH, group_dir, parse_firmlinks, restore_objects,
 };
 use super::disk::{
-    BLOB_HEADER, BLOB_SLOT, BootVolumeError, DATA_SUFFIX, Disk, GroupBy, ISC_HARDWARE_NAME,
+    BLOB_HEADER, BLOB_SLOT, BootVolume, BootVolumeError, DATA_SUFFIX, Disk, GroupBy, ISC_HARDWARE_NAME,
     ISC_PARTITION_NAME, ISC_PREBOOT_NAME, ISC_SIZE, ISC_XART_NAME, Inputs, IscUuids, PREBOOT_NAME,
     SECTOR, SEP_FIRMWARE_PATH, TICKET_HASH, Uuids, VM_NAME, auth_blob, boot_volume, compose,
     root_hash_member, user_container,
@@ -479,6 +479,19 @@ fn a_group_by_the_data_volume_has_its_identifier_everywhere() {
     assert!(pre.lookup(&c, &group_dir(d.system.uuid)).is_err());
     let boot = boot_volume(&part).unwrap();
     assert_eq!((boot.uuid, boot.group), (d.system.uuid, Some(d.group)));
+    // `/chosen` names the group, whose directory the loader opens. A group
+    // by the system volume gives the name it had, and so does no group.
+    assert_eq!(boot.chosen_uuid(), uuids().data);
+    let by_system = BootVolume {
+        group: Some(boot.uuid),
+        ..boot.clone()
+    };
+    let alone = BootVolume {
+        group: None,
+        ..boot.clone()
+    };
+    assert_eq!(by_system.chosen_uuid(), boot.uuid);
+    assert_eq!(alone.chosen_uuid(), boot.uuid);
     authenticates(&part, &d);
 }
 
