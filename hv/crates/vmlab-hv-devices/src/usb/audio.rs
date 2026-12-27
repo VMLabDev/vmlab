@@ -12,7 +12,7 @@
 //! host it stops the sound and starts it again (card #3430, stop G1943).
 //! The USB frame clock and the clock of the sound server are two clocks: the
 //! sink reads the queue at the rate at which the packets come
-//! ([`PlaybackSink::follow_source`], card #3489).
+//! ([`HostAudio::open_following`], card #3489).
 //!
 //! Sources, all of USB-IF: "Universal Serial Bus Device Class Definition
 //! for Audio Devices" 2.0 (UAC2 below), its "Audio Data Formats" and
@@ -47,9 +47,9 @@ const OUTPUT_TERMINAL: u8 = 3;
 const CLOCK_SOURCE: u8 = 4;
 
 /// What the queue holds when a callback of the sound server has taken its
-/// part: 240 frames, 5 ms. At a load of 9 to 21 on 32 CPUs the latest packet
-/// of 1,374 s came 4.7 ms late (card #3489, SOUND.md 10.4).
-const RESERVE: usize = 240 * FRAME;
+/// part: 192 frames, 4 ms. The sink keeps more while packets come late, up to
+/// 15 ms (card #3523, SOUND.md 10.2).
+const RESERVE: usize = 192 * FRAME;
 
 /// The longest that the end of a sound is waited for after a stop, and what
 /// the sound server has of it once the queue is empty.
@@ -138,7 +138,7 @@ impl Streams {
                 return;
             }
             drop(state);
-            let answer = host.open_playback(FORMAT);
+            let answer = host.open_following(FORMAT, RESERVE);
             let mut state = self.state.lock().unwrap();
             if state.wanted {
                 state.answer = Some(answer);
@@ -255,10 +255,7 @@ impl UsbAudio {
             };
             let say = self.says(answer.is_err());
             self.output = match answer {
-                Ok(mut sink) => {
-                    sink.follow_source(RESERVE);
-                    Output::Open(sink)
-                }
+                Ok(sink) => Output::Open(sink),
                 Err(e) => {
                     if say {
                         log::warn!("USB sound: the guest plays to nothing: {e}");
