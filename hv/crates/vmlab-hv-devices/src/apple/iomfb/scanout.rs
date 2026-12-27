@@ -62,9 +62,8 @@ pub struct Layout {
     pub swap_enabled: usize,
     /// `None` where no boot has shown it yet: the colour is then 0.
     pub bg_color: Option<usize>,
-    /// The first of the request's times, and the time of its fence
-    /// ([`waits`]).
-    pub times: [usize; 2],
+    /// How a request says that the GPU still draws a surface of its swap.
+    pub fence: Fence,
     /// The surfaces, `SURF_SIZE` bytes each.
     pub surf: usize,
     pub surf_iova: usize,
@@ -81,6 +80,16 @@ pub struct Layout {
     pub complete: usize,
 }
 
+/// What of a request says that the swap waits for its fence ([`waits`]).
+#[derive(Clone, Copy, Debug)]
+pub enum Fence {
+    /// The places of the first of the request's times and of the time of its
+    /// fence.
+    Times([usize; 2]),
+    /// The place of a mask with the bit of each surface that is drawn.
+    Drawn(usize),
+}
+
 /// The layout of 13.5: `dcp_swap` with its times, the surfaces each with 47
 /// bytes of padding, and the second array of five.
 pub const L13_5: Layout = Layout {
@@ -90,7 +99,7 @@ pub const L13_5: Layout = Layout {
     dst_rect: 0xc4,
     swap_enabled: 0x104,
     bg_color: Some(0x10c),
-    times: [SWAP_TIME, SWAP_FENCE_TIME],
+    fence: Fence::Times([SWAP_TIME, SWAP_FENCE_TIME]),
     surf: 0x468,
     surf_iova: 0xd18,
     clear: Some(0x186e),
@@ -110,7 +119,7 @@ pub const L27_3_1: Layout = Layout {
     dst_rect: 0x14c,
     swap_enabled: 0x18c,
     bg_color: None,
-    times: [SWAP_TIME, SWAP_FENCE_TIME],
+    fence: Fence::Drawn(SWAP_DRAWN),
     surf: 0x830,
     surf_iova: 0x10e0,
     clear: None,
@@ -157,17 +166,30 @@ pub fn completion(layout: &Layout, id: u32, now: u64, frame: u64) -> Vec<u8> {
 /// each swap that has a fence, and leaves the second 0 while the GPU still
 /// draws. Mark TR: of 12475 swaps of a 13.5 desktop (three traces, with and
 /// without vsync) it is 0 in the 5702 that `A460` named later, and in no
-/// other (card #3182). The request of 27.3.1 has both at the same places, and
-/// its fence call is `A520` (card #3546, mark TR, [`L27_3_1`]).
+/// other (card #3182).
 pub const SWAP_TIME: usize = 0;
 pub const SWAP_FENCE_TIME: usize = 0x30;
 
+/// The word of a 27.3.1 request behind its mask of the surfaces that the swap
+/// sets (`swap_completed` of Linux, whose driver sets it to that mask): the
+/// surfaces that are drawn. Mark TR (card #3546): of 3745 swaps of a boot to
+/// the setup screen, a surface that the swap sets was missing here in the 74
+/// that `A520` named later, in the last one that the GPU did not finish, and
+/// in no other. The two times of 13.5 are in the request too, but 5 of the 74
+/// have a time of a fence: they also set the pointer, which was drawn.
+pub const SWAP_DRAWN: usize = 0x190;
+
 /// Whether the swap of `request` waits for its fence: an `A460` names it
-/// when the GPU has drawn its surfaces.
+/// when the GPU has drawn its surfaces, or an `A520` of 27.3.1.
 pub fn waits(layout: &Layout, request: &[u8]) -> bool {
     let set = |at: usize| request[at..at + 8].iter().any(|byte| *byte != 0);
-    let [swap, fence] = layout.times;
-    set(swap) && !set(fence)
+    match layout.fence {
+        Fence::Times([swap, fence]) => set(swap) && !set(fence),
+        Fence::Drawn(drawn) => {
+            let surfaces = u32_at(request, layout.swap_enabled) & ((1 << SURFACES) - 1);
+            surfaces & !u32_at(request, drawn) != 0
+        }
+    }
 }
 
 /// The longest that a swap waits for its fence, from the first tick that sees

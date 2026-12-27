@@ -123,8 +123,8 @@
 //! display at `A408`. The 13.5 desktop does so for each window, with vsync
 //! and without it. Without it, it draws all these swaps in one surface, which
 //! is on the display already: a picture can still be torn there, as on a real
-//! display. 27.3.1 says the same in the same places of its longer request,
-//! and its call is `A520` (card #3546, mark TR).
+//! display. A request of 27.3.1 names the surfaces that are drawn, and its call
+//! is `A520` (card #3546, mark TR).
 //!
 //! The colour matrix (card Z30, I7). `A422` set_matrix carries the CTM of
 //! a DRM commit that changes it, or the identity, before that commit's

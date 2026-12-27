@@ -139,26 +139,32 @@ fn a_mode_a_swap_and_the_end_of_a_client_have_the_layout_of_the_release() {
     }
 }
 
-/// Card #3546: a swap whose surface the GPU still draws, by the two times of
-/// its request, is not on the display and does not complete until `A520`
-/// names it. Shown before that, the first step of a frame is on the display.
+/// Card #3546: a swap with a surface that the GPU still draws, by the mask of
+/// the drawn ones in its request, is not on the display and does not complete
+/// until `A520` names it. Shown before that, the first step of a frame is on
+/// the display. The pointer beside the surface is drawn: the swap waits all the
+/// same.
 #[test]
-fn a_swap_of_the_release_waits_until_its_surface_is_drawn() {
+fn a_swap_of_the_release_waits_until_its_surfaces_are_drawn() {
     let mut ap = ap(&[]);
-    let show = |ap: &mut Ap, x: u32, times: [u8; 2]| {
+    let show = |ap: &mut Ap, x: u32, mask: u32, drawn: u32| {
         let start = ap.call("A456", &[0; 16], 8);
         let mut layers = [None; scanout::SURFACES];
-        layers[0] = Some(layer(scanout::FORMAT_BGRA, 8, 2, x, 0));
+        for (n, layer_n) in layers.iter_mut().enumerate() {
+            *layer_n = (mask >> n & 1 != 0).then(|| layer(scanout::FORMAT_BGRA, 8, 2, x, 0));
+        }
         let swap = scanout::Swap {
             id: le32(&start, 0),
-            mask: 1,
+            mask,
             background: 0,
             layers,
             clear: false,
         };
         let mut request = swap.encode(&scanout::L27_3_1);
-        request[scanout::SWAP_TIME] = times[0];
-        request[scanout::SWAP_FENCE_TIME] = times[1];
+        // The request has the times of 13.5 too, and here both are set.
+        request[scanout::SWAP_TIME] = 1;
+        request[scanout::SWAP_FENCE_TIME] = 1;
+        request[scanout::SWAP_DRAWN..][..4].copy_from_slice(&drawn.to_le_bytes());
         assert_eq!(ap.call("A457", &request, 12), [0; 12], "the swap is taken");
         swap.id
     };
@@ -185,14 +191,15 @@ fn a_swap_of_the_release_waits_until_its_surface_is_drawn() {
         ap.call("A520", &input, 4);
     };
 
-    // The fence of the first is done already, and the third has no fence.
-    let first = show(&mut ap, 10, [1, 1]);
+    // Both surfaces and the background are drawn.
+    let first = show(&mut ap, 10, 0x8000_0003, 0x8000_0003);
     assert_eq!(shown(&ap), 10);
     ap.asc.tick(FRAME - 1);
     assert_eq!(completed(&mut ap, 1), [first]);
 
-    let second = show(&mut ap, 20, [1, 0]);
-    let third = show(&mut ap, 30, [0, 0]);
+    // Of the second only the pointer is drawn, and the third is.
+    let second = show(&mut ap, 20, 3, 2);
+    let third = show(&mut ap, 30, 1, 1);
     notify(&mut ap, first);
     ap.asc.tick(3 * FRAME - 1);
     assert_eq!(completed(&mut ap, 3), [0; 0], "the GPU still draws");
