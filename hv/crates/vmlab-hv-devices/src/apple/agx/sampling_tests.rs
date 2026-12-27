@@ -826,6 +826,12 @@ fn a_bicubic_sampler_is_the_modules_in_one_form_only() {
         assert_eq!(of(other, flat(0x28, 0)), Cubic::default(), "{other:?}");
         let why = host_sampler(&other, None, Class::Float, None).unwrap_err();
         assert!(why.contains("bicubic"), "{why}");
+        // G2470 (card #3597): the refusal says which form it is.
+        let fields = format!(
+            "magnify {:?}, minify {:?}, mip {:?}, wrap {:?}, pixel coordinates {}",
+            other.magnify, other.minify, other.mip, other.wrap, other.pixel_coordinates
+        );
+        assert!(why.contains(&fields), "{why}");
     }
     let h = host_sampler(&of_texels(seen), None, Class::Float, None).unwrap();
     assert_eq!((h.mag, h.min), (vk::Filter::NEAREST, vk::Filter::NEAREST));

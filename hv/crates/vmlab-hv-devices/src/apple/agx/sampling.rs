@@ -1571,7 +1571,19 @@ pub fn host_sampler(
     // G2398: the host has no such filter. The samplers whose texels the module
     // takes itself come here as nearest ones ([`of_texels`]).
     if [s.magnify, s.minify].contains(&Filter::Bicubic) {
-        return Err("a bicubic sampler of a form that the module does not filter (G2398)".into());
+        // G2470 (card #3597): with the fields that say which form it is.
+        return Err(format!(
+            "a bicubic sampler of a form that the module does not filter (G2398): magnify {:?}, minify {:?}, mip {:?}, wrap {:?}, pixel coordinates {}, anisotropy {}, level of detail {} to {}, compare {:?} (G2470)",
+            s.magnify,
+            s.minify,
+            s.mip,
+            s.wrap,
+            s.pixel_coordinates,
+            s.max_anisotropy,
+            s.min_lod,
+            s.max_lod,
+            s.compare
+        ));
     }
     // GZ28r: a sampler of `Pixel coordinates` is Vulkan's of unnormalised
     // coordinates, which Mesa's Vulkan driver packs so
