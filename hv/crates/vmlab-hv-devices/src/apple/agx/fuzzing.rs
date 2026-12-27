@@ -634,6 +634,31 @@ fn shader_words(first: [u8; 8], code: u64) -> Vec<u8> {
     words
 }
 
+/// Card #3483: `main`, the program at the start of `data`, with the functions
+/// that it calls from `data` in the place of their calls, or as it is where
+/// they are refused. A call through a register may reach those that a direct
+/// call names.
+fn with_functions(
+    data: &[u8],
+    main: Vec<vmlab_hv_agx::isa::Instr>,
+) -> Vec<vmlab_hv_agx::isa::Instr> {
+    use vmlab_hv_agx::{calls, program::RunDecoder};
+    let mut functions = calls::Functions::new();
+    let mut open = calls::targets(&main, 0).unwrap_or_default();
+    while let Some(at) = open.pop() {
+        if functions.contains_key(&at) || functions.len() == calls::MAX_FUNCTIONS {
+            continue;
+        }
+        let code = data.get(at as usize..).unwrap_or_default();
+        if let Ok(function) = RunDecoder::function().decode(code, "function") {
+            open.extend(calls::targets(&function, at).unwrap_or_default());
+            functions.insert(at, function);
+        }
+    }
+    let chosen: Vec<u32> = functions.keys().copied().collect();
+    calls::place(main.clone(), 0, &functions, &chosen).unwrap_or(main)
+}
+
 /// Run one input through the readers of the guest's shader programs (card
 /// GZ6, GR8): the USC word list, the decoder of straight code and the
 /// translation. The input's first byte picks the render targets, the
@@ -647,6 +672,7 @@ fn shader_words(first: [u8; 8], code: u64) -> Vec<u8> {
 pub fn shaders(data: &[u8]) -> bool {
     let _ = target::usc_list(data);
     if let Ok(main) = vmlab_hv_agx::program::decode_run(data, "main") {
+        let main = with_functions(data, main);
         let program = vmlab_hv_agx::program::Program {
             preamble: None,
             main,

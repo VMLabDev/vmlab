@@ -38,6 +38,8 @@ pub enum ProgramError {
     },
     #[error("{part}: the code ends with no stop")]
     NoStop { part: &'static str },
+    #[error("{part}: the code of a function ends with no return")]
+    NoReturn { part: &'static str },
     #[error("{part}: offset {offset:#x} after the stop is not trap padding")]
     Padding { part: &'static str, offset: usize },
     #[error(
@@ -58,7 +60,7 @@ pub struct Program {
 /// an `if` opens its `nest`, a `pop_exec` closes its own (GF12). An `else`,
 /// a `while` and an `update_exec` work on a selection, one that a write of
 /// the counter `r0l` opened when no `if` did, so one is open after them.
-fn selections(open: u32, ins: &Instr) -> u32 {
+pub(crate) fn selections(open: u32, ins: &Instr) -> u32 {
     let nest = ins.immediate("nest").unwrap_or(0) as u32;
     match ins.op {
         Op::IfIcmp | Op::IfFcmp => open + nest,
@@ -169,9 +171,20 @@ pub struct RunDecoder {
     out: Vec<Instr>,
     offset: usize,
     open: u32,
+    /// The code is a function's, which ends at its `ret`.
+    function: bool,
 }
 
 impl RunDecoder {
+    /// The decoder of a function (card #3483): instructions up to and
+    /// including the `ret` that is under no selection.
+    pub fn function() -> RunDecoder {
+        RunDecoder {
+            function: true,
+            ..RunDecoder::default()
+        }
+    }
+
     /// Decode `code`, which starts with the bytes of the calls before.
     pub fn decode(&mut self, code: &[u8], part: &'static str) -> Result<Vec<Instr>, ProgramError> {
         // The last place whose instructions before it, and the look past a
@@ -191,8 +204,12 @@ impl RunDecoder {
             self.offset += ins.len();
             self.open = selections(self.open, &ins);
             let stop = ins.op == Op::Stop && !conditional_stop(code, self.offset, self.open);
+            let returns = self.function && ins.op == Op::Ret && self.open == 0;
             self.out.push(ins);
-            if stop {
+            if stop && self.function {
+                break ProgramError::NoReturn { part };
+            }
+            if stop || returns {
                 return Ok(std::mem::take(&mut self.out));
             }
         };
