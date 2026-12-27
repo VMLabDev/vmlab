@@ -102,6 +102,8 @@ const SC_PUSH_CONSTANT: u32 = 9;
 const SC_PHYSICAL_STORAGE_BUFFER: u32 = 5349;
 const CAP_PHYSICAL_STORAGE_BUFFER_ADDRESSES: u32 = 5347;
 const MEMORY_ACCESS_ALIGNED: u32 = 2;
+/// The loop control `DontUnroll`.
+const DONT_UNROLL: u32 = 2;
 const OP_CONVERT_U_TO_PTR: u16 = 120;
 const OP_ATOMIC_OR: u16 = 241;
 const SCOPE_DEVICE: u32 = 1;
@@ -148,6 +150,8 @@ pub(super) struct VertexState {
     marked: Option<Id>,
     /// The words of the last [`Tx::read_span`], each a `Private` variable.
     span: Vec<Id>,
+    /// The count and the last word of [`Tx::span_by_word`].
+    span_loop: Option<(Id, Id)>,
 }
 
 impl Tx<'_> {
@@ -753,22 +757,74 @@ impl Tx<'_> {
         }
         self.m.emit_void(op::BRANCH, &[merge]);
         self.m.label(each);
-        let words: Vec<Id> = (0..=u64::from(count))
-            .map(|n| {
-                let k = self.m.constant_u64(4 * n);
-                let at = self.m.emit(op::I_ADD, &w, &[aligned, k]);
-                self.device_word(at)
-            })
-            .collect();
-        for (n, var) in out.iter().enumerate() {
-            let v = self.funnel(low, words[n], words[n + 1]);
-            self.m.emit_void(op::STORE, &[*var, v]);
-        }
+        self.span_by_word(aligned, low, &out);
         self.m.emit_void(op::BRANCH, &[merge]);
         self.m.label(merge);
         out.iter()
             .map(|var| self.m.emit(op::LOAD, &u, &[*var]))
             .collect()
+    }
+
+    /// The words of `out` from the bytes `low` past `aligned`, each word of
+    /// guest memory by its own page: a loop with one walk of the table, as
+    /// few loads come here (G2120). A walk for each word was most of the code
+    /// of a load, and the host's compiler built it for every load of a
+    /// program.
+    fn span_by_word(&mut self, aligned: Id, low: Id, out: &[Id]) {
+        let w = u64_type();
+        let u = u32_type();
+        let b = Type::Bool;
+        let (count, last) = match self.vs.span_loop {
+            Some(vars) => vars,
+            None => {
+                let vars = (
+                    self.m.variable(num::SC_PRIVATE, &u),
+                    self.m.variable(num::SC_PRIVATE, &u),
+                );
+                self.vs.span_loop = Some(vars);
+                vars
+            }
+        };
+        let zero = self.m.constant_u32(0);
+        self.m.emit_void(op::STORE, &[count, zero]);
+        self.m.emit_void(op::STORE, &[last, zero]);
+        for var in out {
+            self.m.emit_void(op::STORE, &[*var, zero]);
+        }
+        let [header, start, latch, merge] = std::array::from_fn(|_| self.m.id());
+        self.m.emit_void(op::BRANCH, &[header]);
+        self.m.label(header);
+        self.m
+            .emit_void(op::LOOP_MERGE, &[merge, latch, DONT_UNROLL]);
+        self.m.emit_void(op::BRANCH, &[start]);
+        self.m.label(start);
+        let n = self.m.emit(op::LOAD, &u, &[count]);
+        let four = self.m.constant_u32(4);
+        let by = self.m.emit(op::I_MUL, &u, &[n, four]);
+        let by = self.m.emit(op::U_CONVERT, &w, &[by]);
+        let at = self.m.emit(op::I_ADD, &w, &[aligned, by]);
+        let word = self.device_word(at);
+        let before = self.m.emit(op::LOAD, &u, &[last]);
+        self.m.emit_void(op::STORE, &[last, word]);
+        // The word of the pass before is whole with this one.
+        let whole = self.funnel(low, before, word);
+        for (k, var) in out.iter().enumerate() {
+            let k = self.m.constant_u32(k as u32 + 1);
+            let this = self.m.emit(op::I_EQUAL, &b, &[n, k]);
+            let old = self.m.emit(op::LOAD, &u, &[*var]);
+            let new = self.m.emit(op::SELECT, &u, &[this, whole, old]);
+            self.m.emit_void(op::STORE, &[*var, new]);
+        }
+        let one = self.m.constant_u32(1);
+        let next = self.m.emit(op::I_ADD, &u, &[n, one]);
+        self.m.emit_void(op::STORE, &[count, next]);
+        let end = self.m.constant_u32(out.len() as u32);
+        let more = self.m.emit(op::U_LESS_THAN_EQUAL, &b, &[next, end]);
+        self.m.emit_void(op::BRANCH, &[latch]);
+        self.m.label(latch);
+        self.m
+            .emit_void(op::BRANCH_CONDITIONAL, &[more, header, merge]);
+        self.m.label(merge);
     }
 
     /// The `size` bytes at byte `at`, a multiple of `size`, of `span`,
