@@ -30,7 +30,16 @@ sha2 = { workspace = true }
 tempfile = "3"
 
 [dev-dependencies]
+log = "0.4"
 vmlab-hv-vmm = { workspace = true }
+
+[features]
+# The live tests that play through the PipeWire backend in the test process.
+pipewire = ["vmlab-hv-devices/pipewire"]
+
+[[test]]
+name = "audio_clocks"
+required-features = ["pipewire"]
 
 [lints]
 workspace = true

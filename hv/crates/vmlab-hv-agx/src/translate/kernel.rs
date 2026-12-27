@@ -83,6 +83,12 @@ pub const PUSH_GROUP_BASE: u32 = 88;
 /// ([`PUSH_WRITTEN`](super::PUSH_WRITTEN)).
 pub const KERNEL_PUSH_BYTES: u32 = super::PUSH_WRITTEN + 8;
 
+/// The status word of a thread past its budget, and (card #3483) of a
+/// kernel's thread that calls a function through a register which the launch's
+/// probe did not show.
+pub const OVERRUN: u32 = 1;
+pub const UNCALLED: u32 = 2;
+
 /// #1912: the byte of the status word's buffer that a thread which saved
 /// itself sets to 1, so that the host submits the launch again.
 pub const STATUS_SAVED: u64 = 4;
@@ -461,8 +467,43 @@ impl Tx<'_> {
     /// A thread past its budget that is refused: it stops and sets the
     /// status word at `status_at`, when it has an address.
     fn overrun(&mut self, status_at: u32) {
-        let b = Type::Bool;
         self.stop_thread();
+        self.set_status(status_at, OVERRUN);
+    }
+
+    /// Card #3483: a kernel's thread that calls a function which the program
+    /// was not made with: it stops, and where `refused` it sets the status word
+    /// to [`UNCALLED`]. An invocation past the global size is no thread, and
+    /// sets nothing.
+    pub(super) fn uncalled(&mut self, refused: bool) {
+        self.stop_thread();
+        if refused {
+            self.in_grid(|tx| tx.set_status(PUSH_STATUS, UNCALLED));
+        }
+    }
+
+    /// The code of `then` for the threads of the grid alone: a kernel with a
+    /// barrier also runs the invocations of a group that are past the global
+    /// size ([`Tx::kernel_guard`]).
+    pub(super) fn in_grid(&mut self, then: impl FnOnce(&mut Self)) {
+        let Some(var) = self.ks.active else {
+            return then(self);
+        };
+        let inside = self.m.emit(op::LOAD, &Type::Bool, &[var]);
+        let block = self.m.id();
+        let merge = self.m.id();
+        self.m.emit_void(op::SELECTION_MERGE, &[merge, 0]);
+        self.m
+            .emit_void(op::BRANCH_CONDITIONAL, &[inside, block, merge]);
+        self.m.label(block);
+        then(self);
+        self.m.emit_void(op::BRANCH, &[merge]);
+        self.m.label(merge);
+    }
+
+    /// Set the status word at `status_at` to `value`, when it has an address.
+    fn set_status(&mut self, status_at: u32, value: u32) {
+        let b = Type::Bool;
         let status = self.push_word(status_at);
         let c0 = self.m.constant_u64(0);
         let named = self.m.emit(op::I_NOT_EQUAL, &b, &[status, c0]);
@@ -474,9 +515,9 @@ impl Tx<'_> {
         self.m.label(write);
         let ty = Type::Pointer(SC_PHYSICAL_STORAGE_BUFFER, Box::new(u32_type()));
         let ptr = self.m.emit(OP_CONVERT_U_TO_PTR, &ty, &[status]);
-        let one = self.m.constant_u32(1);
+        let value = self.m.constant_u32(value);
         self.m
-            .emit_void(op::STORE, &[ptr, one, MEMORY_ACCESS_VOLATILE_ALIGNED, 4]);
+            .emit_void(op::STORE, &[ptr, value, MEMORY_ACCESS_VOLATILE_ALIGNED, 4]);
         self.m.emit_void(op::BRANCH, &[written]);
         self.m.label(written);
     }

@@ -15,6 +15,9 @@
 //!   the harness of GD5 (`tests/bg_eot.rs`) checks results with where no
 //!   Vulkan driver may be taken.
 //!
+//! Card #3483 adds [`calls`]: a program that calls functions as one that
+//! holds them in the place of their calls.
+//!
 //! GZ14b adds the kernels of a CDM launch without barriers
 //! (`translate::Stage::Kernel`) and [`exec::dispatch`], which runs a grid of
 //! invocations against one device memory (`tests/cs.rs`, GD16).
@@ -23,6 +26,7 @@
 //! compiler at the pin of GW2. Asahi and Mesa sources were read for facts
 //! (D3); nothing of them is copied.
 
+pub mod calls;
 pub mod exec;
 pub mod isa;
 pub mod program;
