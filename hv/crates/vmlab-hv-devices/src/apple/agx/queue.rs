@@ -74,10 +74,11 @@
 //!   number later, it finds the halt in other words of the firmware status
 //!   ([`super::initdata::HaltWords`]), and it answers a `ChannelError` of its
 //!   own number with a `RecoverChannel` of its own. The other queues run on
-//!   after a `ChannelError`. A halt has two stages
-//!   ([`super::initdata::stage`]), which a kick does not end: no job starts
-//!   before the driver ends the stop. How its firmware tells a `Fault` or a
-//!   `Timeout` is not known, so both give `ChannelError`.
+//!   after a `ChannelError`. A request whose job is over by then halts
+//!   nothing. Any other halt has two stages ([`super::initdata::stage`]),
+//!   which a kick does not end: no job starts before the driver ends it.
+//!   How its firmware tells a `Fault` or a `Timeout` is not known, so both give
+//!   `ChannelError`.
 //! - `DestroyContext` drops the translations, and the queues, the vertex
 //!   streams and the passed barriers of the context it names
 //!   ([`Engine::destroy_context`]).
