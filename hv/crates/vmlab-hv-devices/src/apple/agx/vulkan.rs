@@ -9067,8 +9067,8 @@ impl Gpu {
                 let bg_stores = bg.is_some_and(|(b, _, _)| b.push);
                 let draw_stores = draws.is_some_and(|(plan, _)| plan.stores());
                 // GD29 of GZ32l: a render in parts runs the renderings below
-                // once for each region of the render area, each part one
-                // submission, the host images kept between them; the
+                // once for each region of the render area, one part or many in
+                // a submission (G2120), the host images kept between them; the
                 // write-back's read runs once, after the last part.
                 let mut budget = self.render_steps;
                 let mut before_refresh: Option<super::cdm::SubmissionTime> = None;
