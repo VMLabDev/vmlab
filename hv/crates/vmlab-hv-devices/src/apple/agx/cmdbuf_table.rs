@@ -127,6 +127,8 @@ pub static CHANNELS: Enum = Enum {
     name: "Channels",
     values: &[
         ("R8", 0x0),
+        // G2057 (card #3484), TR: no public source names it.
+        ("R8 of two planes", 0x1),
         ("R16", 0x9),
         ("R8G8", 0xa),
         ("R5G6B5", 0xb),

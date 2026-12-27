@@ -1444,6 +1444,102 @@ fn a_clear_of_a_target_of_two_planes_arrives_in_both() {
     }
 }
 
+/// G2053 (card #3484), mark TR: the same clear into the linear form of the
+/// two planes. The bytes between the rows stay as they were.
+#[test]
+fn a_clear_of_a_linear_target_of_two_planes_arrives_in_both() {
+    let scene = guest_scene(PBE0, "r8g8b8a8_unorm", "clear");
+    half_float_target(&scene);
+    let strides = [WIDTH * 4 + 32, WIDTH.next_multiple_of(16) + 16];
+    let alpha = LINEAR + u64::from(strides[0] * HEIGHT);
+    let end = strides[0] * HEIGHT + strides[1] * HEIGHT;
+    assert!(end <= WIDTH * 8 * HEIGHT, "inside the scene's target");
+    write(&scene, LINEAR, &vec![0x5a; end as usize]);
+    let size = (WIDTH, HEIGHT);
+    let pbe = super::target_tests::linear_planes_pbe(size, [LINEAR, alpha], strides);
+    write(&scene, PBE0, &pbe);
+    let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+    if open(&mut renderer).is_none() {
+        return;
+    }
+    let notes = run_job(&scene, &mut renderer);
+    assert!(notes.is_empty(), "{notes:?}");
+    let (word, a) = super::xr::planes(HALVES.map(super::cmdbuf::half));
+    for (va, stride, texel) in [(LINEAR, strides[0], &word[..]), (alpha, strides[1], &[a])] {
+        for y in 0..HEIGHT {
+            let row = read(&scene, va + u64::from(y * stride), stride as usize);
+            let (texels, rest) = row.split_at(WIDTH as usize * texel.len());
+            assert!(texels.chunks(texel.len()).all(|t| t == texel), "row {y}");
+            assert!(rest.iter().all(|b| *b == 0x5a), "behind row {y}");
+        }
+    }
+}
+
+/// G2057 (card #3484), mark TR: the clear of a target of two planes of one size
+/// arrives in both, as the bytes of the colour or as its luma and chroma.
+#[test]
+fn a_clear_of_a_target_of_two_planes_of_one_size_arrives_in_both() {
+    let rows = [WIDTH, WIDTH * 2].map(|r| r.next_multiple_of(32));
+    let second = LINEAR + u64::from(rows[0] * HEIGHT);
+    let colour = COLOUR.map(|c| (c * 255.0).round() as u8);
+    let luma = {
+        let layout = Layout::GpuTiled;
+        let mut one = target::Target::plain(0, Format::Planes444, layout, 1, 1, 0);
+        one.view.ycbcr = super::texture::YCbCr::Full;
+        one.split(&colour)
+    };
+    let bytes = (vec![colour[0]], colour[1..3].to_vec());
+    for (linear, value, (first, pair)) in [(true, 0, bytes), (false, 1, luma)] {
+        let scene = guest_scene(PBE0, "r8g8b8a8_unorm", "clear");
+        let size = (WIDTH, HEIGHT);
+        let at = [LINEAR, second];
+        let pbe = super::target_tests::full_planes_pbe(size, at, rows, linear, value);
+        write(&scene, PBE0, &pbe);
+        let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+        if open(&mut renderer).is_none() {
+            return;
+        }
+        let notes = run_job(&scene, &mut renderer);
+        assert!(notes.is_empty(), "{notes:?}");
+        for (va, row, texel) in [(LINEAR, rows[0], &first), (second, rows[1], &pair)] {
+            for y in 0..HEIGHT {
+                let len = WIDTH as usize * texel.len();
+                let got = read(&scene, va + u64::from(y * row), len);
+                assert!(
+                    got.chunks(texel.len()).all(|t| t == texel),
+                    "{linear}, row {y}"
+                );
+            }
+        }
+    }
+}
+
+/// G2060 (card #3484), mark TR: a raw `i16` clear of the same target is one of
+/// 16-bit floats, each clamped to the range of a byte.
+#[test]
+fn a_raw_i16_clear_of_two_planes_of_one_size_is_of_half_floats() {
+    let scene = guest_scene(PBE0, "r8g8b8a8_unorm", "clear");
+    half_float_target(&scene);
+    let rows = [WIDTH, WIDTH * 2].map(|r| r.next_multiple_of(32));
+    let second = LINEAR + u64::from(rows[0] * HEIGHT);
+    let pbe =
+        super::target_tests::full_planes_pbe((WIDTH, HEIGHT), [LINEAR, second], rows, true, 0);
+    write(&scene, PBE0, &pbe);
+    let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+    if open(&mut renderer).is_none() {
+        return;
+    }
+    let notes = run_job(&scene, &mut renderer);
+    assert!(notes.is_empty(), "{notes:?}");
+    // 1.0, -2.0 and a third of `HALVES`.
+    for y in 0..HEIGHT {
+        let first = read(&scene, LINEAR + u64::from(y * rows[0]), WIDTH as usize);
+        assert!(first.iter().all(|b| *b == 255), "row {y}");
+        let pair = read(&scene, second + u64::from(y * rows[1]), WIDTH as usize * 2);
+        assert!(pair.chunks(2).all(|p| p == [0, 85]), "row {y}");
+    }
+}
+
 /// G281 (card #2997), mark D for the raw halves of the clear: the same
 /// clear into a target of the wide extended range format. Each half arrives
 /// as the nearest number of ten bits above six zeros, blue first, the
@@ -2326,6 +2422,7 @@ fn a_clear_or_load_of_an_attachment_that_is_not_stored_is_discarded() {
             offsets: vec![(8, 1)],
             samples: 1,
             layered: false,
+            dropped: Vec::new(),
         };
         let slot = fuzzing::VM_SLOT;
         let bg = background::background(
@@ -2354,6 +2451,7 @@ fn a_clear_or_load_of_an_attachment_that_is_not_stored_is_discarded() {
             offsets: (0..8).map(|rt| (4 + 4 * rt, rt)).collect(),
             samples: 1,
             layered: false,
+            dropped: Vec::new(),
         };
         let why = background::background(
             &mut users,
@@ -2441,6 +2539,7 @@ fn loads_of_two_unstored_attachments_of_different_classes_are_discarded() {
         offsets: vec![(8, 2)],
         samples: 1,
         layered: false,
+        dropped: Vec::new(),
     };
     let mut users = UserVm::new(scene.memory.clone(), fuzzing::TTBS);
     let bg = background::background(
@@ -8468,6 +8567,7 @@ fn the_places_of_the_tile_that_are_not_stored_are_those_of_the_whole_pass() {
         offsets: vec![(0, 1)],
         samples: 1,
         layered: false,
+        dropped: Vec::new(),
     };
     let access = |offset, kind, bytes, reads| TileAccess {
         offset,
@@ -9858,6 +9958,22 @@ fn a_draw_fetches_both_planes_of_a_texture() {
 /// of its channels, through the swizzle.
 #[test]
 fn a_draw_fetches_the_colour_and_the_alpha_plane_of_a_texture() {
+    let raw = super::texture_tests::xr_planes(16, 6, MS_TEXELS, MS_TEXELS + 0x1000);
+    check_xr_planes_fetch(&raw, [64, 16]);
+}
+
+/// G2053 (card #3484), mark TR: the same of the linear form, with bytes
+/// between the rows of both planes.
+#[test]
+fn a_draw_fetches_both_linear_planes_of_a_texture() {
+    let (at, strides) = ([MS_TEXELS, MS_TEXELS + 0x1000], [96, 48]);
+    let raw = super::texture_tests::linear_xr_planes((16, 6), at, strides);
+    check_xr_planes_fetch(&raw, strides);
+}
+
+/// Fetches the 16 by 6 pixels of the texture `raw`, whose planes are at
+/// [`MS_TEXELS`] and 0x1000 behind it with the strides `strides`.
+fn check_xr_planes_fetch(raw: &[u8], strides: [u32; 2]) {
     let scene = ms_texture_scene(4, 0);
     let write = |va: u64, bytes: &[u8]| {
         scene
@@ -9875,11 +9991,12 @@ fn a_draw_fetches_the_colour_and_the_alpha_plane_of_a_texture() {
             colour.extend_from_slice(&word.to_le_bytes());
             alpha.push(a as u8);
         }
+        colour.resize(((y + 1) * strides[0]) as usize, 0xee);
+        alpha.resize(((y + 1) * strides[1]) as usize, 0xee);
     }
     write(MS_TEXELS, &colour);
     write(MS_TEXELS + 0x1000, &alpha);
-    let raw = super::texture_tests::xr_planes(16, 6, MS_TEXELS, MS_TEXELS + 0x1000);
-    write(PICK_SET, &raw);
+    write(PICK_SET, raw);
     let mut main = vec![0xf2, 0x09, 0x10, 0x04, 0xf2, 0x0d, 0x11, 0x04];
     main.extend(FETCH_2D);
     write(PICK_CODE, &vk_program_with("fetch", Some(&main)));
@@ -11870,7 +11987,7 @@ fn capture_scene(
     discard: [bool; 2],
     positionless: bool,
 ) -> Scene {
-    capture_scene_of(&triangle, first, second, discard, positionless, None)
+    capture_scene_of(&triangle, first, second, discard, positionless, None, false)
 }
 
 /// Where [`capture_scene_of`] keeps the indices of a first draw of a strip.
@@ -11882,7 +11999,9 @@ const STRIP_INDICES: u64 = USC_PAGE + 0x2e00;
 /// as the rasterization shader of Mesa's geometry shader is drawn
 /// (`poly_nir_lower_gs.c`), and its scissor is entry 1 of the job's
 /// scissor array, which is empty, as Mesa's Vulkan driver gives a draw in a
-/// render pass with no attachment (`hk_flush_vp_state`).
+/// render pass with no attachment (`hk_flush_vp_state`). G2055: with
+/// `by_vertex`, a draw that discards says so in the vertex state word alone
+/// and names no viewport.
 fn capture_scene_of(
     vertices: &[[f32; 2]],
     first: [f32; 4],
@@ -11890,6 +12009,7 @@ fn capture_scene_of(
     discard: [bool; 2],
     positionless: bool,
     strip: Option<(u64, &[u32])>,
+    by_vertex: bool,
 ) -> Scene {
     use super::vdm_tests::{Stream, header, pack};
     let scene = guest_scene(PBE0, "r8g8b8a8_unorm", "clear");
@@ -11912,6 +12032,10 @@ fn capture_scene_of(
     capture.extend(CAPTURE_STORE);
     if positionless {
         assert_eq!(&pos2[0x38..0x3a], &[0x88, 0x00]);
+        if by_vertex {
+            // `no_var`, the mark of a vertex shader with no outputs.
+            capture.extend([0x51, 0x00, 0x00, 0x80]);
+        }
         capture.extend(&pos2[0x38..]);
     } else {
         capture.extend(&pos2[0x12..]);
@@ -12009,13 +12133,14 @@ fn capture_scene_of(
                 None,
             ),
         );
+        let unnamed = discard[n] && by_vertex;
         let record = [
             header(&[
                 ("Fragment control", 1),
                 ("Fragment front face", 1),
                 ("Fragment back face", 1),
                 ("Depth bias/scissor", 1),
-                ("Viewport", 1),
+                ("Viewport", u64::from(!unnamed)),
                 ("Viewport count", 1),
                 ("Cull", 1),
                 ("Fragment shader", 1),
@@ -12033,10 +12158,16 @@ fn capture_scene_of(
                 "Depth bias/Scissor",
                 &[("Scissor", u64::from(n == 0 && strip.is_some()))],
             ),
-            pack("Viewport control", &[]),
+            if unnamed {
+                Vec::new()
+            } else {
+                pack("Viewport control", &[])
+            },
             // GZ33h: a draw that discards has the viewport of zeros that
             // Mesa's Vulkan driver programs for a pipeline with none.
-            if discard[n] {
+            if unnamed {
+                Vec::new()
+            } else if discard[n] {
                 pack("Viewport", &[])
             } else {
                 pack(
@@ -12056,7 +12187,7 @@ fn capture_scene_of(
                 &[
                     ("Front face CCW", 0),
                     ("Flat shading vertex", 3),
-                    ("Rasterizer discard", u64::from(discard[n])),
+                    ("Rasterizer discard", u64::from(discard[n] && !by_vertex)),
                 ],
             ),
             pack("Fragment Shader Word 0", &[("Uniform register count", 64)]),
@@ -12066,8 +12197,13 @@ fn capture_scene_of(
         ]
         .concat();
         write(records, &record);
-        s.vertex_shader(rel(vs), 5)
-            .ppp((records, record.len() as u64 / 4));
+        s.vertex_shader(rel(vs), 5);
+        if unnamed {
+            // The word before the 4 bytes of padding, bits 2, 4 and 5.
+            let at = s.words.len() - 8;
+            s.words[at] |= 0x34;
+        }
+        s.ppp((records, record.len() as u64 / 4));
         match strip {
             Some((primitive, indices)) if n == 0 => {
                 s.push(
@@ -12237,6 +12373,77 @@ fn a_draw_under_rasterizer_discard_runs_the_stores_of_its_vertex_shader() {
     );
 }
 
+/// G2055 (card #3484), mark TR: a draw whose vertex state word has bits 2, 4
+/// and 5, and that names no viewport, rasterizes nothing and runs the stores
+/// of its vertex shader, as one under the `Cull` word's flag. The second draw
+/// of the scene draws what the first captured. So it is with a shader that
+/// writes no output and ends with `no_var`.
+#[test]
+fn a_draw_that_discards_by_its_vertex_state_runs_the_stores_of_its_vertex_shader() {
+    const RED: [f32; 4] = [1.0, 0.0, 0.0, 1.0];
+    const GREEN: [f32; 4] = [0.0, 1.0, 0.0, 1.0];
+    let triangle = [[-0.8, -0.8], [0.6, -0.8], [-0.1, 0.8]];
+    for silent in [false, true] {
+        let discard = [true, false];
+        let scene = capture_scene_of(&triangle, RED, GREEN, discard, silent, None, true);
+        let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+        if open(&mut renderer).is_none() {
+            return;
+        }
+        let notes = run_job(&scene, &mut renderer);
+        assert!(notes.is_empty(), "{silent}: {notes:?}");
+        assert_eq!(renderer.timing().unwrap().draws, 2, "{silent}");
+        let captured: Vec<f32> = read(&scene, CAPTURED, 24)
+            .chunks(4)
+            .map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+            .collect();
+        assert_eq!(captured, triangle.concat(), "{silent}: the captured buffer");
+        let inside = pixel_at(&scene, WIDTH * 45 / 100, HEIGHT * 35 / 100);
+        assert!(near(inside, GREEN), "{silent}: {inside:?}");
+    }
+}
+
+/// G2062 (card #3484), mark TR: a pass with no background program whose draws
+/// rasterize nothing leaves each tile empty, so its end-of-tile program does
+/// not run: the descriptor of the target, here bytes of nothing, is not read,
+/// the target's memory stays, and the vertex shaders store. With a background
+/// program or with a draw that rasterizes, the descriptor is refused.
+#[test]
+fn a_pass_of_empty_tiles_does_not_read_its_target() {
+    const RED: [f32; 4] = [1.0, 0.0, 0.0, 1.0];
+    let triangle = [[-0.8, -0.8], [0.6, -0.8], [-0.1, 0.8]];
+    for (discard, background, refused) in [
+        ([true, true], false, false),
+        ([true, true], true, true),
+        ([true, false], false, true),
+    ] {
+        let scene = capture_scene_of(&triangle, RED, RED, discard, false, None, true);
+        write(&scene, PBE0, &[0xa0; target::PBE_SIZE as usize]);
+        if !background {
+            let params = fuzzing::RUN_FRAGMENT + layout::fragment::JOB_PARAMS1;
+            scene.kwrite32(params + layout::fragment::BG_USC, 0);
+        }
+        let before = read(&scene, LINEAR, 4096);
+        let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+        if open(&mut renderer).is_none() {
+            return;
+        }
+        let notes = run_job_to(&scene, &mut renderer, !refused);
+        if refused {
+            let named = notes.iter().any(|n| n.contains("dimension 0"));
+            assert!(named, "{discard:?}, {background}: {notes:?}");
+            continue;
+        }
+        assert!(notes.is_empty(), "{notes:?}");
+        let captured: Vec<f32> = read(&scene, CAPTURED, 24)
+            .chunks(4)
+            .map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+            .collect();
+        assert_eq!(captured, triangle.concat());
+        assert_eq!(read(&scene, LINEAR, 4096), before);
+    }
+}
+
 /// GZ33m (T8 of GZ33h): the transform feedback of a geometry shader that
 /// writes strips. Mesa's Vulkan driver draws the rasterization shader of
 /// such a shader as an indexed strip with the all-ones restart between
@@ -12283,6 +12490,7 @@ fn a_strip_draw_whose_every_scissor_is_empty_runs_the_stores_of_its_vertex_shade
             [false; 2],
             false,
             Some((primitive, indices)),
+            false,
         );
         let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
         if open(&mut renderer).is_none() {

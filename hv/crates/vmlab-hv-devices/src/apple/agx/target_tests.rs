@@ -1063,6 +1063,64 @@ fn the_render_targets_are_the_descriptors_the_end_of_tile_program_stores_into() 
     );
 }
 
+/// G2052 (card #3484), mark TR: the program stores render target 0, whose
+/// descriptor is zeros. The job has no target, and the tile says which slot
+/// is dropped. With one bit set the descriptor is refused as before.
+#[test]
+fn a_target_whose_descriptor_is_zeros_is_not_stored() {
+    use super::background;
+    use super::fuzzing::{self, SHADER_PAGE, Scene, UVA, VM_SLOT};
+    use super::queue::{Fragment, Job, pipe};
+    use super::uat::UserVm;
+    use vm_memory::{Bytes, GuestAddress};
+    let scene = Scene::new();
+    let write = |at: u64, bytes: &[u8]| {
+        scene
+            .memory
+            .write_slice(bytes, GuestAddress(fuzzing::user_phys(SHADER_PAGE + at)))
+            .unwrap();
+    };
+    write(0x800, &fuzzing::STORE_CODE);
+    write(0x1000, &[0u8; target::PBE_SIZE as usize]);
+    let mut words = target::encode_texture_word(0, 1, SHADER_PAGE + 0x1000).to_vec();
+    words.extend_from_slice(&[target::usc::SHADER, 0]);
+    words.extend_from_slice(&((SHADER_PAGE - UVA + 0x800) as u32).to_le_bytes());
+    words.extend_from_slice(&[target::usc::REGISTERS, 0x01, 0, 0]);
+    words.extend_from_slice(&[target::usc::NO_PRESHADER, 0]);
+    write(0x100, &words);
+    let fragment = Fragment {
+        width: 64,
+        height: 64,
+        usc_base: UVA,
+        eot_usc: (SHADER_PAGE - UVA + 0x100) as u32 | 4,
+        ..Fragment::default()
+    };
+    let job = Job {
+        pipe: pipe::FRAGMENT,
+        command: 0,
+        vm_slot: VM_SLOT,
+        stream: 0,
+        usc_base: 0,
+        attachments: vec![],
+        fragment: Some(fragment),
+        sampler_heap: 0,
+        sampler_count: 0,
+        layers: 1,
+    };
+    let mut users = UserVm::new(scene.memory.clone(), fuzzing::TTBS);
+    let mut targets = vulkan::targets(&job, &mut users).unwrap();
+    assert!(targets.is_empty());
+    let tile = background::tilebuffer(&mut users, VM_SLOT, &fragment, &mut targets).unwrap();
+    assert_eq!((tile.offsets.len(), &tile.dropped[..]), (0, &[0][..]));
+    let cache = &mut super::shader_cache::ShaderCache::default();
+    background::end_of_tile(&mut users, VM_SLOT, &fragment, &targets, &tile, cache).unwrap();
+    // One pixel at an address that is not 0.
+    write(0x1000 + 8, &[1]);
+    let mut users = UserVm::new(scene.memory.clone(), fuzzing::TTBS);
+    let why = vulkan::targets(&job, &mut users).unwrap_err();
+    assert!(why.contains("dimension 0"), "{why}");
+}
+
 /// A PBE of our own of a target of two planes (stop G162, card #2973), in
 /// the form of the window server's of 13.5: compressed, in the interchange
 /// layout, with the tiles of a row less 1 where the layers are and behind
@@ -1130,6 +1188,173 @@ fn a_target_of_two_planes_names_its_second_in_the_extended_word() {
         (164, 16, 5, "with 80 and 6 tiles in a row"),
         (185, 1, 1, "with bits set past its second plane"),
         (13, 3, 0, "not a renderable format"),
+    ] {
+        let mut odd = raw;
+        super::cmdbuf::set_bits(&mut odd, start, size, v);
+        let got = target::decode_pbe(0, &odd).unwrap_err();
+        assert!(got.contains(why), "{why}: {got}");
+    }
+}
+
+/// The PBE of [`planes_pbe`] in the linear form of 27.3.1 (G2053, card
+/// #3484), with the strides `strides`.
+pub(super) fn linear_planes_pbe(
+    (width, height): (u32, u32),
+    [colour, alpha]: [u64; 2],
+    strides: [u32; 2],
+) -> [u8; target::PBE_SIZE as usize] {
+    let mut raw = planes_pbe(width, height, colour, alpha);
+    let mut set = |start, size, v| super::cmdbuf::set_bits(&mut raw, start, size, v);
+    set(4, 2, 0);
+    set(59, 1, 0);
+    set(104, 21, u64::from(strides[0]) - 16);
+    set(164, 16, u64::from(strides[1]) / 16 - 1);
+    raw
+}
+
+/// The PBE of two planes of one size (G2057, card #3484) at `at`, linear with
+/// `rows` of bytes or in the interchange layout, with the conversion `ycbcr`.
+pub(super) fn full_planes_pbe(
+    (width, height): (u32, u32),
+    at: [u64; 2],
+    rows: [u32; 2],
+    linear: bool,
+    ycbcr: u64,
+) -> [u8; target::PBE_SIZE as usize] {
+    let layout = Layout::Linear { stride: rows[0] };
+    let channels = values::PLANES_444;
+    let order = [0, 1, 2, 3];
+    let mut raw = target::encode_pbe(channels, values::UNORM, order, width, height, at[0], layout);
+    let mut set = |start, size, v| super::cmdbuf::set_bits(&mut raw, start, size, v);
+    if !linear {
+        set(4, 2, 3);
+        set(59, 1, 1);
+        set(104, 21, 0);
+        set(108, 14, u64::from(rows[0]) / 32 - 1);
+    }
+    let unit = if linear { 16 } else { 32 };
+    set(127, 1, 1);
+    set(128, 36, at[1] >> 4);
+    set(164, 16, u64::from(rows[1]) / unit - 1);
+    set(180, 4, ycbcr);
+    set(185, 1, 1);
+    raw
+}
+
+/// G2057 (card #3484), mark TR: the target of two planes of one size in both
+/// layouts, and a view of each plane, which has the rows of the surface. A form
+/// that the guest was not seen to send is refused.
+#[test]
+fn a_target_of_two_planes_of_one_size_names_its_rows_and_its_conversion() {
+    use super::texture::YCbCr;
+    let at = [0x15_0000_0000, 0x15_0010_0000];
+    let size = (100, 20);
+    let of = |p: &Target| (p.format, p.address, linear_stride(p));
+    for (linear, rows, value, ycbcr) in [
+        (true, [112, 208], 0, YCbCr::Planes),
+        (false, [160, 288], 1, YCbCr::Full),
+    ] {
+        let raw = full_planes_pbe(size, at, rows, linear, value);
+        let t = target::decode_pbe(0, &raw).unwrap();
+        assert_eq!((t.format, t.view.ycbcr), (Format::Planes444, ycbcr));
+        assert_eq!((t.format.tile_bytes(), t.packed_size()), (4, 100 * 20 * 4));
+        let planes: Vec<_> = t.planes().iter().map(of).collect();
+        assert_eq!(
+            planes,
+            [
+                (Format::R8Unorm, at[0], rows[0]),
+                (Format::R8G8Unorm, at[1], rows[1])
+            ]
+        );
+        for (start, size, v, why) in [
+            (58, 1, 1, "not a plain 2D image"),
+            (100, 4, 1, "not a plain 2D image"),
+            (59, 1, u64::from(linear), "neither linear nor compressed"),
+            (180, 4, 3, "with the conversion 3"),
+            (184, 1, 1, "with bits set past their conversion"),
+            (164, 16, 2, "whose rows do not hold their pixels"),
+            (13, 3, 1, "not a renderable format"),
+        ] {
+            let mut odd = raw;
+            super::cmdbuf::set_bits(&mut odd, start, size, v);
+            let e = target::decode_pbe(0, &odd).unwrap_err();
+            assert!(e.contains(why), "{linear}, {why}: {e}");
+        }
+    }
+    // A view of each plane, 90 pixels wide, with the field of the surface.
+    for (channels, row, format) in [(0x01, 160, Format::R8Unorm), (0x0a, 288, Format::R8G8Unorm)] {
+        let mut raw = full_planes_pbe((90, 20), at, [row, 288], false, 0);
+        let mut set = |start, size, v| super::cmdbuf::set_bits(&mut raw, start, size, v);
+        set(6, 7, channels);
+        set(164, 28, 0);
+        let t = target::decode_pbe(0, &raw).unwrap();
+        assert_eq!(of(&t), (format, at[0], row));
+        assert_eq!(t.view, View::PLAIN);
+    }
+    let mut raw = full_planes_pbe((90, 20), at, [96, 288], true, 0);
+    super::cmdbuf::set_bits(&mut raw, 6, 7, 1);
+    let e = target::decode_pbe(0, &raw).unwrap_err();
+    assert!(e.contains("one plane of two"), "{e}");
+}
+
+/// G2057: the planes hold the luma and the chroma of BT.601, whose whole range
+/// comes back within one step, or the bytes of the colour as they are.
+#[test]
+fn the_planes_of_one_size_hold_the_luma_and_the_chroma_of_the_colour() {
+    let layout = Layout::GpuTiled;
+    let mut target = Target::plain(0, Format::Planes444, layout, 4, 1, 0);
+    let colours = [[0, 0, 0], [255, 255, 255], [255, 0, 0], [30, 120, 200]];
+    let packed: Vec<u8> = colours.iter().flat_map(|&[r, g, b]| [r, g, b, 7]).collect();
+    let mut back = vec![0; packed.len()];
+    let (first, second) = target.split(&packed);
+    assert_eq!(
+        (first, second[4..].to_vec()),
+        (vec![0, 255, 255, 30], vec![0, 0, 120, 200])
+    );
+    target.view.ycbcr = super::texture::YCbCr::Full;
+    let (first, second) = target.split(&packed);
+    assert_eq!(first, [0, 255, 76, 102]);
+    assert_eq!(second, [128, 128, 128, 128, 85, 255, 183, 76]);
+    target.join(&first, &second, &mut back);
+    for (got, want) in back.as_chunks::<4>().0.iter().zip(colours) {
+        assert_eq!(got[3], 255);
+        for (got, want) in got.iter().zip(want) {
+            assert!(got.abs_diff(want) <= 1, "{got} of {want}");
+        }
+    }
+}
+
+/// G2053 (card #3484), mark TR: the two planes of G162 in the linear layout,
+/// each with the stride that the descriptor names, and no form of it that the
+/// guest was not seen to send.
+#[test]
+fn a_linear_target_of_two_planes_names_both_strides() {
+    let at = [0x15_0000_0000, 0x15_0010_0000];
+    let raw = linear_planes_pbe((100, 20), at, [448, 128]);
+    let t = target::decode_pbe(0, &raw).unwrap();
+    assert_eq!(t.format, Format::Bgr10A8Planes);
+    let planes = t.planes();
+    let of = |p: &Target| (p.address, linear_stride(p));
+    assert_eq!(
+        planes.iter().map(of).collect::<Vec<_>>(),
+        [(at[0], 448), (at[1], 128)]
+    );
+    // The span has every row, and none behind the last.
+    assert!(planes[1].span() <= 128 * 20);
+    for (start, size, v, why) in [
+        (0, 4, 3, "that is not a plain 2D image"),
+        (59, 1, 1, "that is linear with other flags"),
+        (125, 1, 1, "that is linear with other flags"),
+        (127, 1, 0, "that is linear with other flags"),
+        (100, 4, 1, "with more than one level"),
+        (185, 1, 1, "with bits set past its second plane"),
+        (
+            104,
+            21,
+            384 - 16,
+            "with strides of 384 and 128 bytes for 100",
+        ),
+        (164, 16, 5, "with strides of 448 and 96 bytes for 100"),
     ] {
         let mut odd = raw;
         super::cmdbuf::set_bits(&mut odd, start, size, v);
@@ -1213,12 +1438,14 @@ fn the_packed_form_of_two_planes_comes_from_both_and_goes_back() {
         .collect();
     let alpha: Vec<u8> = (0..64).map(|n| n * 4).collect();
     let mut packed = vec![0; 64 * 8];
-    Target::join(&colour, &alpha, &mut packed);
+    let layout = Layout::GpuTiled;
+    let target = Target::plain(0, Format::Bgr10A8Planes, layout, 64, 1, 0);
+    target.join(&colour, &alpha, &mut packed);
     // Pixel 0: red below 0, green 0, blue 1, alpha 0.
     let half = |n: usize| u16::from_le_bytes([packed[2 * n], packed[2 * n + 1]]);
     assert_eq!([half(1), half(2), half(3)], [0, 0x3c00, 0]);
     assert!(half(0) & 0x8000 != 0);
-    assert_eq!(Target::split(&packed), (colour, alpha));
+    assert_eq!(target.split(&packed), (colour, alpha));
 }
 
 /// What a pass reads and writes of a target ends with its last pixel at sizes

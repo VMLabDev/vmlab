@@ -161,6 +161,91 @@ fn a_mask_hides_the_half_that_nothing_wrote() {
     assert_eq!(run(0b1110), (300, true));
 }
 
+/// G2058 (card #3484, a made-up program): a long fragment shader of 27.3.1
+/// writes its stack. The program given back keeps the writes, so it
+/// translates. G2066: such a shader also reads the value of its dispatch from
+/// the stack. The run knows it where it knew what was stored there. At another
+/// place, which nothing wrote, it does not, and the dispatch goes both ways.
+/// The offset is also in a register, r9 or r10: it is known in the first. In the
+/// second it is not, so a store there could be anywhere.
+#[test]
+fn a_dispatch_passes_the_writes_of_the_stack() {
+    // The fields of `vmlab_hv_agx`'s stack_tests: the offset in bytes, the
+    // component x as i32, the 32-bit register at half `reg`.
+    // An offset in a register is the register's half, with bit 24 clear.
+    #[derive(Clone, Copy)]
+    enum At {
+        Byte(u64),
+        Reg(u64),
+    }
+    let access = |op: u64, reg: u64, at: At| {
+        let at = match at {
+            At::Byte(at) => at << 20 | 1 << 24,
+            At::Reg(half) => half << 20,
+        };
+        let raw = op | 2 << 8 | reg << 10 | at | 1 << 26;
+        (raw | 0b11 << 46 | 1 << 49 | 1 << 52).to_le_bytes()
+    };
+    // stack_adjust 16 (in 32-bit words).
+    let adjust = 0xb5u64 | 1 << 16 | 0b101 << 24 | 1 << 32 | 1 << 37 | 1 << 47;
+    // ldimm32 of 32 bits into the register at `half`.
+    let ldimm = |half: u64, value: u64| {
+        encode(
+            6,
+            8,
+            &[
+                ("0:6 8", 0b1110_0010),
+                ("7:14 -4:-3", half << 2 | 2),
+                ("16:47", value),
+            ],
+        )
+    };
+    // r7 is 250 and r6 is 4. The stores put a register at a place, and the load
+    // is into r8. The dispatch is on the register at half `with`.
+    let run = |with: u64, stores: &[(u64, At)], from: At| {
+        let mut code = adjust.to_le_bytes().to_vec();
+        code.extend(ldimm(14, 250));
+        code.extend(ldimm(12, 4));
+        for (reg, at) in stores {
+            code.extend(access(0xb5, *reg, *at));
+        }
+        code.extend(access(0x35, 16, from));
+        cases(&mut code, reg32(with), 300, 1);
+        code.extend([0x88, 0x00]);
+        let program = Program {
+            preamble: None,
+            main: decode_run(&code, "main").unwrap(),
+        };
+        let (case, run) =
+            eot::dispatch(&program, &HashMap::new(), Loads::Kept, &mut nothing).unwrap();
+        let of = |op| case.main.iter().filter(|i| i.op == op).count();
+        assert_eq!((of(Op::StackAdjust), of(Op::StackLoad)), (1, 1));
+        assert_eq!(of(Op::StackStore), stores.len());
+        translate(&case, Stage::Fragment, &bindings()).unwrap();
+        (of(Op::StTile), run.unknown)
+    };
+    use At::{Byte, Reg};
+    let known = |stores: &[(u64, At)], from| {
+        assert_eq!(run(16, stores, from), (1, None));
+    };
+    assert_eq!(run(14, &[(14, Byte(4))], Byte(4)), (1, None));
+    known(&[(14, Byte(4))], Byte(4));
+    known(&[(14, Byte(4))], Reg(12));
+    known(&[(14, Reg(12))], Byte(4));
+    // Another place, one that no one knows, and a value that no one knows.
+    for (stores, from, cause) in [
+        (&[(14, Byte(4))][..], Byte(8), "from stack_load"),
+        (&[(14, Byte(4))], Reg(10), "from stack_load"),
+        (&[(14, Byte(4)), (14, Reg(10))], Byte(4), "from stack_store"),
+        (&[(10, Byte(4))], Byte(4), "from register half 10"),
+    ] {
+        let (tiles, why) = run(16, stores, from);
+        assert_eq!(tiles, 300);
+        let why = why.unwrap();
+        assert!(why.contains(cause), "{why}");
+    }
+}
+
 fn decoded() -> Program {
     Program {
         preamble: None,
@@ -339,6 +424,7 @@ fn job(code: &[u8], case: Option<u32>) -> (UserVm, Fragment, Vec<Target>, Tilebu
         offsets: vec![(0, 0)],
         samples: 1,
         layered: false,
+        dropped: Vec::new(),
     };
     (users, fragment, targets, tile)
 }
@@ -914,6 +1000,9 @@ fn a_raw_i16_clear_is_taken_for_a_target_of_half_floats_alone() {
         let bg = run(i16_, Format::of(channels, FLOAT, false, false)).unwrap();
         assert_eq!(bg.outputs, [0], "{channels:#x}");
     }
+    // G2060 (card #3484), mark TR: the tile of two planes of one size too.
+    let bg = run(i16_, Format::Planes444).unwrap();
+    assert_eq!(bg.outputs, [0]);
     for (isa_format, format) in [
         (i16_, Format::Rgba8Unorm),
         (i16_, Format::R32Float),
