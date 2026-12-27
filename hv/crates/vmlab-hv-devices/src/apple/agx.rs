@@ -1342,6 +1342,7 @@ impl Firmware {
         self.fault.store(state.fault_info, Ordering::SeqCst);
         self.clock_offset = state.last_timestamp.saturating_sub((self.clock)());
         self.state = state;
+        self.falls_asleep = None;
         self.control_waits = self.takes_messages_late();
         let hardware = self.hardware();
         hardware.users.clear();
