@@ -714,6 +714,7 @@ fn a_nearest_sampler_and_a_view_of_an_odd_size_are_bound_as_such() {
     let bound = |axes| Nearest {
         samplers: samplers.clone(),
         textures: vec![(0, axes)],
+        ..Nearest::default()
     };
     assert_eq!(of(s, flat), bound(1));
     let deep = texture(shape(64, 173, 13, false), Dimension::D3, 0x28, 0);
@@ -729,6 +730,16 @@ fn a_nearest_sampler_and_a_view_of_an_odd_size_are_bound_as_such() {
     assert_eq!(of(s, levels), bound(3));
     (levels.first_level, levels.last_level) = (7, 7);
     assert_eq!(of(s, levels), Nearest::default());
+    // Of texel coordinates the slot alone (G2390), and with the filter of the
+    // magnification, which is the one that the host's sampler has.
+    s.pixel_coordinates = true;
+    let pixel = Nearest {
+        pixel: vec![1],
+        ..Nearest::default()
+    };
+    assert_eq!(of(s, flat), pixel);
+    s.magnify = Filter::Linear;
+    assert_eq!(of(s, flat), Nearest::default());
 }
 
 /// G41 (card #2918, GPU YC12): a sampler of unnormalised coordinates with

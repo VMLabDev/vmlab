@@ -7221,6 +7221,9 @@ fn a_kernel_samples_two_kinds_of_view_through_one_slot() {
         for (linear, offset) in [
             (false, -3.5),
             (false, 5.5),
+            // On the border of two texels (G2390).
+            (false, -3.0),
+            (false, 5.0),
             (true, -3.5),
             (true, -2.75),
             (true, 5.25),
@@ -7257,7 +7260,7 @@ fn a_kernel_samples_two_kinds_of_view_through_one_slot() {
 /// G2274 (card #3580) on a device: a fragment shader samples a 2D view and an
 /// array or a 3D one through one sampler slot of coordinates in texels, over a
 /// target that is larger than the picture. The program is [`lod_main`]'s with
-/// another scale and the two samples for its one.
+/// another offset and scale, and the two samples for its one.
 #[test]
 fn a_fragment_shader_samples_two_kinds_of_view_through_one_slot() {
     use super::texture::{Dimension, Texture, encode_texture};
@@ -7265,15 +7268,23 @@ fn a_fragment_shader_samples_two_kinds_of_view_through_one_slot() {
     let (side, layers, _) = TWO_VIEWS;
     let picture = two_views_picture();
     for (dim, dimension) in [(3u8, Dimension::D2Array), (5, Dimension::D3)] {
-        for (linear, scale) in [(false, 1.0), (true, 1.0), (true, 0.5)] {
+        for (linear, scale, offset) in [
+            (false, 1.0, 0.5),
+            // On the border of two texels (G2390).
+            (false, 1.0, 1.0),
+            (true, 1.0, 0.5),
+            (true, 0.5, 0.5),
+        ] {
             for border in [false, true] {
                 let mut code = lod_main(2);
                 let smpf = code.len() - 10;
-                // The exponent of the two immediates 0.5.
-                let exponent = [(0.5, 2), (1.0, 3), (2.0, 4)];
-                let byte = exponent.iter().find(|(s, _)| *s == scale).unwrap().1;
-                code[smpf - 12 + 4] = byte;
-                code[smpf - 6 + 4] = byte;
+                // The exponent of the immediates 0.5: of the two `fadd`, then of
+                // the two `fmul`.
+                let exponent = |v: f32| if v == 1.0 { 3 } else { 2 };
+                for (back, v) in [(30, offset), (18, offset), (12, scale), (6, scale)] {
+                    assert_eq!(code[smpf - back + 4], 2);
+                    code[smpf - back + 4] = exponent(v);
+                }
                 // `ldimm r4, third`, then `smpf r6_r7, ts1, ss1, r2` and
                 // `smpf r4_r5, ts0, ss1, r2`, both `xy`.
                 let mut two = vec![0x62, 0x11];
@@ -7318,10 +7329,10 @@ fn a_fragment_shader_samples_two_kinds_of_view_through_one_slot() {
                 let (notes, _) = run_kicks(&scene, &mut renderer, None);
                 assert!(notes.is_empty(), "dim {dim}: {notes:?}");
                 let bytes = read(&scene, LINEAR, (STRIDE * HEIGHT) as usize);
-                let what = format!("dim {dim} scale {scale}");
+                let what = format!("dim {dim} scale {scale} offset {offset}");
                 for y in 0..HEIGHT {
                     for x in 0..WIDTH {
-                        let at = [(x as f32 + 0.5) * scale, (y as f32 + 0.5) * scale];
+                        let at = [x, y].map(|c| (c as f32 + offset) * scale);
                         let pixel = &bytes[(y * STRIDE + 4 * x) as usize..][..4];
                         check_two_views(pixel, at, linear, border, &what);
                     }

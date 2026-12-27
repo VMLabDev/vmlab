@@ -90,7 +90,8 @@
 //! centre of the M1's texel ([`Tx::at_texel_centre`]). Their view has one
 //! level, so they are at the explicit level 0. The others keep the filter of
 //! the host: a sampler or a texture the thread chooses, a cube, an offset, a
-//! comparison, a gather and the sparse form.
+//! comparison, a gather and the sparse form. A coordinate in texels that the
+//! module divides ([`Tx::divide`]) goes to the centre of its texel too (G2390).
 //!
 //! A texture whose number is in a register (G2031) is in `by_register.rs`.
 //!
@@ -333,8 +334,11 @@ impl Tx<'_> {
     }
 
     /// `coord` in texels of the base level of `image`, over the size of that
-    /// level: what a sampler of normalised coordinates takes (G523).
-    fn divide(&mut self, image: Id, s: Shape, coord: &mut [Id]) {
+    /// level: what a sampler of normalised coordinates takes (G523). With
+    /// `centre` each is first moved to the centre of its texel (G2390): the
+    /// quotient is rounded, and one of a border of two texels can fall into the
+    /// texel before it.
+    fn divide(&mut self, image: Id, s: Shape, centre: bool, coord: &mut [Id]) {
         self.m.capability(num::CAP_IMAGE_QUERY);
         let zero = self.m.constant_u32(0);
         let t = vector(u32_type(), s.comps + u16::from(s.arrayed));
@@ -344,6 +348,11 @@ impl Tx<'_> {
                 .m
                 .emit(op::COMPOSITE_EXTRACT, &u32_type(), &[size, i as u32]);
             let n = self.m.emit(op::CONVERT_U_TO_F, &Type::Float, &[n]);
+            if centre {
+                let texel = self.ext(num::GLSL_FLOOR, &[*c]);
+                let half = self.m.constant_f32(0.5);
+                *c = self.exact(op::F_ADD, &[texel, half]);
+            }
             *c = self.m.emit(op::F_DIV, &Type::Float, &[*c, n]);
         }
     }
@@ -1156,7 +1165,11 @@ impl Tx<'_> {
                 if sparse {
                     return Err("the sparse form of a sample at divided coordinates".into());
                 }
-                self.divide(image, s, &mut parts);
+                // The host filters no integer texture. A gather takes the texels
+                // around the place, so it keeps the place.
+                let slot = sampler.value as u32;
+                let nearest = class != Class::Float || self.bindings.nearest.pixel.contains(&slot);
+                self.divide(image, s, nearest && gather == 0, &mut parts);
             }
             if let Some(axes) = &nearest {
                 self.at_texel_centre(image, s, axes, &mut parts);

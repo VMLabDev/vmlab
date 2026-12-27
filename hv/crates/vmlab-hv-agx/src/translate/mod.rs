@@ -230,6 +230,11 @@ pub struct Nearest {
     /// whose size is not a power of two: the product with one that is has
     /// nothing to round.
     pub textures: Vec<(u32, u8)>,
+    /// The sampler state slots of nearest filters that take coordinates in
+    /// texels ([`Bindings::pixel_samplers`]). Where the module divides them,
+    /// the quotient of a coordinate on the border of two texels can be below
+    /// it, so the module takes the centre of the texel (G2390, card #3580).
+    pub pixel: Vec<u32>,
 }
 
 /// What a sampler does with a coordinate past the edge, before the M1

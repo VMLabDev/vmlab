@@ -2757,6 +2757,16 @@ pub fn nearest(
     program: &Prepared,
 ) -> translate::Nearest {
     use texture::{Filter, Wrap};
+    // The host's sampler of texel coordinates has the filter of `magnify`.
+    let pixel: Vec<_> = samplers
+        .iter()
+        .filter(|(_, s)| s.pixel_coordinates && s.magnify == Filter::Nearest)
+        .map(|(ss, _)| *ss)
+        .collect();
+    let none = translate::Nearest {
+        pixel: pixel.clone(),
+        ..translate::Nearest::default()
+    };
     let samplers: Vec<_> = samplers
         .iter()
         .filter(|(_, s)| {
@@ -2773,7 +2783,7 @@ pub fn nearest(
         })
         .collect();
     if samplers.is_empty() {
-        return translate::Nearest::default();
+        return none;
     }
     let used = program.texture_slots();
     let any = program.texture_in_register();
@@ -2789,9 +2799,13 @@ pub fn nearest(
         .collect();
     textures.sort_unstable();
     if textures.is_empty() {
-        return translate::Nearest::default();
+        return none;
     }
-    translate::Nearest { samplers, textures }
+    translate::Nearest {
+        samplers,
+        textures,
+        pixel,
+    }
 }
 
 /// The samplers of a background program of interface `i` (G41, card
@@ -3919,7 +3933,10 @@ pub fn sampled(
     // each of the two samplers of one slot has its own (G2274).
     // The sampler of state slot `ss`: from a state store, or from the word
     // that names the slot.
-    let one = |users: &mut UserVm, ss: u32, of_uses: Option<Class>| -> Result<HostSampler, String> {
+    let one = |users: &mut UserVm,
+               ss: u32,
+               of_uses: Option<Class>|
+     -> Result<HostSampler, String> {
         let from_memory = found.samplers.get(&ss).copied();
         let at = match from_memory {
             Some(_) => 0,
