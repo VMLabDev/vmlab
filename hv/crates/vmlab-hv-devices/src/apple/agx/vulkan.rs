@@ -697,6 +697,12 @@ impl VulkanRenderer {
         ))
     }
 
+    /// Whether the open device converts halves itself (G2271), for a test.
+    #[cfg(test)]
+    pub(super) fn converts_halves(&self) -> bool {
+        self.shaders.native_halves
+    }
+
     /// One of the fixed programs, for a test.
     pub fn with_program(mut self, program: Program) -> Self {
         self.program = program;
@@ -1005,6 +1011,7 @@ impl VulkanRenderer {
                         "apple/agx: the first submission took {} us, at the open",
                         gpu.first_submission_ns / 1000
                     );
+                    self.shaders.native_halves = gpu.features.native_halves;
                     self.gpu = Some(gpu);
                 }
                 Err(why) => {
@@ -1269,8 +1276,12 @@ impl VulkanRenderer {
                 (w.min(target.width), h.min(target.height))
             });
         let started = std::time::Instant::now();
-        // GZ6: the guest's programs, translated, before the device opens:
-        // a program the translation refuses fails the job by name (GD8).
+        // G2271: what the device converts itself is in the translation. A
+        // device that does not open stops no translation: a program that it
+        // refuses still fails the job by name (GD8), and `open` said why.
+        let _ = self.open();
+        // GZ6: the guest's programs, translated: a program the translation
+        // refuses fails the job by name (GD8).
         let bg = match program {
             Program::Guest if empty => None,
             Program::Guest => {
@@ -3300,6 +3311,11 @@ struct Features {
     /// to the host without the mode, or is refused where its result
     /// depends on the mode (GZ32d, `spirv::without_float_preserve`).
     float_preserve: bool,
+    /// `shaderFloat16` with `shaderDenormPreserveFloat16`,
+    /// `shaderRoundingModeRTEFloat16` and
+    /// `shaderSignedZeroInfNanPreserveFloat16`: the host converts halves as a
+    /// module asks (G2271, `translate::Bindings::native_halves`).
+    native_halves: bool,
     /// How the host bounds an image access outside its image (GZ31v, S5,
     /// [`robust_images`]).
     robust_images: RobustImages,
@@ -5136,6 +5152,16 @@ impl Gpu {
                 },
                 fused_fma,
                 float_preserve,
+                // A mode of 16 bits beside none of 32 bits needs the
+                // independence of the two.
+                native_halves: float_preserve
+                    && v12.denorm_behavior_independence
+                        != vk::ShaderFloatControlsIndependence::NONE
+                    && v12.rounding_mode_independence != vk::ShaderFloatControlsIndependence::NONE
+                    && f12.shader_float16 != 0
+                    && v12.shader_denorm_preserve_float16 != 0
+                    && v12.shader_rounding_mode_rte_float16 != 0
+                    && v12.shader_signed_zero_inf_nan_preserve_float16 != 0,
                 robust_images: robust_images(robustness2, access2, f13.robust_image_access != 0),
             };
             let mut extensions = Vec::new();
@@ -5188,7 +5214,8 @@ impl Gpu {
                 .shader_buffer_int64_atomics(features.computed)
                 .shader_sampled_image_array_non_uniform_indexing(features.computed)
                 .shader_output_layer(features.output_layer)
-                .shader_output_viewport_index(features.output_layer);
+                .shader_output_viewport_index(features.output_layer)
+                .shader_float16(features.native_halves);
             let mut e13 = vk::PhysicalDeviceVulkan13Features::default()
                 .dynamic_rendering(true)
                 .robust_image_access(features.robust_images != RobustImages::None);

@@ -421,6 +421,12 @@ pub struct Bindings {
     /// level of detail is that of the coordinate's derivatives, and a
     /// cube's face coordinate gives a negative one.
     pub null_textures: Vec<u32>,
+    /// The host converts between a half and a 32-bit float exactly as the
+    /// module asks (G2271, card #3571): it has 16-bit floats and the modes
+    /// `DenormPreserve` and `RoundingModeRTE` for them. The module then has one
+    /// conversion where it else has 20 to 50 integer operations, by which a
+    /// host's compiler takes seconds for a long program.
+    pub native_halves: bool,
     /// G2031 (card #3522): the textures that the state slots of a draw hold,
     /// for a program with a sample whose texture number is in a register
     /// ([`in_register`]). Empty refuses such a sample by name.
@@ -2411,6 +2417,17 @@ impl<'a> Tx<'a> {
         self.m.capability(num::CAP_SIGNED_ZERO_INF_NAN_PRESERVE);
         self.m.extension("SPV_KHR_float_controls");
         modes.push(vec![num::MODE_SIGNED_ZERO_INF_NAN_PRESERVE, 32]);
+        if self.bindings.native_halves {
+            for (cap, mode) in [
+                (num::CAP_DENORM_PRESERVE, num::MODE_DENORM_PRESERVE),
+                (num::CAP_ROUNDING_MODE_RTE, num::MODE_ROUNDING_MODE_RTE),
+            ] {
+                self.m.capability(cap);
+                modes.push(vec![mode, 16]);
+            }
+            self.m.capability(num::CAP_FLOAT16);
+            modes.push(vec![num::MODE_SIGNED_ZERO_INF_NAN_PRESERVE, 16]);
+        }
         Translation {
             stage: self.stage,
             spirv: self.m.finish(model, &self.interface, &modes),

@@ -6,6 +6,8 @@
 
 use vm_memory::{Bytes, GuestAddress};
 
+use vmlab_hv_agx::exec::{f16_to_f32, f32_to_f16};
+
 use super::fuzzing;
 use super::register_texture_tests::{
     NUMBER, SAMPLE, SIDE, STORE, check, coordinates, drawn, ldimm, number, sampled, scaled,
@@ -159,6 +161,53 @@ fn program(functions: &[Vec<u8>], main: &[u8]) -> (Vec<u8>, usize) {
     (code, at)
 }
 
+/// A function that converts each of `values` between a half and a float, and
+/// gives [`OWN`] in `r4` to `r7` when every result has the bits it should. A
+/// value counts from `r13`, which has the number `n` of the pixel, so no
+/// compiler does the conversion.
+fn converts(n: u32, widens: bool, values: &[u32]) -> Vec<u8> {
+    let mut code: Vec<u8> = (4..8).flat_map(|r| ldimm(r, 0)).collect();
+    // The number of the pixel from `r2` and `r3`, in `r13`.
+    let mut of_pixel = NUMBER[8..].to_vec();
+    of_pixel[9] = 4 * 13;
+    code.extend(ldimm(13, 0));
+    code.extend(of_pixel);
+    code.extend(ldimm(8, 1));
+    for v in values {
+        let (convert, want) = if widens {
+            // `fadd r11, r10l, -0.0`.
+            let want = f16_to_f32(*v as u16).to_bits();
+            ([0x2a, 0xad, 0x54, 0, 0, 2], want)
+        } else {
+            // `fadd r11l, r10, -0.0`.
+            let want = u32::from(f32_to_f16(f32::from_bits(*v)));
+            ([0xaa, 0xac, 0x54, 2, 0, 2], want)
+        };
+        // `r12` is 0 for the right bits: a selection by each half of it.
+        let mut high = if_zero(12);
+        high[2] += 1;
+        code.extend(
+            [
+                ldimm(9, v.wrapping_sub(n)),
+                scaled(10, 13),
+                ldimm(11, 0),
+                convert.to_vec(),
+                ldimm(9, want.wrapping_neg()),
+                scaled(12, 11),
+                if_zero(12),
+                high,
+            ]
+            .concat(),
+        );
+    }
+    for (v, r) in OWN.iter().zip(4..) {
+        code.extend(ldimm(r, (f32::from(*v) / 255.0).to_bits()));
+    }
+    code.extend(POP1.repeat(2 * values.len()));
+    code.extend(RET);
+    code
+}
+
 /// The pixel of the function `n`, or `None` where it writes nothing.
 fn pixel(n: usize, x: u32, y: u32) -> Option<[u8; 4]> {
     match n {
@@ -210,6 +259,55 @@ fn each_pixel_of_a_quad_calls_its_own_function() {
         let n = [3, 1, 2, 0][number(x, y)];
         pixel(n, x, y).unwrap_or(clear)
     });
+}
+
+/// G2271: a shader that calls through a register has the host's own conversion
+/// between a half and a float, and its results are those of the written-out one
+/// at every edge: the subnormal halves, the ties, the largest half and the
+/// infinity.
+#[test]
+fn the_functions_of_a_shader_convert_halves_exactly() {
+    let floats = [
+        0,
+        0x3300_0000,
+        0x3300_0001,
+        0x3380_0000,
+        0x33c0_0000,
+        0x387f_c000,
+        0x387f_e000,
+        0x3f80_1000,
+        0x3f80_3000,
+        0x477f_e000,
+        0x477f_efff,
+        0x477f_f000,
+        0x7f80_0000,
+    ];
+    let halves = [
+        0, 1, 2, 3, 0x200, 0x3ff, 0x400, 0x401, 0x3c00, 0x3c01, 0x7bfe, 0x7bff, 0x7c00,
+    ];
+    let functions = [
+        converts(0, false, &floats),
+        converts(1, false, &floats.map(|v| v | 0x8000_0000)),
+        converts(2, true, &halves),
+        converts(3, true, &halves.map(|v| v | 0x8000)),
+    ];
+    let mut code = Vec::new();
+    for f in &functions {
+        code.extend(f);
+        code.resize(code.len().next_multiple_of(0x400), 0);
+    }
+    let at = code.len();
+    assert_eq!(at, 4 * 0x400);
+    code.extend(main(BASE, 0x400));
+    let scene = scene_of(&code, at, 4);
+    let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+    if open(&mut renderer).is_none() {
+        return;
+    }
+    println!("the host's own conversion: {}", renderer.converts_halves());
+    let notes = run_job_to(&scene, &mut renderer, true);
+    assert!(notes.is_empty(), "{notes:?}");
+    check(&scene, |_, _| OWN);
 }
 
 /// What a guest can put into the register is refused by name, and the job

@@ -3287,6 +3287,9 @@ fn build(
     bindings.nearest = nearest(&samplers, &found, &program);
     // #1889: a draw's shader counts the steps of its loops.
     bindings.count_steps = true;
+    // G2271: the programs that call through a register are long, and the guest
+    // waits while the host builds them.
+    bindings.native_halves = calls.is_some() && cache.native_halves;
     bindings.mark_writes = true;
     // GZ26b3: the spilled render targets a fragment program writes as
     // images, by address.

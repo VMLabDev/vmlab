@@ -138,6 +138,9 @@ pub struct ShaderCache {
     programs: Kept<Decoded>,
     translations: Kept<Translated<Shared>>,
     stores: Kept<Translated<StoreMade>>,
+    /// The host's device converts halves itself
+    /// ([`Bindings::native_halves`]): false until the device is open.
+    pub native_halves: bool,
     counts: Counts,
 }
 

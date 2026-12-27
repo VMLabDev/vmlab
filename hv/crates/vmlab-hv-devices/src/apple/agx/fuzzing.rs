@@ -765,6 +765,7 @@ pub fn shaders(data: &[u8]) -> bool {
                 imageblock: None,
                 point_coord: Default::default(),
                 null_textures: Vec::new(),
+                native_halves: data.get(1).is_some_and(|b| b & 16 != 0),
                 bound_textures: [0, 3]
                     .map(|slot| vmlab_hv_agx::translate::BoundTexture {
                         slot,
