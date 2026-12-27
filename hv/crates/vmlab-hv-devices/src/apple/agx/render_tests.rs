@@ -13078,8 +13078,8 @@ fn blend_over_a_rectangle(stores: bool) -> Scene {
 
 /// Card #3574 on a device: a draw whose fragment shader reads the tile and also
 /// stores by address reads what the draw before it wrote, for its first
-/// primitive too. It gives the picture of the same draw without its store,
-/// whole and in parts.
+/// primitive too. It gives the picture of the same draw without its store, in
+/// one part and in many.
 #[test]
 fn the_first_primitive_of_a_storing_draw_reads_the_tile_of_the_draw_before() {
     let run = |stores: bool, pixels: Option<u64>| {
@@ -13098,7 +13098,9 @@ fn the_first_primitive_of_a_storing_draw_reads_the_tile_of_the_draw_before() {
         return;
     };
     let mut wrong = Vec::new();
-    for pixels in [None, Some(64), Some(700), Some(1700)] {
+    // In the parts that the renderer sizes, in one part, and in smaller ones.
+    let all = u64::from(WIDTH * HEIGHT);
+    for pixels in [None, Some(all), Some(64), Some(700), Some(1700)] {
         let got = run(true, pixels).unwrap();
         let differ = want.iter().zip(&got).filter(|(a, b)| a != b).count();
         eprintln!("#3574: parts of {pixels:?} pixels: {differ} bytes differ");
