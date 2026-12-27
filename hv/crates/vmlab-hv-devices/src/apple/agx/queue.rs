@@ -69,6 +69,12 @@
 //!   with its slot and value. Its queue waits until the driver's
 //!   `RecoverChannel` names it ([`Engine::recover_channel`]): then the job
 //!   retires with the value the driver gives, and the queue moves on.
+//! - **27.3.1** (card #3581, stop G2273, mark TR) has the same conversation
+//!   for a refused and for a slow compute job. Its request for a halt is one
+//!   number later, it finds the halt in other words of the firmware status
+//!   ([`super::initdata::HaltWords`]), and it answers a `ChannelError` of its
+//!   own number with a `RecoverChannel` of its own. How its firmware tells a
+//!   `Fault` or a `Timeout` is not known, so both give `ChannelError`.
 //! - `DestroyContext` drops the translations, and the queues, the vertex
 //!   streams and the passed barriers of the context it names
 //!   ([`Engine::destroy_context`]).
@@ -2013,7 +2019,8 @@ impl Engine<'_> {
     /// driver's `resume`, or at its next kick of a pipe or of the firmware
     /// ([`Engine::wake`]): Apple's driver of 13.5 asks for a halt 5 s
     /// after its last work, clears neither flag, and kicks the next job
-    /// (run h7, mark TR). No job is in the air here (card #3220).
+    /// (run h7, mark TR). The driver of 27.3.1 does not go on before the count
+    /// has moved (card #3581, TR). No job is in the air here (card #3220).
     pub fn halt_on_request(&mut self, state: &mut QueueState) {
         if state.halt.is_some() {
             self.said

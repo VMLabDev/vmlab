@@ -44,8 +44,8 @@
 //! `RecoverChannel`. The channel is read on its doorbell and once when the
 //! init message comes, for what the driver put there before (YC4). `GrowTVBAck` is taken with no effect (GX3), and so is
 //! the message that Apple's driver sends after `Initialize` (YC4). Of the
-//! messages of 27.3.1 the model knows `Initialize` and `DestroyContext` (card
-//! #3526). Each other one is taken with no effect and named once in the log.
+//! messages of 27.3.1 the model knows `Initialize`, `DestroyContext` (card
+//! #3526) and `RecoverChannel` (card #3581). Each other one is taken with no effect and named once in the log.
 //!
 //! Card GZ4 adds GP-a step 7, the error conversation (`agx/queue.rs`): the
 //! fault information register of `sgx` ([`FaultRegister`], shared by the
