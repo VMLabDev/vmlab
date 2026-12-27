@@ -425,6 +425,9 @@ pub struct Firmware {
     clock_offset: u64,
     /// The word to the job in the air that it is to end (card #3220).
     stop: Stop,
+    /// The number of the driver's halt request that the end of the job in the
+    /// air answers (stop G2402, card #3602). `Some` only while a job is there.
+    halting: Option<u64>,
     /// What was logged once already.
     logged: BTreeSet<String>,
     id: String,
@@ -490,6 +493,7 @@ impl Firmware {
             fault: FaultRegister::default(),
             clock_offset: 0,
             stop: Stop::default(),
+            halting: None,
             logged: BTreeSet::new(),
             id: id.into(),
             call_clock: host_clock(),
@@ -571,7 +575,37 @@ impl Firmware {
         ring
     }
 
-    /// The firmware halts at the driver's word (card #3220). The driver waits
+    /// The driver of 27.3.1 asks for a halt with the number `number`. The
+    /// request of a job in the air is answered at the end of that job
+    /// ([`Self::land`]), and the vCPU goes on: a render can take seconds, and
+    /// the guest panics when a CPU stands for half a second with one of its
+    /// locks, or before the lock of this model that another vCPU has (stop
+    /// G2402, card #3602). A compute job gets [`HALT_GRACE`] to end by itself,
+    /// is then told to stop, and mostly ends in the same time again. The jobs
+    /// behind it wait for the answer alone. `true` as [`Self::settle`].
+    fn request_halt(&mut self, number: u64) -> bool {
+        let Some(flight) = &self.flight else {
+            return self.with_engine(|engine, state, _| {
+                engine.halt_on_request(&mut state.queues, number, false)
+            });
+        };
+        let computes = flight.pipe() == queue::pipe::COMPUTE;
+        self.halting = Some(number);
+        let mut ring = false;
+        for stop in [false, true] {
+            if !computes || self.flight.is_none() {
+                break;
+            }
+            self.stop.store(stop, Ordering::SeqCst);
+            let thread = self.thread.as_ref().expect("a job in the air");
+            if let Some(landed) = thread.wait_for(HALT_GRACE) {
+                ring |= self.land(landed);
+            }
+        }
+        ring
+    }
+
+    /// The firmware of 13.5 halts at the driver's word (card #3220). The driver waits
     /// a short time for the halt, so a compute job in the air gets
     /// [`HALT_GRACE`] to end by itself and is then stopped before its next
     /// submission. No other starts. `true` as [`Self::settle`].
@@ -641,7 +675,28 @@ impl Firmware {
             log::warn!("{}: {line}, {}", self.id, landed.spent);
             self.long_call = Some(line);
         }
-        self.with_engine(|engine, state, _| engine.land(&mut state.queues, landed))
+        // The stop was for this job.
+        self.stop.store(false, Ordering::SeqCst);
+        let held = self.held;
+        self.held |= self.halting.is_some();
+        let mut ring = self.with_engine(|engine, state, _| engine.land(&mut state.queues, landed));
+        self.held = held;
+        match &self.flight {
+            // A second start operation of the same command.
+            Some(flight) if self.halting.is_some() => {
+                let computes = flight.pipe() == queue::pipe::COMPUTE;
+                self.stop.store(computes, Ordering::SeqCst);
+            }
+            Some(_) => {}
+            None => {
+                if let Some(number) = self.halting.take() {
+                    ring |= self.with_engine(|engine, state, _| {
+                        engine.halt_on_request(&mut state.queues, number, true)
+                    });
+                }
+            }
+        }
+        ring
     }
 
     /// Another clock for the timestamps, for a test.
@@ -965,13 +1020,17 @@ impl Firmware {
                 self.once("a halt before the init message".into());
             }
             (EP_DOORBELL, kind) if Some(kind) == table.halt => {
-                // The driver finds the halt after its write.
-                let flew = self.flight.is_some();
-                ring |= self.stop_job();
                 let number = msg & 0xffff_ffff_ffff;
-                ring |= self.with_engine(|engine, state, _| {
-                    engine.halt_on_request(&mut state.queues, number, flew)
-                })
+                if table.halt_words.stage.is_some() {
+                    ring |= self.request_halt(number);
+                } else {
+                    // The driver finds the halt after its write.
+                    let flew = self.flight.is_some();
+                    ring |= self.stop_job();
+                    ring |= self.with_engine(|engine, state, _| {
+                        engine.halt_on_request(&mut state.queues, number, flew)
+                    })
+                }
             }
             _ => self.once(format!(
                 "a message {msg:#x} on endpoint {ep:#x}, which the driver does not send"

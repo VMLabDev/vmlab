@@ -453,6 +453,62 @@ fn a_slow_job_of_27_3_1_is_stopped_and_the_next_one_runs() {
     assert_eq!(ran(), [pipe::COMPUTE, pipe::FRAGMENT]);
 }
 
+/// G2402 (card #3602): the vCPU that asks for a halt goes on while a render
+/// runs, and another vCPU still gets at the mailbox. The end of that render
+/// answers the request, and not the end of the jobs behind it, of which the
+/// guest makes new ones all the time.
+#[test]
+fn a_halt_request_of_27_3_1_does_not_hold_a_vcpu_for_the_length_of_a_render() {
+    use std::sync::mpsc::channel;
+    use std::time::Duration;
+    const LONG: Duration = Duration::from_secs(10);
+    struct Gated(
+        std::sync::mpsc::Sender<u32>,
+        std::sync::mpsc::Receiver<()>,
+    );
+    impl Renderer for Gated {
+        fn run(&mut self, job: &Job, _: &mut UserVm) -> Result<(), RenderError> {
+            self.0.send(job.pipe).unwrap();
+            self.1.recv().unwrap();
+            Ok(())
+        }
+    }
+    let (mut asc, scene, _) = gpu_with_render();
+    let (enter, entered) = channel();
+    let (release, released) = channel();
+    let gpu = asc.agx_function().unwrap();
+    gpu.hardware().renderer = Box::new(Gated(enter, released));
+    let gpu = Arc::new(parking_lot::Mutex::new(asc));
+    Asc::render_on_a_thread(&gpu).unwrap();
+    kick_both(&mut gpu.lock(), &scene);
+    assert_eq!(entered.recv_timeout(LONG), Ok(pipe::VERTEX));
+
+    let (over, vcpu) = channel();
+    for message in [0x86 << MSG_SHIFT | 6, PIPE_DOORBELL] {
+        let (gpu, over) = (gpu.clone(), over.clone());
+        std::thread::spawn(move || {
+            send(&mut gpu.lock(), EP_DOORBELL, message);
+            over.send(()).unwrap();
+        });
+    }
+    let went_on = [(); 2].map(|()| vcpu.recv_timeout(LONG / 5).is_ok());
+    let before = halts(&scene);
+    release.send(()).unwrap();
+    // The job behind it runs: the answer is there already.
+    let next = entered.recv_timeout(LONG);
+    let after = halts(&scene);
+    release.send(()).unwrap();
+    assert_eq!(went_on, [true, true], "a vCPU waits for the render");
+    assert_eq!(before, (0, 0, 0), "the render still runs");
+    assert_eq!(next, Ok(pipe::FRAGMENT));
+    assert_eq!(after, (7, 0, 0));
+    let started = std::time::Instant::now();
+    while scene.kread32(stamps(fuzzing::FRAG_SLOT).0) != fuzzing::FRAG_VALUE {
+        assert!(started.elapsed() < LONG, "the second render ends");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
 /// Card #3581: a halt request with no job in the air stops the firmware in two
 /// stages. The driver restarts a queue in the stop by itself: it completes its
 /// jobs, empties its ring and sends no `RecoverChannel`.
