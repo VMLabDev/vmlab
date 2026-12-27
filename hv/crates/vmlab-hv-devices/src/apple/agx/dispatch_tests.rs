@@ -161,6 +161,56 @@ fn a_mask_hides_the_half_that_nothing_wrote() {
     assert_eq!(run(0b1110), (300, true));
 }
 
+/// G2058 (card #3484, a made-up program): a long fragment shader of 27.3.1
+/// writes its stack. The run passes the writes and the program given back
+/// keeps them, so it translates. A value read from the stack is one the run
+/// does not know: a dispatch on it goes both ways, and one on the register
+/// that was stored knows its case.
+#[test]
+fn a_dispatch_passes_the_writes_of_the_stack() {
+    // The fields of `vmlab_hv_agx`'s stack_tests: the offset 4 bytes, the
+    // component x as i32, the 32-bit register at half `reg`.
+    let access = |op: u64, reg: u64| {
+        let raw = op | 2 << 8 | reg << 10 | 4 << 20 | 0b101 << 24;
+        (raw | 0b11 << 46 | 1 << 49 | 1 << 52).to_le_bytes()
+    };
+    // stack_adjust 16 (in 32-bit words).
+    let adjust = 0xb5u64 | 1 << 16 | 0b101 << 24 | 1 << 32 | 1 << 37 | 1 << 47;
+    let run = |with: u64| {
+        let mut code = adjust.to_le_bytes().to_vec();
+        // ldimm32 r7, 250: half 14, 32 bits. It goes over the stack to r8.
+        code.extend(encode(
+            6,
+            8,
+            &[
+                ("0:6 8", 0b1110_0010),
+                ("7:14 -4:-3", 14 << 2 | 2),
+                ("16:47", 250),
+            ],
+        ));
+        code.extend(access(0xb5, 14));
+        code.extend(access(0x35, 16));
+        cases(&mut code, reg32(with), 300, 1);
+        code.extend([0x88, 0x00]);
+        let program = Program {
+            preamble: None,
+            main: decode_run(&code, "main").unwrap(),
+        };
+        let (case, run) =
+            eot::dispatch(&program, &HashMap::new(), Loads::Kept, &mut nothing).unwrap();
+        let ops: Vec<Op> = case.main[..4].iter().map(|i| i.op).collect();
+        assert_eq!(
+            ops,
+            [Op::StackAdjust, Op::Ldimm32, Op::StackStore, Op::StackLoad]
+        );
+        translate(&case, Stage::Fragment, &bindings()).unwrap();
+        let stores = case.main.iter().filter(|i| i.op == Op::StTile).count();
+        (stores, run.unknown.is_some())
+    };
+    assert_eq!(run(14), (1, false));
+    assert_eq!(run(16), (300, true));
+}
+
 fn decoded() -> Program {
     Program {
         preamble: None,

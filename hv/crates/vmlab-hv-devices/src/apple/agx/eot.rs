@@ -186,7 +186,8 @@ pub struct Dispatch {
 ///   is unrolled). A `jmp_any` where the run cannot tell whether a thread
 ///   is active is refused by name, as is every write the run refuses
 ///   ([`refused`]) but the tile's, the sample mask's and the depth's, which
-///   no instruction of the program reads back;
+///   no instruction of the program reads back, and the stack's, which a
+///   `stack_load` gives back as a value the run does not know;
 /// - the `stop` that ends it.
 ///
 /// With [`Loads::Values`], a `load` whose values the run knew on that pass
@@ -615,6 +616,9 @@ impl Machine<'_, '_> {
             .collect();
         match ins.op {
             Op::StTile | Op::ZsEmit | Op::SampleMask => {}
+            // The thread's own stack: a `stack_load` is a value the run
+            // does not know, so what a store held is never needed.
+            Op::StackAdjust | Op::StackStore => {}
             Op::Imgwblk => self.out.reached += 1,
             _ => {
                 if let Err(why) = self.instr(ins, preamble) {
@@ -1470,9 +1474,14 @@ fn exec_after(ins: &Instr, v: u32, c: &mut dyn FnMut() -> Step<Option<bool>>) ->
 /// sample mask and the depth, and `imgwblk`, are passed, and so is the
 /// preamble's `uniform_store`, which the run computes (G26 of the YC9
 /// run m1: the generic background program's preamble stores uniforms).
+/// So are the writes of the thread's own stack (G2058, card #3484, mark
+/// TR: long fragment shaders of 27.3.1 keep values there): the program
+/// given back has them all, and the run takes what a `stack_load` reads
+/// for a value it does not know.
 fn refused_dispatch(ins: &Instr, preamble: bool) -> Step<()> {
     match ins.op {
         Op::StTile | Op::ZsEmit | Op::SampleMask | Op::Imgwblk => Ok(()),
+        Op::StackAdjust | Op::StackStore => Ok(()),
         Op::UniformStore if preamble => Ok(()),
         _ => refused(ins),
     }
