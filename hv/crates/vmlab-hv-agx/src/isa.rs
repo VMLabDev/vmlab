@@ -1736,16 +1736,22 @@ static TABLE: LazyLock<Vec<Spec>> = LazyLock::new(|| {
         (Op::Nand, "nand", "0111"),
         (Op::One, "one", "1111"),
     ] {
-        t.push(
-            Spec::new(op, name, (6, 6))
-                .exact("0:6", "1111110")
-                .zero("15")
-                .exact("26:27 38:39", opcode)
-                .dest(Dalu, DEST1)
-                .src(Alu, SRC1)
-                .src(Alu, SRC2)
-                .done(),
-        );
+        let spec = Spec::new(op, name, (6, 6))
+            .exact("0:6", "1111110")
+            .zero("15")
+            .exact("26:27 38:39", opcode)
+            .dest(Dalu, DEST1)
+            .src(Alu, SRC1)
+            .src(Alu, SRC2);
+        // G2063 (card #3484, TR, Q9 = O1): bit 46 of `and`, the one after the
+        // destination as bit 46 of `mov` is, in a fragment program of the
+        // window server of 27.3.1.
+        let spec = if op == Op::And {
+            spec.unread("46")
+        } else {
+            spec
+        };
+        t.push(spec.done());
     }
     for (op, name, opcode) in [
         (Op::Bitrev, "bitrev", "01"),
@@ -2711,6 +2717,18 @@ mod tests {
         // 6-byte form of `ldimm r0l, 0` with that bit set. Bit 47 stays
         // refused.
         taken_unread("628000000000", "628000000040", "628000000080", 47);
+    }
+
+    #[test]
+    fn bit_46_of_and_is_taken_unread_at_any_offset() {
+        // G2063 (card #3484, Q9 = O1), mark TR. The word is our own: the
+        // table's `mov r0, u2` with the truth table of `and`. Bit 47 stays
+        // refused, and so does bit 46 of `or`, in which no run showed it.
+        taken_unread("7e0184018000", "7e0184018040", "7e0184018080", 47);
+        let plain = "7e018409c000";
+        assert!(line(plain).starts_with(" or "), "{}", line(plain));
+        let e = decode_one(&hex("7e018409c040"), 0).unwrap_err();
+        assert!(matches!(e, DecodeError::UnknownBit { bit: 46, .. }), "{e}");
     }
 
     #[test]
