@@ -591,6 +591,7 @@ pub const V27_3_1: Table = Table {
         ("A504", Call::CreateDefaultFb),
         ("A516", Call::FirstClientOpen),
         ("A517", Call::LastClientClose),
+        ("A520", Call::IoFenceNotify),
         ("A526", Call::SetDisplayRefreshProperties),
         ("A529", Call::FlushSupportsPower),
         ("A531", Call::AbortSwapsDcp),

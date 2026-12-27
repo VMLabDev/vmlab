@@ -63,9 +63,8 @@ pub struct Layout {
     /// `None` where no boot has shown it yet: the colour is then 0.
     pub bg_color: Option<usize>,
     /// The first of the request's times, and the time of its fence
-    /// ([`waits`]). `None` where no boot has shown them yet: a swap then waits
-    /// for no fence.
-    pub times: Option<[usize; 2]>,
+    /// ([`waits`]).
+    pub times: [usize; 2],
     /// The surfaces, `SURF_SIZE` bytes each.
     pub surf: usize,
     pub surf_iova: usize,
@@ -91,7 +90,7 @@ pub const L13_5: Layout = Layout {
     dst_rect: 0xc4,
     swap_enabled: 0x104,
     bg_color: Some(0x10c),
-    times: Some([SWAP_TIME, SWAP_FENCE_TIME]),
+    times: [SWAP_TIME, SWAP_FENCE_TIME],
     surf: 0x468,
     surf_iova: 0xd18,
     clear: Some(0x186e),
@@ -111,7 +110,7 @@ pub const L27_3_1: Layout = Layout {
     dst_rect: 0x14c,
     swap_enabled: 0x18c,
     bg_color: None,
-    times: None,
+    times: [SWAP_TIME, SWAP_FENCE_TIME],
     surf: 0x830,
     surf_iova: 0x10e0,
     clear: None,
@@ -158,7 +157,8 @@ pub fn completion(layout: &Layout, id: u32, now: u64, frame: u64) -> Vec<u8> {
 /// each swap that has a fence, and leaves the second 0 while the GPU still
 /// draws. Mark TR: of 12475 swaps of a 13.5 desktop (three traces, with and
 /// without vsync) it is 0 in the 5702 that `A460` named later, and in no
-/// other (card #3182).
+/// other (card #3182). The request of 27.3.1 has both at the same places, and
+/// its fence call is `A520` (card #3546, mark TR, [`L27_3_1`]).
 pub const SWAP_TIME: usize = 0;
 pub const SWAP_FENCE_TIME: usize = 0x30;
 
@@ -166,9 +166,8 @@ pub const SWAP_FENCE_TIME: usize = 0x30;
 /// when the GPU has drawn its surfaces.
 pub fn waits(layout: &Layout, request: &[u8]) -> bool {
     let set = |at: usize| request[at..at + 8].iter().any(|byte| *byte != 0);
-    layout
-        .times
-        .is_some_and(|[swap, fence]| set(swap) && !set(fence))
+    let [swap, fence] = layout.times;
+    set(swap) && !set(fence)
 }
 
 /// The longest that a swap waits for its fence, from the first tick that sees

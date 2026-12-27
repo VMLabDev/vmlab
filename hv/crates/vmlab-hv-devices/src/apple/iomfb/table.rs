@@ -232,7 +232,7 @@ const fn methods<const N: usize>(rows: [Row; N]) -> [Method; N] {
 /// callback by the driver's answer to it. A call that is not here is answered
 /// with zeros, and a warning names it.
 #[rustfmt::skip]
-pub static METHODS_27_3_1: [Method; 57] = methods([
+pub static METHODS_27_3_1: [Method; 58] = methods([
     ("A000", "late_init_signal", PipeAp, 0x4, 0x4),
     ("A027", "setup_video_limits", PipeAp, 0x0, 0x0),
     ("A103", "get_config_frame_size", Pipe2, 0xc, 0x8),
@@ -251,6 +251,7 @@ pub static METHODS_27_3_1: [Method; 57] = methods([
     ("A504", "do_create_default_frame_buffer", Fb, 0x0, 0x4),
     ("A516", "first_client_open", Fb, 0x0, 0x0),
     ("A517", "last_client_close_dcp", Fb, 0x4, 0x4),
+    ("A520", "io_fence_notify", Fb, 0x14, 0x4),
     ("A526", "setDisplayRefreshProperties", Fb, 0x0, 0x4),
     ("A529", "flush_supportsPower", Fb, 0x4, 0x0),
     ("A531", "abort_swaps_dcp", Fb, 0xc, 0xc),
