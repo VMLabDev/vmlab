@@ -117,7 +117,7 @@ pub use residency::{
     ResidencyBlock, ResidencyLevel, cube_face, cube_gradient, encode as residency_block,
     lookup as residency_lookup,
 };
-pub use sample::{SAMPLER_BINDING, Sampler};
+pub use sample::{SAMPLER_BINDING, SECOND_SAMPLER_BINDING, Sampler};
 pub use subgroup::exchange_bytes;
 pub use texel::{
     AddressImage, Channel, ChannelKind, Encoding, SWIZZLE_ONE, SWIZZLE_ZERO, TexelFormat,
@@ -1028,7 +1028,9 @@ struct Tx<'a> {
     outputs: HashMap<u32, (Id, Class)>,
     /// The variable and image type of each texture slot (GZ10c).
     textures: HashMap<u32, (Id, Type)>,
-    samplers: HashMap<u32, Id>,
+    /// The variable of each sampler, by its state slot and whether the module
+    /// divides the coordinates of its samples (G2274).
+    samplers: HashMap<(u32, bool), Id>,
     /// The array of the sampler heap, when a sample takes one (GZ23).
     heap: Option<Id>,
     /// The arrays of the table of computed textures, one of each image

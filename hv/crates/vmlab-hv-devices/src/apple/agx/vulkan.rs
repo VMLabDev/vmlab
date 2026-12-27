@@ -3228,6 +3228,9 @@ struct Features {
     /// `maxPerStageDescriptorInputAttachments` and
     /// `maxDescriptorSetInputAttachments` (GH3, GH14).
     input_attachments: u32,
+    /// `maxPerStageDescriptorSamplers` and `maxDescriptorSetSamplers`, the
+    /// smaller ([`draw::check_sampler_count`]).
+    stage_samplers: u32,
     /// `VK_KHR_maintenance8` and `shaderImageGatherExtended`: `Offset`, a
     /// texel offset the shader computes, on a sample that is not a gather
     /// (GZ28c, `translate::Interface::sample_offsets`).
@@ -5076,6 +5079,10 @@ impl Gpu {
                     .limits
                     .max_per_stage_descriptor_input_attachments
                     .min(props.limits.max_descriptor_set_input_attachments),
+                stage_samplers: props
+                    .limits
+                    .max_per_stage_descriptor_samplers
+                    .min(props.limits.max_descriptor_set_samplers),
                 sample_offsets: maintenance8 && base.shader_image_gather_extended != 0,
                 quad_swaps,
                 primitive_id: base.geometry_shader != 0,
@@ -10380,6 +10387,8 @@ impl Gpu {
         // set does not hold is refused before the host compiles it.
         let declared: Vec<u32> = bindings.iter().map(|b| b.binding).collect();
         super::draw::check_layout(&bg.spirv, "background", 0, &declared)?;
+        let limit = self.features.stage_samplers;
+        super::draw::check_sampler_count("background", bg.samplers.len(), limit)?;
         let mut guest = GuestPipeline {
             module: vk::ShaderModule::null(),
             set_layout: vk::DescriptorSetLayout::null(),
@@ -11095,6 +11104,8 @@ impl Gpu {
                     let layout: Vec<u32> = bindings.iter().map(|b| b.binding).collect();
                     let what = if n == 0 { "fragment" } else { "vertex" };
                     super::draw::check_layout(&shader.spirv, what, n as u32, &layout)?;
+                    let limit = self.features.stage_samplers;
+                    super::draw::check_sampler_count(what, shader.samplers.len(), limit)?;
                     *set = self
                         .device
                         .create_descriptor_set_layout(

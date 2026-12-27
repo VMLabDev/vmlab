@@ -105,8 +105,13 @@ use crate::spirv::{Id, Type, num, op, u32_type};
 
 /// The binding of sampler state slot `ss`: `SAMPLER_BINDING + ss`.
 pub const SAMPLER_BINDING: u32 = 128;
+/// The binding of the second sampler of state slot `ss`, of a program that
+/// samples views of two kinds through it in texels ([`Sampler::divided`],
+/// G2274): `SECOND_SAMPLER_BINDING + ss`.
+pub const SECOND_SAMPLER_BINDING: u32 = 2048;
 
-/// A sampler of the module.
+/// A sampler of the module. A state slot has one, or two that differ in
+/// [`Sampler::divided`] (G2274, card #3580).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Sampler {
     pub slot: u32,
@@ -288,7 +293,10 @@ impl Tx<'_> {
     }
 
     /// The sampler of state slot `slot`, for a sample of a view of `shape`,
-    /// whose coordinates the module has `divided` (G523).
+    /// whose coordinates the module has `divided` (G523). A sampler of the
+    /// host takes coordinates in texels or normalised ones, so a slot with
+    /// both uses has two: the first use is at the binding of the slot, the
+    /// other kind at that of [`SECOND_SAMPLER_BINDING`] (G2274).
     fn sampler(
         &mut self,
         slot: u32,
@@ -297,24 +305,23 @@ impl Tx<'_> {
         class: Class,
     ) -> Result<Id, String> {
         let plain_2d = shape.plain_2d();
-        if let Some(id) = self.samplers.get(&slot) {
-            for s in self.iface.samplers.iter_mut().filter(|s| s.slot == slot) {
-                if s.divided != divided {
-                    return Err(
-                        "a sampler of unnormalised coordinates on views of two kinds".into(),
-                    );
-                }
+        if let Some(id) = self.samplers.get(&(slot, divided)) {
+            let mut known = self.iface.samplers.iter_mut();
+            if let Some(s) = known.find(|s| (s.slot, s.divided) == (slot, divided)) {
                 s.plain_2d &= plain_2d;
                 s.class = s.class.filter(|c| *c == class);
             }
             return Ok(*id);
         }
         let var = self.m.variable(num::SC_UNIFORM_CONSTANT, &Type::Sampler);
-        let binding = SAMPLER_BINDING + slot;
+        let binding = match self.samplers.contains_key(&(slot, !divided)) {
+            true => SECOND_SAMPLER_BINDING + slot,
+            false => SAMPLER_BINDING + slot,
+        };
         self.m
             .decorate(var, num::DEC_DESCRIPTOR_SET, &[descriptor_set(self.stage)]);
         self.m.decorate(var, num::DEC_BINDING, &[binding]);
-        self.samplers.insert(slot, var);
+        self.samplers.insert((slot, divided), var);
         self.iface.samplers.push(Sampler {
             slot,
             binding,

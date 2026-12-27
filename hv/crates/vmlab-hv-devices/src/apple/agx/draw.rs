@@ -3915,16 +3915,11 @@ pub fn sampled(
         None => Some(vmlab_hv_agx::translate::Class::Float),
     };
     // G2064 (card #3484): with textures of several classes, a sampler's fixed
-    // border is of the class of those that are sampled through it.
-    let class_of = |ss: u32| {
-        class.or_else(|| {
-            let of_slot = i.samplers.iter().find(|s| s.slot == ss);
-            of_slot.and_then(|s| s.class)
-        })
-    };
+    // border is of the class of those that are sampled through it (`of_uses`):
+    // each of the two samplers of one slot has its own (G2274).
     // The sampler of state slot `ss`: from a state store, or from the word
     // that names the slot.
-    let one = |users: &mut UserVm, ss: u32| -> Result<HostSampler, String> {
+    let one = |users: &mut UserVm, ss: u32, of_uses: Option<Class>| -> Result<HostSampler, String> {
         let from_memory = found.samplers.get(&ss).copied();
         let at = match from_memory {
             Some(_) => 0,
@@ -3953,7 +3948,7 @@ pub fn sampled(
                 None
             };
             let uses_border = sampler.wrap.contains(&texture::Wrap::ClampToBorder);
-            let class = match class_of(ss) {
+            let class = match class.or(of_uses) {
                 Some(c) => c,
                 None if !uses_border => vmlab_hv_agx::translate::Class::Float,
                 None => {
@@ -3965,7 +3960,7 @@ pub fn sampled(
     };
     for s in &i.samplers {
         let ss = s.slot;
-        let sampler = one(users, ss)
+        let sampler = one(users, ss, s.class)
             .and_then(|h| sampling::of_views(h, s))
             .map_err(|e| format!("{what}, sampler {ss}: {e}"))?;
         samplers.push(SamplerUse {
@@ -3980,9 +3975,12 @@ pub fn sampled(
         // word names takes the first one that is (GR8).
         let mut out = Vec::with_capacity(i.heap_samplers as usize);
         for ss in 0..i.heap_samplers {
+            // A sample whose sampler is in a register has no class here.
+            let of_slot = i.samplers.iter().find(|s| s.slot == ss);
+            let of_uses = of_slot.and_then(|s| s.class);
             out.push(match slot_va(&words.samplers, ss, stride) {
                 Some(_) => Some(
-                    one(users, ss)
+                    one(users, ss, of_uses)
                         .and_then(|h| sampling::check_views(&h, !i.heap_other_views).map(|()| h))
                         .map_err(|e| format!("{what}, sampler {ss}: {e}"))?,
                 ),
@@ -4001,6 +3999,18 @@ pub fn sampled(
         samplers,
         heap,
     })
+}
+
+/// Whether the `count` samplers that a module of the `what` stage binds by
+/// state slot, of which one slot can take two (G2274), are within the `limit`
+/// of the host for one stage.
+pub fn check_sampler_count(what: &str, count: usize, limit: u32) -> Result<(), String> {
+    if count > limit as usize {
+        return Err(format!(
+            "the {what} module binds {count} samplers, past the host's {limit} of a stage"
+        ));
+    }
+    Ok(())
 }
 
 /// A program at the debug level, in chunks of 24 lines that the log keeps

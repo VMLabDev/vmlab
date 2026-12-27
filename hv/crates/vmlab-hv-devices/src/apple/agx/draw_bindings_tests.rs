@@ -24,6 +24,16 @@ fn vertex_layout() -> Vec<u32> {
     vec![UNIFORM_BINDING, TEXTURE_BINDING, SAMPLER_BINDING]
 }
 
+/// G2274 (card #3580): more samplers of the state slots than the host has for a
+/// stage are refused by name.
+#[test]
+fn more_samplers_than_the_host_binds_in_a_stage_are_refused() {
+    use super::draw::check_sampler_count;
+    check_sampler_count("kernel", 16, 16).unwrap();
+    let why = check_sampler_count("kernel", 17, 16).unwrap_err();
+    assert!(why.contains("17 samplers") && why.contains("16"), "{why}");
+}
+
 #[test]
 fn the_bindings_of_a_module_are_read_from_its_decorations() {
     let words = module(&[
