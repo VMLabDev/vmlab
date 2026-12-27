@@ -988,6 +988,46 @@ fn a_texture_of_two_planes_of_one_size_has_a_whole_second_plane() {
     }
 }
 
+/// [`two_planes`] of ten bits a channel (G2399, card #3580): the value of
+/// `Channels` and of the bits past the second stride that the kernels of
+/// 27.3.1 have.
+pub(super) fn ten_bit_planes(first: u64, second: u64) -> Vec<u8> {
+    let mut raw = two_planes(first, second);
+    super::cmdbuf::set_bits(&mut raw, 6, 7, super::texture::PLANES_420_10);
+    super::cmdbuf::set_bits(&mut raw, 180, 6, 0x18);
+    raw
+}
+
+/// G2399 (card #3580), mark TR: `Channels` 70 is two planes of 4:2:0 with a
+/// 16-bit word a channel. It has no conversion, and any other bits past its
+/// second stride are refused by name.
+#[test]
+fn a_texture_of_two_planes_of_ten_bits_has_words_of_16() {
+    use super::texture::second_plane;
+    let raw = ten_bit_planes(0x15_0000_0040, 0x15_0000_4000);
+    let t = decode_texture(&raw).unwrap();
+    assert_eq!((t.shape.element, t.kind), (Element::pixel(2), 0));
+    assert_eq!(t.miptree().unwrap().size, 32 * 5 + 32);
+    let (va, tree) = second_plane(&raw, &t).unwrap().unwrap();
+    assert_eq!(va, 0x15_0000_4000);
+    assert_eq!((tree.shape.width, tree.shape.height), (8, 3));
+    assert_eq!(tree.shape.element, Element::pixel(4));
+    assert_eq!((tree.shape.linear_stride, tree.size), (48, 48 * 2 + 32));
+    for (start, size, v, why) in [
+        (4, 2, 2, "that is not linear"),
+        (13, 3, 2, "of a type other than unorm"),
+        (28, 14, 14, "of an odd width or height"),
+        (180, 4, 1, "with 0x11 past its second stride"),
+        (180, 6, 0x20, "with 0x20 past its second stride"),
+        (186, 1, 1, "with 0x58 past its second stride"),
+    ] {
+        let mut b = raw.clone();
+        super::cmdbuf::set_bits(&mut b, start, size, v);
+        let err = decode_texture(&b).unwrap_err();
+        assert!(err.contains(why), "bit {start}: {err}");
+    }
+}
+
 /// G2057 (card #3484), mark TR: the same two planes compressed in the
 /// interchange layout, and a view of each, which has the rows of the surface.
 #[test]
@@ -1115,7 +1155,7 @@ fn sampler_modes() {
     assert!(s.seamful_cubes);
     let mut bicubic = raw.clone();
     super::cmdbuf::set_bits(&mut bicubic, 23, 2, 2);
-    assert!(decode_sampler(&bicubic).unwrap_err().contains("bicubic"));
+    assert_eq!(decode_sampler(&bicubic).unwrap().magnify, Filter::Bicubic);
     let mut clamp = raw.clone();
     super::cmdbuf::set_bits(&mut clamp, 29, 3, 4);
     assert!(decode_sampler(&clamp).unwrap_err().contains("clamp"));

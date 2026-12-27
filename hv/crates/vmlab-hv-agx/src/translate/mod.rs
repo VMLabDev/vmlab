@@ -57,6 +57,7 @@ mod bindless;
 mod block;
 mod by_register;
 mod computed;
+pub mod cubic;
 mod flow;
 mod frag;
 mod image;
@@ -117,7 +118,7 @@ pub use residency::{
     ResidencyBlock, ResidencyLevel, cube_face, cube_gradient, encode as residency_block,
     lookup as residency_lookup,
 };
-pub use sample::{SAMPLER_BINDING, Sampler};
+pub use sample::{SAMPLER_BINDING, SECOND_SAMPLER_BINDING, Sampler};
 pub use subgroup::exchange_bytes;
 pub use texel::{
     AddressImage, Channel, ChannelKind, Encoding, SWIZZLE_ONE, SWIZZLE_ZERO, TexelFormat,
@@ -230,6 +231,22 @@ pub struct Nearest {
     /// whose size is not a power of two: the product with one that is has
     /// nothing to round.
     pub textures: Vec<(u32, u8)>,
+    /// The sampler state slots of nearest filters that take coordinates in
+    /// texels ([`Bindings::pixel_samplers`]). Where the module divides them,
+    /// the quotient of a coordinate on the border of two texels can be below
+    /// it, so the module takes the centre of the texel (G2390, card #3580).
+    pub pixel: Vec<u32>,
+}
+
+/// The samplers of the bicubic filter and the textures that the module can
+/// sample through one ([`cubic`], G2398).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Cubic {
+    /// The sampler state slots whose two filters are bicubic.
+    pub samplers: Vec<u32>,
+    /// The texture slots of 2D textures of floats or normalised values of up
+    /// to 16 bits, with the range of their values.
+    pub textures: Vec<(u32, cubic::Range)>,
 }
 
 /// What a sampler does with a coordinate past the edge, before the M1
@@ -347,6 +364,8 @@ pub struct Bindings {
     /// The samples whose texel the module chooses as the M1 does (card
     /// #3196).
     pub nearest: Nearest,
+    /// The samples that the module filters itself (G2398).
+    pub cubic: Cubic,
     /// The sampler state slots the program's USC words bind, 0 to this
     /// less one (GZ24): with no heap ([`Bindings::heap_samplers`] 0), a
     /// sampler in a register is one of them. Mesa's GL driver indexes an
@@ -1049,7 +1068,9 @@ struct Tx<'a> {
     outputs: HashMap<u32, (Id, Class)>,
     /// The variable and image type of each texture slot (GZ10c).
     textures: HashMap<u32, (Id, Type)>,
-    samplers: HashMap<u32, Id>,
+    /// The variable of each sampler, by its state slot and whether the module
+    /// divides the coordinates of its samples (G2274).
+    samplers: HashMap<(u32, bool), Id>,
     /// The array of the sampler heap, when a sample takes one (GZ23).
     heap: Option<Id>,
     /// The arrays of the table of computed textures, one of each image
@@ -1747,6 +1768,9 @@ impl<'a> Tx<'a> {
                 }
             }
             Op::Ldimm16 | Op::Ldimm32 => {
+                if ins.is_ldimm32_with_kill() {
+                    return Err(bad("kill, which a draw alone takes off (G2397)"));
+                }
                 let d = ins.dests[0];
                 let value = ins.immediate("imm").unwrap_or(0);
                 let c = self.m.constant_u32(value as u32);

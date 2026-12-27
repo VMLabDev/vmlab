@@ -151,6 +151,8 @@ pub static CHANNELS: Enum = Enum {
         ("Two planes 420", 0x42),
         // G1975 (card #3444), TR: no public source names it.
         ("Two planes 444", 0x44),
+        // G2399 (card #3580), TR: no public source names it.
+        ("Two planes 420 of ten bits", 0x46),
         // G162 (card #2973), TR: no public source names it.
         ("Two planes XR10A8", 0x4c),
         ("PVRTC 2bpp", 0x50),

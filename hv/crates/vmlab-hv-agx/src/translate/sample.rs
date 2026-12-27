@@ -90,7 +90,8 @@
 //! centre of the M1's texel ([`Tx::at_texel_centre`]). Their view has one
 //! level, so they are at the explicit level 0. The others keep the filter of
 //! the host: a sampler or a texture the thread chooses, a cube, an offset, a
-//! comparison, a gather and the sparse form.
+//! comparison, a gather and the sparse form. A coordinate in texels that the
+//! module divides ([`Tx::divide`]) goes to the centre of its texel too (G2390).
 //!
 //! A texture whose number is in a register (G2031) is in `by_register.rs`.
 //!
@@ -105,8 +106,13 @@ use crate::spirv::{Id, Type, num, op, u32_type};
 
 /// The binding of sampler state slot `ss`: `SAMPLER_BINDING + ss`.
 pub const SAMPLER_BINDING: u32 = 128;
+/// The binding of the second sampler of state slot `ss`, of a program that
+/// samples views of two kinds through it in texels ([`Sampler::divided`],
+/// G2274): `SECOND_SAMPLER_BINDING + ss`.
+pub const SECOND_SAMPLER_BINDING: u32 = 2048;
 
-/// A sampler of the module.
+/// A sampler of the module. A state slot has one, or two that differ in
+/// [`Sampler::divided`] (G2274, card #3580).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Sampler {
     pub slot: u32,
@@ -119,6 +125,9 @@ pub struct Sampler {
     /// them by the size of the view, because the view is an array or a 3D
     /// image (G523): the host's sampler is one of normalised coordinates.
     pub divided: bool,
+    /// The bicubic filter, of which the module takes the texels itself, each at
+    /// its centre (G2398): the host's sampler is one of nearest filters.
+    pub cubic: bool,
     /// The class of the textures sampled through it, `None` for more than one
     /// (G2064): a fixed border is of that class.
     pub class: Option<Class>,
@@ -140,7 +149,7 @@ pub(super) struct Shape {
 impl Shape {
     /// One 2D image: no array, no cube and no 3D image
     /// ([`Sampler::plain_2d`]).
-    fn plain_2d(self) -> bool {
+    pub(super) fn plain_2d(self) -> bool {
         self.dim == num::DIM_2D && !self.arrayed
     }
 
@@ -255,7 +264,13 @@ impl Tx<'_> {
 
     /// The variable of texture slot `slot`, declared at its first use; a
     /// later use must sample the same kind of image.
-    fn texture(&mut self, slot: u32, t: Type, class: Class, s: Shape) -> Result<Id, String> {
+    pub(super) fn texture(
+        &mut self,
+        slot: u32,
+        t: Type,
+        class: Class,
+        s: Shape,
+    ) -> Result<Id, String> {
         if let Some((id, known)) = self.textures.get(&slot) {
             if *known != t {
                 return Err(format!("ts{slot} used as two kinds of image"));
@@ -293,7 +308,7 @@ impl Tx<'_> {
     /// The sampler of state slot `slot`, for a sample of a view of `shape`,
     /// whose coordinates the module has `divided` (G523), and which `compares`
     /// (G2270).
-    fn sampler(
+    pub(super) fn sampler(
         &mut self,
         slot: u32,
         shape: Shape,
@@ -302,13 +317,9 @@ impl Tx<'_> {
         compares: bool,
     ) -> Result<Id, String> {
         let plain_2d = shape.plain_2d();
-        if let Some(id) = self.samplers.get(&slot) {
-            for s in self.iface.samplers.iter_mut().filter(|s| s.slot == slot) {
-                if s.divided != divided {
-                    return Err(
-                        "a sampler of unnormalised coordinates on views of two kinds".into(),
-                    );
-                }
+        if let Some(id) = self.samplers.get(&(slot, divided)) {
+            let mut known = self.iface.samplers.iter_mut();
+            if let Some(s) = known.find(|s| (s.slot, s.divided) == (slot, divided)) {
                 s.plain_2d &= plain_2d;
                 s.class = s.class.filter(|c| *c == class);
                 s.compares |= compares;
@@ -316,16 +327,23 @@ impl Tx<'_> {
             return Ok(*id);
         }
         let var = self.m.variable(num::SC_UNIFORM_CONSTANT, &Type::Sampler);
-        let binding = SAMPLER_BINDING + slot;
+        // G2274: a sampler of the host takes coordinates in texels or normalised
+        // ones, so a slot with both uses has two. The first use is at the
+        // binding of the slot, the other kind at the second one.
+        let binding = match self.samplers.contains_key(&(slot, !divided)) {
+            true => SECOND_SAMPLER_BINDING + slot,
+            false => SAMPLER_BINDING + slot,
+        };
         self.m
             .decorate(var, num::DEC_DESCRIPTOR_SET, &[descriptor_set(self.stage)]);
         self.m.decorate(var, num::DEC_BINDING, &[binding]);
-        self.samplers.insert(slot, var);
+        self.samplers.insert((slot, divided), var);
         self.iface.samplers.push(Sampler {
             slot,
             binding,
             plain_2d,
             divided,
+            cubic: self.bindings.cubic.samplers.contains(&slot),
             class: Some(class),
             compares,
         });
@@ -333,8 +351,11 @@ impl Tx<'_> {
     }
 
     /// `coord` in texels of the base level of `image`, over the size of that
-    /// level: what a sampler of normalised coordinates takes (G523).
-    fn divide(&mut self, image: Id, s: Shape, coord: &mut [Id]) {
+    /// level: what a sampler of normalised coordinates takes (G523). With
+    /// `centre` each is first moved to the centre of its texel (G2390): the
+    /// quotient is rounded, and one of a border of two texels can fall into the
+    /// texel before it.
+    fn divide(&mut self, image: Id, s: Shape, centre: bool, coord: &mut [Id]) {
         self.m.capability(num::CAP_IMAGE_QUERY);
         let zero = self.m.constant_u32(0);
         let t = vector(u32_type(), s.comps + u16::from(s.arrayed));
@@ -344,6 +365,11 @@ impl Tx<'_> {
                 .m
                 .emit(op::COMPOSITE_EXTRACT, &u32_type(), &[size, i as u32]);
             let n = self.m.emit(op::CONVERT_U_TO_F, &Type::Float, &[n]);
+            if centre {
+                let texel = self.ext(num::GLSL_FLOOR, &[*c]);
+                let half = self.m.constant_f32(0.5);
+                *c = self.exact(op::F_ADD, &[texel, half]);
+            }
             *c = self.m.emit(op::F_DIV, &Type::Float, &[*c, n]);
         }
     }
@@ -625,6 +651,9 @@ impl Tx<'_> {
         let smp = if sampler.kind == Kind::Reg {
             self.heap_sampler(&sampler, s)?
         } else if sampler.kind == Kind::Ss {
+            if self.is_cubic(&sampler) {
+                return Err("a level query through a bicubic sampler (G2398)".into());
+            }
             let v = self.sampler(sampler.value as u32, s, false, class, false)?;
             self.m.emit(op::LOAD, &Type::Sampler, &[v])
         } else {
@@ -869,6 +898,15 @@ impl Tx<'_> {
                 .pixel_samplers
                 .contains(&(sampler.value as u32));
         let no_bias = lod_type == "auto_lod" && lod.kind == Kind::Imm && lod.value == 0;
+        if !fetch && self.is_cubic(&sampler) {
+            if computed.is_some() || computed_sampler.is_some() || pixel {
+                return Err(
+                    "a bicubic sample of a texture at a computed offset or in texels (G2398)"
+                        .into(),
+                );
+            }
+            return self.sample_cubic(ins, slot, s);
+        }
         // G1182 (card #3196): the view of such a sample has one level, and its
         // sampler one filter, so whatever asks for a level gets this one.
         let nearest = if fetch
@@ -1157,7 +1195,11 @@ impl Tx<'_> {
                 if sparse {
                     return Err("the sparse form of a sample at divided coordinates".into());
                 }
-                self.divide(image, s, &mut parts);
+                // The host filters no integer texture. A gather takes the texels
+                // around the place, so it keeps the place.
+                let slot = sampler.value as u32;
+                let nearest = class != Class::Float || self.bindings.nearest.pixel.contains(&slot);
+                self.divide(image, s, nearest && gather == 0, &mut parts);
             }
             if let Some(axes) = &nearest {
                 self.at_texel_centre(image, s, axes, &mut parts);

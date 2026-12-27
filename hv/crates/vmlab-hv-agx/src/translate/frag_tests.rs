@@ -1088,29 +1088,49 @@ fn a_sample_of_unnormalised_coordinates_is_at_level_0() {
 /// G523 (card #3046): a sample of unnormalised coordinates in an array or a 3D
 /// image is one at the coordinates over the size of the base level, the layer
 /// as it is, and the interface says so of the sampler. In a 2D image, and
-/// through another sampler, the coordinates stay. One sampler for both kinds of
-/// view is refused, and so is the sparse form. The word is the one above with
-/// its `dim` (bits 40 to 42) made another.
+/// through another sampler, the coordinates stay. The sparse form is refused. The
+/// word is the one above with its `dim` (bits 40 to 42) made another.
 #[test]
 fn a_sample_of_unnormalised_coordinates_in_an_array_or_3d_is_over_the_size() {
     // `ldimm r0, 4.0`, `r1, 6.0` and `r2`, which is 2.0 or the layer 1.
     const AT: [&str; 2] = ["620100008040", "62050000c040"];
-    let run = |main: &[&str], pixel: bool| {
+    let run = |main: &[&str], pixel: bool, nearest: bool| {
         let program = from_parts(&hex(&[main, &["8800"]].concat()), None).unwrap();
         let b = Bindings {
             textures: vec![(0, Class::Float), (1, Class::Float)],
             samples: 1,
             pixel_samplers: if pixel { vec![1] } else { Vec::new() },
+            nearest: Nearest {
+                pixel: if nearest { vec![1] } else { Vec::new() },
+                ..Nearest::default()
+            },
             ..Bindings::default()
         };
         translate(&program, Stage::Fragment, &b).map_err(|e| e.to_string())
     };
-    for (smpf, r2, pixel, want) in [
-        ("3101400000630f01", "620901000000", true, [0.25, 0.5, 1.0]),
-        ("3101400000650f01", "620900000040", true, [0.25, 0.5, 0.25]),
-        ("3101400000650f01", "620900000040", false, [4.0, 6.0, 2.0]),
+    const LAYER: &str = "620901000000";
+    const Z: &str = "620900000040";
+    // The last two are of a nearest filter: the centre of the texel (G2390).
+    for (smpf, r2, pixel, nearest, want) in [
+        ("3101400000630f01", LAYER, true, false, [0.25, 0.5, 1.0]),
+        ("3101400000650f01", Z, true, false, [0.25, 0.5, 0.25]),
+        ("3101400000650f01", Z, false, false, [4.0, 6.0, 2.0]),
+        (
+            "3101400000630f01",
+            LAYER,
+            true,
+            true,
+            [4.5 / 16.0, 6.5 / 12.0, 1.0],
+        ),
+        (
+            "3101400000650f01",
+            Z,
+            true,
+            true,
+            [4.5 / 16.0, 6.5 / 12.0, 2.5 / 8.0],
+        ),
     ] {
-        let t = run(&[AT[0], AT[1], r2, smpf], pixel).unwrap();
+        let t = run(&[AT[0], AT[1], r2, smpf], pixel, nearest).unwrap();
         let s = t.interface.samplers[0];
         assert_eq!((s.divided, s.plain_2d), (pixel, false));
         let asked = std::cell::RefCell::new(Vec::new());
@@ -1138,13 +1158,57 @@ fn a_sample_of_unnormalised_coordinates_in_an_array_or_3d_is_over_the_size() {
         exec::run(&t.spirv, &env).unwrap();
         assert_eq!(asked.into_inner(), [want.to_vec()], "{smpf}");
     }
-    let flat = run(&["3101400000620f01"], true).unwrap();
+    let flat = run(&["3101400000620f01"], true, false).unwrap();
     assert!(!flat.interface.samplers[0].divided);
-    // The second word samples ts1, in 2D.
-    let why = run(&["3101400000630f01", "3101400001620f01"], true).unwrap_err();
-    assert!(why.contains("views of two kinds"), "{why}");
-    let why = run(&["3181400000630f0140000000"], true).unwrap_err();
+    let why = run(&["3181400000630f0140000000"], true, false).unwrap_err();
     assert!(why.contains("divided coordinates"), "{why}");
+}
+
+/// G2274 (card #3580): a slot of unnormalised coordinates that a program uses
+/// for a 2D view and for an array or a 3D one is two samplers of the module, in
+/// either order: one takes the texels, the other the coordinates that the module
+/// divides. The first is at the binding of the slot, so a program with one kind
+/// gives the module that it gave before. A cube is not divided, so it leaves the
+/// first one no plain view, which the device refuses. The words sample `ts0` in
+/// 2D, and `ts1` in another dimension.
+#[test]
+fn a_sampler_slot_of_views_of_two_kinds_is_two_samplers() {
+    use crate::translate::{SAMPLER_BINDING, SECOND_SAMPLER_BINDING};
+    const FLAT: &str = "3101400000620f01";
+    let run = |main: &[&str], pixel: bool| {
+        let program = from_parts(&hex(&[main, &["8800"]].concat()), None).unwrap();
+        let b = Bindings {
+            textures: vec![(0, Class::Float), (1, Class::Uint)],
+            samples: 1,
+            pixel_samplers: if pixel { vec![1] } else { Vec::new() },
+            ..Bindings::default()
+        };
+        let made = translate(&program, Stage::Fragment, &b).unwrap();
+        let samplers = made.interface.samplers.iter();
+        samplers
+            .map(|s| (s.slot, s.binding, s.divided, s.plain_2d, s.class))
+            .collect::<Vec<_>>()
+    };
+    let (first, second) = (SAMPLER_BINDING + 1, SECOND_SAMPLER_BINDING + 1);
+    let (float, uint) = (Some(Class::Float), Some(Class::Uint));
+    for other in ["3101400001630f01", "3101400001650f01"] {
+        let flat_first = [
+            (1, first, false, true, float),
+            (1, second, true, false, uint),
+        ];
+        assert_eq!(run(&[FLAT, other, FLAT, other], true), flat_first);
+        let flat_second = [
+            (1, first, true, false, uint),
+            (1, second, false, true, float),
+        ];
+        assert_eq!(run(&[other, FLAT], true), flat_second);
+        assert_eq!(run(&[other], true), flat_second[..1]);
+        // Normalised coordinates need one sampler for all views.
+        let one = [(1, first, false, false, None)];
+        assert_eq!(run(&[FLAT, other], false), one);
+    }
+    let cube = [(1, first, false, false, None)];
+    assert_eq!(run(&[FLAT, "3101400001660f01"], true), cube);
 }
 
 /// G1182 (card #3196): the coordinates and the explicit level that the host is
@@ -1206,6 +1270,7 @@ fn a_nearest_sample_is_at_the_centre_of_the_texel_of_the_m1() {
     let nearest = |fold, axes| Nearest {
         samplers: vec![(1, [fold; 3])],
         textures: vec![(0, axes)],
+        ..Nearest::default()
     };
     let y = 0.3f32;
     for (fold, rows) in [
