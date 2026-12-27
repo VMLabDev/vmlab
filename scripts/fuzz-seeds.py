@@ -205,12 +205,15 @@ container = der(0x30, b"".join([
 ]))
 (boot_set / "container-run").write_bytes(b"\0" + container)
 
-# apple_agx: patches of eight bytes over the render job of
-# `agx/fuzzing.rs`; no patch is the job as the driver lays it out, and the
-# patch of a work queue's write pointer reaches the ring's bounds.
+# apple_agx: patches of eight bytes over a job of `agx/fuzzing.rs`, and one
+# byte that picks the scene (none is the render of 13.5, 1 to 3 are the jobs of
+# 27.3.1); no patch is the job as the driver lays it out, and the patch of a
+# work queue's write pointer reaches the ring's bounds.
 agx = root / "apple_agx" / "corpus"
 agx.mkdir(parents=True, exist_ok=True)
 (agx / "scene").write_bytes(b"")
+for pick in range(1, 4):
+    (agx / f"scene-27-{pick}").write_bytes(bytes([pick]))
 (agx / "ring-bound").write_bytes((0x2_0000 + 0xd_0600 + 0x50).to_bytes(4, "little") + (0xffff).to_bytes(4, "little"))
 
 # fuse: a session of FUSE requests in the form of `virtio/fs/fuzzing.rs`

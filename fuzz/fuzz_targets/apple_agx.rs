@@ -2,38 +2,15 @@
 //! GS1, GR8): the init data, the pipe channels, the work queues, the
 //! commands and their microsequences, the flush requests and the event
 //! channel, over guest memory that the guest's driver writes. The body is
-//! `agx::fuzzing::one`, which the tests of `vmlab-hv-devices` also run for
-//! a fixed number of iterations: an input's bytes are written over a render
-//! job that the driver's script laid out.
+//! `vmlab_hv_devices::apple::agx::fuzzing::one`, reached through the crate,
+//! which cargo-fuzz builds with `--cfg fuzzing`; the tests of
+//! `vmlab-hv-devices` also run it for a fixed number of iterations. An input's
+//! bytes are written over a job that the driver's script laid out, by the
+//! interface of 13.5 or of 27.3.1.
 #![no_main]
-
-/// The guest memory of the device models, with no dirty bitmap.
-pub type GuestMemory = vm_memory::GuestMemoryMmap<()>;
-
-// `fuzzing.rs` also holds the body of `apple_agx_shaders`, which reads
-// through `background.rs` and `target.rs`.
-#[allow(dead_code)]
-#[path = "../../hv/crates/vmlab-hv-devices/src/apple/agx/background.rs"]
-mod background;
-#[allow(dead_code)]
-#[path = "../../hv/crates/vmlab-hv-devices/src/apple/agx/fuzzing.rs"]
-mod fuzzing;
-#[allow(dead_code)]
-#[path = "../../hv/crates/vmlab-hv-devices/src/apple/agx/initdata.rs"]
-mod initdata;
-#[allow(dead_code)]
-#[path = "../../hv/crates/vmlab-hv-devices/src/apple/agx/queue.rs"]
-mod queue;
-#[allow(dead_code)]
-#[path = "../../hv/crates/vmlab-hv-devices/src/apple/agx/target.rs"]
-mod target;
-#[allow(dead_code)]
-#[path = "../../hv/crates/vmlab-hv-devices/src/apple/agx/thread.rs"]
-mod thread;
-#[allow(dead_code)]
-#[path = "../../hv/crates/vmlab-hv-devices/src/apple/agx/uat.rs"]
-mod uat;
 
 use libfuzzer_sys::fuzz_target;
 
-fuzz_target!(|data: &[u8]| fuzzing::one(data));
+fuzz_target!(|data: &[u8]| {
+    vmlab_hv_devices::apple::agx::fuzzing::one(data);
+});

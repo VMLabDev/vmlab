@@ -512,8 +512,14 @@ impl Tx<'_> {
         self.m.label(merge);
     }
 
-    /// The probe: put `key` into the set of the probe's buffer.
+    /// The probe: put `key` into the set of the probe's buffer. An invocation
+    /// past the global size puts none: its registers are no thread's (O5 of
+    /// card #3483).
     pub(super) fn probe_key(&mut self, key: Id) {
+        self.in_grid(|tx| tx.put_key(key));
+    }
+
+    fn put_key(&mut self, key: Id) {
         self.m.capability(CAP_INT64_ATOMICS);
         let w = u64_type();
         let u = u32_type();
@@ -578,7 +584,7 @@ impl Tx<'_> {
             let bits = CALL_KEY | if missed { CALL_MISSED } else { 0 };
             let bits = self.m.constant_u64(bits);
             let key = self.m.emit(op::BITWISE_OR, &w, &[to, bits]);
-            self.in_grid(|tx| tx.probe_key(key));
+            self.probe_key(key);
         }
         if missed {
             self.uncalled(self.bindings.computed != Computed::Probe);
@@ -662,10 +668,11 @@ impl Tx<'_> {
         (index, hit)
     }
 
-    /// Count a miss of the table (GX16) where `hit` does not hold.
+    /// Count a miss of the table (GX16) where `hit` does not hold. The probe
+    /// has no key of an invocation past the global size, so none counts.
     pub(super) fn count_miss(&mut self, hit: Id) {
         let miss = self.m.emit(op::LOGICAL_NOT, &Type::Bool, &[hit]);
-        self.count_if(miss, PROBE_MISSES);
+        self.in_grid(|tx| tx.count_if(miss, PROBE_MISSES));
     }
 
     /// Mark an index into an array of descriptors as not uniform.
