@@ -437,7 +437,8 @@ fn a_slow_job_of_27_3_1_is_stopped_and_the_next_one_runs() {
     }
     restart(&mut asc, &scene);
     assert_eq!(halts(&scene), (1, 0, 0));
-    assert!(asc.agx_function().unwrap().state().queues.errored.is_empty());
+    let gpu = asc.agx_function().unwrap();
+    assert!(gpu.state().queues.errored.is_empty());
     kick(
         &scene,
         pipe::FRAGMENT,
@@ -449,7 +450,7 @@ fn a_slow_job_of_27_3_1_is_stopped_and_the_next_one_runs() {
     assert_eq!(ran(), [pipe::COMPUTE, pipe::FRAGMENT]);
 
     // The restarted queue takes the next job.
-    scene.kwrite32(state + 0x40, 2);
+    scene.kwrite32(state + 0x40, 1);
     kick(&scene, pipe::COMPUTE, info, slot);
     send(&mut asc, EP_DOORBELL, PIPE_DOORBELL | 2);
     asc.agx_function().unwrap().drain();
