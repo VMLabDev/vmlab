@@ -2104,7 +2104,7 @@ impl<'a> Dispatches<'a> {
     }
 
     /// G2054 (card #3484): after a submission of `launches`, the refusal of the
-    /// job when a thread wrote a block at another level than 0.
+    /// job when a thread wrote a block at a level its image does not have.
     unsafe fn levels_checked(&mut self, launches: &[u64]) -> VkResult<()> {
         let Some(status) = &self.status else {
             return Ok(());
@@ -2123,7 +2123,7 @@ impl<'a> Dispatches<'a> {
         }
         let at: Vec<String> = launches.iter().map(|a| format!("{a:#x}")).collect();
         Err(format!(
-            "a thread of the launch at {} wrote a block into an image at another level than 0 (G2054)",
+            "a thread of the launch at {} wrote a block at a level that its image does not have (G2054)",
             at.join(", ")
         ))
     }

@@ -4125,6 +4125,68 @@ fn a_block_of_each_imageblock_layout_is_its_group() {
     }
 }
 
+/// G2059 of macos-m1 (card #3484), mark TR: a kernel whose `imgwblk` takes its
+/// level from a register writes the levels that the descriptor names, each by
+/// address. The program is Mesa's compute blit with a `mov r5h, u0h` before the
+/// write, over a 32 by 32 image of 6 levels of which the descriptor names
+/// `named`. An image of one level has no other.
+#[test]
+fn a_block_write_at_a_computed_level_is_by_address_with_each_named_level() {
+    use super::image::{self, WrittenImage, encode_pbe};
+    use vm_memory::{Bytes, GuestAddress};
+    let mut main = blit_main();
+    let whole = vmlab_hv_agx::program::from_parts(&main, None).unwrap().main;
+    let at = whole
+        .iter()
+        .find(|i| i.op == vmlab_hv_agx::isa::Op::Imgwblk)
+        .unwrap()
+        .offset;
+    main[at + 3] = 0x0b;
+    main.splice(at..at, [0x7e, 0x16, 0x01, 0x09, 0x80, 0x00]);
+    let run = |mipmapped: bool, named: u8| {
+        let scene = super::fuzzing::Scene::new();
+        let view = (super::texture::Dimension::D2, 1);
+        let job = blit_job(
+            &scene,
+            &main,
+            0x2f,
+            [32, 32, 1],
+            BLIT_IMAGES,
+            32,
+            view,
+            false,
+        );
+        let set = super::fuzzing::UVA + 4 * super::uat::PAGE + 0x40;
+        let set = GuestAddress(super::fuzzing::user_phys(set));
+        let mut pbe = vec![0u8; 24];
+        scene.memory.read_slice(&mut pbe, set).unwrap();
+        let (image, _) = image::decode_written(&pbe).unwrap();
+        let shape = super::miptree::Shape {
+            mipmapped,
+            ..image.shape
+        };
+        let mut pbe = encode_pbe(&WrittenImage { shape, ..image });
+        // The count of the levels less 1, bits 104 to 107.
+        pbe[13] = pbe[13] & 0xf0 | (named - 1);
+        scene.memory.write_slice(&pbe, set).unwrap();
+        let (image, _) = image::decode_written(&pbe).unwrap();
+        let later: Vec<u32> = image::later_levels(&pbe, &image)
+            .unwrap()
+            .iter()
+            .map(|v| v.level)
+            .collect();
+        let dispatches = dispatches_of(&scene, &job).unwrap();
+        (later, dispatches[0].by_address, dispatches[0].spirv.len())
+    };
+    let (later, by_address, three) = run(true, 3);
+    assert_eq!((later, by_address), (vec![1, 2], true));
+    let (later, by_address, six) = run(true, 6);
+    assert_eq!((later, by_address), (vec![1, 2, 3, 4, 5], true));
+    assert!(six > three);
+    let (later, by_address, _) = run(false, 1);
+    assert_eq!((later, by_address), (vec![], false));
+}
+
 /// G514 of macos-m1 (card #3046), mark TR: an `imgwblk` that rounds toward
 /// zero (bit 53), as the Metal compiler of the guest writes it, reaches its
 /// image by address, where the module rounds, as an `imgw` does (G441).

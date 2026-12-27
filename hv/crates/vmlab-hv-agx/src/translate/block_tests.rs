@@ -50,6 +50,7 @@ fn bindings(imageblock: bool) -> Bindings {
         images: vec![(2, Class::Float)],
         imageblock: imageblock.then(|| Imageblock {
             extents: vec![(2, EXTENT)],
+            levels: Vec::new(),
         }),
         ..Bindings::default()
     }
@@ -186,17 +187,20 @@ fn an_imgwblk_writes_the_block_stored_64_bytes_on_only_with_its_bit_67_clear() {
     }
 }
 
-/// G2054 (card #3484), mark TR: the level of an `imgwblk` in `r5h`, which a
-/// `mov` before it copies from `u0h`. A constant 0 is the module's to know. With
-/// 0 in `u0h` the block is written as before, and with another level the thread
-/// sets the word [`STATUS_LEVEL`](crate::translate::STATUS_LEVEL) by which the
-/// renderer refuses the job.
+/// G2054, G2059 (card #3484), mark TR: the level of an `imgwblk` in `r5h`,
+/// which a `mov` before it copies from `u0h`. A constant is the module's to
+/// know. The image of ts2 has a level 1 of half the sides, at a slot of its own:
+/// each block goes to the level that the thread names, and at a level past
+/// them nothing is written and the thread sets the word
+/// [`STATUS_LEVEL`](crate::translate::STATUS_LEVEL) by which the renderer
+/// refuses the job.
 #[test]
-fn a_block_write_at_another_level_than_0_sets_the_word_that_refuses_the_job() {
+fn a_block_goes_to_the_level_its_thread_names_and_a_level_past_them_refuses_the_job() {
     const STATUS: u64 = 0x5000;
+    const LATER: u32 = 3;
     #[derive(Default)]
     struct Watched {
-        texels: usize,
+        texels: HashMap<u32, usize>,
         words: Vec<(u64, u32)>,
     }
     impl DeviceMemory for Watched {
@@ -210,11 +214,16 @@ fn a_block_write_at_another_level_than_0_sets_the_word_that_refuses_the_job() {
         fn sample(&self, q: &Sample) -> Option<[u32; 4]> {
             Some(answer(q))
         }
-        fn write_texel(&mut self, _: u32, _: [u32; 3], _: [u32; 4]) -> bool {
-            self.texels += 1;
+        fn write_texel(&mut self, image: u32, _: [u32; 3], _: [u32; 4]) -> bool {
+            *self.texels.entry(image).or_default() += 1;
             true
         }
     }
+    let mut bindings = bindings(true);
+    bindings.images.push((LATER, Class::Float));
+    let block = bindings.imageblock.as_mut().unwrap();
+    block.extents.push((LATER, EXTENT.map(|n| n / 2)));
+    block.levels.push((2, vec![LATER]));
     let grid = Grid {
         groups: [2, 1, 1],
         local: [32, 32, 1],
@@ -225,17 +234,24 @@ fn a_block_write_at_another_level_than_0_sets_the_word_that_refuses_the_job() {
         push[4 + 2 * c] = g;
     }
     push[(crate::translate::PUSH_STATUS / 4) as usize] = STATUS as u32;
-    // `mov r5h, u0h`, `mov r5h, 0`, and with neither.
-    for (mov, level, refused) in [
-        ("7e1601098000", 0u32, false),
-        ("7e1601098000", 1, true),
-        ("7e1601098000", 0x100, true),
-        ("7e1600088000", 1, false),
+    let first = |n: usize| (2, n);
+    let later = |n: usize| (LATER, n);
+    // `mov r5h, u0h`, `mov r5h, 0`, `mov r5h, 1`, with the level in `u0h`. The
+    // grid starts at 16, 8 of the level: 24 by 22 of level 0 are after it, and
+    // 4 by 7 of level 1.
+    for (mov, level, written, refused) in [
+        ("7e1601098000", 0u32, Some(first(24 * 22)), false),
+        ("7e1601098000", 1, Some(later(4 * 7)), false),
+        ("7e1601098000", 2, None, true),
+        ("7e1601098000", 0x100, None, true),
+        ("7e1601098000", 0xffff, None, true),
+        ("7e1600088000", 9, Some(first(24 * 22)), false),
+        ("7e1601088000", 9, Some(later(4 * 7)), false),
     ] {
         let write = format!("{mov} b184840b024a00000a00");
         let blit = BLIT.replace("b1848480024a00000a00", &write);
         let program = from_parts(&hex(&blit), None).unwrap();
-        let t = translate(&program, Stage::Kernel, &bindings(true)).unwrap();
+        let t = translate(&program, Stage::Kernel, &bindings).unwrap();
         let mut uniforms = vec![0u32; 10];
         uniforms[0] = level << 16;
         uniforms[2] = AT[0];
@@ -251,16 +267,24 @@ fn a_block_write_at_another_level_than_0_sets_the_word_that_refuses_the_job() {
             "{:?}",
             device.words
         );
-        assert_eq!(device.texels, 24 * 22, "{mov}, {level:#x}");
+        let binding = |slot: u32| {
+            let image = t.interface.images.iter().find(|i| i.slot == slot);
+            image.unwrap().binding
+        };
+        let want: HashMap<u32, usize> = written
+            .into_iter()
+            .map(|(slot, n)| (binding(slot), n))
+            .collect();
+        assert_eq!(device.texels, want, "{mov}, {level:#x}");
     }
-    // The constant level 1.
+    // The constant level 2, which the image does not have.
     let program = from_parts(
-        &hex(&BLIT.replace("b1848480024a00000a00", "b1848481024a00000a00")),
+        &hex(&BLIT.replace("b1848480024a00000a00", "b1848482024a00000a00")),
         None,
     )
     .unwrap();
-    let e = translate(&program, Stage::Kernel, &bindings(true)).unwrap_err();
-    assert!(e.to_string().contains("only level 0"), "{e}");
+    let e = translate(&program, Stage::Kernel, &bindings).unwrap_err();
+    assert!(e.to_string().contains("only level 0 to 1"), "{e}");
 }
 
 /// GZ28: the copy kernel of Mesa's Vulkan driver writes its block into a
@@ -519,6 +543,7 @@ fn part_bindings() -> Bindings {
         images: vec![(0, Class::Float)],
         imageblock: Some(Imageblock {
             extents: vec![(0, [18, 18])],
+            levels: Vec::new(),
         }),
         ..Bindings::default()
     }

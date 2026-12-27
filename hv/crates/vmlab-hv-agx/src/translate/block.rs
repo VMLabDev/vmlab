@@ -18,7 +18,7 @@
 //! image takes no write outside it. A block held as texels, not as the
 //! bytes of the tile format, rounds where the image's format rounds, once.
 
-use super::{Class, Tx, format_class, vec4};
+use super::{Class, Imageblock, Tx, format_class, vec4};
 use crate::isa::{Instr, Kind, Operand, enum_name};
 use crate::spirv::{Id, Type, num, op, u32_type};
 
@@ -213,30 +213,54 @@ impl Tx<'_> {
         let Some(block) = self.bindings.imageblock.clone() else {
             return Err("imgwblk in a kernel with no imageblock".into());
         };
-        let (offset, heap, texture, coord, lod) = (
-            ins.srcs[0],
-            ins.srcs[1],
-            ins.srcs[2],
-            ins.srcs[3],
-            ins.srcs[4],
-        );
+        let (heap, texture, lod) = (ins.srcs[1], ins.srcs[2], ins.srcs[4]);
         if heap.kind != Kind::None || texture.kind != Kind::Ts {
             return Err("only a texture state slot".into());
         }
+        let slot = texture.value as u32;
+        // G2059: the image of each level the write may name, level 0 first.
+        let mut slots = vec![slot];
+        slots.extend(
+            block
+                .levels
+                .iter()
+                .filter(|(s, _)| *s == slot)
+                .flat_map(|(_, later)| later),
+        );
         // G2054 (card #3484), mark TR: the level is also a 16-bit register. The
         // kernels of the setup window of 27.3.1 load it from memory in their
-        // preamble, so only the run knows it: a thread with another level
-        // than 0 sets a word by which the renderer refuses the job.
-        match lod.kind {
-            Kind::Imm if lod.value == 0 => {}
+        // preamble, so only the run knows it: each level the image has is
+        // written where the thread names it, and a thread with a level past
+        // them sets a word by which the renderer refuses the job.
+        let known = match lod.kind {
+            Kind::Imm => Some(lod.value as usize),
             Kind::Reg if lod.size == 16 && lod.count == 1 => {
-                if self.known.get(&(lod.value as u16)) != Some(&0) {
-                    let level = self.read(&lod, 0, false).ok_or("the level")?;
-                    self.check_level(level);
-                }
+                self.known.get(&(lod.value as u16)).map(|l| (*l).into())
             }
-            _ => return Err("only level 0".into()),
-        }
+            _ => return Err("a level that is not a 16-bit register".into()),
+        };
+        let Some(level) = known else {
+            let level = self.read(&lod, 0, false).ok_or("the level")?;
+            self.check_level(level, slots.len() as u32);
+            for (n, slot) in slots.into_iter().enumerate() {
+                let n = self.m.constant_u32(n as u32);
+                let named = self.m.emit(op::I_EQUAL, &Type::Bool, &[level, n]);
+                let merge = self.when(named);
+                self.write_block(ins, &block, slot)?;
+                self.close(merge);
+            }
+            return Ok(());
+        };
+        let slot = *slots
+            .get(level)
+            .ok_or_else(|| format!("only level 0 to {}, not level {level}", slots.len() - 1))?;
+        self.write_block(ins, &block, slot)
+    }
+
+    /// The write of [`Tx::imgwblk_block`] into the image of one level, of
+    /// slot `slot`.
+    fn write_block(&mut self, ins: &Instr, block: &Imageblock, slot: u32) -> Result<(), String> {
+        let (offset, coord) = (ins.srcs[0], ins.srcs[3]);
         if ins.modifier("explicit_coords") != Some(1) {
             return Err("an imgwblk of a kernel without explicit coordinates".into());
         }
@@ -267,7 +291,6 @@ impl Tx<'_> {
             _ => return Err("tile offset".into()),
         };
         let offset = self.stored_block(ins, u32::from(offset));
-        let slot = texture.value as u32;
         let [width, height] = block
             .extents
             .iter()

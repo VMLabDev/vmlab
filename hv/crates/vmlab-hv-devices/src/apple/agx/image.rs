@@ -297,6 +297,21 @@ pub fn decode_written(bytes: &[u8]) -> Result<(WrittenImage, Option<Compressed>)
     Ok((image, compressed))
 }
 
+/// The levels after 0 that a written image names, each as a view of its own
+/// (G2059, card #3484), mark TR: a kernel whose block write names a level
+/// binds one descriptor, at level 0 of a mipmapped image, whose `Levels`
+/// field counts them. An image at another level, or of one level, has none.
+pub fn later_levels(bytes: &[u8], image: &WrittenImage) -> Result<Vec<WrittenImage>, String> {
+    if !image.shape.mipmapped || image.level != 0 || image.dimension == Dimension::D3 {
+        return Ok(Vec::new());
+    }
+    let named = by_name("PBE").unpack(bytes)?.get("Levels") as u32;
+    let own = image.miptree()?.levels.len() as u32;
+    Ok((1..named.min(own))
+        .map(|level| WrittenImage { level, ..*image })
+        .collect())
+}
+
 /// A compressed image a kernel writes or loads, and its metadata (GZ28b):
 /// the model writes no compressed tile (GD6), so before the kernel runs
 /// the view's level is decompressed in guest memory, every tile of it

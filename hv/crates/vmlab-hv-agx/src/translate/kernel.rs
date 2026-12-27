@@ -87,8 +87,8 @@ pub const KERNEL_PUSH_BYTES: u32 = super::PUSH_WRITTEN + 8;
 /// itself sets to 1, so that the host submits the launch again.
 pub const STATUS_SAVED: u64 = 4;
 /// G2054 (card #3484): the byte of the status word's buffer that a thread
-/// which writes a block at another level than 0 sets to 1, by which the
-/// renderer refuses the job.
+/// which writes a block at a level its image does not have sets to 1, by
+/// which the renderer refuses the job.
 pub const STATUS_LEVEL: u64 = 8;
 /// #1912: a thread's record in the save area, in 32-bit words: whether it
 /// saved itself ([`SAVED`]), the loop it continues in, by its order in the
@@ -485,13 +485,13 @@ impl Tx<'_> {
         self.m.label(written);
     }
 
-    /// G2054: a thread whose block write names `level`, a 32-bit value: other
-    /// than 0, it sets the word at [`STATUS_LEVEL`], when the status word has
-    /// an address.
-    pub(super) fn check_level(&mut self, level: Id) {
+    /// G2054: a thread whose block write names `level`, a 32-bit value, of
+    /// an image of `count` levels: past them, it sets the word at
+    /// [`STATUS_LEVEL`], when the status word has an address.
+    pub(super) fn check_level(&mut self, level: Id, count: u32) {
         let b = Type::Bool;
-        let c0 = self.m.constant_u32(0);
-        let other = self.m.emit(op::I_NOT_EQUAL, &b, &[level, c0]);
+        let count = self.m.constant_u32(count);
+        let other = self.m.emit(op::U_GREATER_THAN_EQUAL, &b, &[level, count]);
         let status = self.push_word(PUSH_STATUS);
         let c0 = self.m.constant_u64(0);
         let named = self.m.emit(op::I_NOT_EQUAL, &b, &[status, c0]);

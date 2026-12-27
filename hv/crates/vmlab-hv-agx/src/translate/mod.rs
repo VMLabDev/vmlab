@@ -495,6 +495,10 @@ pub struct StencilTest {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Imageblock {
     pub extents: Vec<(u32, [u32; 2])>,
+    /// G2059 (card #3484), mark TR: the slots of the levels after 0 of an
+    /// image whose `imgwblk` names a level, level 1 first. Each has its
+    /// extent above and its image in [`Bindings::address_images`].
+    pub levels: Vec<(u32, Vec<u32>)>,
 }
 
 /// A colour output of a fragment program.

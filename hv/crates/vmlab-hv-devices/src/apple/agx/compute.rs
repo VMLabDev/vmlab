@@ -337,6 +337,11 @@ pub fn kernel(
     })
 }
 
+/// The slots of the levels after 0 of a written image (G2059), past every
+/// texture state slot (`draw::MAX_SLOTS`) and every descriptor's offset: with
+/// the image's slot in bits 8 and up, and the level.
+const LEVEL_SLOTS: u32 = 1 << 30;
+
 /// At most this many translated kernels are kept (GD7, GR8): past it the
 /// cache is dropped and starts again.
 pub const MAX_CACHED_KERNELS: usize = 256;
@@ -700,6 +705,7 @@ fn translate_kernel(
     let mut decompress = Vec::new();
     // GZ31r: the elements of each texel buffer among them, by slot.
     let mut buffers = HashMap::new();
+    let mut levels = Vec::new();
     for &ts in written {
         let bytes = descriptor(&slots, ts, &what)?;
         let (image, compressed) =
@@ -709,6 +715,25 @@ fn translate_kernel(
             buffers.insert(ts, n);
         }
         found.push((ts, image, true, [0, 1, 2, 3]));
+        // G2059: the images of the levels that a block write may name.
+        let leveled = all().any(|i| {
+            i.op == Op::Imgwblk
+                && i.srcs[2].kind == Kind::Ts
+                && i.srcs[2].value == i64::from(ts)
+                && !(i.srcs[4].kind == Kind::Imm && i.srcs[4].value == 0)
+        });
+        if leveled {
+            let views = image::later_levels(&bytes, &image)
+                .map_err(|e| format!("{what}: slot {ts}: {e}"))?;
+            let mut keys = Vec::new();
+            for view in views {
+                let key = LEVEL_SLOTS | ts << 8 | view.level;
+                decompress.extend(compressed.map(|c| Compressed { image: view, ..c }));
+                found.push((key, view, true, [0, 1, 2, 3]));
+                keys.push(key);
+            }
+            levels.push((ts, keys));
+        }
     }
     for &ts in loaded {
         let bytes = descriptor(&slots, ts, &what)?;
@@ -809,6 +834,7 @@ fn translate_kernel(
         || unbound
         || multisampled
         || toward_zero
+        || levels.iter().any(|(_, later)| !later.is_empty())
         || !heap.is_empty()
         || !bindings.computed_pbes.is_empty();
     // GZ18c: the extent of each written image of a kernel with an
@@ -832,7 +858,7 @@ fn translate_kernel(
                  {w} by {h}, whose size of block no word gives (G70)"
             ));
         }
-        bindings.imageblock = Some(translate::Imageblock { extents });
+        bindings.imageblock = Some(translate::Imageblock { extents, levels });
     }
     let written_images: Vec<WrittenImage> = found
         .iter()
