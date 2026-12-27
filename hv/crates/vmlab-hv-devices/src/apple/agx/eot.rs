@@ -117,6 +117,7 @@ pub fn run(
         unknown_flow: None,
         stored: HashMap::new(),
         stack: HashMap::new(),
+        stack_lost: None,
         last_load: None,
         loads_known: 0,
         textures_known: 0,
@@ -220,6 +221,7 @@ pub fn dispatch(
         unknown_flow: None,
         stored: HashMap::new(),
         stack: HashMap::new(),
+        stack_lost: None,
         last_load: None,
         loads_known: 0,
         textures_known: 0,
@@ -305,8 +307,12 @@ struct Machine<'r, 'a> {
     /// every thread ran the store), for a refusal.
     stored: HashMap<u16, (usize, Option<Origin>)>,
     /// G2066 (card #3484): the halves of the stack that the run of a dispatch
-    /// knows, by the half of the offset. One that is not here is not known.
-    stack: HashMap<i64, u16>,
+    /// saw written, by the half of the offset: the value, or where one that it
+    /// does not know came from.
+    stack: HashMap<u32, Result<u16, Origin>>,
+    /// The last write that could be at any place of the stack. What is not in
+    /// `stack` came from there.
+    stack_lost: Option<Origin>,
     /// What the `load` the run of a dispatch just ran loaded, where the
     /// run knew all of it.
     last_load: Option<Vec<(u16, u16)>>,
@@ -622,7 +628,7 @@ impl Machine<'_, '_> {
         match ins.op {
             Op::StTile | Op::ZsEmit | Op::SampleMask => {}
             Op::StackAdjust => {}
-            Op::StackStore => self.stack_store(ins, all)?,
+            Op::StackStore => self.stack_store(ins, all),
             Op::StackLoad if self.stack_load(ins)? => {}
             Op::Imgwblk => self.out.reached += 1,
             _ => {
@@ -674,52 +680,69 @@ impl Machine<'_, '_> {
         Ok(())
     }
 
-    /// The first half of the stack that `ins`
-    /// reaches through its registers `value`, and `None` for a form that the
-    /// run does not follow: an offset in a register, an element of a byte or
-    /// one that converts, registers of another size than the element's.
-    fn stack_halves(ins: &Instr, value: &Operand, index: &Operand) -> Option<i64> {
+    /// The first half of the stack that `ins` reaches through its registers
+    /// `value`, and `None` for a form that the run does not follow: an offset
+    /// that it does not know, an element of a byte or one that converts,
+    /// registers of another size than the element's.
+    fn stack_half(&self, ins: &Instr, value: &Operand, index: &Operand) -> Option<u32> {
         let format = isa::enum_name(isa::FORMAT, ins.modifier("format").unwrap_or(0));
         let mask = ins.modifier("mask").unwrap_or(0);
         let plain = matches!((format, value.size), (Some("i16"), 16) | (Some("i32"), 32))
             && value.kind == Kind::Reg
-            && index.kind == Kind::Imm
             && ins.modifier("shift").unwrap_or(0) == 0
             && mask & (mask + 1) == 0
             && mask.count_ones() == u32::from(value.count);
-        plain.then(|| index.value.div_euclid(2))
+        let at = match index.kind {
+            Kind::Imm => index.value as u32,
+            Kind::Reg if index.size == 32 => {
+                let at = self.read(index, 0, false).ok().flatten()?;
+                // Card #3483 puts the place of the stack's top here, in a
+                // program with functions. Without one it is 0.
+                at.wrapping_add(ins.immediate("stack_base").unwrap_or(0) as u32)
+            }
+            _ => return None,
+        };
+        plain.then_some(at / 2)
     }
 
     /// G2066: a `stack_store` in a run of a dispatch. A store that not every
     /// thread runs leaves its halves not known, and one of a form that the
     /// run does not follow leaves the whole stack so.
-    fn stack_store(&mut self, ins: &Instr, all: bool) -> Step<()> {
+    fn stack_store(&mut self, ins: &Instr, all: bool) {
         let (value, index) = (&ins.srcs[0], &ins.srcs[1]);
-        let Some(at) = Self::stack_halves(ins, value, index) else {
+        let own = Origin::Op(ins.op, ins.offset, None);
+        let Some(at) = self.stack_half(ins, value, index) else {
             self.stack.clear();
-            return Ok(());
+            self.stack_lost = Some(own);
+            return;
         };
         for (n, h) in value.halves().enumerate() {
-            let place = at + n as i64;
-            match self.reg(h).filter(|_| all) {
-                Some(v) => self.stack.insert(place, v),
-                None => self.stack.remove(&place),
+            let v = match self.reg(h) {
+                Some(v) if all => Ok(v),
+                Some(_) => Err(own),
+                None => Err(self.origins[usize::from(h)].unwrap_or(own)),
             };
+            self.stack.insert(at + n as u32, v);
         }
-        Ok(())
     }
 
     /// G2066: a `stack_load` in a run of a dispatch, of halves that the run
     /// knows or not. `false` for a form it does not follow.
     fn stack_load(&mut self, ins: &Instr) -> Step<bool> {
         let (dest, index) = (&ins.dests[0], &ins.srcs[0]);
-        let Some(at) = Self::stack_halves(ins, dest, index) else {
+        let Some(at) = self.stack_half(ins, dest, index) else {
             return Ok(false);
         };
+        let own = self.cause;
         for (n, h) in dest.halves().enumerate() {
-            let v = self.stack.get(&(at + n as i64)).copied();
-            self.set(h, v)?;
+            let v = self.stack.get(&(at + n as u32)).copied();
+            self.cause = match v {
+                Some(Err(from)) => Some(from),
+                _ => self.stack_lost.or(own),
+            };
+            self.set(h, v.and_then(Result::ok))?;
         }
+        self.cause = own;
         Ok(true)
     }
 
