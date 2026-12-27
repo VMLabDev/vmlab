@@ -5,8 +5,8 @@ use super::fuzzing::{one, page};
 use super::*;
 
 /// A page of the words that `word` gives.
-fn of(word: impl Fn(u32) -> u32) -> [u8; PAGE] {
-    let mut page = [0; PAGE];
+fn of(word: impl Fn(u32) -> u32) -> Box<[u8; PAGE]> {
+    let mut page = Box::new([0; PAGE]);
     for (index, bytes) in page.as_chunks_mut::<4>().0.iter_mut().enumerate() {
         *bytes = word(index as u32).to_le_bytes();
     }
@@ -33,7 +33,7 @@ fn digest(bytes: &[u8]) -> u64 {
 
 /// Runs of 1 to 40 of a zero, of a new word and of a partial match, that
 /// start at each entry of a group (`runs` of the script).
-fn runs(lead: u32) -> [u8; PAGE] {
+fn runs(lead: u32) -> Box<[u8; PAGE]> {
     let mut words: Vec<_> = (1..=lead).map(|n| n * 0x1111_1111).collect();
     for count in 1..=40 {
         let new = 0x2000_0000 + count * 0x1_0400;
@@ -45,7 +45,7 @@ fn runs(lead: u32) -> [u8; PAGE] {
 }
 
 /// So many new words, and then zeros.
-fn new(count: u32) -> [u8; PAGE] {
+fn new(count: u32) -> Box<[u8; PAGE]> {
     of(move |index| if index < count { (index + 1) << 18 } else { 0 })
 }
 
@@ -55,7 +55,7 @@ fn new(count: u32) -> [u8; PAGE] {
 fn the_pages_of_the_measurement_give_what_the_m1_gave() {
     let first = 0xc01;
     let text = b"the quick brown fox jumps over the lazy dog, ";
-    let mut letters = [0; PAGE];
+    let mut letters = Box::new([0; PAGE]);
     for (byte, letter) in letters.iter_mut().zip(text.iter().cycle()) {
         *byte = *letter;
     }
@@ -78,7 +78,7 @@ fn the_pages_of_the_measurement_give_what_the_m1_gave() {
     });
     let places = of(|index| if index < 256 { (index + 1) << 10 } else { 0 });
     for (name, page, status, sum) in [
-        ("zero", [0; PAGE], 0x100, 0x6ba1_0e10_86d4_08d5),
+        ("zero", of(|_| 0), 0x100, 0x6ba1_0e10_86d4_08d5),
         ("value", of(|_| 0xdead_beef), 0x1_8000_0000_0100, 0x53ef_a54e_c6c2_2d03),
         ("small value", of(|_| 5), 0x2000_0000_0100, 0x899a_d86f_664b_e115),
         ("first word", only(0), 0x3_0000_0000, 0xfc07_4b3d_554a_1637),
@@ -108,7 +108,7 @@ fn the_pages_of_the_measurement_give_what_the_m1_gave() {
             let mut back = [0x5a; PAGE];
             let ones = Expanded::Done(status >> 32 << 32);
             assert_eq!(expand(&data[..packed.bytes], &mut back), ones, "{name}");
-            assert!(back == page, "{name} comes back");
+            assert!(back == *page, "{name} comes back");
         }
     }
 }
@@ -175,7 +175,7 @@ fn data_by_hand_gives_what_the_m1_gave() {
         let mut page = [0xee; PAGE];
         assert_eq!(expand(&stream(entries), &mut page), Expanded::Done(status), "{name}");
         let start = of(|index| start.get(index as usize).copied().unwrap_or(0));
-        assert!(page == start, "{name}");
+        assert!(page == *start, "{name}");
     };
     right("a run past the end", &[ZERO, ZERO, ZERO, ZERO, ZERO, run(4095)], 0, &[]);
     right("tags after the end", &[ZERO, run(4095), literal(word), literal(word)], 0, &[]);
@@ -193,7 +193,13 @@ fn data_that_ends_early_asks_for_more() {
     for part in [0, 1, 64, 0x1000, count - 65] {
         assert_eq!(expand(&data[..part], &mut out), Expanded::Short, "{part}");
     }
-    assert!(matches!(expand(&data[..count], &mut out), Expanded::Done(_)));
+    // It goes on where it stopped, wherever that is in a group.
+    let mut parts = Expander::default();
+    out.fill(0xee);
+    for part in (0..count - 64).step_by(7) {
+        assert_eq!(parts.go_on(&data[..part], &mut out), Expanded::Short);
+    }
+    assert_eq!(parts.go_on(&data[..count], &mut out), expand(&data, &mut [0; PAGE]));
     assert!(out == page());
 }
 

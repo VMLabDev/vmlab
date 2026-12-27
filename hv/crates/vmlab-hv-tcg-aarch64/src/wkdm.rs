@@ -238,7 +238,7 @@ pub fn compress(page: &[u8; PAGE], out: &mut [u8; PAGE]) -> Compressed {
     let value = (1..WORDS).all(|index| word_at(page, index) == first);
     Compressed {
         bytes,
-        status: bytes as u64 / ALIGN - 1 | u64::from(value) << 8 | ones(page),
+        status: (bytes as u64 / ALIGN - 1) | (u64::from(value) << 8) | ones(page),
     }
 }
 
@@ -261,42 +261,83 @@ impl Reader<'_> {
     /// The next `count` bits, at most 32. `None`: the data ends before.
     fn bits(&mut self, count: usize) -> Option<u32> {
         let (byte, shift) = (self.at / 8, self.at % 8);
-        let end = (self.at + count).div_ceil(8);
-        let mut bytes = [0; 8];
-        bytes[..end - byte].copy_from_slice(self.data.get(byte..end)?);
+        let bytes = if let Some(bytes) = self.data.get(byte..byte + 8) {
+            bytes.try_into().ok()?
+        } else {
+            let end = (self.at + count).div_ceil(8);
+            let mut bytes = [0; 8];
+            bytes[..end - byte].copy_from_slice(self.data.get(byte..end)?);
+            bytes
+        };
         self.at += count;
         Some((u64::from_le_bytes(bytes) >> shift & ((1 << count) - 1)) as u32)
     }
 }
 
-/// The inner `None`: the data is wrong. The outer: it ends before the page.
-fn unpack(data: &[u8], page: &mut [u8; PAGE]) -> Option<Option<()>> {
-    let mut reader = Reader { data, at: 0 };
-    let mut dictionary = [None; 16];
-    // The word that a run can repeat.
-    let mut last = None;
-    let mut index = 0;
-    while index < WORDS {
+/// How far `wkdmd` is in its data, at the start of a group.
+#[derive(Clone, Default)]
+pub struct Expander {
+    at: usize,
+    index: usize,
+    dictionary: [Option<u32>; 16],
+    /// The word that a run can repeat.
+    last: Option<u32>,
+}
+
+/// The most bytes that a group touches: 136 bits, and a part of a byte.
+const GROUP: usize = 18;
+
+impl Expander {
+    /// Go on in `data`, the first bytes of a compressed page, which is the
+    /// data of the call before and more. Data that needs more than [`PAGE`]
+    /// bytes is wrong. Every group gives a word or is wrong, so the time has
+    /// a bound for any `data`.
+    pub fn go_on(&mut self, data: &[u8], page: &mut [u8; PAGE]) -> Expanded {
+        let data = &data[..data.len().min(PAGE)];
+        while self.index < WORDS {
+            // Near the end of the data a group can be cut off, and starts
+            // again with more of it.
+            let before = (self.at / 8 + GROUP > data.len()).then(|| self.clone());
+            match self.group(data, page) {
+                Some(true) => {}
+                None if data.len() < PAGE => {
+                    if let Some(before) = before {
+                        *self = before;
+                    }
+                    return Expanded::Short;
+                }
+                _ => {
+                    page.fill(0);
+                    return Expanded::Done(WRONG);
+                }
+            }
+        }
+        Expanded::Done(ones(page))
+    }
+
+    /// The next group. `None`: the data ends in it. Not true: it is wrong.
+    fn group(&mut self, data: &[u8], page: &mut [u8; PAGE]) -> Option<bool> {
+        let mut reader = Reader { data, at: self.at };
         let tags = reader.bits(8)?;
         for entry in 0..4 {
-            if index == WORDS {
+            if self.index == WORDS {
                 break;
             }
             let word = match tags >> (2 * entry) & 3 {
                 0 => {
-                    last = Some(0);
+                    self.last = Some(0);
                     0
                 }
                 1 => {
                     let word = reader.bits(32)?;
-                    dictionary[place(word)] = Some(word);
-                    last = None;
+                    self.dictionary[place(word)] = Some(word);
+                    self.last = None;
                     word
                 }
                 2 => {
-                    last = dictionary[reader.bits(4)? as usize];
-                    let Some(word) = last else {
-                        return Some(None);
+                    self.last = self.dictionary[reader.bits(4)? as usize];
+                    let Some(word) = self.last else {
+                        return Some(false);
                     };
                     word
                 }
@@ -304,44 +345,35 @@ fn unpack(data: &[u8], page: &mut [u8; PAGE]) -> Option<Option<()>> {
                     let value = reader.bits(14)?;
                     if value & 1 != 0 {
                         let run = value as usize >> 2;
-                        let Some(word) = last.take().filter(|_| run != 0) else {
-                            return Some(None);
+                        let Some(word) = self.last.take().filter(|_| run != 0) else {
+                            return Some(false);
                         };
                         // A run that is too long ends with the page.
-                        let end = WORDS.min(index + run);
-                        for at in index..end {
+                        let end = WORDS.min(self.index + run);
+                        for at in self.index..end {
                             put(page, at, word);
                         }
-                        index = end;
+                        self.index = end;
                         continue;
                     }
-                    last = None;
-                    let old = &mut dictionary[value as usize >> 10];
+                    self.last = None;
+                    let old = &mut self.dictionary[value as usize >> 10];
                     let Some(word) = old else {
-                        return Some(None);
+                        return Some(false);
                     };
                     *word = *word & !LOW | value >> 1 & LOW;
                     *word
                 }
             };
-            put(page, index, word);
-            index += 1;
+            put(page, self.index, word);
+            self.index += 1;
         }
+        self.at = reader.at;
+        Some(true)
     }
-    Some(Some(()))
 }
 
-/// Expand `data`, the first bytes of a compressed page, into `page`. Data
-/// that needs more than [`PAGE`] bytes is wrong. Every group gives a word or
-/// is wrong, so the time has a bound for any `data`.
+/// Expand `data`, the first bytes of a compressed page, into `page`.
 pub fn expand(data: &[u8], page: &mut [u8; PAGE]) -> Expanded {
-    let data = &data[..data.len().min(PAGE)];
-    match unpack(data, page) {
-        Some(Some(())) => Expanded::Done(ones(page)),
-        None if data.len() < PAGE => Expanded::Short,
-        _ => {
-            page.fill(0);
-            Expanded::Done(WRONG)
-        }
-    }
+    Expander::default().go_on(data, page)
 }

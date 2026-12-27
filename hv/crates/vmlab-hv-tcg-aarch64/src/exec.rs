@@ -7827,7 +7827,7 @@ impl<M: Memory> Cpu<M> {
     /// written, and nothing is written before every page of the destination
     /// is found to take it: a call that faults can run again.
     fn page_compression(&mut self, form: crate::wkdm::Form) -> Result<Result<(), Exception>, Stop> {
-        use crate::wkdm::{self, Expanded, Form, PAGE};
+        use crate::wkdm::{self, Expanded, Expander, Form, PAGE};
         let register = |n: u8| match n {
             31 => 0,
             n => self.state.x(n.into()),
@@ -7853,12 +7853,13 @@ impl<M: Memory> Cpu<M> {
                 // The data says where it ends, so it is read to the end of a
                 // page of 4 KiB, and then page by page while it goes on.
                 let (mut have, mut end) = (0, 0x1000 - (data & 0xfff) as usize);
+                let mut expander = Expander::default();
                 loop {
                     let part = &mut source[have..end];
                     if let Err(fault) = self.copy_in(data.wrapping_add(have as u64), part) {
                         break (0, from, Err(fault));
                     }
-                    if let Expanded::Done(status) = wkdm::expand(&source[..end], &mut out) {
+                    if let Expanded::Done(status) = expander.go_on(&source[..end], &mut out) {
                         break (status, from, self.copy_out(page, &out));
                     }
                     (have, end) = (end, PAGE.min(end + 0x1000));
