@@ -58,7 +58,20 @@ pub const PLANES_420: u64 = 0x42;
 /// [`PLANES_420`]. Seen in the first compute job of 27.3.1: the second plane
 /// has twice the stride of the first and as many rows, up to the last page
 /// that is mapped behind it.
+///
+/// G2057 (card #3484), mark TR: also in the interchange layout, compressed,
+/// where the rows of each plane are those of [`plane_row`] and nothing but the
+/// model reads the surface, so the metadata is not read.
+///
+/// [`plane_row`]: super::miptree::plane_row
 pub const PLANES_444: u64 = 0x44;
+
+/// The `Channels` of a view of the first plane of [`PLANES_444`] (G2057, card
+/// #3484), mark TR: one unorm channel of 8 bits, as R8, in the interchange
+/// layout. No public source names the value.
+pub const PLANE_R8: u64 = 0x01;
+/// The `Channels` of the format R8G8, which a view of the second plane has.
+pub const R8G8: u64 = 0x0a;
 
 /// The `Channels` of an image of an extended range colour plane and an alpha
 /// plane (stop G162, card #2973), mark TR. No public source names the value.
@@ -99,7 +112,7 @@ pub fn is_null(descriptor: &[u8]) -> bool {
 pub fn element(channels: u64) -> Option<Element> {
     Some(match channels {
         // R8, and the first plane of two (G52, G1975)
-        0x00 | PLANES_420 | PLANES_444 => Element::pixel(1),
+        0x00 | PLANE_R8 | PLANES_420 | PLANES_444 => Element::pixel(1),
         // R16, R8G8, the 16-bit packed
         0x09..=0x0e => Element::pixel(2),
         // R32 .. R8G8B8A8
@@ -324,7 +337,12 @@ pub fn second_plane(descriptor: &[u8], t: &Texture) -> Result<Option<(u64, Miptr
         element: Element::pixel(2),
         width: t.shape.width / part,
         height: t.shape.height / part,
-        linear_stride: stride(descriptor, 164),
+        linear_stride: if bits(4, 2) == super::miptree::INTERCHANGE {
+            super::miptree::plane_row(t.shape.width, 2, bits(164, 16))
+                .ok_or("a texture of two planes with a short second row (G2057)")?
+        } else {
+            stride(descriptor, 164)
+        },
         ..t.shape
     })
     .map_err(|e| format!("the second plane of a texture: {e}"))?;
@@ -411,6 +429,35 @@ pub fn decode_texture(bytes: &[u8]) -> Result<Texture, String> {
     }
     // G52: only the form of the launches that name the value.
     let planes = matches!(channels, PLANES_420 | PLANES_444);
+    let interchange = s.get("Layout") == super::miptree::INTERCHANGE;
+    let mut tiling = tiling;
+    // G2057: the row of a plane in the interchange layout, whose metadata is
+    // not read.
+    let mut plane_row = None;
+    let single = dimension == Dimension::D2
+        && !ms
+        && !sparse
+        && !s.flag("Unk mipmapped")
+        && (first_level, last_level) == (0, 0);
+    if interchange && compressed && single {
+        if channels == PLANES_444 || super::miptree::is_plane_view(channels) {
+            plane_row = super::miptree::plane_row(
+                width,
+                element.bytes,
+                super::cmdbuf::bits(bytes, 110, 14),
+            );
+        }
+        if plane_row.is_some() {
+            tiling = Tiling::Linear;
+            compressed = false;
+        }
+    }
+    if channels == PLANE_R8 && (plane_row.is_none() || s.get("Type") != 0 || s.flag("sRGB")) {
+        return Err(name(
+            "of one plane of two that is not a compressed unorm image in the interchange layout (G2057)"
+                .into(),
+        ));
+    }
     if planes {
         let why = if dimension != Dimension::D2 || ms || sparse {
             "that is not a plain 2D image"
@@ -436,7 +483,6 @@ pub fn decode_texture(bytes: &[u8]) -> Result<Texture, String> {
     // G2053 (card #3484), mark TR: the linear form, whose descriptor has the
     // stride of each plane where [`PLANES_420`] has them.
     let xr_linear = xr_planes && tiling == Tiling::Linear;
-    let mut tiling = tiling;
     if xr_planes {
         let across = u64::from(width.div_ceil(PLANE_TILE) - 1);
         let tiles = [110, 164].map(|at| super::cmdbuf::bits(bytes, at, 14));
@@ -490,7 +536,9 @@ pub fn decode_texture(bytes: &[u8]) -> Result<Texture, String> {
         compressed,
         samples,
     };
-    if xr_linear {
+    if let Some(row) = plane_row {
+        shape.linear_stride = row;
+    } else if xr_linear {
         shape.linear_stride = stride(bytes, 110);
     } else if xr_planes {
         shape.linear_stride = width.next_multiple_of(PLANE_TILE) * 4;

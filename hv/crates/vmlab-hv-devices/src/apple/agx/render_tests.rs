@@ -1475,6 +1475,45 @@ fn a_clear_of_a_linear_target_of_two_planes_arrives_in_both() {
     }
 }
 
+/// G2057 (card #3484), mark TR: the clear of a target of two planes of one size
+/// arrives in both, as the bytes of the colour or as its luma and chroma.
+#[test]
+fn a_clear_of_a_target_of_two_planes_of_one_size_arrives_in_both() {
+    let rows = [WIDTH, WIDTH * 2].map(|r| r.next_multiple_of(32));
+    let second = LINEAR + u64::from(rows[0] * HEIGHT);
+    let colour = COLOUR.map(|c| (c * 255.0).round() as u8);
+    let luma = {
+        let layout = Layout::GpuTiled;
+        let mut one = target::Target::plain(0, Format::Planes444, layout, 1, 1, 0);
+        one.view.ycbcr = super::texture::YCbCr::Full;
+        one.split(&colour)
+    };
+    let bytes = (vec![colour[0]], colour[1..3].to_vec());
+    for (linear, value, (first, pair)) in [(true, 0, bytes), (false, 1, luma)] {
+        let scene = guest_scene(PBE0, "r8g8b8a8_unorm", "clear");
+        let size = (WIDTH, HEIGHT);
+        let at = [LINEAR, second];
+        let pbe = super::target_tests::full_planes_pbe(size, at, rows, linear, value);
+        write(&scene, PBE0, &pbe);
+        let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+        if open(&mut renderer).is_none() {
+            return;
+        }
+        let notes = run_job(&scene, &mut renderer);
+        assert!(notes.is_empty(), "{notes:?}");
+        for (va, row, texel) in [(LINEAR, rows[0], &first), (second, rows[1], &pair)] {
+            for y in 0..HEIGHT {
+                let len = WIDTH as usize * texel.len();
+                let got = read(&scene, va + u64::from(y * row), len);
+                assert!(
+                    got.chunks(texel.len()).all(|t| t == texel),
+                    "{linear}, row {y}"
+                );
+            }
+        }
+    }
+}
+
 /// G281 (card #2997), mark D for the raw halves of the clear: the same
 /// clear into a target of the wide extended range format. Each half arrives
 /// as the nearest number of ten bits above six zeros, blue first, the

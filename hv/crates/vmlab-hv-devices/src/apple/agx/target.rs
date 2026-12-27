@@ -29,6 +29,7 @@
 use super::cmdbuf::by_name;
 use super::image::{Decompressed, linear_stride};
 use super::miptree::{self, Element, Miptree, Shape, Tiling};
+use super::texture::YCbCr;
 
 /// The longest USC word list the model reads: Mesa's end-of-tile program
 /// has at most three words and one for each of eight render targets.
@@ -583,6 +584,7 @@ mod pbe {
     pub const R32G32: u32 = 0x31;
     pub const R16G16B16A16: u32 = 0x32;
     pub const R32G32B32A32: u32 = 0x38;
+    pub const PLANES_444: u32 = super::super::texture::PLANES_444 as u32;
     pub const PLANES_XR10A8: u32 = super::super::texture::PLANES_XR10A8 as u32;
     pub const UNORM: u32 = 0;
     pub const SNORM: u32 = 1;
@@ -660,6 +662,9 @@ impl Format {
     /// The two planes of [`super::texture::PLANES_XR10A8`] (G162), whose
     /// packed form on the host is four half floats.
     pub const Bgr10A8Planes: Format = Format::of(pbe::PLANES_XR10A8, pbe::XR, false, true);
+    /// The two planes of [`super::texture::PLANES_444`] (G2057), whose packed
+    /// form on the host is RGBA8.
+    pub const Planes444: Format = Format::of(pbe::PLANES_444, pbe::UNORM, false, false);
     /// The wide extended range format of [`super::xr`] (G281), whose texel
     /// on the host is four half floats.
     pub const Bgra10XrWide: Format = Format::of(pbe::R16G16B16A16, pbe::XR, false, true);
@@ -829,6 +834,7 @@ impl Format {
             (R8 | R8G8 | R8G8B8A8, UNORM, true) => (4, true),
             (_, _, true) => return None,
             (R8 | R8G8 | R8G8B8A8, UNORM | SNORM | UINT | SINT, _) => (1, false),
+            (PLANES_444, UNORM, _) => (1, false),
             (R16 | R16G16 | R16G16B16A16, UNORM | SNORM | UINT | SINT | FLOAT, _) => (2, false),
             (R32 | R32G32 | R32G32B32A32, UINT | SINT | FLOAT, _) => (4, false),
             (R5G6B5 | R5G5B5A1 | R4G4B4A4, UNORM, _) => (2, false),
@@ -957,8 +963,11 @@ pub struct View {
     /// The metadata of a compressed image (`Acceleration buffer`), at the
     /// view's first layer.
     pub meta: Option<u64>,
-    /// The second plane of [`Format::Bgr10A8Planes`] (G162).
+    /// The second plane of [`Format::Bgr10A8Planes`] (G162) and of
+    /// [`Format::Planes444`] (G2057).
     pub alpha_plane: Option<u64>,
+    /// What the planes of [`Format::Planes444`] hold.
+    pub ycbcr: YCbCr,
     /// G2053 (card #3484): the bytes from row to row of the colour plane and
     /// of that one, where they are linear; none for the rows of the model's
     /// own layout ([`Target::planes`]).
@@ -981,6 +990,7 @@ impl View {
         linear_layer_stride: 0,
         meta: None,
         alpha_plane: None,
+        ycbcr: YCbCr::Planes,
         plane_strides: None,
         resolve: None,
     };
@@ -1010,7 +1020,7 @@ impl Mean {
     fn of(format: Format) -> Option<Mean> {
         use pbe::*;
         match (format.channels, format.kind) {
-            _ if format.is_planes() => None,
+            _ if format.is_planes() || format == Format::Planes444 => None,
             _ if format.is_half_float() => Some(Mean::Halves),
             (R8 | R8G8 | R8G8B8A8, UNORM) => Some(Mean::Bytes(format.srgb)),
             (R10G10B10A2, UNORM) => Some(Mean::Ten),
@@ -1190,6 +1200,54 @@ fn alpha_plane(raw: u128, extended: u64, width: u32) -> Result<(u64, Option<[u32
     Err(format!("two planes {why} (G162)"))
 }
 
+/// The second plane of a render target of two planes of one size (G2057, card
+/// #3484), mark TR, the rows of both and what they hold, whose PBE is `raw` and
+/// `extended`, of `width` pixels. The fields are where the texture of the same
+/// surface has them: linear, the strides, and compressed in the interchange
+/// layout, the rows of [`miptree::plane_row`]. The four bits behind the second
+/// plane's are those of [`texture::ycbcr`](super::texture::ycbcr): with a
+/// conversion the program writes RGB and the planes take its luma and chroma.
+/// Bit 185 is set here as in the textures (G84). Any other form is refused.
+fn full_plane(
+    raw: u128,
+    extended: u64,
+    width: u32,
+) -> Result<(u64, Option<[u32; 2]>, YCbCr), String> {
+    let layout = bits(raw, 4, 2);
+    let flags = (bits(raw, 59, 1), bits(raw, 122, 4), bits(raw, 126, 2));
+    let second = u128::from(extended);
+    let name = |why: &str| format!("two planes of one size {why} (G2057)");
+    if bits(raw, 0, 4) != pbe::DIM_2D || bits(raw, 58, 1) != 0 || bits(raw, 100, 4) != 0 {
+        return Err(name("that are not a plain 2D image"));
+    }
+    if extended >> 56 & !(1 << 1) != 0 {
+        return Err(name("with bits set past their conversion"));
+    }
+    let ycbcr = super::texture::ycbcr(extended >> 52 & 0xf)?;
+    let strides = match (layout, flags) {
+        (pbe::LINEAR, (0, 0, 0b10)) => {
+            let strides = [
+                linear_stride(bits(raw, 104, 21))?,
+                (bits(second, 36, 16) << 4) + 16,
+            ];
+            (strides[0] >= width && strides[1] / 2 >= width).then_some(strides)
+        }
+        (pbe::INTERCHANGE, (1, 0, 0b10)) if bits(raw, 104, 4) == 0 => {
+            let row = |bytes, field: u32| miptree::plane_row(width, bytes, field.into());
+            row(1, bits(raw, 108, 14))
+                .zip(row(2, bits(second, 36, 16)))
+                .map(|(a, b)| [a, b])
+        }
+        _ => {
+            return Err(name(
+                "that are neither linear nor compressed in the interchange layout",
+            ));
+        }
+    };
+    let strides = strides.ok_or_else(|| name("whose rows do not hold their pixels"))?;
+    Ok(((extended & ((1 << 36) - 1)) << 4, Some(strides), ycbcr))
+}
+
 /// The rows of the two planes of G162 in the linear layout (G2053), of `width`
 /// pixels, hold their pixels.
 pub(super) fn check_plane_strides(width: u32, strides: [u32; 2]) -> Result<(), String> {
@@ -1253,11 +1311,37 @@ pub fn decode_pbe(index: u32, bytes: &[u8; PBE_SIZE as usize]) -> Result<Target,
             "image mode {mode}: a sparse attachment, not written back (GZ27)"
         )));
     }
-    let planes = channels == pbe::PLANES_XR10A8;
-    let second = planes
-        .then(|| alpha_plane(raw, extended_word, image_width))
-        .transpose()
-        .map_err(name)?;
+    let second = match channels {
+        pbe::PLANES_XR10A8 => alpha_plane(raw, extended_word, image_width)
+            .map(|(address, strides)| Some((address, strides, YCbCr::Planes))),
+        pbe::PLANES_444 => full_plane(raw, extended_word, image_width).map(Some),
+        _ => Ok(None),
+    }
+    .map_err(name)?;
+    let planes = second.is_some();
+    // G2057: a view of one plane of two in the interchange layout has the rows
+    // of the surface, and no metadata that is read.
+    let plane_row = (layout == pbe::INTERCHANGE
+        && compressed
+        && dimension == pbe::DIM_2D
+        && !mipmapped
+        && level == 0
+        && miptree::is_plane_view(channels.into()))
+    .then(|| {
+        let bytes = if channels == pbe::R8G8 { 2 } else { 1 };
+        miptree::plane_row(image_width, bytes, bits(raw, 108, 14).into())
+    })
+    .flatten();
+    let channels = match u64::from(channels) {
+        super::texture::PLANE_R8 if plane_row.is_some() && kind == pbe::UNORM && !srgb => pbe::R8,
+        super::texture::PLANE_R8 => {
+            return Err(name(
+                "one plane of two that is not a compressed unorm image in the interchange layout (G2057)"
+                    .into(),
+            ));
+        }
+        _ => channels,
+    };
     let meta = match (compressed, extended) {
         _ if planes => None,
         (false, _) => None,
@@ -1381,8 +1465,9 @@ pub fn decode_pbe(index: u32, bytes: &[u8; PBE_SIZE as usize]) -> Result<Target,
         page_aligned_layers,
         linear_layer_stride,
         meta,
-        alpha_plane: second.map(|(address, _)| address),
-        plane_strides: second.and_then(|(_, strides)| strides),
+        alpha_plane: second.map(|(address, ..)| address),
+        ycbcr: second.map_or(YCbCr::Planes, |(_, _, ycbcr)| ycbcr),
+        plane_strides: second.and_then(|(_, strides, _)| strides),
         resolve: None,
     };
     let mut target = Target {
@@ -1394,7 +1479,10 @@ pub fn decode_pbe(index: u32, bytes: &[u8; PBE_SIZE as usize]) -> Result<Target,
         address,
         view,
     };
-    if layout_field == pbe::INTERCHANGE
+    if let Some(stride) = plane_row {
+        target.layout = Layout::Linear { stride };
+        target.view = View::PLAIN;
+    } else if layout_field == pbe::INTERCHANGE
         && !planes
         && let Ok(tree) = target.tree()
     {
@@ -1605,6 +1693,12 @@ impl Target {
             let layout = Layout::Linear { stride };
             Target::plain(self.index, format, layout, self.width, self.height, address)
         };
+        if self.format == Format::Planes444 {
+            return vec![
+                plane(Format::R8Unorm, self.address, colour),
+                plane(Format::R8G8Unorm, alpha, second),
+            ];
+        }
         vec![
             plane(Format::R32Uint, self.address, colour),
             plane(Format::R8Unorm, alpha, second),
@@ -1612,8 +1706,12 @@ impl Target {
     }
 
     /// The packed form of the target from those of its two planes: red,
-    /// green, blue and alpha as half floats.
-    pub fn join(colour: &[u8], alpha: &[u8], packed: &mut [u8]) {
+    /// green, blue and alpha, bytes of [`Format::Planes444`] and half floats of
+    /// [`Format::Bgr10A8Planes`].
+    pub fn join(&self, colour: &[u8], alpha: &[u8], packed: &mut [u8]) {
+        if self.format == Format::Planes444 {
+            return super::sampling::join_full(colour, alpha, self.view.ycbcr, packed);
+        }
         let words = colour.as_chunks::<COLOUR_BYTES>().0;
         let tables = super::xr::Tables::get();
         for ((out, word), a) in packed
@@ -1629,7 +1727,10 @@ impl Target {
 
     /// The packed forms of the two planes of `packed`, the inverse of
     /// [`Target::join`].
-    pub fn split(packed: &[u8]) -> (Vec<u8>, Vec<u8>) {
+    pub fn split(&self, packed: &[u8]) -> (Vec<u8>, Vec<u8>) {
+        if self.format == Format::Planes444 {
+            return super::sampling::split_full_planes(packed, self.view.ycbcr);
+        }
         let texels = packed.as_chunks::<8>().0;
         let tables = super::xr::Tables::get();
         let mut colour = vec![0; texels.len() * COLOUR_BYTES];
@@ -2240,7 +2341,7 @@ pub fn encode_texture_word(start: u32, count: u32, buffer: u64) -> [u8; 8] {
 #[allow(unused_imports)]
 pub mod values {
     pub use super::pbe::{
-        FLOAT, PLANES_XR10A8, R4G4B4A4, R5G5B5A1, R5G6B5, R8, R8G8, R8G8B8A8, R9G9B9E5,
+        FLOAT, PLANES_444, PLANES_XR10A8, R4G4B4A4, R5G5B5A1, R5G6B5, R8, R8G8, R8G8B8A8, R9G9B9E5,
         R10G10B10A2, R11G11B10, R16, R16G16, R16G16B16A16, R32, R32G32, R32G32B32A32, SINT, SNORM,
         UINT, UNORM, XR,
     };

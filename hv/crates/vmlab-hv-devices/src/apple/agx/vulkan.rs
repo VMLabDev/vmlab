@@ -4109,6 +4109,8 @@ pub fn host_format(format: Format) -> Option<vk::Format> {
             None,
         ),
         (R9G9B9E5, false, _) => by_kind(None, None, None, None, Some(F::E5B9G9R9_UFLOAT_PACK32)),
+        // G2057: `Target::join` makes the packed form.
+        (PLANES_444, false, false) => by_kind(Some(F::R8G8B8A8_UNORM), None, None, None, None),
         // G162: `Target::join` makes the packed form.
         (PLANES_XR10A8, false, true) if format.kind == XR => Some(F::R16G16B16A16_SFLOAT),
         _ => None,

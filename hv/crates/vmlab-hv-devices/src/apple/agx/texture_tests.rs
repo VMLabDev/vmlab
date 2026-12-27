@@ -806,7 +806,7 @@ fn texture_refusals() {
     super::cmdbuf::set_bits(&mut three, 4, 2, 3);
     assert_eq!(decode_texture(&three), Ok(base));
     assert!(with(6, 7, 0x50).contains("not sampled"));
-    assert!(with(6, 7, 0x01).contains("Channels"));
+    assert!(with(6, 7, 0x02).contains("Channels"));
     assert!(with(104, 2, 1).contains("image mode 1"));
     assert!(with(104, 2, 2).contains("image mode 2"));
     assert!(with(106, 2, 1).contains("compression"));
@@ -893,7 +893,10 @@ fn a_null_texture_is_a_texel_of_zeros() {
     super::cmdbuf::set_bits(&mut raw, 104, 2, 2);
     let t = decode_texture(&raw).unwrap();
     assert_eq!(t, plain);
-    assert_eq!((t.address, t.swizzle, t.sparse), (0x15_0001_0000, [5; 4], false));
+    assert_eq!(
+        (t.address, t.swizzle, t.sparse),
+        (0x15_0001_0000, [5; 4], false)
+    );
     for (start, size, v) in [(16, 3, 0), (28, 14, 1), (6, 7, 0x28), (60, 4, 1), (4, 2, 2)] {
         let mut b = raw.clone();
         super::cmdbuf::set_bits(&mut b, start, size, v);
@@ -983,6 +986,49 @@ fn a_texture_of_two_planes_of_one_size_has_a_whole_second_plane() {
         let err = decode_texture(&b).unwrap_err();
         assert!(err.contains(why), "bit {start}: {err}");
     }
+}
+
+/// G2057 (card #3484), mark TR: the same two planes compressed in the
+/// interchange layout, and a view of each, which has the rows of the surface.
+#[test]
+fn the_planes_of_one_size_in_the_interchange_layout_name_the_rows_of_the_surface() {
+    use super::texture::{PLANE_R8, PLANES_444, R8G8, YCbCr, second_plane, ycbcr};
+    let at = [0x15_0000_0000, 0x15_0000_4000];
+    let mut raw = two_planes(at[0], at[1]);
+    let mut set = |start, size, v| super::cmdbuf::set_bits(&mut raw, start, size, v);
+    let compressed = super::cmdbuf::by_name("Texture").field("Compressed").start;
+    set(4, 2, 3);
+    set(6, 7, PLANES_444);
+    set(28, 14, 40 - 1);
+    set(compressed, 1, 1);
+    set(110, 16, 128 / 32 - 1);
+    set(164, 16, 256 / 32 - 1);
+    set(180, 4, 1);
+    let t = decode_texture(&raw).unwrap();
+    let of = |s: &Shape| (s.tiling, s.linear_stride, s.compressed);
+    assert_eq!(of(&t.shape), (Tiling::Linear, 128, false));
+    assert_eq!(ycbcr(t.kind), Ok(YCbCr::Full));
+    let (va, tree) = second_plane(&raw, &t).unwrap().unwrap();
+    assert_eq!((va, of(&tree.shape)), (at[1], (Tiling::Linear, 256, false)));
+    for (channels, bytes, row) in [(PLANE_R8, 1, 128), (R8G8, 2, 256)] {
+        let mut view = raw.clone();
+        let mut set = |start, size, v| super::cmdbuf::set_bits(&mut view, start, size, v);
+        set(6, 7, channels);
+        set(28, 14, 33 - 1);
+        set(110, 16, u64::from(row) / 32 - 1);
+        set(164, 28, 0);
+        let t = decode_texture(&view).unwrap();
+        assert_eq!(of(&t.shape), (Tiling::Linear, row, false));
+        assert_eq!(
+            (t.shape.element, t.acceleration),
+            (Element::pixel(bytes), None)
+        );
+    }
+    let mut odd = raw.clone();
+    super::cmdbuf::set_bits(&mut odd, 6, 7, PLANE_R8);
+    super::cmdbuf::set_bits(&mut odd, compressed, 1, 0);
+    let e = decode_texture(&odd).unwrap_err();
+    assert!(e.contains("one plane of two"), "{e}");
 }
 
 #[test]

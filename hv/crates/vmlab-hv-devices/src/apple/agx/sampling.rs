@@ -222,12 +222,18 @@ pub fn join_planes(host: &[u8], width: usize, ycbcr: super::texture::YCbCr) -> V
 /// of the first: each pixel has its own pair there, so nothing is interpolated.
 pub fn join_full_planes(host: &[u8], ycbcr: super::texture::YCbCr) -> Vec<u8> {
     let (first, second) = host.split_at(host.len() / 3);
-    let mut out = Vec::with_capacity(first.len() * 4);
-    for (&value, &[one, two]) in first.iter().zip(second.as_chunks::<2>().0) {
-        let [r, g, b] = rgb_of(ycbcr, [value, one, two].map(f32::from));
-        out.extend_from_slice(&[r, g, b, 0xff]);
-    }
+    let mut out = vec![0; first.len() * 4];
+    join_full(first, second, ycbcr, &mut out);
     out
+}
+
+/// [`join_full_planes`] of the two planes into `out`.
+pub fn join_full(first: &[u8], second: &[u8], ycbcr: super::texture::YCbCr, out: &mut [u8]) {
+    let pixels = first.iter().zip(second.as_chunks::<2>().0);
+    for (out, (&value, &[one, two])) in out.as_chunks_mut::<4>().0.iter_mut().zip(pixels) {
+        let [r, g, b] = rgb_of(ycbcr, [value, one, two].map(f32::from));
+        *out = [r, g, b, 0xff];
+    }
 }
 
 /// G468: the RGB of a luma, a Cb and a Cr, by the matrix of BT.601 (its
@@ -248,6 +254,39 @@ fn rgb_of(ycbcr: super::texture::YCbCr, planes: [f32; 3]) -> [u8; 3] {
         y + 1.772 * cb,
     ]
     .map(|c| c.round() as u8)
+}
+
+/// The luma, the Cb and the Cr of an RGB pixel, the inverse of [`rgb_of`]
+/// (G2057, card #3484).
+fn planes_of(ycbcr: super::texture::YCbCr, rgb: [u8; 3]) -> [u8; 3] {
+    use super::texture::YCbCr;
+    let (low, luma, chroma) = match ycbcr {
+        YCbCr::Planes => return rgb,
+        YCbCr::Full => (0.0, 1.0, 1.0),
+        YCbCr::Video => (16.0, 219.0 / 255.0, 224.0 / 255.0),
+    };
+    let [r, g, b] = rgb.map(f32::from);
+    let y = 0.299 * r + 0.587 * g + 0.114 * b;
+    [
+        low + y * luma,
+        128.0 + (b - y) / 1.772 * chroma,
+        128.0 + (r - y) / 1.402 * chroma,
+    ]
+    .map(|c| c.round() as u8)
+}
+
+/// The two planes of the RGBA pixels of `packed` (G2057, card #3484), mark TR,
+/// the inverse of [`join_full_planes`]. They have no alpha.
+pub fn split_full_planes(packed: &[u8], ycbcr: super::texture::YCbCr) -> (Vec<u8>, Vec<u8>) {
+    let texels = packed.as_chunks::<4>().0;
+    let mut first = Vec::with_capacity(texels.len());
+    let mut second = Vec::with_capacity(2 * texels.len());
+    for &[r, g, b, _] in texels {
+        let [y, cb, cr] = planes_of(ycbcr, [r, g, b]);
+        first.push(y);
+        second.extend_from_slice(&[cb, cr]);
+    }
+    (first, second)
 }
 
 /// G162 (card #2973), mark TR: the pixels of an image of an extended range
@@ -439,7 +478,8 @@ pub fn host_format(t: &Texture) -> Result<HostFormat, String> {
     let u = F::UNDEFINED;
     let found = match t.channels {
         0x00 if srgb && k == 0 => plain(Some(F::R8_SRGB), c8(1)),
-        0x00 => plain(
+        // The first of two planes alone (G2057) is R8.
+        0x00 | super::texture::PLANE_R8 => plain(
             pick([F::R8_UNORM, F::R8_SNORM, F::R8_UINT, F::R8_SINT, u]),
             c8(1),
         ),
