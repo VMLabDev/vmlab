@@ -535,7 +535,8 @@ pub fn host_format(t: &Texture) -> Result<HostFormat, String> {
             host_channel: HOST_CHANNEL_IDENTITY,
         });
     }
-    if k == 5 {
+    // G2403: two planes of ten bits have their conversion there.
+    if k == 5 && t.channels != super::texture::PLANES_420_10 {
         return Err(format!(
             "a texture of type XR in channels {:#x}",
             t.channels

@@ -1044,6 +1044,10 @@ fn a_texture_of_two_planes_of_ten_bits_names_its_conversion() {
     assert_eq!(ten_bit_ycbcr(t.kind), Ok(YCbCr::Video709));
     assert_eq!(ten_bit_ycbcr(of.as_ref().unwrap().kind), Ok(YCbCr::Planes));
     assert_eq!(
+        super::sampling::host_format(&t).unwrap().decoded,
+        Some(super::sampling::Decoded::Planes420Ten(YCbCr::Video709))
+    );
+    assert_eq!(
         second_plane(&raw, &t).unwrap(),
         second_plane(&plain, &of.unwrap()).unwrap()
     );
