@@ -111,6 +111,14 @@ impl Grid {
         [0, 1, 2].map(|d| self.global[d].div_ceil(self.local[d]))
     }
 
+    /// The first thread group alone, or the part of it that is in the grid.
+    pub fn first_group(&self) -> Grid {
+        Grid {
+            global: [0, 1, 2].map(|d| self.global[d].min(self.local[d])),
+            local: self.local,
+        }
+    }
+
     /// The threads of one group.
     pub fn threads_per_group(&self) -> u32 {
         self.local.iter().product()

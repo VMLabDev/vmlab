@@ -352,6 +352,9 @@ fn a_compute_job_of_27_3_1_runs_and_completes_its_stamps() {
             (0x68 + 0x30, USC_BASE),
             (0x1e8, fuzzing::VTX_MICROSEQ),
             (0x1f0, ops.len() as u64),
+            // The sampler heap (card #3483), its count and one less.
+            (0x284, 0x15_0020_0000),
+            (0x28c, 9 | 8 << 32),
             (0x298, stamp),
             (0x2a0, fw_stamp),
             (0x2a8, value | u64::from(slot) << 32),
@@ -372,6 +375,7 @@ fn a_compute_job_of_27_3_1_runs_and_completes_its_stamps() {
         assert_eq!((jobs.len(), job.pipe), (1, pipe::COMPUTE));
         assert_eq!((job.stream, job.usc_base), (fuzzing::VDM_STREAM, USC_BASE));
         assert_eq!(job.vm_slot, fuzzing::VM_SLOT);
+        assert_eq!((job.sampler_heap, job.sampler_count), (0x15_0020_0000, 9));
         assert_eq!(job.attachments, [(0x15_0010_0000, 0x300)]);
         assert_eq!(scene.kread32(stamp), fuzzing::VTX_VALUE);
         assert_eq!(scene.kread32(fw_stamp), fuzzing::VTX_VALUE);

@@ -80,9 +80,18 @@ impl Tx<'_> {
         match index.kind {
             // A negative offset is past the array.
             Kind::Imm => Ok(self.m.constant_u32(index.value as u32)),
-            Kind::Reg if index.size == 32 => self
-                .read(index, 0, false)
-                .ok_or_else(|| "index".to_string()),
+            Kind::Reg if index.size == 32 => {
+                let at = self.read(index, 0, false).ok_or("index")?;
+                // Card #3483: in a program with functions the index counts
+                // from the top of the stack where the access is.
+                Ok(match ins.immediate(crate::calls::STACK_BASE) {
+                    Some(base) => {
+                        let base = self.m.constant_u32(base as u32);
+                        self.m.emit(op::I_ADD, &u32_type(), &[at, base])
+                    }
+                    None => at,
+                })
+            }
             _ => Err("the stack index is not an immediate or a 32-bit register".into()),
         }
     }

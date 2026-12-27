@@ -163,6 +163,7 @@ impl ShaderCache {
                     (None, None) => true,
                     _ => false,
                 }
+                && d.code.same_functions(users, slot, main)
         })?;
         self.counts.programs += 1;
         Some((found.program.clone(), found.long))
@@ -175,9 +176,7 @@ impl ShaderCache {
         // The program as a draw takes it is kept with it; of a long one only
         // the case that a job reaches is taken.
         let copies = if long { 1 } else { 2 };
-        let bytes = copies * program_bytes(&program)
-            + code.main.len()
-            + code.preamble.as_ref().map_or(0, Vec::len);
+        let bytes = copies * program_bytes(&program) + code.host_bytes();
         let program = Arc::new(Prepared::from(program));
         self.programs.keep(
             MAX_KEPT,
