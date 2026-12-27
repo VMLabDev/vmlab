@@ -69,8 +69,8 @@ use vm_memory::{
     FileOffset, GuestAddress, GuestMemoryBackend, GuestMemoryRegion, MemoryRegionAddress,
 };
 use vmlab_hv_agx::translate::{
-    self, Class, PLANES_PUSH_BYTES, PROBE_BYTES, PROBE_MISSES, PUSH_DRAW_BUDGET,
-    PUSH_DRAW_STATUS, PUSH_LOOKUP, PUSH_PROBE, PUSH_VIEWPORT,
+    self, Class, PLANES_PUSH_BYTES, PROBE_BYTES, PROBE_MISSES, PUSH_DRAW_BUDGET, PUSH_DRAW_STATUS,
+    PUSH_LOOKUP, PUSH_PROBE, PUSH_VIEWPORT,
 };
 use vmlab_hv_agx::translate::{LineParts, LineStage, PlaneStage, RectStage};
 use vmlab_hv_proto::host::GpuRamFacts;
