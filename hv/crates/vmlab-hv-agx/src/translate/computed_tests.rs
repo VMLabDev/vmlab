@@ -491,17 +491,28 @@ impl exec::DeviceMemory for KernelDevice<'_> {
     }
 }
 
-/// Run a kernel module of one thread with `uniforms`, its computed push
-/// words after the words of a kernel.
+/// [`run_threads`] with one thread.
 fn run_kernel(spirv: &[u32], device: &Device, uniforms: &[u32]) -> Vec<Sample> {
+    run_threads(spirv, device, uniforms, 1, 1)
+}
+
+/// Run a kernel module of `threads` threads in groups of `local` with
+/// `uniforms`, its computed push words after the words of a kernel.
+fn run_threads(
+    spirv: &[u32],
+    device: &Device,
+    uniforms: &[u32],
+    threads: u32,
+    local: u32,
+) -> Vec<Sample> {
     let mut push = vec![0u32; (KERNEL_PUSH_BYTES / 4) as usize];
     // The address table and the zero bytes ([`map_page`]).
     push[0] = ADDRESS_TABLE as u32;
     push[1] = (ADDRESS_TABLE >> 32) as u32;
     push[2] = ZERO_BYTES as u32;
     push[3] = (ZERO_BYTES >> 32) as u32;
-    // A global size of one thread, no bound of its steps.
-    push[4] = 1;
+    // The global size, and no bound of the steps.
+    push[4] = threads;
     push[6] = 1;
     push[8] = 1;
     push[10] = u32::MAX;
@@ -512,8 +523,8 @@ fn run_kernel(spirv: &[u32], device: &Device, uniforms: &[u32]) -> Vec<Sample> {
     push[at(PUSH_KERNEL_PROBE)] = PROBE as u32;
     push[at(PUSH_KERNEL_PROBE) + 1] = (PROBE >> 32) as u32;
     let grid = exec::Grid {
-        groups: [1, 1, 1],
-        local: [1, 1, 1],
+        groups: [threads.div_ceil(local), 1, 1],
+        local: [local, 1, 1],
         limit: None,
     };
     let mut memory = KernelDevice {
@@ -564,6 +575,73 @@ fn a_kernel_probes_and_takes_its_table_at_the_words_of_a_kernel() {
     assert_eq!(asked.len(), 1);
     assert_eq!(asked[0].image, TABLE_BINDING);
     assert_eq!(device.word(PROBE + PROBE_MISSES), 0);
+}
+
+/// O5 of card #3483: a kernel with a barrier also runs the rest of its last
+/// group, which is no thread. It puts no key into the probe's set, neither of
+/// a texture nor of a sampler or a PBE descriptor, and as the set has no key
+/// of it, the real launch counts no miss for it.
+#[test]
+fn an_invocation_past_the_grid_has_no_key_and_no_miss() {
+    /// `mov r4, thread_in_grid_x`, the same into `r1`, and a barrier.
+    const R4_THREAD: &str = "f2111004";
+    const R1_THREAD: &str = "f2051004";
+    const BARRIER: &str = "6800";
+    let sample = from_parts(&bytes(&[R4_THREAD, BARRIER, SMPF_MEMORY, STOP]), None).unwrap();
+    let imgw = from_parts(&bytes(&[R1_THREAD, BARRIER, IMGW_COMPUTED, STOP]), None).unwrap();
+    let slots = from_parts(
+        &bytes(&[BARRIER, SMPF_TS0_SS1, STOP]),
+        Some(&bytes(&[R4_THREAD, TS0_R4, IADD_R4_24, SS1_R4, STOP])),
+    )
+    .unwrap();
+    let mut uniforms = vec![0u32; 28];
+    for pair in [2, 4, 22] {
+        uniforms[pair] = SET as u32;
+        uniforms[pair + 1] = (SET >> 32) as u32;
+    }
+    let bindings = |computed| Bindings {
+        local_size: [8, 1, 1],
+        ..kernel_bindings(computed)
+    };
+    let threads = 5u32;
+    let textures: Vec<u64> = (0..u64::from(threads)).map(|i| SET + i).collect();
+    let samplers = textures.iter().map(|k| (k + 24) | SAMPLER_KEY);
+    let both: Vec<u64> = textures.iter().copied().chain(samplers).collect();
+    for (what, p, want) in [
+        ("a texture", &sample, &textures),
+        ("a PBE descriptor", &imgw, &textures),
+        ("a texture and a sampler", &slots, &both),
+    ] {
+        let t = translate(p, Stage::Kernel, &bindings(Computed::Probe)).unwrap();
+        let device = Device::new(&[]);
+        run_threads(&t.spirv, &device, &uniforms, threads, 8);
+        let mut keys = device.slots();
+        keys.sort_unstable();
+        assert_eq!(&keys, want, "{what}");
+        assert_eq!(device.word(PROBE + PROBE_LOST), 0, "{what}");
+        if std::ptr::eq(p, &imgw) {
+            continue;
+        }
+
+        // The real launch with every key, and with none: one miss for each
+        // texture and sampler of each thread.
+        let computed = Computed::Table {
+            images: threads,
+            samplers: (want.len() - textures.len()) as u32,
+            class: Class::Float,
+        };
+        let t = translate(p, Stage::Kernel, &bindings(computed)).unwrap();
+        let mut table = tagged(want, &t);
+        table.resize(want.len().next_power_of_two(), EMPTY_KEY);
+        for (keys, misses) in [
+            (table.clone(), 0),
+            (vec![EMPTY_KEY; table.len()], want.len() as u32),
+        ] {
+            let device = Device::new(&keys);
+            run_threads(&t.spirv, &device, &uniforms, threads, 8);
+            assert_eq!(device.word(PROBE + PROBE_MISSES), misses, "{what}");
+        }
+    }
 }
 
 #[test]
