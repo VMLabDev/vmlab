@@ -186,6 +186,30 @@ fn an_imgwblk_writes_the_block_stored_64_bytes_on_only_with_its_bit_67_clear() {
     }
 }
 
+/// G2054 (card #3484), mark TR: the level of an `imgwblk` in `r5h`. The blit
+/// with a `mov` before it, of `u0h`, of 0, of 1 and of nothing: a copy of a
+/// uniform half is the launch's to check, a constant 0 is level 0, and any
+/// other level is refused.
+#[test]
+fn the_level_of_an_imgwblk_is_a_copy_of_a_uniform_half_that_the_launch_checks() {
+    let run = |mov: &str| {
+        let blit = BLIT.replace(
+            "b1848480024a00000a00",
+            &format!("{mov} b184840b024a00000a00"),
+        );
+        let program = from_parts(&hex(&blit), None).unwrap();
+        translate(&program, Stage::Kernel, &bindings(true))
+            .map(|t| t.interface.zero_levels)
+            .map_err(|e| e.to_string())
+    };
+    assert_eq!(run("7e1601098000").unwrap(), vec![1]);
+    assert_eq!(run("7e1600088000").unwrap(), Vec::<u16>::new());
+    for mov in ["7e1601088000", ""] {
+        let e = run(mov).unwrap_err();
+        assert!(e.contains("only level 0"), "{e}");
+    }
+}
+
 /// GZ28: the copy kernel of Mesa's Vulkan driver writes its block into a
 /// 2D array, the layer in the third register of the coordinate. The blit
 /// above with its `imgwblk` made `2d_array` and `r4` (the third register

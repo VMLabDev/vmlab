@@ -223,7 +223,28 @@ impl Tx<'_> {
         if heap.kind != Kind::None || texture.kind != Kind::Ts {
             return Err("only a texture state slot".into());
         }
-        if lod.kind != Kind::Imm || lod.value != 0 {
+        // G2054 (card #3484), mark TR: the level is also a 16-bit register,
+        // which the kernels of the setup window of 27.3.1 copy from a
+        // uniform half. The launch then checks that the half holds 0
+        // ([`super::Interface::zero_levels`]). Another value, or one that
+        // is not known here, is refused.
+        let zero = match lod.kind {
+            Kind::Imm => lod.value == 0,
+            Kind::Reg if lod.size == 16 && lod.count == 1 => {
+                let half = lod.value as u16;
+                match self.known.uniform(half) {
+                    Some(uniform) => {
+                        if !self.iface.zero_levels.contains(&uniform) {
+                            self.iface.zero_levels.push(uniform);
+                        }
+                        true
+                    }
+                    None => self.known.get(&half) == Some(&0),
+                }
+            }
+            _ => false,
+        };
+        if !zero {
             return Err("only level 0".into());
         }
         if ins.modifier("explicit_coords") != Some(1) {
