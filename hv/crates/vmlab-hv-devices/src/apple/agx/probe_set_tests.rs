@@ -220,6 +220,8 @@ pub(super) fn shader(push: bool, computed: bool) -> Shader {
         steps: false,
         point_check: false,
         texture_check: false,
+        calls: None,
+        call_check: false,
         stores: false,
         written: Vec::new(),
         probe: None,
@@ -909,4 +911,33 @@ fn an_unnormalised_sampler_a_program_may_choose_is_refused_on_other_views() {
     for (why, which) in [(computed, "computed sampler 1"), (bound, "sampler 1")] {
         assert!(why.contains(which) && why.contains("unnormalised"), "{why}");
     }
+}
+
+/// G2210: a draw that calls functions through a register is probed without its
+/// tests of depth, whose buffer the draws that are left out may change; another
+/// draw keeps them.
+#[test]
+fn a_draw_that_searches_functions_is_probed_without_its_depth_test() {
+    let mut plan = Plan {
+        shaders: vec![shader(false, false), shader(true, true), shader(true, true)],
+        draws: vec![a_draw(0, 1), a_draw(0, 2)],
+        zs: None,
+        occlusion_base: 0,
+        places: Vec::new(),
+    };
+    for d in &mut plan.draws {
+        d.zs.depth_compare = zs::Compare::Less;
+        d.zs.depth_write = true;
+    }
+    for s in &mut plan.shaders[1..] {
+        s.probe = Some(draw::Source::fragment(0x100));
+    }
+    plan.shaders[2].calls = Some(vec![0x40]);
+    let (probe, at) = plan.probe_plan().expect("a probe");
+    assert_eq!(at, vec![0, 1]);
+    assert!(probe.draws[0].uses_depth());
+    assert!(!probe.draws[1].uses_depth());
+    let one = plan.probe_plan_of(&[1]);
+    assert_eq!((one.draws.len(), one.draws[0].fs), (1, 2));
+    assert!(plan.draws[1].uses_depth());
 }

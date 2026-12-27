@@ -1389,29 +1389,62 @@ impl VulkanRenderer {
         {
             probed_draws = at.len();
             let mut probed = Vec::new();
-            let pass = std::time::Instant::now();
-            self.gpu.as_mut().unwrap().render(
-                users,
-                job.vm_slot,
-                &targets,
-                extent,
-                samples,
-                layers,
-                program,
-                None,
-                Some(&probe_plan),
-                &textures,
-                Pass::Probe(&mut probed),
-            )?;
-            let rendered = pass.elapsed().as_nanos() as u64;
-            let gpu = self.gpu.as_ref().unwrap();
-            probe_parts.pipeline_ns = gpu.pipeline_ns;
-            probe_parts.run_ns = gpu.run_ns.saturating_sub(gpu.pipeline_ns);
-            probe_parts.read_back_ns = gpu.read_back_ns;
-            probe_parts.setup_ns = rendered.saturating_sub(gpu.run_ns + gpu.read_back_ns);
-            for one in &mut probed {
-                one.draw = at[one.draw];
+            // G2210 (card #3571): a draw whose fragment shader calls functions
+            // through a register is probed again with those that it named, until
+            // it names no other.
+            let mut searches = draw::CallSearches::default();
+            let mut probe_plan = probe_plan;
+            let mut open = at.clone();
+            let mut passes = 0;
+            loop {
+                passes += 1;
+                let mut found = Vec::new();
+                let pass = std::time::Instant::now();
+                self.gpu.as_mut().unwrap().render(
+                    users,
+                    job.vm_slot,
+                    &targets,
+                    extent,
+                    samples,
+                    layers,
+                    program,
+                    None,
+                    Some(&probe_plan),
+                    &textures,
+                    Pass::Probe(&mut found),
+                )?;
+                let rendered = pass.elapsed().as_nanos() as u64;
+                let gpu = self.gpu.as_ref().unwrap();
+                probe_parts.pipeline_ns += gpu.pipeline_ns;
+                probe_parts.run_ns += gpu.run_ns.saturating_sub(gpu.pipeline_ns);
+                probe_parts.read_back_ns += gpu.read_back_ns;
+                probe_parts.setup_ns += rendered.saturating_sub(gpu.run_ns + gpu.read_back_ns);
+                for one in &mut found {
+                    one.draw = open[one.draw];
+                }
+                let searching = std::time::Instant::now();
+                open = draw::find_calls(
+                    users,
+                    job.vm_slot,
+                    &fragment,
+                    &targets,
+                    &tile,
+                    p,
+                    found,
+                    &mut searches,
+                    &mut probed,
+                    &mut self.shaders,
+                )?;
+                probe_parts.translate_ns += searching.elapsed().as_nanos() as u64;
+                if open.is_empty() {
+                    break;
+                }
+                let converting = std::time::Instant::now();
+                textures = self.textures(users, job.vm_slot, p)?;
+                probe_parts.convert_ns += converting.elapsed().as_nanos() as u64;
+                probe_plan = p.probe_plan_of(&open);
             }
+            probed.sort_by_key(|p| p.draw);
             // GD38 (GZ33w): a host copy of the table of a dependent draw
             // that is refused names rung 3 too.
             let dependence = at.iter().map(|n| p.dependence(&p.draws[*n])).fold(
@@ -1429,7 +1462,7 @@ impl VulkanRenderer {
                 &probed,
                 &mut self.shaders,
             );
-            probe_parts.translate_ns = resolved.elapsed().as_nanos() as u64;
+            probe_parts.translate_ns += resolved.elapsed().as_nanos() as u64;
             let converting = std::time::Instant::now();
             let made = made.and_then(|()| {
                 self.textures(users, job.vm_slot, p)
@@ -1438,11 +1471,11 @@ impl VulkanRenderer {
                         false => why,
                     })
             });
-            probe_parts.convert_ns = converting.elapsed().as_nanos() as u64;
+            probe_parts.convert_ns += converting.elapsed().as_nanos() as u64;
             // GU35 (GZ33w): one probe pass by part, also where its table is
             // refused, which ends the job before the frame's line.
             log::debug!(
-                "apple/agx: a probe pass of {} draw(s): translation of the job {} us, setup {} us, host pipeline {} us, run {} us, read-back {} us, table and translation {} us, conversion {} us{}",
+                "apple/agx: a probe of {} draw(s) in {passes} pass(es): translation of the job {} us, setup {} us, host pipeline {} us, run {} us, read-back {} us, table and translation {} us, conversion {} us{}",
                 at.len(),
                 translated.as_micros(),
                 probe_parts.setup_ns / 1000,
@@ -2840,6 +2873,30 @@ fn texture_number_refusal(plan: &Plan, word: u32) -> Result<(), String> {
     ))
 }
 
+/// G2210 (card #3571): the refusal of a render whose status buffer holds
+/// `word` at [`DRAW_STATUS_CALL`]: a thread called a function through a register
+/// that the probe of its draw did not find. Every draw that calls so is named,
+/// because the word is the render's.
+///
+/// [`DRAW_STATUS_CALL`]: vmlab_hv_agx::translate::DRAW_STATUS_CALL
+fn call_refusal(plan: &Plan, word: u32) -> Result<(), String> {
+    if word == 0 {
+        return Ok(());
+    }
+    let draws: Vec<String> = plan
+        .draws
+        .iter()
+        .enumerate()
+        .filter(|(_, d)| plan.checks_calls(d))
+        .map(|(n, _)| n.to_string())
+        .collect();
+    Err(format!(
+        "a thread of draw {} called the function at {:#x} through a register, which the probe of the draw did not name (G2210)",
+        draws.join(", "),
+        word & !1
+    ))
+}
+
 /// GD34 of GS1: the words a refusal of a render that stores gains, which
 /// name the parts that ran and stored before `part`, the refused one, a
 /// render whose parts run from the start (GD30 of GZ32l).
@@ -3006,6 +3063,9 @@ struct DrawBuffers {
     /// G2031: the same status buffer, mapped, when a draw's shader checks the
     /// number of a texture that it takes from a register.
     texture_status: Option<*mut u8>,
+    /// G2210: the same status buffer, mapped, when a draw's fragment shader
+    /// checks the function that it calls through a register.
+    call_status: Option<*mut u8>,
     /// GZ24: each draw's probe buffer, mapped, and its bytes: the set and
     /// the lost count of a probe, the miss count of a real draw.
     probes: Vec<Option<(*mut u8, usize)>>,
@@ -6946,6 +7006,15 @@ impl Gpu {
                     ))
                 }
                 Some(plan)
+                    if !self.features.fragment_stores
+                        && plan.draws.iter().any(|d| plan.checks_calls(d)) =>
+                {
+                    Err(format!(
+                        "a call through a register in a fragment shader, which needs fragmentStoresAndAtomics, which {} lacks (G2210)",
+                        self.name
+                    ))
+                }
+                Some(plan)
                     if !self.features.vertex_stores
                         && plan.draws.iter().any(|d| plan.shaders[d.vs].stores) =>
                 {
@@ -7122,6 +7191,13 @@ impl Gpu {
                         // As above, and the buffer has the word.
                         let word = std::ptr::read_volatile(status.add(at).cast::<u32>());
                         texture_number_refusal(plan, word)?;
+                    }
+                    // G2210: a function that the probe did not find.
+                    if let (Some(plan), Some(status)) = (plan, buffers.call_status) {
+                        let at = vmlab_hv_agx::translate::DRAW_STATUS_CALL as usize;
+                        // As above, and the buffer has the word.
+                        let word = std::ptr::read_volatile(status.add(at).cast::<u32>());
+                        call_refusal(plan, word)?;
                     }
                     let in_parts = from_start || again;
                     // #1889: the budget of the next render from this one's
@@ -10568,7 +10644,9 @@ impl Gpu {
             let points = plan.draws.iter().any(|d| plan.checks_points(d));
             // G2031: and that of the draws that check a texture number.
             let numbers = plan.draws.iter().any(|d| plan.checks_textures(d));
-            let status = if steps || points || numbers {
+            // G2210: and that of the draws that check a called function.
+            let calls = plan.draws.iter().any(|d| plan.checks_calls(d));
+            let status = if steps || points || numbers || calls {
                 let bytes = STATUS_BYTES;
                 let word = self.host_buffer(bytes)?;
                 std::ptr::write_bytes(word.map, 0, bytes as usize);
@@ -10594,6 +10672,7 @@ impl Gpu {
                 out.parts_status = steps.then_some((word.buffer, word.address));
                 out.point_status = points.then_some(word.map);
                 out.texture_status = numbers.then_some(word.map);
+                out.call_status = calls.then_some(word.map);
                 let address = word.address;
                 extra.push(word);
                 address
@@ -10612,7 +10691,11 @@ impl Gpu {
                     push[PUSH_DRAW_BUDGET as usize..PUSH_DRAW_BUDGET as usize + 8]
                         .copy_from_slice(&thread_steps.to_le_bytes());
                 }
-                if plan.counts_steps(d) || plan.checks_points(d) || plan.checks_textures(d) {
+                if plan.counts_steps(d)
+                    || plan.checks_points(d)
+                    || plan.checks_textures(d)
+                    || plan.checks_calls(d)
+                {
                     push[PUSH_DRAW_STATUS as usize..PUSH_DRAW_STATUS as usize + 8]
                         .copy_from_slice(&status.to_le_bytes());
                 }
