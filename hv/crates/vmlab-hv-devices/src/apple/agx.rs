@@ -169,6 +169,7 @@ pub mod sampling;
 pub mod shader_cache;
 pub mod spares;
 pub mod sparse;
+pub mod spent;
 #[cfg(test)]
 mod sparse_tests;
 #[cfg(test)]
@@ -624,7 +625,7 @@ impl Firmware {
         self.ended.fetch_add(1, Ordering::Relaxed);
         let took = (self.call_clock)().saturating_sub(self.flown);
         if let Some(line) = long_call_line(took, 1, thread::NAME) {
-            log::warn!("{}: {line}", self.id);
+            log::warn!("{}: {line}, {}", self.id, landed.spent);
             self.long_call = Some(line);
         }
         self.with_engine(|engine, state, _| engine.land(&mut state.queues, landed))

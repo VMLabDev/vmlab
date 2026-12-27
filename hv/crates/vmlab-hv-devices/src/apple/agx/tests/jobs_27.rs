@@ -2,6 +2,7 @@
 //! out.
 
 use super::*;
+use crate::apple::agx::queue::Stop;
 use crate::apple::agx::fuzzing_27::{
     USC_BASE, compute_for_vertex, kick, signal_for_fragment, stamps, write_render,
 };
@@ -49,6 +50,32 @@ fn kick_both(asc: &mut Asc, scene: &Scene) {
     send(asc, EP_DOORBELL, PIPE_DOORBELL);
 }
 
+/// The first five words of an event: the type and what it says.
+fn event_words(scene: &Scene, n: u64) -> [u32; 5] {
+    let at = fuzzing::ring_messages(fuzzing::EVENT) + n * 0x48;
+    [0, 1, 2, 3, 4].map(|word| scene.kread32(at + 4 * word))
+}
+
+/// The driver takes the failed job of a queue off it, with the value of its
+/// stamp.
+fn recover(asc: &mut Asc, scene: &Scene, pipe_type: u32, info: u64, value: u32) {
+    let ring = fuzzing::ring_messages(fuzzing::DEVICE_CONTROL);
+    let at = scene.kread32(fuzzing::ring_state(fuzzing::DEVICE_CONTROL) + 0x20);
+    let at = ring + u64::from(at) * 0x40;
+    put_device_control_27(&scene.memory, [0x0a, pipe_type, info as u32]);
+    scene.kwrite64(at + 0x08, info);
+    scene.kwrite32(at + 0x10, value);
+    send(asc, EP_DOORBELL, 0x84 << MSG_SHIFT | DOORBELL_DEVCTRL);
+}
+
+/// The count of the halts and the word of a halt on request.
+fn halts(scene: &Scene) -> (u64, u32) {
+    (
+        scene.kread64(fuzzing::GLOBALS + 0x4bf0),
+        scene.kread32(fuzzing::GLOBALS + 0x4c10),
+    )
+}
+
 fn logged(asc: &mut Asc, words: &str) -> usize {
     let lines = &asc.agx_function().unwrap().logged;
     lines.iter().filter(|line| line.contains(words)).count()
@@ -90,43 +117,49 @@ fn a_render_of_27_3_1_runs_and_completes_both_stamps() {
 }
 
 /// The guest is hostile input: a slot, a microsequence, an operation or a
-/// queue that does not fit is refused by name, and no event of 13.5 goes to a
-/// driver whose error events the model does not know.
+/// queue that does not fit is refused by name. A job whose stamps are known gives
+/// the error event of 27.3.1, and any other gives none.
 #[test]
 fn a_job_of_27_3_1_that_does_not_fit_is_refused_by_name() {
     type Break = fn(&Scene);
-    let cases: [(&str, Break); 6] = [
-        ("names stamp slot 128", |s| {
+    let cases: [(&str, bool, Break); 6] = [
+        ("names stamp slot 128", false, |s| {
             s.kwrite32(fuzzing::RUN_VERTEX + 0x580 + 0x18, 128)
         }),
-        ("with a microsequence of 16385 bytes", |s| {
+        ("with a microsequence of 16385 bytes", true, |s| {
             s.kwrite32(fuzzing::RUN_VERTEX + 0x474, 0x4001)
         }),
         // The start operation of a vertex job at 13.5.
-        ("operation 0x22 at", |s| {
+        ("operation 0x22 at", true, |s| {
             s.kwrite32(fuzzing::VTX_MICROSEQ, 0x22)
         }),
-        ("an empty operation at", |s| {
+        ("an empty operation at", true, |s| {
             s.kwrite32(fuzzing::VTX_MICROSEQ, 0)
         }),
-        ("a start operation of pipe 1", |s| {
+        ("a start operation of pipe 1", true, |s| {
             let size = s.kread32(fuzzing::RUN_FRAGMENT + 0x1c);
             s.kwrite64(fuzzing::RUN_VERTEX + 0x46c, fuzzing::FRAG_MICROSEQ);
             s.kwrite32(fuzzing::RUN_VERTEX + 0x474, size);
         }),
-        ("with a ring of 65537", |s| {
+        ("with a ring of 65537", false, |s| {
             s.kwrite32(fuzzing::VTX_RING_STATE + 0x50, 0x1_0001)
         }),
     ];
-    for (why, damage) in cases {
+    for (why, told, damage) in cases {
         let (mut asc, scene, seen) = gpu_with_render();
         damage(&scene);
         kick_both(&mut asc, &scene);
-        assert_eq!(poll(&mut asc), vec![], "{why}");
+        let rings = if told { vec![RX_DOORBELL] } else { vec![] };
+        assert_eq!(poll(&mut asc), rings, "{why}");
         assert_eq!(logged(&mut asc, why), 1, "{why}");
         assert!(seen.0.lock().unwrap().is_empty(), "{why}");
         let events = fuzzing::ring_state(fuzzing::EVENT) + 0x20;
-        assert_eq!(scene.kread32(events), 0, "{why}");
+        assert_eq!(scene.kread32(events), u32::from(told), "{why}");
+        if told {
+            let value = fuzzing::VTX_VALUE;
+            let error = [7, 1, pipe::VERTEX, fuzzing::VTX_SLOT, value];
+            assert_eq!(event_words(&scene, 0), error, "{why}");
+        }
     }
 }
 
@@ -269,4 +302,122 @@ fn a_destroyed_context_of_27_3_1_takes_what_it_left_with_it() {
     assert_eq!(left(&mut asc), (0, 0, 0));
     assert_eq!(logged(&mut asc, "device control 0x22"), 1);
     assert_eq!(logged(&mut asc, "device control 0x13"), 0);
+}
+
+/// G2273 (card #3581): a job that the renderer refuses gives the error event,
+/// its queue waits and the job of another queue runs. The driver's recovery
+/// takes the job off its queue, whose next job runs. The reason stays in the
+/// log.
+#[test]
+fn a_refused_job_of_27_3_1_costs_no_job_but_itself() {
+    #[derive(Clone, Default)]
+    struct RefusesTheFirst(Arc<Mutex<Vec<u32>>>);
+    impl Renderer for RefusesTheFirst {
+        fn run(&mut self, job: &Job, _: &mut UserVm) -> Result<(), RenderError> {
+            let mut ran = self.0.lock().unwrap();
+            ran.push(job.pipe);
+            match ran.len() {
+                1 => Err(RenderError::Refused("made up".into())),
+                _ => Ok(()),
+            }
+        }
+    }
+    let renderer = RefusesTheFirst::default();
+    let ran = || renderer.0.lock().unwrap().clone();
+    let (mut asc, scene, _) = gpu_with_render();
+    let gpu = asc.agx_function().unwrap();
+    gpu.hardware().renderer = Box::new(renderer.clone());
+    let (info, slot, value) = (fuzzing::VTX_INFO, fuzzing::VTX_SLOT, fuzzing::VTX_VALUE);
+    compute_for_vertex(&scene, 1);
+    kick(&scene, pipe::COMPUTE, info, slot);
+    send(&mut asc, EP_DOORBELL, PIPE_DOORBELL | 2);
+    assert_eq!(poll(&mut asc), vec![RX_DOORBELL]);
+    assert_eq!(event_words(&scene, 0), [7, 1, pipe::COMPUTE, slot, value]);
+    assert_eq!(logged(&mut asc, "the renderer: made up"), 1);
+    let (stamp, _) = stamps(slot);
+    assert_ne!(scene.kread32(stamp), value);
+
+    // Another queue, whose barrier waits for nothing.
+    let done = scene.kread32(stamps(fuzzing::FRAG_SLOT).1);
+    scene.kwrite64(fuzzing::BARRIER + 0x04, stamps(fuzzing::FRAG_SLOT).1);
+    scene.kwrite32(fuzzing::BARRIER + 0x14, done);
+    let other = (fuzzing::FRAG_INFO, fuzzing::FRAG_SLOT);
+    kick(&scene, pipe::FRAGMENT, other.0, other.1);
+    send(&mut asc, EP_DOORBELL, PIPE_DOORBELL | 1);
+    assert_eq!(ran(), [pipe::COMPUTE, pipe::FRAGMENT]);
+    assert_eq!(scene.kread32(stamps(other.1).0), fuzzing::FRAG_VALUE);
+
+    // The failed job is off its queue, and the same command runs again as the
+    // next one.
+    let ring = fuzzing::VTX_RING;
+    let state = fuzzing::VTX_RING_STATE;
+    let at = scene.kread32(state + 0x30);
+    let command = scene.kread64(ring + 8 * u64::from(at));
+    scene.kwrite64(ring + 8 * u64::from(at + 1), command);
+    scene.kwrite32(state + 0x40, at + 2);
+    recover(&mut asc, &scene, pipe::COMPUTE, info, value);
+    assert_eq!(ran(), [pipe::COMPUTE, pipe::FRAGMENT, pipe::COMPUTE]);
+    assert_eq!(scene.kread32(stamp), value);
+    assert_eq!(scene.kread32(state + 0x30), at + 2);
+    assert!(asc.agx_function().unwrap().state().queues.idle());
+}
+
+/// G2273 (card #3581): the driver of 27.3.1 asks for a halt with its own
+/// message when a job runs too long. The compute job is stopped and gives the
+/// error event, the halt is counted before the write of the message ends, and
+/// the job behind it runs after the recovery, which ends the halt.
+#[test]
+fn a_slow_job_of_27_3_1_is_stopped_and_the_next_one_runs() {
+    #[derive(Clone, Default)]
+    struct Endless(Arc<Mutex<(Stop, Vec<u32>)>>);
+    impl Renderer for Endless {
+        fn run(&mut self, job: &Job, _: &mut UserVm) -> Result<(), RenderError> {
+            let (stop, first) = {
+                let mut this = self.0.lock().unwrap();
+                this.1.push(job.pipe);
+                (this.0.clone(), this.1.len() == 1)
+            };
+            while first && !stop.load(Ordering::SeqCst) {
+                std::thread::sleep(std::time::Duration::from_micros(100));
+            }
+            if first {
+                return Err(RenderError::Stopped("the test's".into()));
+            }
+            Ok(())
+        }
+        fn stop_by(&mut self, stop: Stop) {
+            self.0.lock().unwrap().0 = stop;
+        }
+    }
+    let renderer = Endless::default();
+    let ran = || renderer.0.lock().unwrap().1.clone();
+    let (mut asc, scene, _) = gpu_with_render();
+    let gpu = asc.agx_function().unwrap();
+    gpu.hardware().renderer = Box::new(renderer.clone());
+    gpu.hand_stop();
+    gpu.set_thread(RenderThread::start(|| true).unwrap());
+    let (info, slot, value) = (fuzzing::VTX_INFO, fuzzing::VTX_SLOT, fuzzing::VTX_VALUE);
+    compute_for_vertex(&scene, 1);
+    kick(&scene, pipe::COMPUTE, info, slot);
+    send(&mut asc, EP_DOORBELL, PIPE_DOORBELL | 2);
+    assert_eq!(halts(&scene), (0, 0));
+    send(&mut asc, EP_DOORBELL, 0x86 << MSG_SHIFT);
+    assert_eq!(halts(&scene), (1, 1));
+    assert_eq!(event_words(&scene, 0), [7, 1, pipe::COMPUTE, slot, value]);
+
+    let done = scene.kread32(stamps(fuzzing::FRAG_SLOT).1);
+    scene.kwrite64(fuzzing::BARRIER + 0x04, stamps(fuzzing::FRAG_SLOT).1);
+    scene.kwrite32(fuzzing::BARRIER + 0x14, done);
+    recover(&mut asc, &scene, pipe::COMPUTE, info, value);
+    assert_eq!(halts(&scene), (1, 0));
+    assert_eq!(scene.kread32(stamps(slot).0), value);
+    kick(
+        &scene,
+        pipe::FRAGMENT,
+        fuzzing::FRAG_INFO,
+        fuzzing::FRAG_SLOT,
+    );
+    send(&mut asc, EP_DOORBELL, PIPE_DOORBELL | 1);
+    asc.agx_function().unwrap().drain();
+    assert_eq!(ran(), [pipe::COMPUTE, pipe::FRAGMENT]);
 }

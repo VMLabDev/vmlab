@@ -1175,7 +1175,14 @@ impl VulkanRenderer {
             let stores = device.stores;
             let pages = result.is_ok().then(|| device.stored());
             let parts = device.release();
-            log::debug!("apple/agx: the host's time of a compute job: {parts}");
+            // Card #3581: a slow one says by itself what it did.
+            let slow = parts.textures.as_nanos() > u128::from(super::LONG_CALL_NS);
+            let level = if slow {
+                log::Level::Warn
+            } else {
+                log::Level::Debug
+            };
+            log::log!(level, "apple/agx: the host's time of a compute job: {parts}");
             self.kernel_parts = parts;
             // GZ16, GD14: what the job's images wrote back is converted
             // again, and so are the pages that its kernels stored into. After
