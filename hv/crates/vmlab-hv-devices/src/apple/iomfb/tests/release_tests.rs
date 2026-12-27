@@ -41,11 +41,13 @@ fn a_release_has_its_table_and_an_unknown_one_is_refused_by_name() {
     assert!(error.contains("13.5 and 27.3.1"), "{error}");
 }
 
-/// Every tag of the table has its lengths, in the order that the search needs.
+/// Every tag of the table has its lengths, in the order that the search needs,
+/// but `A550`, which no open text has.
 #[test]
 fn every_tag_of_the_table_has_its_lengths() {
     assert!(V27_3_1.methods.is_sorted_by(|a, b| a.tag < b.tag));
     let calls = V27_3_1.calls.iter().map(|(tag, _)| tag);
+    let calls = calls.filter(|tag| **tag != "A550");
     for tag in calls.chain(V27_3_1.callbacks.iter().map(|(tag, _)| tag)) {
         assert!(V27_3_1.method(tag).is_some(), "{tag}");
     }
@@ -245,4 +247,49 @@ fn a_swap_of_the_release_that_is_given_up_keeps_only_the_undrawn_surface() {
     assert_eq!(scene.layers[1].unwrap().dst.x, 20, "the pointer");
     let kept = scene.kept.each_ref().map(|k| k.as_ref().map(|k| k.swap));
     assert_eq!(kept, [Some(second), None, None, None]);
+}
+
+/// Card #3578: the driver turns the display off and then puts the DCP to idle.
+/// The display is black, and the call before the idle is acked once the power's
+/// callback is, so that nothing is left to say to a DCP that is off. The power
+/// brings the picture back.
+#[test]
+fn a_display_that_goes_off_is_black_and_idles_after_its_last_callback() {
+    let mut ap = ap(&["D577"]);
+    let start = ap.call("A456", &[0; 16], 8);
+    let mut layers = [None; scanout::SURFACES];
+    layers[0] = Some(layer(scanout::FORMAT_BGRA, 8, 2, 0, 0));
+    let swap = scanout::Swap {
+        id: le32(&start, 0),
+        mask: 1,
+        background: 0,
+        layers,
+        clear: false,
+    };
+    ap.call("A457", &swap.encode(&scanout::L27_3_1), 12);
+    ap.asc.tick(FRAME);
+    let shown = |ap: &mut Ap| {
+        let scene = ap.asc.scanout().unwrap().lock().clone().unwrap();
+        scene.layers.iter().flatten().count()
+    };
+    assert_eq!(shown(&mut ap), 1);
+
+    let mut power = [0; 16];
+    ap.push("A535", &power, 8);
+    let ack = ap.next().expect("the ack");
+    assert_eq!(ap.ack_of(ack, "A535"), [0; 8]);
+    assert_eq!(shown(&mut ap), 0, "black");
+    let notify = ap.next().expect("the callback of the power");
+    assert_eq!(async_callback(&mut ap, notify), ("D576".into(), vec![0; 4]));
+    ap.push("A550", &[0; 4], 0);
+    assert_eq!(ap.next(), None, "the callback is not acked");
+    send(&mut ap.asc, ENDPOINT, msg(CONTEXT_ASYNC, 0, 0, true));
+    let ack = ap.answer();
+    assert!(ap.ack_of(ack, "A550").is_empty());
+
+    power[0] = 1;
+    ap.push("A535", &power, 8);
+    let ack = ap.next().expect("the ack");
+    assert_eq!(ap.ack_of(ack, "A535")[..4], [1, 0, 0, 0]);
+    assert_eq!(shown(&mut ap), 1);
 }

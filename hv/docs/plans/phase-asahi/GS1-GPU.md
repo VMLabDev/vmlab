@@ -2077,17 +2077,19 @@ second time, which GD30 uses, not for how long it may run.
 - **GD29. A render past its budget runs in parts by screen regions**
   (O1). A part is a rectangle of the render area: whole rows when a row
   fits, else a run within one row, as `cdm::part` cuts a launch. Each
-  part is one submission: the job's renderings as they are today, with
-  the render area and every scissor cut to the rectangle. The host
+  part is the job's renderings as they are today, with the render area
+  and every scissor cut to the rectangle. In this design each part was one
+  submission. Since G2120 (card #3561) up to 128 parts share one on a
+  device with `VK_EXT_conditional_rendering`. The host
   images of the attachments stay between the parts. The background
   program runs in each part for its rectangle, as the hardware runs it
   for each tile (GF55), and the write-back to guest RAM runs once, after
   the last part. Every fragment of the render runs in exactly one part,
-  and the draws of one pixel keep their order. Each part runs under the
-  count and the budget of GD28, and its device time sizes the next
+  and the draws of one pixel keep their order. Each submission runs under
+  the count and the budget of GD28, and its device time sizes the next
   budget as any render's does. The host's queries of a render are taken
-  for each part and added. At most `MAX_RENDER_PARTS` parts a job
-  (GQ14), then the refusal by name.
+  for each part and added. At most `MAX_RENDER_PARTS` submissions of
+  parts a job (GQ14, G2211), then the refusal by name.
 - **GD30. When a render is split, and how its parts are sized.** The
   steps a render needs are not known before it runs, and a fragment that
   has stored cannot run again. So there are two cases, told by
@@ -2340,7 +2342,8 @@ from the source named, on this card. *From memory* is neither.
    runs it (GF58). The model then answers a job that the driver no
    longer waits for. This is the last limit under which the guest still
    works, and no part of the model knows of it.
-5. `MAX_RENDER_PARTS` (4,096 parts) and `MAX_RESUMES` (4,096
+5. `MAX_RENDER_PARTS` (4,096 submissions of parts, one part in each
+   when this was measured) and `MAX_RESUMES` (4,096
    submissions of one part of a launch): the only bounds that stop a
    job on the host. In time they are 12 s to 980 s for a render (2.9 ms
    to 239 ms a part), so they bound no time.

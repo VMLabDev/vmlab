@@ -601,7 +601,7 @@ pub(super) fn read(scene: &Scene, va: u64, len: usize) -> Vec<u8> {
     out
 }
 
-fn write(scene: &Scene, va: u64, bytes: &[u8]) {
+pub(super) fn write(scene: &Scene, va: u64, bytes: &[u8]) {
     // Page by page, through the scene's own mapping.
     let mut done = 0;
     while done < bytes.len() {

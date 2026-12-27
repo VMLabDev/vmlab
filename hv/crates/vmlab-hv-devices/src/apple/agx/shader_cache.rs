@@ -55,8 +55,9 @@ impl<T> Default for Kept<T> {
 }
 
 impl<T> Kept<T> {
+    /// The one used last of those that `is` takes.
     fn find(&mut self, is: impl FnMut(&(usize, T)) -> bool) -> Option<&T> {
-        let at = self.items.iter().position(is)?;
+        let at = self.items.iter().rposition(is)?;
         let item = self.items.remove(at)?;
         self.items.push_back(item);
         self.items.back().map(|(_, item)| item)
@@ -79,6 +80,11 @@ impl<T> Kept<T> {
 
 struct Decoded {
     code: Code,
+    /// G2210: the functions that its calls through a register may reach, by
+    /// their addresses from the USC base, and where the program was, from
+    /// which the places of its functions in `code` count.
+    chosen: Vec<u32>,
+    shader: Option<u32>,
     program: Arc<Prepared>,
     long: bool,
 }
@@ -132,20 +138,26 @@ pub struct ShaderCache {
     programs: Kept<Decoded>,
     translations: Kept<Translated<Shared>>,
     stores: Kept<Translated<StoreMade>>,
+    /// The host's device converts halves itself
+    /// ([`Bindings::native_halves`]): false until the device is open.
+    pub native_halves: bool,
     counts: Counts,
 }
 
 impl ShaderCache {
     /// The program that `list` names at the USC base `base`, when one of
     /// the same bytes is kept, and whether it is past
-    /// [`MAX_CODE`](background::MAX_CODE).
+    /// [`MAX_CODE`](background::MAX_CODE). `chosen`: the functions that its
+    /// calls through a register may reach (G2210), or `None` for those that it
+    /// was kept with last. They are given back with it.
     pub fn program(
         &mut self,
         users: &mut UserVm,
         slot: u32,
         base: u64,
         list: &UscList,
-    ) -> Option<(Arc<Prepared>, bool)> {
+        chosen: Option<&[u32]>,
+    ) -> Option<(Arc<Prepared>, bool, Vec<u32>)> {
         let main = base.wrapping_add(u64::from(list.shader?));
         let preamble = list.preshader.map(|at| base.wrapping_add(u64::from(at)));
         // The first bytes rule out most of the others with one read.
@@ -163,15 +175,30 @@ impl ShaderCache {
                     (None, None) => true,
                     _ => false,
                 }
+                && (d.chosen.is_empty() || d.shader == list.shader)
+                && chosen.is_none_or(|c| c == d.chosen)
                 && d.code.same_functions(users, slot, main)
         })?;
         self.counts.programs += 1;
-        Some((found.program.clone(), found.long))
+        Some((found.program.clone(), found.long, found.chosen.clone()))
     }
 
     /// Keep `program`, decoded from `code`; `long`: it is past
     /// [`MAX_CODE`](background::MAX_CODE).
     pub fn keep(&mut self, program: Program, code: Code, long: bool) -> Arc<Prepared> {
+        self.keep_chosen(program, code, long, &[], None)
+    }
+
+    /// [`ShaderCache::keep`] of the program at `shader` from the USC base whose
+    /// calls through a register may reach the functions `chosen` (G2210).
+    pub fn keep_chosen(
+        &mut self,
+        program: Program,
+        code: Code,
+        long: bool,
+        chosen: &[u32],
+        shader: Option<u32>,
+    ) -> Arc<Prepared> {
         self.counts.decoded += 1;
         // The program as a draw takes it is kept with it; of a long one only
         // the case that a job reaches is taken.
@@ -183,6 +210,8 @@ impl ShaderCache {
             bytes,
             Decoded {
                 code,
+                chosen: chosen.to_vec(),
+                shader,
                 program: program.clone(),
                 long,
             },
