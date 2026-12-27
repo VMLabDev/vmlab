@@ -156,6 +156,10 @@
 //!   card, gets the answers without output. So does every other guest: the
 //!   13.5 kernel checks what an output holds, and refuses one that the model
 //!   can make today (the head check of card #3044, `key_store.rs`).
+//! - **The state of the data protection (TR, card #3593).** The setup of a
+//!   fresh 27.3.1 asks for it with the command 0x47. The model has no such
+//!   protection and answers that it does not support it
+//!   ([`key_store::UNSUPPORTED`]).
 //! - **The sleep and the shutdown (T5, our boots; card #2962).** The control
 //!   endpoint answers [`CONTROL_SLEEP`], and the next message, whatever it
 //!   holds, wakes the SEP, which says [`WAKE`]. Asleep it gates its own power domain
@@ -1158,7 +1162,10 @@ impl Sep {
                         }
                     }
                 },
-                None => reply,
+                None => SepMessage {
+                    param: key_store::status(command, &req).unwrap_or(reply.param),
+                    ..reply
+                },
             },
             Err(bad) => {
                 if self.refused.insert((command, bad)) {
