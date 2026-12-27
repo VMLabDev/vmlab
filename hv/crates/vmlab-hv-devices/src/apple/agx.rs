@@ -427,6 +427,9 @@ pub struct Firmware {
     /// The jobs the renderer was given, counted for the line of a long
     /// call (GD35).
     ran: u64,
+    /// The jobs that the renderer ended, with whatever result
+    /// ([`Self::job_count`]).
+    ended: Arc<AtomicU64>,
     /// The last line of a long call, for a test.
     long_call: Option<String>,
 }
@@ -477,6 +480,7 @@ impl Firmware {
             id: id.into(),
             call_clock: host_clock(),
             ran: 0,
+            ended: Arc::default(),
             long_call: None,
         }
     }
@@ -617,6 +621,7 @@ impl Firmware {
     /// The render thread is done with a job: the firmware ends it. `true` as
     /// [`Self::settle`].
     fn land(&mut self, landed: Landed) -> bool {
+        self.ended.fetch_add(1, Ordering::Relaxed);
         let took = (self.call_clock)().saturating_sub(self.flown);
         if let Some(line) = long_call_line(took, 1, thread::NAME) {
             log::warn!("{}: {line}", self.id);
@@ -666,6 +671,7 @@ impl Firmware {
         let out = call(self);
         let jobs = self.ran.wrapping_sub(before);
         if jobs > 0 && self.thread.is_none() {
+            self.ended.fetch_add(jobs, Ordering::Relaxed);
             let took = (self.call_clock)().saturating_sub(started);
             let thread = std::thread::current();
             if let Some(line) = long_call_line(took, jobs, thread.name().unwrap_or("unnamed")) {
@@ -674,6 +680,12 @@ impl Firmware {
             }
         }
         out
+    }
+
+    /// The count of the jobs that the renderer ended, for the display's wait
+    /// for a fence (card #3573).
+    pub fn job_count(&self) -> Arc<AtomicU64> {
+        self.ended.clone()
     }
 
     /// The fault information register, for the `sgx` block.

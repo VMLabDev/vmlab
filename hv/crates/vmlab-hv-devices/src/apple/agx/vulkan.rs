@@ -959,6 +959,15 @@ impl VulkanRenderer {
             .map(|gpu| (gpu.last_submissions, gpu.conditional.is_some()))
     }
 
+    /// Card #3574: give each part of a render a submission of its own, as on a
+    /// device without `VK_EXT_conditional_rendering`, once the device is open.
+    #[cfg(test)]
+    pub fn set_parts_alone(&mut self, alone: bool) {
+        if let Some(gpu) = self.gpu.as_mut() {
+            gpu.parts_alone = alone;
+        }
+    }
+
     /// Pin the budget of a render's steps (GZ32a) at `steps`, once the
     /// device is open, as `VMLAB_HV_AGX_RENDER_STEPS` does: no render sizes
     /// it, for a test whose parts must not depend on the host's speed.
@@ -3785,6 +3794,9 @@ pub struct Gpu {
     /// G2120: the submissions of the last job's render before its last.
     #[cfg(test)]
     last_submissions: u32,
+    /// Card #3574: no part shares a submission, as a test asks.
+    #[cfg(test)]
+    parts_alone: bool,
     /// The steps all the threads of the draws of one render may take, from
     /// the rate of the renders before (#1889, `cdm::next_budget`).
     render_steps: u64,
@@ -4745,6 +4757,8 @@ impl Gpu {
                 last_runs: 0,
                 #[cfg(test)]
                 last_submissions: 0,
+                #[cfg(test)]
+                parts_alone: false,
                 render_steps: pinned.unwrap_or(super::cdm::MAX_RENDER_STEPS),
                 render_pinned: pinned.is_some(),
                 draw_thread_steps: super::cdm::MAX_THREAD_STEPS,
@@ -9118,6 +9132,8 @@ impl Gpu {
                     .filter(|_| {
                         self.conditional.is_some() && query_count == 0 && refresh.is_none()
                     });
+                #[cfg(test)]
+                let checked = checked.filter(|_| !self.parts_alone);
                 let mut together: Vec<super::cdm::Region> = region.into_iter().collect();
                 let mut at = 0usize;
                 // The most chunks of a thread that sized them.
@@ -9336,12 +9352,26 @@ impl Gpu {
                             d.cmd_begin_rendering(cb, &again);
                         };
                         let tile = || self.tile_barrier(cb);
+                        // Card #3574: a draw that stores and reads the tile
+                        // reads what the draws before it wrote there, for
+                        // its first primitive too, before which `restart`
+                        // ends no rendering when nothing has stored yet.
+                        let restart_tile = || match stored.get() {
+                            true => restart(),
+                            false => {
+                                stored.set(true);
+                                tile();
+                            }
+                        };
                         for ((draw, (p, sets)), n) in plan.draws.iter().zip(&recorded).zip(0..) {
                             let push = plan.push_bytes(draw);
                             let split: Option<&dyn Fn()> = if plan.reads_zs_of(draw) {
                                 Some(&restart_always)
                             } else if plan.shaders[draw.fs].stores {
-                                Some(&restart)
+                                match plan.reads_tile(draw) {
+                                    true => Some(&restart_tile),
+                                    false => Some(&restart),
+                                }
                             } else if plan.reads_tile(draw) {
                                 Some(&tile)
                             } else {

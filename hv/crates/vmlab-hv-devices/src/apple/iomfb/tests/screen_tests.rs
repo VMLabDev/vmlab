@@ -4,6 +4,8 @@
 //! does what the 13.5 kernel does: it unmaps a surface, or draws into it
 //! again, as soon as the swap that replaced it has completed.
 
+use std::sync::atomic::{AtomicU64, Ordering};
+
 use vm_memory::{Bytes, GuestAddress};
 
 use super::*;
@@ -139,6 +141,11 @@ impl Guest {
         dart.set_boot_streams(&[(0, dart::ttbr(L1))]);
         let dart = Arc::new(Mutex::new(dart));
         let mut ap = Ap::new();
+        let kept = dart.clone();
+        ap.asc = dcp(&ap.memory).keeping_with(Arc::new(move |iova, bytes: &mut [u8]| {
+            kept.lock().unwrap().display_read(0, iova, bytes)
+        }));
+        boot_rtkit(&mut ap.asc);
         ap.set_shmem();
         let middle = Hook::default();
         let read: DmaRead = {
@@ -396,26 +403,125 @@ fn a_swap_that_the_gpu_still_draws_completes_nothing() {
     assert_eq!(completed(ap, 9), [third]);
 }
 
-/// No swap waits without a limit, and a snapshot keeps the time.
+/// While the GPU ends no job, a swap waits for its fence no longer than one
+/// job may take, and a snapshot keeps the time. What is shown then is
+/// [`a_swap_that_is_given_up_leaves_the_finished_picture`].
 #[test]
-fn a_swap_whose_fence_never_comes_is_shown_after_the_limit() {
+fn a_swap_whose_fence_never_comes_is_given_up_after_the_limit() {
+    let guest = Guest::new();
+    let ap = &mut guest.ap.lock().unwrap();
+    let id = show_fenced(ap, 1);
+    let start = 2 * FRAME;
+    ap.asc.tick(start);
+    ap.asc.tick(start + scanout::FENCE_LIMIT_NS / 2);
+    let saved = ap.asc.save_state().unwrap();
+    ap.asc.restore_state(&saved).unwrap();
+    ap.asc.tick(start + scanout::FENCE_LIMIT_NS - 1);
+    let end = (start + scanout::FENCE_LIMIT_NS) / FRAME;
+    assert_eq!(completed(ap, end - 1), [0; 0], "it still waits");
+    ap.asc.tick(start + scanout::FENCE_LIMIT_NS);
+    assert_eq!(completed(ap, end + 2), [id]);
+}
+
+/// Card #3573: a swap can stand behind a row of renders, each of them in its
+/// own time. So the limit begins again with each job of the GPU that ends, and
+/// a fence after more than the limit still finds its swap. A guest whose small
+/// jobs never end holds the display for [`scanout::FENCE_TOTAL_NS`] at most.
+#[test]
+fn a_swap_waits_while_the_gpu_ends_jobs_and_not_for_ever() {
+    const STEP: u64 = scanout::FENCE_LIMIT_NS / 4;
+    let guest = Guest::new();
+    let jobs = Arc::new(AtomicU64::new(7));
+    let ap = &mut guest.ap.lock().unwrap();
+    ap.asc.set_job_count(jobs.clone());
+    let busy = |ap: &mut Ap, from: u64, steps: u64| {
+        for step in 0..steps {
+            jobs.fetch_add(1, Ordering::Relaxed);
+            ap.asc.tick(from + step * STEP);
+        }
+        from + (steps - 1) * STEP
+    };
+
+    // Two and a half times the limit of work, and then the fence.
+    let first = show_fenced(ap, 1);
+    let now = busy(ap, 0, 11);
+    assert_eq!(ap.asc.iomfb().unwrap().owed(), 1);
+    assert_eq!(completed(ap, now / FRAME + 1), [0; 0], "it still waits");
+    notify(ap, first);
+    ap.asc.tick((now / FRAME + 3) * FRAME - 1);
+    assert_eq!(completed(ap, now / FRAME + 3), [first]);
+
+    // The work stops: the limit counts from the last job.
+    let second = show_fenced(ap, 0);
+    let last = busy(ap, 100 * STEP, 5);
+    ap.asc.tick(last + scanout::FENCE_LIMIT_NS - 1);
+    let blank = (last + scanout::FENCE_LIMIT_NS) / FRAME;
+    assert_eq!(completed(ap, blank - 1), [0; 0]);
+    ap.asc.tick(last + scanout::FENCE_LIMIT_NS);
+    assert_eq!(completed(ap, blank + 2), [second]);
+
+    // The work never stops.
+    let third = show_fenced(ap, 1);
+    let steps = scanout::FENCE_TOTAL_NS / STEP;
+    let from = 200 * STEP;
+    let now = busy(ap, from, steps);
+    assert_eq!(completed(ap, now / FRAME), [0; 0], "it still waits");
+    jobs.fetch_add(1, Ordering::Relaxed);
+    ap.asc.tick(from + scanout::FENCE_TOTAL_NS);
+    let blank = (from + scanout::FENCE_TOTAL_NS) / FRAME;
+    assert_eq!(completed(ap, blank + 2), [third]);
+}
+
+/// Card #3573: a swap that is given up completes for the guest, and the display
+/// keeps the last finished picture, not the unfinished surface. The guest
+/// has the old surface back then and draws into it or unmaps it. The fence
+/// that comes after all shows the new one, and so does a later swap.
+#[test]
+fn a_swap_that_is_given_up_leaves_the_finished_picture() {
     let mut guest = Guest::new();
     guest.shows(0, 1);
-    draw(&guest.ram, 1, COLOURS[1]);
     let ap = guest.ap.clone();
-    let start = 2 * FRAME;
-    {
+    let give_up = |start: u64, n: usize| {
         let ap = &mut ap.lock().unwrap();
-        show_fenced(ap, 1);
-        ap.asc.tick(start);
-        ap.asc.tick(start + scanout::FENCE_LIMIT_NS / 2);
-        let saved = ap.asc.save_state().unwrap();
-        ap.asc.restore_state(&saved).unwrap();
-        ap.asc.tick(start + scanout::FENCE_LIMIT_NS - 1);
-    }
-    assert_eq!(guest.picture(), [rgb(COLOURS[0])], "it still waits");
-    ap.lock().unwrap().asc.tick(start + scanout::FENCE_LIMIT_NS);
-    assert_eq!(guest.picture(), [rgb(COLOURS[1])]);
+        let id = show_fenced(ap, n);
+        ap.asc.tick(start * FRAME);
+        ap.asc.tick(start * FRAME + scanout::FENCE_LIMIT_NS);
+        let blank = start + scanout::FENCE_LIMIT_NS / FRAME;
+        let completed = completed(ap, blank + 2);
+        assert_eq!(completed.last(), Some(&id), "the guest gets its answer");
+        id
+    };
+
+    let second = give_up(2, 1);
+    draw(&guest.ram, 0, REUSED);
+    assert_eq!(guest.picture(), [rgb(COLOURS[0])], "drawn into again");
+    map(&guest.ram, 0, false);
+    assert_eq!(guest.picture(), [rgb(COLOURS[0])], "unmapped");
+    assert!(!guest.faulted());
+
+    // The next one is given up too: the same picture stays, and the late
+    // fence of the first of the two says nothing of the surface on top.
+    map(&guest.ram, 0, true);
+    let third = give_up(2000, 0);
+    notify(&mut ap.lock().unwrap(), second);
+    assert_eq!(guest.picture(), [rgb(COLOURS[0])]);
+    notify(&mut ap.lock().unwrap(), third);
+    assert_eq!(guest.picture(), [rgb(REUSED)], "drawn after all");
+
+    give_up(4000, 1);
+    draw(&guest.ram, 0, COLOURS[0]);
+    assert_eq!(guest.picture(), [rgb(REUSED)]);
+    show(&mut ap.lock().unwrap(), 1);
+    assert_eq!(guest.picture(), [rgb(COLOURS[1])], "a later swap");
+
+    // A mode of another size reads the surface again.
+    give_up(6000, 0);
+    let ap = &mut ap.lock().unwrap();
+    let scene = |ap: &Ap| ap.asc.scanout().unwrap().lock().clone().unwrap();
+    assert!(scene(ap).kept[0].is_some());
+    let mode = [COLOR_MODE, MODES[1].id].map(u32::to_le_bytes).concat();
+    ap.call("A412", &mode, 4);
+    assert!(scene(ap).kept[0].is_none());
 }
 
 /// A command of one of the driver's threads on `context`, with nothing but its

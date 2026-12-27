@@ -1702,48 +1702,170 @@ fn seven_cpus_run_the_code_that_another_cpu_stored_behind_a_shared_link() {
     }
 }
 
-/// Stop G1791 (card #3288): a CPU that takes a block of the shared store before
-/// it translated one of its own leaves it through a fault. That lifts the block
-/// again, with the instructions that the CPU has: an atomic is none of those of
-/// the smallest CPU.
+/// Stops G1791 (card #3288) and G2330 (card #3577): a CPU that takes a block of
+/// the shared store before it translated one of its own leaves it through a
+/// fault. That lifts the block again, with the instructions of the block: an
+/// atomic is none of those of the smallest CPU. A machine makes its CPUs as the
+/// smallest one, and gives each its model when it starts.
 #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
 #[test]
 fn a_cpu_that_translated_nothing_leaves_a_shared_block_through_a_fault() {
     const CODE: u64 = RAM + 0x10_0000;
     const DATA: u64 = RAM + 0x2000;
-    let memory = ram();
     let program = [ldadd64(1, 2, 10), ldar64(3, 8), asm::hvc(0)];
+    for started in [false, true] {
+        let memory = ram();
+        for (at, words) in [
+            (CODE, &program[..]),
+            (VECTORS + VECTOR_SYNC, &[asm::hvc(7)][..]),
+        ] {
+            memory
+                .write_slice(&asm::bytes(words), GuestAddress(at))
+                .unwrap();
+        }
+        let bus = GuestBus::new(memory.clone(), host_with_latch(), 2).unwrap();
+        let shootdown = Arc::new(vmlab_hv_tcg_aarch64::shootdown::Shootdown::new(2));
+        let mapping = vmlab_hv_tcg::Memory::host_mapping(&bus).unwrap();
+        let store = vmlab_hv_tcg_aarch64::exec::SharedCode::new(64 << 20, 2, mapping).unwrap();
+        // The second CPU loads from an address that is not aligned.
+        for (id, address, call) in [(0, DATA, 0), (1, DATA + 4, 7)] {
+            let mut state = State::reset_as(CODE, &vmlab_hv_tcg_aarch64::sysreg::V8_5);
+            state.system.regs[vmlab_hv_tcg_aarch64::sysreg::reg::VBAR_EL1] = VECTORS;
+            state.set_x(1, 5);
+            state.set_x(8, address);
+            state.set_x(10, DATA);
+            let first = if started {
+                State::reset(0)
+            } else {
+                state.clone()
+            };
+            let mut cpu = vmlab_hv_tcg_aarch64::Cpu::new(bus.clone(), first);
+            cpu.set_jit(true).unwrap();
+            cpu.shootdown = Some((shootdown.clone(), id));
+            assert!(cpu.share_code(&store, id).unwrap());
+            if started {
+                cpu.start(state);
+            }
+            let stop = cpu.run(100);
+            assert!(
+                matches!(stop, vmlab_hv_tcg_aarch64::Stop::Hypercall { immediate, .. } if immediate == call),
+                "cpu {id}, started {started}: {stop:?}"
+            );
+            assert_eq!(cpu.state.x(2), 5 * id as u64);
+        }
+        assert_eq!(double(&memory, DATA), 10);
+    }
+}
+
+/// Card #3577: CPUs that start again and again leave a block of the shared
+/// store through a fault while another CPU writes over its code. A guest may do
+/// that: the exit is that of the code that ran, whatever the memory holds by
+/// then, and no CPU stops.
+#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+#[test]
+fn cpus_that_start_leave_shared_code_that_changes_through_a_fault() {
+    const CODE: u64 = RAM + 0x10_0000;
+    const WRITER: u64 = RAM + 0x11_0000;
+    const DATA: u64 = RAM + 0x2000;
+    const RUNNERS: usize = 7;
+    const ROUNDS: u64 = 2_000;
+    let memory = ram();
+    // The writer changes the second word between `movz x4, #1` and
+    // `movz x5, #2`.
+    let program = [
+        ldadd64(1, 2, 10),
+        asm::movz(4, 1, 0),
+        ldar64(3, 8),
+        asm::hvc(0),
+    ];
+    let writer = [str32(6, 9, 4), str32(7, 9, 4), 0x17ff_fffe];
     for (at, words) in [
         (CODE, &program[..]),
+        (WRITER, &writer[..]),
         (VECTORS + VECTOR_SYNC, &[asm::hvc(7)][..]),
     ] {
         memory
             .write_slice(&asm::bytes(words), GuestAddress(at))
             .unwrap();
     }
-    let bus = GuestBus::new(memory.clone(), host_with_latch(), 2).unwrap();
-    let shootdown = Arc::new(vmlab_hv_tcg_aarch64::shootdown::Shootdown::new(2));
+    let bus = GuestBus::new(memory.clone(), host_with_latch(), RUNNERS + 1).unwrap();
+    let shootdown = Arc::new(vmlab_hv_tcg_aarch64::shootdown::Shootdown::new(RUNNERS + 1));
     let mapping = vmlab_hv_tcg::Memory::host_mapping(&bus).unwrap();
-    let store = vmlab_hv_tcg_aarch64::exec::SharedCode::new(64 << 20, 2, mapping).unwrap();
-    // The second CPU loads from an address that is not aligned.
-    for (id, address, call) in [(0, DATA, 0), (1, DATA + 4, 7)] {
-        let mut state = State::reset_as(CODE, &vmlab_hv_tcg_aarch64::sysreg::V8_5);
-        state.system.regs[vmlab_hv_tcg_aarch64::sysreg::reg::VBAR_EL1] = VECTORS;
-        state.set_x(1, 5);
-        state.set_x(8, address);
-        state.set_x(10, DATA);
-        let mut cpu = vmlab_hv_tcg_aarch64::Cpu::new(bus.clone(), state);
+    let store =
+        vmlab_hv_tcg_aarch64::exec::SharedCode::new(64 << 20, RUNNERS + 1, mapping).unwrap();
+    let cpu = |id: usize| {
+        let mut cpu = vmlab_hv_tcg_aarch64::Cpu::new(bus.clone(), State::reset(0));
         cpu.set_jit(true).unwrap();
         cpu.shootdown = Some((shootdown.clone(), id));
         assert!(cpu.share_code(&store, id).unwrap());
-        let stop = cpu.run(100);
-        assert!(
-            matches!(stop, vmlab_hv_tcg_aarch64::Stop::Hypercall { immediate, .. } if immediate == call),
-            "cpu {id}: {stop:?}"
-        );
-        assert_eq!(cpu.state.x(2), 5 * id as u64);
-    }
-    assert_eq!(double(&memory, DATA), 10);
+        cpu
+    };
+    let model = &vmlab_hv_tcg_aarch64::sysreg::V8_5;
+    let done = std::sync::atomic::AtomicUsize::new(0);
+    let old = std::thread::scope(|scope| {
+        scope.spawn(|| {
+            let mut state = State::reset_as(WRITER, model);
+            state.set_x(6, asm::movz(5, 2, 0).into());
+            state.set_x(7, asm::movz(4, 1, 0).into());
+            state.set_x(9, CODE);
+            let mut cpu = cpu(0);
+            cpu.start(state);
+            while done.load(std::sync::atomic::Ordering::Relaxed) < RUNNERS {
+                let stop = cpu.run(100);
+                assert!(
+                    matches!(stop, vmlab_hv_tcg_aarch64::Stop::Budget),
+                    "{stop:?}"
+                );
+            }
+        });
+        let runners: Vec<_> = (1..=RUNNERS)
+            .map(|id| {
+                let (cpu, done) = (&cpu, &done);
+                scope.spawn(move || {
+                    // Also when an assertion fails: the writer waits for it.
+                    struct Done<'a>(&'a std::sync::atomic::AtomicUsize);
+                    impl Drop for Done<'_> {
+                        fn drop(&mut self) {
+                            self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        }
+                    }
+                    let _done = Done(done);
+                    let mut cpu = cpu(id);
+                    let mut old = 0;
+                    for round in 0..ROUNDS {
+                        let mut state = State::reset_as(CODE, model);
+                        state.system.regs[vmlab_hv_tcg_aarch64::sysreg::reg::VBAR_EL1] = VECTORS;
+                        state.set_x(1, 1);
+                        state.set_x(8, DATA + 4);
+                        state.set_x(10, DATA);
+                        cpu.start(state);
+                        let stop = cpu.run(100);
+                        assert!(
+                            matches!(
+                                stop,
+                                vmlab_hv_tcg_aarch64::Stop::Hypercall { immediate: 7, .. }
+                            ),
+                            "cpu {id}, round {round}: {stop:?}"
+                        );
+                        let ran = [cpu.state.x(4), cpu.state.x(5)];
+                        assert!(
+                            matches!(ran, [1, 0] | [0, 2]),
+                            "cpu {id}, round {round}: {ran:?}"
+                        );
+                        old += u64::from(ran == [1, 0]);
+                    }
+                    old
+                })
+            })
+            .collect();
+        let old = runners.into_iter().map(|runner| runner.join().unwrap());
+        old.sum::<u64>()
+    });
+    let all = RUNNERS as u64 * ROUNDS;
+    eprintln!("{old} of {all} exits of the first code");
+    assert!(old > 0 && old < all, "the code did not change: {old}");
+    // Each run did its atomic one time.
+    assert_eq!(double(&memory, DATA), all);
 }
 
 /// How `run_stored_code` runs.
