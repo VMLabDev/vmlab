@@ -129,6 +129,9 @@ pub enum Decoded {
     /// The two planes of [`super::texture::PLANES_420`] (G52), joined to
     /// four 8-bit channels by [`join_planes`].
     Planes420(super::texture::YCbCr),
+    /// The two planes of [`super::texture::PLANES_420_10`] (G2399), joined to
+    /// four 16-bit channels by [`join_ten_bit_planes`].
+    Planes420Ten,
     /// The two planes of [`super::texture::PLANES_444`] (G1975), joined to
     /// four 8-bit channels by [`join_full_planes`].
     Planes444(super::texture::YCbCr),
@@ -152,7 +155,7 @@ impl Decoded {
             Decoded::Rgb10a2Sint => 8,
             Decoded::Unorm8(channels) => 2 * usize::from(channels),
             Decoded::Planes420(_) | Decoded::Planes444(_) => 4,
-            Decoded::PlanesXr10A8 | Decoded::Xr10Wide | Decoded::Xr10 => 8,
+            Decoded::Planes420Ten | Decoded::PlanesXr10A8 | Decoded::Xr10Wide | Decoded::Xr10 => 8,
         }
     }
 
@@ -167,6 +170,7 @@ impl Decoded {
             Decoded::Rgb10a2Sint => widen_rgb10a2_sint(host),
             Decoded::Unorm8(_) => widen_unorm8(host),
             Decoded::Planes420(ycbcr) => join_planes(host, tree.shape.width as usize, ycbcr),
+            Decoded::Planes420Ten => join_ten_bit_planes(host, tree.shape.width as usize),
             Decoded::Planes444(ycbcr) => join_full_planes(host, ycbcr),
             Decoded::PlanesXr10A8 => join_xr_planes(host),
             Decoded::Xr10Wide => widen_xr10(host),
@@ -217,6 +221,31 @@ pub fn join_planes(host: &[u8], width: usize, ycbcr: super::texture::YCbCr) -> V
             };
             let [r, g, b] = rgb_of(ycbcr, [f32::from(value), chroma(0), chroma(1)]);
             out.extend_from_slice(&[r, g, b, 0xff]);
+        }
+    }
+    out
+}
+
+/// G2399 (card #3580), mark TR: [`join_planes`] with no conversion for channels
+/// of ten bits, each the high bits of a 16-bit word: 1023 is one. The host's
+/// channel has 16 bits, so its value is within 1/131070 of the quotient.
+pub fn join_ten_bit_planes(host: &[u8], width: usize) -> Vec<u8> {
+    let wide = |c: [u8; 2]| {
+        let ten = u32::from(u16::from_le_bytes(c) >> 6);
+        (((ten * 0xffff + 511) / 1023) as u16).to_le_bytes()
+    };
+    // The second plane has half the bytes of the first, in rows of the same
+    // length: a pair for two pixels.
+    let (first, second) = host.split_at(host.len() / 3 * 2);
+    let mut out = Vec::with_capacity(first.len() * 4);
+    for (y, row) in first.chunks_exact(width * 2).enumerate() {
+        let pairs = &second[y / 2 * width * 2..][..width * 2];
+        for (x, &value) in row.as_chunks::<2>().0.iter().enumerate() {
+            let pair = pairs.as_chunks::<4>().0[x / 2];
+            for c in [value, [pair[0], pair[1]], [pair[2], pair[3]]] {
+                out.extend(wide(c));
+            }
+            out.extend([0xff; 2]);
         }
     }
     out
@@ -528,6 +557,12 @@ pub fn host_format(t: &Texture) -> Result<HostFormat, String> {
             format: F::R8G8B8A8_UNORM,
             decoded: Some(Decoded::Planes420(super::texture::ycbcr(t.kind)?)),
             chans: [Unorm(8); 4],
+            host_channel: HOST_CHANNEL_IDENTITY,
+        }),
+        super::texture::PLANES_420_10 if !srgb => Some(HostFormat {
+            format: F::R16G16B16A16_UNORM,
+            decoded: Some(Decoded::Planes420Ten),
+            chans: [Unorm(16); 4],
             host_channel: HOST_CHANNEL_IDENTITY,
         }),
         super::texture::PLANES_444 if !srgb => Some(HostFormat {

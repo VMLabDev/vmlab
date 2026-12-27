@@ -10303,6 +10303,47 @@ fn fetched(raw: &[u8], planes: [Vec<u8>; 2]) -> Option<Vec<[u32; 4]>> {
 /// floats, which guest memory then holds.
 #[test]
 fn a_kernel_fetches_both_planes_of_a_texture() {
+    let raw = super::texture_tests::two_planes;
+    check_kernel_planes(raw, two_planes_bytes(), |x, y| {
+        two_planes_pixel(x, y).map(|c| f32::from(c) / 255.0)
+    });
+}
+
+/// G2399 (card #3580), mark TR: the same with ten bits a channel, in the high
+/// bits of 16-bit words, as the kernels of the setup of 27.3.1 sample it.
+#[test]
+fn a_kernel_fetches_both_planes_of_ten_bits_of_a_texture() {
+    let raw = super::texture_tests::ten_bit_planes;
+    let luma = |x: u32, y: u32| (y * 16 + x) as u16 * 10 + 7;
+    let chroma = |x: u32, y: u32, c: u32| (y * 8 + x) as u16 * 40 + 11 + c as u16 * 25;
+    let rows = |stride: usize, rows: u32, words: &dyn Fn(u32) -> Vec<u16>| -> Vec<u8> {
+        let row = |y| {
+            let mut row: Vec<u8> = words(y)
+                .iter()
+                .flat_map(|w| (w << 6).to_le_bytes())
+                .collect();
+            row.resize(stride, 0xee);
+            row
+        };
+        (0..rows).flat_map(row).collect()
+    };
+    let first = rows(32, 6, &|y| (0..16).map(|x| luma(x, y)).collect());
+    let second = rows(48, 3, &|y| {
+        (0..16).map(|k| chroma(k / 2, y, k % 2)).collect()
+    });
+    check_kernel_planes(raw, (first, second), |x, y| {
+        let pair = [0, 1].map(|c| chroma(x / 2, y / 2, c));
+        [pair[1], luma(x, y), pair[0], 1023].map(|c| f32::from(c) / 1023.0)
+    });
+}
+
+/// The kernel of the two tests above on the texture that `raw` describes at the
+/// places of its two `planes`: each pixel is `want` of it.
+fn check_kernel_planes(
+    raw: fn(u64, u64) -> Vec<u8>,
+    planes: (Vec<u8>, Vec<u8>),
+    want: impl Fn(u32, u32) -> [f32; 4],
+) {
     use super::cdm_tests::Stream;
     // `mov r2, thread_in_grid_x`, `mov r3, thread_in_grid_y`,
     // `imadd r0, r3, 16, r2`, the fetch, `ldimm r2, 0`, `ldimm r3, 16` (the
@@ -10337,13 +10378,10 @@ fn a_kernel_fetches_both_planes_of_a_texture() {
     list.extend([target::usc::REGISTERS, 0x01, 0, 0]);
     list.extend([target::usc::NO_PRESHADER, 0]);
     write(list_va, &list);
-    let (first, second) = two_planes_bytes();
+    let (first, second) = planes;
     write(texels, &first);
     write(texels + 0x800, &second);
-    write(
-        table,
-        &super::texture_tests::two_planes(texels, texels + 0x800),
-    );
+    write(table, &raw(texels, texels + 0x800));
     let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
     if open(&mut renderer).is_none() {
         return;
@@ -10360,8 +10398,12 @@ fn a_kernel_fetches_both_planes_of_a_texture() {
     for y in 0..6 {
         for x in 0..16 {
             let at = 4 * (y * 16 + x) as usize;
-            let pixel = [0, 1, 2, 3].map(|c| (f32::from_bits(got[at + c]) * 255.0).round() as u8);
-            assert_eq!(pixel, two_planes_pixel(x, y), "({x}, {y})");
+            let pixel = [0, 1, 2, 3].map(|c| f32::from_bits(got[at + c]));
+            let far = pixel
+                .iter()
+                .zip(want(x, y))
+                .any(|(a, b)| (a - b).abs() > 2e-5);
+            assert!(!far, "({x}, {y}): {pixel:?}");
         }
     }
 }

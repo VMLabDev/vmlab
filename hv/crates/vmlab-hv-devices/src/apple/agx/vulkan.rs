@@ -1792,7 +1792,11 @@ fn patch_texture(
             plane.is_none()
         }
         Some(
-            Decoded::Etc(_) | Decoded::Astc(_) | Decoded::Planes420(_) | Decoded::Planes444(_),
+            Decoded::Etc(_)
+            | Decoded::Astc(_)
+            | Decoded::Planes420(_)
+            | Decoded::Planes420Ten
+            | Decoded::Planes444(_),
         ) => false,
     };
     let element = tree.shape.element;

@@ -1034,6 +1034,40 @@ fn two_planes_join_to_one_pixel_of_three_channels_and_one() {
     assert_eq!(got, want);
 }
 
+/// G2399 (card #3580), mark TR: the same join of channels of ten bits, the high
+/// ones of 16-bit words. The words are our own; their low six bits add nothing.
+#[test]
+fn two_planes_of_ten_bits_join_to_channels_of_16_bits() {
+    let words = |v: &[u16]| -> Vec<u8> { v.iter().flat_map(|w| w.to_le_bytes()).collect() };
+    let host = words(&[
+        0,
+        1023 << 6,
+        512 << 6,
+        1 << 6 | 0x3f,
+        4 << 6,
+        5 << 6,
+        6 << 6,
+        7 << 6,
+        // The second plane.
+        10 << 6,
+        20 << 6,
+        30 << 6,
+        40 << 6,
+    ]);
+    let got = super::sampling::join_ten_bit_planes(&host, 4);
+    let rows = [[0, 1023, 512, 1], [4, 5, 6, 7]];
+    let mut want = Vec::new();
+    for row in rows {
+        for (x, y) in row.into_iter().enumerate() {
+            let [u, v] = [[10, 20], [30, 40]][x / 2];
+            for c in [y, u, v, 1023] {
+                want.push((f64::from(c) / 1023.0 * 65535.0).round() as u16);
+            }
+        }
+    }
+    assert_eq!(got, words(&want));
+}
+
 /// G1975 (card #3444), mark TR: with a second plane of the size of the first
 /// each pixel takes its own pair, and a conversion gives the RGB of the three.
 #[test]
