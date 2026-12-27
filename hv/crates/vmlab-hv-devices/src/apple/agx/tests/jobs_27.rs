@@ -362,10 +362,10 @@ fn a_refused_job_of_27_3_1_costs_no_job_but_itself() {
     let other = (fuzzing::FRAG_INFO, fuzzing::FRAG_SLOT);
     kick(&scene, pipe::FRAGMENT, other.0, other.1);
     send(&mut asc, EP_DOORBELL, PIPE_DOORBELL | 1);
-    // The firmware is stopped with the error event, and a kick does not end
-    // that.
-    assert_eq!(halts(&scene), (0, 0, 1));
-    assert_eq!(ran(), [pipe::COMPUTE]);
+    // The error event stops no other queue.
+    assert_eq!(halts(&scene), (0, 0, 0));
+    assert_eq!(ran(), [pipe::COMPUTE, pipe::FRAGMENT]);
+    assert_eq!(scene.kread32(stamps(other.1).0), fuzzing::FRAG_VALUE);
 
     // The failed job is off its queue, and the same command runs again as the
     // next one.
@@ -376,12 +376,7 @@ fn a_refused_job_of_27_3_1_costs_no_job_but_itself() {
     scene.kwrite64(ring + 8 * u64::from(at + 1), command);
     scene.kwrite32(state + 0x40, at + 2);
     recover(&mut asc, &scene, pipe::COMPUTE, info, value);
-    assert_eq!(ran(), [pipe::COMPUTE]);
-    restart(&mut asc, &scene);
-    let mut all = ran();
-    all.sort();
-    assert_eq!(all, [pipe::FRAGMENT, pipe::COMPUTE, pipe::COMPUTE]);
-    assert_eq!(scene.kread32(stamps(other.1).0), fuzzing::FRAG_VALUE);
+    assert_eq!(ran(), [pipe::COMPUTE, pipe::FRAGMENT, pipe::COMPUTE]);
     assert_eq!(scene.kread32(stamp), value);
     assert_eq!(scene.kread32(state + 0x30), at + 2);
     assert!(asc.agx_function().unwrap().state().queues.idle());

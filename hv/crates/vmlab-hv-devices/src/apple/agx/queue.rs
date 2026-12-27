@@ -73,10 +73,11 @@
 //!   for a refused and for a slow compute job. Its request for a halt is one
 //!   number later, it finds the halt in other words of the firmware status
 //!   ([`super::initdata::HaltWords`]), and it answers a `ChannelError` of its
-//!   own number with a `RecoverChannel` of its own. Each of the two stops the
-//!   firmware in two stages ([`super::initdata::stage`]), which a kick does
-//!   not end: no job starts before the driver ends the stop. How its firmware tells a
-//!   `Fault` or a `Timeout` is not known, so both give `ChannelError`.
+//!   own number with a `RecoverChannel` of its own. The other queues run on
+//!   after a `ChannelError`. A halt has two stages
+//!   ([`super::initdata::stage`]), which a kick does not end: no job starts
+//!   before the driver ends the stop. How its firmware tells a `Fault` or a
+//!   `Timeout` is not known, so both give `ChannelError`.
 //! - `DestroyContext` drops the translations, and the queues, the vertex
 //!   streams and the passed barriers of the context it names
 //!   ([`Engine::destroy_context`]).
@@ -2103,8 +2104,9 @@ impl Engine<'_> {
         self.vm.write_u32(base + halted, 1)
     }
 
-    /// The firmware stops, where a stop has stages. The driver's restart of a
-    /// queue finds it stopped, after a request and after an error event.
+    /// The firmware stops at the driver's request, where a stop has stages. An
+    /// error event stops nothing: the driver answers it with `RecoverChannel`
+    /// alone (card #3581, run c3581a4, mark TR).
     fn stop(&mut self, state: &mut QueueState) {
         let Some(word) = self.table.halt_words.stage else {
             return;
@@ -2204,7 +2206,6 @@ impl Engine<'_> {
             queue.pipe, retire.slot, retire.value
         ));
         self.note(why);
-        self.stop(state);
         state.errored.push(Errored {
             queue: queue.info,
             pipe: queue.pipe,
