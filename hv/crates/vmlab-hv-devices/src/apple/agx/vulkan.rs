@@ -9233,12 +9233,26 @@ impl Gpu {
                             d.cmd_begin_rendering(cb, &again);
                         };
                         let tile = || self.tile_barrier(cb);
+                        // Card #3574: a draw that stores and reads the tile
+                        // reads what the draws before it wrote there, for
+                        // its first primitive too, before which `restart`
+                        // ends no rendering when nothing has stored yet.
+                        let restart_tile = || match stored.get() {
+                            true => restart(),
+                            false => {
+                                stored.set(true);
+                                tile();
+                            }
+                        };
                         for ((draw, (p, sets)), n) in plan.draws.iter().zip(&recorded).zip(0..) {
                             let push = plan.push_bytes(draw);
                             let split: Option<&dyn Fn()> = if plan.reads_zs_of(draw) {
                                 Some(&restart_always)
                             } else if plan.shaders[draw.fs].stores {
-                                Some(&restart)
+                                match plan.reads_tile(draw) {
+                                    true => Some(&restart_tile),
+                                    false => Some(&restart),
+                                }
                             } else if plan.reads_tile(draw) {
                                 Some(&tile)
                             } else {
