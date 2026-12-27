@@ -438,8 +438,8 @@ impl Tx<'_> {
     /// declared at its first use, the handle less 28 clamped to the array.
     /// In a job with no heap the register names a bound sampler slot (GZ24)
     /// and indexes the array of those, clamped, with nothing subtracted.
-    /// The sample is of a view of `shape`.
-    fn heap_sampler(&mut self, index: &Operand, shape: Shape) -> Result<Id, String> {
+    /// The sample is of a view of `shape`. With it, the number of the element.
+    fn heap_sampler(&mut self, index: &Operand, shape: Shape) -> Result<(Id, Id), String> {
         let (n, bound) = super::bindless::heap_size(self.bindings)?;
         if index.kind != Kind::Reg || index.size != 16 {
             return Err("a heap index not in a 16-bit register".into());
@@ -480,7 +480,7 @@ impl Tx<'_> {
             self.non_uniform(ptr);
             self.non_uniform(smp);
         }
-        Ok(smp)
+        Ok((smp, i))
     }
 
     /// The texel offset of `n` components from the 16-bit value at half
@@ -649,7 +649,10 @@ impl Tx<'_> {
         let var = self.texture(slot, image_t.clone(), class, s)?;
         let image = self.m.emit(op::LOAD, &image_t, &[var]);
         let smp = if sampler.kind == Kind::Reg {
-            self.heap_sampler(&sampler, s)?
+            if !self.bindings.cubic.bound.is_empty() && self.bindings.heap_samplers == 0 {
+                return Err("a level query through a sampler in a register where a bicubic one is bound (G2470)".into());
+            }
+            self.heap_sampler(&sampler, s)?.0
         } else if sampler.kind == Kind::Ss {
             if self.is_cubic(&sampler) {
                 return Err("a level query through a bicubic sampler (G2398)".into());
@@ -1154,8 +1157,11 @@ impl Tx<'_> {
             self.m.emit(op::IMAGE_FETCH, &vec4(class), &words)
         } else {
             let divided = pixel && s.divided();
+            let mut element = None;
             let smp = if sampler.kind == Kind::Reg {
-                self.heap_sampler(&sampler, s)?
+                let (smp, index) = self.heap_sampler(&sampler, s)?;
+                element = Some(index);
+                smp
             } else if let Some(ss) = computed_sampler {
                 // GZ28v: the sampler of the table that holds its key.
                 let super::Computed::Table {
@@ -1400,7 +1406,22 @@ impl Tx<'_> {
                     &[r, zero, zero, zero],
                 )
             } else {
-                r
+                match element {
+                    // G2470: the element that the register names can be one
+                    // whose texels the module takes itself.
+                    Some(index)
+                        if self.iface.heap_bound && !self.bindings.cubic.bound.is_empty() =>
+                    {
+                        let plain = s.plain_2d()
+                            && class == Class::Float
+                            && computed.is_none()
+                            && gather == 0
+                            && !sparse
+                            && zs.kind == Kind::None;
+                        self.cubic_or(plain.then_some(slot), index, [image, si], &coord, r)?
+                    }
+                    _ => r,
+                }
             }
         };
 

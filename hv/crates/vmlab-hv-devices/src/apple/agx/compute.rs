@@ -683,6 +683,14 @@ fn translate_kernel(
     );
     let mut bindings = Bindings {
         local_size: kernel.grid.local,
+    let bound = draw::register_samplers(
+        users,
+        job.vm_slot,
+        &kernel.list,
+        &slots,
+        extended,
+        &kernel.program,
+    );
         local_bytes,
         textures: slots.classes.clone(),
         heap_samplers: if job.sampler_heap == 0 {
@@ -695,7 +703,7 @@ fn translate_kernel(
         // where the view asks for it, as a draw's shader does.
         pixel_samplers: draw::pixel_samplers(&samplers),
         nearest: draw::nearest(&samplers, &slots, &kernel.program),
-        cubic: draw::cubic(&samplers, &slots),
+        cubic: draw::cubic(&samplers, &bound, &slots),
         mark_writes: true,
         ..Bindings::default()
     };

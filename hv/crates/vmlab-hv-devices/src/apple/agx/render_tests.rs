@@ -8113,6 +8113,7 @@ pub(super) const PICK_SET: u64 = TILED;
 const PICK_TEXTURES: u64 = TILED + 0x4000;
 pub(super) const PICK_HEAP: u64 = TILED + 0x6000;
 const PICK_UNIFORMS: u64 = TILED + 0x7100;
+const PICK_SAMPLERS: u64 = TILED + 0x7200;
 pub(super) const PICK_CODE: u64 = TILED + 0x8000;
 /// The set as the Vulkan driver lays out `pick.frag`'s (GZ24-REPORT.md):
 /// binding 4, 64 combined image samplers of 64 bytes, at 256; binding 5,
@@ -11641,6 +11642,117 @@ fn a_bicubic_sample_is_the_weighted_sum_of_16_texels() {
         }
     }
     assert_eq!(clamped, [true; 2], "no sum left the range");
+}
+
+/// What a linear sample of [`CUBIC`] at `at` gives, clamped to the edge.
+fn linear_sample(at: [f32; 2]) -> f64 {
+    let axis = |u: f32, n: i64| {
+        let place = f64::from(u) * n as f64 - 0.5;
+        let (first, t) = (place.floor() as i64, place - place.floor());
+        [(1.0 - t, first), (t, first + 1)].map(|(w, texel)| (w, texel.clamp(0, n - 1) as usize))
+    };
+    let mut sum = 0.0;
+    for (wy, y) in axis(at[1], 4) {
+        for (wx, x) in axis(at[0], 5) {
+            sum += wx * wy * f64::from(CUBIC[y][x]) / 255.0;
+        }
+    }
+    sum
+}
+
+/// G2470 (card #3597) on a device: a sample whose sampler number is in a
+/// register takes the 16 texels where the slot that the register names is
+/// bicubic, and the host's linear filter where it is linear.
+#[test]
+fn a_bicubic_sampler_that_a_register_names_takes_16_texels() {
+    use super::cmdbuf::by_name;
+    use super::miptree::{Miptree, Shape};
+    use super::target;
+    use super::texture::encode_texture;
+    let base = lod_texture(2);
+    let t = super::texture::Texture {
+        last_level: 0,
+        shape: Shape {
+            width: 5,
+            height: 4,
+            mipmapped: false,
+            ..base.shape
+        },
+        ..base
+    };
+    let tree = Miptree::new(t.shape).unwrap();
+    let mut texels = vec![0u8; tree.size as usize];
+    tree.to_guest(&CUBIC.concat(), &mut texels);
+    // Slot 0 is linear and slot 1 bicubic, both clamped to the edge.
+    let samplers = [1u64, 2].map(|filter| {
+        by_name("Sampler").pack(&[
+            ("Maximum LOD", 14 * 64),
+            ("Maximum anisotropy", 1),
+            ("Magnify", filter),
+            ("Minify", filter),
+            ("Compare func", 7),
+            ("Compare enable", 1),
+        ])
+    });
+    for (named, sampler) in samplers.iter().enumerate() {
+        // `mov r2, u12`, `mov r3, u13`, `ldimm r4, named` and
+        // `smpf r4..r7, ts0, r4l, r2`.
+        let code = [
+            &[0x7e, 0x09, 0x98, 0x09, 0x80, 0x00][..],
+            &[0x7e, 0x0d, 0x9a, 0x09, 0x80, 0x00],
+            &[0x62, 0x11, named as u8, 0x00, 0x00, 0x00],
+            &[0x31, 0x11, 0x04, 0x00, 0x00, 0x62, 0x0f, 0x48],
+            &[0x38, 0x00],
+        ]
+        .concat();
+        for at in [
+            // The centre of a texel, and places between four of them.
+            [0.5f32, 0.375],
+            [0.41, 0.44],
+            [0.337, 0.61],
+            [0.63, 0.5],
+            [0.72, 0.8],
+            [0.22, 0.27],
+        ] {
+            let scene = lod_scene(2, 0.0, 0);
+            let mut slots = target::encode_texture_word(0, 2, PICK_SAMPLERS);
+            slots[0] = target::usc::SAMPLER;
+            let words = program_words(
+                &[target::encode_uniform_word(0, 32, PICK_UNIFORMS), slots],
+                PICK_CODE,
+                0x100,
+                Some(0),
+            );
+            let place: Vec<u8> = at.iter().flat_map(|c| c.to_le_bytes()).collect();
+            for (va, bytes) in [
+                (MS_TEXELS, &texels),
+                (PICK_SET, &encode_texture(&t)),
+                (PICK_SET + 24, sampler),
+                (PICK_SAMPLERS, &samplers.concat()),
+                (FS_WORDS, &words),
+                (PICK_SET + 48, &place),
+                (PICK_CODE, &vk_program_with("tex2d", Some(&code))),
+            ] {
+                scene
+                    .memory
+                    .write_slice(bytes, GuestAddress(more_phys(va)))
+                    .unwrap();
+            }
+            let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+            if open(&mut renderer).is_none() {
+                return;
+            }
+            let (notes, _) = run_kicks(&scene, &mut renderer, Some(true));
+            assert!(notes.is_empty(), "slot {named}: {notes:?}");
+            let got = f64::from(read(&scene, LINEAR, 1)[0]);
+            let want = [linear_sample(at), cubic_sample(at, 0)].map(|v| v * 255.0);
+            assert!((want[0] - want[1]).abs() > 2.0, "{at:?} tells them apart");
+            assert!(
+                (got - want[named]).abs() <= 1.0,
+                "slot {named} at {at:?}: {got}, want {want:?}"
+            );
+        }
+    }
 }
 
 // ---------------------------------------------------------------------

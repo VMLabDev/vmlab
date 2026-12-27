@@ -87,6 +87,7 @@ pub use bindless::{
 };
 pub use by_register::{
     BoundTexture, MAX_REGISTER_SAMPLES, MAX_REGISTER_SLOTS, MAX_REGISTER_TEXTURES, in_register,
+    sampler_in_register,
 };
 pub use computed::{
     BELOW_ZERO_KEY, CALL_KEY, CALL_MISSED, COMPUTED_LOAD_SLOT, COMPUTED_PBE_SLOT,
@@ -244,6 +245,9 @@ pub struct Nearest {
 pub struct Cubic {
     /// The sampler state slots whose two filters are bicubic.
     pub samplers: Vec<u32>,
+    /// Those of all the bound slots, in a program that takes the number of a
+    /// sampler from a register (G2470, card #3597).
+    pub bound: Vec<u32>,
     /// The texture slots of 2D textures of floats or normalised values of up
     /// to 16 bits, with the range of their values.
     pub textures: Vec<(u32, cubic::Range)>,
@@ -612,6 +616,9 @@ pub struct Interface {
     /// A sample whose sampler is an element of that array, which a register
     /// chooses, is of a view that is not a plain 2D one (N1 of #2944): the
     /// host allows no sampler of unnormalised coordinates there.
+    /// The elements of that array whose sampler is bicubic: the module takes
+    /// the texels of such a sample itself, each at its centre (G2470).
+    pub heap_cubic: Vec<u32>,
     pub heap_other_views: bool,
     /// A sample of the program has a reference to compare with (G2270):
     /// without one, no sampler of an array compares.

@@ -775,7 +775,7 @@ fn a_bicubic_sampler_is_the_modules_in_one_form_only() {
         let mut found = SlotDescriptors::default();
         let bytes = encode_texture(&t).try_into().unwrap();
         found.textures.insert(0, bytes);
-        cubic(&[(1, s)], &found)
+        cubic(&[(1, s)], &[], &found)
     };
     let seen = Sampler {
         magnify: Filter::Bicubic,
@@ -795,6 +795,7 @@ fn a_bicubic_sampler_is_the_modules_in_one_form_only() {
     ] {
         let want = Cubic {
             samplers: vec![1],
+            bound: vec![],
             textures: range.map(|r| (0, r)).into_iter().collect(),
         };
         assert_eq!(of(seen, flat(channels, kind)), want, "{channels:#x} {kind}");
@@ -833,6 +834,13 @@ fn a_bicubic_sampler_is_the_modules_in_one_form_only() {
         );
         assert!(why.contains(&fields), "{why}");
     }
+    // G2470: the same form, of a sampler that a register can name.
+    let named = cubic(
+        &[],
+        &[(0, sampler()), (6, seen)],
+        &SlotDescriptors::default(),
+    );
+    assert_eq!((named.samplers, named.bound), (vec![], vec![6]));
     let h = host_sampler(&of_texels(seen), None, Class::Float, None).unwrap();
     assert_eq!((h.mag, h.min), (vk::Filter::NEAREST, vk::Filter::NEAREST));
 
@@ -850,6 +858,7 @@ fn a_bicubic_sampler_is_the_modules_in_one_form_only() {
             samples: 1,
             cubic: Cubic {
                 samplers: vec![1],
+                bound: vec![],
                 textures,
             },
             ..Bindings::default()
