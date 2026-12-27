@@ -1701,8 +1701,8 @@ pub struct Inputs<'a> {
     /// The memory of the power manager's firmware, on a boot under the
     /// monitors (V3ag).
     pub pmp_firmware: Option<LoadedFirmware>,
-    /// The identifier of the system volume on the machine's `apple_nvme`
-    /// disk, read from the disk at each start and kept nowhere; `None`
+    /// The identifier of the volume group of the system volume on the
+    /// machine's `apple_nvme` disk, or of the volume itself in no group, read from the disk at each start and kept nowhere; `None`
     /// where the machine has no such disk or the disk has no container
     /// with one system volume.
     pub boot_uuid: Option<[u8; 16]>,
