@@ -51,3 +51,7 @@ testing = []
 [[example]]
 name = "monitor_tap"
 required-features = ["pipewire"]
+
+[[example]]
+name = "click_source"
+required-features = ["pipewire"]

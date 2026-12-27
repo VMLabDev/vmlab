@@ -111,12 +111,6 @@ pub trait PlaybackSink: Send {
     fn room_bytes(&self) -> Option<usize> {
         None
     }
-    /// Play this stream at the rate at which its PCM comes, not at that of
-    /// the host's clock, and keep `reserve` bytes queued when a host callback
-    /// has taken its part. [`PlaybackSink::queue_limit_bytes`] is then the
-    /// fill that the sink aims for. The device calls this before the first
-    /// period. A sink that cannot change its rate ignores it.
-    fn follow_source(&mut self, _reserve: usize) {}
 }
 
 /// Where a device pulls capture periods from.
@@ -147,6 +141,19 @@ pub trait HostAudio: Send + Sync {
     /// Backend name for logs (`"pipewire"`, `"pulse"`, `"null"`, ...).
     fn name(&self) -> &'static str;
     fn open_playback(&self, format: AudioFormat) -> Result<Box<dyn PlaybackSink>, DeviceError>;
+    /// As [`HostAudio::open_playback`], for a device whose PCM comes at a
+    /// clock of its own and evenly: the stream plays at the rate at which it
+    /// comes, not at that of the host's clock, and keeps `reserve` bytes
+    /// queued when a host callback has taken its part.
+    /// [`PlaybackSink::queue_limit_bytes`] is then the fill that the sink
+    /// aims for. A backend that cannot change the rate opens a plain stream.
+    fn open_following(
+        &self,
+        format: AudioFormat,
+        _reserve: usize,
+    ) -> Result<Box<dyn PlaybackSink>, DeviceError> {
+        self.open_playback(format)
+    }
     fn open_capture(&self, format: AudioFormat) -> Result<Box<dyn CaptureSource>, DeviceError>;
 }
 
