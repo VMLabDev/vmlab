@@ -406,12 +406,13 @@ pub fn render_count(count: u32, carry: u32) -> u64 {
     u64::from(carry) << 32 | u64::from(count)
 }
 
-/// The most parts one render may run in (GD29 of GZ32l, design row GZ31t,
-/// GQ14 answered O1 by the operator): a job whose render needs more is
-/// refused by name. As [`MAX_RESUMES`] for a kernel, a second bound under
+/// The most submissions the parts of one render may take (GD29 of GZ32l,
+/// design row GZ31t, GQ14 answered O1 by the operator, when each part was a
+/// submission of its own; several share one since G2120): a job whose render
+/// needs more is refused by name. As [`MAX_RESUMES`] for a kernel, a second bound under
 /// the job's deadline in host time (`queue::JOB_DEADLINE_NS`, GD32; GQ18
-/// of GS1 keeps 4,096), which stops a render first unless its parts
-/// average under 2.4 ms.
+/// of GS1 keeps 4,096), which stops a render first unless its
+/// submissions average under 2.4 ms.
 pub const MAX_RENDER_PARTS: u32 = 4096;
 
 /// One part of a render that runs in parts by screen regions (GD29 of

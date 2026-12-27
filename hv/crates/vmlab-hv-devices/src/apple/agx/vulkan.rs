@@ -9021,6 +9021,7 @@ impl Gpu {
                 let mut sized_for = 0u32;
                 let mut start = 0u64;
                 let mut part = 0u32;
+                let mut submissions = 0u32;
                 let mut sums = vec![0u64; query_count as usize];
                 loop {
                     let clip = region;
@@ -9477,9 +9478,12 @@ impl Gpu {
                         most = words.most;
                     }
                     part += 1;
-                    if part >= super::cdm::MAX_RENDER_PARTS {
+                    // G2211 (card #3561): the submissions, of which each part
+                    // had its own when the limit was set.
+                    submissions += 1;
+                    if submissions >= super::cdm::MAX_RENDER_PARTS {
                         return Err(format!(
-                            "a render whose draws need more than {} parts of a submission each (MAX_RENDER_PARTS, GQ14 of GZ32l): {} of its {pixels_all} pixels are not drawn",
+                            "a render whose draws need more than {} submissions of parts (MAX_RENDER_PARTS, GQ14 of GZ32l): {} of its {pixels_all} pixels are not drawn",
                             super::cdm::MAX_RENDER_PARTS,
                             pixels_all - start
                         ));

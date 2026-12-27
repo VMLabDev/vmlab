@@ -12902,6 +12902,51 @@ fn a_storing_fragment_loop_past_its_budget_stores_each_element_once_in_parts() {
     );
 }
 
+/// G2211 (card #3561) on a device: a storing loop in parts of one pixel each,
+/// 7,000 of them, is drawn where the device checks between the parts of a
+/// submission, because `cdm::MAX_RENDER_PARTS` bounds the submissions. Where
+/// each part is a submission of its own the render is refused by name.
+#[test]
+fn a_render_of_more_parts_than_the_limit_is_drawn_in_fewer_submissions() {
+    const RED: [f32; 4] = [1.0, 0.0, 0.0, 1.0];
+    let scene = || looping_spill_scene(&[([[-0.9, -0.9], [0.5, -0.9], [-0.2, 0.9]], RED)]);
+    let span = (SPILLED_STRIDE * HEIGHT) as usize;
+    let whole = scene();
+    let mut renderer = VulkanRenderer::new(whole.memory.clone(), node());
+    if open(&mut renderer).is_none() {
+        return;
+    }
+    let notes = run_job(&whole, &mut renderer);
+    assert!(notes.is_empty(), "{notes:?}");
+    let parted = scene();
+    let mut renderer = VulkanRenderer::new(parted.memory.clone(), node());
+    open(&mut renderer).expect("the device opened once");
+    renderer.set_render_part_pixels(Some(1));
+    let (_, checked) = renderer.last_render_submissions().unwrap();
+    let notes = run_job_to(&parted, &mut renderer, checked);
+    if !checked {
+        assert!(
+            notes.iter().any(|n| n.contains("(MAX_RENDER_PARTS")),
+            "{notes:?}"
+        );
+        return;
+    }
+    assert!(notes.is_empty(), "{notes:?}");
+    let parts = renderer.last_render_parts().expect("a render in parts");
+    let (submissions, _) = renderer.last_render_submissions().unwrap();
+    eprintln!("G2211: {parts} parts in {} submissions", submissions + 1);
+    assert_eq!(parts, WIDTH * HEIGHT);
+    assert!(parts > super::cdm::MAX_RENDER_PARTS);
+    assert!(
+        submissions < super::cdm::MAX_RENDER_PARTS / 8,
+        "{submissions}"
+    );
+    assert!(
+        read(&whole, SPILLED, span) == read(&parted, SPILLED, span),
+        "the spilled target differs from the render in larger parts"
+    );
+}
+
 /// GZ32v (GD34 of GS1) on a device: the two overlapping storing loops of
 /// [`a_storing_fragment_loop_past_its_budget_stores_each_element_once_in_parts`]
 /// under a pinned budget of 200,000 steps, a tenth of that test's. (The
