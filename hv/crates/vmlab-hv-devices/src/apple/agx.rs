@@ -1201,6 +1201,8 @@ mod kernel_image_tests;
 #[cfg(test)]
 mod page_overlap_tests;
 #[cfg(test)]
+mod register_texture_tests;
+#[cfg(test)]
 mod render_tests;
 #[cfg(test)]
 mod sampling_tests;

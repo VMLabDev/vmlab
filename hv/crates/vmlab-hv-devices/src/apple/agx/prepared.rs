@@ -79,6 +79,7 @@ pub struct Prepared {
     image_slots: Fact<(Vec<u32>, Vec<u32>), String>,
     texture_slots: OnceLock<Vec<u32>>,
     sampler_slots: OnceLock<Vec<u32>>,
+    texture_in_register: OnceLock<bool>,
 }
 
 impl From<Program> for Prepared {
@@ -168,6 +169,14 @@ impl Prepared {
     /// The texture state slots that it names, in order.
     pub fn texture_slots(&self) -> &[u32] {
         self.texture_slots.get_or_init(|| self.slots(Kind::Ts))
+    }
+
+    /// Whether it takes the number of a texture from a register, so that it
+    /// can sample any slot that the draw binds (G2031).
+    pub fn texture_in_register(&self) -> bool {
+        *self
+            .texture_in_register
+            .get_or_init(|| translate::in_register(&self.program))
     }
 
     /// The sampler state slots that it names, in order.
