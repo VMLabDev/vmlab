@@ -851,10 +851,13 @@ impl Format {
     /// format is `F16` in Mesa's table, and the two planes of G162, which a
     /// clear stores as raw halves too (stop G164, card #2973, mark TR), and
     /// the wide and the 32-bit extended range formats as they do (G281 and
-    /// G461, mark D).
+    /// G461, mark D). G2060 (card #3484), mark TR: so do the two planes of one
+    /// size ([`Self::Planes444`]), into which the setup window of 27.3.1 stores
+    /// the 16-bit registers of a sample as `i16`.
     pub fn is_half_float(self) -> bool {
         use pbe::*;
         self.is_planes()
+            || self == Self::Planes444
             || self.is_wide()
             || self.is_narrow()
             || self.kind == FLOAT && matches!(self.channels, R16 | R16G16 | R16G16B16A16)

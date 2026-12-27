@@ -1514,6 +1514,32 @@ fn a_clear_of_a_target_of_two_planes_of_one_size_arrives_in_both() {
     }
 }
 
+/// G2060 (card #3484), mark TR: a raw `i16` clear of the same target is one of
+/// 16-bit floats, each clamped to the range of a byte.
+#[test]
+fn a_raw_i16_clear_of_two_planes_of_one_size_is_of_half_floats() {
+    let scene = guest_scene(PBE0, "r8g8b8a8_unorm", "clear");
+    half_float_target(&scene);
+    let rows = [WIDTH, WIDTH * 2].map(|r| r.next_multiple_of(32));
+    let second = LINEAR + u64::from(rows[0] * HEIGHT);
+    let pbe =
+        super::target_tests::full_planes_pbe((WIDTH, HEIGHT), [LINEAR, second], rows, true, 0);
+    write(&scene, PBE0, &pbe);
+    let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+    if open(&mut renderer).is_none() {
+        return;
+    }
+    let notes = run_job(&scene, &mut renderer);
+    assert!(notes.is_empty(), "{notes:?}");
+    // 1.0, -2.0 and a third of `HALVES`.
+    for y in 0..HEIGHT {
+        let first = read(&scene, LINEAR + u64::from(y * rows[0]), WIDTH as usize);
+        assert!(first.iter().all(|b| *b == 255), "row {y}");
+        let pair = read(&scene, second + u64::from(y * rows[1]), WIDTH as usize * 2);
+        assert!(pair.chunks(2).all(|p| p == [0, 85]), "row {y}");
+    }
+}
+
 /// G281 (card #2997), mark D for the raw halves of the clear: the same
 /// clear into a target of the wide extended range format. Each half arrives
 /// as the nearest number of ten bits above six zeros, blue first, the

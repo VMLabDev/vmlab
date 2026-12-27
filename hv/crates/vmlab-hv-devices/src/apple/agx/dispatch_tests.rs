@@ -965,6 +965,9 @@ fn a_raw_i16_clear_is_taken_for_a_target_of_half_floats_alone() {
         let bg = run(i16_, Format::of(channels, FLOAT, false, false)).unwrap();
         assert_eq!(bg.outputs, [0], "{channels:#x}");
     }
+    // G2060 (card #3484), mark TR: the tile of two planes of one size too.
+    let bg = run(i16_, Format::Planes444).unwrap();
+    assert_eq!(bg.outputs, [0]);
     for (isa_format, format) in [
         (i16_, Format::Rgba8Unorm),
         (i16_, Format::R32Float),
