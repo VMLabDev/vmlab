@@ -8998,11 +8998,12 @@ impl Gpu {
                 let mut before_refresh: Option<super::cdm::SubmissionTime> = None;
                 let pixels_all = u64::from(extent.0) * u64::from(extent.1);
                 let forced = self.forced_parts();
-                let mut region = parts.map(|run| {
+                let mut left = super::cdm::Area::new(extent);
+                let mut region = parts.and_then(|run| {
                     let pixels = forced.unwrap_or(super::cdm::first_render_part_of(
                         budget, run.most, run.start,
                     ));
-                    super::cdm::render_part(extent, 0, pixels)
+                    left.take(pixels)
                 });
                 // G2120 (card #3561): the parts of the submission that is
                 // recorded, `region` is the one at `at`. More than one where
@@ -9414,6 +9415,7 @@ impl Gpu {
                     };
                     let done = together[ran - 1];
                     start += pixels(&together[..ran]);
+                    left.give_back(&together[ran..]);
                     part += ran as u32 - 1;
                     // The host's queries of the part, added (GD29).
                     if query_count != 0 {
@@ -9492,7 +9494,7 @@ impl Gpu {
                         None => 1,
                     };
                     sized_for = most;
-                    together = super::cdm::parts_together(extent, start, count, done, |before| {
+                    together = super::cdm::parts_together(&mut left, count, done, |before| {
                         forced.unwrap_or(super::cdm::next_render_part_after(
                             pixels_all,
                             before.pixels(),

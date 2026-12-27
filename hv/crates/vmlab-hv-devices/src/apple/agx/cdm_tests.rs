@@ -3538,21 +3538,17 @@ fn render_parts_at(
     let all = u64::from(extent.0) * u64::from(extent.1);
     let most = cdm::thread_most_steps(most_chunks);
     let mut out = Vec::new();
-    let (mut start, mut pixels) = (0u64, cdm::first_render_part_of(budget, most, run));
-    while start < all && out.len() < limit {
-        let region = cdm::render_part(extent, start, pixels);
+    let (mut area, mut pixels) = (
+        cdm::Area::new(extent),
+        cdm::first_render_part_of(budget, most, run),
+    );
+    while out.len() < limit
+        && let Some(region) = area.take(pixels)
+    {
         assert!(
             (1..=pixels).contains(&region.pixels()),
-            "{extent:?} at {start}: {region:?} of at most {pixels}"
+            "{extent:?}: {region:?} of at most {pixels}"
         );
-        // Each part starts where the one before ended.
-        assert_eq!(
-            u64::from(region.y) * u64::from(extent.0) + u64::from(region.x),
-            start,
-            "{extent:?}: {region:?}"
-        );
-        assert!(region.width == extent.0 || region.height == 1, "{region:?}");
-        start += region.pixels();
         pixels = cdm::next_render_part_after(all, region.pixels(), budget, most_chunks, run);
         out.push(region);
     }
@@ -3562,7 +3558,7 @@ fn render_parts_at(
 /// GD29 and GD30 of GZ32l (design row GZ31t): the parts of a render cover
 /// each pixel of its render area once, at every size of the area, every
 /// budget of a render and every most of a thread's steps: whole rows where
-/// a part starts a row and a row fits, else a run within one row.
+/// eight rows fit, else a block.
 #[test]
 fn the_parts_of_a_render_cover_each_pixel_once_at_every_size_and_budget() {
     let extents = [
@@ -3602,10 +3598,8 @@ fn the_parts_of_a_render_cover_each_pixel_once_at_every_size_and_budget() {
             }
         }
     }
-    // A large area under a large budget too: each part starts where the
-    // one before ended (`render_parts_of`), so the parts cover the area
-    // once when their pixels add up to it. The first part of 512 pixels is
-    // a run within a row of 1,920, and so is the rest of that row.
+    // A large area under a large budget too: the parts are cut from what is
+    // left, so they cover the area once when their pixels add up to it.
     for extent in [(1920, 1080), (16384, 16384)] {
         let regions = render_parts_of(extent, cdm::MAX_RENDER_STEPS, 3, usize::MAX);
         let pixels: u64 = regions.iter().map(|r| r.pixels()).sum();
@@ -3635,16 +3629,14 @@ fn a_render_part_after_parts_that_counted_nothing_stays_under_the_budget() {
         let to = (r.x + r.width).min(1256);
         rows * u64::from(to.saturating_sub(from)) * 81_152
     };
-    let (mut start, mut chunks, mut parts) = (0, 0u32, 0u32);
+    let (mut area, mut chunks, mut parts) = (cdm::Area::new(extent), 0u32, 0u32);
     let (mut pixels, mut heaviest) = (cdm::first_render_part_of(budget, 0, 0), 0);
-    while start < all {
-        let region = cdm::render_part(extent, start, pixels);
+    while let Some(region) = area.take(pixels) {
         let steps = cost(&region);
         heaviest = heaviest.max(steps);
         if steps != 0 {
             chunks = 81_152 >> vmlab_hv_agx::translate::RENDER_CHUNK_SHIFT;
         }
-        start += region.pixels();
         parts += 1;
         pixels = cdm::next_render_part_after(all, region.pixels(), budget, chunks, 0);
     }
@@ -3675,8 +3667,9 @@ fn submissions_of(
     let chunk = 1u64 << vmlab_hv_agx::translate::RENDER_CHUNK_SHIFT;
     let all = u64::from(extent.0) * u64::from(extent.1);
     let mut out: Vec<Vec<(cdm::Region, u64)>> = Vec::new();
-    let mut parts = vec![cdm::render_part(extent, 0, cdm::first_render_part(budget))];
-    let (mut start, mut known) = (0, 0u32);
+    let mut area = cdm::Area::new(extent);
+    let mut parts = Vec::from_iter(area.take(cdm::first_render_part(budget)));
+    let mut known = 0u32;
     loop {
         let (sized_for, held) = (known, cdm::submission_chunks(budget));
         let (mut ran, mut chunks) = (Vec::new(), 0);
@@ -3692,17 +3685,17 @@ fn submissions_of(
                 break;
             }
         }
-        start += ran.iter().map(|(r, _)| r.pixels()).sum::<u64>();
         let (n, last) = (ran.len(), ran[ran.len() - 1].0);
         out.push(ran);
-        if start >= all {
+        area.give_back(&parts[n..]);
+        if area.is_empty() {
             return out;
         }
         let took = cdm::SubmissionTime {
             host_ns: u64::MAX,
             device_ns: Some(ns * n as u64),
         };
-        parts = cdm::parts_together(extent, start, cdm::next_parts(n, took), last, |before| {
+        parts = cdm::parts_together(&mut area, cdm::next_parts(n, took), last, |before| {
             cdm::next_render_part_after(all, before.pixels(), budget, known, 0)
         });
     }
@@ -3724,13 +3717,17 @@ fn many_parts_of_a_render_share_a_submission_under_its_budget() {
     };
     let submissions = submissions_of(extent, 81_152, 300_000, cost);
     let parts: Vec<_> = submissions.iter().flatten().collect();
-    let mut start = 0;
+    let mut seen = vec![0u8; 3840 * 2160];
     for (r, steps) in &parts {
-        assert_eq!(u64::from(r.y) * 3840 + u64::from(r.x), start);
-        start += r.pixels();
+        for y in r.y..r.y + r.height {
+            let at = (y * 3840 + r.x) as usize;
+            seen[at..at + r.width as usize]
+                .iter_mut()
+                .for_each(|n| *n += 1);
+        }
         assert!(*steps <= budget, "{r:?}: {steps} steps");
     }
-    assert_eq!(start, 3840 * 2160);
+    assert!(seen.iter().all(|&n| n == 1), "a pixel twice or not at all");
     for s in &submissions {
         let steps: u64 = s.iter().map(|(_, steps)| steps).sum();
         assert!(steps <= budget + budget / 2, "{steps} steps");
@@ -3748,9 +3745,9 @@ fn many_parts_of_a_render_share_a_submission_under_its_budget() {
 /// a thread's most, 512 at the whole budget; each next part as many as the
 /// budget holds at twice the most steps of one thread so far, at most
 /// eight times the part before. The heaviest of the 37 cases (a thread of
-/// 458,240 steps, Y5 of GZ31y) takes 512 pixels, then 4,096, then 18
-/// rows a part (at most 4,683 pixels): its render of 256 by 256 pixels
-/// runs in 16 parts, where the design estimated 33 at 2,000 pixels a
+/// 458,240 steps, Y5 of GZ31y) takes 512 pixels, then at most
+/// 4,096, then at most 4,683, which are 16 rows: its render of 256 by 256
+/// pixels runs in 17 parts, where the design estimated 33 at 2,000 pixels a
 /// part.
 #[test]
 fn a_render_part_is_sized_from_the_most_steps_of_a_thread() {
@@ -3773,11 +3770,37 @@ fn a_render_part_is_sized_from_the_most_steps_of_a_thread() {
     assert_eq!(cdm::next_render_part(10, 1, u64::MAX), 1);
     assert_eq!(cdm::next_render_part(0, 1 << 20, 256), 8);
     let parts = render_parts_of((256, 256), cdm::MAX_RENDER_STEPS, 458_240 >> 8, usize::MAX);
-    assert_eq!(parts.len(), 16);
+    assert_eq!(parts.len(), 17);
     assert_eq!(parts[0].pixels(), 512);
-    assert_eq!(parts[1].pixels(), 4096);
-    assert_eq!(parts[2].pixels(), 18 * 256);
+    assert!(parts[1].pixels() <= 4096);
+    assert_eq!(parts[8].pixels(), 16 * 256);
     assert_eq!(cdm::MAX_RENDER_PARTS, 4096);
+}
+
+/// G2120 (card #3561): eight or more whole rows where a part holds them, else a
+/// block about as wide as high with even edges, and what is given back is taken
+/// again in the same order.
+#[test]
+fn a_part_of_a_render_is_whole_rows_or_a_block() {
+    let region = |x, y, width, height| cdm::Region {
+        x,
+        y,
+        width,
+        height,
+    };
+    // The most pixels at twice 831,488 steps, the longest thread of c3561b3.
+    let max = cdm::MAX_RENDER_STEPS / (2 * 831_488);
+    let mut area = cdm::Area::new((3840, 2160));
+    assert_eq!(area.take(3840 * 9), Some(region(0, 0, 3840, 8)));
+    assert_eq!(area.take(max), Some(region(0, 8, 48, 48)));
+    let two = [area.take(max).unwrap(), area.take(max).unwrap()];
+    assert_eq!(two, [region(48, 8, 48, 48), region(96, 8, 48, 48)]);
+    area.give_back(&two);
+    assert_eq!(area.take(max), Some(two[0]));
+    // Fewer pixels than the row of blocks is high: a block of that row.
+    assert_eq!(area.take(100), Some(region(96, 8, 8, 12 & !7)));
+    assert_eq!(area.take(5), Some(region(104, 8, 2, 2)));
+    assert_eq!(area.take(1), Some(region(106, 8, 1, 1)));
 }
 
 /// GD29 of GZ32l: a draw's scissor cut to the region of a part: inside,

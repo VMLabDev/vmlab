@@ -12907,8 +12907,9 @@ fn a_storing_fragment_loop_past_its_budget_stores_each_element_once_in_parts() {
 /// under a pinned budget of 200,000 steps, a tenth of that test's. (The
 /// spilled scene holds two draws: a third's words would reach the vertex
 /// shader's code.) The render runs in parts from the start (GD30 of
-/// GZ32l); the parts that grew on the empty rows at the top reach the
-/// rows where the two overlap, and one is refused by the count (GR26). A
+/// GZ32l). The test holds them at three rows of pixels, more than the
+/// budget where the two overlap, because parts that the renderer sizes stay
+/// under it (G2120): one is refused by the count (GR26). A
 /// fragment that has stored cannot run again, so the render does not
 /// start again: it ran once, and the refusal names the parts that ran
 /// and stored before the refused one.
@@ -12924,6 +12925,7 @@ fn a_storing_fragment_loop_refused_in_a_part_keeps_the_refusal_and_names_the_par
         return;
     }
     renderer.pin_render_steps(200_000);
+    renderer.set_render_part_pixels(Some(3 * u64::from(WIDTH)));
     let notes = run_job_to(&scene, &mut renderer, false);
     eprintln!("GZ32v: the storing loop refused in a part: {notes:?}");
     assert_eq!(
