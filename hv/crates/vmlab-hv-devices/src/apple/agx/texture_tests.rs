@@ -1155,7 +1155,7 @@ fn sampler_modes() {
     assert!(s.seamful_cubes);
     let mut bicubic = raw.clone();
     super::cmdbuf::set_bits(&mut bicubic, 23, 2, 2);
-    assert!(decode_sampler(&bicubic).unwrap_err().contains("bicubic"));
+    assert_eq!(decode_sampler(&bicubic).unwrap().magnify, Filter::Bicubic);
     let mut clamp = raw.clone();
     super::cmdbuf::set_bits(&mut clamp, 29, 3, 4);
     assert!(decode_sampler(&clamp).unwrap_err().contains("clamp"));

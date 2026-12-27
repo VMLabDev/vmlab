@@ -743,6 +743,8 @@ pub fn encode_texture(t: &Texture) -> Vec<u8> {
 pub enum Filter {
     Nearest,
     Linear,
+    /// 4 by 4 texels, which the module takes itself (G2398, card #3580).
+    Bicubic,
 }
 
 /// `Mip filter`.
@@ -797,10 +799,11 @@ pub struct Sampler {
 /// Decode a `Sampler` descriptor.
 pub fn decode_sampler(bytes: &[u8]) -> Result<Sampler, String> {
     let s = by_name("Sampler").unpack(bytes)?;
+    // The table holds the field to its three names.
     let filter = |f: &str| match s.get(f) {
-        0 => Ok(Filter::Nearest),
-        1 => Ok(Filter::Linear),
-        v => Err(format!("a sampler whose {f} is {v} (bicubic)")),
+        0 => Filter::Nearest,
+        1 => Filter::Linear,
+        _ => Filter::Bicubic,
     };
     let wrap = |f: &str| match s.get(f) {
         0 => Ok(Wrap::ClampToEdge),
@@ -816,8 +819,8 @@ pub fn decode_sampler(bytes: &[u8]) -> Result<Sampler, String> {
         min_lod: s.float("Minimum LOD"),
         max_lod: s.float("Maximum LOD"),
         max_anisotropy: s.get("Maximum anisotropy") as u32,
-        magnify: filter("Magnify")?,
-        minify: filter("Minify")?,
+        magnify: filter("Magnify"),
+        minify: filter("Minify"),
         mip: match s.get("Mip filter") {
             0 => MipFilter::None,
             1 => MipFilter::Nearest,

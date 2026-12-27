@@ -125,6 +125,9 @@ pub struct Sampler {
     /// them by the size of the view, because the view is an array or a 3D
     /// image (G523): the host's sampler is one of normalised coordinates.
     pub divided: bool,
+    /// The bicubic filter, of which the module takes the texels itself, each at
+    /// its centre (G2398): the host's sampler is one of nearest filters.
+    pub cubic: bool,
     /// The class of the textures sampled through it, `None` for more than one
     /// (G2064): a fixed border is of that class.
     pub class: Option<Class>,
@@ -143,7 +146,7 @@ pub(super) struct Shape {
 impl Shape {
     /// One 2D image: no array, no cube and no 3D image
     /// ([`Sampler::plain_2d`]).
-    fn plain_2d(self) -> bool {
+    pub(super) fn plain_2d(self) -> bool {
         self.dim == num::DIM_2D && !self.arrayed
     }
 
@@ -258,7 +261,13 @@ impl Tx<'_> {
 
     /// The variable of texture slot `slot`, declared at its first use; a
     /// later use must sample the same kind of image.
-    fn texture(&mut self, slot: u32, t: Type, class: Class, s: Shape) -> Result<Id, String> {
+    pub(super) fn texture(
+        &mut self,
+        slot: u32,
+        t: Type,
+        class: Class,
+        s: Shape,
+    ) -> Result<Id, String> {
         if let Some((id, known)) = self.textures.get(&slot) {
             if *known != t {
                 return Err(format!("ts{slot} used as two kinds of image"));
@@ -295,7 +304,7 @@ impl Tx<'_> {
 
     /// The sampler of state slot `slot`, for a sample of a view of `shape`,
     /// whose coordinates the module has `divided` (G523).
-    fn sampler(
+    pub(super) fn sampler(
         &mut self,
         slot: u32,
         shape: Shape,
@@ -328,6 +337,7 @@ impl Tx<'_> {
             binding,
             plain_2d,
             divided,
+            cubic: self.bindings.cubic.samplers.contains(&slot),
             class: Some(class),
         });
         Ok(var)
@@ -634,6 +644,9 @@ impl Tx<'_> {
         let smp = if sampler.kind == Kind::Reg {
             self.heap_sampler(&sampler, s)?
         } else if sampler.kind == Kind::Ss {
+            if self.is_cubic(&sampler) {
+                return Err("a level query through a bicubic sampler (G2398)".into());
+            }
             let v = self.sampler(sampler.value as u32, s, false, class)?;
             self.m.emit(op::LOAD, &Type::Sampler, &[v])
         } else {
@@ -877,6 +890,15 @@ impl Tx<'_> {
                 .pixel_samplers
                 .contains(&(sampler.value as u32));
         let no_bias = lod_type == "auto_lod" && lod.kind == Kind::Imm && lod.value == 0;
+        if !fetch && self.is_cubic(&sampler) {
+            if computed.is_some() || computed_sampler.is_some() || pixel {
+                return Err(
+                    "a bicubic sample of a texture at a computed offset or in texels (G2398)"
+                        .into(),
+                );
+            }
+            return self.sample_cubic(ins, slot, s);
+        }
         // G1182 (card #3196): the view of such a sample has one level, and its
         // sampler one filter, so whatever asks for a level gets this one.
         let nearest = if fetch

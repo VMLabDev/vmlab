@@ -2747,6 +2747,48 @@ pub fn pixel_samplers(samplers: &[(u32, texture::Sampler)]) -> Vec<u32> {
     pixel.map(|(ss, _)| *ss).collect()
 }
 
+/// The samplers of `samplers` that have the bicubic filter, and the textures of
+/// `found` that the module can sample through one (G2398, card #3580), for
+/// [`Bindings::cubic`]. A sampler with one filter bicubic, a mip filter,
+/// coordinates in texels or a mirrored wrap was not seen, and nothing says
+/// what it gives (a public measurement found one constant texel with a
+/// mirrored one), so it is not here and is refused by name.
+pub fn cubic(samplers: &[(u32, texture::Sampler)], found: &SlotDescriptors) -> translate::Cubic {
+    use texture::{Filter, MipFilter, Wrap};
+    use translate::cubic::Range;
+    let plain = |w: &Wrap| matches!(w, Wrap::ClampToEdge | Wrap::ClampToBorder | Wrap::Repeat);
+    let samplers: Vec<_> = samplers
+        .iter()
+        .filter(|(_, s)| {
+            (s.magnify, s.minify, s.mip) == (Filter::Bicubic, Filter::Bicubic, MipFilter::None)
+                && !s.pixel_coordinates
+                && s.wrap[..2].iter().all(plain)
+        })
+        .map(|(ss, _)| *ss)
+        .collect();
+    if samplers.is_empty() {
+        return translate::Cubic::default();
+    }
+    let range = |bytes: &[u8]| {
+        let t = texture::decode_texture(bytes).ok()?;
+        let chans = sampling::host_format(&t).ok()?.chans;
+        match chans[0] {
+            _ if t.dimension != texture::Dimension::D2 || t.shape.samples != 1 => None,
+            sampling::Chan::Unorm(_) => Some(Range::Unorm),
+            sampling::Chan::Snorm(_) => Some(Range::Snorm),
+            sampling::Chan::Float(bits) if bits <= 16 => Some(Range::Any),
+            // The public measurement has 32-bit floats filtered linearly.
+            _ => None,
+        }
+    };
+    let textures = found.textures.iter();
+    let mut textures: Vec<_> = textures
+        .filter_map(|(ts, bytes)| Some((*ts, range(bytes)?)))
+        .collect();
+    textures.sort_unstable_by_key(|(ts, _)| *ts);
+    translate::Cubic { samplers, textures }
+}
+
 /// The samples of `program` whose texel the module chooses as the M1 does
 /// (G1182, card #3196), for [`Bindings::nearest`]: through those of its
 /// `samplers` whose two filters are nearest, of the views of one level that it
@@ -3257,6 +3299,7 @@ fn build(
     let samplers = program_samplers(users, slot, &words, &found, extended, &program);
     bindings.pixel_samplers = pixel_samplers(&samplers);
     bindings.nearest = nearest(&samplers, &found, &program);
+    bindings.cubic = cubic(&samplers, &found);
     // #1889: a draw's shader counts the steps of its loops.
     bindings.count_steps = true;
     bindings.mark_writes = true;
@@ -3976,6 +4019,10 @@ pub fn sampled(
                 None => {
                     return Err("a border of a sampler for textures of more than one class".into());
                 }
+            };
+            let sampler = match of {
+                Some(s) if s.cubic => sampling::of_texels(sampler),
+                _ => sampler,
             };
             sampling::host_sampler(&sampler, border, class, pair)
         }

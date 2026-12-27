@@ -762,6 +762,107 @@ fn a_nearest_sampler_and_a_view_of_an_odd_size_are_bound_as_such() {
     assert_eq!(of(s, flat), Nearest::default());
 }
 
+/// G2398 (card #3580): the samplers and textures of the bicubic filter. Each
+/// other form of such a sampler is not named, and the host has none for it, so
+/// it is refused by name. The program samples `ts0` through `ss1`.
+#[test]
+fn a_bicubic_sampler_is_the_modules_in_one_form_only() {
+    use super::draw::{SlotDescriptors, cubic};
+    use super::sampling::{host_sampler, of_texels};
+    use vmlab_hv_agx::translate::cubic::Range;
+    use vmlab_hv_agx::translate::{Bindings, Cubic, Stage, translate};
+    let of = |s: Sampler, t: Texture| {
+        let mut found = SlotDescriptors::default();
+        let bytes = encode_texture(&t).try_into().unwrap();
+        found.textures.insert(0, bytes);
+        cubic(&[(1, s)], &found)
+    };
+    let seen = Sampler {
+        magnify: Filter::Bicubic,
+        minify: Filter::Bicubic,
+        mip: MipFilter::None,
+        wrap: [Wrap::ClampToEdge; 3],
+        ..sampler()
+    };
+    let flat = |channels, kind| texture(shape(20, 10, 1, false), Dimension::D2, channels, kind);
+    for (channels, kind, range) in [
+        (0x28, 0, Some(Range::Unorm)),
+        (0x28, 1, Some(Range::Snorm)),
+        (0x32, 4, Some(Range::Any)),
+        // Integers, and floats of 32 bits.
+        (0x28, 2, None),
+        (0x21, 4, None),
+    ] {
+        let want = Cubic {
+            samplers: vec![1],
+            textures: range.map(|r| (0, r)).into_iter().collect(),
+        };
+        assert_eq!(of(seen, flat(channels, kind)), want, "{channels:#x} {kind}");
+    }
+    let array = texture(shape(20, 10, 4, false), Dimension::D2Array, 0x28, 0);
+    assert!(of(seen, array).textures.is_empty());
+    for other in [
+        Sampler {
+            minify: Filter::Linear,
+            ..seen
+        },
+        Sampler {
+            magnify: Filter::Linear,
+            ..seen
+        },
+        Sampler {
+            mip: MipFilter::Linear,
+            ..seen
+        },
+        Sampler {
+            pixel_coordinates: true,
+            ..seen
+        },
+        Sampler {
+            wrap: [Wrap::MirroredRepeat; 3],
+            ..seen
+        },
+    ] {
+        assert_eq!(of(other, flat(0x28, 0)), Cubic::default(), "{other:?}");
+        let why = host_sampler(&other, None, Class::Float, None).unwrap_err();
+        assert!(why.contains("bicubic"), "{why}");
+    }
+    let h = host_sampler(&of_texels(seen), None, Class::Float, None).unwrap();
+    assert_eq!((h.mag, h.min), (vk::Filter::NEAREST, vk::Filter::NEAREST));
+
+    // `smpf` of a 2D view, of an array, and a gather.
+    let module = |dim: u8, gather: bool, textures: Vec<(u32, Range)>| {
+        let code = [0x31, 0x01, 0x40, 0, 0, 0x60 | dim, 0x0f, 0x01, 0x88, 0x00];
+        let mut program = vmlab_hv_agx::program::from_parts(&code, None).unwrap();
+        for (name, v) in program.main[0].mods.iter_mut() {
+            if gather && *name == "gather" {
+                *v = 1;
+            }
+        }
+        let b = Bindings {
+            textures: vec![(0, Class::Float)],
+            samples: 1,
+            cubic: Cubic {
+                samplers: vec![1],
+                textures,
+            },
+            ..Bindings::default()
+        };
+        translate(&program, Stage::Fragment, &b).map_err(|e| e.to_string())
+    };
+    let named = vec![(0, Range::Unorm)];
+    let t = module(2, false, named.clone()).unwrap();
+    assert!(t.interface.samplers[0].cubic);
+    for (dim, gather, textures) in [
+        (3, false, named.clone()),
+        (2, true, named),
+        (2, false, vec![]),
+    ] {
+        let why = module(dim, gather, textures).unwrap_err();
+        assert!(why.contains("a bicubic sample"), "{why}");
+    }
+}
+
 /// G41 (card #2918, GPU YC12): a sampler of unnormalised coordinates with
 /// a comparison enabled, as Apple's driver writes the samplers of the
 /// window server's draws (YC10 run s2, YC12 run kyp2: `Never`, 7), in a
@@ -1153,6 +1254,7 @@ fn a_border_is_of_the_class_of_the_textures_its_sampler_samples() {
                 binding: 128,
                 plain_2d: true,
                 divided: false,
+                cubic: false,
                 class,
             }],
             ..Interface::default()

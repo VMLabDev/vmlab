@@ -57,6 +57,7 @@ mod bindless;
 mod block;
 mod by_register;
 mod computed;
+pub mod cubic;
 mod flow;
 mod frag;
 mod image;
@@ -237,6 +238,17 @@ pub struct Nearest {
     pub pixel: Vec<u32>,
 }
 
+/// The samplers of the bicubic filter and the textures that the module can
+/// sample through one ([`cubic`], G2398).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Cubic {
+    /// The sampler state slots whose two filters are bicubic.
+    pub samplers: Vec<u32>,
+    /// The texture slots of 2D textures of floats or normalised values of up
+    /// to 16 bits, with the range of their values.
+    pub textures: Vec<(u32, cubic::Range)>,
+}
+
 /// What a sampler does with a coordinate past the edge, before the M1
 /// rounds it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -352,6 +364,8 @@ pub struct Bindings {
     /// The samples whose texel the module chooses as the M1 does (card
     /// #3196).
     pub nearest: Nearest,
+    /// The samples that the module filters itself (G2398).
+    pub cubic: Cubic,
     /// The sampler state slots the program's USC words bind, 0 to this
     /// less one (GZ24): with no heap ([`Bindings::heap_samplers`] 0), a
     /// sampler in a register is one of them. Mesa's GL driver indexes an

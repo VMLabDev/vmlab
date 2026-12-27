@@ -11426,6 +11426,140 @@ fn a_nearest_sample_at_the_border_of_two_texels_takes_the_one_of_the_m1() {
     }
 }
 
+/// The picture of the test of G2398, 5 by 4 texels of 8 bits. Its steps are
+/// steep, so the weights below zero show, and the sum leaves the range.
+const CUBIC: [[u8; 5]; 4] = [
+    [0, 255, 40, 200, 90],
+    [255, 255, 0, 10, 130],
+    [30, 0, 0, 255, 255],
+    [180, 70, 220, 255, 60],
+];
+
+/// What a bicubic sample of [`CUBIC`] at `at` gives, by the public definition
+/// of Catmull and Rom's weights at a place in steps of 1/256.
+fn cubic_sample(at: [f32; 2], wrap: u64) -> f64 {
+    let axis = |u: f32, n: i64| {
+        let place = f64::from(u) * n as f64 - 0.5;
+        let t = ((place - place.floor()) * 256.0).round() / 256.0;
+        let (t2, t3) = (t * t, t * t * t);
+        let weights = [
+            (-t + 2.0 * t2 - t3) / 2.0,
+            (2.0 - 5.0 * t2 + 3.0 * t3) / 2.0,
+            (t + 4.0 * t2 - 3.0 * t3) / 2.0,
+            (t3 - t2) / 2.0,
+        ];
+        let first = place.floor() as i64 - 1;
+        weights.into_iter().zip(first..).map(move |(w, texel)| {
+            let inside = match wrap {
+                0 => Some(texel.clamp(0, n - 1)),
+                1 => Some(texel.rem_euclid(n)),
+                _ => (0..n).contains(&texel).then_some(texel),
+            };
+            (w, inside)
+        })
+    };
+    let mut sum = 0.0;
+    for (wy, y) in axis(at[1], 4) {
+        for (wx, x) in axis(at[0], 5) {
+            // Past a border that is transparent black.
+            let texel = x.zip(y).map_or(0, |(x, y)| CUBIC[y as usize][x as usize]);
+            sum += wx * wy * f64::from(texel) / 255.0;
+        }
+    }
+    sum.clamp(0.0, 1.0)
+}
+
+/// G2398 (card #3580) on a device: a sample through a sampler of two bicubic
+/// filters is the sum of 16 texels, for each wrap that is taken. The program is
+/// that of the test above, and the sampler has the comparison `Never` that
+/// Apple's driver writes.
+#[test]
+fn a_bicubic_sample_is_the_weighted_sum_of_16_texels() {
+    use super::cmdbuf::by_name;
+    use super::miptree::{Miptree, Shape};
+    use super::texture::encode_texture;
+    let base = lod_texture(2);
+    let t = super::texture::Texture {
+        last_level: 0,
+        shape: Shape {
+            width: 5,
+            height: 4,
+            mipmapped: false,
+            ..base.shape
+        },
+        ..base
+    };
+    let tree = Miptree::new(t.shape).unwrap();
+    let mut texels = vec![0u8; tree.size as usize];
+    tree.to_guest(&CUBIC.concat(), &mut texels);
+    // `mov r2, u12`, `mov r3, u13` and the sample.
+    let code = [
+        &[0x7e, 0x09, 0x98, 0x09, 0x80, 0x00][..],
+        &[0x7e, 0x0d, 0x9a, 0x09, 0x80, 0x00],
+        &[0x31, 0x11, 0x04, 0x00, 0x00, 0x62, 0x0f, 0x01],
+        &[0x38, 0x00],
+    ]
+    .concat();
+    let mut clamped = [false; 2];
+    for wrap in [0u64, 1, 3] {
+        let sampler = by_name("Sampler").pack(&[
+            ("Maximum LOD", 14 * 64),
+            ("Maximum anisotropy", 1),
+            ("Magnify", 2),
+            ("Minify", 2),
+            ("Wrap S", wrap),
+            ("Wrap T", wrap),
+            ("Wrap R", wrap),
+            ("Compare func", 7),
+            ("Compare enable", 1),
+        ]);
+        for at in [
+            // The centre of a texel, and places between four of them.
+            [0.5f32, 0.375],
+            [0.41, 0.44],
+            [0.337, 0.61],
+            [0.63, 0.5],
+            [0.72, 0.8],
+            [0.22, 0.27],
+            // At the edges and outside.
+            [0.03, 0.96],
+            [0.98, 0.02],
+            [-0.07, 0.4],
+            [1.13, 1.09],
+        ] {
+            let scene = lod_scene(2, 0.0, 0);
+            let place: Vec<u8> = at.iter().flat_map(|c| c.to_le_bytes()).collect();
+            for (va, bytes) in [
+                (MS_TEXELS, &texels),
+                (PICK_SET, &encode_texture(&t)),
+                (PICK_SET + 24, &sampler),
+                (PICK_SET + 48, &place),
+                (PICK_CODE, &vk_program_with("tex2d", Some(&code))),
+            ] {
+                scene
+                    .memory
+                    .write_slice(bytes, GuestAddress(more_phys(va)))
+                    .unwrap();
+            }
+            let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+            if open(&mut renderer).is_none() {
+                return;
+            }
+            let (notes, _) = run_kicks(&scene, &mut renderer, Some(true));
+            assert!(notes.is_empty(), "wrap {wrap}: {notes:?}");
+            let got = f64::from(read(&scene, LINEAR, 1)[0]);
+            let want = cubic_sample(at, wrap) * 255.0;
+            assert!(
+                (got - want).abs() <= 0.6,
+                "wrap {wrap} at {at:?}: {got}, want {want}"
+            );
+            clamped[0] |= want == 0.0;
+            clamped[1] |= want == 255.0;
+        }
+    }
+    assert_eq!(clamped, [true; 2], "no sum left the range");
+}
+
 // ---------------------------------------------------------------------
 // GZ26b2d: a multisampled depth and stencil buffer.
 

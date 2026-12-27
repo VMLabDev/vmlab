@@ -1023,6 +1023,7 @@ pub fn background(
         pixel_samplers,
         // A background program samples its picture pixel for pixel.
         nearest: Default::default(),
+        cubic: Default::default(),
         bound_samplers: 0,
         images: Vec::new(),
         image_loads: Vec::new(),
@@ -1194,6 +1195,7 @@ pub fn end_of_tile(
         heap_samplers: 0,
         pixel_samplers: Vec::new(),
         nearest: Default::default(),
+        cubic: Default::default(),
         bound_samplers: 0,
         local_size: [0; 3],
         images: Vec::new(),

@@ -696,6 +696,7 @@ fn bindings() -> Bindings {
         heap_samplers: 0,
         pixel_samplers: Vec::new(),
         nearest: Default::default(),
+        cubic: Default::default(),
         bound_samplers: 0,
         images: Vec::new(),
         image_loads: Vec::new(),

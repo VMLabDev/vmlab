@@ -1451,6 +1451,17 @@ pub fn sampler_of_program(s: Sampler, i: &Interface) -> Sampler {
     }
 }
 
+/// The sampler that gives the module the texels of the bicubic `s`, each at its
+/// centre and of level 0 (G2398): the same wrap and nearest filters.
+pub fn of_texels(s: Sampler) -> Sampler {
+    Sampler {
+        magnify: Filter::Nearest,
+        minify: Filter::Nearest,
+        max_anisotropy: 1,
+        ..s
+    }
+}
+
 /// F3 of card #2929: Vulkan allows a sampler of unnormalised coordinates on
 /// a 1D or a 2D view alone (`VUID-vkCmdDraw-None-08609`), so the host
 /// sampler `h` of the module's sampler `s` is refused by name when a sample
@@ -1498,6 +1509,11 @@ pub fn host_sampler(
     class: Class,
     pair: Option<&HostImage>,
 ) -> Result<HostSampler, String> {
+    // G2398: the host has no such filter. The samplers whose texels the module
+    // takes itself come here as nearest ones ([`of_texels`]).
+    if [s.magnify, s.minify].contains(&Filter::Bicubic) {
+        return Err("a bicubic sampler of a form that the module does not filter (G2398)".into());
+    }
     // GZ28r: a sampler of `Pixel coordinates` is Vulkan's of unnormalised
     // coordinates, which Mesa's Vulkan driver packs so
     // (`hk_sampler.c`, `pack_sampler`). Vulkan allows it only on the base
