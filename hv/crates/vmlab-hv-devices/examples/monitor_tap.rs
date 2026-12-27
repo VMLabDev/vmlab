@@ -4,23 +4,26 @@
 //! monitor_tap <target-object> <seconds> <threshold>
 //! ```
 //!
-//! Opens a capture stream against `<target-object>` (a monitor source,
-//! e.g. `vmlab-a4.monitor`), prints `TAP-READY` once streaming, and then,
+//! Opens a capture stream against `<target-object>` (a sink, or a monitor
+//! source, e.g. `vmlab-a4.monitor`), prints `TAP-READY` once streaming, and then,
 //! for every 16-bit left-channel sample whose magnitude crosses
 //! `threshold` (at most one report per 300 ms), one line:
 //!
 //! ```text
-//! CLICK <unix-ns> <frame-in-buffer>
+//! CLICK <unix-ns> <frame-in-buffer> <monotonic-ns>
 //! ```
 //!
-//! The timestamp is the host clock at buffer arrival, corrected back by
-//! the click's position inside the buffer, so the printed instant is the
-//! moment the click physically left the tapped node (minus the monitor's
-//! own one-quantum hop, which a real speaker path shares). Part of the A4
-//! loopback latency harness; outside the merge bar.
+//! The time is that of the click's frame in the graph: the start of the
+//! cycle in which the sink took it, and its place in that cycle. Both
+//! clocks are given for the same instant. The tapped sink must drive its
+//! graph, as a sound card or a null sink of its own does: its monitor then
+//! gives out the sound of a cycle at the start of the next one, and this
+//! hop, which the sound itself does not make, is taken off. The tap reads
+//! inside the cycle, so no wait of its own is in the number. `hv/crates/vmlab-hv-tests/tests/audio_click.rs` tests
+//! it with clicks of a known time. Outside the merge bar.
 
 use std::ptr::NonNull;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 use pipewire as pw;
 use pw::{properties::properties, spa};
@@ -43,6 +46,14 @@ fn main() {
         eprintln!("monitor-tap: {e}");
         std::process::exit(1);
     }
+}
+
+fn clock_ns(clock: libc::clockid_t) -> u64 {
+    // SAFETY: a timespec of zeros is valid, and the call only writes it.
+    let mut now: libc::timespec = unsafe { std::mem::zeroed() };
+    // SAFETY: `now` is ours for the length of the call.
+    unsafe { libc::clock_gettime(clock, &mut now) };
+    now.tv_sec as u64 * 1_000_000_000 + now.tv_nsec as u64
 }
 
 /// One dequeued buffer, returned to the stream on drop, as the device
@@ -91,6 +102,8 @@ fn run(target: &str, seconds: u64, threshold: i16) -> Result<(), String> {
             "node.name" => "vmlab.a4.tap",
             "node.latency" => "256/48000",
             "target.object" => target,
+            // For the name of a sink itself, whose monitor is meant.
+            "stream.capture.sink" => if target.ends_with(".monitor") { "false" } else { "true" },
         },
     )
     .map_err(e)?;
@@ -100,8 +113,11 @@ fn run(target: &str, seconds: u64, threshold: i16) -> Result<(), String> {
     let _listener = stream
         .add_local_listener_with_user_data(last)
         .process(move |stream, last| {
-            // SAFETY: this callback runs on the stream's owning thread and
-            // the guard returns the buffer before the callback ends.
+            let Ok(time) = stream.time() else {
+                return;
+            };
+            // SAFETY: the callback is the only user of the stream's buffers,
+            // and the guard returns this one before the callback ends.
             let Some(raw) = NonNull::new(unsafe { stream.dequeue_raw_buffer() }) else {
                 return;
             };
@@ -119,24 +135,25 @@ fn run(target: &str, seconds: u64, threshold: i16) -> Result<(), String> {
             }
             let pcm = &bytes[offset..offset + size];
             let frames = pcm.len() / 4;
-            let arrival = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_nanos() as u64;
+            let cycle = time.now().max(0) as u64;
             let refractory = last
                 .load(std::sync::atomic::Ordering::Relaxed)
                 .saturating_add(300_000_000);
-            if arrival <= refractory {
+            if cycle <= refractory {
                 return;
             }
             for frame in 0..frames {
                 let sample = i16::from_le_bytes([pcm[frame * 4], pcm[frame * 4 + 1]]);
                 if sample.abs() >= threshold {
-                    // The buffer covers [arrival - frames, arrival]; the
-                    // click sits frame frames into it.
-                    let back = (frames - 1 - frame) as u128 * 1_000_000_000 / u128::from(RATE);
-                    println!("CLICK {} {frame}", arrival.saturating_sub(back as u64));
-                    last.store(arrival, std::sync::atomic::Ordering::Relaxed);
+                    let back = (frames - frame) as u64 * 1_000_000_000 / u64::from(RATE);
+                    let at = cycle.saturating_sub(back);
+                    let (unix, monotonic) = (
+                        clock_ns(libc::CLOCK_REALTIME),
+                        clock_ns(libc::CLOCK_MONOTONIC),
+                    );
+                    let unix = (unix + at).saturating_sub(monotonic);
+                    println!("CLICK {unix} {frame} {at}");
+                    last.store(cycle, std::sync::atomic::Ordering::Relaxed);
                     break;
                 }
             }
@@ -166,7 +183,9 @@ fn run(target: &str, seconds: u64, threshold: i16) -> Result<(), String> {
         .connect(
             spa::utils::Direction::Input,
             None,
-            pw::stream::StreamFlags::AUTOCONNECT | pw::stream::StreamFlags::MAP_BUFFERS,
+            pw::stream::StreamFlags::AUTOCONNECT
+                | pw::stream::StreamFlags::MAP_BUFFERS
+                | pw::stream::StreamFlags::RT_PROCESS,
             &mut params,
         )
         .map_err(e)?;
