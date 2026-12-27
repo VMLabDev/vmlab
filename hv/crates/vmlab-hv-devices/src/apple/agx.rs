@@ -44,8 +44,8 @@
 //! `RecoverChannel`. The channel is read on its doorbell and once when the
 //! init message comes, for what the driver put there before (YC4). `GrowTVBAck` is taken with no effect (GX3), and so is
 //! the message that Apple's driver sends after `Initialize` (YC4). Of the
-//! messages of 27.3.1 the model knows `Initialize` and `DestroyContext` (card
-//! #3526). Each other one is taken with no effect and named once in the log.
+//! messages of 27.3.1 the model knows `Initialize`, `DestroyContext` (card
+//! #3526) and `RecoverChannel` (card #3581). Each other one is taken with no effect and named once in the log.
 //!
 //! Card GZ4 adds GP-a step 7, the error conversation (`agx/queue.rs`): the
 //! fault information register of `sgx` ([`FaultRegister`], shared by the
@@ -174,6 +174,7 @@ pub mod spares;
 pub mod sparse;
 #[cfg(test)]
 mod sparse_tests;
+pub mod spent;
 #[cfg(test)]
 mod spill_tests;
 pub mod target;
@@ -197,7 +198,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use crate::apple::rtkit::{Dma, Rtkit};
 use crate::{BusDevice, GuestMemory};
 
-use initdata::{InitData, device_control, device_control_fields, state};
+use initdata::{InitData, device_control, state};
 use queue::{Engine, Flight, NullRenderer, QueueState, Renderer, Stop};
 use thread::{Hardware, Landed, RenderThread};
 use uat::{Handoff, KernelVm, UserVm};
@@ -637,7 +638,7 @@ impl Firmware {
         self.ended.fetch_add(1, Ordering::Relaxed);
         let took = (self.call_clock)().saturating_sub(self.flown);
         if let Some(line) = long_call_line(took, 1, thread::NAME) {
-            log::warn!("{}: {line}", self.id);
+            log::warn!("{}: {line}, {}", self.id, landed.spent);
             self.long_call = Some(line);
         }
         self.with_engine(|engine, state, _| engine.land(&mut state.queues, landed))
@@ -965,9 +966,12 @@ impl Firmware {
             }
             (EP_DOORBELL, kind) if Some(kind) == table.halt => {
                 // The driver finds the halt after its write.
+                let flew = self.flight.is_some();
                 ring |= self.stop_job();
-                ring |=
-                    self.with_engine(|engine, state, _| engine.halt_on_request(&mut state.queues))
+                let number = msg & 0xffff_ffff_ffff;
+                ring |= self.with_engine(|engine, state, _| {
+                    engine.halt_on_request(&mut state.queues, number, flew)
+                })
             }
             _ => self.once(format!(
                 "a message {msg:#x} on endpoint {ep:#x}, which the driver does not send"
@@ -1137,18 +1141,13 @@ impl Firmware {
                         engine.destroy_context(&mut state.queues, context);
                     });
                 }
-                // The numbers below are those of 13.5.
-                Ok(kind) if version != initdata::Version::V13_5 => self.once(format!(
-                    "device control {kind:#x} is taken with no effect: its meaning is not known"
-                )),
-                Ok(device_control::RECOVER_CHANNEL) => {
+                Ok(kind) if kind == version.table().recover_channel.kind => {
+                    let message = &version.table().recover_channel;
                     let read = || -> Result<(u32, u64, u32), uat::Fault> {
                         Ok((
-                            self.vm.read_u32(at + device_control_fields::RECOVER_PIPE)?,
-                            self.vm
-                                .read_u64(at + device_control_fields::RECOVER_QUEUE)?,
-                            self.vm
-                                .read_u32(at + device_control_fields::RECOVER_VALUE)?,
+                            self.vm.read_u32(at + message.pipe)?,
+                            self.vm.read_u64(at + message.queue)?,
+                            self.vm.read_u32(at + message.value)?,
                         ))
                     };
                     match read() {
@@ -1164,6 +1163,10 @@ impl Firmware {
                         }
                     }
                 }
+                // The numbers below are those of 13.5.
+                Ok(kind) if version != initdata::Version::V13_5 => self.once(format!(
+                    "device control {kind:#x} is taken with no effect: its meaning is not known"
+                )),
                 Ok(kind @ device_control::GROW_TVB_ACK) => self.once(format!(
                     "device control {kind:#x} is taken with no effect (GX3)"
                 )),

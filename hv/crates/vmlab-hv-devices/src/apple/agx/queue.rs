@@ -69,6 +69,16 @@
 //!   with its slot and value. Its queue waits until the driver's
 //!   `RecoverChannel` names it ([`Engine::recover_channel`]): then the job
 //!   retires with the value the driver gives, and the queue moves on.
+//! - **27.3.1** (card #3581, stop G2273, mark TR) has the same conversation
+//!   for a refused and for a slow compute job. Its request for a halt is one
+//!   number later, it finds the halt in other words of the firmware status
+//!   ([`super::initdata::HaltWords`]), and it answers a `ChannelError` of its
+//!   own number with a `RecoverChannel` of its own. The other queues run on
+//!   after a `ChannelError`. A request whose job is over by then halts
+//!   nothing. Any other halt has two stages ([`super::initdata::stage`]),
+//!   which a kick does not end: no job starts before the driver ends it.
+//!   How its firmware tells a `Fault` or a `Timeout` is not known, so both give
+//!   `ChannelError`.
 //! - `DestroyContext` drops the translations, and the queues, the vertex
 //!   streams and the passed barriers of the context it names
 //!   ([`Engine::destroy_context`]).
@@ -78,7 +88,7 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
-use super::initdata::{Ring, Table, fw_status, globals};
+use super::initdata::{JobHalt, Ring, Table, globals, stage};
 use super::jobs::{Command, Does, Op};
 use super::thread::{Hardware, Landed, RenderThread};
 use super::uat::{Fault, Handoff, KernelVm, UserVm, handoff};
@@ -351,6 +361,7 @@ pub mod event_msg {
     pub const FAULT: u32 = 0;
     pub const FLAG: u32 = 1;
     pub const TIMEOUT: u32 = 4;
+    /// At 13.5: the interface table has the type ([`Table::channel_error`]).
     pub const CHANNEL_ERROR: u32 = 8;
     /// `Flag`: four words of fired slots.
     pub const FIRING: u64 = 0x04;
@@ -1191,11 +1202,11 @@ impl Engine<'_> {
                 true
             }
             Step::Failed { retire, failure } => {
-                // Without the halt flags of the interface nothing can halt for
-                // the driver: each failure is told as a refusal.
+                // Without the words of a halt on a job each failure is told as
+                // a refusal.
                 let failure = match failure {
                     Failure::Refused(_) => failure,
-                    failed if self.table.jobs.errors => failed,
+                    failed if self.table.halt_words.job.is_some() => failed,
                     failed => Failure::Refused(format!("a job failed: {failed:?}")),
                 };
                 if let Failure::Refused(why) = failure {
@@ -1946,14 +1957,8 @@ impl Engine<'_> {
             _ => HaltCause::Timeout,
         };
         let pending = self.pend(retire);
-        let status = self.fw_status;
-        let flags = || -> Result<(), Fault> {
-            let count = self.vm.read_u64(status + fw_status::HALT_COUNT)?;
-            self.vm
-                .write_u64(status + fw_status::HALT_COUNT, count.wrapping_add(1))?;
-            self.vm.write_u32(status + fw_status::HALTED, 1)
-        };
-        if let Err(f) = flags() {
+        let halted = self.table.halt_words.job.as_ref().map(|job| job.halted);
+        if let Err(f) = halted.map_or(Ok(()), |word| self.tell_halt(word, None)) {
             self.note(format!("the firmware status does not map: {f}"));
         }
         let event = match cause {
@@ -2018,22 +2023,35 @@ impl Engine<'_> {
     /// driver's `resume`, or at its next kick of a pipe or of the firmware
     /// ([`Engine::wake`]): Apple's driver of 13.5 asks for a halt 5 s
     /// after its last work, clears neither flag, and kicks the next job
-    /// (run h7, mark TR). No job is in the air here (card #3220).
-    pub fn halt_on_request(&mut self, state: &mut QueueState) {
+    /// (run h7, mark TR). The driver of 27.3.1 does not go on before the count
+    /// has moved (card #3581, TR). No job is in the air here (card #3220).
+    ///
+    /// `flew`: a job was in the air at the request, and is over now. Where a
+    /// stop has stages, the driver then needs none: the firmware counts the
+    /// request and runs on, and a stopped job has its error event. After a
+    /// stop the driver of 27.3.1 empties the rings of all queues, and after
+    /// this it recovers the one queue alone (runs c3581a6 and c3581a7, TR).
+    /// Its request has a `number`, which moves with each stop, and it waits for
+    /// the count that is one more.
+    pub fn halt_on_request(&mut self, state: &mut QueueState, number: u64, flew: bool) {
         if state.halt.is_some() {
             self.said
                 .push("the driver asks for a halt: the firmware is halted on a job already".into());
             return;
         }
+        if flew && !state.requested_halt && self.table.halt_words.stage.is_some() {
+            match self.count_halt(Some(number)) {
+                Ok(()) => self.said.push(
+                    "the job of the driver's halt request is over: the firmware runs on".into(),
+                ),
+                Err(f) => self.note(format!("the firmware status does not map: {f}")),
+            }
+            return;
+        }
         let again = state.requested_halt;
-        let status = self.fw_status;
-        let flags = || -> Result<(), Fault> {
-            let count = self.vm.read_u64(status + fw_status::HALT_COUNT)?;
-            self.vm
-                .write_u64(status + fw_status::HALT_COUNT, count.wrapping_add(1))?;
-            self.vm.write_u32(status + fw_status::HALTED, 1)
-        };
-        if let Err(f) = flags() {
+        self.stop(state);
+        let number = self.table.halt_words.stage.map(|_| number);
+        if let Err(f) = self.tell_halt(self.table.halt_words.requested, number) {
             self.note(format!("the firmware status does not map: {f}"));
             return;
         }
@@ -2049,10 +2067,12 @@ impl Engine<'_> {
     /// work runs (card #2860, mark TR). A halt on a job waits for
     /// `resume` as before.
     pub fn wake(&mut self, state: &mut QueueState) {
-        if !state.requested_halt || state.halt.is_some() {
+        // A stop in stages ends by the driver's word alone.
+        if !state.requested_halt || state.halt.is_some() || self.table.halt_words.stage.is_some() {
             return;
         }
-        if let Err(f) = self.vm.write_u32(self.fw_status + fw_status::HALTED, 0) {
+        let word = self.fw_status + self.table.halt_words.requested;
+        if let Err(f) = self.vm.write_u32(word, 0) {
             self.note(format!("the firmware status does not map: {f}"));
         }
         state.requested_halt = false;
@@ -2064,47 +2084,18 @@ impl Engine<'_> {
     /// information goes, the halted job retires, and the queues run
     /// again. `true` when it resumed.
     pub fn resume(&mut self, state: &mut QueueState) -> bool {
-        if state.requested_halt && state.halt.is_none() {
-            let status = self.fw_status;
-            match self.vm.read_u32(status + fw_status::RESUME) {
-                Ok(0) => return false,
-                Ok(_) => {}
-                Err(f) => {
-                    self.note(format!("the firmware status does not map: {f}"));
-                    return false;
-                }
-            }
-            let cleared = self
-                .vm
-                .write_u32(status + fw_status::RESUME, 0)
-                .and_then(|()| self.vm.write_u32(status + fw_status::HALTED, 0));
-            if let Err(f) = cleared {
-                self.note(format!("the firmware status does not map: {f}"));
-            }
+        if let Some(word) = self.table.halt_words.stage {
+            return state.requested_halt && self.next_stage(state, word);
+        }
+        if (state.halt.is_none() && !state.requested_halt) || !self.driver_resumes() {
+            return false;
+        }
+        let Some(halt) = state.halt else {
             state.requested_halt = false;
             self.said
                 .push("the firmware resumes after the driver's halt".into());
             return true;
-        }
-        let Some(halt) = state.halt else {
-            return false;
         };
-        let status = self.fw_status;
-        match self.vm.read_u32(status + fw_status::RESUME) {
-            Ok(0) => return false,
-            Ok(_) => {}
-            Err(f) => {
-                self.note(format!("the firmware status does not map: {f}"));
-                return false;
-            }
-        }
-        let cleared = self
-            .vm
-            .write_u32(status + fw_status::RESUME, 0)
-            .and_then(|()| self.vm.write_u32(status + fw_status::HALTED, 0));
-        if let Err(f) = cleared {
-            self.note(format!("the firmware status does not map: {f}"));
-        }
         self.fault_info.store(0, Ordering::SeqCst);
         if let Some(n) = halt.pending {
             // The driver clears what it read; an entry it did not read
@@ -2120,6 +2111,100 @@ impl Engine<'_> {
             "the firmware resumes after {:?}: slot {} retires",
             halt.cause, halt.retire.slot
         ));
+        true
+    }
+
+    /// The firmware counts a halt and sets its word at `halted`.
+    fn tell_halt(&self, halted: u64, number: Option<u64>) -> Result<(), Fault> {
+        self.count_halt(number)?;
+        self.vm.write_u32(self.fw_status + halted, 1)
+    }
+
+    /// The count follows the number of the request, where it has one.
+    fn count_halt(&self, number: Option<u64>) -> Result<(), Fault> {
+        let count = self.fw_status + self.table.halt_words.count;
+        let before = number.map_or_else(|| self.vm.read_u64(count), Ok)?;
+        self.vm.write_u64(count, before.wrapping_add(1))
+    }
+
+    /// The firmware stops at the driver's request, where a stop has stages. An
+    /// error event stops nothing: the driver answers it with `RecoverChannel`
+    /// alone (card #3581, run c3581a4, mark TR).
+    fn stop(&mut self, state: &mut QueueState) {
+        let Some(word) = self.table.halt_words.stage else {
+            return;
+        };
+        if state.requested_halt {
+            return;
+        }
+        if let Err(f) = self.vm.write_u32(self.fw_status + word, stage::STOPPED) {
+            self.note(format!("the firmware status does not map: {f}"));
+            return;
+        }
+        state.requested_halt = true;
+    }
+
+    /// The driver restarted a queue in a stop: it completed the jobs and
+    /// emptied the ring by itself, sends no `RecoverChannel`, and uses the
+    /// queue again (card #3581, run c3581a5, mark TR). So the queue waits for
+    /// nothing.
+    fn drop_restarted(&mut self, state: &mut QueueState) {
+        let before = state.errored.len();
+        let empty = |queue| self.queue_ring(queue).is_ok_and(|r| r.rptr == r.wptr);
+        state.errored.retain(|e| !empty(e.queue));
+        let restarted = before - state.errored.len();
+        self.said.push(format!(
+            "the driver restarted {restarted} of the {before} failed queues"
+        ));
+    }
+
+    /// What the driver wrote to the word of a stop in stages: `true` when the
+    /// stop is over.
+    fn next_stage(&mut self, state: &mut QueueState, word: u64) -> bool {
+        let at = self.fw_status + word;
+        let requested = self.fw_status + self.table.halt_words.requested;
+        let told = match self.vm.read_u32(at) {
+            Ok(stage::GO_ON) => {
+                self.drop_restarted(state);
+                self.vm.write_u32(at, stage::STOPPED_AGAIN)
+            }
+            Ok(stage::RUNS) => {
+                state.requested_halt = false;
+                self.said
+                    .push("the firmware runs again after the driver's recovery".into());
+                self.vm.write_u32(requested, 0)
+            }
+            Ok(_) => Ok(()),
+            Err(f) => Err(f),
+        };
+        if let Err(f) = told {
+            self.note(format!("the firmware status does not map: {f}"));
+        }
+        !state.requested_halt
+    }
+
+    /// Whether the driver set `resume`: the firmware takes it and clears
+    /// `halted`. An interface without that word ends a halt by a wake alone.
+    fn driver_resumes(&mut self) -> bool {
+        let Some(JobHalt { halted, resume }) = self.table.halt_words.job else {
+            return false;
+        };
+        let base = self.fw_status;
+        match self.vm.read_u32(base + resume) {
+            Ok(0) => return false,
+            Ok(_) => {}
+            Err(f) => {
+                self.note(format!("the firmware status does not map: {f}"));
+                return false;
+            }
+        }
+        let cleared = self
+            .vm
+            .write_u32(base + resume, 0)
+            .and_then(|()| self.vm.write_u32(base + halted, 0));
+        if let Err(f) = cleared {
+            self.note(format!("the firmware status does not map: {f}"));
+        }
         true
     }
 
@@ -2166,12 +2251,6 @@ impl Engine<'_> {
             pipe: queue.pipe,
             retire,
         });
-        if !self.table.jobs.errors {
-            self.note(
-                "the driver gets no word of a failed job: the model does not know the error events of this firmware interface".into(),
-            );
-            return;
-        }
         self.push_event(
             state,
             Event::ChannelError {
@@ -2293,8 +2372,8 @@ impl Engine<'_> {
                         put(event_msg::TIMEOUT_SLOT, *slot);
                     }
                     Some(Event::ChannelError { pipe, slot, value }) => {
-                        put(0, event_msg::CHANNEL_ERROR);
-                        put(event_msg::ERROR_TYPE, event_msg::ABORTED);
+                        put(0, self.table.channel_error);
+                        put(event_msg::ERROR_TYPE, self.table.aborted);
                         put(event_msg::ERROR_PIPE, *pipe);
                         put(event_msg::ERROR_SLOT, *slot);
                         put(event_msg::ERROR_VALUE, *value);
