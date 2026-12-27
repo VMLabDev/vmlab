@@ -196,8 +196,12 @@ pub const JOBS_13_5: Jobs = Jobs {
 /// beside those of 13.5. The parameter blocks that the start operations name
 /// have the fields of 13.5 at the same places, so they are not here.
 ///
+/// The sampler heap of a kernel is from the job of card #3483: an address of its
+/// context with eight samplers after an empty place, then the count 9, as far
+/// in front of `meta` as at 13.5.
+///
 /// Not known, and left out: the place of the attachment list of a render and of
-/// the sampler heap (they were empty), and what the firmware says of a job that
+/// its sampler heap (they were empty), and what the firmware says of a job that
 /// failed.
 pub const JOBS_27_3: Jobs = Jobs {
     message: Message {
@@ -230,7 +234,7 @@ pub const JOBS_27_3: Jobs = Jobs {
             microsequence: 0x1e8,
             microsequence_size: 0x1f0,
             meta: 0x294,
-            samplers: None,
+            samplers: Some((0x284, 0x28c)),
         }),
     ],
     // G1972: behind a barrier on the fragment queue of the window server. Its
