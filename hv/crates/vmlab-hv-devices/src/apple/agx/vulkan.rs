@@ -1182,7 +1182,10 @@ impl VulkanRenderer {
             } else {
                 log::Level::Debug
             };
-            log::log!(level, "apple/agx: the host's time of a compute job: {parts}");
+            log::log!(
+                level,
+                "apple/agx: the host's time of a compute job: {parts}"
+            );
             self.kernel_parts = parts;
             // GZ16, GD14: what the job's images wrote back is converted
             // again, and so are the pages that its kernels stored into. After

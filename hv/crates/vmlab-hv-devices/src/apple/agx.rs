@@ -169,9 +169,9 @@ pub mod sampling;
 pub mod shader_cache;
 pub mod spares;
 pub mod sparse;
-pub mod spent;
 #[cfg(test)]
 mod sparse_tests;
+pub mod spent;
 #[cfg(test)]
 mod spill_tests;
 pub mod target;

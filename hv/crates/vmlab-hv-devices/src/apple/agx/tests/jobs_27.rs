@@ -2,10 +2,10 @@
 //! out.
 
 use super::*;
-use crate::apple::agx::queue::Stop;
 use crate::apple::agx::fuzzing_27::{
     USC_BASE, compute_for_vertex, kick, signal_for_fragment, stamps, write_render,
 };
+use crate::apple::agx::queue::Stop;
 
 /// The doorbell of the pipes: a message of its own type.
 const PIPE_DOORBELL: u64 = 0x83 << MSG_SHIFT;
