@@ -73,7 +73,9 @@
 //!   for a refused and for a slow compute job. Its request for a halt is one
 //!   number later, it finds the halt in other words of the firmware status
 //!   ([`super::initdata::HaltWords`]), and it answers a `ChannelError` of its
-//!   own number with a `RecoverChannel` of its own. How its firmware tells a
+//!   own number with a `RecoverChannel` of its own. Each of the two stops the
+//!   firmware in two stages ([`super::initdata::stage`]), which a kick does
+//!   not end: no job starts before the driver ends the stop. How its firmware tells a
 //!   `Fault` or a `Timeout` is not known, so both give `ChannelError`.
 //! - `DestroyContext` drops the translations, and the queues, the vertex
 //!   streams and the passed barriers of the context it names
@@ -84,7 +86,7 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
-use super::initdata::{JobHalt, Ring, Table, globals};
+use super::initdata::{JobHalt, Ring, Table, globals, stage};
 use super::jobs::{Command, Does, Op};
 use super::thread::{Hardware, Landed, RenderThread};
 use super::uat::{Fault, Handoff, KernelVm, UserVm, handoff};
@@ -2028,6 +2030,7 @@ impl Engine<'_> {
             return;
         }
         let again = state.requested_halt;
+        self.stop(state);
         if let Err(f) = self.tell_halt(self.table.halt_words.requested) {
             self.note(format!("the firmware status does not map: {f}"));
             return;
@@ -2044,7 +2047,8 @@ impl Engine<'_> {
     /// work runs (card #2860, mark TR). A halt on a job waits for
     /// `resume` as before.
     pub fn wake(&mut self, state: &mut QueueState) {
-        if !state.requested_halt || state.halt.is_some() {
+        // A stop in stages ends by the driver's word alone.
+        if !state.requested_halt || state.halt.is_some() || self.table.halt_words.stage.is_some() {
             return;
         }
         let word = self.fw_status + self.table.halt_words.requested;
@@ -2060,6 +2064,9 @@ impl Engine<'_> {
     /// information goes, the halted job retires, and the queues run
     /// again. `true` when it resumed.
     pub fn resume(&mut self, state: &mut QueueState) -> bool {
+        if let Some(word) = self.table.halt_words.stage {
+            return state.requested_halt && self.next_stage(state, word);
+        }
         if (state.halt.is_none() && !state.requested_halt) || !self.driver_resumes() {
             return false;
         }
@@ -2094,6 +2101,44 @@ impl Engine<'_> {
         let before = self.vm.read_u64(count)?;
         self.vm.write_u64(count, before.wrapping_add(1))?;
         self.vm.write_u32(base + halted, 1)
+    }
+
+    /// The firmware stops, where a stop has stages. The driver's restart of a
+    /// queue finds it stopped, after a request and after an error event.
+    fn stop(&mut self, state: &mut QueueState) {
+        let Some(word) = self.table.halt_words.stage else {
+            return;
+        };
+        if state.requested_halt {
+            return;
+        }
+        if let Err(f) = self.vm.write_u32(self.fw_status + word, stage::STOPPED) {
+            self.note(format!("the firmware status does not map: {f}"));
+            return;
+        }
+        state.requested_halt = true;
+    }
+
+    /// What the driver wrote to the word of a stop in stages: `true` when the
+    /// stop is over.
+    fn next_stage(&mut self, state: &mut QueueState, word: u64) -> bool {
+        let at = self.fw_status + word;
+        let requested = self.fw_status + self.table.halt_words.requested;
+        let told = match self.vm.read_u32(at) {
+            Ok(stage::GO_ON) => self.vm.write_u32(at, stage::STOPPED_AGAIN),
+            Ok(stage::RUNS) => {
+                state.requested_halt = false;
+                self.said
+                    .push("the firmware runs again after the driver's recovery".into());
+                self.vm.write_u32(requested, 0)
+            }
+            Ok(_) => Ok(()),
+            Err(f) => Err(f),
+        };
+        if let Err(f) = told {
+            self.note(format!("the firmware status does not map: {f}"));
+        }
+        !state.requested_halt
     }
 
     /// Whether the driver set `resume`: the firmware takes it and clears
@@ -2159,6 +2204,7 @@ impl Engine<'_> {
             queue.pipe, retire.slot, retire.value
         ));
         self.note(why);
+        self.stop(state);
         state.errored.push(Errored {
             queue: queue.info,
             pipe: queue.pipe,

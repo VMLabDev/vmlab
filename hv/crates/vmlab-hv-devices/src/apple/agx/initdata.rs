@@ -97,6 +97,19 @@ pub struct HaltWords {
     /// Not 0 while the firmware is halted on a job, and the word by which the
     /// driver ends a halt, where they are known.
     pub job: Option<JobHalt>,
+    /// The word of a stop in two stages, where the interface has it: see
+    /// [`stage`].
+    pub stage: Option<u64>,
+}
+
+/// The values of [`HaltWords::stage`]. The firmware stops before the recovery
+/// of a queue, the driver lets it go on, the firmware stops a second time, and
+/// the driver ends the stop.
+pub mod stage {
+    pub const RUNS: u32 = 0;
+    pub const STOPPED: u32 = 1;
+    pub const GO_ON: u32 = 2;
+    pub const STOPPED_AGAIN: u32 = 3;
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -137,6 +150,7 @@ const G13_13_5: Table = Table {
             halted: fw_status::HALTED,
             resume: fw_status::RESUME,
         }),
+        stage: None,
     },
     pipes: runtime::PIPES,
     tx_size: RING,
@@ -185,6 +199,7 @@ const G13_27_3: Table = Table {
         count: 0x4bf0,
         requested: 0x4c10,
         job: None,
+        stage: Some(0x4c00),
     },
     pipes: 0x20,
     tx_size: 0x20,

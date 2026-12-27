@@ -68,12 +68,30 @@ fn recover(asc: &mut Asc, scene: &Scene, pipe_type: u32, info: u64, value: u32) 
     send(asc, EP_DOORBELL, 0x84 << MSG_SHIFT | DOORBELL_DEVCTRL);
 }
 
-/// The count of the halts and the word of a halt on request.
-fn halts(scene: &Scene) -> (u64, u32) {
+/// The stage word of a stop.
+const STAGE: u64 = fuzzing::FW_STATUS + 0x4c00;
+
+/// The count of the halts, the word of a halt on request and the stage of the
+/// stop.
+fn halts(scene: &Scene) -> (u64, u32, u32) {
     (
         scene.kread64(fuzzing::FW_STATUS + 0x4bf0),
         scene.kread32(fuzzing::FW_STATUS + 0x4c10),
+        scene.kread32(STAGE),
     )
+}
+
+/// The driver lets the stopped firmware go on, finds it stopped a second time,
+/// and ends the stop.
+fn restart(asc: &mut Asc, scene: &Scene) {
+    assert_eq!(scene.kread32(STAGE), 1);
+    scene.kwrite32(STAGE, 2);
+    look(asc);
+    assert_eq!(scene.kread32(STAGE), 3);
+    look(asc);
+    assert_eq!(scene.kread32(STAGE), 3, "it waits for the driver");
+    scene.kwrite32(STAGE, 0);
+    look(asc);
 }
 
 fn logged(asc: &mut Asc, words: &str) -> usize {
@@ -344,8 +362,10 @@ fn a_refused_job_of_27_3_1_costs_no_job_but_itself() {
     let other = (fuzzing::FRAG_INFO, fuzzing::FRAG_SLOT);
     kick(&scene, pipe::FRAGMENT, other.0, other.1);
     send(&mut asc, EP_DOORBELL, PIPE_DOORBELL | 1);
-    assert_eq!(ran(), [pipe::COMPUTE, pipe::FRAGMENT]);
-    assert_eq!(scene.kread32(stamps(other.1).0), fuzzing::FRAG_VALUE);
+    // The firmware is stopped with the error event, and a kick does not end
+    // that.
+    assert_eq!(halts(&scene), (0, 0, 1));
+    assert_eq!(ran(), [pipe::COMPUTE]);
 
     // The failed job is off its queue, and the same command runs again as the
     // next one.
@@ -356,7 +376,12 @@ fn a_refused_job_of_27_3_1_costs_no_job_but_itself() {
     scene.kwrite64(ring + 8 * u64::from(at + 1), command);
     scene.kwrite32(state + 0x40, at + 2);
     recover(&mut asc, &scene, pipe::COMPUTE, info, value);
-    assert_eq!(ran(), [pipe::COMPUTE, pipe::FRAGMENT, pipe::COMPUTE]);
+    assert_eq!(ran(), [pipe::COMPUTE]);
+    restart(&mut asc, &scene);
+    let mut all = ran();
+    all.sort();
+    assert_eq!(all, [pipe::FRAGMENT, pipe::COMPUTE, pipe::COMPUTE]);
+    assert_eq!(scene.kread32(stamps(other.1).0), fuzzing::FRAG_VALUE);
     assert_eq!(scene.kread32(stamp), value);
     assert_eq!(scene.kread32(state + 0x30), at + 2);
     assert!(asc.agx_function().unwrap().state().queues.idle());
@@ -365,7 +390,7 @@ fn a_refused_job_of_27_3_1_costs_no_job_but_itself() {
 /// G2273 (card #3581): the driver of 27.3.1 asks for a halt with its own
 /// message when a job runs too long. The compute job is stopped and gives the
 /// error event, the halt is counted before the write of the message ends, and
-/// the job behind it runs after the recovery, which ends the halt.
+/// the job behind it runs after the recovery.
 #[test]
 fn a_slow_job_of_27_3_1_is_stopped_and_the_next_one_runs() {
     #[derive(Clone, Default)]
@@ -400,16 +425,18 @@ fn a_slow_job_of_27_3_1_is_stopped_and_the_next_one_runs() {
     compute_for_vertex(&scene, 1);
     kick(&scene, pipe::COMPUTE, info, slot);
     send(&mut asc, EP_DOORBELL, PIPE_DOORBELL | 2);
-    assert_eq!(halts(&scene), (0, 0));
+    assert_eq!(halts(&scene), (0, 0, 0));
     send(&mut asc, EP_DOORBELL, 0x86 << MSG_SHIFT);
-    assert_eq!(halts(&scene), (1, 1));
+    assert_eq!(halts(&scene), (1, 1, 1));
     assert_eq!(event_words(&scene, 0), [7, 1, pipe::COMPUTE, slot, value]);
 
     let done = scene.kread32(stamps(fuzzing::FRAG_SLOT).1);
     scene.kwrite64(fuzzing::BARRIER + 0x04, stamps(fuzzing::FRAG_SLOT).1);
     scene.kwrite32(fuzzing::BARRIER + 0x14, done);
     recover(&mut asc, &scene, pipe::COMPUTE, info, value);
-    assert_eq!(halts(&scene), (1, 0));
+    assert_eq!(halts(&scene), (1, 1, 1));
+    restart(&mut asc, &scene);
+    assert_eq!(halts(&scene), (1, 0, 0));
     assert_eq!(scene.kread32(stamps(slot).0), value);
     kick(
         &scene,
