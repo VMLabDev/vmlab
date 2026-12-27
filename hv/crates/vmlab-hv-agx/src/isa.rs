@@ -254,6 +254,8 @@ enum Enc {
     Mul,
     Float,
     Half,
+    /// [`Enc::Half`] whose uniform may be 32 bits wide (G2050).
+    HalfWide,
     Exreg32,
     Diter,
     Dldcf,
@@ -335,7 +337,7 @@ impl Enc {
             Enc::Add => "add",
             Enc::Mul => "mul",
             Enc::Float => "float",
-            Enc::Half => "half",
+            Enc::Half | Enc::HalfWide => "half",
             Enc::Exreg32 => "exreg32",
             Enc::Diter => "diter",
             Enc::Dldcf => "dldcf",
@@ -556,15 +558,17 @@ impl Enc {
                 op.neg = bit(v, 11) != 0;
                 op
             }
-            Enc::Half => {
+            Enc::Half | Enc::HalfWide => {
                 let low = bits(v, 0, 5) | bits(v, 11, 12) << 6;
                 let mut op = if bits(v, 6, 10) == 0 {
                     Operand::new(Kind::Fimm, low)
                 } else if bit(v, 8) == 1 {
-                    if bit(v, 7) != 0 {
+                    let half = low | bit(v, 6) << 8;
+                    // A 32-bit uniform is a pair of halves from an even one.
+                    if bit(v, 7) != 0 && (self == Enc::Half || half & 1 != 0) {
                         return None;
                     }
-                    Operand::new(Kind::Uniform, low | bit(v, 6) << 8)
+                    Operand::new(Kind::Uniform, half).size(size32(bit(v, 7)))
                 } else {
                     let mut op = Operand::new(Kind::Reg, low);
                     op.hint = hint(bits(v, 6, 7))?;
@@ -1631,7 +1635,15 @@ static TABLE: LazyLock<Vec<Spec>> = LazyLock::new(|| {
             // both end at bit 26, in the same shader.
             .unread("27 39 51")
             .dest(Dhalf, DEST1)
-            .src(Half, HSRC1)
+            // G2050 (card #3484), mark TR: bit 23, the size bit of a
+            // uniform in the 32-bit float sources, where the first source
+            // is a uniform. Both public tables leave it out for a half
+            // source. In the fragment shaders of the setup window of
+            // 27.3.1 each such uniform holds a plain decimal number as 32
+            // bits and nothing sensible as 16, and other instructions of
+            // the same shader read it as 32 bits. The other sources, and
+            // `hadd` and `hmul`, were not seen with it and stay refused.
+            .src(HalfWide, HSRC1)
             .src(Half, HSRC2)
             .src(Half, HSRC3)
             .flag("sat", "6")
@@ -2904,6 +2916,33 @@ mod tests {
             "3680c0000108d000",
             52,
         );
+    }
+
+    #[test]
+    fn bit_23_of_hfma_reads_a_uniform_of_32_bits() {
+        // G2050 (card #3484), mark TR. The word is Mesa's of the corpus,
+        // `hfma r0l, ^r0l, 0.25, -3.0`, with a uniform of our own as its
+        // first source.
+        let word = |source: u64| {
+            let w = u64::from_le_bytes(hex("3680c0000108c000").try_into().unwrap());
+            let w = w & !(0x7ff << 16) & !(3 << 58) | (source & 0x7ff) << 16 | (source >> 11) << 58;
+            decode_one(&w.to_le_bytes(), 0)
+        };
+        // Half 6 as 16 bits and as 32, then negated.
+        for (source, size, neg) in [(0x106, 16, false), (0x186, 32, false), (0x586, 32, true)] {
+            let i = word(source).unwrap();
+            let s = &i.srcs[0];
+            assert_eq!(
+                (i.op, s.kind, s.value, s.size, s.neg),
+                (Op::Hfma, Kind::Uniform, 6, size, neg)
+            );
+        }
+        // An odd half has no 32-bit uniform.
+        assert!(word(0x187).is_err());
+        // The second source keeps the public form.
+        let w = u64::from_le_bytes(hex("3680c0000108c000").try_into().unwrap());
+        let w = w & !(0x7ff << 28) & !(3 << 56) | 0x186 << 28;
+        assert!(decode_one(&w.to_le_bytes(), 0).is_err());
     }
 
     #[test]
