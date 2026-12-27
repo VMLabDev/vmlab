@@ -6249,7 +6249,7 @@ const OUT_L1: u64 = fuzzing::RAM + 0x100_0000;
 pub(super) const OUT_L0: u64 = OUT_L1 + uat::PAGE;
 const OUT_BACKING: u64 = fuzzing::RAM + 0x110_0000;
 /// A word no kernel wrote.
-const UNWRITTEN: u32 = 0xdead_beef;
+pub(super) const UNWRITTEN: u32 = 0xdead_beef;
 /// The compute job's stream, and its kernels' word lists and code, one
 /// kernel to [`CS_KERNEL`] bytes, all in the scene's user pages.
 const CS_STREAM: u64 = fuzzing::UVA + 2 * uat::PAGE;
@@ -6304,7 +6304,7 @@ pub(super) fn compute_into(scene: &Scene, names: &[&str]) -> Vec<u64> {
 }
 
 /// [`compute_into`] of kernels given by their code and main offset.
-fn compute_code_into(scene: &Scene, kernels: &[(String, Vec<u8>, u64)]) -> Vec<u64> {
+pub(super) fn compute_code_into(scene: &Scene, kernels: &[(String, Vec<u8>, u64)]) -> Vec<u64> {
     let index = |va: u64, level: u32| (va >> (14 + 11 * level)) & 0x7ff;
     let entry = |at: u64, value: u64| scene.memory.write_obj(value, GuestAddress(at)).unwrap();
     entry(fuzzing::USER_L2 + index(OUT_VA, 2) * 8, OUT_L1 | 3);
@@ -6373,7 +6373,7 @@ pub(super) fn compute_job() -> Job {
 }
 
 /// The words of `OUT` as guest RAM holds them.
-fn out_words(scene: &Scene, n: usize) -> Vec<u32> {
+pub(super) fn out_words(scene: &Scene, n: usize) -> Vec<u32> {
     (0..n)
         .map(|i| {
             scene

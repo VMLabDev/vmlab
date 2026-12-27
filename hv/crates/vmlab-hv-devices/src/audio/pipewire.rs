@@ -9,7 +9,10 @@ use std::time::{Duration, Instant};
 use pipewire as pw;
 use pw::{properties::properties, spa};
 
-use super::{AudioFormat, CaptureSource, HostAudio, PlaybackSink, SampleFormat, ring::SpscRing};
+use super::{
+    AudioFormat, CaptureSource, HostAudio, PlaybackSink, SampleFormat, follow::Follow,
+    ring::SpscRing,
+};
 use crate::DeviceError;
 
 const START_TIMEOUT: Duration = Duration::from_secs(3);
@@ -147,6 +150,8 @@ impl PipeWireHost {
             ring: SpscRing::with_capacity_bytes(2 * MAX_QUEUE_FRAMES * format.frame_bytes()),
             stride: format.frame_bytes(),
             queue_frames: self.queue_frames.clone(),
+            reserve: AtomicUsize::new(0),
+            pull_frames: AtomicUsize::new(QUANTUM_FRAMES),
             health: Health::default(),
             stop: AtomicBool::new(false),
             alive: AtomicBool::new(true),
@@ -201,6 +206,11 @@ struct Shared {
     ring: SpscRing,
     stride: usize,
     queue_frames: Arc<AtomicUsize>,
+    /// The frames that a stream that follows its source keeps queued after a
+    /// callback ([`PlaybackSink::follow_source`]). 0: the stream does not.
+    reserve: AtomicUsize,
+    /// What the last callback asked for.
+    pull_frames: AtomicUsize,
     health: Health,
     stop: AtomicBool,
     alive: AtomicBool,
@@ -209,12 +219,30 @@ struct Shared {
     submitted: AtomicUsize,
 }
 
+impl Shared {
+    /// The fill that the stream aims for, or the most that it wants.
+    fn limit_frames(&self) -> usize {
+        match self.reserve.load(Ordering::Relaxed) {
+            0 => self.queue_frames.load(Ordering::Relaxed),
+            reserve => self.pull_frames.load(Ordering::Relaxed) + reserve,
+        }
+    }
+}
+
 struct Endpoint {
     shared: Arc<Shared>,
     join: Option<JoinHandle<()>>,
     /// The ring dropped a period, so no period is written in place again
     /// (the contract of [`SpscRing::push_with`]).
     dropped: bool,
+}
+
+/// What the callbacks of a stream work with.
+struct Worker {
+    shared: Arc<Shared>,
+    playback: Playback,
+    follow: Follow,
+    rate_match: RateMatch,
 }
 
 #[derive(Default)]
@@ -239,6 +267,60 @@ impl Playback {
         let n = if self.primed { ring.pop_max(out) } else { 0 };
         out[n..].fill(0);
         n
+    }
+
+    /// As `pull`, for a stream that follows its source.
+    fn pull_following(
+        &mut self,
+        follow: &mut Follow,
+        ring: &SpscRing,
+        out: &mut [u8],
+        stride: usize,
+        reserve: usize,
+        rate: u32,
+    ) -> usize {
+        let queued = ring.used_bytes() / stride;
+        let take = follow.take(queued, out.len() / stride, reserve, rate);
+        // For the report a sound runs from its first whole pull on: the one
+        // before begins with silence.
+        self.primed |= take.frames * stride == out.len();
+        let (silence, sound) = out.split_at_mut(take.silence * stride);
+        silence.fill(0);
+        let n = ring.pop_max(&mut sound[..take.frames * stride]);
+        sound[n..].fill(0);
+        n
+    }
+}
+
+/// The rate field of the resampler for a playback stream that is read faster
+/// by `speed`. It is the inverse: more output for each input. It is never
+/// exactly 1: the resampler has a path of its own for that, and the sound
+/// moves by one frame when it leaves it (measured with PipeWire 1.6.10).
+fn resampler_rate(speed: f64) -> f64 {
+    let rate = 1.0 / (1.0 + speed);
+    if rate == 1.0 { 1.0 + 1e-9 } else { rate }
+}
+
+/// The area in which a stream tells its resampler the rate, or null while
+/// PipeWire has given none.
+struct RateMatch(*mut spa::sys::spa_io_rate_match);
+
+impl RateMatch {
+    /// Have the resampler read this playback stream faster than its nominal
+    /// rate by `speed`.
+    fn set(&self, speed: f64) {
+        if self.0.is_null() {
+            return;
+        }
+        // SAFETY: PipeWire gave the area in `io_changed`, takes it back there
+        // with a null pointer, and calls both that and this on the stream's
+        // mainloop thread. The two fields are the node's to write, and the
+        // resampler reads them on another thread, so no reference is made.
+        unsafe {
+            let flags = &raw mut (*self.0).flags;
+            (&raw mut (*self.0).rate).write_volatile(resampler_rate(speed));
+            flags.write_volatile(flags.read_volatile() | spa::sys::SPA_IO_RATE_MATCH_FLAG_ACTIVE);
+        }
     }
 }
 
@@ -371,7 +453,12 @@ impl PlaybackSink for Endpoint {
     }
 
     fn queue_limit_bytes(&self) -> Option<usize> {
-        Some(self.shared.queue_frames.load(Ordering::Relaxed) * self.shared.stride)
+        Some(self.shared.limit_frames() * self.shared.stride)
+    }
+
+    fn follow_source(&mut self, reserve: usize) {
+        let frames = reserve / self.shared.stride;
+        self.shared.reserve.store(frames, Ordering::Relaxed);
     }
 }
 
@@ -421,10 +508,31 @@ fn run(
     )
     .map_err(error)?;
     let stride = format.frame_bytes();
-    let worker = (shared.clone(), Playback::default());
+    let worker = Worker {
+        shared: shared.clone(),
+        playback: Playback::default(),
+        follow: Follow::default(),
+        rate_match: RateMatch(std::ptr::null_mut()),
+    };
     let _listener = stream
         .add_local_listener_with_user_data(worker)
-        .process(move |stream, (shared, playback)| {
+        .io_changed(|_, worker, id, area, size| {
+            if id == spa::sys::SPA_IO_RateMatch {
+                let whole = size as usize >= size_of::<spa::sys::spa_io_rate_match>();
+                worker.rate_match.0 = if whole {
+                    area.cast()
+                } else {
+                    std::ptr::null_mut()
+                };
+            }
+        })
+        .process(move |stream, worker| {
+            let Worker {
+                shared,
+                playback,
+                follow,
+                rate_match,
+            } = worker;
             let Some(mut buffer) = ProcessBuffer::dequeue(stream) else {
                 return;
             };
@@ -453,7 +561,23 @@ fn run(
                     };
                     let size = frames * stride;
                     let available = shared.ring.used_bytes();
-                    let n = playback.pull(&shared.ring, &mut bytes[..size], stride);
+                    let reserve = shared.reserve.load(Ordering::Relaxed);
+                    let out = &mut bytes[..size];
+                    let n = if reserve == 0 {
+                        playback.pull(&shared.ring, out, stride)
+                    } else {
+                        shared.pull_frames.store(frames, Ordering::Relaxed);
+                        let n = playback.pull_following(
+                            follow,
+                            &shared.ring,
+                            out,
+                            stride,
+                            reserve,
+                            format.rate,
+                        );
+                        rate_match.set(follow.speed());
+                        n
+                    };
                     let offset = shared.transferred.fetch_add(n, Ordering::Relaxed);
                     // The queue holds two host callbacks at least, and one
                     // quantum more after each underrun, up to its maximum.
@@ -474,13 +598,14 @@ fn run(
                     }
                     shared.queue_frames.fetch_max(queue, Ordering::Relaxed);
                     log::debug!(target: "vmlab_hv_devices::audio::pipewire::pull",
-                        "PipeWire pull requested_frames={frames} available_frames={} delivered_frames={} pcm_offset={offset} dma_submitted={} queued_bytes={} silence_frames={} priming={}",
+                        "PipeWire pull requested_frames={frames} available_frames={} delivered_frames={} pcm_offset={offset} dma_submitted={} queued_bytes={} silence_frames={} priming={} speed_ppm={:.1}",
                         available / stride,
                         n / stride,
                         shared.submitted.load(Ordering::Relaxed),
                         shared.ring.used_bytes(),
                         (size - n) / stride,
                         !playback.primed,
+                        follow.speed() * 1e6,
                     );
                     size
                 } else {
@@ -555,7 +680,7 @@ fn run(
         if !capture && reported.elapsed() >= REPORT_EVERY {
             let seconds = reported.elapsed().as_secs();
             reported = Instant::now();
-            let queue = shared.queue_frames.load(Ordering::Relaxed);
+            let queue = shared.limit_frames();
             if let Some(line) = health_report(&shared.health, seconds, queue) {
                 log::warn!("{line}");
             }
@@ -585,7 +710,7 @@ fn run(
     }
     stream.disconnect().map_err(error)?;
     if !capture {
-        let queue = shared.queue_frames.load(Ordering::Relaxed);
+        let queue = shared.limit_frames();
         if let Some(line) = health_report(&shared.health, reported.elapsed().as_secs(), queue) {
             log::warn!("{line}");
         }
@@ -663,6 +788,15 @@ mod tests {
         assert_eq!(health_report(&health, 10, 768), None);
     }
 
+    #[test]
+    fn the_resampler_reads_faster_for_a_smaller_rate_and_never_gets_one() {
+        assert!(resampler_rate(0.0001) < 1.0 && resampler_rate(-0.0001) > 1.0);
+        for speed in [0.0, -0.0, 1e-18] {
+            let rate = resampler_rate(speed);
+            assert!(rate != 1.0 && (rate - 1.0).abs() < 1e-8, "{rate}");
+        }
+    }
+
     /// A host whose callback asks for more than 256 frames gets two of its
     /// own callbacks as the reserve, not two of ours.
     #[test]
@@ -709,6 +843,8 @@ mod tests {
                 ring: SpscRing::with_capacity_bytes(4096),
                 stride: 4,
                 queue_frames: Arc::new(AtomicUsize::new(QUEUE_FRAMES)),
+                reserve: AtomicUsize::new(0),
+                pull_frames: AtomicUsize::new(QUANTUM_FRAMES),
                 health: Health::default(),
                 stop: AtomicBool::new(false),
                 alive: AtomicBool::new(true),
@@ -722,6 +858,12 @@ mod tests {
         assert_eq!(sink.queued_bytes(), 0);
         assert_eq!(sink.queue_limit_bytes(), Some(QUEUE_FRAMES * 4));
         assert_eq!(PlaybackSink::latency_bytes(&sink), 8192);
+        // A stream that follows its source aims for a callback and the
+        // reserve instead (card #3489).
+        sink.follow_source(240 * 4);
+        assert_eq!(sink.queue_limit_bytes(), Some((256 + 240) * 4));
+        sink.follow_source(0);
+        assert_eq!(sink.queue_limit_bytes(), Some(QUEUE_FRAMES * 4));
         sink.write_period(&[1; 1024]);
         assert_eq!(sink.queued_bytes(), 1024);
         assert_eq!(PlaybackSink::latency_bytes(&sink), 9216);

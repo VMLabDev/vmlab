@@ -59,7 +59,7 @@
 //! nothing copied.
 
 use super::{Stage, Tx, alu::u64_type, descriptor_set};
-use crate::isa::Operand;
+use crate::isa::{Instr, Operand};
 use crate::spirv::{Id, Type, num, op, u32_type};
 
 /// The push words of a module with a computed texture: after the address
@@ -165,6 +165,13 @@ pub fn key_address(key: u64) -> u64 {
 /// key are above its tag and below [`SAMPLER_KEY`]; GZ33b moved it from
 /// bit 56 to 62 when the tag took bits 56 and 57.
 pub const BELOW_ZERO_KEY: u64 = 1 << 62;
+
+/// Card #3483: the bit that marks the address of a function in the probe's
+/// set: the 32-bit value of the register of a `call_reg` of a kernel, beside
+/// the keys of descriptors. [`CALL_MISSED`] marks one that is not among the
+/// functions that the program was made with ([`crate::calls::place`]).
+pub const CALL_KEY: u64 = 1 << 61;
+pub const CALL_MISSED: u64 = 1 << 32;
 
 /// GZ32t: whether a key's 32-bit offset was below zero ([`BELOW_ZERO_KEY`]).
 pub fn key_below_zero(key: u64) -> bool {
@@ -555,6 +562,28 @@ impl Tx<'_> {
         }
         let lost = self.m.emit(op::LOGICAL_NOT, &b, &[done]);
         self.count_if(lost, PROBE_LOST);
+    }
+
+    /// Card #3483: a mark of a call through a register ([`crate::calls`]).
+    /// The probe puts the address that the thread calls, and none for an
+    /// invocation past the global size, whose registers are no thread's. In the real form,
+    /// and in the probe, a thread that calls no function of the program ends:
+    /// the real form then has the job refused.
+    pub(super) fn call_mark(&mut self, ins: &Instr, mark: u32) -> Result<(), String> {
+        let to = self.read(&ins.srcs[0], 0, false).ok_or("register")?;
+        let missed = mark == crate::calls::MARK_NONE;
+        if self.bindings.computed == Computed::Probe {
+            let w = u64_type();
+            let to = self.m.emit(op::U_CONVERT, &w, &[to]);
+            let bits = CALL_KEY | if missed { CALL_MISSED } else { 0 };
+            let bits = self.m.constant_u64(bits);
+            let key = self.m.emit(op::BITWISE_OR, &w, &[to, bits]);
+            self.in_grid(|tx| tx.probe_key(key));
+        }
+        if missed {
+            self.uncalled(self.bindings.computed != Computed::Probe);
+        }
+        Ok(())
     }
 
     /// The push word of the table's keys, or of the probe's buffer: after

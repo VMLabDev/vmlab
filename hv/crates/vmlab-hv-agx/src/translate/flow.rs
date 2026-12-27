@@ -354,7 +354,10 @@ impl Tx<'_> {
                     }
                     self.guarded(&piece, part)?;
                     let counter = |d: &Operand| d.kind == Kind::Reg && d.halves().any(|h| h == 0);
-                    let writes = |i: &&Instr| i.op == Op::Stop || i.dests.iter().any(counter);
+                    // A `stop`, and a call of no function of the program, end
+                    // the thread by its counter.
+                    let ends = |i: &Instr| matches!(i.op, Op::Stop | Op::CallReg);
+                    let writes = |i: &&Instr| ends(i) || i.dests.iter().any(counter);
                     if run.iter().any(writes) {
                         self.counts.clear();
                     }
