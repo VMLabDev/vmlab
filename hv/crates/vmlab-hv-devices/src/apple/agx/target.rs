@@ -406,6 +406,9 @@ pub struct Tilebuffer {
     /// stores each layer of the tile, and its background program runs once
     /// for each layer.
     pub layered: bool,
+    /// The texture slots that the end-of-tile program stores and the pass
+    /// does not keep ([`super::background::is_null_target`]).
+    pub dropped: Vec<u32>,
 }
 
 impl Tilebuffer {
@@ -418,6 +421,7 @@ impl Tilebuffer {
             offsets: tile_layout_checked(targets, samples)?,
             samples,
             layered: targets.iter().any(|t| t.view.layers > 1),
+            dropped: Vec::new(),
         })
     }
 }
@@ -538,6 +542,7 @@ pub fn tilebuffer(targets: &mut [Target], stores: &[TileStore]) -> Result<Tilebu
         offsets,
         samples,
         layered,
+        dropped: Vec::new(),
     })
 }
 

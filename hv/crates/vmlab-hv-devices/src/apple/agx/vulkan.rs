@@ -297,6 +297,9 @@ pub fn look_up(table: &[u64], base: u64, va: u64) -> Option<u64> {
 /// program's stores cannot be read, every descriptor the words bind is a
 /// target, as before; the tilebuffer then says why.
 ///
+/// G2052 (card #3484, mark TR): a descriptor of zeros stores nothing
+/// ([`background::is_null_target`]), so it is no target.
+///
 /// G445 (card #3028, mark TR): in a pass of several samples an image of one
 /// sample takes their mean, and slots 8 to 15 name such images
 /// ([`target::target_of_slot`]).
@@ -351,6 +354,9 @@ pub fn targets(job: &Job, users: &mut UserVm) -> Result<Vec<Target>, String> {
             users
                 .read(slot, at, &mut pbe)
                 .map_err(|f| format!("the PBE at {at:#x}: {f}"))?;
+            if background::is_null_target(users, slot, &pbe) {
+                continue;
+            }
             let mut t = target::decode_pbe(rt, &pbe)?;
             if rt != index || fragment.samples > 1 && t.view.samples == 1 {
                 t = t.resolving(fragment.samples)?;

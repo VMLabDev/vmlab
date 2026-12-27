@@ -339,6 +339,7 @@ fn job(code: &[u8], case: Option<u32>) -> (UserVm, Fragment, Vec<Target>, Tilebu
         offsets: vec![(0, 0)],
         samples: 1,
         layered: false,
+        dropped: Vec::new(),
     };
     (users, fragment, targets, tile)
 }

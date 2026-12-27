@@ -2326,6 +2326,7 @@ fn a_clear_or_load_of_an_attachment_that_is_not_stored_is_discarded() {
             offsets: vec![(8, 1)],
             samples: 1,
             layered: false,
+            dropped: Vec::new(),
         };
         let slot = fuzzing::VM_SLOT;
         let bg = background::background(
@@ -2354,6 +2355,7 @@ fn a_clear_or_load_of_an_attachment_that_is_not_stored_is_discarded() {
             offsets: (0..8).map(|rt| (4 + 4 * rt, rt)).collect(),
             samples: 1,
             layered: false,
+            dropped: Vec::new(),
         };
         let why = background::background(
             &mut users,
@@ -2441,6 +2443,7 @@ fn loads_of_two_unstored_attachments_of_different_classes_are_discarded() {
         offsets: vec![(8, 2)],
         samples: 1,
         layered: false,
+        dropped: Vec::new(),
     };
     let mut users = UserVm::new(scene.memory.clone(), fuzzing::TTBS);
     let bg = background::background(
@@ -8468,6 +8471,7 @@ fn the_places_of_the_tile_that_are_not_stored_are_those_of_the_whole_pass() {
         offsets: vec![(0, 1)],
         samples: 1,
         layered: false,
+        dropped: Vec::new(),
     };
     let access = |offset, kind, bytes, reads| TileAccess {
         offset,

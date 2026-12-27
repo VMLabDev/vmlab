@@ -1063,6 +1063,64 @@ fn the_render_targets_are_the_descriptors_the_end_of_tile_program_stores_into() 
     );
 }
 
+/// G2052 (card #3484), mark TR: the program stores render target 0, whose
+/// descriptor is zeros. The job has no target, and the tile says which slot
+/// is dropped. With one bit set the descriptor is refused as before.
+#[test]
+fn a_target_whose_descriptor_is_zeros_is_not_stored() {
+    use super::background;
+    use super::fuzzing::{self, SHADER_PAGE, Scene, UVA, VM_SLOT};
+    use super::queue::{Fragment, Job, pipe};
+    use super::uat::UserVm;
+    use vm_memory::{Bytes, GuestAddress};
+    let scene = Scene::new();
+    let write = |at: u64, bytes: &[u8]| {
+        scene
+            .memory
+            .write_slice(bytes, GuestAddress(fuzzing::user_phys(SHADER_PAGE + at)))
+            .unwrap();
+    };
+    write(0x800, &fuzzing::STORE_CODE);
+    write(0x1000, &[0u8; target::PBE_SIZE as usize]);
+    let mut words = target::encode_texture_word(0, 1, SHADER_PAGE + 0x1000).to_vec();
+    words.extend_from_slice(&[target::usc::SHADER, 0]);
+    words.extend_from_slice(&((SHADER_PAGE - UVA + 0x800) as u32).to_le_bytes());
+    words.extend_from_slice(&[target::usc::REGISTERS, 0x01, 0, 0]);
+    words.extend_from_slice(&[target::usc::NO_PRESHADER, 0]);
+    write(0x100, &words);
+    let fragment = Fragment {
+        width: 64,
+        height: 64,
+        usc_base: UVA,
+        eot_usc: (SHADER_PAGE - UVA + 0x100) as u32 | 4,
+        ..Fragment::default()
+    };
+    let job = Job {
+        pipe: pipe::FRAGMENT,
+        command: 0,
+        vm_slot: VM_SLOT,
+        stream: 0,
+        usc_base: 0,
+        attachments: vec![],
+        fragment: Some(fragment),
+        sampler_heap: 0,
+        sampler_count: 0,
+        layers: 1,
+    };
+    let mut users = UserVm::new(scene.memory.clone(), fuzzing::TTBS);
+    let mut targets = vulkan::targets(&job, &mut users).unwrap();
+    assert!(targets.is_empty());
+    let tile = background::tilebuffer(&mut users, VM_SLOT, &fragment, &mut targets).unwrap();
+    assert_eq!((tile.offsets.len(), &tile.dropped[..]), (0, &[0][..]));
+    let cache = &mut super::shader_cache::ShaderCache::default();
+    background::end_of_tile(&mut users, VM_SLOT, &fragment, &targets, &tile, cache).unwrap();
+    // One pixel at an address that is not 0.
+    write(0x1000 + 8, &[1]);
+    let mut users = UserVm::new(scene.memory.clone(), fuzzing::TTBS);
+    let why = vulkan::targets(&job, &mut users).unwrap_err();
+    assert!(why.contains("dimension 0"), "{why}");
+}
+
 /// A PBE of our own of a target of two planes (stop G162, card #2973), in
 /// the form of the window server's of 13.5: compressed, in the interchange
 /// layout, with the tiles of a row less 1 where the layers are and behind
