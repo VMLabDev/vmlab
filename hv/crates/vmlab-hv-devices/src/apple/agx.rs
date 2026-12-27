@@ -113,7 +113,9 @@
 //!   the jobs of the context (card #3602).
 //! - **A sleep** does the same for a limited time. No other job starts until
 //!   the firmware wakes, also not at the stop of the CPU that follows, and then
-//!   the queues go on ([`Firmware::sleeps`], card #3578).
+//!   the queues go on ([`Firmware::sleeps`], card #3578). At 27.3.1 the vCPU
+//!   does not wait: the acknowledgement of the sleep comes at the end of the
+//!   last job (card #3602).
 //! - **A halt on request** at 13.5: a compute job in the air ends or is stopped
 //!   before its next submission, inside the call, and no other starts. With a
 //!   render in the air every job that is ready ends first
@@ -436,6 +438,9 @@ pub struct Firmware {
     /// A `DestroyContext` of the driver of 27.3.1 stays in the device control
     /// channel until the jobs of its context are over (card #3602).
     control_waits: bool,
+    /// Since when the firmware of 27.3.1 goes to sleep and ends its jobs
+    /// first (card #3602), by the clock of a call.
+    falls_asleep: Option<u64>,
     /// What was logged once already.
     logged: BTreeSet<String>,
     id: String,
@@ -503,6 +508,7 @@ impl Firmware {
             stop: Stop::default(),
             halting: None,
             control_waits: false,
+            falls_asleep: None,
             logged: BTreeSet::new(),
             id: id.into(),
             call_clock: host_clock(),
@@ -804,6 +810,7 @@ impl Firmware {
     pub fn cpu_stopped(&mut self) {
         self.drain();
         self.control_waits = false;
+        self.falls_asleep = None;
         self.state = FirmwareState::default();
         self.fault.store(0, Ordering::SeqCst);
         self.hardware().users.clear();
@@ -831,25 +838,51 @@ impl Firmware {
     /// The jobs that are ready end first, for [`SLEEP_DRAIN_NS`] at most. What
     /// is left stays in the queues, which the firmware goes on with when it
     /// wakes.
+    ///
+    /// At 27.3.1 the vCPU does not wait for them: the firmware
+    /// [`Self::falls_asleep`] until the end of the last one.
     pub fn sleeps(&mut self) -> bool {
         let since = (self.call_clock)();
+        if self.flight.is_some() && self.takes_messages_late() {
+            self.falls_asleep = Some(since);
+            return false;
+        }
         let mut ring = false;
         while self.flight.is_some() {
             ring |= self.settle();
-            self.state.asleep = (self.call_clock)().saturating_sub(since) >= SLEEP_DRAIN_NS;
+            self.state.asleep = self.slept_enough(since);
             ring |= self.look();
         }
+        self.sleep_now();
+        ring
+    }
+
+    /// Whether the firmware ends its jobs before a sleep. The AP gets nothing
+    /// in that time, and the acknowledgement of the sleep after it.
+    pub fn falls_asleep(&self) -> bool {
+        self.falls_asleep.is_some()
+    }
+
+    /// Whether no further job starts before a sleep that began at `since`.
+    fn slept_enough(&self, since: u64) -> bool {
+        (self.call_clock)().saturating_sub(since) >= SLEEP_DRAIN_NS
+    }
+
+    /// The firmware sleeps, with no job in the air, and answers the driver's
+    /// request.
+    fn sleep_now(&mut self) {
+        self.falls_asleep = None;
         self.state.asleep = true;
         if !self.state.queues.idle() {
             log::info!("{}: the firmware sleeps with work in its queues", self.id);
         }
         let Some(init) = &self.state.init else {
-            return ring;
+            return;
         };
         let request = &init.version.table().sleep_request;
         let at = init.address + request.structure;
         let Ok(structure) = self.vm.read_u64(at) else {
-            return ring;
+            return;
         };
         let request = structure.wrapping_add(request.word);
         if self.vm.read_u32(request).is_ok_and(|word| word != 0) {
@@ -860,12 +893,12 @@ impl Firmware {
                 if done { "answered" } else { "not writable" }
             );
         }
-        ring
     }
 
     /// The firmware is awake again with no start of its CPU: the AP put its
     /// RTKit back to `ON`.
     pub fn wakes(&mut self) -> bool {
+        self.falls_asleep = None;
         self.state.asleep = false;
         self.look()
     }
@@ -915,6 +948,9 @@ impl Firmware {
             .init
             .as_ref()
             .is_some_and(|init| queue::pipe_message_waits(&self.vm, &init.pipes));
+        if let Some(since) = self.falls_asleep {
+            self.state.asleep = self.slept_enough(since);
+        }
         if !self.state.queues.idle() || waits {
             ring |= self.with_engine(|engine, state, init| {
                 engine.take_pipe_messages(&init.pipes, &mut state.queues);
@@ -924,6 +960,9 @@ impl Firmware {
         }
         if self.control_waits {
             ring |= self.device_control();
+        }
+        if self.falls_asleep() && self.flight.is_none() {
+            self.sleep_now();
         }
         ring
     }
@@ -1278,6 +1317,7 @@ impl Firmware {
     pub fn reset(&mut self) {
         self.settle();
         self.control_waits = false;
+        self.falls_asleep = None;
         self.state = FirmwareState::default();
         self.fault.store(0, Ordering::SeqCst);
         let hardware = self.hardware();

@@ -632,6 +632,41 @@ fn the_firmware_of_27_3_1_answers_the_request_to_sleep_when_it_sleeps() {
     assert_eq!(words, [0x11, 0, 0x22]);
 }
 
+/// Card #3602: the vCPU that sends the firmware to sleep goes on while a render
+/// runs. The acknowledgement and the answer to the driver's request come after
+/// the last ready job.
+#[test]
+fn a_sleep_of_27_3_1_does_not_hold_a_vcpu_for_the_length_of_a_render() {
+    let (gpu, scene, entered, release) = gated_render();
+    let request = &initdata::Version::V27_3.table().sleep_request;
+    let structure = fuzzing::FW_STATUS + 0x100;
+    scene.kwrite64(fuzzing::INIT + request.structure, structure);
+    scene.kwrite32(structure + request.word, 1);
+    let asked = || scene.kread32(structure + request.word);
+    let idle = |kind| with_kind(kind, u64::from(PWR_IDLE));
+    send(&mut gpu.lock(), EP_MGMT, idle(MGMT_SET_AP_PWR_STATE));
+    poll(&mut gpu.lock());
+    let went_on = goes_on(&gpu, move |asc| {
+        send(asc, EP_MGMT, idle(MGMT_SET_IOP_PWR_STATE))
+    });
+    assert!(went_on, "a vCPU waits for the render");
+    let during_the_first = (poll(&mut gpu.lock()), asked());
+    release.send(()).unwrap();
+    let next = entered.recv_timeout(LONG);
+    let during_the_second = (poll(&mut gpu.lock()), asked());
+    release.send(()).unwrap();
+    assert_eq!(next, Ok(pipe::FRAGMENT));
+    assert_eq!(during_the_first, (vec![], 1));
+    assert_eq!(during_the_second, (vec![], 1));
+    eventually("the request is answered", || asked() == 0);
+    let ack = (EP_MGMT, idle(MGMT_SET_IOP_PWR_STATE_ACK));
+    assert!(poll(&mut gpu.lock()).contains(&ack));
+    assert_eq!(
+        scene.kread32(stamps(fuzzing::FRAG_SLOT).0),
+        fuzzing::FRAG_VALUE
+    );
+}
+
 /// The init data is the guest's: a structure that does not map is no request.
 #[test]
 fn a_request_to_sleep_that_does_not_map_stops_no_sleep() {
