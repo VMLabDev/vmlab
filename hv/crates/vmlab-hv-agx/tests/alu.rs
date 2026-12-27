@@ -709,6 +709,7 @@ fn bindings() -> Bindings {
         imageblock: None,
         point_coord: Default::default(),
         null_textures: Vec::new(),
+        native_halves: false,
         bound_textures: Vec::new(),
         zs_tests: None,
         mark_writes: false,
@@ -949,16 +950,23 @@ fn a_half_converts_exactly_and_a_float_to_the_nearest_even_half() {
             .find(|p| p["name"] == name && num(p, "bits") == bits)
             .unwrap_or_else(|| panic!("no {name} of {bits} bits"));
         let program = program_of(&p).unwrap();
-        translate(&program, Stage::Fragment, &bindings()).unwrap()
+        let native = Bindings {
+            native_halves: true,
+            ..bindings()
+        };
+        // G2271: written out, and as the host's own conversion.
+        [bindings(), native].map(|b| translate(&program, Stage::Fragment, &b).unwrap())
     };
     let widen = program("f2f32", 16);
     for h in 0..=u16::MAX {
-        let got = run(&widen, [u32::from(h), 0, 0, 0], 0, 0).unwrap()[0];
         let want = f16_value(h);
-        if want.is_nan() {
-            assert!(f32::from_bits(got).is_nan(), "{h:#06x}: {got:#x}");
-        } else {
-            assert_eq!(got, want.to_bits(), "{h:#06x}");
+        for widen in &widen {
+            let got = run(widen, [u32::from(h), 0, 0, 0], 0, 0).unwrap()[0];
+            if want.is_nan() {
+                assert!(f32::from_bits(got).is_nan(), "{h:#06x}: {got:#x}");
+            } else {
+                assert_eq!(got, want.to_bits(), "{h:#06x}");
+            }
         }
     }
     let narrow = program("f2f16", 32);
@@ -996,16 +1004,18 @@ fn a_half_converts_exactly_and_a_float_to_the_nearest_even_half() {
     }
     for f in floats {
         for v in [f, f | 0x8000_0000] {
-            let got = run(&narrow, [v, 0, 0, 0], 0, 0).unwrap()[0];
             let value = f32::from_bits(v);
-            if value.is_nan() {
-                assert!(
-                    got >> 16 == 0 && f16_value(got as u16).is_nan(),
-                    "{v:#x}: {got:#x}"
-                );
-            } else {
-                let want = u32::from(f16_bits(value));
-                assert_eq!(got, want, "{v:#x} ({value:e})");
+            for narrow in &narrow {
+                let got = run(narrow, [v, 0, 0, 0], 0, 0).unwrap()[0];
+                if value.is_nan() {
+                    assert!(
+                        got >> 16 == 0 && f16_value(got as u16).is_nan(),
+                        "{v:#x}: {got:#x}"
+                    );
+                } else {
+                    let want = u32::from(f16_bits(value));
+                    assert_eq!(got, want, "{v:#x} ({value:e})");
+                }
             }
         }
     }

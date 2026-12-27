@@ -330,6 +330,8 @@ enum Ty {
     Void,
     Bool,
     Int(u32),
+    /// A 16-bit float, whose value is held as the integer of its bits.
+    Half,
     Float,
     Vector(u32, u32),
     Array(u32, u32),
@@ -953,6 +955,9 @@ fn parse(words: &[u32]) -> Result<Parsed<'_>, ExecError> {
             op::TYPE_INT => {
                 types.insert(w[0], Ty::Int(w[1]));
             }
+            op::TYPE_FLOAT if w[1] == 16 => {
+                types.insert(w[0], Ty::Half);
+            }
             op::TYPE_FLOAT => {
                 types.insert(w[0], Ty::Float);
             }
@@ -1552,6 +1557,18 @@ fn run_parsed(
                     _ => a >= b,
                 })
             }
+            // Between a half and a 32-bit float, under the modes that the
+            // module names: the nearest even half, subnormals kept.
+            op::F_CONVERT => match (get(&values, w[2])?, types.get(&w[0])) {
+                (Val::Float(f), Some(Ty::Half)) => Val::Int {
+                    bits: u64::from(f32_to_f16(f)),
+                    width: 16,
+                },
+                (Val::Int { bits, width: 16 }, Some(Ty::Float)) => {
+                    Val::Float(f16_to_f32(bits as u16))
+                }
+                (v, _) => return Err(ExecError(format!("convert of {v:?}"))),
+            },
             op::CONVERT_U_TO_F => {
                 let (a, _) = get(&values, w[2])?.int()?;
                 Val::Float(a as f32)
@@ -1996,7 +2013,7 @@ fn run_parsed(
                     Some(Ty::Float) => Val::Float(f32::from_bits(bits)),
                     // GZ17: a 16-bit integer keeps its width, so that a
                     // signed group operation compares it as 16 bits.
-                    Some(Ty::Int(16)) => Val::Int {
+                    Some(Ty::Int(16) | Ty::Half) => Val::Int {
                         bits: u64::from(bits) & mask(16),
                         width: 16,
                     },

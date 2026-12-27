@@ -155,8 +155,13 @@ pub const DRAW_STATUS_POINT_LIMIT: u64 = 24;
 /// register and that names no texture of the kind it samples, plus 1; 0 for
 /// none. The renderer refuses the render by it.
 pub const DRAW_STATUS_TEXTURE: u64 = 28;
+/// G2210 (card #3571): the address of a function that a fragment thread called
+/// through a register and that the probe of its draw did not show, with bit 0
+/// set, which the address of no function has; 0 for none. The renderer
+/// refuses the render by it.
+pub const DRAW_STATUS_CALL: u64 = 32;
 /// The bytes of the status word's buffer of a draw that counts its steps.
-pub const DRAW_STATUS_BYTES: u64 = 32;
+pub const DRAW_STATUS_BYTES: u64 = 40;
 
 /// The `r0l` of a thread that took more steps than its budget: so many
 /// pops from active that no `pop_exec`, `else` or `while` of one pass
@@ -483,9 +488,15 @@ impl Tx<'_> {
     /// was not made with: it stops, and where `refused` it sets the status word
     /// to [`UNCALLED`]. An invocation past the global size is no thread, and
     /// sets nothing.
-    pub(super) fn uncalled(&mut self, refused: bool) {
+    /// G2210: a thread of a draw puts the function `to` into the status
+    /// buffer, where the shader checks it.
+    pub(super) fn uncalled(&mut self, refused: bool, to: Id) {
         self.stop_thread();
-        if refused {
+        if self.stage == Stage::Fragment {
+            if self.call_check {
+                self.set_call_status(to);
+            }
+        } else if refused {
             self.in_grid(|tx| tx.set_status(PUSH_STATUS, UNCALLED));
         }
     }
@@ -534,6 +545,18 @@ impl Tx<'_> {
     /// it can sample puts the number plus 1 into [`DRAW_STATUS_TEXTURE`], when
     /// the status word has an address.
     pub(super) fn set_texture_status(&mut self, number: Id) {
+        self.set_draw_status(DRAW_STATUS_TEXTURE, op::I_ADD, number);
+    }
+
+    /// G2210: a thread of a draw that calls the function at `to`, which the
+    /// program was not made with, puts it into [`DRAW_STATUS_CALL`].
+    pub(super) fn set_call_status(&mut self, to: Id) {
+        self.set_draw_status(DRAW_STATUS_CALL, op::BITWISE_OR, to);
+    }
+
+    /// Put `value`, with 1 added to it by `with`, at the byte `offset` of the
+    /// status buffer of a draw, when the status word has an address.
+    fn set_draw_status(&mut self, offset: u64, with: u16, value: Id) {
         let (w, u, b) = (u64_type(), u32_type(), Type::Bool);
         let status = self.push_word(PUSH_DRAW_STATUS);
         let c0 = self.m.constant_u64(0);
@@ -544,12 +567,12 @@ impl Tx<'_> {
         self.m
             .emit_void(op::BRANCH_CONDITIONAL, &[named, write, written]);
         self.m.label(write);
-        let at = self.m.constant_u64(DRAW_STATUS_TEXTURE);
+        let at = self.m.constant_u64(offset);
         let at = self.m.emit(op::I_ADD, &w, &[status, at]);
         let ty = Type::Pointer(SC_PHYSICAL_STORAGE_BUFFER, Box::new(u.clone()));
         let ptr = self.m.emit(OP_CONVERT_U_TO_PTR, &ty, &[at]);
         let one = self.m.constant_u32(1);
-        let value = self.m.emit(op::I_ADD, &u, &[number, one]);
+        let value = self.m.emit(with, &u, &[value, one]);
         self.m
             .emit_void(op::STORE, &[ptr, value, MEMORY_ACCESS_VOLATILE_ALIGNED, 4]);
         self.m.emit_void(op::BRANCH, &[written]);

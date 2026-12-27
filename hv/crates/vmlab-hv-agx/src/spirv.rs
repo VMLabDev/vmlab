@@ -62,6 +62,7 @@ pub mod op {
     pub const CONVERT_U_TO_F: u16 = 112;
     pub const U_CONVERT: u16 = 113;
     pub const S_CONVERT: u16 = 114;
+    pub const F_CONVERT: u16 = 115;
     pub const BITCAST: u16 = 124;
     pub const S_NEGATE: u16 = 126;
     pub const F_NEGATE: u16 = 127;
@@ -127,6 +128,7 @@ pub mod num {
     pub const CAP_SHADER: u32 = 1;
     /// `PrimitiveId` in a fragment shader (GZ30e).
     pub const CAP_GEOMETRY: u32 = 2;
+    pub const CAP_FLOAT16: u32 = 9;
     pub const CAP_INT64: u32 = 11;
     pub const CAP_INT16: u32 = 22;
     pub const CAP_IMAGE_GATHER_EXTENDED: u32 = 25;
@@ -159,6 +161,12 @@ pub mod num {
     /// The other capabilities of `SPV_KHR_float_controls`: `DenormPreserve`,
     /// `DenormFlushToZero`, `RoundingModeRTE` and `RoundingModeRTZ`.
     pub const CAP_FLOAT_CONTROLS_OTHER: [u32; 4] = [4464, 4465, 4467, 4468];
+    /// `DenormPreserve` and `RoundingModeRTE`, for the 16-bit floats of a
+    /// module that converts them itself (`translate::Bindings::native_halves`).
+    pub const CAP_DENORM_PRESERVE: u32 = 4464;
+    pub const CAP_ROUNDING_MODE_RTE: u32 = 4467;
+    pub const MODE_DENORM_PRESERVE: u32 = 4459;
+    pub const MODE_ROUNDING_MODE_RTE: u32 = 4462;
     /// `FMAKHR` of `SPV_KHR_fma` (GZ31w).
     pub const CAP_FMA_KHR: u32 = 6030;
     pub const SC_UNIFORM_CONSTANT: u32 = 0;
@@ -234,6 +242,8 @@ pub enum Type {
         signed: bool,
     },
     Float,
+    /// The 16-bit float, between its bits and a 32-bit float alone.
+    Half,
     /// The 64-bit float, which the geometry shader of the planes computes in.
     Double,
     Vector(Box<Type>, u32),
@@ -599,7 +609,7 @@ impl Module {
             return *id;
         }
         let operands: Vec<u32> = match t {
-            Type::Void | Type::Bool | Type::Float | Type::Double => Vec::new(),
+            Type::Void | Type::Bool | Type::Half | Type::Float | Type::Double => Vec::new(),
             Type::Int { width, signed } => vec![*width, u32::from(*signed)],
             Type::Vector(e, n) => vec![self.ty(e), *n],
             Type::Array(e, n) => {
@@ -643,7 +653,7 @@ impl Module {
             Type::Void => op::TYPE_VOID,
             Type::Bool => op::TYPE_BOOL,
             Type::Int { .. } => op::TYPE_INT,
-            Type::Float | Type::Double => op::TYPE_FLOAT,
+            Type::Half | Type::Float | Type::Double => op::TYPE_FLOAT,
             Type::Vector(..) => op::TYPE_VECTOR,
             Type::Array(..) => op::TYPE_ARRAY,
             Type::Block(..) => op::TYPE_STRUCT,
@@ -655,6 +665,7 @@ impl Module {
         };
         let mut words = vec![id];
         match t {
+            Type::Half => words.push(16),
             Type::Float => words.push(32),
             Type::Double => words.push(64),
             _ => {}

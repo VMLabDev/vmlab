@@ -1,0 +1,362 @@
+//! Draws whose fragment shader calls functions through a register (G2210, card
+//! #3571), with programs of our own on a host device. The calls themselves are
+//! tested in `vmlab-hv-agx`'s `calls_tests.rs`, against the executor; here the
+//! probe of the draw finds the functions, and the four pixels of a quad call
+//! four of them.
+
+use vm_memory::{Bytes, GuestAddress};
+
+use vmlab_hv_agx::exec::{f16_to_f32, f32_to_f16};
+
+use super::fuzzing;
+use super::register_texture_tests::{
+    NUMBER, SAMPLE, SIDE, STORE, check, coordinates, drawn, ldimm, number, sampled, scaled,
+    scene_of, write,
+};
+use super::render_tests::{LINEAR, PICK_CODE, STRIDE, node, open, read, run_job_to};
+use super::vulkan::VulkanRenderer;
+
+/// The offset of the code from the USC base, from which the address of a
+/// function counts.
+const BASE: u32 = (PICK_CODE - fuzzing::UVA) as u32;
+/// The room of each function.
+const EACH: usize = 0x80;
+const STOP: [u8; 2] = [0x88, 0];
+/// `pop_exec r0l, 1`.
+const POP1: [u8; 6] = [0x52, 0x0e, 0, 0, 0, 0];
+/// `adjust` of the stack by 16 words, by 8, and by -8, and the store of `r1` at
+/// 4 bytes below the top with the load of it.
+const FRAME16: [u8; 8] = stack_adjust(16);
+const FRAME8: [u8; 8] = stack_adjust(8);
+const UNFRAME8: [u8; 8] = stack_adjust(-8);
+
+const fn stack_adjust(words: i16) -> [u8; 8] {
+    let o = words as u16 as u64;
+    let raw = 0xb5
+        | 1 << 16
+        | (o & 0xf) << 20
+        | 1 << 24
+        | 1 << 26
+        | ((o >> 4) & 0xf) << 32
+        | 1 << 37
+        | 1 << 47
+        | (o >> 8) << 56;
+    raw.to_le_bytes()
+}
+
+/// `stack_load` or `stack_store` of `r1` at 4 bytes below the top.
+const fn kept(load: bool) -> [u8; 8] {
+    let o = -4i16 as u16 as u64;
+    let raw = if load { 0x35 } else { 0xb5 }
+        | 2 << 8
+        | 2 << 10
+        | (o & 0xf) << 20
+        | 1 << 24
+        | 1 << 26
+        | ((o >> 4) & 0xf) << 32
+        | 1 << 46
+        | 1 << 47
+        | 1 << 49
+        | 1 << 52
+        | (o >> 8) << 56;
+    raw.to_le_bytes()
+}
+
+fn mov(d: u8, s: u8) -> Vec<u8> {
+    vec![0x7e, 1 | (4 * d), 0x40 | (2 * s), 0x0a, 0x80, 0]
+}
+
+/// `if r<r>l, 0, 1, seq`.
+fn if_zero(r: u8) -> Vec<u8> {
+    vec![0x52, 0x88, 0x40 | (2 * r), 0, 0, 0]
+}
+
+/// `call r<r>`, then the `jmp_incomplete` back to it.
+fn call_register(r: u8) -> Vec<u8> {
+    vec![0x04, 2 * r, 0, 0, 0xfe, 0]
+}
+
+const RET: [u8; 2] = [0x14, 0x02];
+
+/// `smpf r4_r5_r6_r7, ts<n>, ss0, r10, 0, 2d, xyzw, auto_lod`, and the return.
+fn sample(n: u8) -> Vec<u8> {
+    let mut code = SAMPLE.to_vec();
+    code[4] = n;
+    [&code[..], &RET].concat()
+}
+
+/// A function that calls the one at `at` through `r14`, with its own return
+/// address on the stack.
+fn calls(at: u32) -> Vec<u8> {
+    [
+        FRAME8.to_vec(),
+        kept(false).to_vec(),
+        ldimm(14, at),
+        call_register(14),
+        kept(true).to_vec(),
+        UNFRAME8.to_vec(),
+        RET.to_vec(),
+    ]
+    .concat()
+}
+
+/// A function that ends its thread: in the row 0 with nothing written, and in
+/// the others after a store of its own to the tile.
+fn ends() -> Vec<u8> {
+    let colour = OWN.iter().zip(4..);
+    [
+        if_zero(3),
+        STOP.to_vec(),
+        POP1.to_vec(),
+        // A selection that every thread enters: a function has its return
+        // after the last `stop`.
+        ldimm(15, 0),
+        if_zero(15),
+        colour
+            .flat_map(|(v, r)| ldimm(r, (f32::from(*v) / 255.0).to_bits()))
+            .collect(),
+        STORE.to_vec(),
+        POP1.to_vec(),
+        RET.to_vec(),
+    ]
+    .concat()
+}
+
+/// The colour that [`ends`] writes.
+const OWN: [u8; 4] = [255, 0, 255, 51];
+
+/// The functions of a quad's four pixels, by their numbers.
+fn four() -> [Vec<u8>; 4] {
+    [sample(0), sample(1), calls(BASE + EACH as u32), ends()]
+}
+
+/// The main part: it calls the function at `first` plus `each` times the
+/// pixel's number, and stores `r4` to `r7`.
+fn main(first: u32, each: u32) -> Vec<u8> {
+    [
+        FRAME16.to_vec(),
+        ldimm(1, 0),
+        NUMBER.to_vec(),
+        coordinates(),
+        ldimm(8, each),
+        ldimm(9, first),
+        scaled(12, 1),
+        ldimm(0, 0),
+        call_register(12),
+        STORE.to_vec(),
+    ]
+    .concat()
+}
+
+/// `functions`, each in its room, and `main` after them, with its place.
+fn program(functions: &[Vec<u8>], main: &[u8]) -> (Vec<u8>, usize) {
+    let mut code = Vec::new();
+    for f in functions {
+        assert!(f.len() <= EACH, "{} bytes", f.len());
+        code.extend(f);
+        code.resize(code.len().next_multiple_of(EACH), 0);
+    }
+    let at = code.len();
+    code.extend(main);
+    (code, at)
+}
+
+/// A function that converts each of `values` between a half and a float, and
+/// gives [`OWN`] in `r4` to `r7` when every result has the bits it should. A
+/// value counts from `r13`, which has the number `n` of the pixel, so no
+/// compiler does the conversion.
+fn converts(n: u32, widens: bool, values: &[u32]) -> Vec<u8> {
+    let mut code: Vec<u8> = (4..8).flat_map(|r| ldimm(r, 0)).collect();
+    // The number of the pixel from `r2` and `r3`, in `r13`.
+    let mut of_pixel = NUMBER[8..].to_vec();
+    of_pixel[9] = 4 * 13;
+    code.extend(ldimm(13, 0));
+    code.extend(of_pixel);
+    code.extend(ldimm(8, 1));
+    for v in values {
+        let (convert, want) = if widens {
+            // `fadd r11, r10l, -0.0`.
+            let want = f16_to_f32(*v as u16).to_bits();
+            ([0x2a, 0xad, 0x54, 0, 0, 2], want)
+        } else {
+            // `fadd r11l, r10, -0.0`.
+            let want = u32::from(f32_to_f16(f32::from_bits(*v)));
+            ([0xaa, 0xac, 0x54, 2, 0, 2], want)
+        };
+        // `r12` is 0 for the right bits: a selection by each half of it.
+        let mut high = if_zero(12);
+        high[2] += 1;
+        code.extend(
+            [
+                ldimm(9, v.wrapping_sub(n)),
+                scaled(10, 13),
+                ldimm(11, 0),
+                convert.to_vec(),
+                ldimm(9, want.wrapping_neg()),
+                scaled(12, 11),
+                if_zero(12),
+                high,
+            ]
+            .concat(),
+        );
+    }
+    for (v, r) in OWN.iter().zip(4..) {
+        code.extend(ldimm(r, (f32::from(*v) / 255.0).to_bits()));
+    }
+    code.extend(POP1.repeat(2 * values.len()));
+    code.extend(RET);
+    code
+}
+
+/// The pixel of the function `n`, or `None` where it writes nothing.
+fn pixel(n: usize, x: u32, y: u32) -> Option<[u8; 4]> {
+    match n {
+        0 => Some(sampled(0, x, y)),
+        1 | 2 => Some(sampled(1, x, y)),
+        _ => (y != 0).then_some(OWN),
+    }
+}
+
+/// The four pixels of a quad call four functions: two that sample textures of
+/// their own at the level of the quad, one that calls another with a frame on
+/// the stack, and one that stores to the tile and ends the thread, or ends it
+/// with nothing written. Then the guest changes what is at the four places, and
+/// no byte of the main part.
+#[test]
+fn each_pixel_of_a_quad_calls_its_own_function() {
+    let main = main(BASE, EACH as u32);
+    let (code, at) = program(&four(), &main);
+    let scene = scene_of(&code, at, 4);
+    let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+    if open(&mut renderer).is_none() {
+        return;
+    }
+    // The queues as they were before the first job.
+    let start = GuestAddress(fuzzing::RAM);
+    let mut ram = vec![0u8; fuzzing::RAM_BYTES];
+    scene.memory.read_slice(&mut ram, start).unwrap();
+    let under = read(&scene, LINEAR, (STRIDE * SIDE) as usize);
+    let texel = |x: u32, y: u32| {
+        let at = (y * STRIDE + 4 * x) as usize;
+        [0, 1, 2, 3].map(|i| under[at + i])
+    };
+    let notes = run_job_to(&scene, &mut renderer, true);
+    assert!(notes.is_empty(), "{notes:?}");
+    // What the tile holds where nothing is written: the clear of the job.
+    let got = read(&scene, LINEAR, 16);
+    let clear: [u8; 4] = got[12..].try_into().unwrap();
+    assert_ne!(clear, texel(3, 0), "the job did not store the tile");
+    check(&scene, |x, y| pixel(number(x, y), x, y).unwrap_or(clear));
+
+    // The number 0 now ends its threads, and the number 3 samples.
+    let [a, b, c, d] = four();
+    let (code, _) = program(&[d, b, c, a], &main);
+    scene.memory.write_slice(&ram, start).unwrap();
+    write(&scene, PICK_CODE, &code);
+    let notes = run_job_to(&scene, &mut renderer, true);
+    assert!(notes.is_empty(), "{notes:?}");
+    check(&scene, |x, y| {
+        let n = [3, 1, 2, 0][number(x, y)];
+        pixel(n, x, y).unwrap_or(clear)
+    });
+}
+
+/// G2271: a shader that calls through a register has the host's own conversion
+/// between a half and a float, and its results are those of the written-out one
+/// at every edge: the subnormal halves, the ties, the largest half and the
+/// infinity.
+#[test]
+fn the_functions_of_a_shader_convert_halves_exactly() {
+    let floats = [
+        0,
+        0x3300_0000,
+        0x3300_0001,
+        0x3380_0000,
+        0x33c0_0000,
+        0x387f_c000,
+        0x387f_e000,
+        0x3f80_1000,
+        0x3f80_3000,
+        0x477f_e000,
+        0x477f_efff,
+        0x477f_f000,
+        0x7f80_0000,
+    ];
+    let halves = [
+        0, 1, 2, 3, 0x200, 0x3ff, 0x400, 0x401, 0x3c00, 0x3c01, 0x7bfe, 0x7bff, 0x7c00,
+    ];
+    let functions = [
+        converts(0, false, &floats),
+        converts(1, false, &floats.map(|v| v | 0x8000_0000)),
+        converts(2, true, &halves),
+        converts(3, true, &halves.map(|v| v | 0x8000)),
+    ];
+    let mut code = Vec::new();
+    for f in &functions {
+        code.extend(f);
+        code.resize(code.len().next_multiple_of(0x400), 0);
+    }
+    let at = code.len();
+    assert_eq!(at, 4 * 0x400);
+    code.extend(main(BASE, 0x400));
+    let scene = scene_of(&code, at, 4);
+    let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+    if open(&mut renderer).is_none() {
+        return;
+    }
+    println!("the host's own conversion: {}", renderer.converts_halves());
+    let notes = run_job_to(&scene, &mut renderer, true);
+    assert!(notes.is_empty(), "{notes:?}");
+    check(&scene, |_, _| OWN);
+}
+
+/// What a guest can put into the register is refused by name, and the job
+/// writes nothing.
+#[test]
+fn a_call_through_a_register_that_cannot_be_made_is_refused_by_name() {
+    let each = EACH as u32;
+    let wide = ldimm(4, u32::MAX);
+    // 256 functions, each a return, and a number of its own for each pixel.
+    let many = [
+        FRAME16.to_vec(),
+        vec![0xf2, 0x09, 0x10, 0x04, 0xf2, 0x0d, 0x11, 0x04],
+        ldimm(8, SIDE),
+        mov(9, 2),
+        scaled(12, 3),
+        ldimm(8, 2),
+        ldimm(9, BASE),
+        scaled(12, 12),
+        ldimm(0, 0),
+        call_register(12),
+        STORE.to_vec(),
+    ]
+    .concat();
+    let rets = RET.repeat(64).to_vec();
+    let itself = calls(BASE);
+    let of = |f: Vec<u8>, first: u32| program(&[f], &main(first, 0));
+    for (what, (code, at), name) in [
+        ("no page", of(sample(0), 0x3000_0000), "a function"),
+        ("inside an instruction", of(wide, BASE + 2), "function"),
+        (
+            "itself",
+            of(itself, BASE),
+            "calls itself, through a register",
+        ),
+        (
+            "a circle",
+            program(&[calls(BASE + each), calls(BASE)], &main(BASE, 0)),
+            "calls itself",
+        ),
+        ("too many", program(&vec![rets; 4], &many), "64 functions"),
+    ] {
+        let scene = scene_of(&code, at, 4);
+        let before = read(&scene, LINEAR, (STRIDE * SIDE) as usize);
+        let Some(notes) = drawn(&scene, false) else {
+            return;
+        };
+        println!("{what}: {notes:?}");
+        assert!(notes.iter().any(|n| n.contains(name)), "{what}: {notes:?}");
+        let after = read(&scene, LINEAR, (STRIDE * SIDE) as usize);
+        assert_eq!(after, before, "{what}");
+    }
+}

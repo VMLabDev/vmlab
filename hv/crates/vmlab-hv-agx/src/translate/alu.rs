@@ -42,6 +42,14 @@ pub(super) fn u64_type() -> Type {
     }
 }
 
+/// The bits of a half.
+fn half_bits() -> Type {
+    Type::Int {
+        width: 16,
+        signed: false,
+    }
+}
+
 impl Tx<'_> {
     pub(super) fn ext(&mut self, inst: u32, args: &[Id]) -> Id {
         let glsl = self.m.glsl();
@@ -55,7 +63,14 @@ impl Tx<'_> {
     /// treatment of a subnormal half the host chooses: the AGX keeps
     /// subnormal halves (Mesa's `hk` names 16-bit denormals preserved),
     /// and a host that flushed one made `atan2` of a subnormal `y` zero.
+    /// With [`Bindings::native_halves`] the host does it, under the modes of
+    /// the module.
     pub(super) fn half_to_float(&mut self, bits: Id) -> Id {
+        if self.bindings.native_halves {
+            let low = self.m.emit(op::U_CONVERT, &half_bits(), &[bits]);
+            let half = self.m.emit(op::BITCAST, &Type::Half, &[low]);
+            return self.m.emit(op::F_CONVERT, &Type::Float, &[half]);
+        }
         let u = u32_type();
         let b = Type::Bool;
         let c = |tx: &mut Self, v: u32| tx.m.constant_u32(v);
@@ -100,7 +115,14 @@ impl Tx<'_> {
     /// half and one past the largest an infinity. GZ28y: in integer
     /// operations, not `packHalf2x16`, whose rounding and subnormal results
     /// the host chooses. A NaN is a quiet NaN of its sign and payload.
+    /// With [`Bindings::native_halves`] the host does it, under the modes of
+    /// the module.
     pub(super) fn float_to_half(&mut self, f: Id) -> Id {
+        if self.bindings.native_halves {
+            let half = self.m.emit(op::F_CONVERT, &Type::Half, &[f]);
+            let low = self.m.emit(op::BITCAST, &half_bits(), &[half]);
+            return self.m.emit(op::U_CONVERT, &u32_type(), &[low]);
+        }
         let u = u32_type();
         let b = Type::Bool;
         let x = self.m.emit(op::BITCAST, &u, &[f]);
