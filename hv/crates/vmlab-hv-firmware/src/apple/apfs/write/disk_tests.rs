@@ -24,7 +24,7 @@ use super::content::{
     LAUNCH_PATH, group_dir, parse_firmlinks, restore_objects,
 };
 use super::disk::{
-    BLOB_HEADER, BLOB_SLOT, BootVolumeError, DATA_SUFFIX, Disk, ISC_HARDWARE_NAME,
+    BLOB_HEADER, BLOB_SLOT, BootVolumeError, DATA_SUFFIX, Disk, GroupBy, ISC_HARDWARE_NAME,
     ISC_PARTITION_NAME, ISC_PREBOOT_NAME, ISC_SIZE, ISC_XART_NAME, Inputs, IscUuids, PREBOOT_NAME,
     SECTOR, SEP_FIRMWARE_PATH, TICKET_HASH, Uuids, VM_NAME, auth_blob, boot_volume, compose,
     root_hash_member, user_container,
@@ -222,6 +222,7 @@ fn inputs<'a>(container: &'a dyn Source, agent: &'a [u8]) -> Inputs<'a> {
         cryptex: None,
         cryptexes: None,
         sep_firmware: None,
+        group: GroupBy::System,
         size: DISK,
         uuids: uuids(),
         time: TIME,
@@ -445,6 +446,39 @@ fn a_disk_composed_from_the_os_images_form_is_accepted_and_reads_back() {
     assert_eq!((boot.uuid, boot.group), ([1; 16], Some([1; 16])));
     assert_eq!(boot_volume(&part).unwrap(), boot);
     // And what the kernel authenticates that root with (S9).
+    authenticates(&part, &d);
+}
+
+/// Card #3262, stop G1610: on the disk of 27.3.1 the group has the
+/// identifier of the data volume, as on a Mac, on both volumes and in the
+/// name of the Preboot volume's directory. The boot stage still names the
+/// system volume as the root.
+#[test]
+fn a_group_by_the_data_volume_has_its_identifier_everywhere() {
+    let os = os_image();
+    let user = user_container(&os).unwrap();
+    let agent = agent();
+    let files = files();
+    let mut read = |n: &str| Ok(files.get(n).cloned());
+    let by_data = Inputs {
+        group: GroupBy::Data,
+        ..inputs(&user, &agent)
+    };
+    let d = compose(&by_data, &mut read).unwrap();
+    assert_eq!(d.group, uuids().data);
+    assert_ne!(d.group, d.system.uuid);
+    reads_back(&d, &d, &user, &agent);
+    let part = partition(&d, d.offset);
+    let c = Container::open(&part).unwrap();
+    let vols = volumes(&c);
+    for role in [APFS_VOL_ROLE_SYSTEM, APFS_VOL_ROLE_DATA] {
+        assert_eq!(by_role(&vols, role).sb.volume_group_id, uuids().data);
+    }
+    let pre = by_role(&vols, APFS_VOL_ROLE_PREBOOT);
+    assert!(pre.lookup(&c, &group_dir(uuids().data)).is_ok());
+    assert!(pre.lookup(&c, &group_dir(d.system.uuid)).is_err());
+    let boot = boot_volume(&part).unwrap();
+    assert_eq!((boot.uuid, boot.group), (d.system.uuid, Some(d.group)));
     authenticates(&part, &d);
 }
 

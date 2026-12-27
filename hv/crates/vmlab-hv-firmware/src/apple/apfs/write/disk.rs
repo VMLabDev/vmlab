@@ -114,6 +114,17 @@ pub struct IscUuids {
     pub hardware: [u8; 16],
 }
 
+/// The volume whose identifier names the group of the system and the data
+/// volume (FB12), and so the group's directory of the Preboot volume.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum GroupBy {
+    /// The system volume, as the disks of macOS 13.5 have it.
+    #[default]
+    System,
+    /// The data volume, as on a Mac (card #3262, stop G1610).
+    Data,
+}
+
 /// What the disk is made of.
 pub struct Inputs<'a> {
     /// The user's container, as [`user_container`] finds it in the user's
@@ -138,6 +149,9 @@ pub struct Inputs<'a> {
     /// [`SEP_FIRMWARE_PATH`] (card MC12g, stop S17). `None` leaves the
     /// volume empty.
     pub sep_firmware: Option<String>,
+    /// The volume whose identifier names the volume group when the user's
+    /// system volume names none (FB12).
+    pub group: GroupBy,
     /// The disk's size in bytes.
     pub size: u64,
     pub uuids: Uuids,
@@ -553,7 +567,7 @@ pub struct Disk<'s> {
     pub system: System,
     /// The volume group of the system and the data volume, which the
     /// Preboot volume's directory is named by: the one the user's system
-    /// volume names, or the system volume's identifier when it names none
+    /// volume names, or the one of [`Inputs::group`] when it names none
     /// (stop S22).
     pub group: [u8; 16],
     /// The firmlinks the data volume was made from.
@@ -650,14 +664,17 @@ pub fn compose<'s>(inputs: &Inputs<'s>, read: ReadObject<'_>) -> Result<Disk<'s>
 
     // The system and the data volume are one volume group (page 59): the
     // one the user's superblock names, and where it names none, as the
-    // restore image's does, a group of the composer's, named by the system
-    // volume's own identifier (card MC12i, #2825, stop S22: a root in no
-    // group is no read-only system volume to the guest, whose second
-    // mount phase then remounts the sealed root for writing and fails).
-    // The identifier keeps the Preboot volume's directory at the name the
-    // loader of the first process opens (FB12; card MC12e, stop S13a).
+    // restore image's does, a group of the composer's (card MC12i, #2825,
+    // stop S22: a root in no group is no read-only system volume to the
+    // guest, whose second mount phase then remounts the sealed root for
+    // writing and fails). It is named by the identifier of the volume that
+    // the caller chose (FB12). The loader of the first process opens the
+    // directory of the Preboot volume by it (card MC12e, stop S13a).
     let mut remade = remade;
-    let group = remade.volume.group.unwrap_or(remade.volume.uuid);
+    let group = remade.volume.group.unwrap_or(match inputs.group {
+        GroupBy::System => remade.volume.uuid,
+        GroupBy::Data => inputs.uuids.data,
+    });
     remade.volume.group = Some(group);
     // The data volume starts as the data template of the system volume
     // (FB16; card MC12j, stop S25).
