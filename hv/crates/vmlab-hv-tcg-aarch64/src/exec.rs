@@ -1395,6 +1395,28 @@ impl Side {
         Ok(())
     }
 
+    /// Write `bytes` at `va`, inside one page, as an instruction that is a
+    /// block of its own (card #3485).
+    fn fill<M: Memory>(
+        &mut self,
+        memory: &mut M,
+        va: u64,
+        bytes: &[u8],
+        user: bool,
+    ) -> Result<(), Fault> {
+        let spot = self.resolve(memory, va, 1, Kind::Write, user)?;
+        let code = self.is_code(memory, spot, 1);
+        self.write_phys(memory, spot.first, bytes)
+            .map_err(|error| Fault::memory(error, va))?;
+        self.own_writes += 1;
+        if code {
+            self.code_written = true;
+            self.unmark_code(spot.first);
+        }
+        self.tell_code(memory);
+        Ok(())
+    }
+
     /// The zeroed block of `address` in the log: four stores of 16 bytes.
     fn log_zero(&mut self, address: u64) {
         if let Some(log) = &mut self.log {
@@ -6617,6 +6639,12 @@ pub struct Cpu<M> {
     pub gxf_entries: u64,
     pub gxf_exits: u64,
     pub gxf_flushes: u64,
+    /// The `wkdmc` and `wkdmd` that ran to their end since the CPU was made
+    /// (card #3485), and those of them that found a page that does not get
+    /// smaller or wrong data.
+    pub pages_compressed: u64,
+    pub pages_expanded: u64,
+    pub pages_refused: u64,
     /// The host time that the translations took, in nanoseconds.
     pub translation_ns: u64,
     /// The blocks that the CPU translated, by the physical address and the
@@ -6796,6 +6824,9 @@ impl<M: Memory> Cpu<M> {
             gxf_entries: 0,
             gxf_exits: 0,
             gxf_flushes: 0,
+            pages_compressed: 0,
+            pages_expanded: 0,
+            pages_refused: 0,
             translation_ns: 0,
             translated: SplitMap::default(),
             block_counts: None,
@@ -7791,6 +7822,118 @@ impl<M: Memory> Cpu<M> {
         done
     }
 
+    /// `wkdmc` or `wkdmd` (card #3485, `crate::wkdm`). The inner `Err`: the
+    /// exception that it takes. The whole source is read before a byte is
+    /// written, and nothing is written before every page of the destination
+    /// is found to take it: a call that faults can run again.
+    fn page_compression(&mut self, form: crate::wkdm::Form) -> Result<Result<(), Exception>, Stop> {
+        use crate::wkdm::{self, Expanded, Expander, Form, PAGE};
+        let register = |n: u8| match n {
+            31 => 0,
+            n => self.state.x(n.into()),
+        };
+        let page_of = |va: u64| va & !(PAGE as u64 - 1);
+        let data_of = |va: u64| va & !(wkdm::ALIGN - 1);
+        let mut source = [0; PAGE];
+        let mut out = [0; PAGE];
+        let (status, from, done) = match form {
+            Form::Compress { from, to } => {
+                let (page, data) = (page_of(register(from)), data_of(register(to)));
+                let mut done = self.copy_in(page, &mut source);
+                let mut status = 0;
+                if done.is_ok() {
+                    let packed = wkdm::compress(&source, &mut out);
+                    status = packed.status;
+                    done = self.copy_out(data, &out[..packed.bytes]);
+                }
+                (status, from, done)
+            }
+            Form::Expand { from, to } => {
+                let (data, page) = (data_of(register(from)), page_of(register(to)));
+                // The data says where it ends, so it is read to the end of a
+                // page of 4 KiB, and then page by page while it goes on.
+                let (mut have, mut end) = (0, 0x1000 - (data & 0xfff) as usize);
+                let mut expander = Expander::default();
+                loop {
+                    let part = &mut source[have..end];
+                    if let Err(fault) = self.copy_in(data.wrapping_add(have as u64), part) {
+                        break (0, from, Err(fault));
+                    }
+                    if let Expanded::Done(status) = expander.go_on(&source[..end], &mut out) {
+                        break (status, from, self.copy_out(page, &out));
+                    }
+                    (have, end) = (end, PAGE.min(end + 0x1000));
+                }
+            }
+        };
+        if self.side.code_written {
+            self.settle();
+        }
+        match done {
+            Err((Fault::Abort(fault, at), write)) => {
+                return Ok(Err(Exception::of_data_fault(fault, write, false, at)));
+            }
+            Err((Fault::Host(message), _)) => return Err(Stop::Host(message)),
+            Ok(()) => {}
+        }
+        match form {
+            Form::Compress { .. } => self.pages_compressed += 1,
+            Form::Expand { .. } => self.pages_expanded += 1,
+        }
+        self.pages_refused += u64::from(matches!(status, wkdm::FULL | wkdm::WRONG));
+        if from != 31 {
+            self.state.set_x(from.into(), status);
+        }
+        Ok(Ok(()))
+    }
+
+    /// The parts of the `count` bytes at `va` that are each in one page of
+    /// the TLB: the offset, the address and the size of each.
+    fn parts(va: u64, count: usize) -> impl Iterator<Item = (usize, u64, usize)> {
+        let mut offset = 0;
+        std::iter::from_fn(move || {
+            let at = va.wrapping_add(offset as u64);
+            let size = (0x1000 - (at & 0xfff) as usize).min(count - offset);
+            let part = (offset, at, size);
+            offset += size;
+            (size != 0).then_some(part)
+        })
+    }
+
+    /// Read `bytes` at `va` at the level of the state, part by part.
+    fn copy_in(&mut self, va: u64, bytes: &mut [u8]) -> Result<(), (Fault, bool)> {
+        let user = self.state.context.el == 0;
+        for (offset, at, size) in Self::parts(va, bytes.len()) {
+            let part = &mut bytes[offset..offset + size];
+            self.side
+                .resolve(&mut self.memory, at, 1, Kind::Read, user)
+                .and_then(|spot| {
+                    self.side
+                        .read_phys(&mut self.memory, spot.first, part)
+                        .map_err(|error| Fault::memory(error, at))
+                })
+                .map_err(|fault| (fault, false))?;
+        }
+        Ok(())
+    }
+
+    /// Write `bytes` at `va` at the level of the state, once every page
+    /// takes them. A page of translated code is one no more.
+    fn copy_out(&mut self, va: u64, bytes: &[u8]) -> Result<(), (Fault, bool)> {
+        let user = self.state.context.el == 0;
+        for (_, at, _) in Self::parts(va, bytes.len()) {
+            self.side
+                .resolve(&mut self.memory, at, 1, Kind::Write, user)
+                .map_err(|fault| (fault, true))?;
+        }
+        for (offset, at, size) in Self::parts(va, bytes.len()) {
+            self.side
+                .fill(&mut self.memory, at, &bytes[offset..offset + size], user)
+                .map_err(|fault| (fault, true))?;
+        }
+        Ok(())
+    }
+
     /// `MSR` of a PSTATE field with an immediate.
     fn pstate(&mut self, field: PstateField, immediate: u8) -> Result<(), Exception> {
         let done = pstate(&mut self.state, field, immediate);
@@ -7863,6 +8006,18 @@ impl<M: Memory> Cpu<M> {
             }
             Trap::Unknown(word) if crate::amx::is(word) && crate::amx::present(&self.state) => {
                 self.amx(word)?
+            }
+            Trap::Unknown(word)
+                if self.state.context.el == 2
+                    && self
+                        .state
+                        .system
+                        .model
+                        .extensions
+                        .contains(sysreg::Extensions::WKDM)
+                    && let Some(form) = crate::wkdm::form(word) =>
+            {
+                self.page_compression(form)?
             }
             Trap::Unknown(word) => {
                 if let Some(hook) = self.hooks.instruction

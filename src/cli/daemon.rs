@@ -6,6 +6,7 @@ use std::process::Stdio;
 
 use anyhow::{Context, Result, bail};
 use tokio::process::{Child, Command};
+use tokio::time::Instant;
 
 use crate::proto::client::{LabClient, SupClient};
 use crate::proto::{LabRequest, ProtoError, SupRequest};
@@ -84,37 +85,66 @@ const SUPERVISOR_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
 
 const EXISTING_WAIT: std::time::Duration = std::time::Duration::from_secs(60);
 
+struct SupervisorWait<F> {
+    notice: Instant,
+    waiting_shown: bool,
+    report: F,
+}
+
+impl<F: FnMut(&str)> SupervisorWait<F> {
+    fn new(report: F) -> Self {
+        Self {
+            notice: Instant::now() + SHUTDOWN_NOTICE,
+            waiting_shown: false,
+            report,
+        }
+    }
+
+    // Keep protocol errors separate so a ping Conflict can signal shutdown.
+    async fn send(
+        &mut self,
+        client: &SupClient,
+        request: SupRequest,
+        deadline: Instant,
+    ) -> Result<Result<serde_json::Value, ProtoError>> {
+        use crate::proto::WireRequest;
+
+        let cmd = request.cmd();
+        let reply = tokio::time::timeout_at(deadline, client.send(request));
+        tokio::pin!(reply);
+        tokio::select! {
+            result = &mut reply => result,
+            _ = tokio::time::sleep_until(self.notice), if !self.waiting_shown => {
+                (self.report)(&format!("waiting for vmlabd to answer {cmd}"));
+                self.waiting_shown = true;
+                reply.await
+            }
+        }
+        .with_context(|| {
+            format!(
+                "vmlabd did not answer {cmd} within {}s — check {}",
+                EXISTING_WAIT.as_secs(),
+                crate::paths::state_dir().join("vmlabd.log").display()
+            )
+        })
+    }
+}
+
 /// During teardown the supervisor keeps serving and rejects ping with
 /// Conflict. Only that reply warrants waiting for a potentially long stop.
 async fn existing_supervisor(sock: &Path) -> Result<Option<SupClient>> {
-    use crate::proto::WireRequest;
-    use tokio::time::{Instant, sleep_until, timeout_at};
+    probe_supervisor(sock, |line| eprintln!("{line}")).await
+}
 
-    let notice = Instant::now() + SHUTDOWN_NOTICE;
-    let mut noticed = false;
+async fn probe_supervisor(sock: &Path, report: impl FnMut(&str)) -> Result<Option<SupClient>> {
+    let mut wait = SupervisorWait::new(report);
+    let mut stopping_shown = false;
     let log = crate::paths::state_dir().join("vmlabd.log");
     'connect: while let Ok(client) = SupClient::connect(sock).await {
         let deadline = Instant::now() + EXISTING_WAIT;
         for request in [SupRequest::Ping {}, SupRequest::Version {}] {
             let ping = matches!(request, SupRequest::Ping {});
-            let cmd = request.cmd();
-            let reply = timeout_at(deadline, client.send(request));
-            tokio::pin!(reply);
-            let answer = tokio::select! {
-                result = &mut reply => result,
-                _ = sleep_until(notice), if !noticed => {
-                    eprintln!("waiting for vmlabd to answer {cmd}");
-                    noticed = true;
-                    reply.await
-                }
-            }
-            .with_context(|| {
-                format!(
-                    "vmlabd did not answer {cmd} within {}s — check {}",
-                    EXISTING_WAIT.as_secs(),
-                    log.display()
-                )
-            })?;
+            let answer = wait.send(&client, request, deadline).await?;
             if !ping {
                 same_build("the running vmlabd", answer.ok())?;
             } else if let Err(e) = answer {
@@ -122,9 +152,9 @@ async fn existing_supervisor(sock: &Path) -> Result<Option<SupClient>> {
                     return Err(remote(e))
                         .with_context(|| format!("vmlabd ping failed — check {}", log.display()));
                 }
-                if !noticed && Instant::now() >= notice {
-                    eprintln!("vmlabd is stopping its labs' machines; waiting for it to exit");
-                    noticed = true;
+                if !stopping_shown && Instant::now() >= wait.notice {
+                    (wait.report)("vmlabd is stopping its labs' machines; waiting for it to exit");
+                    stopping_shown = true;
                 }
                 tokio::time::sleep(std::time::Duration::from_millis(100)).await;
                 continue 'connect;
@@ -291,12 +321,25 @@ fn same_build(what: &str, answer: Option<serde_json::Value>) -> Result<()> {
 /// supervisor persisted (`labs.json`) is read instead, as the next supervisor
 /// would adopt it.
 pub async fn check_registration(name: &str, root: &Path) -> Result<()> {
+    check_registration_at(name, root, &crate::paths::supervisor_socket(), |line| {
+        eprintln!("{line}")
+    })
+    .await
+}
+
+async fn check_registration_at(
+    name: &str,
+    root: &Path,
+    sock: &Path,
+    report: impl FnMut(&str),
+) -> Result<()> {
     use crate::supervisor::registry::{LabEntry, Registry};
-    let labs: Vec<LabEntry> = match SupClient::connect(&crate::paths::supervisor_socket()).await {
+    let labs: Vec<LabEntry> = match SupClient::connect(sock).await {
         Ok(supervisor) => {
-            let labs = supervisor
-                .send(SupRequest::Status {})
-                .await
+            let deadline = Instant::now() + EXISTING_WAIT;
+            let labs = SupervisorWait::new(report)
+                .send(&supervisor, SupRequest::Status {}, deadline)
+                .await?
                 .map_err(remote)?;
             serde_json::from_value(labs)
                 .context("the supervisor reported a registry vmlab cannot read")?
@@ -455,11 +498,54 @@ mod tests {
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
     use tokio::net::UnixListener;
 
+    // Pause only between receiving the request and writing its reply. Sleep
+    // lets the CLI process the notice timer before the fake daemon wakes up.
+    async fn delay_reply() {
+        tokio::time::pause();
+        tokio::time::sleep(std::time::Duration::from_secs(15)).await;
+        tokio::time::resume();
+    }
+
+    #[tokio::test]
+    async fn silent_supervisor_bounds_registration() {
+        let dir = tempfile::tempdir().unwrap();
+        let sock = dir.path().join("vmlabd.sock");
+        let listener = UnixListener::bind(&sock).unwrap();
+        let mut notices = Vec::new();
+        let check = check_registration_at("lab", dir.path(), &sock, |line| {
+            notices.push(line.to_owned())
+        });
+        let silent = async {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut lines = BufReader::new(stream).lines();
+            let line = lines.next_line().await.unwrap().unwrap();
+            let crate::proto::Message::Req { cmd, .. } = serde_json::from_str(&line).unwrap()
+            else {
+                panic!("expected status");
+            };
+            assert_eq!(cmd, "status");
+            tokio::time::pause();
+            tokio::time::sleep(EXISTING_WAIT * 2).await;
+            panic!("silent supervisor blocked registration");
+        };
+        let began = Instant::now();
+        let error = tokio::select! {
+            result = check => result.unwrap_err().to_string(),
+            () = silent => unreachable!(),
+        };
+        assert!(began.elapsed() >= EXISTING_WAIT);
+        assert!(
+            error.contains("did not answer status within 60s"),
+            "{error}"
+        );
+        assert!(error.contains("vmlabd.log"), "{error}");
+        assert_eq!(notices, ["waiting for vmlabd to answer status"]);
+    }
+
     #[tokio::test]
     async fn slow_ping_and_version_still_allow_lab_release() {
         use crate::proto::Message;
         use serde_json::json;
-        use tokio::time::{Duration, advance, pause, resume};
 
         let dir = tempfile::tempdir().unwrap();
         let sock = dir.path().join("vmlabd.sock");
@@ -478,12 +564,8 @@ mod tests {
                     panic!("expected {expected}");
                 };
                 assert_eq!(cmd, expected);
-                // Advance only while the CLI waits for this reply. Real
-                // socket I/O must not race the paused clock's auto-advance.
                 if cmd != "lab.release" {
-                    pause();
-                    advance(Duration::from_secs(15)).await;
-                    resume();
+                    delay_reply().await;
                 }
                 let reply = Message::Resp {
                     id,
@@ -495,14 +577,19 @@ mod tests {
                 write.write_all(line.as_bytes()).await.unwrap();
             }
         };
+        let mut notices = Vec::new();
         let teardown = async {
-            let client = existing_supervisor(&sock).await.unwrap().unwrap();
+            let client = probe_supervisor(&sock, |line| notices.push(line.to_owned()))
+                .await
+                .unwrap()
+                .unwrap();
             client
                 .send(SupRequest::LabRelease { name: "lab".into() })
                 .await
                 .unwrap();
         };
         tokio::join!(daemon, teardown);
+        assert_eq!(notices, ["waiting for vmlabd to answer ping"]);
     }
 
     #[tokio::test]
@@ -556,14 +643,28 @@ mod tests {
 
     #[tokio::test]
     async fn supervisor_conflict_waits_for_exit() {
+        assert!(conflict_notices(false).await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn late_conflict_reports_wait_and_shutdown_once_each() {
+        assert_eq!(
+            conflict_notices(true).await,
+            [
+                "waiting for vmlabd to answer ping",
+                "vmlabd is stopping its labs' machines; waiting for it to exit",
+            ]
+        );
+    }
+
+    async fn conflict_notices(slow: bool) -> Vec<String> {
         let dir = tempfile::tempdir().unwrap();
         let sock = dir.path().join("vmlabd.sock");
         let listener = UnixListener::bind(&sock).unwrap();
         let shutdown = async move {
             use crate::proto::Message;
 
-            // A second ping proves the client waited and reconnected. Keep
-            // real time throughout: a write does not mean the reader ran.
+            // A second ping proves the client waited and reconnected.
             for _ in 0..2 {
                 let (mut stream, _) = listener.accept().await.unwrap();
                 let mut line = String::new();
@@ -575,6 +676,9 @@ mod tests {
                     panic!("expected a ping");
                 };
                 assert_eq!(cmd, "ping");
+                if slow {
+                    delay_reply().await;
+                }
                 let reply = Message::Resp {
                     id,
                     ok: None,
@@ -585,14 +689,16 @@ mod tests {
                 stream.write_all(line.as_bytes()).await.unwrap();
             }
         };
-        let probe = tokio::time::timeout(SUPERVISOR_WAIT, existing_supervisor(&sock));
-        tokio::pin!(probe);
+        let mut notices = Vec::new();
+        let probe = probe_supervisor(&sock, |line| notices.push(line.to_owned()));
+        let mut probe = Box::pin(tokio::time::timeout(EXISTING_WAIT * 2, probe));
         tokio::select! {
             _ = &mut probe => panic!("probe finished before shutdown"),
             () = shutdown => {}
         }
         let result = probe.await.expect("probe did not finish after shutdown");
         assert!(result.unwrap().is_none());
+        notices
     }
 
     /// `up` prints one line for each orphaned guest the supervisor ended
