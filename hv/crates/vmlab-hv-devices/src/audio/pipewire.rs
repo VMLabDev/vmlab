@@ -1,7 +1,8 @@
-//! Native PipeWire streams, owned by one mainloop thread per direction.
+//! Native PipeWire streams, owned by one mainloop thread per direction. The
+//! callback of a stream that follows its source runs on the data loop.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -142,7 +143,14 @@ impl PipeWireHost {
         })
     }
 
-    fn open(&self, format: AudioFormat, capture: bool) -> Result<Endpoint, DeviceError> {
+    /// `reserve` is what a playback stream that follows its source keeps
+    /// queued, in frames, and 0 for every other stream.
+    fn open(
+        &self,
+        format: AudioFormat,
+        capture: bool,
+        reserve: usize,
+    ) -> Result<Endpoint, DeviceError> {
         if !(1..=2).contains(&format.channels) || format.rate == 0 {
             return Err(error("invalid PCM format"));
         }
@@ -150,7 +158,9 @@ impl PipeWireHost {
             ring: SpscRing::with_capacity_bytes(2 * MAX_QUEUE_FRAMES * format.frame_bytes()),
             stride: format.frame_bytes(),
             queue_frames: self.queue_frames.clone(),
-            reserve: AtomicUsize::new(0),
+            reserve,
+            grown: AtomicUsize::new(0),
+            rate_match: AtomicPtr::default(),
             pull_frames: AtomicUsize::new(QUANTUM_FRAMES),
             health: Health::default(),
             stop: AtomicBool::new(false),
@@ -190,11 +200,20 @@ impl HostAudio for PipeWireHost {
     }
 
     fn open_playback(&self, format: AudioFormat) -> Result<Box<dyn PlaybackSink>, DeviceError> {
-        Ok(Box::new(self.open(format, false)?))
+        Ok(Box::new(self.open(format, false, 0)?))
+    }
+
+    fn open_following(
+        &self,
+        format: AudioFormat,
+        reserve: usize,
+    ) -> Result<Box<dyn PlaybackSink>, DeviceError> {
+        let reserve = reserve / format.frame_bytes().max(1);
+        Ok(Box::new(self.open(format, false, reserve)?))
     }
 
     fn open_capture(&self, format: AudioFormat) -> Result<Box<dyn CaptureSource>, DeviceError> {
-        Ok(Box::new(self.open(format, true)?))
+        Ok(Box::new(self.open(format, true, 0)?))
     }
 }
 
@@ -207,8 +226,13 @@ struct Shared {
     stride: usize,
     queue_frames: Arc<AtomicUsize>,
     /// The frames that a stream that follows its source keeps queued after a
-    /// callback ([`PlaybackSink::follow_source`]). 0: the stream does not.
-    reserve: AtomicUsize,
+    /// callback ([`HostAudio::open_following`]). 0: the stream does not.
+    reserve: usize,
+    /// What the reserve has grown by because the source came late.
+    grown: AtomicUsize,
+    /// The area in which a stream tells its resampler the rate, or null while
+    /// PipeWire has given none.
+    rate_match: AtomicPtr<spa::sys::spa_io_rate_match>,
     /// What the last callback asked for.
     pull_frames: AtomicUsize,
     health: Health,
@@ -222,9 +246,30 @@ struct Shared {
 impl Shared {
     /// The fill that the stream aims for, or the most that it wants.
     fn limit_frames(&self) -> usize {
-        match self.reserve.load(Ordering::Relaxed) {
+        match self.reserve {
             0 => self.queue_frames.load(Ordering::Relaxed),
-            reserve => self.pull_frames.load(Ordering::Relaxed) + reserve,
+            reserve => {
+                let grown = self.grown.load(Ordering::Relaxed);
+                self.pull_frames.load(Ordering::Relaxed) + reserve + grown
+            }
+        }
+    }
+
+    /// Have the resampler read this playback stream faster than its nominal
+    /// rate by `speed`. Only the callback of the stream calls this.
+    fn set_speed(&self, speed: f64) {
+        let area = self.rate_match.load(Ordering::Acquire);
+        if area.is_null() {
+            return;
+        }
+        // SAFETY: the area is part of the stream's node. PipeWire takes the
+        // node out of the loop that calls the callback before it frees it.
+        // The two fields are the stream's to write, and the resampler reads
+        // them after the callback, so no reference is made.
+        unsafe {
+            let flags = &raw mut (*area).flags;
+            (&raw mut (*area).rate).write_volatile(resampler_rate(speed));
+            flags.write_volatile(flags.read_volatile() | spa::sys::SPA_IO_RATE_MATCH_FLAG_ACTIVE);
         }
     }
 }
@@ -242,7 +287,6 @@ struct Worker {
     shared: Arc<Shared>,
     playback: Playback,
     follow: Follow,
-    rate_match: RateMatch,
 }
 
 #[derive(Default)]
@@ -301,26 +345,27 @@ fn resampler_rate(speed: f64) -> f64 {
     if rate == 1.0 { 1.0 + 1e-9 } else { rate }
 }
 
-/// The area in which a stream tells its resampler the rate, or null while
-/// PipeWire has given none.
-struct RateMatch(*mut spa::sys::spa_io_rate_match);
+/// How a stream is connected. A stream that follows its source fills its
+/// buffer inside the cycle that plays it (`RT_PROCESS`), on the thread of
+/// PipeWire's data loop. The callback of any other stream runs on the
+/// mainloop thread that owns it, and PipeWire then plays each buffer one
+/// cycle after the callback that filled it (card #3523).
+fn stream_flags(follows: bool) -> pw::stream::StreamFlags {
+    let flags = pw::stream::StreamFlags::AUTOCONNECT | pw::stream::StreamFlags::MAP_BUFFERS;
+    if follows {
+        flags | pw::stream::StreamFlags::RT_PROCESS
+    } else {
+        flags
+    }
+}
 
-impl RateMatch {
-    /// Have the resampler read this playback stream faster than its nominal
-    /// rate by `speed`.
-    fn set(&self, speed: f64) {
-        if self.0.is_null() {
-            return;
-        }
-        // SAFETY: PipeWire gave the area in `io_changed`, takes it back there
-        // with a null pointer, and calls both that and this on the stream's
-        // mainloop thread. The two fields are the node's to write, and the
-        // resampler reads them on another thread, so no reference is made.
-        unsafe {
-            let flags = &raw mut (*self.0).flags;
-            (&raw mut (*self.0).rate).write_volatile(resampler_rate(speed));
-            flags.write_volatile(flags.read_volatile() | spa::sys::SPA_IO_RATE_MATCH_FLAG_ACTIVE);
-        }
+/// Disconnects the stream. After that no callback runs, on any thread, so
+/// this drops before the listeners, whose data the callbacks use.
+struct Connection<'a>(&'a pw::stream::Stream);
+
+impl Drop for Connection<'_> {
+    fn drop(&mut self) {
+        let _ = self.0.disconnect();
     }
 }
 
@@ -333,8 +378,8 @@ struct ProcessBuffer<'a> {
 
 impl<'a> ProcessBuffer<'a> {
     fn dequeue(stream: &'a pw::stream::Stream) -> Option<Self> {
-        // SAFETY: this callback runs on the stream's owning thread. The guard
-        // returns this exclusively dequeued buffer before the callback ends.
+        // SAFETY: the stream's one process callback is the only user of its
+        // buffers. The guard returns this one before the callback ends.
         let raw = std::ptr::NonNull::new(unsafe { stream.dequeue_raw_buffer() })?;
         Some(Self { raw, stream })
     }
@@ -455,11 +500,6 @@ impl PlaybackSink for Endpoint {
     fn queue_limit_bytes(&self) -> Option<usize> {
         Some(self.shared.limit_frames() * self.shared.stride)
     }
-
-    fn follow_source(&mut self, reserve: usize) {
-        let frames = reserve / self.shared.stride;
-        self.shared.reserve.store(frames, Ordering::Relaxed);
-    }
 }
 
 impl CaptureSource for Endpoint {
@@ -512,26 +552,31 @@ fn run(
         shared: shared.clone(),
         playback: Playback::default(),
         follow: Follow::default(),
-        rate_match: RateMatch(std::ptr::null_mut()),
     };
-    let _listener = stream
-        .add_local_listener_with_user_data(worker)
-        .io_changed(|_, worker, id, area, size| {
+    // A listener of its own: this event comes on the mainloop thread, and the
+    // process callback of a stream that follows its source runs on another.
+    let _areas = stream
+        .add_local_listener_with_user_data(shared.clone())
+        .io_changed(|_, shared, id, area, size| {
             if id == spa::sys::SPA_IO_RateMatch {
                 let whole = size as usize >= size_of::<spa::sys::spa_io_rate_match>();
-                worker.rate_match.0 = if whole {
+                let area = if whole {
                     area.cast()
                 } else {
                     std::ptr::null_mut()
                 };
+                shared.rate_match.store(area, Ordering::Release);
             }
         })
+        .register()
+        .map_err(error)?;
+    let _listener = stream
+        .add_local_listener_with_user_data(worker)
         .process(move |stream, worker| {
             let Worker {
                 shared,
                 playback,
                 follow,
-                rate_match,
             } = worker;
             let Some(mut buffer) = ProcessBuffer::dequeue(stream) else {
                 return;
@@ -561,7 +606,7 @@ fn run(
                     };
                     let size = frames * stride;
                     let available = shared.ring.used_bytes();
-                    let reserve = shared.reserve.load(Ordering::Relaxed);
+                    let reserve = shared.reserve;
                     let out = &mut bytes[..size];
                     let n = if reserve == 0 {
                         playback.pull(&shared.ring, out, stride)
@@ -575,7 +620,9 @@ fn run(
                             reserve,
                             format.rate,
                         );
-                        rate_match.set(follow.speed());
+                        shared.set_speed(follow.speed());
+                        let grown = follow.grown(format.rate);
+                        shared.grown.store(grown, Ordering::Relaxed);
                         n
                     };
                     let offset = shared.transferred.fetch_add(n, Ordering::Relaxed);
@@ -660,7 +707,7 @@ fn run(
             .into_inner();
     let mut params =
         [spa::pod::Pod::from_bytes(&bytes).ok_or_else(|| error("invalid format pod"))?];
-    // Without RT_PROCESS, callbacks stay on this owning mainloop thread.
+    let connection = Connection(&stream);
     stream
         .connect(
             if capture {
@@ -669,7 +716,7 @@ fn run(
                 spa::utils::Direction::Output
             },
             None,
-            pw::stream::StreamFlags::AUTOCONNECT | pw::stream::StreamFlags::MAP_BUFFERS,
+            stream_flags(shared.reserve != 0),
             &mut params,
         )
         .map_err(error)?;
@@ -708,7 +755,7 @@ fn run(
             return Err(error("stream startup timed out"));
         }
     }
-    stream.disconnect().map_err(error)?;
+    drop(connection);
     if !capture {
         let queue = shared.limit_frames();
         if let Some(line) = health_report(&shared.health, reported.elapsed().as_secs(), queue) {
@@ -797,6 +844,15 @@ mod tests {
         }
     }
 
+    /// The stream of the HDA stays on its mainloop thread, one cycle behind.
+    #[test]
+    fn only_a_stream_that_follows_its_source_plays_inside_the_cycle() {
+        use pw::stream::StreamFlags;
+        let plain = StreamFlags::AUTOCONNECT | StreamFlags::MAP_BUFFERS;
+        assert_eq!(stream_flags(false), plain);
+        assert_eq!(stream_flags(true), plain | StreamFlags::RT_PROCESS);
+    }
+
     /// A host whose callback asks for more than 256 frames gets two of its
     /// own callbacks as the reserve, not two of ours.
     #[test]
@@ -838,12 +894,14 @@ mod tests {
 
     #[test]
     fn graph_latency_does_not_count_as_queued_pcm() {
-        let mut sink = Endpoint {
+        let endpoint = |reserve| Endpoint {
             shared: Arc::new(Shared {
                 ring: SpscRing::with_capacity_bytes(4096),
                 stride: 4,
                 queue_frames: Arc::new(AtomicUsize::new(QUEUE_FRAMES)),
-                reserve: AtomicUsize::new(0),
+                reserve,
+                grown: AtomicUsize::new(0),
+                rate_match: AtomicPtr::default(),
                 pull_frames: AtomicUsize::new(QUANTUM_FRAMES),
                 health: Health::default(),
                 stop: AtomicBool::new(false),
@@ -855,15 +913,13 @@ mod tests {
             join: None,
             dropped: false,
         };
+        let mut sink = endpoint(0);
         assert_eq!(sink.queued_bytes(), 0);
         assert_eq!(sink.queue_limit_bytes(), Some(QUEUE_FRAMES * 4));
         assert_eq!(PlaybackSink::latency_bytes(&sink), 8192);
         // A stream that follows its source aims for a callback and the
         // reserve instead (card #3489).
-        sink.follow_source(240 * 4);
-        assert_eq!(sink.queue_limit_bytes(), Some((256 + 240) * 4));
-        sink.follow_source(0);
-        assert_eq!(sink.queue_limit_bytes(), Some(QUEUE_FRAMES * 4));
+        assert_eq!(endpoint(240).queue_limit_bytes(), Some((256 + 240) * 4));
         sink.write_period(&[1; 1024]);
         assert_eq!(sink.queued_bytes(), 1024);
         assert_eq!(PlaybackSink::latency_bytes(&sink), 9216);
@@ -890,7 +946,7 @@ mod tests {
             channels: 2,
             rate: 48000,
         };
-        let mut sink = host.open(format, false).unwrap();
+        let mut sink = host.open(format, false, 0).unwrap();
         let mut pcm = [0u8; 1024];
         for (i, frame) in pcm.as_chunks_mut::<4>().0.iter_mut().enumerate() {
             let sample =
@@ -929,7 +985,7 @@ mod tests {
                     channels,
                     rate: 48000,
                 };
-                let mut sink = host.open(format, false).unwrap();
+                let mut sink = host.open(format, false, 0).unwrap();
                 let pcm = vec![0; 256 * format.frame_bytes()];
                 let deadline = Instant::now() + START_TIMEOUT;
                 while sink.shared.transferred.load(Ordering::Relaxed) == 0
@@ -965,21 +1021,24 @@ mod tests {
                 channels: 2,
                 rate: 48000,
             };
-            let mut sink = host.open(format, false).unwrap();
-            let worker = sink.shared.clone();
+            // The callback of the second runs on the data loop.
+            let mut sinks = [0, 240].map(|reserve| host.open(format, false, reserve).unwrap());
+            let alive = |sink: &Endpoint| sink.shared.alive.load(Ordering::Acquire);
             std::fs::write(marker, b"ready").unwrap();
             let deadline = Instant::now() + START_TIMEOUT;
-            while worker.alive.load(Ordering::Acquire) && Instant::now() < deadline {
-                sink.write_period(&[0; 1024]);
+            while sinks.iter().any(alive) && Instant::now() < deadline {
+                for sink in &mut sinks {
+                    sink.write_period(&[0; 1024]);
+                }
                 thread::sleep(LOOP_TIMEOUT);
             }
             assert!(
-                !worker.alive.load(Ordering::Acquire),
+                !sinks.iter().any(alive),
                 "worker survived daemon disconnect"
             );
-            assert_eq!(PlaybackSink::latency_bytes(&sink), 0);
+            assert_eq!(PlaybackSink::latency_bytes(&sinks[1]), 0);
             let start = Instant::now();
-            drop(sink);
+            drop(sinks);
             assert!(
                 start.elapsed() < Duration::from_secs(1),
                 "drop did not join promptly"

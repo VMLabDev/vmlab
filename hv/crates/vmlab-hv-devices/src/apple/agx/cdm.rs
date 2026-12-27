@@ -543,6 +543,27 @@ pub fn next_render_part_of(pixels: u64, budget: u64, most: u64, start: u32) -> u
     held.min(pixels.max(1).saturating_mul(8)).max(1)
 }
 
+/// The pixels of a part of a render of `all` pixels whose part before counted
+/// no step (G2120, card #3522): it says nothing about the pixels that follow,
+/// and a render that stores cannot start again when they cost too much
+/// (GD34). [`MAX_RENDER_STEPS`] holds this many at 2^17 steps for each. A
+/// larger render gets more, so that it stays in 1024 such parts.
+pub fn unmeasured_render_part(all: u64) -> u64 {
+    (all / 1024).max(1 << 15)
+}
+
+/// The next part of a render of `all` pixels, after a part of `pixels` whose
+/// threads reached `chunks` at most: as [`next_render_part_of`] sizes it from
+/// them, and at most [`unmeasured_render_part`] when they are 0.
+pub fn next_render_part_after(all: u64, pixels: u64, budget: u64, chunks: u32, start: u32) -> u64 {
+    let next = next_render_part_of(pixels, budget, thread_most_steps(chunks), start);
+    if chunks == 0 {
+        next.min(unmeasured_render_part(all))
+    } else {
+        next
+    }
+}
+
 fn read_bytes(read: &mut Read, va: u64, len: usize, what: &str) -> Result<Vec<u8>, String> {
     let mut buf = vec![0u8; len];
     read(va, &mut buf).map_err(|e| format!("{what} at {va:#x}: {e}"))?;

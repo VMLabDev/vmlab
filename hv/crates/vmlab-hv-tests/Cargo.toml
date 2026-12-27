@@ -41,5 +41,9 @@ pipewire = ["vmlab-hv-devices/pipewire"]
 name = "audio_clocks"
 required-features = ["pipewire"]
 
+[[test]]
+name = "audio_click"
+required-features = ["pipewire"]
+
 [lints]
 workspace = true
