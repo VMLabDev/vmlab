@@ -91,7 +91,7 @@ impl Tx<'_> {
             .emit(op::LOAD, &u32_type(), &[ptr, MEMORY_ACCESS_ALIGNED, 4])
     }
 
-    fn store_word(&mut self, address: Id, value: Id) {
+    pub(super) fn store_word(&mut self, address: Id, value: Id) {
         let ptr = self.word_ptr(address);
         self.m
             .emit_void(op::STORE, &[ptr, value, MEMORY_ACCESS_VOLATILE_ALIGNED, 4]);

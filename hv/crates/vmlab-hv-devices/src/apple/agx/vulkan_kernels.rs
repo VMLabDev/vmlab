@@ -2076,6 +2076,7 @@ impl<'a> Dispatches<'a> {
             }
             self.log_misses();
             let launches = std::mem::take(&mut self.launches);
+            self.levels_checked(&launches)?;
             let saved = self.steps_checked(&launches, took)?;
             Ok((took, saved))
         }
@@ -2100,6 +2101,31 @@ impl<'a> Dispatches<'a> {
                 );
             }
         }
+    }
+
+    /// G2054 (card #3484): after a submission of `launches`, the refusal of the
+    /// job when a thread wrote a block at another level than 0.
+    unsafe fn levels_checked(&mut self, launches: &[u64]) -> VkResult<()> {
+        let Some(status) = &self.status else {
+            return Ok(());
+        };
+        // SAFETY: the function's contract: the submission that wrote the
+        // host-coherent word has been waited for.
+        let level = unsafe {
+            let at = vmlab_hv_agx::translate::STATUS_LEVEL as usize / 4;
+            let word = status.map.cast::<u32>().add(at);
+            let level = std::ptr::read_volatile(word);
+            std::ptr::write_volatile(word, 0);
+            level
+        };
+        if level == 0 {
+            return Ok(());
+        }
+        let at: Vec<String> = launches.iter().map(|a| format!("{a:#x}")).collect();
+        Err(format!(
+            "a thread of the launch at {} wrote a block into an image at another level than 0 (G2054)",
+            at.join(", ")
+        ))
     }
 
     /// After a submission of `launches` that took `took` (#1882): the

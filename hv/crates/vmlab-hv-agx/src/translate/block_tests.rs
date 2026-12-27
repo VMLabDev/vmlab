@@ -186,28 +186,81 @@ fn an_imgwblk_writes_the_block_stored_64_bytes_on_only_with_its_bit_67_clear() {
     }
 }
 
-/// G2054 (card #3484), mark TR: the level of an `imgwblk` in `r5h`. The blit
-/// with a `mov` before it, of `u0h`, of 0, of 1 and of nothing: a copy of a
-/// uniform half is the launch's to check, a constant 0 is level 0, and any
-/// other level is refused.
+/// G2054 (card #3484), mark TR: the level of an `imgwblk` in `r5h`, which a
+/// `mov` before it copies from `u0h`. A constant 0 is the module's to know. With
+/// 0 in `u0h` the block is written as before, and with another level the thread
+/// sets the word [`STATUS_LEVEL`](crate::translate::STATUS_LEVEL) by which the
+/// renderer refuses the job.
 #[test]
-fn the_level_of_an_imgwblk_is_a_copy_of_a_uniform_half_that_the_launch_checks() {
-    let run = |mov: &str| {
-        let blit = BLIT.replace(
-            "b1848480024a00000a00",
-            &format!("{mov} b184840b024a00000a00"),
-        );
-        let program = from_parts(&hex(&blit), None).unwrap();
-        translate(&program, Stage::Kernel, &bindings(true))
-            .map(|t| t.interface.zero_levels)
-            .map_err(|e| e.to_string())
-    };
-    assert_eq!(run("7e1601098000").unwrap(), vec![1]);
-    assert_eq!(run("7e1600088000").unwrap(), Vec::<u16>::new());
-    for mov in ["7e1601088000", ""] {
-        let e = run(mov).unwrap_err();
-        assert!(e.contains("only level 0"), "{e}");
+fn a_block_write_at_another_level_than_0_sets_the_word_that_refuses_the_job() {
+    const STATUS: u64 = 0x5000;
+    #[derive(Default)]
+    struct Watched {
+        texels: usize,
+        words: Vec<(u64, u32)>,
     }
+    impl DeviceMemory for Watched {
+        fn read(&self, _: u64) -> Option<u32> {
+            None
+        }
+        fn write(&mut self, at: u64, value: u32) -> bool {
+            self.words.push((at, value));
+            true
+        }
+        fn sample(&self, q: &Sample) -> Option<[u32; 4]> {
+            Some(answer(q))
+        }
+        fn write_texel(&mut self, _: u32, _: [u32; 3], _: [u32; 4]) -> bool {
+            self.texels += 1;
+            true
+        }
+    }
+    let grid = Grid {
+        groups: [2, 1, 1],
+        local: [32, 32, 1],
+        limit: None,
+    };
+    let mut push = vec![0u32; (KERNEL_PUSH_BYTES / 4) as usize];
+    for (c, g) in [64u32, 32, 1].into_iter().enumerate() {
+        push[4 + 2 * c] = g;
+    }
+    push[(crate::translate::PUSH_STATUS / 4) as usize] = STATUS as u32;
+    // `mov r5h, u0h`, `mov r5h, 0`, and with neither.
+    for (mov, level, refused) in [
+        ("7e1601098000", 0u32, false),
+        ("7e1601098000", 1, true),
+        ("7e1601098000", 0x100, true),
+        ("7e1600088000", 1, false),
+    ] {
+        let write = format!("{mov} b184840b024a00000a00");
+        let blit = BLIT.replace("b1848480024a00000a00", &write);
+        let program = from_parts(&hex(&blit), None).unwrap();
+        let t = translate(&program, Stage::Kernel, &bindings(true)).unwrap();
+        let mut uniforms = vec![0u32; 10];
+        uniforms[0] = level << 16;
+        uniforms[2] = AT[0];
+        uniforms[3] = AT[1];
+        uniforms[8] = 1.0f32.to_bits();
+        uniforms[9] = 1.0f32.to_bits();
+        let mut device = Watched::default();
+        exec::dispatch(&t.spirv, &grid, &uniforms, &push, &mut device).unwrap();
+        let word = (STATUS + crate::translate::STATUS_LEVEL, 1);
+        assert_eq!(device.words.contains(&word), refused, "{mov}, {level:#x}");
+        assert!(
+            device.words.iter().all(|w| *w == word),
+            "{:?}",
+            device.words
+        );
+        assert_eq!(device.texels, 24 * 22, "{mov}, {level:#x}");
+    }
+    // The constant level 1.
+    let program = from_parts(
+        &hex(&BLIT.replace("b1848480024a00000a00", "b1848481024a00000a00")),
+        None,
+    )
+    .unwrap();
+    let e = translate(&program, Stage::Kernel, &bindings(true)).unwrap_err();
+    assert!(e.to_string().contains("only level 0"), "{e}");
 }
 
 /// GZ28: the copy kernel of Mesa's Vulkan driver writes its block into a

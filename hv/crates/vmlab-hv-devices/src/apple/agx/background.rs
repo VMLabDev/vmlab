@@ -788,8 +788,8 @@ pub fn uniform_halves(
 }
 
 /// The check of [`Interface::zero_levels`](vmlab_hv_agx::translate::Interface)
-/// (#1890): each uniform half that an image load or a block write (G2054)
-/// of the module takes as its level holds 0 in `uniforms`, the buffer [`uniforms`] filled. Any
+/// (#1890): each uniform half that an image load of the module takes as
+/// its level holds 0 in `uniforms`, the buffer [`uniforms`] filled. Any
 /// other level is refused by name: the module reads the image at its one
 /// level.
 pub fn zero_levels(uniforms: &[u8], halves: &[u16]) -> Result<(), String> {
@@ -800,7 +800,7 @@ pub fn zero_levels(uniforms: &[u8], halves: &[u16]) -> Result<(), String> {
             .map_or(0, |b| u16::from_le_bytes([b[0], b[1]]));
         if level != 0 {
             return Err(format!(
-                "a written image loaded or written at level {level}, from u{}{}, not 0",
+                "a load of a written image at level {level}, from u{}{}, not 0",
                 h >> 1,
                 if h & 1 == 0 { 'l' } else { 'h' }
             ));

@@ -94,6 +94,7 @@ pub use flow::MEMORY_STEPS;
 pub use frag::{
     CfBinding, Input, PointCoord, SLOT_POINT_COORD, SLOT_POS, SLOT_PRIMITIVE_ID, TILE_PLACE,
 };
+pub use kernel::STATUS_LEVEL;
 pub use kernel::{
     DRAW_STATUS_BYTES, DRAW_STATUS_CARRY, DRAW_STATUS_COUNT, DRAW_STATUS_LIMIT, DRAW_STATUS_MOST,
     DRAW_STATUS_POINT, DRAW_STATUS_POINT_LIMIT, KERNEL_PUSH_BYTES, PUSH_BUDGET, PUSH_DRAW_BUDGET,
@@ -942,47 +943,6 @@ fn residency_slots(
     Ok(slots)
 }
 
-/// What the translation knows of the register halves at one place of a
-/// program: a value, or that the half is a copy of a uniform half that no
-/// instruction of the program writes (G2054, card #3484).
-#[derive(Default)]
-struct Known {
-    values: HashMap<u16, u16>,
-    copies: HashMap<u16, u16>,
-}
-
-impl Known {
-    fn get(&self, half: &u16) -> Option<&u16> {
-        self.values.get(half)
-    }
-
-    fn insert(&mut self, half: u16, value: u16) {
-        self.copies.remove(&half);
-        self.values.insert(half, value);
-    }
-
-    /// The register half is a copy of the uniform half `uniform`.
-    fn copy(&mut self, half: u16, uniform: u16) {
-        self.values.remove(&half);
-        self.copies.insert(half, uniform);
-    }
-
-    /// The uniform half that the register half is a copy of.
-    fn uniform(&self, half: u16) -> Option<u16> {
-        self.copies.get(&half).copied()
-    }
-
-    fn remove(&mut self, half: &u16) {
-        self.values.remove(half);
-        self.copies.remove(half);
-    }
-
-    fn clear(&mut self) {
-        self.values.clear();
-        self.copies.clear();
-    }
-}
-
 struct Tx<'a> {
     m: Module,
     /// The uniform buffer, and the first word of the residency block of
@@ -1046,7 +1006,7 @@ struct Tx<'a> {
     /// translated: its `stop` ends the part, not a thread.
     part_end: Option<usize>,
     /// Register halves whose value the translation knows.
-    known: Known,
+    known: HashMap<u16, u16>,
     /// The uniform halves an instruction of the program writes.
     written_uniforms: HashSet<u16>,
     /// The execution flag of a program with control flow.
@@ -1212,7 +1172,7 @@ impl<'a> Tx<'a> {
             by_address: false,
             volatile_loads: false,
             part_end: None,
-            known: Known::default(),
+            known: HashMap::new(),
             written_uniforms: HashSet::new(),
             exec: None,
             loops: 0,
@@ -1760,13 +1720,6 @@ impl<'a> Tx<'a> {
                     if let Some(from) = from {
                         for (h, v) in d.halves().zip(from) {
                             self.known.insert(h, v);
-                        }
-                    } else {
-                        // G2054: whose value only the launch can check.
-                        for (h, u) in d.halves().zip(s.halves()) {
-                            if !self.written_uniforms.contains(&u) {
-                                self.known.copy(h, u);
-                            }
                         }
                     }
                 }
