@@ -12913,6 +12913,80 @@ const RECTANGLE: [[f32; 2]; 6] = [
     [-0.8, 0.8],
 ];
 
+/// Card #3574 on a device: both triangles of a rectangle are drawn in every
+/// part of a render, however the parts share submissions: a storing loop, drawn
+/// a primitive at a time, and a loop that writes the tile. Each is one part,
+/// then parts of several sizes, each in a submission of its own and many
+/// together, with a budget that stops a submission before its last part and
+/// without one. The third scene is a rectangle of three corners (G61).
+#[test]
+fn both_triangles_of_a_rectangle_are_drawn_in_every_part() {
+    const RED: [f32; 4] = [1.0, 0.0, 0.0, 1.0];
+    const BLUE: [f32; 4] = [0.0, 0.0, 1.0, 1.0];
+    let stores = || {
+        let code = [LOOP_101.concat(), spill_fs_code()].concat();
+        let draws = [
+            (RECTANGLE.to_vec(), BLUE, None),
+            (RECTANGLE.to_vec(), RED, None),
+        ];
+        spill_scene_of(&draws, &code, &spill_pbe())
+    };
+    let looping = |scene: Scene| {
+        let looped = [LOOP_101.concat(), tri_program("uniform").0].concat();
+        let at = GuestAddress(more_phys(FS_CODE));
+        scene.memory.write_slice(&looped, at).unwrap();
+        scene
+    };
+    let area = [0, 0, WIDTH.into(), HEIGHT.into()];
+    let tile = || looping(triangle_scene_drawn(&RECTANGLE, false, area, true));
+    // One rectangle of three corners, which a geometry shader completes.
+    let corners = || {
+        let [joint, across, _, _, _, down] = RECTANGLE;
+        looping(rectangles_scene(&[joint, across, down], false, 7, 3))
+    };
+    let run = |make: &dyn Fn() -> Scene, pixels: u64, alone: bool, budget: u64| {
+        let scene = make();
+        let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+        open(&mut renderer)?;
+        renderer.pin_render_steps(budget);
+        renderer.set_render_part_pixels(Some(pixels));
+        renderer.set_parts_alone(alone);
+        let notes = run_job(&scene, &mut renderer);
+        assert!(notes.is_empty(), "{pixels} {alone} {budget}: {notes:?}");
+        let bytes = read(&scene, LINEAR, ((MORE - 1) * uat::PAGE) as usize);
+        let parts = renderer.last_render_parts().unwrap();
+        Some((
+            bytes,
+            parts,
+            renderer.last_render_submissions().unwrap().0 + 1,
+        ))
+    };
+    let all = u64::from(WIDTH * HEIGHT);
+    let mut wrong = Vec::new();
+    let scenes: [(&str, &dyn Fn() -> Scene); 3] =
+        [("stores", &stores), ("tile", &tile), ("corners", &corners)];
+    for (what, make) in scenes {
+        let Some((whole, 1, _)) = run(make, all, true, super::cdm::MAX_RENDER_STEPS) else {
+            return;
+        };
+        for pixels in [64, 100, 700, 1700] {
+            for alone in [true, false] {
+                for budget in [super::cdm::MAX_RENDER_STEPS, 8_000_000] {
+                    let (bytes, parts, submissions) = run(make, pixels, alone, budget).unwrap();
+                    let differ = whole.iter().zip(&bytes).filter(|(a, b)| a != b).count();
+                    eprintln!(
+                        "#3574: {what}, {pixels} pixels, alone {alone}, budget {budget}: {parts} parts, {submissions} submissions, {differ} bytes differ"
+                    );
+                    if differ != 0 {
+                        wrong.push((what, pixels, alone, budget, differ));
+                    }
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:?}");
+}
+
 /// A rectangle in one colour, then a draw of its lower left half with the
 /// shaders of [`blend_scene`], which reads the tile and blends its colour over
 /// it. With `stores` the program of the second draw alone also stores by
