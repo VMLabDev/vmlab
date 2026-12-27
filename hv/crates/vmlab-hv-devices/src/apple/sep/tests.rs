@@ -1675,7 +1675,7 @@ fn volume_request(part: usize, operation: u32) -> Vec<u8> {
 }
 
 /// Card #3593: the model says that it does not support the protection whose
-/// state the setup of 27.3.1 asks for. Every other operation, every other
+/// state the setup of 27.3.1 asks for. An operation it does not know, every other
 /// command and a guest with another checksum, a 13.5 one, keep the status of
 /// the command, and nothing is written into the output buffer.
 #[test]
@@ -1698,10 +1698,35 @@ fn the_key_store_does_not_support_the_state_of_the_data_protection() {
         let request = volume_request(part, PROTECTION_STATE);
         assert_eq!(ask(VOLUME, &request), (UNSUPPORTED, 0), "a part of {part}");
     }
-    for operation in [0, 0x11, 0x19, 0x1b, u32::MAX] {
+    for operation in [0, 0x10, 0x12, 0x19, 0x1b, u32::MAX] {
         assert_eq!(ask(VOLUME, &volume_request(35, operation)), (0, 0));
     }
     let request = volume_request(35, PROTECTION_STATE);
+    assert_eq!(ask(0x44, &request), (0, 0));
+    let mut foreign = request.clone();
+    foreign[0x04] ^= 0xff;
+    assert_eq!(ask(VOLUME, &foreign), (0, 0));
+    assert!(memory.lock().unwrap()[0x2000..].iter().all(|b| *b == 0xee));
+    assert!(sep.refused().is_empty());
+}
+
+/// Card #3593, stop G2451: the model keeps no identity of an owner, so it says
+/// that there is none, and writes no output. A 13.5 guest, whose checksum is
+/// another, keeps the status of the command.
+#[test]
+fn the_key_store_has_no_owner() {
+    use key_store::{NOT_THERE, OWNER, VOLUME};
+    let mut sep = Sep::new("apple/sep");
+    let memory = with_memory(&mut sep);
+    boot(&mut sep);
+    set_up_key_store(&mut sep, (INPUT, 4096), (OUTPUT, 4096));
+    memory.lock().unwrap()[0x2000..].fill(0xee);
+    let mut ask = |command, bytes: &[u8]| {
+        memory.lock().unwrap()[..bytes.len()].copy_from_slice(bytes);
+        key_store(&mut sep, command, bytes.len() as u32)
+    };
+    let request = volume_request(35, OWNER);
+    assert_eq!(ask(VOLUME, &request), (NOT_THERE, 0));
     assert_eq!(ask(0x44, &request), (0, 0));
     let mut foreign = request.clone();
     foreign[0x04] ^= 0xff;

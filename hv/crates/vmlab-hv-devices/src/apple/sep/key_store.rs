@@ -155,20 +155,31 @@ pub const PROTECTION_STATE: u32 = 0x1a;
 /// request asks for (TR, card #3593: the driver of the 27.3.1 guest gives its
 /// caller the error "unsupported" for it).
 pub const UNSUPPORTED: u8 = 0xf4;
+/// The operation with which the setup of a fresh 27.3.1 asks if the machine
+/// has an owner (TR, card #3593: the number is the guest's).
+pub const OWNER: u32 = 0x11;
+/// The status with which the key store says that what a request asks for is
+/// not there (`card-3037.md`: a session that is not there).
+pub const NOT_THERE: u8 = 0xfd;
 
 /// The status of `command` where the request's body decides it, or `None`
 /// where the command alone does.
 ///
 /// This model keeps no keys and protects no data, so it does not support
-/// [`PROTECTION_STATE`], and it says so (card #3593). "Done" without an output
-/// is no answer to it (P2 of `card-3037.md`): the setup of 27.3.1 then takes
-/// the state of the machine for damaged. A guest whose head checksum our rule
-/// does not reproduce, a 13.5 one, keeps the status that it got before.
+/// [`PROTECTION_STATE`], and it keeps no identity of an [`OWNER`], so there is
+/// none (card #3593). "Done" without an output is no answer to them (P2 of
+/// `card-3037.md`): the setup of 27.3.1 then takes the state of the machine
+/// for damaged. A guest whose head checksum our rule does not reproduce, a
+/// 13.5 one, keeps the status that it got before.
 pub fn status(command: u8, req: &Request) -> Option<u8> {
-    let asks = command == VOLUME
-        && req.has_known_checksum()
-        && req.word_behind(VOLUME_PART) == Some(PROTECTION_STATE);
-    asks.then_some(UNSUPPORTED)
+    if command != VOLUME || !req.has_known_checksum() {
+        return None;
+    }
+    match req.word_behind(VOLUME_PART)? {
+        PROTECTION_STATE => Some(UNSUPPORTED),
+        OWNER => Some(NOT_THERE),
+        _ => None,
+    }
 }
 
 /// The request of `command` with `size` bytes, from the input buffer.
