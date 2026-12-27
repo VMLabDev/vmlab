@@ -52,6 +52,11 @@ pub const PAGE: usize = 0x4000;
 
 /// The USC control words (`USC Control`) and the size of each.
 pub mod usc {
+    /// A word that gives the program nothing (G1976, card #3444), mark TR: no
+    /// public source names it. 27.3.1 writes four in a row, the room of one
+    /// `Uniform` word, in the list of a kernel that gets every uniform and
+    /// every texture that it reads from the other words.
+    pub const EMPTY: u8 = 0x08;
     pub const SHADER: u8 = 0x0d;
     pub const UNIFORM: u8 = 0x1d;
     pub const PRESHADER: u8 = 0x38;
@@ -67,7 +72,7 @@ pub mod usc {
     /// emit.
     pub fn size(tag: u8) -> Option<usize> {
         Some(match tag {
-            NO_PRESHADER => 2,
+            EMPTY | NO_PRESHADER => 2,
             SHARED | REGISTERS | FRAGMENT_PROPERTIES => 4,
             SHADER => 6,
             UNIFORM | UNIFORM_HIGH | SAMPLER | TEXTURE | PRESHADER => 8,
@@ -213,6 +218,11 @@ pub fn usc_list(bytes: &[u8]) -> Result<UscList, String> {
                 return Ok(out);
             }
             usc::NO_PRESHADER => return Ok(out),
+            usc::EMPTY if value != u64::from(usc::EMPTY) => {
+                return Err(format!(
+                    "an empty USC word {value:#06x} at +{at:#x} with a value (G1976)"
+                ));
+            }
             _ => {}
         }
         at += size;

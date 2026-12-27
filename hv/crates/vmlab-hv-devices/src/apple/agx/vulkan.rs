@@ -1248,16 +1248,25 @@ impl VulkanRenderer {
                     &tile,
                     &mut self.shaders,
                 )?;
-                let bg = background::background(
-                    users,
-                    job.vm_slot,
-                    &fragment,
-                    &targets,
-                    &tile,
-                    &mut self.shaders,
-                )?;
+                // G1978 (card #3444), mark TR: a word of 0, with none of the
+                // flags of a program's address, names no program. The guest
+                // asks for no start of the tile, and here it is what guest
+                // memory has.
+                let bg = if fragment.bg_usc == 0 {
+                    None
+                } else {
+                    Some(background::background(
+                        users,
+                        job.vm_slot,
+                        &fragment,
+                        &targets,
+                        &tile,
+                        &mut self.shaders,
+                    )?)
+                };
                 // G460: the tile of these holds the encoded colour.
-                for t in targets.iter_mut().filter(|t| bg.srgb.contains(&t.index)) {
+                let srgb = bg.as_ref().map_or(&[][..], |bg| &bg.srgb);
+                for t in targets.iter_mut().filter(|t| srgb.contains(&t.index)) {
                     t.format = t
                         .format
                         .with_srgb()
@@ -1270,7 +1279,7 @@ impl VulkanRenderer {
                             )
                         })?;
                 }
-                Some(bg)
+                bg
             }
             _ => None,
         };
@@ -1737,7 +1746,9 @@ fn patch_texture(
         None => plane.is_none(),
         Some(Decoded::PlanesXr10A8) => plane.is_some(),
         Some(Decoded::Rgb10a2Sint | Decoded::Unorm8(_) | Decoded::Xr10Wide) => plane.is_none(),
-        Some(Decoded::Etc(_) | Decoded::Astc(_) | Decoded::Planes420(_)) => false,
+        Some(
+            Decoded::Etc(_) | Decoded::Astc(_) | Decoded::Planes420(_) | Decoded::Planes444(_),
+        ) => false,
     };
     let element = tree.shape.element;
     if !by_pixel

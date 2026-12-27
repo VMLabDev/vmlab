@@ -1284,3 +1284,21 @@ fn a_target_reaches_its_last_pixel_and_no_further() {
         }
     }
 }
+
+/// G1976 (card #3444), mark TR: four empty words in the room of a `Uniform`
+/// word change nothing of a list. One with a value is refused by name.
+#[test]
+fn empty_words_of_a_usc_list_give_nothing() {
+    use super::target::{usc, usc_list};
+    let uniform = 0x15_0000_0000u64 << 24 | 4 << 20 | u64::from(usc::UNIFORM);
+    let shader = [usc::SHADER, 0, 0x40, 0, 0, 0];
+    let list = |between: &[u8]| {
+        let end = [usc::NO_PRESHADER, 0];
+        usc_list(&[&uniform.to_le_bytes()[..], between, &shader, &end].concat())
+    };
+    let plain = list(&[]).unwrap();
+    assert_eq!((plain.uniforms.len(), plain.shader), (1, Some(0x40)));
+    assert_eq!(list(&[usc::EMPTY, 0].repeat(4)).unwrap(), plain);
+    let why = list(&[usc::EMPTY, 1]).unwrap_err();
+    assert!(why.contains("0x0108 at +0x8"), "{why}");
+}
