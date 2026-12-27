@@ -13,7 +13,8 @@ pub struct SilentPipeWire {
     _server: ManagedChild,
 }
 
-fn command(program: &str, directory: &Path) -> Command {
+/// A client program of the server in `directory`.
+pub fn command(program: &str, directory: &Path) -> Command {
     let mut command = Command::new(program);
     command
         .env("XDG_RUNTIME_DIR", directory)
@@ -32,10 +33,17 @@ fn command(program: &str, directory: &Path) -> Command {
 
 impl SilentPipeWire {
     pub fn start(directory: &Path) -> Self {
+        Self::start_with(directory, |_| {})
+    }
+
+    /// As `start`, with a change to the command of the server alone.
+    pub fn start_with(directory: &Path, change: impl FnOnce(&mut Command)) -> Self {
         let config = directory.join("pipewire.conf");
         std::fs::write(&config, include_str!("audio_pipewire.conf")).unwrap();
-        let mut server =
-            ManagedChild::helper(command("pipewire", directory).arg("-c").arg(config)).unwrap();
+        let mut server = command("pipewire", directory);
+        server.arg("-c").arg(config);
+        change(&mut server);
+        let mut server = ManagedChild::helper(&mut server).unwrap();
         let deadline = Instant::now() + Duration::from_secs(10);
         while std::os::unix::net::UnixStream::connect(directory.join("pipewire-0")).is_err() {
             assert!(

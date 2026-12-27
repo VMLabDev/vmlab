@@ -10,8 +10,9 @@
 //! no feedback endpoint. macOS did not follow the feedback (stop G1897). It
 //! queues only 16 ms of feedback packets, and when they run out on a loaded
 //! host it stops the sound and starts it again (card #3430, stop G1943).
-//! The USB frame clock and the clock of the sound server are two clocks,
-//! and nothing here brings them together yet.
+//! The USB frame clock and the clock of the sound server are two clocks: the
+//! sink reads the queue at the rate at which the packets come
+//! ([`PlaybackSink::follow_source`], card #3489).
 //!
 //! Sources, all of USB-IF: "Universal Serial Bus Device Class Definition
 //! for Audio Devices" 2.0 (UAC2 below), its "Audio Data Formats" and
@@ -44,6 +45,11 @@ const OUT: u8 = 0x01;
 const INPUT_TERMINAL: u8 = 1;
 const OUTPUT_TERMINAL: u8 = 3;
 const CLOCK_SOURCE: u8 = 4;
+
+/// What the queue holds when a callback of the sound server has taken its
+/// part: 240 frames, 5 ms. At a load of 9 to 21 on 32 CPUs the latest packet
+/// of 1,374 s came 4.7 ms late (card #3489, SOUND.md 10.4).
+const RESERVE: usize = 240 * FRAME;
 
 /// The longest that the end of a sound is waited for after a stop, and what
 /// the sound server has of it once the queue is empty.
@@ -197,13 +203,6 @@ pub struct UsbAudio {
     skipping: bool,
 }
 
-/// The fill to which a queue with the limit `limit` falls before it gets
-/// packets again, in bytes: the middle between the limit and what a callback
-/// that takes half of it leaves.
-fn fill_target(limit: usize) -> usize {
-    limit * 3 / 4
-}
-
 impl UsbAudio {
     pub fn new(serial: impl Into<String>, host: Arc<dyn HostAudio>) -> Self {
         Self {
@@ -256,7 +255,10 @@ impl UsbAudio {
             };
             let say = self.says(answer.is_err());
             self.output = match answer {
-                Ok(sink) => Output::Open(sink),
+                Ok(mut sink) => {
+                    sink.follow_source(RESERVE);
+                    Output::Open(sink)
+                }
                 Err(e) => {
                     if say {
                         log::warn!("USB sound: the guest plays to nothing: {e}");
@@ -302,21 +304,21 @@ impl UsbAudio {
 
     /// Whether the queue of the sink takes a packet now. The sound server
     /// can stand still, or come seconds after the start of a stream, and
-    /// nothing else takes the delay of a full queue away. So a queue that a packet of `length` bytes would bring past
-    /// twice its limit gets no more until it is at its fill again. That much
-    /// is all that the ring of the PipeWire backend holds at its longest
-    /// limit.
+    /// the control of the rate would need ten seconds to take the delay of a full
+    /// queue away. So a queue that a packet of `length` bytes would bring past
+    /// twice its aim, or that has no room for it, gets no more until it is at
+    /// its aim again.
     fn takes(&mut self, length: usize) -> bool {
         let Output::Open(sink) = &self.output else {
             return false;
         };
-        let Some(limit) = sink.queue_limit_bytes() else {
+        let Some(aim) = sink.queue_limit_bytes() else {
             return true;
         };
         let queued = sink.queued_bytes();
         if self.skipping {
-            self.skipping = queued > fill_target(limit);
-        } else if queued + length > 2 * limit {
+            self.skipping = queued > aim;
+        } else if queued + length > 2 * aim || sink.room_bytes().is_some_and(|n| n < length) {
             log::warn!(
                 "USB sound: the sound server is behind, {queued} bytes wait: packets are left out"
             );
