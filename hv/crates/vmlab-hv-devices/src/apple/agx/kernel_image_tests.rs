@@ -14,7 +14,7 @@ use super::cdm_tests::{Stream, img_program};
 use super::fuzzing::{self, Scene};
 use super::image::{WrittenImage, encode_pbe};
 use super::miptree::{Element, Miptree, Shape, Tiling};
-use super::queue::Renderer;
+use super::queue::{self, Renderer};
 use super::render_tests::{
     CS_USC, OUT_L0, OUT_VA, compute_job, compute_scene, memfd_memory, node, open, put_stream,
 };
@@ -313,6 +313,80 @@ fn time_of_the_first_submission() {
             first / 1000,
             again / 1000
         );
+    }
+}
+
+/// A job whose kernel samples a texture of `side` by `side` pixels and stores
+/// into an image of that size behind it.
+fn sampling(side: u32) -> (Job, queue::Job) {
+    use super::cdm_tests::{blit_job, blit_main_of, blit_shape};
+    let image = WrittenImage {
+        dimension: Dimension::D2,
+        channels: 0x28,
+        kind: 0,
+        swizzle: [0, 1, 2, 3],
+        srgb: false,
+        level: 0,
+        address: IMAGE_VA,
+        shape: blit_shape(side, 1),
+    };
+    let memory = Job::of(image);
+    let behind = memory.tree.size.next_multiple_of(uat::PAGE);
+    assert!(2 * behind <= IMAGE_PAGES * uat::PAGE);
+    let main = blit_main_of("2d_array", 0);
+    let images = [IMAGE_VA, IMAGE_VA + behind];
+    let view = (Dimension::D2Array, 1);
+    let local = [32, 32, 1];
+    let job = blit_job(&memory.scene, &main, 0x2f, local, images, side, view, true);
+    (memory, job)
+}
+
+/// The parts of `job`'s time.
+fn parts_of(memory: &mut Job, job: &queue::Job, renderer: &mut VulkanRenderer) -> KernelParts {
+    memory.users.begin_job(fuzzing::VM_SLOT).unwrap();
+    renderer.run(job, &mut memory.users).unwrap();
+    renderer.kernel_parts()
+}
+
+/// Card #3581: the log of a job says what its textures were and where their
+/// time went.
+#[test]
+fn a_job_tells_what_the_textures_of_its_kernel_took() {
+    let (mut memory, job) = sampling(320);
+    let Some(mut renderer) = memory.renderer() else {
+        return;
+    };
+    let parts = parts_of(&mut memory, &job, &mut renderer);
+    assert_eq!((parts.sampled, parts.sampled_bytes), (1, memory.tree.size));
+    let of = parts.sampled_read + parts.sampled_convert + parts.sampled_make;
+    assert!(!of.is_zero() && of <= parts.textures, "{parts}");
+    let line = parts.to_string();
+    let texture = format!("(1 of {} KiB: read", memory.tree.size >> 10);
+    assert!(line.contains(&texture), "{line}");
+}
+
+/// The textures of G2273 (card #3581): the same job again and again, with a
+/// texture of 8 MiB. In one boot the textures of a job took 5.45 s.
+#[test]
+#[ignore = "a measurement, not a check"]
+fn time_of_the_textures_of_a_kernel() {
+    let (mut memory, job) = sampling(1472);
+    let Some(mut renderer) = memory.renderer() else {
+        return;
+    };
+    let started = std::time::Instant::now();
+    let mut all: Vec<KernelParts> = Vec::new();
+    while started.elapsed() < std::time::Duration::from_secs(40) {
+        all.push(parts_of(&mut memory, &job, &mut renderer));
+    }
+    all.sort_by_key(|parts| parts.textures);
+    eprintln!("{} jobs", all.len());
+    for (what, parts) in [
+        ("the fastest", &all[0]),
+        ("the median", &all[all.len() / 2]),
+        ("the slowest", &all[all.len() - 1]),
+    ] {
+        eprintln!("{what}: {parts}");
     }
 }
 

@@ -22,6 +22,7 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 
 use super::queue::{Job, RenderError, Renderer};
+use super::spent::Spent;
 use super::uat::UserVm;
 
 /// The name of the thread, which the line of a long job gives.
@@ -41,6 +42,8 @@ pub struct Hardware {
 pub struct Landed {
     pub hardware: Hardware,
     pub result: Result<(), RenderError>,
+    /// What the thread spent on the job.
+    pub spent: Spent,
 }
 
 /// The thread. It ends when this is dropped, after the job in the air.
@@ -62,8 +65,15 @@ impl RenderThread {
             .spawn(move || {
                 let mut next = taken.recv().ok();
                 while let Some((job, mut hardware)) = next {
+                    let from = Spent::now();
                     let result = hardware.renderer.run(&job, &mut hardware.users);
-                    if done.send(Landed { hardware, result }).is_err() {
+                    let spent = from.since();
+                    let landed = Landed {
+                        hardware,
+                        result,
+                        spent,
+                    };
+                    if done.send(landed).is_err() {
                         return;
                     }
                     next = loop {
