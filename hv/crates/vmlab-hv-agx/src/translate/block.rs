@@ -19,7 +19,7 @@
 //! bytes of the tile format, rounds where the image's format rounds, once.
 
 use super::{Class, Imageblock, Tx, format_class, vec4};
-use crate::isa::{Instr, Kind, Operand, enum_name};
+use crate::isa::{Instr, Kind, Op, Operand, enum_name};
 use crate::spirv::{Id, Type, num, op, u32_type};
 
 const SC_WORKGROUP: u32 = 4;
@@ -166,6 +166,14 @@ impl Tx<'_> {
         let offset = ins.immediate("offset").unwrap_or(0) as u32;
         let class = self.block_class(ins.modifier("format").unwrap_or(0), size);
         let var = self.block(offset, class)?;
+        if ins.op == Op::StTile {
+            let format = ins.modifier("format").unwrap_or(0);
+            let first = *self.ks.block_formats.entry(offset).or_insert(format);
+            if first != format {
+                // No format: a block of two is of neither.
+                self.ks.block_formats.insert(offset, u32::MAX);
+            }
+        }
         let u = u32_type();
         let b = Type::Bool;
         let x = self.read(&coord, 0, false).ok_or("coordinate")?;
@@ -263,6 +271,30 @@ impl Tx<'_> {
         self.write_block(ins, &block, slot)
     }
 
+    /// The floats whose bits are the words of `texel`, a texel of a block of
+    /// integer class `class`: 32-bit ones, or `half` floats in the low 16 bits
+    /// (G2392).
+    fn raw_floats(&mut self, texel: Id, class: Class, half: bool) -> Id {
+        let comps = [0, 1, 2, 3].map(|c| {
+            let v = self.m.emit(
+                op::COMPOSITE_EXTRACT,
+                &super::class_type(class),
+                &[texel, c],
+            );
+            let bits = match class {
+                Class::Uint => v,
+                _ => self.m.emit(op::BITCAST, &u32_type(), &[v]),
+            };
+            if half {
+                self.unhalf(bits)
+            } else {
+                self.m.emit(op::BITCAST, &Type::Float, &[bits])
+            }
+        });
+        self.m
+            .emit(op::COMPOSITE_CONSTRUCT, &vec4(Class::Float), &comps)
+    }
+
     /// The write of [`Tx::imgwblk_block`] into the image of one level, of
     /// slot `slot`.
     fn write_block(&mut self, ins: &Instr, block: &Imageblock, slot: u32) -> Result<(), String> {
@@ -339,7 +371,18 @@ impl Tx<'_> {
                 self.image_class(slot)?
             }
         };
-        if (class == Class::Float) != (tile_class == Class::Float) {
+        // G2392 (card #3580), mark TR: a kernel of 27.3.1 writes images of
+        // floats and of integers, so its block holds the raw words
+        // ([`Tx::block_class`]). They are the floats of a float image, as in a
+        // kernel with only such images (G622, G2065).
+        let raw = match enum_name(crate::isa::FORMAT, format) {
+            _ if class != Class::Float || tile_class == Class::Float => None,
+            Some(raw @ ("i16" | "i32")) if self.ks.block_formats.get(&offset) == Some(&format) => {
+                Some(raw)
+            }
+            _ => None,
+        };
+        if (class == Class::Float) != (tile_class == Class::Float || raw.is_some()) {
             return Err(format!(
                 "a block of {tile_class:?} texels into an image of {class:?} ones"
             ));
@@ -407,7 +450,12 @@ impl Tx<'_> {
             &Type::Pointer(SC_WORKGROUP, Box::new(t.clone())),
             &[var, i],
         );
-        let texel = self.m.emit(op::LOAD, &t, &[ptr]);
+        let mut texel = self.m.emit(op::LOAD, &t, &[ptr]);
+        let mut tile_class = tile_class;
+        if let Some(raw) = raw {
+            texel = self.raw_floats(texel, tile_class, raw == "i16");
+            tile_class = Class::Float;
+        }
         match &target {
             Target::Storage(image_var, image_type) => {
                 let texel = if class == tile_class {

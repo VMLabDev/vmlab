@@ -2782,6 +2782,48 @@ pub fn pixel_samplers(samplers: &[(u32, texture::Sampler)]) -> Vec<u32> {
     pixel.map(|(ss, _)| *ss).collect()
 }
 
+/// The samplers of `samplers` that have the bicubic filter, and the textures of
+/// `found` that the module can sample through one (G2398, card #3580), for
+/// [`Bindings::cubic`]. A sampler with one filter bicubic, a mip filter,
+/// coordinates in texels or a mirrored wrap was not seen, and nothing says
+/// what it gives (a public measurement found one constant texel with a
+/// mirrored one), so it is not here and is refused by name.
+pub fn cubic(samplers: &[(u32, texture::Sampler)], found: &SlotDescriptors) -> translate::Cubic {
+    use texture::{Filter, MipFilter, Wrap};
+    use translate::cubic::Range;
+    let plain = |w: &Wrap| matches!(w, Wrap::ClampToEdge | Wrap::ClampToBorder | Wrap::Repeat);
+    let samplers: Vec<_> = samplers
+        .iter()
+        .filter(|(_, s)| {
+            (s.magnify, s.minify, s.mip) == (Filter::Bicubic, Filter::Bicubic, MipFilter::None)
+                && !s.pixel_coordinates
+                && s.wrap[..2].iter().all(plain)
+        })
+        .map(|(ss, _)| *ss)
+        .collect();
+    if samplers.is_empty() {
+        return translate::Cubic::default();
+    }
+    let range = |bytes: &[u8]| {
+        let t = texture::decode_texture(bytes).ok()?;
+        let chans = sampling::host_format(&t).ok()?.chans;
+        match chans[0] {
+            _ if t.dimension != texture::Dimension::D2 || t.shape.samples != 1 => None,
+            sampling::Chan::Unorm(_) => Some(Range::Unorm),
+            sampling::Chan::Snorm(_) => Some(Range::Snorm),
+            sampling::Chan::Float(bits) if bits <= 16 => Some(Range::Any),
+            // The public measurement has 32-bit floats filtered linearly.
+            _ => None,
+        }
+    };
+    let textures = found.textures.iter();
+    let mut textures: Vec<_> = textures
+        .filter_map(|(ts, bytes)| Some((*ts, range(bytes)?)))
+        .collect();
+    textures.sort_unstable_by_key(|(ts, _)| *ts);
+    translate::Cubic { samplers, textures }
+}
+
 /// The samples of `program` whose texel the module chooses as the M1 does
 /// (G1182, card #3196), for [`Bindings::nearest`]: through those of its
 /// `samplers` whose two filters are nearest, of the views of one level that it
@@ -2792,6 +2834,16 @@ pub fn nearest(
     program: &Prepared,
 ) -> translate::Nearest {
     use texture::{Filter, Wrap};
+    // The host's sampler of texel coordinates has the filter of `magnify`.
+    let pixel: Vec<_> = samplers
+        .iter()
+        .filter(|(_, s)| s.pixel_coordinates && s.magnify == Filter::Nearest)
+        .map(|(ss, _)| *ss)
+        .collect();
+    let none = translate::Nearest {
+        pixel: pixel.clone(),
+        ..translate::Nearest::default()
+    };
     let samplers: Vec<_> = samplers
         .iter()
         .filter(|(_, s)| {
@@ -2808,7 +2860,7 @@ pub fn nearest(
         })
         .collect();
     if samplers.is_empty() {
-        return translate::Nearest::default();
+        return none;
     }
     let used = program.texture_slots();
     let any = program.texture_in_register();
@@ -2824,9 +2876,13 @@ pub fn nearest(
         .collect();
     textures.sort_unstable();
     if textures.is_empty() {
-        return translate::Nearest::default();
+        return none;
     }
-    translate::Nearest { samplers, textures }
+    translate::Nearest {
+        samplers,
+        textures,
+        pixel,
+    }
 }
 
 /// The samplers of a background program of interface `i` (G41, card
@@ -3014,6 +3070,27 @@ pub fn derivative_kill_unread(program: &mut vmlab_hv_agx::program::Program) -> u
         .flatten()
         .filter(|i| matches!(i.op, Op::Dfdx | Op::Dfdy))
     {
+        for (name, value) in ins.mods.iter_mut() {
+            if *name == "kill" && *value != 0 {
+                *value = 0;
+                n += 1;
+            }
+        }
+    }
+    n
+}
+
+/// G2397 (card #3580, decided under question 29 = G370), mark TR: `ldimm32`
+/// with its `kill` flag (bit 62) in a draw's fragment shader is taken without
+/// it, as [`derivative_kill_unread`] takes that of the derivatives, and for the
+/// same reason: a helper invocation writes no pixel. Seen in the fragment
+/// shaders of 27.3.1 after the language window. A kernel with it is refused by
+/// name. The flag is cleared in both parts, and the count returned.
+pub fn ldimm32_kill_unread(program: &mut vmlab_hv_agx::program::Program) -> usize {
+    use vmlab_hv_agx::isa::Op;
+    let mut n = 0;
+    let parts = program.preamble.iter_mut().chain([&mut program.main]);
+    for ins in parts.flatten().filter(|i| i.op == Op::Ldimm32) {
         for (name, value) in ins.mods.iter_mut() {
             if *name == "kill" && *value != 0 {
                 *value = 0;
@@ -3285,6 +3362,7 @@ fn build(
     let samplers = program_samplers(users, slot, &words, &found, extended, &program);
     bindings.pixel_samplers = pixel_samplers(&samplers);
     bindings.nearest = nearest(&samplers, &found, &program);
+    bindings.cubic = cubic(&samplers, &found);
     // #1889: a draw's shader counts the steps of its loops.
     bindings.count_steps = true;
     // G2271: the programs that call through a register are long, and the guest
@@ -3963,9 +4041,10 @@ pub fn sampled(
     };
     // G2064 (card #3484): with textures of several classes, a sampler's fixed
     // border is of the class of those that are sampled through it.
-    let class_of = |ss: u32| {
+    let class_of = |ss: u32, of: Option<&translate::Sampler>| {
         class.or_else(|| {
-            let of_slot = i.samplers.iter().find(|s| s.slot == ss);
+            // Each of the two samplers of a slot has its own (G2274).
+            let of_slot = of.or_else(|| i.samplers.iter().find(|s| s.slot == ss));
             of_slot.and_then(|s| s.class)
         })
     };
@@ -4002,12 +4081,16 @@ pub fn sampled(
                 None
             };
             let uses_border = sampler.wrap.contains(&texture::Wrap::ClampToBorder);
-            let class = match class_of(ss) {
+            let class = match class_of(ss, of) {
                 Some(c) => c,
                 None if !uses_border => vmlab_hv_agx::translate::Class::Float,
                 None => {
                     return Err("a border of a sampler for textures of more than one class".into());
                 }
+            };
+            let sampler = match of {
+                Some(s) if s.cubic => sampling::of_texels(sampler),
+                _ => sampler,
             };
             sampling::host_sampler(&sampler, border, class, pair)
         }
@@ -4050,6 +4133,18 @@ pub fn sampled(
         samplers,
         heap,
     })
+}
+
+/// Whether the `count` samplers that a module of the `what` stage binds by
+/// state slot, of which one slot can take two (G2274), are within the `limit`
+/// of the host for one stage.
+pub fn check_sampler_count(what: &str, count: usize, limit: u32) -> Result<(), String> {
+    if count > limit as usize {
+        return Err(format!(
+            "the {what} module binds {count} samplers, past the host's {limit} of a stage"
+        ));
+    }
+    Ok(())
 }
 
 /// A program at the debug level, in chunks of 24 lines that the log keeps

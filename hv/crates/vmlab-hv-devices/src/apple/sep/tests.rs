@@ -1659,6 +1659,107 @@ fn the_key_store_writes_the_negotiate_and_set_env_answers_and_no_other() {
     assert!(sep.refused().is_empty());
 }
 
+/// A made-up request of 0x47 in the form of the 27.3.1 guest (card #3593): a
+/// part of `part` bytes at +0x60, the operation behind it, and 20 bytes.
+fn volume_request(part: usize, operation: u32) -> Vec<u8> {
+    use sha2::{Digest, Sha256};
+    let mut bytes = vec![0u8; key_store::VOLUME_PART];
+    bytes.extend((part as u32).to_le_bytes());
+    bytes.extend(vec![0x5a; part]);
+    bytes.resize(bytes.len().next_multiple_of(4), 0);
+    bytes.extend(operation.to_le_bytes());
+    bytes.extend([0; 20]);
+    let checksum = Sha256::digest(&bytes[0x14..]);
+    bytes[0x04..0x14].copy_from_slice(&checksum[..16]);
+    bytes
+}
+
+/// Card #3593: the model says that it does not support the protection whose
+/// state the setup of 27.3.1 asks for. An operation it does not know, every other
+/// command and a guest with another checksum, a 13.5 one, keep the status of
+/// the command, and nothing is written into the output buffer.
+#[test]
+fn the_key_store_does_not_support_the_state_of_the_data_protection() {
+    use key_store::{PROTECTION_STATE, UNSUPPORTED, VOLUME};
+    let mut sep = Sep::new("apple/sep");
+    let memory = with_memory(&mut sep);
+    boot(&mut sep);
+    set_up_key_store(&mut sep, (INPUT, 4096), (OUTPUT, 4096));
+    memory.lock().unwrap()[0x2000..].fill(0xee);
+    let mut ask = |command, bytes: &[u8]| {
+        memory.lock().unwrap()[..bytes.len()].copy_from_slice(bytes);
+        key_store(&mut sep, command, bytes.len() as u32)
+    };
+    // The guest's request has a part of 35 bytes, which is 160 bytes in all.
+    assert_eq!(volume_request(35, PROTECTION_STATE).len(), 160);
+    // The operation is behind the padded part. A part of 24 bytes is that of
+    // the 148 bytes of `card-3037.md`.
+    for part in [24, 33, 35, 36] {
+        let request = volume_request(part, PROTECTION_STATE);
+        assert_eq!(ask(VOLUME, &request), (UNSUPPORTED, 0), "a part of {part}");
+    }
+    for operation in [0, 0x10, 0x12, 0x19, 0x1b, u32::MAX] {
+        assert_eq!(ask(VOLUME, &volume_request(35, operation)), (0, 0));
+    }
+    let request = volume_request(35, PROTECTION_STATE);
+    assert_eq!(ask(0x44, &request), (0, 0));
+    let mut foreign = request.clone();
+    foreign[0x04] ^= 0xff;
+    assert_eq!(ask(VOLUME, &foreign), (0, 0));
+    assert!(memory.lock().unwrap()[0x2000..].iter().all(|b| *b == 0xee));
+    assert!(sep.refused().is_empty());
+}
+
+/// Card #3593, stop G2451: the model keeps no identity of an owner, so it says
+/// that there is none, and writes no output. A 13.5 guest, whose checksum is
+/// another, keeps the status of the command.
+#[test]
+fn the_key_store_has_no_owner() {
+    use key_store::{NOT_THERE, OWNER, VOLUME};
+    let mut sep = Sep::new("apple/sep");
+    let memory = with_memory(&mut sep);
+    boot(&mut sep);
+    set_up_key_store(&mut sep, (INPUT, 4096), (OUTPUT, 4096));
+    memory.lock().unwrap()[0x2000..].fill(0xee);
+    let mut ask = |command, bytes: &[u8]| {
+        memory.lock().unwrap()[..bytes.len()].copy_from_slice(bytes);
+        key_store(&mut sep, command, bytes.len() as u32)
+    };
+    let request = volume_request(35, OWNER);
+    assert_eq!(ask(VOLUME, &request), (NOT_THERE, 0));
+    assert_eq!(ask(0x44, &request), (0, 0));
+    let mut foreign = request.clone();
+    foreign[0x04] ^= 0xff;
+    assert_eq!(ask(VOLUME, &foreign), (0, 0));
+    assert!(memory.lock().unwrap()[0x2000..].iter().all(|b| *b == 0xee));
+    assert!(sep.refused().is_empty());
+}
+
+/// Card #3593: a part that ends at the end of the request, or past it, has no
+/// operation behind it, and the request keeps the status of its command.
+#[test]
+fn a_volume_request_without_an_operation_keeps_its_status() {
+    use sha2::{Digest, Sha256};
+    let whole = volume_request(35, key_store::PROTECTION_STATE);
+    for (len, size) in [
+        (160, 60u32),
+        (160, 61),
+        (160, u32::MAX),
+        (0x60, 0),
+        (0x64, 0),
+    ] {
+        let mut bytes = whole[..len].to_vec();
+        if let Some(word) = bytes.get_mut(0x60..0x64) {
+            word.copy_from_slice(&size.to_le_bytes());
+        }
+        let checksum = Sha256::digest(&bytes[0x14..]);
+        bytes[0x04..0x14].copy_from_slice(&checksum[..16]);
+        // 0x44 has no part of its own that the reader checks first.
+        let request = key_store::Request::parse(0x44, bytes).expect("a request");
+        assert_eq!(key_store::status(key_store::VOLUME, &request), None);
+    }
+}
+
 /// Card #3260, stop G1513: each request for random bits gets the ack with
 /// its tag and a word of its own. The tag is that of a trace of our model.
 #[test]

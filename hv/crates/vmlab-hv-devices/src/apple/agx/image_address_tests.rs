@@ -500,8 +500,24 @@ fn a_store_by_address_rounds_toward_zero_when_the_write_says_so() {
     assert_eq!(half.encode(values)[..2], [0xbbff_3bff, 0x7c00_7bff]);
 }
 
-/// G101: a store that rounds toward zero into a packed float or an integer
-/// is refused by name.
+/// G2391 (card #3580): a store of integers is the same when it rounds toward
+/// zero, against the GLSL's.
+#[test]
+fn a_store_of_integers_by_address_has_nothing_to_round() {
+    let mut table = Vec::new();
+    for (name, f) in [
+        ("store_2d_rgba32ui", &INT_FORMATS[0]),
+        ("store_2d_rgba32i", &INT_FORMATS[1]),
+        ("store_2d_rgba32ui", &INT_FORMATS[2]),
+        ("store_2d_rgba32ui", &fmt("rgba32ui", 0x38, 2, false, 16)),
+        ("store_2d_rgba32i", &fmt("rgba32i", 0x38, 3, false, 16)),
+    ] {
+        assert!(run_edited(name, f, true, false, &mut table) > 0);
+    }
+}
+
+/// G101: a store that rounds toward zero into a packed float is refused by
+/// name.
 #[test]
 fn a_store_that_rounds_toward_zero_into_another_format_is_refused_by_name() {
     let p = corpus("img.jsonl")
@@ -511,7 +527,7 @@ fn a_store_that_rounds_toward_zero_into_another_format_is_refused_by_name() {
     let mut program = program_of(&p);
     round_toward_zero(&mut program);
     let (_, shape, level) = layouts(4).remove(0);
-    for (channels, kind) in [(0x25, 4), (0x23, 2)] {
+    for (channels, kind) in [(0x25, 4), (0x27, 4)] {
         let image = WrittenImage {
             dimension: Dimension::D2,
             channels,

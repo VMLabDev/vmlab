@@ -200,6 +200,9 @@ pub(super) struct KernelState {
     /// The work group array of each block of an imageblock, by tile
     /// offset, and the class of its texels (GZ18c, `block.rs`).
     pub(super) blocks: std::collections::BTreeMap<u32, (Id, super::Class)>,
+    /// The format of the `st_tile`s of each block, or `u32::MAX` for a
+    /// block of two formats (G2392).
+    pub(super) block_formats: std::collections::BTreeMap<u32, u32>,
     /// G71: the samples a thread can reach after it wrote an image
     /// ([`super::flow::late_samples`]).
     pub(super) late_samples: std::collections::HashSet<(bool, usize)>,

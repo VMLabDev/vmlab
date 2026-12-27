@@ -19,9 +19,6 @@ pub struct Jobs {
     /// stamps, on a queue of any pipe: its type and its fields.
     pub signal: Option<(u32, Command)>,
     pub ops: &'static [Op],
-    /// Whether the model knows how the firmware tells the driver of a job that
-    /// failed: the halt flags, the pending stamps and the events beside `Flag`.
-    pub errors: bool,
 }
 
 /// A message of a pipe channel.
@@ -188,7 +185,6 @@ pub const JOBS_13_5: Jobs = Jobs {
             },
         ),
     ],
-    errors: true,
 };
 
 /// G13 at 27.3.1 (G1867). No public source: each value is mark TR, read from
@@ -201,8 +197,7 @@ pub const JOBS_13_5: Jobs = Jobs {
 /// in front of `meta` as at 13.5.
 ///
 /// Not known, and left out: the place of the attachment list of a render and of
-/// its sampler heap (they were empty), and what the firmware says of a job that
-/// failed.
+/// its sampler heap (they were empty).
 pub const JOBS_27_3: Jobs = Jobs {
     message: Message {
         size: 0x18,
@@ -317,5 +312,4 @@ pub const JOBS_27_3: Jobs = Jobs {
             },
         ),
     ],
-    errors: false,
 };
