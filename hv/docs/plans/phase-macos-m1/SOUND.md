@@ -284,7 +284,7 @@ speaker nodes back as a probe. If macOS lists the headphones only with them, the
 ## 10. The USB sound device (cards #3409, #3430 and #3489)
 
 `UsbAudio` (`hv/crates/vmlab-hv-devices/src/usb/audio.rs`) is a USB sound device with one output. It sits on the xHCI of the machine, and the driver of macOS serves it. Since card #3429
-`audio = true` on a `macos-m1` VM attaches it, on port 4 of the hub of the keyboard and the tablet. How it was found is in [reports/card-3409.md](reports/card-3409.md) and [reports/card-3430.md](reports/card-3430.md), and the switch is in [reports/card-3429.md](reports/card-3429.md).
+`audio = true` on a `macos-m1` VM attaches it, on port 4 of the hub of the keyboard and the tablet. How the two clocks go together is in [reports/card-3489.md](reports/card-3489.md). How the device was found is in [reports/card-3409.md](reports/card-3409.md) and [reports/card-3430.md](reports/card-3430.md), and the switch is in [reports/card-3429.md](reports/card-3429.md).
 
 ### 10.1 What the device is, and why
 
@@ -314,6 +314,7 @@ There is no resampler of ours and no further copy. The device asks for it with `
 | Aim | One callback and 240 frames (5 ms): 496 frames before a callback of 256, 240 after it | Of 1,374 s of packets of card #3430 at a load of 9 to 21, the latest came 4.7 ms late and 2 came over 3.3 ms late. At loads up to 42 and above, 47 of 1,532 s came over 5 ms late, some over 50 ms, and no small queue holds them |
 | Largest change of the rate | 2,000 millionths (3.5 cents) | Sound cards differ by some hundred |
 | Speed of the control | Critically damped, 0.2 radians a second, behind a filter of 0.5 s | At 100 millionths the fill moves by about 10 frames, at 1,000 by about 90. It settles in 4 s and in 9 to 22 s |
+| Queue, measured with macOS | 391 frames (median), 8.1 ms. It was 640 | The sum of section 10.4 is 31.1 ms with it, computed |
 | Start | The first callback with more than the reserve begins in its middle | The fill is right from the first frame on |
 | Empty queue | The reserve is filled again before the next frame | One gap and not many small ones |
 | Sink that stands still | At twice the aim packets are left out until the queue is at its aim | The control would need ten seconds for that |
@@ -368,9 +369,11 @@ time. At a load of 42 some came 8.6 ms late. **45 ms with Doom leaves 15 ms more
 - **The restarts of the stream** came from the feedback endpoint (G1943). macOS queues 16 ms of feedback packets at any interval, and when they run out its driver starts the stream again. The endpoint is gone. 3 restarts in 1,360 s of tones are left, at a load of up to 42.
 - **The counts of breaks of card #3409 are too low** (G1920): they leave out silent blocks. Counted with them, a tone that is not whole lost 39 to 1,540 of its 2,000 blocks in start 6, most of them silence. See [reports/card-3429.md](reports/card-3429.md).
 - **A tone hung once,** in start 6 of #3409. It did not come back in 122 tones and about 980 short plays of card #3430, and a test with random starts and stops finds no lost completion. The cause is open.
-- **The two clocks.** macOS did not follow the feedback when the device had it: each packet had 48 frames while the device asked for 1,000 millionths more. In these tests both clocks were the clock of the host. With a real sound card they differ, and a queue of 640 frames is then empty or full after some minutes.
-- **The fill that the device aims for** is 3/4 of the limit of the sink, and the limit was 2,048 frames in these runs. The queue never reached it, because macOS sends 48 frames in each packet. Card U4 has to choose the fill from the numbers and not from the limit.
-- Not tested: 27.3.1, Doom, a real sound card, a pause, sleep, and an online snapshot, which `vmlab` refuses for this machine. Save and restore of a running stream have unit tests. An offline snapshot is tested with macOS.
+- **macOS can fall into a state with one hole of 1 to 4 packets in each 64 ms** (G2100, the G1944 of card #3430), and stays in it for the rest of the sound. Most likely it queues the next batch of 64 packets only when the last one has ended, so that the ring is dry for 2 to 3 ms each time **[G]**.
+  Card #3489 saw it begin at one spike of load and last for 250 s. The next sound was free of it. 3 % of the sound is lost in it, and no control of the rate can help. An idea for card U6: a packet that comes some ms after a dry ring is served at once until the stream is at its old times again.
+- **A queue of 5 ms loses what comes later than that.** In 10 minutes at a load of 12 to 19 it was empty once, and at a load of 11 to 27 in 28 callbacks (card #3489). The queue before held 8 ms at some starts and less at others, by chance.
+- **The HDA has two clocks too.** Its queue waits when the sound card is slower. When the card is faster, the queue runs empty: a stream without the control had its first break after 81 s at 100 millionths and 144 in 10 minutes (private PipeWire, no guest). Windows would gain from the control. Nothing is changed there.
+- Not tested: 27.3.1, Doom, a real sound card (the wrong clock of the tests was that of a private PipeWire), a pause, sleep, and an online snapshot, which `vmlab` refuses for this machine. Save and restore of a running stream have unit tests. An offline snapshot is tested with macOS.
 
 ### 10.6 The cards that follow
 
@@ -378,9 +381,9 @@ time. At a load of 42 some came 8.6 ms late. **45 ms with Doom leaves 15 ms more
 |---|---|---|---|
 | U2 | **Done (card #3429). The switch.** `audio = true` for the `j274` board with the macOS profiles: validation, vmlab-hv, the device on the hub, the name of the node, snapshots. Without it the machine is the same as before | A lab with `audio = true` plays a tone into PipeWire, and a test compares the machine without it with the one of today | 2 |
 | U3 | **Breaks.** Done in card #3430, its goal not reached: 16 tones in a row on a quiet host, fewer on a loaded one | 20 tones of 20 s in a row whole, from the first minute after a boot | 4 of 5 used |
-| U4 | **@@U4@@ The two clocks.** PipeWire corrects the rate (section 10.2). The feedback endpoint is gone, because macOS did not follow it and restarted the stream for it | 10 minutes with a clock that is 100 millionths off, without a break | 3 |
+| U4 | **The two clocks. Done (card #3489), its goal reached.** PipeWire corrects the rate (section 10.2). The feedback endpoint is gone, because macOS did not follow it and restarted the stream for it | 10 minutes with a clock that is 100 millionths off, without a break that comes from the clocks | 2 of 3 used |
 | U5 | **Latency.** The click test of section 4, a shorter queue, and one copy if the numbers ask for it | 30 ms (median, quiet host) | 3 |
 | U6 | **Breaks under load.** Doom with sound, 60 s. First the waits of the virtual CPUs for the host (G1947), then the priority of the thread that serves the controller | 60 s without a break and 45 ms while Doom runs | 5 |
 | U7 | **27.3.1**, and the operator listens (T7) | The same numbers as 13.5 | 3 |
 
-U2 and U3 come first. U4 has to be done before a user plays through a real sound card for longer than some minutes.
+U2 to U4 are done. Details of U4 are in [reports/card-3489.md](reports/card-3489.md).
