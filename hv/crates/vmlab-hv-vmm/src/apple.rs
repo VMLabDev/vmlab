@@ -4093,7 +4093,8 @@ fn display_parts(
     let mut dcp = Asc::dcp_with(format!("apple/dcp@{:x}", map::DCP), dma, read, unserved)
         .speaking(interface.0, interface.1)
         .leading_with(lead.clone())
-        .under_monitors(monitored);
+        .under_monitors(monitored)
+        .keeping_with(surfaces.clone());
     if let Some(fetch) = fetch {
         dcp = dcp.fetching_with(fetch);
     }
@@ -5427,6 +5428,8 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
                 .with_renderer(Box::new(renderer))
                 .with_hold(std::env::var_os(agx::hold::HOLD_ENV).map(Into::into));
         }
+        // Card #3573: a swap waits for its fence while the GPU ends jobs.
+        dcp.lock().set_job_count(firmware.job_count());
         place(
             map::SGX,
             agx::SGX_SIZE,

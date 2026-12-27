@@ -145,6 +145,25 @@ fn nothing() -> End {
     Box::new(|_, _| ())
 }
 
+/// Card #3573: the display hears of each job that the renderer ended, a refused
+/// one too, on the render thread and inside a call, and of none that runs.
+#[test]
+fn a_job_counts_for_the_display_when_it_ends() {
+    let t = beside(nothing());
+    let count = t.gpu.lock().agx_function().unwrap().job_count();
+    t.vertex_flies();
+    assert_eq!(count.load(Ordering::SeqCst), 0, "it runs");
+    let refused = RenderError::Refused("a test".into());
+    t.release.send(Err(refused)).unwrap();
+    eventually("the job is counted", || count.load(Ordering::SeqCst) == 1);
+
+    let (gpu, scene) = gpu_on(Box::new(NullRenderer::default()), false);
+    let count = gpu.lock().agx_function().unwrap().job_count();
+    let which = scene.kick(pipe::VERTEX, fuzzing::VTX_INFO, 2, fuzzing::VTX_SLOT);
+    doorbell(&mut gpu.lock(), which);
+    assert_eq!(count.load(Ordering::SeqCst), 1);
+}
+
 /// GD36: the doorbell write returns while the job runs. Then no stamp, no
 /// event and no done pointer is there, and the handoff names the context of
 /// the job with its lock held.
