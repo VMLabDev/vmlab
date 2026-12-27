@@ -181,10 +181,48 @@ fn the_call_before_the_idle_does_not_wait_for_the_completion() {
     assert_eq!(poll(&mut ap.asc), [acked(1), acked(2)].concat());
 }
 
-/// A stop or a reset while the first call waits: nothing comes late, and the
-/// next conversation answers its first call.
+/// A stop while the first call waits, with its completion sent and not
+/// sent: nothing comes late, the call is not open in the next conversation,
+/// and the first call of that one gets one ack, at its own time.
 #[test]
-fn a_stop_and_a_reset_forget_the_call_that_waits() {
+fn a_stop_forgets_the_call_that_waits() {
+    for sent in [true, false] {
+        let (mut ap, id) = owed();
+        stop_and_start(&mut ap);
+        if sent {
+            ap.asc.tick(2 * FRAME);
+            completes(&mut ap, id);
+        }
+        first_call(&mut ap);
+        assert_eq!(poll(&mut ap.asc), NONE);
+        assert_eq!(ap.asc.iomfb().unwrap().depth(), 1, "sent before: {sent}");
+
+        stop_and_start(&mut ap);
+        assert_eq!(ap.asc.iomfb().unwrap().depth(), 0, "sent before: {sent}");
+        assert_eq!(poll(&mut ap.asc), NONE);
+        if !sent {
+            // Still owed: the new first call waits for it as the old one did.
+            ap.asc.tick(4 * FRAME);
+            completes(&mut ap, id);
+            first_call(&mut ap);
+            assert_eq!(poll(&mut ap.asc), NONE, "the completion is not acked");
+            acks_the_completion(&mut ap);
+        } else {
+            first_call(&mut ap);
+        }
+        assert_eq!(poll(&mut ap.asc), acked(2), "sent before: {sent}");
+        // An ack of the old completion that comes now ends no call.
+        if sent {
+            acks_the_completion(&mut ap);
+            assert_eq!(poll(&mut ap.asc), NONE);
+        }
+    }
+}
+
+/// While the CPU is stopped nothing is said, whatever the AP and the clock
+/// do.
+#[test]
+fn a_stopped_dcp_says_nothing_of_the_call_that_waited() {
     let (mut ap, id) = owed();
     stop_and_start(&mut ap);
     ap.asc.tick(2 * FRAME);
@@ -193,15 +231,45 @@ fn a_stop_and_a_reset_forget_the_call_that_waits() {
     ap.asc.write(CPU_CTRL, &0u32.to_le_bytes());
     acks_the_completion(&mut ap);
     ap.asc.tick(5 * FRAME);
-    assert_eq!(poll(&mut ap.asc), NONE, "stopped");
+    assert_eq!(poll(&mut ap.asc), NONE);
+}
 
+#[test]
+fn a_reset_forgets_the_call_that_waits() {
     let (mut ap, _) = owed();
     stop_and_start(&mut ap);
     first_call(&mut ap);
     ap.asc.reset().unwrap();
     ap.asc.tick(5 * FRAME);
-    assert_eq!(poll(&mut ap.asc), NONE, "reset");
+    assert_eq!(poll(&mut ap.asc), NONE);
     boot_rtkit(&mut ap.asc);
+}
+
+/// The two other kinds of calls that can be open at a stop: the call before
+/// the idle, held for an event that is not acked, and a call that waits for
+/// the answer to its callback. A stop ends them too.
+#[test]
+fn a_stop_forgets_a_held_idle_and_a_call_inside_its_callback() {
+    let list = ["D120", "D577", "D589"];
+    let mut held = Ap::leading(true, &list);
+    held.set_shmem();
+    held.push("A472", &[1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], 8);
+    assert_eq!(poll(&mut held.asc).len(), 2, "the ack and the event");
+    makes(&mut held, 2, 0, IDLE);
+
+    let mut inside = Ap::leading(true, &list);
+    inside.set_shmem();
+    inside.push("A401", &[], 4);
+    assert_eq!(poll(&mut inside.asc).len(), 1, "the callback");
+
+    for mut ap in [held, inside] {
+        assert_eq!(poll(&mut ap.asc), NONE);
+        assert_eq!(ap.asc.iomfb().unwrap().depth(), 1);
+        stop_and_start(&mut ap);
+        assert_eq!(ap.asc.iomfb().unwrap().depth(), 0);
+        first_call(&mut ap);
+        assert_eq!(poll(&mut ap.asc), acked(2), "one ack");
+    }
 }
 
 #[test]

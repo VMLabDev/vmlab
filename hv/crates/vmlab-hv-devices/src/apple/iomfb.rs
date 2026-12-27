@@ -1449,6 +1449,9 @@ impl Iomfb {
             // never come, so nothing waits for it.
             resumed: !kept.owed.is_empty() && kept.completing.is_none(),
             blank: Some(0),
+            // The stop ended the calls that were open: their acks belong to
+            // no call of this conversation.
+            frames: Vec::new(),
             ..kept
         };
         self.publish();
