@@ -406,12 +406,13 @@ pub fn render_count(count: u32, carry: u32) -> u64 {
     u64::from(carry) << 32 | u64::from(count)
 }
 
-/// The most parts one render may run in (GD29 of GZ32l, design row GZ31t,
-/// GQ14 answered O1 by the operator): a job whose render needs more is
-/// refused by name. As [`MAX_RESUMES`] for a kernel, a second bound under
+/// The most submissions the parts of one render may take (GD29 of GZ32l,
+/// design row GZ31t, GQ14 answered O1 by the operator, when each part was a
+/// submission of its own; several share one since G2120): a job whose render
+/// needs more is refused by name. As [`MAX_RESUMES`] for a kernel, a second bound under
 /// the job's deadline in host time (`queue::JOB_DEADLINE_NS`, GD32; GQ18
-/// of GS1 keeps 4,096), which stops a render first unless its parts
-/// average under 2.4 ms.
+/// of GS1 keeps 4,096), which stops a render first unless its
+/// submissions average under 2.4 ms.
 pub const MAX_RENDER_PARTS: u32 = 4096;
 
 /// One part of a render that runs in parts by screen regions (GD29 of
@@ -452,32 +453,83 @@ impl Region {
     }
 }
 
-/// The part of a render of `extent` pixels that starts at pixel `start`
-/// (counted along rows, then down) and holds at most `max` pixels, at
-/// least one (GD29 of GZ32l): whole rows when the part starts a row and
-/// one row fits, else a run within one row, as [`part`] cuts a launch.
-/// The parts from 0, each starting where the one before ended, cover
-/// every pixel of the render area once.
-pub fn render_part(extent: (u32, u32), start: u64, max: u64) -> Region {
-    let (w, h) = (u64::from(extent.0.max(1)), u64::from(extent.1.max(1)));
-    let max = max.max(1);
-    let (sx, sy) = (start % w, start / w);
-    let to_u32 = |v: u64| u32::try_from(v).expect("a size of the render area");
-    if sx == 0 && w <= max {
-        let rows = (max / w).min(h - sy);
-        Region {
+/// What is left of the area of a render in parts (GD29 of GZ32l): regions that
+/// do not overlap, the next one last.
+#[derive(Clone, Debug)]
+pub struct Area(Vec<Region>);
+
+impl Area {
+    /// The whole area of a render of `extent` pixels.
+    pub fn new(extent: (u32, u32)) -> Self {
+        Self(vec![Region {
             x: 0,
-            y: to_u32(sy),
-            width: to_u32(w),
-            height: to_u32(rows),
+            y: 0,
+            width: extent.0.max(1),
+            height: extent.1.max(1),
+        }])
+    }
+
+    /// Whether no part is left.
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// Take the next part, of at most `max` pixels and at least one. The parts
+    /// cover every pixel of the area once, from the top down.
+    ///
+    /// Eight or more whole rows of what is next where `max` holds them, else a
+    /// block about as wide as high (G2120, card #3561). The device shades
+    /// blocks of 2 by 2 pixels, so a part of one row costs twice its pixels.
+    /// And the threads that take many steps are mostly near each other: a run
+    /// within one row holds few of them, and the device is almost empty while
+    /// it waits for the longest one.
+    pub fn take(&mut self, max: u64) -> Option<Region> {
+        // The edges of the device's quads and of its coarser blocks.
+        let even = |n: u64| match n {
+            8.. => n & !7,
+            2.. => n & !1,
+            _ => 1,
+        };
+        let next = self.0.pop()?;
+        let max = max.max(1);
+        if next.pixels() <= max {
+            return Some(next);
         }
-    } else {
-        Region {
-            x: to_u32(sx),
-            y: to_u32(sy),
-            width: to_u32(max.min(w - sx)),
-            height: 1,
+        let (w, h) = (u64::from(next.width), u64::from(next.height));
+        let rows = max / w;
+        let (width, height) = if rows >= 8 {
+            (w, even(rows).min(h))
+        } else {
+            let height = even(max.isqrt()).min(h);
+            (even(max / height).min(w), height)
+        };
+        // No more than the sizes of `next`.
+        let (width, height) = (width as u32, height as u32);
+        if height < next.height {
+            self.0.push(Region {
+                y: next.y + height,
+                height: next.height - height,
+                ..next
+            });
         }
+        if width < next.width {
+            self.0.push(Region {
+                x: next.x + width,
+                width: next.width - width,
+                height,
+                ..next
+            });
+        }
+        Some(Region {
+            width,
+            height,
+            ..next
+        })
+    }
+
+    /// Give back `parts`, the last ones that were taken, in their order.
+    pub fn give_back(&mut self, parts: &[Region]) {
+        self.0.extend(parts.iter().rev());
     }
 }
 
@@ -562,6 +614,52 @@ pub fn next_render_part_after(all: u64, pixels: u64, budget: u64, chunks: u32, s
     } else {
         next
     }
+}
+
+/// The most parts of a render in one submission (G2120, card #3561). Each part
+/// is some hundred commands of the host.
+pub const MAX_PARTS_TOGETHER: usize = 128;
+
+/// The chunks of steps after which the device starts no other part of a
+/// submission (G2120): half of `budget`, the steps of a render. One part may
+/// take the whole budget, as when it is alone, so a submission takes one and a
+/// half at most. That is about 150 ms at the rate of [`SUBMISSION_BOUND_NS`],
+/// against the 2 s after which amdgpu resets the queue.
+pub fn submission_chunks(budget: u64) -> u32 {
+    render_chunk_limit(budget / 2)
+}
+
+/// The parts of the next submission of a render, after one of `parts` parts
+/// that took `took` (G2120): as many as [`PART_TARGET_NS`] holds at that rate,
+/// at most eight times `parts` and [`MAX_PARTS_TOGETHER`], and at least one.
+/// The time also bounds what no count holds, the steps short of a chunk.
+pub fn next_parts(parts: usize, took: SubmissionTime) -> usize {
+    (next_part(parts as u64, took) as usize).min(MAX_PARTS_TOGETHER)
+}
+
+/// Take the next parts of a render from `area` for one submission, at most
+/// `count` and at least one (G2120). `size` gives the most pixels of a part
+/// from the part before it, which is `before` for the first. The part that ends
+/// the render is alone, because the write-back's read is in its submission, and
+/// the device could stop before it.
+pub fn parts_together(
+    area: &mut Area,
+    count: usize,
+    before: Region,
+    size: impl Fn(&Region) -> u64,
+) -> Vec<Region> {
+    let (mut out, mut before) = (Vec::new(), before);
+    while out.len() < count.max(1)
+        && let Some(next) = area.take(size(&before))
+    {
+        if area.is_empty() && !out.is_empty() {
+            area.give_back(&[next]);
+            break;
+        }
+        out.push(next);
+        before = next;
+    }
+    out
 }
 
 fn read_bytes(read: &mut Read, va: u64, len: usize, what: &str) -> Result<Vec<u8>, String> {

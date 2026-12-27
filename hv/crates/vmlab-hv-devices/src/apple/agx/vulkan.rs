@@ -944,6 +944,15 @@ impl VulkanRenderer {
         self.gpu.as_ref().map(|gpu| gpu.last_runs)
     }
 
+    /// G2120: the submissions of the last start of the last job's render, less
+    /// its last one, and whether the device checks parts in one submission.
+    #[cfg(test)]
+    pub fn last_render_submissions(&self) -> Option<(u32, bool)> {
+        self.gpu
+            .as_ref()
+            .map(|gpu| (gpu.last_submissions, gpu.conditional.is_some()))
+    }
+
     /// Pin the budget of a render's steps (GZ32a) at `steps`, once the
     /// device is open, as `VMLAB_HV_AGX_RENDER_STEPS` does: no render sizes
     /// it, for a test whose parts must not depend on the host's speed.
@@ -2708,6 +2717,44 @@ unsafe fn take_steps_status(status: *mut u8) -> StepsStatus {
     }
 }
 
+/// G2120 (card #3561): the words of [`Gpu::next_part`] after those of the
+/// translator in the status buffer: the predicate of the parts of a submission
+/// after the first, the parts that are done, less the last one, and the chunks
+/// of steps they took.
+const STATUS_GO_ON: u64 = vmlab_hv_agx::translate::DRAW_STATUS_BYTES;
+const STATUS_DONE: u64 = STATUS_GO_ON + 4;
+const STATUS_CHUNKS: u64 = STATUS_GO_ON + 8;
+const STATUS_BYTES: u64 = STATUS_GO_ON + 12;
+
+/// Set the words of [`Gpu::next_part`] in the status buffer at `status` for a
+/// submission of parts.
+///
+/// # Safety
+///
+/// `status` is a mapped, host-coherent status buffer of [`STATUS_BYTES`], and
+/// no submission that uses it is pending.
+unsafe fn set_parts_status(status: *mut u8) {
+    for (at, word) in [(STATUS_GO_ON, 1), (STATUS_DONE, 0), (STATUS_CHUNKS, 0)] {
+        // SAFETY: the function's contract.
+        unsafe { std::ptr::write_volatile(status.add(at as usize).cast::<u32>(), word) }
+    }
+}
+
+/// The parts that ran of a submission of `parts` parts, and the chunks of
+/// steps of all but the last of them.
+///
+/// # Safety
+///
+/// As for [`set_parts_status`], after the submission.
+unsafe fn parts_run(status: *mut u8, parts: usize) -> (usize, u32) {
+    // SAFETY: the function's contract.
+    let at = |k: u64| unsafe { std::ptr::read_volatile(status.add(k as usize).cast::<u32>()) };
+    let last = usize::from(at(STATUS_GO_ON) != 0);
+    // The first part always runs, and none past the last.
+    let ran = (at(STATUS_DONE) as usize + last).clamp(1, parts);
+    (ran, at(STATUS_CHUNKS))
+}
+
 /// The most chunks one thread of the render reached so far, the word of
 /// the status buffer at `status` that no part clears (GD33 of GS1).
 ///
@@ -2833,21 +2880,26 @@ unsafe fn set_steps_limit(status: *mut u8, render_steps: u64) {
 /// GD28 of GZ31y (GU24): a render's count of steps in its debug line, in
 /// whole chunks (the steps short of a chunk of each invocation are not
 /// counted), the limit it ran under, and GZ32l the most steps of one
-/// thread and the part of a render in parts.
+/// thread and the part of a render in parts. G2120: with the last part come
+/// the parts of the submission, and the chunks of those before the last.
 fn log_render_steps(
     plan: &Plan,
     took: super::cdm::SubmissionTime,
     words: &StepsStatus,
-    part: Option<u32>,
+    part: Option<(u32, usize, u32)>,
 ) {
+    let before = part.map_or(0, |(_, _, chunks)| u64::from(chunks));
     let chunk = 1u64 << vmlab_hv_agx::translate::RENDER_CHUNK_SHIFT;
     log::debug!(
         "apple/agx: a render of {} draws{} took {} us on the host{}, {} counted steps of a limit of {}, {} the most of a thread{}",
         plan.draws.len(),
-        part.map_or_else(String::new, |n| format!(", part {n}")),
+        part.map_or_else(String::new, |(n, ran, _)| match ran {
+            1 => format!(", part {n}"),
+            _ => format!(", parts {} to {n}", n + 1 - ran as u32),
+        }),
         took.host_ns / 1000,
         on_device(took),
-        words.count.saturating_mul(chunk),
+        words.count.saturating_add(before).saturating_mul(chunk),
         u64::from(words.limit) * chunk,
         u64::from(words.most) * chunk,
         if words.over { ", refused" } else { "" }
@@ -2943,6 +2995,8 @@ struct DrawBuffers {
     /// #1889: the word a thread of a draw past its budget of steps sets,
     /// mapped, when a draw's shader counts its steps.
     steps_status: Option<*mut u8>,
+    /// G2120: that buffer and its device address, for [`Gpu::next_part`].
+    parts_status: Option<(vk::Buffer, u64)>,
     /// N3 of GZ33o (#2254): the same status buffer, mapped, when a draw
     /// of points checks its point size; its word [`DRAW_STATUS_POINT`] is
     /// the largest size past the host's largest point.
@@ -3151,6 +3205,9 @@ struct Features {
     /// `framebufferColorSampleCounts` (GZ26b2c). The integer formats of the
     /// passes are checked by their image format properties.
     ms_counts: vk::SampleCountFlags,
+    /// `VK_EXT_conditional_rendering`: the device itself leaves out the parts
+    /// of a render that may not run (G2120, [`Gpu::next_part`]).
+    conditional: bool,
     /// `VK_EXT_shader_stencil_export`: the upload of a multisampled stencil
     /// attachment writes each sample's stencil from a shader (GZ26b2d).
     stencil_export: bool,
@@ -3562,6 +3619,8 @@ pub struct Gpu {
     /// `vkCmdSetDepthBias2EXT`, where the device has the float
     /// representation of a depth bias (GZ25d).
     depth_bias2: Option<ash::ext::depth_bias_control::Device>,
+    /// G2120: `VK_EXT_conditional_rendering`, where the device has it.
+    conditional: Option<ash::ext::conditional_rendering::Device>,
     /// The pipelines of kernels, by their SPIR-V, which holds the local
     /// size (GZ14c, GD7: a cache).
     kernels: HashMap<Vec<u32>, kernels::KernelPipeline>,
@@ -3585,6 +3644,8 @@ pub struct Gpu {
     /// [`STAYS_FROM_BYTES`], less in a test.
     stays_from: usize,
     rows_pipeline: vk::Pipeline,
+    /// G2120: the pipeline of [`Gpu::next_part`], with the same layout.
+    next_part_pipeline: vk::Pipeline,
     /// The images of the textures kept between the fragment jobs (card #3169).
     kept_textures: DeviceImages<MadeImage>,
     /// The buffers that no job uses, by their size and whether the host reads
@@ -3645,6 +3706,9 @@ pub struct Gpu {
     last_parts: Option<u32>,
     #[cfg(test)]
     last_runs: u32,
+    /// G2120: the submissions of the last job's render before its last.
+    #[cfg(test)]
+    last_submissions: u32,
     /// The steps all the threads of the draws of one render may take, from
     /// the rate of the renders before (#1889, `cdm::next_budget`).
     render_steps: u64,
@@ -4189,6 +4253,7 @@ const SPREAD_FRAG: &[u8] = include_bytes!("shaders/spread.frag.spv");
 const GATHER_FRAG: &[u8] = include_bytes!("shaders/gather.frag.spv");
 /// The rows of a target that a job changed (card #3205).
 const CHANGED_ROWS_COMP: &[u8] = include_bytes!("shaders/changed-rows.comp.spv");
+const NEXT_PART_COMP: &[u8] = include_bytes!("shaders/next-part.comp.spv");
 /// The upload and the read-back of a multisampled depth and stencil
 /// attachment (GZ26b2d): each sample's depth or stencil from, and into, a
 /// one-sample image of the packed form of its buffer.
@@ -4522,6 +4587,9 @@ impl Gpu {
             let depth_bias2 = features
                 .depth_bias_float
                 .then(|| ash::ext::depth_bias_control::Device::new(&instance, &device));
+            let conditional = features
+                .conditional
+                .then(|| ash::ext::conditional_rendering::Device::new(&instance, &device));
             let mut gpu = Gpu {
                 _entry: entry,
                 instance,
@@ -4552,6 +4620,7 @@ impl Gpu {
                 ms_pipelines: HashMap::new(),
                 guest: HashMap::new(),
                 depth_bias2,
+                conditional,
                 draws: HashMap::new(),
                 kernels: HashMap::new(),
                 resuming: HashMap::new(),
@@ -4561,6 +4630,7 @@ impl Gpu {
                 rows_layout: vk::PipelineLayout::null(),
                 stays_from: STAYS_FROM_BYTES,
                 rows_pipeline: vk::Pipeline::null(),
+                next_part_pipeline: vk::Pipeline::null(),
                 kept_textures: DeviceImages::default(),
                 spare_buffers: RefCell::new(Spares::new(
                     spares::MAX_SPARE_BUFFER_BYTES,
@@ -4597,6 +4667,8 @@ impl Gpu {
                 last_parts: None,
                 #[cfg(test)]
                 last_runs: 0,
+                #[cfg(test)]
+                last_submissions: 0,
                 render_steps: pinned.unwrap_or(super::cdm::MAX_RENDER_STEPS),
                 render_pinned: pinned.is_some(),
                 draw_thread_steps: super::cdm::MAX_THREAD_STEPS,
@@ -4923,6 +4995,12 @@ impl Gpu {
                 instance.get_physical_device_features2(physical, &mut features);
                 fma.float32 != 0
             };
+            let conditional = has(ash::ext::conditional_rendering::NAME) && {
+                let mut c = vk::PhysicalDeviceConditionalRenderingFeaturesEXT::default();
+                let mut features = vk::PhysicalDeviceFeatures2::default().push_next(&mut c);
+                instance.get_physical_device_features2(physical, &mut features);
+                c.conditional_rendering != 0
+            };
             let robustness2 = has(ash::ext::robustness2::NAME);
             let access2 = robustness2 && {
                 let mut r2 = vk::PhysicalDeviceRobustness2FeaturesEXT::default();
@@ -4974,6 +5052,7 @@ impl Gpu {
                 colour_attachments: props.limits.max_color_attachments,
                 sample_rate_shading: base.sample_rate_shading != 0,
                 ms_counts: props.limits.framebuffer_color_sample_counts,
+                conditional,
                 stencil_export: has(ash::ext::shader_stencil_export::NAME),
                 max_width: props
                     .limits
@@ -5027,6 +5106,9 @@ impl Gpu {
             }
             if host_pointer {
                 extensions.push(ash::ext::external_memory_host::NAME.as_ptr());
+            }
+            if features.conditional {
+                extensions.push(ash::ext::conditional_rendering::NAME.as_ptr());
             }
             if features.stencil_export {
                 extensions.push(ash::ext::shader_stencil_export::NAME.as_ptr());
@@ -5082,6 +5164,8 @@ impl Gpu {
                 vk::PhysicalDeviceDepthClipEnableFeaturesEXT::default().depth_clip_enable(true);
             let mut elines =
                 vk::PhysicalDeviceLineRasterizationFeaturesEXT::default().bresenham_lines(true);
+            let mut econditional = vk::PhysicalDeviceConditionalRenderingFeaturesEXT::default()
+                .conditional_rendering(true);
             let mut elr = vk::PhysicalDeviceDynamicRenderingLocalReadFeaturesKHR::default()
                 .dynamic_rendering_local_read(true);
             let mut ebias = vk::PhysicalDeviceDepthBiasControlFeaturesEXT::default()
@@ -5100,6 +5184,9 @@ impl Gpu {
                 .push_next(&mut e13);
             if local_read {
                 info = info.push_next(&mut elr);
+            }
+            if features.conditional {
+                info = info.push_next(&mut econditional);
             }
             if features.custom_border {
                 info = info.push_next(&mut eborder);
@@ -5164,8 +5251,13 @@ impl Gpu {
         &self.imported
     }
 
-    /// The layouts and the pipeline of [`Self::find_rows`] from its module.
-    unsafe fn rows_pass(&mut self, module: vk::ShaderModule) -> VkResult<()> {
+    /// The layouts and the pipeline of [`Self::find_rows`] from its module, and
+    /// that of [`Self::next_part`] from `next`.
+    unsafe fn rows_pass(
+        &mut self,
+        module: vk::ShaderModule,
+        next: vk::ShaderModule,
+    ) -> VkResult<()> {
         let ranges = [vk::PushConstantRange::default()
             .stage_flags(vk::ShaderStageFlags::COMPUTE)
             .size(ROWS_PUSH_BYTES as u32)];
@@ -5192,17 +5284,23 @@ impl Gpu {
                     None,
                 )
                 .map_err(vkerr("vkCreatePipelineLayout"))?;
-            let stage = vk::PipelineShaderStageCreateInfo::default()
-                .stage(vk::ShaderStageFlags::COMPUTE)
-                .module(module)
-                .name(c"main");
-            let info = vk::ComputePipelineCreateInfo::default()
-                .stage(stage)
-                .layout(self.rows_layout);
-            self.rows_pipeline = self
-                .device
-                .create_compute_pipelines(vk::PipelineCache::null(), &[info], None)
-                .map_err(|(_, e)| format!("vkCreateComputePipelines: {e}"))?[0];
+            let pipeline = |module| -> VkResult<vk::Pipeline> {
+                let stage = vk::PipelineShaderStageCreateInfo::default()
+                    .stage(vk::ShaderStageFlags::COMPUTE)
+                    .module(module)
+                    .name(c"main");
+                let info = vk::ComputePipelineCreateInfo::default()
+                    .stage(stage)
+                    .layout(self.rows_layout);
+                Ok(self
+                    .device
+                    .create_compute_pipelines(vk::PipelineCache::null(), &[info], None)
+                    .map_err(|(_, e)| format!("vkCreateComputePipelines: {e}"))?[0])
+            };
+            let rows = pipeline(module)?;
+            let next = pipeline(next);
+            self.rows_pipeline = rows;
+            self.next_part_pipeline = next?;
             Ok(())
         }
     }
@@ -5270,7 +5368,11 @@ impl Gpu {
                     .map_err(vkerr("vkCreatePipelineLayout"))?;
             }
             let rows = module(CHANGED_ROWS_COMP)?;
-            let made = self.rows_pass(rows);
+            let made = module(NEXT_PART_COMP).and_then(|next| {
+                let made = self.rows_pass(rows, next);
+                self.device.destroy_shader_module(next, None);
+                made
+            });
             self.device.destroy_shader_module(rows, None);
             made
         }
@@ -5313,9 +5415,12 @@ impl Gpu {
         unsafe {
             let mut ext = vk::ExternalMemoryBufferCreateInfo::default()
                 .handle_types(external.unwrap_or_default());
-            let mut info = vk::BufferCreateInfo::default()
-                .size(size)
-                .usage(Self::USAGE);
+            // G2120: the predicate of a render's parts is in one of these.
+            let usage = match self.features.conditional && external.is_none() {
+                true => Self::USAGE | vk::BufferUsageFlags::CONDITIONAL_RENDERING_EXT,
+                false => Self::USAGE,
+            };
+            let mut info = vk::BufferCreateInfo::default().size(size).usage(usage);
             if external.is_some() {
                 info = info.push_next(&mut ext);
             }
@@ -6899,6 +7004,7 @@ impl Gpu {
                     #[cfg(test)]
                     {
                         self.last_runs = runs;
+                        self.last_submissions = 0;
                     }
                     if again {
                         // GD32: the run in parts is a submission after
@@ -7313,7 +7419,7 @@ impl Gpu {
         // SAFETY: the function's contract: the host-coherent words are
         // written by the submission waited for.
         let words = unsafe { take_steps_status(status) };
-        log_render_steps(plan, took, &words, part);
+        log_render_steps(plan, took, &words, part.map(|n| (n, 1, 0)));
         let budget = self.render_steps;
         if !self.render_pinned {
             self.render_steps = super::cdm::next_budget(
@@ -7368,6 +7474,79 @@ impl Gpu {
                 host_ns,
                 device_ns: self.timed(RENDER_TIMESTAMPS)?,
             })
+        }
+    }
+
+    /// G2120 (card #3561): between two parts of a render in one submission, the
+    /// check of the part before by the device (`next-part.comp`). What is
+    /// recorded after this runs only while no thread took more than `most`
+    /// chunks of steps, and the parts before no more than `held` in all. `first`
+    /// says that no check was recorded before in `cb`. The render's stores of
+    /// the part before are visible to the shaders of the next one.
+    ///
+    /// # Safety
+    ///
+    /// `cb` is a command buffer of this device that records outside a
+    /// rendering, [`Features::conditional`] is there, and `status` is a buffer
+    /// of [`STATUS_BYTES`] and its address, which live until the device is
+    /// done.
+    unsafe fn next_part(
+        &self,
+        cb: vk::CommandBuffer,
+        (buffer, address): (vk::Buffer, u64),
+        most: u32,
+        held: u32,
+        first: bool,
+    ) {
+        use vk::{AccessFlags as A, PipelineStageFlags as S};
+        let d = &self.device;
+        let conditional = self.conditional.as_ref().expect("the function's contract");
+        let draws = S::VERTEX_SHADER | S::FRAGMENT_SHADER;
+        let words = A::SHADER_READ | A::SHADER_WRITE;
+        let mut push = [0u8; ROWS_PUSH_BYTES];
+        push[..8].copy_from_slice(&address.to_le_bytes());
+        push[8..12].copy_from_slice(&most.to_le_bytes());
+        push[12..16].copy_from_slice(&held.to_le_bytes());
+        // SAFETY: the function's contract.
+        unsafe {
+            if !first {
+                (conditional.fp().cmd_end_conditional_rendering_ext)(cb);
+            }
+            let barrier = |from, to, src, dst| {
+                let made = vk::MemoryBarrier::default()
+                    .src_access_mask(src)
+                    .dst_access_mask(dst);
+                d.cmd_pipeline_barrier(
+                    cb,
+                    from,
+                    to,
+                    vk::DependencyFlags::empty(),
+                    &[made],
+                    &[],
+                    &[],
+                );
+            };
+            // Every write of the part before, its attachments' too, and then the
+            // words that the check reads.
+            self.store_barrier(cb);
+            barrier(draws, S::COMPUTE_SHADER, A::SHADER_WRITE, words);
+            let bind = vk::PipelineBindPoint::COMPUTE;
+            d.cmd_bind_pipeline(cb, bind, self.next_part_pipeline);
+            let stage = vk::ShaderStageFlags::COMPUTE;
+            d.cmd_push_constants(cb, self.rows_layout, stage, 0, &push);
+            d.cmd_dispatch(cb, 1, 1, 1);
+            barrier(
+                S::COMPUTE_SHADER | draws,
+                S::CONDITIONAL_RENDERING_EXT | draws,
+                A::SHADER_WRITE,
+                A::CONDITIONAL_RENDERING_READ_EXT | words,
+            );
+            (conditional.fp().cmd_begin_conditional_rendering_ext)(
+                cb,
+                &vk::ConditionalRenderingBeginInfoEXT::default()
+                    .buffer(buffer)
+                    .offset(STATUS_GO_ON),
+            );
         }
     }
 
@@ -8819,14 +8998,30 @@ impl Gpu {
                 let mut before_refresh: Option<super::cdm::SubmissionTime> = None;
                 let pixels_all = u64::from(extent.0) * u64::from(extent.1);
                 let forced = self.forced_parts();
-                let mut region = parts.map(|run| {
+                let mut left = super::cdm::Area::new(extent);
+                let mut region = parts.and_then(|run| {
                     let pixels = forced.unwrap_or(super::cdm::first_render_part_of(
                         budget, run.most, run.start,
                     ));
-                    super::cdm::render_part(extent, 0, pixels)
+                    left.take(pixels)
                 });
+                // G2120 (card #3561): the parts of the submission that is
+                // recorded, `region` is the one at `at`. More than one where
+                // the device can check between them: not with the host's
+                // queries, which each part resets, and not with a texture
+                // that the host converts between two draws.
+                let checked = draws
+                    .and_then(|(_, buffers)| buffers.parts_status)
+                    .filter(|_| {
+                        self.conditional.is_some() && query_count == 0 && refresh.is_none()
+                    });
+                let mut together: Vec<super::cdm::Region> = region.into_iter().collect();
+                let mut at = 0usize;
+                // The most chunks of a thread that sized them.
+                let mut sized_for = 0u32;
                 let mut start = 0u64;
                 let mut part = 0u32;
+                let mut submissions = 0u32;
                 let mut sums = vec![0u64; query_count as usize];
                 loop {
                     let clip = region;
@@ -9161,15 +9356,68 @@ impl Gpu {
                     d.cmd_end_rendering(cb);
                     // GD29 of GZ32l: after a part that is not the last, its
                     // submission, its status and queries, and the next part.
-                    let Some(done) = region else { break };
-                    start += done.pixels();
-                    if start >= pixels_all {
+                    if region.is_none() {
+                        break;
+                    }
+                    // The attachments back in the layout the background
+                    // program draws in, with the part before's writes visible.
+                    let attachments_again = |gpu: &Self| {
+                        for set in [&images[..n], unstored_images] {
+                            gpu.barrier(
+                                cb,
+                                set,
+                                last_layout,
+                                vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
+                                vk::AccessFlags::COLOR_ATTACHMENT_WRITE,
+                                vk::AccessFlags::COLOR_ATTACHMENT_READ
+                                    | vk::AccessFlags::COLOR_ATTACHMENT_WRITE,
+                                vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT,
+                                vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT,
+                            );
+                        }
+                    };
+                    if let (Some(status), true) = (checked, at + 1 < together.len()) {
+                        let held = super::cdm::submission_chunks(budget);
+                        self.next_part(cb, status, sized_for, held, at == 0);
+                        attachments_again(self);
+                        at += 1;
+                        region = Some(together[at]);
+                        continue;
+                    }
+                    if at != 0
+                        && let Some(conditional) = &self.conditional
+                    {
+                        (conditional.fp().cmd_end_conditional_rendering_ext)(cb);
+                    }
+                    // The last part of a render is in a submission of its own,
+                    // with the write-back's read.
+                    let pixels = |parts: &[super::cdm::Region]| -> u64 {
+                        parts.iter().map(|r| r.pixels()).sum()
+                    };
+                    if start + pixels(&together) >= pixels_all {
                         break;
                     }
                     let run = parts.expect("a region is a part of a render in parts");
                     let (plan, buffers) = draws.expect("a render in parts has draws");
                     shader_writes(vk::AccessFlags::HOST_READ, vk::PipelineStageFlags::HOST);
+                    if let Some(status) = buffers.steps_status {
+                        set_parts_status(status);
+                    }
                     let took = self.submit_and_wait(cb)?;
+                    #[cfg(test)]
+                    {
+                        self.last_submissions += 1;
+                    }
+                    // G2120: the parts that ran, up to one that the device
+                    // stopped at.
+                    let (ran, chunks) = match (buffers.steps_status, together.len()) {
+                        (Some(status), 2..) => parts_run(status, together.len()),
+                        _ => (1, 0),
+                    };
+                    let done = together[ran - 1];
+                    start += pixels(&together[..ran]);
+                    left.give_back(&together[ran..]);
+                    part += ran as u32 - 1;
                     // The host's queries of the part, added (GD29).
                     if query_count != 0 {
                         let mut got = vec![0u64; query_count as usize];
@@ -9188,7 +9436,7 @@ impl Gpu {
                     let mut most = 0;
                     if let Some(status) = buffers.steps_status {
                         let words = take_steps_status(status);
-                        log_render_steps(plan, took, &words, Some(part));
+                        log_render_steps(plan, took, &words, Some((part, ran, chunks)));
                         if let Some(why) =
                             steps_refusal(plan, &words, run.thread_steps, Some(part))?
                         {
@@ -9230,9 +9478,12 @@ impl Gpu {
                         most = words.most;
                     }
                     part += 1;
-                    if part >= super::cdm::MAX_RENDER_PARTS {
+                    // G2211 (card #3561): the submissions, of which each part
+                    // had its own when the limit was set.
+                    submissions += 1;
+                    if submissions >= super::cdm::MAX_RENDER_PARTS {
                         return Err(format!(
-                            "a render whose draws need more than {} parts of a submission each (MAX_RENDER_PARTS, GQ14 of GZ32l): {} of its {pixels_all} pixels are not drawn",
+                            "a render whose draws need more than {} submissions of parts (MAX_RENDER_PARTS, GQ14 of GZ32l): {} of its {pixels_all} pixels are not drawn",
                             super::cdm::MAX_RENDER_PARTS,
                             pixels_all - start
                         ));
@@ -9242,14 +9493,22 @@ impl Gpu {
                         "part {part} of the render, {} of its {pixels_all} pixels not drawn",
                         pixels_all - start
                     ))?;
-                    let pixels = forced.unwrap_or(super::cdm::next_render_part_after(
-                        pixels_all,
-                        done.pixels(),
-                        budget,
-                        most,
-                        run.start,
-                    ));
-                    region = Some(super::cdm::render_part(extent, start, pixels));
+                    let count = match checked {
+                        Some(_) => super::cdm::next_parts(ran, took),
+                        None => 1,
+                    };
+                    sized_for = most;
+                    together = super::cdm::parts_together(&mut left, count, done, |before| {
+                        forced.unwrap_or(super::cdm::next_render_part_after(
+                            pixels_all,
+                            before.pixels(),
+                            budget,
+                            most,
+                            run.start,
+                        ))
+                    });
+                    at = 0;
+                    region = Some(together[0]);
                     d.begin_command_buffer(
                         cb,
                         &vk::CommandBufferBeginInfo::default()
@@ -9260,21 +9519,7 @@ impl Gpu {
                     if query_count != 0 {
                         d.cmd_reset_query_pool(cb, *queries, 0, query_count);
                     }
-                    // The attachments back in the layout the background
-                    // program draws in, with the part before's writes visible.
-                    for set in [&images[..n], unstored_images] {
-                        self.barrier(
-                            cb,
-                            set,
-                            last_layout,
-                            vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
-                            vk::AccessFlags::COLOR_ATTACHMENT_WRITE,
-                            vk::AccessFlags::COLOR_ATTACHMENT_READ
-                                | vk::AccessFlags::COLOR_ATTACHMENT_WRITE,
-                            vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT,
-                            vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT,
-                        );
-                    }
+                    attachments_again(self);
                     shader_writes(
                         vk::AccessFlags::SHADER_READ | vk::AccessFlags::SHADER_WRITE,
                         vk::PipelineStageFlags::VERTEX_SHADER
@@ -10324,7 +10569,7 @@ impl Gpu {
             // G2031: and that of the draws that check a texture number.
             let numbers = plan.draws.iter().any(|d| plan.checks_textures(d));
             let status = if steps || points || numbers {
-                let bytes = vmlab_hv_agx::translate::DRAW_STATUS_BYTES;
+                let bytes = STATUS_BYTES;
                 let word = self.host_buffer(bytes)?;
                 std::ptr::write_bytes(word.map, 0, bytes as usize);
                 // #1908: the limit of the render's count of steps, which
@@ -10346,6 +10591,7 @@ impl Gpu {
                     4,
                 );
                 out.steps_status = steps.then_some(word.map);
+                out.parts_status = steps.then_some((word.buffer, word.address));
                 out.point_status = points.then_some(word.map);
                 out.texture_status = numbers.then_some(word.map);
                 let address = word.address;
@@ -12192,6 +12438,7 @@ impl Drop for Gpu {
                 self.device.destroy_pipeline(*pipeline, None);
             }
             self.device.destroy_pipeline(self.rows_pipeline, None);
+            self.device.destroy_pipeline(self.next_part_pipeline, None);
             self.device.destroy_pipeline_layout(self.rows_layout, None);
             self.device
                 .destroy_descriptor_set_layout(self.rows_set_layout, None);
