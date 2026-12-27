@@ -1140,6 +1140,9 @@ impl Extensions {
     /// A5f of phase asahi (card #2974): AMX, the matrix instructions of the
     /// Apple cores, their state and their control registers (`crate::amx`).
     pub const AMX: Self = Self(1 << 17);
+    /// A5d of phase asahi (card #3485): `wkdmc` and `wkdmd`, the page
+    /// compression of the Apple cores (`crate::wkdm`).
+    pub const WKDM: Self = Self(1 << 18);
 
     /// Whether every extension of `other` is in `self`.
     pub const fn contains(self, other: Self) -> bool {
@@ -1399,10 +1402,10 @@ pub static V8_5_PAUTH: CpuModel = CpuModel {
 /// values of an M1 (C2), so each other field that the line does not show is
 /// ours: 40 bits of physical address, the debug
 /// counts and the cache type of the table. `AIDR_EL1` (W1, "System
-/// Registers") has AMX (bit 4, card #2974) and GXF (bit 16, m1n1's
-/// `AIDR_EL1_GXF`, card Z18): no `MUL53`, no page compression, no state
-/// retention across a deep WFI, no TSO bit, no APFLG and no PSRV, which is
-/// what this model has (A5, C8). EL2 with VHE is in the model and
+/// Registers") has the page compression (bit 1, card #3485), AMX (bit 4,
+/// card #2974) and GXF (bit 16, m1n1's `AIDR_EL1_GXF`, card Z18): no
+/// `MUL53`, no state retention across a deep WFI, no TSO bit, no APFLG and
+/// no PSRV, which is what this model has (A5, C8). EL2 with VHE is in the model and
 /// in the identification (card Z5, E1): EL2 1 in `ID_AA64PFR0_EL1` and VH 1
 /// in `ID_AA64MMFR1_EL1`, with HCR_EL2.E2H reading as one, as Linux says of
 /// these CPUs (`el2_setup.h`).
@@ -1414,7 +1417,10 @@ const APPLE_M1_RESETS: [(&str, u64); 8] = [
     ("ID_AA64MMFR1_EL1", 0x0021_1100),
     ("ID_AA64MMFR2_EL1", 0x1000_0011_0000_0010),
     ("ID_AA64MMFR0_EL1", 0x0f10_0002),
-    ("AIDR_EL1", crate::gxf::AIDR_GXF | crate::amx::AIDR_AMX),
+    (
+        "AIDR_EL1",
+        crate::gxf::AIDR_GXF | crate::amx::AIDR_AMX | crate::wkdm::AIDR_WKDM,
+    ),
 ];
 
 /// `APPLE_M1_RESETS` and the `MIDR_EL1` of a core type.
@@ -1471,6 +1477,7 @@ pub static APPLE_M1_ICESTORM: CpuModel = CpuModel {
         .with(Extensions::EL2)
         .with(Extensions::GXF)
         .with(Extensions::AMX)
+        .with(Extensions::WKDM)
         .with(Extensions::GICV3_VCPU),
     pac: Some(crate::helpers::pauth::PacFunction::FoldedMultiply),
 };
@@ -1485,6 +1492,7 @@ pub static APPLE_M1_FIRESTORM: CpuModel = CpuModel {
         .with(Extensions::EL2)
         .with(Extensions::GXF)
         .with(Extensions::AMX)
+        .with(Extensions::WKDM)
         .with(Extensions::GICV3_VCPU),
     pac: Some(crate::helpers::pauth::PacFunction::FoldedMultiply),
 };
