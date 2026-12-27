@@ -301,8 +301,10 @@ pub fn decode_written(bytes: &[u8]) -> Result<(WrittenImage, Option<Compressed>)
 /// (G2059, card #3484), mark TR: a kernel whose block write names a level
 /// binds one descriptor, at level 0 of a mipmapped image, whose `Levels`
 /// field counts them. An image at another level, or of one level, has none.
+/// G2067 (card #3484): a 3D image at level 0 names the depth of the whole image,
+/// so its later levels have their minified depths.
 pub fn later_levels(bytes: &[u8], image: &WrittenImage) -> Result<Vec<WrittenImage>, String> {
-    if !image.shape.mipmapped || image.level != 0 || image.dimension == Dimension::D3 {
+    if !image.shape.mipmapped || image.level != 0 {
         return Ok(Vec::new());
     }
     let named = by_name("PBE").unpack(bytes)?.get("Levels") as u32;

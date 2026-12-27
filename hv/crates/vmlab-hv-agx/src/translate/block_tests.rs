@@ -310,10 +310,20 @@ fn a_block_goes_to_the_level_its_thread_names_and_a_level_past_them_refuses_the_
 /// 2D array, the layer in the third register of the coordinate. The blit
 /// above with its `imgwblk` made `2d_array` and `r4` (the third register
 /// after `r2`, `r3`) set to layer 3 before it writes every texel into that
-/// layer at the places of the 2D blit.
+/// layer at the places of the 2D blit. G2067 (card #3484), mark TR: made `3d`,
+/// into that slice.
 #[test]
 fn a_block_written_into_a_2d_array_lands_in_the_layer_of_its_third_coordinate() {
-    let code = hex(&BLIT.replace("b1848480024a00000a00", "621103000000 b1848480024b00000a00"));
+    lands_in_the_layer("621103000000 b1848480024b00000a00");
+}
+
+#[test]
+fn a_block_written_into_a_3d_image_lands_in_the_slice_of_its_third_coordinate() {
+    lands_in_the_layer("621103000000 b1848480024d00000a00");
+}
+
+fn lands_in_the_layer(imgwblk: &str) {
+    let code = hex(&BLIT.replace("b1848480024a00000a00", imgwblk));
     let program = from_parts(&code, None).unwrap();
     let t = translate(&program, Stage::Kernel, &bindings(true)).unwrap();
     let mut uniforms = vec![0u32; 10];
@@ -365,12 +375,15 @@ fn a_block_written_into_a_2d_array_lands_in_the_layer_of_its_third_coordinate() 
 /// A kernel's block into an image of another dimension is still refused
 /// by name.
 #[test]
-fn a_block_written_into_a_3d_image_is_refused_by_name() {
-    // dim 5 (3d): the low bits of the dimension field are 5.
-    let code = hex(&BLIT.replace("b1848480024a00000a00", "b1848480024d00000a00"));
+fn a_block_written_into_a_cube_is_refused_by_name() {
+    // dim 6 (cube): the low bits of the dimension field are 6.
+    let code = hex(&BLIT.replace("b1848480024a00000a00", "b1848480024e00000a00"));
     let program = from_parts(&code, None).unwrap();
     let e = translate(&program, Stage::Kernel, &bindings(true)).unwrap_err();
-    assert!(e.to_string().contains("other than 2D or a 2D array"), "{e}");
+    assert!(
+        e.to_string().contains("other than 2D, a 2D array or 3D"),
+        "{e}"
+    );
 }
 
 /// GZ28: the copy kernel of Mesa's Vulkan driver sets the tile offset of

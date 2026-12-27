@@ -4129,7 +4129,8 @@ fn a_block_of_each_imageblock_layout_is_its_group() {
 /// level from a register writes the levels that the descriptor names, each by
 /// address. The program is Mesa's compute blit with a `mov r5h, u0h` before the
 /// write, over a 32 by 32 image of 6 levels of which the descriptor names
-/// `named`. An image of one level has no other.
+/// `named`. An image of one level has no other. G2067: a 3D image of 8 slices
+/// has its levels with half the slices each.
 #[test]
 fn a_block_write_at_a_computed_level_is_by_address_with_each_named_level() {
     use super::image::{self, WrittenImage, encode_pbe};
@@ -4143,17 +4144,19 @@ fn a_block_write_at_a_computed_level_is_by_address_with_each_named_level() {
         .offset;
     main[at + 3] = 0x0b;
     main.splice(at..at, [0x7e, 0x16, 0x01, 0x09, 0x80, 0x00]);
-    let run = |mipmapped: bool, named: u8| {
+    use super::texture::Dimension;
+    let mut volume = main.clone();
+    volume[at + 6 + 5] = 0x4d;
+    let run_view = |main: &[u8], view: (Dimension, u32), mipmapped: bool, named: u8| {
         let scene = super::fuzzing::Scene::new();
-        let view = (super::texture::Dimension::D2, 1);
         let job = blit_job(
             &scene,
-            &main,
+            main,
             0x2f,
             [32, 32, 1],
             BLIT_IMAGES,
             32,
-            view,
+            (Dimension::D2, 1),
             false,
         );
         let set = super::fuzzing::UVA + 4 * super::uat::PAGE + 0x40;
@@ -4161,22 +4164,33 @@ fn a_block_write_at_a_computed_level_is_by_address_with_each_named_level() {
         let mut pbe = vec![0u8; 24];
         scene.memory.read_slice(&mut pbe, set).unwrap();
         let (image, _) = image::decode_written(&pbe).unwrap();
+        let (dimension, layers) = view;
         let shape = super::miptree::Shape {
+            layers,
             mipmapped,
+            mipmapped_z: dimension == Dimension::D3,
             ..image.shape
         };
-        let mut pbe = encode_pbe(&WrittenImage { shape, ..image });
+        let mut pbe = encode_pbe(&WrittenImage {
+            dimension,
+            shape,
+            ..image
+        });
         // The count of the levels less 1, bits 104 to 107.
         pbe[13] = pbe[13] & 0xf0 | (named - 1);
         scene.memory.write_slice(&pbe, set).unwrap();
         let (image, _) = image::decode_written(&pbe).unwrap();
-        let later: Vec<u32> = image::later_levels(&pbe, &image)
-            .unwrap()
-            .iter()
-            .map(|v| v.level)
-            .collect();
+        let later = image::later_levels(&pbe, &image).unwrap();
+        let tree = image.miptree().unwrap();
+        let depths: Vec<u32> = later.iter().map(|v| v.extent(&tree).0.depth).collect();
+        let later: Vec<u32> = later.iter().map(|v| v.level).collect();
         let dispatches = dispatches_of(&scene, &job).unwrap();
-        (later, dispatches[0].by_address, dispatches[0].spirv.len())
+        let d = &dispatches[0];
+        (later, depths, d.by_address, d.spirv.len())
+    };
+    let run = |mipmapped, named| {
+        let (later, _, by_address, words) = run_view(&main, (Dimension::D2, 1), mipmapped, named);
+        (later, by_address, words)
     };
     let (later, by_address, three) = run(true, 3);
     assert_eq!((later, by_address), (vec![1, 2], true));
@@ -4185,6 +4199,11 @@ fn a_block_write_at_a_computed_level_is_by_address_with_each_named_level() {
     assert!(six > three);
     let (later, by_address, _) = run(false, 1);
     assert_eq!((later, by_address), (vec![], false));
+    let (later, depths, by_address, _) = run_view(&volume, (Dimension::D3, 8), true, 4);
+    assert_eq!(
+        (later, depths, by_address),
+        (vec![1, 2, 3], vec![4, 2, 1], true)
+    );
 }
 
 /// G514 of macos-m1 (card #3046), mark TR: an `imgwblk` that rounds toward

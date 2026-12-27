@@ -275,13 +275,15 @@ impl Tx<'_> {
         // in their `imgw` (G101).
         let toward_zero = ins.modifier("rtz") == Some(1);
         // GZ28: the copy kernel of Mesa's Vulkan driver writes its block
-        // into a 2D array always, the layer the third coordinate.
+        // into a 2D array always, the layer the third coordinate. G2067
+        // (card #3484), mark TR: so does a kernel of 27.3.1 into a 3D image,
+        // the slice the third coordinate.
         let arrayed = match enum_name(crate::isa::DIM, ins.modifier("dim").unwrap_or(0)) {
             Some("2d") => false,
-            Some("2d_array") => true,
+            Some("2d_array" | "3d") => true,
             _ => {
                 return Err(
-                    "an imgwblk of a kernel into an image other than 2D or a 2D array".into(),
+                    "an imgwblk of a kernel into an image other than 2D, a 2D array or 3D".into(),
                 );
             }
         };
