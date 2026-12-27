@@ -75,6 +75,24 @@ pub fn is_planar(channels: u64) -> bool {
     matches!(channels, PLANES_420 | PLANES_444 | PLANES_XR10A8)
 }
 
+/// The first 16 bytes of a null texture, less its address: 2D, twiddled, R8
+/// unorm, 1 by 1, every component the constant 0, and mode 2.
+const NULL_TEXTURE: u128 = 2 | 1 << 4 | 0o5555 << 16 | 2 << 104;
+/// The address of a texture descriptor, bits 66 to 101.
+const ADDRESS: u128 = ((1 << 36) - 1) << 66;
+
+/// Whether `descriptor` is of a null texture (G2030, card #3484), mark TR.
+/// The driver of 27.3.1 binds it where the program has no texture. Mesa binds
+/// the same one with mode 0 (`agx_set_null_texture`), at an address that
+/// maps, and says that only Metal sets a flag for it. A read gives 0, by the
+/// swizzle, whatever the memory holds.
+pub fn is_null(descriptor: &[u8]) -> bool {
+    let Some(words) = descriptor.first_chunk::<16>() else {
+        return false;
+    };
+    u128::from_le_bytes(*words) & !ADDRESS == NULL_TEXTURE
+}
+
 /// The element of each value of `Channels`, or `None` for one that Mesa's
 /// format table does not name for a sampled image (the 4:2:2 and PVRTC
 /// values).
@@ -367,10 +385,11 @@ pub fn decode_texture(bytes: &[u8]) -> Result<Texture, String> {
         (true, 0) => 2,
         (true, _) => 4,
     };
-    // Mode 3 is the sparse mode Mesa's Vulkan driver writes (GZ27); the
-    // two modes between, which no driver writes, are refused.
+    // Mode 3 is the sparse mode Mesa's Vulkan driver writes (GZ27). Mode 2
+    // is a null texture's ([`is_null`]). Any other is refused.
     let sparse = match s.get("Mode") {
         0 => false,
+        2 if is_null(bytes) => false,
         3 => true,
         m => return Err(name(format!("image mode {m}"))),
     };

@@ -875,6 +875,33 @@ pub(super) fn two_planes(first: u64, second: u64) -> Vec<u8> {
     raw
 }
 
+/// G2030 (card #3484), mark TR: a null texture is one texel at an address of
+/// the guest whose components are the constant 0. Mode 2 with anything else is
+/// refused.
+#[test]
+fn a_null_texture_is_a_texel_of_zeros() {
+    let mut raw = encode_texture(&Texture {
+        swizzle: [5; 4],
+        address: 0x15_0001_0000,
+        channels: 0,
+        ..texture(
+            shape(Tiling::Twiddled, Element::pixel(1), 1, 1),
+            Dimension::D2,
+        )
+    });
+    let plain = decode_texture(&raw).unwrap();
+    super::cmdbuf::set_bits(&mut raw, 104, 2, 2);
+    let t = decode_texture(&raw).unwrap();
+    assert_eq!(t, plain);
+    assert_eq!((t.address, t.swizzle, t.sparse), (0x15_0001_0000, [5; 4], false));
+    for (start, size, v) in [(16, 3, 0), (28, 14, 1), (6, 7, 0x28), (60, 4, 1), (4, 2, 2)] {
+        let mut b = raw.clone();
+        super::cmdbuf::set_bits(&mut b, start, size, v);
+        let e = decode_texture(&b).unwrap_err();
+        assert!(e.contains("image mode 2"), "bit {start}: {e}");
+    }
+}
+
 /// G52 (card #2943, GPU YC18), mark TR: `Channels` 66 is an 8-bit plane
 /// and one of two 8-bit channels of half its sides, whose address and
 /// stride are in the extended word. Every other form is refused by name.
