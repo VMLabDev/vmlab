@@ -403,6 +403,72 @@ fn a_store_by_address_takes_a_coordinate_in_16_bit_registers() {
     }
 }
 
+/// G2061 (card #3484), mark TR: a 3D image reached at three 16-bit registers
+/// has its x, y and z in the halves one after the other. The program is Mesa's
+/// `store_3d_rgba8` with its place read again into the halves of `r8` and `r9`
+/// before its `imgw`, and the size bit of the coordinate set. It writes each
+/// texel where the one of 32-bit registers does.
+#[test]
+fn a_store_into_a_3d_image_takes_three_coordinates_in_16_bit_registers() {
+    let p = corpus("img.jsonl")
+        .into_iter()
+        .find(|p| p["name"] == "store_3d_rgba8")
+        .unwrap();
+    let hex = p["code"].as_str().unwrap();
+    let imgw = "f111d080014d";
+    assert_eq!(hex.matches(imgw).count(), 1);
+    let halves = hex.replace(imgw, "722010047222110472241204f111d08001cd");
+    let image = WrittenImage {
+        dimension: Dimension::D3,
+        channels: 0x28,
+        kind: 0,
+        swizzle: [0, 1, 2, 3],
+        srgb: false,
+        level: 0,
+        address: IMAGE,
+        shape: Shape {
+            width: 16,
+            height: 8,
+            layers: 4,
+            mipmapped: false,
+            mipmapped_z: true,
+            ..layouts(4).remove(2).1
+        },
+    };
+    let run = |hex: &str| {
+        let code: Vec<u8> = (0..hex.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap())
+            .collect();
+        let program = vmlab_hv_agx::program::from_parts(&code, None).unwrap();
+        let address = image.address_image(1, [0, 1, 2, 3]).unwrap();
+        let bindings = Bindings {
+            local_size: [4, 4, 2],
+            address_images: vec![address],
+            ..Bindings::default()
+        };
+        let t = translate(&program, Stage::Kernel, &bindings).unwrap();
+        let grid = Grid {
+            groups: [4, 2, 2],
+            local: [4, 4, 2],
+            limit: None,
+        };
+        let tree = Miptree::new(image.shape).unwrap();
+        let mut guest = Guest {
+            words: (0..tree.size / 4).map(|i| (IMAGE + 4 * i, 0)).collect(),
+            images: Vec::new(),
+            texels: RefCell::default(),
+        };
+        exec::dispatch(&t.spirv, &grid, &[], &push([16, 8, 4]), &mut guest).unwrap();
+        guest.words
+    };
+    let want = run(hex);
+    // The alpha of each texel is 1.
+    let written = want.values().filter(|w| **w != 0).count();
+    assert_eq!(written, 16 * 8 * 4);
+    assert_eq!(run(&halves), want);
+}
+
 /// G101 (card #2957): bit 53 of an image write is its rounding, toward
 /// zero when set (applegpu's table). A store of the same values into each
 /// normalised format, which takes the nearest number all the same (G490,
