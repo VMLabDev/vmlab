@@ -196,6 +196,9 @@ The 20 ms of HDA are not the target here: that test plays through ALSA with a sm
 program in the guest that writes a mark to the serial port of the agent and starts a click. The clocks are set against each other by the time of the shortest round trip.
 The report gives the least, the median and the largest of 50 clicks, with the program's buffer at 512 and at 128 frames.
 
+**Built in card #3523:** the program is `hv/scripts/macos-m1-click/click.c`, and `hv/scripts/click-latency.py` drives it and gives the numbers. `audio_click.rs` (`vmlab-hv-tests`) tests the tool without macOS: it finds made-up delays of 12, 27 and 43 ms within 0.1 ms.
+The time of a frame is the start of the cycle in which the null sink takes it, and its place in that cycle. A sound card adds its own buffer after that. The numbers of the USB sound device are in section 10.4.
+
 ## 5. CPU cost and Doom (point 5)
 
 - **The host side** is one call each 5.3 ms, of 2 KiB, with at most 3 translations, and one timer event for each descriptor. That is under 0.1 % of one CPU **[G]**. The
@@ -281,10 +284,10 @@ speaker nodes back as a probe. If macOS lists the headphones only with them, the
 | R4 | macOS measures the clock of the device and does not accept its correction | The limit gets smaller, or the correction moves into PipeWire's own rate converter (`pw_stream` rate control), at some CPU cost and no extra copy of ours |
 | R5 | The callback reads guest memory while the guest writes there | Harmless for the host. The worst case is a click |
 
-## 10. The USB sound device (cards #3409, #3430 and #3489)
+## 10. The USB sound device (cards #3409, #3430, #3489 and #3523)
 
 `UsbAudio` (`hv/crates/vmlab-hv-devices/src/usb/audio.rs`) is a USB sound device with one output. It sits on the xHCI of the machine, and the driver of macOS serves it. Since card #3429
-`audio = true` on a `macos-m1` VM attaches it, on port 4 of the hub of the keyboard and the tablet. How the two clocks go together is in [reports/card-3489.md](reports/card-3489.md). How the device was found is in [reports/card-3409.md](reports/card-3409.md) and [reports/card-3430.md](reports/card-3430.md), and the switch is in [reports/card-3429.md](reports/card-3429.md).
+`audio = true` on a `macos-m1` VM attaches it, on port 4 of the hub of the keyboard and the tablet. How the two clocks go together is in [reports/card-3489.md](reports/card-3489.md), and the latency is in [reports/card-3523.md](reports/card-3523.md). How the device was found is in [reports/card-3409.md](reports/card-3409.md) and [reports/card-3430.md](reports/card-3430.md), and the switch is in [reports/card-3429.md](reports/card-3429.md).
 
 ### 10.1 What the device is, and why
 
@@ -307,14 +310,17 @@ Sources: "Universal Serial Bus Device Class Definition for Audio Devices" 2.0, i
 3. The callback of PipeWire takes the frames from the queue into the buffer of PipeWire (`pop_max`, `audio/ring.rs`). **This is copy 2.**
 
 **The two clocks (card #3489).** Packets come by the frame clock of our controller, and callbacks by the clock of the sound card. At each callback the sink compares the fill of the queue with its aim and tells the resampler of its own PipeWire stream to read a little faster or slower (`Follow`, `audio/follow.rs`; `RateMatch`, `audio/pipewire.rs`).
-There is no resampler of ours and no further copy. The device asks for it with `PlaybackSink::follow_source`. The HDA does not, and its way is unchanged.
+There is no resampler of ours and no further copy. The device asks for it with `HostAudio::open_following`. The HDA does not, and its way is unchanged.
+
+**The callback runs inside the cycle that plays it (card #3523).** The stream has PipeWire's flag `RT_PROCESS`, so the callback runs on the data loop of PipeWire. Without the flag PipeWire makes a stream asynchronous and plays each buffer one cycle after the callback that filled it: 5.3 ms for nothing. The stream of the HDA has no such flag, as before.
 
 | | Value | Reason |
 |---|---|---|
-| Aim | One callback and 240 frames (5 ms): 496 frames before a callback of 256, 240 after it | Of 1,374 s of packets of card #3430 at a load of 9 to 21, the latest came 4.7 ms late and 2 came over 3.3 ms late. At loads up to 42 and above, 47 of 1,532 s came over 5 ms late, some over 50 ms, and no small queue holds them |
+| Aim | One callback and 192 frames (4 ms): 448 frames before a callback of 256, 192 after it. It was 240 (5 ms) until card #3523 | Of 1,374 s of packets of card #3430 at a load of 9 to 21, the latest came 4.7 ms late and 2 came over 3.3 ms late. At loads up to 42 and above, 47 of 1,532 s came over 5 ms late, some over 50 ms, and no small queue holds them |
+| The aim grows | By 2 ms when a callback leaves less than 1.5 ms, up to 15 ms. After 30 s without that it shrinks by 0.25 ms a second, down to 4 ms. Each sound starts at 4 ms | Fewer breaks than a fixed aim of 5 ms on all recorded packets (section 10.4), with a shorter queue on a quiet host |
 | Largest change of the rate | 2,000 millionths (3.5 cents) | Sound cards differ by some hundred |
 | Speed of the control | Critically damped, 0.2 radians a second, behind a filter of 0.5 s | At 100 millionths the fill moves by about 10 frames, at 1,000 by about 90. It settles in 4 s and in 9 to 22 s |
-| Queue, measured with macOS | 391 frames (median), 8.1 ms. It was 640 | The sum of section 10.4 is 31.1 ms with it, computed |
+| Fill before a callback, measured with macOS | 448 frames (median, 9.3 ms). It was 496 | Section 10.4 |
 | Start | The first callback with more than the reserve begins in its middle | The fill is right from the first frame on |
 | Empty queue | The reserve is filled again before the next frame | One gap and not many small ones |
 | Sink that stands still | At twice the aim packets are left out until the queue is at its aim | The control would need ten seconds for that |
@@ -348,19 +354,39 @@ macOS 13.5, no GPU, 8 CPUs, on helios with a load of 17 to 30 on 32 CPUs. Spotli
 | Queue of the sink | 640 frames (median), 13.3 ms |
 | CPU of the host | 3.89 CPUs without sound, 4.36 with it (two windows of 25 s each): **0.5 CPU for sound**, nearly all of it on the emulated CPUs. The thread of the controller took 0.036 without and 0.049 with sound, the callback 0.004 |
 
-**Latency, computed from these numbers and not measured with a click:**
+**Latency, measured with clicks (card #3523).** 50 clicks each, from the call of the program to the frame in PipeWire, ms. All in one boot, by turns, at a load of 9 to 14. The clocks are wrong by 0.6 ms at most.
 
-| Stage | ms |
-|---|---|
-| The program waits for the next buffer (half of 512 frames) | 5.3 |
-| From the call of the program to the time of the frame at the device | 11.4 |
-| The packet is served at its end | 1.0 |
-| Queue of the sink | 13.3 |
-| One quantum of PipeWire, 256 frames | 5.3 |
-| **Sum** | **36.3** |
+| Sink | 512 frames: least / median / largest | 128 frames: least / median / largest |
+|---|---|---|
+| Before card #3523 | 28.4 / **32.7** / 38.9 | 20.6 / 21.8 / 23.5 |
+| The same, 5 minutes later | 28.3 / **33.4** / 39.1 | 20.7 / 21.7 / 23.4 |
+| Callback inside the cycle, aim 5 ms | 23.2 / 29.0 / 33.5 | 15.2 / 16.4 / 18.0 |
+| **As it is now:** aim 4 ms that grows | 21.4 / **25.9** / 32.7 | 14.7 / 16.1 / 17.2 |
+| The same, 4 minutes later | 22.2 / **27.6** / 32.9 | 14.4 / 15.5 / 17.2 |
+| Aim 3 ms that grows (not taken) | 21.4 / 25.7 / 31.8 | 13.6 / 15.1 / 16.4 |
+| As it is now, with a quantum of 128 (not taken) | 19.7 / 24.1 / 30.2 | 11.9 / 13.5 / 14.5 |
 
-**The target of 30 ms is missed by about 6 ms today and can be reached:** the queue is the only large part that is ours, and at 6 ms the sum is 29 ms. The packets come evenly enough for that: at a load of 13 to 21, 99.9 % came within 1 ms of their
-time. At a load of 42 some came 8.6 ms late. **45 ms with Doom leaves 15 ms more for the queue.** Whether the sound thread keeps its cycles while Doom runs is not measured, and this decides it.
+**The parts**, medians of the two sets of 512 frames each. Medians of parts do not add up to the median of the sum.
+
+| Stage | Before, ms | Now, ms | Whose |
+|---|---|---|---|
+| The program waits for its next buffer (0 to 10.9) | 4.2 and 5.0 | 3.7 and 5.3 | macOS |
+| From the callback of the program to the time that macOS gives the frame | 11.5 and 11.6 | 11.6 and 11.7 | macOS |
+| From that time to the packet with it | 0.6 and 0.5 | 0.4 and 0.5 | Ours |
+| From the packet to its frame in PipeWire: the queue and the cycle | 16.1 and 16.0 | **10.1 and 9.8** | Ours |
+
+16 to 17 of the 27 ms are the buffer of macOS now. A quantum of 128 would save 2 ms more. It is not taken: the goal is met without it, and on the recorded packets it has more breaks.
+
+**Breaks.** The packets of all recordings against the control of the sink, in callbacks with an empty queue:
+
+| Recording | Seconds | Aim fixed at 5 ms | Aim of 4 ms that grows |
+|---|---|---|---|
+| #3430, start 1 | 1,436 | 5 | 5 |
+| #3430, start 2 | 1,169 | 114 | 59 |
+| #3430, start 4 | 448 | 36 | 20 |
+| #3489, start 1 (with G2100) | 1,224 | 1,341 | 522 |
+| #3489, start 2 | 614 | 18 | 10 |
+| #3523, four tones of 10 minutes | 2,377 | 912 | 336 |
 
 ### 10.5 What is open
 
@@ -371,7 +397,8 @@ time. At a load of 42 some came 8.6 ms late. **45 ms with Doom leaves 15 ms more
 - **A tone hung once,** in start 6 of #3409. It did not come back in 122 tones and about 980 short plays of card #3430, and a test with random starts and stops finds no lost completion. The cause is open.
 - **macOS can fall into a state with one hole of 1 to 4 packets in each 64 ms** (G2100, the G1944 of card #3430), and stays in it for the rest of the sound. Most likely it queues the next batch of 64 packets only when the last one has ended, so that the ring is dry for 2 to 3 ms each time **[G]**.
   Card #3489 saw it begin at one spike of load and last for 250 s. The next sound was free of it. 3 % of the sound is lost in it, and no control of the rate can help. An idea for card U6: a packet that comes some ms after a dry ring is served at once until the stream is at its old times again.
-- **A queue of 5 ms loses what comes later than that.** In 10 minutes at a load of 12 to 19 it was empty once, and at a load of 11 to 27 in 28 callbacks (card #3489). The queue before held 8 ms at some starts and less at others, by chance.
+- **A queue of 4 to 15 ms loses what comes later than that.** The aim grows with the lateness (section 10.2), so the first late packet of a sound can still make a gap. In 10 minutes at a load of 9 to 15 the queue was empty in one callback, for a packet that came 7.8 ms late (card #3523).
+- **macOS restarted a stream once** in 40 minutes of tones (G2150, card #3523). In the second before it the packets came with gaps of 3 to 8 ms, so the cause is before the sink. After it macOS sent mostly silence for the last 35 s of the tone. The load was 13 then, and up to 35 earlier in that tone.
 - **The HDA has two clocks too.** Its queue waits when the sound card is slower. When the card is faster, the queue runs empty: a stream without the control had its first break after 81 s at 100 millionths and 144 in 10 minutes (private PipeWire, no guest). Windows would gain from the control. Nothing is changed there.
 - Not tested: 27.3.1, Doom, a real sound card (the wrong clock of the tests was that of a private PipeWire), a pause, sleep, and an online snapshot, which `vmlab` refuses for this machine. Save and restore of a running stream have unit tests. An offline snapshot is tested with macOS.
 
@@ -382,8 +409,8 @@ time. At a load of 42 some came 8.6 ms late. **45 ms with Doom leaves 15 ms more
 | U2 | **Done (card #3429). The switch.** `audio = true` for the `j274` board with the macOS profiles: validation, vmlab-hv, the device on the hub, the name of the node, snapshots. Without it the machine is the same as before | A lab with `audio = true` plays a tone into PipeWire, and a test compares the machine without it with the one of today | 2 |
 | U3 | **Breaks.** Done in card #3430, its goal not reached: 16 tones in a row on a quiet host, fewer on a loaded one | 20 tones of 20 s in a row whole, from the first minute after a boot | 4 of 5 used |
 | U4 | **The two clocks. Done (card #3489), its goal reached.** PipeWire corrects the rate (section 10.2). The feedback endpoint is gone, because macOS did not follow it and restarted the stream for it | 10 minutes with a clock that is 100 millionths off, without a break that comes from the clocks | 2 of 3 used |
-| U5 | **Latency.** The click test of section 4, a shorter queue, and one copy if the numbers ask for it | 30 ms (median, quiet host) | 3 |
-| U6 | **Breaks under load.** Doom with sound, 60 s. First the waits of the virtual CPUs for the host (G1947), then the priority of the thread that serves the controller | 60 s without a break and 45 ms while Doom runs | 5 |
+| U5 | **Latency. Done (card #3523), its goal reached.** The click test, the callback inside the cycle, and an aim that grows with late packets. The second copy stays: its time cannot be seen in the numbers | 30 ms (median, quiet host): 25.9 and 27.6 ms | 2 of 3 used |
+| U6 | **Breaks under load.** Doom with sound, 60 s. First the waits of the virtual CPUs for the host (G1947), then the priority of the thread that serves the controller | 60 s without a break and 45 ms while Doom runs. The queue can take 11 ms more than on a quiet host, so about 38 ms are expected when the sound thread keeps its cycles | 5 |
 | U7 | **27.3.1**, and the operator listens (T7) | The same numbers as 13.5 | 3 |
 
-U2 to U4 are done. Details of U4 are in [reports/card-3489.md](reports/card-3489.md).
+U2 to U5 are done. Details of U4 are in [reports/card-3489.md](reports/card-3489.md), and those of U5 in [reports/card-3523.md](reports/card-3523.md).
