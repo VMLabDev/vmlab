@@ -3553,7 +3553,7 @@ fn render_parts_at(
         );
         assert!(region.width == extent.0 || region.height == 1, "{region:?}");
         start += region.pixels();
-        pixels = cdm::next_render_part_of(region.pixels(), budget, most, run);
+        pixels = cdm::next_render_part_after(all, region.pixels(), budget, most_chunks, run);
         out.push(region);
     }
     out
@@ -3616,6 +3616,49 @@ fn the_parts_of_a_render_cover_each_pixel_once_at_every_size_and_budget() {
         );
         assert!(regions.len() < cdm::MAX_RENDER_PARTS as usize, "{extent:?}");
     }
+}
+
+/// G2120 (card #3522): a render of 3840 by 2160 pixels whose first rows cost
+/// nothing, and then 256 rows of 256 pixels that cost 81,152 steps each. A part
+/// that counted nothing does not let the next one grow past
+/// [`cdm::unmeasured_render_part`], so no part is past the budget of the
+/// render. Such a render stores, so it could not start again.
+#[test]
+fn a_render_part_after_parts_that_counted_nothing_stays_under_the_budget() {
+    let (extent, budget) = ((3840u32, 2160u32), cdm::MAX_RENDER_STEPS);
+    let all = u64::from(extent.0) * u64::from(extent.1);
+    let cost = |r: &cdm::Region| {
+        let rows = (r.y..r.y + r.height)
+            .filter(|y| (900..1156).contains(y))
+            .count() as u64;
+        let from = r.x.max(1000);
+        let to = (r.x + r.width).min(1256);
+        rows * u64::from(to.saturating_sub(from)) * 81_152
+    };
+    let (mut start, mut chunks, mut parts) = (0, 0u32, 0u32);
+    let (mut pixels, mut heaviest) = (cdm::first_render_part_of(budget, 0, 0), 0);
+    while start < all {
+        let region = cdm::render_part(extent, start, pixels);
+        let steps = cost(&region);
+        heaviest = heaviest.max(steps);
+        if steps != 0 {
+            chunks = 81_152 >> vmlab_hv_agx::translate::RENDER_CHUNK_SHIFT;
+        }
+        start += region.pixels();
+        parts += 1;
+        pixels = cdm::next_render_part_after(all, region.pixels(), budget, chunks, 0);
+    }
+    assert!(heaviest > 0 && heaviest <= budget, "{heaviest} steps");
+    assert!(parts < 400, "{parts} parts");
+    // The whole band is past the budget, so one part could not hold it.
+    assert!(256 * 256 * 81_152 > budget);
+    // A render of the largest size that counts nothing stays in its parts.
+    let regions = render_parts_of((16384, 16384), budget, 0, usize::MAX);
+    assert!(
+        regions.len() < cdm::MAX_RENDER_PARTS as usize / 2,
+        "{}",
+        regions.len()
+    );
 }
 
 /// GD30 of GZ32l: the first part is as many pixels as the budget holds at

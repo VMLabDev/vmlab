@@ -9215,10 +9215,11 @@ impl Gpu {
                         "part {part} of the render, {} of its {pixels_all} pixels not drawn",
                         pixels_all - start
                     ))?;
-                    let pixels = forced.unwrap_or(super::cdm::next_render_part_of(
+                    let pixels = forced.unwrap_or(super::cdm::next_render_part_after(
+                        pixels_all,
                         done.pixels(),
                         budget,
-                        super::cdm::thread_most_steps(most),
+                        most,
                         run.start,
                     ));
                     region = Some(super::cdm::render_part(extent, start, pixels));
