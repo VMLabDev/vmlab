@@ -138,6 +138,9 @@ pub enum Decoded {
     /// The wide extended range format of [`super::xr`] (G281), each channel
     /// as a half float.
     Xr10Wide,
+    /// The 32-bit extended range format of [`super::xr`] (G2394), each channel
+    /// as a half float, by [`widen_xr10_packed`].
+    Xr10,
 }
 
 impl Decoded {
@@ -149,7 +152,7 @@ impl Decoded {
             Decoded::Rgb10a2Sint => 8,
             Decoded::Unorm8(channels) => 2 * usize::from(channels),
             Decoded::Planes420(_) | Decoded::Planes444(_) => 4,
-            Decoded::PlanesXr10A8 | Decoded::Xr10Wide => 8,
+            Decoded::PlanesXr10A8 | Decoded::Xr10Wide | Decoded::Xr10 => 8,
         }
     }
 
@@ -167,6 +170,7 @@ impl Decoded {
             Decoded::Planes444(ycbcr) => join_full_planes(host, ycbcr),
             Decoded::PlanesXr10A8 => join_xr_planes(host),
             Decoded::Xr10Wide => widen_xr10(host),
+            Decoded::Xr10 => widen_xr10_packed(host),
         }
     }
 }
@@ -317,6 +321,22 @@ pub fn widen_xr10(host: &[u8]) -> Vec<u8> {
         .collect()
 }
 
+/// G2394 (card #3580), mark TR: the host form of an image of the 32-bit extended
+/// range format, each pixel as the half floats of its channels, in their order
+/// in memory: blue, green, red, and an alpha of 1 for the two bits of padding,
+/// whatever they hold. A program of 27.3.1 samples such an image.
+pub fn widen_xr10_packed(host: &[u8]) -> Vec<u8> {
+    let tables = super::xr::Tables::get();
+    host.as_chunks::<4>()
+        .0
+        .iter()
+        .flat_map(|word| {
+            let [r0, r1, g0, g1, b0, b1, a0, a1] = tables.halves(*word, 0xff);
+            [b0, b1, g0, g1, r0, r1, a0, a1]
+        })
+        .collect()
+}
+
 /// The host form of an image of 8-bit unorm channels as 16-bit unorm
 /// channels (GZ33i): each byte `v` the 16-bit `v * 257`, the same value,
 /// as `v / 255 = v * 257 / 65535`.
@@ -418,12 +438,13 @@ pub fn host_format(t: &Texture) -> Result<HostFormat, String> {
     use vk::Format as F;
     let srgb = t.srgb;
     let k = t.kind;
-    // Converted on the host CPU: the two planes of G162 joined, and the wide
-    // form of G281.
+    // Converted on the host CPU: the two planes of G162 joined, the wide form
+    // of G281 and the 32-bit form of G2394.
     let extended = match t.channels {
         _ if k != 5 || srgb => Option::None,
         super::texture::PLANES_XR10A8 => Some(Decoded::PlanesXr10A8),
         0x32 => Some(Decoded::Xr10Wide),
+        0x26 => Some(Decoded::Xr10),
         _ => Option::None,
     };
     if extended.is_some() {
@@ -435,7 +456,10 @@ pub fn host_format(t: &Texture) -> Result<HostFormat, String> {
         });
     }
     if k == 5 {
-        return Err("a texture of type XR".into());
+        return Err(format!(
+            "a texture of type XR in channels {:#x}",
+            t.channels
+        ));
     }
     let c8 = |n: usize| -> [Chan; 4] {
         let mut out = [None; 4];

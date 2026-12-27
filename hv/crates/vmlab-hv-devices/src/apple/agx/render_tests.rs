@@ -10212,16 +10212,41 @@ fn a_draw_fetches_both_linear_planes_of_a_texture() {
     check_xr_planes_fetch(&raw, strides);
 }
 
+/// G2394 (card #3580), mark TR: the same of the 32-bit extended range form,
+/// linear and twiddled, whose two bits of padding are an alpha of 1.
+#[test]
+fn a_draw_fetches_a_texture_of_the_32_bit_extended_range_form() {
+    use super::miptree::Tiling;
+    let (width, height) = (16, 6);
+    let mut t = ms_texture(1);
+    (t.channels, t.kind, t.swizzle) = (0x26, 5, [2, 1, 0, 3]);
+    (t.shape.width, t.shape.height) = (width, height);
+    // The channels of 8 bits, each two numbers of the ten bits.
+    let pixel = |x: u32, y: u32| [x * 16, y * 40, 255 - x, 255];
+    for (tiling, stride) in [(Tiling::Linear, 96), (Tiling::Twiddled, 0)] {
+        (t.shape.tiling, t.shape.linear_stride) = (tiling, stride);
+        let mut packed = Vec::new();
+        for (y, x) in (0..height).flat_map(|y| (0..width).map(move |x| (y, x))) {
+            let [r, g, b, _] = pixel(x, y).map(|v| v * 2 + 384);
+            packed.extend((x % 4 << 30 | r << 20 | g << 10 | b).to_le_bytes());
+        }
+        let tree = t.miptree().unwrap();
+        let mut guest = vec![0xeeu8; tree.size as usize];
+        tree.to_guest(&packed, &mut guest);
+        let raw = super::texture::encode_texture(&t);
+        let Some(got) = fetched(&raw, [guest, Vec::new()]) else {
+            return;
+        };
+        for (at, got) in got.into_iter().enumerate() {
+            let (x, y) = (at as u32 % width, at as u32 / width);
+            assert_eq!(got, pixel(x, y), "{tiling:?}: ({x}, {y})");
+        }
+    }
+}
+
 /// Fetches the 16 by 6 pixels of the texture `raw`, whose planes are at
 /// [`MS_TEXELS`] and 0x1000 behind it with the strides `strides`.
 fn check_xr_planes_fetch(raw: &[u8], strides: [u32; 2]) {
-    let scene = ms_texture_scene(4, 0);
-    let write = |va: u64, bytes: &[u8]| {
-        scene
-            .memory
-            .write_slice(bytes, GuestAddress(more_phys(va)))
-            .unwrap();
-    };
     // The channels of 8 bits, each two numbers of the ten bits.
     let pixel = |x: u32, y: u32| [x * 16, y * 40, 255 - x, 200 + x + y];
     let (mut colour, mut alpha) = (Vec::new(), Vec::new());
@@ -10235,24 +10260,42 @@ fn check_xr_planes_fetch(raw: &[u8], strides: [u32; 2]) {
         colour.resize(((y + 1) * strides[0]) as usize, 0xee);
         alpha.resize(((y + 1) * strides[1]) as usize, 0xee);
     }
-    write(MS_TEXELS, &colour);
-    write(MS_TEXELS + 0x1000, &alpha);
+    let Some(got) = fetched(raw, [colour, alpha]) else {
+        return;
+    };
+    for (at, got) in got.into_iter().enumerate() {
+        let (x, y) = (at as u32 % 16, at as u32 / 16);
+        assert_eq!(got, pixel(x, y), "({x}, {y})");
+    }
+}
+
+/// The 16 by 6 pixels that a draw fetches of the texture `raw`, row by row,
+/// with `planes` at [`MS_TEXELS`] and 0x1000 behind it, or `None` with no
+/// device.
+fn fetched(raw: &[u8], planes: [Vec<u8>; 2]) -> Option<Vec<[u32; 4]>> {
+    let scene = ms_texture_scene(4, 0);
+    let write = |va: u64, bytes: &[u8]| {
+        scene
+            .memory
+            .write_slice(bytes, GuestAddress(more_phys(va)))
+            .unwrap();
+    };
+    write(MS_TEXELS, &planes[0]);
+    write(MS_TEXELS + 0x1000, &planes[1]);
     write(PICK_SET, raw);
     let mut main = vec![0xf2, 0x09, 0x10, 0x04, 0xf2, 0x0d, 0x11, 0x04];
     main.extend(FETCH_2D);
     write(PICK_CODE, &vk_program_with("fetch", Some(&main)));
     let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
-    if open(&mut renderer).is_none() {
-        return;
-    }
+    open(&mut renderer)?;
     let (notes, _) = run_kicks(&scene, &mut renderer, None);
     assert!(notes.is_empty(), "{notes:?}");
-    for y in 0..6 {
-        for x in 0..16 {
-            let got = pixel_at(&scene, x, y).map(u32::from);
-            assert_eq!(got, pixel(x, y), "({x}, {y})");
-        }
-    }
+    let places = (0..6).flat_map(|y| (0..16).map(move |x| (x, y)));
+    Some(
+        places
+            .map(|(x, y)| pixel_at(&scene, x, y).map(u32::from))
+            .collect(),
+    )
 }
 
 /// G52 (card #2943, GPU YC18), mark TR: a kernel of our own fetches each

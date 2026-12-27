@@ -10,7 +10,7 @@ use super::etc::Etc;
 use super::miptree::{Element, Miptree, Shape, Tiling};
 use super::sampling::{
     Chan, Decoded, HOST_CHANNEL_IDENTITY, HostBorder, check_views, custom_border, host_format,
-    host_image, host_sampler, sampler_flags, sampler_of_program, widen_xr10,
+    host_image, host_sampler, sampler_flags, sampler_of_program, widen_xr10, widen_xr10_packed,
 };
 use super::texture::{
     Border, Dimension, Filter, MipFilter, Sampler, Texture, Wrap, decode_sampler, encode_texture,
@@ -184,6 +184,26 @@ fn the_host_format_of_each_kind_of_descriptor() {
         super::xr::floats(widen_xr10(&texel).try_into().unwrap()),
         [0.0, 0.5, 1.0, 1.0]
     );
+    // G2394: the 32-bit form, blue in the low bits. Its padding reads as an
+    // alpha of 1, whatever it holds.
+    let packed = t(0x26, 5, false).unwrap();
+    assert_eq!(
+        (packed.format, packed.decoded, packed.host_channel),
+        (
+            vk::Format::R16G16B16A16_SFLOAT,
+            Some(Decoded::Xr10),
+            HOST_CHANNEL_IDENTITY
+        )
+    );
+    for padding in 0..4u32 {
+        let word = (384 | 639 << 10 | 894 << 20 | padding << 30).to_le_bytes();
+        assert_eq!(
+            super::xr::floats(widen_xr10_packed(&word).try_into().unwrap()),
+            [0.0, 0.5, 1.0, 1.0]
+        );
+    }
+    let e = t(0x26, 5, true).unwrap_err();
+    assert!(e.contains("XR in channels 0x26"), "{e}");
     assert!(t(0x21, 0, false).unwrap_err().contains("no host format"));
 }
 

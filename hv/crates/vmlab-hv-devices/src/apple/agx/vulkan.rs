@@ -1788,7 +1788,9 @@ fn patch_texture(
     let by_pixel = match decoded {
         None => plane.is_none(),
         Some(Decoded::PlanesXr10A8) => plane.is_some(),
-        Some(Decoded::Rgb10a2Sint | Decoded::Unorm8(_) | Decoded::Xr10Wide) => plane.is_none(),
+        Some(Decoded::Rgb10a2Sint | Decoded::Unorm8(_) | Decoded::Xr10Wide | Decoded::Xr10) => {
+            plane.is_none()
+        }
         Some(
             Decoded::Etc(_) | Decoded::Astc(_) | Decoded::Planes420(_) | Decoded::Planes444(_),
         ) => false,
