@@ -223,7 +223,7 @@ pub(super) fn shader(push: bool, computed: bool) -> Shader {
         calls: None,
         call_check: false,
         stores: false,
-        writes: false,
+        writes_memory: false,
         written: Vec::new(),
         probe: None,
         dependence: vmlab_hv_agx::translate::Dependence::default(),

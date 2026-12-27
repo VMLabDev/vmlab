@@ -295,7 +295,7 @@ pub struct Shader {
     /// transform feedback. Its draw needs `vertexPipelineStoresAndAtomics`.
     pub stores: bool,
     /// It changes guest memory (G2395, `translate::Interface::writes`).
-    pub writes: bool,
+    pub writes_memory: bool,
     /// G448: the guest memory of the images a fragment shader writes by
     /// address ([`written_images`]), which a later draw of the pass may
     /// sample ([`Plan::refreshes`]).
@@ -385,7 +385,7 @@ impl Shader {
             calls: None,
             call_check: false,
             stores: false,
-            writes: false,
+            writes_memory: false,
             written: Vec::new(),
             probe: None,
             dependence: translate::Dependence::default(),
@@ -1310,10 +1310,10 @@ impl Plan {
     /// Whether a draw of the job changes guest memory, so that the job may not
     /// run twice (G2395). A memory barrier alone is a store of the host's
     /// ([`stores`](Self::stores)) and changes nothing.
-    pub fn writes(&self) -> bool {
+    pub fn writes_memory(&self) -> bool {
         self.draws
             .iter()
-            .any(|d| self.shaders[d.vs].writes || self.shaders[d.fs].writes)
+            .any(|d| self.shaders[d.vs].writes_memory || self.shaders[d.fs].writes_memory)
     }
 
     /// The input attachments of the job's draws.
@@ -3552,7 +3552,7 @@ fn build(
         calls,
         call_check: i.checks_calls,
         stores: i.stores,
-        writes: i.writes,
+        writes_memory: i.writes,
         written: match stage {
             Stage::Vertex => Vec::new(),
             _ => written,

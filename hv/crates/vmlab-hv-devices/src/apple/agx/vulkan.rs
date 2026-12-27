@@ -1528,7 +1528,7 @@ impl VulkanRenderer {
         let stores =
             bg.as_ref().is_some_and(|b| b.push) || plan.as_ref().is_some_and(|p| p.stores());
         // What a pass stored by address stays, so it does not run twice.
-        if bg.as_ref().is_some_and(|b| b.push) || plan.as_ref().is_some_and(|p| p.writes()) {
+        if bg.as_ref().is_some_and(|b| b.push) || plan.as_ref().is_some_and(|p| p.writes_memory()) {
             again = None;
         }
         let mut passes = 1;
