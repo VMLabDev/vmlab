@@ -322,24 +322,25 @@ fn a_destroyed_context_of_27_3_1_takes_what_it_left_with_it() {
     assert_eq!(logged(&mut asc, "device control 0x13"), 0);
 }
 
+#[derive(Clone, Default)]
+struct RefusesTheFirst(Arc<Mutex<Vec<u32>>>);
+impl Renderer for RefusesTheFirst {
+    fn run(&mut self, job: &Job, _: &mut UserVm) -> Result<(), RenderError> {
+        let mut ran = self.0.lock().unwrap();
+        ran.push(job.pipe);
+        match ran.len() {
+            1 => Err(RenderError::Refused("made up".into())),
+            _ => Ok(()),
+        }
+    }
+}
+
 /// G2273 (card #3581): a job that the renderer refuses gives the error event,
 /// its queue waits and the job of another queue runs. The driver's recovery
 /// takes the job off its queue, whose next job runs. The reason stays in the
 /// log.
 #[test]
 fn a_refused_job_of_27_3_1_costs_no_job_but_itself() {
-    #[derive(Clone, Default)]
-    struct RefusesTheFirst(Arc<Mutex<Vec<u32>>>);
-    impl Renderer for RefusesTheFirst {
-        fn run(&mut self, job: &Job, _: &mut UserVm) -> Result<(), RenderError> {
-            let mut ran = self.0.lock().unwrap();
-            ran.push(job.pipe);
-            match ran.len() {
-                1 => Err(RenderError::Refused("made up".into())),
-                _ => Ok(()),
-            }
-        }
-    }
     let renderer = RefusesTheFirst::default();
     let ran = || renderer.0.lock().unwrap().clone();
     let (mut asc, scene, _) = gpu_with_render();
@@ -385,8 +386,8 @@ fn a_refused_job_of_27_3_1_costs_no_job_but_itself() {
 /// G2273 (card #3581): the driver of 27.3.1 asks for a halt with its own
 /// message when a job runs too long. The compute job is stopped and gives the
 /// error event, the halt is counted before the write of the message ends, and
-/// the jobs behind it, on another queue and on the restarted one,
-/// run after the driver ended the stop.
+/// the job of another
+/// queue runs.
 #[test]
 fn a_slow_job_of_27_3_1_is_stopped_and_the_next_one_runs() {
     #[derive(Clone, Default)]
@@ -423,22 +424,16 @@ fn a_slow_job_of_27_3_1_is_stopped_and_the_next_one_runs() {
     send(&mut asc, EP_DOORBELL, PIPE_DOORBELL | 2);
     assert_eq!(halts(&scene), (0, 0, 0));
     send(&mut asc, EP_DOORBELL, 0x86 << MSG_SHIFT);
-    assert_eq!(halts(&scene), (1, 1, 1));
+    // The job is over, so the driver finds no stop, and the error event tells
+    // it the rest.
+    assert_eq!(halts(&scene), (1, 0, 0));
     assert_eq!(event_words(&scene, 0), [7, 1, pipe::COMPUTE, slot, value]);
 
     let done = scene.kread32(stamps(fuzzing::FRAG_SLOT).1);
     scene.kwrite64(fuzzing::BARRIER + 0x04, stamps(fuzzing::FRAG_SLOT).1);
     scene.kwrite32(fuzzing::BARRIER + 0x14, done);
-    // The driver completes the jobs of the queue by itself, empties its ring
-    // and sends no `RecoverChannel`.
-    let state = fuzzing::VTX_RING_STATE;
-    for word in [0x00, 0x30, 0x40] {
-        scene.kwrite32(state + word, 0);
-    }
-    restart(&mut asc, &scene);
-    assert_eq!(halts(&scene), (1, 0, 0));
-    let gpu = asc.agx_function().unwrap();
-    assert!(gpu.state().queues.errored.is_empty());
+    recover(&mut asc, &scene, pipe::COMPUTE, info, value);
+    assert_eq!(scene.kread32(stamps(slot).0), value);
     kick(
         &scene,
         pipe::FRAGMENT,
@@ -448,12 +443,46 @@ fn a_slow_job_of_27_3_1_is_stopped_and_the_next_one_runs() {
     send(&mut asc, EP_DOORBELL, PIPE_DOORBELL | 1);
     asc.agx_function().unwrap().drain();
     assert_eq!(ran(), [pipe::COMPUTE, pipe::FRAGMENT]);
+}
+
+/// Card #3581: a halt request with no job in the air stops the firmware in two
+/// stages. The driver restarts a queue in the stop by itself: it completes its
+/// jobs, empties its ring and sends no `RecoverChannel`.
+#[test]
+fn a_halt_of_27_3_1_with_no_job_ends_by_the_drivers_word() {
+    let renderer = RefusesTheFirst::default();
+    let ran = || renderer.0.lock().unwrap().clone();
+    let (mut asc, scene, _) = gpu_with_render();
+    let gpu = asc.agx_function().unwrap();
+    gpu.hardware().renderer = Box::new(renderer.clone());
+    let (info, slot) = (fuzzing::VTX_INFO, fuzzing::VTX_SLOT);
+    compute_for_vertex(&scene, 1);
+    kick(&scene, pipe::COMPUTE, info, slot);
+    send(&mut asc, EP_DOORBELL, PIPE_DOORBELL | 2);
+    assert_eq!(ran(), [pipe::COMPUTE]);
+    send(&mut asc, EP_DOORBELL, 0x86 << MSG_SHIFT);
+    assert_eq!(halts(&scene), (1, 1, 1));
+
+    // A kick does not end the stop.
+    let done = scene.kread32(stamps(fuzzing::FRAG_SLOT).1);
+    scene.kwrite64(fuzzing::BARRIER + 0x04, stamps(fuzzing::FRAG_SLOT).1);
+    scene.kwrite32(fuzzing::BARRIER + 0x14, done);
+    let other = (fuzzing::FRAG_INFO, fuzzing::FRAG_SLOT);
+    kick(&scene, pipe::FRAGMENT, other.0, other.1);
+    send(&mut asc, EP_DOORBELL, PIPE_DOORBELL | 1);
+    assert_eq!(ran(), [pipe::COMPUTE]);
+    let state = fuzzing::VTX_RING_STATE;
+    for word in [0x00, 0x30, 0x40] {
+        scene.kwrite32(state + word, 0);
+    }
+    restart(&mut asc, &scene);
+    assert_eq!(halts(&scene), (1, 0, 0));
+    assert_eq!(ran(), [pipe::COMPUTE, pipe::FRAGMENT]);
 
     // The restarted queue takes the next job.
     scene.kwrite32(state + 0x40, 1);
     kick(&scene, pipe::COMPUTE, info, slot);
     send(&mut asc, EP_DOORBELL, PIPE_DOORBELL | 2);
-    asc.agx_function().unwrap().drain();
     assert_eq!(ran(), [pipe::COMPUTE, pipe::FRAGMENT, pipe::COMPUTE]);
-    assert_eq!(scene.kread32(stamps(slot).0), value);
+    assert!(asc.agx_function().unwrap().state().queues.idle());
 }
