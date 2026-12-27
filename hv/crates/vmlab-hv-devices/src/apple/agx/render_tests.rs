@@ -11706,9 +11706,8 @@ fn a_bicubic_sampler_that_a_register_names_takes_16_texels() {
         ]
         .concat();
         for at in [
-            // The centre of a texel, and places between four of them.
-            [0.5f32, 0.375],
-            [0.41, 0.44],
+            // Places between four texels, where the two filters differ.
+            [0.41f32, 0.44],
             [0.337, 0.61],
             [0.63, 0.5],
             [0.72, 0.8],
