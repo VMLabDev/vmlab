@@ -153,15 +153,23 @@ impl Writer<'_> {
     fn close(&mut self) -> Option<()> {
         let group = std::mem::take(&mut self.group);
         self.entries = 0;
-        let tags = (0..).zip(group).fold(0, |all, (n, (tag, ..))| all | tag << (2 * n));
+        let tags = (0..)
+            .zip(group)
+            .fold(0, |all, (n, (tag, ..))| all | tag << (2 * n));
         self.bits(tags, 8)?;
-        group.into_iter().try_for_each(|(_, value, count)| self.bits(value, count))
+        group
+            .into_iter()
+            .try_for_each(|(_, value, count)| self.bits(value, count))
     }
 
     fn entry(&mut self, tag: u32, value: u32, count: u32) -> Option<()> {
         self.group[self.entries] = (tag, value, count);
         self.entries += 1;
-        if self.entries == 4 { self.close() } else { Some(()) }
+        if self.entries == 4 {
+            self.close()
+        } else {
+            Some(())
+        }
     }
 
     /// Close the stream: its bytes, whole blocks of [`ALIGN`].

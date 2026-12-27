@@ -121,7 +121,10 @@ fn a_page_goes_out_and_comes_back() {
         machine.write(TARGET, &[0xee; PAGE]);
         // The lower bits of both addresses are ignored.
         assert_eq!(machine.run(SOURCE + 0x3fff, TARGET + 63), END, "jit {jit}");
-        assert_eq!(machine.0.state.x(0), ones(&page) | (data.len() as u64 / 64 - 1));
+        assert_eq!(
+            machine.0.state.x(0),
+            ones(&page) | (data.len() as u64 / 64 - 1)
+        );
         assert_eq!(machine.0.state.x(1), TARGET + 63);
         assert_eq!(machine.bytes(TARGET, data.len()), data);
         // Nothing after the data is written.

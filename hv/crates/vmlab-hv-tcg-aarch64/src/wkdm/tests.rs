@@ -79,18 +79,48 @@ fn the_pages_of_the_measurement_give_what_the_m1_gave() {
     let places = of(|index| if index < 256 { (index + 1) << 10 } else { 0 });
     for (name, page, status, sum) in [
         ("zero", of(|_| 0), 0x100, 0x6ba1_0e10_86d4_08d5),
-        ("value", of(|_| 0xdead_beef), 0x1_8000_0000_0100, 0x53ef_a54e_c6c2_2d03),
-        ("small value", of(|_| 5), 0x2000_0000_0100, 0x899a_d86f_664b_e115),
+        (
+            "value",
+            of(|_| 0xdead_beef),
+            0x1_8000_0000_0100,
+            0x53ef_a54e_c6c2_2d03,
+        ),
+        (
+            "small value",
+            of(|_| 5),
+            0x2000_0000_0100,
+            0x899a_d86f_664b_e115,
+        ),
         ("first word", only(0), 0x3_0000_0000, 0xfc07_4b3d_554a_1637),
-        ("last word", only(4095), 0x3_0000_0000, 0xd6cc_da44_7b31_4d82),
+        (
+            "last word",
+            only(4095),
+            0x3_0000_0000,
+            0xd6cc_da44_7b31_4d82,
+        ),
         ("tags", tags, 0xd_0000_0000, 0x4ef2_cc22_d8ab_8dfb),
-        ("low bits", of(|index| 0x4000_0000 + index % 1024), 0x6000_0000_0080, 0xc81b_612f_d525_a56f),
+        (
+            "low bits",
+            of(|index| 0x4000_0000 + index % 1024),
+            0x6000_0000_0080,
+            0xc81b_612f_d525_a56f,
+        ),
         ("sparse", sparse, 0x1c0_0000_0006, 0xd295_f947_396c_aa55),
         ("places", places, 0x401_0000_0011, 0x4a42_8c68_2a85_d05d),
         ("mixed", mixed, 0x54c8_0000_0033, 0xec40_96c4_ad29_3ca8),
         ("text", letters, 0xec14_0000_00f2, 0xff7f_8cfa_9b9b_9fe9),
-        ("255 blocks", new(3837), 0x57eb_0000_00fe, 0x2ddb_b947_43a3_cc78),
-        ("256 blocks", new(3854), 0x5858_0000_00ff, 0xad52_aa72_916c_d255),
+        (
+            "255 blocks",
+            new(3837),
+            0x57eb_0000_00fe,
+            0x2ddb_b947_43a3_cc78,
+        ),
+        (
+            "256 blocks",
+            new(3854),
+            0x5858_0000_00ff,
+            0xad52_aa72_916c_d255,
+        ),
         ("too many", new(3856), 0x30ff, 0xbf28_70f3_998b_9dc1),
         ("runs", runs(0), 0x4098_0000_0008, 0xeb84_9164_dab2_d13f),
         ("runs + 1", runs(1), 0x409d_0000_0008, 0x87b8_06bd_3064_0665),
@@ -162,26 +192,50 @@ fn data_by_hand_gives_what_the_m1_gave() {
     };
     wrong("a run first", &[run(4095), ZERO]);
     wrong("a run after a new word", &[literal(word), run(4095)]);
-    wrong("a run after a partial match", &[literal(0xc01), near(5, 3), run(4094)]);
+    wrong(
+        "a run after a partial match",
+        &[literal(0xc01), near(5, 3), run(4094)],
+    );
     wrong("a run after a run", &[ZERO, run(5), run(4090)]);
     wrong("an empty place", &[same(4)]);
     wrong("a partial match at an empty place", &[near(7, 4)]);
     wrong("another place", &[literal(0), same(1)]);
     // 4096 new words need more bytes than a page has.
-    let all: Vec<_> = (1..=4096u32).map(|n| literal(n.wrapping_mul(0x9e37_79b1))).collect();
+    let all: Vec<_> = (1..=4096u32)
+        .map(|n| literal(n.wrapping_mul(0x9e37_79b1)))
+        .collect();
     wrong("new words only", &all);
 
     let right = |name: &str, entries: &[Entry], status: u64, start: &[u32]| {
         let mut page = [0xee; PAGE];
-        assert_eq!(expand(&stream(entries), &mut page), Expanded::Done(status), "{name}");
+        assert_eq!(
+            expand(&stream(entries), &mut page),
+            Expanded::Done(status),
+            "{name}"
+        );
         let start = of(|index| start.get(index as usize).copied().unwrap_or(0));
         assert!(page == *start, "{name}");
     };
-    right("a run past the end", &[ZERO, ZERO, ZERO, ZERO, ZERO, run(4095)], 0, &[]);
-    right("tags after the end", &[ZERO, run(4095), literal(word), literal(word)], 0, &[]);
+    right(
+        "a run past the end",
+        &[ZERO, ZERO, ZERO, ZERO, ZERO, run(4095)],
+        0,
+        &[],
+    );
+    right(
+        "tags after the end",
+        &[ZERO, run(4095), literal(word), literal(word)],
+        0,
+        &[],
+    );
     // A partial match goes into its place.
     let start = [0xc01, 0xc05, 0xc05];
-    right("a place", &[literal(0xc01), near(5, 3), same(3)], 0xb_0000_0000, &start);
+    right(
+        "a place",
+        &[literal(0xc01), near(5, 3), same(3)],
+        0xb_0000_0000,
+        &start,
+    );
     right("a new zero", &[literal(0), same(0)], 0, &[]);
 }
 
@@ -199,7 +253,10 @@ fn data_that_ends_early_asks_for_more() {
     for part in (0..count - 64).step_by(7) {
         assert_eq!(parts.go_on(&data[..part], &mut out), Expanded::Short);
     }
-    assert_eq!(parts.go_on(&data[..count], &mut out), expand(&data, &mut [0; PAGE]));
+    assert_eq!(
+        parts.go_on(&data[..count], &mut out),
+        expand(&data, &mut [0; PAGE])
+    );
     assert!(out == page());
 }
 
