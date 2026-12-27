@@ -1969,8 +1969,11 @@ static TABLE: LazyLock<Vec<Spec>> = LazyLock::new(|| {
             // (G473, `eot::tile_store_register`).
             // G2056 (card #3484, TR): bit 76, in the 10-byte form of a
             // kernel of the setup window of 27.3.1. Neither Mesa's compiler,
-            // which writes 8 bytes only, nor applegpu names it.
-            .unread("23 76")
+            // which writes 8 bytes only, nor applegpu names it. G2473 (card
+            // #3597, TR): at an explicit place it adds 16 to the row, as bit 72
+            // of an `ld_tile` adds 1 (G86).
+            .unread("23")
+            .flag("y16", "76")
             .done(),
     ]);
     for (op, name, intcoord) in [(Op::Smpf, "smpf", "0"), (Op::Smpi, "smpi", "1")] {
@@ -2765,13 +2768,17 @@ mod tests {
     }
 
     #[test]
-    fn bit_76_of_st_tile_is_taken_unread_at_any_offset() {
-        // G2056 (card #3484), mark TR: seen in a kernel of the setup window
-        // of 27.3.1, in the 10-byte form. No public source names it. The
-        // word is our own: the `st_tile` of the test of bit 23, 10 bytes
+    fn bit_76_of_st_tile_adds_16_to_its_row() {
+        // G2473 (card #3597), mark TR: seen in a kernel of the setup window
+        // of 27.3.1, in the 10-byte form (G2056). No public source names it.
+        // The word is our own: the `st_tile` of the test of bit 23, 10 bytes
         // long. Bit 77 stays refused.
-        let plain = "0981000210fc00030000";
-        taken_unread(plain, "0981000210fc00030010", "0981000210fc00030020", 77);
+        for (word, set) in [("0981000210fc00030000", 0), ("0981000210fc00030010", 1)] {
+            let ins = decode_one(&hex(word), 0).unwrap();
+            assert_eq!((ins.op, ins.modifier("y16")), (Op::StTile, Some(set)));
+        }
+        let e = decode_one(&hex("0981000210fc00030020"), 0).unwrap_err();
+        assert!(matches!(e, DecodeError::UnknownBit { bit: 77, .. }), "{e}");
     }
 
     #[test]

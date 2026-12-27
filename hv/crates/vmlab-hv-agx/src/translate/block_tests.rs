@@ -780,6 +780,43 @@ fn a_block_is_larger_than_its_group_and_its_write_has_the_size_it_names() {
     }
 }
 
+/// G2473 (card #3597), mark TR: bit 76 of an `st_tile` adds 16 to the row of its
+/// place. The blit in a group of 16 by 16 threads and a block of 16 by 32, with a
+/// second `st_tile` that has the bit: the lower half of the block has the texels
+/// of the upper half.
+#[test]
+fn a_tile_store_16_rows_further_down_fills_the_lower_half_of_a_block() {
+    // The size 16 by 32 in the halves behind the tile offset 0.
+    let [a, b, c, d] = (16u32 << 12 | 32 << 22).to_le_bytes();
+    let sized = format!("62110000{a:02x}{b:02x} 6214{c:02x}{d:02x} b1908480024a00001200");
+    let code = BLIT
+        .replace("09111204f8048000", "09111204f8048000 09911204f80480000010")
+        .replace("b1848480024a00000a00", &sized);
+    let mut bindings = bindings(true);
+    bindings.local_size = [16, 16, 1];
+    let block = bindings.imageblock.as_mut().unwrap();
+    (block.size, block.extents) = ([16, 32], vec![(2, [40, 40])]);
+    let program = from_parts(&hex(&code), None).unwrap();
+    let t = translate(&program, Stage::Kernel, &bindings).unwrap();
+    let mut uniforms = vec![0u32; 10];
+    uniforms[8] = 1.0f32.to_bits();
+    uniforms[9] = 1.0f32.to_bits();
+    let mut push = vec![0u32; (KERNEL_PUSH_BYTES / 4) as usize];
+    push[4..10].copy_from_slice(&[16, 0, 16, 0, 1, 0]);
+    let grid = Grid {
+        groups: [1, 1, 1],
+        local: [16, 16, 1],
+        limit: None,
+    };
+    let mut device = Device::default();
+    exec::dispatch(&t.spirv, &grid, &uniforms, &push, &mut device).unwrap();
+    assert_eq!(device.writes.len(), 16 * 32);
+    for ((x, y), texel) in &device.writes {
+        let place = [*x as f32, (*y % 16) as f32].map(f32::to_bits);
+        assert_eq!(texel[..2], place, "({x}, {y})");
+    }
+}
+
 /// What the measured kernel does not have stays refused by name: a load
 /// with bit 34 clear, which names no place, and a kernel with no block.
 #[test]

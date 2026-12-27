@@ -232,7 +232,13 @@ impl Tx<'_> {
         let u = u32_type();
         let b = Type::Bool;
         let x = self.read(&coord, 0, false).ok_or("coordinate")?;
-        let y = self.read(&coord, 1, false).ok_or("coordinate")?;
+        let mut y = self.read(&coord, 1, false).ok_or("coordinate")?;
+        // G2473 (card #3597), mark TR: a kernel of 27.3.1 with 16 by 16 threads
+        // stores the lower half of its block of 16 by 32 so.
+        if ins.modifier("y16") == Some(1) {
+            let sixteen = self.m.constant_u32(16);
+            y = self.m.emit(op::I_ADD, &u, &[y, sixteen]);
+        }
         let [w, h] = self.block_size();
         let wc = self.m.constant_u32(w);
         let hc = self.m.constant_u32(h);

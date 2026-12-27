@@ -2164,7 +2164,9 @@ impl<'a> Tx<'a> {
             Kind::Reg => true,
             _ => false,
         };
-        if !own || ins.modifier("explicit_coords") != Some(0) {
+        // G2473: bit 76 adds to the row of an explicit place, and none is here.
+        let moved = ins.modifier("y16") == Some(1);
+        if !own || moved || ins.modifier("explicit_coords") != Some(0) {
             return Err("only the invocation's own pixel".into());
         }
         let offset = ins.immediate("offset").unwrap_or(0) as u32;
