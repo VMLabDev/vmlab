@@ -124,6 +124,62 @@ impl Request {
         rest.get(..u32::from_le_bytes(*size) as usize)
             .ok_or(Bad::Part)
     }
+
+    /// The word behind the padded part whose size word is at `offset`.
+    /// `None`: the request ends before it.
+    fn word_behind(&self, offset: usize) -> Option<u32> {
+        let len = self.part(offset).ok()?.len().next_multiple_of(4);
+        let word = self.bytes.get(offset + 4 + len..)?.first_chunk()?;
+        Some(u32::from_le_bytes(*word))
+    }
+
+    /// Whether our rule makes the head's checksum. It does for a 27.3.1 guest
+    /// (TR, our boots), and not for one whose rule differs, a 13.5 one (card
+    /// #3044).
+    fn has_known_checksum(&self) -> bool {
+        digest16(&self.bytes[0x14..])[..] == self.bytes[0x04..0x14]
+    }
+}
+
+/// The command that carries an operation on the keys of a volume (TR, card
+/// #3593: the 27.3.1 guest sends it with 160 bytes).
+pub const VOLUME: u8 = 0x47;
+/// Where [`VOLUME`] of a 27.3.1 guest has a part, with the operation in the
+/// word behind it (TR, card #3593).
+pub const VOLUME_PART: usize = 0x60;
+/// The operation with which the setup of a fresh 27.3.1 asks if the SEP
+/// protects the system's data, and in which state that protection is (TR,
+/// card #3593: the number is the guest's).
+pub const PROTECTION_STATE: u32 = 0x1a;
+/// The status with which the key store says that it does not support what a
+/// request asks for (TR, card #3593: the driver of the 27.3.1 guest gives its
+/// caller the error "unsupported" for it).
+pub const UNSUPPORTED: u8 = 0xf4;
+/// The operation with which the setup of a fresh 27.3.1 asks if the machine
+/// has an owner (TR, card #3593: the number is the guest's).
+pub const OWNER: u32 = 0x11;
+/// The status with which the key store says that what a request asks for is
+/// not there (`card-3037.md`: a session that is not there).
+pub const NOT_THERE: u8 = 0xfd;
+
+/// The status of `command` where the request's body decides it, or `None`
+/// where the command alone does.
+///
+/// This model keeps no keys and protects no data, so it does not support
+/// [`PROTECTION_STATE`], and it keeps no identity of an [`OWNER`], so there is
+/// none (card #3593). "Done" without an output is no answer to them (P2 of
+/// `card-3037.md`): the setup of 27.3.1 then takes the state of the machine
+/// for damaged. A guest whose head checksum our rule does not reproduce, a
+/// 13.5 one, keeps the status that it got before.
+pub fn status(command: u8, req: &Request) -> Option<u8> {
+    if command != VOLUME || !req.has_known_checksum() {
+        return None;
+    }
+    match req.word_behind(VOLUME_PART)? {
+        PROTECTION_STATE => Some(UNSUPPORTED),
+        OWNER => Some(NOT_THERE),
+        _ => None,
+    }
 }
 
 /// The request of `command` with `size` bytes, from the input buffer.
@@ -174,11 +230,8 @@ pub fn answer(command: u8, req: &Request) -> Option<Vec<u8>> {
         _ => return None,
     };
     // Answer only a guest whose head checksum our rule reproduces, so we can
-    // make the answer's checksum too. A 27.3.1 guest does (TR, our boots); a
-    // guest whose rule differs (a 13.5 one, card #3044) falls through to the
-    // status-only reply it got before, unchanged.
-    let request = req.bytes();
-    if request.len() < 0x14 || digest16(&request[0x14..])[..] != request[0x04..0x14] {
+    // make the answer's checksum too.
+    if !req.has_known_checksum() {
         return None;
     }
     let mut answer = vec![0u8; size];
