@@ -721,6 +721,15 @@ pub fn shaders(data: &[u8]) -> bool {
                 imageblock: None,
                 point_coord: Default::default(),
                 null_textures: Vec::new(),
+                bound_textures: [0, 3]
+                    .map(|slot| vmlab_hv_agx::translate::BoundTexture {
+                        slot,
+                        dim: vmlab_hv_agx::spirv::num::DIM_2D,
+                        arrayed: false,
+                        ms: false,
+                        depth: false,
+                    })
+                    .to_vec(),
                 zs_tests: None,
                 uniform_values: Vec::new(),
             };

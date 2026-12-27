@@ -709,6 +709,7 @@ fn bindings() -> Bindings {
         imageblock: None,
         point_coord: Default::default(),
         null_textures: Vec::new(),
+        bound_textures: Vec::new(),
         zs_tests: None,
         mark_writes: false,
         resumes: false,

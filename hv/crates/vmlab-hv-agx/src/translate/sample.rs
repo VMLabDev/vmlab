@@ -92,7 +92,9 @@
 //! the host: a sampler or a texture the thread chooses, a cube, an offset, a
 //! comparison, a gather and the sparse form.
 //!
-//! Refused (GD8): a texture in a register, `kill`, `rw` and `coherent`
+//! A texture whose number is in a register (G2031) is in `by_register.rs`.
+//!
+//! Refused (GD8): `kill`, `rw` and `coherent`
 //! outside a kernel's fetch, an offset on a cube, and every operand form
 //! Mesa does not write.
 
@@ -679,6 +681,9 @@ impl Tx<'_> {
             ins.srcs[4],
             ins.srcs[5],
         );
+        if super::by_register::is_by_register(ins) {
+            return self.sample_by_register(ins);
+        }
         // The texture: a state slot, or the memory form, whose descriptor
         // `bindless::find` traced to a slot of its own (GZ23).
         // GZ24: a texture at an offset the thread computes is found by
@@ -1378,7 +1383,7 @@ impl Tx<'_> {
     }
 
     /// A texel of `class` whose components are all zero.
-    fn zero_texel(&mut self, class: Class) -> Id {
+    pub(super) fn zero_texel(&mut self, class: Class) -> Id {
         let c = match class {
             Class::Float => self.m.constant_f32(0.0),
             Class::Uint => self.m.constant_u32(0),

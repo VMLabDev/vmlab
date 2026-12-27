@@ -1040,6 +1040,7 @@ pub fn background(
         imageblock: None,
         point_coord: Default::default(),
         null_textures: Vec::new(),
+        bound_textures: Vec::new(),
         zs_tests: None,
         uniform_values: Vec::new(),
     };
@@ -1201,6 +1202,7 @@ pub fn end_of_tile(
         imageblock: None,
         point_coord: Default::default(),
         null_textures: Vec::new(),
+        bound_textures: Vec::new(),
         zs_tests: None,
         uniform_values,
     };

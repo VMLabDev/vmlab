@@ -147,6 +147,10 @@ pub const DRAW_STATUS_MOST: u64 = 16;
 /// by name instead.
 pub const DRAW_STATUS_POINT: u64 = 20;
 pub const DRAW_STATUS_POINT_LIMIT: u64 = 24;
+/// G2031 (card #3522): the number of a texture that a thread took from a
+/// register and that names no texture of the kind it samples, plus 1; 0 for
+/// none. The renderer refuses the render by it.
+pub const DRAW_STATUS_TEXTURE: u64 = 28;
 /// The bytes of the status word's buffer of a draw that counts its steps.
 pub const DRAW_STATUS_BYTES: u64 = 32;
 
@@ -516,6 +520,32 @@ impl Tx<'_> {
         let ty = Type::Pointer(SC_PHYSICAL_STORAGE_BUFFER, Box::new(u32_type()));
         let ptr = self.m.emit(OP_CONVERT_U_TO_PTR, &ty, &[status]);
         let value = self.m.constant_u32(value);
+        self.m
+            .emit_void(op::STORE, &[ptr, value, MEMORY_ACCESS_VOLATILE_ALIGNED, 4]);
+        self.m.emit_void(op::BRANCH, &[written]);
+        self.m.label(written);
+    }
+
+    /// G2031: a thread of a draw whose texture number `number` names no texture
+    /// it can sample puts the number plus 1 into [`DRAW_STATUS_TEXTURE`], when
+    /// the status word has an address.
+    pub(super) fn set_texture_status(&mut self, number: Id) {
+        let (w, u, b) = (u64_type(), u32_type(), Type::Bool);
+        let status = self.push_word(PUSH_DRAW_STATUS);
+        let c0 = self.m.constant_u64(0);
+        let named = self.m.emit(op::I_NOT_EQUAL, &b, &[status, c0]);
+        let write = self.m.id();
+        let written = self.m.id();
+        self.m.emit_void(op::SELECTION_MERGE, &[written, 0]);
+        self.m
+            .emit_void(op::BRANCH_CONDITIONAL, &[named, write, written]);
+        self.m.label(write);
+        let at = self.m.constant_u64(DRAW_STATUS_TEXTURE);
+        let at = self.m.emit(op::I_ADD, &w, &[status, at]);
+        let ty = Type::Pointer(SC_PHYSICAL_STORAGE_BUFFER, Box::new(u.clone()));
+        let ptr = self.m.emit(OP_CONVERT_U_TO_PTR, &ty, &[at]);
+        let one = self.m.constant_u32(1);
+        let value = self.m.emit(op::I_ADD, &u, &[number, one]);
         self.m
             .emit_void(op::STORE, &[ptr, value, MEMORY_ACCESS_VOLATILE_ALIGNED, 4]);
         self.m.emit_void(op::BRANCH, &[written]);
