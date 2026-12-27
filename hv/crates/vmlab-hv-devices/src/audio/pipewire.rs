@@ -159,6 +159,7 @@ impl PipeWireHost {
             stride: format.frame_bytes(),
             queue_frames: self.queue_frames.clone(),
             reserve,
+            grown: AtomicUsize::new(0),
             rate_match: AtomicPtr::default(),
             pull_frames: AtomicUsize::new(QUANTUM_FRAMES),
             health: Health::default(),
@@ -227,6 +228,8 @@ struct Shared {
     /// The frames that a stream that follows its source keeps queued after a
     /// callback ([`HostAudio::open_following`]). 0: the stream does not.
     reserve: usize,
+    /// What the reserve has grown by because the source came late.
+    grown: AtomicUsize,
     /// The area in which a stream tells its resampler the rate, or null while
     /// PipeWire has given none.
     rate_match: AtomicPtr<spa::sys::spa_io_rate_match>,
@@ -245,7 +248,10 @@ impl Shared {
     fn limit_frames(&self) -> usize {
         match self.reserve {
             0 => self.queue_frames.load(Ordering::Relaxed),
-            reserve => self.pull_frames.load(Ordering::Relaxed) + reserve,
+            reserve => {
+                let grown = self.grown.load(Ordering::Relaxed);
+                self.pull_frames.load(Ordering::Relaxed) + reserve + grown
+            }
         }
     }
 
@@ -615,6 +621,8 @@ fn run(
                             format.rate,
                         );
                         shared.set_speed(follow.speed());
+                        let grown = follow.grown(format.rate);
+                        shared.grown.store(grown, Ordering::Relaxed);
                         n
                     };
                     let offset = shared.transferred.fetch_add(n, Ordering::Relaxed);
@@ -892,6 +900,7 @@ mod tests {
                 stride: 4,
                 queue_frames: Arc::new(AtomicUsize::new(QUEUE_FRAMES)),
                 reserve,
+                grown: AtomicUsize::new(0),
                 rate_match: AtomicPtr::default(),
                 pull_frames: AtomicUsize::new(QUANTUM_FRAMES),
                 health: Health::default(),

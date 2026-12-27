@@ -77,7 +77,7 @@ impl PlaybackSink for Sink {
     }
     fn queue_limit_bytes(&self) -> Option<usize> {
         let queue = self.0.lock().unwrap();
-        Some((queue.pull + queue.reserve) * 4)
+        Some((queue.pull + queue.reserve + queue.follow.grown(RATE as u32)) * 4)
     }
 }
 
@@ -97,7 +97,8 @@ impl Seen {
         queue.read += QUANTUM * (1.0 + queue.follow.speed());
         let requested = (queue.read.floor() - before) as usize;
         queue.pull = requested;
-        let distance = queue.queued as f64 - (requested + queue.reserve) as f64;
+        let aim = requested + queue.reserve + queue.follow.grown(RATE as u32);
+        let distance = queue.queued as f64 - aim as f64;
         let take = queue
             .follow
             .take(queue.queued, requested, queue.reserve, RATE as u32);
@@ -122,22 +123,30 @@ impl Seen {
     }
 }
 
-/// The times at which packets are late, as measured with macOS on a host
-/// with a load of 9 to 21: up to 0.7 ms, and up to 4.7 ms at some times.
-struct Lateness(u64);
+/// The times at which packets are late: up to 0.7 ms, and one in `rare` up
+/// to `most`.
+struct Lateness {
+    random: u64,
+    rare: u64,
+    most: f64,
+}
+
+/// As measured with macOS on a host with a load of 9 to 21, but more often:
+/// of 1,374,000 packets there 2 came over 3.3 ms late (card #3489).
+const QUIET: Lateness = Lateness {
+    random: 0x3489,
+    rare: 0x4000,
+    most: 0.0033,
+};
 
 impl Lateness {
     fn next(&mut self) -> f64 {
-        self.0 ^= self.0 << 13;
-        self.0 ^= self.0 >> 7;
-        self.0 ^= self.0 << 17;
-        let part = (self.0 % 1000) as f64 / 1000.0;
-        let most = if self.0 >> 20 & 0x3fff == 0 {
-            0.0047
-        } else {
-            0.0007
-        };
-        part * most
+        self.random ^= self.random << 13;
+        self.random ^= self.random >> 7;
+        self.random ^= self.random << 17;
+        let part = (self.random % 1000) as f64 / 1000.0;
+        let rare = (self.random >> 20).is_multiple_of(self.rare);
+        part * if rare { self.most } else { 0.0007 }
     }
 }
 
@@ -150,11 +159,16 @@ fn set_interface(device: &mut UsbAudio, setting: u8) {
 
 /// One stream of `seconds`. The clock of the sink is `ppm` millionths faster
 /// than that of the packets.
-fn play(device: &mut UsbAudio, server: &Server, ppm: f64, seconds: f64) -> Seen {
+fn play(
+    device: &mut UsbAudio,
+    server: &Server,
+    ppm: f64,
+    seconds: f64,
+    mut lateness: Lateness,
+) -> Seen {
     set_interface(device, 1);
     let queue = server.0.lock().unwrap().clone();
     let mut seen = Seen::default();
-    let mut lateness = Lateness(0x3489);
     let quantum = QUANTUM / RATE / (1.0 + ppm * 1e-6);
     let mut callbacks = 0u32;
     let mut packet = [0; PACKET as usize * 4];
@@ -186,8 +200,8 @@ fn ten_minutes(ppm: f64) {
     let server = Server::default();
     let mut device = UsbAudio::new("s", Arc::new(server.clone()));
     device.control(SetupPacket::from_bytes([0, 9, 1, 0, 0, 0, 0, 0]), &[]);
-    play(&mut device, &server, ppm, 5.0);
-    let seen = play(&mut device, &server, ppm, STREAM);
+    play(&mut device, &server, ppm, 5.0, QUIET);
+    let seen = play(&mut device, &server, ppm, STREAM, QUIET);
 
     let settling = |at: f64| at < SETTLE || (AWAY..AWAY + GONE + SETTLE).contains(&at);
     // A start and a return each have one gap. Between clocks that are within
@@ -210,16 +224,18 @@ fn ten_minutes(ppm: f64) {
             (low.min(v), high.max(v))
         })
     };
-    // Below the aim by no more than the latest packet and the phase of the
-    // packets against the callbacks, and above it by that phase.
+    // Below the aim by no more than the latest packet, the phase of the
+    // packets against the callbacks and one step of the aim, and above it by
+    // that phase and what an aim that shrinks leaves.
     let fill = span(&mut settled().map(|s| s.1));
-    assert!(fill.0 > -240.0 && fill.1 < 60.0, "{ppm}: {fill:?}");
-    // The rate is that of the source: a faster sink reads less.
+    assert!(fill.0 > -300.0 && fill.1 < 100.0, "{ppm}: {fill:?}");
+    // The rate is that of the source: a faster sink reads less. It leaves it
+    // while the aim moves.
     let speeds = span(&mut settled().map(|s| s.2 * 1e6));
-    assert!(
-        (speeds.0 + ppm).abs() < 60.0 && (speeds.1 + ppm).abs() < 60.0,
-        "{ppm}: {speeds:?}"
-    );
+    let mut sorted: Vec<f64> = settled().map(|s| s.2 * 1e6).collect();
+    sorted.sort_by(f64::total_cmp);
+    let speed = sorted[sorted.len() / 2];
+    assert!((speed + ppm).abs() < 60.0, "{ppm}: {speed}");
     let steps = seen.states.windows(2).map(|w| (w[1].2 - w[0].2).abs());
     let step = steps.fold(0.0, f64::max) * 1e6;
     let most = seen.states.iter().map(|s| s.2.abs()).fold(0.0, f64::max);
@@ -278,4 +294,25 @@ fn ten_minutes_with_a_sink_1000_millionths_faster() {
 #[test]
 fn ten_minutes_with_a_sink_1000_millionths_slower() {
     ten_minutes(-1000.0);
+}
+
+/// A source on a loaded host, with a packet up to 9 ms late about each half
+/// a second, half of them later than the aim of a quiet host holds: some
+/// 100 in the last 100 s. The aim grows until nearly none breaks the sound.
+#[test]
+fn an_aim_that_grows_holds_a_source_that_is_often_late() {
+    let server = Server::default();
+    let mut device = UsbAudio::new("s", Arc::new(server.clone()));
+    device.control(SetupPacket::from_bytes([0, 9, 1, 0, 0, 0, 0, 0]), &[]);
+    let often = Lateness {
+        random: 0x3523,
+        rare: 512,
+        most: 0.009,
+    };
+    let seen = play(&mut device, &server, 0.0, 120.0, often);
+    let queue = server.0.lock().unwrap().clone();
+    let grown = queue.lock().unwrap().follow.grown(RATE as u32);
+    let after = seen.breaks.iter().filter(|&&at| at > 20.0).count();
+    eprintln!("breaks {}, after 20 s {after}, the aim grew by {grown}", seen.breaks.len());
+    assert!(grown > 288 && seen.breaks.len() > after && after <= 2);
 }
