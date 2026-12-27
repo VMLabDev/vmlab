@@ -10228,7 +10228,7 @@ fn a_draw_fetches_a_texture_of_the_32_bit_extended_range_form() {
         let mut packed = Vec::new();
         for (y, x) in (0..height).flat_map(|y| (0..width).map(move |x| (y, x))) {
             let [r, g, b, _] = pixel(x, y).map(|v| v * 2 + 384);
-            packed.extend((x % 4 << 30 | r << 20 | g << 10 | b).to_le_bytes());
+            packed.extend(((x % 4) << 30 | r << 20 | g << 10 | b).to_le_bytes());
         }
         let tree = t.miptree().unwrap();
         let mut guest = vec![0xeeu8; tree.size as usize];
