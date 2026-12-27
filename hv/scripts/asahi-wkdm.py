@@ -11,17 +11,20 @@ each case the result in the source register, whether the call took an exception,
 the compressed data, all of our own pages.
 """
 
+import base64
 import json
 from pathlib import Path
 import random
 import stat
 import struct
 import sys
+import zlib
 
 PAGE = 0x4000
 AREA = 4 * PAGE
 FILL = 0xE5
 COMPRESS, EXPAND = 0x00200820, 0x00200C20  # From x0, to x1.
+NOP = 0xD503201F
 
 
 def words(function):
@@ -47,7 +50,84 @@ def pages():
         "text": (text * (PAGE // len(text) + 1))[:PAGE],
         "random": noise.randbytes(PAGE),
         "half-random": noise.randbytes(PAGE // 2) + bytes(PAGE // 2),
-        **{f"new-{n}": words(lambda i, n=n: (i + 1) << 18 if i < n else 0) for n in (3500, 3800, 3836, 3837, 3900)},
+        **{f"new-{n}": words(lambda i, n=n: (i + 1) << 18 if i < n else 0) for n in (3500, 3800, 3836, 3837, 3839, 3840, 3841, 3848, 3852, 3853, 3854, 3856, 3900)},
+        **{f"keys-{n}": keys(n) for n in range(3)},
+        **{f"runs-{n}": runs(n) for n in range(4)},
+    }
+
+
+def keys(n):
+    """Pairs of words that differ in the lowest bit: the second is a partial match, and names the place of the first."""
+    some = random.Random(100 + n)
+    first = [[1 << b for b in range(23)] + [1 << a | 1 << b for a in range(23) for b in range(a)], list(range(1, 1800)), []][n]
+    all_keys = first + [some.randrange(1, 1 << 23) for _ in range(2048 - len(first))]
+    return struct.pack("<4096I", *(key << 9 | low for key in all_keys for low in (2, 3)))
+
+
+def runs(lead):
+    """Runs of 1 to 40 of a zero, of a new word and of a partial match, that start at each entry of a group."""
+    out = [0x11111111 * (i + 1) for i in range(lead)]
+    for count in range(1, 41):
+        new = 0x20000000 + count * 0x10400
+        out += [0] * count + [new] * count + [new + 1] * count
+    return struct.pack("<4096I", *(out + [0x7] * 4096)[:4096])
+
+
+def stream(*entries):
+    """Compressed data by hand, in groups of four tags of two bits and then their values. An entry is a tag, or a tuple of a
+    tag, a value and the bits of the value."""
+    bits, at = 0, 0
+
+    def put(value, count):
+        nonlocal bits, at
+        bits, at = bits | value << at, at + count
+
+    entries = [e if isinstance(e, tuple) else (e, 0, 0) for e in entries]
+    for i in range(0, len(entries), 4):
+        group = entries[i : i + 4]
+        put(sum(e[0] << 2 * n for n, e in enumerate(group)), 8)
+        for _, value, count in group:
+            put(value, count)
+    return bits.to_bytes(max(2 * PAGE, at // 8 + 1), "little")
+
+
+def new(word):
+    return 1, word, 32
+
+
+def place(n):
+    return 2, n, 4
+
+
+def near(low, n):
+    return 3, low << 1 | n << 10, 14
+
+
+def run(count, kind=1):
+    """The bits 0 and 1 are the kind: 1 is the run that the CPU writes, 3 is unknown."""
+    return 3, kind | count << 2, 14
+
+
+def streams():
+    """Compressed data by hand, by name."""
+    word = 0xDEADBEEF
+    return {
+        "run first": stream(run(4095), 0),
+        "run after new": stream(new(word), run(4095)),
+        "run after near": stream(new(0xC01), near(5, 3), run(4094)),
+        "run after run": stream(0, run(5), run(4090)),
+        "run of kind 3": stream(0, run(4095, 3)),
+        "run of kind 3 after new": stream(new(word), run(4095, 3)),
+        "run of none": stream(0, run(0), run(4095)),
+        "run too long by 1": stream(0, 0, run(4095)),
+        "run too long": stream(0, 0, 0, 0, 0, run(4095)),
+        "empty place": stream(place(4), 0, 0, 0),
+        "empty place near": stream(near(7, 4), 0, 0, 0),
+        "place after near": stream(new(0xC01), near(5, 3), place(3), 0),
+        "tags after the end": stream(0, run(4095), new(word), new(word)),
+        "all new": stream(*(new(0x9E3779B1 * (i + 1) & 0xFFFFFFFF) for i in range(4096))),
+        **{f"place {n} of zero": stream(new(0), place(n), 0, 0) for n in (0, 1)},
+        **{f"place {n} of 5": stream(new(5), place(n), 0, 0) for n in (0, 1)},
     }
 
 
@@ -142,6 +222,9 @@ def measure(machine, save):
         if data:
             result, after = call(f"expand {name}", EXPAND, data + bytes([FILL]) * (PAGE - len(data) % PAGE))
             save(f"expand {name}", same=after[:PAGE] == page)
+    for name, data in streams().items():
+        _, after = call(f"stream {name}", EXPAND, data)
+        save(f"stream {name}", page=base64.b64encode(zlib.compress(after[:PAGE], 9)).decode())
     page, data = pages()["mixed"], packed["mixed"]
     # The low bits of the addresses.
     for bits in (1, 4, 0x3F, 0x40, 0xFFF, 0x1000, 0x3FFF):
@@ -167,6 +250,7 @@ def measure(machine, save):
     for level in ("el1", "el0"):
         call(f"compress {level}", COMPRESS, page, level=level)
         call(f"expand {level}", EXPAND, data + bytes(PAGE), level=level)
+        call(f"nop {level}", NOP, page, level=level)
 
 
 def main():

@@ -8,7 +8,7 @@ use std::time::Instant;
 use vmlab_hv_tcg::{FlatMemory, Memory};
 use vmlab_hv_tcg_aarch64::oracle::asm;
 use vmlab_hv_tcg_aarch64::sysreg::APPLE_M1_FIRESTORM;
-use vmlab_hv_tcg_aarch64::wkdm::{PAGE, compress, fuzzing};
+use vmlab_hv_tcg_aarch64::wkdm::{FULL, PAGE, compress, fuzzing};
 use vmlab_hv_tcg_aarch64::{Cpu, State, Stop};
 
 const RAM: u64 = 0x4000_0000;
@@ -66,8 +66,9 @@ fn main() {
             &parts,
         );
         let mut data = [0; PAGE];
-        let count = compress(&page, &mut data).bytes();
-        if count != 0 {
+        let packed = compress(&page, &mut data);
+        if packed.status != FULL {
+            let count = packed.bytes;
             let parts: [(u64, &[u8]); 1] = [(DATA_AT, &data[..count])];
             time(
                 &format!("wkdmd {name}"),

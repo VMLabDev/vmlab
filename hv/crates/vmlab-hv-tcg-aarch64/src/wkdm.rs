@@ -7,45 +7,42 @@
 //!   rD, `0x00200c00 | rD << 5 | rS` expands the data at rS into the page at
 //!   rD. The page is aligned to its size and the compressed data to 64
 //!   bytes; the lower bits of both addresses are ignored. A result comes
-//!   back in rS ([`Packed::status`]).
-//! - **The method** is WKdm: a dictionary of 16 words, all zero at the
-//!   start, and for each word of the page a tag of two bits. 0: the word is
-//!   zero. 1: its upper 22 bits are those of a word of the dictionary. 2: it
-//!   is new. 3: it is a word of the dictionary. The bits 10 to 17 of a word
-//!   choose its place in the dictionary ([`PLACES`]). A new word and one of
-//!   tag 1 go into the dictionary.
-//! - **The form.** A header of three words, the ends of the last three parts
-//!   counted in words from the start of the data. Then the tags, 256 words.
-//!   Then the new words. Then the places of the tags 1 and 3, four bits
-//!   each. Then the lower ten bits of the words of tag 1, three in a word.
-//!   In a word of tags or of places the entry `i` is in the byte `i % 4`.
-//!   Zeros fill the last block of 64 bytes.
-//! - **The result in rS** ([`Packed::status`]). Bits 7 to 0: the size in
-//!   blocks of 64 bytes, less one. Bit 8: every word of the page has one
-//!   value, and there is no data. From bit 12 on: the code of an error.
+//!   back in rS.
+//! - **The data** is a stream of bits, the lowest bit of a byte first, with
+//!   zeros to the end of its last 64 bytes. Four entries make a group: their
+//!   four tags of two bits, and then the value of each. An entry past the
+//!   end of the page has the tag 0.
 //!
-//! Sources read:
+//!   | Tag | Value | The entry |
+//!   |---|---|---|
+//!   | 0 | none | a word of zero |
+//!   | 1 | 32 bits | a new word, which goes into its place of the dictionary |
+//!   | 2 | 4 bits | the word at that place of the dictionary |
+//!   | 3 | 0, 9 bits, 4 bits | the word at that place with other lower 9 bits, which goes into the place |
+//!   | 3 | 1, 0, 12 bits | so many more of the word of the entry before, which has the tag 0 or 2 |
+//!
+//! - **The dictionary** has 16 places, all empty at the start ([`place`]).
+//! - **A run** is written for 8 or more words after a zero, and for 3 or
+//!   more after an entry of tag 2.
+//! - **The result of `wkdmc`.** Bits 7 to 0: the size in blocks of 64 bytes,
+//!   less one. Bit 8: every word of the page has one value. From bit 32 on:
+//!   how many bits of the page are one. [`FULL`]: the data would be longer
+//!   than the page, and is the page itself.
+//! - **The result of `wkdmd`.** From bit 32 on: how many bits of the page are
+//!   one. [`WRONG`]: the data is no compressed page, and the page is zero.
+//!
+//! Sources:
 //! - W1: the Asahi page "Apple Proprietary Instructions": the words, the
 //!   alignment, and that a result comes back in rS.
-//! - X: the kernel sources that Apple publishes (XNU, `osfmk/arm64/
-//!   WKdmCompress_16k.s`, `WKdmDecompress_16k.s`, `WKdmData.s`, read for
-//!   the form of the data and the table of places, no code taken). They
-//!   have the method in software for a page of 16 KiB.
+//! - M: a real M1, measured with pages and data of our own under m1n1
+//!   (`hv/scripts/asahi-wkdm.py`, card #3485): all of the above. The tests
+//!   hold its results.
 //!
-//! - TR: one boot of macOS 13.5 (card #3485, start 3) with a result that was
-//!   the length in bytes. The kernel put the next page behind the last one,
-//!   (bits 7 to 0, plus 1) times 64 bytes on, at once behind it when bit 8
-//!   was set, and stopped with the code of the bits from 12 on.
-//!
-//! Marks: D (ours, no source). That bit 8 stands for a page of one value is
-//! inferred from the kernel's published `vm_compressor.c`, where such a page
-//! alone takes no space. That the instructions use the form of the software
-//! is D, and so are the size of the page, the result of `wkdmd`, the number
-//! of the code, and that both are undefined at EL0. A page that does not get
-//! smaller says 256 blocks and has no data: the same source keeps a page
-//! whose size is not below that of a page as it is. The software has a second
-//! form for a page that is mostly zero. It is not here: `wkdmd` is given no
-//! length, and that form does not say where it ends.
+//! Marks: D (ours, not measured). An entry of tag 3 that starts with the bits
+//! 1 and 1 is a run too: the M1 took one of them so. A run of no words is
+//! wrong. How far `wkdmd` reads: here up to the page of 4 KiB in which the
+//! data ends. That both are undefined below EL2: the M1 took an exception
+//! there under m1n1, and its class was not read.
 
 // The path is spelled out for the fuzz target, which compiles this file by
 // its path, where a module's children are looked up beside the file.
@@ -58,41 +55,22 @@ mod tests;
 /// Asahi page "System Registers", m1n1's `AIDR_EL1_WKDM`).
 pub const AIDR_WKDM: u64 = 1 << 1;
 
-/// The size of the page (D).
+/// The size of the page.
 pub const PAGE: usize = 0x4000;
 /// The alignment of the compressed data.
 pub const ALIGN: u64 = 64;
+/// The result of `wkdmc` for a page that does not get smaller.
+pub const FULL: u64 = 0x30ff;
+/// The result of `wkdmd` for data that is no compressed page.
+pub const WRONG: u64 = 0x2000;
 
 const WORDS: usize = PAGE / 4;
-const HEADER: usize = 3;
-/// The header and the tags, in words: where the new words start.
-const FIXED: usize = HEADER + WORDS / 16;
-/// The bytes that every compressed page has.
-pub const FIXED_BYTES: usize = FIXED * 4;
+/// The bits of a word that a partial match brings along.
+const LOW: u32 = 0x1ff;
 
-/// The place in the dictionary for the bits 10 to 17 of a word.
-#[rustfmt::skip]
-const PLACES: [u8; 256] = [
-    0, 13, 2, 14, 4, 3, 7, 5, 1, 9, 12, 6, 11, 10, 8, 15,
-    2, 3, 7, 5, 1, 15, 4, 9, 6, 12, 11, 8, 13, 14, 10, 3,
-    2, 12, 4, 13, 15, 7, 14, 8, 5, 6, 9, 10, 11, 1, 2, 10,
-    15, 8, 5, 11, 1, 9, 13, 6, 4, 14, 12, 3, 7, 4, 2, 10,
-    9, 7, 8, 3, 1, 11, 13, 5, 6, 12, 15, 14, 10, 12, 2, 8,
-    7, 9, 1, 11, 5, 14, 15, 6, 13, 4, 3, 3, 1, 12, 5, 2,
-    13, 4, 15, 6, 9, 11, 7, 14, 10, 8, 9, 5, 6, 15, 10, 11,
-    13, 4, 8, 1, 12, 2, 7, 14, 3, 7, 8, 10, 13, 9, 4, 5,
-    12, 2, 1, 15, 6, 14, 11, 3, 2, 9, 6, 7, 4, 15, 5, 14,
-    8, 10, 12, 3, 1, 11, 13, 11, 10, 3, 14, 2, 9, 6, 15, 7,
-    12, 1, 8, 5, 4, 13, 15, 3, 6, 9, 2, 1, 4, 14, 12, 11,
-    10, 13, 8, 5, 7, 8, 3, 9, 7, 6, 14, 10, 4, 13, 11, 1,
-    5, 15, 2, 12, 12, 13, 3, 5, 8, 11, 9, 7, 1, 10, 6, 2,
-    14, 15, 4, 9, 8, 2, 10, 1, 13, 6, 11, 5, 3, 7, 12, 14,
-    4, 15, 1, 13, 15, 12, 5, 4, 14, 11, 6, 2, 10, 3, 8, 7,
-    9, 6, 8, 3, 1, 5, 4, 15, 9, 7, 2, 13, 10, 12, 11, 14,
-];
-
+/// The place of a word in the dictionary.
 fn place(word: u32) -> usize {
-    PLACES[(word >> 10 & 0xff) as usize].into()
+    ((word >> 10 ^ word >> 14) & 15) as usize
 }
 
 /// The two instructions, with the registers of the source and the
@@ -114,40 +92,23 @@ pub fn form(word: u32) -> Option<Form> {
     }
 }
 
-/// What became of a page or of its data.
+/// What `compress` gives: the bytes of the data, and the result in rS.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Packed {
-    /// Data of so many bytes, whole blocks of [`ALIGN`].
-    Data(usize),
-    /// Every word of the page has the same value: no data.
-    Value,
-    /// The data would not be smaller than the page: no data.
-    Full,
-    /// The data is no compressed page.
-    Wrong,
+pub struct Compressed {
+    pub bytes: usize,
+    pub status: u64,
 }
 
-impl Packed {
-    /// The bytes of the data.
-    pub fn bytes(self) -> usize {
-        match self {
-            Self::Data(bytes) => bytes,
-            _ => 0,
-        }
-    }
-
-    /// What rS holds after the instruction (the module comment).
-    pub fn status(self) -> u64 {
-        match self {
-            Self::Data(bytes) => (bytes as u64).div_ceil(ALIGN).saturating_sub(1) & 0xff,
-            Self::Value => 1 << 8,
-            Self::Full => 0xff,
-            Self::Wrong => 1 << 12,
-        }
-    }
+/// What became of compressed data.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Expanded {
+    /// It ended, with this result in rS ([`WRONG`] too).
+    Done(u64),
+    /// The data goes on behind the bytes that were given.
+    Short,
 }
 
-fn word_at(bytes: &[u8], index: usize) -> u32 {
+fn word_at(bytes: &[u8; PAGE], index: usize) -> u32 {
     let at = index * 4;
     bytes
         .get(at..at + 4)
@@ -155,140 +116,232 @@ fn word_at(bytes: &[u8], index: usize) -> u32 {
         .map_or(0, u32::from_le_bytes)
 }
 
-fn put(bytes: &mut [u8], index: usize, word: u32) {
+fn put(bytes: &mut [u8; PAGE], index: usize, word: u32) -> Option<()> {
     let at = index * 4;
-    if let Some(place) = bytes.get_mut(at..at + 4) {
-        place.copy_from_slice(&word.to_le_bytes());
+    bytes
+        .get_mut(at..at + 4)?
+        .copy_from_slice(&word.to_le_bytes());
+    Some(())
+}
+
+/// The stream of `wkdmc`, in a page. `None`: the page is full.
+struct Writer<'a> {
+    out: &'a mut [u8; PAGE],
+    /// The words that are written, and the bits that are not yet.
+    words: usize,
+    bits: u64,
+    count: u32,
+    /// The entries of the group that is open: tags, and values with their
+    /// bits.
+    group: [(u32, u32, u32); 4],
+    entries: usize,
+}
+
+impl Writer<'_> {
+    fn bits(&mut self, value: u32, count: u32) -> Option<()> {
+        self.bits |= u64::from(value) << self.count;
+        self.count += count;
+        if self.count >= 32 {
+            put(self.out, self.words, self.bits as u32)?;
+            self.words += 1;
+            self.bits >>= 32;
+            self.count -= 32;
+        }
+        Some(())
+    }
+
+    fn close(&mut self) -> Option<()> {
+        let group = std::mem::take(&mut self.group);
+        self.entries = 0;
+        let tags = (0..).zip(group).fold(0, |all, (n, (tag, ..))| all | tag << (2 * n));
+        self.bits(tags, 8)?;
+        group.into_iter().try_for_each(|(_, value, count)| self.bits(value, count))
+    }
+
+    fn entry(&mut self, tag: u32, value: u32, count: u32) -> Option<()> {
+        self.group[self.entries] = (tag, value, count);
+        self.entries += 1;
+        if self.entries == 4 { self.close() } else { Some(()) }
+    }
+
+    /// Close the stream: its bytes, whole blocks of [`ALIGN`].
+    fn end(mut self) -> Option<usize> {
+        if self.entries != 0 {
+            self.close()?;
+        }
+        if self.count != 0 {
+            self.bits(0, 32 - self.count)?;
+        }
+        let used = self.words * 4;
+        let bytes = used.next_multiple_of(ALIGN as usize);
+        self.out[used..bytes].fill(0);
+        Some(bytes)
     }
 }
 
-/// Where the entry `index` of a part with `bits` bits an entry is: the word
-/// of the part and the shift in it, for the tags and the places.
-fn lane(index: usize, bits: usize) -> (usize, usize) {
-    let entries = 32 / bits;
-    let inside = index % entries;
-    (index / entries, inside % 4 * 8 + inside / 4 * bits)
-}
-
-/// The words of a part with `count` entries, `each` to a word.
-const fn words_of(count: usize, each: usize) -> usize {
-    count.div_ceil(each)
-}
-
-/// Compress `page` into `out`, which holds nothing of use when there is no
-/// data.
-pub fn compress(page: &[u8; PAGE], out: &mut [u8; PAGE]) -> Packed {
-    let value = word_at(page, 0);
-    if (1..WORDS).all(|index| word_at(page, index) == value) {
-        return Packed::Value;
-    }
-    let mut dictionary = [0u32; 16];
-    let mut places = [0u8; WORDS];
-    let mut lows = [0u16; WORDS];
-    let (mut new, mut hits, mut partial) = (FIXED, 0, 0);
-    let mut tags = [0u32; WORDS / 16];
-    for index in 0..WORDS {
+fn pack(page: &[u8; PAGE], out: &mut [u8; PAGE]) -> Option<usize> {
+    let mut dictionary = [None; 16];
+    let mut writer = Writer {
+        out,
+        words: 0,
+        bits: 0,
+        count: 0,
+        group: [(0, 0, 0); 4],
+        entries: 0,
+    };
+    let mut index = 0;
+    while index < WORDS {
         let word = word_at(page, index);
-        if word == 0 {
-            continue;
-        }
+        index += 1;
         let at = place(word);
-        let old = std::mem::replace(&mut dictionary[at], word);
-        let tag = if old == word {
-            3
-        } else if old >> 10 == word >> 10 {
-            lows[partial] = (word & 0x3ff) as u16;
-            partial += 1;
-            1
-        } else {
-            put(out, new, word);
-            new += 1;
-            2
-        };
-        if tag != 2 {
-            places[hits] = at as u8;
-            hits += 1;
-        }
-        let (part, shift) = lane(index, 2);
-        tags[part] |= tag << shift;
-    }
-    let places_end = new + words_of(hits, 8);
-    let end = places_end + words_of(partial, 3);
-    let bytes = (end * 4).next_multiple_of(ALIGN as usize);
-    if bytes >= PAGE {
-        return Packed::Full;
-    }
-    for (index, word) in [new, places_end, end].into_iter().enumerate() {
-        put(out, index, word as u32);
-    }
-    for (index, word) in tags.into_iter().enumerate() {
-        put(out, HEADER + index, word);
-    }
-    for (index, places) in places[..hits].chunks(8).enumerate() {
-        let word = places.iter().enumerate().fold(0, |word, (entry, place)| {
-            word | u32::from(*place) << lane(entry, 4).1
-        });
-        put(out, new + index, word);
-    }
-    for (index, lows) in lows[..partial].chunks(3).enumerate() {
-        let word = (0..).zip(lows).fold(0, |word, (entry, low)| {
-            word | u32::from(*low) << (entry * 10)
-        });
-        put(out, places_end + index, word);
-    }
-    out[end * 4..bytes].fill(0);
-    Packed::Data(bytes)
-}
-
-/// The length in bytes that the header at the start of `data` gives. `None`:
-/// it is the header of no compressed page.
-pub fn length(data: &[u8]) -> Option<usize> {
-    let [new, places, end] = [0, 1, 2].map(|index| word_at(data, index) as usize);
-    let ordered = FIXED <= new && new <= places && places <= end;
-    (ordered && end < WORDS).then_some(end * 4)
-}
-
-/// Expand the compressed page in `data` into `page`: its length in bytes.
-/// `None`: it is no compressed page, and `page` holds nothing of use. A page
-/// has a fixed number of words, so the time has a bound for any `data`.
-pub fn expand(data: &[u8; PAGE], page: &mut [u8; PAGE]) -> Option<usize> {
-    let length = length(data)?;
-    let [new_end, places_end, end] = [0, 1, 2].map(|index| word_at(data, index) as usize);
-    let mut dictionary = [0u32; 16];
-    let (mut new, mut hits, mut partial) = (FIXED, 0, 0);
-    for index in 0..WORDS {
-        let (part, shift) = lane(index, 2);
-        let tag = word_at(data, HEADER + part) >> shift & 3;
-        let word = match tag {
-            0 => 0,
-            2 => {
-                if new == new_end {
-                    return None;
-                }
-                let word = word_at(data, new);
-                new += 1;
-                dictionary[place(word)] = word;
-                word
+        let least = match dictionary[at] {
+            _ if word == 0 => {
+                writer.entry(0, 0, 0)?;
+                8
+            }
+            Some(old) if old == word => {
+                writer.entry(2, at as u32, 4)?;
+                3
+            }
+            Some(old) if old & !LOW == word & !LOW => {
+                writer.entry(3, (word & LOW) << 1 | (at as u32) << 10, 14)?;
+                dictionary[at] = Some(word);
+                continue;
             }
             _ => {
-                let (part, shift) = lane(hits, 4);
-                if new_end + part >= places_end {
-                    return None;
-                }
-                hits += 1;
-                let entry = &mut dictionary[(word_at(data, new_end + part) >> shift & 15) as usize];
-                if tag == 1 {
-                    if places_end + partial / 3 >= end {
-                        return None;
-                    }
-                    let low = word_at(data, places_end + partial / 3) >> (partial % 3 * 10);
-                    partial += 1;
-                    *entry = *entry & !0x3ff | low & 0x3ff;
-                }
-                *entry
+                writer.entry(1, word, 32)?;
+                dictionary[at] = Some(word);
+                continue;
             }
         };
-        put(page, index, word);
+        let run = (index..WORDS)
+            .take_while(|next| word_at(page, *next) == word)
+            .count();
+        if run >= least {
+            writer.entry(3, 1 | (run as u32) << 2, 14)?;
+            index += run;
+        }
     }
-    Some(length)
+    writer.end()
+}
+
+/// Compress `page` into `out`.
+pub fn compress(page: &[u8; PAGE], out: &mut [u8; PAGE]) -> Compressed {
+    let Some(bytes) = pack(page, out) else {
+        *out = *page;
+        return Compressed {
+            bytes: PAGE,
+            status: FULL,
+        };
+    };
+    let first = word_at(page, 0);
+    let value = (1..WORDS).all(|index| word_at(page, index) == first);
+    Compressed {
+        bytes,
+        status: bytes as u64 / ALIGN - 1 | u64::from(value) << 8 | ones(page),
+    }
+}
+
+/// How many bits of the page are one, where a result has the number.
+fn ones(page: &[u8; PAGE]) -> u64 {
+    (0..WORDS)
+        .map(|index| u64::from(word_at(page, index).count_ones()))
+        .sum::<u64>()
+        << 32
+}
+
+/// The stream of `wkdmd`.
+struct Reader<'a> {
+    data: &'a [u8],
+    /// The bit that comes next.
+    at: usize,
+}
+
+impl Reader<'_> {
+    /// The next `count` bits, at most 32. `None`: the data ends before.
+    fn bits(&mut self, count: usize) -> Option<u32> {
+        let (byte, shift) = (self.at / 8, self.at % 8);
+        let end = (self.at + count).div_ceil(8);
+        let mut bytes = [0; 8];
+        bytes[..end - byte].copy_from_slice(self.data.get(byte..end)?);
+        self.at += count;
+        Some((u64::from_le_bytes(bytes) >> shift & ((1 << count) - 1)) as u32)
+    }
+}
+
+/// The inner `None`: the data is wrong. The outer: it ends before the page.
+fn unpack(data: &[u8], page: &mut [u8; PAGE]) -> Option<Option<()>> {
+    let mut reader = Reader { data, at: 0 };
+    let mut dictionary = [None; 16];
+    // The word that a run can repeat.
+    let mut last = None;
+    let mut index = 0;
+    while index < WORDS {
+        let tags = reader.bits(8)?;
+        for entry in 0..4 {
+            if index == WORDS {
+                break;
+            }
+            let word = match tags >> (2 * entry) & 3 {
+                0 => {
+                    last = Some(0);
+                    0
+                }
+                1 => {
+                    let word = reader.bits(32)?;
+                    dictionary[place(word)] = Some(word);
+                    last = None;
+                    word
+                }
+                2 => {
+                    last = dictionary[reader.bits(4)? as usize];
+                    let Some(word) = last else {
+                        return Some(None);
+                    };
+                    word
+                }
+                _ => {
+                    let value = reader.bits(14)?;
+                    if value & 1 != 0 {
+                        let run = value as usize >> 2;
+                        let Some(word) = last.take().filter(|_| run != 0) else {
+                            return Some(None);
+                        };
+                        // A run that is too long ends with the page.
+                        let end = WORDS.min(index + run);
+                        for at in index..end {
+                            put(page, at, word);
+                        }
+                        index = end;
+                        continue;
+                    }
+                    last = None;
+                    let old = &mut dictionary[value as usize >> 10];
+                    let Some(word) = old else {
+                        return Some(None);
+                    };
+                    *word = *word & !LOW | value >> 1 & LOW;
+                    *word
+                }
+            };
+            put(page, index, word);
+            index += 1;
+        }
+    }
+    Some(Some(()))
+}
+
+/// Expand `data`, the first bytes of a compressed page, into `page`. Data
+/// that needs more than [`PAGE`] bytes is wrong. Every group gives a word or
+/// is wrong, so the time has a bound for any `data`.
+pub fn expand(data: &[u8], page: &mut [u8; PAGE]) -> Expanded {
+    let data = &data[..data.len().min(PAGE)];
+    match unpack(data, page) {
+        Some(Some(())) => Expanded::Done(ones(page)),
+        None if data.len() < PAGE => Expanded::Short,
+        _ => {
+            page.fill(0);
+            Expanded::Done(WRONG)
+        }
+    }
 }

@@ -6640,7 +6640,8 @@ pub struct Cpu<M> {
     pub gxf_exits: u64,
     pub gxf_flushes: u64,
     /// The `wkdmc` and `wkdmd` that ran to their end since the CPU was made
-    /// (card #3485), and those of them that gave neither data nor a page.
+    /// (card #3485), and those of them that found a page that does not get
+    /// smaller or wrong data.
     pub pages_compressed: u64,
     pub pages_expanded: u64,
     pub pages_refused: u64,
@@ -7826,7 +7827,7 @@ impl<M: Memory> Cpu<M> {
     /// written, and nothing is written before every page of the destination
     /// is found to take it: a call that faults can run again.
     fn page_compression(&mut self, form: crate::wkdm::Form) -> Result<Result<(), Exception>, Stop> {
-        use crate::wkdm::{self, Form, PAGE, Packed};
+        use crate::wkdm::{self, Expanded, Form, PAGE};
         let register = |n: u8| match n {
             31 => 0,
             n => self.state.x(n.into()),
@@ -7835,36 +7836,33 @@ impl<M: Memory> Cpu<M> {
         let data_of = |va: u64| va & !(wkdm::ALIGN - 1);
         let mut source = [0; PAGE];
         let mut out = [0; PAGE];
-        let (result, from, done) = match form {
+        let (status, from, done) = match form {
             Form::Compress { from, to } => {
                 let (page, data) = (page_of(register(from)), data_of(register(to)));
                 let mut done = self.copy_in(page, &mut source);
-                let mut packed = Packed::Wrong;
+                let mut status = 0;
                 if done.is_ok() {
-                    packed = wkdm::compress(&source, &mut out);
-                    done = self.copy_out(data, &out[..packed.bytes()]);
+                    let packed = wkdm::compress(&source, &mut out);
+                    status = packed.status;
+                    done = self.copy_out(data, &out[..packed.bytes]);
                 }
-                (packed, from, done)
+                (status, from, done)
             }
             Form::Expand { from, to } => {
                 let (data, page) = (data_of(register(from)), page_of(register(to)));
-                // The header says how much more there is to read.
-                let fixed = wkdm::FIXED_BYTES;
-                let mut done = self.copy_in(data, &mut source[..fixed]);
-                let mut packed = Packed::Wrong;
-                if done.is_ok()
-                    && let Some(length) = wkdm::length(&source)
-                {
-                    let rest = &mut source[fixed..length];
-                    done = self.copy_in(data.wrapping_add(fixed as u64), rest);
-                    if done.is_ok()
-                        && let Some(length) = wkdm::expand(&source, &mut out)
-                    {
-                        packed = Packed::Data(length);
-                        done = self.copy_out(page, &out);
+                // The data says where it ends, so it is read to the end of a
+                // page of 4 KiB, and then page by page while it goes on.
+                let (mut have, mut end) = (0, 0x1000 - (data & 0xfff) as usize);
+                loop {
+                    let part = &mut source[have..end];
+                    if let Err(fault) = self.copy_in(data.wrapping_add(have as u64), part) {
+                        break (0, from, Err(fault));
                     }
+                    if let Expanded::Done(status) = wkdm::expand(&source[..end], &mut out) {
+                        break (status, from, self.copy_out(page, &out));
+                    }
+                    (have, end) = (end, PAGE.min(end + 0x1000));
                 }
-                (packed, from, done)
             }
         };
         if self.side.code_written {
@@ -7881,9 +7879,9 @@ impl<M: Memory> Cpu<M> {
             Form::Compress { .. } => self.pages_compressed += 1,
             Form::Expand { .. } => self.pages_expanded += 1,
         }
-        self.pages_refused += u64::from(matches!(result, Packed::Full | Packed::Wrong));
+        self.pages_refused += u64::from(matches!(status, wkdm::FULL | wkdm::WRONG));
         if from != 31 {
-            self.state.set_x(from.into(), result.status());
+            self.state.set_x(from.into(), status);
         }
         Ok(Ok(()))
     }
@@ -8009,7 +8007,7 @@ impl<M: Memory> Cpu<M> {
                 self.amx(word)?
             }
             Trap::Unknown(word)
-                if !el0
+                if self.state.context.el == 2
                     && self
                         .state
                         .system

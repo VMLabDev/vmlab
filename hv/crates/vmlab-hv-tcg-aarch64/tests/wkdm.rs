@@ -100,14 +100,15 @@ impl Machine {
 
 fn compressed(page: &[u8; PAGE]) -> Vec<u8> {
     let mut data = [0; PAGE];
-    let count = wkdm::compress(page, &mut data).bytes();
-    assert_ne!(count, 0, "it gets smaller");
-    data[..count].to_vec()
+    let packed = wkdm::compress(page, &mut data);
+    assert_ne!(packed.status, wkdm::FULL, "it gets smaller");
+    data[..packed.bytes].to_vec()
 }
 
-/// The result for data of `count` bytes: its blocks of 64 bytes, less one.
-fn blocks(count: usize) -> u64 {
-    count as u64 / 64 - 1
+/// How many bits are one, where the results have the number.
+fn ones(page: &[u8; PAGE]) -> u64 {
+    let count: u32 = page.iter().map(|byte| byte.count_ones()).sum();
+    u64::from(count) << 32
 }
 
 #[test]
@@ -120,7 +121,7 @@ fn a_page_goes_out_and_comes_back() {
         machine.write(TARGET, &[0xee; PAGE]);
         // The lower bits of both addresses are ignored.
         assert_eq!(machine.run(SOURCE + 0x3fff, TARGET + 63), END, "jit {jit}");
-        assert_eq!(machine.0.state.x(0), blocks(data.len()));
+        assert_eq!(machine.0.state.x(0), ones(&page) | (data.len() as u64 / 64 - 1));
         assert_eq!(machine.0.state.x(1), TARGET + 63);
         assert_eq!(machine.bytes(TARGET, data.len()), data);
         // Nothing after the data is written.
@@ -135,7 +136,7 @@ fn a_page_goes_out_and_comes_back() {
         machine.write(SOURCE + 0x1fc0, &data);
         machine.write(TARGET, &[0xee; PAGE]);
         assert_eq!(machine.run(SOURCE + 0x1fc1, TARGET + 1), END, "jit {jit}");
-        assert_eq!(machine.0.state.x(0), blocks(data.len()));
+        assert_eq!(machine.0.state.x(0), ones(&page));
         assert_eq!(machine.bytes(TARGET, PAGE), page);
         // The pages beside it are as they were.
         assert_eq!(machine.bytes(TARGET - 16, 16), [0; 16]);
@@ -148,24 +149,22 @@ fn a_page_goes_out_and_comes_back() {
 }
 
 #[test]
-fn what_gives_no_page_writes_nothing_and_says_so() {
+fn what_does_not_get_smaller_and_wrong_data_say_so() {
     let mut noise = [0u8; PAGE];
     for (index, word) in noise.as_chunks_mut::<4>().0.iter_mut().enumerate() {
         *word = (index as u32 + 1).wrapping_mul(0x9e37_79b1).to_le_bytes();
     }
-    // Noise does not get smaller and is no data, and a page of one value has
-    // none.
-    for (word, bytes, status, refused) in [
-        (COMPRESS, noise, 0xff, 1),
-        (EXPAND, noise, 1 << 12, 1),
-        (COMPRESS, [0x5a; PAGE], 1 << 8, 0),
+    // The page goes out as it is, and wrong data gives a page of zeros.
+    for (word, bytes, status, there, refused) in [
+        (COMPRESS, noise, wkdm::FULL, noise, 1),
+        (EXPAND, [0xff; PAGE], wkdm::WRONG, [0; PAGE], 1),
     ] {
         let mut machine = Machine::new(&[word, SMC], true);
         machine.write(SOURCE, &bytes);
         machine.write(TARGET, &[0xee; PAGE]);
         assert_eq!(machine.run(SOURCE, TARGET), END);
         assert_eq!(machine.0.state.x(0), status);
-        assert_eq!(machine.bytes(TARGET, PAGE), [0xee; PAGE]);
+        assert_eq!(machine.bytes(TARGET, PAGE), there);
         assert_eq!(machine.0.pages_refused, refused);
     }
 }
@@ -174,11 +173,10 @@ fn what_gives_no_page_writes_nothing_and_says_so() {
 /// fault at level 3 is 0x07, a permission fault there 0x0f.
 #[test]
 fn a_fault_names_its_address_and_changes_nothing() {
-    // A page of 17 blocks.
-    let mut page = [0; PAGE];
-    page[0] = 1;
+    let page = fuzzing::page();
     let data = compressed(&page);
-    assert_eq!(data.len(), 1088);
+    let length = data.len() as u64;
+    assert!(length > 1024);
     for jit in [false, true] {
         // The page to compress has a hole.
         let mut machine = Machine::new(&[COMPRESS, SMC], jit);
@@ -193,7 +191,7 @@ fn a_fault_names_its_address_and_changes_nothing() {
         assert_eq!(machine.fault(), (0x9600_004f, READ_ONLY));
         assert_eq!(machine.bytes(READ_ONLY - 1024, 1024), [0xee; 1024]);
         // The data to expand goes on into the hole, and then ends before it.
-        for (before, end) in [(1024, SAME), (1088, END)] {
+        for (before, end) in [(1024, SAME), (length, END)] {
             let mut machine = Machine::new(&[EXPAND, SMC], jit);
             machine.write(NO_PAGE - before, &data[..data.len().min(before as usize)]);
             assert_eq!(machine.run(NO_PAGE - before, TARGET), end);
@@ -233,7 +231,7 @@ fn a_page_of_code_that_ran_is_seen_after_it_is_expanded() {
 }
 
 #[test]
-fn another_cpu_model_and_el0_have_no_such_instruction() {
+fn another_cpu_model_and_the_levels_below_el2_have_no_such_instruction() {
     for word in [COMPRESS, EXPAND] {
         let mut machine = Machine::new(&[word], false);
         let mut state = State::reset_at_el2(RAM, &V8_5_EL2);
@@ -245,6 +243,17 @@ fn another_cpu_model_and_el0_have_no_such_instruction() {
         assert_eq!(machine.fault().0, 0x0200_0000);
         let names: Vec<_> = machine.0.unknown.iter().map(ToString::to_string).collect();
         assert_eq!(names, [format!("undefined instruction {word:08x}")]);
+
+        // EL1, with its MMU off.
+        let mut machine = Machine::new(&[word], false);
+        let mut state = machine.0.state.clone();
+        state.system.regs[reg::HCR_EL2] = sysreg::HCR_RW;
+        state.system.regs[reg::VBAR_EL1] = VECTORS;
+        assert!(state.set_cpsr(0x3c5));
+        state.refresh();
+        machine.0.replace_state(state);
+        assert_eq!(machine.run(SOURCE, TARGET), SAME);
+        assert_eq!(machine.0.state.system.regs[reg::ESR_EL1], 0x0200_0000);
 
         // EL0, whose pages the kernel opened to it.
         let mut machine = Machine::new(&[word], false);
