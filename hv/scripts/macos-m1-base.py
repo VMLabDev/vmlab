@@ -9,16 +9,20 @@ Each boot has the GPU that --render names. Without one the window server aborts 
 is for a look at such a guest. In a first boot the watchdog of macOS can end it too, when the guest is slow. Each boot
 counts the problem reports about the window server into the .json file and removes them before the shutdown. --lock names a lock file, which is held for each boot with a GPU. --host-config names a private
 vmlab host configuration: its pmp_clpc_name goes to vmlab-hv in such a boot, through a pipe, and into no file, output
-or log.
+or log. --release 27.3.1 says that --set is a boot set of that release: the machine then has the two monitors of the set,
+and the dcp_interface of the host configuration goes the same way as the name. Without it the set is of 13.5.
 
   macos-m1-base.py make --work DIR --hv BIN --set DIR --disk FILE [--render NODE|software|none] [--lock FILE]
-                        [--host-config FILE]
+                        [--host-config FILE] [--release 27.3.1]
   macos-m1-base.py user --work DIR --hv BIN --set DIR [--render NODE|software|none] [--lock FILE] [--host-config FILE]
+                        [--release 27.3.1]
   macos-m1-base.py warm --work DIR --hv BIN --set DIR --render NODE [--lock FILE] [--host-config FILE]
+                        [--release 27.3.1]
   macos-m1-base.py use --work DIR [--user | --warm] OUT
 
 `user` boots a copy of the base, makes the administrator `lab` in it and keeps the disk as user.img.
-The password is random. It stands only in user.pw beside the disk, mode 600, and is never printed.
+The password is the known one of the test VMs and templates, PASSWORD, and stands in user.pw beside the disk too: a disk
+of an older run has a random one there.
 
 `warm` boots a copy of user.img with the GPU, logs `lab` in through the USB keyboard, waits for the desktop and the end
 of the work of a first login, and keeps the disk as user-warm.img: a login from it is a second one. In that login it
@@ -46,10 +50,8 @@ import os
 from pathlib import Path
 import plistlib
 import re
-import secrets
 import signal
 import socket
-import string
 import struct
 import subprocess
 import sys
@@ -85,6 +87,9 @@ SAMPLE = guest("sample")
 AWAKE = guest("awake")
 DOWN = ["/sbin/shutdown", "-h", "now"]
 REPORTS = guest("reports")
+# The releases of a boot set: the first is what a call without --release has.
+FIRST = "13.5"
+RELEASES = (FIRST, "27.3.1")
 # The callbacks and the endpoints of the display coprocessor that the 13.5 guest needs (cards #2828 and #2943).
 DCP_CALLBACKS = (
     "D108,D109,D110,D111,D112,D113,D100,D206,D207,D121,D122,D574,D120,D000,D001,D577,D126,D127,D128,D576,D552,"
@@ -105,6 +110,9 @@ LOGIN_AGAIN = 60.0
 LOGIN_POLL = 3.0
 LOGINS = 5
 KEY = 0.06
+PASSWORD = "vmlab123!"
+# The keys of a character of a password that is not a key of its own, on the US layout.
+CHORDS = {"!": ("shift", "1")}
 LOGGED_IN = guest("login-done", "lab")
 DESKTOP = guest("desktop", "lab")
 # macOS does not know the model's USB keyboard and asks for its type in a window, in each login until it has an answer
@@ -210,7 +218,7 @@ def folder_refusal(work, names=("base.img",)):
     return None
 
 
-def machine(boot_set, disk, run, render, keyboard=False):
+def machine(boot_set, disk, run, render, keyboard=False, release=FIRST):
     """The machine description of the boot. `keyboard` adds the USB keyboard and tablet that vmlab gives a machine."""
     boot_set, run = str(boot_set), str(run)
     display = {"device": "apple-boot-fb", "pci": {"bus": 0, "device": 0, "function": 0}, "rom": None}
@@ -218,6 +226,11 @@ def machine(boot_set, disk, run, render, keyboard=False):
         display["gpu"] = "agx"
         display["render_node" if render.startswith("/dev/") else "render_device"] = render
     inputs = {"usb_keyboard": True, "tablet": {"bus": 0, "device": 0, "function": 0}} if keyboard else {}
+    later = {}
+    if release != FIRST:
+        # As vmlab describes a machine of this release. The stop mode is a tool for the first boots of 13.5.
+        later = {"release": release, "stop_at_unknown": False, "monitors": {
+            "sptm": boot_set + "/macos-sptm.im4p", "txm": boot_set + "/macos-txm.im4p"}}
     return {
         "name": "j274", "arch": "aarch64", "accel": "tcg", "machine": {"apple": "j274"}, "cpu_model": "apple-m1",
         "vcpus": 8, "memory_mib": 8192,
@@ -227,7 +240,7 @@ def machine(boot_set, disk, run, render, keyboard=False):
             "trust_cache": boot_set + "/macos-static.trustcache",
             "sep_firmware": boot_set + "/macos-sep-firmware.im4p",
             "device_tree": boot_set + "/macos-devicetree.im4p",
-            "cmdline": "-v serial=3", "stop_at_unknown": True,
+            "cmdline": "-v serial=3", "stop_at_unknown": True, **later,
         },
         "disks": [{"bus": "apple_nvme", "id": "disk0", "path": str(disk), "format": "raw", "read_only": False}],
         "nics": [],
@@ -245,11 +258,27 @@ def private_name(path):
     return found[0]
 
 
-def start(command, path, description, name, **options):
-    """Start vmlab-hv with the description at `path`. With a private name, vmlab-hv reads the description from a pipe
-    there, and the file that stays has no name."""
+def private_interface(path):
+    """The dcp_interface of a vmlab host configuration, a secret like the name."""
+    found = re.findall(r'^[^#\n]*?\bdcp_interface\s*=\s*"([^"\n]*)"', Path(path).read_text(), re.MULTILINE)
+    if len(found) != 1 or not re.fullmatch("(0x)?[0-9a-fA-F]{1,8}", found[0]):
+        sys.exit(f"macos-m1-base: {path} has no dcp_interface of at most 8 hexadecimal digits")
+    return found[0]
+
+
+def private_values(path, release):
+    """The fields of the machine description that come from a vmlab host configuration."""
+    values = {"apple_pmp_clpc_name": private_name(path)}
+    if release != FIRST:
+        values["apple_dcp_interface"] = private_interface(path)
+    return values
+
+
+def start(command, path, description, private, **options):
+    """Start vmlab-hv with the description at `path`. With private values, vmlab-hv reads the description from a pipe
+    there, and the file that stays has none of them."""
     text = json.dumps(description, indent=1)
-    if name is None:
+    if not private:
         path.write_text(text)
         return subprocess.Popen(command, **options)
     os.mkfifo(path, 0o600)
@@ -266,7 +295,7 @@ def start(command, path, description, name, **options):
     if pipe is not None:
         os.set_blocking(pipe, True)
         with contextlib.suppress(BrokenPipeError), open(pipe, "w") as file:
-            file.write(json.dumps({**description, "apple_pmp_clpc_name": name}))
+            file.write(json.dumps({**description, **private}))
     path.unlink()
     path.write_text(text)
     return child
@@ -369,8 +398,8 @@ class Keyboard:
         """Type the password over what the field holds, and Return."""
         self.press("meta_l", "a")
         self.press("backspace")
-        for key in password:
-            self.press(key)
+        for character in password:
+            self.press(*CHORDS.get(character, (character,)))
         self.press("ret")
 
     def close(self):
@@ -492,7 +521,7 @@ def boot(args, render, disk, run, work, keyboard=False):
     """Boot `disk`, do `work` in the guest and shut down: the facts of the boot, and why the disk is not kept (None:
     it is)."""
     description = run / "machine.json"
-    name = private_name(args.host_config) if args.host_config and render != "none" else None
+    private = private_values(args.host_config, args.release) if args.host_config and render != "none" else {}
     begin = time.monotonic()
     facts = {"load_at_start": os.getloadavg()[0]}
     asked = False
@@ -512,7 +541,7 @@ def boot(args, render, disk, run, work, keyboard=False):
     with open(run / "hv.log", "wb") as log:
         child = start(
             [args.hv, "--machine", description, "--control", run / "control.sock"], description,
-            machine(args.set.resolve(), disk, run, render, keyboard), name,
+            machine(args.set.resolve(), disk, run, render, keyboard, args.release), private,
             stdout=log, stderr=log, env=environment, start_new_session=True,
         )
 
@@ -641,10 +670,9 @@ def user(args):
         run.mkdir()
     except FileExistsError:
         return f"{run} is there: another run makes the disk, or one was cut off. Look at it and remove it"
-    password = "".join(secrets.choice(string.ascii_lowercase + string.digits) for _ in range(20))
     try:
-        word.write_text(password + "\n")
-        fact = keep_trying(args, args.render, base, disk, run, "user", lambda _: account(password))
+        word.write_text(PASSWORD + "\n")
+        fact = keep_trying(args, args.render, base, disk, run, "user", lambda _: account(PASSWORD))
         if fact is None:
             return "no boot made the user"
         facts.write_text(json.dumps(fact) + "\n")
@@ -718,7 +746,8 @@ def gpu(verb, **render):
     """The arguments of a verb that boots with the GPU. `render` is what --render has more than its help."""
     verb.add_argument("--render", help="the GPU: a render node, software, or none", **render)
     verb.add_argument("--lock", type=Path, help="the lock file of the GPU")
-    verb.add_argument("--host-config", type=Path, help="a private host configuration, for its pmp_clpc_name")
+    verb.add_argument("--host-config", type=Path, help="a private host configuration, for its values of the machine")
+    verb.add_argument("--release", choices=RELEASES, default=FIRST, help="the macOS version of the boot set")
 
 
 def main():
@@ -745,6 +774,8 @@ def main():
     verb.add_argument("out", type=Path)
     verb.set_defaults(action=use)
     args = parser.parse_args()
+    if getattr(args, "release", FIRST) != FIRST and (args.render == "none" or not args.host_config):
+        sys.exit(f"macos-m1-base: a boot of {args.release} needs a GPU and --host-config")
     if why := args.action(args):
         sys.exit(f"macos-m1-base: {why}")
 

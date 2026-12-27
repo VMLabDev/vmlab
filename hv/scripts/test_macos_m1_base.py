@@ -165,9 +165,9 @@ class Boots(unittest.TestCase):
         fake.write_text(FAKE.format(python=sys.executable))
         fake.chmod(0o700)
         (self.root / "disk").write_bytes(b"composed")
-        self.args = SimpleNamespace(work=self.root / "work", hv=fake, set=self.root, disk=self.root / "disk",
-                                    render="none", lock=None, limit=30.0, tries=1, host_config=None, user=False,
-                                    warm=False)
+        self.args = SimpleNamespace(release="13.5", work=self.root / "work", hv=fake, set=self.root,
+                                    disk=self.root / "disk", render="none", lock=None, limit=30.0, tries=1,
+                                    host_config=None, user=False, warm=False)
         # The file system of the test may share no blocks.
         plain = lambda source, target: Path(target).write_bytes(Path(source).read_bytes())
         for name, value in [("AGENT_FROM", 0.0), ("EVERY", 0.02), ("SHUTDOWN", 1.0), ("copy", plain),
@@ -289,13 +289,37 @@ class Boots(unittest.TestCase):
             BASE.private_name(self.args.host_config)
         self.assertNotIn("ZQZ", str(error.exception))
 
+    def test_a_boot_of_27_3_1_has_its_monitors_and_the_value_of_its_display(self):
+        old = BASE.machine("/set", "/disk", "/run", "software", True)
+        new = BASE.machine("/set", "/disk", "/run", "software", True, "27.3.1")
+        self.assertEqual([key for key in old if old[key] != new[key]], ["boot"])
+        self.assertNotIn("release", old["boot"])
+        self.assertEqual({key: new["boot"][key] for key in new["boot"] if new["boot"][key] != old["boot"].get(key)}, {
+            "release": "27.3.1", "stop_at_unknown": False,
+            "monitors": {"sptm": "/set/macos-sptm.im4p", "txm": "/set/macos-txm.im4p"}})
+        config = self.root / "host.wcl"
+        config.write_text('host { apple {\n pmp_clpc_name = "ZQZ"\n dcp_interface = "12ab34cd"\n} }')
+        self.assertEqual(BASE.private_values(config, "13.5"), {"apple_pmp_clpc_name": "ZQZ"})
+        self.assertEqual(BASE.private_values(config, "27.3.1"),
+                         {"apple_pmp_clpc_name": "ZQZ", "apple_dcp_interface": "12ab34cd"})
+        config.write_text('host { apple {\n pmp_clpc_name = "ZQZ"\n dcp_interface = "12ab34cd9"\n} }')
+        with self.assertRaises(SystemExit) as error:
+            BASE.private_values(config, "27.3.1")
+        self.assertNotIn("12ab34cd9", str(error.exception))
+        # Without the GPU or the values the machine has no display, so the verb says so and boots nothing.
+        verb = ["base", "user", "--work", "w", "--hv", "h", "--set", "s", "--release", "27.3.1"]
+        for more in [[], ["--host-config", "c", "--render", "none"]]:
+            with mock.patch.object(BASE, "user") as user, mock.patch.object(sys, "argv", verb + more):
+                self.assertRaises(SystemExit, BASE.main)
+            user.assert_not_called()
+
     def make_user(self, end):
         output, stdin = io.StringIO(), self.root / "stdin"
         with mock.patch.dict(os.environ, FAKE_END=end, FAKE_STDIN=str(stdin)), contextlib.redirect_stdout(output):
             why = BASE.user(self.args)
         return why, output.getvalue(), stdin
 
-    def test_the_disk_with_the_user_comes_from_the_base_and_hides_its_password(self):
+    def test_the_disk_with_the_user_comes_from_the_base_and_has_the_known_password(self):
         self.assertIn("run make first", self.make_user("off")[0])
         self.assertIsNone(self.make("off"))
         why, output, stdin = self.make_user("off")
@@ -306,7 +330,7 @@ class Boots(unittest.TestCase):
         self.assertEqual((work / "base.img").read_bytes(), b"composedbooted")
         self.assertEqual([path.stat().st_mode & 0o777 for path in [made, word]], [0o400, 0o600])
         password = word.read_text().strip()
-        self.assertRegex(password, "^[a-z0-9]{20}$")
+        self.assertEqual(password, "vmlab123!")
         # Each step gets the hash of the record and the password.
         lines = stdin.read_text().split()
         self.assertEqual(lines[1::2], [password] * len(BASE.ACCOUNT))
@@ -314,10 +338,6 @@ class Boots(unittest.TestCase):
         self.assertEqual(record["entropy"], hashlib.pbkdf2_hmac(
             "sha512", password.encode(), record["salt"], record["iterations"], 128))
         self.assertNotIn("a secret line", output)
-        self.assertNotIn(password, output)
-        for path in work.rglob("*"):
-            if path.is_file() and path != word:
-                self.assertNotIn(password.encode(), path.read_bytes(), path)
         self.args.out, self.args.user = self.root / "run.img", True
         self.assertIsNone(BASE.use(self.args))
         self.assertEqual(self.args.out.read_bytes(), made.read_bytes())
@@ -347,7 +367,6 @@ class Boots(unittest.TestCase):
         self.assertIsNone(self.make("off"))
         self.assertIsNone(self.make_user("off")[0])
         work = self.root / "work"
-        password = (work / "user.pw").read_text().strip()
         self.args.render = "none"
         self.assertIn("needs the GPU", BASE.warm(self.args))
         self.args.lock, self.args.limit = self.root / "lock", 90.0
@@ -356,7 +375,8 @@ class Boots(unittest.TestCase):
         made = work / "user-warm.img"
         self.assertEqual(made.read_bytes(), (work / "user.img").read_bytes() + b"booted")
         self.assertEqual(made.stat().st_mode & 0o777, 0o400)
-        login = ["meta_l", "meta_l+a", "backspace", *password, "ret"]
+        # The "!" is Shift and 1: no key has its name.
+        login = ["meta_l", "meta_l+a", "backspace", *"vmlab123", "shift", "shift+1", "ret"]
         # The window for the type of the keyboard gets its keys until it is through.
         self.assertEqual(json.loads(keys.read_text()), login * 2 + ["ret", "z", "slash", "ret"] * 2)
         facts = json.loads((work / "user-warm.json").read_text())
@@ -364,14 +384,20 @@ class Boots(unittest.TestCase):
         self.assertLessEqual(facts["login"], facts["desktop"])
         self.assertLessEqual(facts["desktop"], facts["settled"])
         self.assertIs(facts["keyboard_type"], True)
-        self.assertNotIn(password, output)
-        for path in work.rglob("*"):
-            if path.is_file() and path.name != "user.pw":
-                self.assertNotIn(password.encode(), path.read_bytes(), path)
         self.args.out, self.args.warm = self.root / "run.img", True
         self.assertIsNone(BASE.use(self.args))
         self.assertEqual(self.args.out.read_bytes(), made.read_bytes())
         self.assertIn("there already", self.make_warm("off")[0])
+
+    def test_a_disk_of_an_older_run_keeps_its_own_password(self):
+        # The disks of 13.5 that exist have a random one in user.pw.
+        self.assertIsNone(self.make("off"))
+        self.assertIsNone(self.make_user("off")[0])
+        (self.root / "work/user.pw").write_text("abc7\n")
+        self.args.limit = 90.0
+        why, _, keys = self.make_warm("off")
+        self.assertIsNone(why)
+        self.assertEqual(json.loads(keys.read_text())[2:8], ["backspace", *"abc7", "ret"])
 
     def test_a_login_without_the_window_for_the_keyboard_gets_no_keys_for_it(self):
         self.assertIsNone(self.make("off"))
