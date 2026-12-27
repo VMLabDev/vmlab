@@ -139,45 +139,45 @@ fn write_back_against_gz10(
         "{what}: the levels after it"
     );
 
-    /// G2030 (card #3484), mark TR: a null written image is one texel of a byte at
-    /// an address of the guest. Mode 2 with anything else is refused.
-    #[test]
-    fn a_null_written_image_is_one_texel() {
-        let mut raw = vec![0u8; 24];
-        let mut set = |start, size, v| super::cmdbuf::set_bits(&mut raw, start, size, v);
-        set(0, 4, 4);
-        set(4, 2, 1);
-        set(60, 2, 2);
-        set(64, 36, ADDRESS >> 4);
-        let image = decode_pbe(&raw).unwrap();
-        assert_eq!((image.address, image.dimension), (ADDRESS, Dimension::D2));
-        assert_eq!((image.shape.width, image.shape.height), (1, 1));
-        assert_eq!(
-            (image.shape.samples, image.shape.element),
-            (1, Element::pixel(1))
-        );
-        assert_eq!(image.miptree().unwrap().size, 1);
-        for (start, size, v) in [
-            (0, 4, 2),
-            (24, 14, 1),
-            (6, 7, 0x28),
-            (104, 4, 1),
-            (59, 1, 1),
-        ] {
-            let mut b = raw.clone();
-            super::cmdbuf::set_bits(&mut b, start, size, v);
-            let e = decode_pbe(&b).unwrap_err();
-            assert!(
-                e.contains("mode 2") || e.contains("samples"),
-                "bit {start}: {e}"
-            );
-        }
-    }
-
     // Only the bytes of the view's elements changed: the write-back moved
     // nothing else of the span.
     let changed = guest.iter().zip(&before).filter(|(a, b)| a != b).count();
     assert_eq!(changed, len, "{what}: bytes changed in guest memory");
+}
+
+/// G2030 (card #3484), mark TR: a null written image is one texel of a byte at
+/// an address of the guest. Mode 2 with anything else is refused.
+#[test]
+fn a_null_written_image_is_one_texel() {
+    let mut raw = vec![0u8; 24];
+    let mut set = |start, size, v| super::cmdbuf::set_bits(&mut raw, start, size, v);
+    set(0, 4, 4);
+    set(4, 2, 1);
+    set(60, 2, 2);
+    set(64, 36, ADDRESS >> 4);
+    let image = decode_pbe(&raw).unwrap();
+    assert_eq!((image.address, image.dimension), (ADDRESS, Dimension::D2));
+    assert_eq!((image.shape.width, image.shape.height), (1, 1));
+    assert_eq!(
+        (image.shape.samples, image.shape.element),
+        (1, Element::pixel(1))
+    );
+    assert_eq!(image.view_range(&image.miptree().unwrap()), (0, 1));
+    for (start, size, v) in [
+        (0, 4, 2),
+        (24, 14, 1),
+        (6, 7, 0x28),
+        (104, 4, 1),
+        (59, 1, 1),
+    ] {
+        let mut b = raw.clone();
+        super::cmdbuf::set_bits(&mut b, start, size, v);
+        let e = decode_pbe(&b).unwrap_err();
+        assert!(
+            e.contains("mode 2") || e.contains("samples"),
+            "bit {start}: {e}"
+        );
+    }
 }
 
 #[test]
