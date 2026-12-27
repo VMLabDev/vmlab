@@ -103,6 +103,7 @@ use super::super::draw::TextureUse;
 use super::super::image::WrittenImage;
 use super::super::miptree::{Band, Bands, Miptree};
 use super::super::sampling;
+use super::super::spent::Spent;
 use super::super::texture::Dimension;
 use super::super::uat::{self, UserVm};
 use super::{Allocation, Gpu, KERNEL_TIMESTAMPS, Table, VkResult, host_module, on_device, vkerr};
@@ -470,6 +471,16 @@ pub struct Parts {
     pub convert: Duration,
     /// The textures the kernels sample: all of these.
     pub textures: Duration,
+    /// Their count and their bytes in the guest's layout, and the parts of
+    /// that time (card #3581): guest memory read, the conversion, and the host
+    /// images with their upload buffers. What the thread spent beside it tells
+    /// work from a wait.
+    pub sampled: usize,
+    pub sampled_bytes: u64,
+    pub sampled_read: Duration,
+    pub sampled_convert: Duration,
+    pub sampled_make: Duration,
+    pub sampled_spent: Spent,
     /// The submissions, which hold the device's copies: the host's time,
     /// and the device's.
     pub run: Duration,
@@ -484,7 +495,7 @@ impl std::fmt::Display for Parts {
         let us = |d: Duration| d.as_micros();
         write!(
             f,
-            "{} image(s), {} kept, {} KiB uploaded, {} KiB copied back, {} KiB stored: make {} us, read {} us, conversion {} us, textures {} us, submissions {} us ({} us on the device), store {} us",
+            "{} image(s), {} kept, {} KiB uploaded, {} KiB copied back, {} KiB stored: make {} us, read {} us, conversion {} us, textures {} us ({} of {} KiB: read {} us, conversion {} us, make {} us; {}), submissions {} us ({} us on the device), store {} us",
             self.images,
             self.kept,
             self.uploaded >> 10,
@@ -494,6 +505,12 @@ impl std::fmt::Display for Parts {
             us(self.read),
             us(self.convert),
             us(self.textures),
+            self.sampled,
+            self.sampled_bytes >> 10,
+            us(self.sampled_read),
+            us(self.sampled_convert),
+            us(self.sampled_make),
+            self.sampled_spent,
             us(self.run),
             us(self.device),
             us(self.store)
@@ -1267,6 +1284,8 @@ impl<'a> Dispatches<'a> {
         }
         // GZ28l (F9): the span ends at the view's last level.
         let tree = t.texture.read_tree().map_err(what)?;
+        self.parts.sampled_bytes += tree.size;
+        let mut from = Instant::now();
         let mut before_read = self.texture_bytes;
         let guest = if t.texture.sparse {
             // GZ27, #1890: a texture in sparse mode, as a draw's: its page
@@ -1310,6 +1329,7 @@ impl<'a> Dispatches<'a> {
             }
             guest
         };
+        lap(&mut from, &mut self.parts.sampled_read);
         let mut host = tree.to_host(&guest);
         // G52: the second plane behind the first, as a draw's.
         let plane = super::super::texture::second_plane(&t.descriptor, &t.texture);
@@ -1325,8 +1345,11 @@ impl<'a> Dispatches<'a> {
             None => host,
         };
         sampling::charge_texture_bytes(&mut self.texture_bytes, host.len() as u64).map_err(what)?;
+        lap(&mut from, &mut self.parts.sampled_convert);
         // SAFETY: the function's contract.
-        unsafe { self.upload(&t.image, &host, &sampling::copies(&tree, &t.image)) }
+        let made = unsafe { self.upload(&t.image, &host, &sampling::copies(&tree, &t.image)) };
+        lap(&mut from, &mut self.parts.sampled_make);
+        made
     }
 
     /// A sampled image of `image` whose texels are not written, moved to
@@ -1536,12 +1559,14 @@ impl<'a> Dispatches<'a> {
             }
             // #1843: the textures, samplers and heap the kernel samples.
             let sampled = &dispatch.sampled;
-            let mut from = Instant::now();
+            let (mut from, before) = (Instant::now(), Spent::now());
             let mut texture_views = Vec::with_capacity(sampled.textures.len());
             for t in &sampled.textures {
                 texture_views.push((t.binding, self.texture(users, t)?));
             }
             lap(&mut from, &mut self.parts.textures);
+            self.parts.sampled += sampled.textures.len();
+            self.parts.sampled_spent += before.since();
             let mut samplers = Vec::with_capacity(sampled.samplers.len());
             for s in &sampled.samplers {
                 let made = self.gpu.sampler(&s.sampler)?;
@@ -2350,11 +2375,14 @@ struct Builder<'a> {
     device: &'a ash::Device,
     fused_fma: bool,
     float_preserve: bool,
+    stage_samplers: u32,
 }
 
 impl Builder<'_> {
     /// [`Gpu::kernel_pipeline`].
     unsafe fn build(&self, spirv: &[u32], layout: &KernelLayout) -> VkResult<KernelPipeline> {
+        let samplers = layout.samplers.len();
+        super::super::draw::check_sampler_count("kernel", samplers, self.stage_samplers)?;
         let host = host_module(spirv, self.fused_fma, self.float_preserve)?;
         let mut k = KernelPipeline {
             module: vk::ShaderModule::null(),
@@ -2773,6 +2801,7 @@ impl Gpu {
             device: &self.device,
             fused_fma: self.features.fused_fma,
             float_preserve: self.features.float_preserve,
+            stage_samplers: self.features.stage_samplers,
         }
     }
 

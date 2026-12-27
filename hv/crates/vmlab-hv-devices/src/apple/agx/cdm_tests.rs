@@ -4143,6 +4143,93 @@ pub(super) fn blit_main_of(dim: &str, third: u32) -> Vec<u8> {
     main
 }
 
+/// The blit with two samples through `ss1` for its one, at the same place: the
+/// red and green of `ts0` in 2D, and as blue and alpha the red and green of
+/// `ts1` in `dim`, whose third coordinate is `third`.
+pub(super) fn blit_main_of_two(dim: u8, third: u32) -> Vec<u8> {
+    let mut main = blit_main();
+    // `ldimm r6, third`.
+    let mut code = vec![0x62, 0x19];
+    code.extend(third.to_le_bytes());
+    // `smpf r6_r7, ts1, ss1, r4` and `smpf r4_r5, ts0, ss1, ^r4`, both `xy`.
+    code.extend([0x31, 0x19, 0x08, 0, 1, 0x60 | dim, 0x03, 0x01]);
+    code.extend([0x31, 0x11, 0x48, 0, 0, 0x62, 0x03, 0x01]);
+    main.splice(blit_smpf(&main), code);
+    main
+}
+
+/// The job of [`blit_main_of_two`] in `scene`: `ts0` is the layer 0 and `ts1`
+/// the whole of the `size` by `size` picture of `view` at `src`. Thread (x, y)
+/// samples both at (x + `offset`, y + `offset`) texels through `sampler`.
+pub(super) fn two_views_job(
+    scene: &super::fuzzing::Scene,
+    main: &[u8],
+    images: [u64; 2],
+    size: u32,
+    view: (super::texture::Dimension, u32),
+    sampler: &[u8],
+    offset: f32,
+) -> super::queue::Job {
+    use super::fuzzing::{UVA, user_phys};
+    use super::texture::{Dimension, decode_texture, encode_texture};
+    use super::uat::PAGE;
+    use vm_memory::{Bytes, GuestAddress};
+    let job = blit_job(scene, main, 0x2f, [32, 32, 1], images, size, view, true);
+    let set = UVA + 4 * PAGE;
+    let memory = &scene.memory;
+    let write = |va: u64, bytes: &[u8]| {
+        let at = GuestAddress(user_phys(va));
+        memory.write_slice(bytes, at).unwrap();
+    };
+    let mut layered = [0u8; 24];
+    let at = GuestAddress(user_phys(set));
+    memory.read_slice(&mut layered, at).unwrap();
+    let mut flat = decode_texture(&layered).unwrap();
+    flat.dimension = Dimension::D2;
+    flat.shape.layers = 1;
+    write(set, &encode_texture(&flat));
+    write(set + 24, &layered);
+    // The word of `ts0`, the first after the `USC Shared` one, of two slots.
+    let word = super::target::encode_texture_word(0, 2, set);
+    write(UVA + 3 * PAGE + 4, &word);
+    write(set + 0x100, sampler);
+    write(set + 0x218, &[offset.to_le_bytes(); 2].concat());
+    job
+}
+
+/// G2274 (card #3580): one sampler slot of a kernel for a 2D view and for an
+/// array or a 3D one is two samplers of the host, of texels and of normalised
+/// coordinates. With a cube it is refused by name.
+#[test]
+fn a_sampler_slot_of_a_kernel_for_two_kinds_of_view_is_two_host_samplers() {
+    use super::fuzzing::Scene;
+    use super::texture::Dimension;
+    use vmlab_hv_agx::translate::{SAMPLER_BINDING, SECOND_SAMPLER_BINDING};
+    let run = |dim, dimension, layers| {
+        let scene = Scene::new();
+        let main = blit_main_of_two(dim, 0);
+        let sampler = super::cmdbuf::by_name("Sampler")
+            .pack(&[("Maximum anisotropy", 1), ("Pixel coordinates", 1)]);
+        let view = (dimension, layers);
+        let job = two_views_job(&scene, &main, BLIT_IMAGES, 13, view, &sampler, 0.5);
+        dispatches_of(&scene, &job)
+    };
+    for (dim, dimension) in [(3, Dimension::D2Array), (5, Dimension::D3)] {
+        let d = run(dim, dimension, 4).unwrap();
+        let samplers = d[0].sampled.samplers.iter();
+        let got: Vec<_> = samplers
+            .map(|s| (s.binding, s.sampler.unnormalised))
+            .collect();
+        let want = [
+            (SAMPLER_BINDING + 1, false),
+            (SECOND_SAMPLER_BINDING + 1, true),
+        ];
+        assert_eq!(got, want);
+    }
+    let why = run(6, Dimension::Cube, 6).unwrap_err();
+    assert!(why.contains("unnormalised"), "{why}");
+}
+
 /// G523 of macos-m1 (card #3046): a kernel samples an array and a 3D picture
 /// with coordinates in texels, as one does while a Quick Look opens. The module
 /// divides them by the size of the picture, the layer stays, and the host's

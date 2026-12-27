@@ -50,6 +50,10 @@ impl Taker {
                     "dfdx or dfdy with kill taken without it (G370, TR)",
                 ),
                 (
+                    draw::ldimm32_kill_unread,
+                    "ldimm32 with kill taken without it (G2397, TR)",
+                ),
+                (
                     background::smpf_kill_unread,
                     "smpf with kill taken without it (G33, TR)",
                 ),

@@ -136,3 +136,35 @@ fn a_derivative_with_kill_in_a_draw_is_that_derivative_without_it() {
         assert_eq!(draw::derivative_kill_unread(&mut killing), 0);
     }
 }
+
+/// G2397 (card #3580, decided under question 29 = G370), mark TR: `ldimm32`
+/// with its `kill` flag (bit 62) in a draw's fragment shader is taken without
+/// it. The words are our own: `wait 0` and `ldimm r0, 65535` in its 8-byte
+/// form, with and without that bit. As the first instruction the flag is taken
+/// in every program (G20).
+#[test]
+fn ldimm32_with_kill_in_a_draw_is_ldimm32_without_it() {
+    let (plain, kill) = ("e281ffff00000000", "e281ffff00000040");
+    let mut killing = program(&format!("3800{kill}{STOP}"));
+    let plain = program(&format!("3800{plain}{STOP}"));
+    assert_eq!(killing.main[1].op, Op::Ldimm32);
+    assert_eq!(killing.main[1].modifier("kill"), Some(1));
+    let kernel = Bindings {
+        local_size: [1; 3],
+        ..bindings()
+    };
+    for (stage, bindings) in [(Stage::Fragment, bindings()), (Stage::Kernel, kernel)] {
+        let e = translate(&killing, stage, &bindings).unwrap_err();
+        assert!(e.to_string().contains("kill"), "{e}");
+    }
+    assert_eq!(draw::ldimm32_kill_unread(&mut killing), 1);
+    assert_eq!(killing.main[1].mods, plain.main[1].mods);
+    let of = |p: &Program| translate(p, Stage::Fragment, &bindings()).map(|t| t.spirv);
+    assert_eq!(of(&killing).unwrap(), of(&plain).unwrap());
+    assert_eq!(draw::ldimm32_kill_unread(&mut killing), 0);
+    let first = program(&format!("{kill}{STOP}"));
+    assert_eq!(
+        of(&first).unwrap(),
+        of(&program(&format!("e281ffff00000000{STOP}"))).unwrap()
+    );
+}

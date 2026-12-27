@@ -902,7 +902,7 @@ fn the_release_chooses_the_interface_of_27_3_1() {
         lines.iter().filter(|line| line.contains(words)).count()
     };
     assert_eq!(logged(&mut asc, "are not compared"), 1);
-    assert_eq!((init.fw_status, init.fwctl.state), (0, 0));
+    assert_eq!((init.fw_status, init.fwctl.state), (fuzzing::FW_STATUS, 0));
     assert_eq!(init.pipes[3][2].state, ring_state(11));
     assert_eq!(init.pipes[3][2].ring, ring_messages(11));
     assert_eq!(init.device_control.ring, ring_messages(DEVICE_CONTROL));

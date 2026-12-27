@@ -1,0 +1,167 @@
+//! The bicubic filter (G2398, card #3580), mark TR.
+//!
+//! A sampler whose two filters are `Bicubic` takes 4 by 4 texels, and the
+//! hosts have no such filter, so the module takes the 16 texels itself. The
+//! weights are those of Catmull and Rom, of a place between two texels in
+//! steps of 1/256, and a normalised format keeps its range. Two public
+//! texts measured that on an Apple GPU, and this is written from what they
+//! say, not from their code: `geerlingguy/windfall`, pull request 174 (an M3
+//! Max), and `Scion-Project/scion-kernel`, pull request 1142. Neither
+//! measured an M1. No run of ours has shown the values that an M1 gives.
+//!
+//! Each texel is sampled at its centre, at level 0, through a sampler of
+//! nearest filters with the wrap of the bicubic one. The renderer names the
+//! samplers and the textures that it holds for that ([`super::Cubic`]):
+//! 2D textures, with no mip filter. Every other sample through a bicubic
+//! sampler is refused by name.
+
+use super::sample::Shape;
+use super::{Class, Tx, class_type, vec4};
+use crate::isa::{Instr, Kind, Operand};
+use crate::spirv::{Id, Type, num, op, u32_type};
+
+/// The range of the values of a texture that a bicubic sample keeps to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Range {
+    /// 0 to 1.
+    Unorm,
+    /// -1 to 1.
+    Snorm,
+    /// Floats: the sum stays as it is.
+    Any,
+}
+
+impl Tx<'_> {
+    /// Whether state slot `ss` is of a bicubic sampler.
+    pub(super) fn is_cubic(&self, ss: &Operand) -> bool {
+        ss.kind == Kind::Ss && self.bindings.cubic.samplers.contains(&(ss.value as u32))
+    }
+
+    /// The sample `ins` of texture `slot` through a bicubic sampler.
+    pub(super) fn sample_cubic(&mut self, ins: &Instr, slot: u32, s: Shape) -> Result<(), String> {
+        let (sampler, coord, zs) = (&ins.srcs[2], &ins.srcs[3], &ins.srcs[5]);
+        // The gradients that the quad gave ahead of a selection: the sampler
+        // has one level.
+        self.hoisted.take();
+        let set = |flag: &str| ins.modifier(flag).unwrap_or(0) != 0;
+        let why = if !s.plain_2d() {
+            "of a view that is not one 2D image"
+        } else if set("shadow") || set("gather") || set("sparse") || zs.kind != Kind::None {
+            "with a comparison, a gather, an offset or a residency code"
+        } else if coord.kind != Kind::Reg || coord.size != 32 {
+            "at coordinates that are not 32-bit registers"
+        } else {
+            ""
+        };
+        if !why.is_empty() {
+            return Err(format!("a bicubic sample {why} (G2398)"));
+        }
+        let textures = &self.bindings.cubic.textures;
+        let range = textures.iter().find(|(ts, _)| *ts == slot).map(|(_, r)| *r);
+        let range = range.ok_or_else(|| {
+            format!("a bicubic sample of ts{slot}, which is not a 2D texture of up to 16 bits a channel (G2398)")
+        })?;
+        let (f, class) = (Type::Float, Class::Float);
+        let image_t = Type::Image {
+            sampled_type: Box::new(class_type(class)),
+            dim: s.dim,
+            depth: false,
+            arrayed: false,
+            ms: false,
+            storage: false,
+        };
+        let var = self.texture(slot, image_t.clone(), class, s)?;
+        let image = self.m.emit(op::LOAD, &image_t, &[var]);
+        let var = self.sampler(sampler.value as u32, s, false, class, false)?;
+        let smp = self.m.emit(op::LOAD, &Type::Sampler, &[var]);
+        let si_t = Type::SampledImage(Box::new(image_t));
+        let si = self.m.emit(op::SAMPLED_IMAGE, &si_t, &[image, smp]);
+
+        self.m.capability(num::CAP_IMAGE_QUERY);
+        let zero = self.m.constant_u32(0);
+        let pair = Type::Vector(Box::new(u32_type()), 2);
+        let size = self.m.emit(op::IMAGE_QUERY_SIZE_LOD, &pair, &[image, zero]);
+        // Of each axis: the four coordinates and their weights.
+        let mut axes = Vec::new();
+        for i in 0..2u16 {
+            let n = self
+                .m
+                .emit(op::COMPOSITE_EXTRACT, &u32_type(), &[size, i.into()]);
+            let n = self.m.emit(op::CONVERT_U_TO_F, &f, &[n]);
+            let u = self.read(coord, i, false).ok_or("coordinate")?;
+            let u = self.m.emit(op::BITCAST, &f, &[u]);
+            axes.push(self.cubic_axis(u, n));
+        }
+        let mut sum: Option<[Id; 4]> = None;
+        for &(v, wy) in &axes[1] {
+            for &(u, wx) in &axes[0] {
+                let weight = self.m.emit(op::F_MUL, &f, &[wx, wy]);
+                let at = Type::Vector(Box::new(Type::Float), 2);
+                let uv = self.m.emit(op::COMPOSITE_CONSTRUCT, &at, &[u, v]);
+                let level = self.m.constant_f32(0.0);
+                let words = [si, uv, num::IMAGE_OPERANDS_LOD, level];
+                let texel = self
+                    .m
+                    .emit(op::IMAGE_SAMPLE_EXPLICIT_LOD, &vec4(class), &words);
+                let part = [0u32, 1, 2, 3].map(|c| {
+                    let c = self.m.emit(op::COMPOSITE_EXTRACT, &f, &[texel, c]);
+                    self.m.emit(op::F_MUL, &f, &[c, weight])
+                });
+                sum = Some(match sum {
+                    None => part,
+                    Some(sum) => {
+                        [0, 1, 2, 3].map(|c: usize| self.m.emit(op::F_ADD, &f, &[sum[c], part[c]]))
+                    }
+                });
+            }
+        }
+        let mut sum = sum.ok_or("no texels")?;
+        if range != Range::Any {
+            let low = if range == Range::Unorm { 0.0 } else { -1.0 };
+            let (low, high) = (self.m.constant_f32(low), self.m.constant_f32(1.0));
+            sum = sum.map(|c| self.ext(num::GLSL_FCLAMP, &[c, low, high]));
+        }
+        let texel = self.m.emit(op::COMPOSITE_CONSTRUCT, &vec4(class), &sum);
+        self.put_texel(
+            &ins.dests[0],
+            ins.modifier("mask").unwrap_or(0),
+            class,
+            texel,
+        )
+    }
+
+    /// The centres of the four texels around the coordinate `u` of an axis of
+    /// `n` texels, as coordinates, each with its weight.
+    fn cubic_axis(&mut self, u: Id, n: Id) -> [(Id, Id); 4] {
+        let k = |t: &mut Self, v: f32| t.m.constant_f32(v);
+        let (half, step, steps) = (k(self, 0.5), k(self, 1.0 / 256.0), k(self, 256.0));
+        let place = self.exact(op::F_MUL, &[u, n]);
+        let place = self.exact(op::F_SUB, &[place, half]);
+        let texel = self.ext(num::GLSL_FLOOR, &[place]);
+        // The way from that texel to the next one, to the nearest 1/256.
+        let t = self.exact(op::F_SUB, &[place, texel]);
+        let t = self.exact(op::F_MUL, &[t, steps]);
+        let t = self.exact(op::F_ADD, &[t, half]);
+        let t = self.ext(num::GLSL_FLOOR, &[t]);
+        let t = self.exact(op::F_MUL, &[t, step]);
+        // The factors of 1, t, t^2 and t^3 of each weight.
+        [
+            (-1.0, [0.0, -0.5, 1.0, -0.5]),
+            (0.0, [1.0, 0.0, -2.5, 1.5]),
+            (1.0, [0.0, 0.5, 2.0, -1.5]),
+            (2.0, [0.0, 0.0, -0.5, 0.5]),
+        ]
+        .map(|(step, [a, b, c, d])| {
+            let centre = k(self, step + 0.5);
+            let at = self.exact(op::F_ADD, &[texel, centre]);
+            let at = self.exact(op::F_DIV, &[at, n]);
+            let mut weight = k(self, d);
+            for factor in [c, b, a] {
+                let factor = k(self, factor);
+                weight = self.exact(op::F_MUL, &[weight, t]);
+                weight = self.exact(op::F_ADD, &[weight, factor]);
+            }
+            (at, weight)
+        })
+    }
+}

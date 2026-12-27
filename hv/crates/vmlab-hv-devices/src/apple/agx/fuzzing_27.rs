@@ -29,13 +29,14 @@ pub fn scene() -> Scene {
 }
 
 /// What Apple's driver of 27.3.1 leaves (card #3261, G1560), with addresses
-/// of ours: no firmware status, and each channel to the firmware as three
+/// of ours: the firmware status in another field, and each channel to the firmware as three
 /// state words, 0x10 apart, and the messages. The model knows no version words
 /// of 27.3.1, so `ver` is made up.
 pub fn write_init_data(scene: &Scene, ver: [u16; 4]) {
     let table = Version::V27_3.table();
     scene.write_init_data(ver);
     scene.kwrite(fuzzing::INIT + initdata::init::FW_STATUS, &[0; 8]);
+    scene.kwrite64(fuzzing::INIT + table.fw_status, fuzzing::FW_STATUS);
     let mut rp = vec![0u8; 0x300];
     let mut put = |at: u64, value: u64| {
         rp[at as usize..at as usize + 8].copy_from_slice(&value.to_le_bytes())

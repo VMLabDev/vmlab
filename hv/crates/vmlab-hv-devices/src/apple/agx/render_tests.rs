@@ -7106,6 +7106,242 @@ fn a_kernel_copies_a_layer_that_it_samples_in_texels() {
     }
 }
 
+/// The side and the layers of the picture of the tests of G2274, and the layer
+/// that they sample. The side is no power of two, so a coordinate over it is
+/// rounded.
+const TWO_VIEWS: (u32, u32, u32) = (13, 4, 2);
+
+/// The red and green of the picture's texel, `None` outside.
+fn two_views_texel(x: i64, y: i64, layer: u32) -> Option<[f32; 2]> {
+    let side = i64::from(TWO_VIEWS.0);
+    let inside = (0..side).contains(&x) && (0..side).contains(&y);
+    inside.then(|| {
+        let z = 50.0 * layer as f32;
+        [7.0 * x as f32 + z, 8.0 * y as f32 + z]
+    })
+}
+
+/// What a sample of the picture's `layer` at `at` texels gives, by the
+/// definition of the filters: past the edge the texel there, or zero with
+/// `border`.
+fn two_views_sample(at: [f32; 2], layer: u32, linear: bool, border: bool) -> [f32; 2] {
+    let last = i64::from(TWO_VIEWS.0) - 1;
+    let texel = |x: i64, y: i64| match border {
+        true => two_views_texel(x, y, layer).unwrap_or([0.0; 2]),
+        false => two_views_texel(x.clamp(0, last), y.clamp(0, last), layer).unwrap(),
+    };
+    if !linear {
+        return texel(at[0].floor() as i64, at[1].floor() as i64);
+    }
+    let [x, y] = at.map(|c| (c - 0.5).floor());
+    let (u, v) = (at[0] - 0.5 - x, at[1] - 0.5 - y);
+    let mut out = [0.0; 2];
+    for (i, j, w) in [
+        (0, 0, (1.0 - u) * (1.0 - v)),
+        (1, 0, u * (1.0 - v)),
+        (0, 1, (1.0 - u) * v),
+        (1, 1, u * v),
+    ] {
+        let t = texel(x as i64 + i, y as i64 + j);
+        out[0] += w * t[0];
+        out[1] += w * t[1];
+    }
+    out
+}
+
+/// The picture in the guest's GPU-tiled layout.
+fn two_views_picture() -> Vec<u8> {
+    let (side, layers, _) = TWO_VIEWS;
+    let tree = super::miptree::Miptree::new(super::cdm_tests::blit_shape(side, layers)).unwrap();
+    assert!(tree.size <= uat::PAGE);
+    let host: Vec<u8> = (0..layers * side * side)
+        .flat_map(|i| {
+            let (x, y) = (i64::from(i % side), i64::from(i / side % side));
+            let [r, g] = two_views_texel(x, y, i / (side * side)).unwrap();
+            [r as u8, g as u8, 0, 255]
+        })
+        .collect();
+    let mut guest = vec![0u8; tree.size as usize];
+    tree.to_guest(&host, &mut guest);
+    guest
+}
+
+/// The sampler of the tests of G2274, of coordinates in texels.
+fn two_views_sampler(linear: bool, border: bool) -> Vec<u8> {
+    let wrap = if border { 3 } else { 0 };
+    super::cmdbuf::by_name("Sampler").pack(&[
+        ("Maximum anisotropy", 1),
+        ("Magnify", linear.into()),
+        ("Minify", linear.into()),
+        ("Wrap S", wrap),
+        ("Wrap T", wrap),
+        ("Wrap R", wrap),
+        ("Pixel coordinates", 1),
+    ])
+}
+
+/// Whether the pixel `got` at `at` texels has the layer 0 in red and green and
+/// the sampled layer in blue and alpha.
+fn check_two_views(got: &[u8], at: [f32; 2], linear: bool, border: bool, what: &str) {
+    let flat = two_views_sample(at, 0, linear, border);
+    let layer = two_views_sample(at, TWO_VIEWS.2, linear, border);
+    for (c, want) in flat.into_iter().chain(layer).enumerate() {
+        assert!(
+            (f32::from(got[c]) - want).abs() <= if linear { 1.0 } else { 0.0 },
+            "{what} linear {linear} border {border}: component {c} at {at:?} is {}, want {want}",
+            got[c]
+        );
+    }
+}
+
+/// The third coordinate of a sample of the layer: its number, or its place in a
+/// 3D picture.
+fn two_views_third(dim: u8, linear: bool) -> u32 {
+    let layer = TWO_VIEWS.2;
+    match dim {
+        5 if linear => (layer as f32 + 0.5).to_bits(),
+        5 => (layer as f32).to_bits(),
+        _ => layer,
+    }
+}
+
+/// G2274 (card #3580) on a device: a kernel samples a 2D view and an array or a
+/// 3D one through one sampler slot of coordinates in texels, inside the picture,
+/// at its edges and outside.
+#[test]
+fn a_kernel_samples_two_kinds_of_view_through_one_slot() {
+    use super::cdm_tests::{BLIT_IMAGES, blit_main_of_two, blit_shape, two_views_job};
+    use super::miptree::Miptree;
+    use super::texture::Dimension;
+    let (side, layers, _) = TWO_VIEWS;
+    let [src, dst] = BLIT_IMAGES.map(|va| GuestAddress(fuzzing::user_phys(va)));
+    let picture = two_views_picture();
+    let to = Miptree::new(blit_shape(side, 1)).unwrap();
+    for (dim, dimension) in [(3, Dimension::D2Array), (5, Dimension::D3)] {
+        for (linear, offset) in [
+            (false, -3.5),
+            (false, 5.5),
+            // On the border of two texels (G2390).
+            (false, -3.0),
+            (false, 5.0),
+            (true, -3.5),
+            (true, -2.75),
+            (true, 5.25),
+        ] {
+            for border in [false, true] {
+                let scene = Scene::with_memory(memfd_memory());
+                let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+                if open(&mut renderer).is_none() {
+                    return;
+                }
+                let main = blit_main_of_two(dim, two_views_third(dim, linear));
+                let sampler = two_views_sampler(linear, border);
+                let view = (dimension, layers);
+                let job = two_views_job(&scene, &main, BLIT_IMAGES, side, view, &sampler, offset);
+                scene.memory.write_slice(&picture, src).unwrap();
+                let mut users = UserVm::new(scene.memory.clone(), fuzzing::TTBS);
+                users.bind(fuzzing::VM_SLOT).unwrap();
+                let what = format!("dim {dim}");
+                renderer
+                    .run(&job, &mut users)
+                    .unwrap_or_else(|e| panic!("{what}: {e}"));
+                let mut guest = vec![0u8; to.size as usize];
+                scene.memory.read_slice(&mut guest, dst).unwrap();
+                for (i, got) in to.to_host(&guest).chunks(4).enumerate() {
+                    let (x, y) = (i as u32 % side, i as u32 / side);
+                    let at = [x as f32 + offset, y as f32 + offset];
+                    check_two_views(got, at, linear, border, &what);
+                }
+            }
+        }
+    }
+}
+
+/// G2274 (card #3580) on a device: a fragment shader samples a 2D view and an
+/// array or a 3D one through one sampler slot of coordinates in texels, over a
+/// target that is larger than the picture. The program is [`lod_main`]'s with
+/// another offset and scale, and the two samples for its one.
+#[test]
+fn a_fragment_shader_samples_two_kinds_of_view_through_one_slot() {
+    use super::texture::{Dimension, Texture, encode_texture};
+    use super::vdm_tests::pack;
+    let (side, layers, _) = TWO_VIEWS;
+    let picture = two_views_picture();
+    for (dim, dimension) in [(3u8, Dimension::D2Array), (5, Dimension::D3)] {
+        for (linear, scale, offset) in [
+            (false, 1.0, 0.5),
+            // On the border of two texels (G2390).
+            (false, 1.0, 1.0),
+            (true, 1.0, 0.5),
+            (true, 0.5, 0.5),
+        ] {
+            for border in [false, true] {
+                let mut code = lod_main(2);
+                let smpf = code.len() - 10;
+                // The exponent of the immediates 0.5: of the two `fadd`, then of
+                // the two `fmul`.
+                let exponent = |v: f32| if v == 1.0 { 3 } else { 2 };
+                for (back, v) in [(30, offset), (18, offset), (12, scale), (6, scale)] {
+                    assert_eq!(code[smpf - back + 4], 2);
+                    code[smpf - back + 4] = exponent(v);
+                }
+                // `ldimm r4, third`, then `smpf r6_r7, ts1, ss1, r2` and
+                // `smpf r4_r5, ts0, ss1, r2`, both `xy`.
+                let mut two = vec![0x62, 0x11];
+                two.extend(two_views_third(dim, linear).to_le_bytes());
+                two.extend([0x31, 0x19, 0x04, 0, 1, 0x60 | dim, 0x03, 0x01]);
+                two.extend([0x31, 0x11, 0x04, 0, 0, 0x62, 0x03, 0x01]);
+                code.splice(smpf..smpf + 8, two);
+                let view = |dimension, layers| {
+                    encode_texture(&Texture {
+                        dimension,
+                        channels: 0x28,
+                        last_level: 0,
+                        shape: super::cdm_tests::blit_shape(side, layers),
+                        ..lod_texture(2)
+                    })
+                };
+                let scene = lod_scene(2, 0.0, 0);
+                let put = |va: u64, bytes: &[u8]| {
+                    let at = GuestAddress(more_phys(va));
+                    scene.memory.write_slice(bytes, at).unwrap();
+                };
+                put(MS_TEXELS, &picture);
+                put(PICK_SET, &view(Dimension::D2, 1));
+                put(PICK_SET + 24, &two_views_sampler(linear, border));
+                put(PICK_SET + 64, &view(dimension, layers));
+                put(PICK_CODE, &vk_program_with("tex2d", Some(&code)));
+                let words = [
+                    target::encode_uniform_word(0, 32, PICK_UNIFORMS),
+                    target::encode_texture_word(1, 1, PICK_SET + 64),
+                ];
+                put(FS_WORDS, &program_words(&words, PICK_CODE, 0x100, Some(0)));
+                let area = [
+                    ("Max X", WIDTH.into()),
+                    ("Max Y", HEIGHT.into()),
+                    ("Max Z", 1.0f32.to_bits().into()),
+                ];
+                put(SCISSORS, &pack("Scissor", &area));
+                let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+                if open(&mut renderer).is_none() {
+                    return;
+                }
+                let (notes, _) = run_kicks(&scene, &mut renderer, None);
+                assert!(notes.is_empty(), "dim {dim}: {notes:?}");
+                let bytes = read(&scene, LINEAR, (STRIDE * HEIGHT) as usize);
+                let what = format!("dim {dim} scale {scale} offset {offset}");
+                for y in 0..HEIGHT {
+                    for x in 0..WIDTH {
+                        let at = [x, y].map(|c| (c as f32 + offset) * scale);
+                        let pixel = &bytes[(y * STRIDE + 4 * x) as usize..][..4];
+                        check_two_views(pixel, at, linear, border, &what);
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// GZ33e (C1 of GZ33d) on a device: one launch reads and writes one
 /// mutable-format image through views of two formats of one texel size,
 /// as dEQP's `image_sparse_residency.mutable.*` do. Mesa's `load_store`
@@ -9976,16 +10212,41 @@ fn a_draw_fetches_both_linear_planes_of_a_texture() {
     check_xr_planes_fetch(&raw, strides);
 }
 
+/// G2394 (card #3580), mark TR: the same of the 32-bit extended range form,
+/// linear and twiddled, whose two bits of padding are an alpha of 1.
+#[test]
+fn a_draw_fetches_a_texture_of_the_32_bit_extended_range_form() {
+    use super::miptree::Tiling;
+    let (width, height) = (16, 6);
+    let mut t = ms_texture(1);
+    (t.channels, t.kind, t.swizzle) = (0x26, 5, [2, 1, 0, 3]);
+    (t.shape.width, t.shape.height) = (width, height);
+    // The channels of 8 bits, each two numbers of the ten bits.
+    let pixel = |x: u32, y: u32| [x * 16, y * 40, 255 - x, 255];
+    for (tiling, stride) in [(Tiling::Linear, 96), (Tiling::Twiddled, 0)] {
+        (t.shape.tiling, t.shape.linear_stride) = (tiling, stride);
+        let mut packed = Vec::new();
+        for (y, x) in (0..height).flat_map(|y| (0..width).map(move |x| (y, x))) {
+            let [r, g, b, _] = pixel(x, y).map(|v| v * 2 + 384);
+            packed.extend(((x % 4) << 30 | r << 20 | g << 10 | b).to_le_bytes());
+        }
+        let tree = t.miptree().unwrap();
+        let mut guest = vec![0xeeu8; tree.size as usize];
+        tree.to_guest(&packed, &mut guest);
+        let raw = super::texture::encode_texture(&t);
+        let Some(got) = fetched(&raw, [guest, Vec::new()]) else {
+            return;
+        };
+        for (at, got) in got.into_iter().enumerate() {
+            let (x, y) = (at as u32 % width, at as u32 / width);
+            assert_eq!(got, pixel(x, y), "{tiling:?}: ({x}, {y})");
+        }
+    }
+}
+
 /// Fetches the 16 by 6 pixels of the texture `raw`, whose planes are at
 /// [`MS_TEXELS`] and 0x1000 behind it with the strides `strides`.
 fn check_xr_planes_fetch(raw: &[u8], strides: [u32; 2]) {
-    let scene = ms_texture_scene(4, 0);
-    let write = |va: u64, bytes: &[u8]| {
-        scene
-            .memory
-            .write_slice(bytes, GuestAddress(more_phys(va)))
-            .unwrap();
-    };
     // The channels of 8 bits, each two numbers of the ten bits.
     let pixel = |x: u32, y: u32| [x * 16, y * 40, 255 - x, 200 + x + y];
     let (mut colour, mut alpha) = (Vec::new(), Vec::new());
@@ -9999,24 +10260,42 @@ fn check_xr_planes_fetch(raw: &[u8], strides: [u32; 2]) {
         colour.resize(((y + 1) * strides[0]) as usize, 0xee);
         alpha.resize(((y + 1) * strides[1]) as usize, 0xee);
     }
-    write(MS_TEXELS, &colour);
-    write(MS_TEXELS + 0x1000, &alpha);
+    let Some(got) = fetched(raw, [colour, alpha]) else {
+        return;
+    };
+    for (at, got) in got.into_iter().enumerate() {
+        let (x, y) = (at as u32 % 16, at as u32 / 16);
+        assert_eq!(got, pixel(x, y), "({x}, {y})");
+    }
+}
+
+/// The 16 by 6 pixels that a draw fetches of the texture `raw`, row by row,
+/// with `planes` at [`MS_TEXELS`] and 0x1000 behind it, or `None` with no
+/// device.
+fn fetched(raw: &[u8], planes: [Vec<u8>; 2]) -> Option<Vec<[u32; 4]>> {
+    let scene = ms_texture_scene(4, 0);
+    let write = |va: u64, bytes: &[u8]| {
+        scene
+            .memory
+            .write_slice(bytes, GuestAddress(more_phys(va)))
+            .unwrap();
+    };
+    write(MS_TEXELS, &planes[0]);
+    write(MS_TEXELS + 0x1000, &planes[1]);
     write(PICK_SET, raw);
     let mut main = vec![0xf2, 0x09, 0x10, 0x04, 0xf2, 0x0d, 0x11, 0x04];
     main.extend(FETCH_2D);
     write(PICK_CODE, &vk_program_with("fetch", Some(&main)));
     let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
-    if open(&mut renderer).is_none() {
-        return;
-    }
+    open(&mut renderer)?;
     let (notes, _) = run_kicks(&scene, &mut renderer, None);
     assert!(notes.is_empty(), "{notes:?}");
-    for y in 0..6 {
-        for x in 0..16 {
-            let got = pixel_at(&scene, x, y).map(u32::from);
-            assert_eq!(got, pixel(x, y), "({x}, {y})");
-        }
-    }
+    let places = (0..6).flat_map(|y| (0..16).map(move |x| (x, y)));
+    Some(
+        places
+            .map(|(x, y)| pixel_at(&scene, x, y).map(u32::from))
+            .collect(),
+    )
 }
 
 /// G52 (card #2943, GPU YC18), mark TR: a kernel of our own fetches each
@@ -10024,6 +10303,47 @@ fn check_xr_planes_fetch(raw: &[u8], strides: [u32; 2]) {
 /// floats, which guest memory then holds.
 #[test]
 fn a_kernel_fetches_both_planes_of_a_texture() {
+    let raw = super::texture_tests::two_planes;
+    check_kernel_planes(raw, two_planes_bytes(), |x, y| {
+        two_planes_pixel(x, y).map(|c| f32::from(c) / 255.0)
+    });
+}
+
+/// G2399 (card #3580), mark TR: the same with ten bits a channel, in the high
+/// bits of 16-bit words, as the kernels of the setup of 27.3.1 sample it.
+#[test]
+fn a_kernel_fetches_both_planes_of_ten_bits_of_a_texture() {
+    let raw = super::texture_tests::ten_bit_planes;
+    let luma = |x: u32, y: u32| (y * 16 + x) as u16 * 10 + 7;
+    let chroma = |x: u32, y: u32, c: u32| (y * 8 + x) as u16 * 40 + 11 + c as u16 * 25;
+    let rows = |stride: usize, rows: u32, words: &dyn Fn(u32) -> Vec<u16>| -> Vec<u8> {
+        let row = |y| {
+            let mut row: Vec<u8> = words(y)
+                .iter()
+                .flat_map(|w| (w << 6).to_le_bytes())
+                .collect();
+            row.resize(stride, 0xee);
+            row
+        };
+        (0..rows).flat_map(row).collect()
+    };
+    let first = rows(32, 6, &|y| (0..16).map(|x| luma(x, y)).collect());
+    let second = rows(48, 3, &|y| {
+        (0..16).map(|k| chroma(k / 2, y, k % 2)).collect()
+    });
+    check_kernel_planes(raw, (first, second), |x, y| {
+        let pair = [0, 1].map(|c| chroma(x / 2, y / 2, c));
+        [pair[1], luma(x, y), pair[0], 1023].map(|c| f32::from(c) / 1023.0)
+    });
+}
+
+/// The kernel of the two tests above on the texture that `raw` describes at the
+/// places of its two `planes`: each pixel is `want` of it.
+fn check_kernel_planes(
+    raw: fn(u64, u64) -> Vec<u8>,
+    planes: (Vec<u8>, Vec<u8>),
+    want: impl Fn(u32, u32) -> [f32; 4],
+) {
     use super::cdm_tests::Stream;
     // `mov r2, thread_in_grid_x`, `mov r3, thread_in_grid_y`,
     // `imadd r0, r3, 16, r2`, the fetch, `ldimm r2, 0`, `ldimm r3, 16` (the
@@ -10058,13 +10378,10 @@ fn a_kernel_fetches_both_planes_of_a_texture() {
     list.extend([target::usc::REGISTERS, 0x01, 0, 0]);
     list.extend([target::usc::NO_PRESHADER, 0]);
     write(list_va, &list);
-    let (first, second) = two_planes_bytes();
+    let (first, second) = planes;
     write(texels, &first);
     write(texels + 0x800, &second);
-    write(
-        table,
-        &super::texture_tests::two_planes(texels, texels + 0x800),
-    );
+    write(table, &raw(texels, texels + 0x800));
     let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
     if open(&mut renderer).is_none() {
         return;
@@ -10081,8 +10398,12 @@ fn a_kernel_fetches_both_planes_of_a_texture() {
     for y in 0..6 {
         for x in 0..16 {
             let at = 4 * (y * 16 + x) as usize;
-            let pixel = [0, 1, 2, 3].map(|c| (f32::from_bits(got[at + c]) * 255.0).round() as u8);
-            assert_eq!(pixel, two_planes_pixel(x, y), "({x}, {y})");
+            let pixel = [0, 1, 2, 3].map(|c| f32::from_bits(got[at + c]));
+            let far = pixel
+                .iter()
+                .zip(want(x, y))
+                .any(|(a, b)| (a - b).abs() > 2e-5);
+            assert!(!far, "({x}, {y}): {pixel:?}");
         }
     }
 }
@@ -11103,6 +11424,140 @@ fn a_nearest_sample_at_the_border_of_two_texels_takes_the_one_of_the_m1() {
             }
         }
     }
+}
+
+/// The picture of the test of G2398, 5 by 4 texels of 8 bits. Its steps are
+/// steep, so the weights below zero show, and the sum leaves the range.
+const CUBIC: [[u8; 5]; 4] = [
+    [0, 255, 40, 200, 90],
+    [255, 255, 0, 10, 130],
+    [30, 0, 0, 255, 255],
+    [180, 70, 220, 255, 60],
+];
+
+/// What a bicubic sample of [`CUBIC`] at `at` gives, by the public definition
+/// of Catmull and Rom's weights at a place in steps of 1/256.
+fn cubic_sample(at: [f32; 2], wrap: u64) -> f64 {
+    let axis = |u: f32, n: i64| {
+        let place = f64::from(u) * n as f64 - 0.5;
+        let t = ((place - place.floor()) * 256.0).round() / 256.0;
+        let (t2, t3) = (t * t, t * t * t);
+        let weights = [
+            (-t + 2.0 * t2 - t3) / 2.0,
+            (2.0 - 5.0 * t2 + 3.0 * t3) / 2.0,
+            (t + 4.0 * t2 - 3.0 * t3) / 2.0,
+            (t3 - t2) / 2.0,
+        ];
+        let first = place.floor() as i64 - 1;
+        weights.into_iter().zip(first..).map(move |(w, texel)| {
+            let inside = match wrap {
+                0 => Some(texel.clamp(0, n - 1)),
+                1 => Some(texel.rem_euclid(n)),
+                _ => (0..n).contains(&texel).then_some(texel),
+            };
+            (w, inside)
+        })
+    };
+    let mut sum = 0.0;
+    for (wy, y) in axis(at[1], 4) {
+        for (wx, x) in axis(at[0], 5) {
+            // Past a border that is transparent black.
+            let texel = x.zip(y).map_or(0, |(x, y)| CUBIC[y as usize][x as usize]);
+            sum += wx * wy * f64::from(texel) / 255.0;
+        }
+    }
+    sum.clamp(0.0, 1.0)
+}
+
+/// G2398 (card #3580) on a device: a sample through a sampler of two bicubic
+/// filters is the sum of 16 texels, for each wrap that is taken. The program is
+/// that of the test above, and the sampler has the comparison `Never` that
+/// Apple's driver writes.
+#[test]
+fn a_bicubic_sample_is_the_weighted_sum_of_16_texels() {
+    use super::cmdbuf::by_name;
+    use super::miptree::{Miptree, Shape};
+    use super::texture::encode_texture;
+    let base = lod_texture(2);
+    let t = super::texture::Texture {
+        last_level: 0,
+        shape: Shape {
+            width: 5,
+            height: 4,
+            mipmapped: false,
+            ..base.shape
+        },
+        ..base
+    };
+    let tree = Miptree::new(t.shape).unwrap();
+    let mut texels = vec![0u8; tree.size as usize];
+    tree.to_guest(&CUBIC.concat(), &mut texels);
+    // `mov r2, u12`, `mov r3, u13` and the sample.
+    let code = [
+        &[0x7e, 0x09, 0x98, 0x09, 0x80, 0x00][..],
+        &[0x7e, 0x0d, 0x9a, 0x09, 0x80, 0x00],
+        &[0x31, 0x11, 0x04, 0x00, 0x00, 0x62, 0x0f, 0x01],
+        &[0x38, 0x00],
+    ]
+    .concat();
+    let mut clamped = [false; 2];
+    for wrap in [0u64, 1, 3] {
+        let sampler = by_name("Sampler").pack(&[
+            ("Maximum LOD", 14 * 64),
+            ("Maximum anisotropy", 1),
+            ("Magnify", 2),
+            ("Minify", 2),
+            ("Wrap S", wrap),
+            ("Wrap T", wrap),
+            ("Wrap R", wrap),
+            ("Compare func", 7),
+            ("Compare enable", 1),
+        ]);
+        for at in [
+            // The centre of a texel, and places between four of them.
+            [0.5f32, 0.375],
+            [0.41, 0.44],
+            [0.337, 0.61],
+            [0.63, 0.5],
+            [0.72, 0.8],
+            [0.22, 0.27],
+            // At the edges and outside.
+            [0.03, 0.96],
+            [0.98, 0.02],
+            [-0.07, 0.4],
+            [1.13, 1.09],
+        ] {
+            let scene = lod_scene(2, 0.0, 0);
+            let place: Vec<u8> = at.iter().flat_map(|c| c.to_le_bytes()).collect();
+            for (va, bytes) in [
+                (MS_TEXELS, &texels),
+                (PICK_SET, &encode_texture(&t)),
+                (PICK_SET + 24, &sampler),
+                (PICK_SET + 48, &place),
+                (PICK_CODE, &vk_program_with("tex2d", Some(&code))),
+            ] {
+                scene
+                    .memory
+                    .write_slice(bytes, GuestAddress(more_phys(va)))
+                    .unwrap();
+            }
+            let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+            if open(&mut renderer).is_none() {
+                return;
+            }
+            let (notes, _) = run_kicks(&scene, &mut renderer, Some(true));
+            assert!(notes.is_empty(), "wrap {wrap}: {notes:?}");
+            let got = f64::from(read(&scene, LINEAR, 1)[0]);
+            let want = cubic_sample(at, wrap) * 255.0;
+            assert!(
+                (got - want).abs() <= 0.6,
+                "wrap {wrap} at {at:?}: {got}, want {want}"
+            );
+            clamped[0] |= want == 0.0;
+            clamped[1] |= want == 255.0;
+        }
+    }
+    assert_eq!(clamped, [true; 2], "no sum left the range");
 }
 
 // ---------------------------------------------------------------------

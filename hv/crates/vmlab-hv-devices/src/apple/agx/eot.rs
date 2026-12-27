@@ -777,6 +777,9 @@ impl Machine<'_, '_> {
     fn instr(&mut self, ins: &Instr, preamble: bool) -> Step<()> {
         match ins.op {
             Op::Ldimm16 | Op::Ldimm32 => {
+                if ins.is_ldimm32_with_kill() {
+                    return Err("ldimm32 with kill (G2397)".into());
+                }
                 let imm = ins.immediate("imm").ok_or("no immediate")?;
                 self.write(&ins.dests[0], 0, Some(imm as u32))?;
             }

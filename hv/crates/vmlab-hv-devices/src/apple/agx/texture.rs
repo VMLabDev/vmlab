@@ -66,6 +66,14 @@ pub const PLANES_420: u64 = 0x42;
 /// [`plane_row`]: super::miptree::plane_row
 pub const PLANES_444: u64 = 0x44;
 
+/// The `Channels` of an image of two planes as [`PLANES_420`] is, of ten bits
+/// a channel (G2399, card #3580), mark TR. No public source names the value.
+/// Each channel is the high ten bits of a 16-bit word, as in the public format
+/// `G10X6_B10X6R10X6_2PLANE_420_UNORM_3PACK16` of Vulkan. Seen in kernels of
+/// the setup of 27.3.1: the low six bits of every word were 0, and the second
+/// plane had half the rows of the first.
+pub const PLANES_420_10: u64 = 0x46;
+
 /// The `Channels` of a view of the first plane of [`PLANES_444`] (G2057, card
 /// #3484), mark TR: one unorm channel of 8 bits, as R8, in the interchange
 /// layout. No public source names the value.
@@ -85,7 +93,10 @@ pub const PLANE_TILE: u32 = 16;
 
 /// Whether `channels` names an image of two planes.
 pub fn is_planar(channels: u64) -> bool {
-    matches!(channels, PLANES_420 | PLANES_444 | PLANES_XR10A8)
+    matches!(
+        channels,
+        PLANES_420 | PLANES_420_10 | PLANES_444 | PLANES_XR10A8
+    )
 }
 
 /// The first 16 bytes of a null texture, less its address: 2D, twiddled, R8
@@ -113,8 +124,8 @@ pub fn element(channels: u64) -> Option<Element> {
     Some(match channels {
         // R8, and the first plane of two (G52, G1975)
         0x00 | PLANE_R8 | PLANES_420 | PLANES_444 => Element::pixel(1),
-        // R16, R8G8, the 16-bit packed
-        0x09..=0x0e => Element::pixel(2),
+        // R16, R8G8, the 16-bit packed, and the first plane of G2399
+        0x09..=0x0e | PLANES_420_10 => Element::pixel(2),
         // R32 .. R8G8B8A8
         // and the first plane of G162
         0x21 | 0x23 | 0x25 | 0x26 | 0x27 | 0x28 | PLANES_XR10A8 => Element::pixel(4),
@@ -327,14 +338,27 @@ pub fn second_plane(descriptor: &[u8], t: &Texture) -> Result<Option<(u64, Miptr
     // by 6016 of the login window (G378, card #3018), is conversion 1. It is
     // no 17th bit of the stride: the 16 bits before it are the first plane's
     // stride, and with it a row had over 1 MiB.
-    if let Some(bit) = (184..192).find(|bit| *bit != 185 && bits(*bit, 1) != 0) {
+    //
+    // G2399 (card #3580), mark TR: with ten bits a channel, bits 183 and 184
+    // are set in place of bit 185. So bits 183 to 185 are 4 for 8 bits and 3
+    // for ten, and the conversion before them is 0: the kernel that samples
+    // the texture has the offsets and the products of a conversion itself.
+    // Any other value of them is refused.
+    let deep = t.channels == PLANES_420_10;
+    if deep && bits(180, 12) != TEN_BITS {
+        return Err(format!(
+            "a texture of two planes of ten bits with {:#x} past its second stride (G2399)",
+            bits(180, 12)
+        ));
+    }
+    if !deep && let Some(bit) = (184..192).find(|bit| *bit != 185 && bits(*bit, 1) != 0) {
         return Err(format!(
             "a texture of two planes with bit {bit} set, past its second stride (G52)"
         ));
     }
     let part = if t.channels == PLANES_444 { 1 } else { 2 };
     let tree = Miptree::new(Shape {
-        element: Element::pixel(2),
+        element: Element::pixel(if deep { 4 } else { 2 }),
         width: t.shape.width / part,
         height: t.shape.height / part,
         linear_stride: if bits(4, 2) == super::miptree::INTERCHANGE {
@@ -365,6 +389,10 @@ pub fn plane_spans(descriptor: &[u8], t: &Texture) -> Vec<std::ops::Range<u64>> 
     };
     std::iter::once(first).chain(second).collect()
 }
+
+/// The bits past the second stride of a texture of [`PLANES_420_10`], from bit
+/// 180 on.
+const TEN_BITS: u64 = 0x18;
 
 /// Decode a `Texture` descriptor.
 pub fn decode_texture(bytes: &[u8]) -> Result<Texture, String> {
@@ -428,7 +456,8 @@ pub fn decode_texture(bytes: &[u8]) -> Result<Texture, String> {
         return Err(name("compressed with no extended word".into()));
     }
     // G52: only the form of the launches that name the value.
-    let planes = matches!(channels, PLANES_420 | PLANES_444);
+    let half = matches!(channels, PLANES_420 | PLANES_420_10);
+    let planes = half || channels == PLANES_444;
     let interchange = s.get("Layout") == super::miptree::INTERCHANGE;
     let mut tiling = tiling;
     // G2057: the row of a plane in the interchange layout, whose metadata is
@@ -467,7 +496,7 @@ pub fn decode_texture(bytes: &[u8]) -> Result<Texture, String> {
             "with more than one level"
         } else if s.get("Type") != 0 || s.flag("sRGB") {
             "of a type other than unorm"
-        } else if channels == PLANES_420 && !(width.is_multiple_of(2) && height.is_multiple_of(2)) {
+        } else if half && !(width.is_multiple_of(2) && height.is_multiple_of(2)) {
             "of an odd width or height"
         } else {
             ""
@@ -616,7 +645,10 @@ pub fn decode_texture(bytes: &[u8]) -> Result<Texture, String> {
     let texture = Texture {
         dimension,
         channels,
-        kind: if planes {
+        kind: if channels == PLANES_420_10 {
+            // No conversion: `second_plane` holds the bits to that.
+            0
+        } else if planes {
             let conversion = super::cmdbuf::bits(bytes, 180, 4);
             ycbcr(conversion).map_err(name)?;
             conversion
@@ -711,6 +743,8 @@ pub fn encode_texture(t: &Texture) -> Vec<u8> {
 pub enum Filter {
     Nearest,
     Linear,
+    /// 4 by 4 texels, which the module takes itself (G2398, card #3580).
+    Bicubic,
 }
 
 /// `Mip filter`.
@@ -765,10 +799,11 @@ pub struct Sampler {
 /// Decode a `Sampler` descriptor.
 pub fn decode_sampler(bytes: &[u8]) -> Result<Sampler, String> {
     let s = by_name("Sampler").unpack(bytes)?;
+    // The table holds the field to its three names.
     let filter = |f: &str| match s.get(f) {
-        0 => Ok(Filter::Nearest),
-        1 => Ok(Filter::Linear),
-        v => Err(format!("a sampler whose {f} is {v} (bicubic)")),
+        0 => Filter::Nearest,
+        1 => Filter::Linear,
+        _ => Filter::Bicubic,
     };
     let wrap = |f: &str| match s.get(f) {
         0 => Ok(Wrap::ClampToEdge),
@@ -784,8 +819,8 @@ pub fn decode_sampler(bytes: &[u8]) -> Result<Sampler, String> {
         min_lod: s.float("Minimum LOD"),
         max_lod: s.float("Maximum LOD"),
         max_anisotropy: s.get("Maximum anisotropy") as u32,
-        magnify: filter("Magnify")?,
-        minify: filter("Minify")?,
+        magnify: filter("Magnify"),
+        minify: filter("Minify"),
         mip: match s.get("Mip filter") {
             0 => MipFilter::None,
             1 => MipFilter::Nearest,

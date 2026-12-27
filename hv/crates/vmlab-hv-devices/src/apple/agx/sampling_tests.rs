@@ -10,7 +10,7 @@ use super::etc::Etc;
 use super::miptree::{Element, Miptree, Shape, Tiling};
 use super::sampling::{
     Chan, Decoded, HOST_CHANNEL_IDENTITY, HostBorder, check_views, custom_border, host_format,
-    host_image, host_sampler, sampler_flags, sampler_of_program, widen_xr10,
+    host_image, host_sampler, sampler_flags, sampler_of_program, widen_xr10, widen_xr10_packed,
 };
 use super::texture::{
     Border, Dimension, Filter, MipFilter, Sampler, Texture, Wrap, decode_sampler, encode_texture,
@@ -184,6 +184,26 @@ fn the_host_format_of_each_kind_of_descriptor() {
         super::xr::floats(widen_xr10(&texel).try_into().unwrap()),
         [0.0, 0.5, 1.0, 1.0]
     );
+    // G2394: the 32-bit form, blue in the low bits. Its padding reads as an
+    // alpha of 1, whatever it holds.
+    let packed = t(0x26, 5, false).unwrap();
+    assert_eq!(
+        (packed.format, packed.decoded, packed.host_channel),
+        (
+            vk::Format::R16G16B16A16_SFLOAT,
+            Some(Decoded::Xr10),
+            HOST_CHANNEL_IDENTITY
+        )
+    );
+    for padding in 0..4u32 {
+        let word = (384 | 639 << 10 | 894 << 20 | padding << 30).to_le_bytes();
+        assert_eq!(
+            super::xr::floats(widen_xr10_packed(&word).try_into().unwrap()),
+            [0.0, 0.5, 1.0, 1.0]
+        );
+    }
+    let e = t(0x26, 5, true).unwrap_err();
+    assert!(e.contains("XR in channels 0x26"), "{e}");
     assert!(t(0x21, 0, false).unwrap_err().contains("no host format"));
 }
 
@@ -714,6 +734,7 @@ fn a_nearest_sampler_and_a_view_of_an_odd_size_are_bound_as_such() {
     let bound = |axes| Nearest {
         samplers: samplers.clone(),
         textures: vec![(0, axes)],
+        ..Nearest::default()
     };
     assert_eq!(of(s, flat), bound(1));
     let deep = texture(shape(64, 173, 13, false), Dimension::D3, 0x28, 0);
@@ -729,6 +750,117 @@ fn a_nearest_sampler_and_a_view_of_an_odd_size_are_bound_as_such() {
     assert_eq!(of(s, levels), bound(3));
     (levels.first_level, levels.last_level) = (7, 7);
     assert_eq!(of(s, levels), Nearest::default());
+    // Of texel coordinates the slot alone (G2390), and with the filter of the
+    // magnification, which is the one that the host's sampler has.
+    s.pixel_coordinates = true;
+    let pixel = Nearest {
+        pixel: vec![1],
+        ..Nearest::default()
+    };
+    assert_eq!(of(s, flat), pixel);
+    s.magnify = Filter::Linear;
+    assert_eq!(of(s, flat), Nearest::default());
+}
+
+/// G2398 (card #3580): the samplers and textures of the bicubic filter. Each
+/// other form of such a sampler is not named, and the host has none for it, so
+/// it is refused by name. The program samples `ts0` through `ss1`.
+#[test]
+fn a_bicubic_sampler_is_the_modules_in_one_form_only() {
+    use super::draw::{SlotDescriptors, cubic};
+    use super::sampling::{host_sampler, of_texels};
+    use vmlab_hv_agx::translate::cubic::Range;
+    use vmlab_hv_agx::translate::{Bindings, Cubic, Stage, translate};
+    let of = |s: Sampler, t: Texture| {
+        let mut found = SlotDescriptors::default();
+        let bytes = encode_texture(&t).try_into().unwrap();
+        found.textures.insert(0, bytes);
+        cubic(&[(1, s)], &found)
+    };
+    let seen = Sampler {
+        magnify: Filter::Bicubic,
+        minify: Filter::Bicubic,
+        mip: MipFilter::None,
+        wrap: [Wrap::ClampToEdge; 3],
+        ..sampler()
+    };
+    let flat = |channels, kind| texture(shape(20, 10, 1, false), Dimension::D2, channels, kind);
+    for (channels, kind, range) in [
+        (0x28, 0, Some(Range::Unorm)),
+        (0x28, 1, Some(Range::Snorm)),
+        (0x32, 4, Some(Range::Any)),
+        // Integers, and floats of 32 bits.
+        (0x28, 2, None),
+        (0x21, 4, None),
+    ] {
+        let want = Cubic {
+            samplers: vec![1],
+            textures: range.map(|r| (0, r)).into_iter().collect(),
+        };
+        assert_eq!(of(seen, flat(channels, kind)), want, "{channels:#x} {kind}");
+    }
+    let array = texture(shape(20, 10, 4, false), Dimension::D2Array, 0x28, 0);
+    assert!(of(seen, array).textures.is_empty());
+    for other in [
+        Sampler {
+            minify: Filter::Linear,
+            ..seen
+        },
+        Sampler {
+            magnify: Filter::Linear,
+            ..seen
+        },
+        Sampler {
+            mip: MipFilter::Linear,
+            ..seen
+        },
+        Sampler {
+            pixel_coordinates: true,
+            ..seen
+        },
+        Sampler {
+            wrap: [Wrap::MirroredRepeat; 3],
+            ..seen
+        },
+    ] {
+        assert_eq!(of(other, flat(0x28, 0)), Cubic::default(), "{other:?}");
+        let why = host_sampler(&other, None, Class::Float, None).unwrap_err();
+        assert!(why.contains("bicubic"), "{why}");
+    }
+    let h = host_sampler(&of_texels(seen), None, Class::Float, None).unwrap();
+    assert_eq!((h.mag, h.min), (vk::Filter::NEAREST, vk::Filter::NEAREST));
+
+    // `smpf` of a 2D view, of an array, and a gather.
+    let module = |dim: u8, gather: bool, textures: Vec<(u32, Range)>| {
+        let code = [0x31, 0x01, 0x40, 0, 0, 0x60 | dim, 0x0f, 0x01, 0x88, 0x00];
+        let mut program = vmlab_hv_agx::program::from_parts(&code, None).unwrap();
+        for (name, v) in program.main[0].mods.iter_mut() {
+            if gather && *name == "gather" {
+                *v = 1;
+            }
+        }
+        let b = Bindings {
+            textures: vec![(0, Class::Float)],
+            samples: 1,
+            cubic: Cubic {
+                samplers: vec![1],
+                textures,
+            },
+            ..Bindings::default()
+        };
+        translate(&program, Stage::Fragment, &b).map_err(|e| e.to_string())
+    };
+    let named = vec![(0, Range::Unorm)];
+    let t = module(2, false, named.clone()).unwrap();
+    assert!(t.interface.samplers[0].cubic);
+    for (dim, gather, textures) in [
+        (3, false, named.clone()),
+        (2, true, named),
+        (2, false, vec![]),
+    ] {
+        let why = module(dim, gather, textures).unwrap_err();
+        assert!(why.contains("a bicubic sample"), "{why}");
+    }
 }
 
 /// G41 (card #2918, GPU YC12): a sampler of unnormalised coordinates with
@@ -1037,6 +1169,40 @@ fn two_planes_join_to_one_pixel_of_three_channels_and_one() {
     assert_eq!(got, want);
 }
 
+/// G2399 (card #3580), mark TR: the same join of channels of ten bits, the high
+/// ones of 16-bit words. The words are our own; their low six bits add nothing.
+#[test]
+fn two_planes_of_ten_bits_join_to_channels_of_16_bits() {
+    let words = |v: &[u16]| -> Vec<u8> { v.iter().flat_map(|w| w.to_le_bytes()).collect() };
+    let host = words(&[
+        0,
+        1023 << 6,
+        512 << 6,
+        1 << 6 | 0x3f,
+        4 << 6,
+        5 << 6,
+        6 << 6,
+        7 << 6,
+        // The second plane.
+        10 << 6,
+        20 << 6,
+        30 << 6,
+        40 << 6,
+    ]);
+    let got = super::sampling::join_ten_bit_planes(&host, 4);
+    let rows = [[0, 1023, 512, 1], [4, 5, 6, 7]];
+    let mut want = Vec::new();
+    for row in rows {
+        for (x, y) in row.into_iter().enumerate() {
+            let [u, v] = [[10, 20], [30, 40]][x / 2];
+            for c in [y, u, v, 1023] {
+                want.push((f64::from(c) / 1023.0 * 65535.0).round() as u16);
+            }
+        }
+    }
+    assert_eq!(got, words(&want));
+}
+
 /// G1975 (card #3444), mark TR: with a second plane of the size of the first
 /// each pixel takes its own pair, and a conversion gives the RGB of the three.
 #[test]
@@ -1122,6 +1288,7 @@ fn a_border_is_of_the_class_of_the_textures_its_sampler_samples() {
                 binding: 128,
                 plain_2d: true,
                 divided: false,
+                cubic: false,
                 class,
                 compares: false,
             }],
