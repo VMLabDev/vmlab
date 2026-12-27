@@ -30,9 +30,11 @@
 //!   function reaches. The value that `r1` holds in the translation is the
 //!   place after the call in the caller's code, which only a `ret` may use.
 //! - **The stack** is one for the caller and what it calls. `stack_adjust`
-//!   moves the top, and an access is relative to the top: a function of the
-//!   compiler of the guest reaches its own frame below it. The top is known
-//!   at each instruction, so each access gets its place from the bottom.
+//!   moves the top, and an access is relative to the top: the functions
+//!   of the guest reach their own frame below it, and some of its shaders keep
+//!   values above it over a call (TR). The top is known at each instruction,
+//!   so each access gets its place from the bottom, and the stack is as long
+//!   as the furthest of them.
 //! - **The limits** (the guest is hostile): [`MAX_FUNCTIONS`],
 //!   [`MAX_DEPTH`], [`MAX_PLACED_BYTES`] and [`MAX_STACK_WORDS`]. A function
 //!   that calls itself, also by way of another, is refused: by name where the
@@ -133,7 +135,7 @@ pub fn place(
         inside: Vec::new(),
         top: 0,
         most: 0,
-        reach: None,
+        reach: 0,
         adjust: None,
         conditions: 0,
         links: Vec::new(),
@@ -141,14 +143,9 @@ pub fn place(
         stack: HashMap::new(),
     };
     p.body(&main, base, None)?;
-    // The stack is as long as its top was high.
+    // The stack is as long as its top was high, or an access above it.
     if let Some(n) = p.adjust {
-        p.out[n].srcs[0].value = p.most;
-    }
-    if let Some((bytes, e)) = p.reach
-        && bytes > p.most * 4
-    {
-        return Err(e);
+        p.out[n].srcs[0].value = p.most.max((p.reach + 3) / 4);
     }
     Ok(p.out)
 }
@@ -168,9 +165,8 @@ struct Placer<'a> {
     /// The top of the stack and the highest it was, in words.
     top: i64,
     most: i64,
-    /// The highest byte that an access with an immediate index reaches, and
-    /// the refusal when that is past the stack.
-    reach: Option<(i64, CallError)>,
+    /// The end of the furthest access from the bottom of the stack, in bytes.
+    reach: i64,
     /// The one `stack_adjust` that is kept, which says the stack's length.
     adjust: Option<usize>,
     /// How many selections and loops are open around the next instruction.
@@ -401,14 +397,14 @@ impl Placer<'_> {
             let (first, size) = (index.value, element(ins));
             let mask = ins.modifier("mask").unwrap_or(0);
             let end = first + i64::from(mask.count_ones()) * size;
-            let e = refuse(ins, base, "an access outside the stack");
-            if first < 0 {
-                return Err(e);
+            if first < 0 || end > MAX_STACK_WORDS * 4 || self.adjust.is_none() {
+                return Err(refuse(ins, base, "an access outside the stack"));
             }
-            if self.reach.as_ref().is_none_or(|(most, _)| *most < end) {
-                self.reach = Some((end, e));
-            }
+            self.reach = self.reach.max(end);
         } else {
+            // Only the thread knows the place: it has a frame of the same
+            // length above the top. Past the stack it reads 0.
+            self.reach = self.reach.max((self.top * 8).min(MAX_STACK_WORDS * 4));
             out.imms.push((STACK_BASE, (self.top * 4) as u64));
         }
         Ok(out)

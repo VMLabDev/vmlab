@@ -381,6 +381,37 @@ fn the_program_does_not_depend_on_its_address() {
     assert_eq!(there.unwrap(), text.place().unwrap());
 }
 
+/// The main part keeps the thread's number above the top of its stack over a
+/// call of `f`, which has a frame there too, but not at that place. `h` moves
+/// the top and finds the number below it.
+#[test]
+fn a_place_above_the_top_of_the_stack_is_kept_over_a_call() {
+    let mut parts = functions();
+    let h = [
+        adjust(4),
+        stack(true, 5, -12),
+        add(4, 4, 5),
+        adjust(-4),
+        ret(1),
+    ];
+    parts.push(("h", vec![Code(h.concat())]));
+    parts.push((
+        "main",
+        vec![
+            start(16),
+            Code([stack(false, 10, 4), ldimm(5, 5)].concat()),
+            Call("f"),
+            Call("h"),
+            Code([stack(true, 5, 4), add(4, 4, 5)].concat()),
+            end(),
+        ],
+    ));
+    let got = run(assemble(parts).place().unwrap());
+    for i in 0..THREADS {
+        assert_eq!(got[i as usize], 3 * (i + 15) + 2 * i, "thread {i}");
+    }
+}
+
 #[test]
 fn code_without_a_call_is_not_changed() {
     let main = assemble(vec![("main", vec![start(16), end()])]).main();
@@ -481,7 +512,7 @@ fn calls_past_the_limits_are_refused_by_name() {
     assert!(deep.contains("words, outside 0 to"), "{deep}");
     let below = refusal(vec![Code([stack(true, 5, -100), ret(1)].concat())]);
     assert!(below.contains("an access outside the stack"), "{below}");
-    let above = refusal(vec![Code([stack(true, 5, 100), ret(1)].concat())]);
+    let above = refusal(vec![Code([stack(true, 5, 0x7000), ret(1)].concat())]);
     assert!(above.contains("an access outside the stack"), "{above}");
 }
 
