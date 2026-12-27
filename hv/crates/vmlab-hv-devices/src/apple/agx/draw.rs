@@ -1938,7 +1938,10 @@ fn one(
     // feedback outputs runs). It has no fragment stage, depth bias or
     // occlusion query, and is dropped below when its vertex shader stores
     // nothing.
-    let discard = cull.flag("Rasterizer discard");
+    // G2055 (card #3484), mark TR: the draws of 27.3.1 that rasterize nothing
+    // say so in the vertex state word alone. They name no viewport and no
+    // fragment shader.
+    let discard = cull.flag("Rasterizer discard") || d.vertex.discard;
     let cull = Cull {
         front: cull.flag("Cull front"),
         back: cull.flag("Cull back"),
@@ -1973,6 +1976,7 @@ fn one(
     // GZ28d: the viewports of the draw. A vertex shader that writes no
     // layer and viewport word draws into the first, whatever the count.
     let guest = match screen.as_deref().unwrap_or(&d.ppp.viewports) {
+        [] if discard => &[],
         [] => return Err("no viewport in the PPP state".into()),
         v if v.len() > MAX_VIEWPORTS => {
             return Err(format!(

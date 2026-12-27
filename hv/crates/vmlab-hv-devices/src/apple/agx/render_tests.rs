@@ -11922,7 +11922,7 @@ fn capture_scene(
     discard: [bool; 2],
     positionless: bool,
 ) -> Scene {
-    capture_scene_of(&triangle, first, second, discard, positionless, None)
+    capture_scene_of(&triangle, first, second, discard, positionless, None, false)
 }
 
 /// Where [`capture_scene_of`] keeps the indices of a first draw of a strip.
@@ -11934,7 +11934,9 @@ const STRIP_INDICES: u64 = USC_PAGE + 0x2e00;
 /// as the rasterization shader of Mesa's geometry shader is drawn
 /// (`poly_nir_lower_gs.c`), and its scissor is entry 1 of the job's
 /// scissor array, which is empty, as Mesa's Vulkan driver gives a draw in a
-/// render pass with no attachment (`hk_flush_vp_state`).
+/// render pass with no attachment (`hk_flush_vp_state`). G2055: with
+/// `by_vertex`, a draw that discards says so in the vertex state word alone
+/// and names no viewport.
 fn capture_scene_of(
     vertices: &[[f32; 2]],
     first: [f32; 4],
@@ -11942,6 +11944,7 @@ fn capture_scene_of(
     discard: [bool; 2],
     positionless: bool,
     strip: Option<(u64, &[u32])>,
+    by_vertex: bool,
 ) -> Scene {
     use super::vdm_tests::{Stream, header, pack};
     let scene = guest_scene(PBE0, "r8g8b8a8_unorm", "clear");
@@ -12061,13 +12064,14 @@ fn capture_scene_of(
                 None,
             ),
         );
+        let unnamed = discard[n] && by_vertex;
         let record = [
             header(&[
                 ("Fragment control", 1),
                 ("Fragment front face", 1),
                 ("Fragment back face", 1),
                 ("Depth bias/scissor", 1),
-                ("Viewport", 1),
+                ("Viewport", u64::from(!unnamed)),
                 ("Viewport count", 1),
                 ("Cull", 1),
                 ("Fragment shader", 1),
@@ -12085,10 +12089,16 @@ fn capture_scene_of(
                 "Depth bias/Scissor",
                 &[("Scissor", u64::from(n == 0 && strip.is_some()))],
             ),
-            pack("Viewport control", &[]),
+            if unnamed {
+                Vec::new()
+            } else {
+                pack("Viewport control", &[])
+            },
             // GZ33h: a draw that discards has the viewport of zeros that
             // Mesa's Vulkan driver programs for a pipeline with none.
-            if discard[n] {
+            if unnamed {
+                Vec::new()
+            } else if discard[n] {
                 pack("Viewport", &[])
             } else {
                 pack(
@@ -12108,7 +12118,7 @@ fn capture_scene_of(
                 &[
                     ("Front face CCW", 0),
                     ("Flat shading vertex", 3),
-                    ("Rasterizer discard", u64::from(discard[n])),
+                    ("Rasterizer discard", u64::from(discard[n] && !by_vertex)),
                 ],
             ),
             pack("Fragment Shader Word 0", &[("Uniform register count", 64)]),
@@ -12118,8 +12128,13 @@ fn capture_scene_of(
         ]
         .concat();
         write(records, &record);
-        s.vertex_shader(rel(vs), 5)
-            .ppp((records, record.len() as u64 / 4));
+        s.vertex_shader(rel(vs), 5);
+        if unnamed {
+            // The word before the 4 bytes of padding, bits 2, 4 and 5.
+            let at = s.words.len() - 8;
+            s.words[at] |= 0x34;
+        }
+        s.ppp((records, record.len() as u64 / 4));
         match strip {
             Some((primitive, indices)) if n == 0 => {
                 s.push(
@@ -12289,6 +12304,32 @@ fn a_draw_under_rasterizer_discard_runs_the_stores_of_its_vertex_shader() {
     );
 }
 
+/// G2055 (card #3484), mark TR: a draw whose vertex state word has bits 2, 4
+/// and 5, and that names no viewport, rasterizes nothing and runs the stores
+/// of its vertex shader, as one under the `Cull` word's flag. The second draw
+/// of the scene draws what the first captured.
+#[test]
+fn a_draw_that_discards_by_its_vertex_state_runs_the_stores_of_its_vertex_shader() {
+    const RED: [f32; 4] = [1.0, 0.0, 0.0, 1.0];
+    const GREEN: [f32; 4] = [0.0, 1.0, 0.0, 1.0];
+    let triangle = [[-0.8, -0.8], [0.6, -0.8], [-0.1, 0.8]];
+    let scene = capture_scene_of(&triangle, RED, GREEN, [true, false], false, None, true);
+    let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+    if open(&mut renderer).is_none() {
+        return;
+    }
+    let notes = run_job(&scene, &mut renderer);
+    assert!(notes.is_empty(), "{notes:?}");
+    assert_eq!(renderer.timing().unwrap().draws, 2);
+    let captured: Vec<f32> = read(&scene, CAPTURED, 24)
+        .chunks(4)
+        .map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+        .collect();
+    assert_eq!(captured, triangle.concat(), "the captured buffer");
+    let inside = pixel_at(&scene, WIDTH * 45 / 100, HEIGHT * 35 / 100);
+    assert!(near(inside, GREEN), "{inside:?}");
+}
+
 /// GZ33m (T8 of GZ33h): the transform feedback of a geometry shader that
 /// writes strips. Mesa's Vulkan driver draws the rasterization shader of
 /// such a shader as an indexed strip with the all-ones restart between
@@ -12335,6 +12376,7 @@ fn a_strip_draw_whose_every_scissor_is_empty_runs_the_stores_of_its_vertex_shade
             [false; 2],
             false,
             Some((primitive, indices)),
+            false,
         );
         let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
         if open(&mut renderer).is_none() {

@@ -669,6 +669,7 @@ fn the_unread_bits_are_those_the_operator_took() {
             ("Fragment face 2", 9),
             ("Fragment face 2", 10),
             ("Fragment face 2", 11),
+            ("VDM State Vertex Unknown", 2),
         ]
     );
 }
