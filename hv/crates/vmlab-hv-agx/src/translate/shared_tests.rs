@@ -99,3 +99,20 @@ fn a_constant_is_known_in_a_shared_function_where_each_call_has_it() {
     assert_eq!(constant_in(&[7, 7, 7]), Some(7));
     assert_eq!(constant_in(&[7, 7, 8]), None);
 }
+
+/// A register that is taken as it was read or written before is a read of
+/// the instruction like any other, for the check of G1430.
+#[test]
+fn a_register_read_again_counts_as_read() {
+    let bindings = Bindings::default();
+    let mut t = Tx::new(Stage::Kernel, &bindings, 2, &[]);
+    let label = t.m.id();
+    t.m.label(label);
+    let r5 = Operand::register32(10);
+    let first = t.read(&r5, 0, false).unwrap();
+    let loaded = t.ks.loaded;
+    assert!(loaded.has(10) && loaded.has(11));
+    t.ks.loaded = Default::default();
+    assert_eq!(t.read(&r5, 0, false), Some(first), "the same value");
+    assert!(t.ks.loaded == loaded);
+}

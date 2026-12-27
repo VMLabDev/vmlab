@@ -1343,6 +1343,11 @@ impl<'a> Tx<'a> {
                         if let Some(&(v, at)) = self.pairs.get(&(reg, base))
                             && at == block
                         {
+                            // The instruction reads them all the same (G1430).
+                            if reg {
+                                self.ks.loaded.insert(base);
+                                self.ks.loaded.insert(base + 1);
+                            }
                             return Some(v);
                         }
                         let lo = self.load_half(reg, base);
