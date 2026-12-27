@@ -108,7 +108,9 @@
 //! - **A doorbell** notes its queue and starts nothing.
 //! - **A `DestroyContext` of the job's context, a stop of the CPU, the power
 //!   domain, the init message**: first every job that is ready ends, inside the
-//!   call, as when the vCPU ran them ([`Firmware::drain`]).
+//!   call, as when the vCPU ran them ([`Firmware::drain`]). The driver of 27.3.1
+//!   goes on after a `DestroyContext`, and the message waits in its channel for
+//!   the jobs of the context (card #3602).
 //! - **A sleep** does the same for a limited time. No other job starts until
 //!   the firmware wakes, also not at the stop of the CPU that follows, and then
 //!   the queues go on ([`Firmware::sleeps`], card #3578).
@@ -431,6 +433,9 @@ pub struct Firmware {
     /// The number of the driver's halt request that the end of the job in the
     /// air answers (stop G2402, card #3602). `Some` only while a job is there.
     halting: Option<u64>,
+    /// A `DestroyContext` of the driver of 27.3.1 stays in the device control
+    /// channel until the jobs of its context are over (card #3602).
+    control_waits: bool,
     /// What was logged once already.
     logged: BTreeSet<String>,
     id: String,
@@ -497,6 +502,7 @@ impl Firmware {
             clock_offset: 0,
             stop: Stop::default(),
             halting: None,
+            control_waits: false,
             logged: BTreeSet::new(),
             id: id.into(),
             call_clock: host_clock(),
@@ -797,6 +803,7 @@ impl Firmware {
     /// The ASC's CPU stops: the firmware forgets everything.
     pub fn cpu_stopped(&mut self) {
         self.drain();
+        self.control_waits = false;
         self.state = FirmwareState::default();
         self.fault.store(0, Ordering::SeqCst);
         self.hardware().users.clear();
@@ -813,6 +820,7 @@ impl Firmware {
             asleep: false,
             ..kept
         };
+        self.control_waits = self.takes_messages_late();
     }
 
     /// The firmware goes to sleep: its RTKit leaves `ON` at the AP's word.
@@ -907,14 +915,17 @@ impl Firmware {
             .init
             .as_ref()
             .is_some_and(|init| queue::pipe_message_waits(&self.vm, &init.pipes));
-        if self.state.queues.idle() && !waits {
-            return ring;
+        if !self.state.queues.idle() || waits {
+            ring |= self.with_engine(|engine, state, init| {
+                engine.take_pipe_messages(&init.pipes, &mut state.queues);
+                engine.resume(&mut state.queues);
+                engine.run(&mut state.queues);
+            });
         }
-        self.with_engine(|engine, state, init| {
-            engine.take_pipe_messages(&init.pipes, &mut state.queues);
-            engine.resume(&mut state.queues);
-            engine.run(&mut state.queues);
-        }) || ring
+        if self.control_waits {
+            ring |= self.device_control();
+        }
+        ring
     }
 
     /// Run `f` with the job engine over the firmware's state, and then send
@@ -1125,10 +1136,18 @@ impl Firmware {
         }
     }
 
+    /// Whether the state can come with a message that waits in the device
+    /// control channel, where a look takes it.
+    fn takes_messages_late(&self) -> bool {
+        let init = self.state.init.as_ref();
+        init.is_some_and(|init| init.version != initdata::Version::V13_5)
+    }
+
     /// Take every message of the device control channel, from the read
     /// pointer in its state, which only the firmware writes, to the write
     /// pointer. `true` when the driver is to get the receive doorbell.
     fn device_control(&mut self) -> bool {
+        self.control_waits = false;
         let Some((ring, version)) = self
             .state
             .init
@@ -1195,8 +1214,13 @@ impl Firmware {
                         ring_ap |= self.with_engine(|engine, state, _| {
                             works = engine.works_for(&state.queues, context);
                         });
-                        if works {
+                        if works && version == initdata::Version::V13_5 {
                             ring_ap |= self.drain();
+                        } else if works {
+                            // The vCPU goes on, and the message waits for the
+                            // jobs ([`Self::look`]).
+                            self.control_waits = true;
+                            break;
                         }
                     }
                     ring_ap |= self.with_engine(|engine, state, _| {
@@ -1253,6 +1277,7 @@ impl Firmware {
 
     pub fn reset(&mut self) {
         self.settle();
+        self.control_waits = false;
         self.state = FirmwareState::default();
         self.fault.store(0, Ordering::SeqCst);
         let hardware = self.hardware();
@@ -1277,6 +1302,7 @@ impl Firmware {
         self.fault.store(state.fault_info, Ordering::SeqCst);
         self.clock_offset = state.last_timestamp.saturating_sub((self.clock)());
         self.state = state;
+        self.control_waits = self.takes_messages_late();
         let hardware = self.hardware();
         hardware.users.clear();
         hardware.renderer.reset();

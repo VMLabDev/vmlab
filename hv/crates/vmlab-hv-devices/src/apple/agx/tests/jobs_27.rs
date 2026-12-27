@@ -1,6 +1,9 @@
 //! G1867 (card #3444): the first jobs of 27.3.1, which `fuzzing_27.rs` lays
 //! out.
 
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::time::Duration;
+
 use super::*;
 use crate::apple::agx::fuzzing_27::{
     USC_BASE, compute_for_vertex, kick, signal_for_fragment, stamps, write_render,
@@ -453,42 +456,65 @@ fn a_slow_job_of_27_3_1_is_stopped_and_the_next_one_runs() {
     assert_eq!(ran(), [pipe::COMPUTE, pipe::FRAGMENT]);
 }
 
+type Gpu = Arc<parking_lot::Mutex<Asc>>;
+
+const LONG: Duration = Duration::from_secs(10);
+
+/// A renderer whose jobs say their pipe and end at the word of the test.
+struct Gated(Sender<u32>, Receiver<()>);
+
+impl Renderer for Gated {
+    fn run(&mut self, job: &Job, _: &mut UserVm) -> Result<(), RenderError> {
+        self.0.send(job.pipe).unwrap();
+        self.1.recv().unwrap();
+        Ok(())
+    }
+}
+
+/// The GPU on its render thread, with the vertex job of the render in a
+/// [`Gated`] renderer and the fragment job behind it.
+fn gated_render() -> (Gpu, Scene, Receiver<u32>, Sender<()>) {
+    let (mut asc, scene, _) = gpu_with_render();
+    let (enter, entered) = channel();
+    let (release, released) = channel();
+    let firmware = asc.agx_function().unwrap();
+    firmware.hardware().renderer = Box::new(Gated(enter, released));
+    let gpu = Arc::new(parking_lot::Mutex::new(asc));
+    Asc::render_on_a_thread(&gpu).unwrap();
+    kick_both(&mut gpu.lock(), &scene);
+    assert_eq!(entered.recv_timeout(LONG), Ok(pipe::VERTEX));
+    (gpu, scene, entered, release)
+}
+
+/// Whether a vCPU that does `call` on the GPU goes on while the job in the air
+/// runs.
+fn goes_on(gpu: &Gpu, call: impl FnOnce(&mut Asc) + Send + 'static) -> bool {
+    let (over, vcpu) = channel();
+    let gpu = gpu.clone();
+    std::thread::spawn(move || {
+        call(&mut gpu.lock());
+        let _ = over.send(());
+    });
+    vcpu.recv_timeout(LONG / 5).is_ok()
+}
+
+fn eventually(what: &str, mut is: impl FnMut() -> bool) {
+    let started = std::time::Instant::now();
+    while !is() {
+        assert!(started.elapsed() < LONG, "{what}");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
 /// G2402 (card #3602): the vCPU that asks for a halt goes on while a render
 /// runs, and another vCPU still gets at the mailbox. The end of that render
 /// answers the request, and not the end of the jobs behind it, of which the
 /// guest makes new ones all the time.
 #[test]
 fn a_halt_request_of_27_3_1_does_not_hold_a_vcpu_for_the_length_of_a_render() {
-    use std::sync::mpsc::channel;
-    use std::time::Duration;
-    const LONG: Duration = Duration::from_secs(10);
-    struct Gated(std::sync::mpsc::Sender<u32>, std::sync::mpsc::Receiver<()>);
-    impl Renderer for Gated {
-        fn run(&mut self, job: &Job, _: &mut UserVm) -> Result<(), RenderError> {
-            self.0.send(job.pipe).unwrap();
-            self.1.recv().unwrap();
-            Ok(())
-        }
-    }
-    let (mut asc, scene, _) = gpu_with_render();
-    let (enter, entered) = channel();
-    let (release, released) = channel();
-    let gpu = asc.agx_function().unwrap();
-    gpu.hardware().renderer = Box::new(Gated(enter, released));
-    let gpu = Arc::new(parking_lot::Mutex::new(asc));
-    Asc::render_on_a_thread(&gpu).unwrap();
-    kick_both(&mut gpu.lock(), &scene);
-    assert_eq!(entered.recv_timeout(LONG), Ok(pipe::VERTEX));
-
-    let (over, vcpu) = channel();
-    for message in [0x86 << MSG_SHIFT | 6, PIPE_DOORBELL] {
-        let (gpu, over) = (gpu.clone(), over.clone());
-        std::thread::spawn(move || {
-            send(&mut gpu.lock(), EP_DOORBELL, message);
-            over.send(()).unwrap();
-        });
-    }
-    let went_on = [(); 2].map(|()| vcpu.recv_timeout(LONG / 5).is_ok());
+    let (gpu, scene, entered, release) = gated_render();
+    let went_on = [0x86 << MSG_SHIFT | 6, PIPE_DOORBELL]
+        .map(|message| goes_on(&gpu, move |asc| send(asc, EP_DOORBELL, message)));
     let before = halts(&scene);
     release.send(()).unwrap();
     // The job behind it runs: the answer is there already.
@@ -499,11 +525,43 @@ fn a_halt_request_of_27_3_1_does_not_hold_a_vcpu_for_the_length_of_a_render() {
     assert_eq!(before, (0, 0, 0), "the render still runs");
     assert_eq!(next, Ok(pipe::FRAGMENT));
     assert_eq!(after, (7, 0, 0));
-    let started = std::time::Instant::now();
-    while scene.kread32(stamps(fuzzing::FRAG_SLOT).0) != fuzzing::FRAG_VALUE {
-        assert!(started.elapsed() < LONG, "the second render ends");
-        std::thread::sleep(Duration::from_millis(1));
+    eventually("the second render ends", || {
+        scene.kread32(stamps(fuzzing::FRAG_SLOT).0) == fuzzing::FRAG_VALUE
+    });
+}
+
+/// Card #3602: the vCPU that ends a context goes on while a render of that
+/// context runs. The message stays in the channel until the jobs of the context
+/// are over, the ready ones too, and then the driver finds it taken.
+#[test]
+fn a_destroyed_context_of_27_3_1_does_not_hold_a_vcpu_for_the_length_of_a_render() {
+    const CONTEXT: u64 = KVA + 0xe_0000;
+    let (gpu, scene, entered, release) = gated_render();
+    for info in [fuzzing::VTX_INFO, fuzzing::FRAG_INFO] {
+        scene.kwrite64(info + 0x7c, CONTEXT);
     }
+    let ring = fuzzing::ring_messages(fuzzing::DEVICE_CONTROL);
+    let state = fuzzing::ring_state(fuzzing::DEVICE_CONTROL);
+    let at = scene.kread32(state + 0x20);
+    let taken = || scene.kread32(state) != at;
+    scene.kwrite64(ring + u64::from(at) * 0x40 + 0x0c, CONTEXT);
+    put_device_control_27(&scene.memory, [0x13, 0, 0x00ff_ff02]);
+    let went_on = goes_on(&gpu, |asc| {
+        send(asc, EP_DOORBELL, 0x84 << MSG_SHIFT | DOORBELL_DEVCTRL)
+    });
+    let during_the_first = taken();
+    release.send(()).unwrap();
+    let next = entered.recv_timeout(LONG);
+    let during_the_second = taken();
+    release.send(()).unwrap();
+    assert!(went_on, "a vCPU waits for the render");
+    assert_eq!(next, Ok(pipe::FRAGMENT));
+    assert_eq!((during_the_first, during_the_second), (false, false));
+    eventually("the message is taken", taken);
+    assert_eq!(
+        scene.kread32(stamps(fuzzing::FRAG_SLOT).0),
+        fuzzing::FRAG_VALUE
+    );
 }
 
 /// Card #3581: a halt request with no job in the air stops the firmware in two
