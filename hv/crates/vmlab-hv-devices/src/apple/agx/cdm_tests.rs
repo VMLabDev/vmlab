@@ -4104,14 +4104,19 @@ fn a_block_of_each_imageblock_layout_is_its_group() {
     let main = blit_main();
     let run = |layout, local| run_blit(&main, layout, local, BLIT_IMAGES, 32);
     for (layout, w, h) in [
-        (0x3f, 32, 16),
+        (0x3f, 32u32, 16u32),
         (0x3e, 16, 32),
         (0x36, 16, 16),
         (0x16, 16, 8),
         (0x12, 8, 16),
         (0x1a, 8, 8),
+        (0x0a, 8, 4),
         (0x03, 4, 4),
     ] {
+        // The rule of the two fields that gives 0xa its size (G2069).
+        let gray = |n: u32| (n ^ n >> 1) as u8;
+        let area = (w * h).ilog2() - 4;
+        assert_eq!(layout, gray(area) << 3 | gray(w.ilog2()), "{layout:#x}");
         let one = run(layout, [w, h, 1]).unwrap();
         let same = run(0x2f, [w, h, 1]).unwrap();
         assert_eq!((one.len(), same.len()), (1, 1));

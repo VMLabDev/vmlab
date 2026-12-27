@@ -147,7 +147,10 @@ pub const SHARED_LAYOUT_32X32: u8 = 0x2f;
 /// word names. Mesa's `cmdbuf.xml` has 32x32, 32x16 and 16x16. The others are
 /// G511 (card #3046), mark TR: the guest's Metal gives each of our own kernels
 /// `kernel_block_*` of `hv/scripts/macos-m1-pictures` the layout of its size,
-/// and the three that Mesa names agree.
+/// and the three that Mesa names agree. All of them have the Gray code of the
+/// width's logarithm in the low three bits and that of the area's, less 4, in the
+/// high three. G2069 (card #3484), mark TR: a kernel of 27.3.1 has 0xa, which is
+/// 8x4 by that.
 pub fn block_size(layout: u8) -> Option<(u32, u32)> {
     match layout {
         SHARED_LAYOUT_32X32 => Some((32, 32)),
@@ -157,6 +160,7 @@ pub fn block_size(layout: u8) -> Option<(u32, u32)> {
         0x16 => Some((16, 8)),
         0x12 => Some((8, 16)),
         0x1a => Some((8, 8)),
+        0x0a => Some((8, 4)),
         0x03 => Some((4, 4)),
         _ => None,
     }
