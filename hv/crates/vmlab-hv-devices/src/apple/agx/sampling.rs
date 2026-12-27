@@ -131,7 +131,7 @@ pub enum Decoded {
     Planes420(super::texture::YCbCr),
     /// The two planes of [`super::texture::PLANES_420_10`] (G2399), joined to
     /// four 16-bit channels by [`join_ten_bit_planes`].
-    Planes420Ten,
+    Planes420Ten(super::texture::YCbCr),
     /// The two planes of [`super::texture::PLANES_444`] (G1975), joined to
     /// four 8-bit channels by [`join_full_planes`].
     Planes444(super::texture::YCbCr),
@@ -155,7 +155,7 @@ impl Decoded {
             Decoded::Rgb10a2Sint => 8,
             Decoded::Unorm8(channels) => 2 * usize::from(channels),
             Decoded::Planes420(_) | Decoded::Planes444(_) => 4,
-            Decoded::Planes420Ten | Decoded::PlanesXr10A8 | Decoded::Xr10Wide | Decoded::Xr10 => 8,
+            Decoded::Planes420Ten(_) | Decoded::PlanesXr10A8 | Decoded::Xr10Wide | Decoded::Xr10 => 8,
         }
     }
 
@@ -170,13 +170,26 @@ impl Decoded {
             Decoded::Rgb10a2Sint => widen_rgb10a2_sint(host),
             Decoded::Unorm8(_) => widen_unorm8(host),
             Decoded::Planes420(ycbcr) => join_planes(host, tree.shape.width as usize, ycbcr),
-            Decoded::Planes420Ten => join_ten_bit_planes(host, tree.shape.width as usize),
+            Decoded::Planes420Ten(ycbcr) => {
+                join_ten_bit_planes(host, tree.shape.width as usize, ycbcr)
+            }
             Decoded::Planes444(ycbcr) => join_full_planes(host, ycbcr),
             Decoded::PlanesXr10A8 => join_xr_planes(host),
             Decoded::Xr10Wide => widen_xr10(host),
             Decoded::Xr10 => widen_xr10_packed(host),
         }
     }
+}
+
+/// The near and the far pixel of a second plane of half the size (G468), for
+/// the pixel `at` of `n` of the first.
+fn around(at: usize, n: usize) -> (usize, usize) {
+    let far = if at.is_multiple_of(2) {
+        (at / 2).saturating_sub(1)
+    } else {
+        (at / 2 + 1).min(n / 2 - 1)
+    };
+    (at / 2, far)
 }
 
 /// G52 (card #2943), mark TR: the pixels of an image of two planes, `width`
@@ -196,15 +209,6 @@ pub fn join_planes(host: &[u8], width: usize, ycbcr: super::texture::YCbCr) -> V
     let mut out = Vec::with_capacity(first.len() * 4);
     let rows = first.len() / width;
     let plain = ycbcr == super::texture::YCbCr::Planes;
-    // The near and the far pixel of the second plane, of `n` pixels of the first.
-    let around = |at: usize, n: usize| {
-        let far = if at.is_multiple_of(2) {
-            (at / 2).saturating_sub(1)
-        } else {
-            (at / 2 + 1).min(n / 2 - 1)
-        };
-        (at / 2, far)
-    };
     for (y, row) in first.chunks_exact(width).enumerate() {
         let (near, far) = around(y, rows);
         let [near, far] = [near, far].map(|r| &second[r * width..][..width]);
@@ -229,15 +233,41 @@ pub fn join_planes(host: &[u8], width: usize, ycbcr: super::texture::YCbCr) -> V
 /// G2399 (card #3580), mark TR: [`join_planes`] with no conversion for channels
 /// of ten bits, each the high bits of a 16-bit word: 1023 is one. The host's
 /// channel has 16 bits, so its value is within 1/131070 of the quotient.
-pub fn join_ten_bit_planes(host: &[u8], width: usize) -> Vec<u8> {
-    let wide = |c: [u8; 2]| {
-        let ten = u32::from(u16::from_le_bytes(c) >> 6);
-        (((ten * 0xffff + 511) / 1023) as u16).to_le_bytes()
-    };
+///
+/// G2403 (card #3597), mark TR: with a conversion the pixel is RGB, and its
+/// chroma is interpolated as that of [`join_planes`]. That a real M1 places the
+/// chroma of ten bits so too is taken over from 8 bits, and not seen.
+pub fn join_ten_bit_planes(host: &[u8], width: usize, ycbcr: super::texture::YCbCr) -> Vec<u8> {
+    let ten = |c: [u8; 2]| u16::from_le_bytes(c) >> 6;
+    let wide = |c: [u8; 2]| (((u32::from(ten(c)) * 0xffff + 511) / 1023) as u16).to_le_bytes();
     // The second plane has half the bytes of the first, in rows of the same
     // length: a pair for two pixels.
     let (first, second) = host.split_at(host.len() / 3 * 2);
     let mut out = Vec::with_capacity(first.len() * 4);
+    if ycbcr != super::texture::YCbCr::Planes {
+        // A quarter of a value of ten bits is one of 8 bits with its fraction.
+        let quarter = |c: [u8; 2]| f32::from(ten(c)) / 4.0;
+        let rows = first.len() / (width * 2);
+        for (y, row) in first.chunks_exact(width * 2).enumerate() {
+            let (near, far) = around(y, rows);
+            let [near, far] =
+                [near, far].map(|r| second[r * width * 2..][..width * 2].as_chunks::<4>().0);
+            for (x, &value) in row.as_chunks::<2>().0.iter().enumerate() {
+                let (left, right) = around(x, width);
+                let chroma = |c: usize| {
+                    let of = |pair: [u8; 4]| quarter([pair[2 * c], pair[2 * c + 1]]);
+                    let line = |row: &[[u8; 4]]| 0.75 * of(row[left]) + 0.25 * of(row[right]);
+                    0.75 * line(near) + 0.25 * line(far)
+                };
+                for c in rgb_values(ycbcr, [quarter(value), chroma(0), chroma(1)]) {
+                    // A float to an integer keeps to the range of the integer.
+                    out.extend(((c * 257.0).round() as u16).to_le_bytes());
+                }
+                out.extend([0xff; 2]);
+            }
+        }
+        return out;
+    }
     for (y, row) in first.chunks_exact(width * 2).enumerate() {
         let pairs = &second[y / 2 * width * 2..][..width * 2];
         for (x, &value) in row.as_chunks::<2>().0.iter().enumerate() {
@@ -269,24 +299,41 @@ pub fn join_full(first: &[u8], second: &[u8], ycbcr: super::texture::YCbCr, out:
     }
 }
 
+/// The public luma weights of red, green and blue of the matrix of `ycbcr`, and
+/// the factors of Cr and Cb that follow from them.
+fn matrix(ycbcr: super::texture::YCbCr) -> ([f32; 3], [f32; 2]) {
+    match ycbcr {
+        super::texture::YCbCr::Video709 => ([0.2126, 0.7152, 0.0722], [1.5748, 1.8556]),
+        _ => ([0.299, 0.587, 0.114], [1.402, 1.772]),
+    }
+}
+
 /// G468: the RGB of a luma, a Cb and a Cr, by the matrix of BT.601 (its
-/// luma weights 0.299, 0.587 and 0.114) in the range that `ycbcr` names.
+/// luma weights 0.299, 0.587 and 0.114) or that of BT.709 (G2403), in the range
+/// that `ycbcr` names.
 fn rgb_of(ycbcr: super::texture::YCbCr, planes: [f32; 3]) -> [u8; 3] {
+    if ycbcr == super::texture::YCbCr::Planes {
+        return planes.map(|c| c as u8);
+    }
+    // A float to an integer keeps to the range of the integer.
+    rgb_values(ycbcr, planes).map(|c| c.round() as u8)
+}
+
+/// [`rgb_of`] before the rounding and the limits, for a conversion.
+fn rgb_values(ycbcr: super::texture::YCbCr, planes: [f32; 3]) -> [f32; 3] {
     use super::texture::YCbCr;
     let (low, luma, chroma) = match ycbcr {
-        YCbCr::Planes => return planes.map(|c| c as u8),
-        YCbCr::Full => (0.0, 1.0, 1.0),
-        YCbCr::Video => (16.0, 255.0 / 219.0, 255.0 / 224.0),
+        YCbCr::Planes | YCbCr::Full => (0.0, 1.0, 1.0),
+        YCbCr::Video | YCbCr::Video709 => (16.0, 255.0 / 219.0, 255.0 / 224.0),
     };
+    let ([kr, kg, kb], [of_cr, of_cb]) = matrix(ycbcr);
     let y = (planes[0] - low) * luma;
     let [cb, cr] = [planes[1], planes[2]].map(|c| (c - 128.0) * chroma);
-    // A float to an integer keeps to the range of the integer.
     [
-        y + 1.402 * cr,
-        y - (0.114 * 1.772 * cb + 0.299 * 1.402 * cr) / 0.587,
-        y + 1.772 * cb,
+        y + of_cr * cr,
+        y - (kb * of_cb * cb + kr * of_cr * cr) / kg,
+        y + of_cb * cb,
     ]
-    .map(|c| c.round() as u8)
 }
 
 /// The luma, the Cb and the Cr of an RGB pixel, the inverse of [`rgb_of`]
@@ -296,14 +343,15 @@ fn planes_of(ycbcr: super::texture::YCbCr, rgb: [u8; 3]) -> [u8; 3] {
     let (low, luma, chroma) = match ycbcr {
         YCbCr::Planes => return rgb,
         YCbCr::Full => (0.0, 1.0, 1.0),
-        YCbCr::Video => (16.0, 219.0 / 255.0, 224.0 / 255.0),
+        YCbCr::Video | YCbCr::Video709 => (16.0, 219.0 / 255.0, 224.0 / 255.0),
     };
+    let ([kr, kg, kb], [of_cr, of_cb]) = matrix(ycbcr);
     let [r, g, b] = rgb.map(f32::from);
-    let y = 0.299 * r + 0.587 * g + 0.114 * b;
+    let y = kr * r + kg * g + kb * b;
     [
         low + y * luma,
-        128.0 + (b - y) / 1.772 * chroma,
-        128.0 + (r - y) / 1.402 * chroma,
+        128.0 + (b - y) / of_cb * chroma,
+        128.0 + (r - y) / of_cr * chroma,
     ]
     .map(|c| c.round() as u8)
 }
@@ -561,7 +609,9 @@ pub fn host_format(t: &Texture) -> Result<HostFormat, String> {
         }),
         super::texture::PLANES_420_10 if !srgb => Some(HostFormat {
             format: F::R16G16B16A16_UNORM,
-            decoded: Some(Decoded::Planes420Ten),
+            decoded: Some(Decoded::Planes420Ten(super::texture::ten_bit_ycbcr(
+                t.kind,
+            )?)),
             chans: [Unorm(16); 4],
             host_channel: HOST_CHANNEL_IDENTITY,
         }),

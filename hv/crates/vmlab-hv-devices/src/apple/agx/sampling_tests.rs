@@ -1189,7 +1189,7 @@ fn two_planes_of_ten_bits_join_to_channels_of_16_bits() {
         30 << 6,
         40 << 6,
     ]);
-    let got = super::sampling::join_ten_bit_planes(&host, 4);
+    let got = super::sampling::join_ten_bit_planes(&host, 4, super::texture::YCbCr::Planes);
     let rows = [[0, 1023, 512, 1], [4, 5, 6, 7]];
     let mut want = Vec::new();
     for row in rows {
@@ -1201,6 +1201,58 @@ fn two_planes_of_ten_bits_join_to_channels_of_16_bits() {
         }
     }
     assert_eq!(got, words(&want));
+}
+
+/// G2403 (card #3597): the RGB of ten-bit YCbCr of BT.709 in video range, as its
+/// public text defines it, from 0 to 1.
+pub(super) fn bt709(y: f64, cb: f64, cr: f64) -> [f64; 3] {
+    let (y, cb, cr) = ((y - 64.) / 876., (cb - 512.) / 896., (cr - 512.) / 896.);
+    let (red, blue) = (y + 2. * (1. - 0.2126) * cr, y + 2. * (1. - 0.0722) * cb);
+    let green = (y - 0.2126 * red - 0.0722 * blue) / 0.7152;
+    [red, green, blue].map(|c| c.clamp(0., 1.))
+}
+
+/// G2403 (card #3597), mark TR: the join of ten bits with the conversion of
+/// BT.709 in video range. Black, white, a red, a green and a blue of 3/4, and
+/// values past the range, against the public definition, and the chroma between
+/// two pixels of the second plane.
+#[test]
+fn two_planes_of_ten_bits_join_to_rgb_of_bt709() {
+    use super::texture::YCbCr::Video709;
+    let join = |words: &[u16], width| -> Vec<u16> {
+        let host: Vec<u8> = words.iter().flat_map(|w| (w << 6).to_le_bytes()).collect();
+        let out = super::sampling::join_ten_bit_planes(&host, width, Video709);
+        let halves = out.as_chunks::<2>().0.iter();
+        halves.map(|c| u16::from_le_bytes(*c)).collect()
+    };
+    let near = |got: &[u16], want: [f64; 3], what: &str| {
+        for (got, want) in got.iter().zip(want) {
+            let off = (f64::from(*got) - want * 65535.0).abs();
+            assert!(off <= 1.0, "{what}: {got} for {}", want * 65535.0);
+        }
+        assert_eq!(got[3], 0xffff, "{what}");
+    };
+    for [y, cb, cr] in [
+        [64, 512, 512],
+        [940, 512, 512],
+        [204, 435, 848],
+        [534, 253, 207],
+        [111, 848, 481],
+        [29, 512, 512],
+        [1010, 512, 512],
+    ] {
+        let got = join(&[y, y, y, y, cb, cr], 2);
+        assert_eq!(got[..4], got[12..], "each pixel of the square");
+        let want = bt709(y.into(), cb.into(), cr.into());
+        near(&got[..4], want, &format!("{y} {cb} {cr}"));
+    }
+    // A Cr of 512 to 612 along a row: at 0, 1/4, 3/4 and 1 of the way.
+    let mut words = vec![500; 16];
+    words.extend([512, 512, 512, 612, 512, 512, 512, 612]);
+    let got = join(&words, 4);
+    for (x, cr) in [512., 537., 587., 612.].into_iter().enumerate() {
+        near(&got[x * 4..][..4], bt709(500., 512., cr), &format!("at {x}"));
+    }
 }
 
 /// G1975 (card #3444), mark TR: with a second plane of the size of the first

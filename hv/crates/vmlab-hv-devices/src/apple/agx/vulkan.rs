@@ -1849,7 +1849,7 @@ fn patch_texture(
             Decoded::Etc(_)
             | Decoded::Astc(_)
             | Decoded::Planes420(_)
-            | Decoded::Planes420Ten
+            | Decoded::Planes420Ten(_)
             | Decoded::Planes444(_),
         ) => false,
     };

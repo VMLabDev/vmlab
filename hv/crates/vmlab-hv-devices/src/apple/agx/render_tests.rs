@@ -10309,13 +10309,12 @@ fn a_kernel_fetches_both_planes_of_a_texture() {
     });
 }
 
-/// G2399 (card #3580), mark TR: the same with ten bits a channel, in the high
-/// bits of 16-bit words, as the kernels of the setup of 27.3.1 sample it.
-#[test]
-fn a_kernel_fetches_both_planes_of_ten_bits_of_a_texture() {
-    let raw = super::texture_tests::ten_bit_planes;
-    let luma = |x: u32, y: u32| (y * 16 + x) as u16 * 10 + 7;
-    let chroma = |x: u32, y: u32, c: u32| (y * 8 + x) as u16 * 40 + 11 + c as u16 * 25;
+/// The bytes of two planes of ten bits a channel, 16 by 6 pixels in rows of 32
+/// and 48 bytes, of the values that `luma` and `chroma` give.
+fn ten_bit_planes_bytes(
+    luma: impl Fn(u32, u32) -> u16,
+    chroma: impl Fn(u32, u32, u32) -> u16,
+) -> (Vec<u8>, Vec<u8>) {
     let rows = |stride: usize, rows: u32, words: &dyn Fn(u32) -> Vec<u16>| -> Vec<u8> {
         let row = |y| {
             let mut row: Vec<u8> = words(y)
@@ -10331,13 +10330,42 @@ fn a_kernel_fetches_both_planes_of_ten_bits_of_a_texture() {
     let second = rows(48, 3, &|y| {
         (0..16).map(|k| chroma(k / 2, y, k % 2)).collect()
     });
-    check_kernel_planes(raw, (first, second), |x, y| {
+    (first, second)
+}
+
+/// G2399 (card #3580), mark TR: the same with ten bits a channel, in the high
+/// bits of 16-bit words, as the kernels of the setup of 27.3.1 sample it.
+#[test]
+fn a_kernel_fetches_both_planes_of_ten_bits_of_a_texture() {
+    let raw = super::texture_tests::ten_bit_planes;
+    let luma = |x: u32, y: u32| (y * 16 + x) as u16 * 10 + 7;
+    let chroma = |x: u32, y: u32, c: u32| (y * 8 + x) as u16 * 40 + 11 + c as u16 * 25;
+    check_kernel_planes(raw, ten_bit_planes_bytes(luma, chroma), |x, y| {
         let pair = [0, 1].map(|c| chroma(x / 2, y / 2, c));
         [pair[1], luma(x, y), pair[0], 1023].map(|c| f32::from(c) / 1023.0)
     });
 }
 
-/// The kernel of the two tests above on the texture that `raw` describes at the
+/// G2403 (card #3597), mark TR: the same planes with the conversion of BT.709 in
+/// video range give RGB. The chroma is one for the image, so the place between
+/// the pixels of the second plane does not count here. The descriptor gives the
+/// kernel the three channels in the order blue, red and green, which it undoes.
+#[test]
+fn a_kernel_fetches_the_rgb_of_two_planes_of_ten_bits() {
+    let raw = |first, second| {
+        let mut raw = super::texture_tests::ten_bit_planes(first, second);
+        super::cmdbuf::set_bits(&mut raw, 180, 6, 0x1d);
+        raw
+    };
+    let luma = |x: u32, y: u32| (y * 16 + x) as u16 * 9 + 60;
+    let planes = ten_bit_planes_bytes(luma, |_, _, c| [440, 610][c as usize]);
+    check_kernel_planes(raw, planes, |x, y| {
+        let [r, g, b] = super::sampling_tests::bt709(luma(x, y).into(), 440., 610.);
+        [b, r, g, 1.0].map(|c| c as f32)
+    });
+}
+
+/// The kernel of the three tests above on the texture that `raw` describes at the
 /// places of its two `planes`: each pixel is `want` of it.
 fn check_kernel_planes(
     raw: fn(u64, u64) -> Vec<u8>,

@@ -999,8 +999,8 @@ pub(super) fn ten_bit_planes(first: u64, second: u64) -> Vec<u8> {
 }
 
 /// G2399 (card #3580), mark TR: `Channels` 70 is two planes of 4:2:0 with a
-/// 16-bit word a channel. It has no conversion, and any other bits past its
-/// second stride are refused by name.
+/// 16-bit word a channel. Without a conversion the program gets the planes, and
+/// any other bits past its second stride are refused by name.
 #[test]
 fn a_texture_of_two_planes_of_ten_bits_has_words_of_16() {
     use super::texture::second_plane;
@@ -1017,8 +1017,11 @@ fn a_texture_of_two_planes_of_ten_bits_has_words_of_16() {
         (4, 2, 2, "that is not linear"),
         (13, 3, 2, "of a type other than unorm"),
         (28, 14, 14, "of an odd width or height"),
-        (180, 4, 1, "with 0x11 past its second stride"),
+        (180, 3, 1, "with the conversion 1"),
+        (180, 3, 4, "with the conversion 4"),
+        (180, 3, 7, "with the conversion 7"),
         (180, 6, 0x20, "with 0x20 past its second stride"),
+        (180, 6, 0x25, "with 0x25 past its second stride"),
         (186, 1, 1, "with 0x58 past its second stride"),
     ] {
         let mut b = raw.clone();
@@ -1026,6 +1029,25 @@ fn a_texture_of_two_planes_of_ten_bits_has_words_of_16() {
         let err = decode_texture(&b).unwrap_err();
         assert!(err.contains(why), "bit {start}: {err}");
     }
+}
+
+/// G2403 (card #3597), mark TR: the three bits before the depth are the
+/// conversion, and 5 is BT.709 in video range. The planes are the same. With
+/// 8 bits a channel 5 was not seen, and stays refused.
+#[test]
+fn a_texture_of_two_planes_of_ten_bits_names_its_conversion() {
+    use super::texture::{YCbCr, second_plane, ten_bit_ycbcr};
+    let plain = ten_bit_planes(0x15_0000_0040, 0x15_0000_4000);
+    let mut raw = plain.clone();
+    super::cmdbuf::set_bits(&mut raw, 180, 6, 0x1d);
+    let (t, of) = (decode_texture(&raw).unwrap(), decode_texture(&plain));
+    assert_eq!(ten_bit_ycbcr(t.kind), Ok(YCbCr::Video709));
+    assert_eq!(ten_bit_ycbcr(of.as_ref().unwrap().kind), Ok(YCbCr::Planes));
+    assert_eq!(
+        second_plane(&raw, &t).unwrap(),
+        second_plane(&plain, &of.unwrap()).unwrap()
+    );
+    assert!(super::texture::ycbcr(5).is_err());
 }
 
 /// G2057 (card #3484), mark TR: the same two planes compressed in the
