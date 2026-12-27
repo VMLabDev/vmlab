@@ -194,4 +194,7 @@ fn a_packet_of_the_usb_device_is_soon_in_pipewire() {
     eprintln!(
         "a packet is in PipeWire after {least:.2} ms at least, {middle:.2} (median), {most:.2} at most"
     );
+    // One callback of 256 frames and the 240 of the reserve are 10.3 ms. A
+    // stream that is a cycle behind needs 15.6.
+    assert!(middle < 12.0);
 }

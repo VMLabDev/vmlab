@@ -47,8 +47,16 @@ impl HostAudio for Server {
         "clocks"
     }
     fn open_playback(&self, _: AudioFormat) -> Result<Box<dyn PlaybackSink>, DeviceError> {
+        unreachable!("the packets have a clock of their own")
+    }
+    fn open_following(
+        &self,
+        _: AudioFormat,
+        reserve: usize,
+    ) -> Result<Box<dyn PlaybackSink>, DeviceError> {
         let queue = Shared::default();
         queue.lock().unwrap().pull = QUANTUM as usize;
+        queue.lock().unwrap().reserve = reserve / 4;
         *self.0.lock().unwrap() = queue.clone();
         Ok(Box::new(Sink(queue)))
     }
@@ -70,9 +78,6 @@ impl PlaybackSink for Sink {
     fn queue_limit_bytes(&self) -> Option<usize> {
         let queue = self.0.lock().unwrap();
         Some((queue.pull + queue.reserve) * 4)
-    }
-    fn follow_source(&mut self, reserve: usize) {
-        self.0.lock().unwrap().reserve = reserve / 4;
     }
 }
 
