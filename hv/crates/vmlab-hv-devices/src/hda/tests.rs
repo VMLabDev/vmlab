@@ -713,6 +713,9 @@ impl PlaybackSink for LimitSink {
     fn queue_limit_bytes(&self) -> Option<usize> {
         self.1
     }
+    fn follow_source(&mut self, _: usize) {
+        panic!("the HDA has no clock of its own: it goes by the queue (card #3489)")
+    }
 }
 
 /// The host queue is two periods deep, and deeper when the sink asks for it

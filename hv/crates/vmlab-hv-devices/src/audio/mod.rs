@@ -20,6 +20,8 @@
 //!   device, so devices can pace guest-visible position against real
 //!   playback and report host latency to the guest.
 
+#[cfg(any(test, feature = "pipewire"))]
+pub(crate) mod follow;
 pub mod null;
 #[cfg(any(test, feature = "testing"))]
 pub mod recording;
@@ -109,6 +111,12 @@ pub trait PlaybackSink: Send {
     fn room_bytes(&self) -> Option<usize> {
         None
     }
+    /// Play this stream at the rate at which its PCM comes, not at that of
+    /// the host's clock, and keep `reserve` bytes queued when a host callback
+    /// has taken its part. [`PlaybackSink::queue_limit_bytes`] is then the
+    /// fill that the sink aims for. The device calls this before the first
+    /// period. A sink that cannot change its rate ignores it.
+    fn follow_source(&mut self, _reserve: usize) {}
 }
 
 /// Where a device pulls capture periods from.
