@@ -1016,3 +1016,59 @@ fn two_planes_join_to_rgb_by_the_conversion_of_their_descriptor() {
     assert_eq!([0, 1, 2, 3].map(|x| row[x * 4]), [100, 135, 205, 240]);
     assert_eq!([0, 1, 2, 3].map(|y| column[y * 16 + 2]), [100, 56, 0, 0]);
 }
+
+/// G2064 (card #3484), mark TR: a shader of 27.3.1 samples textures of two
+/// classes, and its sampler of a border samples those of one. The fixed border
+/// is of that class. A sampler for textures of both is refused by name.
+#[test]
+fn a_border_is_of_the_class_of_the_textures_its_sampler_samples() {
+    use super::draw::{SlotDescriptors, sampled};
+    use super::fuzzing::{self, Scene};
+    let scene = Scene::new();
+    let mut users = super::uat::UserVm::new(scene.memory.clone(), fuzzing::TTBS);
+    let one = |kind| {
+        let t = texture(shape(8, 8, 1, false), Dimension::D2, 0x28, kind);
+        <[u8; super::texture::TEXTURE_SIZE]>::try_from(encode_texture(&t).as_slice()).unwrap()
+    };
+    let border = super::cmdbuf::by_name("Sampler").pack(&[
+        ("Maximum LOD", 0),
+        ("Maximum anisotropy", 1),
+        ("Wrap S", 3),
+        ("Wrap T", 3),
+    ]);
+    let found = SlotDescriptors {
+        textures: [(0, one(0)), (1, one(2))].into(),
+        samplers: [(0, border.as_slice().try_into().unwrap())].into(),
+        ..SlotDescriptors::default()
+    };
+    let mut run = |class| {
+        let of = |slot, class| Image {
+            slot,
+            binding: slot,
+            ..image(vmlab_hv_agx::spirv::num::DIM_2D, false, class)
+        };
+        let i = Interface {
+            textures: vec![of(0, Class::Float), of(1, Class::Uint)],
+            samplers: vec![vmlab_hv_agx::translate::Sampler {
+                slot: 0,
+                binding: 128,
+                plain_2d: true,
+                divided: false,
+                class,
+            }],
+            ..Interface::default()
+        };
+        let list = super::target::UscList::default();
+        let slot = fuzzing::VM_SLOT;
+        sampled(&mut users, slot, &list, &i, &found, false, 0, "it")
+            .map(|s| s.samplers[0].sampler.border)
+    };
+    use vk::BorderColor;
+    let fixed = |b| Ok(HostBorder::Fixed(b));
+    let float = run(Some(Class::Float));
+    assert_eq!(float, fixed(BorderColor::FLOAT_TRANSPARENT_BLACK));
+    let int = run(Some(Class::Uint));
+    assert_eq!(int, fixed(BorderColor::INT_TRANSPARENT_BLACK));
+    let why = run(None).unwrap_err();
+    assert!(why.contains("more than one class"), "{why}");
+}

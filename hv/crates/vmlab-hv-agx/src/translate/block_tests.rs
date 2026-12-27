@@ -144,6 +144,25 @@ fn the_compute_blit_writes_each_block_into_the_image_inside_its_extent() {
     assert_eq!(device.writes.len(), 24 * 22);
 }
 
+/// G2064 (card #3484): a sampler has the class of the textures sampled through
+/// it, and none where they are of two. The blit samples ts0 through ss0. The
+/// second sample, of ts1, is our own edit of the first.
+#[test]
+fn a_sampler_has_the_class_of_its_textures() {
+    let mut bindings = bindings(true);
+    bindings.textures.push((1, Class::Uint));
+    let class = |code: &str| {
+        let program = from_parts(&hex(code), None).unwrap();
+        let t = translate(&program, Stage::Kernel, &bindings).unwrap();
+        assert_eq!(t.interface.samplers.len(), 1);
+        t.interface.samplers[0].class
+    };
+    assert_eq!(class(BLIT), Some(Class::Float));
+    let sample = "3111480000620f01";
+    let two = BLIT.replace(sample, &format!("{sample} 3800 3111480001620f01"));
+    assert_eq!(class(&two), None);
+}
+
 #[test]
 fn st_tile_and_imgwblk_need_the_imageblock_in_a_kernel() {
     let program = from_parts(&code(), None).unwrap();

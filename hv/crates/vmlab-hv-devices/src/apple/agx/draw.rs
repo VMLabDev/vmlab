@@ -3889,6 +3889,14 @@ pub fn sampled(
         Some(_) => None,
         None => Some(vmlab_hv_agx::translate::Class::Float),
     };
+    // G2064 (card #3484): with textures of several classes, a sampler's fixed
+    // border is of the class of those that are sampled through it.
+    let class_of = |ss: u32| {
+        class.or_else(|| {
+            let of_slot = i.samplers.iter().find(|s| s.slot == ss);
+            of_slot.and_then(|s| s.class)
+        })
+    };
     // The sampler of state slot `ss`: from a state store, or from the word
     // that names the slot.
     let one = |users: &mut UserVm, ss: u32| -> Result<HostSampler, String> {
@@ -3920,13 +3928,11 @@ pub fn sampled(
                 None
             };
             let uses_border = sampler.wrap.contains(&texture::Wrap::ClampToBorder);
-            let class = match class {
+            let class = match class_of(ss) {
                 Some(c) => c,
                 None if !uses_border => vmlab_hv_agx::translate::Class::Float,
                 None => {
-                    return Err(
-                        "a border in a shader that samples textures of more than one class".into(),
-                    );
+                    return Err("a border of a sampler for textures of more than one class".into());
                 }
             };
             sampling::host_sampler(&sampler, border, class, pair)
