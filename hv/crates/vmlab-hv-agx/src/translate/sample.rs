@@ -294,10 +294,7 @@ impl Tx<'_> {
     }
 
     /// The sampler of state slot `slot`, for a sample of a view of `shape`,
-    /// whose coordinates the module has `divided` (G523). A sampler of the
-    /// host takes coordinates in texels or normalised ones, so a slot with
-    /// both uses has two: the first use is at the binding of the slot, the
-    /// other kind at that of [`SECOND_SAMPLER_BINDING`] (G2274).
+    /// whose coordinates the module has `divided` (G523).
     fn sampler(
         &mut self,
         slot: u32,
@@ -315,6 +312,9 @@ impl Tx<'_> {
             return Ok(*id);
         }
         let var = self.m.variable(num::SC_UNIFORM_CONSTANT, &Type::Sampler);
+        // G2274: a sampler of the host takes coordinates in texels or normalised
+        // ones, so a slot with both uses has two. The first use is at the
+        // binding of the slot, the other kind at the second one.
         let binding = match self.samplers.contains_key(&(slot, !divided)) {
             true => SECOND_SAMPLER_BINDING + slot,
             false => SAMPLER_BINDING + slot,

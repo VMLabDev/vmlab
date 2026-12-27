@@ -3929,14 +3929,19 @@ pub fn sampled(
         None => Some(vmlab_hv_agx::translate::Class::Float),
     };
     // G2064 (card #3484): with textures of several classes, a sampler's fixed
-    // border is of the class of those that are sampled through it (`of_uses`):
-    // each of the two samplers of one slot has its own (G2274).
+    // border is of the class of those that are sampled through it.
+    let class_of = |ss: u32, of: Option<&translate::Sampler>| {
+        class.or_else(|| {
+            // Each of the two samplers of a slot has its own (G2274).
+            let of_slot = of.or_else(|| i.samplers.iter().find(|s| s.slot == ss));
+            of_slot.and_then(|s| s.class)
+        })
+    };
     // The sampler of state slot `ss`: from a state store, or from the word
-    // that names the slot.
-    let one = |users: &mut UserVm,
-               ss: u32,
-               of_uses: Option<Class>|
-     -> Result<HostSampler, String> {
+    // that names the slot. `of`: the module's sampler that it is for, or an
+    // element of its array.
+    type Of<'a> = Option<&'a translate::Sampler>;
+    let one = |users: &mut UserVm, ss: u32, of: Of| -> Result<HostSampler, String> {
         let from_memory = found.samplers.get(&ss).copied();
         let at = match from_memory {
             Some(_) => 0,
@@ -3965,7 +3970,7 @@ pub fn sampled(
                 None
             };
             let uses_border = sampler.wrap.contains(&texture::Wrap::ClampToBorder);
-            let class = match class.or(of_uses) {
+            let class = match class_of(ss, of) {
                 Some(c) => c,
                 None if !uses_border => vmlab_hv_agx::translate::Class::Float,
                 None => {
@@ -3977,7 +3982,7 @@ pub fn sampled(
     };
     for s in &i.samplers {
         let ss = s.slot;
-        let sampler = one(users, ss, s.class)
+        let sampler = one(users, ss, Some(s))
             .and_then(|h| sampling::of_views(h, s))
             .map_err(|e| format!("{what}, sampler {ss}: {e}"))?;
         samplers.push(SamplerUse {
@@ -3992,12 +3997,9 @@ pub fn sampled(
         // word names takes the first one that is (GR8).
         let mut out = Vec::with_capacity(i.heap_samplers as usize);
         for ss in 0..i.heap_samplers {
-            // A sample whose sampler is in a register has no class here.
-            let of_slot = i.samplers.iter().find(|s| s.slot == ss);
-            let of_uses = of_slot.and_then(|s| s.class);
             out.push(match slot_va(&words.samplers, ss, stride) {
                 Some(_) => Some(
-                    one(users, ss, of_uses)
+                    one(users, ss, None)
                         .and_then(|h| sampling::check_views(&h, !i.heap_other_views).map(|()| h))
                         .map_err(|e| format!("{what}, sampler {ss}: {e}"))?,
                 ),
