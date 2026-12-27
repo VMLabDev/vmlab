@@ -12403,6 +12403,47 @@ fn a_draw_that_discards_by_its_vertex_state_runs_the_stores_of_its_vertex_shader
     }
 }
 
+/// G2062 (card #3484), mark TR: a pass with no background program whose draws
+/// rasterize nothing leaves each tile empty, so its end-of-tile program does
+/// not run: the descriptor of the target, here bytes of nothing, is not read,
+/// the target's memory stays, and the vertex shaders store. With a background
+/// program or with a draw that rasterizes, the descriptor is refused.
+#[test]
+fn a_pass_of_empty_tiles_does_not_read_its_target() {
+    const RED: [f32; 4] = [1.0, 0.0, 0.0, 1.0];
+    let triangle = [[-0.8, -0.8], [0.6, -0.8], [-0.1, 0.8]];
+    for (discard, background, refused) in [
+        ([true, true], false, false),
+        ([true, true], true, true),
+        ([true, false], false, true),
+    ] {
+        let scene = capture_scene_of(&triangle, RED, RED, discard, false, None, true);
+        write(&scene, PBE0, &[0xa0; target::PBE_SIZE as usize]);
+        if !background {
+            let params = fuzzing::RUN_FRAGMENT + layout::fragment::JOB_PARAMS1;
+            scene.kwrite32(params + layout::fragment::BG_USC, 0);
+        }
+        let before = read(&scene, LINEAR, 4096);
+        let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+        if open(&mut renderer).is_none() {
+            return;
+        }
+        let notes = run_job_to(&scene, &mut renderer, !refused);
+        if refused {
+            let named = notes.iter().any(|n| n.contains("dimension 0"));
+            assert!(named, "{discard:?}, {background}: {notes:?}");
+            continue;
+        }
+        assert!(notes.is_empty(), "{notes:?}");
+        let captured: Vec<f32> = read(&scene, CAPTURED, 24)
+            .chunks(4)
+            .map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+            .collect();
+        assert_eq!(captured, triangle.concat());
+        assert_eq!(read(&scene, LINEAR, 4096), before);
+    }
+}
+
 /// GZ33m (T8 of GZ33h): the transform feedback of a geometry shader that
 /// writes strips. Mesa's Vulkan driver draws the rasterization shader of
 /// such a shader as an indexed strip with the all-ones restart between

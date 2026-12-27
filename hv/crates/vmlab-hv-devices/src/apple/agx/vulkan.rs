@@ -1191,8 +1191,22 @@ impl VulkanRenderer {
                 fragment.width, fragment.height
             ));
         }
-        let mut targets = targets(job, users)?;
         let program = self.program;
+        // G2062 (card #3484), mark TR: a pass with no background program whose
+        // draws rasterize nothing leaves each tile empty. The hardware runs
+        // the end-of-tile program of an empty tile only when the command asks
+        // for it, which a pass with a clear does
+        // (`DRM_ASAHI_RENDER_PROCESS_EMPTY_TILES`). 27.3.1 leaves what memory
+        // held before in the target's descriptor of such a pass, so it is not
+        // read, and the pass runs its vertex shaders alone.
+        let empty = program == Program::Guest
+            && fragment.bg_usc == 0
+            && stream.is_some_and(|s| draw::rasterizes_nothing(users, job.vm_slot, s));
+        let mut targets = if empty {
+            Vec::new()
+        } else {
+            targets(job, users)?
+        };
         // R1 of GZ25b: a job that stores no render target (attachments of
         // `storeOp` DONT_CARE, or none) still runs the draws of its stream,
         // whose depth tests and occlusion queries count; with no stream it
@@ -1215,6 +1229,10 @@ impl VulkanRenderer {
         // GZ26b: where each target is in the tile, and whether it is sRGB,
         // are the end-of-tile program's stores (F4, F5 of GZ26).
         let tile = match program {
+            Program::Guest if empty => Tilebuffer {
+                samples,
+                ..Tilebuffer::default()
+            },
             Program::Guest => {
                 let mut tile = background::tilebuffer(users, job.vm_slot, &fragment, &mut targets)?;
                 tile.samples = samples;
@@ -1245,6 +1263,7 @@ impl VulkanRenderer {
         // GZ6: the guest's programs, translated, before the device opens:
         // a program the translation refuses fails the job by name (GD8).
         let bg = match program {
+            Program::Guest if empty => None,
             Program::Guest => {
                 background::end_of_tile(
                     users,

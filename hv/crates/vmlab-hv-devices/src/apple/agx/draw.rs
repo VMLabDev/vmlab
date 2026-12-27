@@ -1412,6 +1412,22 @@ fn clip(min: u32, max: u32, size: u32) -> (u32, u32) {
     (min, max.saturating_sub(min))
 }
 
+/// Whether the draw rasterizes nothing: the `Cull` word's `Rasterizer
+/// discard` (GZ33h) or the bits of its vertex state word (G2055).
+fn discards(d: &vdm::Draw) -> bool {
+    let cull = d.ppp.part(Part::Cull);
+    d.vertex.discard || cull.is_some_and(|c| c.flag("Rasterizer discard"))
+}
+
+/// Whether no draw of the stream at `stream` rasterizes (G2062): a stream that
+/// cannot be read is the plan's to refuse.
+pub fn rasterizes_nothing(users: &mut UserVm, slot: u32, stream: u64) -> bool {
+    let mut read = |va: u64, buf: &mut [u8]| -> Result<(), String> {
+        users.read(slot, va, buf).map_err(|f| f.to_string())
+    };
+    vdm::walk(&mut read, stream).is_ok_and(|draws| draws.iter().all(discards))
+}
+
 /// The draws of the stream at `stream`, for a fragment job that stores
 /// `targets` over `extent`, after the background program `bg`.
 #[allow(clippy::too_many_arguments)]
@@ -1941,7 +1957,7 @@ fn one(
     // G2055 (card #3484), mark TR: the draws of 27.3.1 that rasterize nothing
     // say so in the vertex state word alone. They name no viewport and no
     // fragment shader.
-    let discard = cull.flag("Rasterizer discard") || d.vertex.discard;
+    let discard = discards(d);
     let cull = Cull {
         front: cull.flag("Cull front"),
         back: cull.flag("Cull back"),
