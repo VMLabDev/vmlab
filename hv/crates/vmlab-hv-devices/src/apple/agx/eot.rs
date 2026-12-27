@@ -116,6 +116,7 @@ pub fn run(
         exec: Vec::new(),
         unknown_flow: None,
         stored: HashMap::new(),
+        stack: HashMap::new(),
         last_load: None,
         loads_known: 0,
         textures_known: 0,
@@ -186,8 +187,8 @@ pub struct Dispatch {
 ///   is unrolled). A `jmp_any` where the run cannot tell whether a thread
 ///   is active is refused by name, as is every write the run refuses
 ///   ([`refused`]) but the tile's, the sample mask's and the depth's, which
-///   no instruction of the program reads back, and the stack's, which a
-///   `stack_load` gives back as a value the run does not know;
+///   no instruction of the program reads back, and the stack's, which the
+///   run follows (G2066);
 /// - the `stop` that ends it.
 ///
 /// With [`Loads::Values`], a `load` whose values the run knew on that pass
@@ -218,6 +219,7 @@ pub fn dispatch(
         exec: Vec::new(),
         unknown_flow: None,
         stored: HashMap::new(),
+        stack: HashMap::new(),
         last_load: None,
         loads_known: 0,
         textures_known: 0,
@@ -302,6 +304,9 @@ struct Machine<'r, 'a> {
     /// where, and where the register's value came from (none where not
     /// every thread ran the store), for a refusal.
     stored: HashMap<u16, (usize, Option<Origin>)>,
+    /// G2066 (card #3484): the halves of the stack that the run of a dispatch
+    /// knows, by the half of the offset. One that is not here is not known.
+    stack: HashMap<i64, u16>,
     /// What the `load` the run of a dispatch just ran loaded, where the
     /// run knew all of it.
     last_load: Option<Vec<(u16, u16)>>,
@@ -616,9 +621,9 @@ impl Machine<'_, '_> {
             .collect();
         match ins.op {
             Op::StTile | Op::ZsEmit | Op::SampleMask => {}
-            // The thread's own stack: a `stack_load` is a value the run
-            // does not know, so what a store held is never needed.
-            Op::StackAdjust | Op::StackStore => {}
+            Op::StackAdjust => {}
+            Op::StackStore => self.stack_store(ins, all)?,
+            Op::StackLoad if self.stack_load(ins)? => {}
             Op::Imgwblk => self.out.reached += 1,
             _ => {
                 if let Err(why) = self.instr(ins, preamble) {
@@ -667,6 +672,55 @@ impl Machine<'_, '_> {
         }
         self.sync_exec();
         Ok(())
+    }
+
+    /// The first half of the stack that `ins`
+    /// reaches through its registers `value`, and `None` for a form that the
+    /// run does not follow: an offset in a register, an element of a byte or
+    /// one that converts, registers of another size than the element's.
+    fn stack_halves(ins: &Instr, value: &Operand, index: &Operand) -> Option<i64> {
+        let format = isa::enum_name(isa::FORMAT, ins.modifier("format").unwrap_or(0));
+        let mask = ins.modifier("mask").unwrap_or(0);
+        let plain = matches!((format, value.size), (Some("i16"), 16) | (Some("i32"), 32))
+            && value.kind == Kind::Reg
+            && index.kind == Kind::Imm
+            && ins.modifier("shift").unwrap_or(0) == 0
+            && mask & (mask + 1) == 0
+            && mask.count_ones() == u32::from(value.count);
+        plain.then(|| index.value.div_euclid(2))
+    }
+
+    /// G2066: a `stack_store` in a run of a dispatch. A store that not every
+    /// thread runs leaves its halves not known, and one of a form that the
+    /// run does not follow leaves the whole stack so.
+    fn stack_store(&mut self, ins: &Instr, all: bool) -> Step<()> {
+        let (value, index) = (&ins.srcs[0], &ins.srcs[1]);
+        let Some(at) = Self::stack_halves(ins, value, index) else {
+            self.stack.clear();
+            return Ok(());
+        };
+        for (n, h) in value.halves().enumerate() {
+            let place = at + n as i64;
+            match self.reg(h).filter(|_| all) {
+                Some(v) => self.stack.insert(place, v),
+                None => self.stack.remove(&place),
+            };
+        }
+        Ok(())
+    }
+
+    /// G2066: a `stack_load` in a run of a dispatch, of halves that the run
+    /// knows or not. `false` for a form it does not follow.
+    fn stack_load(&mut self, ins: &Instr) -> Step<bool> {
+        let (dest, index) = (&ins.dests[0], &ins.srcs[0]);
+        let Some(at) = Self::stack_halves(ins, dest, index) else {
+            return Ok(false);
+        };
+        for (n, h) in dest.halves().enumerate() {
+            let v = self.stack.get(&(at + n as i64)).copied();
+            self.set(h, v)?;
+        }
+        Ok(true)
     }
 
     /// Whether the thread is active: `r0l` is 0.
@@ -1476,8 +1530,8 @@ fn exec_after(ins: &Instr, v: u32, c: &mut dyn FnMut() -> Step<Option<bool>>) ->
 /// run m1: the generic background program's preamble stores uniforms).
 /// So are the writes of the thread's own stack (G2058, card #3484, mark
 /// TR: long fragment shaders of 27.3.1 keep values there): the program
-/// given back has them all, and the run takes what a `stack_load` reads
-/// for a value it does not know.
+/// given back has them all, and the run follows the stack where it can
+/// (G2066).
 fn refused_dispatch(ins: &Instr, preamble: bool) -> Step<()> {
     match ins.op {
         Op::StTile | Op::ZsEmit | Op::SampleMask | Op::Imgwblk => Ok(()),

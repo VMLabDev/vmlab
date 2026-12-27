@@ -162,21 +162,21 @@ fn a_mask_hides_the_half_that_nothing_wrote() {
 }
 
 /// G2058 (card #3484, a made-up program): a long fragment shader of 27.3.1
-/// writes its stack. The run passes the writes and the program given back
-/// keeps them, so it translates. A value read from the stack is one the run
-/// does not know: a dispatch on it goes both ways, and one on the register
-/// that was stored knows its case.
+/// writes its stack. The program given back keeps the writes, so it
+/// translates. G2066: such a shader also reads the value of its dispatch from
+/// the stack. The run knows it where it knew what was stored there. At another
+/// place, which nothing wrote, it does not, and the dispatch goes both ways.
 #[test]
 fn a_dispatch_passes_the_writes_of_the_stack() {
-    // The fields of `vmlab_hv_agx`'s stack_tests: the offset 4 bytes, the
+    // The fields of `vmlab_hv_agx`'s stack_tests: the offset in bytes, the
     // component x as i32, the 32-bit register at half `reg`.
-    let access = |op: u64, reg: u64| {
-        let raw = op | 2 << 8 | reg << 10 | 4 << 20 | 0b101 << 24;
+    let access = |op: u64, reg: u64, at: u64| {
+        let raw = op | 2 << 8 | reg << 10 | at << 20 | 0b101 << 24;
         (raw | 0b11 << 46 | 1 << 49 | 1 << 52).to_le_bytes()
     };
     // stack_adjust 16 (in 32-bit words).
     let adjust = 0xb5u64 | 1 << 16 | 0b101 << 24 | 1 << 32 | 1 << 37 | 1 << 47;
-    let run = |with: u64| {
+    let run = |with: u64, from: u64| {
         let mut code = adjust.to_le_bytes().to_vec();
         // ldimm32 r7, 250: half 14, 32 bits. It goes over the stack to r8.
         code.extend(encode(
@@ -188,8 +188,8 @@ fn a_dispatch_passes_the_writes_of_the_stack() {
                 ("16:47", 250),
             ],
         ));
-        code.extend(access(0xb5, 14));
-        code.extend(access(0x35, 16));
+        code.extend(access(0xb5, 14, 4));
+        code.extend(access(0x35, 16, from));
         cases(&mut code, reg32(with), 300, 1);
         code.extend([0x88, 0x00]);
         let program = Program {
@@ -207,8 +207,9 @@ fn a_dispatch_passes_the_writes_of_the_stack() {
         let stores = case.main.iter().filter(|i| i.op == Op::StTile).count();
         (stores, run.unknown.is_some())
     };
-    assert_eq!(run(14), (1, false));
-    assert_eq!(run(16), (300, true));
+    assert_eq!(run(14, 4), (1, false));
+    assert_eq!(run(16, 4), (1, false));
+    assert_eq!(run(16, 8), (300, true));
 }
 
 fn decoded() -> Program {
