@@ -5207,6 +5207,28 @@ The logs and the scripts are on helios under `/home/vmlab/src/stc/b1625/`.
   was compiled". The test is
   `a_cpu_that_translated_nothing_leaves_a_shared_block_through_a_fault`.
 
+## The instruction sets of a block that is lifted again (card #3577)
+
+- **The fault (stop G2330 of macos-m1).** The fix of G1791 was not whole. A
+  machine makes each of its CPUs as the smallest one, and gives it its model
+  when it starts (`Cpu::start`). The CPU learned its instruction sets when it
+  was made, and again at its first translation. Between its start and that
+  translation it still lifted for the smallest CPU, so a block of the shared
+  store that it left through a fault in that time ended the process.
+- **The fix.** A lift reads nothing of the CPU any more. The instruction sets
+  of a block are in its record (`record::Source::features`), beside its
+  context and its flags.
+- **The message names what differs**, as names of fields and counts
+  (`Compiled::differs`). The check still stops the CPU.
+- **A guest that writes over the code between the two lifts** is no
+  difference: the second lift reads the words of the record, not the memory.
+- **The tests**, in `vmlab-hv-vmm`, `vcpu::emulated_tests`:
+  `a_cpu_that_translated_nothing_leaves_a_shared_block_through_a_fault`, now
+  also with CPUs that start as in a machine, and
+  `cpus_that_start_leave_shared_code_that_changes_through_a_fault`, 7 CPUs that
+  start 2,000 times each while another one writes over the code. Both gave the
+  message before the fix, the second one in its first round.
+
 ## A store-only `DSB` before a load (card #3410)
 
 - **The fault.** `DSB ST` and its forms `OSHST`, `NSHST` and `ISHST` had no
