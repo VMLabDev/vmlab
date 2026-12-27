@@ -477,20 +477,26 @@ impl Tx<'_> {
     /// sets nothing.
     pub(super) fn uncalled(&mut self, refused: bool) {
         self.stop_thread();
-        if !refused {
-            return;
+        if refused {
+            self.in_grid(|tx| tx.set_status(PUSH_STATUS, UNCALLED));
         }
+    }
+
+    /// The code of `then` for the threads of the grid alone: a kernel with a
+    /// barrier also runs the invocations of a group that are past the global
+    /// size ([`Tx::kernel_guard`]).
+    pub(super) fn in_grid(&mut self, then: impl FnOnce(&mut Self)) {
         let Some(var) = self.ks.active else {
-            return self.set_status(PUSH_STATUS, UNCALLED);
+            return then(self);
         };
         let inside = self.m.emit(op::LOAD, &Type::Bool, &[var]);
-        let then = self.m.id();
+        let block = self.m.id();
         let merge = self.m.id();
         self.m.emit_void(op::SELECTION_MERGE, &[merge, 0]);
         self.m
-            .emit_void(op::BRANCH_CONDITIONAL, &[inside, then, merge]);
-        self.m.label(then);
-        self.set_status(PUSH_STATUS, UNCALLED);
+            .emit_void(op::BRANCH_CONDITIONAL, &[inside, block, merge]);
+        self.m.label(block);
+        then(self);
         self.m.emit_void(op::BRANCH, &[merge]);
         self.m.label(merge);
     }

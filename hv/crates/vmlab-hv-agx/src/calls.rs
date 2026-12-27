@@ -127,21 +127,7 @@ pub fn place(
     if !has_calls(&main) {
         return Ok(main);
     }
-    let mut p = Placer {
-        functions,
-        chosen,
-        out: Vec::new(),
-        at: 0,
-        inside: Vec::new(),
-        top: 0,
-        most: 0,
-        reach: 0,
-        adjust: None,
-        conditions: 0,
-        links: Vec::new(),
-        regs: HashMap::new(),
-        stack: HashMap::new(),
-    };
+    let mut p = Placer::new(functions, chosen);
     p.body(&main, base, None)?;
     // The stack is as long as its top was high, or an access above it.
     if let Some(n) = p.adjust {
@@ -160,6 +146,9 @@ struct Placer<'a> {
     out: Vec<Instr>,
     /// The offset of the next instruction.
     at: usize,
+    /// The bytes of the instructions of the guest that were gone through, once
+    /// for each call: also of those that leave nothing in the program.
+    walked: usize,
     /// The functions around the one that is placed, and itself.
     inside: Vec<u32>,
     /// The top of the stack and the highest it was, in words.
@@ -179,18 +168,31 @@ struct Placer<'a> {
     stack: HashMap<i64, Link>,
 }
 
-impl Placer<'_> {
+impl<'a> Placer<'a> {
+    fn new(functions: &'a Functions, chosen: &'a [u32]) -> Placer<'a> {
+        Placer {
+            functions,
+            chosen,
+            out: Vec::new(),
+            at: 0,
+            walked: 0,
+            inside: Vec::new(),
+            top: 0,
+            most: 0,
+            reach: 0,
+            adjust: None,
+            conditions: 0,
+            links: Vec::new(),
+            regs: HashMap::new(),
+            stack: HashMap::new(),
+        }
+    }
+
     fn push(&mut self, mut ins: Instr, from: &Instr, base: u32) -> Result<(), CallError> {
         ins.offset = self.at;
         self.at += ins.len();
         if self.at > MAX_PLACED_BYTES {
-            return Err(refuse(
-                from,
-                base,
-                format!(
-                    "more than {MAX_PLACED_BYTES:#x} bytes of code with the functions in the place of their calls"
-                ),
-            ));
+            return Err(too_long(from, base));
         }
         self.out.push(ins);
         Ok(())
@@ -200,11 +202,21 @@ impl Placer<'_> {
     /// the call `link`.
     fn body(&mut self, code: &[Instr], base: u32, link: Option<usize>) -> Result<(), CallError> {
         let (around, top) = (self.conditions, self.top);
-        let loops: Vec<(i64, i64)> = code
+        self.walked += code.iter().map(Instr::len).sum::<usize>();
+        if self.walked > MAX_PLACED_BYTES
+            && let Some(first) = code.first()
+        {
+            return Err(too_long(first, base));
+        }
+        // Where the loops start and end, each in order: a guest can have
+        // thousands of them.
+        let (mut starts, mut ends): (Vec<i64>, Vec<i64>) = code
             .iter()
-            .filter(|i| i.op == Op::JmpAny)
+            .filter(|i| i.op == Op::JmpAny && jump(i) <= i.offset as i64)
             .map(|i| (jump(i), i.offset as i64))
-            .collect();
+            .unzip();
+        starts.sort_unstable();
+        ends.sort_unstable();
         // Where each instruction went, and the jumps to set by it.
         let mut placed = HashMap::new();
         let mut jumps = Vec::new();
@@ -213,8 +225,9 @@ impl Placer<'_> {
             let here = ins.offset as i64;
             placed.insert(here, self.at);
             open = selections(open, ins);
-            let looped = loops.iter().filter(|(a, b)| (*a..=*b).contains(&here));
-            let inner = open + looped.count() as u32;
+            let looped =
+                starts.partition_point(|s| *s <= here) - ends.partition_point(|e| *e < here);
+            let inner = open + looped as u32;
             self.conditions = around + inner;
             match ins.op {
                 Op::Call => {
@@ -491,6 +504,17 @@ impl Placer<'_> {
 /// The place that the jump `ins` names, in the code that holds it.
 fn jump(ins: &Instr) -> i64 {
     ins.offset as i64 + i64::from(ins.immediate("offset").unwrap_or(0) as u32 as i32)
+}
+
+/// The refusal of a program past [`MAX_PLACED_BYTES`].
+fn too_long(ins: &Instr, base: u32) -> CallError {
+    refuse(
+        ins,
+        base,
+        format!(
+            "more than {MAX_PLACED_BYTES:#x} bytes of code with the functions in the place of their calls"
+        ),
+    )
 }
 
 /// The place that the `jmp_incomplete` `ins` names: a signed byte on.

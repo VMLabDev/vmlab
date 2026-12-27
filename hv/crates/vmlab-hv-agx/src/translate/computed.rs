@@ -565,7 +565,8 @@ impl Tx<'_> {
     }
 
     /// Card #3483: a mark of a call through a register ([`crate::calls`]).
-    /// The probe puts the address that the thread calls. In the real form,
+    /// The probe puts the address that the thread calls, and none for an
+    /// invocation past the global size, whose registers are no thread's. In the real form,
     /// and in the probe, a thread that calls no function of the program ends:
     /// the real form then has the job refused.
     pub(super) fn call_mark(&mut self, ins: &Instr, mark: u32) -> Result<(), String> {
@@ -577,7 +578,7 @@ impl Tx<'_> {
             let bits = CALL_KEY | if missed { CALL_MISSED } else { 0 };
             let bits = self.m.constant_u64(bits);
             let key = self.m.emit(op::BITWISE_OR, &w, &[to, bits]);
-            self.probe_key(key);
+            self.in_grid(|tx| tx.probe_key(key));
         }
         if missed {
             self.uncalled(self.bindings.computed != Computed::Probe);

@@ -214,9 +214,14 @@ fn run(main: Vec<Instr>) -> Vec<u32> {
     out
 }
 
-/// What 16 threads in groups of 8 leave that run `main`: the first words of
-/// `OUT`, the status word, and the sorted keys of the probe's set.
+/// What 16 threads leave that run `main` ([`launch_of`]).
 fn launch(main: Vec<Instr>, computed: Computed) -> (Vec<u32>, u32, Vec<u64>) {
+    launch_of(THREADS, main, computed)
+}
+
+/// What `threads` threads in groups of 8 leave that run `main`: the first
+/// words of `OUT`, the status word, and the sorted keys of the probe's set.
+fn launch_of(threads: u32, main: Vec<Instr>, computed: Computed) -> (Vec<u32>, u32, Vec<u64>) {
     let program = Program {
         preamble: None,
         main,
@@ -234,7 +239,7 @@ fn launch(main: Vec<Instr>, computed: Computed) -> (Vec<u32>, u32, Vec<u64>) {
         .0
         .extend((0..PROBE_BYTES / 4).map(|i| (PROBE + 4 * i, 0)));
     let mut push = vec![TABLE as u32, 0, ZERO as u32, 0];
-    for g in [THREADS, 1, 1] {
+    for g in [threads, 1, 1] {
         push.extend([g, 0]);
     }
     push.extend([u32::MAX, u32::MAX]);
@@ -243,7 +248,7 @@ fn launch(main: Vec<Instr>, computed: Computed) -> (Vec<u32>, u32, Vec<u64>) {
     push[PUSH_STATUS as usize / 4] = STATUS as u32;
     push[PUSH_KERNEL_PROBE as usize / 4] = PROBE as u32;
     let grid = Grid {
-        groups: [THREADS / local[0], 1, 1],
+        groups: [threads.div_ceil(local[0]), 1, 1],
         local,
         limit: None,
     };
@@ -506,6 +511,29 @@ fn calls_past_the_limits_are_refused_by_name() {
     let e = assemble(parts).place().unwrap_err().to_string();
     assert!(e.contains("bytes of code with the functions"), "{e}");
 
+    // A function that leaves nothing in the program, 40000 times.
+    let main = [
+        vec![start(16)],
+        vec![Call("g"), Call("g"), Call("g"), Call("g")],
+        vec![end()],
+    ];
+    let calls = std::iter::once(Code(mov(12, 1))).chain((0..10_000).map(|_| Call("f")));
+    let text = assemble(vec![
+        ("f", vec![Code([adjust(0).repeat(8000), ret(1)].concat())]),
+        ("g", calls.chain([Code(ret(12))]).collect()),
+        ("main", main.into_iter().flatten().collect()),
+    ]);
+    let functions = text.functions();
+    let mut p = Placer::new(&functions, &[]);
+    let e = p.body(&text.main(), text.labels["main"], None);
+    assert!(
+        e.unwrap_err()
+            .to_string()
+            .contains("bytes of code with the functions")
+    );
+    // It is refused as soon as the limit is reached, not at the end.
+    assert!(p.walked < 2 * MAX_PLACED_BYTES, "{:#x}", p.walked);
+
     let deep = refusal(vec![Code(
         [adjust(0x4000), adjust(-0x4000), ret(1)].concat(),
     )]);
@@ -623,6 +651,26 @@ fn the_probe_names_the_functions_that_the_threads_call() {
     assert_eq!(keys, [key("double"), key("more"), missed("double")]);
     let (.., keys) = probe(&["double", "more"]);
     assert_eq!(keys, [key("double"), key("more")]);
+}
+
+/// The rest of the last group is no thread, and its registers name nothing:
+/// also with a barrier, where the kernel runs it too.
+#[test]
+fn the_probe_names_what_the_threads_of_the_grid_call_and_no_more() {
+    let barrier = vec![0x68, 0];
+    assert_eq!(decode_one(&barrier, 0).unwrap().op, Op::Barrier);
+    for (threads, wait) in [(12, vec![]), (12, barrier.clone()), (5, barrier)] {
+        // Each thread calls its own number.
+        let code = [mov(12, 10), wait, call_register(12)].concat();
+        let main = assemble(vec![("main", vec![start(16), Code(code), end()])]);
+        let main = main.choose(&[]).unwrap();
+        let (.., keys) = launch_of(threads, main.clone(), Computed::Probe);
+        let of = |bits: u64| (0..u64::from(threads)).map(move |i| bits | i);
+        let want: Vec<u64> = of(CALL_KEY).chain(of(CALL_KEY | CALL_MISSED)).collect();
+        assert_eq!(keys, want, "{threads} threads");
+        let (_, status, _) = launch_of(threads, main, Computed::Refused);
+        assert_eq!(status, UNCALLED);
+    }
 }
 
 /// What a call through a register may not do: end elsewhere than right
