@@ -880,6 +880,40 @@ fn a_null_descriptor_reads_zero_in_any_dimension_and_as_a_multisampled_texture()
     assert_eq!(shaped(&other, &declared), None);
 }
 
+/// G2068 (card #3484), mark TR: the null texture of 27.3.1, image mode 2 at an
+/// address of the guest, has a 2D descriptor also where the kernel samples a 3D
+/// image. It reads 0 in the shape that the program declares. The same
+/// descriptor without the mode is an ordinary 2D texture and stays refused.
+#[test]
+fn a_null_texture_of_mode_2_reads_zero_in_the_dimension_the_program_samples() {
+    use super::draw::null_shaped;
+    let mut null = null_texture();
+    null.dimension = Dimension::D2;
+    null.address = 0x15_0001_0000;
+    let mut raw = [0u8; super::texture::TEXTURE_SIZE];
+    raw.copy_from_slice(&super::texture::encode_texture(&null));
+    let plain = raw;
+    super::cmdbuf::set_bits(&mut raw, 104, 2, 2);
+    for (dim, arrayed, view) in [
+        (1, false, vk::ImageViewType::TYPE_2D),
+        (1, true, vk::ImageViewType::TYPE_2D_ARRAY),
+        (2, false, vk::ImageViewType::TYPE_3D),
+    ] {
+        let declared = image(dim, arrayed, Class::Float);
+        let (_, t) = null_shaped(raw, &declared).unwrap();
+        let tree = t.miptree().unwrap();
+        let h = host_image(&t, &tree, &declared).unwrap();
+        assert_eq!(h.view_type, view);
+        assert_eq!(h.components, [vk::ComponentSwizzle::ZERO; 4]);
+        assert_eq!(t.address, null.address);
+        assert!(tree.size <= super::miptree::PAGE);
+    }
+    let three = image(2, false, Class::Float);
+    let (_, t) = null_shaped(plain, &three).unwrap();
+    let e = host_image(&t, &t.miptree().unwrap(), &three).unwrap_err();
+    assert!(e.contains("dimension D2 sampled"), "{e}");
+}
+
 /// GZ33i (C10 of GZ33d): on the software Vulkan a sampled texture of one
 /// or two 8-bit unorm channels, the planes of an 8-bit Y'CbCr image, is a
 /// host image of 16-bit unorm channels of the same values: each byte `v`

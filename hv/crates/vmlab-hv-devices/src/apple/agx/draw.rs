@@ -3814,13 +3814,20 @@ pub struct Sampled {
 /// A texture descriptor decoded, or a null descriptor in the shape `image`
 /// declares (GZ31v, S8, [`sampling::null_texture`]) with its descriptor
 /// written again in that shape, so the texture cache, which keys a
-/// conversion by the descriptor, keeps one host image a shape.
-fn null_shaped(
+/// conversion by the descriptor, keeps one host image a shape. G2068 (card
+/// #3484), mark TR: the null texture of 27.3.1 ([`texture::is_null`]) is 2D
+/// whatever the program samples, a 3D image too, and is shaped so as well.
+pub(super) fn null_shaped(
     descriptor: [u8; TEXTURE_SIZE],
     image: &translate::Image,
 ) -> Result<([u8; TEXTURE_SIZE], texture::Texture), String> {
     let t = texture::decode_texture(&descriptor)?;
-    Ok(match sampling::null_texture(&t, image) {
+    let null = if texture::is_null(&descriptor) {
+        sampling::null_as(&t, image)
+    } else {
+        sampling::null_texture(&t, image)
+    };
+    Ok(match null {
         Some(null) => {
             let mut packed = [0u8; TEXTURE_SIZE];
             packed.copy_from_slice(&texture::encode_texture(&null));

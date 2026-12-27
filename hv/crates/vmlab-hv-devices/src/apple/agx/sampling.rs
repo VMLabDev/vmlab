@@ -825,6 +825,12 @@ pub fn null_texture(t: &Texture, image: &Image) -> Option<Texture> {
     if !is_null(t) {
         return None;
     }
+    null_as(t, image)
+}
+
+/// The null texture `t` in the shape `image` declares, `None` for one that no
+/// null texture has.
+pub fn null_as(t: &Texture, image: &Image) -> Option<Texture> {
     let (dimension, layers) = match (image.dim, image.arrayed) {
         (DIM_2D, false) => (Dimension::D2, 1),
         (DIM_2D, true) => (Dimension::D2Array, 1),
