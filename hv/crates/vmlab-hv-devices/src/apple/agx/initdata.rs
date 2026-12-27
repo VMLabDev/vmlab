@@ -43,9 +43,9 @@ pub struct Table {
     /// The version words that the init data must have. `None` where the model
     /// does not know them: it takes any and says so.
     pub ver_info: Option<[u16; 4]>,
-    /// The firmware status in the init data, where the interface has one: the
-    /// firmware control channel's ring, then the halt words.
-    pub fw_status: Option<u64>,
+    /// The firmware status in the init data. At 13.5 it begins with the ring of
+    /// the firmware control channel.
+    pub fw_status: u64,
     pub halt_words: HaltWords,
     /// In the runtime pointers: the channels to the firmware, each
     /// `tx_size` bytes, the twelve pipes and then the device control. The
@@ -86,8 +86,8 @@ pub struct Table {
     pub sleep_request: Option<u64>,
 }
 
-/// The words by which the firmware tells the driver that it halted, from the
-/// firmware status or, where the interface has none, from the globals.
+/// The words of the firmware status by which the firmware tells the driver that
+/// it halted.
 #[derive(Debug, PartialEq, Eq)]
 pub struct HaltWords {
     /// The count of the halts, 64 bits.
@@ -129,7 +129,7 @@ pub struct DestroyContext {
 const G13_13_5: Table = Table {
     magic: super::uat::MAGIC,
     ver_info: Some(VER_INFO),
-    fw_status: Some(init::FW_STATUS),
+    fw_status: init::FW_STATUS,
     halt_words: HaltWords {
         count: fw_status::HALT_COUNT,
         requested: fw_status::HALTED,
@@ -179,7 +179,8 @@ const G13_27_3: Table = Table {
     // G1971, TR: the page table monitor of this release takes no other.
     magic: 0x4b1d_0000_0000_0003,
     ver_info: None,
-    fw_status: None,
+    // Card #3581, TR: the model counts a halt there and the driver goes on.
+    fw_status: 0xb0,
     halt_words: HaltWords {
         count: 0x4bf0,
         requested: 0x4c10,
@@ -208,7 +209,8 @@ const G13_27_3: Table = Table {
         flush: None,
     },
     recover_channel: RecoverChannel {
-        kind: 0x0a,
+        // Card #3581, TR: the driver's answer to the error event.
+        kind: 0x09,
         pipe: 0x04,
         queue: 0x08,
         value: 0x10,
@@ -400,7 +402,6 @@ pub struct InitData {
     pub version: Version,
     pub runtime_pointers: u64,
     pub globals: u64,
-    /// 0 where the interface has none.
     pub fw_status: u64,
     /// The pipes to the firmware, by set: vertex, fragment, compute.
     pub pipes: Vec<[Ring; runtime::PIPES_PER_SET]>,
@@ -518,10 +519,7 @@ pub fn read(vm: &KernelVm, address: u64, version: Version) -> Result<InitData, R
     };
     let runtime_pointers = pointer("the runtime pointers", address + init::RUNTIME_POINTERS)?;
     let globals = pointer("the globals", address + init::GLOBALS)?;
-    let fw_status = match table.fw_status {
-        Some(at) => pointer("the firmware status", address + at)?,
-        None => 0,
-    };
+    let fw_status = pointer("the firmware status", address + table.fw_status)?;
     let rp = runtime_pointers;
     let mut pipes = Vec::with_capacity(runtime::PIPE_SETS);
     for set in 0..runtime::PIPE_SETS {
@@ -557,7 +555,7 @@ pub fn read(vm: &KernelVm, address: u64, version: Version) -> Result<InitData, R
         fw_log: ring(vm, "the firmware log", rp + table.fw_log, FW_LOG_COUNT)?,
         ktrace: ring(vm, "the trace channel", rp + table.ktrace, KTRACE_COUNT)?,
         stats: ring(vm, "the statistics channel", rp + table.stats, STATS_COUNT)?,
-        fwctl: match table.fw_status {
+        fwctl: match table.fwctl_doorbell {
             Some(_) => ring(
                 vm,
                 "the firmware control channel",

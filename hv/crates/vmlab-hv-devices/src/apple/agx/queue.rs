@@ -2040,7 +2040,7 @@ impl Engine<'_> {
         if !state.requested_halt || state.halt.is_some() {
             return;
         }
-        let word = self.halt_base() + self.table.halt_words.requested;
+        let word = self.fw_status + self.table.halt_words.requested;
         if let Err(f) = self.vm.write_u32(word, 0) {
             self.note(format!("the firmware status does not map: {f}"));
         }
@@ -2080,18 +2080,9 @@ impl Engine<'_> {
         true
     }
 
-    /// Where the halt words are: in the firmware status, or in the globals of
-    /// an interface that has none.
-    fn halt_base(&self) -> u64 {
-        match self.table.fw_status {
-            Some(_) => self.fw_status,
-            None => self.globals,
-        }
-    }
-
     /// The firmware counts a halt and sets its word at `halted`.
     fn tell_halt(&self, halted: u64) -> Result<(), Fault> {
-        let base = self.halt_base();
+        let base = self.fw_status;
         let count = base + self.table.halt_words.count;
         let before = self.vm.read_u64(count)?;
         self.vm.write_u64(count, before.wrapping_add(1))?;
@@ -2104,7 +2095,7 @@ impl Engine<'_> {
         let Some(JobHalt { halted, resume }) = self.table.halt_words.job else {
             return false;
         };
-        let base = self.halt_base();
+        let base = self.fw_status;
         match self.vm.read_u32(base + resume) {
             Ok(0) => return false,
             Ok(_) => {}

@@ -561,7 +561,7 @@ pub fn one(data: &[u8]) -> [u64; 3] {
         engine.run(&mut state);
         assert!(state.queues.len() <= queue::MAX_QUEUES);
     }
-    // The interface of 27.3.1 has neither this channel nor the status words.
+    // The interface of 27.3.1 has no such channel.
     if version.table().fwctl_doorbell.is_some() {
         engine.fwctl(&init.fwctl);
     }
@@ -569,11 +569,13 @@ pub fn one(data: &[u8]) -> [u64; 3] {
     let _ = engine.send_events(&init.event, &mut state);
     // The error conversation (card GZ4): the driver's answers, whatever
     // the queues came to.
-    if version.table().fw_status.is_some() {
+    if version.table().halt_words.job.is_some() {
         let resume = init.fw_status + initdata::fw_status::RESUME;
         let _ = engine.vm.write_u32(resume, 1);
     }
+    engine.halt_on_request(&mut state);
     engine.resume(&mut state);
+    engine.wake(&mut state);
     for errored in state.errored.clone() {
         engine.recover_channel(
             &mut state,

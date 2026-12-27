@@ -62,7 +62,7 @@ fn recover(asc: &mut Asc, scene: &Scene, pipe_type: u32, info: u64, value: u32) 
     let ring = fuzzing::ring_messages(fuzzing::DEVICE_CONTROL);
     let at = scene.kread32(fuzzing::ring_state(fuzzing::DEVICE_CONTROL) + 0x20);
     let at = ring + u64::from(at) * 0x40;
-    put_device_control_27(&scene.memory, [0x0a, pipe_type, info as u32]);
+    put_device_control_27(&scene.memory, [0x09, pipe_type, info as u32]);
     scene.kwrite64(at + 0x08, info);
     scene.kwrite32(at + 0x10, value);
     send(asc, EP_DOORBELL, 0x84 << MSG_SHIFT | DOORBELL_DEVCTRL);
@@ -71,8 +71,8 @@ fn recover(asc: &mut Asc, scene: &Scene, pipe_type: u32, info: u64, value: u32) 
 /// The count of the halts and the word of a halt on request.
 fn halts(scene: &Scene) -> (u64, u32) {
     (
-        scene.kread64(fuzzing::GLOBALS + 0x4bf0),
-        scene.kread32(fuzzing::GLOBALS + 0x4c10),
+        scene.kread64(fuzzing::FW_STATUS + 0x4bf0),
+        scene.kread32(fuzzing::FW_STATUS + 0x4c10),
     )
 }
 
