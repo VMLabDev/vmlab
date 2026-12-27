@@ -64,7 +64,10 @@ impl Tx<'_> {
     /// G622 (card #3097), mark TR: the raw `i16` halves of a kernel whose
     /// images are all of floats are half floats, as those of a render target
     /// are (G45). Metal's compiler stores and writes the block of our own
-    /// `kernel_block_*` so, and a real M1 has the floats in the image.
+    /// `kernel_block_*` so, and a real M1 has the floats in the image. G2065
+    /// (card #3484), mark TR: so are raw `i32` words 32-bit floats. A kernel of
+    /// 27.3.1 stores the 32-bit registers of a sample so, into an image of 16
+    /// bits a channel, unorm.
     fn block_class(&self, format: u32, size: u8) -> Class {
         let class = format_class(format);
         if class != Class::Uint {
@@ -81,10 +84,13 @@ impl Tx<'_> {
                 None => self.image_class(*slot).unwrap_or(class),
             })
             .peekable();
-        let halves = enum_name(crate::isa::FORMAT, format) == Some("i16") && size == 16;
+        let floats = matches!(
+            (enum_name(crate::isa::FORMAT, format), size),
+            (Some("i16"), 16) | (Some("i32"), 32)
+        );
         if images.peek().is_none() {
             class
-        } else if halves && images.clone().all(|c| c == Class::Float) {
+        } else if floats && images.clone().all(|c| c == Class::Float) {
             Class::Float
         } else if images.any(|c| c == Class::Sint) {
             Class::Sint

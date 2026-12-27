@@ -500,6 +500,27 @@ fn an_i16_block_of_a_kernel_with_only_float_images_holds_half_floats() {
     assert!(device.writes.values().all(|w| w[2] == half));
 }
 
+/// G2065 (card #3484), mark TR: the same with raw `i32` of 32-bit registers.
+/// The blit's `st_tile` (`u8norm`, bits 24 to 27) and its `imgwblk` (bits 8 and
+/// 64 to 66) made `i32`. With an integer image the words stay integers.
+#[test]
+fn an_i32_block_of_a_kernel_with_only_float_images_holds_floats() {
+    let code = BLIT
+        .replace("09111204f8048000", "09111202f8048000")
+        .replace("b1848480024a00000a00", "b1848480024a00000900");
+    writes_the_floats_of_its_block(&code);
+    let program = from_parts(&hex(&code), None).unwrap();
+    let bindings = Bindings {
+        images: vec![(2, Class::Uint)],
+        ..bindings(true)
+    };
+    let t = translate(&program, Stage::Kernel, &bindings).unwrap();
+    let mut device = Device::default();
+    run_blit(&t.spirv, &mut device);
+    let word = 0.25f32.to_bits();
+    assert!(device.writes.values().all(|w| w[2] == word));
+}
+
 /// The blit `code`, of two groups of 32 by 32 threads, at [`AT`].
 fn run_blit(spirv: &[u32], device: &mut Device) {
     let mut uniforms = vec![0u32; 10];
