@@ -286,6 +286,39 @@ fn triangle(m: &mut Memory) -> Stream {
     s
 }
 
+/// G2055 (card #3484), mark TR: bits 4 and 5 of the vertex state word are a
+/// rasterizer discard, and bit 2 is taken unread beside them only.
+#[test]
+fn bit_2_of_the_vertex_state_word_comes_only_with_a_rasterizer_discard() {
+    for (bits, discard) in [
+        (0x00, Some(false)),
+        (0x10, Some(false)),
+        (0x30, Some(true)),
+        (0x34, Some(true)),
+        (0x04, None),
+        (0x14, None),
+        (0x24, None),
+    ] {
+        let mut m = Memory::new();
+        let mut s = triangle(&mut m);
+        // The word `Flat shading control` 2 with no other bit, once.
+        let word = pack("VDM State Vertex Unknown", &[("Flat shading control", 2)]);
+        let at = (0..s.words.len())
+            .step_by(4)
+            .rfind(|&i| s.words[i..i + 4] == word[..])
+            .unwrap();
+        s.words[at] |= bits;
+        m.at(BASE, &s.words);
+        match discard {
+            Some(want) => assert_eq!(m.walk(BASE).unwrap()[0].vertex.discard, want, "{bits:#x}"),
+            None => {
+                let e = m.walk(BASE).unwrap_err().to_string();
+                assert!(e.contains("bit 2"), "{bits:#x}: {e}");
+            }
+        }
+    }
+}
+
 #[test]
 fn a_triangle_as_mesa_emits_it_is_one_draw_with_its_state() {
     let mut m = Memory::new();

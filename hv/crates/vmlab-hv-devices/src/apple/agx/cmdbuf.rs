@@ -58,6 +58,10 @@ pub use super::cmdbuf_table::*;
 ///   word. Q9 = O1's rule: ignored.
 /// - `CDM Launch Word 1` bit 1 (G444): the same, in a launch of the desktop
 ///   of macOS (card #3018, GPU YC27, run c3018c1).
+/// - `VDM State Vertex Unknown` bit 2 (G2055, card #3484): set in draws of
+///   the setup window of 27.3.1 with bits 4 and 5, which Mesa's drivers set
+///   for a rasterizer discard, and in no other draw. No public source names
+///   it. The reader of the word refuses it without bits 4 and 5.
 pub static UNREAD: &[(&str, u32)] = &[
     ("CDM Launch Word 1", 0),
     ("CDM Launch Word 1", 1),
@@ -85,6 +89,7 @@ pub static UNREAD: &[(&str, u32)] = &[
     ("Fragment face 2", 9),
     ("Fragment face 2", 10),
     ("Fragment face 2", 11),
+    ("VDM State Vertex Unknown", 2),
 ];
 
 /// The bits of `Cull 2` that are taken unread in a draw of rectangles only

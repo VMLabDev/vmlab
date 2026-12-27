@@ -18,7 +18,7 @@
 //! image takes no write outside it. A block held as texels, not as the
 //! bytes of the tile format, rounds where the image's format rounds, once.
 
-use super::{Class, Tx, format_class, vec4};
+use super::{Class, Imageblock, Tx, format_class, vec4};
 use crate::isa::{Instr, Kind, Operand, enum_name};
 use crate::spirv::{Id, Type, num, op, u32_type};
 
@@ -64,7 +64,10 @@ impl Tx<'_> {
     /// G622 (card #3097), mark TR: the raw `i16` halves of a kernel whose
     /// images are all of floats are half floats, as those of a render target
     /// are (G45). Metal's compiler stores and writes the block of our own
-    /// `kernel_block_*` so, and a real M1 has the floats in the image.
+    /// `kernel_block_*` so, and a real M1 has the floats in the image. G2065
+    /// (card #3484), mark TR: so are raw `i32` words 32-bit floats. A kernel of
+    /// 27.3.1 stores the 32-bit registers of a sample so, into an image of 16
+    /// bits a channel, unorm.
     fn block_class(&self, format: u32, size: u8) -> Class {
         let class = format_class(format);
         if class != Class::Uint {
@@ -81,10 +84,13 @@ impl Tx<'_> {
                 None => self.image_class(*slot).unwrap_or(class),
             })
             .peekable();
-        let halves = enum_name(crate::isa::FORMAT, format) == Some("i16") && size == 16;
+        let floats = matches!(
+            (enum_name(crate::isa::FORMAT, format), size),
+            (Some("i16"), 16) | (Some("i32"), 32)
+        );
         if images.peek().is_none() {
             class
-        } else if halves && images.clone().all(|c| c == Class::Float) {
+        } else if floats && images.clone().all(|c| c == Class::Float) {
             Class::Float
         } else if images.any(|c| c == Class::Sint) {
             Class::Sint
@@ -213,19 +219,54 @@ impl Tx<'_> {
         let Some(block) = self.bindings.imageblock.clone() else {
             return Err("imgwblk in a kernel with no imageblock".into());
         };
-        let (offset, heap, texture, coord, lod) = (
-            ins.srcs[0],
-            ins.srcs[1],
-            ins.srcs[2],
-            ins.srcs[3],
-            ins.srcs[4],
-        );
+        let (heap, texture, lod) = (ins.srcs[1], ins.srcs[2], ins.srcs[4]);
         if heap.kind != Kind::None || texture.kind != Kind::Ts {
             return Err("only a texture state slot".into());
         }
-        if lod.kind != Kind::Imm || lod.value != 0 {
-            return Err("only level 0".into());
-        }
+        let slot = texture.value as u32;
+        // G2059: the image of each level the write may name, level 0 first.
+        let mut slots = vec![slot];
+        slots.extend(
+            block
+                .levels
+                .iter()
+                .filter(|(s, _)| *s == slot)
+                .flat_map(|(_, later)| later),
+        );
+        // G2054 (card #3484), mark TR: the level is also a 16-bit register. The
+        // kernels of the setup window of 27.3.1 load it from memory in their
+        // preamble, so only the run knows it: each level the image has is
+        // written where the thread names it, and a thread with a level past
+        // them sets a word by which the renderer refuses the job.
+        let known = match lod.kind {
+            Kind::Imm => Some(lod.value as usize),
+            Kind::Reg if lod.size == 16 && lod.count == 1 => {
+                self.known.get(&(lod.value as u16)).map(|l| (*l).into())
+            }
+            _ => return Err("a level that is not a 16-bit register".into()),
+        };
+        let Some(level) = known else {
+            let level = self.read(&lod, 0, false).ok_or("the level")?;
+            self.check_level(level, slots.len() as u32);
+            for (n, slot) in slots.into_iter().enumerate() {
+                let n = self.m.constant_u32(n as u32);
+                let named = self.m.emit(op::I_EQUAL, &Type::Bool, &[level, n]);
+                let merge = self.when(named);
+                self.write_block(ins, &block, slot)?;
+                self.close(merge);
+            }
+            return Ok(());
+        };
+        let slot = *slots
+            .get(level)
+            .ok_or_else(|| format!("only level 0 to {}, not level {level}", slots.len() - 1))?;
+        self.write_block(ins, &block, slot)
+    }
+
+    /// The write of [`Tx::imgwblk_block`] into the image of one level, of
+    /// slot `slot`.
+    fn write_block(&mut self, ins: &Instr, block: &Imageblock, slot: u32) -> Result<(), String> {
+        let (offset, coord) = (ins.srcs[0], ins.srcs[3]);
         if ins.modifier("explicit_coords") != Some(1) {
             return Err("an imgwblk of a kernel without explicit coordinates".into());
         }
@@ -234,13 +275,15 @@ impl Tx<'_> {
         // in their `imgw` (G101).
         let toward_zero = ins.modifier("rtz") == Some(1);
         // GZ28: the copy kernel of Mesa's Vulkan driver writes its block
-        // into a 2D array always, the layer the third coordinate.
+        // into a 2D array always, the layer the third coordinate. G2067
+        // (card #3484), mark TR: so does a kernel of 27.3.1 into a 3D image,
+        // the slice the third coordinate.
         let arrayed = match enum_name(crate::isa::DIM, ins.modifier("dim").unwrap_or(0)) {
             Some("2d") => false,
-            Some("2d_array") => true,
+            Some("2d_array" | "3d") => true,
             _ => {
                 return Err(
-                    "an imgwblk of a kernel into an image other than 2D or a 2D array".into(),
+                    "an imgwblk of a kernel into an image other than 2D, a 2D array or 3D".into(),
                 );
             }
         };
@@ -256,7 +299,6 @@ impl Tx<'_> {
             _ => return Err("tile offset".into()),
         };
         let offset = self.stored_block(ins, u32::from(offset));
-        let slot = texture.value as u32;
         let [width, height] = block
             .extents
             .iter()

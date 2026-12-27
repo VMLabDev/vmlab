@@ -594,13 +594,12 @@ further (P4).
   the memory order of x86. On an x86_64 host the emulator's memory order is
   already that strong, so the bit is stored and true (*est.*, to be checked
   against the atomics of `v8x:L1` and the JIT). Mark: E by the Asahi kernel.
-- **C8. Differences from the real CPU that stay**, each visible to a guest
-  and each listed in the model: no `MUL53`, no page compression
-  instructions (A5), pointer authentication with another function or absent
-  (C4), no SPRR and GXF before N21 and N22, no stage 2 before N4, the
-  counters of the PMU count instructions and not cycles and do not split
-  their count by level (N13), and the two
-  core types run at the same speed.
+- **C8. Differences from the real CPU.** The model lacks `MUL53` and uses
+  its own `FoldedMultiply` function for pointer authentication (C4).
+  The PMU counts instructions for both cycle and instruction events,
+  combines all exception levels and leaves other events at zero unless
+  the guest writes the counter (N13). The emulator models no speed
+  difference between Icestorm and Firestorm.
 - **C9. What #1235 already gives**: F2 whole, F4 whole, F5 without EL2, the
   two lockstep leaders and the masked compare (`v8x:Y2`), which E8 reuses,
   and the first user of the machine register hook (`v8x:V3`). What it does

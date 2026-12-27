@@ -116,6 +116,8 @@ pub fn run(
         exec: Vec::new(),
         unknown_flow: None,
         stored: HashMap::new(),
+        stack: HashMap::new(),
+        stack_lost: None,
         last_load: None,
         loads_known: 0,
         textures_known: 0,
@@ -186,7 +188,8 @@ pub struct Dispatch {
 ///   is unrolled). A `jmp_any` where the run cannot tell whether a thread
 ///   is active is refused by name, as is every write the run refuses
 ///   ([`refused`]) but the tile's, the sample mask's and the depth's, which
-///   no instruction of the program reads back;
+///   no instruction of the program reads back, and the stack's, which the
+///   run follows (G2066);
 /// - the `stop` that ends it.
 ///
 /// With [`Loads::Values`], a `load` whose values the run knew on that pass
@@ -217,6 +220,8 @@ pub fn dispatch(
         exec: Vec::new(),
         unknown_flow: None,
         stored: HashMap::new(),
+        stack: HashMap::new(),
+        stack_lost: None,
         last_load: None,
         loads_known: 0,
         textures_known: 0,
@@ -301,6 +306,13 @@ struct Machine<'r, 'a> {
     /// where, and where the register's value came from (none where not
     /// every thread ran the store), for a refusal.
     stored: HashMap<u16, (usize, Option<Origin>)>,
+    /// G2066 (card #3484): the halves of the stack that the run of a dispatch
+    /// saw written, by the half of the offset: the value, or where one that it
+    /// does not know came from.
+    stack: HashMap<u32, Result<u16, Origin>>,
+    /// The last write that could be at any place of the stack. What is not in
+    /// `stack` came from there.
+    stack_lost: Option<Origin>,
     /// What the `load` the run of a dispatch just ran loaded, where the
     /// run knew all of it.
     last_load: Option<Vec<(u16, u16)>>,
@@ -615,6 +627,9 @@ impl Machine<'_, '_> {
             .collect();
         match ins.op {
             Op::StTile | Op::ZsEmit | Op::SampleMask => {}
+            Op::StackAdjust => {}
+            Op::StackStore => self.stack_store(ins, all),
+            Op::StackLoad if self.stack_load(ins)? => {}
             Op::Imgwblk => self.out.reached += 1,
             _ => {
                 if let Err(why) = self.instr(ins, preamble) {
@@ -663,6 +678,72 @@ impl Machine<'_, '_> {
         }
         self.sync_exec();
         Ok(())
+    }
+
+    /// The first half of the stack that `ins` reaches through its registers
+    /// `value`, and `None` for a form that the run does not follow: an offset
+    /// that it does not know, an element of a byte or one that converts,
+    /// registers of another size than the element's.
+    fn stack_half(&self, ins: &Instr, value: &Operand, index: &Operand) -> Option<u32> {
+        let format = isa::enum_name(isa::FORMAT, ins.modifier("format").unwrap_or(0));
+        let mask = ins.modifier("mask").unwrap_or(0);
+        let plain = matches!((format, value.size), (Some("i16"), 16) | (Some("i32"), 32))
+            && value.kind == Kind::Reg
+            && ins.modifier("shift").unwrap_or(0) == 0
+            && mask & (mask + 1) == 0
+            && mask.count_ones() == u32::from(value.count);
+        let at = match index.kind {
+            Kind::Imm => index.value as u32,
+            Kind::Reg if index.size == 32 => {
+                let at = self.read(index, 0, false).ok().flatten()?;
+                // Card #3483 puts the place of the stack's top here, in a
+                // program with functions. Without one it is 0.
+                at.wrapping_add(ins.immediate("stack_base").unwrap_or(0) as u32)
+            }
+            _ => return None,
+        };
+        plain.then_some(at / 2)
+    }
+
+    /// G2066: a `stack_store` in a run of a dispatch. A store that not every
+    /// thread runs leaves its halves not known, and one of a form that the
+    /// run does not follow leaves the whole stack so.
+    fn stack_store(&mut self, ins: &Instr, all: bool) {
+        let (value, index) = (&ins.srcs[0], &ins.srcs[1]);
+        let own = Origin::Op(ins.op, ins.offset, None);
+        let Some(at) = self.stack_half(ins, value, index) else {
+            self.stack.clear();
+            self.stack_lost = Some(own);
+            return;
+        };
+        for (n, h) in value.halves().enumerate() {
+            let v = match self.reg(h) {
+                Some(v) if all => Ok(v),
+                Some(_) => Err(own),
+                None => Err(self.origins[usize::from(h)].unwrap_or(own)),
+            };
+            self.stack.insert(at + n as u32, v);
+        }
+    }
+
+    /// G2066: a `stack_load` in a run of a dispatch, of halves that the run
+    /// knows or not. `false` for a form it does not follow.
+    fn stack_load(&mut self, ins: &Instr) -> Step<bool> {
+        let (dest, index) = (&ins.dests[0], &ins.srcs[0]);
+        let Some(at) = self.stack_half(ins, dest, index) else {
+            return Ok(false);
+        };
+        let own = self.cause;
+        for (n, h) in dest.halves().enumerate() {
+            let v = self.stack.get(&(at + n as u32)).copied();
+            self.cause = match v {
+                Some(Err(from)) => Some(from),
+                _ => self.stack_lost.or(own),
+            };
+            self.set(h, v.and_then(Result::ok))?;
+        }
+        self.cause = own;
+        Ok(true)
     }
 
     /// Whether the thread is active: `r0l` is 0.
@@ -1470,9 +1551,14 @@ fn exec_after(ins: &Instr, v: u32, c: &mut dyn FnMut() -> Step<Option<bool>>) ->
 /// sample mask and the depth, and `imgwblk`, are passed, and so is the
 /// preamble's `uniform_store`, which the run computes (G26 of the YC9
 /// run m1: the generic background program's preamble stores uniforms).
+/// So are the writes of the thread's own stack (G2058, card #3484, mark
+/// TR: long fragment shaders of 27.3.1 keep values there): the program
+/// given back has them all, and the run follows the stack where it can
+/// (G2066).
 fn refused_dispatch(ins: &Instr, preamble: bool) -> Step<()> {
     match ins.op {
         Op::StTile | Op::ZsEmit | Op::SampleMask | Op::Imgwblk => Ok(()),
+        Op::StackAdjust | Op::StackStore => Ok(()),
         Op::UniformStore if preamble => Ok(()),
         _ => refused(ins),
     }
