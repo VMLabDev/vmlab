@@ -4093,7 +4093,8 @@ fn display_parts(
     let mut dcp = Asc::dcp_with(format!("apple/dcp@{:x}", map::DCP), dma, read, unserved)
         .speaking(interface.0, interface.1)
         .leading_with(lead.clone())
-        .under_monitors(monitored);
+        .under_monitors(monitored)
+        .keeping_with(surfaces.clone());
     if let Some(fetch) = fetch {
         dcp = dcp.fetching_with(fetch);
     }

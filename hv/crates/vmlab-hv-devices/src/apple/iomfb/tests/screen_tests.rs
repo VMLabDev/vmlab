@@ -141,6 +141,11 @@ impl Guest {
         dart.set_boot_streams(&[(0, dart::ttbr(L1))]);
         let dart = Arc::new(Mutex::new(dart));
         let mut ap = Ap::new();
+        let kept = dart.clone();
+        ap.asc = dcp(&ap.memory).keeping_with(Arc::new(move |iova, bytes: &mut [u8]| {
+            kept.lock().unwrap().display_read(0, iova, bytes)
+        }));
+        boot_rtkit(&mut ap.asc);
         ap.set_shmem();
         let middle = Hook::default();
         let read: DmaRead = {
@@ -399,7 +404,8 @@ fn a_swap_that_the_gpu_still_draws_completes_nothing() {
 }
 
 /// While the GPU ends no job, a swap waits for its fence no longer than one
-/// job may take, and a snapshot keeps the time.
+/// job may take, and a snapshot keeps the time. What is shown then is
+/// [`a_swap_that_is_given_up_leaves_the_finished_picture`].
 #[test]
 fn a_swap_whose_fence_never_comes_is_given_up_after_the_limit() {
     let guest = Guest::new();
@@ -464,6 +470,58 @@ fn a_swap_waits_while_the_gpu_ends_jobs_and_not_for_ever() {
     ap.asc.tick(from + scanout::FENCE_TOTAL_NS);
     let blank = (from + scanout::FENCE_TOTAL_NS) / FRAME;
     assert_eq!(completed(ap, blank + 2), [third]);
+}
+
+/// Card #3573: a swap that is given up completes for the guest, and the display
+/// keeps the last finished picture, not the unfinished surface. The guest
+/// has the old surface back then and draws into it or unmaps it. The fence
+/// that comes after all shows the new one, and so does a later swap.
+#[test]
+fn a_swap_that_is_given_up_leaves_the_finished_picture() {
+    let mut guest = Guest::new();
+    guest.shows(0, 1);
+    let ap = guest.ap.clone();
+    let give_up = |start: u64, n: usize| {
+        let ap = &mut ap.lock().unwrap();
+        let id = show_fenced(ap, n);
+        ap.asc.tick(start * FRAME);
+        ap.asc.tick(start * FRAME + scanout::FENCE_LIMIT_NS);
+        let blank = start + scanout::FENCE_LIMIT_NS / FRAME;
+        let completed = completed(ap, blank + 2);
+        assert_eq!(completed.last(), Some(&id), "the guest gets its answer");
+        id
+    };
+
+    let second = give_up(2, 1);
+    draw(&guest.ram, 0, REUSED);
+    assert_eq!(guest.picture(), [rgb(COLOURS[0])], "drawn into again");
+    map(&guest.ram, 0, false);
+    assert_eq!(guest.picture(), [rgb(COLOURS[0])], "unmapped");
+    assert!(!guest.faulted());
+
+    // The next one is given up too: the same picture stays, and the late
+    // fence of the first of the two says nothing of the surface on top.
+    map(&guest.ram, 0, true);
+    let third = give_up(2000, 0);
+    notify(&mut ap.lock().unwrap(), second);
+    assert_eq!(guest.picture(), [rgb(COLOURS[0])]);
+    notify(&mut ap.lock().unwrap(), third);
+    assert_eq!(guest.picture(), [rgb(REUSED)], "drawn after all");
+
+    give_up(4000, 1);
+    draw(&guest.ram, 0, COLOURS[0]);
+    assert_eq!(guest.picture(), [rgb(REUSED)]);
+    show(&mut ap.lock().unwrap(), 1);
+    assert_eq!(guest.picture(), [rgb(COLOURS[1])], "a later swap");
+
+    // A mode of another size reads the surface again.
+    give_up(6000, 0);
+    let ap = &mut ap.lock().unwrap();
+    let scene = |ap: &Ap| ap.asc.scanout().unwrap().lock().clone().unwrap();
+    assert!(scene(ap).kept[0].is_some());
+    let mode = [COLOR_MODE, MODES[1].id].map(u32::to_le_bytes).concat();
+    ap.call("A412", &mode, 4);
+    assert!(scene(ap).kept[0].is_none());
 }
 
 /// A command of one of the driver's threads on `context`, with nothing but its

@@ -37,6 +37,8 @@
 //! the same header; the twiddled format (2) shows nothing, with one
 //! warning.
 
+use std::sync::Arc;
+
 use crate::apple::agx::miptree::{Element, Miptree, Shape, Tiling, interchange};
 use crate::apple::agx::queue::JOB_DEADLINE_NS;
 use crate::apple::agx::texture::PLANE_TILE;
@@ -192,6 +194,17 @@ pub fn waits(layout: &Layout, request: &[u8]) -> bool {
     }
 }
 
+/// The surfaces of a waiting `request` that the GPU still draws: those that
+/// the swap sets and that the request does not name as drawn. The times of 13.5
+/// say it of the whole swap.
+pub fn undrawn(layout: &Layout, request: &[u8]) -> u32 {
+    let set = u32_at(request, layout.swap_enabled) & ((1 << SURFACES) - 1);
+    match layout.fence {
+        Fence::Times(_) => set,
+        Fence::Drawn(drawn) => set & !u32_at(request, drawn),
+    }
+}
+
 /// The longest that a swap waits for its fence while the GPU finishes no job
 /// (card #3573): the time that the GPU gives a job ([`JOB_DEADLINE_NS`]). The
 /// swap can stand behind a row of jobs, so each one that ends begins this time
@@ -302,7 +315,36 @@ pub struct Scene {
     /// the swaps keeps `None`, and IOMFB's state keeps the matrix.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub matrix: Option<Matrix>,
+    /// What the display shows in place of a surface that is not finished
+    /// (card #3573). A snapshot does not keep it: the surface itself is shown
+    /// after a restore.
+    #[serde(skip)]
+    pub kept: [Option<Kept>; SURFACES],
 }
+
+/// The last finished picture of a surface, in the host's memory: the guest has
+/// the surface back that it was in.
+#[derive(Clone)]
+pub struct Kept {
+    /// The swap whose surface is not finished.
+    pub swap: u32,
+    layer: Layer,
+    bytes: Arc<Bytes>,
+}
+
+impl std::fmt::Debug for Kept {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Kept(for swap {}, {:?})", self.swap, self.layer)
+    }
+}
+
+impl PartialEq for Kept {
+    fn eq(&self, other: &Self) -> bool {
+        self.swap == other.swap && Arc::ptr_eq(&self.bytes, &other.bytes)
+    }
+}
+
+impl Eq for Kept {}
 
 /// A colour matrix as `iomfb_set_matrix_req` carries it (card Z30, I7):
 /// nine coefficients in rows, each S31.32 in sign and magnitude, DRM's
@@ -508,6 +550,7 @@ impl Scene {
             background: 0xff00_0000,
             layers: [None; SURFACES],
             matrix: None,
+            kept: Default::default(),
         }
     }
 
@@ -516,15 +559,58 @@ impl Scene {
     pub fn apply(&mut self, swap: &Swap) {
         if swap.clear {
             self.layers = [None; SURFACES];
+            self.kept = Default::default();
         }
         for (l, layer) in swap.layers.iter().enumerate() {
             if swap.mask & (1 << l) != 0 {
                 self.layers[l] = *layer;
+                self.kept[l] = None;
             }
         }
         if swap.mask & SET_BACKGROUND != 0 {
             self.background = swap.background;
         }
+    }
+
+    /// The scene after `swap`, whose surfaces in `undrawn` are not finished:
+    /// what is on the display there stays, read through `read` now, while the
+    /// guest still leaves it alone. Where nothing was, or it does not read,
+    /// the unfinished surface is shown.
+    pub fn apply_unfinished(&mut self, swap: &Swap, undrawn: u32, read: &DmaRead) {
+        let kept: [Option<Kept>; SURFACES] = std::array::from_fn(|l| {
+            if undrawn & (1 << l) == 0 || swap.layers[l].is_none() {
+                return None;
+            }
+            if let Some(before) = &self.kept[l] {
+                return Some(Kept {
+                    swap: swap.id,
+                    ..before.clone()
+                });
+            }
+            let layer = self.layers[l]?;
+            let bytes = fetch_layer(&layer, self.height as usize, read).ok()??;
+            Some(Kept {
+                swap: swap.id,
+                layer,
+                bytes: Arc::new(bytes),
+            })
+        });
+        self.apply(swap);
+        for (now, kept) in self.kept.iter_mut().zip(kept) {
+            if kept.is_some() {
+                *now = kept;
+            }
+        }
+    }
+
+    /// The surfaces of `swap` are finished after all: `true` when the display
+    /// kept a picture in place of one.
+    pub fn finish(&mut self, swap: u32) -> bool {
+        let mut any = false;
+        for kept in &mut self.kept {
+            any |= kept.take_if(|kept| kept.swap == swap).is_some();
+        }
+        any
     }
 }
 
@@ -580,7 +666,7 @@ enum Bytes {
 
 /// The surfaces of a scene as they were read, before the composition.
 pub struct Fetched {
-    surfaces: [Option<Result<Bytes, Unshown>>; SURFACES],
+    surfaces: [Option<Result<Arc<Bytes>, Unshown>>; SURFACES],
 }
 
 impl Fetched {
@@ -618,9 +704,12 @@ fn source_row(layer: &Layer, src_h: u32, y: usize) -> u64 {
 pub fn fetch(scene: &Scene, read: &DmaRead) -> Fetched {
     Fetched {
         surfaces: std::array::from_fn(|l| {
-            scene.layers[l]
-                .as_ref()
-                .and_then(|layer| fetch_layer(layer, scene.height as usize, read).transpose())
+            if let Some(kept) = &scene.kept[l] {
+                return Some(Ok(kept.bytes.clone()));
+            }
+            let layer = scene.layers[l].as_ref()?;
+            let bytes = fetch_layer(layer, scene.height as usize, read).transpose()?;
+            Some(bytes.map(Arc::new))
         }),
     }
 }
@@ -792,8 +881,9 @@ pub fn paint(scene: &Scene, fetched: &Fetched, warn: &mut dyn FnMut(String)) -> 
         let (Some(layer), Some(surface)) = (layer, surface) else {
             continue;
         };
+        let layer = scene.kept[l].as_ref().map_or(layer, |kept| &kept.layer);
         let bytes = match surface {
-            Ok(bytes) => bytes,
+            Ok(bytes) => &**bytes,
             Err(Unshown::Kind(why) | Unshown::Missing(why)) => {
                 warn(format!("surface {l}: {why}"));
                 continue;

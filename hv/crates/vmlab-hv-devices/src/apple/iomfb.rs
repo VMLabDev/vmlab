@@ -120,7 +120,8 @@
 //! stayed owed and got its `D589` too early made that driver end the fence of
 //! the next one while the GPU still drew it (card #3182), so nothing of a
 //! waiting swap is answered. A swap waits as long as the GPU ends jobs, for
-//! 30 s at most (card #3573, [`scanout::FENCE_TOTAL_NS`]). Linux gives no times,
+//! 30 s at most, and one that is given up leaves the last finished picture on
+//! the display (card #3573, [`scanout::FENCE_TOTAL_NS`]). Linux gives no times,
 //! and its swaps are on the display at `A408`. The 13.5 desktop does so for
 //! each window, with vsync and without it. Without it, it draws all these swaps
 //! in one surface, which is on the display already: a picture can still be torn
@@ -808,6 +809,10 @@ struct Fenced {
     /// Its own fence is still to come. Without one it waits for a swap
     /// before it.
     waits: bool,
+    /// The surfaces that the GPU still draws ([`scanout::undrawn`]), none once
+    /// the fence came.
+    #[serde(default)]
+    undrawn: u32,
     /// The time of the first tick that saw it wait, for
     /// [`scanout::FENCE_TOTAL_NS`].
     #[serde(default)]
@@ -899,6 +904,8 @@ pub struct Iomfb {
     waited: Option<u32>,
     /// The display's own read of a surface that a swap names (card #3178).
     fetch: Option<DmaRead>,
+    /// A read of a surface's bytes, for a picture that stays (card #3573).
+    read_surface: Option<DmaRead>,
     /// The count of the jobs that the GPU ended, and what the last tick found
     /// there. Not state: only a change counts.
     jobs: Arc<AtomicU64>,
@@ -933,6 +940,7 @@ impl Iomfb {
             shown: 0,
             waited: None,
             fetch: None,
+            read_surface: None,
             jobs: Arc::default(),
             jobs_seen: 0,
             connected: true,
@@ -986,6 +994,12 @@ impl Iomfb {
     /// viewer at the host or without one. `fetch` leaves the bytes alone.
     pub fn set_fetch(&mut self, fetch: DmaRead) {
         self.fetch = Some(fetch);
+    }
+
+    /// The pictures that stay in place of unfinished surfaces are read through
+    /// `read` (card #3573).
+    pub fn set_surface_read(&mut self, read: DmaRead) {
+        self.read_surface = Some(read);
     }
 
     /// `jobs` counts the jobs that the GPU ended: a swap waits for its fence as
@@ -1241,6 +1255,8 @@ impl Iomfb {
         if let Some(scene) = &mut self.state.scene {
             scene.width = mode.horizontal.active;
             scene.height = mode.vertical.active;
+            // They were read for the old height.
+            scene.kept = Default::default();
         }
         self.publish();
         log::info!(
@@ -1270,19 +1286,25 @@ impl Iomfb {
             .scene
             .get_or_insert_with(|| Scene::new(mode.horizontal.active, mode.vertical.active));
         change(scene);
+        scene.kept = Default::default();
         self.publish();
     }
 
     /// The swaps whose fence came go on the display, in their order, up to
     /// the first that still waits (card #3178).
     fn latch(&mut self) {
-        while let Some(Fenced { swap, .. }) = self.state.fenced.pop_front_if(|next| !next.waits) {
+        while let Some(Fenced { swap, undrawn, .. }) =
+            self.state.fenced.pop_front_if(|next| !next.waits)
+        {
             let mode = self.mode();
             let scene = self
                 .state
                 .scene
                 .get_or_insert_with(|| Scene::new(mode.horizontal.active, mode.vertical.active));
-            scene.apply(&swap);
+            match &self.read_surface {
+                Some(read) if undrawn != 0 => scene.apply_unfinished(&swap, undrawn, read),
+                _ => scene.apply(&swap),
+            }
             if let Some(fetch) = self.fetch.as_ref().filter(|_| !self.state.off) {
                 let mut named = Scene::new(scene.width, scene.height);
                 named.apply(&swap);
@@ -1296,8 +1318,11 @@ impl Iomfb {
 
     /// A swap is given up when its fence does not come (card #3182): in
     /// [`scanout::FENCE_LIMIT_NS`] with no job of the GPU ended, or in
-    /// [`scanout::FENCE_TOTAL_NS`] in any case (card #3573). It goes on the
-    /// display without it.
+    /// [`scanout::FENCE_TOTAL_NS`] in any case (card #3573). The guest gets its
+    /// `D589`, as for every swap. The display keeps the last finished picture
+    /// of each surface that is not drawn, until `A460` names the swap after all
+    /// or a later one sets the surface. The unfinished surface has an older
+    /// picture in it or the first steps of the new one, which nobody is to see.
     fn end_long_waits(&mut self, now: u64) {
         let mut late = false;
         let jobs = self.jobs.load(Ordering::Relaxed);
@@ -1681,8 +1706,13 @@ impl Iomfb {
                     }
                     Some(swap) => {
                         let waits = scanout::waits(self.table.layout, input);
+                        let undrawn = if waits {
+                            scanout::undrawn(self.table.layout, input)
+                        } else {
+                            0
+                        };
                         log::debug!(
-                            "{}: swap {} {:#x}, waits: {waits}",
+                            "{}: swap {} {:#x}, still drawn {undrawn:#x}",
                             self.name,
                             swap.id,
                             swap.mask
@@ -1690,6 +1720,7 @@ impl Iomfb {
                         self.state.fenced.push_back(Fenced {
                             swap,
                             waits,
+                            undrawn,
                             since: None,
                             moved: None,
                         });
@@ -1787,7 +1818,16 @@ impl Iomfb {
                     log::debug!("{}: the fence of swap {id} came", self.name);
                 }
                 for fenced in &mut self.state.fenced {
-                    fenced.waits &= Some(fenced.swap.id) != id;
+                    if Some(fenced.swap.id) == id {
+                        fenced.waits = false;
+                        fenced.undrawn = 0;
+                    }
+                }
+                // The call of a swap that was given up (card #3573).
+                if let (Some(id), Some(scene)) = (id, &mut self.state.scene)
+                    && scene.finish(id)
+                {
+                    self.publish();
                 }
                 self.latch();
             }

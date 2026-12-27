@@ -419,6 +419,15 @@ impl Asc {
         self
     }
 
+    /// The DCP whose display reads a picture that stays through `read`
+    /// ([`Iomfb::set_surface_read`]). Another coprocessor is as it was.
+    pub fn keeping_with(mut self, read: DmaRead) -> Self {
+        if let Function::Dcp(iomfb) = &mut self.function {
+            iomfb.set_surface_read(read);
+        }
+        self
+    }
+
     /// The DCP counts the ended jobs of the GPU by `jobs`
     /// ([`Iomfb::set_job_count`]). Another coprocessor is as it was.
     pub fn set_job_count(&mut self, jobs: Arc<AtomicU64>) {
