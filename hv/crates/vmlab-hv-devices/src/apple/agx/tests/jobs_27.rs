@@ -434,6 +434,14 @@ fn a_slow_job_of_27_3_1_is_stopped_and_the_next_one_runs() {
     scene.kwrite32(fuzzing::BARRIER + 0x14, done);
     recover(&mut asc, &scene, pipe::COMPUTE, info, value);
     assert_eq!(scene.kread32(stamps(slot).0), value);
+    // The count is one more than the number of the request, which stays when no
+    // stop came of the last one.
+    send(&mut asc, EP_DOORBELL, 0x86 << MSG_SHIFT);
+    assert_eq!(halts(&scene), (1, 1, 1));
+    restart(&mut asc, &scene);
+    send(&mut asc, EP_DOORBELL, 0x86 << MSG_SHIFT | 1);
+    assert_eq!(halts(&scene), (2, 1, 1));
+    restart(&mut asc, &scene);
     kick(
         &scene,
         pipe::FRAGMENT,

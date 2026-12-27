@@ -1957,7 +1957,7 @@ impl Engine<'_> {
         };
         let pending = self.pend(retire);
         let halted = self.table.halt_words.job.as_ref().map(|job| job.halted);
-        if let Err(f) = halted.map_or(Ok(()), |word| self.tell_halt(word)) {
+        if let Err(f) = halted.map_or(Ok(()), |word| self.tell_halt(word, None)) {
             self.note(format!("the firmware status does not map: {f}"));
         }
         let event = match cause {
@@ -2027,15 +2027,19 @@ impl Engine<'_> {
     ///
     /// `flew`: a job was in the air at the request, and is over now. Where a
     /// stop has stages, the driver then needs none: the firmware counts the
-    /// request and runs on, and a stopped job has its error event.
-    pub fn halt_on_request(&mut self, state: &mut QueueState, flew: bool) {
+    /// request and runs on, and a stopped job has its error event. After a
+    /// stop the driver of 27.3.1 empties the rings of all queues, and after
+    /// this it recovers the one queue alone (runs c3581a6 and c3581a7, TR).
+    /// Its request has a `number`, which moves with each stop, and it waits for
+    /// the count that is one more.
+    pub fn halt_on_request(&mut self, state: &mut QueueState, number: u64, flew: bool) {
         if state.halt.is_some() {
             self.said
                 .push("the driver asks for a halt: the firmware is halted on a job already".into());
             return;
         }
         if flew && !state.requested_halt && self.table.halt_words.stage.is_some() {
-            match self.count_halt() {
+            match self.count_halt(Some(number)) {
                 Ok(()) => self.said.push(
                     "the job of the driver's halt request is over: the firmware runs on".into(),
                 ),
@@ -2045,7 +2049,8 @@ impl Engine<'_> {
         }
         let again = state.requested_halt;
         self.stop(state);
-        if let Err(f) = self.tell_halt(self.table.halt_words.requested) {
+        let number = self.table.halt_words.stage.map(|_| number);
+        if let Err(f) = self.tell_halt(self.table.halt_words.requested, number) {
             self.note(format!("the firmware status does not map: {f}"));
             return;
         }
@@ -2109,14 +2114,15 @@ impl Engine<'_> {
     }
 
     /// The firmware counts a halt and sets its word at `halted`.
-    fn tell_halt(&self, halted: u64) -> Result<(), Fault> {
-        self.count_halt()?;
+    fn tell_halt(&self, halted: u64, number: Option<u64>) -> Result<(), Fault> {
+        self.count_halt(number)?;
         self.vm.write_u32(self.fw_status + halted, 1)
     }
 
-    fn count_halt(&self) -> Result<(), Fault> {
+    /// The count follows the number of the request, where it has one.
+    fn count_halt(&self, number: Option<u64>) -> Result<(), Fault> {
         let count = self.fw_status + self.table.halt_words.count;
-        let before = self.vm.read_u64(count)?;
+        let before = number.map_or_else(|| self.vm.read_u64(count), Ok)?;
         self.vm.write_u64(count, before.wrapping_add(1))
     }
 

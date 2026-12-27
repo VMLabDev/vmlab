@@ -573,8 +573,8 @@ pub fn one(data: &[u8]) -> [u64; 3] {
         let resume = init.fw_status + initdata::fw_status::RESUME;
         let _ = engine.vm.write_u32(resume, 1);
     }
-    engine.halt_on_request(&mut state, true);
-    engine.halt_on_request(&mut state, false);
+    engine.halt_on_request(&mut state, 0, true);
+    engine.halt_on_request(&mut state, u64::MAX, false);
     engine.resume(&mut state);
     engine.wake(&mut state);
     for errored in state.errored.clone() {

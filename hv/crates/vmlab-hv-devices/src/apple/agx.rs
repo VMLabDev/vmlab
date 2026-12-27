@@ -931,8 +931,9 @@ impl Firmware {
                 // The driver finds the halt after its write.
                 let flew = self.flight.is_some();
                 ring |= self.stop_job();
+                let number = msg & 0xffff_ffff_ffff;
                 ring |= self.with_engine(|engine, state, _| {
-                    engine.halt_on_request(&mut state.queues, flew)
+                    engine.halt_on_request(&mut state.queues, number, flew)
                 })
             }
             _ => self.once(format!(
