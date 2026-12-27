@@ -684,7 +684,7 @@ fn run_job(scene: &Scene, renderer: &mut VulkanRenderer) -> Vec<String> {
 /// The same; `done` says whether the fragment job completes, or the
 /// renderer refuses it and its queue takes a channel error (GZ4) while the
 /// vertex job completes.
-fn run_job_to(scene: &Scene, renderer: &mut VulkanRenderer, done: bool) -> Vec<String> {
+pub(super) fn run_job_to(scene: &Scene, renderer: &mut VulkanRenderer, done: bool) -> Vec<String> {
     let (notes, ran) = run_kicks(scene, renderer, Some(done));
     assert_eq!(ran, done);
     notes
@@ -1226,7 +1226,12 @@ const COLOUR: [f32; 4] = [0.25, 0.5, 0.75, 1.0];
 
 /// The words of a USC list naming the corpus program at `code`, after
 /// `before`.
-fn program_words(before: &[[u8; 8]], code: u64, main: usize, preamble: Option<usize>) -> Vec<u8> {
+pub(super) fn program_words(
+    before: &[[u8; 8]],
+    code: u64,
+    main: usize,
+    preamble: Option<usize>,
+) -> Vec<u8> {
     let mut words: Vec<u8> = before.iter().flatten().copied().collect();
     let rel = |at: usize| ((code - fuzzing::UVA) as u32 + at as u32).to_le_bytes();
     words.extend_from_slice(&[target::usc::SHARED, 0x01, 0xbc, 0x10]);
@@ -3190,7 +3195,7 @@ fn the_cache_of_translated_programs_has_a_limit() {
 const STREAM: u64 = USC_PAGE + 0x1000;
 const RECORDS: u64 = USC_PAGE + 0x1400;
 const VS_WORDS: u64 = USC_PAGE + 0x1800;
-const FS_WORDS: u64 = USC_PAGE + 0x1880;
+pub(super) const FS_WORDS: u64 = USC_PAGE + 0x1880;
 const VS_CODE: u64 = USC_PAGE + 0x1900;
 const FS_CODE: u64 = USC_PAGE + 0x1a00;
 const VS_UNIFORMS: u64 = USC_PAGE + 0x1c00;
@@ -3229,7 +3234,7 @@ fn tri_program(name: &str) -> (Vec<u8>, serde_json::Value) {
 /// `cull_back`, GL's counter-clockwise the front as Mesa writes it for an
 /// FBO, and the scissor `scissor`
 /// (min x, min y, max x, max y).
-fn triangle_scene(vertices: &[[f32; 2]], cull_back: bool, scissor: [u64; 4]) -> Scene {
+pub(super) fn triangle_scene(vertices: &[[f32; 2]], cull_back: bool, scissor: [u64; 4]) -> Scene {
     triangle_scene_drawn(vertices, cull_back, scissor, false)
 }
 
@@ -7870,7 +7875,7 @@ fn biased_depth_case(unorm16: bool, integer: bool, entry: f32, offset: f32) {
 /// and code (its words replace the triangle's at `FS_WORDS`).
 pub(super) const PICK_SET: u64 = TILED;
 const PICK_TEXTURES: u64 = TILED + 0x4000;
-const PICK_HEAP: u64 = TILED + 0x6000;
+pub(super) const PICK_HEAP: u64 = TILED + 0x6000;
 const PICK_UNIFORMS: u64 = TILED + 0x7100;
 pub(super) const PICK_CODE: u64 = TILED + 0x8000;
 /// The set as the Vulkan driver lays out `pick.frag`'s (GZ24-REPORT.md):
@@ -9707,7 +9712,7 @@ fn a_draw_into_a_multisampled_spilled_render_target_as_a_2d_array_is_refused_by_
 
 /// Where the scene of a multisampled texture puts it: the last page of the
 /// GPU-tiled target's, which the triangle scene does not store, one tile.
-const MS_TEXELS: u64 = TILED + 0xc000;
+pub(super) const MS_TEXELS: u64 = TILED + 0xc000;
 /// The side of the multisampled texture, and of the scissor of its draw.
 pub(super) const MS_SIDE: u32 = 32;
 

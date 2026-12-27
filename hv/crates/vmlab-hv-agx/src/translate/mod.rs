@@ -55,6 +55,7 @@
 mod alu;
 mod bindless;
 mod block;
+mod by_register;
 mod computed;
 mod flow;
 mod frag;
@@ -82,6 +83,9 @@ pub use bindless::{
     MAX_HEAP_IMAGES, MAX_HEAP_SAMPLERS, MAX_MEMORY_TEXTURES, MEMORY_SLOT, descriptors, heap_images,
     memory_image_loads,
 };
+pub use by_register::{
+    BoundTexture, MAX_REGISTER_SAMPLES, MAX_REGISTER_SLOTS, MAX_REGISTER_TEXTURES, in_register,
+};
 pub use computed::{
     BELOW_ZERO_KEY, CALL_KEY, CALL_MISSED, COMPUTED_LOAD_SLOT, COMPUTED_PBE_SLOT,
     COMPUTED_PUSH_BYTES, Computed, EMPTY_KEY, MAX_COMPUTED_LOADS, MAX_COMPUTED_PBES,
@@ -97,10 +101,10 @@ pub use frag::{
 pub use kernel::STATUS_LEVEL;
 pub use kernel::{
     DRAW_STATUS_BYTES, DRAW_STATUS_CARRY, DRAW_STATUS_COUNT, DRAW_STATUS_LIMIT, DRAW_STATUS_MOST,
-    DRAW_STATUS_POINT, DRAW_STATUS_POINT_LIMIT, KERNEL_PUSH_BYTES, OVERRUN, PUSH_BUDGET,
-    PUSH_DRAW_BUDGET, PUSH_DRAW_STATUS, PUSH_GLOBAL, PUSH_GROUP_BASE, PUSH_RESUME, PUSH_SAVE,
-    PUSH_STATUS, RECORD_HEADER_WORDS, RENDER_CHUNK_SHIFT, SAVED, STATUS_SAVED, STEPS_PUSH_BYTES,
-    UNCALLED,
+    DRAW_STATUS_POINT, DRAW_STATUS_POINT_LIMIT, DRAW_STATUS_TEXTURE, KERNEL_PUSH_BYTES, OVERRUN,
+    PUSH_BUDGET, PUSH_DRAW_BUDGET, PUSH_DRAW_STATUS, PUSH_GLOBAL, PUSH_GROUP_BASE, PUSH_RESUME,
+    PUSH_SAVE, PUSH_STATUS, RECORD_HEADER_WORDS, RENDER_CHUNK_SHIFT, SAVED, STATUS_SAVED,
+    STEPS_PUSH_BYTES, UNCALLED,
 };
 pub use lines::{LineParts, LineStage, MAX_LINE_VIEWS, wide_lines};
 pub use memory::DEVICE_SEQUENCE;
@@ -416,6 +420,10 @@ pub struct Bindings {
     /// level of detail is that of the coordinate's derivatives, and a
     /// cube's face coordinate gives a negative one.
     pub null_textures: Vec<u32>,
+    /// G2031 (card #3522): the textures that the state slots of a draw hold,
+    /// for a program with a sample whose texture number is in a register
+    /// ([`in_register`]). Empty refuses such a sample by name.
+    pub bound_textures: Vec<BoundTexture>,
     /// GZ33c (R6 of GZ32r): the depth and stencil tests of the draw, for a
     /// fragment program whose `zs_emit` runs them before it writes guest
     /// memory; `None` where the draw tests neither.
@@ -657,6 +665,13 @@ pub struct Interface {
     /// at [`DRAW_STATUS_POINT_LIMIT`] raises [`DRAW_STATUS_POINT`]. The
     /// check stores, so it needs `vertexPipelineStoresAndAtomics`.
     pub checks_point_size: bool,
+    /// G2031 (card #3522): a program of a draw takes the number of a texture
+    /// from a register: its push constants are [`STEPS_PUSH_BYTES`], with the
+    /// status word's address at [`PUSH_DRAW_STATUS`], and a thread whose
+    /// number names no texture of the sample's kind sets
+    /// [`DRAW_STATUS_TEXTURE`]. That is a store, so it needs the
+    /// `StoresAndAtomics` feature of its stage.
+    pub checks_textures: bool,
     /// A vertex program writes `Layer` (GZ26b2b), a fragment program reads
     /// it: the host's `shaderOutputLayer`, through
     /// `SPV_EXT_shader_viewport_index_layer`.
@@ -813,6 +828,13 @@ pub fn translate(
         && matches!(stage, Stage::Vertex | Stage::Fragment)
         && flow::has_loop(program);
     t.iface.counts_steps = t.draw_steps;
+    // G2031: a probe loads zero at a computed offset, so a number in it need
+    // not be the draw's, and only the real form checks it.
+    t.texture_check = bindings.count_steps
+        && matches!(stage, Stage::Vertex | Stage::Fragment)
+        && bindings.computed != Computed::Probe
+        && by_register::in_register(program);
+    t.iface.checks_textures = t.texture_check;
     t.mark_writes = bindings.mark_writes;
     if flow::has_control_flow(program) {
         // The flag of the thread's execution, which the control flow
@@ -1036,6 +1058,12 @@ struct Tx<'a> {
     /// N3 of GZ33o: a vertex shader of a draw that writes `PointSize`
     /// checks it ([`Interface::checks_point_size`]).
     point_check: bool,
+    /// G2031: a shader of a draw checks the number of a texture in a register
+    /// ([`Interface::checks_textures`]).
+    texture_check: bool,
+    /// The textures that the samples so far choose from by a register, one
+    /// for each sample and texture (G2031).
+    chosen_from: usize,
     /// The derivatives of the next instruction, taken ahead of the
     /// selection on the execution flag that runs it (GR3, [`flow`]).
     hoisted: Option<Hoisted>,
@@ -1187,6 +1215,8 @@ impl<'a> Tx<'a> {
             draw_steps: false,
             mark_writes: false,
             point_check: false,
+            texture_check: false,
+            chosen_from: 0,
             hoisted: None,
             fs: frag::FragState::default(),
             vs: vertex::VertexState::default(),

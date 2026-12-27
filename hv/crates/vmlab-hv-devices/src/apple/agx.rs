@@ -128,7 +128,7 @@ pub mod compute;
 pub mod draw;
 pub mod eot;
 pub mod etc;
-#[cfg(test)]
+#[cfg(any(test, fuzzing))]
 pub mod fuzzing;
 pub mod hold;
 pub mod image;
@@ -1200,6 +1200,8 @@ mod kept_texture_tests;
 mod kernel_image_tests;
 #[cfg(test)]
 mod page_overlap_tests;
+#[cfg(test)]
+mod register_texture_tests;
 #[cfg(test)]
 mod render_tests;
 #[cfg(test)]

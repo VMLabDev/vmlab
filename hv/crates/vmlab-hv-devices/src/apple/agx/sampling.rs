@@ -59,7 +59,7 @@
 //! under D3, nothing copied.
 
 use ash::vk;
-use vmlab_hv_agx::translate::{Class, Image, Interface};
+use vmlab_hv_agx::translate::{BoundTexture, Class, Image, Interface};
 
 use super::astc::Astc;
 use super::etc::Etc;
@@ -769,6 +769,58 @@ pub fn null_slots<'a>(
         .collect();
     slots.sort_unstable();
     slots
+}
+
+/// G2031 (card #3522): the kind of each texture of `textures` that a program
+/// can sample by a number in a register, by slot. A slot past
+/// [`MAX_REGISTER_SLOTS`](vmlab_hv_agx::translate::MAX_REGISTER_SLOTS), an
+/// empty one, and one whose descriptor the model cannot sample, is left out:
+/// a thread that names it has its job refused with the number.
+pub fn bound_textures<'a>(
+    textures: impl IntoIterator<Item = (&'a u32, &'a [u8; super::texture::TEXTURE_SIZE])>,
+) -> Vec<BoundTexture> {
+    let mut bound: Vec<BoundTexture> = textures
+        .into_iter()
+        .filter(|(ts, _)| **ts < vmlab_hv_agx::translate::MAX_REGISTER_SLOTS)
+        .filter_map(|(ts, d)| bound_texture(*ts, d))
+        .collect();
+    bound.sort_unstable_by_key(|t| t.slot);
+    bound
+}
+
+fn bound_texture(slot: u32, descriptor: &[u8]) -> Option<BoundTexture> {
+    // An empty slot is all zero, and so would be a texture at address 0.
+    if descriptor.iter().all(|b| *b == 0) {
+        return None;
+    }
+    let t = super::texture::decode_texture(descriptor).ok()?;
+    let (dim, arrayed) = match t.dimension {
+        Dimension::D1 | Dimension::D2 => (DIM_2D, false),
+        Dimension::D1Array | Dimension::D2Array => (DIM_2D, true),
+        Dimension::D3 => (DIM_3D, false),
+        Dimension::Cube => (DIM_CUBE, false),
+        Dimension::CubeArray => (DIM_CUBE, true),
+    };
+    let ms = t.shape.samples > 1;
+    if !is_null(&t) {
+        let image = Image {
+            slot,
+            binding: 0,
+            class: class(t.kind),
+            ms,
+            dim,
+            arrayed,
+            depth: false,
+        };
+        host_image(&t, &t.miptree().ok()?, &image).ok()?;
+    }
+    Some(BoundTexture {
+        slot,
+        dim,
+        arrayed,
+        ms,
+        depth: !ms && host_format(&t).and_then(depth_format).is_ok(),
+    })
 }
 
 /// GZ33b (Q3 of GZ32t): Mesa's null texture (`agx_set_null_texture`) as

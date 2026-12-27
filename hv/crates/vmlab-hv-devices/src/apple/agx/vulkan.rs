@@ -2768,6 +2768,31 @@ fn point_refusal(plan: &Plan, bits: u32, most: f32, host: &str) -> Result<(), St
     ))
 }
 
+/// G2031 (card #3522): the refusal of a render whose status buffer holds
+/// `word` at [`DRAW_STATUS_TEXTURE`]: a thread took the number of a texture from
+/// a register, and the draw binds no texture of that number which the sample
+/// can take. Every draw that checks its numbers is named, because the word is
+/// the render's.
+///
+/// [`DRAW_STATUS_TEXTURE`]: vmlab_hv_agx::translate::DRAW_STATUS_TEXTURE
+fn texture_number_refusal(plan: &Plan, word: u32) -> Result<(), String> {
+    if word == 0 {
+        return Ok(());
+    }
+    let draws: Vec<String> = plan
+        .draws
+        .iter()
+        .enumerate()
+        .filter(|(_, d)| plan.checks_textures(d))
+        .map(|(n, _)| n.to_string())
+        .collect();
+    Err(format!(
+        "a thread of draw {} took the number {} of a texture from a register, and the draw binds no texture there that the sample can take (G2031)",
+        draws.join(", "),
+        word - 1
+    ))
+}
+
 /// GD34 of GS1: the words a refusal of a render that stores gains, which
 /// name the parts that ran and stored before `part`, the refused one, a
 /// render whose parts run from the start (GD30 of GZ32l).
@@ -2924,6 +2949,9 @@ struct DrawBuffers {
     ///
     /// [`DRAW_STATUS_POINT`]: vmlab_hv_agx::translate::DRAW_STATUS_POINT
     point_status: Option<*mut u8>,
+    /// G2031: the same status buffer, mapped, when a draw's shader checks the
+    /// number of a texture that it takes from a register.
+    texture_status: Option<*mut u8>,
     /// GZ24: each draw's probe buffer, mapped, and its bytes: the set and
     /// the lost count of a probe, the miss count of a real draw.
     probes: Vec<Option<(*mut u8, usize)>>,
@@ -6802,6 +6830,17 @@ impl Gpu {
                     ))
                 }
                 Some(plan)
+                    if plan.draws.iter().any(|d| {
+                        !self.features.vertex_stores && plan.shaders[d.vs].texture_check
+                            || !self.features.fragment_stores && plan.shaders[d.fs].texture_check
+                    }) =>
+                {
+                    Err(format!(
+                        "a texture whose number is in a register, which the shader checks, and which needs vertexPipelineStoresAndAtomics or fragmentStoresAndAtomics, which {} lacks (G2031)",
+                        self.name
+                    ))
+                }
+                Some(plan)
                     if !self.features.vertex_stores
                         && plan.draws.iter().any(|d| plan.shaders[d.vs].stores) =>
                 {
@@ -6970,6 +7009,13 @@ impl Gpu {
                         // submission waited for (`point_status_bits`).
                         let bits = point_status_bits(status);
                         point_refusal(plan, bits, self.features.point_size_max, &self.name)?;
+                    }
+                    // G2031: a number of a texture that names none.
+                    if let (Some(plan), Some(status)) = (plan, buffers.texture_status) {
+                        let at = vmlab_hv_agx::translate::DRAW_STATUS_TEXTURE as usize;
+                        // As above, and the buffer has the word.
+                        let word = std::ptr::read_volatile(status.add(at).cast::<u32>());
+                        texture_number_refusal(plan, word)?;
                     }
                     let in_parts = from_start || again;
                     // #1889: the budget of the next render from this one's
@@ -9196,10 +9242,11 @@ impl Gpu {
                         "part {part} of the render, {} of its {pixels_all} pixels not drawn",
                         pixels_all - start
                     ))?;
-                    let pixels = forced.unwrap_or(super::cdm::next_render_part_of(
+                    let pixels = forced.unwrap_or(super::cdm::next_render_part_after(
+                        pixels_all,
                         done.pixels(),
                         budget,
-                        super::cdm::thread_most_steps(most),
+                        most,
                         run.start,
                     ));
                     region = Some(super::cdm::render_part(extent, start, pixels));
@@ -10274,7 +10321,9 @@ impl Gpu {
             // their point size.
             let steps = plan.draws.iter().any(|d| plan.counts_steps(d));
             let points = plan.draws.iter().any(|d| plan.checks_points(d));
-            let status = if steps || points {
+            // G2031: and that of the draws that check a texture number.
+            let numbers = plan.draws.iter().any(|d| plan.checks_textures(d));
+            let status = if steps || points || numbers {
                 let bytes = vmlab_hv_agx::translate::DRAW_STATUS_BYTES;
                 let word = self.host_buffer(bytes)?;
                 std::ptr::write_bytes(word.map, 0, bytes as usize);
@@ -10298,6 +10347,7 @@ impl Gpu {
                 );
                 out.steps_status = steps.then_some(word.map);
                 out.point_status = points.then_some(word.map);
+                out.texture_status = numbers.then_some(word.map);
                 let address = word.address;
                 extra.push(word);
                 address
@@ -10316,7 +10366,7 @@ impl Gpu {
                     push[PUSH_DRAW_BUDGET as usize..PUSH_DRAW_BUDGET as usize + 8]
                         .copy_from_slice(&thread_steps.to_le_bytes());
                 }
-                if plan.counts_steps(d) || plan.checks_points(d) {
+                if plan.counts_steps(d) || plan.checks_points(d) || plan.checks_textures(d) {
                     push[PUSH_DRAW_STATUS as usize..PUSH_DRAW_STATUS as usize + 8]
                         .copy_from_slice(&status.to_le_bytes());
                 }
