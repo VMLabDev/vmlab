@@ -7,8 +7,11 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 
 use crate::exec::{self, DeviceMemory, Grid, Sample};
+use crate::isa::Op;
 use crate::program::from_parts;
-use crate::translate::{Bindings, Class, Imageblock, KERNEL_PUSH_BYTES, Stage, translate};
+use crate::translate::{
+    Bindings, Class, Imageblock, KERNEL_PUSH_BYTES, Stage, TEXTURE_BINDING, translate,
+};
 
 /// The main part of the blit, as the guest's Mesa 26.3.1 wrote it: the
 /// pixel at the thread's place in the grid plus `u4`, `u5`, sampled at
@@ -534,8 +537,87 @@ fn an_i32_block_of_a_kernel_with_only_float_images_holds_floats() {
     assert!(device.writes.values().all(|w| w[2] == word));
 }
 
+/// What a kernel wrote, by binding and place.
+#[derive(Default)]
+struct Images(HashMap<(u32, u32, u32), [u32; 4]>);
+
+impl DeviceMemory for Images {
+    fn read(&self, _: u64) -> Option<u32> {
+        None
+    }
+    fn write(&mut self, _: u64, _: u32) -> bool {
+        false
+    }
+    fn sample(&self, q: &Sample) -> Option<[u32; 4]> {
+        Some(answer(q))
+    }
+    fn write_texel(&mut self, binding: u32, coord: [u32; 3], texel: [u32; 4]) -> bool {
+        self.0.insert((binding, coord[0], coord[1]), texel);
+        true
+    }
+}
+
+/// G2392 (card #3580), mark TR: a kernel of 27.3.1 writes images of floats and
+/// of integers. Its raw words are the floats of the one and the integers of
+/// the other. The second `imgwblk`, into ts5, is our own copy of the blit's.
+#[test]
+fn a_raw_block_of_a_kernel_with_float_and_integer_images_is_right_in_both() {
+    let halves = BLIT_F16.replace("09100e03f8048000", "09100e01f8048000");
+    let words = BLIT
+        .replace("09111204f8048000", "09111202f8048000")
+        .replace("b1848480024a00000a00", "b1848480024a00000900");
+    let translated = |code: &str, floats: u32, integers: Class| {
+        let mut program = from_parts(&hex(code), None).unwrap();
+        let at = program
+            .main
+            .iter()
+            .position(|i| i.op == Op::Imgwblk)
+            .unwrap();
+        let mut second = program.main[at].clone();
+        second.srcs[2].value = 5;
+        program.main.insert(at + 1, second);
+        let bindings = Bindings {
+            images: vec![(floats, Class::Float), (7 - floats, integers)],
+            imageblock: Some(Imageblock {
+                extents: vec![(2, EXTENT), (5, EXTENT)],
+                levels: Vec::new(),
+            }),
+            ..bindings(true)
+        };
+        translate(&program, Stage::Kernel, &bindings)
+    };
+    for (code, bits) in [
+        (&halves, [0x3400, 0x3c00]),
+        (&words, [0x3e80_0000, 0x3f80_0000]),
+    ] {
+        for (floats, integers) in [(2, Class::Uint), (5, Class::Uint), (2, Class::Sint)] {
+            let t = translated(code, floats, integers).unwrap();
+            let mut device = Images::default();
+            run_blit(&t.spirv, &mut device);
+            assert_eq!(device.0.len(), 2 * 24 * 22);
+            for ((binding, x, y), texel) in &device.0 {
+                let place = [(x - AT[0]) as f32 + 0.5, (y - AT[1]) as f32 + 0.5];
+                if *binding == TEXTURE_BINDING + floats {
+                    let want = [place[0], place[1], 0.25, 1.0].map(f32::to_bits);
+                    assert_eq!(*texel, want, "the floats at ({x}, {y})");
+                } else {
+                    assert_eq!(texel[2..], bits, "the integers at ({x}, {y})");
+                }
+            }
+        }
+    }
+    // A block that is written in another format than it was stored in.
+    let two = words.replace("b1848480024a00000900", "b1848480024a00000800");
+    let e = translated(&two, 2, Class::Uint).unwrap_err();
+    assert!(
+        e.why
+            .contains("a block of Uint texels into an image of Float"),
+        "{e}"
+    );
+}
+
 /// The blit `code`, of two groups of 32 by 32 threads, at [`AT`].
-fn run_blit(spirv: &[u32], device: &mut Device) {
+fn run_blit(spirv: &[u32], device: &mut impl DeviceMemory) {
     let mut uniforms = vec![0u32; 10];
     uniforms[2] = AT[0];
     uniforms[3] = AT[1];
