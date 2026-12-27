@@ -7,6 +7,7 @@ use crate::{BusDevice, GuestMemory, MsiMessage, MsiSink, PciDevice, Snapshot};
 use super::{PointerEvent, XhciController, ring::Trb};
 
 mod audio;
+mod clocks;
 
 #[derive(Default)]
 struct Interrupts(Mutex<Vec<MsiMessage>>);
