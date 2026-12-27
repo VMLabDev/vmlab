@@ -71,6 +71,7 @@ mod rects;
 mod residency;
 mod resume;
 mod sample;
+mod shared;
 mod stack;
 mod subgroup;
 mod texel;
@@ -130,7 +131,7 @@ pub use written::{
     PUSH_WRITTEN, WRITTEN_ENTRY_BYTES, WRITTEN_FLAGS, WRITTEN_HEIGHT, WRITTEN_LAYERS, WRITTEN_SHIFT,
 };
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use crate::calls;
 use crate::isa::{Instr, Kind, Op, Operand, enum_name};
@@ -738,6 +739,35 @@ pub fn translate(
     stage: Stage,
     bindings: &Bindings,
 ) -> Result<Translation, TranslateError> {
+    // G2120: a refusal in the form with each function once can come from
+    // that form alone, which knows fewer constants.
+    let shared = (!shared::copies(&program.main).is_empty())
+        .then(|| translate_as(program, stage, bindings, true).ok());
+    match shared.flatten() {
+        Some(t) => Ok(t),
+        None => translate_as(program, stage, bindings, false),
+    }
+}
+
+/// [`translate`] with the code of a function at each of its calls, for a test
+/// that compares the two forms.
+#[cfg(test)]
+pub(crate) fn translate_every_copy(
+    program: &Program,
+    stage: Stage,
+    bindings: &Bindings,
+) -> Result<Translation, TranslateError> {
+    translate_as(program, stage, bindings, false)
+}
+
+/// The translation, with each function of much code in the module once
+/// (`share`, [`shared`]) or in the place of each call.
+fn translate_as(
+    program: &Program,
+    stage: Stage,
+    bindings: &Bindings,
+    share: bool,
+) -> Result<Translation, TranslateError> {
     let mut uniform_halves = 2;
     for ins in program.preamble.iter().flatten().chain(&program.main) {
         for o in ins.dests.iter().chain(&ins.srcs) {
@@ -772,6 +802,7 @@ pub fn translate(
     let mut t = Tx::new(stage, bindings, uniform_halves, &sparse);
     t.group = subgroup::group(program, stage)?;
     t.stack_words = stack::stack_words(program);
+    t.share = share;
     t.written_uniforms = program
         .preamble
         .iter()
@@ -1033,6 +1064,14 @@ struct Tx<'a> {
     /// The offset of the last instruction of the structured part being
     /// translated: its `stop` ends the part, not a thread.
     part_end: Option<usize>,
+    /// The functions of the main part are in the module once ([`shared`]),
+    /// and the bytes from the copy that is translated to each other copy.
+    share: bool,
+    copies: Vec<usize>,
+    /// The 32-bit values of register and uniform pairs (`true` for a
+    /// register), by their first half, and the block of the module in which
+    /// each is defined ([`Tx::settle`]).
+    pairs: HashMap<(bool, u16), (Id, u32)>,
     /// Register halves whose value the translation knows.
     known: HashMap<u16, u16>,
     /// The uniform halves an instruction of the program writes.
@@ -1206,6 +1245,9 @@ impl<'a> Tx<'a> {
             by_address: false,
             volatile_loads: false,
             part_end: None,
+            share: false,
+            copies: Vec::new(),
+            pairs: HashMap::new(),
             known: HashMap::new(),
             written_uniforms: HashSet::new(),
             exec: None,
@@ -1274,6 +1316,8 @@ impl<'a> Tx<'a> {
     fn store_half(&mut self, reg: bool, half: u16, value: Id) {
         let ptr = self.half_ptr(reg, half);
         self.m.emit_void(op::STORE, &[ptr, value]);
+        self.pairs.remove(&(reg, half));
+        self.pairs.remove(&(reg, half.wrapping_sub(1)));
         if reg {
             self.ks.stored.insert(half);
             self.known.remove(&half);
@@ -1295,6 +1339,17 @@ impl<'a> Tx<'a> {
                         Some(self.m.emit(opcode, &u32_type(), &[h]))
                     }
                     32 => {
+                        let block = self.m.block();
+                        if let Some(&(v, at)) = self.pairs.get(&(reg, base))
+                            && at == block
+                        {
+                            // The instruction reads them all the same (G1430).
+                            if reg {
+                                self.ks.loaded.insert(base);
+                                self.ks.loaded.insert(base + 1);
+                            }
+                            return Some(v);
+                        }
                         let lo = self.load_half(reg, base);
                         let hi = self.load_half(reg, base + 1);
                         let lo = self.m.emit(op::U_CONVERT, &u32_type(), &[lo]);
@@ -1303,7 +1358,9 @@ impl<'a> Tx<'a> {
                         let hi = self
                             .m
                             .emit(op::SHIFT_LEFT_LOGICAL, &u32_type(), &[hi, sixteen]);
-                        Some(self.m.emit(op::BITWISE_OR, &u32_type(), &[lo, hi]))
+                        let v = self.m.emit(op::BITWISE_OR, &u32_type(), &[lo, hi]);
+                        self.pairs.insert((reg, base), (v, block));
+                        Some(v)
                     }
                     _ => None,
                 }
@@ -1335,10 +1392,31 @@ impl<'a> Tx<'a> {
                 let hi = self.m.emit(op::U_CONVERT, &u16_type(), &[high]);
                 self.store_half(reg, base, lo);
                 self.store_half(reg, base + 1, hi);
+                if self.m.is_u32(value) {
+                    self.pairs.insert((reg, base), (value, self.m.block()));
+                }
             }
             _ => return None,
         }
         Some(())
+    }
+
+    /// After an instruction whose code began in the block `from` (G2120):
+    /// the pairs from before it, and those that it read or wrote in its first
+    /// or its last block, are defined wherever its last block runs, so the
+    /// next instruction takes them as they are. The halves are stored all the
+    /// same, for what reads them in another block or in another size.
+    ///
+    /// Without this each instruction put a pair together from its halves
+    /// that the one before had just taken apart. RADV does not fold that
+    /// where the value went through the flush of a subnormal, and it was a
+    /// fifth of what it built for a long shader.
+    fn settle(&mut self, from: u32) {
+        let now = self.m.block();
+        self.pairs.retain(|_, (_, at)| *at == from || *at == now);
+        for (_, at) in self.pairs.values_mut() {
+            *at = now;
+        }
     }
 
     /// Note a constant written to a register dest.
@@ -1583,7 +1661,9 @@ impl<'a> Tx<'a> {
             if self.order.before(part == "preamble", ins) {
                 self.barrier().map_err(|w| outside(ins, part, w))?;
             }
+            let from = self.m.block();
             self.instr(ins, part)?;
+            self.settle(from);
         }
         Ok(())
     }
