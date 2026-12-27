@@ -281,7 +281,7 @@ speaker nodes back as a probe. If macOS lists the headphones only with them, the
 | R4 | macOS measures the clock of the device and does not accept its correction | The limit gets smaller, or the correction moves into PipeWire's own rate converter (`pw_stream` rate control), at some CPU cost and no extra copy of ours |
 | R5 | The callback reads guest memory while the guest writes there | Harmless for the host. The worst case is a click |
 
-## 10. The USB sound device (cards #3409 and #3430)
+## 10. The USB sound device (cards #3409, #3430 and #3489)
 
 `UsbAudio` (`hv/crates/vmlab-hv-devices/src/usb/audio.rs`) is a USB sound device with one output. It sits on the xHCI of the machine, and the driver of macOS serves it. Since card #3429
 `audio = true` on a `macos-m1` VM attaches it, on port 4 of the hub of the keyboard and the tablet. How it was found is in [reports/card-3409.md](reports/card-3409.md) and [reports/card-3430.md](reports/card-3430.md), and the switch is in [reports/card-3429.md](reports/card-3429.md).
@@ -293,7 +293,7 @@ speaker nodes back as a probe. If macOS lists the headphones only with them, the
 | Class | USB Audio Class 2.0, high speed | The hub of the built-in keyboard is a high-speed hub. A device of class 1.0 at full speed behind it would need split transactions, which our hub does not have |
 | Format | 2 channels, 48,000 Hz, 16 bits (`S16_LE`) | The PipeWire backend carries it as it is, so nothing is converted |
 | Packets | One each millisecond, 48 frames, 192 bytes, and 49 frames at most | At 0.125 ms the emulated CPUs would serve 8,000 packets a second. Longer packets add delay, and macOS keeps 1.5 packets more distance (section 10.4) |
-| Speed | Adaptive, with no feedback endpoint (card #3430; it was asynchronous with one) | macOS did not follow the feedback, and it restarted the whole stream when it was late with the feedback packets (section 10.5, G1943). The frame clock of USB and the clock of the sound server are two clocks, and nothing brings them together yet: card U4 |
+| Speed | Adaptive, with no feedback endpoint (card #3430; it was asynchronous with one) | macOS did not follow the feedback, and it restarted the whole stream when it was late with the feedback packets (section 10.5, G1943). The frame clock of USB and the clock of the sound card are two clocks, and the sink brings them together (section 10.2, card #3489) |
 | Volume | None in the device | macOS then uses its own |
 | Name | "vmlab USB Audio", with the numbers of the built-in tablet and keyboard | The project has no USB vendor number |
 
@@ -305,6 +305,20 @@ Sources: "Universal Serial Bus Device Class Definition for Audio Devices" 2.0, i
 2. The controller serves each packet at its time (`Xhci::iso_time`, `usb/xhci.rs`). The device has the sink read the packet from guest memory into its queue (`iso_out`, `usb/audio.rs`; `write_period_with`,
    `audio/pipewire.rs`; `push_with`, `audio/ring.rs`). **This is copy 1.**
 3. The callback of PipeWire takes the frames from the queue into the buffer of PipeWire (`pop_max`, `audio/ring.rs`). **This is copy 2.**
+
+**The two clocks (card #3489).** Packets come by the frame clock of our controller, and callbacks by the clock of the sound card. At each callback the sink compares the fill of the queue with its aim and tells the resampler of its own PipeWire stream to read a little faster or slower (`Follow`, `audio/follow.rs`; `RateMatch`, `audio/pipewire.rs`).
+There is no resampler of ours and no further copy. The device asks for it with `PlaybackSink::follow_source`. The HDA does not, and its way is unchanged.
+
+| | Value | Reason |
+|---|---|---|
+| Aim | One callback and 240 frames (5 ms): 496 frames before a callback of 256, 240 after it | Of 1,374 s of packets of card #3430 at a load of 9 to 21, the latest came 4.7 ms late and 2 came over 3.3 ms late. At loads up to 42 and above, 47 of 1,532 s came over 5 ms late, some over 50 ms, and no small queue holds them |
+| Largest change of the rate | 2,000 millionths (3.5 cents) | Sound cards differ by some hundred |
+| Speed of the control | Critically damped, 0.2 radians a second, behind a filter of 0.5 s | At 100 millionths the fill moves by about 10 frames, at 1,000 by about 90. It settles in 4 s and in 9 to 22 s |
+| Start | The first callback with more than the reserve begins in its middle | The fill is right from the first frame on |
+| Empty queue | The reserve is filled again before the next frame | One gap and not many small ones |
+| Sink that stands still | At twice the aim packets are left out until the queue is at its aim | The control would need ten seconds for that |
+
+The rate is never exactly 1: the resampler has another path for that, and the sound moves by one frame when it leaves it.
 
 There is no thread of ours between the two. The packet is served by the thread that serves the controller already, which waits for the time of each packet (`VmShared::wait_for_events`, `vmlab-hv-vmm/src/vm.rs`; `XhciController::iso_due`). Copy 2 runs in the callback.
 
@@ -364,7 +378,7 @@ time. At a load of 42 some came 8.6 ms late. **45 ms with Doom leaves 15 ms more
 |---|---|---|---|
 | U2 | **Done (card #3429). The switch.** `audio = true` for the `j274` board with the macOS profiles: validation, vmlab-hv, the device on the hub, the name of the node, snapshots. Without it the machine is the same as before | A lab with `audio = true` plays a tone into PipeWire, and a test compares the machine without it with the one of today | 2 |
 | U3 | **Breaks.** Done in card #3430, its goal not reached: 16 tones in a row on a quiet host, fewer on a loaded one | 20 tones of 20 s in a row whole, from the first minute after a boot | 4 of 5 used |
-| U4 | **The two clocks.** Let PipeWire correct the rate. The feedback endpoint is gone, because macOS did not follow it and restarted the stream for it | 10 minutes with a clock that is 100 millionths off, without a break | 3 |
+| U4 | **@@U4@@ The two clocks.** PipeWire corrects the rate (section 10.2). The feedback endpoint is gone, because macOS did not follow it and restarted the stream for it | 10 minutes with a clock that is 100 millionths off, without a break | 3 |
 | U5 | **Latency.** The click test of section 4, a shorter queue, and one copy if the numbers ask for it | 30 ms (median, quiet host) | 3 |
 | U6 | **Breaks under load.** Doom with sound, 60 s. First the waits of the virtual CPUs for the host (G1947), then the priority of the thread that serves the controller | 60 s without a break and 45 ms while Doom runs | 5 |
 | U7 | **27.3.1**, and the operator listens (T7) | The same numbers as 13.5 | 3 |
