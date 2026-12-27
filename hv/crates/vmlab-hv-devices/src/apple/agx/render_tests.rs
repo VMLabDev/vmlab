@@ -8398,7 +8398,8 @@ fn a_pick_of_64_textures_runs_the_probe_and_the_table_on_the_device() {
 /// `pick`'s main part with `links` more samples behind its first: each of the
 /// element that six bits of the red of the texel before name.
 /// `shr r10, r12, 17`, `and r10, r10, 63`, `shl r11, r10, 6`,
-/// `iadd r11, r11, u13` and the first sample again, at `r11`.
+/// `iadd r11, r11, u13` and the first sample again, at `r11`. Then a memory
+/// barrier, as the guest's programs have one.
 fn chained_pick(links: usize) -> Vec<u8> {
     const LINK: [u8; 44] = [
         0xae, 0xa9, 0x00, 0x80, 0x29, 0x11, 0x00, 0x00, 0xfe, 0x29, 0xd4, 0xf2, 0x83, 0x00, 0xae,
@@ -8411,6 +8412,8 @@ fn chained_pick(links: usize) -> Vec<u8> {
     for _ in 0..links {
         code.extend(LINK);
     }
+    // `memory_barrier`, which changes no guest memory.
+    code.extend([0xf5, 0x96]);
     code.extend(tail);
     code
 }

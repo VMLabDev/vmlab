@@ -661,6 +661,10 @@ pub struct Interface {
     /// program stores so too, the image of a spilled render target, which
     /// needs `fragmentStoresAndAtomics`.
     pub stores: bool,
+    /// G2395 (card #3597): a store, an atomic or an image by address is what
+    /// made [`stores`](Self::stores), and not a memory barrier alone, which
+    /// leaves guest memory as it is: a pass of it may run again.
+    pub writes: bool,
     /// The residency block of each texture slot the program samples in the
     /// sparse form (GZ27b, `residency.rs`): [`RESIDENCY_WORDS`] words of
     /// the uniform buffer from `word`, after the uniform registers, which
