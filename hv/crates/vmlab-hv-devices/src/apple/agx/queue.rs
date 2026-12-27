@@ -2024,10 +2024,23 @@ impl Engine<'_> {
     /// after its last work, clears neither flag, and kicks the next job
     /// (run h7, mark TR). The driver of 27.3.1 does not go on before the count
     /// has moved (card #3581, TR). No job is in the air here (card #3220).
-    pub fn halt_on_request(&mut self, state: &mut QueueState) {
+    ///
+    /// `flew`: a job was in the air at the request, and is over now. Where a
+    /// stop has stages, the driver then needs none: the firmware counts the
+    /// request and runs on, and a stopped job has its error event.
+    pub fn halt_on_request(&mut self, state: &mut QueueState, flew: bool) {
         if state.halt.is_some() {
             self.said
                 .push("the driver asks for a halt: the firmware is halted on a job already".into());
+            return;
+        }
+        if flew && !state.requested_halt && self.table.halt_words.stage.is_some() {
+            match self.count_halt() {
+                Ok(()) => self.said.push(
+                    "the job of the driver's halt request is over: the firmware runs on".into(),
+                ),
+                Err(f) => self.note(format!("the firmware status does not map: {f}")),
+            }
             return;
         }
         let again = state.requested_halt;
@@ -2097,11 +2110,14 @@ impl Engine<'_> {
 
     /// The firmware counts a halt and sets its word at `halted`.
     fn tell_halt(&self, halted: u64) -> Result<(), Fault> {
-        let base = self.fw_status;
-        let count = base + self.table.halt_words.count;
+        self.count_halt()?;
+        self.vm.write_u32(self.fw_status + halted, 1)
+    }
+
+    fn count_halt(&self) -> Result<(), Fault> {
+        let count = self.fw_status + self.table.halt_words.count;
         let before = self.vm.read_u64(count)?;
-        self.vm.write_u64(count, before.wrapping_add(1))?;
-        self.vm.write_u32(base + halted, 1)
+        self.vm.write_u64(count, before.wrapping_add(1))
     }
 
     /// The firmware stops at the driver's request, where a stop has stages. An

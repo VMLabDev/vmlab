@@ -929,9 +929,11 @@ impl Firmware {
             }
             (EP_DOORBELL, kind) if Some(kind) == table.halt => {
                 // The driver finds the halt after its write.
+                let flew = self.flight.is_some();
                 ring |= self.stop_job();
-                ring |=
-                    self.with_engine(|engine, state, _| engine.halt_on_request(&mut state.queues))
+                ring |= self.with_engine(|engine, state, _| {
+                    engine.halt_on_request(&mut state.queues, flew)
+                })
             }
             _ => self.once(format!(
                 "a message {msg:#x} on endpoint {ep:#x}, which the driver does not send"
