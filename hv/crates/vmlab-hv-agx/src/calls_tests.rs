@@ -10,7 +10,8 @@ use crate::isa::decode_one;
 use crate::program::{Program, ProgramError, RunDecoder, decode_run};
 use crate::translate::{
     Bindings, CALL_KEY, CALL_MISSED, Computed, PAGE, PROBE_BYTES, PROBE_SLOTS_AT,
-    PUSH_KERNEL_PROBE, PUSH_STATUS, Stage, TABLE_SECOND, TABLE_TOP, UNCALLED, translate,
+    PUSH_KERNEL_PROBE, PUSH_STATUS, Stage, TABLE_SECOND, TABLE_TOP, Translation, UNCALLED,
+    translate, translate_every_copy,
 };
 
 /// Where the code is, and the page that the kernels write.
@@ -233,6 +234,12 @@ fn launch_of(threads: u32, main: Vec<Instr>, computed: Computed) -> (Vec<u32>, u
         ..Bindings::default()
     };
     let t = translate(&program, Stage::Kernel, &bindings).unwrap();
+    execute(threads, &t)
+}
+
+/// What `threads` threads leave that run the kernel `t` ([`launch_of`]).
+fn execute(threads: u32, t: &Translation) -> (Vec<u32>, u32, Vec<u64>) {
+    let local = [8, 1, 1];
     let mut memory = Memory((0..PAGE / 4).map(|i| (DEVICE + 4 * i, UNWRITTEN)).collect());
     memory.0.insert(STATUS, 0);
     memory
@@ -368,6 +375,147 @@ fn calls_inside_calls_with_a_stack_and_a_loop_compute_what_they_say() {
         assert_eq!(got[i as usize], want + i, "thread {i}");
     }
     assert_eq!(got[THREADS as usize], UNWRITTEN);
+}
+
+/// A thread group barrier: a kernel with one keeps its threads together, so
+/// it does not save them, and its functions may be shared.
+const BARRIER: [u8; 2] = [0x68, 0];
+/// The adds at the start of the function `long` of [`long_functions`].
+const LONG: u32 = 600;
+
+/// [`functions`], and `long(x) = f(x + LONG r5)`, with a frame of its own.
+fn long_functions() -> Vec<(&'static str, Vec<Piece>)> {
+    let mut parts = functions();
+    let adds = add(4, 4, 5).repeat(LONG as usize);
+    parts.push((
+        "long",
+        vec![
+            Code([adjust(8), stack(false, 1, -4), adds].concat()),
+            Call("f"),
+            Code([stack(true, 1, -4), adjust(-8), ret(1)].concat()),
+        ],
+    ));
+    parts
+}
+
+/// What `long` leaves in `r4` and `r5`.
+fn long(x: u32, r5: u32) -> (u32, u32) {
+    let kept = x
+        .wrapping_add(r5.wrapping_mul(LONG))
+        .wrapping_add(r5.wrapping_mul(3));
+    (kept.wrapping_mul(3), kept)
+}
+
+/// The two forms of the kernel `main` leave the same, and the one with its
+/// functions once has fewer than `part` hundredths of the other's words.
+fn same_in_both_forms(main: Vec<Instr>, part: usize) -> Vec<u32> {
+    let program = Program {
+        preamble: None,
+        main,
+    };
+    let bindings = Bindings {
+        local_size: [8, 1, 1],
+        ..Bindings::default()
+    };
+    let once = translate(&program, Stage::Kernel, &bindings).unwrap();
+    let each = translate_every_copy(&program, Stage::Kernel, &bindings).unwrap();
+    let (words, all) = (once.spirv.len(), each.spirv.len());
+    assert!(words * 100 < all * part, "{words} words of {all}");
+    let got = execute(THREADS, &once);
+    assert_eq!(got, execute(THREADS, &each));
+    assert_eq!(got.1, 0);
+    got.0
+}
+
+/// G2120: a long function that is called four times is in the module once.
+/// Each call has its own argument, and the third is made by thread 0 alone.
+#[test]
+fn a_long_function_is_in_the_module_once() {
+    let mut parts = long_functions();
+    parts.push((
+        "main",
+        vec![
+            start(16),
+            Code([BARRIER.to_vec(), stack(false, 10, -8), ldimm(5, 5)].concat()),
+            Call("long"),
+            Code(ldimm(5, 7)),
+            Call("long"),
+            Code(if_zero(10)),
+            Call("long"),
+            Code([POP1.to_vec(), add(4, 4, 5)].concat()),
+            Call("long"),
+            Code([stack(true, 5, -8), add(4, 4, 5)].concat()),
+            end(),
+        ],
+    ));
+    let got = same_in_both_forms(assemble(parts).place().unwrap(), 40);
+    for i in 0..THREADS {
+        let (x, _) = long(i, 5);
+        let (mut x, mut r5) = long(x, 7);
+        if i == 0 {
+            (x, r5) = long(x, r5);
+        }
+        let (x, _) = long(x.wrapping_add(r5), r5);
+        assert_eq!(got[i as usize], x.wrapping_add(i), "thread {i}");
+    }
+}
+
+/// The calls may all be in one loop of the program, and a shared function may
+/// call another one several times.
+#[test]
+fn long_functions_inside_loops_and_functions_are_in_the_module_once() {
+    let mut parts = long_functions();
+    parts.push((
+        "outer",
+        vec![
+            Code([adjust(8), stack(false, 1, -8)].concat()),
+            Call("long"),
+            Code(add(4, 4, 4)),
+            Call("long"),
+            Code(ldimm(5, 11)),
+            Call("long"),
+            Code([stack(true, 1, -8), adjust(-8), ret(1)].concat()),
+        ],
+    ));
+    // Three passes with two calls of `outer`; `r9` counts them, and `r3` is
+    // -1.
+    let ahead = [
+        BARRIER.to_vec(),
+        ldimm(5, 5),
+        ldimm(9, 3),
+        ldimm(3, u32::MAX),
+        ldimm(8, 0),
+        if_zero(8),
+    ];
+    let again = [add(9, 9, 3), while_not_zero(9)].concat();
+    let between = ldimm(5, 3);
+    let pass = 2 * 6 + between.len() + again.len();
+    parts.push((
+        "main",
+        vec![
+            start(32),
+            Code(ahead.concat()),
+            Call("outer"),
+            Code(between),
+            Call("outer"),
+            Code([again, jump_by(0x00, -(pass as i32)), POP1.to_vec()].concat()),
+            end(),
+        ],
+    ));
+    let got = same_in_both_forms(assemble(parts).place().unwrap(), 35);
+    let outer = |x: u32, r5: u32| {
+        let (x, r5) = long(x, r5);
+        let (x, _) = long(x.wrapping_mul(2), r5);
+        long(x, 11)
+    };
+    for i in 0..THREADS {
+        let (mut x, mut r5) = (i, 5);
+        for _ in 0..3 {
+            (x, _) = outer(x, r5);
+            (x, r5) = outer(x, 3);
+        }
+        assert_eq!(got[i as usize], x, "thread {i}");
+    }
 }
 
 /// The same functions at another address, with the same distance from the

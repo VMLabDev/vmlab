@@ -219,6 +219,24 @@ impl Found {
         Some((if main { "main" } else { "preamble" }, at, op))
     }
 
+    /// Whether the instructions of the main part in `bytes` have the same
+    /// descriptors as those `by` bytes on.
+    pub fn alike(&self, bytes: std::ops::Range<usize>, by: usize) -> bool {
+        fn same(
+            of: &HashMap<(bool, usize), impl PartialEq>,
+            bytes: &std::ops::Range<usize>,
+            by: usize,
+        ) -> bool {
+            of.is_empty()
+                || bytes
+                    .clone()
+                    .all(|at| of.get(&(false, at)) == of.get(&(false, at + by)))
+        }
+        same(&self.memory, &bytes, by)
+            && same(&self.heap_slots, &bytes, by)
+            && same(&self.levels, &bytes, by)
+    }
+
     /// The value of the halves of `o` where the instruction at `offset` of
     /// its part reads them, when the trace knows it: the translation asks
     /// for a texel offset that control flow hides from its own record.

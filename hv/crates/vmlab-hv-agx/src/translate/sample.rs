@@ -467,10 +467,7 @@ impl Tx<'_> {
         };
         let known = match self.known.get(&half) {
             Some(&v) => Some(v),
-            None => self
-                .found
-                .constant(&one, self.in_preamble, self.current)
-                .map(|v| v as u16),
+            None => self.constant(&one).map(|v| v as u16),
         };
         if o.kind == Kind::Reg
             && let Some(v) = known

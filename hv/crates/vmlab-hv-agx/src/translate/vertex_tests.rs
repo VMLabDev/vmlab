@@ -1268,8 +1268,9 @@ fn fragment_barrier_makes_loads_volatile_and_payload_reads_see_the_fenced_store(
     let loads = device_loads(&t.spirv);
     // Two words of the address table and the word a load reads, each
     // through a pointer made from an address: the guest's words are the
-    // ones that are `Volatile`.
-    assert!(loads.iter().filter(|v| **v).count() >= 8, "{loads:?}");
+    // ones that are `Volatile`. Each of the two loads reads them in one page
+    // and, in the loop of the other addresses, word by word (G2120).
+    assert_eq!(loads.iter().filter(|v| **v).count(), 4, "{loads:?}");
     let program = from_parts(&guard_fence_payload(false), None).unwrap();
     let plain = translate(&program, Stage::Fragment, &Bindings::default()).unwrap();
     assert!(device_loads(&plain.spirv).iter().all(|v| !v));

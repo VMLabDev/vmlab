@@ -2,7 +2,7 @@
 //! translator emits, written from the SPIR-V specification (GW5). Types and
 //! constants are made once and shared.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// A result id.
 pub type Id = u32;
@@ -317,6 +317,11 @@ pub struct Module {
     glsl: Option<Id>,
     /// The addressing model: 0 (logical), or 5348 (`PhysicalStorageBuffer64`).
     addressing: u32,
+    /// The label of the block that the next instruction goes into.
+    block: Id,
+    /// The type of the 32-bit unsigned integers, and the ids of that type.
+    u32_type: Id,
+    u32s: HashSet<Id>,
 }
 
 /// Each instruction of `words`, a module, checked to lie inside it; `None`
@@ -689,7 +694,9 @@ impl Module {
     }
 
     pub fn constant_u32(&mut self, v: u32) -> Id {
-        self.constant_bits(&u32_type(), v)
+        let id = self.constant_bits(&u32_type(), v);
+        self.u32s.insert(id);
+        id
     }
 
     pub fn constant_u16(&mut self, v: u16) -> Id {
@@ -791,6 +798,12 @@ impl Module {
     pub fn emit(&mut self, opcode: u16, t: &Type, operands: &[u32]) -> Id {
         let ty = self.ty(t);
         let id = self.id();
+        if self.u32_type == 0 {
+            self.u32_type = self.ty(&u32_type());
+        }
+        if ty == self.u32_type {
+            self.u32s.insert(id);
+        }
         let mut words = vec![ty, id];
         words.extend_from_slice(operands);
         inst(&mut self.body, opcode, &words);
@@ -799,7 +812,19 @@ impl Module {
 
     /// A label: the start of a block of the function body.
     pub fn label(&mut self, id: Id) {
+        self.block = id;
         inst(&mut self.body, op::LABEL, &[id]);
+    }
+
+    /// The label of the block that the next instruction goes into.
+    pub fn block(&self) -> Id {
+        self.block
+    }
+
+    /// Whether `id` is a 32-bit unsigned integer that [`Module::emit`] or
+    /// [`Module::constant_u32`] made.
+    pub fn is_u32(&self, id: Id) -> bool {
+        self.u32s.contains(&id)
     }
 
     /// An instruction of the function body with no result.

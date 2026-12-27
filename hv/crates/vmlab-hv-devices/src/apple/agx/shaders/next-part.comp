@@ -1,0 +1,53 @@
+// Between two parts of a render in one submission (G2120, card #3561): whether
+// the next part may run. The host gave the parts their size from the steps of a
+// thread that it knew. When a thread of a part took more, or when the parts of
+// the submission took as many steps as it may hold, no later part of it runs,
+// and the host sizes them again. Compiled with
+// `glslangValidator -V --target-env vulkan1.3 next-part.comp -o next-part.comp.spv`.
+#version 450
+#extension GL_EXT_buffer_reference : require
+#extension GL_EXT_buffer_reference_uvec2 : require
+
+layout(local_size_x = 1) in;
+// The status buffer of the render: the words of `translate::DRAW_STATUS_*`,
+// then those of `vulkan::STATUS_GO_ON`.
+layout(buffer_reference, std430, buffer_reference_align = 4) buffer Status {
+    uint refused;
+    uint count;
+    uint limit;
+    uint carry;
+    uint most;
+    uint point;
+    uint point_limit;
+    uint number;
+    // The predicate of the parts after this: not 0 while they may run.
+    uint go_on;
+    // The parts of the submission that are done.
+    uint done;
+    // The chunks of steps that they took.
+    uint chunks;
+};
+layout(push_constant) uniform Pass {
+    uvec2 status;
+    // The most chunks of a thread that the host sized the parts for.
+    uint most;
+    // The chunks after which no other part runs.
+    uint held;
+} pass;
+
+void main() {
+    Status s = Status(pass.status);
+    if (s.go_on == 0) {
+        return;
+    }
+    s.done += 1;
+    uint chunks = s.chunks + s.count;
+    if (s.refused != 0 || s.carry != 0 || chunks < s.count || chunks > pass.held
+        || s.most > pass.most) {
+        // The count stays for the host, which reads the refusal from it.
+        s.go_on = 0;
+        return;
+    }
+    s.chunks = chunks;
+    s.count = 0;
+}

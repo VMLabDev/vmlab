@@ -69,6 +69,10 @@ pub const STACK_BASE: &str = "stack_base";
 pub const MARK: &str = "mark";
 pub const MARK_CALL: u32 = 0;
 pub const MARK_NONE: u32 = 1;
+/// The immediate of the instruction that [`place`] leaves for a call, right
+/// ahead of the function: how many instructions are the function's, and in the
+/// high word which function it is, by the order of the first calls.
+pub const PLACED: &str = "placed";
 
 /// The functions of a program, by their addresses.
 pub type Functions = BTreeMap<u32, Vec<Instr>>;
@@ -162,6 +166,8 @@ struct Placer<'a> {
     conditions: u32,
     /// The conditions around the body of each call.
     links: Vec<u32>,
+    /// The functions placed so far, by their addresses.
+    order: HashMap<u32, u64>,
     /// The halves of the registers and of the stack that hold a return
     /// address in every thread that will return to it.
     regs: HashMap<u16, Link>,
@@ -183,6 +189,7 @@ impl<'a> Placer<'a> {
             adjust: None,
             conditions: 0,
             links: Vec::new(),
+            order: HashMap::new(),
             regs: HashMap::new(),
             stack: HashMap::new(),
         }
@@ -326,7 +333,10 @@ impl<'a> Placer<'a> {
         // Counted from the start of the caller, so that the same code at
         // another address is the same program.
         let back = (ins.offset + ins.len()) as u32;
+        let ahead = self.out.len();
         self.push(ldimm32(LINK, back), ins, base)?;
+        let first = self.order.len() as u64;
+        let function = *self.order.entry(to).or_insert(first);
         let link = self.links.len();
         self.links.push(self.conditions);
         self.forget(LINK..LINK + 2);
@@ -335,6 +345,8 @@ impl<'a> Placer<'a> {
         self.inside.push(to);
         self.body(code, to, Some(link))?;
         self.inside.pop();
+        let placed = (self.out.len() - ahead - 1) as u64;
+        self.out[ahead].imms.push((PLACED, function << 32 | placed));
         // The address is of use to nobody after the return.
         self.regs.retain(|_, l| l.0 != link);
         self.stack.retain(|_, l| l.0 != link);

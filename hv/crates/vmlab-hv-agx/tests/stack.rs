@@ -16,6 +16,7 @@ use std::collections::HashMap;
 
 use vmlab_hv_agx::exec::{self, DeviceMemory, Grid};
 use vmlab_hv_agx::program::from_parts;
+use vmlab_hv_agx::spirv::{num, op};
 use vmlab_hv_agx::translate::{
     Bindings, KERNEL_PUSH_BYTES, PAGE, Stage, TABLE_SECOND, TABLE_TOP, translate,
 };
@@ -161,6 +162,11 @@ impl DeviceMemory for Paged {
 
 /// `OUT`'s page after `threads` threads in groups of up to 8 ran `code`.
 fn run(code: &[u8], threads: u32) -> Paged {
+    run_module(code, threads, |spirv| spirv)
+}
+
+/// As [`run`], with the module changed by `change` first.
+fn run_module(code: &[u8], threads: u32, change: impl Fn(Vec<u32>) -> Vec<u32>) -> Paged {
     let program = from_parts(code, None).unwrap();
     let local = [threads.min(8), 1, 1];
     let bindings = Bindings {
@@ -178,7 +184,7 @@ fn run(code: &[u8], threads: u32) -> Paged {
     }
     push.extend([u32::MAX, u32::MAX, 0, 0, 0, 0, 0, 0]);
     let ran = exec::dispatch(
-        &t.spirv,
+        &change(t.spirv),
         &Grid {
             groups: [threads / local[0], 1, 1],
             local,
@@ -341,5 +347,90 @@ fn a_normalised_stack_store_of_four_components_writes_four_elements() {
         assert_eq!(got[..3], want, "{name}");
         let last = if format % 2 == 0 { 0.0 } else { -1.0f32 };
         assert_eq!(f32::from_bits(got[3]), last, "{name}");
+    }
+}
+
+/// The module `spirv` with `word` in each word of the stack of `halves`
+/// halves before the first store, where the module leaves them undefined.
+fn started_with(spirv: Vec<u32>, halves: u32, word: u32) -> Vec<u32> {
+    let mut out = spirv[..5].to_vec();
+    let bound = out[3];
+    out[3] += 2;
+    let (mut u32_type, mut length, mut array, mut pointer) = (0, 0, 0, 0);
+    let mut found = 0;
+    let mut i = 5;
+    while i < spirv.len() {
+        let ins = &spirv[i..i + (spirv[i] >> 16) as usize];
+        i += ins.len();
+        match (ins[0] as u16, &ins[1..]) {
+            (op::TYPE_INT, [id, 32, 0]) => u32_type = *id,
+            (op::CONSTANT, [t, id, value]) if *t == u32_type && *value == halves => length = *id,
+            (op::TYPE_ARRAY, [id, t, n]) if *t == u32_type && *n == length => array = *id,
+            (op::TYPE_POINTER, [id, num::SC_PRIVATE, t]) if *t == array => pointer = *id,
+            (op::VARIABLE, [t, id, class]) if *t == pointer => {
+                found += 1;
+                out.extend([4 << 16 | u32::from(op::CONSTANT), u32_type, bound, word]);
+                let len = 3 + halves;
+                out.extend([
+                    len << 16 | u32::from(op::CONSTANT_COMPOSITE),
+                    array,
+                    bound + 1,
+                ]);
+                out.extend((0..halves).map(|_| bound));
+                out.extend([
+                    5 << 16 | u32::from(op::VARIABLE),
+                    *t,
+                    *id,
+                    *class,
+                    bound + 1,
+                ]);
+                continue;
+            }
+            _ => {}
+        }
+        out.extend(ins);
+    }
+    assert_eq!(found, 1, "one stack");
+    out
+}
+
+/// G2120: a stack that the program writes by the byte, or only in part, has
+/// in the other bits what the host left there. No load of a written byte
+/// takes any of them.
+#[test]
+fn a_load_of_the_stack_takes_no_bit_that_the_program_did_not_write() {
+    // The formats i8, i16, i32 and u8norm of `agx_pack.c`.
+    let (i8, i16, i32, u8norm) = (0, 1, 2, 4);
+    let bytes = [0x11u32, 0x82, 0x33, 0xc4];
+    for left in [0, 0xdead_beef, u32::MAX] {
+        for format in [i8, u8norm] {
+            let mut code = hex("b500010521800000"); // stack_adjust 16
+            code.extend(ldimm(2, 0));
+            code.extend(ldimm(3, 16));
+            for (at, byte) in bytes.iter().enumerate() {
+                let value = match format {
+                    4 => (*byte as f32 / 255.0).to_bits(),
+                    _ => *byte,
+                };
+                code.extend(ldimm(1, value));
+                code.extend(stack_op(false, 2, true, Ix::Imm(4 + at as u16), format, 1));
+            }
+            // One half alone, the high one of its word.
+            code.extend(ldimm(1, 0x1234_9876));
+            code.extend(stack_op(false, 2, true, Ix::Imm(10), i16, 1));
+            for (n, (at, format)) in [(4, i32), (4, i16), (6, i16), (8, i32), (10, i16)]
+                .into_iter()
+                .enumerate()
+            {
+                code.extend(stack_op(true, 2, true, Ix::Imm(at), format, 1));
+                code.extend(out(n as u32));
+            }
+            code.extend(hex("8800"));
+            let memory = run_module(&code, 1, |spirv| started_with(spirv, 32, left));
+            let got: Vec<u32> = (0..5).map(|i| memory.words[&(DEVICE + 4 * i)]).collect();
+            let half = 0x9876 << 16 | left & 0xffff;
+            let want = [0xc433_8211, 0x8211, 0xc433, half, 0x9876];
+            assert_eq!(got, want, "format {format}, {left:#x} before");
+        }
     }
 }

@@ -40,6 +40,7 @@
 //! as Mesa's loops of a uniform count do.
 
 use super::live::{self, Halves};
+use super::shared::{self, Copy, Shared};
 use super::*;
 
 /// A part as the tree the translation emits.
@@ -50,6 +51,8 @@ pub(super) enum Node<'p> {
     Flow(&'p Instr),
     /// A loop: its body, repeated while the thread is active at its end.
     Loop(Vec<Node<'p>>),
+    /// The calls of one function, whose code is there once (G2120).
+    Shared(Shared<'p>),
 }
 
 /// Whether an instruction changes the flow of control or the counter.
@@ -133,6 +136,18 @@ pub(super) fn structure<'p>(
     code: &'p [Instr],
     part: &'static str,
 ) -> Result<Vec<Node<'p>>, TranslateError> {
+    structure_shared(code, part, &[], &|_, _| false)
+}
+
+/// The same tree, in which the calls of a function become one node where that
+/// leaves out enough code ([`shared`]). `alike` says whether the instructions
+/// in a range of bytes are the same to the translation so many bytes on.
+pub(super) fn structure_shared<'p>(
+    code: &'p [Instr],
+    part: &'static str,
+    copies: &[Copy],
+    alike: &dyn Fn(std::ops::Range<usize>, usize) -> bool,
+) -> Result<Vec<Node<'p>>, TranslateError> {
     let end = code.last().map(|i| i.offset + i.len()).unwrap_or(0);
     let index: HashMap<usize, usize> = code
         .iter()
@@ -171,49 +186,88 @@ pub(super) fn structure<'p>(
             }
         }
     }
-    Ok(build(code, 0, code.len(), &loops))
+    let tree = Tree {
+        code,
+        loops: &loops,
+        copies,
+        alike,
+    };
+    Ok(tree.build(0, code.len()))
 }
 
-fn build<'p>(
+/// What the tree of a part is made of.
+struct Tree<'p, 'a> {
     code: &'p [Instr],
-    start: usize,
-    end: usize,
-    loops: &[(usize, usize)],
-) -> Vec<Node<'p>> {
-    let mut out = Vec::new();
-    let mut run = Vec::new();
-    let mut i = start;
-    while i < end {
-        // The outermost loop that starts here and ends inside this range.
-        let outer = loops
-            .iter()
-            .filter(|(t, j)| *t == i && *j < end)
-            .max_by_key(|(_, j)| *j);
-        if let Some(&(_, j)) = outer {
-            if !run.is_empty() {
-                out.push(Node::Run(std::mem::take(&mut run)));
-            }
-            out.push(Node::Loop(build(code, i, j, loops)));
-            i = j + 1;
-            continue;
+    /// The first and the last instruction of each loop.
+    loops: &'a [(usize, usize)],
+    copies: &'a [Copy],
+    alike: &'a dyn Fn(std::ops::Range<usize>, usize) -> bool,
+}
+
+impl<'p> Tree<'p, '_> {
+    fn build(&self, start: usize, end: usize) -> Vec<Node<'p>> {
+        let calls = shared::choose(self.code, (start, end), self.loops, self.copies, self.alike);
+        let Some(calls) = calls else {
+            return self.plain(start, end);
+        };
+        let first = calls[0];
+        let mut at = start;
+        let mut before = Vec::with_capacity(calls.len());
+        for c in &calls {
+            before.push(self.build(at, c.start));
+            at = c.end;
         }
-        let ins = &code[i];
-        if ins.op == Op::JmpNone {
-            // Skips only code where no thread is active: nothing.
-        } else if is_flow(ins.op) {
-            if !run.is_empty() {
-                out.push(Node::Run(std::mem::take(&mut run)));
+        let from = self.code[first.start].offset;
+        let mut out = vec![Node::Shared(Shared {
+            before,
+            body: self.build(first.start, first.end),
+            copies: calls[1..]
+                .iter()
+                .map(|c| self.code[c.start].offset - from)
+                .collect(),
+        })];
+        out.extend(self.build(at, end));
+        out
+    }
+
+    /// The tree of code with no shared function outside its loops.
+    fn plain(&self, start: usize, end: usize) -> Vec<Node<'p>> {
+        let mut out = Vec::new();
+        let mut run = Vec::new();
+        let mut i = start;
+        while i < end {
+            // The outermost loop that starts here and ends inside this range.
+            let outer = self
+                .loops
+                .iter()
+                .filter(|(t, j)| *t == i && *j < end)
+                .max_by_key(|(_, j)| *j);
+            if let Some(&(_, j)) = outer {
+                if !run.is_empty() {
+                    out.push(Node::Run(std::mem::take(&mut run)));
+                }
+                out.push(Node::Loop(self.build(i, j)));
+                i = j + 1;
+                continue;
             }
-            out.push(Node::Flow(ins));
-        } else {
-            run.push(ins);
+            let ins = &self.code[i];
+            if ins.op == Op::JmpNone {
+                // Skips only code where no thread is active: nothing.
+            } else if is_flow(ins.op) {
+                if !run.is_empty() {
+                    out.push(Node::Run(std::mem::take(&mut run)));
+                }
+                out.push(Node::Flow(ins));
+            } else {
+                run.push(ins);
+            }
+            i += 1;
         }
-        i += 1;
+        if !run.is_empty() {
+            out.push(Node::Run(run));
+        }
+        out
     }
-    if !run.is_empty() {
-        out.push(Node::Run(run));
-    }
-    out
 }
 
 /// The steps of a load, store, atomic or sample in a pass through a loop
@@ -235,6 +289,10 @@ pub(super) fn steps(body: &[Node]) -> u64 {
             Node::Run(run) => run.iter().map(|&i| weight(i)).sum(),
             Node::Flow(_) => 1,
             Node::Loop(_) => 0,
+            Node::Shared(s) => {
+                let before: u64 = s.before.iter().map(|b| steps(b)).sum();
+                before + steps(&s.body) * s.before.len() as u64
+            }
         })
         .sum();
     n.max(1)
@@ -249,6 +307,7 @@ fn holds_exchange(nodes: &[Node]) -> bool {
             .any(|i| i.op == Op::Barrier || subgroup::is_exchange(i)),
         Node::Flow(_) => false,
         Node::Loop(body) => holds_exchange(body),
+        Node::Shared(s) => holds_exchange(&s.body) || s.before.iter().any(|b| holds_exchange(b)),
     })
 }
 
@@ -277,7 +336,12 @@ impl Tx<'_> {
         self.m.emit_void(op::STORE, &[exec, set]);
         let r0l = self.m.constant_u16(0);
         self.store_half(true, 0, r0l);
-        let nodes = structure(code, part)?;
+        let copies = if self.shares(part) {
+            shared::copies(code)
+        } else {
+            Vec::new()
+        };
+        let nodes = structure_shared(code, part, &copies, &|bytes, by| self.copy_alike(bytes, by))?;
         self.known.clear();
         self.ifs = Some(0);
         self.counts.clear();
@@ -288,7 +352,11 @@ impl Tx<'_> {
         self.nodes(&nodes, part)
     }
 
-    fn nodes(&mut self, nodes: &[Node], part: &'static str) -> Result<(), TranslateError> {
+    pub(super) fn nodes(
+        &mut self,
+        nodes: &[Node],
+        part: &'static str,
+    ) -> Result<(), TranslateError> {
         let exec = self.exec.expect("a structured part has the flag");
         // #1912: the main part of a kernel whose threads save themselves.
         let saves = part == "main" && self.ks.resume.is_some();
@@ -301,6 +369,7 @@ impl Tx<'_> {
                 _ => None,
             };
             match node {
+                Node::Shared(s) => self.shared(s, part)?,
                 Node::Run(run) => {
                     // An instruction that needs its quad takes it here,
                     // outside the selection, and runs under the flag with
@@ -466,7 +535,9 @@ impl Tx<'_> {
         for ins in run {
             self.ks.loaded = Halves::default();
             self.ks.stored = Halves::default();
+            let from = self.m.block();
             self.instr(ins, part)?;
+            self.settle(from);
             if self.ks.resume.is_some() {
                 live::checked(ins, self.ks.loaded, self.ks.stored)
                     .map_err(|w| outside(ins, part, w))?;

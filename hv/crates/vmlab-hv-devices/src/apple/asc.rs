@@ -51,6 +51,7 @@
 //! the write that sends it. While its CPU is stopped A2I fills up.
 
 use std::sync::Arc;
+use std::sync::atomic::AtomicU64;
 
 use crate::apple::afk::{Afk, AfkState, RingLayout, Service};
 use crate::apple::agx::thread::{RenderThread, WAKE_WAIT};
@@ -416,6 +417,23 @@ impl Asc {
             iomfb.set_fetch(fetch);
         }
         self
+    }
+
+    /// The DCP whose display reads a picture that stays through `read`
+    /// ([`Iomfb::set_surface_read`]). Another coprocessor is as it was.
+    pub fn keeping_with(mut self, read: DmaRead) -> Self {
+        if let Function::Dcp(iomfb) = &mut self.function {
+            iomfb.set_surface_read(read);
+        }
+        self
+    }
+
+    /// The DCP counts the ended jobs of the GPU by `jobs`
+    /// ([`Iomfb::set_job_count`]). Another coprocessor is as it was.
+    pub fn set_job_count(&mut self, jobs: Arc<AtomicU64>) {
+        if let Function::Dcp(iomfb) = &mut self.function {
+            iomfb.set_job_count(jobs);
+        }
     }
 
     /// The scene on the DCP's display (card Z26), on the DCP.

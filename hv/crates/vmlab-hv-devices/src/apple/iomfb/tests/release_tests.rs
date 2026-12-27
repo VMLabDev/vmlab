@@ -210,3 +210,39 @@ fn a_swap_of_the_release_waits_until_its_surfaces_are_drawn() {
     ap.asc.tick(5 * FRAME - 1);
     assert_eq!(completed(&mut ap, 5), [second, third]);
 }
+
+/// Card #3573: a swap that is given up changes what is drawn of it. The window
+/// that the GPU still draws stays as it was, and the pointer beside it moves.
+#[test]
+fn a_swap_of_the_release_that_is_given_up_keeps_only_the_undrawn_surface() {
+    let read: DmaRead = Arc::new(|_, bytes: &mut [u8]| {
+        bytes.fill(0x55);
+        true
+    });
+    let mut ap = ap(&[]);
+    ap.asc = ap.asc.keeping_with(read);
+    let show = |ap: &mut Ap, x: u32, drawn: u32| {
+        let start = ap.call("A456", &[0; 16], 8);
+        let mut layers = [None; scanout::SURFACES];
+        layers[..2].fill(Some(layer(scanout::FORMAT_BGRA, 8, 2, x, 0)));
+        let swap = scanout::Swap {
+            id: le32(&start, 0),
+            mask: 3,
+            background: 0,
+            layers,
+            clear: false,
+        };
+        let mut request = swap.encode(&scanout::L27_3_1);
+        request[scanout::SWAP_DRAWN..][..4].copy_from_slice(&drawn.to_le_bytes());
+        ap.call("A457", &request, 12);
+        swap.id
+    };
+    show(&mut ap, 10, 3);
+    let second = show(&mut ap, 20, 2);
+    ap.asc.tick(FRAME);
+    ap.asc.tick(FRAME + scanout::FENCE_LIMIT_NS);
+    let scene = ap.asc.scanout().unwrap().lock().clone().unwrap();
+    assert_eq!(scene.layers[1].unwrap().dst.x, 20, "the pointer");
+    let kept = scene.kept.each_ref().map(|k| k.as_ref().map(|k| k.swap));
+    assert_eq!(kept, [Some(second), None, None, None]);
+}

@@ -27,11 +27,11 @@
 //! over its own page leaves after that write. So nothing is read from there:
 //! the record has the words of its instructions, in the order in which the
 //! lifter read them, and everything else that the lifter reads
-//! (`Compiled::flags`, the context, the place in the page). A lift is a
-//! function of those. The record also has a digest of what an exit reads,
+//! (`Compiled::source`: the context, the instruction sets, the flags, the
+//! place in the page). A lift is a function of those, on every CPU. The record also has a digest of what an exit reads,
 //! and the operations of the thunk. Both are compared after each lift
-//! (`Compiled::is_of`): a difference is a defect, and stops the CPU before
-//! a wrong register is written.
+//! (`Compiled::differs`): a difference is a defect, and stops the CPU before
+//! a wrong register is written, with a message that names what differs.
 //!
 //! Sources read: none. This file holds no instruction semantics.
 
@@ -55,6 +55,10 @@ pub(super) mod flag {
 pub(super) struct Source {
     pub phys: u64,
     pub context: Context,
+    /// The instruction sets of the CPU that lifted it first. A CPU that
+    /// lifts it again can be another one, or not know its own yet (stops
+    /// G1791 and G2330 of macos-m1).
+    pub features: crate::Features,
     pub flags: u8,
 }
 
@@ -152,7 +156,7 @@ impl Body {
     /// compiled code left it: the leaves, their operations, inputs and
     /// outputs with the words of the frame that they name, and the
     /// constants. Every translation makes one, so the operations that no
-    /// exit reads are not in it: a record compares its own (`is_of`).
+    /// exit reads are not in it: a record compares its own (`differs`).
     pub fn digest(&self) -> u32 {
         let mut hash = self.frame.len() as u64;
         let mut mix = |value: u64| {
@@ -317,7 +321,8 @@ pub(super) struct Compiled {
     pub context: Context,
     /// The context that its end leaves in (`Builder::onward`).
     pub onward: Context,
-    /// What it was lifted from (`flag`).
+    /// What it was lifted from (`Source::features`, `flag`).
+    pub features: crate::Features,
     pub flags: u8,
     /// Why the block was translated, for the count of the compiles by
     /// cause (3e DESIGN.md J11).
@@ -477,27 +482,54 @@ impl Compiled {
         Source {
             phys: self.phys,
             context: self.context,
+            features: self.features,
             flags: self.flags,
         }
     }
 
-    /// Whether `lifted`, which was made from the words of the record, is
-    /// the block that the record was made of, and `numbers` what it kept.
-    pub fn is_of(&self, lifted: &Body, numbers: &Numbers) -> bool {
+    /// What of `lifted`, which was made from the words of the record, and of
+    /// `numbers`, what it kept, is not as in the block that the record was
+    /// made of. `None`: it is the same block. The text goes to the log: it has
+    /// names of fields and counts, and nothing of the code of the guest.
+    pub fn differs(&self, lifted: &Body, numbers: &Numbers) -> Option<String> {
         let fields = |op: &Op| (op.code as u8, op.aux, op.dst, op.a, op.b, op.imm);
-        self.digest == lifted.digest()
-            && self.instructions == lifted.instructions
-            && self.terminal == lifted.terminal
-            && Some(self.onward) == lifted.onward
-            && self.frame_words as usize == lifted.frame.len()
-            && self.calls().len() == numbers.kept_calls.len()
-            && self.generics().len() == numbers.kept_generics.len()
-            && self.accesses().len() == lifted.accesses.len()
-            && self
-                .ops()
-                .iter()
-                .map(fields)
-                .eq(numbers.kept_ops.iter().map(fields))
+        let ops = || self.ops().iter().map(fields);
+        let kept = || numbers.kept_ops.iter().map(fields);
+        let counts = [
+            ("words", self.words().len(), lifted.words.len()),
+            (
+                "instructions",
+                self.instructions as usize,
+                lifted.instructions as usize,
+            ),
+            ("frame words", self.frame_words as usize, lifted.frame.len()),
+            ("calls", self.calls().len(), numbers.kept_calls.len()),
+            (
+                "generics",
+                self.generics().len(),
+                numbers.kept_generics.len(),
+            ),
+            ("accesses", self.accesses().len(), lifted.accesses.len()),
+            ("operations", self.ops().len(), numbers.kept_ops.len()),
+        ];
+        let same = [
+            ("exits", self.digest == lifted.digest()),
+            ("last instruction", self.terminal == lifted.terminal),
+            ("context at the end", Some(self.onward) == lifted.onward),
+            ("operations", ops().eq(kept())),
+        ];
+        if counts.iter().all(|(_, was, is)| was == is) && same.iter().all(|(_, same)| *same) {
+            return None;
+        }
+        let counted = counts
+            .iter()
+            .filter(|(_, was, is)| was != is)
+            .map(|(name, was, is)| format!("{name} {was} then, {is} now"));
+        let other = same
+            .iter()
+            .filter(|(_, same)| !same)
+            .map(|(name, _)| format!("{name} not the same"));
+        Some(counted.chain(other).collect::<Vec<_>>().join("; "))
     }
 }
 
@@ -541,6 +573,7 @@ impl BlockBox {
             phys: source.phys,
             context: source.context,
             onward: lifted.onward.unwrap_or(source.context),
+            features: source.features,
             flags: source.flags,
             origin: Origin::First,
             refused: false,

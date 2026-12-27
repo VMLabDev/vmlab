@@ -1834,9 +1834,6 @@ struct Translator {
     /// move while code runs. No block reads a word that it did not write,
     /// so it holds nothing from one block to the next.
     run_frame: Vec<u64>,
-    /// The instruction sets of the CPU, from when it is made. The model of a
-    /// CPU never changes.
-    features: Option<crate::Features>,
     /// The blocks that were lifted again from the words of their records,
     /// and the time that it took (card #3125).
     again: u64,
@@ -1891,8 +1888,9 @@ impl Translator {
     /// Lift the block of `source`, which is entered at `pc`, into
     /// `lifted`, with what its record keeps in `numbers`. `fetch` gives the
     /// word at a distance from the entry, or none where the block ends
-    /// before it. What the lift makes is a function of `source`, of the
-    /// words and of `features`: of `pc` it reads the place in the page.
+    /// before it. What the lift makes is a function of `source` and of the
+    /// words: of `pc` it reads the place in the page. It reads nothing of the
+    /// CPU, since a block can be lifted again on another one.
     fn lift(
         &mut self,
         source: Source,
@@ -1900,7 +1898,7 @@ impl Translator {
         mut fetch: impl FnMut(u64) -> Result<Option<u32>, Refused>,
         mut counts: Option<&mut BlockCounts>,
     ) -> Result<Joined, Refused> {
-        let features = self.features.unwrap_or(crate::Features::SET_3D);
+        let features = source.features;
         let has = |bit: u8| source.flags & bit != 0;
         let limit = if has(flag::SINGLE) {
             1
@@ -2061,17 +2059,21 @@ impl Translator {
         let lifted = self.lift(source, block.phys, |_| Ok(words.next()), None);
         self.again += 1;
         self.again_ns += started.elapsed().as_nanos() as u64;
-        match lifted {
-            Ok(_) if block.is_of(&self.lifted, &self.numbers) => {
+        let differs = match lifted {
+            Ok(_) => block.differs(&self.lifted, &self.numbers),
+            Err(Refused::Stop(stop)) => return Err(stop),
+            Err(Refused::Exception(_)) => Some("the lift took an exception".into()),
+        };
+        match differs {
+            None => {
                 self.from_again = true;
                 Ok(())
             }
-            Err(Refused::Stop(stop)) => Err(stop),
-            _ => {
+            Some(what) => {
                 self.lifted.source = None;
-                Err(host(
-                    "a block lifted again is not the block that was compiled",
-                ))
+                Err(Stop::Host(format!(
+                    "a block lifted again is not the block that was compiled: {what}"
+                )))
             }
         }
     }
@@ -2432,6 +2434,7 @@ fn compile(
     translator.lifted.source = Some(Source {
         phys,
         context,
+        features: crate::Features::SET_3D,
         flags: 0,
     });
     Ok(translator.lifted)
@@ -6802,12 +6805,6 @@ impl<M: Memory> Cpu<M> {
         let mut side = Side::new(&state);
         side.by_page = pages_from_environment() && memory.code_ends().is_some();
         let code_memory = memory.host_mapping();
-        // A block of the shared store can be lifted again before this CPU
-        // translated one (stop G1791 of macos-m1).
-        let translator = Translator {
-            features: Some(state.system.model.features),
-            ..Translator::default()
-        };
         let mut cpu = Self {
             state,
             memory,
@@ -6870,7 +6867,7 @@ impl<M: Memory> Cpu<M> {
                 seen: 0,
             },
             shape_buffers: ShapeBuffers::default(),
-            translator,
+            translator: Translator::default(),
             superblocks: superblocks_from_environment(),
             trace: None,
             traced: None,
@@ -8258,12 +8255,13 @@ impl<M: Memory> Cpu<M> {
         }
         let stamp = self.memory.code_stamp(phys, self.stamp_len(phys));
         // What the lifter reads beside the words of the code. The model of
-        // a CPU never changes, so a block needs no key for its sets
-        // (phase-aarch64-v8x, E5).
-        self.translator.features = Some(self.state.system.model.features);
+        // a CPU that runs never changes, so its own cache needs no key for
+        // the sets (phase-aarch64-v8x, E5). The shared store has one
+        // (`shared::Class`).
         let source = Source {
             phys,
             context,
+            features: self.state.system.model.features,
             flags: self.block_flags(single),
         };
         let memory = &mut self.memory;
@@ -10290,6 +10288,7 @@ mod tests {
         let source = Source {
             phys,
             context: State::reset(BASE).context,
+            features: crate::Features::SET_3D,
             flags: 0,
         };
         BlockBox::new(&Body::default(), source, None).unwrap()
@@ -10690,7 +10689,9 @@ mod tests {
         cpu.blocks.entries[index].as_mut().unwrap().flags |= flag::SINGLE;
         let stop = cpu.run(1000);
         assert!(
-            matches!(&stop, Stop::Host(message) if message.contains("lifted again")),
+            matches!(&stop, Stop::Host(message) if message.contains("lifted again")
+                && message.contains("instructions 6 then, 1 now")
+                && message.contains("exits not the same")),
             "{stop:?}"
         );
         assert_eq!([0, 2, 3, 4, 5].map(|n| cpu.state.x(n)), [100, 7, 0, 9, 1]);
