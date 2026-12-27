@@ -1425,6 +1425,22 @@ fn clip(min: u32, max: u32, size: u32) -> (u32, u32) {
     (min, max.saturating_sub(min))
 }
 
+/// Whether the draw rasterizes nothing: the `Cull` word's `Rasterizer
+/// discard` (GZ33h) or the bits of its vertex state word (G2055).
+fn discards(d: &vdm::Draw) -> bool {
+    let cull = d.ppp.part(Part::Cull);
+    d.vertex.discard || cull.is_some_and(|c| c.flag("Rasterizer discard"))
+}
+
+/// Whether no draw of the stream at `stream` rasterizes (G2062): a stream that
+/// cannot be read is the plan's to refuse.
+pub fn rasterizes_nothing(users: &mut UserVm, slot: u32, stream: u64) -> bool {
+    let mut read = |va: u64, buf: &mut [u8]| -> Result<(), String> {
+        users.read(slot, va, buf).map_err(|f| f.to_string())
+    };
+    vdm::walk(&mut read, stream).is_ok_and(|draws| draws.iter().all(discards))
+}
+
 /// The draws of the stream at `stream`, for a fragment job that stores
 /// `targets` over `extent`, after the background program `bg`.
 #[allow(clippy::too_many_arguments)]
@@ -1951,7 +1967,10 @@ fn one(
     // feedback outputs runs). It has no fragment stage, depth bias or
     // occlusion query, and is dropped below when its vertex shader stores
     // nothing.
-    let discard = cull.flag("Rasterizer discard");
+    // G2055 (card #3484), mark TR: the draws of 27.3.1 that rasterize nothing
+    // say so in the vertex state word alone. They name no viewport and no
+    // fragment shader.
+    let discard = discards(d);
     let cull = Cull {
         front: cull.flag("Cull front"),
         back: cull.flag("Cull back"),
@@ -1986,6 +2005,7 @@ fn one(
     // GZ28d: the viewports of the draw. A vertex shader that writes no
     // layer and viewport word draws into the first, whatever the count.
     let guest = match screen.as_deref().unwrap_or(&d.ppp.viewports) {
+        [] if discard => &[],
         [] => return Err("no viewport in the PPP state".into()),
         v if v.len() > MAX_VIEWPORTS => {
             return Err(format!(
@@ -3812,13 +3832,20 @@ pub struct Sampled {
 /// A texture descriptor decoded, or a null descriptor in the shape `image`
 /// declares (GZ31v, S8, [`sampling::null_texture`]) with its descriptor
 /// written again in that shape, so the texture cache, which keys a
-/// conversion by the descriptor, keeps one host image a shape.
-fn null_shaped(
+/// conversion by the descriptor, keeps one host image a shape. G2068 (card
+/// #3484), mark TR: the null texture of 27.3.1 ([`texture::is_null`]) is 2D
+/// whatever the program samples, a 3D image too, and is shaped so as well.
+pub(super) fn null_shaped(
     descriptor: [u8; TEXTURE_SIZE],
     image: &translate::Image,
 ) -> Result<([u8; TEXTURE_SIZE], texture::Texture), String> {
     let t = texture::decode_texture(&descriptor)?;
-    Ok(match sampling::null_texture(&t, image) {
+    let null = if texture::is_null(&descriptor) {
+        sampling::null_as(&t, image)
+    } else {
+        sampling::null_texture(&t, image)
+    };
+    Ok(match null {
         Some(null) => {
             let mut packed = [0u8; TEXTURE_SIZE];
             packed.copy_from_slice(&texture::encode_texture(&null));
@@ -3887,6 +3914,14 @@ pub fn sampled(
         Some(_) => None,
         None => Some(vmlab_hv_agx::translate::Class::Float),
     };
+    // G2064 (card #3484): with textures of several classes, a sampler's fixed
+    // border is of the class of those that are sampled through it.
+    let class_of = |ss: u32| {
+        class.or_else(|| {
+            let of_slot = i.samplers.iter().find(|s| s.slot == ss);
+            of_slot.and_then(|s| s.class)
+        })
+    };
     // The sampler of state slot `ss`: from a state store, or from the word
     // that names the slot.
     let one = |users: &mut UserVm, ss: u32| -> Result<HostSampler, String> {
@@ -3918,13 +3953,11 @@ pub fn sampled(
                 None
             };
             let uses_border = sampler.wrap.contains(&texture::Wrap::ClampToBorder);
-            let class = match class {
+            let class = match class_of(ss) {
                 Some(c) => c,
                 None if !uses_border => vmlab_hv_agx::translate::Class::Float,
                 None => {
-                    return Err(
-                        "a border in a shader that samples textures of more than one class".into(),
-                    );
+                    return Err("a border of a sampler for textures of more than one class".into());
                 }
             };
             sampling::host_sampler(&sampler, border, class, pair)

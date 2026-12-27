@@ -119,6 +119,9 @@ pub struct Sampler {
     /// them by the size of the view, because the view is an array or a 3D
     /// image (G523): the host's sampler is one of normalised coordinates.
     pub divided: bool,
+    /// The class of the textures sampled through it, `None` for more than one
+    /// (G2064): a fixed border is of that class.
+    pub class: Option<Class>,
 }
 
 /// The image a `dim` names.
@@ -286,7 +289,13 @@ impl Tx<'_> {
 
     /// The sampler of state slot `slot`, for a sample of a view of `shape`,
     /// whose coordinates the module has `divided` (G523).
-    fn sampler(&mut self, slot: u32, shape: Shape, divided: bool) -> Result<Id, String> {
+    fn sampler(
+        &mut self,
+        slot: u32,
+        shape: Shape,
+        divided: bool,
+        class: Class,
+    ) -> Result<Id, String> {
         let plain_2d = shape.plain_2d();
         if let Some(id) = self.samplers.get(&slot) {
             for s in self.iface.samplers.iter_mut().filter(|s| s.slot == slot) {
@@ -296,6 +305,7 @@ impl Tx<'_> {
                     );
                 }
                 s.plain_2d &= plain_2d;
+                s.class = s.class.filter(|c| *c == class);
             }
             return Ok(*id);
         }
@@ -310,6 +320,7 @@ impl Tx<'_> {
             binding,
             plain_2d,
             divided,
+            class: Some(class),
         });
         Ok(var)
     }
@@ -610,7 +621,7 @@ impl Tx<'_> {
         let smp = if sampler.kind == Kind::Reg {
             self.heap_sampler(&sampler, s)?
         } else if sampler.kind == Kind::Ss {
-            let v = self.sampler(sampler.value as u32, s, false)?;
+            let v = self.sampler(sampler.value as u32, s, false, class)?;
             self.m.emit(op::LOAD, &Type::Sampler, &[v])
         } else {
             return Err("a sampler that is not a state slot or a register".into());
@@ -1120,7 +1131,7 @@ impl Tx<'_> {
                 });
                 self.table_sampler(samplers, index)?
             } else {
-                let sampler_var = self.sampler(sampler.value as u32, s, divided)?;
+                let sampler_var = self.sampler(sampler.value as u32, s, divided, class)?;
                 self.m.emit(op::LOAD, &Type::Sampler, &[sampler_var])
             };
             let si_t = Type::SampledImage(Box::new(image_t));

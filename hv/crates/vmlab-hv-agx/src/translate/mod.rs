@@ -98,6 +98,7 @@ pub use flow::MEMORY_STEPS;
 pub use frag::{
     CfBinding, Input, PointCoord, SLOT_POINT_COORD, SLOT_POS, SLOT_PRIMITIVE_ID, TILE_PLACE,
 };
+pub use kernel::STATUS_LEVEL;
 pub use kernel::{
     DRAW_STATUS_BYTES, DRAW_STATUS_CARRY, DRAW_STATUS_COUNT, DRAW_STATUS_LIMIT, DRAW_STATUS_MOST,
     DRAW_STATUS_POINT, DRAW_STATUS_POINT_LIMIT, DRAW_STATUS_TEXTURE, KERNEL_PUSH_BYTES, OVERRUN,
@@ -504,6 +505,10 @@ pub struct StencilTest {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Imageblock {
     pub extents: Vec<(u32, [u32; 2])>,
+    /// G2059 (card #3484), mark TR: the slots of the levels after 0 of an
+    /// image whose `imgwblk` names a level, level 1 first. Each has its
+    /// extent above and its image in [`Bindings::address_images`].
+    pub levels: Vec<(u32, Vec<u32>)>,
 }
 
 /// A colour output of a fragment program.
@@ -1835,6 +1840,10 @@ impl<'a> Tx<'a> {
             Op::Dfdx | Op::Dfdy => self.dfdx(ins).map_err(|w| bad(&w))?,
             Op::PixWait | Op::PixRel => {}
             Op::StVar => self.st_var(ins).map_err(|w| bad(&w))?,
+            // G2055 (card #3484): the mark of a vertex shader with no outputs,
+            // as Mesa's compiler ends one (`agx_no_varyings`). A draw that
+            // rasterizes needs a position, and the renderer refuses it.
+            Op::NoVar if self.stage == Stage::Vertex => {}
             Op::NoVar => return Err(bad("no_var: a vertex with no outputs")),
             Op::Load => self.load(ins).map_err(|w| bad(&w))?,
             Op::Store => self.store(ins).map_err(|w| bad(&w))?,
@@ -1866,6 +1875,14 @@ impl<'a> Tx<'a> {
                     ));
                 }
             },
+            Op::UnknownBarrier3 if matches!(self.stage, Stage::Kernel | Stage::Fragment) => {
+                self.strongest_barrier()
+            }
+            Op::UnknownBarrier3 => {
+                return Err(bad(
+                    "a memory barrier outside a kernel or a fragment shader",
+                ));
+            }
             Op::Iter | Op::Iterproj => self.iter(ins).map_err(|w| bad(&w))?,
             Op::Ldcf => self.ldcf(ins).map_err(|w| bad(&w))?,
             Op::LdTile => self.ld_tile(ins).map_err(|w| bad(&w))?,

@@ -297,6 +297,9 @@ pub fn look_up(table: &[u64], base: u64, va: u64) -> Option<u64> {
 /// program's stores cannot be read, every descriptor the words bind is a
 /// target, as before; the tilebuffer then says why.
 ///
+/// G2052 (card #3484, mark TR): a descriptor of zeros stores nothing
+/// ([`background::is_null_target`]), so it is no target.
+///
 /// G445 (card #3028, mark TR): in a pass of several samples an image of one
 /// sample takes their mean, and slots 8 to 15 name such images
 /// ([`target::target_of_slot`]).
@@ -351,6 +354,9 @@ pub fn targets(job: &Job, users: &mut UserVm) -> Result<Vec<Target>, String> {
             users
                 .read(slot, at, &mut pbe)
                 .map_err(|f| format!("the PBE at {at:#x}: {f}"))?;
+            if background::is_null_target(users, slot, &pbe) {
+                continue;
+            }
             let mut t = target::decode_pbe(rt, &pbe)?;
             if rt != index || fragment.samples > 1 && t.view.samples == 1 {
                 t = t.resolving(fragment.samples)?;
@@ -1185,8 +1191,22 @@ impl VulkanRenderer {
                 fragment.width, fragment.height
             ));
         }
-        let mut targets = targets(job, users)?;
         let program = self.program;
+        // G2062 (card #3484), mark TR: a pass with no background program whose
+        // draws rasterize nothing leaves each tile empty. The hardware runs
+        // the end-of-tile program of an empty tile only when the command asks
+        // for it, which a pass with a clear does
+        // (`DRM_ASAHI_RENDER_PROCESS_EMPTY_TILES`). 27.3.1 leaves what memory
+        // held before in the target's descriptor of such a pass, so it is not
+        // read, and the pass runs its vertex shaders alone.
+        let empty = program == Program::Guest
+            && fragment.bg_usc == 0
+            && stream.is_some_and(|s| draw::rasterizes_nothing(users, job.vm_slot, s));
+        let mut targets = if empty {
+            Vec::new()
+        } else {
+            targets(job, users)?
+        };
         // R1 of GZ25b: a job that stores no render target (attachments of
         // `storeOp` DONT_CARE, or none) still runs the draws of its stream,
         // whose depth tests and occlusion queries count; with no stream it
@@ -1209,6 +1229,10 @@ impl VulkanRenderer {
         // GZ26b: where each target is in the tile, and whether it is sRGB,
         // are the end-of-tile program's stores (F4, F5 of GZ26).
         let tile = match program {
+            Program::Guest if empty => Tilebuffer {
+                samples,
+                ..Tilebuffer::default()
+            },
             Program::Guest => {
                 let mut tile = background::tilebuffer(users, job.vm_slot, &fragment, &mut targets)?;
                 tile.samples = samples;
@@ -1239,6 +1263,7 @@ impl VulkanRenderer {
         // GZ6: the guest's programs, translated, before the device opens:
         // a program the translation refuses fails the job by name (GD8).
         let bg = match program {
+            Program::Guest if empty => None,
             Program::Guest => {
                 background::end_of_tile(
                     users,
@@ -4131,6 +4156,8 @@ pub fn host_format(format: Format) -> Option<vk::Format> {
             None,
         ),
         (R9G9B9E5, false, _) => by_kind(None, None, None, None, Some(F::E5B9G9R9_UFLOAT_PACK32)),
+        // G2057: `Target::join` makes the packed form.
+        (PLANES_444, false, false) => by_kind(Some(F::R8G8B8A8_UNORM), None, None, None, None),
         // G162: `Target::join` makes the packed form.
         (PLANES_XR10A8, false, true) if format.kind == XR => Some(F::R16G16B16A16_SFLOAT),
         _ => None,

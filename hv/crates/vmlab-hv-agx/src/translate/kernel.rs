@@ -92,6 +92,10 @@ pub const UNCALLED: u32 = 2;
 /// #1912: the byte of the status word's buffer that a thread which saved
 /// itself sets to 1, so that the host submits the launch again.
 pub const STATUS_SAVED: u64 = 4;
+/// G2054 (card #3484): the byte of the status word's buffer that a thread
+/// which writes a block at a level its image does not have sets to 1, by
+/// which the renderer refuses the job.
+pub const STATUS_LEVEL: u64 = 8;
 /// #1912: a thread's record in the save area, in 32-bit words: whether it
 /// saved itself ([`SAVED`]), the loop it continues in, by its order in the
 /// main part, then its registers and its uniform registers, two halves a
@@ -550,6 +554,25 @@ impl Tx<'_> {
             .emit_void(op::STORE, &[ptr, value, MEMORY_ACCESS_VOLATILE_ALIGNED, 4]);
         self.m.emit_void(op::BRANCH, &[written]);
         self.m.label(written);
+    }
+
+    /// G2054: a thread whose block write names `level`, a 32-bit value, of
+    /// an image of `count` levels: past them, it sets the word at
+    /// [`STATUS_LEVEL`], when the status word has an address.
+    pub(super) fn check_level(&mut self, level: Id, count: u32) {
+        let b = Type::Bool;
+        let count = self.m.constant_u32(count);
+        let other = self.m.emit(op::U_GREATER_THAN_EQUAL, &b, &[level, count]);
+        let status = self.push_word(PUSH_STATUS);
+        let c0 = self.m.constant_u64(0);
+        let named = self.m.emit(op::I_NOT_EQUAL, &b, &[status, c0]);
+        let set = self.m.emit(op::LOGICAL_AND, &b, &[other, named]);
+        let merge = self.when(set);
+        let off = self.m.constant_u64(STATUS_LEVEL);
+        let at = self.m.emit(op::I_ADD, &u64_type(), &[status, off]);
+        let one = self.m.constant_u32(1);
+        self.store_word(at, one);
+        self.close(merge);
     }
 
     /// #1908: whether the render is past its steps, after a pass of a

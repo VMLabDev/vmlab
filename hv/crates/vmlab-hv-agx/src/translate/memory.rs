@@ -55,6 +55,9 @@ const BARRIER_SEMANTICS: u32 = 0x8 | 0x40 | 0x100;
 const OP_MEMORY_BARRIER: u16 = 225;
 /// `AcquireRelease | UniformMemory | ImageMemory`.
 const MEMORY_BARRIER_SEMANTICS: u32 = 0x8 | 0x40 | 0x800;
+/// [`MEMORY_BARRIER_SEMANTICS`]` | WorkgroupMemory`: every memory that a
+/// kernel has.
+const ALL_MEMORY_SEMANTICS: u32 = MEMORY_BARRIER_SEMANTICS | 0x100;
 /// `AcquireRelease | UniformMemory`: the atomic that stands for a
 /// fragment shader's memory barrier (GZ33g).
 const FENCE_SEMANTICS: u32 = 0x8 | 0x40;
@@ -84,6 +87,7 @@ pub(super) fn is_memory_barrier(op: Op) -> bool {
             | Op::MemoryBarrier3
             | Op::UnknownBarrier1
             | Op::UnknownBarrier2
+            | Op::UnknownBarrier3
             | Op::DeviceBarrier1
             | Op::DeviceBarrier2
     )
@@ -507,6 +511,20 @@ impl Tx<'_> {
         let fence = self.m.constant_u32(FENCE_SEMANTICS);
         let nothing = self.m.constant_u32(0);
         self.m.emit(OP_ATOMIC_OR, &u, &[ptr, scope, fence, nothing]);
+    }
+
+    /// G2051 (card #3484), mark TR: `unknown_barrier_3`, whose meaning is not
+    /// known, is the strongest barrier there is here. In a kernel that is
+    /// the host's barrier of the device's scope over buffers, images and the
+    /// memory of the group, in a fragment shader that of
+    /// [`Tx::memory_barrier`] with its atomic.
+    pub(super) fn strongest_barrier(&mut self) {
+        if self.stage == Stage::Fragment {
+            return self.memory_barrier(Op::MemoryBarrier);
+        }
+        let scope = self.m.constant_u32(SCOPE_DEVICE);
+        let semantics = self.m.constant_u32(ALL_MEMORY_SEMANTICS);
+        self.m.emit_void(OP_MEMORY_BARRIER, &[scope, semantics]);
     }
 
     pub(super) fn barrier(&mut self) -> Result<(), String> {

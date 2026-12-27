@@ -88,6 +88,30 @@ pub fn tiling_of(layout: u64) -> Option<Tiling> {
     }
 }
 
+/// The bytes that a unit of [`plane_row`] stands for.
+const PLANE_ROW_UNIT: u32 = 32;
+
+/// The bytes from row to row of one plane of a surface of two planes of the
+/// same size in the interchange layout (G2057, card #3484), mark TR, of `width`
+/// pixels of `bytes` bytes, whose descriptor has `field` where another image
+/// has its layers: units of 32 bytes, less 1. A surface of 27.3.1 of 4096
+/// pixels has 127 for its plane of 1 byte and 255 for that of 2 bytes, in the
+/// descriptor of the whole surface and in those of views of 3840 pixels of
+/// each plane. `None` when such a row does not hold the pixels.
+pub fn plane_row(width: u32, bytes: u32, field: u64) -> Option<u32> {
+    let row = u32::try_from(field)
+        .ok()?
+        .checked_add(1)?
+        .checked_mul(PLANE_ROW_UNIT)?;
+    (row >= width.checked_mul(bytes)?).then_some(row)
+}
+
+/// Whether `channels` are those of a view of one such plane. R8G8 is any
+/// other image's too: it is taken for a plane where [`plane_row`] gives a row.
+pub fn is_plane_view(channels: u64) -> bool {
+    matches!(channels, super::texture::PLANE_R8 | super::texture::R8G8)
+}
+
 /// The layout of an image of layout 3 (`Interchange`) that `shape` lays out
 /// GPU-tiled (card #2989, stop G240, mark TR). The surface's texels end
 /// after its tiles of 16 by 16 pixels, and its metadata or its next plane

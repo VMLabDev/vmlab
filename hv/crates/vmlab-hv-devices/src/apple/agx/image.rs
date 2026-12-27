@@ -98,10 +98,57 @@ pub fn decode_pbe(bytes: &[u8]) -> Result<WrittenImage, String> {
     }
 }
 
+/// The first 16 bytes of a null written image, less its address: of the
+/// dimension 4, twiddled, R8 unorm, 1 by 1, and mode 2.
+const NULL_IMAGE: u128 = 4 | 1 << 4 | 2 << 60;
+
+/// The address of a null written image (G2030, card #3484), mark TR, when
+/// `descriptor` is of one: the driver of 27.3.1 binds it where a kernel that
+/// can write an image has none, beside the null texture
+/// ([`texture::is_null`]). Mesa binds the same one with mode 0 and a
+/// dimension of 0 (`agx_set_null_pbe`), at a page of its own that nothing
+/// reads. So the texel at 0, 0 goes to the page the guest names, and any
+/// other is outside.
+fn null_image(descriptor: &[u8]) -> Option<u64> {
+    let words = u128::from_le_bytes(*descriptor.first_chunk::<16>()?);
+    let address = (words >> 64) as u64 & ((1 << 36) - 1);
+    (words == NULL_IMAGE | u128::from(address) << 64).then_some(address << 4)
+}
+
 /// Decode a PBE descriptor of a written image, and of a compressed one the
 /// metadata it names (GZ28b): the image's texels are in the layout of one
 /// that is not compressed, which a tile marked uncompressed holds.
 pub fn decode_written(bytes: &[u8]) -> Result<(WrittenImage, Option<Compressed>), String> {
+    if let Some(address) = null_image(bytes) {
+        return Ok((
+            WrittenImage {
+                dimension: Dimension::D2,
+                channels: 0,
+                kind: 0,
+                swizzle: store_swizzle([0; 4]),
+                srgb: false,
+                level: 0,
+                address,
+                shape: Shape {
+                    tiling: Tiling::Twiddled,
+                    element: super::miptree::Element::pixel(1),
+                    width: 1,
+                    height: 1,
+                    layers: 1,
+                    mipmapped: false,
+                    mipmapped_z: false,
+                    min_levels: 0,
+                    stride_levels: 0,
+                    linear_stride: 0,
+                    linear_layer_stride: 0,
+                    page_aligned_layers: false,
+                    compressed: false,
+                    samples: 1,
+                },
+            },
+            None,
+        ));
+    }
     let s = by_name("PBE").unpack(bytes)?;
     let name = |what: String| format!("a written image: {what}");
     let dimension = match s.get("Dimension") {
@@ -248,6 +295,23 @@ pub fn decode_written(bytes: &[u8]) -> Result<(WrittenImage, Option<Compressed>)
         None => None,
     };
     Ok((image, compressed))
+}
+
+/// The levels after 0 that a written image names, each as a view of its own
+/// (G2059, card #3484), mark TR: a kernel whose block write names a level
+/// binds one descriptor, at level 0 of a mipmapped image, whose `Levels`
+/// field counts them. An image at another level, or of one level, has none.
+/// G2067 (card #3484): a 3D image at level 0 names the depth of the whole image,
+/// so its later levels have their minified depths.
+pub fn later_levels(bytes: &[u8], image: &WrittenImage) -> Result<Vec<WrittenImage>, String> {
+    if !image.shape.mipmapped || image.level != 0 {
+        return Ok(Vec::new());
+    }
+    let named = by_name("PBE").unpack(bytes)?.get("Levels") as u32;
+    let own = image.miptree()?.levels.len() as u32;
+    Ok((1..named.min(own))
+        .map(|level| WrittenImage { level, ..*image })
+        .collect())
 }
 
 /// A compressed image a kernel writes or loads, and its metadata (GZ28b):

@@ -4147,14 +4147,19 @@ fn a_block_of_each_imageblock_layout_is_its_group() {
     let main = blit_main();
     let run = |layout, local| run_blit(&main, layout, local, BLIT_IMAGES, 32);
     for (layout, w, h) in [
-        (0x3f, 32, 16),
+        (0x3f, 32u32, 16u32),
         (0x3e, 16, 32),
         (0x36, 16, 16),
         (0x16, 16, 8),
         (0x12, 8, 16),
         (0x1a, 8, 8),
+        (0x0a, 8, 4),
         (0x03, 4, 4),
     ] {
+        // The rule of the two fields that gives 0xa its size (G2069).
+        let gray = |n: u32| (n ^ n >> 1) as u8;
+        let area = (w * h).ilog2() - 4;
+        assert_eq!(layout, gray(area) << 3 | gray(w.ilog2()), "{layout:#x}");
         let one = run(layout, [w, h, 1]).unwrap();
         let same = run(0x2f, [w, h, 1]).unwrap();
         assert_eq!((one.len(), same.len()), (1, 1));
@@ -4166,6 +4171,103 @@ fn a_block_of_each_imageblock_layout_is_its_group() {
         let why = run(layout, [h, w + 1, 1]).unwrap_err();
         assert!(why.contains("(G511)"), "{layout:#x}: {why}");
     }
+}
+
+/// G2070 of macos-m1 (card #3484), mark TR: the layout 0x26, whose block holds a
+/// group of 2x2. A larger group is refused by name.
+#[test]
+fn a_block_of_the_layout_0x26_holds_a_group_of_2_by_2() {
+    let main = blit_main();
+    let run = |layout, local| run_blit(&main, layout, local, BLIT_IMAGES, 32);
+    for local in [[2, 2, 1], [1, 2, 1], [1, 1, 1]] {
+        let (one, same) = (run(0x26, local).unwrap(), run(0x2f, local).unwrap());
+        assert_eq!(one[0].spirv, same[0].spirv, "{local:?}");
+    }
+    for local in [[3, 2, 1], [2, 3, 1]] {
+        let why = run(0x26, local).unwrap_err();
+        assert!(why.contains("(G511)"), "{why}");
+    }
+}
+
+/// G2059 of macos-m1 (card #3484), mark TR: a kernel whose `imgwblk` takes its
+/// level from a register writes the levels that the descriptor names, each by
+/// address. The program is Mesa's compute blit with a `mov r5h, u0h` before the
+/// write, over a 32 by 32 image of 6 levels of which the descriptor names
+/// `named`. An image of one level has no other. G2067: a 3D image of 8 slices
+/// has its levels with half the slices each.
+#[test]
+fn a_block_write_at_a_computed_level_is_by_address_with_each_named_level() {
+    use super::image::{self, WrittenImage, encode_pbe};
+    use vm_memory::{Bytes, GuestAddress};
+    let mut main = blit_main();
+    let whole = vmlab_hv_agx::program::from_parts(&main, None).unwrap().main;
+    let at = whole
+        .iter()
+        .find(|i| i.op == vmlab_hv_agx::isa::Op::Imgwblk)
+        .unwrap()
+        .offset;
+    main[at + 3] = 0x0b;
+    main.splice(at..at, [0x7e, 0x16, 0x01, 0x09, 0x80, 0x00]);
+    use super::texture::Dimension;
+    let mut volume = main.clone();
+    volume[at + 6 + 5] = 0x4d;
+    let run_view = |main: &[u8], view: (Dimension, u32), mipmapped: bool, named: u8| {
+        let scene = super::fuzzing::Scene::new();
+        let job = blit_job(
+            &scene,
+            main,
+            0x2f,
+            [32, 32, 1],
+            BLIT_IMAGES,
+            32,
+            (Dimension::D2, 1),
+            false,
+        );
+        let set = super::fuzzing::UVA + 4 * super::uat::PAGE + 0x40;
+        let set = GuestAddress(super::fuzzing::user_phys(set));
+        let mut pbe = vec![0u8; 24];
+        scene.memory.read_slice(&mut pbe, set).unwrap();
+        let (image, _) = image::decode_written(&pbe).unwrap();
+        let (dimension, layers) = view;
+        let shape = super::miptree::Shape {
+            layers,
+            mipmapped,
+            mipmapped_z: dimension == Dimension::D3,
+            ..image.shape
+        };
+        let mut pbe = encode_pbe(&WrittenImage {
+            dimension,
+            shape,
+            ..image
+        });
+        // The count of the levels less 1, bits 104 to 107.
+        pbe[13] = pbe[13] & 0xf0 | (named - 1);
+        scene.memory.write_slice(&pbe, set).unwrap();
+        let (image, _) = image::decode_written(&pbe).unwrap();
+        let later = image::later_levels(&pbe, &image).unwrap();
+        let tree = image.miptree().unwrap();
+        let depths: Vec<u32> = later.iter().map(|v| v.extent(&tree).0.depth).collect();
+        let later: Vec<u32> = later.iter().map(|v| v.level).collect();
+        let dispatches = dispatches_of(&scene, &job).unwrap();
+        let d = &dispatches[0];
+        (later, depths, d.by_address, d.spirv.len())
+    };
+    let run = |mipmapped, named| {
+        let (later, _, by_address, words) = run_view(&main, (Dimension::D2, 1), mipmapped, named);
+        (later, by_address, words)
+    };
+    let (later, by_address, three) = run(true, 3);
+    assert_eq!((later, by_address), (vec![1, 2], true));
+    let (later, by_address, six) = run(true, 6);
+    assert_eq!((later, by_address), (vec![1, 2, 3, 4, 5], true));
+    assert!(six > three);
+    let (later, by_address, _) = run(false, 1);
+    assert_eq!((later, by_address), (vec![], false));
+    let (later, depths, by_address, _) = run_view(&volume, (Dimension::D3, 8), true, 4);
+    assert_eq!(
+        (later, depths, by_address),
+        (vec![1, 2, 3], vec![4, 2, 1], true)
+    );
 }
 
 /// G514 of macos-m1 (card #3046), mark TR: an `imgwblk` that rounds toward

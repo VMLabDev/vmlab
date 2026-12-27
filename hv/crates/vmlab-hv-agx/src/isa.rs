@@ -264,6 +264,8 @@ enum Enc {
     Mul,
     Float,
     Half,
+    /// [`Enc::Half`] whose uniform may be 32 bits wide (G2050).
+    HalfWide,
     Exreg32,
     Diter,
     Dldcf,
@@ -345,7 +347,7 @@ impl Enc {
             Enc::Add => "add",
             Enc::Mul => "mul",
             Enc::Float => "float",
-            Enc::Half => "half",
+            Enc::Half | Enc::HalfWide => "half",
             Enc::Exreg32 => "exreg32",
             Enc::Diter => "diter",
             Enc::Dldcf => "dldcf",
@@ -566,15 +568,17 @@ impl Enc {
                 op.neg = bit(v, 11) != 0;
                 op
             }
-            Enc::Half => {
+            Enc::Half | Enc::HalfWide => {
                 let low = bits(v, 0, 5) | bits(v, 11, 12) << 6;
                 let mut op = if bits(v, 6, 10) == 0 {
                     Operand::new(Kind::Fimm, low)
                 } else if bit(v, 8) == 1 {
-                    if bit(v, 7) != 0 {
+                    let half = low | bit(v, 6) << 8;
+                    // A 32-bit uniform is a pair of halves from an even one.
+                    if bit(v, 7) != 0 && (self == Enc::Half || half & 1 != 0) {
                         return None;
                     }
-                    Operand::new(Kind::Uniform, low | bit(v, 6) << 8)
+                    Operand::new(Kind::Uniform, half).size(size32(bit(v, 7)))
                 } else {
                     let mut op = Operand::new(Kind::Reg, low);
                     op.hint = hint(bits(v, 6, 7))?;
@@ -1141,6 +1145,7 @@ pub enum Op {
     MemoryBarrier3,
     UnknownBarrier1,
     UnknownBarrier2,
+    UnknownBarrier3,
     DeviceBarrier1,
     DeviceBarrier2,
     Ballot,
@@ -1153,7 +1158,7 @@ pub enum Op {
 
 /// The memory barriers of GF24: the instructions of AGX2's group "Memory
 /// barrier", with their bits `a`, `b` and `c`.
-const MEMORY_BARRIERS: [(Op, &str, &str, &str, &str); 12] = [
+const MEMORY_BARRIERS: [(Op, &str, &str, &str, &str); 13] = [
     (Op::MemoryBarrier, "memory_barrier", "01", "10", "1001"),
     (Op::ImageBarrier1, "image_barrier_1", "10", "10", "1010"),
     (Op::ImageBarrier2, "image_barrier_2", "11", "10", "1010"),
@@ -1170,6 +1175,11 @@ const MEMORY_BARRIERS: [(Op, &str, &str, &str, &str); 12] = [
     (Op::MemoryBarrier3, "memory_barrier_3", "10", "01", "1001"),
     (Op::UnknownBarrier1, "unknown_barrier_1", "00", "11", "0011"),
     (Op::UnknownBarrier2, "unknown_barrier_2", "00", "11", "0000"),
+    // G2051 (card #3484), mark TR: in kernels of the setup window of 27.3.1,
+    // behind a block image write. No public table names these three fields
+    // together. It is taken as the strongest barrier that the translation
+    // has (the operator's answer to question 74).
+    (Op::UnknownBarrier3, "unknown_barrier_3", "00", "10", "1010"),
     (Op::DeviceBarrier1, "device_barrier_1", "11", "01", "1001"),
     (Op::DeviceBarrier2, "device_barrier_2", "11", "10", "1001"),
 ];
@@ -1641,7 +1651,15 @@ static TABLE: LazyLock<Vec<Spec>> = LazyLock::new(|| {
             // both end at bit 26, in the same shader.
             .unread("27 39 51")
             .dest(Dhalf, DEST1)
-            .src(Half, HSRC1)
+            // G2050 (card #3484), mark TR: bit 23, the size bit of a
+            // uniform in the 32-bit float sources, where the first source
+            // is a uniform. Both public tables leave it out for a half
+            // source. In the fragment shaders of the setup window of
+            // 27.3.1 each such uniform holds a plain decimal number as 32
+            // bits and nothing sensible as 16, and other instructions of
+            // the same shader read it as 32 bits. The other sources, and
+            // `hadd` and `hmul`, were not seen with it and stay refused.
+            .src(HalfWide, HSRC1)
             .src(Half, HSRC2)
             .src(Half, HSRC3)
             .flag("sat", "6")
@@ -1728,16 +1746,22 @@ static TABLE: LazyLock<Vec<Spec>> = LazyLock::new(|| {
         (Op::Nand, "nand", "0111"),
         (Op::One, "one", "1111"),
     ] {
-        t.push(
-            Spec::new(op, name, (6, 6))
-                .exact("0:6", "1111110")
-                .zero("15")
-                .exact("26:27 38:39", opcode)
-                .dest(Dalu, DEST1)
-                .src(Alu, SRC1)
-                .src(Alu, SRC2)
-                .done(),
-        );
+        let spec = Spec::new(op, name, (6, 6))
+            .exact("0:6", "1111110")
+            .zero("15")
+            .exact("26:27 38:39", opcode)
+            .dest(Dalu, DEST1)
+            .src(Alu, SRC1)
+            .src(Alu, SRC2);
+        // G2063 (card #3484, TR, Q9 = O1): bit 46 of `and`, the one after the
+        // destination as bit 46 of `mov` is, in a fragment program of the
+        // window server of 27.3.1.
+        let spec = if op == Op::And {
+            spec.unread("46")
+        } else {
+            spec
+        };
+        t.push(spec.done());
     }
     for (op, name, opcode) in [
         (Op::Bitrev, "bitrev", "01"),
@@ -1948,7 +1972,10 @@ static TABLE: LazyLock<Vec<Spec>> = LazyLock::new(|| {
             // driver made for the window server's passes and for ours.
             // What it does is read by the run of such a program, not here
             // (G473, `eot::tile_store_register`).
-            .unread("23")
+            // G2056 (card #3484, TR): bit 76, in the 10-byte form of a
+            // kernel of the setup window of 27.3.1. Neither Mesa's compiler,
+            // which writes 8 bytes only, nor applegpu names it.
+            .unread("23 76")
             .done(),
     ]);
     for (op, name, intcoord) in [(Op::Smpf, "smpf", "0"), (Op::Smpi, "smpi", "1")] {
@@ -2703,6 +2730,18 @@ mod tests {
     }
 
     #[test]
+    fn bit_46_of_and_is_taken_unread_at_any_offset() {
+        // G2063 (card #3484, Q9 = O1), mark TR. The word is our own: the
+        // table's `mov r0, u2` with the truth table of `and`. Bit 47 stays
+        // refused, and so does bit 46 of `or`, in which no run showed it.
+        taken_unread("7e0184018000", "7e0184018040", "7e0184018080", 47);
+        let plain = "7e018409c000";
+        assert!(line(plain).starts_with(" or "), "{}", line(plain));
+        let e = decode_one(&hex("7e018409c040"), 0).unwrap_err();
+        assert!(matches!(e, DecodeError::UnknownBit { bit: 46, .. }), "{e}");
+    }
+
+    #[test]
     fn bit_46_of_mov_is_taken_unread_at_any_offset() {
         // G39 (card #2918, GPU YC12, Q9 = O1), mark TR: seen in programs
         // of the window server in the YC10 run s2, past the first
@@ -2715,6 +2754,16 @@ mod tests {
         assert!(line(plain).starts_with(" not "), "{}", line(plain));
         let e = decode_one(&hex("7e0184054040"), 0).unwrap_err();
         assert!(matches!(e, DecodeError::UnknownBit { bit: 46, .. }), "{e}");
+    }
+
+    #[test]
+    fn bit_76_of_st_tile_is_taken_unread_at_any_offset() {
+        // G2056 (card #3484), mark TR: seen in a kernel of the setup window
+        // of 27.3.1, in the 10-byte form. No public source names it. The
+        // word is our own: the `st_tile` of the test of bit 23, 10 bytes
+        // long. Bit 77 stays refused.
+        let plain = "0981000210fc00030000";
+        taken_unread(plain, "0981000210fc00030010", "0981000210fc00030020", 77);
     }
 
     #[test]
@@ -2914,6 +2963,33 @@ mod tests {
             "3680c0000108d000",
             52,
         );
+    }
+
+    #[test]
+    fn bit_23_of_hfma_reads_a_uniform_of_32_bits() {
+        // G2050 (card #3484), mark TR. The word is Mesa's of the corpus,
+        // `hfma r0l, ^r0l, 0.25, -3.0`, with a uniform of our own as its
+        // first source.
+        let word = |source: u64| {
+            let w = u64::from_le_bytes(hex("3680c0000108c000").try_into().unwrap());
+            let w = w & !(0x7ff << 16) & !(3 << 58) | (source & 0x7ff) << 16 | (source >> 11) << 58;
+            decode_one(&w.to_le_bytes(), 0)
+        };
+        // Half 6 as 16 bits and as 32, then negated.
+        for (source, size, neg) in [(0x106, 16, false), (0x186, 32, false), (0x586, 32, true)] {
+            let i = word(source).unwrap();
+            let s = &i.srcs[0];
+            assert_eq!(
+                (i.op, s.kind, s.value, s.size, s.neg),
+                (Op::Hfma, Kind::Uniform, 6, size, neg)
+            );
+        }
+        // An odd half has no 32-bit uniform.
+        assert!(word(0x187).is_err());
+        // The second source keeps the public form.
+        let w = u64::from_le_bytes(hex("3680c0000108c000").try_into().unwrap());
+        let w = w & !(0x7ff << 28) & !(3 << 56) | 0x186 << 28;
+        assert!(decode_one(&w.to_le_bytes(), 0).is_err());
     }
 
     #[test]

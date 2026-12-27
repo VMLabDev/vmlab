@@ -1162,6 +1162,14 @@ pub fn end_of_tile(
     )?;
     let program = cached_program(users, slot, fragment.usc_base, &list, what, cache)?;
     let halves = uniform_halves(users, slot, &list)?;
+    // G2052: the program also stores an attachment that the pass does not
+    // keep, so the check is on its other stores.
+    if !tile.dropped.is_empty() {
+        let mut stores =
+            stores(users, slot, &program, &halves).map_err(|why| format!("{what}: {why}"))?;
+        stores.retain(|s| !tile.dropped.contains(&s.slot));
+        return generic_stores(&stores, targets, tile).map_err(|why| format!("{what}: {why}"));
+    }
     let mut uniform_values: Vec<(u16, u16)> = halves.iter().map(|(h, v)| (*h, *v)).collect();
     uniform_values.sort_unstable();
     let bindings = Bindings {
@@ -1470,7 +1478,50 @@ pub fn tilebuffer(
     )?;
     let program = program(users, slot, fragment.usc_base, &list, what)?;
     let uniforms = uniform_halves(users, slot, &list)?;
-    let stores =
+    let mut stores =
         stores(users, slot, &program, &uniforms).map_err(|why| format!("{what}: {why}"))?;
-    target::tilebuffer(targets, &stores)
+    let null = null_slots(users, slot, &list, stores.iter().map(|s| s.slot))?;
+    stores.retain(|s| !null.contains(&s.slot));
+    let mut tile = target::tilebuffer(targets, &stores)?;
+    tile.dropped = null;
+    Ok(tile)
+}
+
+/// G2052 (card #3484), mark TR: whether `pbe` is the descriptor of an
+/// attachment that the pass does not store. In the setup window of 27.3.1 the
+/// passes that have it have no background program either, and their
+/// end-of-tile program is the one that other passes store their target with.
+/// Its 24 bytes are zeros, which name one pixel at address 0. The guest maps
+/// nothing there, so the store reaches no memory and is dropped. Where a
+/// context maps address 0 the descriptor is not taken for this one, and is
+/// refused by its dimension.
+pub fn is_null_target(users: &mut UserVm, slot: u32, pbe: &[u8]) -> bool {
+    pbe.iter().all(|b| *b == 0) && users.read(slot, 0, &mut [0u8; 1]).is_err()
+}
+
+/// Those of the texture slots `stored` whose descriptor in `list` is
+/// [`is_null_target`].
+fn null_slots(
+    users: &mut UserVm,
+    slot: u32,
+    list: &UscList,
+    stored: impl Iterator<Item = u32>,
+) -> Result<Vec<u32>, String> {
+    let mut null = Vec::new();
+    for index in stored {
+        let word = list
+            .textures
+            .iter()
+            .find(|w| (w.start..w.start + w.count).contains(&index));
+        let Some(word) = word else { continue };
+        let at = word.buffer + u64::from(index - word.start) * target::PBE_SIZE;
+        let mut pbe = [0u8; target::PBE_SIZE as usize];
+        users
+            .read(slot, at, &mut pbe)
+            .map_err(|f| format!("the PBE at {at:#x}: {f}"))?;
+        if is_null_target(users, slot, &pbe) {
+            null.push(index);
+        }
+    }
+    Ok(null)
 }
