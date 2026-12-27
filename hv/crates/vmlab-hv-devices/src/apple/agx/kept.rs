@@ -359,7 +359,7 @@ impl Kept {
             }
             let to = &mut self.packed[to];
             match &read[..] {
-                [colour, alpha] => Target::join(colour, alpha, to),
+                [colour, alpha] => self.target.join(colour, alpha, to),
                 _ => to.copy_from_slice(&read[0]),
             }
         }
@@ -486,7 +486,7 @@ impl Kept {
         let split: Vec<(Vec<u8>, Vec<u8>)> = match self.parts.len() {
             2 => of
                 .iter()
-                .map(|at| Target::split(&drawn[at.clone()]))
+                .map(|at| self.target.split(&drawn[at.clone()]))
                 .collect(),
             _ => Vec::new(),
         };

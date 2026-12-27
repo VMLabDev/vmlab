@@ -185,6 +185,7 @@ fn the_offsets_are_the_stores_when_an_attachment_is_not_stored() {
             offsets: vec![(8, 1)],
             samples: 1,
             layered: false,
+            dropped: Vec::new(),
         }
     );
     // Eight stored attachments, each where its store says.

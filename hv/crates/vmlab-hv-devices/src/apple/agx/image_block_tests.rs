@@ -113,6 +113,7 @@ fn run(image: &WrittenImage, by_address: bool, guest: &mut Blit) {
         textures: vec![(0, Class::Float)],
         imageblock: Some(Imageblock {
             extents: vec![(2, EXTENT)],
+            levels: Vec::new(),
         }),
         ..Bindings::default()
     };

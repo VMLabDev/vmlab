@@ -256,6 +256,10 @@ pub struct VertexState {
     /// The `VDM Vertex` of flat shading.
     pub flat_vertex: Option<u32>,
     pub generate_primitive_id: bool,
+    /// Bits 4 and 5 of the `VDM State Vertex Unknown` (G2055, card #3484):
+    /// Mesa's drivers set both for a rasterizer discard, beside the flag of
+    /// the `Cull` word. 27.3.1 sets them alone.
+    pub discard: bool,
 }
 
 /// The index buffer of an indexed draw.
@@ -439,6 +443,13 @@ fn vdm_state(read: &mut Read, at: u64, vertex: &mut VertexState) -> Result<u64, 
     if hdr.flag("Vertex unknown present") {
         let w = word(read, next, "VDM State Vertex Unknown")?;
         let u = by_name("VDM State Vertex Unknown").unpack(&w)?;
+        vertex.discard = u.flag("Unknown 4") && u.flag("Unknown 5");
+        if w[0] & 1 << 2 != 0 && !vertex.discard {
+            return Err(
+                "a VDM State Vertex Unknown with bit 2 set and no rasterizer discard (G2055)"
+                    .into(),
+            );
+        }
         vertex.flat_vertex = Some(u.get("Flat shading control") as u32);
         vertex.generate_primitive_id = u.flag("Generate primitive ID");
         next += 4;

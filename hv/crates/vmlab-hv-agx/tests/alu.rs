@@ -35,7 +35,7 @@ use std::process::Command;
 
 use serde_json::Value;
 use vmlab_hv_agx::exec::{self, Env};
-use vmlab_hv_agx::isa::{Op, decode_one};
+use vmlab_hv_agx::isa::{Hint, Kind, Op, decode_one};
 use vmlab_hv_agx::program::{Program, decode_program};
 use vmlab_hv_agx::translate::{Bindings, Class, Stage, Translation, translate};
 
@@ -1106,6 +1106,38 @@ fn a_half_fma_rounds_the_exact_value_once() {
         assert_eq!(got, u32::from(want), "fma({a:#06x}, {b:#06x}, {c:#06x})");
     }
     eprintln!("{fixed} of the triples round differently through a float fma");
+}
+
+/// G2050 (card #3484), mark TR: an `hfma` whose first source is a uniform of
+/// 32 bits multiplies by the float it holds, not by its low half. The
+/// program is Mesa's, its first source made the uniform that it loads it
+/// from.
+#[test]
+fn a_half_fma_takes_a_uniform_of_32_bits() {
+    let p = lines("alu.jsonl")
+        .into_iter()
+        .find(|p| p["name"] == "ffma" && num(p, "bits") == 16)
+        .unwrap();
+    let mut program = program_of(&p).unwrap();
+    let at = program.main.iter().position(|i| i.op == Op::Hfma).unwrap();
+    // The lowest uniform that the program loads is its first word.
+    let uniform = program.main[..at]
+        .iter()
+        .flat_map(|i| i.srcs.iter())
+        .filter(|s| s.kind == Kind::Uniform)
+        .min_by_key(|s| s.value)
+        .unwrap()
+        .value;
+    let source = &mut program.main[at].srcs[0];
+    (source.kind, source.value, source.size) = (Kind::Uniform, uniform, 32);
+    source.hint = Hint::None;
+    let t = translate(&program, Stage::Fragment, &bindings()).unwrap();
+    let [b, c] = [2.0f32, 0.5].map(f16_bits);
+    for a in [0.4f32, 0.06, 3.0] {
+        let u = [a.to_bits(), u32::from(b), u32::from(c), 0];
+        let got = f16_value(run(&t, u, 0, 0).unwrap()[0] as u16);
+        assert_eq!(got, f16_value(f16_bits(a * 2.0 + 0.5)), "{a}");
+    }
 }
 
 /// GZ31w (R3): a float operation of 32 bits flushes a denormal result to
