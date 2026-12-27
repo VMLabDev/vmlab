@@ -112,10 +112,13 @@
 //! - **A sleep** does the same for a limited time. No other job starts until
 //!   the firmware wakes, also not at the stop of the CPU that follows, and then
 //!   the queues go on ([`Firmware::sleeps`], card #3578).
-//! - **A halt on request**: a compute job in the air ends or is stopped before
-//!   its next submission, inside the call, and no other starts. With a render
-//!   in the air every job that is ready ends first ([`Firmware::stop_job`],
-//!   card #3220).
+//! - **A halt on request** at 13.5: a compute job in the air ends or is stopped
+//!   before its next submission, inside the call, and no other starts. With a
+//!   render in the air every job that is ready ends first
+//!   ([`Firmware::stop_job`], card #3220).
+//! - **A halt on request** at 27.3.1: the end of the job in the air answers it,
+//!   and the call does not wait for a render ([`Firmware::request_halt`], stop
+//!   G2402, card #3602).
 //! - **A pause, a snapshot, a restore, a reset, the end of the VM**: the job in
 //!   the air ends and no other starts ([`Firmware::hold`],
 //!   [`Firmware::settle`]). So a saved state holds no job, and nothing writes
@@ -605,8 +608,8 @@ impl Firmware {
         ring
     }
 
-    /// The firmware of 13.5 halts at the driver's word (card #3220). The driver waits
-    /// a short time for the halt, so a compute job in the air gets
+    /// The firmware of 13.5 halts at the driver's word (card #3220). The driver
+    /// waits a short time for the halt, so a compute job in the air gets
     /// [`HALT_GRACE`] to end by itself and is then stopped before its next
     /// submission. No other starts. `true` as [`Self::settle`].
     ///

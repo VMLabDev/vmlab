@@ -462,10 +462,7 @@ fn a_halt_request_of_27_3_1_does_not_hold_a_vcpu_for_the_length_of_a_render() {
     use std::sync::mpsc::channel;
     use std::time::Duration;
     const LONG: Duration = Duration::from_secs(10);
-    struct Gated(
-        std::sync::mpsc::Sender<u32>,
-        std::sync::mpsc::Receiver<()>,
-    );
+    struct Gated(std::sync::mpsc::Sender<u32>, std::sync::mpsc::Receiver<()>);
     impl Renderer for Gated {
         fn run(&mut self, job: &Job, _: &mut UserVm) -> Result<(), RenderError> {
             self.0.send(job.pipe).unwrap();
