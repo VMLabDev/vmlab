@@ -1112,14 +1112,16 @@ fn a_half_fma_rounds_the_exact_value_once() {
 /// G2050 (card #3484), mark TR: an `hfma` whose first source is a uniform of
 /// 32 bits multiplies by the float it holds, not by its low half. The
 /// program is Mesa's, its first source made the uniform that it loads it
-/// from.
+/// from. G2396 (card #3580), mark TR: so does one whose second source is such a
+/// uniform, here the fourth word of the uniforms, which the program does not
+/// load by itself.
 #[test]
 fn a_half_fma_takes_a_uniform_of_32_bits() {
     let p = lines("alu.jsonl")
         .into_iter()
         .find(|p| p["name"] == "ffma" && num(p, "bits") == 16)
         .unwrap();
-    let mut program = program_of(&p).unwrap();
+    let program = program_of(&p).unwrap();
     let at = program.main.iter().position(|i| i.op == Op::Hfma).unwrap();
     // The lowest uniform that the program loads is its first word.
     let uniform = program.main[..at]
@@ -1129,15 +1131,22 @@ fn a_half_fma_takes_a_uniform_of_32_bits() {
         .min_by_key(|s| s.value)
         .unwrap()
         .value;
-    let source = &mut program.main[at].srcs[0];
-    (source.kind, source.value, source.size) = (Kind::Uniform, uniform, 32);
-    source.hint = Hint::None;
-    let t = translate(&program, Stage::Fragment, &bindings()).unwrap();
+    let with = |source: usize, uniform| {
+        let mut program = program.clone();
+        let source = &mut program.main[at].srcs[source];
+        (source.kind, source.value, source.size) = (Kind::Uniform, uniform, 32);
+        source.hint = Hint::None;
+        translate(&program, Stage::Fragment, &bindings()).unwrap()
+    };
+    let (first, second) = (with(0, uniform), with(1, uniform + 6));
     let [b, c] = [2.0f32, 0.5].map(f16_bits);
     for a in [0.4f32, 0.06, 3.0] {
         let u = [a.to_bits(), u32::from(b), u32::from(c), 0];
-        let got = f16_value(run(&t, u, 0, 0).unwrap()[0] as u16);
+        let got = f16_value(run(&first, u, 0, 0).unwrap()[0] as u16);
         assert_eq!(got, f16_value(f16_bits(a * 2.0 + 0.5)), "{a}");
+        let u = [u32::from(b), 0, u32::from(c), a.to_bits()];
+        let got = f16_value(run(&second, u, 0, 0).unwrap()[0] as u16);
+        assert_eq!(got, f16_value(f16_bits(a * 2.0 + 0.5)), "second, {a}");
     }
 }
 

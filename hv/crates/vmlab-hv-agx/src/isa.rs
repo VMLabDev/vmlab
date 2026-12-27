@@ -1657,10 +1657,12 @@ static TABLE: LazyLock<Vec<Spec>> = LazyLock::new(|| {
             // source. In the fragment shaders of the setup window of
             // 27.3.1 each such uniform holds a plain decimal number as 32
             // bits and nothing sensible as 16, and other instructions of
-            // the same shader read it as 32 bits. The other sources, and
-            // `hadd` and `hmul`, were not seen with it and stay refused.
+            // the same shader read it as 32 bits. G2396 (card #3580), mark
+            // TR: so has the second source, in a fragment shader of the
+            // page after the language window. The third source, and `hadd`
+            // and `hmul`, were not seen with it and stay refused.
             .src(HalfWide, HSRC1)
-            .src(Half, HSRC2)
+            .src(HalfWide, HSRC2)
             .src(Half, HSRC3)
             .flag("sat", "6")
             .done(),
@@ -2996,10 +2998,37 @@ mod tests {
         }
         // An odd half has no 32-bit uniform.
         assert!(word(0x187).is_err());
-        // The second source keeps the public form.
+        // The third source keeps the public form.
         let w = u64::from_le_bytes(hex("3680c0000108c000").try_into().unwrap());
-        let w = w & !(0x7ff << 28) & !(3 << 56) | 0x186 << 28;
+        let w = w & !(0x7ff << 40) & !(3 << 54) | 0x186 << 40;
         assert!(decode_one(&w.to_le_bytes(), 0).is_err());
+    }
+
+    #[test]
+    fn bit_35_of_hfma_reads_a_uniform_of_32_bits() {
+        // G2396 (card #3580), mark TR: the size bit of the second source,
+        // with the word of the test above. The operand of the refused
+        // program is 0x11ae: a uniform, 32 bits, the half 174.
+        let word = |source: u64| {
+            let w = u64::from_le_bytes(hex("3680c0000108c000").try_into().unwrap());
+            let w = w & !(0x7ff << 28) & !(3 << 56) | (source & 0x7ff) << 28 | (source >> 11) << 56;
+            decode_one(&w.to_le_bytes(), 0)
+        };
+        for (source, half, size, neg) in [
+            (0x106, 6, 16, false),
+            (0x186, 6, 32, false),
+            (0x586, 6, 32, true),
+            (0x11ae, 174, 32, false),
+        ] {
+            let i = word(source).unwrap();
+            let s = &i.srcs[1];
+            assert_eq!(
+                (i.op, s.kind, s.value, s.size, s.neg),
+                (Op::Hfma, Kind::Uniform, half, size, neg)
+            );
+        }
+        // An odd half has no 32-bit uniform.
+        assert!(word(0x187).is_err());
     }
 
     #[test]
