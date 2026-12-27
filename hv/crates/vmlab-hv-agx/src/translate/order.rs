@@ -106,6 +106,9 @@ impl Order {
             Node::Run(run) => run.iter().any(|i| self.before(preamble, i)),
             Node::Flow(_) => false,
             Node::Loop(body) => self.holds(preamble, body),
+            Node::Shared(s) => {
+                self.holds(preamble, &s.body) || s.before.iter().any(|b| self.holds(preamble, b))
+            }
         })
     }
 }
@@ -186,6 +189,8 @@ fn walk(nodes: &[Node], preamble: bool, mut state: State, out: &mut Order) -> St
                 let entry = state.join(accesses(body));
                 state = walk(body, preamble, entry, out);
             }
+            // The order is of a tree with every copy of a function.
+            Node::Shared(_) => unreachable!("structure() shares no function"),
         }
     }
     state
@@ -204,6 +209,7 @@ fn accesses(nodes: &[Node]) -> State {
             }
             Node::Flow(_) => {}
             Node::Loop(body) => state = state.join(accesses(body)),
+            Node::Shared(_) => unreachable!("structure() shares no function"),
         }
     }
     state
