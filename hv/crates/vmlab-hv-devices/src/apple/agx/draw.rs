@@ -275,6 +275,11 @@ pub struct Shader {
     /// constants are [`translate::STEPS_PUSH_BYTES`], and a draw of points
     /// gives it the status word ([`Plan::checks_points`]).
     pub point_check: bool,
+    /// G2031 (card #3522): the shader checks the number of a texture that it
+    /// takes from a register (`translate::Interface::checks_textures`): its
+    /// draw's push constants are [`translate::STEPS_PUSH_BYTES`], with the
+    /// status word.
+    pub texture_check: bool,
     /// A vertex shader that stores to guest memory (GZ18b): the
     /// rasterization shader of Mesa's geometry shader, which writes the
     /// transform feedback. Its draw needs `vertexPipelineStoresAndAtomics`.
@@ -364,6 +369,7 @@ impl Shader {
             computed_push: false,
             steps: false,
             point_check: false,
+            texture_check: false,
             stores: false,
             written: Vec::new(),
             probe: None,
@@ -939,7 +945,8 @@ impl Plan {
     pub fn push_bytes(&self, d: &Draw) -> u32 {
         if self.shaders[d.fs].planes.is_some() {
             translate::PLANES_PUSH_BYTES
-        } else if self.counts_steps(d) || self.shaders[d.vs].point_check {
+        } else if self.counts_steps(d) || self.shaders[d.vs].point_check || self.checks_textures(d)
+        {
             translate::STEPS_PUSH_BYTES
         } else if self.computed(d) {
             translate::COMPUTED_PUSH_BYTES
@@ -987,6 +994,12 @@ impl Plan {
     pub fn checks_points(&self, d: &Draw) -> bool {
         self.shaders[d.vs].point_check
             && (d.topology == Topology::Points || d.raster.polygon == PolygonMode::Point)
+    }
+
+    /// G2031: whether a shader of a draw checks the number of a texture that
+    /// it takes from a register.
+    pub fn checks_textures(&self, d: &Draw) -> bool {
+        self.shaders[d.vs].texture_check || self.shaders[d.fs].texture_check
     }
 
     /// GD38 (GZ33w): the dependence of the keys of `d`'s two programs.
@@ -2763,10 +2776,11 @@ pub fn nearest(
         return translate::Nearest::default();
     }
     let used = program.texture_slots();
+    let any = program.texture_in_register();
     let mut textures: Vec<_> = found
         .textures
         .iter()
-        .filter(|(ts, _)| **ts >= translate::MEMORY_SLOT || used.contains(ts))
+        .filter(|(ts, _)| any || **ts >= translate::MEMORY_SLOT || used.contains(ts))
         .filter_map(|(ts, bytes)| {
             let t = texture::decode_texture(bytes).ok()?;
             let odd = sampling::odd_axes(&t);
@@ -3222,6 +3236,9 @@ fn build(
     }
     // GZ32c (V11): a level query of a null descriptor reads 0.
     bindings.null_textures = sampling::null_slots(&found.textures);
+    if program.texture_in_register() {
+        bindings.bound_textures = sampling::bound_textures(&found.textures);
+    }
     bindings.bound_samplers = bound_samplers(&words);
     let samplers = program_samplers(users, slot, &words, &found, extended, &program);
     bindings.pixel_samplers = pixel_samplers(&samplers);
@@ -3395,6 +3412,7 @@ fn build(
         computed_push: i.computed,
         steps: i.counts_steps,
         point_check: i.checks_point_size,
+        texture_check: i.checks_textures,
         stores: i.stores,
         written: match stage {
             Stage::Vertex => Vec::new(),

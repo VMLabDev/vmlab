@@ -219,6 +219,7 @@ pub(super) fn shader(push: bool, computed: bool) -> Shader {
         computed_push: computed,
         steps: false,
         point_check: false,
+        texture_check: false,
         stores: false,
         written: Vec::new(),
         probe: None,
