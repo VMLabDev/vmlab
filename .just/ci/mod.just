@@ -62,7 +62,7 @@ e2e-unit-test:
 	python3 -m unittest discover -s e2e -p 'test_*.py'
 	python3 -m unittest discover -s hv/docs/plans/apps-console/measure/c8-c11 -p 'test_drive.py'
 
-# Test the Asahi proxy transport with fake peers, the reuse of a pinned download across the Asahi stages, the scripts of the macos-m1 base disk and of the disk of one boot, and the layout tool of the SEP trace
+# Test the Asahi proxy transport with fake peers, the reuse of a pinned download across the Asahi stages, the scripts of the macos-m1 base disk and of the disk of one boot, the layout tool of the SEP trace, and the tool that finds the breaks of a tone
 [group('ci')]
 asahi-proxy-test:
 	python3 -m unittest discover -s hv/scripts -p 'test_asahi_proxy_p4.py'
@@ -72,6 +72,7 @@ asahi-proxy-test:
 	python3 -m unittest discover -s hv/scripts -p 'test_agx_render.py'
 	python3 -m unittest discover -s hv/scripts -p 'test_sep_layout.py'
 	python3 -m unittest discover -s hv/scripts -p 'test_macos_m1_pictures.py'
+	uv run --no-project --with numpy==2.3.5 python -m unittest discover -s hv/scripts -p 'test_tone_breaks.py'
 
 # The excluded TAP helper and patched wscript dependencies are not swept by host tests
 [group('ci')]

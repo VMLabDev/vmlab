@@ -2118,14 +2118,15 @@ impl<'a> Dispatches<'a> {
         };
         // SAFETY: the function's contract: the submission that wrote the
         // host-coherent words has been waited for.
-        let (over, saved) = unsafe {
+        let (over, uncalled, saved) = unsafe {
             let words = status.map.cast::<u32>();
             let saved_at = words.add(vmlab_hv_agx::translate::STATUS_SAVED as usize / 4);
-            let over = std::ptr::read_volatile(words);
+            let state = std::ptr::read_volatile(words);
             let saved = std::ptr::read_volatile(saved_at);
             std::ptr::write_volatile(words, 0);
             std::ptr::write_volatile(saved_at, 0);
-            (over != 0, saved != 0)
+            let uncalled = state == vmlab_hv_agx::translate::UNCALLED;
+            (state != 0 && !uncalled, uncalled, saved != 0)
         };
         let budget = self.gpu.step_budget;
         self.gpu.step_budget =
@@ -2137,10 +2138,16 @@ impl<'a> Dispatches<'a> {
                 took.budget_ns() / 1000
             );
         }
-        if !over {
+        if !over && !uncalled {
             return Ok(saved);
         }
         let at: Vec<String> = launches.iter().map(|a| format!("{a:#x}")).collect();
+        if uncalled {
+            return Err(format!(
+                "a thread of the launch at {} called a function through a register that its probe did not show",
+                at.join(", ")
+            ));
+        }
         Err(format!(
             "a thread of the launch at {} ran past its {budget} steps of one submission (#1882): a loop of one thread cannot be split into parts, and the host would run it past its time of a submission",
             at.join(", ")

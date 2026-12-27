@@ -26,7 +26,8 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use vmlab_hv_agx::isa::{self, DecodeError, Kind, Op};
+use vmlab_hv_agx::calls;
+use vmlab_hv_agx::isa::{self, DecodeError, Instr, Kind, Op};
 use vmlab_hv_agx::program::{Program, ProgramError, RunDecoder};
 use vmlab_hv_agx::translate::{self, Bindings, Class, Stage};
 
@@ -468,7 +469,7 @@ pub fn program(
     list: &UscList,
     what: &str,
 ) -> Result<Program, String> {
-    program_code(users, slot, base, list, what).map(|(program, _)| program)
+    program_code(users, slot, base, list, what, &[]).map(|(program, _)| program)
 }
 
 /// The code of a program as it was read (GZ19b): the bytes of its main
@@ -477,18 +478,39 @@ pub fn program(
 pub struct Code {
     pub main: Vec<u8>,
     pub preamble: Option<Vec<u8>>,
+    /// Card #3483: the bytes of each function that the main part calls, by
+    /// its place from the start of the main part.
+    pub functions: Vec<(i64, Vec<u8>)>,
+}
+
+impl Code {
+    /// Whether the functions of a main part at `main` have these bytes now.
+    pub fn same_functions(&self, users: &mut UserVm, slot: u32, main: u64) -> bool {
+        self.functions
+            .iter()
+            .all(|(at, bytes)| same_bytes(users, slot, main.wrapping_add_signed(*at), bytes))
+    }
+
+    /// The bytes of host memory that it takes.
+    pub fn host_bytes(&self) -> usize {
+        let functions = self.functions.iter().map(|(_, b)| b.len());
+        self.main.len() + self.preamble.as_ref().map_or(0, Vec::len) + functions.sum::<usize>()
+    }
 }
 
 /// [`program`], with the bytes it was decoded from: the same bytes at the
-/// same addresses decode to the same program (GZ19b).
+/// same addresses decode to the same program (GZ19b). `chosen`: the
+/// addresses, from the USC base, of the functions that its calls through a
+/// register may reach (card #3483), which only a kernel's probe finds.
 pub fn program_code(
     users: &mut UserVm,
     slot: u32,
     base: u64,
     list: &UscList,
     what: &str,
+    chosen: &[u32],
 ) -> Result<(Program, Code), String> {
-    program_code_max(users, slot, base, list, what, MAX_CODE).map_err(|(why, _)| why)
+    program_code_max(users, slot, base, list, what, MAX_CODE, chosen).map_err(|(why, _)| why)
 }
 
 /// [`program_code`], each part read up to `max` bytes. A refusal says
@@ -501,6 +523,7 @@ fn program_code_max(
     list: &UscList,
     what: &str,
     max: usize,
+    chosen: &[u32],
 ) -> Result<(Program, Code), (String, bool)> {
     let shader = list
         .shader
@@ -533,13 +556,66 @@ fn program_code_max(
         }
         None => (None, None),
     };
+    let (functions, function_bytes) =
+        functions(users, slot, base, shader, &main, chosen, what).map_err(|why| (why, false))?;
+    let main = calls::place(main, shader, &functions, chosen)
+        .map_err(|e| (format!("{what}: {e}"), false))?;
     Ok((
         Program { preamble, main },
         Code {
             main: main_bytes,
             preamble: preamble_bytes,
+            functions: function_bytes,
         },
     ))
+}
+
+/// Card #3483: the functions that `main`, the main part at `shader` from the
+/// USC base, calls, those at `chosen`, and those that they call, decoded, with their bytes by
+/// their place from `shader`. At most [`calls::MAX_FUNCTIONS`] of them are
+/// read, with [`calls::MAX_PLACED_BYTES`] of code.
+#[allow(clippy::type_complexity)]
+fn functions(
+    users: &mut UserVm,
+    slot: u32,
+    base: u64,
+    shader: u32,
+    main: &[Instr],
+    chosen: &[u32],
+    what: &str,
+) -> Result<(calls::Functions, Vec<(i64, Vec<u8>)>), String> {
+    let mut found = calls::Functions::new();
+    let mut code = Vec::new();
+    let mut left = calls::MAX_PLACED_BYTES;
+    let named = |e: calls::CallError| format!("{what}: {e}");
+    let mut open = calls::targets(main, shader).map_err(named)?;
+    open.extend(chosen);
+    while let Some(at) = open.pop() {
+        if found.contains_key(&at) {
+            continue;
+        }
+        if found.len() == calls::MAX_FUNCTIONS {
+            return Err(format!(
+                "{what}: more than {} functions",
+                calls::MAX_FUNCTIONS
+            ));
+        }
+        let mut decoder = RunDecoder::function();
+        let (function, mut bytes) = read_parsed_bytes(
+            users,
+            slot,
+            base.wrapping_add(u64::from(at)),
+            left.min(MAX_CODE),
+            &format!("{what}: a function"),
+            |bytes| decoder.decode(bytes, "function").map_err(|e| e.to_string()),
+        )?;
+        bytes.truncate(decoder.read());
+        left -= bytes.len();
+        open.extend(calls::targets(&function, at).map_err(named)?);
+        code.push((i64::from(at) - i64::from(shader), bytes));
+        found.insert(at, function);
+    }
+    Ok((found, code))
 }
 
 /// Whether a decoder's refusal is that its bytes ended before the part
@@ -619,7 +695,7 @@ pub(super) fn cached_program(
     if let Some((program, false)) = cache.program(users, slot, base, list) {
         return Ok(program);
     }
-    let (program, code) = program_code(users, slot, base, list, what)?;
+    let (program, code) = program_code(users, slot, base, list, what, &[])?;
     Ok(cache.keep(program, code, false))
 }
 
@@ -655,7 +731,7 @@ pub fn program_or_case(
             let short = format!("{what}: a program past {MAX_CODE:#x} bytes");
             return reached_case(users, slot, &long, list, what, short, loads).map(case);
         }
-        None => match program_code_max(users, slot, base, list, what, MAX_CODE) {
+        None => match program_code_max(users, slot, base, list, what, MAX_CODE, &[]) {
             // G473: the background program that stores where a register says
             // is run whatever its length, for the register's value.
             Ok((program, code)) if loads == eot::Loads::Values && placed_stores(&program) => {
@@ -670,7 +746,7 @@ pub fn program_or_case(
             Err((short, true)) => short,
         },
     };
-    let (long, code) = program_code_max(users, slot, base, list, what, MAX_RUN_CODE)
+    let (long, code) = program_code_max(users, slot, base, list, what, MAX_RUN_CODE, &[])
         .map_err(|(why, _)| format!("{short}; read to {MAX_RUN_CODE:#x} bytes: {why}"))?;
     let long = cache.keep(long, code, true);
     reached_case(users, slot, &long, list, what, short, loads).map(case)
