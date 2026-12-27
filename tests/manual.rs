@@ -1,6 +1,20 @@
 use miette::Diagnostic;
 use std::fs;
 
+fn escape_offset(body: &str, escape: &str) -> Option<usize> {
+    let mut chars = body.char_indices();
+    while let Some((pos, ch)) = chars.next() {
+        if ch == '\\' {
+            if body[pos..].starts_with(escape) {
+                return Some(pos);
+            }
+            // Consume the pair so a literal backslash cannot start another escape.
+            chars.next();
+        }
+    }
+    None
+}
+
 fn report(error: &dyn Diagnostic, name: &str, source: &str, faults: &mut Vec<String>) {
     let message = error.to_string();
     let mut offset = error
@@ -11,7 +25,8 @@ fn report(error: &dyn Diagnostic, name: &str, source: &str, faults: &mut Vec<Str
     if let Some(escape) = message
         .strip_prefix("invalid escape '")
         .and_then(|s| s.strip_suffix('\''))
-        && let Some(pos) = source.get(offset..).and_then(|body| body.find(escape))
+        && let Some(body) = source.get(offset..)
+        && let Some(pos) = escape_offset(body, escape)
     {
         offset += pos;
     }
@@ -22,6 +37,22 @@ fn report(error: &dyn Diagnostic, name: &str, source: &str, faults: &mut Vec<Str
             report(other, name, source, faults);
         }
     }
+}
+
+#[test]
+fn heredoc_error_skips_escaped_backslashes() {
+    let source = r"page shares {
+  p <<DOC
+    C:\\data
+    D:\data
+  DOC
+}";
+    let Err(error) = wcl_lang::parse_for_edit(source, "shares.wcl") else {
+        panic!("expected an invalid escape");
+    };
+    let mut faults = Vec::new();
+    report(&error, "shares.wcl", source, &mut faults);
+    assert_eq!(faults, [r"shares.wcl:4: invalid escape '\d'"]);
 }
 
 // Parse each source independently, including pages the book doesn't import yet.
