@@ -78,7 +78,7 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
-use super::initdata::{Ring, Table, fw_status, globals};
+use super::initdata::{JobHalt, Ring, Table, globals};
 use super::jobs::{Command, Does, Op};
 use super::thread::{Hardware, Landed, RenderThread};
 use super::uat::{Fault, Handoff, KernelVm, UserVm, handoff};
@@ -351,6 +351,7 @@ pub mod event_msg {
     pub const FAULT: u32 = 0;
     pub const FLAG: u32 = 1;
     pub const TIMEOUT: u32 = 4;
+    /// At 13.5: the interface table has the type ([`Table::channel_error`]).
     pub const CHANNEL_ERROR: u32 = 8;
     /// `Flag`: four words of fired slots.
     pub const FIRING: u64 = 0x04;
@@ -1191,11 +1192,11 @@ impl Engine<'_> {
                 true
             }
             Step::Failed { retire, failure } => {
-                // Without the halt flags of the interface nothing can halt for
-                // the driver: each failure is told as a refusal.
+                // Without the words of a halt on a job each failure is told as
+                // a refusal.
                 let failure = match failure {
                     Failure::Refused(_) => failure,
-                    failed if self.table.jobs.errors => failed,
+                    failed if self.table.halt_words.job.is_some() => failed,
                     failed => Failure::Refused(format!("a job failed: {failed:?}")),
                 };
                 if let Failure::Refused(why) = failure {
@@ -1946,14 +1947,8 @@ impl Engine<'_> {
             _ => HaltCause::Timeout,
         };
         let pending = self.pend(retire);
-        let status = self.fw_status;
-        let flags = || -> Result<(), Fault> {
-            let count = self.vm.read_u64(status + fw_status::HALT_COUNT)?;
-            self.vm
-                .write_u64(status + fw_status::HALT_COUNT, count.wrapping_add(1))?;
-            self.vm.write_u32(status + fw_status::HALTED, 1)
-        };
-        if let Err(f) = flags() {
+        let halted = self.table.halt_words.job.as_ref().map(|job| job.halted);
+        if let Err(f) = halted.map_or(Ok(()), |word| self.tell_halt(word)) {
             self.note(format!("the firmware status does not map: {f}"));
         }
         let event = match cause {
@@ -2026,14 +2021,7 @@ impl Engine<'_> {
             return;
         }
         let again = state.requested_halt;
-        let status = self.fw_status;
-        let flags = || -> Result<(), Fault> {
-            let count = self.vm.read_u64(status + fw_status::HALT_COUNT)?;
-            self.vm
-                .write_u64(status + fw_status::HALT_COUNT, count.wrapping_add(1))?;
-            self.vm.write_u32(status + fw_status::HALTED, 1)
-        };
-        if let Err(f) = flags() {
+        if let Err(f) = self.tell_halt(self.table.halt_words.requested) {
             self.note(format!("the firmware status does not map: {f}"));
             return;
         }
@@ -2052,7 +2040,8 @@ impl Engine<'_> {
         if !state.requested_halt || state.halt.is_some() {
             return;
         }
-        if let Err(f) = self.vm.write_u32(self.fw_status + fw_status::HALTED, 0) {
+        let word = self.halt_base() + self.table.halt_words.requested;
+        if let Err(f) = self.vm.write_u32(word, 0) {
             self.note(format!("the firmware status does not map: {f}"));
         }
         state.requested_halt = false;
@@ -2064,47 +2053,15 @@ impl Engine<'_> {
     /// information goes, the halted job retires, and the queues run
     /// again. `true` when it resumed.
     pub fn resume(&mut self, state: &mut QueueState) -> bool {
-        if state.requested_halt && state.halt.is_none() {
-            let status = self.fw_status;
-            match self.vm.read_u32(status + fw_status::RESUME) {
-                Ok(0) => return false,
-                Ok(_) => {}
-                Err(f) => {
-                    self.note(format!("the firmware status does not map: {f}"));
-                    return false;
-                }
-            }
-            let cleared = self
-                .vm
-                .write_u32(status + fw_status::RESUME, 0)
-                .and_then(|()| self.vm.write_u32(status + fw_status::HALTED, 0));
-            if let Err(f) = cleared {
-                self.note(format!("the firmware status does not map: {f}"));
-            }
+        if (state.halt.is_none() && !state.requested_halt) || !self.driver_resumes() {
+            return false;
+        }
+        let Some(halt) = state.halt else {
             state.requested_halt = false;
             self.said
                 .push("the firmware resumes after the driver's halt".into());
             return true;
-        }
-        let Some(halt) = state.halt else {
-            return false;
         };
-        let status = self.fw_status;
-        match self.vm.read_u32(status + fw_status::RESUME) {
-            Ok(0) => return false,
-            Ok(_) => {}
-            Err(f) => {
-                self.note(format!("the firmware status does not map: {f}"));
-                return false;
-            }
-        }
-        let cleared = self
-            .vm
-            .write_u32(status + fw_status::RESUME, 0)
-            .and_then(|()| self.vm.write_u32(status + fw_status::HALTED, 0));
-        if let Err(f) = cleared {
-            self.note(format!("the firmware status does not map: {f}"));
-        }
         self.fault_info.store(0, Ordering::SeqCst);
         if let Some(n) = halt.pending {
             // The driver clears what it read; an entry it did not read
@@ -2120,6 +2077,49 @@ impl Engine<'_> {
             "the firmware resumes after {:?}: slot {} retires",
             halt.cause, halt.retire.slot
         ));
+        true
+    }
+
+    /// Where the halt words are: in the firmware status, or in the globals of
+    /// an interface that has none.
+    fn halt_base(&self) -> u64 {
+        match self.table.fw_status {
+            Some(_) => self.fw_status,
+            None => self.globals,
+        }
+    }
+
+    /// The firmware counts a halt and sets its word at `halted`.
+    fn tell_halt(&self, halted: u64) -> Result<(), Fault> {
+        let base = self.halt_base();
+        let count = base + self.table.halt_words.count;
+        let before = self.vm.read_u64(count)?;
+        self.vm.write_u64(count, before.wrapping_add(1))?;
+        self.vm.write_u32(base + halted, 1)
+    }
+
+    /// Whether the driver set `resume`: the firmware takes it and clears
+    /// `halted`. An interface without that word ends a halt by a wake alone.
+    fn driver_resumes(&mut self) -> bool {
+        let Some(JobHalt { halted, resume }) = self.table.halt_words.job else {
+            return false;
+        };
+        let base = self.halt_base();
+        match self.vm.read_u32(base + resume) {
+            Ok(0) => return false,
+            Ok(_) => {}
+            Err(f) => {
+                self.note(format!("the firmware status does not map: {f}"));
+                return false;
+            }
+        }
+        let cleared = self
+            .vm
+            .write_u32(base + resume, 0)
+            .and_then(|()| self.vm.write_u32(base + halted, 0));
+        if let Err(f) = cleared {
+            self.note(format!("the firmware status does not map: {f}"));
+        }
         true
     }
 
@@ -2166,12 +2166,6 @@ impl Engine<'_> {
             pipe: queue.pipe,
             retire,
         });
-        if !self.table.jobs.errors {
-            self.note(
-                "the driver gets no word of a failed job: the model does not know the error events of this firmware interface".into(),
-            );
-            return;
-        }
         self.push_event(
             state,
             Event::ChannelError {
@@ -2293,8 +2287,8 @@ impl Engine<'_> {
                         put(event_msg::TIMEOUT_SLOT, *slot);
                     }
                     Some(Event::ChannelError { pipe, slot, value }) => {
-                        put(0, event_msg::CHANNEL_ERROR);
-                        put(event_msg::ERROR_TYPE, event_msg::ABORTED);
+                        put(0, self.table.channel_error);
+                        put(event_msg::ERROR_TYPE, self.table.aborted);
                         put(event_msg::ERROR_PIPE, *pipe);
                         put(event_msg::ERROR_SLOT, *slot);
                         put(event_msg::ERROR_VALUE, *value);

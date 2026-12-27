@@ -194,7 +194,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use crate::apple::rtkit::{Dma, Rtkit};
 use crate::{BusDevice, GuestMemory};
 
-use initdata::{InitData, device_control, device_control_fields, state};
+use initdata::{InitData, device_control, state};
 use queue::{Engine, Flight, NullRenderer, QueueState, Renderer, Stop};
 use thread::{Hardware, Landed, RenderThread};
 use uat::{Handoff, KernelVm, UserVm};
@@ -1100,18 +1100,13 @@ impl Firmware {
                         engine.destroy_context(&mut state.queues, context);
                     });
                 }
-                // The numbers below are those of 13.5.
-                Ok(kind) if version != initdata::Version::V13_5 => self.once(format!(
-                    "device control {kind:#x} is taken with no effect: its meaning is not known"
-                )),
-                Ok(device_control::RECOVER_CHANNEL) => {
+                Ok(kind) if kind == version.table().recover_channel.kind => {
+                    let message = &version.table().recover_channel;
                     let read = || -> Result<(u32, u64, u32), uat::Fault> {
                         Ok((
-                            self.vm.read_u32(at + device_control_fields::RECOVER_PIPE)?,
-                            self.vm
-                                .read_u64(at + device_control_fields::RECOVER_QUEUE)?,
-                            self.vm
-                                .read_u32(at + device_control_fields::RECOVER_VALUE)?,
+                            self.vm.read_u32(at + message.pipe)?,
+                            self.vm.read_u64(at + message.queue)?,
+                            self.vm.read_u32(at + message.value)?,
                         ))
                     };
                     match read() {
@@ -1127,6 +1122,10 @@ impl Firmware {
                         }
                     }
                 }
+                // The numbers below are those of 13.5.
+                Ok(kind) if version != initdata::Version::V13_5 => self.once(format!(
+                    "device control {kind:#x} is taken with no effect: its meaning is not known"
+                )),
                 Ok(kind @ device_control::GROW_TVB_ACK) => self.once(format!(
                     "device control {kind:#x} is taken with no effect (GX3)"
                 )),

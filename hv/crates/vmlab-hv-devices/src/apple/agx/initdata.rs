@@ -16,6 +16,7 @@
 //! pointers, and none of the power, thermal and performance tables (GX1).
 
 use super::jobs::{JOBS_13_5, JOBS_27_3, Jobs};
+use super::queue::event_msg;
 use super::uat::{Fault, KernelVm};
 
 /// The four version words at the start of the init data of G13 at 13.5:
@@ -42,8 +43,10 @@ pub struct Table {
     /// The version words that the init data must have. `None` where the model
     /// does not know them: it takes any and says so.
     pub ver_info: Option<[u16; 4]>,
-    /// The firmware status in the init data, where the interface has one.
+    /// The firmware status in the init data, where the interface has one: the
+    /// firmware control channel's ring, then the halt words.
     pub fw_status: Option<u64>,
+    pub halt_words: HaltWords,
     /// In the runtime pointers: the channels to the firmware, each
     /// `tx_size` bytes, the twelve pipes and then the device control. The
     /// address of the messages is at `tx_ring` of each.
@@ -61,9 +64,14 @@ pub struct Table {
     /// The type of `Initialize` and the size of an event.
     pub initialize: u32,
     pub event_size: u64,
+    /// The type of `ChannelError`, and the kind of error that a refused job
+    /// gives.
+    pub channel_error: u32,
+    pub aborted: u32,
     /// The size of a device control message.
     pub device_control_size: u64,
     pub destroy_context: DestroyContext,
+    pub recover_channel: RecoverChannel,
     /// The pipe messages, the work queues and the jobs.
     pub jobs: &'static Jobs,
     /// The types of the driver's messages on the doorbell endpoint: a
@@ -76,6 +84,34 @@ pub struct Table {
     pub halt: Option<u64>,
     /// The driver's request to sleep in the globals, where it is known.
     pub sleep_request: Option<u64>,
+}
+
+/// The words by which the firmware tells the driver that it halted, from the
+/// firmware status or, where the interface has none, from the globals.
+#[derive(Debug, PartialEq, Eq)]
+pub struct HaltWords {
+    /// The count of the halts, 64 bits.
+    pub count: u64,
+    /// Not 0 while the firmware is halted at the driver's request.
+    pub requested: u64,
+    /// Not 0 while the firmware is halted on a job, and the word by which the
+    /// driver ends a halt, where they are known.
+    pub job: Option<JobHalt>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct JobHalt {
+    pub halted: u64,
+    pub resume: u64,
+}
+
+/// The device control message that takes a failed job off its queue.
+#[derive(Debug, PartialEq, Eq)]
+pub struct RecoverChannel {
+    pub kind: u32,
+    pub pipe: u64,
+    pub queue: u64,
+    pub value: u64,
 }
 
 /// The device control message that ends a GPU context.
@@ -94,6 +130,14 @@ const G13_13_5: Table = Table {
     magic: super::uat::MAGIC,
     ver_info: Some(VER_INFO),
     fw_status: Some(init::FW_STATUS),
+    halt_words: HaltWords {
+        count: fw_status::HALT_COUNT,
+        requested: fw_status::HALTED,
+        job: Some(JobHalt {
+            halted: fw_status::HALTED,
+            resume: fw_status::RESUME,
+        }),
+    },
     pipes: runtime::PIPES,
     tx_size: RING,
     tx_ring: 8,
@@ -104,11 +148,19 @@ const G13_13_5: Table = Table {
     buffer_mgr_ctl: Some(runtime::BUFFER_MGR_CTL_GPU_ADDR),
     initialize: device_control::INITIALIZE,
     event_size: event::SIZE,
+    channel_error: event_msg::CHANNEL_ERROR,
+    aborted: event_msg::ABORTED,
     device_control_size: device_control::SIZE,
     destroy_context: DestroyContext {
         kind: device_control::DESTROY_CONTEXT,
         context: device_control_fields::DESTROY_GPU_CONTEXT,
         flush: Some(device_control_fields::DESTROY_CTX_0),
+    },
+    recover_channel: RecoverChannel {
+        kind: device_control::RECOVER_CHANNEL,
+        pipe: device_control_fields::RECOVER_PIPE,
+        queue: device_control_fields::RECOVER_QUEUE,
+        value: device_control_fields::RECOVER_VALUE,
     },
     jobs: &JOBS_13_5,
     tx_doorbell: super::MSG_TX_DOORBELL,
@@ -128,6 +180,11 @@ const G13_27_3: Table = Table {
     magic: 0x4b1d_0000_0000_0003,
     ver_info: None,
     fw_status: None,
+    halt_words: HaltWords {
+        count: 0x4bf0,
+        requested: 0x4c10,
+        job: None,
+    },
     pipes: 0x20,
     tx_size: 0x20,
     tx_ring: 0x18,
@@ -138,6 +195,8 @@ const G13_27_3: Table = Table {
     buffer_mgr_ctl: None,
     initialize: 0x15,
     event_size: 0x48,
+    channel_error: 7,
+    aborted: 1,
     device_control_size: 0x40,
     // Card #3526, TR: in the memory of three boots, one such message names a
     // context for each time that its queues went away and were made anew, and
@@ -148,12 +207,19 @@ const G13_27_3: Table = Table {
         context: 0x0c,
         flush: None,
     },
+    recover_channel: RecoverChannel {
+        kind: 0x0a,
+        pipe: 0x04,
+        queue: 0x08,
+        value: 0x10,
+    },
     jobs: &JOBS_27_3,
     tx_doorbell: 0x84,
     // The driver rings it after a pipe message, with the number of the pipe.
     pipe_doorbell: Some(0x83),
     fwctl_doorbell: None,
-    halt: None,
+    // One past that of 13.5, as the pipes have a doorbell of their own.
+    halt: Some(0x86),
     sleep_request: None,
 };
 
