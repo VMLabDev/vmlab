@@ -564,6 +564,53 @@ pub fn next_render_part_after(all: u64, pixels: u64, budget: u64, chunks: u32, s
     }
 }
 
+/// The most parts of a render in one submission (G2120, card #3561). Each part
+/// is some hundred commands of the host.
+pub const MAX_PARTS_TOGETHER: usize = 128;
+
+/// The chunks of steps after which the device starts no other part of a
+/// submission (G2120): half of `budget`, the steps of a render. One part may
+/// take the whole budget, as when it is alone, so a submission takes one and a
+/// half at most. That is about 150 ms at the rate of [`SUBMISSION_BOUND_NS`],
+/// against the 2 s after which amdgpu resets the queue.
+pub fn submission_chunks(budget: u64) -> u32 {
+    render_chunk_limit(budget / 2)
+}
+
+/// The parts of the next submission of a render, after one of `parts` parts
+/// that took `took` (G2120): as many as [`PART_TARGET_NS`] holds at that rate,
+/// at most eight times `parts` and [`MAX_PARTS_TOGETHER`], and at least one.
+/// The time also bounds what no count holds, the steps short of a chunk.
+pub fn next_parts(parts: usize, took: SubmissionTime) -> usize {
+    (next_part(parts as u64, took) as usize).min(MAX_PARTS_TOGETHER)
+}
+
+/// The next parts of a render of `extent` pixels from pixel `start` in one
+/// submission, at most `count` and at least one (G2120). `size` gives the most
+/// pixels of a part from the part before it, which is `before` for the first.
+/// The part that ends the render is alone, because the write-back's read is in
+/// its submission, and the device could stop before it.
+pub fn parts_together(
+    extent: (u32, u32),
+    start: u64,
+    count: usize,
+    before: Region,
+    size: impl Fn(&Region) -> u64,
+) -> Vec<Region> {
+    let all = u64::from(extent.0) * u64::from(extent.1);
+    let (mut out, mut start, mut before) = (Vec::new(), start, before);
+    while start < all && out.len() < count.max(1) {
+        let next = render_part(extent, start, size(&before));
+        start += next.pixels();
+        if start >= all && !out.is_empty() {
+            break;
+        }
+        out.push(next);
+        before = next;
+    }
+    out
+}
+
 fn read_bytes(read: &mut Read, va: u64, len: usize, what: &str) -> Result<Vec<u8>, String> {
     let mut buf = vec![0u8; len];
     read(va, &mut buf).map_err(|e| format!("{what} at {va:#x}: {e}"))?;

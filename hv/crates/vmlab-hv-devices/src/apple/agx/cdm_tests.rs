@@ -3661,6 +3661,89 @@ fn a_render_part_after_parts_that_counted_nothing_stays_under_the_budget() {
     );
 }
 
+/// The submissions of a render of `extent` that costs `cost` steps in a region
+/// and `most` in its longest thread, as the renderer and `next-part.comp` run
+/// them (G2120): for each its parts that ran and the steps of each. A part
+/// takes `ns` on the device.
+fn submissions_of(
+    extent: (u32, u32),
+    most: u64,
+    ns: u64,
+    cost: impl Fn(&cdm::Region) -> u64,
+) -> Vec<Vec<(cdm::Region, u64)>> {
+    let budget = cdm::MAX_RENDER_STEPS;
+    let chunk = 1u64 << vmlab_hv_agx::translate::RENDER_CHUNK_SHIFT;
+    let all = u64::from(extent.0) * u64::from(extent.1);
+    let mut out: Vec<Vec<(cdm::Region, u64)>> = Vec::new();
+    let mut parts = vec![cdm::render_part(extent, 0, cdm::first_render_part(budget))];
+    let (mut start, mut known) = (0, 0u32);
+    loop {
+        let (sized_for, held) = (known, cdm::submission_chunks(budget));
+        let (mut ran, mut chunks) = (Vec::new(), 0);
+        for region in &parts {
+            let steps = cost(region);
+            ran.push((*region, steps));
+            chunks += steps / chunk;
+            if steps != 0 {
+                known = known.max((most / chunk) as u32);
+            }
+            // `next-part.comp`.
+            if known > sized_for || chunks > u64::from(held) {
+                break;
+            }
+        }
+        start += ran.iter().map(|(r, _)| r.pixels()).sum::<u64>();
+        let (n, last) = (ran.len(), ran[ran.len() - 1].0);
+        out.push(ran);
+        if start >= all {
+            return out;
+        }
+        let took = cdm::SubmissionTime {
+            host_ns: u64::MAX,
+            device_ns: Some(ns * n as u64),
+        };
+        parts = cdm::parts_together(extent, start, cdm::next_parts(n, took), last, |before| {
+            cdm::next_render_part_after(all, before.pixels(), budget, known, 0)
+        });
+    }
+}
+
+/// G2120 (card #3561): the render of
+/// [`a_render_part_after_parts_that_counted_nothing_stays_under_the_budget`] in
+/// submissions of many parts. They cover each pixel once, no part is past the
+/// budget of a render and no submission past one and a half, the last part is
+/// alone, and about 300 parts take few submissions.
+#[test]
+fn many_parts_of_a_render_share_a_submission_under_its_budget() {
+    let (extent, budget) = ((3840u32, 2160u32), cdm::MAX_RENDER_STEPS);
+    let cost = |r: &cdm::Region| {
+        let rows = (r.y..r.y + r.height).filter(|y| (900..1156).contains(y));
+        let from = r.x.max(1000);
+        let to = (r.x + r.width).min(1256);
+        rows.count() as u64 * u64::from(to.saturating_sub(from)) * 81_152
+    };
+    let submissions = submissions_of(extent, 81_152, 300_000, cost);
+    let parts: Vec<_> = submissions.iter().flatten().collect();
+    let mut start = 0;
+    for (r, steps) in &parts {
+        assert_eq!(u64::from(r.y) * 3840 + u64::from(r.x), start);
+        start += r.pixels();
+        assert!(*steps <= budget, "{r:?}: {steps} steps");
+    }
+    assert_eq!(start, 3840 * 2160);
+    for s in &submissions {
+        let steps: u64 = s.iter().map(|(_, steps)| steps).sum();
+        assert!(steps <= budget + budget / 2, "{steps} steps");
+        assert!(s.len() <= cdm::MAX_PARTS_TOGETHER);
+    }
+    assert_eq!(submissions.last().map(Vec::len), Some(1));
+    assert!(parts.len() > 250, "{} parts", parts.len());
+    assert!(submissions.len() < 16, "{} submissions", submissions.len());
+    // Slow parts stay alone: 50 ms of the device are a submission.
+    let slow = submissions_of(extent, 81_152, 60_000_000, cost);
+    assert!(slow.iter().all(|s| s.len() == 1));
+}
+
 /// GD30 of GZ32l: the first part is as many pixels as the budget holds at
 /// a thread's most, 512 at the whole budget; each next part as many as the
 /// budget holds at twice the most steps of one thread so far, at most

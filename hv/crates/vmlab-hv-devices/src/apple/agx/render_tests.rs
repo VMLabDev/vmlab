@@ -12867,6 +12867,11 @@ fn a_storing_fragment_loop_past_its_budget_stores_each_element_once_in_parts() {
     let parts = renderer.last_render_parts().expect("a render in parts");
     eprintln!("GZ32l: the storing loop in {parts} parts");
     assert!(parts > 1, "{parts}");
+    // G2120 (card #3561): several parts in a submission where the device can
+    // check between them, which stops at the first rows that loop.
+    let (submissions, checked) = renderer.last_render_submissions().unwrap();
+    eprintln!("G2120: {submissions} submissions before the last, checked: {checked}");
+    assert_eq!(submissions + 1 < parts, checked, "{submissions} of {parts}");
     for (x, y) in [at(0.0, -0.5), at(0.0, 0.2), at(-0.1, -0.8)] {
         let got = spilled_at(&scene, x, y);
         assert!(near(got, BLUE), "both at ({x}, {y}): {got:?}");
