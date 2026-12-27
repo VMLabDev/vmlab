@@ -1257,7 +1257,11 @@ fn two_planes_of_ten_bits_join_to_rgb_of_bt709() {
     words.extend([512, 512, 512, 612, 512, 512, 512, 612]);
     let got = join(&words, 4);
     for (x, cr) in [512., 537., 587., 612.].into_iter().enumerate() {
-        near(&got[x * 4..][..4], bt709(500., 512., cr), &format!("at {x}"));
+        near(
+            &got[x * 4..][..4],
+            bt709(500., 512., cr),
+            &format!("at {x}"),
+        );
     }
 }
 

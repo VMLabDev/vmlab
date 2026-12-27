@@ -155,7 +155,10 @@ impl Decoded {
             Decoded::Rgb10a2Sint => 8,
             Decoded::Unorm8(channels) => 2 * usize::from(channels),
             Decoded::Planes420(_) | Decoded::Planes444(_) => 4,
-            Decoded::Planes420Ten(_) | Decoded::PlanesXr10A8 | Decoded::Xr10Wide | Decoded::Xr10 => 8,
+            Decoded::Planes420Ten(_)
+            | Decoded::PlanesXr10A8
+            | Decoded::Xr10Wide
+            | Decoded::Xr10 => 8,
         }
     }
 
