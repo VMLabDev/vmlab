@@ -148,6 +148,7 @@ pub mod initdata;
 pub mod interchange;
 #[cfg(test)]
 mod interchange_tests;
+pub mod jobs;
 pub mod kept;
 pub mod late;
 pub mod miptree;
@@ -783,7 +784,7 @@ impl Firmware {
         }
         if self.state.magic_pending {
             let handoff = Handoff::new(self.vm.memory(), self.regions.handoff);
-            if handoff.write_magic() {
+            if handoff.write_magic(self.version().table().magic) {
                 self.state.magic_pending = false;
                 log::info!("{}: the firmware is in the handoff", self.id);
             }
@@ -882,13 +883,7 @@ impl Firmware {
     /// [`Self::receive`], inside a call that is timed already.
     fn take(&mut self, rtkit: &mut Rtkit, ep: u8, msg: u64) {
         let mut ring = self.look();
-        // A snapshot's init data names its own interface.
-        let version = match (&self.state.init, &self.interface) {
-            (Some(init), _) => init.version,
-            (None, Ok(version)) => *version,
-            (None, Err(_)) => initdata::Version::default(),
-        };
-        let table = version.table();
+        let table = self.version().table();
         match (ep, msg_type(msg)) {
             (EP_FIRMWARE, MSG_INIT) => {
                 // Card YC4, stop G5: Apple's driver of 13.5 puts
@@ -903,6 +898,11 @@ impl Firmware {
             }
             (EP_DOORBELL, kind) if kind == table.tx_doorbell => {
                 ring |= self.doorbell(msg & 0xffff_ffff_ffff)
+            }
+            (EP_DOORBELL, kind)
+                if Some(kind) == table.pipe_doorbell && msg & 0xffff_ffff_ffff <= 0xf =>
+            {
+                ring |= self.doorbell(msg & 0xf)
             }
             (EP_DOORBELL, kind) if Some(kind) == table.fwctl_doorbell => {
                 ring |= self.with_engine(|engine, _, init| engine.fwctl(&init.fwctl))
@@ -922,6 +922,16 @@ impl Firmware {
         }
         if ring {
             rtkit.send_app(EP_FIRMWARE, MSG_RX_DOORBELL << MSG_SHIFT);
+        }
+    }
+
+    /// The interface that the firmware speaks: a snapshot's init data names
+    /// its own.
+    fn version(&self) -> initdata::Version {
+        match (&self.state.init, &self.interface) {
+            (Some(init), _) => init.version,
+            (None, Ok(version)) => *version,
+            (None, Err(_)) => initdata::Version::default(),
         }
     }
 

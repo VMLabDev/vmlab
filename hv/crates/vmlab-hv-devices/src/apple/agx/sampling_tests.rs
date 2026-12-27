@@ -969,6 +969,18 @@ fn two_planes_join_to_one_pixel_of_three_channels_and_one() {
     assert_eq!(got, want);
 }
 
+/// G1975 (card #3444), mark TR: with a second plane of the size of the first
+/// each pixel takes its own pair, and a conversion gives the RGB of the three.
+#[test]
+fn two_planes_of_one_size_join_pixel_by_pixel() {
+    use super::sampling::join_full_planes;
+    use super::texture::YCbCr::{Full, Planes};
+    let got = join_full_planes(&[1, 2, 3, 10, 20, 30, 40, 50, 60], Planes);
+    assert_eq!(got, [1, 10, 20, 255, 2, 30, 40, 255, 3, 50, 60, 255]);
+    let got = join_full_planes(&[76, 255, 85, 255, 128, 128], Full);
+    assert_eq!(got, [254, 0, 0, 255, 255, 255, 255, 255]);
+}
+
 /// G468 (card #3027), mark TR: the same join with a conversion gives RGB.
 /// Black, white and red by the public definition of BT.601 in both ranges,
 /// and a pixel of our own picture `yuv_two_plane`, for which a real M1 has

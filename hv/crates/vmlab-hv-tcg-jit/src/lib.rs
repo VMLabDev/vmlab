@@ -116,6 +116,10 @@ pub type Thunk = unsafe extern "sysv64" fn(env: *mut c_void, index: u64, block: 
 /// the words of its results in RAX and RDX.
 pub type RegisterFn = extern "sysv64" fn(u64, u64, u64, u64, u64, u64) -> Words;
 
+/// As `RegisterFn`, with a seventh word on the stack, where the System V
+/// convention has it (card #3430).
+pub type StackedFn = extern "sysv64" fn(u64, u64, u64, u64, u64, u64, u64) -> Words;
+
 /// The two words that a `RegisterFn` gives: `low` in RAX, `high` in RDX.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
