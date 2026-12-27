@@ -53,8 +53,9 @@ has a proptest, quickcheck or other randomised test.
 | T36 | `worktree_base` | `fuzz/` | #2687 | a worktree base archive's `base.json` and `digests.json` (`src/freeze/base/`): `BaseManifest::parse` with its length bound, the format gate (K1) and the rules of every name that becomes a path and every string that reaches a message, `Digests::parse` with its path rules, and the checks K1 to K7 (`check::check`); the oracle adds that both files write out and read back the same, a manifest is accepted against the facts it describes and refused by K3 by a lab that declares nothing, and an input that does not parse is refused by K1 alone |
 | T37 | `apple_sep` | `fuzz/` | #3044 | a key store request of the Apple M1's SEP (`vmlab-hv-devices/src/apple/sep/key_store.rs`, compiled by its path): `read` with the size of the message against the guest's buffer, and `Request::parse` with the part of the commands that have one; the oracle adds that no access lies outside the buffer |
 | T38 | `apple_aea` | `fuzz/` | #3259 | an Apple Encrypted Archive, the form of the encrypted images of the macOS 27.3.1 restore image (`vmlab-hv-firmware/src/apple/aea.rs`, through the crate): `fields`, `Aea::open` with the prologue, the root header, the cluster headers and the padding, and reads through stored, LZFSE, LZVN, LZBITMAP and zlib segments; the input a whole archive, patches to a sealed one, or patches to its headers and segments before it is sealed, so that they are authentic |
+| T39 | `apple_wkdm` | `fuzz/` | #3485 | the compressed page that a guest hands to `wkdmd` of the Apple M1 (`vmlab-hv-tcg-aarch64/src/wkdm.rs`, compiled by its path): the header, the tags and the three parts after them, the input the data itself, a page, or patches to the data of a made-up page; the oracle adds that a page which compresses comes back |
 
-`just fuzz <seconds>` runs T1, T2, T3, T5, T6, T7, T8, T9, T10, T11, T12, T13, T14, T15, T16, T17, T18, T19, T20, T22, T23, T24, T25, T26, T27, T28, T29, T30, T31, T32, T33, T34, T35, T36, T37 and T38. The
+`just fuzz <seconds>` runs T1, T2, T3, T5, T6, T7, T8, T9, T10, T11, T12, T13, T14, T15, T16, T17, T18, T19, T20, T22, T23, T24, T25, T26, T27, T28, T29, T30, T31, T32, T33, T34, T35, T36, T37, T38 and T39. The
 bodies of T8, T9, T10, T11, T12, T13, T14, T15, T16, T17, T18 and T38 are `raspi::fuzzing::one`, `apple::fuzzing::one`,
 `agx::fuzzing::one`, `apple::apfs::fuzzing::one`, `agx::fuzzing::shaders`, `agx::vdm_fuzzing::one`, `agx::texture_fuzzing::one`, `agx::cdm_fuzzing::one`, `agx::probe_set_fuzzing::one`, `apple::udif::fuzzing::one`, `apple::apfs::write::decmpfs_fuzzing::one` and `apple::aea::fuzzing::one`, which the tests
 of `vmlab-hv-firmware` (T8, T9, T11, T17, T18, T38) and `vmlab-hv-devices` (T10, T12, T13, T14, T15, T16) also run for a fixed number of iterations over a
@@ -117,6 +118,9 @@ checked-in seeds of `fuzz/corpus/worktree_base/`, so the merge bar builds it.
 T37's body is `sep::fuzzing::one` (#3044), which a test of `vmlab-hv-devices`
 runs over a seeded mutator too. It needs no corpus.
 
+T39's body is `wkdm::fuzzing::one` (#3485), which a test of
+`vmlab-hv-tcg-aarch64` runs over seeded inputs too. It needs no corpus.
+
 ## 2. The list
 
 ### 2.1 vmlab-hv: input from the guest through a device
@@ -174,6 +178,7 @@ Paths without a crate name are under `hv/crates/vmlab-hv-devices/src/`.
 | P83 | the M1 GPU model: a compute job's CDM control stream, its launches in the three modes, links and returns, and the indirect words of a launch, read with the table of the command stream | `vmlab-hv-devices/src/apple/agx/cdm.rs` `walk`, `grid` | guest memory that the guest's Mesa writes, through the UAT | **yes, T15** |
 | P84 | the M1 GPU model: the probe's set of a draw with a texture at a computed offset, 8,192 64-bit keys and a lost count that the guest's program writes, read back as the sorted keys of the draw's table | `vmlab-hv-devices/src/apple/agx/probe_set.rs` `read_set` | a host buffer the guest's translated program writes | **yes, T16** |
 | P87 | the M1's SEP: the key store's requests in the buffer that the guest set up, their size, and the size word of a part | `vmlab-hv-devices/src/apple/sep/key_store.rs` `read`, `Request::parse` | guest memory, through the SEP's DART | **yes, T37** |
+| P88 | the M1's page compression: the compressed page of `wkdmd` | `vmlab-hv-tcg-aarch64/src/wkdm.rs` `length`, `expand` | guest memory | **yes, T39** |
 
 ### 2.3 vmlab: frames a guest sends into the userspace fabric
 

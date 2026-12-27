@@ -268,6 +268,16 @@ impl EmulatedVcpu {
                     self.cpu.tlb_flushes()
                 );
             }
+            // The page compression of the Apple cores (card #3485).
+            if self.cpu.pages_compressed + self.cpu.pages_expanded != 0 {
+                eprintln!(
+                    "boot pages: {} compressed {} expanded {} refused {}",
+                    self.id,
+                    self.cpu.pages_compressed,
+                    self.cpu.pages_expanded,
+                    self.cpu.pages_refused
+                );
+            }
         }
         if let Some(counts) = &self.cpu.block_counts {
             eprintln!("boot block counts: {} {counts:?}", self.id);

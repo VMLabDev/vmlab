@@ -207,11 +207,11 @@ pub struct AppleRow {
 /// The Apple instructions of `apple-m1` (A5): `sdsb` in its four forms
 /// (W1 "Apple Proprietary Instructions"), a barrier, which the emulator
 /// runs as `SB` runs: it goes on at the next instruction. Every other word
-/// of the Apple range stays undefined: `AIDR_EL1` says so for `MUL53` and
-/// the page compression (A5d, A5e). `genter`, `gexit` and `at_as1elx`
-/// (card Z18, `gxf`) and the matrix instructions (A5f, card #2974, `amx`)
-/// are the core's on `apple-m1`, which runs them before it asks this hook;
-/// on the CPU of the bring-up they stay undefined.
+/// of the Apple range stays undefined: `AIDR_EL1` says so for `MUL53`
+/// (A5e). `genter`, `gexit` and `at_as1elx` (card Z18, `gxf`), the matrix
+/// instructions (A5f, card #2974, `amx`) and the page compression (A5d,
+/// card #3485, `wkdm`) are the core's on `apple-m1`, which runs them before
+/// it asks this hook; on the CPU of the bring-up they stay undefined.
 pub fn instruction(_state: &mut State, word: u32) -> bool {
     matches!(word, 0x0020_1460..=0x0020_1463)
 }

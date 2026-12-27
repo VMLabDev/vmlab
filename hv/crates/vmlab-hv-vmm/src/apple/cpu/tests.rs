@@ -569,7 +569,9 @@ mod p2 {
         assert_eq!(fire.system.regs[at("MIDR_EL1")], midr(4));
         assert_eq!(
             ice.system.regs[at("AIDR_EL1")],
-            vmlab_hv_tcg_aarch64::gxf::AIDR_GXF | amx::AIDR_AMX
+            vmlab_hv_tcg_aarch64::gxf::AIDR_GXF
+                | amx::AIDR_AMX
+                | vmlab_hv_tcg_aarch64::wkdm::AIDR_WKDM
         );
         for name in [
             "ID_AA64PFR0_EL1",
