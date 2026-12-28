@@ -278,9 +278,7 @@ impl Tx<'_> {
                 };
             }
         }
-        let filtered = self
-            .m
-            .emit(op::COMPOSITE_CONSTRUCT, &vec4(class), &kept);
+        let filtered = self.m.emit(op::COMPOSITE_CONSTRUCT, &vec4(class), &kept);
         let Clamp::Word(word) = clamp else {
             return Ok(filtered);
         };
@@ -288,9 +286,7 @@ impl Tx<'_> {
         let is = self.is_range(word, Range::Texel);
         let b4 = Type::Vector(Box::new(Type::Bool), 4);
         let is = self.m.emit(op::COMPOSITE_CONSTRUCT, &b4, &[is; 4]);
-        Ok(self
-            .m
-            .emit(op::SELECT, &vec4(class), &[is, own, filtered]))
+        Ok(self.m.emit(op::SELECT, &vec4(class), &[is, own, filtered]))
     }
 
     fn is_range(&mut self, word: Id, range: Range) -> Id {

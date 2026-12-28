@@ -206,7 +206,11 @@ fn a_normalised_stack_format_converts_each_component() {
 #[test]
 fn a_colour_goes_through_the_stack_as_one_word_of_srgb() {
     let store = stack_op(false, 2, true, Ix::Imm(4), 10, 0xf, 0);
-    assert!(line(&store).ends_with("4, srgba8, xyzw, a"), "{}", line(&store));
+    assert!(
+        line(&store).ends_with("4, srgba8, xyzw, a"),
+        "{}",
+        line(&store)
+    );
     let load = stack_op(true, 2, false, Ix::Imm(4), 10, 0xf, 0);
     let words =
         translate_code(&[&adjust(16), &store, &load, &STOP], Stage::Kernel).expect("it translates");

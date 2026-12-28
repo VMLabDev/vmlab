@@ -524,7 +524,11 @@ fn a_store_that_rounds_toward_zero_cuts_a_packed_float() {
     let ident = [0, 1, 2, 3];
     let step = 1.0 + 0.75 / 64.0;
     for (channels, near, cut) in [
-        (0x25, [1.0, 1.0 + 1.0 / 64.0, 64512.0], [1.0 - 1.0 / 128.0, 1.0, 64512.0]),
+        (
+            0x25,
+            [1.0, 1.0 + 1.0 / 64.0, 64512.0],
+            [1.0 - 1.0 / 128.0, 1.0, 64512.0],
+        ),
         (0x27, [65408.0, 0.0, 0.0], [65408.0, 0.0, 0.0]),
     ] {
         let mut f = super::image::texel_format(channels, 4, false, ident, ident).unwrap();
@@ -534,7 +538,11 @@ fn a_store_that_rounds_toward_zero_cuts_a_packed_float() {
             [1.0e6, 0.99, step]
         };
         let bits = |v: [f32; 3]| [v[0], v[1], v[2], 1.0].map(f32::to_bits);
-        assert_eq!(f.decode(f.encode(bits(values))), bits(near), "{channels:#x}");
+        assert_eq!(
+            f.decode(f.encode(bits(values))),
+            bits(near),
+            "{channels:#x}"
+        );
         f.toward_zero = true;
         assert_eq!(f.decode(f.encode(bits(values))), bits(cut), "{channels:#x}");
     }
