@@ -4392,16 +4392,18 @@ server setting everything works as in the sections before.
 - Users list and remove their own clients, the administrator all. Removal cuts
   a live connection at once and leaves the other clients alone.
 - A client that is not paired learns nothing except that a TLS server with a
-  certain key is there.
+  certain key is there, and if a pairing is open.
 
 ### 23.4 Files
 
 - Nothing is copied to the server beforehand. Each host path in a lab file, a
   script or a command means the client, also `~` and absolute paths. `.vmlab`,
   templates and the host config are those of the account on the server.
-- The client serves only the lab folder and what the lab file names. It makes
-  this list itself, and the server cannot make it longer. The client enforces
-  read-only.
+- The client serves only the lab folder, what the lab file names, and for the
+  time of one command the paths in its arguments. It makes this list itself, and
+  the server cannot make it longer. A path outside of the lab folder that the
+  lab file names is served only after the user has accepted it once. The client
+  enforces read-only.
 - The link daemon mounts these folders with FUSE, without root rights and for
   its own account only.
 - Two clients of one user can both control a lab. Its files come from the client
@@ -4420,7 +4422,7 @@ server setting everything works as in the sections before.
 All unfinished. On the server, by the administrator: `vmlab server install`,
 `uninstall`, `allow <user>`, `disallow <user>`, `new-key`. On the server, by a
 user: `pair`, `clients`, `remove <client>`. On the client: `add`, `list`,
-`use <server>`, `forget <server>`. On both: `status`. The server of a command is
+`use <server>`, `accept`, `forget <server>`. On both: `status`. The server of a command is
 the first match of `--server`, `VMLAB_SERVER` and the choice for the lab folder.
 
 ### 23.7 Non-goals
