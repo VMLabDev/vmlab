@@ -78,6 +78,11 @@ pub enum ChannelKind {
     /// The alpha of such a format: the same numbers, always clamped to 0
     /// to 1.
     ExtendedAlpha,
+    /// G2552 (card #3640): the bits beside the colour of the 32-bit form of
+    /// such a format, which has no alpha: a store sets them, as the store of a
+    /// render target does (`xr::Tables::narrow` of the device), and a load
+    /// reads one.
+    Ones,
 }
 
 /// One channel of a texel: its kind, its bits, and its first bit from the
@@ -685,6 +690,7 @@ impl TexelFormat {
                         ChannelKind::Unorm => model::unorm(fl(m), c.bits),
                         ChannelKind::Extended => model::extended(fl(m)),
                         ChannelKind::ExtendedAlpha => model::extended(model::clamp01(fl(m))),
+                        ChannelKind::Ones => u32::MAX,
                     } & mask(c.bits);
                     words[(c.shift / 32) as usize] |= bits << (c.shift % 32);
                 }
@@ -731,6 +737,7 @@ impl TexelFormat {
                         ChannelKind::ExtendedAlpha => {
                             model::clamp01(model::extended_back(raw)).to_bits()
                         }
+                        ChannelKind::Ones => 1f32.to_bits(),
                         ChannelKind::Unorm => {
                             let x = raw as f32 / unorm_max(c.bits);
                             let x = if self.srgb && m < 3 {
@@ -1242,6 +1249,7 @@ impl Tx<'_> {
                             let f = self.clamp01(f);
                             self.extended(f)
                         }
+                        ChannelKind::Ones => self.u(u32::MAX),
                     };
                     let k = self.u(mask(c.bits));
                     let bits = self.uop(op::BITWISE_AND, bits, k);
@@ -1326,6 +1334,7 @@ impl Tx<'_> {
                             let x = self.clamp01(x);
                             bits_of(self, x)
                         }
+                        ChannelKind::Ones => self.u(1f32.to_bits()),
                         ChannelKind::Unorm => {
                             let x = self.m.emit(op::CONVERT_U_TO_F, &Type::Float, &[raw]);
                             let max = self.f(unorm_max(c.bits));

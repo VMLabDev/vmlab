@@ -112,7 +112,7 @@ const fn fmt(what: &'static str, channels: u64, kind: u64, srgb: bool, bytes: u3
 }
 
 /// The float formats: those of GH10, then formats the host binds.
-const FLOAT_FORMATS: [Format; 15] = [
+const FLOAT_FORMATS: [Format; 16] = [
     fmt("rgba8 sRGB", 0x28, 0, true, 4),
     fmt("rg8 sRGB", 0x0a, 0, true, 2),
     fmt("r8 sRGB", 0x00, 0, true, 1),
@@ -127,6 +127,7 @@ const FLOAT_FORMATS: [Format; 15] = [
     fmt("rgb10a2", 0x26, 0, false, 4),
     fmt("rgba16f", 0x32, 4, false, 8),
     fmt("bgra10 extended range", 0x32, 5, false, 8),
+    fmt("bgr10 extended range", 0x26, 5, false, 4),
     fmt("rgba32f", 0x38, 4, false, 16),
 ];
 
@@ -514,6 +515,19 @@ fn a_store_of_integers_by_address_has_nothing_to_round() {
     ] {
         assert!(run_edited(name, f, true, false, &mut table) > 0);
     }
+}
+
+/// G2552 (card #3640): the 32-bit extended range format has the numbers of the
+/// wide one, blue in the low bits by its swizzle, and the two bits past them set.
+#[test]
+fn a_store_by_address_into_the_32_bit_extended_range_format() {
+    let bgr = [2, 1, 0, 3];
+    let f = super::image::texel_format(0x26, 5, false, bgr, bgr).unwrap();
+    let values = [-0.5f32, 1.0, 9.0, 0.25].map(f32::to_bits);
+    let word = f.encode(values)[0];
+    assert_eq!(word, 1023 | 894 << 10 | 129 << 20 | 3 << 30);
+    let back = f.decode([word, 0, 0, 0]).map(f32::from_bits);
+    assert_eq!(back, [-0.5, 1.0, 639.0 / 510.0, 1.0]);
 }
 
 /// G101: a store that rounds toward zero into a packed float is refused by
