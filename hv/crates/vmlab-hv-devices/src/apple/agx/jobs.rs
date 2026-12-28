@@ -198,10 +198,14 @@ pub const JOBS_13_5: Jobs = Jobs {
 ///
 /// The sampler heap of a kernel is from the job of card #3483: an address of its
 /// context with eight samplers after an empty place, then the count 9, as far
-/// in front of `meta` as at 13.5.
+/// in front of `meta` as at 13.5. Those of a vertex and of a fragment job are
+/// from the render of our own program that takes its samplers from an argument
+/// buffer (G2566 and G2567, card #3640): four samplers after an empty place and
+/// the count 5, 0x28 in front of `meta` in both. Without them the number of a
+/// sampler in a register was taken for a bound slot.
 ///
-/// Not known, and left out: the place of the attachment list of a render and of
-/// its sampler heap (they were empty).
+/// Not known, and left out: the place of the attachment list of a render (it was
+/// empty).
 pub const JOBS_27_3: Jobs = Jobs {
     message: Message {
         size: 0x18,
@@ -219,14 +223,14 @@ pub const JOBS_27_3: Jobs = Jobs {
             microsequence: 0x46c,
             microsequence_size: 0x474,
             meta: 0x580,
-            samplers: None,
+            samplers: Some((0x558, 0x560)),
         }),
         Some(Command {
             vm_slot: 0x0c,
             microsequence: 0x14,
             microsequence_size: 0x1c,
             meta: 0x8e4,
-            samplers: None,
+            samplers: Some((0x8bc, 0x8c4)),
         }),
         Some(Command {
             vm_slot: 0x0c,

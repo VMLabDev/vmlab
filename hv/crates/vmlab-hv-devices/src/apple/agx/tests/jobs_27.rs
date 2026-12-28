@@ -137,6 +137,32 @@ fn a_render_of_27_3_1_runs_and_completes_both_stamps() {
     assert_eq!(scene.kread32(fuzzing::ring_state(fuzzing::EVENT) + 0x20), 1);
 }
 
+/// G2566 and G2567 (card #3640), mark TR: a vertex and a fragment job name the
+/// sampler heap of their encoder, 0x28 in front of `meta`, and its count behind
+/// it. The renderer takes a sampler number in a register from it.
+#[test]
+fn a_render_of_27_3_1_names_its_sampler_heap() {
+    let (mut asc, scene, seen) = gpu_with_render();
+    let heaps = [
+        (fuzzing::RUN_VERTEX + 0x580, 0x15_0020_0000, 5),
+        (fuzzing::RUN_FRAGMENT + 0x8e4, 0x15_0020_4000, 6),
+    ];
+    for (meta, heap, count) in heaps {
+        scene.kwrite64(meta - 0x28, heap);
+        scene.kwrite32(meta - 0x20, count);
+    }
+    kick_both(&mut asc, &scene);
+    assert_eq!(poll(&mut asc), vec![RX_DOORBELL]);
+    let jobs = seen.0.lock().unwrap().clone();
+    let named: Vec<_> = jobs
+        .iter()
+        .map(|j| (j.sampler_heap, j.sampler_count))
+        .collect();
+    assert_eq!(named, heaps.map(|(_, heap, count)| (heap, count)));
+    let render = jobs[1].fragment.unwrap();
+    assert_eq!((render.sampler_heap, render.sampler_count), named[1]);
+}
+
 /// The guest is hostile input: a slot, a microsequence, an operation or a
 /// queue that does not fit is refused by name. A job whose stamps are known gives
 /// the error event of 27.3.1, and any other gives none.
