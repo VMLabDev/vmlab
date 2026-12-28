@@ -53,6 +53,10 @@ pub(super) enum Node<'p> {
     Loop(Vec<Node<'p>>),
     /// The calls of one function, whose code is there once (G2120).
     Shared(Shared<'p>),
+    /// Code that does nothing for a thread which is inactive ahead of it: it
+    /// runs where the thread is active, or with `quad` one of its quad
+    /// ([`super::skip`]).
+    Skip { body: Vec<Node<'p>>, quad: bool },
 }
 
 /// Whether an instruction changes the flow of control or the counter.
@@ -289,6 +293,7 @@ pub(super) fn steps(body: &[Node]) -> u64 {
             Node::Run(run) => run.iter().map(|&i| weight(i)).sum(),
             Node::Flow(_) => 1,
             Node::Loop(_) => 0,
+            Node::Skip { body, .. } => steps(body),
             Node::Shared(s) => {
                 let before: u64 = s.before.iter().map(|b| steps(b)).sum();
                 before + steps(&s.body) * s.before.len() as u64
@@ -306,7 +311,7 @@ fn holds_exchange(nodes: &[Node]) -> bool {
             .iter()
             .any(|i| i.op == Op::Barrier || subgroup::is_exchange(i)),
         Node::Flow(_) => false,
-        Node::Loop(body) => holds_exchange(body),
+        Node::Loop(body) | Node::Skip { body, .. } => holds_exchange(body),
         Node::Shared(s) => holds_exchange(&s.body) || s.before.iter().any(|b| holds_exchange(b)),
     })
 }
@@ -342,6 +347,17 @@ impl Tx<'_> {
             Vec::new()
         };
         let nodes = structure_shared(code, part, &copies, &|bytes, by| self.copy_alike(bytes, by))?;
+        let nodes = if self.skip {
+            let names = self.names_calls;
+            let marks = |i: &Instr| i.modifier(crate::calls::MARK).is_some();
+            skip::Skips {
+                quad: &|i| needs_derivative(i) || (names && marks(i)),
+                quads: self.bindings.quads,
+            }
+            .part(nodes)
+        } else {
+            nodes
+        };
         self.known.clear();
         self.ifs = Some(0);
         self.counts.clear();
@@ -370,6 +386,7 @@ impl Tx<'_> {
             };
             match node {
                 Node::Shared(s) => self.shared(s, part)?,
+                Node::Skip { body, quad } => self.skip(body, *quad, part)?,
                 Node::Run(run) => {
                     // An instruction that needs its quad takes it here,
                     // outside the selection, and runs under the flag with
@@ -560,6 +577,15 @@ impl Tx<'_> {
         let cond = ins.modifier("cond").unwrap_or(0);
         match ins.op {
             Op::IfIcmp | Op::ElseIcmp | Op::WhileIcmp => {
+                // G1613: the address of a function called through a register.
+                if let (Some((first, _)), Some(n)) =
+                    (self.iface.call_words, ins.immediate(crate::calls::CALLED))
+                {
+                    let to = self.read(&ins.srcs[0], 0, false).ok_or("register")?;
+                    let word = self.m.constant_u32(first + n as u32);
+                    let address = self.ubo_word(word);
+                    return Ok(self.m.emit(op::I_EQUAL, &Type::Bool, &[to, address]));
+                }
                 self.icmp(cond, &ins.srcs[0], &ins.srcs[1])
             }
             _ => {

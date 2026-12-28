@@ -349,6 +349,31 @@ struct Ins<'w> {
     w: &'w [u32],
 }
 
+/// The half nearest `a * b + c` of three halves, rounded once to even. The
+/// product is exact in 64 bits, and the sum is rounded to odd there, so that
+/// the half is of the exact value.
+fn half_fma(a: f32, b: f32, c: f32) -> u16 {
+    let odd = |sum: f64, error: f64| match error != 0.0 && sum.is_finite() && sum.to_bits() & 1 == 0
+    {
+        true if (error > 0.0) == (sum > 0.0) => f64::from_bits(sum.to_bits() + 1),
+        true => f64::from_bits(sum.to_bits() - 1),
+        false => sum,
+    };
+    let (p, c) = (f64::from(a) * f64::from(b), f64::from(c));
+    let sum = p + c;
+    let (big, small) = if p.abs() > c.abs() { (p, c) } else { (c, p) };
+    let wide = odd(sum, small - (sum - big));
+    let single = wide as f32;
+    // And to a float in the same way.
+    let error = wide - f64::from(single);
+    let bits = single.to_bits();
+    f32_to_f16(match error != 0.0 && single.is_finite() && bits & 1 == 0 {
+        true if (error > 0.0) == (single > 0.0) => f32::from_bits(bits + 1),
+        true if single != 0.0 => f32::from_bits(bits - 1),
+        _ => single,
+    })
+}
+
 /// The float of a half float, as `UnpackHalf2x16` gives it.
 pub fn f16_to_f32(h: u16) -> f32 {
     let sign = u32::from(h >> 15) << 31;
@@ -712,21 +737,29 @@ pub fn dispatch(
                             shared: &shared,
                             threads,
                         };
-                        slots[k] =
-                            match run_parsed(&parsed, words, &env, None, Some(&c), resume, None)
-                                .map_err(|e| ExecError(format!("invocation {gid:?}: {}", e.0)))?
-                            {
-                                Outcome::Barrier(state) => Slot::Barrier(state),
-                                Outcome::Group(state, r) => Slot::Group(state, r),
-                                Outcome::Done(_) => {
-                                    ran += 1;
-                                    ended_since += 1;
-                                    Slot::Ended
-                                }
-                                Outcome::Probe(_) => {
-                                    return Err(ExecError("a probe in a dispatch".into()));
-                                }
-                            };
+                        slots[k] = match run_parsed(
+                            &parsed,
+                            words,
+                            &env,
+                            None,
+                            Some(&c),
+                            resume,
+                            None,
+                            &Swaps::default(),
+                        )
+                        .map_err(|e| ExecError(format!("invocation {gid:?}: {}", e.0)))?
+                        {
+                            Outcome::Barrier(state) => Slot::Barrier(state),
+                            Outcome::Group(state, r) => Slot::Group(state, r),
+                            Outcome::Done(_) => {
+                                ran += 1;
+                                ended_since += 1;
+                                Slot::Ended
+                            }
+                            Outcome::Probe(_) => {
+                                return Err(ExecError("a probe in a dispatch".into()));
+                            }
+                        };
                     }
                     // GZ17: the group instructions, for each subgroup and
                     // instruction, over the invocations stopped at it.
@@ -835,7 +868,16 @@ fn run_writing(
     store: Option<&dyn Fn(u64, u32) -> bool>,
 ) -> Result<Effects, ExecError> {
     let parsed = parse(words)?;
-    match run_parsed(&parsed, words, env, None, None, None, store)? {
+    match run_parsed(
+        &parsed,
+        words,
+        env,
+        None,
+        None,
+        None,
+        store,
+        &Swaps::default(),
+    )? {
         Outcome::Done(e) => Ok(e),
         Outcome::Probe(_) => Err(ExecError("a probe with no target".into())),
         Outcome::Barrier(_) | Outcome::Group(..) => {
@@ -909,10 +951,17 @@ fn run_inner(
     env: &Env,
     probe: Option<(usize, u32, u32)>,
     compute: Option<&Compute>,
+    swaps: &Swaps,
 ) -> Result<Outcome, ExecError> {
     let parsed = parse(words)?;
-    run_parsed(&parsed, words, env, probe, compute, None, None)
+    run_parsed(&parsed, words, env, probe, compute, None, None, swaps)
 }
+
+/// The values that the pixels of a quad exchanged so far, by the instruction, its
+/// arrival and the pixel that gives the value. A pixel takes the values of
+/// three others, whose runs take them of three others again, so without this
+/// the runs grow by a factor with each exchange.
+type Swaps = std::cell::RefCell<HashMap<(usize, u32, [u32; 2]), Val>>;
 
 fn parse(words: &[u32]) -> Result<Parsed<'_>, ExecError> {
     if words.len() < 5 || words[0] != 0x0723_0203 {
@@ -1060,6 +1109,7 @@ fn parse(words: &[u32]) -> Result<Parsed<'_>, ExecError> {
 
 /// Run a parsed module from its start, or from the barrier where `resume`
 /// stopped.
+#[allow(clippy::too_many_arguments)]
 fn run_parsed(
     parsed: &Parsed,
     words: &[u32],
@@ -1068,6 +1118,7 @@ fn run_parsed(
     compute: Option<&Compute>,
     resume: Option<Box<State>>,
     device_store: Option<&dyn Fn(u64, u32) -> bool>,
+    swaps: &Swaps,
 ) -> Result<Outcome, ExecError> {
     // Who writes device memory: a dispatch, or a draw's invocation run by
     // `run_device`. A neighbour's run for a derivative writes nothing.
@@ -1413,14 +1464,18 @@ fn run_parsed(
             op::DPDX | op::DPDY => {
                 let here = float(&get(&values, w[2])?)?;
                 let mut next = *env;
-                next.frag_coord[if ins.opcode == op::DPDX { 0 } else { 1 }] += 1.0;
+                // The other pixel of the quad, whose pixels are at even places.
+                let c = usize::from(ins.opcode == op::DPDY);
+                let odd = next.frag_coord[c].floor() as u32 & 1 == 1;
+                next.frag_coord[c] += if odd { -1.0 } else { 1.0 };
                 let nth = reached.entry(pc - 1).or_insert(0);
                 *nth += 1;
                 let probe = Some((pc - 1, w[2], *nth));
-                let Outcome::Probe(there) = run_inner(words, &next, probe, compute)? else {
+                let Outcome::Probe(there) = run_inner(words, &next, probe, compute, swaps)? else {
                     return Err(ExecError("the neighbour's run ended early".into()));
                 };
-                Val::Float(float(&there)? - here)
+                let there = float(&there)?;
+                Val::Float(if odd { here - there } else { there - here })
             }
             // G377: in a fragment, the value in the neighbour of the quad,
             // whose pixels are at even places: x, y or both the other of
@@ -1439,10 +1494,20 @@ fn run_parsed(
                 let nth = reached.entry(pc - 1).or_insert(0);
                 *nth += 1;
                 let probe = Some((pc - 1, w[3], *nth));
-                let Outcome::Probe(there) = run_inner(words, &next, probe, compute)? else {
-                    return Err(ExecError("the neighbour's run ended early".into()));
-                };
-                there
+                let pixel = [0, 1].map(|c| next.frag_coord[c].floor() as u32);
+                let place = (pc - 1, *nth, pixel);
+                let known = swaps.borrow().get(&place).cloned();
+                match known {
+                    Some(there) => there,
+                    None => {
+                        let Outcome::Probe(there) = run_inner(words, &next, probe, compute, swaps)?
+                        else {
+                            return Err(ExecError("the neighbour's run ended early".into()));
+                        };
+                        swaps.borrow_mut().insert(place, there.clone());
+                        there
+                    }
+                }
             }
             op::F_MOD => {
                 let a = float(&get(&values, w[2])?)?;
@@ -1523,6 +1588,16 @@ fn run_parsed(
             op::IS_INF => Val::Bool(float(&get(&values, w[2])?)?.is_infinite()),
             op::F_NEGATE => Val::Float(-float(&get(&values, w[2])?)?),
             // GZ31w: `SPV_KHR_fma`'s fused multiply-add.
+            op::FMA_KHR if matches!(types.get(&w[0]), Some(Ty::Half)) => {
+                let [a, b, c] = [w[2], w[3], w[4]].map(|id| match get(&values, id) {
+                    Ok(Val::Int { bits, width: 16 }) => Ok(f16_to_f32(bits as u16)),
+                    v => Err(ExecError(format!("a half fma of {v:?}"))),
+                });
+                Val::Int {
+                    bits: u64::from(half_fma(a?, b?, c?)),
+                    width: 16,
+                }
+            }
             op::FMA_KHR => {
                 let a = float(&get(&values, w[2])?)?;
                 let b = float(&get(&values, w[3])?)?;
@@ -1720,6 +1795,11 @@ fn run_parsed(
                 } else {
                     element(memory.get(&var), &path)?
                 }
+            }
+            // A neighbour of the quad writes nothing, but it runs on past its
+            // stores to a later exchange.
+            op::STORE if probe.is_some() && matches!(get(&values, w[0])?, Val::Device(_)) => {
+                continue;
             }
             op::STORE if matches!(get(&values, w[0])?, Val::Device(_)) => {
                 let Val::Device(mut address) = get(&values, w[0])? else {

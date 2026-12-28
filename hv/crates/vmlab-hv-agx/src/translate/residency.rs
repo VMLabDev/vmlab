@@ -262,7 +262,7 @@ fn cube_pick(r: [f32; 3], v: [f32; 3]) -> (CubeSel, [f32; 3]) {
 
 impl Tx<'_> {
     /// Word `w` of the uniform buffer, `w` a 32-bit unsigned value.
-    fn ubo_word(&mut self, w: Id) -> Id {
+    pub(super) fn ubo_word(&mut self, w: Id) -> Id {
         let u = u32_type();
         let two = self.m.constant_u32(2);
         let three = self.m.constant_u32(3);

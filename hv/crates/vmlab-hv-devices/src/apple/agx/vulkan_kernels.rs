@@ -538,8 +538,8 @@ pub const SLOW_BUILD: Duration = Duration::from_millis(250);
 /// The most threads that build the pipelines of one job's kernels at the same
 /// time, and the stack of each: the 2 MiB of a Rust thread are little for a
 /// compiler that recurses through a large kernel (card #3180).
-const BUILD_THREADS: usize = 8;
-const BUILD_STACK: usize = 8 << 20;
+pub const BUILD_THREADS: usize = 8;
+pub const BUILD_STACK: usize = 8 << 20;
 
 /// The most pages of a context that the fallback of GD4 copies for a compute
 /// job (GR8): 64 MiB.
@@ -1596,9 +1596,10 @@ impl<'a> Dispatches<'a> {
                 for t in &parts.textures {
                     table_views.push(self.texture(users, t)?);
                 }
-                if let Some(blank) = &parts.blank {
+                if let Some((blank, elements)) = &parts.blank {
                     let (host, copies) = sampling::blank_upload(blank);
-                    table_views.push(self.upload(blank, &host, &copies)?);
+                    let view = self.upload(blank, &host, &copies)?;
+                    table_views.extend((0..*elements).map(|_| view));
                 }
                 for h in &parts.samplers {
                     let made = self.gpu.sampler(h)?;
@@ -1609,7 +1610,7 @@ impl<'a> Dispatches<'a> {
             // Card #3010: the table of the record is behind the uniforms.
             let written = self.written_table(dispatch);
             let table_at = dispatch.uniforms.len().next_multiple_of(16);
-            let uniforms = self.gpu.host_buffer((table_at + written.len()) as u64)?;
+            let uniforms = self.gpu.shader_buffer((table_at + written.len()) as u64)?;
             std::ptr::copy_nonoverlapping(
                 written.as_ptr(),
                 uniforms.map.add(table_at),
@@ -1798,7 +1799,7 @@ impl<'a> Dispatches<'a> {
                     self.misses.push((dispatch.at, buffer.map, *dependence));
                     self.held.push(buffer);
                     let bytes = 8 * keys.len().max(1);
-                    let table = self.gpu.host_buffer(bytes as u64)?;
+                    let table = self.gpu.shader_buffer(bytes as u64)?;
                     for (i, k) in keys.iter().enumerate() {
                         std::ptr::copy_nonoverlapping(
                             k.to_le_bytes().as_ptr(),
@@ -2073,7 +2074,7 @@ impl<'a> Dispatches<'a> {
             .map_err(vkerr("vkQueueSubmit"))?;
             // A job is done when the call returns (queue.rs): wait for the
             // device, with no limit of time.
-            let waited = d.wait_for_fences(&[self.gpu.fence], true, u64::MAX);
+            let waited = super::wait_for_device(d, self.gpu.fence, "kernels");
             let took = started.elapsed();
             d.reset_fences(&[self.gpu.fence])
                 .map_err(vkerr("vkResetFences"))?;
@@ -2561,7 +2562,7 @@ impl KernelLayout {
         let slot = |u: &ImageUse| TEXTURE_BINDING + u.slot;
         let (table_images, table_samplers) = match &dispatch.computed {
             KernelComputed::Table { parts, .. } => (
-                (parts.textures.len() + usize::from(parts.blank.is_some())) as u32,
+                parts.textures.len() as u32 + parts.blank.map_or(0, |(_, n)| n),
                 parts.samplers.len() as u32,
             ),
             _ => (0, 0),

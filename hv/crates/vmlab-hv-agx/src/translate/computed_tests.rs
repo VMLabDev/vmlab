@@ -1060,6 +1060,155 @@ fn one_table_holds_textures_of_two_classes_and_two_image_types() {
     assert_eq!(device.word(PROBE + PROBE_MISSES), 0);
 }
 
+/// Three calls of a function of 600 `iadd r4, r4, r5` and a sample at `r4`,
+/// placed at each call, with `r5` of 4, 8 and 12. The `pop_exec` gives the
+/// program control flow, as a call through a register does.
+fn three_calls_of_a_sample() -> crate::program::Program {
+    const FUNCTION: usize = 601;
+    let bytes = |s: &str| -> Vec<u8> {
+        (0..s.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap())
+            .collect()
+    };
+    let mut code = bytes("7e1194098000");
+    for argument in [4u8, 8, 12] {
+        code.extend([0x62, 0x15, argument, 0, 0, 0]);
+        code.extend([0x8e, 0x11, 0xc8, 0xa6, 0x6c, 0, 0, 0].repeat(FUNCTION - 1));
+        code.extend(bytes(SMPF_MEMORY));
+    }
+    code.extend([0x52, 0x0e, 0, 0, 0, 0]);
+    code.extend(bytes(STOP));
+    let mut p = from_parts(&code, None).unwrap();
+    for ins in p.main.iter_mut().filter(|i| i.op == Op::Ldimm32) {
+        ins.imms.push((crate::calls::PLACED, FUNCTION as u64));
+    }
+    p
+}
+
+/// G1613: a function with a texture at a computed place is in the module once,
+/// in the probe and in the real draw, and its sample has one name. The form
+/// with every copy takes the same keys and the same elements.
+#[test]
+fn a_shared_function_samples_at_a_computed_offset_as_its_copies_do() {
+    use crate::translate::translate_every_copy;
+    let p = three_calls_of_a_sample();
+    let both = |computed: Computed| {
+        let b = bindings(computed);
+        let once = translate(&p, Stage::Fragment, &b).unwrap();
+        let copies = translate_every_copy(&p, Stage::Fragment, &b).unwrap();
+        let (words, all) = (once.spirv.len(), copies.spirv.len());
+        assert!(words * 2 < all, "{words} words, and {all} with every copy");
+        [once, copies]
+    };
+    let offsets = [0u64, 2400, 2400 + 4800, 2400 + 4800 + 7200];
+    let want: Vec<u64> = offsets[1..].iter().map(|o| SET + 0x40 + o).collect();
+    let mut keys = Vec::new();
+    for t in both(Computed::Probe) {
+        let device = Device::new(&[]);
+        assert!(run(&t.spirv, &device, 0x40).is_empty());
+        let mut got = device.raw_slots();
+        got.sort_unstable();
+        assert_eq!(
+            got.iter().map(|k| key_address(*k)).collect::<Vec<_>>(),
+            want
+        );
+        assert!(got.iter().all(|k| key_tag(*k) == key_tag(got[0])));
+        keys = got;
+    }
+    keys.push(EMPTY_KEY);
+    for t in both(Computed::Table {
+        images: 3,
+        samplers: 0,
+        class: Class::Float,
+    }) {
+        assert_eq!(t.interface.table_tags.len(), 1);
+        let device = Device::new(&keys);
+        let asked = run(&t.spirv, &device, 0x40);
+        // The executor starts again for the gradients of a sample, so the
+        // last three are those of the whole run.
+        let got: Vec<u32> = asked.iter().map(|s| s.image).collect();
+        assert!(
+            got.ends_with(&[0, 1, 2].map(|i| TABLE_BINDING + i)),
+            "{got:?}"
+        );
+        assert_eq!(device.word(PROBE + PROBE_MISSES), 0);
+    }
+}
+
+/// G1613: how long the module of a shader with many samples is, whose colours
+/// take 4000 half multiply-adds. The host builds a module of 700,000 words for
+/// seconds, and the job of the guest waits. A change that makes the modules
+/// longer fails here.
+#[test]
+fn the_module_of_a_long_shader_stays_short() {
+    const SAMPLES: usize = 40;
+    const COLOURS: usize = 100;
+    const LOAD: &str = "0541000e00c8f200";
+    let mut code = MOV_R4.to_string();
+    // Each sample after four loads of the shape `du0[r0]`, four words each.
+    code.push_str(&format!("{}{SMPF_MEMORY}", LOAD.repeat(4)).repeat(SAMPLES));
+    code.push_str("520e00000000");
+    code.push_str(STOP);
+    let bytes: Vec<u8> = (0..code.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&code[i..i + 2], 16).unwrap())
+        .collect();
+    let mut p = from_parts(&bytes, None).unwrap();
+    let half = |value: i64| Operand {
+        kind: Kind::Reg,
+        value,
+        size: 16,
+        count: 1,
+        hint: crate::isa::Hint::None,
+        cache: false,
+        lu: false,
+        abs: false,
+        neg: false,
+        sx: false,
+    };
+    let mut main = Vec::new();
+    for ins in std::mem::take(&mut p.main) {
+        let sample = ins.op == Op::Smpf;
+        main.push(ins);
+        if sample {
+            main.extend((0..COLOURS as i64).map(|n| Instr {
+                op: Op::Hfma,
+                offset: 0,
+                bytes: vec![0; 2],
+                dests: vec![half(40 + n % 8)],
+                srcs: vec![half(40 + n % 8), half(48), half(49 + n % 4)],
+                imms: Vec::new(),
+                mods: Vec::new(),
+            }));
+        }
+    }
+    let mut at = 0;
+    for ins in &mut main {
+        ins.offset = at;
+        at += ins.len();
+    }
+    p.main = main;
+    let words = |computed: Computed| {
+        let b = Bindings {
+            native_halves: true,
+            native_half_fma: true,
+            ..bindings(computed)
+        };
+        translate(&p, Stage::Fragment, &b).unwrap().spirv.len()
+    };
+    let real = words(Computed::Table {
+        images: 128,
+        samplers: 0,
+        class: Class::Float,
+    });
+    let probe = words(Computed::Probe);
+    // 802,367 words of the real form when this was written, a seventh of them
+    // decorations, which cost the host nothing.
+    assert!(real < 830_000, "{real} words");
+    assert!(probe < 830_000, "{probe} words of the probe");
+}
+
 #[test]
 fn a_sample_past_the_bytes_a_tag_holds_is_refused_by_name() {
     let mut s: String = MOV_R4.to_string();

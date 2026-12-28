@@ -87,6 +87,9 @@ pub const PAGE: u64 = 1 << 14;
 /// The places an access in a loop keeps its page in, shared by the accesses
 /// of a module (#1915).
 pub const KEPT_PAGES: usize = 4;
+/// The most bases of the loads of a fragment shader whose page a thread keeps
+/// ([`Tx::base_address`]).
+const KEPT_BASES: usize = 8;
 
 /// `Position` and `PointSize` of SPIR-V.
 const BUILTIN_POSITION: u32 = 0;
@@ -102,8 +105,6 @@ const SC_PUSH_CONSTANT: u32 = 9;
 const SC_PHYSICAL_STORAGE_BUFFER: u32 = 5349;
 const CAP_PHYSICAL_STORAGE_BUFFER_ADDRESSES: u32 = 5347;
 const MEMORY_ACCESS_ALIGNED: u32 = 2;
-/// The loop control `DontUnroll`.
-const DONT_UNROLL: u32 = 2;
 const OP_CONVERT_U_TO_PTR: u16 = 120;
 const OP_ATOMIC_OR: u16 = 241;
 const SCOPE_DEVICE: u32 = 1;
@@ -145,13 +146,15 @@ pub(super) struct VertexState {
     /// accesses that took one so far.
     kept: Vec<(Id, Id)>,
     sites: usize,
+    /// The bases of the loads, a uniform (`true`) or a register pair by its first
+    /// half, each with its two variables, in turn when they are many.
+    bases: Vec<((bool, i64), (Id, Id))>,
+    next_base: usize,
     /// The page that the thread marked last (card #3215), a `Private`
     /// variable.
     marked: Option<Id>,
     /// The words of the last [`Tx::read_span`], each a `Private` variable.
     span: Vec<Id>,
-    /// The count and the last word of [`Tx::span_by_word`].
-    span_loop: Option<(Id, Id)>,
 }
 
 impl Tx<'_> {
@@ -637,6 +640,7 @@ impl Tx<'_> {
             return Err("the base is not a 64-bit register or uniform pair".into());
         }
         let w = u64_type();
+        let from = (base.kind == Kind::Uniform, base.value);
         let base = self.read_wide(&base).ok_or("base")?;
         let index = match index.kind {
             Kind::Imm => self.m.constant_u64(index.value as u64),
@@ -671,7 +675,7 @@ impl Tx<'_> {
                 let k = self.m.constant_u64(first * size);
                 let start = self.m.emit(op::I_ADD, &w, &[element, k]);
                 let count = u64::from(32 - mask.leading_zeros()) - first;
-                self.read_span(start, (count * size).div_ceil(4) as u32)
+                self.read_span(start, (count * size).div_ceil(4) as u32, from)
             }
             _ => Vec::new(),
         };
@@ -709,9 +713,9 @@ impl Tx<'_> {
     ///
     /// The words of an address that is a multiple of four and that are all
     /// in one page are read by one walk of the address table and one load.
-    /// Other ones are read word by word, one more than `count`, each by its
-    /// own page, and put together.
-    fn read_span(&mut self, start: Id, count: u32) -> Vec<Id> {
+    /// Other ones are read word by word, one more than `count`, and put
+    /// together ([`Self::span_by_word`]).
+    fn read_span(&mut self, start: Id, count: u32, base: (bool, i64)) -> Vec<Id> {
         let w = u64_type();
         let u = u32_type();
         let b = Type::Bool;
@@ -720,21 +724,21 @@ impl Tx<'_> {
             self.vs.span.push(var);
         }
         let out: Vec<Id> = self.vs.span[..count as usize].to_vec();
-        let c0 = self.m.constant_u64(0);
-        let three = self.m.constant_u64(3);
+        let zero = self.m.constant_u32(0);
+        let three = self.m.constant_u32(3);
         let not3 = self.m.constant_u64(!3);
-        let low = self.m.emit(op::BITWISE_AND, &w, &[start, three]);
+        let start_low = self.m.emit(op::U_CONVERT, &u, &[start]);
+        let low = self.m.emit(op::BITWISE_AND, &u, &[start_low, three]);
         let aligned = self.m.emit(op::BITWISE_AND, &w, &[start, not3]);
-        let mut whole = self.m.emit(op::I_EQUAL, &b, &[low, c0]);
+        let in_page = self.m.constant_u32(PAGE as u32 - 4);
+        let offset = self.m.emit(op::BITWISE_AND, &u, &[start_low, in_page]);
+        let mut whole = self.m.emit(op::I_EQUAL, &b, &[low, zero]);
         if count > 1 {
-            let k = self.m.constant_u64(4 * u64::from(count - 1));
-            let last = self.m.emit(op::I_ADD, &w, &[aligned, k]);
-            let differ = self.m.emit(op::BITWISE_XOR, &w, &[aligned, last]);
-            let k14 = self.m.constant_u64(14);
-            let pages = self.m.emit(op::SHIFT_RIGHT_LOGICAL, &w, &[differ, k14]);
-            let same = self.m.emit(op::I_EQUAL, &b, &[pages, c0]);
+            let last = self.m.constant_u32(PAGE as u32 - 4 * count);
+            let same = self.m.emit(op::U_LESS_THAN_EQUAL, &b, &[offset, last]);
             whole = self.m.emit(op::LOGICAL_AND, &b, &[whole, same]);
         }
+        let at = self.base_address(aligned, base);
         let one = self.m.id();
         let each = self.m.id();
         let merge = self.m.id();
@@ -742,12 +746,11 @@ impl Tx<'_> {
         self.m
             .emit_void(op::BRANCH_CONDITIONAL, &[whole, one, each]);
         self.m.label(one);
-        let (at, _) = self.device_address(aligned);
         let t = match count {
             1 => u.clone(),
             n => Type::Vector(Box::new(u.clone()), n),
         };
-        let read = self.guest_load(at, &t);
+        let read = self.guest_load(at.0, &t);
         for (n, var) in out.iter().enumerate() {
             let v = match count {
                 1 => read,
@@ -757,7 +760,7 @@ impl Tx<'_> {
         }
         self.m.emit_void(op::BRANCH, &[merge]);
         self.m.label(each);
-        self.span_by_word(aligned, low, &out);
+        self.span_by_word(aligned, offset, low, at, &out);
         self.m.emit_void(op::BRANCH, &[merge]);
         self.m.label(merge);
         out.iter()
@@ -765,66 +768,49 @@ impl Tx<'_> {
             .collect()
     }
 
-    /// The words of `out` from the bytes `low` past `aligned`, each word of
-    /// guest memory by its own page: a loop with one walk of the table, as
-    /// few loads come here (G2120). A walk for each word was most of the code
-    /// of a load, and the host's compiler built it for every load of a
-    /// program.
-    fn span_by_word(&mut self, aligned: Id, low: Id, out: &[Id]) {
+    /// The words of `out` from the bytes `low` past `aligned`, which is
+    /// `offset` in its page; `at` is its device address and whether it maps.
+    ///
+    /// These words and the one after them are at most 20 bytes, in at most
+    /// two pages, so one more walk of the table finds all of them. A loop
+    /// with a walk for each word was a fourth of the time that the host's
+    /// compiler took for a long program (G1613, card #3598), and a walk
+    /// for each word without a loop was more (G2120).
+    fn span_by_word(&mut self, aligned: Id, offset: Id, low: Id, at: (Id, Id), out: &[Id]) {
         let w = u64_type();
         let u = u32_type();
-        let b = Type::Bool;
-        let (count, last) = match self.vs.span_loop {
-            Some(vars) => vars,
-            None => {
-                let vars = (
-                    self.m.variable(num::SC_PRIVATE, &u),
-                    self.m.variable(num::SC_PRIVATE, &u),
-                );
-                self.vs.span_loop = Some(vars);
-                vars
-            }
-        };
-        let zero = self.m.constant_u32(0);
-        self.m.emit_void(op::STORE, &[count, zero]);
-        self.m.emit_void(op::STORE, &[last, zero]);
-        for var in out {
-            self.m.emit_void(op::STORE, &[*var, zero]);
+        let page = self.m.constant_u64(!(PAGE - 1));
+        let end = self.m.constant_u64(4 * out.len() as u64);
+        let end = self.m.emit(op::I_ADD, &w, &[aligned, end]);
+        let end = self.m.emit(op::BITWISE_AND, &w, &[end, page]);
+        // The start of the page of the last word.
+        let (second, _) = self.device_address(end);
+        let page = self.m.constant_u32(PAGE as u32);
+        let (at, maps) = at;
+        let mut before = self.guest_load(at, &u);
+        for (n, var) in out.iter().enumerate() {
+            let by = 4 * (n as u32 + 1);
+            let k = self.m.constant_u32(by);
+            let past = self.m.emit(op::I_ADD, &u, &[offset, k]);
+            let same = self.m.emit(op::U_LESS_THAN, &Type::Bool, &[past, page]);
+            let in_second = self.m.emit(op::I_SUB, &u, &[past, page]);
+            let base = self.m.emit(op::SELECT, &w, &[same, at, second]);
+            // The zero bytes, for a page that does not map, are sixteen.
+            let k = match by {
+                16 => {
+                    let zero = self.m.constant_u32(0);
+                    self.m.emit(op::SELECT, &u, &[maps, k, zero])
+                }
+                _ => k,
+            };
+            let by = self.m.emit(op::SELECT, &u, &[same, k, in_second]);
+            let by = self.m.emit(op::U_CONVERT, &w, &[by]);
+            let from = self.m.emit(op::I_ADD, &w, &[base, by]);
+            let word = self.guest_load(from, &u);
+            let whole = self.funnel(low, before, word);
+            self.m.emit_void(op::STORE, &[*var, whole]);
+            before = word;
         }
-        let [header, start, latch, merge] = std::array::from_fn(|_| self.m.id());
-        self.m.emit_void(op::BRANCH, &[header]);
-        self.m.label(header);
-        self.m
-            .emit_void(op::LOOP_MERGE, &[merge, latch, DONT_UNROLL]);
-        self.m.emit_void(op::BRANCH, &[start]);
-        self.m.label(start);
-        let n = self.m.emit(op::LOAD, &u, &[count]);
-        let four = self.m.constant_u32(4);
-        let by = self.m.emit(op::I_MUL, &u, &[n, four]);
-        let by = self.m.emit(op::U_CONVERT, &w, &[by]);
-        let at = self.m.emit(op::I_ADD, &w, &[aligned, by]);
-        let word = self.device_word(at);
-        let before = self.m.emit(op::LOAD, &u, &[last]);
-        self.m.emit_void(op::STORE, &[last, word]);
-        // The word of the pass before is whole with this one.
-        let whole = self.funnel(low, before, word);
-        for (k, var) in out.iter().enumerate() {
-            let k = self.m.constant_u32(k as u32 + 1);
-            let this = self.m.emit(op::I_EQUAL, &b, &[n, k]);
-            let old = self.m.emit(op::LOAD, &u, &[*var]);
-            let new = self.m.emit(op::SELECT, &u, &[this, whole, old]);
-            self.m.emit_void(op::STORE, &[*var, new]);
-        }
-        let one = self.m.constant_u32(1);
-        let next = self.m.emit(op::I_ADD, &u, &[n, one]);
-        self.m.emit_void(op::STORE, &[count, next]);
-        let end = self.m.constant_u32(out.len() as u32);
-        let more = self.m.emit(op::U_LESS_THAN_EQUAL, &b, &[next, end]);
-        self.m.emit_void(op::BRANCH, &[latch]);
-        self.m.label(latch);
-        self.m
-            .emit_void(op::BRANCH_CONDITIONAL, &[more, header, merge]);
-        self.m.label(merge);
     }
 
     /// The `size` bytes at byte `at`, a multiple of `size`, of `span`,
@@ -841,10 +827,10 @@ impl Tx<'_> {
         self.m.emit(op::BITWISE_AND, &u, &[v, mask])
     }
 
-    /// The four bytes from byte `low`, 0 to 3, of the words `w0` and `w1`.
+    /// The four bytes from byte `low`, 0 to 3 in 32 bits, of the words `w0`
+    /// and `w1`.
     fn funnel(&mut self, low: Id, w0: Id, w1: Id) -> Id {
         let u = u32_type();
-        let low = self.m.emit(op::U_CONVERT, &u, &[low]);
         let eight = self.m.constant_u32(8);
         let sh = self.m.emit(op::I_MUL, &u, &[low, eight]);
         let thirty_two = self.m.constant_u32(32);
@@ -871,8 +857,9 @@ impl Tx<'_> {
         let next = self.m.emit(op::I_ADD, &w, &[aligned, four]);
         let w0 = self.device_word(aligned);
         let w1 = self.device_word(next);
-        let three = self.m.constant_u64(3);
-        let low = self.m.emit(op::BITWISE_AND, &w, &[va, three]);
+        let three = self.m.constant_u32(3);
+        let low = self.m.emit(op::U_CONVERT, &u, &[va]);
+        let low = self.m.emit(op::BITWISE_AND, &u, &[low, three]);
         let v = self.funnel(low, w0, w1);
         if size == 4 {
             v
@@ -993,21 +980,61 @@ impl Tx<'_> {
         if self.loops == 0 {
             return self.table_walk(va);
         }
+        let place = self.vs.sites % KEPT_PAGES;
+        self.vs.sites += 1;
+        let vars = match self.vs.kept.get(place) {
+            Some(&k) => k,
+            None => {
+                let vars = self.kept_page();
+                self.vs.kept.push(vars);
+                vars
+            }
+        };
+        self.kept_address(va, vars)
+    }
+
+    /// [`Tx::device_address`] of a load from `base`. A fragment shader keeps the
+    /// page of each base, also outside a loop: the loads from one base are mostly
+    /// members of one structure, and the two reads of the table, one after the
+    /// other, take the thread as long as the load itself (G1611, card #3598).
+    fn base_address(&mut self, va: Id, base: (bool, i64)) -> (Id, Id) {
+        if self.stage != Stage::Fragment {
+            return self.device_address(va);
+        }
+        let vars = match self.vs.bases.iter().find(|b| b.0 == base) {
+            Some(b) => b.1,
+            None if self.vs.bases.len() < KEPT_BASES => {
+                let vars = self.kept_page();
+                self.vs.bases.push((base, vars));
+                vars
+            }
+            None => {
+                let place = self.vs.next_base % KEPT_BASES;
+                self.vs.next_base += 1;
+                self.vs.bases[place].0 = base;
+                self.vs.bases[place].1
+            }
+        };
+        self.kept_address(va, vars)
+    }
+
+    /// The two variables of a page that a thread keeps: its number and its device
+    /// address.
+    fn kept_page(&mut self) -> (Id, Id) {
+        let w = u64_type();
+        let c0 = self.m.constant_u64(0);
+        let never = self.m.constant_u64(u64::MAX);
+        let key = self.m.variable_init(num::SC_PRIVATE, &w, never);
+        let kept = self.m.variable_init(num::SC_PRIVATE, &w, c0);
+        (key, kept)
+    }
+
+    /// [`Tx::device_address`] with the page that the thread keeps in the two
+    /// variables, or else by the table, which then takes its place there.
+    fn kept_address(&mut self, va: Id, (key, kept): (Id, Id)) -> (Id, Id) {
         let w = u64_type();
         let b = Type::Bool;
         let c0 = self.m.constant_u64(0);
-        let place = self.vs.sites % KEPT_PAGES;
-        self.vs.sites += 1;
-        let (key, kept) = match self.vs.kept.get(place) {
-            Some(&k) => k,
-            None => {
-                let never = self.m.constant_u64(u64::MAX);
-                let key = self.m.variable_init(num::SC_PRIVATE, &w, never);
-                let kept = self.m.variable_init(num::SC_PRIVATE, &w, c0);
-                self.vs.kept.push((key, kept));
-                (key, kept)
-            }
-        };
         let k14 = self.m.constant_u64(14);
         let number = self.m.emit(op::SHIFT_RIGHT_LOGICAL, &w, &[va, k14]);
         let last = self.m.emit(op::LOAD, &w, &[key]);
@@ -1112,32 +1139,38 @@ impl Tx<'_> {
         let table = self.push_word(PUSH_TABLE);
         let zero_page = self.push_word(PUSH_ZERO);
         let c0 = self.m.constant_u64(0);
-        let c8 = self.m.constant_u64(8);
+        // The offsets in the two levels and in the page are of 32 bits, as
+        // an operation of 64 bits is several for the host.
+        let u = u32_type();
+        let field = |tx: &mut Self, from: Id, mask: u64| {
+            let mask = tx.m.constant_u32(mask as u32);
+            let v = tx.m.emit(op::BITWISE_AND, &u, &[from, mask]);
+            tx.m.emit(op::U_CONVERT, &w, &[v])
+        };
+        let low = self.m.emit(op::U_CONVERT, &u, &[va]);
         // A VA past 39 bits maps nothing.
-        let k39 = self.m.constant_u64(39);
-        let past = self.m.emit(op::SHIFT_RIGHT_LOGICAL, &w, &[va, k39]);
-        let inside = self.m.emit(op::I_EQUAL, &b, &[past, c0]);
-        let k25 = self.m.constant_u64(25);
-        let top_mask = self.m.constant_u64(TABLE_TOP - 1);
-        let top = self.m.emit(op::SHIFT_RIGHT_LOGICAL, &w, &[va, k25]);
-        let top = self.m.emit(op::BITWISE_AND, &w, &[top, top_mask]);
-        let top = self.m.emit(op::I_MUL, &w, &[top, c8]);
+        let k32 = self.m.constant_u64(32);
+        let high = self.m.emit(op::SHIFT_RIGHT_LOGICAL, &w, &[va, k32]);
+        let high = self.m.emit(op::U_CONVERT, &u, &[high]);
+        let k128 = self.m.constant_u32(1 << (39 - 32));
+        let inside = self.m.emit(op::U_LESS_THAN, &b, &[high, k128]);
+        let k = self.m.constant_u64(25 - 3);
+        let top = self.m.emit(op::SHIFT_RIGHT_LOGICAL, &w, &[va, k]);
+        let top = self.m.emit(op::U_CONVERT, &u, &[top]);
+        let top = field(self, top, 8 * (TABLE_TOP - 1));
         let first = self.m.emit(op::I_ADD, &w, &[table, top]);
         let second = self.device_load(first, &w, 8);
         let mapped = self.m.emit(op::I_NOT_EQUAL, &b, &[second, c0]);
         let mapped = self.m.emit(op::LOGICAL_AND, &b, &[mapped, inside]);
-        let k14 = self.m.constant_u64(14);
-        let second_mask = self.m.constant_u64(TABLE_SECOND - 1);
-        let entry = self.m.emit(op::SHIFT_RIGHT_LOGICAL, &w, &[va, k14]);
-        let entry = self.m.emit(op::BITWISE_AND, &w, &[entry, second_mask]);
-        let entry = self.m.emit(op::I_MUL, &w, &[entry, c8]);
+        let k = self.m.constant_u32(14 - 3);
+        let entry = self.m.emit(op::SHIFT_RIGHT_LOGICAL, &u, &[low, k]);
+        let entry = field(self, entry, 8 * (TABLE_SECOND - 1));
         let entry = self.m.emit(op::I_ADD, &w, &[second, entry]);
         let entry = self.m.emit(op::SELECT, &w, &[mapped, entry, zero_page]);
         let page = self.device_load(entry, &w, 8);
         let present = self.m.emit(op::I_NOT_EQUAL, &b, &[page, c0]);
         let present = self.m.emit(op::LOGICAL_AND, &b, &[present, mapped]);
-        let in_page = self.m.constant_u64(PAGE - 1);
-        let off = self.m.emit(op::BITWISE_AND, &w, &[va, in_page]);
+        let off = field(self, low, PAGE - 1);
         let at = self.m.emit(op::I_ADD, &w, &[page, off]);
         let at = self.m.emit(op::SELECT, &w, &[present, at, zero_page]);
         (at, present)

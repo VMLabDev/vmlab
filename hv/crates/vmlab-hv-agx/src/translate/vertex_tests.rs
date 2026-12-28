@@ -210,9 +210,10 @@ fn a_load_where_nothing_maps_reads_zero() {
     let memory = Memory::new(VA, |_| 0xffff_ffff);
     let program = from_parts(&fetch_program(&LOAD4), None).unwrap();
     let t = translate(&program, Stage::Vertex, &bindings()).unwrap();
-    // The page after the mapped one, a VA in another 32 MiB, and a VA past
-    // 39 bits whose low bits name the mapped page.
-    for va in [VA + PAGE, VA + (1 << 25), VA | 1 << 39] {
+    // The page after the mapped one, there also at an address that is not a
+    // multiple of four, a VA in another 32 MiB, and a VA past 39 bits whose low
+    // bits name the mapped page.
+    for va in [VA + PAGE, VA + PAGE + 2, VA + (1 << 25), VA | 1 << 39] {
         let fx = run(&t.spirv, &uniforms(va), &memory, 0).unwrap();
         assert_eq!(fx.position, Some([0; 4]), "{va:#x}");
     }
@@ -231,6 +232,10 @@ fn a_load_across_a_page_boundary_reads_both_pages() {
         fx.position,
         Some([0x2000 + last - 2, 0x2000 + last - 1, 0, 0])
     );
+    // And 6 bytes before it, in the middle of a word.
+    let fx = run(&t.spirv, &uniforms(VA + PAGE - 6), &memory, 0).unwrap();
+    let (a, b) = (0x2000 + last - 2, 0x2000 + last - 1);
+    assert_eq!(fx.position, Some([a >> 16 | b << 16, b >> 16, 0, 0]));
 }
 
 #[test]
@@ -1268,9 +1273,9 @@ fn fragment_barrier_makes_loads_volatile_and_payload_reads_see_the_fenced_store(
     let loads = device_loads(&t.spirv);
     // Two words of the address table and the word a load reads, each
     // through a pointer made from an address: the guest's words are the
-    // ones that are `Volatile`. Each of the two loads reads them in one page
-    // and, in the loop of the other addresses, word by word (G2120).
-    assert_eq!(loads.iter().filter(|v| **v).count(), 4, "{loads:?}");
+    // ones that are `Volatile`. Each of the two loads reads them at once and,
+    // for the other addresses, in five words.
+    assert_eq!(loads.iter().filter(|v| **v).count(), 12, "{loads:?}");
     let program = from_parts(&guard_fence_payload(false), None).unwrap();
     let plain = translate(&program, Stage::Fragment, &Bindings::default()).unwrap();
     assert!(device_loads(&plain.spirv).iter().all(|v| !v));

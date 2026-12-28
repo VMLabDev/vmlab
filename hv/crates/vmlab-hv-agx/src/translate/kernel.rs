@@ -119,13 +119,16 @@ pub const STEPS_PUSH_BYTES: u32 = 48;
 /// it runs, and a share of the render's budget for each thread does not
 /// bound the render (overdraw). So a draw's thread also adds its steps to
 /// the 32-bit count at byte [`DRAW_STATUS_COUNT`] of the status word's
-/// buffer, in chunks of `1 << RENDER_CHUNK_SHIFT` steps: once at each pass
-/// at whose end its own count reaches a new chunk, by the chunks it
-/// reached. When the count passes the limit in chunks the host writes at
-/// byte [`DRAW_STATUS_LIMIT`], the thread stops as one past its own budget
-/// does. The steps a thread takes past its last whole chunk are not
-/// counted, at most a chunk less one step for each invocation, the cost of
-/// a short shader with no loop.
+/// buffer, in chunks of `1 << RENDER_CHUNK_SHIFT` steps, at the end of a pass
+/// through a loop: when its own count reached the next power of two of chunks,
+/// and from [`RENDER_REPORT_CHUNKS`] on each time it reached so many more.
+/// When the count passes the limit in chunks the host writes at byte
+/// [`DRAW_STATUS_LIMIT`], the thread stops as one past its own budget does.
+/// The steps a thread takes past its last report are not counted: less
+/// than a chunk, which is the cost of a short shader with no loop, or fewer
+/// than it reported, and fewer than [`RENDER_REPORT_CHUNKS`] chunks. So the
+/// steps of a render are at most twice its count and a chunk for each
+/// invocation.
 ///
 /// #1916: the count cannot wrap. A thread whose add carries the 32-bit
 /// count past `u32::MAX` adds one to the word at byte
@@ -134,13 +137,20 @@ pub const STEPS_PUSH_BYTES: u32 = 48;
 /// set after its own add is past too, whatever the low half holds, so a
 /// render of 2^32 chunks and more stops as one past its limit does.
 pub const RENDER_CHUNK_SHIFT: u32 = 8;
+
+/// The most chunks between two reports of a thread, a power of two. All the
+/// threads of a render report to one word, so the device takes the reports one
+/// after the other: with one at each chunk they were a third of the time of the
+/// language window of 27.3.1, and nearly all of it on a card that has the word
+/// at the other end of a bus (G1611 and G2491, card #3598).
+pub const RENDER_REPORT_CHUNKS: u32 = 16;
 pub const DRAW_STATUS_COUNT: u64 = 4;
 pub const DRAW_STATUS_LIMIT: u64 = 8;
 pub const DRAW_STATUS_CARRY: u64 = 12;
 /// GD30 of GZ32l (design row GZ31t): the most chunks one thread of the
 /// render has reached, a 32-bit word that each thread raises to its own
-/// count of chunks by an atomic maximum beside its add to the count, once
-/// a chunk. The host sizes the next part of a render in parts from it.
+/// count of chunks by an atomic maximum beside its add to the count, where
+/// that is more. The host sizes the next part of a render in parts from it.
 pub const DRAW_STATUS_MOST: u64 = 16;
 /// N3 of GZ33o (#2254): the largest point size a vertex thread of a
 /// draw wrote past the host's largest point, as the bits of the float (an
@@ -208,6 +218,9 @@ pub(super) struct KernelState {
     pub(super) late_samples: std::collections::HashSet<(bool, usize)>,
     /// The steps the thread has taken in its loops (#1882).
     steps: Option<Id>,
+    /// The chunks of steps that a draw's thread has reported so far
+    /// ([`RENDER_REPORT_CHUNKS`]), a `Private` variable.
+    reported: Option<Id>,
     /// #1912: a kernel whose thread saves itself at the end of a pass
     /// through a loop of its main part and continues in the next
     /// submission.
@@ -603,94 +616,106 @@ impl Tx<'_> {
 
     /// #1908: whether the render is past its steps, after a pass of a
     /// draw's thread took its count from `before` to `taken`: where the
-    /// pass reached a new chunk of [`RENDER_CHUNK_SHIFT`] and the status
-    /// word has an address, the thread adds the chunks it reached to the
-    /// render's count ([`DRAW_STATUS_COUNT`]) and compares the sum with the
-    /// host's limit ([`DRAW_STATUS_LIMIT`]); else it is not past. An add
-    /// that wraps the count carries into [`DRAW_STATUS_CARRY`], and a
-    /// thread that wraps it or finds the carry set is past (#1916).
+    /// pass reached the chunk of the thread's next report
+    /// ([`RENDER_REPORT_CHUNKS`]) and the status word has an address, the
+    /// thread adds the chunks since its last report to the render's count
+    /// ([`DRAW_STATUS_COUNT`]) and compares the sum with the host's limit
+    /// ([`DRAW_STATUS_LIMIT`]); else it is not past. An add that wraps the
+    /// count carries into [`DRAW_STATUS_CARRY`], and a thread that wraps it
+    /// or finds the carry set is past (#1916).
     fn render_over(&mut self, before: Id, taken: Id, status_at: u32) -> Id {
         let w = u64_type();
         let u = u32_type();
         let b = Type::Bool;
-        let shift = self.m.constant_u64(u64::from(RENDER_CHUNK_SHIFT));
-        let from = self.m.emit(op::SHIFT_RIGHT_LOGICAL, &w, &[before, shift]);
-        let to = self.m.emit(op::SHIFT_RIGHT_LOGICAL, &w, &[taken, shift]);
-        let crossed = self.m.emit(op::I_NOT_EQUAL, &b, &[from, to]);
+        let chunk = |tx: &mut Self, steps: Id| {
+            let shift = tx.m.constant_u64(u64::from(RENDER_CHUNK_SHIFT));
+            let chunks = tx.m.emit(op::SHIFT_RIGHT_LOGICAL, &w, &[steps, shift]);
+            tx.m.emit(op::U_CONVERT, &u, &[chunks])
+        };
+        let from = chunk(self, before);
+        let to = chunk(self, taken);
+        // The highest bit that differs is above those of `from`: `to` reached
+        // the next power of two.
+        let differ = self.m.emit(op::BITWISE_XOR, &u, &[from, to]);
+        let doubled = self.m.emit(op::U_GREATER_THAN, &b, &[differ, from]);
+        let far = self.m.constant_u32(RENDER_REPORT_CHUNKS);
+        let far = self.m.emit(op::U_GREATER_THAN_EQUAL, &b, &[differ, far]);
+        let reached = self.m.emit(op::LOGICAL_OR, &b, &[doubled, far]);
         let status = self.push_word(status_at);
         let c0 = self.m.constant_u64(0);
         let named = self.m.emit(op::I_NOT_EQUAL, &b, &[status, c0]);
-        let go = self.m.emit(op::LOGICAL_AND, &b, &[crossed, named]);
+        let go = self.m.emit(op::LOGICAL_AND, &b, &[reached, named]);
         let no = self.m.constant_bool(false);
         let flag = self.m.variable(crate::spirv::num::SC_PRIVATE, &b);
         self.m.emit_void(op::STORE, &[flag, no]);
-        let then = self.m.id();
-        let merge = self.m.id();
-        self.m.emit_void(op::SELECTION_MERGE, &[merge, 0]);
-        self.m.emit_void(op::BRANCH_CONDITIONAL, &[go, then, merge]);
-        self.m.label(then);
-        let chunks = self.m.emit(op::I_SUB, &w, &[to, from]);
-        let chunks = self.m.emit(op::U_CONVERT, &u, &[chunks]);
+        let zero = self.m.constant_u32(0);
+        let reported = match self.ks.reported {
+            Some(var) => var,
+            None => {
+                let var = self
+                    .m
+                    .variable_init(crate::spirv::num::SC_PRIVATE, &u, zero);
+                self.ks.reported = Some(var);
+                var
+            }
+        };
+        let reports = self.when(go);
+        let last = self.m.emit(op::LOAD, &u, &[reported]);
+        self.m.emit_void(op::STORE, &[reported, to]);
+        let chunks = self.m.emit(op::I_SUB, &u, &[to, last]);
         let ty = Type::Pointer(SC_PHYSICAL_STORAGE_BUFFER, Box::new(u.clone()));
-        let at = self.m.constant_u64(DRAW_STATUS_COUNT);
-        let at = self.m.emit(op::I_ADD, &w, &[status, at]);
-        let count = self.m.emit(OP_CONVERT_U_TO_PTR, &ty, &[at]);
+        let word = |tx: &mut Self, at: u64| {
+            let at = tx.m.constant_u64(at);
+            let at = tx.m.emit(op::I_ADD, &w, &[status, at]);
+            tx.m.emit(OP_CONVERT_U_TO_PTR, &ty, &[at])
+        };
+        let count = word(self, DRAW_STATUS_COUNT);
         let scope = self.m.constant_u32(SCOPE_DEVICE);
-        let relaxed = self.m.constant_u32(0);
         let had = self
             .m
-            .emit(OP_ATOMIC_I_ADD, &u, &[count, scope, relaxed, chunks]);
+            .emit(OP_ATOMIC_I_ADD, &u, &[count, scope, zero, chunks]);
         let sum = self.m.emit(op::I_ADD, &u, &[had, chunks]);
-        // GD30 of GZ32l: the most chunks one thread has reached, which
-        // sizes the next part of a render in parts.
-        let reached = self.m.emit(op::U_CONVERT, &u, &[to]);
-        let at = self.m.constant_u64(DRAW_STATUS_MOST);
-        let at = self.m.emit(op::I_ADD, &w, &[status, at]);
-        let most = self.m.emit(OP_CONVERT_U_TO_PTR, &ty, &[at]);
-        self.m
-            .emit(OP_ATOMIC_U_MAX, &u, &[most, scope, relaxed, reached]);
         // #1916: an add that wraps the low half carries into the high one.
         let wrapped = self.m.emit(op::U_LESS_THAN, &b, &[sum, had]);
-        let at = self.m.constant_u64(DRAW_STATUS_CARRY);
-        let at = self.m.emit(op::I_ADD, &w, &[status, at]);
-        let carry = self.m.emit(OP_CONVERT_U_TO_PTR, &ty, &[at]);
-        let carries = self.m.id();
-        let carried = self.m.id();
-        self.m.emit_void(op::SELECTION_MERGE, &[carried, 0]);
-        self.m
-            .emit_void(op::BRANCH_CONDITIONAL, &[wrapped, carries, carried]);
-        self.m.label(carries);
+        let carries = self.when(wrapped);
+        let carry = word(self, DRAW_STATUS_CARRY);
         let one = self.m.constant_u32(1);
-        self.m
-            .emit(OP_ATOMIC_I_ADD, &u, &[carry, scope, relaxed, one]);
-        self.m.emit_void(op::BRANCH, &[carried]);
-        self.m.label(carried);
+        self.m.emit(OP_ATOMIC_I_ADD, &u, &[carry, scope, zero, one]);
+        self.close(carries);
+        // The limit, the carry and the most chunks of a thread are one after
+        // the other.
         // F3 of #1916's review (#1928): the read of the carry is volatile
         // and not an acquire. A carry publishes no other write: a thread
         // that finds it set only stops, and reads nothing after it that
         // the thread which carried wrote. Acquire orders later reads after
         // this one, which no later read here needs. Volatile, under the
-        // GLSL450 memory model, reads the word from memory at each chunk,
+        // GLSL450 memory model, reads the word from memory at each report,
         // so a carry that one read misses is seen at the thread's next
-        // chunk. The thread whose add wrapped stops on `wrapped`, without
+        // one. The thread whose add wrapped stops on `wrapped`, without
         // this read, and the host reads both words after the fence.
-        let high = self
-            .m
-            .emit(op::LOAD, &u, &[carry, MEMORY_ACCESS_VOLATILE_ALIGNED, 4]);
-        let c0 = self.m.constant_u32(0);
-        let high = self.m.emit(op::I_NOT_EQUAL, &b, &[high, c0]);
+        let t = Type::Vector(Box::new(u.clone()), 3);
+        let ptr_ty = Type::Pointer(SC_PHYSICAL_STORAGE_BUFFER, Box::new(t.clone()));
         let at = self.m.constant_u64(DRAW_STATUS_LIMIT);
         let at = self.m.emit(op::I_ADD, &w, &[status, at]);
-        let limit = self.m.emit(OP_CONVERT_U_TO_PTR, &ty, &[at]);
-        let limit = self
+        let at = self.m.emit(OP_CONVERT_U_TO_PTR, &ptr_ty, &[at]);
+        let words = self
             .m
-            .emit(op::LOAD, &u, &[limit, MEMORY_ACCESS_ALIGNED, 4]);
+            .emit(op::LOAD, &t, &[at, MEMORY_ACCESS_VOLATILE_ALIGNED, 4]);
+        let [limit, high, most] =
+            [0, 1, 2].map(|n| self.m.emit(op::COMPOSITE_EXTRACT, &u, &[words, n]));
+        // GD30 of GZ32l: the most chunks one thread has reached, which
+        // sizes the next part of a render in parts.
+        let more = self.m.emit(op::U_GREATER_THAN, &b, &[to, most]);
+        let raises = self.when(more);
+        let most = word(self, DRAW_STATUS_MOST);
+        self.m.emit(OP_ATOMIC_U_MAX, &u, &[most, scope, zero, to]);
+        self.close(raises);
+        let high = self.m.emit(op::I_NOT_EQUAL, &b, &[high, zero]);
         let past = self.m.emit(op::U_GREATER_THAN, &b, &[sum, limit]);
         let past = self.m.emit(op::LOGICAL_OR, &b, &[past, wrapped]);
         let past = self.m.emit(op::LOGICAL_OR, &b, &[past, high]);
         self.m.emit_void(op::STORE, &[flag, past]);
-        self.m.emit_void(op::BRANCH, &[merge]);
-        self.m.label(merge);
+        self.close(reports);
         self.m.emit(op::LOAD, &b, &[flag])
     }
 
