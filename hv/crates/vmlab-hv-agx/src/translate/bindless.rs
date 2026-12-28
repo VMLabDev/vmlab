@@ -235,6 +235,8 @@ impl Found {
         same(&self.memory, &bytes, by)
             && same(&self.heap_slots, &bytes, by)
             && same(&self.levels, &bytes, by)
+            && same(&self.computed, &bytes, by)
+            && same(&self.computed_pbes, &bytes, by)
     }
 
     /// The value of the halves of `o` where the instruction at `offset` of

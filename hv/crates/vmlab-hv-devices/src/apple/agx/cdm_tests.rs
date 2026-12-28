@@ -3746,7 +3746,7 @@ fn many_parts_of_a_render_share_a_submission_under_its_budget() {
 /// budget holds at twice the most steps of one thread so far, at most
 /// eight times the part before. The heaviest of the 37 cases (a thread of
 /// 458,240 steps, Y5 of GZ31y) takes 512 pixels, then at most
-/// 4,096, then at most 4,683, which are 16 rows: its render of 256 by 256
+/// 4,096, then at most 4,681, which are 16 rows: its render of 256 by 256
 /// pixels runs in 17 parts, where the design estimated 33 at 2,000 pixels a
 /// part.
 #[test]
@@ -3755,12 +3755,15 @@ fn a_render_part_is_sized_from_the_most_steps_of_a_thread() {
     assert_eq!(cdm::first_render_part(1), 1);
     assert_eq!(cdm::thread_most_steps(0), 256);
     assert_eq!(cdm::thread_most_steps(3), 1024);
+    // Card #3598: the thread reports at 16 chunks, and then at 32.
+    assert_eq!(cdm::thread_most_steps(8), 16 << 8);
+    assert_eq!(cdm::thread_most_steps(16), 32 << 8);
     let most = cdm::thread_most_steps(458_240 >> 8);
     assert_eq!(
         cdm::next_render_part(4096, cdm::MAX_RENDER_STEPS, most),
         cdm::MAX_RENDER_STEPS / (2 * most)
     );
-    assert_eq!(cdm::MAX_RENDER_STEPS / (2 * most), 4683);
+    assert_eq!(cdm::MAX_RENDER_STEPS / (2 * most), 4681);
     assert_eq!(
         cdm::next_render_part(512, cdm::MAX_RENDER_STEPS, most),
         4096

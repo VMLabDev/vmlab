@@ -343,8 +343,10 @@ fn the_probes_plan_holds_the_draws_with_a_computed_texture_and_their_push_consta
     assert_eq!((probe.draws[0].vs, probe.draws[0].fs), (0, 2));
     assert_eq!(probe.shaders.len(), plan.shaders.len());
     assert_eq!(plan.shaders[2].table_images(), 0);
-    plan.shaders[2].table_blank =
-        Some(sampling::blank_image(&table_image(1, false, Class::Float)).unwrap());
+    plan.shaders[2].table_blank = Some((
+        sampling::blank_image(&table_image(1, false, Class::Float)).unwrap(),
+        1,
+    ));
     assert_eq!(plan.shaders[2].table_images(), 1);
 }
 
@@ -493,6 +495,18 @@ fn each_element_of_a_table_is_a_view_of_the_type_of_its_tag() {
         ]
     );
     assert!(parts.blank.is_none());
+    // G1613: the elements past the last key are blank, and the others stay.
+    let long = vmlab_hv_agx::translate::Interface {
+        table_images: 128,
+        ..i.clone()
+    };
+    let padded = draw::table_parts(&long, &table, &[], &[], "the draw").unwrap();
+    assert_eq!(padded.textures, parts.textures);
+    // Of an image of its own: macOS has nothing at Mesa's zero page.
+    assert_eq!(padded.blank.map(|(_, n)| n), Some(126));
+    let none = draw::table_parts(&long, &Default::default(), &[], &[], "the draw").unwrap();
+    assert!(none.textures.is_empty());
+    assert_eq!(none.blank.map(|(_, n)| n), Some(128));
     // Before GZ31z the one type of the table refused the second texture.
     let one = vmlab_hv_agx::translate::Interface {
         table_tags: Vec::new(),

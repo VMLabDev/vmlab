@@ -1003,6 +1003,15 @@ fn pixels(
     t: &Translation,
     pixels: impl IntoIterator<Item = (u32, u32)>,
 ) -> (Vec<u32>, u32, Vec<u64>) {
+    pixels_with(t, &[0; 4], pixels)
+}
+
+/// [`pixels`] with the words of the uniform buffer.
+fn pixels_with(
+    t: &Translation,
+    uniforms: &[u32],
+    pixels: impl IntoIterator<Item = (u32, u32)>,
+) -> (Vec<u32>, u32, Vec<u64>) {
     let zeros = (STATUS..STATUS + DRAW_STATUS_BYTES)
         .chain(PROBE..PROBE + PROBE_BYTES)
         .step_by(4);
@@ -1026,7 +1035,7 @@ fn pixels(
             frag_coord: [x as f32 + 0.5, y as f32 + 0.5, 0.0, 1.0],
             sample_id: 0,
             invocation: [0; 3],
-            uniforms: &[0; 4],
+            uniforms,
             fetch: &none,
             read: &none,
             inputs: &exec::no_inputs,
@@ -1173,4 +1182,201 @@ fn a_long_function_called_through_a_register_is_in_a_fragment_shader_once() {
     for t in [once, copies] {
         assert_eq!(pixels(&t, square()).0, want);
     }
+}
+
+/// G1613: with [`Bindings::call_words`] the module of a program does not depend
+/// on where its functions are, and the uniform buffer says it. The pixels are
+/// those of the module with the addresses in it.
+#[test]
+fn one_module_serves_the_functions_at_every_address() {
+    const MOVED: u32 = 0x1_0000;
+    let text = chooser(call_register(12));
+    let program = |by: u32| {
+        let mut main = text.choose(&FOUR).unwrap();
+        let mut functions = 0;
+        for ins in main.iter_mut().filter(|i| i.immediate(CALLED).is_some()) {
+            ins.srcs[1].value += i64::from(by);
+            functions += 1;
+        }
+        assert_eq!(functions, 4);
+        Program {
+            preamble: None,
+            main,
+        }
+    };
+    for computed in [Computed::Refused, Computed::Probe] {
+        let translated = |by: u32, call_words: bool| {
+            let bindings = Bindings {
+                call_words,
+                ..draw(computed)
+            };
+            translate(&program(by), Stage::Fragment, &bindings).unwrap()
+        };
+        assert_ne!(translated(0, false).spirv, translated(MOVED, false).spirv);
+        assert_eq!(translated(0, false).interface.call_words, None);
+        let t = translated(0, true);
+        assert_eq!(t.spirv, translated(MOVED, true).spirv);
+        let (first, count) = t.interface.call_words.unwrap();
+        assert_eq!(count, 4);
+        let mut uniforms = vec![0; first as usize];
+        uniforms.extend(FOUR.map(|f| text.labels[f]));
+        assert_eq!(
+            pixels_with(&t, &uniforms, square()),
+            pixels(&translated(0, false), square())
+        );
+    }
+}
+
+/// A random program of a fragment shader: sums, slopes, branches inside one
+/// another with and without an `else`, ends of the thread, and a loop, over `r4`
+/// to `r7` and the pixel in `r2` and `r3`.
+struct Random {
+    state: u64,
+    code: Vec<Instr>,
+    at: usize,
+    looped: bool,
+}
+
+impl Random {
+    fn below(&mut self, n: u64) -> u64 {
+        self.state ^= self.state << 13;
+        self.state ^= self.state >> 7;
+        self.state ^= self.state << 17;
+        self.state % n
+    }
+
+    /// Add the instructions of `bytes`, as an `op` where one is named.
+    fn put(&mut self, bytes: &[u8], op: Option<Op>) {
+        let mut at = 0;
+        while at < bytes.len() {
+            let mut ins = decode_one(bytes, at).unwrap();
+            at += ins.len();
+            if let Some(op) = op {
+                ins.op = op;
+            }
+            ins.offset = self.at;
+            self.at += ins.len();
+            self.code.push(ins);
+        }
+    }
+
+    fn register(&mut self) -> u8 {
+        4 + self.below(4) as u8
+    }
+
+    /// The register that a branch tests.
+    fn test(&mut self) -> u8 {
+        [2, 3, 4, 5, 6, 7][self.below(6) as usize]
+    }
+
+    fn sums(&mut self) {
+        for _ in 0..1 + self.below(12) {
+            let (d, a, b) = (self.register(), self.register(), 2 + self.below(6) as u8);
+            self.put(&add(d, a, b), None);
+        }
+    }
+
+    fn list(&mut self, depth: u32) {
+        for _ in 0..1 + self.below(4) {
+            match self.below(8) {
+                0..=2 => self.sums(),
+                // In a loop a slope is defined only where the quad makes the
+                // same passes. No branch tests one: the executor takes the
+                // slopes of a neighbour as 0.
+                3 if !self.looped => {
+                    let of = [11, 4, 5, 6, 7][self.below(5) as usize];
+                    self.put(&[slope(14, of), mov(1, 14), add(13, 13, 1)].concat(), None);
+                }
+                4 if depth > 1 && self.below(4) == 0 => self.put(&STOP, None),
+                5 if !self.looped && depth < 4 => {
+                    self.looped = true;
+                    self.put(
+                        &[ldimm(12, 1 + depth), ldimm(8, 0), if_zero(8)].concat(),
+                        None,
+                    );
+                    let top = self.at;
+                    self.list(depth + 1);
+                    let next = [ldimm(1, u32::MAX), add(12, 12, 1), while_not_zero(12)];
+                    self.put(&next.concat(), None);
+                    let back = jump_by(0x00, top as i32 - self.at as i32);
+                    self.put(&back, None);
+                    self.put(&POP1, None);
+                    self.looped = false;
+                }
+                _ if depth < 5 => {
+                    let r = self.test();
+                    self.put(&if_zero(r), None);
+                    self.list(depth + 1);
+                    if self.below(2) == 0 {
+                        let r = self.test();
+                        let any = [if_zero(r), if_zero(9)][self.below(2) as usize].clone();
+                        self.put(&any, Some(Op::ElseIcmp));
+                        self.list(depth + 1);
+                    }
+                    self.put(&POP1, None);
+                }
+                _ => self.sums(),
+            }
+        }
+    }
+
+    fn program(seed: u64) -> Program {
+        let mut r = Random {
+            state: seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1,
+            code: Vec::new(),
+            at: 0,
+            looped: false,
+        };
+        let start = [
+            vec![0xf2, 0x09, 0x10, 0x04, 0xf2, 0x0d, 0x11, 0x04],
+            ldimm(8, (1.0 + STEP).to_bits() - 1.0f32.to_bits()),
+            ldimm(9, 1.0f32.to_bits()),
+            scaled(11, 2),
+            ldimm(8, ROW),
+            mov(9, 2),
+            scaled(10, 3),
+            mov(4, 10),
+            // Each is 0 in some pixels of a quad and not in the others.
+            add(5, 2, 2),
+            mov(6, 3),
+            ldimm(7, u32::MAX),
+            add(7, 7, 2),
+            ldimm(9, 0),
+            ldimm(13, 0),
+            ldimm(0, 0),
+        ];
+        r.put(&start.concat(), None);
+        r.list(0);
+        r.list(0);
+        r.put(&add(4, 13, 4), None);
+        let Code(end) = end() else { unreachable!() };
+        r.put(&end, None);
+        Program {
+            preamble: None,
+            main: r.code,
+        }
+    }
+}
+
+/// G1611: a branch that no thread of a quad takes is jumped over, and the
+/// pixels are those of the module in which each thread goes through all of it.
+#[test]
+fn a_branch_that_is_jumped_over_leaves_the_pixels_as_they_are() {
+    let (mut skipped, mut quads) = (0, 0);
+    for seed in 1..=20 {
+        let program = Random::program(seed);
+        let mut bindings = draw(Computed::Refused);
+        let plain = translate_every_copy(&program, Stage::Fragment, &bindings).unwrap();
+        let want = pixels(&plain, square());
+        for on in [false, true] {
+            bindings.quads = on;
+            let t = translate(&program, Stage::Fragment, &bindings).unwrap();
+            let got = std::panic::catch_unwind(|| pixels(&t, square()));
+            assert_eq!(got.ok(), Some(want.clone()), "seed {seed}, quads {on}");
+            skipped += usize::from(t.spirv != plain.spirv);
+            quads += usize::from(t.interface.quad_swaps);
+        }
+    }
+    println!("{skipped} modules with code that is jumped over, {quads} by quads");
+    assert!(skipped > 20 && quads > 6, "{skipped} and {quads}");
 }
