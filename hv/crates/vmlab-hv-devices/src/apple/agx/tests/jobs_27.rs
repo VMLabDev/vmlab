@@ -1,6 +1,9 @@
 //! G1867 (card #3444): the first jobs of 27.3.1, which `fuzzing_27.rs` lays
 //! out.
 
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::time::Duration;
+
 use super::*;
 use crate::apple::agx::fuzzing_27::{
     USC_BASE, compute_for_vertex, kick, signal_for_fragment, stamps, write_render,
@@ -484,6 +487,117 @@ fn a_slow_job_of_27_3_1_is_stopped_and_the_next_one_runs() {
     assert_eq!(ran(), [pipe::COMPUTE, pipe::FRAGMENT]);
 }
 
+type Gpu = Arc<parking_lot::Mutex<Asc>>;
+
+const LONG: Duration = Duration::from_secs(10);
+
+/// A renderer whose jobs say their pipe and end at the word of the test.
+struct Gated(Sender<u32>, Receiver<()>);
+
+impl Renderer for Gated {
+    fn run(&mut self, job: &Job, _: &mut UserVm) -> Result<(), RenderError> {
+        self.0.send(job.pipe).unwrap();
+        self.1.recv().unwrap();
+        Ok(())
+    }
+}
+
+/// The GPU on its render thread, with the vertex job of the render in a
+/// [`Gated`] renderer and the fragment job behind it.
+fn gated_render() -> (Gpu, Scene, Receiver<u32>, Sender<()>) {
+    let (mut asc, scene, _) = gpu_with_render();
+    let (enter, entered) = channel();
+    let (release, released) = channel();
+    let firmware = asc.agx_function().unwrap();
+    firmware.hardware().renderer = Box::new(Gated(enter, released));
+    let gpu = Arc::new(parking_lot::Mutex::new(asc));
+    Asc::render_on_a_thread(&gpu).unwrap();
+    kick_both(&mut gpu.lock(), &scene);
+    assert_eq!(entered.recv_timeout(LONG), Ok(pipe::VERTEX));
+    (gpu, scene, entered, release)
+}
+
+/// Whether a vCPU that does `call` on the GPU goes on while the job in the air
+/// runs.
+fn goes_on(gpu: &Gpu, call: impl FnOnce(&mut Asc) + Send + 'static) -> bool {
+    let (over, vcpu) = channel();
+    let gpu = gpu.clone();
+    std::thread::spawn(move || {
+        call(&mut gpu.lock());
+        let _ = over.send(());
+    });
+    vcpu.recv_timeout(LONG / 5).is_ok()
+}
+
+fn eventually(what: &str, mut is: impl FnMut() -> bool) {
+    let started = std::time::Instant::now();
+    while !is() {
+        assert!(started.elapsed() < LONG, "{what}");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+/// G2402 (card #3602): the vCPU that asks for a halt goes on while a render
+/// runs, and another vCPU still gets at the mailbox. The end of that render
+/// answers the request, and not the end of the jobs behind it, of which the
+/// guest makes new ones all the time.
+#[test]
+fn a_halt_request_of_27_3_1_does_not_hold_a_vcpu_for_the_length_of_a_render() {
+    let (gpu, scene, entered, release) = gated_render();
+    let went_on = [0x86 << MSG_SHIFT | 6, PIPE_DOORBELL]
+        .map(|message| goes_on(&gpu, move |asc| send(asc, EP_DOORBELL, message)));
+    let before = halts(&scene);
+    release.send(()).unwrap();
+    // The job behind it runs: the answer is there already.
+    let next = entered.recv_timeout(LONG);
+    let after = halts(&scene);
+    release.send(()).unwrap();
+    assert_eq!(went_on, [true, true], "a vCPU waits for the render");
+    assert_eq!(before, (0, 0, 0), "the render still runs");
+    assert_eq!(next, Ok(pipe::FRAGMENT));
+    assert_eq!(after, (7, 0, 0));
+    eventually("the second render ends", || {
+        scene.kread32(stamps(fuzzing::FRAG_SLOT).0) == fuzzing::FRAG_VALUE
+    });
+}
+
+/// Card #3602: the vCPU that ends a context goes on while a render of that
+/// context runs. The message stays in the channel until the jobs of the context
+/// are over, the ready ones too, and then the driver finds it taken.
+///
+/// The message and its offsets are those of the tables `initdata.rs` and
+/// `jobs.rs` have for 27.3.1.
+#[test]
+fn a_destroyed_context_of_27_3_1_does_not_hold_a_vcpu_for_the_length_of_a_render() {
+    const CONTEXT: u64 = KVA + 0xe_0000;
+    let (gpu, scene, entered, release) = gated_render();
+    for info in [fuzzing::VTX_INFO, fuzzing::FRAG_INFO] {
+        scene.kwrite64(info + 0x7c, CONTEXT);
+    }
+    let ring = fuzzing::ring_messages(fuzzing::DEVICE_CONTROL);
+    let state = fuzzing::ring_state(fuzzing::DEVICE_CONTROL);
+    let at = scene.kread32(state + 0x20);
+    let taken = || scene.kread32(state) != at;
+    scene.kwrite64(ring + u64::from(at) * 0x40 + 0x0c, CONTEXT);
+    put_device_control_27(&scene.memory, [0x13, 0, 0x00ff_ff02]);
+    let went_on = goes_on(&gpu, |asc| {
+        send(asc, EP_DOORBELL, 0x84 << MSG_SHIFT | DOORBELL_DEVCTRL)
+    });
+    let during_the_first = taken();
+    release.send(()).unwrap();
+    let next = entered.recv_timeout(LONG);
+    let during_the_second = taken();
+    release.send(()).unwrap();
+    assert!(went_on, "a vCPU waits for the render");
+    assert_eq!(next, Ok(pipe::FRAGMENT));
+    assert_eq!((during_the_first, during_the_second), (false, false));
+    eventually("the message is taken", taken);
+    assert_eq!(
+        scene.kread32(stamps(fuzzing::FRAG_SLOT).0),
+        fuzzing::FRAG_VALUE
+    );
+}
+
 /// Card #3581: a halt request with no job in the air stops the firmware in two
 /// stages. The driver restarts a queue in the stop by itself: it completes its
 /// jobs, empties its ring and sends no `RecoverChannel`.
@@ -550,6 +664,41 @@ fn the_firmware_of_27_3_1_answers_the_request_to_sleep_when_it_sleeps() {
     sleeps(&mut asc);
     let words = [0, 4, 8].map(|n| scene.kread32(structure + request.word - 4 + n));
     assert_eq!(words, [0x11, 0, 0x22]);
+}
+
+/// Card #3602: the vCPU that sends the firmware to sleep goes on while a render
+/// runs. The acknowledgement and the answer to the driver's request come after
+/// the last ready job.
+#[test]
+fn a_sleep_of_27_3_1_does_not_hold_a_vcpu_for_the_length_of_a_render() {
+    let (gpu, scene, entered, release) = gated_render();
+    let request = &initdata::Version::V27_3.table().sleep_request;
+    let structure = fuzzing::FW_STATUS + 0x100;
+    scene.kwrite64(fuzzing::INIT + request.structure, structure);
+    scene.kwrite32(structure + request.word, 1);
+    let asked = || scene.kread32(structure + request.word);
+    let idle = |kind| with_kind(kind, u64::from(PWR_IDLE));
+    send(&mut gpu.lock(), EP_MGMT, idle(MGMT_SET_AP_PWR_STATE));
+    poll(&mut gpu.lock());
+    let went_on = goes_on(&gpu, move |asc| {
+        send(asc, EP_MGMT, idle(MGMT_SET_IOP_PWR_STATE))
+    });
+    assert!(went_on, "a vCPU waits for the render");
+    let during_the_first = (poll(&mut gpu.lock()), asked());
+    release.send(()).unwrap();
+    let next = entered.recv_timeout(LONG);
+    let during_the_second = (poll(&mut gpu.lock()), asked());
+    release.send(()).unwrap();
+    assert_eq!(next, Ok(pipe::FRAGMENT));
+    assert_eq!(during_the_first, (vec![], 1));
+    assert_eq!(during_the_second, (vec![], 1));
+    eventually("the request is answered", || asked() == 0);
+    let ack = (EP_MGMT, idle(MGMT_SET_IOP_PWR_STATE_ACK));
+    assert!(poll(&mut gpu.lock()).contains(&ack));
+    assert_eq!(
+        scene.kread32(stamps(fuzzing::FRAG_SLOT).0),
+        fuzzing::FRAG_VALUE
+    );
 }
 
 /// The init data is the guest's: a structure that does not map is no request.
