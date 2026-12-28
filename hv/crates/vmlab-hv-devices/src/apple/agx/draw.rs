@@ -2831,12 +2831,19 @@ fn cubic_range(bytes: &[u8]) -> Option<translate::cubic::Range> {
     use translate::cubic::Range;
     let t = texture::decode_texture(bytes).ok()?;
     let chans = sampling::host_format(&t).ok()?.chans;
+    // The type of the extended range formats (`sampling::host_format`).
+    const XR: u64 = 5;
+    // The packed floats, whose channels the host's format does not name.
+    const PACKED: [u64; 2] = [0x25, 0x27];
     match chans[0] {
         _ if t.dimension != texture::Dimension::D2 || t.shape.samples != 1 => None,
+        _ if t.kind == XR => Some(Range::Extended),
+        _ if t.kind == 4 && PACKED.contains(&t.channels) => Some(Range::Any),
         sampling::Chan::Unorm(_) => Some(Range::Unorm),
         sampling::Chan::Snorm(_) => Some(Range::Snorm),
         sampling::Chan::Float(bits) if bits <= 16 => Some(Range::Any),
-        // The public measurement has 32-bit floats filtered linearly.
+        // G2555 (card #3640): the M1 does not filter these.
+        sampling::Chan::Float(_) => Some(Range::Texel),
         _ => None,
     }
 }
@@ -2858,7 +2865,7 @@ pub fn cubic_words(table: &Table, tags: &[translate::Tag]) -> Result<Vec<u64>, S
                 let format = texture::decode_texture(bytes)
                     .map(|t| format!("{:?} of channels {:#x}, kind {}", t.dimension, t.channels, t.kind));
                 return Err(format!(
-                    "a bicubic sample of computed texture {n}, which is not a 2D texture of up to 16 bits a channel: {format:?} (G2470)"
+                    "a bicubic sample of computed texture {n}, which is not a 2D texture of floats or normalised values: {format:?} (G2470)"
                 ));
             }
         });

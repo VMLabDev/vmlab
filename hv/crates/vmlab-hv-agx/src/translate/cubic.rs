@@ -6,8 +6,12 @@
 //! steps of 1/256, and a normalised format keeps its range. Two public
 //! texts measured that on an Apple GPU, and this is written from what they
 //! say, not from their code: `geerlingguy/windfall`, pull request 174 (an M3
-//! Max), and `Scion-Project/scion-kernel`, pull request 1142. Neither
-//! measured an M1. No run of ours has shown the values that an M1 gives.
+//! Max), and `Scion-Project/scion-kernel`, pull request 1142. The pictures
+//! that a Mac with an M1 drew of our own scenes (`hv/scripts/macos-m1-gpu`,
+//! card #3640) have the same weights, and say more (G2555, G2563): the packed
+//! floats have no limit, the extended range formats keep their range, and a
+//! texture of 32-bit floats is not filtered: the sample is the one texel at its
+//! place.
 //!
 //! Each texel is sampled at its centre, at level 0, through a sampler of
 //! nearest filters with the wrap of the bicubic one. The renderer names the
@@ -30,7 +34,16 @@ pub enum Range {
     Snorm,
     /// Floats: the sum stays as it is.
     Any,
+    /// The extended range formats (G2563, card #3640): the numbers of their 10
+    /// bits, and 0 to 1 for alpha.
+    Extended,
+    /// Floats of 32 bits (G2555, card #3640): one texel, with no filter.
+    Texel,
 }
+
+/// The smallest and the largest number of the 10 bits of an extended range
+/// format.
+const EXTENDED: (f32, f32) = (-384.0 / 510.0, 639.0 / 510.0);
 
 impl Range {
     /// The word of a texture of this range in front of the keys of a draw's
@@ -41,6 +54,8 @@ impl Range {
             Range::Unorm => 0,
             Range::Snorm => 1,
             Range::Any => 2,
+            Range::Extended => 3,
+            Range::Texel => 4,
         }
     }
 }
@@ -125,7 +140,7 @@ impl Tx<'_> {
         let textures = &self.bindings.cubic.textures;
         let range = textures.iter().find(|(ts, _)| *ts == slot).map(|(_, r)| *r);
         range.ok_or_else(|| {
-            format!("a bicubic sample of ts{slot}, which is not a 2D texture of up to 16 bits a channel (G2398)")
+            format!("a bicubic sample of ts{slot}, which is not a 2D texture of floats or normalised values (G2398)")
         })
     }
 
@@ -195,6 +210,9 @@ impl Tx<'_> {
         coord: &Operand,
         clamp: Clamp,
     ) -> Result<Id, String> {
+        if matches!(clamp, Clamp::Of(Range::Texel)) {
+            return self.own_texel(image, si, coord);
+        }
         let (f, class) = (Type::Float, Class::Float);
         self.m.capability(num::CAP_IMAGE_QUERY);
         let zero = self.m.constant_u32(0);
@@ -203,12 +221,7 @@ impl Tx<'_> {
         // Of each axis: the four coordinates and their weights.
         let mut axes = Vec::new();
         for i in 0..2u16 {
-            let n = self
-                .m
-                .emit(op::COMPOSITE_EXTRACT, &u32_type(), &[size, i.into()]);
-            let n = self.m.emit(op::CONVERT_U_TO_F, &f, &[n]);
-            let u = self.read(coord, i, false).ok_or("coordinate")?;
-            let u = self.m.emit(op::BITCAST, &f, &[u]);
+            let (u, n) = self.cubic_place(size, coord, i)?;
             axes.push(self.cubic_axis(u, n));
         }
         let mut sum: Option<[Id; 4]> = None;
@@ -234,32 +247,92 @@ impl Tx<'_> {
                 });
             }
         }
-        let mut sum = sum.ok_or("no texels")?;
-        let high = self.m.constant_f32(1.0);
-        let ends = [Range::Unorm, Range::Snorm].map(|r| {
-            let low = if r == Range::Unorm { 0.0 } else { -1.0 };
-            (self.m.constant_f32(low), r.word() as u32)
-        });
-        match clamp {
-            Clamp::Of(Range::Any) => {}
-            Clamp::Of(range) => {
-                let (low, _) = ends[range.word() as usize];
-                sum = sum.map(|c| self.ext(num::GLSL_FCLAMP, &[c, low, high]));
-            }
-            Clamp::Word(word) => {
-                let is = ends.map(|(low, of)| {
-                    let of = self.m.constant_u32(of);
-                    (low, self.m.emit(op::I_EQUAL, &Type::Bool, &[word, of]))
-                });
-                sum = sum.map(|c| {
-                    is.iter().fold(c, |kept, (low, is)| {
-                        let within = self.ext(num::GLSL_FCLAMP, &[c, *low, high]);
-                        self.m.emit(op::SELECT, &f, &[*is, within, kept])
-                    })
-                });
+        let sum = sum.ok_or("no texels")?;
+        let zero_f = self.m.constant_f32(0.0);
+        let one = self.m.constant_f32(1.0);
+        // A limit of the colour and of alpha, for each range that has one.
+        let mut kept = sum;
+        for range in [Range::Unorm, Range::Snorm, Range::Extended] {
+            let is = match clamp {
+                Clamp::Of(of) if of == range => None,
+                Clamp::Of(_) => continue,
+                Clamp::Word(word) => Some(self.is_range(word, range)),
+            };
+            let (low, high) = match range {
+                Range::Snorm => (self.m.constant_f32(-1.0), one),
+                Range::Extended => (
+                    self.m.constant_f32(EXTENDED.0),
+                    self.m.constant_f32(EXTENDED.1),
+                ),
+                _ => (zero_f, one),
+            };
+            for (c, kept) in kept.iter_mut().enumerate() {
+                let (low, high) = match (range, c) {
+                    (Range::Extended, 3) => (zero_f, one),
+                    _ => (low, high),
+                };
+                let within = self.ext(num::GLSL_FCLAMP, &[sum[c], low, high]);
+                *kept = match is {
+                    None => within,
+                    Some(is) => self.m.emit(op::SELECT, &f, &[is, within, *kept]),
+                };
             }
         }
-        Ok(self.m.emit(op::COMPOSITE_CONSTRUCT, &vec4(class), &sum))
+        let filtered = self
+            .m
+            .emit(op::COMPOSITE_CONSTRUCT, &vec4(class), &kept);
+        let Clamp::Word(word) = clamp else {
+            return Ok(filtered);
+        };
+        let own = self.own_texel(image, si, coord)?;
+        let is = self.is_range(word, Range::Texel);
+        let b4 = Type::Vector(Box::new(Type::Bool), 4);
+        let is = self.m.emit(op::COMPOSITE_CONSTRUCT, &b4, &[is; 4]);
+        Ok(self
+            .m
+            .emit(op::SELECT, &vec4(class), &[is, own, filtered]))
+    }
+
+    fn is_range(&mut self, word: Id, range: Range) -> Id {
+        let of = self.m.constant_u32(range.word() as u32);
+        self.m.emit(op::I_EQUAL, &Type::Bool, &[word, of])
+    }
+
+    /// The coordinate `i` of `coord` and the size of its axis, as floats.
+    fn cubic_place(&mut self, size: Id, coord: &Operand, i: u16) -> Result<(Id, Id), String> {
+        let f = Type::Float;
+        let n = self
+            .m
+            .emit(op::COMPOSITE_EXTRACT, &u32_type(), &[size, i.into()]);
+        let n = self.m.emit(op::CONVERT_U_TO_F, &f, &[n]);
+        let u = self.read(coord, i, false).ok_or("coordinate")?;
+        Ok((self.m.emit(op::BITCAST, &f, &[u]), n))
+    }
+
+    /// The texel of `image` that `coord` is in, taken at its centre through
+    /// `si` ([`Range::Texel`]).
+    fn own_texel(&mut self, image: Id, si: Id, coord: &Operand) -> Result<Id, String> {
+        let f = Type::Float;
+        self.m.capability(num::CAP_IMAGE_QUERY);
+        let zero = self.m.constant_u32(0);
+        let pair = Type::Vector(Box::new(u32_type()), 2);
+        let size = self.m.emit(op::IMAGE_QUERY_SIZE_LOD, &pair, &[image, zero]);
+        let half = self.m.constant_f32(0.5);
+        let mut uv = [zero; 2];
+        for (i, uv) in uv.iter_mut().enumerate() {
+            let (u, n) = self.cubic_place(size, coord, i as u16)?;
+            let place = self.exact(op::F_MUL, &[u, n]);
+            let texel = self.ext(num::GLSL_FLOOR, &[place]);
+            let centre = self.exact(op::F_ADD, &[texel, half]);
+            *uv = self.exact(op::F_DIV, &[centre, n]);
+        }
+        let at = Type::Vector(Box::new(f), 2);
+        let uv = self.m.emit(op::COMPOSITE_CONSTRUCT, &at, &uv);
+        let level = self.m.constant_f32(0.0);
+        let words = [si, uv, num::IMAGE_OPERANDS_LOD, level];
+        Ok(self
+            .m
+            .emit(op::IMAGE_SAMPLE_EXPLICIT_LOD, &vec4(Class::Float), &words))
     }
 
     /// The centres of the four texels around the coordinate `u` of an axis of

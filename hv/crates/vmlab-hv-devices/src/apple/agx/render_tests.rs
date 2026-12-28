@@ -12029,29 +12029,45 @@ fn a_bicubic_sampler_takes_16_texels_of_a_texture_at_a_computed_offset() {
 }
 
 /// G2470 (card #3638) on a device: the sum keeps to the range of the texture
-/// that the thread took from the table. The texture has one texel of 1 among
-/// texels of 0, the place is beside it, and the program adds 0.5 to the sum,
-/// which is below 0 there. A normalised texture gives 0 for it, and one of
-/// halves keeps it.
+/// that the thread took from the table. The texture has one texel among others
+/// of one value, the place is beside it, and the program adds a number to the
+/// sum, which leaves the range there: a normalised texture gives 0 for it, and
+/// one of halves keeps it. G2563 (card #3640): an extended range one gives its
+/// largest number. G2555: one of 32-bit floats gives the texel at the place.
 #[test]
 fn a_bicubic_sum_keeps_to_the_range_of_the_texture_of_the_table() {
     use super::miptree::{Element, Miptree, Shape};
     let (t, _) = cubic_texture();
-    // `ldimm r12, 0.5` and `fadd r4, r4, r12`, after the wait.
-    let mut code = pick_filter(1);
-    code.extend([0x62, 0x31, 0x00, 0x00, 0x00, 0x3f]);
-    code.extend([0xaa, 0x91, 0xc8, 0x82, 0x2d, 0x00]);
-    let whole = vk_program_with("pick", Some(&code));
-    let program = vmlab_hv_agx::program::from_parts(&whole[0x100..], None).unwrap();
-    let text: Vec<String> = program.main.iter().map(|i| i.disasm(0)).collect();
-    assert!(text.join("\n").contains("r4, ^r4, ^r12"), "{text:?}");
-    // The texel (2, 1) alone, and a place one and a half texels to its right.
+    // A place one and a half texels to the right of the texel (2, 1), at the
+    // left side of the texel (4, 1).
     let at = [4.0f32 / 5.0, 1.5 / 4.0];
-    for (channels, kind, one, want) in [
-        (0x00, 0, vec![0xffu8], 0.5),
-        // -1/16 is Catmull and Rom's weight there.
-        (0x09, 4, 0x3c00u16.to_le_bytes().to_vec(), 0.5 - 0.0625),
+    let half = |v: u16| v.to_le_bytes().to_vec();
+    let word = |v: u32| v.to_le_bytes().to_vec();
+    // -1/16 is Catmull and Rom's weight of the texel (2, 1) there.
+    for (channels, kind, x, one, others, add, want) in [
+        (0x00, 0, 2, vec![0xffu8], vec![0], 0.5f32, 0.5),
+        (0x09, 4, 2, half(0x3c00), half(0), 0.5, 0.5 - 0.0625),
+        // The sum is 1.25 + 0.125, or the largest number, 639/510.
+        (
+            0x26,
+            5,
+            2,
+            word(0),
+            word(0x3fff_ffff),
+            -0.75,
+            639.0 / 510.0 - 0.75,
+        ),
+        (0x21, 4, 4, word(0x3f80_0000), word(0), -0.75, 0.25),
     ] {
+        // `ldimm r12, add` and `fadd r4, r4, r12`, after the wait.
+        let mut code = pick_filter(1);
+        code.extend([0x62, 0x31]);
+        code.extend(add.to_le_bytes());
+        code.extend([0xaa, 0x91, 0xc8, 0x82, 0x2d, 0x00]);
+        let whole = vk_program_with("pick", Some(&code));
+        let program = vmlab_hv_agx::program::from_parts(&whole[0x100..], None).unwrap();
+        let text: Vec<String> = program.main.iter().map(|i| i.disasm(0)).collect();
+        assert!(text.join("\n").contains("r4, ^r4, ^r12"), "{text:?}");
         let t = super::texture::Texture {
             channels,
             kind,
@@ -12061,8 +12077,8 @@ fn a_bicubic_sum_keeps_to_the_range_of_the_texture_of_the_table() {
             },
             ..t
         };
-        let mut rows = vec![0u8; 20 * one.len()];
-        rows[7 * one.len()..8 * one.len()].copy_from_slice(&one);
+        let mut rows = others.repeat(20);
+        rows[(5 + x) * one.len()..(6 + x) * one.len()].copy_from_slice(&one);
         let tree = Miptree::new(t.shape).unwrap();
         let mut texels = vec![0u8; tree.size as usize];
         tree.to_guest(&rows, &mut texels);

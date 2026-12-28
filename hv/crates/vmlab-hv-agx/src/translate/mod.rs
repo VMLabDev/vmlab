@@ -249,8 +249,8 @@ pub struct Cubic {
     /// Those of all the bound slots, in a program that takes the number of a
     /// sampler from a register (G2470, card #3597).
     pub bound: Vec<u32>,
-    /// The texture slots of 2D textures of floats or normalised values of up
-    /// to 16 bits, with the range of their values.
+    /// The texture slots of 2D textures of floats or normalised values, with
+    /// the range of their values.
     pub textures: Vec<(u32, cubic::Range)>,
 }
 
