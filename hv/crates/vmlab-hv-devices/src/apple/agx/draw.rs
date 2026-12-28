@@ -1319,7 +1319,10 @@ impl Plan {
                 ),
             };
         }
-        if self.draws.iter().any(|d| self.shaders[d.fs].stores) {
+        // G2650 (card #3641): a memory barrier alone changes nothing, so such a
+        // render can start again. Each part of a long program takes the time of
+        // the whole render however few pixels it has, and its probe was one more.
+        if self.draws.iter().any(|d| self.shaders[d.fs].writes_memory) {
             RenderParts::FromTheStart
         } else {
             RenderParts::AfterRefusal

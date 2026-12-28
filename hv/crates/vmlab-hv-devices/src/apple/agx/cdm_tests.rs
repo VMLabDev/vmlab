@@ -3916,6 +3916,7 @@ fn a_render_runs_in_parts_after_a_refusal_from_the_start_or_never() {
         let mut fs = shader(false, false);
         fs.steps = fs_steps;
         fs.stores = fs_stores;
+        fs.writes_memory = fs_stores;
         Plan {
             shaders: vec![vs, fs],
             draws: vec![a_draw(0, 1)],
@@ -3933,6 +3934,11 @@ fn a_render_runs_in_parts_after_a_refusal_from_the_start_or_never() {
         plan(false, false, true, false).render_parts(None),
         RenderParts::AfterRefusal
     );
+    // G2650: a memory barrier alone is a store of the host's, and the render can
+    // start again.
+    let mut barrier = plan(false, false, true, true);
+    barrier.shaders[1].writes_memory = false;
+    assert_eq!(barrier.render_parts(None), RenderParts::AfterRefusal);
     assert!(never(plan(true, false, false, false).render_parts(None)));
     assert!(never(plan(false, true, true, false).render_parts(None)));
     // G2511: a probe over many pixels.
