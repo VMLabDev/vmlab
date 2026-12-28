@@ -436,6 +436,9 @@ impl TexelFormat {
     /// the uint and sint ones too, through `R10G10B10A2_UNORM`
     /// (`canonical_format_pipe`), whose conversion to a float and back
     /// gives each channel's bits again.
+    ///
+    /// G2560 (card #3640): `srgba8` is four 8-bit unorm channels, the colour of
+    /// them in the curve of sRGB.
     pub fn isa_packed(isa_format: &str) -> Option<TexelFormat> {
         let (encoding, alpha) = match isa_format {
             "rg11b10f" => (Encoding::Rg11B10F, SWIZZLE_ONE),
@@ -453,12 +456,22 @@ impl TexelFormat {
                     3,
                 )
             }
+            "srgba8" => {
+                let c = |m: u32| {
+                    Some(Channel {
+                        kind: ChannelKind::Unorm,
+                        bits: 8,
+                        shift: 8 * m,
+                    })
+                };
+                (Encoding::Channels([c(0), c(1), c(2), c(3)]), 3)
+            }
             _ => return None,
         };
         Some(TexelFormat {
             bytes: 4,
             encoding,
-            srgb: false,
+            srgb: isa_format == "srgba8",
             store_swizzle: [0, 1, 2, 3],
             toward_zero: false,
             load_swizzle: [0, 1, 2, alpha],

@@ -152,44 +152,120 @@ impl Tx<'_> {
         }
     }
 
+    /// The element of `size` bytes at byte `at` of the stack, zero past its
+    /// end.
+    fn stack_get(&mut self, at: Id, size: u32) -> Result<Id, String> {
+        let u = u32_type();
+        let half_mask = self.m.constant_u32(0xffff);
+        let (half, shift) = self.stack_split(at);
+        let (inside, ptr) = self.stack_half(half, u32::from(size == 4))?;
+        let lo = self.m.emit(op::LOAD, &u, &[ptr]);
+        let lo = self.m.emit(op::BITWISE_AND, &u, &[lo, half_mask]);
+        let value = match size {
+            4 => {
+                let var = self.stack_var()?;
+                let one = self.m.constant_u32(1);
+                let zero = self.m.constant_u32(0);
+                let next = self.m.emit(op::I_ADD, &u, &[half, one]);
+                let next = self.m.emit(op::SELECT, &u, &[inside, next, zero]);
+                let next = self.half_at(var, next);
+                let hi = self.m.emit(op::LOAD, &u, &[next]);
+                let sixteen = self.m.constant_u32(16);
+                let hi = self.m.emit(op::SHIFT_LEFT_LOGICAL, &u, &[hi, sixteen]);
+                self.m.emit(op::BITWISE_OR, &u, &[lo, hi])
+            }
+            2 => lo,
+            _ => {
+                let v = self.m.emit(op::SHIFT_RIGHT_LOGICAL, &u, &[lo, shift]);
+                let byte = self.m.constant_u32(0xff);
+                self.m.emit(op::BITWISE_AND, &u, &[v, byte])
+            }
+        };
+        let zero = self.m.constant_u32(0);
+        Ok(self.m.emit(op::SELECT, &u, &[inside, value, zero]))
+    }
+
+    /// Put the element `v` of `size` bytes at byte `at` of the stack, unless
+    /// it is past its end.
+    fn stack_put(&mut self, at: Id, size: u32, v: Id) -> Result<(), String> {
+        let u = u32_type();
+        let (half, shift) = self.stack_split(at);
+        let (inside, ptr) = self.stack_half(half, u32::from(size == 4))?;
+        let then = self.m.id();
+        let merge = self.m.id();
+        self.m.emit_void(op::SELECTION_MERGE, &[merge, 0]);
+        self.m
+            .emit_void(op::BRANCH_CONDITIONAL, &[inside, then, merge]);
+        self.m.label(then);
+        match size {
+            4 => {
+                let var = self.stack_var()?;
+                self.m.emit_void(op::STORE, &[ptr, v]);
+                let sixteen = self.m.constant_u32(16);
+                let hi = self.m.emit(op::SHIFT_RIGHT_LOGICAL, &u, &[v, sixteen]);
+                let one = self.m.constant_u32(1);
+                let next = self.m.emit(op::I_ADD, &u, &[half, one]);
+                let next = self.half_at(var, next);
+                self.m.emit_void(op::STORE, &[next, hi]);
+            }
+            2 => self.m.emit_void(op::STORE, &[ptr, v]),
+            _ => {
+                // The other byte of the half keeps its value.
+                let old = self.m.emit(op::LOAD, &u, &[ptr]);
+                let byte = self.m.constant_u32(0xff);
+                let bits = self.m.emit(op::BITWISE_AND, &u, &[v, byte]);
+                let bits = self.m.emit(op::SHIFT_LEFT_LOGICAL, &u, &[bits, shift]);
+                let hole = self.m.emit(op::SHIFT_LEFT_LOGICAL, &u, &[byte, shift]);
+                let keep = self.m.emit(op::NOT, &u, &[hole]);
+                let kept = self.m.emit(op::BITWISE_AND, &u, &[old, keep]);
+                let new = self.m.emit(op::BITWISE_OR, &u, &[kept, bits]);
+                self.m.emit_void(op::STORE, &[ptr, new]);
+            }
+        }
+        self.m.emit_void(op::BRANCH, &[merge]);
+        self.m.label(merge);
+        Ok(())
+    }
+
+    /// G2560 (card #3640): `srgba8`, whose components are one element of four
+    /// bytes, by the conversion of device memory ([`TexelFormat::isa_packed`]).
+    /// A kernel of our own that packs a colour stores it so.
+    fn stack_packed(ins: &Instr) -> Option<TexelFormat> {
+        let name = enum_name(FORMAT, ins.modifier("format").unwrap_or(0));
+        name.filter(|f| *f == "srgba8")
+            .and_then(TexelFormat::isa_packed)
+    }
+
     pub(super) fn stack_load(&mut self, ins: &Instr) -> Result<(), String> {
         let (dest, index) = (ins.dests[0], ins.srcs[0]);
+        if let Some(f) = Self::stack_packed(ins) {
+            if dest.kind != Kind::Reg {
+                return Err("dest".into());
+            }
+            let n = Self::components(ins, &dest)?;
+            let address = self.stack_address(ins, &index)?;
+            let word = self.stack_get(address, 4)?;
+            let comps = self.decode_texel(&f, &[word]);
+            for (c, v) in comps.into_iter().enumerate().take(n as usize) {
+                let v = if dest.size == 16 {
+                    let v = self.m.emit(op::BITCAST, &Type::Float, &[v]);
+                    self.half(v)
+                } else {
+                    v
+                };
+                self.write(&dest, c as u16, v).ok_or("dest")?;
+            }
+            return Ok(());
+        }
         let (size, norm) = Self::stack_element(ins)?;
         if dest.kind != Kind::Reg || (dest.size == 16 && size == 4) {
             return Err("a 32-bit element into 16-bit registers".into());
         }
         let n = Self::components(ins, &dest)?;
         let address = self.stack_address(ins, &index)?;
-        let u = u32_type();
-        let half_mask = self.m.constant_u32(0xffff);
         for c in 0..n {
             let at = self.element(address, c, size);
-            let (half, shift) = self.stack_split(at);
-            let (inside, ptr) = self.stack_half(half, u32::from(size == 4))?;
-            let lo = self.m.emit(op::LOAD, &u, &[ptr]);
-            let lo = self.m.emit(op::BITWISE_AND, &u, &[lo, half_mask]);
-            let value = match size {
-                4 => {
-                    let var = self.stack_var()?;
-                    let one = self.m.constant_u32(1);
-                    let zero = self.m.constant_u32(0);
-                    let next = self.m.emit(op::I_ADD, &u, &[half, one]);
-                    let next = self.m.emit(op::SELECT, &u, &[inside, next, zero]);
-                    let next = self.half_at(var, next);
-                    let hi = self.m.emit(op::LOAD, &u, &[next]);
-                    let sixteen = self.m.constant_u32(16);
-                    let hi = self.m.emit(op::SHIFT_LEFT_LOGICAL, &u, &[hi, sixteen]);
-                    self.m.emit(op::BITWISE_OR, &u, &[lo, hi])
-                }
-                2 => lo,
-                _ => {
-                    let v = self.m.emit(op::SHIFT_RIGHT_LOGICAL, &u, &[lo, shift]);
-                    let byte = self.m.constant_u32(0xff);
-                    self.m.emit(op::BITWISE_AND, &u, &[v, byte])
-                }
-            };
-            let zero = self.m.constant_u32(0);
-            let value = self.m.emit(op::SELECT, &u, &[inside, value, zero]);
+            let value = self.stack_get(at, size)?;
             let value = match &norm {
                 Some(f) => self.norm_to_register(f, value, dest.size),
                 None => value,
@@ -201,55 +277,38 @@ impl Tx<'_> {
 
     pub(super) fn stack_store(&mut self, ins: &Instr) -> Result<(), String> {
         let (value, index) = (ins.srcs[0], ins.srcs[1]);
-        let (size, norm) = Self::stack_element(ins)?;
-        if value.kind != Kind::Reg || (value.size == 16 && size == 4) {
+        let packed = Self::stack_packed(ins);
+        let (size, norm) = match packed {
+            Some(_) => (4, None),
+            None => Self::stack_element(ins)?,
+        };
+        if value.kind != Kind::Reg || (value.size == 16 && size == 4 && packed.is_none()) {
             return Err("a 32-bit element from 16-bit registers".into());
         }
         let n = Self::components(ins, &value)?;
         let address = self.stack_address(ins, &index)?;
-        let u = u32_type();
+        if let Some(f) = packed {
+            let mut comps = [self.m.constant_u32(0); 4];
+            for (c, comp) in comps.iter_mut().enumerate().take(n as usize) {
+                let v = self.read(&value, c as u16, false).ok_or("value")?;
+                *comp = if value.size == 16 {
+                    let v = self.unhalf(v);
+                    self.m.emit(op::BITCAST, &u32_type(), &[v])
+                } else {
+                    v
+                };
+            }
+            let word = self.encode_texel(&f, comps)[0];
+            return self.stack_put(address, 4, word);
+        }
         for c in 0..n {
             let at = self.element(address, c, size);
-            let (half, shift) = self.stack_split(at);
-            let (inside, ptr) = self.stack_half(half, u32::from(size == 4))?;
             let v = self.read(&value, c as u16, false).ok_or("value")?;
             let v = match &norm {
                 Some(f) => self.norm_from_register(f, v, value.size),
                 None => v,
             };
-            let then = self.m.id();
-            let merge = self.m.id();
-            self.m.emit_void(op::SELECTION_MERGE, &[merge, 0]);
-            self.m
-                .emit_void(op::BRANCH_CONDITIONAL, &[inside, then, merge]);
-            self.m.label(then);
-            match size {
-                4 => {
-                    let var = self.stack_var()?;
-                    self.m.emit_void(op::STORE, &[ptr, v]);
-                    let sixteen = self.m.constant_u32(16);
-                    let hi = self.m.emit(op::SHIFT_RIGHT_LOGICAL, &u, &[v, sixteen]);
-                    let one = self.m.constant_u32(1);
-                    let next = self.m.emit(op::I_ADD, &u, &[half, one]);
-                    let next = self.half_at(var, next);
-                    self.m.emit_void(op::STORE, &[next, hi]);
-                }
-                2 => self.m.emit_void(op::STORE, &[ptr, v]),
-                _ => {
-                    // The other byte of the half keeps its value.
-                    let old = self.m.emit(op::LOAD, &u, &[ptr]);
-                    let byte = self.m.constant_u32(0xff);
-                    let bits = self.m.emit(op::BITWISE_AND, &u, &[v, byte]);
-                    let bits = self.m.emit(op::SHIFT_LEFT_LOGICAL, &u, &[bits, shift]);
-                    let hole = self.m.emit(op::SHIFT_LEFT_LOGICAL, &u, &[byte, shift]);
-                    let keep = self.m.emit(op::NOT, &u, &[hole]);
-                    let kept = self.m.emit(op::BITWISE_AND, &u, &[old, keep]);
-                    let new = self.m.emit(op::BITWISE_OR, &u, &[kept, bits]);
-                    self.m.emit_void(op::STORE, &[ptr, new]);
-                }
-            }
-            self.m.emit_void(op::BRANCH, &[merge]);
-            self.m.label(merge);
+            self.stack_put(at, size, v)?;
         }
         Ok(())
     }
