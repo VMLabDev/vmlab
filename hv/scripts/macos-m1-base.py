@@ -146,6 +146,8 @@ PAGES = {"27.3.1": (
     ("FileVault", "FileVault", (), (1136, 797)),
     ("updates", "Only Download Automatically", (), (682, 803)),
 )}
+# The page of the updates of 27.3.1 leaves the download on, so this step turns it off after the desktop is there.
+UPDATES_OFF = guest("updates-off")
 # A look at the screen every PAGE_LOOK seconds. The guest draws slowly: a choice has PAGE_CHOICE seconds to show its new
 # state, and the button of a page is pressed again only when the page is still there after PAGE_AGAIN.
 PAGE_LOOK = 6.0
@@ -640,6 +642,12 @@ def first_login(password, run, limit, pages=()):
                     time.sleep(PAGE_LOOK)
             facts["desktop"] = since()
             print(f"the Dock and the Finder run at {since()} s", flush=True)
+            if pages:
+                agent.run(UPDATES_OFF, 120)
+                facts["updates_off"] = agent.code == 0
+                print(f"{since()} s: the step for no automatic updates ended with {agent.code}", flush=True)
+                if not facts["updates_off"]:
+                    return False
             facts["keyboard_type"] = keyboard_type()
             print(f"{since()} s: the window for the type of the keyboard is through: {facts['keyboard_type']}",
                   flush=True)

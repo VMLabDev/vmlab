@@ -166,6 +166,17 @@ class Rules(unittest.TestCase):
                 path = {**os.environ, "PATH": f"{name}:{os.environ['PATH']}", "OFF": off, "IDLE": idle}
                 self.assertEqual(subprocess.run(BASE.AWAKE, env=path).returncode, code, (off, idle))
 
+    def test_the_step_for_no_updates_reads_the_settings_back(self):
+        with tempfile.TemporaryDirectory() as name:
+            tool = Path(name) / "defaults"
+            tool.write_text('#!/bin/sh\necho "$1 $3" >> "$SEEN"\n[ "$1" = write ] || echo "$BACK"\n')
+            tool.chmod(0o700)
+            seen = Path(name) / "seen"
+            for back, code in [("0", 0), ("1", 1)]:
+                path = {**os.environ, "PATH": f"{name}:{os.environ['PATH']}", "SEEN": str(seen), "BACK": back}
+                self.assertEqual(subprocess.run(BASE.UPDATES_OFF, env=path).returncode, code)
+            self.assertIn("write AutomaticDownload", seen.read_text())
+
     def test_the_disk_lies_in_no_cache_and_in_no_tracked_folder(self):
         self.assertIsNotNone(BASE.folder_refusal(Path("/var/build/cache/x")))
         with tempfile.TemporaryDirectory() as name:
