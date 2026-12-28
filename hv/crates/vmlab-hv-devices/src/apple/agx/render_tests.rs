@@ -8650,6 +8650,87 @@ fn a_pick_of_64_textures_runs_the_probe_and_the_table_on_the_device() {
     }
 }
 
+/// G2680 (card #3652): the probe runs in one quad of eight. The texture 9 is
+/// picked by one block of 8 by 2 pixels, whose four quads are all left out: the
+/// real pass misses it and runs again before anything is written, so its picture
+/// is that of a probe of every quad.
+#[test]
+fn a_texture_that_a_probe_of_a_few_quads_left_out_is_drawn() {
+    let scene = pick_scene("pick", 0);
+    // The block of a pixel is `(y & !1) + x / 8`: only the pixels from (8, 0) to
+    // (15, 1) have the block 1.
+    let mask = GuestAddress(more_phys(PICK_UNIFORMS + 4 * 14));
+    scene.memory.write_obj(!1u32, mask).unwrap();
+    let element = |b: u32| if b == 1 { 9u32 } else { 3 };
+    let words: Vec<u8> = (0..PICK_WORDS_COUNT)
+        .flat_map(|b| element(b).to_le_bytes())
+        .collect();
+    let at = GuestAddress(more_phys(PICK_SET + PICK_BUFFER));
+    scene.memory.write_slice(&words, at).unwrap();
+    let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+    if open(&mut renderer).is_none() {
+        return;
+    }
+    let notes = run_job(&scene, &mut renderer);
+    assert!(notes.is_empty(), "{notes:?}");
+    assert_eq!(renderer.probes, (1, 0), "of a few quads, of every quad");
+    let (count, wrong) = pick_wrong(&scene, |x, y| pick_texel(element((y & !1) + x / 8)));
+    assert_eq!(count, 0, "{count} pixels wrong: {wrong:#?}");
+}
+
+/// G2711 (card #3652): the host compiles a long fragment shader one time, for
+/// each pipeline that has it. The same draws come a second time as strips of one
+/// triangle, which are pipelines of their own, and both pictures are right.
+#[test]
+fn pipelines_share_their_long_fragment_shader() {
+    use super::vdm_tests::pack;
+    let scene = pick_scene("pick", 0);
+    let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+    if open(&mut renderer).is_none() {
+        return;
+    }
+    renderer.parts_from(1);
+    let ram = GuestAddress(fuzzing::RAM);
+    let mut before = vec![0u8; fuzzing::RAM_BYTES];
+    scene.memory.read_slice(&mut before, ram).unwrap();
+    let mut made = Vec::new();
+    for primitive in [6, 9] {
+        scene.memory.write_slice(&before, ram).unwrap();
+        let draw = |primitive| {
+            let on = |name| (name, 1);
+            let counts = [
+                "Index count present",
+                "Instance count present",
+                "Start present",
+            ];
+            let fields = [("Primitive", primitive)].into_iter().chain(counts.map(on));
+            pack("Index List", &fields.collect::<Vec<_>>())
+        };
+        let mut stream = read(&scene, STREAM, 0x100);
+        for word in stream
+            .as_chunks_mut::<4>()
+            .0
+            .iter_mut()
+            .filter(|w| **w == *draw(6))
+        {
+            word.copy_from_slice(&draw(primitive));
+        }
+        let at = GuestAddress(more_phys(STREAM));
+        scene.memory.write_slice(&stream, at).unwrap();
+        let notes = run_job(&scene, &mut renderer);
+        assert!(notes.is_empty(), "{primitive}: {notes:?}");
+        let (count, wrong) = pick_wrong(&scene, |x, y| pick_texel(pick_element(x, y, 0)));
+        assert_eq!(count, 0, "{primitive}: {count} pixels wrong: {wrong:#?}");
+        made.push(renderer.shared_parts());
+    }
+    let [(pipelines, parts), second] = made[..] else {
+        panic!("{made:?}")
+    };
+    // The probe and the draw have a shader each.
+    assert!(parts >= 2 && pipelines == parts, "{made:?}");
+    assert_eq!(second, (2 * pipelines, parts));
+}
+
 /// G2676 (card #3645): a card with a memory of its own has the set of a probe
 /// there and copies it for the CPU, any other device has it in the host's. The
 /// keys are the same, so the picture is.
@@ -9251,12 +9332,12 @@ fn the_places_of_the_tile_that_are_not_stored_are_those_of_the_whole_pass() {
     };
     let half = |offset, reads| access(offset, TileKind::Half, 8, reads);
     let small = |offset, reads| access(offset, TileKind::Unorm8, 4, reads);
-    assert_eq!(map(&[half(8, false)]), [(0, 1), (8, 0)]);
-    assert_eq!(map(&[small(4, false)]), [(0, 1), (4, 2)]);
-    assert_eq!(map(&[small(8, false)]), [(0, 1), (8, 3)]);
+    assert_eq!(map(&[half(8, false)]), [(0, 1), (8, 2)]);
+    assert_eq!(map(&[small(4, false)]), [(0, 1), (4, 3)]);
+    assert_eq!(map(&[small(8, false)]), [(0, 1), (8, 4)]);
     assert_eq!(
         map(&[small(4, true), half(8, true)]),
-        [(0, 1), (4, 2), (8, 0)]
+        [(0, 1), (4, 3), (8, 2)]
     );
 
     let mut contents = Contents::default();
@@ -10021,6 +10102,109 @@ fn a_draw_samples_what_an_earlier_draw_of_its_pass_stored() {
             assert_eq!(pixel_at(&scene, x, y), [0xee; 4], "{mode:?}, ({x}, {y})");
         }
     }
+}
+
+/// G2680 (card #3652): only left-out quads of the probe reach an image write
+/// through a computed descriptor, so the draw stores as soon as the real pass
+/// names its key. The job starts again with a probe of every quad, and the pages
+/// that it stored count as changed: the next job, which only copies the image,
+/// samples what was stored and not the texture that the first one kept.
+#[test]
+fn an_image_write_that_a_probe_of_a_few_quads_left_out_is_stored() {
+    use super::miptree::Tiling;
+    const RED: [f32; 4] = [1.0, 0.0, 0.0, 1.0];
+    const SET: u64 = MS_TEXELS;
+    let point = |x: f32, y: f32| [2.0 * x / WIDTH as f32 - 1.0, 2.0 * y / HEIGHT as f32 - 1.0];
+    let all = vec![
+        [-1.0, -1.0],
+        [1.0, -1.0],
+        [-1.0, 1.0],
+        [1.0, -1.0],
+        [1.0, 1.0],
+        [-1.0, 1.0],
+    ];
+    // Pixels of the quads 1 to 6 of the first row, which the probe leaves out.
+    let small = vec![point(2.0, 0.0), point(14.0, 0.0), point(8.0, 2.0)];
+    // `ldimm r1, 360`, the offset of the PBE descriptor, becomes `mov r1, u12`.
+    let mut code = spill_fs_code();
+    let ldimm = [0x62, 0x05, 0x68, 0x01, 0x00, 0x00];
+    let at = code.windows(6).position(|w| w == ldimm).unwrap();
+    code[at..at + 6].copy_from_slice(&[0x7e, 0x05, 0x98, 0x09, 0x80, 0x00]);
+    let scene = spill_scene_of(&[(all, RED, None), (small, RED, None)], &code, &spill_pbe());
+    let write = |va: u64, bytes: &[u8]| {
+        scene
+            .memory
+            .write_slice(bytes, GuestAddress(more_phys(va)))
+            .unwrap();
+    };
+    write(
+        FS_UNIFORMS + 0x80 + 48,
+        &(SPILL_PBE_AT as u32).to_le_bytes(),
+    );
+    // The first draw copies the image to the target.
+    let mut t = ms_texture(1);
+    t.address = SPILLED;
+    t.shape.tiling = Tiling::Linear;
+    t.shape.width = WIDTH;
+    t.shape.height = HEIGHT;
+    t.shape.linear_stride = SPILLED_STRIDE;
+    write(SET, &super::texture::encode_texture(&t));
+    let mut u = [0u8; 64];
+    u[32..40].copy_from_slice(&SET.to_le_bytes());
+    write(PICK_UNIFORMS, &u);
+    let mut main = vec![0xf2, 0x09, 0x10, 0x04, 0xf2, 0x0d, 0x11, 0x04];
+    main.extend(FETCH_2D);
+    write(PICK_CODE, &vk_program_with("fetch", Some(&main)));
+    let copy = program_words(
+        &[target::encode_uniform_word(0, 32, PICK_UNIFORMS)],
+        PICK_CODE,
+        0x100,
+        Some(0),
+    );
+    write(SPILL_WORDS, &copy);
+    let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+    let watch = super::kept_tests::Watch::on(&scene.memory);
+    assert!(renderer.watch_slot().set(watch).is_ok());
+    if open(&mut renderer).is_none() {
+        return;
+    }
+    let mut ram = vec![0u8; fuzzing::RAM_BYTES];
+    let start = GuestAddress(fuzzing::RAM);
+    scene.memory.read_slice(&mut ram, start).unwrap();
+
+    let notes = run_job(&scene, &mut renderer);
+    assert!(notes.is_empty(), "{notes:?}");
+    assert_eq!(renderer.probes, (1, 1), "of a few quads, of every quad");
+    for (x, y) in [(8, 0), (5, 0), (8, 1)] {
+        let got = spilled_at(&scene, x, y);
+        assert!(near(got, RED), "the image at ({x}, {y}): {got:?}");
+        let got = pixel_at(&scene, x, y);
+        assert_eq!(got, [0xee; 4], "the target before the store, ({x}, {y})");
+    }
+    for (x, y) in [(0, 0), (15, 0), (8, 2), (50, 40)] {
+        assert_eq!(spilled_at(&scene, x, y), [0xee; 4], "({x}, {y})");
+    }
+
+    // The same job with two copies, from the same memory. The pages of the image
+    // are not written here, as the watch would see that.
+    let image = (more_phys(SPILLED) - fuzzing::RAM) as usize;
+    let end = image + 2 * uat::PAGE as usize;
+    scene.memory.write_slice(&ram[..image], start).unwrap();
+    scene
+        .memory
+        .write_slice(&ram[end..], GuestAddress(fuzzing::RAM + end as u64))
+        .unwrap();
+    write(SPILL_WORDS + 0x40, &copy);
+    let notes = run_job(&scene, &mut renderer);
+    assert!(notes.is_empty(), "{notes:?}");
+    for (x, y) in [(8, 0), (5, 0), (8, 1)] {
+        let got = pixel_at(&scene, x, y);
+        assert!(
+            near(got, RED),
+            "the target of the next job, ({x}, {y}): {got:?}"
+        );
+    }
+    assert_eq!(pixel_at(&scene, 50, 40), [0xee; 4]);
 }
 
 /// GZ33i (C9 of GZ33d, dEQP's `query_pool.concurrent_queries`): an

@@ -1941,6 +1941,10 @@ impl VmInstance {
             let render = self.render_plan(&t)?;
             let keep = self.hold_gpu_awake(&render).await;
             *self.keepawake.lock_recover() = keep;
+            if let Some(dir) = &render.shader_cache {
+                std::fs::create_dir_all(dir)
+                    .with_context(|| format!("making the shader cache {}", dir.display()))?;
+            }
             if let Some(dir) = &render.vk_layer {
                 qemu::vk_layer::install(dir).with_context(|| {
                     format!("{}: installing the Vulkan PCI-filter layer", self.cfg.name)
