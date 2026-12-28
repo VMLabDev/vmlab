@@ -1484,13 +1484,13 @@ impl<M: Memory> Cpu<M> {
             return Ok(Next::Block(block));
         }
         let key = member.key(phys, context);
-        self.out_of_loop(|cpu| cpu.compile_shared(phys, key))
+        self.translate_away(|cpu| cpu.compile_shared(phys, key))
     }
 
     /// `take_shared` for a block that is not in the table: compile it, or wait
-    /// for the CPU that does. The CPU is out of its run loop: this reads the
-    /// memory at physical addresses alone, and whether the block is of the code
-    /// that is there says its watch word.
+    /// for the CPU that does. The CPU can be out of its run loop: this reads the
+    /// code at a physical address, and whether the block is of the code that is
+    /// there says its watch word.
     fn compile_shared(&mut self, phys: u64, key: Key) -> Result<Next, Refused> {
         let Some(member) = &self.shared else {
             return Err(Refused::Stop(host("the CPU shares no blocks")));
@@ -1505,7 +1505,7 @@ impl<M: Memory> Cpu<M> {
             Claimed::Mine(claim) => claim,
             Claimed::Ready => return Ok(Next::Again),
             Claimed::Wait(other) => {
-                self.await_claim(store, &other);
+                self.out_of_loop(|cpu| cpu.await_claim(store, &other));
                 return Ok(Next::Again);
             }
         };
@@ -1558,7 +1558,7 @@ impl<M: Memory> Cpu<M> {
         let opened = self.hand_over_parts();
         let Some(part) = part else {
             drop(claim);
-            self.await_part();
+            self.out_of_loop(Self::await_part);
             return Ok(Next::Again);
         };
         block.part = part as u32;
@@ -1589,8 +1589,8 @@ impl<M: Memory> Cpu<M> {
     }
 
     /// Wait until the CPU that holds the claim `other` gave it back or put
-    /// its block into the store (W2). This is a quiet point, and the CPU is out
-    /// of its run loop (`take_shared`).
+    /// its block into the store (W2). This is a quiet point, and the caller has
+    /// the CPU out of its run loop.
     fn await_claim(&mut self, store: &SharedCode, other: &Awaited) {
         let _stands = track::enter(track::What::Claim, 0);
         let started = std::time::Instant::now();

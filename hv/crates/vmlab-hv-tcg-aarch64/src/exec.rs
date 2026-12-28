@@ -307,6 +307,9 @@ pub struct Hooks {
 enum Refused {
     Stop(Stop),
     Exception(Exception),
+    /// The PC has another physical address now, or its translation is of
+    /// before a mail: the CPU looks again.
+    Moved,
 }
 
 /// One access that the CPU made, for a harness that compares them.
@@ -438,8 +441,7 @@ struct Side {
     /// `Cpu::shootdown`, which a store and a translation post to.
     shootdown: Option<(std::sync::Arc<crate::shootdown::Shootdown>, usize)>,
     /// The mails that can end what the CPU looked up before it took them: a
-    /// translation, or a block and what its jump cache leads to. A CPU that
-    /// takes one between the lookup of a block and its run looks again.
+    /// translation, or a block and what its jump cache leads to.
     moved: u64,
     /// `Memory::ended_code` when this CPU last told the others.
     ended_code: u64,
@@ -2087,7 +2089,9 @@ impl Translator {
         let differs = match lifted {
             Ok(_) => block.differs(&self.lifted, &self.numbers),
             Err(Refused::Stop(stop)) => return Err(stop),
-            Err(Refused::Exception(_)) => Some("the lift took an exception".into()),
+            Err(Refused::Exception(_) | Refused::Moved) => {
+                Some("the lift took an exception".into())
+            }
         };
         match differs {
             None => {
@@ -6695,6 +6699,8 @@ pub struct Cpu<M> {
     /// The seat that the mailbox of `shootdown` was given last: `run` gives
     /// it again only when it changed, and takes no lock otherwise (#1217).
     seated: Option<std::sync::Arc<jit::seat::Seat>>,
+    /// The next translation runs inside the run loop (`translate_away`).
+    translate_in_loop: bool,
     /// The speed of the CPU in its run loop, in instructions per 1,024 ticks
     /// of the counter, for the budget of a run of compiled code before the
     /// deadline of its timer (`chain_budget`). 0: not measured yet.
@@ -6856,6 +6862,7 @@ impl<M: Memory> Cpu<M> {
             shootdown: None,
             seat: Default::default(),
             seated: None,
+            translate_in_loop: false,
             rate: 0,
             #[cfg(test)]
             instructions_per_tick: None,
@@ -8261,6 +8268,32 @@ impl<M: Memory> Cpu<M> {
         done
     }
 
+    /// Run `work`, which translates the block that runs next, out of the run
+    /// loop. `Moved`: mail came that can end what `work` read, or the way to
+    /// it. The next try then runs inside the loop, where a CPU that posts
+    /// waits until the block ran: else a CPU that stores into the page all the
+    /// time would keep this one from ever running it.
+    fn translate_away<T>(
+        &mut self,
+        work: impl FnOnce(&mut Self) -> Result<T, Refused>,
+    ) -> Result<T, Refused> {
+        if std::mem::take(&mut self.translate_in_loop) {
+            return work(self);
+        }
+        let was = self.side.leave_loop();
+        let done = work(self);
+        let before = self.side.moved;
+        self.side.back_in_loop(was);
+        if self.side.moved != before {
+            self.translate_in_loop = true;
+            if self.side.code_written {
+                self.settle();
+            }
+            return Err(Refused::Moved);
+        }
+        done
+    }
+
     /// Translate the block at the PC of the state, whose code is at the
     /// physical address `phys`: one instruction with `single`, else at most
     /// `BLOCK_INSTRUCTIONS`.
@@ -8285,8 +8318,17 @@ impl<M: Memory> Cpu<M> {
             _ => self.side.holds_code(phys),
         };
         if self.side.shootdown.is_some() && !told {
+            let before = self.side.moved;
             self.side
                 .broadcast(Some(Invalidation::CodePage(phys & !0xfff)));
+            // The mail of that wait, as the head of the loop takes it: what is
+            // read from here on is of after it.
+            if self.side.code_written {
+                self.settle();
+            }
+            if self.side.moved != before && !matches!(self.code_address(), Ok(now) if now == phys) {
+                return Err(Refused::Moved);
+            }
         }
         let stamp = self.memory.code_stamp(phys, self.stamp_len(phys));
         // What the lifter reads beside the words of the code. The model of
@@ -8597,6 +8639,7 @@ impl<M: Memory> Cpu<M> {
         let phys = match self.code_address() {
             Ok(phys) => phys,
             Err(Refused::Stop(stop)) => return Err(stop),
+            Err(Refused::Moved) => return Ok((0, None)),
             Err(Refused::Exception(exception)) => {
                 self.raise(exception, pc);
                 return Ok((0, Some(Halt::Taken)));
@@ -8647,7 +8690,7 @@ impl<M: Memory> Cpu<M> {
         &mut self,
         single: bool,
         budget: u64,
-        pending: Option<Pending>,
+        mut pending: Option<Pending>,
     ) -> Result<(u32, Option<Halt>), Stop> {
         if (self.irq || self.fiq || exception::virtual_pending(&self.state)) && self.asynchronous()
         {
@@ -8658,6 +8701,7 @@ impl<M: Memory> Cpu<M> {
         let phys = match self.code_address() {
             Ok(phys) => phys,
             Err(Refused::Stop(stop)) => return Err(stop),
+            Err(Refused::Moved) => return Ok((0, None)),
             Err(Refused::Exception(exception)) => {
                 self.raise(exception, pc);
                 return Ok((0, Some(Halt::Taken)));
@@ -8687,20 +8731,13 @@ impl<M: Memory> Cpu<M> {
         }
         if !ready {
             let started = std::time::Instant::now();
-            let before = self.side.moved;
-            let translated = self.out_of_loop(|cpu| cpu.translate(phys, single));
+            let mails = self.side.moved;
+            let translated = self.translate_away(|cpu| cpu.translate(phys, single));
             self.translation_ns += started.elapsed().as_nanos() as u64;
-            let moved = self.side.moved != before;
+            // A link of before is not made after a mail (`translate_away`).
+            pending = pending.filter(|_| self.side.moved == mails);
             let compiled = match translated {
-                // Another CPU invalidated translations or wrote into code
-                // meanwhile: `phys` and the jump cache are of before, and
-                // nothing runs through them (macos-m1 card #3672).
-                _ if moved => {
-                    if self.side.code_written {
-                        self.settle();
-                    }
-                    return self.run_block_unchecked(single, budget, None);
-                }
+                Err(Refused::Moved) => return self.run_block_unchecked(single, budget, None),
                 Ok(mut compiled) => {
                     let key = (phys, context_key(context) | u64::from(single) << 32);
                     compiled.origin = if stale {
@@ -8774,11 +8811,9 @@ impl<M: Memory> Cpu<M> {
         pending: Option<Pending>,
     ) -> Result<(u32, Option<Halt>), Stop> {
         let pc = self.state.pc();
-        let before = self.side.moved;
+        let mails = self.side.moved;
         let next = match self.take_shared(phys) {
-            // As in `run_block_unchecked`: the loop settles and looks again.
-            // The block stays in the store, for whoever finds it there.
-            _ if self.side.moved != before => return Ok((0, None)),
+            Err(Refused::Moved) => return Ok((0, None)),
             Ok(Next::Again) => return Ok((0, None)),
             Ok(next) => next,
             Err(Refused::Stop(stop)) => return Err(stop),
@@ -8787,6 +8822,8 @@ impl<M: Memory> Cpu<M> {
                 return Ok((0, Some(Halt::Taken)));
             }
         };
+        // As in `run_block_unchecked`.
+        let pending = pending.filter(|_| self.side.moved == mails);
         // The first instruction can be fetched: now the illegal state.
         if self.state.il {
             self.raise(Exception::IllegalState, pc);
