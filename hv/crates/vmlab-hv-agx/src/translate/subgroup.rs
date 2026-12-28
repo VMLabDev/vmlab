@@ -45,9 +45,13 @@
 //!   an inactive thread zero (`r0h`) for that reason. The emulation does the
 //!   same with each thread's own registers, which an inactive thread keeps.
 //!   The quad form chooses the lane inside the thread's own quad, and its
-//!   `xor` reads the thread's own lane XOR the index (`quad_swap_*`). The
-//!   other operations and `rotate` are lowered by Mesa to the plain form
-//!   (`lower_relative_shuffle`) and are refused by name.
+//!   `xor` reads the thread's own lane XOR the index (`quad_swap_*`). Its
+//!   `down` reads the lane that is the index above the thread's own, and `up`
+//!   the lane below (G2561, card #3640); where the quad has no such lane, the
+//!   thread keeps its own operand. Measured on an M1 with a Metal kernel of
+//!   our own (`quad_shuffle_down` and `quad_shuffle_up` by 1, 2 and 3). The
+//!   other operations of the SIMD group and `rotate` are lowered by Mesa to
+//!   the plain form (`lower_relative_shuffle`) and are refused by name.
 //! - **`quad` and `simd`** fold their operation over the active threads of
 //!   the quad or subgroup, in lane order; with `prefix` over the active
 //!   threads below the thread's lane, from the operation's identity (the
@@ -467,8 +471,8 @@ impl Tx<'_> {
         }
     }
 
-    /// The forms of `shuffle` that Mesa's compiler writes: no `rotate`, and
-    /// the plain form, or `xor` in the quad.
+    /// The forms of `shuffle` that are emulated: no `rotate`, and the plain
+    /// form, or any operation in the quad.
     fn shuffle_form(ins: &Instr) -> Result<(), String> {
         if ins.op != Op::Shuffle {
             return Ok(());
@@ -478,10 +482,9 @@ impl Tx<'_> {
         if ins.modifier("rotate") != Some(0) {
             return Err("a shuffle with rotate, which Mesa's compiler does not write".into());
         }
-        if !(mode.is_empty() || (quad && mode == "xor")) {
+        if !(mode.is_empty() || quad) {
             return Err(format!(
-                "a {} shuffle {mode}, which Mesa lowers to the plain shuffle",
-                if quad { "quad" } else { "SIMD" }
+                "a SIMD shuffle {mode}, which Mesa lowers to the plain shuffle"
             ));
         }
         Ok(())
@@ -721,6 +724,12 @@ impl Tx<'_> {
             // quad_swap_*: the thread's own lane in its quad XOR the index.
             let x = self.m.emit(op::BITWISE_XOR, &u, &[lane, own_b]);
             let x = self.m.emit(op::BITWISE_AND, &u, &[x, three]);
+            self.m.emit(op::I_ADD, &u, &[base, x])
+        } else if mode == "down" || mode == "up" {
+            let step = if mode == "down" { op::I_ADD } else { op::I_SUB };
+            let x = self.m.emit(step, &u, &[lane, own_b]);
+            let outside = self.m.emit(op::U_GREATER_THAN, &Type::Bool, &[x, three]);
+            let x = self.m.emit(op::SELECT, &u, &[outside, lane, x]);
             self.m.emit(op::I_ADD, &u, &[base, x])
         } else {
             // The quad whose lane is read: the thread's own (quad), or the

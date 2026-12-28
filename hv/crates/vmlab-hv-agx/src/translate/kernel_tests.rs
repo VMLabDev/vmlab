@@ -296,6 +296,37 @@ fn the_registers_of_the_subgroup_count_the_threads_of_the_grid() {
     assert!(e.why.contains("core_index"), "{e}");
 }
 
+/// G2561 (card #3640): the shuffles of a quad by a distance, which the mip
+/// kernel of 13.5 has. The values are those of a Metal kernel of our own on an
+/// M1: a thread with no lane at the distance keeps its own.
+#[test]
+fn a_quad_shuffle_by_a_distance_reads_the_lane_there_or_keeps_its_own() {
+    for (op, name, sign) in [(0xc0u8, "down", 1i64), (0x80, "up", -1)] {
+        for by in 1..4u8 {
+            // `shuffle r1, r1, by, quad, op`: the operation in bits 38 and 39.
+            let shuffle = [0xef, 0x05, 0x42, 0x02 | by << 4, op, 0x00];
+            let text = crate::isa::decode_one(&shuffle, 0).unwrap().disasm(0);
+            let want = format!("shuffle  $r1, r1, {by}, quad, {name}");
+            assert!(text.contains(&want), "{text}, not {want}");
+            let mut code = kernel(80, STORE, BASE_LO);
+            // After the two reads of special registers.
+            code.splice(8..8, shuffle);
+            let mut m = Memory::new(true);
+            run(&code, [8, 1, 1], [1, 1, 1], [8, 1, 1], &mut m);
+            for i in 0..8i64 {
+                let lane = i % 4 + sign * i64::from(by);
+                let from = if (0..4).contains(&lane) {
+                    i / 4 * 4 + lane
+                } else {
+                    i
+                };
+                let got = m.page[&(DEVICE_PAGE + 4 * i as u64)];
+                assert_eq!(i64::from(got), from, "{name} by {by}, thread {i}");
+            }
+        }
+    }
+}
+
 /// The store with its format field "7:9 48" set: i8 is 0, i16 is 1 and
 /// i32 is 2 (bit 8).
 fn store_of(size: u64) -> [u8; 8] {
