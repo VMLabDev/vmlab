@@ -550,6 +550,17 @@ pub struct QueueState {
     pub streams: Vec<Stream>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub passed: Vec<Passed>,
+    /// The streams of the fragment jobs that wait for a pipeline.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub put_back: Vec<PutBack>,
+    /// The queues whose first job waits for a pipeline of the host, with what
+    /// says that it is there. After a restore the job looks again.
+    #[serde(skip)]
+    pub builds: Vec<(u64, Built)>,
+    /// A job that would wait for a pipeline fails as late: the driver asked
+    /// for a halt and waits no longer (G2675).
+    #[serde(skip)]
+    pub no_waits: bool,
 }
 
 impl QueueState {
@@ -569,6 +580,23 @@ impl QueueState {
         let at = passed.filter_map(named).next();
         let at = at.or_else(|| self.streams.iter().position(of_context))?;
         Some(self.streams.remove(at))
+    }
+
+    /// The stream of the fragment job of `command` on `queue`: the one that it
+    /// took when it started the first time, else as [`Self::stream_of`].
+    fn stream_for(&mut self, queue: u64, command: u64, vm_slot: u32) -> Option<Stream> {
+        if let Some(at) = self.put_back.iter().position(|p| p.queue == queue) {
+            let back = self.put_back.remove(at);
+            if back.command == command {
+                return Some(back.stream);
+            }
+        }
+        self.stream_of(queue, vm_slot)
+    }
+
+    /// Whether a job waits for a pipeline of the host.
+    pub fn builds(&self) -> bool {
+        !self.builds.is_empty()
     }
 
     /// Nothing waits: no queue, no slot, no halt, no event.
@@ -758,7 +786,36 @@ pub enum RenderError {
     /// job ([`Stop`], card #3220). As for [`RenderError::Late`], what ran
     /// before may have stored.
     Stopped(String),
+    /// The host builds a pipeline that the job needs, for seconds, beside the
+    /// jobs (G2670, card #3645). Nothing of the job has reached guest memory:
+    /// it starts again when the pipeline is there. Only
+    /// [`Renderer::run_beside`] gives it.
+    Builds(Built),
 }
+
+/// Whether a pipeline that a job waits for is built, or refused by the host
+/// ([`RenderError::Builds`]).
+#[derive(Clone, Debug, Default)]
+pub struct Built(Arc<AtomicBool>);
+
+impl Built {
+    pub fn is_over(&self) -> bool {
+        self.0.load(Ordering::SeqCst)
+    }
+
+    pub fn over(&self) {
+        self.0.store(true, Ordering::SeqCst);
+    }
+}
+
+/// One is equal to itself alone.
+impl PartialEq for Built {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl Eq for Built {}
 
 impl std::fmt::Display for RenderError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -771,6 +828,7 @@ impl std::fmt::Display for RenderError {
             RenderError::Refused(why) => f.write_str(why),
             RenderError::Lost(why) => write!(f, "the host lost the device: {why}"),
             RenderError::Late(why) | RenderError::Stopped(why) => f.write_str(why),
+            RenderError::Builds(_) => f.write_str("the host builds a pipeline for the job"),
         }
     }
 }
@@ -785,6 +843,11 @@ pub type Stop = Arc<AtomicBool>;
 /// (`thread.rs`).
 pub trait Renderer: Send {
     fn run(&mut self, job: &Job, users: &mut UserVm) -> Result<(), RenderError>;
+    /// [`Self::run`] for a caller that starts the job again after
+    /// [`RenderError::Builds`].
+    fn run_beside(&mut self, job: &Job, users: &mut UserVm) -> Result<(), RenderError> {
+        self.run(job, users)
+    }
     /// The guest's driver initialized the firmware, so jobs will come: start
     /// what takes long now, and not in the call of the first job (card
     /// #2980). It returns at once.
@@ -812,6 +875,15 @@ pub struct Stream {
     /// stays until a fragment job takes it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context: Option<u64>,
+}
+
+/// The stream of a fragment job that waits for a pipeline of the host: the
+/// job takes it again when it starts again (G2670, card #3645).
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct PutBack {
+    pub queue: u64,
+    pub command: u64,
+    pub stream: Stream,
 }
 
 /// A barrier that a queue went past, for the queue's next job: the stamp that
@@ -920,6 +992,8 @@ struct Effects {
 struct Running {
     /// What a vertex job leaves, or a fragment job took.
     stream: Option<Stream>,
+    /// What a fragment job took and its start operation gave to the renderer.
+    given: Option<Stream>,
     pipe_type: u32,
     command: u64,
     retire: Retire,
@@ -1137,6 +1211,7 @@ impl Engine<'_> {
     /// while the firmware is halted, the machine is paused or a job is in
     /// the air.
     pub fn run(&mut self, state: &mut QueueState) {
+        state.builds.retain(|(_, built)| !built.is_over());
         let mut next = self.next.take();
         while self.starts(state) {
             // After a job that landed the walk goes on at its queue, and a
@@ -1149,7 +1224,10 @@ impl Engine<'_> {
                     continue;
                 }
                 next = None;
-                if !self.starts(state) || state.errored.iter().any(|e| e.queue == queue.info) {
+                if !self.starts(state)
+                    || state.errored.iter().any(|e| e.queue == queue.info)
+                    || state.builds.iter().any(|(info, _)| *info == queue.info)
+                {
                     keep.push(queue);
                     continue;
                 }
@@ -1301,8 +1379,18 @@ impl Engine<'_> {
         let Some(mut flight) = self.flight.take() else {
             return;
         };
+        let result = match landed.result {
+            Err(RenderError::Builds(built)) if !state.no_waits => {
+                self.put_back(state, flight, built);
+                return;
+            }
+            Err(waits @ RenderError::Builds(_)) => Err(RenderError::Late(format!(
+                "{waits}, for longer than the driver waits (G2675)"
+            ))),
+            result => result,
+        };
         let result = self
-            .started(&flight.run, landed.result)
+            .started(&flight.run, result)
             .and_then(|()| self.microsequence(&mut flight.run));
         let step = match result {
             // A second start operation of the same command.
@@ -1329,6 +1417,25 @@ impl Engine<'_> {
             state.queues.retain(|q| q.info != info);
         }
         *self.next = (!halted).then_some(info);
+    }
+
+    /// The job in the air waits for a pipeline of the host (G2670): it is at
+    /// the head of its queue as before its start, with none of its stamps
+    /// written, and the jobs of the other queues go on.
+    fn put_back(&mut self, state: &mut QueueState, flight: Flight, built: Built) {
+        let memory = self.vm.memory().clone();
+        let handoff = Handoff::new(&memory, self.handoff);
+        handoff.set_current_slot(0);
+        handoff.unlock();
+        let queue = flight.queue.info;
+        if let Some(stream) = flight.run.given {
+            state.put_back.push(PutBack {
+                queue,
+                command: flight.run.command,
+                stream,
+            });
+        }
+        state.builds.push((queue, built));
     }
 
     /// The jobs of each pipe that completed.
@@ -1565,12 +1672,13 @@ impl Engine<'_> {
         if pipe_type == pipe::FRAGMENT {
             // G2561: a RunBlitter has no draws. The stream is for the render.
             if !blit {
-                stream = state.stream_of(queue.info, vm_slot);
+                stream = state.stream_for(queue.info, command, vm_slot);
             }
             state.passed.retain(|p| p.queue != queue.info);
         }
         let mut run = Box::new(Running {
             stream,
+            given: None,
             pipe_type,
             command,
             retire,
@@ -1885,7 +1993,11 @@ impl Engine<'_> {
         });
         let (stream, layers) = match (want, run.stream.take()) {
             // GD3: the fragment job walks the stream of its vertex job.
-            (pipe::FRAGMENT, Some(left)) => (left.address, left.layers),
+            (pipe::FRAGMENT, Some(left)) => {
+                let what = (left.address, left.layers);
+                run.given = Some(left);
+                what
+            }
             _ => (stream, layers),
         };
         if want == pipe::VERTEX && stream != 0 {
@@ -1977,6 +2089,10 @@ impl Engine<'_> {
             }
             // The answer that the driver recovers from (card #3220).
             Err(RenderError::Stopped(why)) => Err(Failure::Refused(why)),
+            // Only a job of the render thread can wait ([`Self::land`]).
+            Err(waits @ RenderError::Builds(_)) => {
+                Err(Failure::Refused(format!("the renderer: {waits}")))
+            }
         }
     }
 
@@ -2480,6 +2596,11 @@ impl Engine<'_> {
         // By the owner that each entry keeps: its queue may be freed by now.
         state.streams.retain(|s| s.context != Some(context));
         state.passed.retain(|p| p.context != Some(context));
+        state.put_back.retain(|p| p.stream.context != Some(context));
+        let queues = &state.queues;
+        state
+            .builds
+            .retain(|(info, _)| queues.iter().any(|q| q.info == *info));
     }
 
     /// The fired slots in one `Flag`, then the events that wait, as the

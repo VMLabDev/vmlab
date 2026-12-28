@@ -717,6 +717,15 @@ fn write_under_tests_mask(
     };
     let t = translate(&program, Stage::Fragment, &b).unwrap();
     assert!(t.interface.stores, "a draw's write");
+    // G2674: where the translation did not read them, none makes the same.
+    let b = Bindings {
+        zs_tests: None,
+        ..b
+    };
+    let without = translate(&program, Stage::Fragment, &b).unwrap();
+    let same = without.spirv == t.spirv && without.interface == t.interface;
+    assert!(same || t.interface.reads_zs_tests);
+    assert_eq!(without.interface.reads_zs_tests, t.interface.reads_zs_tests);
 
     // The address table maps the page of OUT at DEVICE_PAGE.
     let top = TABLE + 8 * ((OUT >> 25) & (TABLE_TOP - 1));

@@ -125,6 +125,18 @@ pub fn call_words(code: &[Instr]) -> u32 {
     called.max().map_or(0, |n| n as u32 + 1)
 }
 
+/// The addresses of those functions, in their order, for the uniform buffer. A
+/// function that no call reaches has the address 0, which none compares with.
+pub fn call_addresses(code: &[Instr]) -> Vec<u32> {
+    let mut out = vec![0; call_words(code) as usize];
+    for ins in code {
+        if let Some(n) = ins.immediate(CALLED) {
+            out[n as usize] = ins.srcs[1].value as u32;
+        }
+    }
+    out
+}
+
 /// The address that the `call` `ins` of code at `base` names.
 fn target(ins: &Instr, base: u32) -> Result<u32, CallError> {
     let offset = i64::from(ins.immediate("offset").unwrap_or(0) as u32 as i32);

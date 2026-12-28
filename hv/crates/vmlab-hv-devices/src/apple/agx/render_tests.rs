@@ -694,8 +694,18 @@ pub(super) fn run_job_to(scene: &Scene, renderer: &mut VulkanRenderer, done: boo
 struct Lent(Arc<Mutex<VulkanRenderer>>);
 
 impl Renderer for Lent {
+    /// A job that waits for a pipeline starts again when it is there (G2670).
     fn run(&mut self, job: &Job, users: &mut UserVm) -> Result<(), RenderError> {
-        self.0.lock().unwrap().run(job, users)
+        let mut renderer = self.0.lock().unwrap();
+        loop {
+            let result = renderer.run_beside(job, users);
+            let Err(RenderError::Builds(built)) = result else {
+                return result;
+            };
+            while !built.is_over() {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+        }
     }
 }
 
@@ -8577,6 +8587,26 @@ fn a_pick_of_64_textures_runs_the_probe_and_the_table_on_the_device() {
             t.probe_ns / 1000,
             t.render_ns / 1000
         );
+    }
+}
+
+/// G2676 (card #3645): a card with a memory of its own has the set of a probe
+/// there and copies it for the CPU, any other device has it in the host's. The
+/// keys are the same, so the picture is.
+#[test]
+fn the_set_of_a_probe_is_in_the_memory_of_a_card_that_has_its_own() {
+    for own in [true, false] {
+        let scene = pick_scene("pick", 0);
+        let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+        if open(&mut renderer).is_none() {
+            return;
+        }
+        renderer.own_memory(own);
+        let notes = run_job(&scene, &mut renderer);
+        assert!(notes.is_empty(), "{own}: {notes:?}");
+        assert_eq!(renderer.copied_sets() > 0, own);
+        let (count, wrong) = pick_wrong(&scene, |x, y| pick_texel(pick_element(x, y, 0)));
+        assert_eq!(count, 0, "{own}: {count} pixels wrong: {wrong:#?}");
     }
 }
 

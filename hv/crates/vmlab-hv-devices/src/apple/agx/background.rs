@@ -569,7 +569,8 @@ fn program_code_max(
     };
     let (functions, function_bytes) =
         functions(users, slot, base, shader, &main, chosen, what).map_err(|why| (why, false))?;
-    let main = calls::place(main, shader, &functions, chosen)
+    let chosen = by_code(shader, chosen, &function_bytes);
+    let main = calls::place(main, shader, &functions, &chosen)
         .map_err(|e| (format!("{what}: {e}"), false))?;
     Ok((
         Program { preamble, main },
@@ -579,6 +580,20 @@ fn program_code_max(
             functions: function_bytes,
         },
     ))
+}
+
+/// The functions `chosen` in the order of their code, which is in `code` by its
+/// place from `shader` (G2678). The guest puts them at other addresses in each
+/// boot, and in the order of those the same functions would give another module,
+/// which the host's driver takes seconds to build.
+fn by_code(shader: u32, chosen: &[u32], code: &[(i64, Vec<u8>)]) -> Vec<u32> {
+    let bytes = |to: u32| {
+        let place = i64::from(to) - i64::from(shader);
+        code.iter().find(|(at, _)| *at == place).map(|(_, b)| b)
+    };
+    let mut chosen = chosen.to_vec();
+    chosen.sort_by(|a, b| bytes(*a).cmp(&bytes(*b)));
+    chosen
 }
 
 /// Card #3483: the functions that `main`, the main part at `shader` from the
@@ -1088,6 +1103,7 @@ pub fn background(
         native_halves: false,
         native_half_fma: false,
         call_words: false,
+        copies_apart: false,
         quads: false,
         bound_textures: Vec::new(),
         zs_tests: None,
@@ -1265,6 +1281,7 @@ pub fn end_of_tile(
         native_halves: false,
         native_half_fma: false,
         call_words: false,
+        copies_apart: false,
         quads: false,
         bound_textures: Vec::new(),
         zs_tests: None,

@@ -1,6 +1,7 @@
 //! G1867 (card #3444): the first jobs of 27.3.1, which `fuzzing_27.rs` lays
 //! out.
 
+use std::sync::atomic::AtomicU64;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::Duration;
 
@@ -736,4 +737,95 @@ fn a_request_to_sleep_that_does_not_map_stops_no_sleep() {
         scene.kwrite64(fuzzing::INIT + request.structure, structure);
         assert!(!asc.agx_function().unwrap().sleeps());
     }
+}
+
+/// A renderer whose first render waits for a pipeline of the host.
+struct Waits(Sender<u32>, Option<queue::Built>);
+
+impl Renderer for Waits {
+    fn run(&mut self, job: &Job, _: &mut UserVm) -> Result<(), RenderError> {
+        self.0.send(job.pipe).unwrap();
+        match self.1.take_if(|_| job.pipe == pipe::FRAGMENT) {
+            Some(built) => Err(RenderError::Builds(built)),
+            None => Ok(()),
+        }
+    }
+}
+
+/// G2670 (card #3645): the driver asks for a halt because a render that waits
+/// for a pipeline of the host takes long. The end of that render answers it, as
+/// it answers that of a render in the air, and no stop in stages comes, after
+/// which the driver would empty every queue.
+#[test]
+fn a_halt_request_of_27_3_1_waits_for_the_render_that_waits_for_a_pipeline() {
+    let (mut asc, scene, _) = gpu_with_render();
+    let (enter, entered) = channel();
+    let built = queue::Built::default();
+    let firmware = asc.agx_function().unwrap();
+    firmware.hardware().renderer = Box::new(Waits(enter, Some(built.clone())));
+    let gpu = Arc::new(parking_lot::Mutex::new(asc));
+    Asc::render_on_a_thread(&gpu).unwrap();
+    kick_both(&mut gpu.lock(), &scene);
+    for pipe in [pipe::VERTEX, pipe::FRAGMENT] {
+        assert_eq!(entered.recv_timeout(LONG), Ok(pipe));
+    }
+    eventually("the render is back in its queue", || {
+        gpu.lock().agx_function().unwrap().state().queues.builds()
+    });
+    send(&mut gpu.lock(), EP_DOORBELL, 0x86 << MSG_SHIFT | 6);
+    gpu.lock().poll_firmware();
+    assert_eq!(halts(&scene), (0, 0, 0), "the render is not over");
+    built.over();
+    gpu.lock().poll_firmware();
+    assert_eq!(entered.recv_timeout(LONG), Ok(pipe::FRAGMENT));
+    eventually("the render ends", || {
+        scene.kread32(stamps(fuzzing::FRAG_SLOT).0) == fuzzing::FRAG_VALUE
+    });
+    eventually("the request has its answer", || halts(&scene) == (7, 0, 0));
+}
+
+/// A renderer whose renders all wait for a pipeline that is never there.
+struct Never(Sender<u32>);
+
+impl Renderer for Never {
+    fn run(&mut self, job: &Job, _: &mut UserVm) -> Result<(), RenderError> {
+        self.0.send(job.pipe).unwrap();
+        match job.pipe {
+            pipe::FRAGMENT => Err(RenderError::Builds(queue::Built::default())),
+            _ => Ok(()),
+        }
+    }
+}
+
+/// G2675 (card #3645): the build of a pipeline takes longer than the driver
+/// waits for the answer to its request. The render fails as late then, and its
+/// end answers. Without a limit the guest panicked.
+#[test]
+fn a_halt_request_of_27_3_1_waits_for_a_pipeline_no_longer_than_its_limit() {
+    let (mut asc, scene, _) = gpu_with_render();
+    let (enter, entered) = channel();
+    let now = Arc::new(AtomicU64::new(0));
+    let firmware = asc.agx_function().unwrap();
+    firmware.hardware().renderer = Box::new(Never(enter));
+    let clock = now.clone();
+    firmware.set_call_clock(Arc::new(move || clock.load(Ordering::SeqCst)));
+    let gpu = Arc::new(parking_lot::Mutex::new(asc));
+    Asc::render_on_a_thread(&gpu).unwrap();
+    kick_both(&mut gpu.lock(), &scene);
+    for pipe in [pipe::VERTEX, pipe::FRAGMENT] {
+        assert_eq!(entered.recv_timeout(LONG), Ok(pipe));
+    }
+    eventually("the render is back in its queue", || {
+        gpu.lock().agx_function().unwrap().state().queues.builds()
+    });
+    now.store(5_000_000_000, Ordering::SeqCst);
+    send(&mut gpu.lock(), EP_DOORBELL, 0x86 << MSG_SHIFT | 6);
+    now.store(9_999_999_999, Ordering::SeqCst);
+    gpu.lock().poll_firmware();
+    assert_eq!(halts(&scene), (0, 0, 0), "within the limit");
+    now.store(10_000_000_000, Ordering::SeqCst);
+    gpu.lock().poll_firmware();
+    assert_eq!(entered.recv_timeout(LONG), Ok(pipe::FRAGMENT));
+    eventually("the request has its answer", || halts(&scene).0 == 7);
+    assert!(!gpu.lock().agx_function().unwrap().state().queues.builds());
 }

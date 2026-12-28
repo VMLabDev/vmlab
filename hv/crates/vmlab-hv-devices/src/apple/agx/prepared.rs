@@ -9,6 +9,7 @@
 //! descriptors' bytes, the uniforms) is not here: each job reads it.
 
 use std::ops::Deref;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use vmlab_hv_agx::isa::Kind;
@@ -89,6 +90,8 @@ pub struct Prepared {
     sampler_slots: OnceLock<Vec<u32>>,
     texture_in_register: OnceLock<bool>,
     sampler_in_register: OnceLock<bool>,
+    copies_apart: AtomicBool,
+    printed: AtomicBool,
 }
 
 impl From<Program> for Prepared {
@@ -129,6 +132,11 @@ impl Prepared {
             })
         });
         taken.clone().unwrap_or_else(|| self.clone())
+    }
+
+    /// Whether nobody asked this before: the log takes a program once.
+    pub fn first_print(&self) -> bool {
+        !self.printed.swap(true, Ordering::Relaxed)
     }
 
     /// Say in the log what [`Prepared::taken_by`] changed.
@@ -193,6 +201,21 @@ impl Prepared {
         *self
             .sampler_in_register
             .get_or_init(|| translate::sampler_in_register(&self.program))
+    }
+
+    /// Whether each copy of a function names its samples by itself
+    /// (`Bindings::copies_apart`).
+    pub fn copies_apart(&self) -> bool {
+        self.copies_apart.load(Ordering::Relaxed)
+    }
+
+    /// From now on they do, because one name had textures of two classes. The
+    /// probe must then run again, as it gives the names. False where that
+    /// changes nothing.
+    pub fn take_copies_apart(&self) -> bool {
+        !self.copies_apart()
+            && translate::has_copies(&self.program)
+            && !self.copies_apart.swap(true, Ordering::Relaxed)
     }
 
     /// The sampler state slots that it names, in order.

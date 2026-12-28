@@ -2287,7 +2287,7 @@ fn one(
                     log_program(
                         &format!("{what} at {va:#x}"),
                         "of a varying mismatch",
-                        &program,
+                        &program.into(),
                     );
                 }
             }
@@ -3452,8 +3452,10 @@ fn build(
     bindings.computed = computed;
     bindings.missed_keys = matches!(computed, Computed::Table { .. });
     if let Some(table) = table {
-        bindings.table_classes =
-            table_classes(table).map_err(|e| format!("{what} at {va:#x}: {e}"))?;
+        bindings.table_classes = table_classes(table).map_err(|e| {
+            cache.again |= program.take_copies_apart();
+            format!("{what} at {va:#x}: {e}")
+        })?;
         // A sample with no class of its own has the table's: with one class the
         // translation is the same for whatever samples the probe saw.
         let class = table_class(&table.textures);
@@ -3479,6 +3481,7 @@ fn build(
     bindings.native_halves = calls.is_some() && cache.native_halves;
     bindings.native_half_fma = bindings.native_halves && cache.native_half_fma;
     bindings.call_words = calls.is_some();
+    bindings.copies_apart = program.copies_apart();
     bindings.quads = cache.quads;
     bindings.mark_writes = true;
     // GZ26b3: the spilled render targets a fragment program writes as
@@ -3626,10 +3629,7 @@ fn build(
     append_residency(users, slot, &mut uniforms, &i.residency, &textures)
         .map_err(|e| format!("{what} at {va:#x}: {e}"))?;
     if let Some((first, count)) = i.call_words {
-        uniforms.resize(first as usize * 4, 0);
-        let called = calls.iter().flatten().take(count as usize);
-        uniforms.extend(called.flat_map(|to| to.to_le_bytes()));
-        uniforms.resize((first + count).next_multiple_of(4) as usize * 4, 0);
+        append_calls(&mut uniforms, &program.main, first, count);
     }
     let varyings = match stage {
         Stage::Vertex => i
@@ -4303,10 +4303,24 @@ pub fn check_sampler_count(what: &str, count: usize, limit: u32) -> Result<(), S
 
 /// A program at the debug level, in chunks of 24 lines that the log keeps
 /// whole: each instruction with its offset and bytes, `how` naming why
-/// (GZ18b: a program that stores; GZ26b3: one refused).
-pub fn log_program(what: &str, how: &str, program: &vmlab_hv_agx::program::Program) {
+/// (GZ18b: a program that stores; GZ26b3: one refused). One time for each
+/// program (G2677): the recorder of vmlab-hv takes every record, so
+/// `log::log_enabled!` is always true there, and a shader of 27.3.1 has
+/// thousands of instructions, which each of its draws would print again.
+pub fn log_program(what: &str, how: &str, program: &Prepared) {
     if !log::log_enabled!(log::Level::Debug) {
         return;
+    }
+    let lines = lines_once(program).unwrap_or_default();
+    for (n, chunk) in lines.chunks(24).enumerate() {
+        log::debug!("apple/agx: {what} {how} ({n}):\n{}", chunk.join("\n"));
+    }
+}
+
+/// The lines of [`log_program`] the first time they are asked for.
+pub(super) fn lines_once(program: &Prepared) -> Option<Vec<String>> {
+    if !program.first_print() {
+        return None;
     }
     let mut lines = Vec::new();
     for (part, code) in [
@@ -4319,9 +4333,7 @@ pub fn log_program(what: &str, how: &str, program: &vmlab_hv_agx::program::Progr
             at += ins.len();
         }
     }
-    for (n, chunk) in lines.chunks(24).enumerate() {
-        log::debug!("apple/agx: {what} {how} ({n}):\n{}", chunk.join("\n"));
-    }
+    Some(lines)
 }
 
 /// The descriptors of a table of computed textures (GZ24): the texture
@@ -4977,6 +4989,21 @@ pub fn append_residency(
         uniforms.extend(words.iter().flat_map(|w| w.to_le_bytes()));
     }
     Ok(())
+}
+
+/// G1613, G2673: the addresses of the functions that the program `main` calls
+/// through a register, `count` words of the uniform buffer from the word `first` on
+/// (`translate::Interface::call_words`).
+pub fn append_calls(
+    uniforms: &mut Vec<u8>,
+    main: &[vmlab_hv_agx::isa::Instr],
+    first: u32,
+    count: u32,
+) {
+    uniforms.resize(first as usize * 4, 0);
+    let called = calls::call_addresses(main);
+    uniforms.extend(called.iter().flat_map(|to| to.to_le_bytes()));
+    uniforms.resize((first + count).next_multiple_of(4) as usize * 4, 0);
 }
 
 /// The binding of the texture of slot `ts`, as the translation declares

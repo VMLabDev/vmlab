@@ -715,6 +715,10 @@ fn translate_kernel(
         nearest: draw::nearest(&samplers, &slots, &kernel.program),
         cubic: draw::cubic(&samplers, &bound, &slots),
         mark_writes: true,
+        // G2673 (card #3645): one pipeline serves the functions at every
+        // address, as for a draw.
+        call_words: calls::by_register(&kernel.program.main),
+        copies_apart: kernel.program.copies_apart(),
         ..Bindings::default()
     };
     // GZ28v: the probe form until the launch's probe has run, then the
@@ -1013,6 +1017,9 @@ fn translate_kernel(
         &sampled.textures,
     )
     .map_err(|e| format!("{what}: {e}"))?;
+    if let Some((first, count)) = i.call_words {
+        draw::append_calls(&mut uniforms, &kernel.program.main, first, count);
+    }
     // The probe leaves out every store, atomic and image write.
     let stores =
         !probe && (writes_by_address || all().any(|ins| matches!(ins.op, Op::Store | Op::Atomic)));
@@ -1433,6 +1440,13 @@ pub fn run(
                         );
                     }
                     let table = draw::read_table(users, job.vm_slot, &keys).map_err(what)?;
+                    // N1 of card #3598: one sample of a function whose calls
+                    // give it textures of two classes. The probe runs again
+                    // with a name for the sample of each call.
+                    if draw::table_classes(&table).is_err() && kernel.program.take_copies_apart() {
+                        let binds = |f| device.binds_storage(f);
+                        return translate(job, users, &kernel, &binds, cache, None);
+                    }
                     translate(
                         job,
                         users,
@@ -1679,19 +1693,17 @@ impl CallSearch {
     }
 
     /// The functions to go on with after a pass that named `named`. A shader of
-    /// draws keeps those that it was made with (G1613, card #3598): the host
-    /// takes seconds to build one with a function less, which draws the same.
+    /// draws that was made with those and more stays as it is (G1613, card
+    /// #3598): the host takes seconds to build one with a function less, which
+    /// draws the same. No other function is added to them (G2678): each draw of
+    /// a long shader calls one of many, and a set that grows with every draw is
+    /// a longer module each time, in the order of the draws of this boot, which
+    /// no cache of the host's driver has. The order of the draws still counts
+    /// where a set that is kept has more than those named now.
     fn with(&self, named: &[u32]) -> Vec<u32> {
-        let mut all = named.to_vec();
-        if self.draws {
-            all.extend(&self.chosen);
-            all.sort_unstable();
-            all.dedup();
-            if all.len() > MAX_KEPT_CALLS {
-                return named.to_vec();
-            }
-        }
-        all
+        let has = |to: &u32| self.chosen.contains(to);
+        let keeps = self.draws && self.chosen.len() <= MAX_KEPT_CALLS && named.iter().all(has);
+        if keeps { &self.chosen } else { named }.to_vec()
     }
 }
 

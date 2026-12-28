@@ -70,7 +70,7 @@ pub(super) fn coordinates() -> Vec<u8> {
     .concat()
 }
 
-fn texture(n: usize) -> Texture {
+pub(super) fn texture(n: usize) -> Texture {
     let side = SIDES[n];
     Texture {
         dimension: Dimension::D2,
