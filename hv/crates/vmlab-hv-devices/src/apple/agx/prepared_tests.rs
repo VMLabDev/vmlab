@@ -95,3 +95,17 @@ fn a_program_is_taken_without_its_flags_once() {
     let plain = Arc::new(Prepared::from(program("0a80004900008800")));
     assert!(Arc::ptr_eq(&plain, &plain.taken_by(Taker::Draw)));
 }
+
+/// The log takes a program one time (G2677): the recorder of vmlab-hv takes
+/// every record, so each draw with the program would print it again.
+#[test]
+fn the_log_takes_a_program_once() {
+    let line = &corpus("cs.jsonl")[0];
+    let program = program_of(line);
+    let count = program.preamble.as_ref().map_or(0, Vec::len) + program.main.len();
+    let kept = Arc::new(Prepared::from(program));
+    assert_eq!(super::draw::lines_once(&kept).map(|l| l.len()), Some(count));
+    assert_eq!(super::draw::lines_once(&kept), None);
+    let taken = kept.taken_by(Taker::Draw);
+    assert_eq!(super::draw::lines_once(&taken), None, "the same program");
+}
