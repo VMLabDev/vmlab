@@ -13,8 +13,7 @@
 //! its seat (H10c), so that a CPU in compiled code leaves it at its next
 //! block head, and then waits until each other CPU that is inside its run
 //! loop has taken its mail. A CPU takes its mail before every block that the
-//! loop starts and while it waits itself, so two CPUs that post at the same
-//! time do not wait on each other. A waiter kicks again while it waits: a
+//! loop starts. A waiter kicks again while it waits: a
 //! kick can be lost (`vmlab_hv_tcg_jit::seat`). A CPU outside its run loop
 //! (halted, paused, or not started) holds no translation that it uses, and
 //! takes its mail when it runs again. So when the operation completes, no
@@ -26,6 +25,12 @@
 //! every other CPU that posted waited that long. It holds no translation
 //! that it uses while the device runs, and it takes its mail when the
 //! device returns, before the block goes on (`Away`).
+//!
+//! A CPU that waits for the others to take its post leaves its run loop too
+//! (macos-m1 card #3672, `Shootdown::while_away`). It ran no guest code while
+//! it waited, but the others waited until it took their mail, and one that
+//! the host gave no CPU took none. Two CPUs that post at the same time so do
+//! not wait on each other either.
 //!
 //! The mailbox also holds what the events of `SEV` and `WFE` need across
 //! CPUs (card #1607): the event register as another CPU's `SEV` sets it,
@@ -204,6 +209,12 @@ impl Shootdown {
         self.cpus[cpu].pending.load(Ordering::Acquire)
     }
 
+    /// Whether `cpu` is in its run loop.
+    #[cfg(test)]
+    pub(crate) fn is_running(&self, cpu: usize) -> bool {
+        self.cpus[cpu].running.load(Ordering::SeqCst)
+    }
+
     /// Whether some CPU but `from` that runs has mail that it has not taken.
     /// The post stored `pending` before, and a CPU that enters its loop
     /// stores `running` before it looks at `pending`: one of the two sees
@@ -216,14 +227,25 @@ impl Shootdown {
         })
     }
 
-    /// `cpu` leaves its run loop for a device access, and says whether it
-    /// was in it.
+    /// Run `wait`, in which `cpu` runs no guest code and uses no
+    /// translation, with the CPU out of its run loop: no other CPU waits for
+    /// it. The caller takes the mail after this, before anything else.
+    pub(crate) fn while_away(&self, cpu: usize, wait: impl FnOnce()) {
+        let was = self.leave(cpu);
+        wait();
+        if was {
+            self.enter(cpu);
+        }
+    }
+
+    /// `cpu` leaves its run loop for a device access or a wait, and says
+    /// whether it was in it.
     fn leave(&self, cpu: usize) -> bool {
         self.cpus[cpu].running.swap(false, Ordering::SeqCst)
     }
 
-    /// `cpu` comes back from a device access. Its mail is looked at after
-    /// this.
+    /// `cpu` comes back from a device access or a wait. Its mail is looked at
+    /// after this.
     fn enter(&self, cpu: usize) {
         self.cpus[cpu].running.store(true, Ordering::SeqCst);
         fence(Ordering::SeqCst);

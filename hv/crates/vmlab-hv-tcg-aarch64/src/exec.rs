@@ -721,19 +721,22 @@ impl Side {
         let started = std::time::Instant::now();
         let waited = shootdown.outstanding(id);
         if waited {
+            // The CPU runs no guest code here, so none of the others has to
+            // wait for it (macos-m1 card #3672): it is out of its run loop,
+            // as in a device access. It takes its mail when it comes back,
+            // before it uses a translation or runs a block again.
             self.keep_part();
-        }
-        let mut wait = Wait::new();
-        while shootdown.outstanding(id) {
-            // Mail of a CPU that waits on this one is taken here.
-            self.take_mail();
-            if wait.pause() {
-                // A kick that the head of a block overwrote.
-                shootdown.kick_outstanding(id);
-            }
-        }
-        if waited {
+            shootdown.while_away(id, || {
+                let mut wait = Wait::new();
+                while shootdown.outstanding(id) {
+                    if wait.pause() {
+                        // A kick that the head of a block overwrote.
+                        shootdown.kick_outstanding(id);
+                    }
+                }
+            });
             self.keep_all();
+            self.take_mail();
         }
         let ns = started.elapsed().as_nanos() as u64;
         self.machine.wait_ns += ns;
@@ -8651,9 +8654,15 @@ impl<M: Memory> Cpu<M> {
         }
         if !ready {
             let started = std::time::Instant::now();
+            let mailed = self.side.machine.tlbi.mailed;
             let translated = self.translate(phys, single);
             self.translation_ns += started.elapsed().as_nanos() as u64;
+            let moved = self.side.machine.tlbi.mailed != mailed;
             let compiled = match translated {
+                // Another CPU invalidated translations while this one waited
+                // for the others, and `phys` is of before: what was read there
+                // does not run (macos-m1 card #3672).
+                _ if moved => return self.run_block_unchecked(single, budget, None),
                 Ok(mut compiled) => {
                     let key = (phys, context_key(context) | u64::from(single) << 32);
                     compiled.origin = if stale {
@@ -8727,7 +8736,12 @@ impl<M: Memory> Cpu<M> {
         pending: Option<Pending>,
     ) -> Result<(u32, Option<Halt>), Stop> {
         let pc = self.state.pc();
+        let mailed = self.side.machine.tlbi.mailed;
         let next = match self.take_shared(phys) {
+            // As in `run_block_unchecked`: `phys` can be of a translation that
+            // is gone. The block stays in the store, for whoever finds it
+            // through one that is not.
+            _ if self.side.machine.tlbi.mailed != mailed => return Ok((0, None)),
             Ok(Next::Again) => return Ok((0, None)),
             Ok(next) => next,
             Err(Refused::Stop(stop)) => return Err(stop),
@@ -9831,10 +9845,8 @@ mod tests {
                         // the thunk sees the invalidation (a kick can be
                         // lost, J7a).
                         shootdown.seat(0, &Arc::new(jit::seat::Seat::new()));
+                        // CPU 0 takes it when its wait is over.
                         shootdown.post(1, Invalidation::All);
-                        while shootdown.has_mail(0) {
-                            std::hint::spin_loop();
-                        }
                     }
                     let mail = shootdown.take(1);
                     shootdown.set_running(1, false);

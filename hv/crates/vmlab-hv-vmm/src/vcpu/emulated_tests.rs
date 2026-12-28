@@ -2662,6 +2662,111 @@ fn check_page_rights(rounds: u64) -> (bool, bool) {
     (faults > 0, added + faults > thunk)
 }
 
+/// Card #3672: eight CPUs post to each other at the same time, and each is out
+/// of its run loop while it waits. Each takes the right to write from a page
+/// of its own and gives it back, and between that adds to the pages of all
+/// eight. From the `DSB` after its `TLBI` on, no CPU writes its page. An atomic
+/// that faults runs again, so that the counts are exact.
+#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+#[test]
+fn no_page_is_written_after_its_right_went_while_every_cpu_posts() {
+    const CPUS: u64 = 8;
+    const ROUNDS: u64 = 2000;
+    const TABLES: u64 = RAM + 0x18_0000;
+    const DATA: u64 = RAM + 0x4_0000;
+    const VA: u64 = 1 << 39;
+    const LEAF: u64 = TABLES + 0x5000;
+    const DSB_ISH: u32 = 0xd503_3b9f;
+    /// AF, inner shareable, a page; and AP[2], no write.
+    const PAGE: u64 = 1 << 10 | 3 << 8 | 3;
+    const NO_WRITE: u64 = PAGE | 1 << 7;
+    let page = |id: u64| DATA + 0x1000 * id;
+    let memory = ram();
+    let mut entries = vec![
+        // The RAM at its own address, as one block.
+        (TABLES, (TABLES + 0x1000) | 3),
+        (TABLES + 0x1008, (TABLES + 0x2000) | 3),
+        (TABLES + 0x2000, RAM | 1 << 10 | 3 << 8 | 1),
+        // The pages of the counters.
+        (TABLES + 8, (TABLES + 0x3000) | 3),
+        (TABLES + 0x3000, (TABLES + 0x4000) | 3),
+        (TABLES + 0x4000, LEAF | 3),
+    ];
+    entries.extend((0..CPUS).map(|id| (LEAF + 8 * id, page(id) | PAGE)));
+    for (at, entry) in entries {
+        memory
+            .write_slice(&u64::to_le_bytes(entry), GuestAddress(at))
+            .unwrap();
+    }
+    // A fault: count it, and run the instruction again.
+    memory
+        .write_slice(
+            &asm::bytes(&[asm::add(20, 20, 1), asm::ERET]),
+            GuestAddress(VECTORS + VECTOR_SYNC),
+        )
+        .unwrap();
+    // `TLBI VAE1IS, X3`.
+    let shoot = [DSB_ISH, 0xd508_8323, DSB_ISH, asm::ISB];
+    let mut program = vec![swpal64(2, 4, 0)];
+    program.extend(shoot);
+    program.push(ldr64(5, 10));
+    program.extend([asm::movz(7, 100, 0), sub64(7, 7, 1), asm::cbnz(7, -1)]);
+    program.extend([ldr64(6, 10), cmp64(5, 6)]);
+    let wrong = program.len();
+    program.push(asm::NOP);
+    program.push(swpal64(1, 4, 0));
+    program.extend(shoot);
+    program.extend([
+        asm::movz(7, CPUS as u16, 0),
+        orr64(12, 31, 11, 0),
+        ldadd64(9, 31, 12),
+        asm::add(12, 12, 0x800),
+        asm::add(12, 12, 0x800),
+        sub64(7, 7, 1),
+        asm::cbnz(7, -4),
+        sub64(14, 14, 1),
+    ]);
+    program.push(asm::cbnz(14, -(program.len() as i32)));
+    program.extend([asm::hvc(0), asm::hvc(1)]);
+    program[wrong] = b_cond(true, (program.len() - 1 - wrong) as i32);
+    let cpus = (0..CPUS)
+        .map(|id| {
+            let va = VA + 0x1000 * id;
+            let registers = vec![
+                (0, LEAF + 8 * id),
+                (1, page(id) | PAGE),
+                (2, page(id) | NO_WRITE),
+                (3, va >> 12),
+                (9, 1),
+                (10, va + 0x40),
+                (11, VA + 0x40),
+                (14, ROUNDS),
+            ];
+            (program.clone(), registers)
+        })
+        .collect();
+    let ended = atomics_on_cpus(&memory, cpus, true, |state| {
+        use vmlab_hv_tcg_aarch64::sysreg::{reg, sctlr};
+        let regs = &mut state.system.regs;
+        regs[reg::VBAR_EL1] = VECTORS;
+        regs[reg::TTBR0_EL1] = TABLES;
+        regs[reg::TTBR1_EL1] = TABLES;
+        regs[reg::TCR_EL1] = 16 | 16 << 16 | 2 << 30 | 2 << 32;
+        regs[reg::MAIR_EL1] = 0xff;
+        regs[reg::SCTLR_EL1] |= sctlr::M;
+    });
+    let faults: u64 = ended.iter().map(|(state, _)| state.x(20)).sum();
+    let waited: u64 = ended
+        .iter()
+        .map(|(_, counts)| counts.machine.waits.page.waited)
+        .sum();
+    println!("{faults} faults, {waited} posts that waited");
+    assert!(waited > 0);
+    for id in 0..CPUS {
+        assert_eq!(double(&memory, page(id) + 0x40), CPUS * ROUNDS, "page {id}");
+    }
+}
+
 // ---- the test VM ------------------------------------------------------------
 
 /// `STRB Wt, [Xn]`.
