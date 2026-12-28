@@ -620,12 +620,17 @@ mod tests {
 
     #[test]
     fn a_number_reads_back_from_its_text() {
-        let number = ClientNumber(*b"\x00\x01cdefghijklmn\xff");
+        let number = ClientNumber(*b"\x00\x01cdefghijklmno\xff");
         let text = number.to_string();
         assert_eq!(text.len(), 32);
         assert!(text.starts_with("000163"), "{text}");
         assert_eq!(text.parse(), Ok(number));
-        for bad in ["", &text[1..], &text.to_uppercase(), &format!("+{}", &text[1..])] {
+        for bad in [
+            "",
+            &text[1..],
+            &text.to_uppercase(),
+            &format!("+{}", &text[1..]),
+        ] {
             assert_eq!(bad.parse::<ClientNumber>(), Err(NotANumber), "{bad}");
         }
     }

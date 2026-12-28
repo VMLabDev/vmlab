@@ -10,6 +10,16 @@ use std::time::{Duration, Instant};
 
 use vmlab_port::limits;
 
+/// A folder that no other account can open, as the service wants it.
+fn private_folder() -> tempfile::TempDir {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    tempfile::Builder::new()
+        .permissions(std::fs::Permissions::from_mode(0o700))
+        .tempdir()
+        .unwrap()
+}
+
 fn program(folder: &Path) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_vmlab-port"));
     command.args(["--listen", "127.0.0.1:0"]);
@@ -50,12 +60,12 @@ fn fails(folder: &Path) -> String {
 #[test]
 fn it_does_not_start_with_a_list_or_a_folder_that_it_cannot_trust() {
     if nix::unistd::geteuid().is_root() {
-        let folder = tempfile::tempdir().unwrap();
+        let folder = private_folder();
         let error = fails(folder.path());
         assert!(error.contains("does not run as root"), "{error}");
         return;
     }
-    let folder = tempfile::tempdir().unwrap();
+    let folder = private_folder();
     let list = folder.path().join("clients.json");
     std::fs::write(&list, "{\"version\":1").unwrap();
     std::fs::set_permissions(&list, std::fs::Permissions::from_mode(0o600)).unwrap();
@@ -87,7 +97,7 @@ fn its_memory_stays_below_64_mib_when_strangers_use_all_limits() {
     if nix::unistd::geteuid().is_root() {
         return;
     }
-    let folder = tempfile::tempdir().unwrap();
+    let folder = private_folder();
     let (child, address) = start(folder.path());
     let hello = endless_hello();
     let begin = Instant::now();

@@ -142,7 +142,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_client_that_takes_nothing_is_closed() {
         let mut ends = start();
-        ends.daemon.write_all(&[0; 4096]).await.unwrap();
+        ends.daemon.write_all(&[0; 3000]).await.unwrap();
         // The link daemon has given up, but its data does not fit.
         drop(ends.daemon);
         let begin = Instant::now();

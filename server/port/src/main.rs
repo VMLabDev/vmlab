@@ -44,9 +44,7 @@ fn main() -> ExitCode {
 }
 
 /// `None` when there was only something to print.
-fn read(
-    mut words: impl Iterator<Item = std::ffi::OsString>,
-) -> Result<Option<Options>, String> {
+fn read(mut words: impl Iterator<Item = std::ffi::OsString>) -> Result<Option<Options>, String> {
     let mut options = Options {
         build: env!("CARGO_PKG_VERSION").into(),
         listen: Listen::Port(limits::PORT),
@@ -128,7 +126,14 @@ mod tests {
             options.listen,
             Listen::Address("127.0.0.1:0".parse().unwrap())
         );
-        for bad in ["--port", "--port 0", "--port 70000", "--listen 1", "-x", "a"] {
+        for bad in [
+            "--port",
+            "--port 0",
+            "--port 70000",
+            "--listen 1",
+            "-x",
+            "a",
+        ] {
             assert!(words(bad).is_err(), "{bad}");
         }
     }

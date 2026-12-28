@@ -61,6 +61,16 @@ struct Server {
     task: tokio::task::JoinHandle<()>,
 }
 
+/// A folder that no other account can open, as the service wants it.
+fn private_folder() -> tempfile::TempDir {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    tempfile::Builder::new()
+        .permissions(std::fs::Permissions::from_mode(0o700))
+        .tempdir()
+        .unwrap()
+}
+
 fn account(uid: u32, name: &str) -> Account {
     Account {
         uid,
@@ -78,18 +88,17 @@ fn number(account: u32) -> ClientNumber {
 
 impl Server {
     fn start() -> Self {
-        let folder = tempfile::tempdir().unwrap();
+        let folder = private_folder();
         let client = |uid: u32, name: &str| Client {
             number: number(uid),
             name: format!("{name}'s laptop"),
             account: uid,
             key: key(folder.path(), name).public(),
         };
-        let list = List {
-            accounts: vec![account(ALICE, "alice"), account(BOB, "bob")],
-            clients: vec![client(ALICE, "alice"), client(BOB, "bob")],
-            ..List::default()
-        };
+        let list = List::new(
+            vec![account(ALICE, "alice"), account(BOB, "bob")],
+            vec![client(ALICE, "alice"), client(BOB, "bob")],
+        );
         list.save(folder.path()).unwrap();
         let machine = Arc::new(Machine::default());
         for (uid, name) in [
@@ -164,10 +173,7 @@ impl Server {
 
     /// A connection that is up, with its other end at the link daemon.
     async fn up(&self, name: &str, daemon: &Registration) -> (ClientStream<TcpStream>, UnixStream) {
-        let (stream, answer) = self
-            .connect(name, Purpose::Connect, [0, 1])
-            .await
-            .unwrap();
+        let (stream, answer) = self.connect(name, Purpose::Connect, [0, 1]).await.unwrap();
         assert_eq!(answer, Answer::Yes);
         let (_, far) = next(daemon).await;
         (stream, far)
@@ -205,7 +211,8 @@ async fn works(client: &mut ClientStream<TcpStream>, daemon: &mut UnixStream) {
 }
 
 async fn is_closed(stream: &mut (impl tokio::io::AsyncRead + Unpin)) {
-    let read = timeout(Duration::from_secs(5), stream.read(&mut [0; 16]));
+    let mut rest = [0; 16];
+    let read = timeout(Duration::from_secs(5), stream.read(&mut rest));
     let read = read.await.expect("the connection is open");
     assert!(matches!(read, Ok(0) | Err(_)), "{read:?}");
 }
@@ -240,7 +247,10 @@ async fn a_client_that_is_not_in_the_list_gets_nothing() {
     let mut answer = Vec::new();
     let _ = stream.read_to_end(&mut answer).await;
     // At most one alert of TLS: its kind, the version, the length and 2 bytes.
-    assert!(matches!(answer[..], [] | [21, 3, _, 0, 2, _, _]), "{answer:?}");
+    assert!(
+        matches!(answer[..], [] | [21, 3, _, 0, 2, _, _]),
+        "{answer:?}"
+    );
 }
 
 #[tokio::test]
@@ -415,11 +425,16 @@ async fn an_address_that_comes_too_often_is_closed_before_tls() {
 async fn an_account_that_is_not_allowed_gets_nothing() {
     let server = Server::start();
     assert_eq!(refused(server.call(MALLORY).await), Refusal::NotAllowed);
-    // Also when it does not wait for an answer.
+    // Also when it does not wait for an answer. What it sent is not read, and
+    // the kernel may tell it that in place of the refusal.
     let packets = server.packets(MALLORY);
-    let _ = packets.try_send(&serde_json::json!({"version": 1, "build": "", "want": "register"}), None);
-    let answer: FromService = packets.receive().await.unwrap().unwrap();
-    assert!(matches!(answer, FromService::Refused { .. }), "{answer:?}");
+    let request = serde_json::json!({"version": 1, "build": "", "want": "register"});
+    let _ = packets.try_send(&request, None);
+    let answer = packets.receive::<FromService>().await;
+    assert!(
+        matches!(answer, Err(_) | Ok(Some(FromService::Refused { .. }))),
+        "{answer:?}"
+    );
     // And with more connections than an allowed one may have.
     for _ in 0..limits::ACCOUNT_CONNECTIONS + 4 {
         assert_eq!(refused(server.call(MALLORY).await), Refusal::NotAllowed);
@@ -557,7 +572,10 @@ async fn a_uid_that_now_belongs_to_somebody_else_has_no_clients() {
     let gone = timeout(Duration::from_secs(5), alice.next()).await.unwrap();
     assert!(!matches!(gone, Ok(Some(_))));
     let list = server.list();
-    assert_eq!(list.accounts, [account(BOB, "bob"), account(ALICE, "carol")]);
+    assert_eq!(
+        list.accounts,
+        [account(BOB, "bob"), account(ALICE, "carol")]
+    );
     assert_eq!(list.clients.len(), 1);
     let error = server.connect("alice", Purpose::Connect, [0, 1]).await;
     assert!(matches!(error, Err(TlsError::NotKnown)));

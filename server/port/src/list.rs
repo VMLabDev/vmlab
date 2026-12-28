@@ -71,6 +71,14 @@ impl Default for List {
 }
 
 impl List {
+    pub fn new(accounts: Vec<Account>, clients: Vec<Client>) -> Self {
+        Self {
+            accounts,
+            clients,
+            ..Self::default()
+        }
+    }
+
     pub fn account(&self, uid: u32) -> Option<&Account> {
         self.accounts.iter().find(|account| account.uid == uid)
     }
@@ -274,10 +282,7 @@ mod tests {
 
         list().save(dir.path()).unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
-        assert!(matches!(
-            List::load(dir.path()),
-            Err(ListError::NotSafe(_))
-        ));
+        assert!(matches!(List::load(dir.path()), Err(ListError::NotSafe(_))));
         std::fs::remove_file(&path).unwrap();
         std::os::unix::fs::symlink("/dev/null", &path).unwrap();
         assert!(List::load(dir.path()).is_err());
@@ -305,10 +310,7 @@ mod tests {
         // The uid went to somebody else.
         let mut uid = list();
         assert!(uid.allow(account(1000, "carol")));
-        assert_eq!(
-            uid.accounts,
-            [account(1001, "bob"), account(1000, "carol")]
-        );
+        assert_eq!(uid.accounts, [account(1001, "bob"), account(1000, "carol")]);
         assert_eq!(uid.clients, [client(2, 1001)]);
 
         // The account was made again with another uid.

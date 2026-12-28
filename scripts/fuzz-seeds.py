@@ -555,7 +555,7 @@ script += bytes([5, 1, 9, 8]) + gpu_command(7, 0x102, [1, 0]) + bytes([9, 6])
 # server: OPEN (channel 1), the server's accept, frames going out, DATA, END.
 # Mode 1 is a hostile server: the client's open, frames going out, ACCEPT,
 # DATA. Mode 2 is a correct pair that opens, writes, sends and reads. Mode 3
-# is the content of a hello (`src/link/fuzzing.rs`).
+# is the content of a hello (`server/link/src/fuzzing.rs`).
 link = root / "link" / "corpus"
 link.mkdir(parents=True, exist_ok=True)
 (link / "server").write_bytes(bytes([

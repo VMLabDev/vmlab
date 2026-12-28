@@ -386,7 +386,11 @@ struct Entry {
 impl Drop for Entry {
     fn drop(&mut self) {
         let mut state = lock(&self.shared.state);
-        if state.live.get(&self.number).is_some_and(|l| l.id == self.id) {
+        if state
+            .live
+            .get(&self.number)
+            .is_some_and(|l| l.id == self.id)
+        {
             state.live.remove(&self.number);
         }
     }
@@ -429,11 +433,15 @@ impl Shared {
 
         let mut state = lock(&self.state);
         // The list may have changed since the handshake.
-        if state.list.by_key(key) != Some(client) || state.list.account(account.uid) != Some(account)
+        if state.list.by_key(key) != Some(client)
+            || state.list.account(account.uid) != Some(account)
         {
             return Err(Answer::UnknownKey);
         }
-        let daemon = state.daemons.get(&account.uid).ok_or(Answer::NoLinkDaemon)?;
+        let daemon = state
+            .daemons
+            .get(&account.uid)
+            .ok_or(Answer::NoLinkDaemon)?;
         if let Err(error) = daemon.packets.try_send(&message, Some(far.as_fd())) {
             log!("refused: {who}: its link daemon does not take it: {error}");
             // It has not taken the ones before, or it is just going away.
@@ -703,7 +711,11 @@ struct Registered {
 impl Drop for Registered {
     fn drop(&mut self) {
         let mut state = lock(&self.shared.state);
-        if state.daemons.get(&self.uid).is_some_and(|d| d.id == self.id) {
+        if state
+            .daemons
+            .get(&self.uid)
+            .is_some_and(|d| d.id == self.id)
+        {
             state.daemons.remove(&self.uid);
         }
     }

@@ -183,7 +183,7 @@ mod tests {
     fn an_address_gets_twenty_new_connections_in_a_second() {
         let mut gate = Gate::default();
         let start = Instant::now();
-        let mut come = |gate: &mut Gate<()>, n, now| {
+        let come = |gate: &mut Gate<()>, n, now| {
             let number = gate.enter(address(n), (), now);
             number.is_some_and(|number| gate.leave(number))
         };
