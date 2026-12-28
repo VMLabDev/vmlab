@@ -3438,6 +3438,8 @@ fn build(
                 .collect(),
             // G2562: the rounding of a packed float target.
             packed_float_targets: background::packed_floats(targets),
+            // G2554: a packed unorm target holds 0 to 1.
+            packed_unorm_targets: background::packed_unorms(targets),
             // GZ28e: an integer store into a signed target writes signed.
             sint_targets: targets
                 .iter()
@@ -3683,9 +3685,9 @@ fn build(
         layer_varying: i.layer_varying,
         clip_distances: i.clip_distances,
         sample_offsets: i.sample_offsets,
+        sampler_per_thread: i.sampler_per_thread,
         quad_swaps: i.quad_swaps,
         primitive_id: i.primitive_id,
-        sampler_per_thread: i.sampler_per_thread,
         stencil_ref: i.writes_stencil,
         depth_input: i.depth_input,
         stencil_input: i.stencil_input,

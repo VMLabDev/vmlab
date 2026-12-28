@@ -144,6 +144,7 @@ fn bindings(p: &Value) -> Bindings {
         float_targets: Vec::new(),
         half_targets: Vec::new(),
         packed_float_targets: Vec::new(),
+        packed_unorm_targets: Vec::new(),
         sint_targets: Vec::new(),
         target_components: Vec::new(),
         local_size: [0; 3],

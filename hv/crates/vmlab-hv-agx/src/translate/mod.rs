@@ -299,6 +299,12 @@ pub struct Bindings {
     /// the nearest value and at most the largest one, as measured on an M1. A
     /// host attachment cuts the bits that do not fit, so the module rounds.
     pub packed_float_targets: Vec<u32>,
+    /// The render targets of the packed unorm formats of 16 bits (G2554, card
+    /// #3640). A store of a colour outside 0 to 1 leaves 0 or 1 for the next
+    /// blend, as the pictures `target_b5g6r5` and `target_bgr5a1` of #3630 of
+    /// an M1 show. The host attachment is of half floats, which keep such a
+    /// colour, so the module holds it.
+    pub packed_unorm_targets: Vec<u32>,
     /// The render targets whose format holds signed integers (GZ28e): a
     /// `st_tile` of an integer format (`i8`, `i16`, `i32`) into one writes
     /// the integers that the target holds, so the output is of the signed
@@ -688,16 +694,16 @@ pub struct Interface {
     /// `shaderImageGatherExtended`. A fetch adds such an offset to its
     /// coordinate instead, and needs neither.
     pub sample_offsets: bool,
+    /// G2559 (card #3640): the threads of a subgroup can each name another
+    /// element of the array of samplers: the host needs
+    /// `shaderSampledImageArrayNonUniformIndexing`.
+    pub sampler_per_thread: bool,
     /// G377: a fragment module swaps values in its quad: the host needs the
     /// quad operations of a subgroup in the fragment stage.
     pub quad_swaps: bool,
     /// #1889: the module counts the steps of its loops: its push constants
     /// are [`STEPS_PUSH_BYTES`], with the budget at [`PUSH_DRAW_BUDGET`]
     /// and the status word's address at [`PUSH_DRAW_STATUS`], and a draw
-    /// G2559 (card #3640): the threads of a subgroup can each name another
-    /// element of the array of samplers: the host needs
-    /// `shaderSampledImageArrayNonUniformIndexing`.
-    pub sampler_per_thread: bool,
     /// of it needs stores in its stage on the host.
     pub counts_steps: bool,
     /// A vertex program stores to guest memory (GZ18b): the rasterization
@@ -2268,6 +2274,9 @@ impl<'a> Tx<'a> {
         if !cut && class == Class::Float && self.bindings.packed_float_targets.contains(&rt) {
             new = self.packed_tile(new);
         }
+        if class == Class::Float && self.bindings.packed_unorm_targets.contains(&rt) {
+            new = self.unorm_tile(new);
+        }
         // A mask of some samples, or one in a register (the samples of an
         // iteration of the loop of a program shaded per sample, GZ9d),
         // writes only for the invocation's sample.
@@ -2304,6 +2313,22 @@ impl<'a> Tx<'a> {
             let f = self.m.emit(op::BITCAST, &Type::Float, &[held[c]]);
             self.m
                 .emit(op::COMPOSITE_INSERT, &vec4(Class::Float), &[f, t, c as u32])
+        })
+    }
+
+    /// The texel `texel` as a tile of a packed unorm format holds its colour
+    /// ([`Bindings::packed_unorm_targets`]).
+    fn unorm_tile(&mut self, texel: Id) -> Id {
+        let glsl = self.m.glsl();
+        let [zero, one] = [0.0, 1.0].map(|v| self.m.constant_f32(v));
+        (0..4).fold(texel, |t, c| {
+            let v = self
+                .m
+                .emit(op::COMPOSITE_EXTRACT, &Type::Float, &[texel, c]);
+            let clamp = [glsl, num::GLSL_NCLAMP, v, zero, one];
+            let v = self.m.emit(op::EXT_INST, &Type::Float, &clamp);
+            self.m
+                .emit(op::COMPOSITE_INSERT, &vec4(Class::Float), &[v, t, c])
         })
     }
 

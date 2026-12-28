@@ -1045,7 +1045,7 @@ impl Format {
     }
 
     /// The packed unorm formats of 16 bits.
-    fn is_small(self) -> bool {
+    pub(super) fn is_small(self) -> bool {
         use pbe::*;
         self.kind == UNORM && matches!(self.channels, R5G6B5 | R5G5B5A1 | R4G4B4A4)
     }

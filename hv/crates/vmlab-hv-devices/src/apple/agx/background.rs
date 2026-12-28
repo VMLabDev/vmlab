@@ -263,6 +263,13 @@ pub fn packed_floats(targets: &[Target]) -> Vec<u32> {
         .collect()
 }
 
+/// The render targets of the packed unorm formats of 16 bits (G2554,
+/// [`translate::Bindings::packed_unorm_targets`]).
+pub fn packed_unorms(targets: &[Target]) -> Vec<u32> {
+    let small = targets.iter().filter(|t| t.format.is_small());
+    small.map(|t| t.index).collect()
+}
+
 /// The render target number of each tile offset, as `Tilebuffer::offsets`
 /// has them.
 type TileMap = Vec<(u32, u32)>;
@@ -1061,6 +1068,7 @@ pub fn background(
             .map(|t| t.index)
             .collect(),
         packed_float_targets: packed_floats(targets),
+        packed_unorm_targets: packed_unorms(targets),
         // GZ28e: the clear of a signed integer target writes signed.
         sint_targets: targets
             .iter()
@@ -1255,6 +1263,7 @@ pub fn end_of_tile(
         float_targets: Vec::new(),
         half_targets: Vec::new(),
         packed_float_targets: Vec::new(),
+        packed_unorm_targets: Vec::new(),
         sint_targets: Vec::new(),
         target_components: Vec::new(),
         heap_samplers: 0,

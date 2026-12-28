@@ -1448,6 +1448,24 @@ fn an_i16_store_into_a_half_float_target_writes_the_floats_of_its_bits() {
     assert!(e.to_string().contains("with 32-bit registers"), "{e}");
 }
 
+/// G2554 (card #3640), `target_b5g6r5` of #3630 in small: a target of a packed
+/// unorm format has half floats on the host, and a store holds its colour to 0
+/// to 1, so that the next blend does not start from more.
+#[test]
+fn a_store_into_a_packed_unorm_target_is_held_to_zero_to_one() {
+    let main = [MOV_R4, MOV_R5, "480c0000", STORE_I16, "8800"];
+    let mut b = bindings(Vec::new());
+    b.half_targets = vec![0];
+    b.packed_unorm_targets = vec![0];
+    // The halves 1.5, -2.0, 0.5 and 65504, then a NaN, 0.0, 1.0 and 0.25.
+    for (words, want) in [
+        ([0xc000_3e00, 0x7bff_3800], [1.0, 0.0, 0.5, 1.0]),
+        ([0x0000_7e00, 0x3400_3c00], [0.0, 0.0, 1.0, 0.25]),
+    ] {
+        assert_eq!(run_with(&b, &main, &words, 0, 0), want);
+    }
+}
+
 /// Stop G283 (card #2997): a raw `i16` load at a place of the tile of a
 /// target whose tile holds 16-bit floats reads the copy of the target as
 /// floats, and the registers hold the halves. In another target it stays an
