@@ -2237,7 +2237,7 @@ fn a_microsequence_ends_at_its_retire_stamp_and_the_rest_of_its_size_is_not_read
 }
 
 /// GD8 with no stamp to fail: an operation the driver does not emit gives
-/// `ChannelError`; a RunBlitter and a command of no type are taken with no
+/// `ChannelError`; a command of no type that the model knows is taken with no
 /// effect; a pipe message with an event slot past the 128 is not a queue.
 #[test]
 fn commands_the_driver_does_not_queue_are_refused_by_name() {
@@ -2252,8 +2252,9 @@ fn commands_the_driver_does_not_queue_are_refused_by_name() {
     assert_eq!(poll(&mut asc), vec![RX_DOORBELL]);
     assert_eq!(event(&scene, 0).0, event_msg::CHANNEL_ERROR);
     assert_eq!(scene.kread32(fuzzing::VTX_RING_STATE + GPU_DONEPTR), 1);
-    // A RunBlitter on the fragment queue, after its barrier.
-    scene.kwrite32(fuzzing::RUN_FRAGMENT, super::queue::command::RUN_BLITTER);
+    // Type 5, which m1n1 does not name, on the fragment queue, after its
+    // barrier.
+    scene.kwrite32(fuzzing::RUN_FRAGMENT, 5);
     scene.kwrite64(fuzzing::FRAG_RING, fuzzing::RUN_FRAGMENT);
     doorbell(
         &mut asc,
@@ -2273,7 +2274,10 @@ fn commands_the_driver_does_not_queue_are_refused_by_name() {
 /// A `RunBlitter` of 50 by 38 pixels in place of the fragment job, alone in its
 /// queue and with its stamps. Its list is at the start of the user's pages.
 fn blitter_for_fragment(scene: &Scene) {
-    use super::queue::{layout::blitter, op};
+    use super::queue::{
+        layout::{blitter, meta as fields},
+        op,
+    };
     let command = fuzzing::RUN_FRAGMENT;
     scene.kwrite(command, &vec![0u8; blitter::SIZE as usize]);
     scene.kwrite32(command, super::queue::command::RUN_BLITTER);
@@ -2290,10 +2294,10 @@ fn blitter_for_fragment(scene: &Scene) {
     scene.kwrite32(command + blitter::TILES, 2 << 16 | 2);
     let slot = 4 * u64::from(fuzzing::FRAG_SLOT);
     let meta = command + blitter::META;
-    scene.kwrite64(meta + layout::meta::STAMP, fuzzing::STAMPS + slot);
-    scene.kwrite64(meta + layout::meta::FW_STAMP, fuzzing::FW_STAMPS + slot);
-    scene.kwrite32(meta + layout::meta::STAMP_VALUE, fuzzing::FRAG_VALUE);
-    scene.kwrite32(meta + layout::meta::STAMP_SLOT, fuzzing::FRAG_SLOT);
+    scene.kwrite64(meta + fields::STAMP, fuzzing::STAMPS + slot);
+    scene.kwrite64(meta + fields::FW_STAMP, fuzzing::FW_STAMPS + slot);
+    scene.kwrite32(meta + fields::STAMP_VALUE, fuzzing::FRAG_VALUE);
+    scene.kwrite32(meta + fields::STAMP_SLOT, fuzzing::FRAG_SLOT);
     let at = fuzzing::FRAG_MICROSEQ;
     let mut ops = vec![0u8; 0x16c + 4 + 0xf4];
     ops.extend_from_slice(&(op::RETIRE_STAMP | 0x4000_0000).to_le_bytes());
@@ -2312,6 +2316,10 @@ fn blitter_for_fragment(scene: &Scene) {
     let size = ops.len() as u32 - blitter::MICROSEQUENCE_REST;
     scene.kwrite32(command + blitter::MICROSEQUENCE_SIZE, size);
     scene.kwrite64(fuzzing::FRAG_RING, command);
+    scene.kwrite32(
+        fuzzing::FRAG_RING_STATE + super::queue::queue_info::CPU_WPTR,
+        1,
+    );
 }
 
 /// G2561 (card #3640), mark TR: a `RunBlitter` of 13.5 hands the renderer a kernel
@@ -2327,7 +2335,10 @@ fn a_run_blitter_runs_a_kernel_over_the_tiles_of_its_pass() {
     assert_eq!(poll(&mut asc), vec![RX_DOORBELL]);
     let jobs = seen.0.lock().unwrap().clone();
     assert_eq!(jobs.len(), 1);
-    assert_eq!((jobs[0].pipe, jobs[0].stream), (pipe::COMPUTE, fuzzing::UVA));
+    assert_eq!(
+        (jobs[0].pipe, jobs[0].stream),
+        (pipe::COMPUTE, fuzzing::UVA)
+    );
     assert_eq!(jobs[0].usc_base, 0x11_0000_0000);
     let pass = jobs[0].fragment.unwrap();
     assert_eq!((pass.width, pass.height), (50, 38));
