@@ -97,6 +97,9 @@ pub const STATUS_SAVED: u64 = 4;
 /// which writes a block at a level its image does not have sets to 1, by
 /// which the renderer refuses the job.
 pub const STATUS_LEVEL: u64 = 8;
+/// The value of that word after a thread wrote a block at a tile offset where
+/// its kernel stores none (G2561, card #3640).
+pub const LEVEL_STATUS_BLOCK: u32 = 2;
 /// G2559 (card #3640): the byte of the status word's buffer that a kernel's
 /// thread sets to the number of a texture that it took from a register and that
 /// names no texture of the kind it samples, plus 1, as
@@ -624,6 +627,13 @@ impl Tx<'_> {
         let b = Type::Bool;
         let count = self.m.constant_u32(count);
         let other = self.m.emit(op::U_GREATER_THAN_EQUAL, &b, &[level, count]);
+        self.set_level_status(other, 1);
+    }
+
+    /// Where `other` holds, put `value` into the word at [`STATUS_LEVEL`], when
+    /// the status word has an address.
+    pub(super) fn set_level_status(&mut self, other: Id, value: u32) {
+        let b = Type::Bool;
         let status = self.push_word(PUSH_STATUS);
         let c0 = self.m.constant_u64(0);
         let named = self.m.emit(op::I_NOT_EQUAL, &b, &[status, c0]);
@@ -631,8 +641,8 @@ impl Tx<'_> {
         let merge = self.when(set);
         let off = self.m.constant_u64(STATUS_LEVEL);
         let at = self.m.emit(op::I_ADD, &u64_type(), &[status, off]);
-        let one = self.m.constant_u32(1);
-        self.store_word(at, one);
+        let value = self.m.constant_u32(value);
+        self.store_word(at, value);
         self.close(merge);
     }
 

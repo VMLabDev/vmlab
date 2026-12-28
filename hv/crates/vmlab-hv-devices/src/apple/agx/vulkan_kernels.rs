@@ -2158,6 +2158,9 @@ impl<'a> Dispatches<'a> {
                 "took texture {} from a register, which is no texture of the kind that it samples (G2559)",
                 n - 1
             ),
+            (vmlab_hv_agx::translate::LEVEL_STATUS_BLOCK, _) => {
+                "wrote a block at a tile offset where its kernel stores none (G2561)".to_string()
+            }
             _ => "wrote a block at a level that its image does not have (G2054)".to_string(),
         };
         let at: Vec<String> = launches.iter().map(|a| format!("{a:#x}")).collect();

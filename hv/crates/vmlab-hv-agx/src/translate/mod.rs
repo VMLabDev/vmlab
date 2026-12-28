@@ -110,7 +110,7 @@ pub use kernel::{
     PUSH_GROUP_BASE, PUSH_RESUME, PUSH_SAVE, PUSH_STATUS, RECORD_HEADER_WORDS, RENDER_CHUNK_SHIFT,
     RENDER_REPORT_CHUNKS, SAVED, STATUS_SAVED, STEPS_PUSH_BYTES, UNCALLED,
 };
-pub use kernel::{STATUS_LEVEL, STATUS_TEXTURE};
+pub use kernel::{LEVEL_STATUS_BLOCK, STATUS_LEVEL, STATUS_TEXTURE};
 pub use lines::{LineParts, LineStage, MAX_LINE_VIEWS, wide_lines};
 pub use memory::DEVICE_SEQUENCE;
 pub use own_pixel::own_pixel;

@@ -76,14 +76,16 @@ struct Device {
     asked: RefCell<Vec<Sample>>,
     writes: HashMap<(u32, u32), [u32; 4]>,
     twice: usize,
+    words: Vec<(u64, u32)>,
 }
 
 impl DeviceMemory for Device {
     fn read(&self, _: u64) -> Option<u32> {
         None
     }
-    fn write(&mut self, _: u64, _: u32) -> bool {
-        false
+    fn write(&mut self, at: u64, value: u32) -> bool {
+        self.words.push((at, value));
+        true
     }
     fn sample(&self, q: &Sample) -> Option<[u32; 4]> {
         self.asked.borrow_mut().push(q.clone());
@@ -836,6 +838,64 @@ fn a_part_of_a_block_is_written_from_the_place_that_the_write_names() {
                 }
             }
         }
+    }
+}
+
+/// G2561 (card #3640), mark TR: the kernel of 13.5 for the levels of a texture
+/// stores two blocks and computes the tile offset of the one that it writes. A
+/// value where it stores none writes nothing, and the renderer refuses the job.
+#[test]
+fn a_kernel_writes_the_block_whose_tile_offset_it_computes() {
+    const STATUS: u64 = 0x5000;
+    // A store of `r5` to `r8` at tile offset 4 behind that of `r4` to `r7` at 0.
+    // Then `ldimm r4`, `ldimm r5l`, and `mov r4l, u0h` over the low half.
+    let code = BLIT
+        .replace("7e2486088000", "0e24006088000000")
+        .replace("09111204f8048000", "09111204f8048000 09151244f8048000")
+        .replace(
+            "b1848480024a00000a00",
+            "6211ffff0080 62140002 7e1001098000 b1908480024a00001200",
+        );
+    let mut bindings = bindings(true);
+    bindings.local_size = [16, 16, 1];
+    bindings.imageblock.as_mut().unwrap().size = [32, 16];
+    let program = from_parts(&hex(&code), None).unwrap();
+    let t = translate(&program, Stage::Kernel, &bindings).unwrap();
+    let mut push = vec![0u32; (KERNEL_PUSH_BYTES / 4) as usize];
+    push[4..10].copy_from_slice(&[16, 0, 16, 0, 1, 0]);
+    push[(crate::translate::PUSH_STATUS / 4) as usize] = STATUS as u32;
+    let grid = Grid {
+        groups: [1, 1, 1],
+        local: [16, 16, 1],
+        limit: None,
+    };
+    // Bit 6 is no part of the offset (G524).
+    for (offset, stored) in [(0u32, Some(0)), (4, Some(1)), (0x44, Some(1)), (9, None)] {
+        let mut uniforms = vec![0u32; 10];
+        uniforms[0] = offset << 16;
+        uniforms[8] = 1.0f32.to_bits();
+        uniforms[9] = 1.0f32.to_bits();
+        let mut device = Device::default();
+        exec::dispatch(&t.spirv, &grid, &uniforms, &push, &mut device).unwrap();
+        // The size is 8 by 8, from the first texel of the block.
+        let texels = if stored.is_some() { 64 } else { 0 };
+        assert_eq!(device.writes.len(), texels, "{offset:#x}");
+        for ((x, y), texel) in &device.writes {
+            if x % 2 == 0 {
+                let place = [(x / 2) as f32, *y as f32].map(f32::to_bits);
+                let first = stored.unwrap();
+                assert_eq!(
+                    texel[..2 - first],
+                    place[first..],
+                    "({x}, {y}) of {offset:#x}"
+                );
+            }
+        }
+        let word = (
+            STATUS + crate::translate::STATUS_LEVEL,
+            crate::translate::LEVEL_STATUS_BLOCK,
+        );
+        assert_eq!(device.words.contains(&word), stored.is_none());
     }
 }
 
