@@ -767,7 +767,7 @@ fn a_nearest_sampler_and_a_view_of_an_odd_size_are_bound_as_such() {
 /// it is refused by name. The program samples `ts0` through `ss1`.
 #[test]
 fn a_bicubic_sampler_is_the_modules_in_one_form_only() {
-    use super::draw::{SlotDescriptors, cubic};
+    use super::draw::{SlotDescriptors, cubic, cubic_words};
     use super::sampling::{host_sampler, of_texels};
     use vmlab_hv_agx::translate::cubic::Range;
     use vmlab_hv_agx::translate::{Bindings, Cubic, Stage, translate};
@@ -841,6 +841,23 @@ fn a_bicubic_sampler_is_the_modules_in_one_form_only() {
         &SlotDescriptors::default(),
     );
     assert_eq!((named.samplers, named.bound), (vec![], vec![6]));
+    // G2470 (card #3638): the word of the range of each texture of a table.
+    // Only a sample that can be bicubic asks for one.
+    let bytes = |channels, kind| encode_texture(&flat(channels, kind)).try_into().unwrap();
+    let table = |textures: Vec<[u8; 24]>, tags| super::draw::Table {
+        textures,
+        tags,
+        keys: Vec::new(),
+        samplers: Vec::new(),
+        pbes: Vec::new(),
+    };
+    let mixed = [(0x28, 0), (0x28, 1), (0x32, 4), (0x28, 2)].map(|(c, k)| bytes(c, k));
+    let mixed = table(mixed.to_vec(), vec![0, 0, 0, 5]);
+    assert_eq!(cubic_words(&mixed, &[0]).unwrap(), [0, 1, 2, 0]);
+    assert!(cubic_words(&mixed, &[]).unwrap().is_empty());
+    let why = cubic_words(&mixed, &[0, 5]).unwrap_err();
+    assert!(why.contains("channels 0x28, kind 2"), "{why}");
+    assert_eq!(cubic_words(&table(vec![], vec![]), &[0]).unwrap(), [0]);
     let h = host_sampler(&of_texels(seen), None, Class::Float, None).unwrap();
     assert_eq!((h.mag, h.min), (vk::Filter::NEAREST, vk::Filter::NEAREST));
 
