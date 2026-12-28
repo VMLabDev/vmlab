@@ -1595,7 +1595,10 @@ fn a_bicubic_sampler_filters_a_texture_of_the_table() {
     let plain = of(flat.clone(), vec![]).unwrap().interface;
     assert!(plain.heap_cubic.is_empty() && plain.cubic_tags.is_empty());
     let named = of(flat, vec![6]).unwrap().interface;
-    assert_eq!((named.heap_cubic, named.cubic_tags), (vec![6], vec![TAG_2D]));
+    assert_eq!(
+        (named.heap_cubic, named.cubic_tags),
+        (vec![6], vec![TAG_2D])
+    );
     let e = of(p.main.clone(), vec![6]).unwrap_err();
     assert!(e.why.contains("G2470"), "{e}");
 }

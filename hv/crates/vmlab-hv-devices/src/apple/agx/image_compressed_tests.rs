@@ -849,7 +849,7 @@ fn a_tile_with_a_colour_of_40_bits_is_that_colour_in_every_pixel() {
     let mut guest = old.clone();
     for (tx, ty) in [(1, 0), (0, 1)] {
         set_word(&tree, &mut meta, 0, 0, tx, ty, 0x0404_0404_0404_0404);
-        for copy in guest[at(tx * 16, ty * 16)..][..40].chunks_exact_mut(5) {
+        for copy in guest[at(tx * 16, ty * 16)..][..40].as_chunks_mut::<5>().0 {
             copy.copy_from_slice(&bits.to_le_bytes()[..5]);
         }
     }

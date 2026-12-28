@@ -11890,9 +11890,7 @@ fn pick_filtered(t: &super::texture::Texture, texels: &[u8], at: [f32; 2], code:
             .unwrap();
     }
     let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
-    if open(&mut renderer).is_none() {
-        return None;
-    }
+    open(&mut renderer)?;
     let notes = run_job(&scene, &mut renderer);
     assert!(notes.is_empty(), "{notes:?}");
     assert!(renderer.timing().unwrap().probe_ns > 0, "no probe ran");

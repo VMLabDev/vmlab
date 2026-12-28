@@ -468,7 +468,7 @@ pub(super) fn unpack_tile(tile: &mut [u8], word: u64, bytes: u32) -> bool {
         let Some(colour) = tile.first_chunk::<5>().copied() else {
             return false;
         };
-        if tile.chunks_exact(5).take(8).any(|c| c != colour) {
+        if tile.as_chunks::<5>().0.iter().take(8).any(|c| *c != colour) {
             return false;
         }
         let bits = colour
@@ -476,9 +476,9 @@ pub(super) fn unpack_tile(tile: &mut [u8], word: u64, bytes: u32) -> bool {
             .rev()
             .fold(0u64, |v, b| v << 8 | u64::from(*b));
         let pixel = [0, 10, 20, 30].map(|at| ((bits >> at & 0x3ff) as u16) << 6);
-        for texel in tile.chunks_exact_mut(8) {
-            for (to, channel) in texel.chunks_exact_mut(2).zip(pixel) {
-                to.copy_from_slice(&channel.to_le_bytes());
+        for texel in tile.as_chunks_mut::<8>().0 {
+            for (to, channel) in texel.as_chunks_mut::<2>().0.iter_mut().zip(pixel) {
+                *to = channel.to_le_bytes();
             }
         }
         return true;
