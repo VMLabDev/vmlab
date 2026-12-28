@@ -3927,23 +3927,35 @@ fn a_render_runs_in_parts_after_a_refusal_from_the_start_or_never() {
     };
     let never = |p: RenderParts| matches!(p, RenderParts::Never(_));
     assert_eq!(
-        plan(false, false, true, true).render_parts(None),
+        plan(false, false, true, true).render_parts(1, false),
         RenderParts::FromTheStart
     );
     assert_eq!(
-        plan(false, false, true, false).render_parts(None),
+        plan(false, false, true, false).render_parts(1, false),
         RenderParts::AfterRefusal
     );
     // G2650: a memory barrier alone is a store of the host's, and the render can
     // start again.
     let mut barrier = plan(false, false, true, true);
     barrier.shaders[1].writes_memory = false;
-    assert_eq!(barrier.render_parts(None), RenderParts::AfterRefusal);
-    assert!(never(plan(true, false, false, false).render_parts(None)));
-    assert!(never(plan(false, true, true, false).render_parts(None)));
+    assert_eq!(
+        barrier.render_parts(cdm::MAX_BARRIER_PIXELS, false),
+        RenderParts::AfterRefusal
+    );
+    assert_eq!(
+        barrier.render_parts(cdm::MAX_BARRIER_PIXELS + 1, false),
+        RenderParts::FromTheStart
+    );
+    // Nor does the renderer order its primitives.
+    assert!(!barrier.split(&barrier.draws[0]));
+    assert!(plan(false, false, true, true).split(&a_draw(0, 1)));
+    assert!(never(
+        plan(true, false, false, false).render_parts(1, false)
+    ));
+    assert!(never(plan(false, true, true, false).render_parts(1, false)));
     // G2511: a probe over many pixels.
     for stores in [true, false] {
-        let probe = |pixels| plan(false, false, true, stores).render_parts(Some(pixels));
+        let probe = |pixels| plan(false, false, true, stores).render_parts(pixels, true);
         assert!(never(probe(cdm::MAX_PROBE_PART_PIXELS)));
         assert_eq!(
             probe(cdm::MAX_PROBE_PART_PIXELS + 1),
@@ -3961,7 +3973,7 @@ fn a_render_runs_in_parts_after_a_refusal_from_the_start_or_never() {
         two.shaders.push(reader);
         two.draws.push(a_draw(0, 2));
         for p in [one, two] {
-            let RenderParts::Never(why) = p.render_parts(None) else {
+            let RenderParts::Never(why) = p.render_parts(1, false) else {
                 panic!("a render that reads its tile ran in parts");
             };
             assert!(why.contains("pixels of its tile"), "{why}");

@@ -10266,6 +10266,7 @@ fn a_draw_drawn_a_primitive_at_a_time_has_a_host_query_for_each_primitive() {
     use super::probe_set_tests::{a_draw, shader};
     let mut storing = shader(false, false);
     storing.stores = true;
+    storing.writes_memory = true;
     let mut reading = shader(false, false);
     reading.depth_input = true;
     let plan = Plan {

@@ -7764,9 +7764,9 @@ impl Gpu {
                     true => draw::RenderParts::Never(
                         "a draw of the render samples what an earlier draw stored, which a later part has not stored yet (G448)",
                     ),
-                    false => p.render_parts(
-                        probe.then(|| u64::from(extent.0) * u64::from(extent.1)),
-                    ),
+                    false => {
+                        p.render_parts(u64::from(extent.0) * u64::from(extent.1), probe)
+                    }
                 });
                 let forced = self.forced_parts().is_some() && plan.is_some();
                 let from_start = forced || matches!(mode, Some(draw::RenderParts::FromTheStart));
@@ -10039,7 +10039,7 @@ impl Gpu {
                             let push = plan.push_bytes(draw);
                             let split: Option<&dyn Fn()> = if plan.reads_zs_of(draw) {
                                 Some(&restart_always)
-                            } else if plan.shaders[draw.fs].stores {
+                            } else if plan.shaders[draw.fs].writes_memory {
                                 match plan.reads_tile(draw) {
                                     true => Some(&restart_tile),
                                     false => Some(&restart),
