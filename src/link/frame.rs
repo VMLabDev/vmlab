@@ -371,7 +371,11 @@ mod tests {
         let mut decoder = Decoder::new();
         decoder.space()[..8].copy_from_slice(&bytes);
         decoder.filled(8);
-        assert_eq!(decoder.next_frame(), Ok(None), "the largest frame is allowed");
+        assert_eq!(
+            decoder.next_frame(),
+            Ok(None),
+            "the largest frame is allowed"
+        );
 
         bytes[..2].copy_from_slice(&(FRAME_DATA as u16 + 1).to_le_bytes());
         let mut decoder = Decoder::new();

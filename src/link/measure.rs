@@ -244,7 +244,9 @@ fn direction(mut from: StdStream, mut to: StdStream) {
                 .changed
                 .wait_while(other.pieces.lock().unwrap(), |p| p.bytes > ROOM)
                 .unwrap();
-            pieces.queue.push_back((free + ONE_WAY, buffer[..count].to_vec()));
+            pieces
+                .queue
+                .push_back((free + ONE_WAY, buffer[..count].to_vec()));
             pieces.bytes += count;
             other.changed.notify_all();
             if count == 0 {
