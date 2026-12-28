@@ -54,6 +54,12 @@ class Compare(unittest.TestCase):
         self.assertIn("1 of 16 pixels", lines)
         self.assertIn("box (2, 1, 2, 1)", lines)
 
+    def test_each_reference_of_the_mac_is_whole_and_has_a_limit(self):
+        for scene, entry in COMPARE.OLD.load(FOLDER / "mac")[1].items():
+            data = COMPARE.read_picture(FOLDER / "mac", scene)
+            self.assertEqual(len(data), entry["row_bytes"] * entry["height"], scene)
+            self.assertEqual(COMPARE.wrong_pixels(entry["format"], entry["width"], data, data, COMPARE.limit_of(scene)[0]), (0, 0, None))
+
     def test_a_scene_that_was_not_drawn_fails(self):
         code, lines, _ = self.pictures("error")
         self.assertEqual(code, 1)

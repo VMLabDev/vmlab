@@ -13,6 +13,7 @@ import argparse
 import collections
 import importlib.util
 import json
+import lzma
 from pathlib import Path
 import re
 import sys
@@ -84,6 +85,12 @@ def wrong_pixels(form, width, reference, got, limit):
     return largest, len(past), box
 
 
+def read_picture(folder, scene):
+    """The bytes of a picture. The references in `mac` are packed."""
+    packed = folder / f"{scene}.raw.xz"
+    return lzma.decompress(packed.read_bytes()) if packed.exists() else (folder / f"{scene}.raw").read_bytes()
+
+
 def pictures(args):
     folders = [args.reference, args.got] + ([args.again] if args.again else [])
     scenes = [OLD.load(f)[1] for f in folders]
@@ -94,9 +101,8 @@ def pictures(args):
             print(f"{name}\tno reference: {entry['error']}")
             counts[family, "no reference"] += 1
             continue
-        files = [f / f"{name}.raw" for f in folders]
-        data = files[0].read_bytes()
-        if args.again and data != files[2].read_bytes():
+        data = read_picture(folders[0], name)
+        if args.again and data != read_picture(folders[2], name):
             print(f"{name}\tno reference: the Mac draws it another way each time")
             counts[family, "no reference"] += 1
             continue
@@ -107,7 +113,7 @@ def pictures(args):
             failed = True
             continue
         limit, _ = limit_of(name)
-        largest, past, box = wrong_pixels(entry["format"], entry["width"], data, files[1].read_bytes(), limit)
+        largest, past, box = wrong_pixels(entry["format"], entry["width"], data, read_picture(folders[1], name), limit)
         if past:
             total = entry["width"] * entry["height"]
             print(f"{name}\tDIFFERENT: {past} of {total} pixels, largest {largest:.4g}, limit {limit:.4g}, box {box} of {entry['width']}x{entry['height']}")
