@@ -154,6 +154,11 @@ fn a_fragment_shaders_memory_barrier_is_an_atomic_on_the_zero_bytes_too() {
     assert_eq!(count(&t.spirv, OP_ATOMIC_OR), 1);
     assert_eq!(count(&t.spirv, OP_MEMORY_BARRIER), SEQUENCE.len());
     assert!(t.interface.stores, "the atomic is a draw's write");
+    // G2395 (card #3597): of bytes that stay zero, so a pass may run again.
+    assert!(!t.interface.writes);
+    let program = from_parts(&code(&[&BASE_LO, &BASE_HI, &ATOMIC, &STOP]), None).unwrap();
+    let real = translate(&program, Stage::Fragment, &Bindings::default()).unwrap();
+    assert!(real.interface.stores && real.interface.writes);
     assert_eq!(t.interface.push_bytes, crate::translate::PUSH_BYTES);
     let words = translate_code(&code(&parts), Stage::Kernel).unwrap();
     assert_eq!(count(&words, OP_ATOMIC_OR), 0);

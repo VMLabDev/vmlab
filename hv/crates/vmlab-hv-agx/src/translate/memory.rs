@@ -409,6 +409,12 @@ impl Tx<'_> {
         Ok(())
     }
 
+    /// The program changes guest memory by address.
+    pub(super) fn writes_memory(&mut self) {
+        self.iface.stores = true;
+        self.iface.writes = true;
+    }
+
     pub(super) fn latomic(&mut self, ins: &Instr) -> Result<(), String> {
         self.kernel_only("latomic")?;
         let (dest, src) = (ins.dests[0], ins.srcs[0]);
@@ -429,7 +435,7 @@ impl Tx<'_> {
         // atomic's.
         match self.stage {
             Stage::Kernel => {}
-            Stage::Fragment => self.iface.stores = true,
+            Stage::Fragment => self.writes_memory(),
             Stage::Vertex | Stage::Compute => {
                 return Err("atomic outside a kernel or a fragment shader".into());
             }

@@ -703,6 +703,7 @@ fn bindings() -> Bindings {
         local_bytes: 0,
         address_images: Vec::new(),
         computed: Default::default(),
+        missed_keys: false,
         table_classes: Vec::new(),
         computed_pbes: Vec::new(),
         computed_loads: Vec::new(),

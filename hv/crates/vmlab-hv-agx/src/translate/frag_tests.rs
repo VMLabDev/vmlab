@@ -933,12 +933,16 @@ fn a_tile_store_whose_coordinate_is_a_register_without_explicit_coords_is_at_its
             .collect::<Vec<_>>(),
         [(0, 0b1111)]
     );
-    let program = from_parts(&hex(&["480c0000", EXPLICIT, "8800"]), None).unwrap();
-    assert_eq!(program.main[1].modifier("explicit_coords"), Some(1));
-    let why = translate(&program, Stage::Fragment, &b)
-        .unwrap_err()
-        .to_string();
-    assert!(why.contains("only the invocation's own pixel"), "{why}");
+    // G2473: bit 76 moves an explicit place, so it is refused here too.
+    const MOVED: &str = "09900004f0fc80030010";
+    for (word, explicit) in [(EXPLICIT, 1), (MOVED, 0)] {
+        let program = from_parts(&hex(&["480c0000", word, "8800"]), None).unwrap();
+        assert_eq!(program.main[1].modifier("explicit_coords"), Some(explicit));
+        let why = translate(&program, Stage::Fragment, &b)
+            .unwrap_err()
+            .to_string();
+        assert!(why.contains("only the invocation's own pixel"), "{why}");
+    }
 }
 
 /// G620 (card #3097), mark TR: a tile load with bit 34 clear is at the

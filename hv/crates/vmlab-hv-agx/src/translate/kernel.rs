@@ -754,7 +754,7 @@ impl Tx<'_> {
         // effect in Vulkan, as on the GPU.
         match self.stage {
             Stage::Kernel => {}
-            Stage::Vertex | Stage::Fragment => self.iface.stores = true,
+            Stage::Vertex | Stage::Fragment => self.writes_memory(),
             Stage::Compute => {
                 return Err("store outside a kernel, a vertex or a fragment shader".into());
             }

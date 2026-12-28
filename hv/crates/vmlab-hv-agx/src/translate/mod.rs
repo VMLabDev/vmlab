@@ -87,6 +87,7 @@ pub use bindless::{
 };
 pub use by_register::{
     BoundTexture, MAX_REGISTER_SAMPLES, MAX_REGISTER_SLOTS, MAX_REGISTER_TEXTURES, in_register,
+    sampler_in_register,
 };
 pub use computed::{
     BELOW_ZERO_KEY, CALL_KEY, CALL_MISSED, COMPUTED_LOAD_SLOT, COMPUTED_PBE_SLOT,
@@ -244,6 +245,9 @@ pub struct Nearest {
 pub struct Cubic {
     /// The sampler state slots whose two filters are bicubic.
     pub samplers: Vec<u32>,
+    /// Those of all the bound slots, in a program that takes the number of a
+    /// sampler from a register (G2470, card #3597).
+    pub bound: Vec<u32>,
     /// The texture slots of 2D textures of floats or normalised values of up
     /// to 16 bits, with the range of their values.
     pub textures: Vec<(u32, cubic::Range)>,
@@ -395,6 +399,10 @@ pub struct Bindings {
     /// and 3 of GD18, GZ24): refused, the probe form, or the real draw
     /// with its table.
     pub computed: Computed,
+    /// G2395 (card #3597): the real form puts the key of a sample that
+    /// misses the table into the set of its probe's buffer, which then has
+    /// [`PROBE_BYTES`], as the probe form's.
+    pub missed_keys: bool,
     /// GZ31z: the class of the textures that each computed sample reads,
     /// by its tag ([`key_tag`]), as the renderer found them at the keys of
     /// the probe. A sample whose tag is not here takes the class of
@@ -530,6 +538,9 @@ pub struct StencilTest {
 /// descriptor, in pixels.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Imageblock {
+    /// The width and height of the block, at least those of the group (G2401,
+    /// card #3597).
+    pub size: [u32; 2],
     pub extents: Vec<(u32, [u32; 2])>,
     /// G2059 (card #3484), mark TR: the slots of the levels after 0 of an
     /// image whose `imgwblk` names a level, level 1 first. Each has its
@@ -605,6 +616,9 @@ pub struct Interface {
     /// element `i` slot `i`, not the job's heap (GZ24,
     /// [`Bindings::bound_samplers`]).
     pub heap_bound: bool,
+    /// The elements of that array whose sampler is bicubic: the module takes
+    /// the texels of such a sample itself, each at its centre (G2470).
+    pub heap_cubic: Vec<u32>,
     /// A sample whose sampler is an element of that array, which a register
     /// chooses, is of a view that is not a plain 2D one (N1 of #2944): the
     /// host allows no sampler of unnormalised coordinates there.
@@ -657,6 +671,10 @@ pub struct Interface {
     /// program stores so too, the image of a spilled render target, which
     /// needs `fragmentStoresAndAtomics`.
     pub stores: bool,
+    /// G2395 (card #3597): a store, an atomic or an image by address is what
+    /// made [`stores`](Self::stores), and not a memory barrier alone, which
+    /// leaves guest memory as it is: a pass of it may run again.
+    pub writes: bool,
     /// The residency block of each texture slot the program samples in the
     /// sparse form (GZ27b, `residency.rs`): [`RESIDENCY_WORDS`] words of
     /// the uniform buffer from `word`, after the uniform registers, which
@@ -2146,7 +2164,9 @@ impl<'a> Tx<'a> {
             Kind::Reg => true,
             _ => false,
         };
-        if !own || ins.modifier("explicit_coords") != Some(0) {
+        // G2473: bit 76 adds to the row of an explicit place, and none is here.
+        let moved = ins.modifier("y16") == Some(1);
+        if !own || moved || ins.modifier("explicit_coords") != Some(0) {
             return Err("only the invocation's own pixel".into());
         }
         let offset = ins.immediate("offset").unwrap_or(0) as u32;

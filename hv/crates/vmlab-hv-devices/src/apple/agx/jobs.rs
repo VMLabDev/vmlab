@@ -18,6 +18,9 @@ pub struct Jobs {
     /// The command of a job that gives the hardware nothing and only writes its
     /// stamps, on a queue of any pipe: its type and its fields.
     pub signal: Option<(u32, Command)>,
+    /// The command that names the buffer of the tiler again ahead of a vertex
+    /// job (G2400), on a vertex queue: its type.
+    pub tiler_buffer: Option<u32>,
     pub ops: &'static [Op],
 }
 
@@ -125,6 +128,7 @@ pub const JOBS_13_5: Jobs = Jobs {
         }),
     ],
     signal: None,
+    tiler_buffer: None,
     ops: &[
         known(op::WAIT_FOR_IDLE, 4, Does::Wait),
         known(op::WAIT_FOR_IDLE2, 4, Does::Wait),
@@ -245,6 +249,11 @@ pub const JOBS_27_3: Jobs = Jobs {
             samplers: None,
         },
     )),
+    // G2400 (card #3597): its words are the context, the slot and the address of
+    // the tiler's buffer, as in the InitBuffer commands of the queue, and the
+    // stamp value of the vertex job behind it, which writes that stamp itself.
+    // No barrier waited for the command. No public source names the type.
+    tiler_buffer: Some(5),
     ops: &[
         known(0, 4, Does::Wait),
         known(2, 4, Does::Retire),
