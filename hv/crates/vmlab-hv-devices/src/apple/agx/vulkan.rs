@@ -908,6 +908,25 @@ impl VulkanRenderer {
         }
     }
 
+    /// Wait no longer than `ns` for a submission of the open device: for a test
+    /// of a device that does not answer (G2511).
+    #[cfg(test)]
+    pub fn set_wait(&mut self, ns: u64) {
+        if let Some(gpu) = self.gpu.as_mut() {
+            gpu.wait_ns = ns;
+        }
+    }
+
+    /// The submissions of the open device end as those that a host's driver
+    /// stopped: their fence is signalled, and their last timestamp is missing
+    /// (G2511).
+    #[cfg(test)]
+    pub fn end_without_results(&mut self) {
+        if let Some(gpu) = self.gpu.as_mut() {
+            gpu.without_results = true;
+        }
+    }
+
     /// GZ31o: give every launch a save area (#1912), once the device is
     /// open, so that each is submitted as it is recorded, as a launch whose
     /// threads save themselves is.
@@ -3826,10 +3845,10 @@ struct ComputeLimits {
 
 /// The Vulkan device of the renderer.
 pub struct Gpu {
-    _entry: ash::Entry,
+    entry: ash::Entry,
     instance: ash::Instance,
     physical: vk::PhysicalDevice,
-    device: ash::Device,
+    device: HostDevice,
     queue: vk::Queue,
     pool: vk::CommandPool,
     fence: vk::Fence,
@@ -3935,6 +3954,12 @@ pub struct Gpu {
     /// from there (GD32): [`JOB_DEADLINE_NS`], less in a test.
     job_started: std::time::Instant,
     job_deadline_ns: u64,
+    /// The longest wait for one submission (G2511): [`JOB_DEADLINE_NS`], less
+    /// in a test.
+    wait_ns: u64,
+    /// [`VulkanRenderer::end_without_results`].
+    #[cfg(test)]
+    without_results: bool,
     /// [`VulkanRenderer::stop`].
     stop: Stop,
     /// The steps a thread of a kernel may take in one submission, from the
@@ -4643,26 +4668,14 @@ fn vkerr(what: &'static str) -> impl Fn(vk::Result) -> String {
 /// How long the device works on a submission before a line says so.
 const LONG_WAIT: std::time::Duration = std::time::Duration::from_secs(1);
 
-/// Wait for `fence`, which a submission of `what` signals, with no limit of
-/// time. A long wait is told while it lasts and at its end, so that a log tells
-/// it from the build of a pipeline (G2511, card #3598).
-///
-/// # Safety
-/// `fence` is a live handle of `d`, and a submission to signal it is pending.
-unsafe fn wait_for_device(d: &ash::Device, fence: vk::Fence, what: &str) -> Result<(), vk::Result> {
-    let started = std::time::Instant::now();
-    // SAFETY: the function's contract.
-    unsafe {
-        match d.wait_for_fences(&[fence], true, LONG_WAIT.as_nanos() as u64) {
-            Err(vk::Result::TIMEOUT) => {}
-            waited => return waited,
-        }
-        log::info!("apple/agx: the device works on {what} for more than 1 s");
-        let waited = d.wait_for_fences(&[fence], true, u64::MAX);
-        let took = started.elapsed().as_millis();
-        log::info!("apple/agx: the device was done with {what} after {took} ms");
-        waited
-    }
+/// The error of a device that ended `what` without its results, in the form of
+/// [`device_lost`] (G2511). A host's driver that ends work which ran too long
+/// may signal the fence as for work that ended well: amdgpu does.
+fn no_results(what: &str) -> String {
+    vkerr_text(
+        &format!("the device ended {what} without its results"),
+        vk::Result::ERROR_DEVICE_LOST,
+    )
 }
 
 /// The text of a Vulkan call's error, as the renderer's refusals carry it.
@@ -4876,13 +4889,13 @@ impl Gpu {
                 .conditional
                 .then(|| ash::ext::conditional_rendering::Device::new(&instance, &device));
             let mut gpu = Gpu {
-                _entry: entry,
+                entry,
                 instance,
                 physical,
                 queue: device.get_device_queue(family, 0),
                 pool: vk::CommandPool::null(),
                 fence: vk::Fence::null(),
-                device,
+                device: HostDevice::new(device),
                 name,
                 imported: Vec::new(),
                 import_failures: Vec::new(),
@@ -4938,6 +4951,9 @@ impl Gpu {
                 read_back_ns: 0,
                 job_started: std::time::Instant::now(),
                 job_deadline_ns: JOB_DEADLINE_NS,
+                wait_ns: JOB_DEADLINE_NS,
+                #[cfg(test)]
+                without_results: false,
                 stop: Stop::default(),
                 step_budget: super::cdm::MAX_THREAD_STEPS,
                 step_most: super::cdm::MAX_THREAD_STEPS,
@@ -5021,15 +5037,76 @@ impl Gpu {
                 let submit = vk::SubmitInfo::default().command_buffers(&buffers);
                 d.queue_submit(self.queue, &[submit], self.fence)
                     .map_err(vkerr("vkQueueSubmit"))?;
-                let waited = wait_for_device(d, self.fence, "an empty submission");
-                d.reset_fences(&[self.fence])
-                    .map_err(vkerr("vkResetFences"))?;
-                waited.map_err(vkerr("vkWaitForFences"))
+                self.wait_for_device("an empty submission")
             })();
             d.free_command_buffers(self.pool, &buffers);
             ran?;
         }
         Ok(started.elapsed().as_nanos() as u64)
+    }
+
+    /// Wait for the submission of `what` that signals the renderer's fence,
+    /// and make the fence ready for the next. A long wait is told while it lasts
+    /// and at its end, so that a log tells it from the build of a pipeline
+    /// (card #3598).
+    ///
+    /// A device that does not end it in [`Self::wait_ns`] counts as lost
+    /// (G2511), and is [left](HostDevice::leave) with its work. The wait starts
+    /// at the submission and not at the job, so that a long build before it
+    /// takes nothing from it.
+    ///
+    /// # Safety
+    ///
+    /// A submission to signal the fence is pending.
+    unsafe fn wait_for_device(&self, what: &str) -> VkResult<()> {
+        let started = std::time::Instant::now();
+        let d = &self.device;
+        // SAFETY: the function's contract. The fence is reset only when no
+        // submission is pending on it.
+        unsafe {
+            let first = self.wait_ns.min(LONG_WAIT.as_nanos() as u64);
+            let mut waited = d.wait_for_fences(&[self.fence], true, first);
+            if waited == Err(vk::Result::TIMEOUT) {
+                log::info!("apple/agx: the device works on {what} for more than 1 s");
+                waited = d.wait_for_fences(&[self.fence], true, self.wait_ns - first);
+                let took = started.elapsed().as_millis();
+                if waited == Err(vk::Result::TIMEOUT) {
+                    d.leave();
+                    return Err(vkerr_text(
+                        &format!("the device did not end {what} in {took} ms"),
+                        vk::Result::ERROR_DEVICE_LOST,
+                    ));
+                }
+                log::info!("apple/agx: the device was done with {what} after {took} ms");
+            }
+            d.reset_fences(&[self.fence])
+                .map_err(vkerr("vkResetFences"))?;
+            waited.map_err(vkerr("vkWaitForFences"))
+        }
+    }
+
+    /// The results `out` of the queries of `pool` from `first`, which `what`
+    /// wrote. They are there once the fence is signalled, so one that is missing
+    /// says that the host's driver ended the work (G2511): a call that waits for
+    /// it stands for two minutes on RADV.
+    ///
+    /// # Safety
+    ///
+    /// `pool` is a pool of this device that holds these queries, and the
+    /// submission that wrote them has been waited for.
+    unsafe fn query_results(
+        &self,
+        pool: vk::QueryPool,
+        first: u32,
+        out: &mut [u64],
+        what: &str,
+    ) -> VkResult<()> {
+        let flags = vk::QueryResultFlags::TYPE_64;
+        // SAFETY: the function's contract.
+        match unsafe { self.device.get_query_pool_results(pool, first, out, flags) } {
+            Err(vk::Result::NOT_READY) => Err(no_results(what)),
+            got => got.map_err(vkerr("vkGetQueryPoolResults")),
+        }
     }
 
     /// #1916: the pool of the two timestamps of a submission of kernels
@@ -5097,6 +5174,10 @@ impl Gpu {
         if self.timestamps == vk::QueryPool::null() {
             return;
         }
+        #[cfg(test)]
+        if self.without_results {
+            return;
+        }
         // SAFETY: the function's contract.
         unsafe {
             self.device.cmd_write_timestamp(
@@ -5120,16 +5201,7 @@ impl Gpu {
         }
         let mut ticks = [0u64; 2];
         // SAFETY: the function's contract.
-        unsafe {
-            self.device
-                .get_query_pool_results(
-                    self.timestamps,
-                    first,
-                    &mut ticks,
-                    vk::QueryResultFlags::TYPE_64 | vk::QueryResultFlags::WAIT,
-                )
-                .map_err(vkerr("vkGetQueryPoolResults"))?;
-        }
+        unsafe { self.query_results(self.timestamps, first, &mut ticks, "a submission")? };
         Ok(Some(super::cdm::device_ns(
             ticks[0],
             ticks[1],
@@ -7643,16 +7715,7 @@ impl Gpu {
         // SAFETY: the function's contract: a pool of this device of the
         // draws' host queries, each ended in a command buffer that has
         // finished.
-        unsafe {
-            self.device
-                .get_query_pool_results(
-                    queries,
-                    0,
-                    &mut host,
-                    vk::QueryResultFlags::TYPE_64 | vk::QueryResultFlags::WAIT,
-                )
-                .map_err(vkerr("vkGetQueryPoolResults"))?;
-        }
+        unsafe { self.query_results(queries, 0, &mut host, "the draws of a render")? };
         // GD29 of GZ32l: the parts of a render before the last, added.
         for (n, b) in host.iter_mut().zip(before) {
             *n += b;
@@ -7793,8 +7856,8 @@ impl Gpu {
         steps_refusal(plan, &words, thread_steps, part)
     }
 
-    /// Submit the render's command buffer `cb` and wait for the device,
-    /// with no limit of time: a job is done when the call returns
+    /// Submit the render's command buffer `cb` and wait for the device
+    /// ([`Self::wait_for_device`]): a job is done when the call returns
     /// (queue.rs). The host time of the submission (#1889) and the
     /// device's (#1928), which size the budget of the draws' steps.
     ///
@@ -7819,11 +7882,8 @@ impl Gpu {
                 self.fence,
             )
             .map_err(vkerr("vkQueueSubmit"))?;
-            let waited = wait_for_device(d, self.fence, "a render");
+            self.wait_for_device("a render")?;
             let host_ns = u64::try_from(started.elapsed().as_nanos()).unwrap_or(u64::MAX);
-            d.reset_fences(&[self.fence])
-                .map_err(vkerr("vkResetFences"))?;
-            waited.map_err(vkerr("vkWaitForFences"))?;
             Ok(super::cdm::SubmissionTime {
                 host_ns,
                 device_ns: self.timed(RENDER_TIMESTAMPS)?,
@@ -9792,13 +9852,7 @@ impl Gpu {
                     // The host's queries of the part, added (GD29).
                     if query_count != 0 {
                         let mut got = vec![0u64; query_count as usize];
-                        d.get_query_pool_results(
-                            *queries,
-                            0,
-                            &mut got,
-                            vk::QueryResultFlags::TYPE_64 | vk::QueryResultFlags::WAIT,
-                        )
-                        .map_err(vkerr("vkGetQueryPoolResults"))?;
+                        self.query_results(*queries, 0, &mut got, "a part of a render")?;
                         for (sum, n) in sums.iter_mut().zip(got) {
                             *sum += n;
                         }
@@ -12951,14 +13005,23 @@ impl Gpu {
     }
 }
 
+#[path = "vulkan_device.rs"]
+mod host_device;
 #[path = "vulkan_kernels.rs"]
 mod kernels;
+use host_device::HostDevice;
 pub use kernels::{
     MAX_COPY_PAGES, MAX_KEPT_IMAGES, MAX_KERNEL_PIPELINES, Parts as KernelParts, RECORD_FROM_BYTES,
 };
 
 impl Drop for Gpu {
     fn drop(&mut self) {
+        // G2511: work that did not end uses the driver, which goes with the
+        // entry, and guest RAM.
+        if self.device.was_left() {
+            std::mem::forget((self.entry.clone(), self._memory.clone()));
+            return;
+        }
         // SAFETY: no command is pending (each job waits for its fence), and
         // every handle is of this device and instance.
         unsafe {
