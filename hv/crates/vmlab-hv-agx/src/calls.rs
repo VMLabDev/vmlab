@@ -137,6 +137,42 @@ pub fn call_addresses(code: &[Instr]) -> Vec<u32> {
     out
 }
 
+/// The most [`load_offsets`] of a program; those after them are constants.
+const MAX_LOAD_OFFSETS: usize = 64;
+
+/// The numbers of `code` that only say where in its memory a program loads
+/// (G2712, card #3652): each `ldimm` of a register whose next reader, in the
+/// same straight line, is a load that takes it as its index. By the offset of
+/// the `ldimm`, with the number. The guest makes one long shader with another
+/// such number from time to time, and is given one module for all of them.
+pub fn load_offsets(code: &[Instr]) -> Vec<(usize, u32)> {
+    let index_of_load = |at: usize| {
+        let d = &code[at].dests[0];
+        let meets =
+            |o: &Operand| o.kind == Kind::Reg && o.halves().any(|h| d.halves().any(|x| x == h));
+        for ins in &code[at + 1..] {
+            if ins.immediate("nest").is_some() || ins.immediate("offset").is_some() {
+                return false;
+            }
+            if ins.srcs.iter().any(meets) {
+                let load = ins.op == Op::Load && ins.srcs.len() == 2;
+                return load && meets(&ins.srcs[1]) && !meets(&ins.srcs[0]);
+            }
+            if ins.dests.iter().any(meets) {
+                return false;
+            }
+        }
+        false
+    };
+    let numbers = code.iter().enumerate().filter_map(|(at, ins)| {
+        let plain = ins.op == Op::Ldimm32 && !ins.is_ldimm32_with_kill();
+        let register = plain && ins.dests[0].kind == Kind::Reg;
+        let value = ins.immediate("imm").filter(|_| register)?;
+        index_of_load(at).then_some((ins.offset, value as u32))
+    });
+    numbers.take(MAX_LOAD_OFFSETS).collect()
+}
+
 /// The address that the `call` `ins` of code at `base` names.
 fn target(ins: &Instr, base: u32) -> Result<u32, CallError> {
     let offset = i64::from(ins.immediate("offset").unwrap_or(0) as u32 as i32);

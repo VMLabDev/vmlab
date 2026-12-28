@@ -1485,10 +1485,7 @@ fn an_i16_load_at_a_place_of_a_half_float_tile_reads_its_halves() {
     let program = from_parts(&hex(&main), None).unwrap();
     let mut b = bindings(Vec::new());
     b.tile = vec![(0, 0), (8, 1)];
-    b.tile_place = Some(crate::translate::TilePlace {
-        tile: (32, 16),
-        target: (64, 64),
-    });
+    b.tile_place = Some(crate::translate::TilePlace { tile: (32, 16) });
     let class = |b: &Bindings| {
         let t = translate(&program, Stage::Fragment, b).unwrap();
         t.interface.tile_copies[0].class
@@ -1498,26 +1495,34 @@ fn an_i16_load_at_a_place_of_a_half_float_tile_reads_its_halves() {
     assert_eq!(class(&b), Class::Float);
 
     let texel = [1.0f32, -2.0, 0.5, 65504.0];
-    let fetch = |_, x, y, _| {
-        assert_eq!((x, y), (37, 21), "the pixel itself");
-        texel.map(f32::to_bits)
-    };
-    let env = Env {
-        frag_coord: [37.5, 21.5, 0.5, 1.0],
-        sample_id: 0,
-        invocation: [37, 21, 0],
-        uniforms: &[0; 16],
-        fetch: &fetch,
-        read: &|_, _, _, _| [0; 4],
-        inputs: &input,
-        sample: &exec::no_samples,
-        vertex: [0; 2],
-        push: &[],
-        memory: &exec::no_memory,
-    };
     let t = translate(&program, Stage::Fragment, &b).unwrap();
-    let out = exec::run(&t.spirv, &env).unwrap().outputs[&1];
-    assert_eq!(out.map(f32::from_bits), texel);
+    // G2710: one module for targets of 64 by 64 and of 30 by 20, whose last
+    // pixel is the nearest one to this place.
+    for (last, at) in [([63, 63], (37, 21)), ([29, 19], (29, 19))] {
+        let first = t.interface.target_words.unwrap() as usize;
+        let mut uniforms = vec![0; first];
+        uniforms.extend(last);
+        uniforms.extend([0; 2]);
+        let fetch = |_, x, y, _| {
+            assert_eq!((x, y), at, "the pixel itself, or the nearest one");
+            texel.map(f32::to_bits)
+        };
+        let env = Env {
+            frag_coord: [37.5, 21.5, 0.5, 1.0],
+            sample_id: 0,
+            invocation: [37, 21, 0],
+            uniforms: &uniforms,
+            fetch: &fetch,
+            read: &|_, _, _, _| [0; 4],
+            inputs: &input,
+            sample: &exec::no_samples,
+            vertex: [0; 2],
+            push: &[],
+            memory: &exec::no_memory,
+        };
+        let out = exec::run(&t.spirv, &env).unwrap().outputs[&1];
+        assert_eq!(out.map(f32::from_bits), texel);
+    }
 }
 
 /// Stop G366 (card #3002): a raw `i16` load at the invocation's own pixel,
@@ -1745,10 +1750,7 @@ fn a_tile_function_at_its_own_place_reads_and_writes_its_own_pixel() {
     const POP_EXEC: &str = "520e00000000";
     const WAIT: &str = "480c0000";
     let mut b = bindings(Vec::new());
-    b.tile_place = Some(super::super::TilePlace {
-        tile: (32, 16),
-        target: (64, 64),
-    });
+    b.tile_place = Some(super::super::TilePlace { tile: (32, 16) });
     let program = |main: &[&str]| from_parts(&hex(main), None).unwrap();
     let mut own = program(&[WAIT, X, Y, LOAD, STORE, "8800"]);
     let e = translate(&own, Stage::Fragment, &b).unwrap_err();

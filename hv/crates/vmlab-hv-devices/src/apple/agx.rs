@@ -170,6 +170,7 @@ pub mod jobs;
 pub mod kept;
 pub mod late;
 pub mod miptree;
+mod parts;
 #[cfg(test)]
 mod pipeline_key_tests;
 pub mod prepared;

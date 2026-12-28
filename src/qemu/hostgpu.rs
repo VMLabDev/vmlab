@@ -320,6 +320,24 @@ pub fn emulator_env(
     env
 }
 
+/// Where the host's driver keeps the shaders of an `agx` guest, and how many
+/// it may keep (G2714, card #3652). macOS draws with shaders for which a
+/// driver takes 10 seconds and more. The drivers of NVIDIA and Mesa keep what
+/// they compiled, but at most 1 GB for all programs of the user, and a macOS
+/// that was started a few times filled that: then the same shaders are
+/// compiled in each start. NVIDIA's driver cuts a folder back to its limit in
+/// each program that does not set another one, so this one is vmlab's own.
+fn shader_cache_env(dir: &Path) -> [(String, String); 4] {
+    let dir = dir.display().to_string();
+    [
+        ("__GL_SHADER_DISK_CACHE_PATH", dir.clone()),
+        ("__GL_SHADER_DISK_CACHE_SIZE", (4u64 << 30).to_string()),
+        ("MESA_SHADER_CACHE_DIR", dir),
+        ("MESA_SHADER_CACHE_MAX_SIZE", "4G".into()),
+    ]
+    .map(|(name, value)| (name.into(), value))
+}
+
 /// The host GPU a `gpu {}` resolves to on this host (§5.2), before sysfs is
 /// asked about it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -428,6 +446,10 @@ pub struct RenderPlan {
     /// emulator spawns ([`vk_layer::install`]); set when the environment
     /// names it.
     pub vk_layer: Option<PathBuf>,
+    /// The directory in which the host's driver keeps the shaders that it
+    /// compiled for an `agx` guest ([`shader_cache_env`]), to be there before
+    /// the emulator spawns.
+    pub shader_cache: Option<PathBuf>,
     /// The memory filter decision to log at launch when the layer is used.
     pub uncached_memory_policy: Option<String>,
     /// What the start should warn about, once each: a missing `host_gpu`
@@ -665,6 +687,11 @@ pub fn render_plan(
             plan.keepawake = keepawake_wanted(d.keepawake, g, &sysfs.power(&g.address));
         }
         plan.env = emulator_env(vulkan, plan.gpu.as_ref(), icd, plan.vk_layer.as_deref());
+        if gpu.mode == GpuMode::Agx {
+            let dir = data.join("shaders");
+            plan.env.set.extend(shader_cache_env(&dir));
+            plan.shader_cache = Some(dir);
+        }
         // The memory rule is the layer's, so it goes only where the layer does.
         if let Some(render) = plan.gpu.as_ref().filter(|_| plan.vk_layer.is_some()) {
             let driver = render.driver.as_deref();
@@ -1209,7 +1236,20 @@ mod tests {
         .unwrap();
         assert_eq!(plan.name.as_deref(), Some("AMD1"));
         assert_eq!(plan.gpu.unwrap().address, "0000:72:00.0");
-        assert_eq!(set(&plan.env), [("VK_LOADER_DRIVERS_SELECT", "*radeon*")]);
+        // G2714: the compiled shaders are in a folder of vmlab, with room.
+        let dir = Path::new(DATA).join("shaders");
+        let at = dir.to_str().unwrap();
+        assert_eq!(
+            set(&plan.env),
+            [
+                ("VK_LOADER_DRIVERS_SELECT", "*radeon*"),
+                ("__GL_SHADER_DISK_CACHE_PATH", at),
+                ("__GL_SHADER_DISK_CACHE_SIZE", "4294967296"),
+                ("MESA_SHADER_CACHE_DIR", at),
+                ("MESA_SHADER_CACHE_MAX_SIZE", "4G"),
+            ]
+        );
+        assert_eq!(plan.shader_cache, Some(dir));
         assert_eq!((plan.vk_layer, plan.uncached_memory_policy), (None, None));
         assert!(plan.warnings.is_empty(), "{:?}", plan.warnings);
     }
