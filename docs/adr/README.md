@@ -30,6 +30,7 @@ records speak in; where an ADR introduces a term, the glossary carries it too.
 | [0020](0020-a-hypervisor-reports-capabilities-and-composes-its-own-launch.md) | A hypervisor reports capabilities and composes its own launch | Accepted |
 | [0021](0021-a-machine-chooses-its-hypervisor.md) | A machine chooses its hypervisor, and vmlab-hv is the second | Accepted |
 | [0022](0022-import-the-hypervisor-into-the-vmlab-workspace.md) | Import the hypervisor into the vmlab workspace | Accepted |
+| [0023](0023-a-client-reaches-its-account-through-one-port-service.md) | A client reaches its account through one port service | Accepted, not built |
 
 ## Format
 

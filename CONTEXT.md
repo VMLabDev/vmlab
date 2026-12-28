@@ -825,6 +825,35 @@ a one-way command carries neither. See ADR-0007.
 _Avoid_: dead command (that is one with no caller at all), CLI-only (name the
 surface the report names)
 
+### Server mode (unfinished, not in a release)
+
+See `docs/plans/server-mode/` and ADR-0023.
+
+**Server mode**:
+Running `vmlab` on one machine while the lab runs in the user's account on
+another one, over vmlab's own encrypted connection.
+_Avoid_: remote mode, cross-host (that is a global segment between supervisors)
+
+**Paired client**:
+A machine whose key belongs to one account of a server. It can do what that
+account can do through vmlab.
+_Avoid_: client alone where the protocol's connection object could be meant
+
+**Port service**:
+The program on the server that owns the network port and the server's key, ends
+TLS, and passes each connection to the link daemon of the right account. It has
+an account of its own and no root rights.
+_Avoid_: gateway (that is a segment's), proxy, supervisor
+
+**Link daemon**:
+The program in a user's account on the server that speaks with the paired
+clients, starts vmlab commands for them and mounts their folders.
+_Avoid_: agent (that is in a guest), lab daemon
+
+**Client program**:
+The background program on the client that holds the connection to a server and
+serves files and ports to it.
+
 ### Networking and storage transports
 
 **Fast path**:
