@@ -10111,6 +10111,19 @@ fn a_draw_samples_what_an_earlier_draw_of_its_pass_stored() {
 /// samples what was stored and not the texture that the first one kept.
 #[test]
 fn an_image_write_that_a_probe_of_a_few_quads_left_out_is_stored() {
+    an_image_write_with_a_missing_key(None);
+}
+
+/// N5 of card #3652 (card #3641): the probe of every quad misses the key too. The
+/// real pass names it and has stored nothing, so the pass after it stores.
+#[test]
+fn an_image_write_that_a_probe_of_every_quad_misses_is_stored() {
+    an_image_write_with_a_missing_key(Some(0));
+}
+
+/// The job of the two tests above, with the count of keys that the probe of every
+/// quad forgets, or without.
+fn an_image_write_with_a_missing_key(forgotten: Option<usize>) {
     use super::miptree::Tiling;
     const RED: [f32; 4] = [1.0, 0.0, 0.0, 1.0];
     const SET: u64 = MS_TEXELS;
@@ -10165,6 +10178,7 @@ fn an_image_write_that_a_probe_of_a_few_quads_left_out_is_stored() {
     let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
     let watch = super::kept_tests::Watch::on(&scene.memory);
     assert!(renderer.watch_slot().set(watch).is_ok());
+    renderer.forgotten = forgotten;
     if open(&mut renderer).is_none() {
         return;
     }
@@ -10175,6 +10189,7 @@ fn an_image_write_that_a_probe_of_a_few_quads_left_out_is_stored() {
     let notes = run_job(&scene, &mut renderer);
     assert!(notes.is_empty(), "{notes:?}");
     assert_eq!(renderer.probes, (1, 1), "of a few quads, of every quad");
+    assert_ne!(renderer.forgotten, Some(0), "no key was forgotten");
     for (x, y) in [(8, 0), (5, 0), (8, 1)] {
         let got = spilled_at(&scene, x, y);
         assert!(near(got, RED), "the image at ({x}, {y}): {got:?}");
@@ -10266,6 +10281,7 @@ fn a_draw_drawn_a_primitive_at_a_time_has_a_host_query_for_each_primitive() {
     use super::probe_set_tests::{a_draw, shader};
     let mut storing = shader(false, false);
     storing.stores = true;
+    storing.writes_memory = true;
     let mut reading = shader(false, false);
     reading.depth_input = true;
     let plan = Plan {

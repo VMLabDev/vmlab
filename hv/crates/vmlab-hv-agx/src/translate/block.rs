@@ -13,9 +13,10 @@
 //! of the kernel's `USC Shared` word names ([`super::Imageblock::size`]). G2401
 //! (card #3597), mark TR: a group can be smaller than that. A kernel of 27.3.1
 //! has 20 by 20 threads, each of which stores 2 by 2 texels of a block of 32 by
-//! 32. The `imgwblk` is a loop over that array in the one thread that
-//! runs it, each texel written to the storage image of its PBE slot at the
-//! coordinate plus its place in the block. A texel past the extent of the
+//! 32. The `imgwblk` is a loop over that array, each texel written to the storage
+//! image of its PBE slot at the coordinate plus its place in the block. One
+//! thread runs the `imgwblk`, but all threads of the group share the loop
+//! ([`Tx::write_together`], card #3641). A texel past the extent of the
 //! image ([`super::Imageblock::extents`]) is not written: the host's storage
 //! image takes no write outside it. A block held as texels, not as the
 //! bytes of the tile format, rounds where the image's format rounds, once.
@@ -25,6 +26,43 @@ use crate::isa::{Instr, Kind, Op, Operand, enum_name};
 use crate::spirv::{Id, Type, num, op, u32_type};
 
 const SC_WORKGROUP: u32 = 4;
+const SCOPE_WORKGROUP: u32 = 2;
+
+/// An `imgwblk` that a thread asks its group to write (card #3641): the
+/// variables of the thread and, for each image and block it may name, what is
+/// written.
+#[derive(Default)]
+pub(super) struct Together {
+    /// Whether this thread runs the `imgwblk`, which of `writes` it names, and
+    /// the numbers of [`Part`].
+    asks: Option<(Id, Id, [Id; Part::WORDS])>,
+    writes: Vec<BlockWrite>,
+}
+
+/// What a write of a block does, but for the numbers that the thread names.
+struct BlockWrite {
+    var: Id,
+    class: Class,
+    /// The raw words of the block are floats ([`Tx::raw_floats`]): whether
+    /// they are halves.
+    raw: Option<bool>,
+    slot: u32,
+    image: Class,
+    target: Target,
+    extent: [u32; 2],
+    arrayed: bool,
+}
+
+/// The numbers that the thread names: the place in the image, the part of the
+/// block and its place in the block, each in 32 bits.
+#[derive(Clone, Copy)]
+struct Part([Id; Part::WORDS]);
+
+impl Part {
+    /// x, y and layer in the image, the width and height of the part, and x
+    /// and y of its first texel in the block.
+    const WORDS: usize = 7;
+}
 
 impl Tx<'_> {
     /// The block of tile offset `offset`, made when first named.
@@ -210,17 +248,14 @@ impl Tx<'_> {
         let value = ins.srcs[0];
         let (ptr, inside, class) = self.block_texel(ins, value.size, [ins.srcs[1], ins.srcs[2]])?;
         let t = vec4(class);
-        let old = self.m.emit(op::LOAD, &t, &[ptr]);
         let mask = ins.modifier("mask").unwrap_or(0);
+        // A thread outside the block stores nothing: not the first texel
+        // either, which another thread stores (card #3641).
+        let merge = self.when(inside);
+        let old = self.m.emit(op::LOAD, &t, &[ptr]);
         let new = self.tile_texel(&value, mask, class, old)?;
-        let b4 = Type::Vector(Box::new(Type::Bool), 4);
-        let keep = self.m.emit(
-            op::COMPOSITE_CONSTRUCT,
-            &b4,
-            &[inside, inside, inside, inside],
-        );
-        let new = self.m.emit(op::SELECT, &t, &[keep, new, old]);
         self.m.emit_void(op::STORE, &[ptr, new]);
+        self.close(merge);
         Ok(())
     }
 
@@ -525,20 +560,191 @@ impl Tx<'_> {
         let x0 = self.read(&coord, 0, false).ok_or("coordinate")?;
         let y0 = self.read(&coord, 1, false).ok_or("coordinate")?;
         let layer = if arrayed {
-            Some(self.read(&coord, 2, false).ok_or("layer")?)
+            self.read(&coord, 2, false).ok_or("layer")?
         } else {
-            None
+            self.m.constant_u32(0)
         };
-        let [w, h] = self.block_size();
         let [across, down] = self.written_size(ins)?;
+        let part = Part([x0, y0, layer, across, down, from_x, from_y]);
+        let write = BlockWrite {
+            var,
+            class: tile_class,
+            raw: raw.map(|raw| raw == "i16"),
+            slot,
+            image: class,
+            target,
+            extent: [width, height],
+            arrayed,
+        };
+        // The thread asks its group to write the block, behind the selection.
+        if let Some((asks, which, words)) = self.ks.together.as_ref().and_then(|t| t.asks) {
+            let yes = self.m.constant_bool(true);
+            self.m.emit_void(op::STORE, &[asks, yes]);
+            for (var, word) in words.into_iter().zip(part.0) {
+                self.m.emit_void(op::STORE, &[var, word]);
+            }
+            let together = self.ks.together.as_mut().expect("asked above");
+            together.writes.push(write);
+            let n = together.writes.len() as u32 - 1;
+            let n = self.m.constant_u32(n);
+            self.m.emit_void(op::STORE, &[which, n]);
+            return Ok(());
+        }
+        let zero = self.m.constant_u32(0);
+        let one = self.m.constant_u32(1);
+        self.write_texels(&write, part, zero, one)
+    }
+
+    /// Whether the group can write the block of an `imgwblk` together: every
+    /// thread reaches the place, so a barrier may be there. That is a kernel whose
+    /// threads past the global size only have a flag ([`Tx::kernel_guard`]),
+    /// outside its loops.
+    pub(super) fn writes_together(&self) -> bool {
+        self.stage == super::Stage::Kernel
+            && !self.in_preamble
+            && self.loops == 0
+            && self.ks.active.is_some()
+            && self.ks.resume.is_none()
+            && self.group_threads() > 1
+    }
+
+    fn group_threads(&self) -> u32 {
+        self.bindings.local_size.iter().product()
+    }
+
+    /// `imgwblk` in a kernel, whose block all threads of the group write (card
+    /// #3641). `run` translates the instruction under the selection of the
+    /// threads that run it.
+    ///
+    /// The kernels run it in one thread, which wrote up to 1024 texels one after
+    /// the other while the rest of its group waited: 9 of 10 parts of the time
+    /// of such a kernel on the host. That thread now puts the place and the size
+    /// into memory of the group, and each thread writes the texels of its own
+    /// number. When not exactly one thread runs the instruction, each that does
+    /// writes its block alone, as before.
+    pub(super) fn write_together<E>(
+        &mut self,
+        run: impl FnOnce(&mut Self) -> Result<(), E>,
+        bad: impl FnOnce(String) -> E,
+    ) -> Result<(), E> {
+        let (u, b) = (u32_type(), Type::Bool);
+        let private = |tx: &mut Self, t: &Type| tx.m.variable(num::SC_PRIVATE, t);
+        let asks = private(self, &b);
+        let which = private(self, &u);
+        let words: [Id; Part::WORDS] = std::array::from_fn(|_| private(self, &u));
+        let zero = self.m.constant_u32(0);
+        let one = self.m.constant_u32(1);
+        let no = self.m.constant_bool(false);
+        self.m.emit_void(op::STORE, &[asks, no]);
+        self.m.emit_void(op::STORE, &[which, zero]);
+        for var in words {
+            self.m.emit_void(op::STORE, &[var, zero]);
+        }
+        self.ks.together = Some(Together {
+            asks: Some((asks, which, words)),
+            writes: Vec::new(),
+        });
+        let ran = run(self);
+        let writes = self.ks.together.take().map_or(Vec::new(), |t| t.writes);
+        ran?;
+        self.write_asked(&writes, (asks, which, words), (zero, one))
+            .map_err(bad)
+    }
+
+    /// The writes that [`Tx::write_together`] found, in every thread.
+    fn write_asked(
+        &mut self,
+        writes: &[BlockWrite],
+        (asks, which, words): (Id, Id, [Id; Part::WORDS]),
+        (zero, one): (Id, Id),
+    ) -> Result<(), String> {
+        let (u, b) = (u32_type(), Type::Bool);
+        let shared = |tx: &mut Self| tx.m.variable(SC_WORKGROUP, &u);
+        let count = shared(self);
+        let shared_which = shared(self);
+        let shared_words: [Id; Part::WORDS] = std::array::from_fn(|_| shared(self));
+        let index = self.host_index();
+        // The memory of the group starts undefined.
+        let first = self.m.emit(op::I_EQUAL, &b, &[index, zero]);
+        let merge = self.when(first);
+        self.m.emit_void(op::STORE, &[count, zero]);
+        self.close(merge);
+        self.barrier()?;
+        // A thread past the global size is no thread.
+        let active = self.ks.active.expect("a kernel with a barrier has it");
+        let active_now = self.m.emit(op::LOAD, &b, &[active]);
+        let asked = self.m.emit(op::LOAD, &b, &[asks]);
+        let mine = self.m.emit(op::LOGICAL_AND, &b, &[asked, active_now]);
+        let own_which = self.m.emit(op::LOAD, &u, &[which]);
+        let own: Vec<Id> = words
+            .iter()
+            .map(|var| self.m.emit(op::LOAD, &u, &[*var]))
+            .collect();
+        let merge = self.when(mine);
+        let scope = self.m.constant_u32(SCOPE_WORKGROUP);
+        let had = self.m.emit(
+            super::memory::OP_ATOMIC_I_ADD,
+            &u,
+            &[count, scope, zero, one],
+        );
+        let first = self.m.emit(op::I_EQUAL, &b, &[had, zero]);
+        let tells = self.when(first);
+        self.m.emit_void(op::STORE, &[shared_which, own_which]);
+        for (var, word) in shared_words.iter().zip(&own) {
+            self.m.emit_void(op::STORE, &[*var, *word]);
+        }
+        self.close(tells);
+        self.close(merge);
+        self.barrier()?;
+        let count = self.m.emit(op::LOAD, &u, &[count]);
+        let single = self.m.emit(op::I_EQUAL, &b, &[count, one]);
+        let pick = |tx: &mut Self, var: Id, own: Id| {
+            let told = tx.m.emit(op::LOAD, &u, &[var]);
+            tx.m.emit(op::SELECT, &u, &[single, told, own])
+        };
+        let which = pick(self, shared_which, own_which);
+        let part = Part(std::array::from_fn(|n| pick(self, shared_words[n], own[n])));
+        let threads = self.m.constant_u32(self.group_threads());
+        let from = self.m.emit(op::SELECT, &u, &[single, index, zero]);
+        let step = self.m.emit(op::SELECT, &u, &[single, threads, one]);
+        let runs = self.m.emit(op::LOGICAL_OR, &b, &[single, mine]);
+        // A thread past the global size writes its texels too, which are those
+        // of a thread that is not.
+        let guard = self.ks.active.take();
+        let mut done = Ok(());
+        for (n, write) in writes.iter().enumerate() {
+            let n = self.m.constant_u32(n as u32);
+            let named = self.m.emit(op::I_EQUAL, &b, &[which, n]);
+            let named = self.m.emit(op::LOGICAL_AND, &b, &[named, runs]);
+            let merge = self.when(named);
+            done = done.and_then(|()| self.write_texels(write, part, from, step));
+            self.close(merge);
+        }
+        self.ks.active = guard;
+        // What the thread stores into its block next is not what is written, and
+        // what it reads of the image next is.
+        self.barrier_of_images()?;
+        done
+    }
+
+    /// The texels `from`, `from + step` and so on of a part of a block into an
+    /// image, inside the image.
+    fn write_texels(
+        &mut self,
+        write: &BlockWrite,
+        Part([x0, y0, layer, across, down, from_x, from_y]): Part,
+        from: Id,
+        step: Id,
+    ) -> Result<(), String> {
+        let [w, h] = self.block_size();
+        let [width, height] = write.extent;
         let texels = self.m.emit(op::I_MUL, &u32_type(), &[across, down]);
 
-        // for (i = 0; i < texels; i++)
+        // for (i = from; i < texels; i += step)
         let u = u32_type();
         let b = Type::Bool;
         let counter = self.m.variable(num::SC_PRIVATE, &u);
-        let zero = self.m.constant_u32(0);
-        self.m.emit_void(op::STORE, &[counter, zero]);
+        self.m.emit_void(op::STORE, &[counter, from]);
         let header = self.m.id();
         let check = self.m.id();
         let body = self.m.id();
@@ -554,6 +760,8 @@ impl Tx<'_> {
         self.m
             .emit_void(op::BRANCH_CONDITIONAL, &[more, body, merge]);
         self.m.label(body);
+        // A store by address keeps the page of the texel before it (#1882).
+        self.loops += 1;
         let dy = self.m.emit(op::U_DIV, &u, &[i, across]);
         let row = self.m.emit(op::I_MUL, &u, &[dy, across]);
         let dx = self.m.emit(op::I_SUB, &u, &[i, row]);
@@ -575,33 +783,34 @@ impl Tx<'_> {
         let in_y = self.m.emit(op::U_LESS_THAN, &b, &[by, hc]);
         let held = self.m.emit(op::LOGICAL_AND, &b, &[in_x, in_y]);
         let inside = self.m.emit(op::LOGICAL_AND, &b, &[inside, held]);
-        let write = self.m.id();
+        let writes = self.m.id();
         let after = self.m.id();
         self.m.emit_void(op::SELECTION_MERGE, &[after, 0]);
         self.m
-            .emit_void(op::BRANCH_CONDITIONAL, &[inside, write, after]);
-        self.m.label(write);
-        let t = vec4(tile_class);
+            .emit_void(op::BRANCH_CONDITIONAL, &[inside, writes, after]);
+        self.m.label(writes);
+        let t = vec4(write.class);
         let ptr = self.m.emit(
             op::ACCESS_CHAIN,
             &Type::Pointer(SC_WORKGROUP, Box::new(t.clone())),
-            &[var, at],
+            &[write.var, at],
         );
         let mut texel = self.m.emit(op::LOAD, &t, &[ptr]);
-        let mut tile_class = tile_class;
-        if let Some(raw) = raw {
-            texel = self.raw_floats(texel, tile_class, raw == "i16");
+        let mut tile_class = write.class;
+        if let Some(half) = write.raw {
+            texel = self.raw_floats(texel, tile_class, half);
             tile_class = Class::Float;
         }
-        match &target {
+        match &write.target {
             Target::Storage(image_var, image_type) => {
-                let texel = if class == tile_class {
+                let texel = if write.image == tile_class {
                     texel
                 } else {
-                    self.m.emit(op::BITCAST, &vec4(class), &[texel])
+                    self.m.emit(op::BITCAST, &vec4(write.image), &[texel])
                 };
                 let image = self.m.emit(op::LOAD, image_type, &[*image_var]);
-                self.image_write(slot, image, (x, y, layer), texel);
+                let layer = write.arrayed.then_some(layer);
+                self.image_write(write.slot, image, (x, y, layer), texel);
             }
             Target::Address(img) => {
                 // The bits of each component, a float as its pattern, as
@@ -618,20 +827,16 @@ impl Tx<'_> {
                         self.m.emit(op::BITCAST, &u, &[v])
                     };
                 }
-                let layer = match layer {
-                    Some(layer) => layer,
-                    None => self.m.constant_u32(0),
-                };
                 let (va, inside) = self.texel_place_of(img, x, y, layer)?;
                 self.store_texel(img, comps, va, inside);
             }
         }
         self.m.emit_void(op::BRANCH, &[after]);
         self.m.label(after);
+        self.loops -= 1;
         self.m.emit_void(op::BRANCH, &[latch]);
         self.m.label(latch);
-        let one = self.m.constant_u32(1);
-        let next = self.m.emit(op::I_ADD, &u, &[i, one]);
+        let next = self.m.emit(op::I_ADD, &u, &[i, step]);
         self.m.emit_void(op::STORE, &[counter, next]);
         self.m.emit_void(op::BRANCH, &[header]);
         self.m.label(merge);
