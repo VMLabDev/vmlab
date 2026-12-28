@@ -1,0 +1,435 @@
+//! The watcher of the vCPUs of an emulated machine (macos-m1 card #3655): for
+//! each vCPU what it did in the last seconds, by its own record
+//! (`vmlab_hv_tcg_aarch64::track`) and by what the host says of its thread.
+//!
+//! Each `EVERY` a thread reads `/proc/self/task/<id>/schedstat` of each vCPU:
+//! the time that it ran, and the time that it was ready and the host had no
+//! CPU for it. What is left of a period that the guest did not ask to wait in
+//! is time that the thread slept: in a lock of this program, in a fault of a
+//! host page, or in the kernel, whose name for the place is noted. A vCPU that ran for less than `RAN_NS` in
+//! `GAP_NS` is a gap, and each gap is one line of the log at `info`.
+//!
+//! The last `KEEP_NS` are written when the watchdog resets the machine, which
+//! is what a guest does that panicked, and when the machine ends.
+
+use std::collections::VecDeque;
+use std::fs::File;
+use std::os::unix::fs::FileExt;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Weak};
+use std::time::{Duration, Instant};
+
+use parking_lot::Mutex;
+use vmlab_hv_tcg_aarch64::track::{Track, What};
+
+/// The time between two looks.
+const EVERY: Duration = Duration::from_millis(10);
+/// How much a report goes back.
+const KEEP_NS: u64 = 4_000_000_000;
+/// The window of a gap, and the most that a vCPU runs in one.
+const GAP_NS: u64 = 50_000_000;
+const RAN_NS: u64 = 10_000_000;
+/// The samples of a report are put together for this long.
+const PART_NS: u64 = 50_000_000;
+
+/// What one look found. The counts grow from the start of the thread.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct Sample {
+    /// The time of the tracks.
+    at: u64,
+    /// The time that the thread ran.
+    ran: u64,
+    /// The time that it was ready to run and did not.
+    ready: u64,
+    /// The faults of host pages that waited for a disk.
+    faults: u64,
+    /// `Track::spent` of each reason, with the stay that goes on.
+    spent: [u64; What::COUNT],
+    /// Where in the kernel the thread slept, when it slept for most of the
+    /// time since the look before.
+    place: Option<String>,
+}
+
+impl Sample {
+    /// The time in `WFI` and `WFE`.
+    fn waited(&self) -> u64 {
+        What::ALL
+            .iter()
+            .filter(|what| what.waits())
+            .map(|what| self.spent[*what as usize])
+            .sum()
+    }
+}
+
+/// What a vCPU did between two samples.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Period {
+    from: u64,
+    long: u64,
+    ran: u64,
+    ready: u64,
+    waited: u64,
+    faults: u64,
+    spent: [u64; What::COUNT],
+    /// `Sample::place` of the new sample.
+    place: Option<String>,
+}
+
+impl Period {
+    fn between(old: &Sample, new: &Sample) -> Self {
+        Self {
+            from: old.at,
+            long: new.at.saturating_sub(old.at),
+            ran: new.ran.saturating_sub(old.ran),
+            ready: new.ready.saturating_sub(old.ready),
+            waited: new.waited().saturating_sub(old.waited()),
+            faults: new.faults.saturating_sub(old.faults),
+            place: new.place.clone(),
+            spent: std::array::from_fn(|n| new.spent[n].saturating_sub(old.spent[n])),
+        }
+    }
+
+    /// The time that the thread slept while the guest did not ask it to.
+    fn slept(&self) -> u64 {
+        self.long
+            .saturating_sub(self.ran + self.ready + self.waited)
+    }
+
+    /// The time that the thread turned in a wait for another vCPU.
+    fn turned(&self) -> u64 {
+        [What::Broadcast, What::Claim, What::Part]
+            .iter()
+            .map(|what| self.spent[*what as usize])
+            .sum()
+    }
+
+    /// The vCPU was to run and the guest got hardly anything.
+    fn is_gap(&self) -> bool {
+        self.long >= GAP_NS && self.waited + self.ran.saturating_sub(self.turned()) < RAN_NS
+    }
+
+    fn line(&self) -> String {
+        let ms = |ns: u64| ns as f64 / 1e6;
+        let mut line = format!(
+            "{:.0} ms: ran {:.1}, ready without a host CPU {:.1}, slept {:.1}, asked to wait {:.1}",
+            ms(self.long),
+            ms(self.ran),
+            ms(self.ready),
+            ms(self.slept()),
+            ms(self.waited)
+        );
+        for what in What::ALL {
+            let spent = self.spent[what as usize];
+            if spent >= 1_000_000 {
+                line += &format!(", {} {:.1}", what.name(), ms(spent));
+            }
+        }
+        if self.faults > 0 {
+            line += &format!(", {} faults from a disk", self.faults);
+        }
+        if let Some(place) = &self.place {
+            line += &format!(", asleep in {place}");
+        }
+        line
+    }
+}
+
+/// The two times of a `schedstat`.
+fn schedstat(text: &str) -> Option<(u64, u64)> {
+    let mut words = text.split_ascii_whitespace();
+    Some((words.next()?.parse().ok()?, words.next()?.parse().ok()?))
+}
+
+/// The major faults in a `stat`, whose second word is a name that can hold
+/// anything.
+fn major_faults(text: &str) -> Option<u64> {
+    let (_, words) = text.rsplit_once(')')?;
+    words.split_ascii_whitespace().nth(9)?.parse().ok()
+}
+
+/// The files of one thread in `/proc`.
+struct Files {
+    schedstat: File,
+    stat: File,
+    wchan: File,
+}
+
+impl Files {
+    fn open(thread: u64) -> std::io::Result<Self> {
+        let open = |name| File::open(format!("/proc/self/task/{thread}/{name}"));
+        Ok(Self {
+            schedstat: open("schedstat")?,
+            stat: open("stat")?,
+            wchan: open("wchan")?,
+        })
+    }
+
+    fn read<T>(file: &File, of: impl FnOnce(&str) -> Option<T>) -> Option<T> {
+        let mut text = [0; 512];
+        let len = file.read_at(&mut text, 0).ok()?;
+        of(std::str::from_utf8(&text[..len]).ok()?)
+    }
+}
+
+/// One vCPU as the watcher sees it.
+struct Seen {
+    track: &'static Track,
+    files: Option<Files>,
+    samples: VecDeque<Sample>,
+    /// The end of the last gap that has a line.
+    said: u64,
+}
+
+impl Seen {
+    fn look(&mut self) {
+        if self.files.is_none() {
+            let Some(thread) = self.track.thread() else {
+                return;
+            };
+            self.files = Files::open(thread).ok();
+        }
+        let Some(files) = &self.files else {
+            return;
+        };
+        let Some((ran, ready)) = Files::read(&files.schedstat, schedstat) else {
+            return;
+        };
+        let at = self.track.now();
+        let mut spent = What::ALL.map(|what| self.track.spent(what));
+        let (what, _, since) = self.track.doing();
+        spent[what as usize] += at.saturating_sub(since);
+        let mut sample = Sample {
+            at,
+            ran,
+            ready,
+            faults: Files::read(&files.stat, major_faults).unwrap_or(0),
+            spent,
+            place: None,
+        };
+        if let Some(old) = self.samples.back() {
+            let period = Period::between(old, &sample);
+            if period.slept() > period.long / 2 {
+                // `0`: the thread runs again.
+                sample.place = Files::read(&files.wchan, |name| {
+                    Some(name.to_owned()).filter(|name| name != "0")
+                });
+            }
+        }
+        self.samples.push_back(sample);
+        while self
+            .samples
+            .front()
+            .is_some_and(|old| at.saturating_sub(old.at) > KEEP_NS)
+        {
+            self.samples.pop_front();
+        }
+    }
+
+    /// The gap that ends now, once for each `GAP_NS`.
+    fn gap(&mut self) -> Option<Period> {
+        let new = self.samples.back()?;
+        let old = self
+            .samples
+            .iter()
+            .rev()
+            .find(|old| new.at.saturating_sub(old.at) >= GAP_NS)?;
+        let period = Period::between(old, new);
+        if old.at < self.said || !period.is_gap() {
+            return None;
+        }
+        self.said = new.at;
+        Some(period)
+    }
+
+    /// The samples put together to parts of `PART_NS`.
+    fn parts(&self) -> Vec<Period> {
+        let mut parts = Vec::new();
+        let mut first = self.samples.front();
+        for sample in &self.samples {
+            if let Some(old) = first
+                && sample.at.saturating_sub(old.at) >= PART_NS
+            {
+                parts.push(Period::between(old, sample));
+                first = Some(sample);
+            }
+        }
+        parts
+    }
+}
+
+/// The watcher of one machine. Its thread ends when the last owner goes.
+pub struct Stall {
+    tracks: Vec<&'static Track>,
+    seen: Mutex<Vec<Seen>>,
+    /// The system counter of the guest, which its panic names.
+    counter: Box<dyn Fn() -> u64 + Send + Sync>,
+    gaps: AtomicU64,
+}
+
+impl Stall {
+    /// The watcher of `cpus` vCPUs, and its thread.
+    pub fn start(cpus: usize, counter: impl Fn() -> u64 + Send + Sync + 'static) -> Arc<Self> {
+        let origin = Instant::now();
+        let tracks: Vec<_> = (0..cpus).map(|_| Track::new(origin)).collect();
+        let stall = Arc::new(Self {
+            seen: Mutex::new(
+                tracks
+                    .iter()
+                    .map(|track| Seen {
+                        track,
+                        files: None,
+                        samples: VecDeque::new(),
+                        said: 0,
+                    })
+                    .collect(),
+            ),
+            tracks,
+            counter: Box::new(counter),
+            gaps: AtomicU64::new(0),
+        });
+        let watched = Arc::downgrade(&stall);
+        let thread = std::thread::Builder::new()
+            .name("vcpu-watch".into())
+            .spawn(move || Self::run(&watched));
+        if let Err(error) = thread {
+            log::warn!("the vCPUs run without their watcher: {error}");
+        }
+        stall
+    }
+
+    /// The record of vCPU `id`.
+    pub fn track(&self, id: usize) -> &'static Track {
+        self.tracks[id]
+    }
+
+    fn run(watched: &Weak<Self>) {
+        while let Some(stall) = watched.upgrade() {
+            stall.look();
+            drop(stall);
+            std::thread::sleep(EVERY);
+        }
+    }
+
+    fn look(&self) {
+        let mut gaps = Vec::new();
+        for (id, seen) in self.seen.lock().iter_mut().enumerate() {
+            seen.look();
+            if let Some(gap) = seen.gap() {
+                gaps.push((id, gap, seen.track.doing()));
+            }
+        }
+        for (id, gap, (what, detail, _)) in gaps {
+            self.gaps.fetch_add(1, Ordering::Relaxed);
+            log::info!(
+                "vcpu {id}: did not run, at counter {}: {}; now {} {detail:#x}",
+                (self.counter)(),
+                gap.line(),
+                what.name()
+            );
+        }
+    }
+
+    /// Write what the vCPUs did in the last `KEEP_NS`.
+    pub fn report(&self, level: log::Level) {
+        let counter = (self.counter)();
+        for (id, seen) in self.seen.lock().iter().enumerate() {
+            let now = seen.track.now();
+            let ago = |at: u64| now.saturating_sub(at) as f64 / 1e6;
+            let (what, detail, since) = seen.track.doing();
+            log::log!(
+                level,
+                "vcpu {id}: at counter {counter} it does {} {detail:#x} for {:.1} ms",
+                what.name(),
+                ago(since)
+            );
+            for part in seen.parts() {
+                // A part in which it ran, or waited as asked, says nothing.
+                if part.ran + part.waited < part.long * 3 / 4 {
+                    log::log!(
+                        level,
+                        "vcpu {id}: {:.0} ms ago, {}",
+                        ago(part.from),
+                        part.line()
+                    );
+                }
+            }
+            for stay in seen.track.long(now.saturating_sub(KEEP_NS)) {
+                // A long `WFE` can be a wake that this program lost.
+                if stay.what != What::Halt {
+                    log::log!(
+                        level,
+                        "vcpu {id}: {:.1} ms ago, {} {:#x} for {:.1} ms",
+                        ago(stay.from),
+                        stay.what.name(),
+                        stay.detail,
+                        (stay.to - stay.from) as f64 / 1e6
+                    );
+                }
+            }
+        }
+        log::log!(
+            level,
+            "the vCPUs did not run {} times for {} ms",
+            self.gaps.load(Ordering::Relaxed),
+            GAP_NS / 1_000_000
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_thread_that_sleeps_without_the_guest_is_a_gap_and_one_in_wfi_is_none() {
+        let sample = |at, ran, ready, halt| {
+            let mut spent = [0; What::COUNT];
+            spent[What::Halt as usize] = halt;
+            Sample {
+                at,
+                ran,
+                ready,
+                spent,
+                ..Sample::default()
+            }
+        };
+        let start = sample(1_000_000, 5, 7, 0);
+        let ends = 1_000_000 + GAP_NS;
+        let slept = Period::between(&start, &sample(ends, 5, 7, 0));
+        assert!(slept.is_gap());
+        assert_eq!(slept.slept(), GAP_NS);
+        let ready = Period::between(&start, &sample(ends, 5, 7 + GAP_NS, 0));
+        assert!(ready.is_gap());
+        assert_eq!(ready.slept(), 0);
+        assert!(!Period::between(&start, &sample(ends, 5, 7, GAP_NS)).is_gap());
+        let mut turned = sample(ends, 5 + GAP_NS, 7, 0);
+        assert!(!Period::between(&start, &turned).is_gap());
+        turned.spent[What::Broadcast as usize] = GAP_NS;
+        assert!(Period::between(&start, &turned).is_gap());
+    }
+
+    #[test]
+    fn the_watcher_sees_the_thread_of_a_vcpu_stand_and_says_for_what() {
+        use vmlab_hv_tcg_aarch64::track;
+        let stall = Stall::start(1, || 0);
+        let track = stall.track(0);
+        std::thread::spawn(move || {
+            track::attach(Some(track));
+            let _device = track::enter(What::Device, 0x2000);
+            std::thread::sleep(Duration::from_millis(400));
+        })
+        .join()
+        .unwrap();
+        assert!(stall.gaps.load(Ordering::Relaxed) > 0);
+        let stays = track.long(0);
+        assert_eq!((stays[0].what, stays[0].detail), (What::Device, 0x2000));
+    }
+
+    #[test]
+    fn the_two_times_of_the_host_are_read() {
+        assert_eq!(schedstat("123 45 6\n"), Some((123, 45)));
+        assert_eq!(schedstat(""), None);
+        let stat = "7 (vcpu) 0) S 1 2 3 4 5 6 7 8 9 10";
+        assert_eq!(major_faults(stat), Some(9));
+    }
+}

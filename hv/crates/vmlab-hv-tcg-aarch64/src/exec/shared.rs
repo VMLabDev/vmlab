@@ -1359,6 +1359,7 @@ impl<M: Memory> Cpu<M> {
     /// A quiet point: wait until the store is emptied. The CPU holds no
     /// address of a record or of code.
     fn park(&mut self) {
+        let _stands = track::enter(track::What::Part, 0);
         let started = std::time::Instant::now();
         let Some(member) = &self.shared else {
             return;
@@ -1395,6 +1396,7 @@ impl<M: Memory> Cpu<M> {
             return;
         };
         let store = member.store.clone();
+        let _stands = track::enter(track::What::Cut, 0);
         store.reclaim();
         loop {
             let started = std::time::Instant::now();
@@ -1416,6 +1418,7 @@ impl<M: Memory> Cpu<M> {
         // SAFETY: nothing here drops the member.
         let store = unsafe { member.store() };
         let started = std::time::Instant::now();
+        let _stands = track::enter(track::What::Part, 1);
         let mut turns = 0u32;
         loop {
             self.pass_shared();
@@ -1497,6 +1500,7 @@ impl<M: Memory> Cpu<M> {
                 return Ok(Next::Again);
             }
         };
+        let _stands = track::enter(track::What::Translate, phys);
         let started = std::time::Instant::now();
         // A fault gives the claim back.
         let translated = self.translate(phys, false);
@@ -1578,6 +1582,7 @@ impl<M: Memory> Cpu<M> {
     /// Wait until the CPU that holds the claim `other` gave it back or put
     /// its block into the store (W2). This is a quiet point.
     fn await_claim(&mut self, store: &SharedCode, other: &Awaited) {
+        let _stands = track::enter(track::What::Claim, 0);
         let started = std::time::Instant::now();
         turn(
             || other.over() || store.stopping(),

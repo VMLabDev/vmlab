@@ -119,6 +119,7 @@ use crate::state::{Context, State, slot};
 use crate::stored;
 use crate::sysreg::{self, Denied, Environment, Extensions, reg, sctlr};
 use crate::timer::{self, Clock};
+use crate::track;
 use std::sync::atomic::{AtomicU32, Ordering, compiler_fence};
 use vmlab_hv_tcg::run::{self, Exit, Pending};
 use vmlab_hv_tcg::{CodeStamp, Error, Memory};
@@ -715,6 +716,7 @@ impl Side {
                 shootdown.post_code(id);
             }
         }
+        let _stands = track::enter(track::What::Broadcast, 0);
         let started = std::time::Instant::now();
         let waited = shootdown.outstanding(id);
         if waited {
@@ -8954,7 +8956,9 @@ impl<M: Memory> Cpu<M> {
         }
         self.enter_shared();
         self.check_generation();
+        let guest = track::enter(track::What::Guest, 0);
         let stop = self.run_inner(budget, whole);
+        drop(guest);
         self.settle();
         self.exit_shared();
         if let Some((shootdown, id)) = &self.shootdown {
