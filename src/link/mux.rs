@@ -1018,6 +1018,9 @@ impl Mux {
             entry.in_ready = false;
             entry.send.clear();
             entry.wake();
+            if !entry.held {
+                self.store += entry.window - limits::BASE_WINDOW;
+            }
             entry.held
         });
     }
