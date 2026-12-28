@@ -8806,6 +8806,13 @@ const FS2_WORDS: u64 = USC_PAGE + 0x2780;
 /// does not store, over a part of the target, and whose second draw, over
 /// all of it, runs the words `second`.
 fn layer_scene(second: &[&str]) -> Scene {
+    layer_scene_at(0x84, second)
+}
+
+/// [`layer_scene`], whose first draw writes its colour as the byte `place` of
+/// its `st_tile` says: the format in the low four bits, and the tile offset
+/// from bit 4 up.
+fn layer_scene_at(place: u8, second: &[&str]) -> Scene {
     use super::vdm_tests::{Stream, header, pack};
     let vertices = [
         [-1.0, -1.0],
@@ -8816,14 +8823,14 @@ fn layer_scene(second: &[&str]) -> Scene {
         [-1.0, 3.0],
     ];
     let scene = triangle_scene(&vertices, false, [0, 0, WIDTH.into(), HEIGHT.into()]);
-    // The one `st_tile` of the first shader, at tile offset 8 (bits 28:34).
+    // The one `st_tile` of the first shader (its offset is in bits 28:34).
     let mut code = tri_program("uniform").0;
     let at: Vec<usize> = (0..code.len() - 7)
         .step_by(2)
         .filter(|i| code[*i] == 0x09 && code[i + 3] == 0x04 && code[i + 5..i + 7] == [0xfc, 0])
         .collect();
     assert_eq!(at.len(), 1, "{at:?}");
-    code[at[0] + 3] |= 0x80;
+    code[at[0] + 3] = place;
     write(&scene, FS_CODE, &code);
     let hex = second.concat();
     let second: Vec<u8> = (0..hex.len())
@@ -8870,6 +8877,39 @@ fn a_draw_reads_what_a_draw_before_it_wrote_at_an_offset_that_is_not_stored() {
     assert!(notes.is_empty(), "{notes:?}");
     assert!(near(pixel_at(&scene, 10, 10), TRI_COLOUR));
     assert_eq!(pixel_at(&scene, 90, 60), [0; 4]);
+}
+
+/// G2557 (card #3638): a target of the 32-bit extended range format has six
+/// bytes in the tile, so a second target of four half floats that the job does
+/// not store is at tile offset 6. The first draw writes it, and the second one
+/// loads it as `f16` and stores its colour into the target at offset 0.
+#[test]
+fn a_target_that_is_not_stored_is_behind_the_six_bytes_of_an_extended_range_one() {
+    let scene = layer_scene_at(
+        0x63,
+        &["480c0000", "49100063f8fc0003", "09100003f0fc0003", "8800"],
+    );
+    half_float_target(&scene);
+    let layout = Layout::Linear { stride: WIDTH * 4 };
+    let (channels, bgra) = (values::R10G10B10A2, [2, 1, 0, 3]);
+    let pbe = target::encode_pbe(channels, values::XR, bgra, WIDTH, HEIGHT, LINEAR, layout);
+    write(&scene, PBE0, &pbe);
+    let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+    if open(&mut renderer).is_none() {
+        return;
+    }
+    let notes = run_job(&scene, &mut renderer);
+    assert!(notes.is_empty(), "{notes:?}");
+    let number = |[r, g, b]: [u32; 3]| b | g << 10 | r << 20 | 3 << 30;
+    // The red of the first draw where it drew, and zeros where it did not.
+    for ((x, y), want) in [((10, 10), [894, 384, 384]), ((90, 60), [384; 3])] {
+        let at = LINEAR + u64::from((y * WIDTH + x) * 4);
+        assert_eq!(
+            read(&scene, at, 4),
+            number(want).to_le_bytes(),
+            "({x}, {y})"
+        );
+    }
 }
 
 /// G376: a draw that reads that place in another layout than the one it was
@@ -11715,15 +11755,9 @@ fn linear_sample(at: [f32; 2]) -> f64 {
     sum
 }
 
-/// G2470 (card #3597) on a device: a sample whose sampler number is in a
-/// register takes the 16 texels where the slot that the register names is
-/// bicubic, and the host's linear filter where it is linear.
-#[test]
-fn a_bicubic_sampler_that_a_register_names_takes_16_texels() {
-    use super::cmdbuf::by_name;
+/// [`CUBIC`] as a texture at [`MS_TEXELS`], and its bytes there.
+fn cubic_texture() -> (super::texture::Texture, Vec<u8>) {
     use super::miptree::{Miptree, Shape};
-    use super::target;
-    use super::texture::encode_texture;
     let base = lod_texture(2);
     let t = super::texture::Texture {
         last_level: 0,
@@ -11738,8 +11772,13 @@ fn a_bicubic_sampler_that_a_register_names_takes_16_texels() {
     let tree = Miptree::new(t.shape).unwrap();
     let mut texels = vec![0u8; tree.size as usize];
     tree.to_guest(&CUBIC.concat(), &mut texels);
-    // Slot 0 is linear and slot 1 bicubic, both clamped to the edge.
-    let samplers = [1u64, 2].map(|filter| {
+    (t, texels)
+}
+
+/// A linear sampler and a bicubic one, both clamped to the edge.
+fn linear_and_cubic() -> [Vec<u8>; 2] {
+    use super::cmdbuf::by_name;
+    [1u64, 2].map(|filter| {
         by_name("Sampler").pack(&[
             ("Maximum LOD", 14 * 64),
             ("Maximum anisotropy", 1),
@@ -11748,7 +11787,19 @@ fn a_bicubic_sampler_that_a_register_names_takes_16_texels() {
             ("Compare func", 7),
             ("Compare enable", 1),
         ])
-    });
+    })
+}
+
+/// G2470 (card #3597) on a device: a sample whose sampler number is in a
+/// register takes the 16 texels where the slot that the register names is
+/// bicubic, and the host's linear filter where it is linear.
+#[test]
+fn a_bicubic_sampler_that_a_register_names_takes_16_texels() {
+    use super::target;
+    use super::texture::encode_texture;
+    let (t, texels) = cubic_texture();
+    // Slot 0 is linear and slot 1 bicubic, both clamped to the edge.
+    let samplers = linear_and_cubic();
     for (named, sampler) in samplers.iter().enumerate() {
         // `mov r2, u12`, `mov r3, u13`, `ldimm r4, named` and
         // `smpf r4..r7, ts0, r4l, r2`.
@@ -11806,6 +11857,143 @@ fn a_bicubic_sampler_that_a_register_names_takes_16_texels() {
                 "slot {named} at {at:?}: {got}, want {want:?}"
             );
         }
+    }
+}
+
+/// What `code` in place of `pick`'s main part draws: `t`, which holds
+/// `texels`, is element 9 of the set, at the offset in `u14`, and `at` is in
+/// `u12` and `u13`. The register's samplers are [`linear_and_cubic`]. `None`
+/// with no device.
+fn pick_filtered(
+    t: &super::texture::Texture,
+    texels: &[u8],
+    at: [f32; 2],
+    code: &[u8],
+) -> Option<u8> {
+    use super::target;
+    use super::texture::encode_texture;
+    let place = PICK_COMBINED + 64 * 9;
+    let scene = pick_scene("pick", 0);
+    // No heap: the register names one of the bound samplers.
+    let run = fuzzing::RUN_FRAGMENT;
+    scene.kwrite64(run + layout::fragment::SAMPLER_ARRAY, 0);
+    scene.kwrite32(run + layout::fragment::SAMPLER_COUNT, 0);
+    let mut slots = target::encode_texture_word(0, 2, PICK_SAMPLERS);
+    slots[0] = target::usc::SAMPLER;
+    let words = program_words(
+        &[target::encode_uniform_word(0, 32, PICK_UNIFORMS), slots],
+        PICK_CODE,
+        0x100,
+        Some(0),
+    );
+    let uniforms = [at[0].to_bits(), at[1].to_bits(), place as u32];
+    let uniforms: Vec<u8> = uniforms.iter().flat_map(|w| w.to_le_bytes()).collect();
+    for (va, bytes) in [
+        (MS_TEXELS, texels),
+        (PICK_SET + place, &encode_texture(t)),
+        (PICK_SAMPLERS, &linear_and_cubic().concat()),
+        (PICK_UNIFORMS + 4 * 12, &uniforms),
+        (FS_WORDS, &words),
+        (PICK_CODE, &vk_program_with("pick", Some(code))),
+    ] {
+        scene
+            .memory
+            .write_slice(bytes, GuestAddress(more_phys(va)))
+            .unwrap();
+    }
+    let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+    open(&mut renderer)?;
+    let notes = run_job(&scene, &mut renderer);
+    assert!(notes.is_empty(), "{notes:?}");
+    assert!(renderer.timing().unwrap().probe_ns > 0, "no probe ran");
+    Some(read(&scene, LINEAR, 1)[0])
+}
+
+/// The program of [`pick_filtered`] that samples through sampler `named`:
+/// `mov r8, u12`, `mov r9, u13`, `mov r11, u14`, `ldimm r1, named << 16`,
+/// `ldimm r5, 0` and `smpf r4..r7, du8, r11, r1h, r8, r5l`.
+fn pick_filter(named: u8) -> Vec<u8> {
+    [
+        &[0x7e, 0x21, 0x98, 0x09, 0x80, 0x00][..],
+        &[0x7e, 0x25, 0x9a, 0x09, 0x80, 0x00],
+        &[0x7e, 0x2d, 0x9c, 0x09, 0x80, 0x00],
+        &[0x62, 0x05, 0x00, 0x00, named, 0x00],
+        &[0x62, 0x15, 0x00, 0x00, 0x00, 0x00],
+        &[
+            0x31, 0x91, 0x10, 0x0a, 0xd6, 0x62, 0x5f, 0x43, 0x04, 0x00, 0x00, 0x00,
+        ],
+        &[0x38, 0x00],
+    ]
+    .concat()
+}
+
+/// G2470 (card #3638) on a device: the same of a texture whose descriptor is
+/// at an offset that the thread computes, which the module takes from the table
+/// of the draw. The other textures of the set have one texel each.
+#[test]
+fn a_bicubic_sampler_takes_16_texels_of_a_texture_at_a_computed_offset() {
+    let (t, texels) = cubic_texture();
+    for named in [0, 1] {
+        for at in [[0.41f32, 0.44], [0.337, 0.61], [0.63, 0.5], [0.72, 0.8]] {
+            let Some(got) = pick_filtered(&t, &texels, at, &pick_filter(named)) else {
+                return;
+            };
+            let want = [linear_sample(at), cubic_sample(at, 0)].map(|v| v * 255.0);
+            assert!((want[0] - want[1]).abs() > 2.0, "{at:?} tells them apart");
+            assert!(
+                (f64::from(got) - want[usize::from(named)]).abs() <= 1.0,
+                "slot {named} at {at:?}: {got}, want {want:?}"
+            );
+        }
+    }
+}
+
+/// G2470 (card #3638) on a device: the sum keeps to the range of the texture
+/// that the thread took from the table. The texture has one texel of 1 among
+/// texels of 0, the place is beside it, and the program adds 0.5 to the sum,
+/// which is below 0 there. A normalised texture gives 0 for it, and one of
+/// halves keeps it.
+#[test]
+fn a_bicubic_sum_keeps_to_the_range_of_the_texture_of_the_table() {
+    use super::miptree::{Element, Miptree, Shape};
+    let (t, _) = cubic_texture();
+    // `ldimm r12, 0.5` and `fadd r4, r4, r12`, after the wait.
+    let mut code = pick_filter(1);
+    code.extend([0x62, 0x31, 0x00, 0x00, 0x00, 0x3f]);
+    code.extend([0xaa, 0x91, 0xc8, 0x82, 0x2d, 0x00]);
+    let whole = vk_program_with("pick", Some(&code));
+    let program = vmlab_hv_agx::program::from_parts(&whole[0x100..], None).unwrap();
+    let text: Vec<String> = program.main.iter().map(|i| i.disasm(0)).collect();
+    assert!(text.join("\n").contains("r4, ^r4, ^r12"), "{text:?}");
+    // The texel (2, 1) alone, and a place one and a half texels to its right.
+    let at = [4.0f32 / 5.0, 1.5 / 4.0];
+    for (channels, kind, one, want) in [
+        (0x00, 0, vec![0xffu8], 0.5),
+        // -1/16 is Catmull and Rom's weight there.
+        (0x09, 4, 0x3c00u16.to_le_bytes().to_vec(), 0.5 - 0.0625),
+    ] {
+        let t = super::texture::Texture {
+            channels,
+            kind,
+            shape: Shape {
+                element: Element::pixel(one.len() as u32),
+                ..t.shape
+            },
+            ..t
+        };
+        let mut rows = vec![0u8; 20 * one.len()];
+        rows[7 * one.len()..8 * one.len()].copy_from_slice(&one);
+        let tree = Miptree::new(t.shape).unwrap();
+        let mut texels = vec![0u8; tree.size as usize];
+        tree.to_guest(&rows, &mut texels);
+        let Some(got) = pick_filtered(&t, &texels, at, &code) else {
+            return;
+        };
+        assert!(
+            (f64::from(got) - want * 255.0).abs() <= 1.0,
+            "channels {channels:#x}: {got}, want {}",
+            want * 255.0
+        );
     }
 }
 

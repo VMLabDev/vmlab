@@ -309,6 +309,8 @@ pub struct Shader {
     /// The real form's table: element `i` at binding
     /// [`translate::TABLE_BINDING`] `+ i`, the texture of the draw's key `i`.
     pub table: Vec<TextureUse>,
+    /// The words of [`cubic_words`] of that table.
+    pub cubic_words: Vec<u64>,
     /// The one blank image of the elements past the last key, and how many
     /// those are.
     pub table_blank: Option<(HostImage, u32)>,
@@ -391,6 +393,7 @@ impl Shader {
             probe: None,
             dependence: translate::Dependence::default(),
             table: Vec::new(),
+            cubic_words: Vec::new(),
             table_blank: None,
             table_samplers: Vec::new(),
             layer: false,
@@ -2822,6 +2825,50 @@ pub fn pixel_samplers(samplers: &[(u32, texture::Sampler)]) -> Vec<u32> {
     pixel.map(|(ss, _)| *ss).collect()
 }
 
+/// The range of the values of the texture of descriptor `bytes` that a bicubic
+/// sample keeps to, when the module can take its texels.
+fn cubic_range(bytes: &[u8]) -> Option<translate::cubic::Range> {
+    use translate::cubic::Range;
+    let t = texture::decode_texture(bytes).ok()?;
+    let chans = sampling::host_format(&t).ok()?.chans;
+    match chans[0] {
+        _ if t.dimension != texture::Dimension::D2 || t.shape.samples != 1 => None,
+        sampling::Chan::Unorm(_) => Some(Range::Unorm),
+        sampling::Chan::Snorm(_) => Some(Range::Snorm),
+        sampling::Chan::Float(bits) if bits <= 16 => Some(Range::Any),
+        // The public measurement has 32-bit floats filtered linearly.
+        _ => None,
+    }
+}
+
+/// The word of the range of each texture of `table`
+/// ([`translate::cubic::Range::word`]), for a program whose samples of `tags`
+/// can be bicubic (G2470, card #3638): at least one, as a sample that misses
+/// the table reads the first. Empty for a program with no such sample.
+pub fn cubic_words(table: &Table, tags: &[translate::Tag]) -> Result<Vec<u64>, String> {
+    if tags.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut out = Vec::new();
+    for (n, (bytes, tag)) in table.textures.iter().zip(&table.tags).enumerate() {
+        out.push(match cubic_range(bytes) {
+            Some(range) => range.word(),
+            None if !tags.contains(tag) => 0,
+            None => {
+                let format = texture::decode_texture(bytes)
+                    .map(|t| format!("{:?} of channels {:#x}, kind {}", t.dimension, t.channels, t.kind));
+                return Err(format!(
+                    "a bicubic sample of computed texture {n}, which is not a 2D texture of up to 16 bits a channel: {format:?} (G2470)"
+                ));
+            }
+        });
+    }
+    if out.is_empty() {
+        out.push(0);
+    }
+    Ok(out)
+}
+
 /// The samplers of `samplers` that have the bicubic filter, and the textures of
 /// `found` that the module can sample through one (G2398, card #3580), for
 /// [`Bindings::cubic`]. A sampler with one filter bicubic, a mip filter,
@@ -2835,7 +2882,6 @@ pub fn cubic(
     found: &SlotDescriptors,
 ) -> translate::Cubic {
     use texture::{Filter, MipFilter, Wrap};
-    use translate::cubic::Range;
     let plain = |w: &Wrap| matches!(w, Wrap::ClampToEdge | Wrap::ClampToBorder | Wrap::Repeat);
     let bicubic = |of: &[(u32, texture::Sampler)]| -> Vec<u32> {
         of.iter()
@@ -2851,21 +2897,9 @@ pub fn cubic(
     if samplers.is_empty() && bound.is_empty() {
         return translate::Cubic::default();
     }
-    let range = |bytes: &[u8]| {
-        let t = texture::decode_texture(bytes).ok()?;
-        let chans = sampling::host_format(&t).ok()?.chans;
-        match chans[0] {
-            _ if t.dimension != texture::Dimension::D2 || t.shape.samples != 1 => None,
-            sampling::Chan::Unorm(_) => Some(Range::Unorm),
-            sampling::Chan::Snorm(_) => Some(Range::Snorm),
-            sampling::Chan::Float(bits) if bits <= 16 => Some(Range::Any),
-            // The public measurement has 32-bit floats filtered linearly.
-            _ => None,
-        }
-    };
     let textures = found.textures.iter();
     let mut textures: Vec<_> = textures
-        .filter_map(|(ts, bytes)| Some((*ts, range(bytes)?)))
+        .filter_map(|(ts, bytes)| Some((*ts, cubic_range(bytes)?)))
         .collect();
     textures.sort_unstable_by_key(|(ts, _)| *ts);
     translate::Cubic {
@@ -3562,6 +3596,12 @@ fn build(
         )?,
         None => TableParts::default(),
     };
+    let cubic_words = match table {
+        Some(table) => {
+            cubic_words(table, &i.cubic_tags).map_err(|e| format!("{what} at {va:#x}: {e}"))?
+        }
+        None => Vec::new(),
+    };
     let mut uniforms = background::uniforms(users, slot, &words, i.uniform_halves)?;
     background::zero_levels(&uniforms, &i.zero_levels)
         .map_err(|e| format!("{what} at {va:#x}: {e}"))?;
@@ -3619,6 +3659,7 @@ fn build(
         probe: (computed == Computed::Probe).then_some(source),
         dependence,
         table: table_uses,
+        cubic_words,
         table_blank,
         table_samplers,
         layer: i.layer,
