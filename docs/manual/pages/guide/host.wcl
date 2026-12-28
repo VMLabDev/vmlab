@@ -219,13 +219,6 @@ DOC
   h3 "The host GPU of an Apple M1 machine"
 
   p <<'DOC'
-The first start of macOS makes the host's driver compile large shaders, for
-which it takes many seconds each. The driver keeps them for the next start in
-`~/.local/share/vmlab/shaders`, which takes at most 4 GB. You can delete the
-folder while no VM runs. The next start is then as slow as the first one.
-DOC
-
-  p <<'DOC'
 A `board = "j274"` VM with `gpu { mode = "agx" }` renders from its own RAM, so
 vmlab-hv imports that RAM into the host GPU. Most drivers, AMD's and Intel's
 in Mesa among them, take it only as a udmabuf. Linux limits the size of one
@@ -287,6 +280,13 @@ DOC
   p <<'DOC'
 Applications, Safari and long runs were not tried on the Intel and the NVIDIA
 GPU. No other GPU was tried.
+DOC
+
+  p <<'DOC'
+The first start of macOS makes the host's driver compile large shaders, for
+which it takes many seconds each. The driver keeps them for the next start in
+`~/.local/share/vmlab/shaders`, which takes at most 4 GB. You can delete the
+folder while no VM runs. The next start is then as slow as the first one.
 DOC
 
   h3 "The viewer"
