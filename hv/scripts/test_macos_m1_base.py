@@ -11,9 +11,12 @@ import os
 from pathlib import Path
 import plistlib
 import shutil
+import socket
+import struct
 import subprocess
 import sys
 import tempfile
+import threading
 from types import SimpleNamespace
 import unittest
 from unittest import mock
@@ -172,6 +175,97 @@ class Rules(unittest.TestCase):
             self.assertIsNotNone(BASE.folder_refusal(tree / "work"))
             (tree / ".gitignore").write_text("/work\n")
             self.assertIsNone(BASE.folder_refusal(tree / "work"))
+
+
+class Pages(unittest.TestCase):
+    """The setup pages of 27.3.1. The screen is one of the test: its text, and the choices that are on."""
+
+    def setUp(self):
+        self.text, self.on, self.clicks, self.deaf = "", set(), [], False
+        self.choices = {(x, y) for page in BASE.PAGES["27.3.1"] for x, y, _ in page[2]}
+        keyboard = SimpleNamespace(click=self.click)
+        clock = mock.patch.object(BASE.time, "monotonic", lambda: self.now)
+        self.now = 1000.0
+        for patch in [clock, mock.patch.object(BASE.time, "sleep", self.sleep),
+                      mock.patch.object(BASE, "picture", lambda _: None),
+                      mock.patch.object(BASE, "words", lambda _: self.text),
+                      mock.patch.object(BASE, "is_on", lambda _, x, y: (x, y) in self.on),
+                      contextlib.redirect_stdout(io.StringIO())]:
+            patch.__enter__()
+            self.addCleanup(patch.__exit__, None, None, None)
+        self.pages = BASE.Pages(BASE.PAGES["27.3.1"], keyboard, None, lambda: 0.0)
+
+    def sleep(self, seconds):
+        self.now += seconds
+
+    def click(self, x, y):
+        self.clicks.append((x, y))
+        if (x, y) in self.choices and not self.deaf:
+            self.on ^= {(x, y)}
+
+    def test_only_a_choice_in_the_wrong_state_is_pressed_before_the_button(self):
+        self.text = "x Analytics & Privacy... Continue"
+        self.on = {(744, 608)}
+        self.assertEqual(self.pages.step(), "analytics")
+        self.assertEqual(self.clicks, [(744, 608), (1276, 797)])
+        self.assertEqual(self.on, set())
+
+    def test_a_choice_that_stays_wrong_never_reaches_the_button(self):
+        self.text, self.deaf = "My computer does not connect to the internet", True
+        with self.assertRaises(BASE.PageError):
+            self.pages.step()
+        self.assertNotIn((1276, 797), self.clicks)
+
+    def test_a_page_that_stays_gets_its_button_again_only_after_a_time(self):
+        self.text = "FileVault"
+        self.assertEqual([self.pages.step(), self.pages.step()], ["FileVault", None])
+        self.now += BASE.PAGE_AGAIN
+        self.assertEqual(self.pages.step(), "FileVault")
+        self.assertEqual(len(self.clicks), 2)
+
+    def test_the_question_over_a_page_comes_first_and_an_unknown_screen_gets_nothing(self):
+        self.text = "a page that nobody knows"
+        self.assertIsNone(self.pages.step())
+        self.assertEqual(self.clicks, [])
+        self.text = "FileVault FileVault? Not Now"
+        self.assertEqual(self.pages.step(), "FileVault, sure")
+
+    def test_13_5_has_no_pages(self):
+        self.assertNotIn(BASE.FIRST, BASE.PAGES)
+
+
+class Screen(unittest.TestCase):
+    def test_the_picture_is_the_buffer_that_the_frame_names(self):
+        with tempfile.TemporaryDirectory() as name, socket.socket(socket.AF_UNIX) as server:
+            server.bind(name + "/display.sock")
+            server.listen(1)
+            # Two buffers of 2 x 2 pixels with a stride of 12: the frame names the second.
+            buffers = [os.memfd_create("buffer") for _ in range(2)]
+            for number, buffer in enumerate(buffers):
+                os.write(buffer, bytes([number]) * 24)
+
+            def serve():
+                client = server.accept()[0]
+                self.hello = client.recv(64)
+                body = struct.pack("<QIIII", 7, 2, 2, 0, 12)
+                socket.send_fds(client, [struct.pack("<IHH", len(body) + 8, 2, 0) + body], buffers)
+                body = struct.pack("<QIQQ", 7, 1, 1, 0)
+                client.sendall(struct.pack("<IHH", len(body) + 8, 3, 0) + body)
+                client.close()
+
+            thread = threading.Thread(target=serve)
+            thread.start()
+            image = BASE.picture(name + "/display.sock")
+            thread.join()
+            for buffer in buffers:
+                os.close(buffer)
+        self.assertEqual(self.hello, struct.pack("<IHHII", 16, 1, 0, 1, 257))
+        self.assertEqual(image, (2, 2, 12, b"\x01" * 24))
+
+    def test_a_choice_is_on_when_it_is_blue(self):
+        grey, blue = bytes([200, 200, 200, 0]), bytes([250, 120, 20, 0])
+        for pixel, on in [(grey, False), (blue, True)]:
+            self.assertIs(BASE.is_on((40, 40, 160, pixel * 1600), 20, 20), on)
 
 
 class Boots(unittest.TestCase):

@@ -47,6 +47,7 @@ import fcntl
 import functools
 import hashlib
 import json
+import mmap
 import os
 from pathlib import Path
 import plistlib
@@ -133,6 +134,23 @@ SETUP_KEYS = ("ret", "z", "slash", "ret")
 SETUP_RUNS = guest("keyboard-runs")
 SETUP_FRONT = guest("keyboard-front", "lab")
 SETUP_DONE = guest("keyboard-done")
+# The pages that the setup shows after the first login, by release, before the desktop: (name, text on the page, what
+# each choice at (x, y) must be, the button that goes on). 13.5 shows none there. Each answer needs no account and no
+# network and sends nothing (card #3262, seen in the boots c3262w1 and c3262w4). A page is known by its text, and the
+# first that matches counts: the question of FileVault lies over its page.
+PAGES = {"27.3.1": (
+    ("no internet", "Try Again", (), (1005, 612)),
+    ("network", "does not connect to the internet", ((744, 473, True),), (1276, 797)),
+    ("analytics", "Analytics & Privacy", ((744, 524, False), (744, 608, False)), (1276, 797)),
+    ("FileVault, sure", "FileVault?", (), (1018, 603)),
+    ("FileVault", "FileVault", (), (1136, 797)),
+    ("updates", "Only Download Automatically", (), (682, 803)),
+)}
+# A look at the screen every PAGE_LOOK seconds. The guest draws slowly: a choice has PAGE_CHOICE seconds to show its new
+# state, and the button of a page is pressed again only when the page is still there after PAGE_AGAIN.
+PAGE_LOOK = 6.0
+PAGE_CHOICE = 60.0
+PAGE_AGAIN = 150.0
 
 
 def cpu_seconds(text):
@@ -373,6 +391,59 @@ class Agent:
         return None
 
 
+def picture(path):
+    """The present picture of the machine as (width, height, stride, bytes of 4 for a pixel, blue first), from a client
+    of its own (Hello is 1, Buffers is 2, Frame is 3)."""
+    with socket.socket(socket.AF_UNIX) as client:
+        client.settimeout(10)
+        client.connect(str(path))
+        # Version 1, with the capabilities FRAMES and POINTER_PIXELS.
+        client.sendall(struct.pack("<IHHII", 16, 1, 0, 1, 1 | 256))
+        buffers, shape = [], None
+        try:
+            while True:
+                head, sent, _, _ = socket.recv_fds(client, 8, 16)
+                if sent:
+                    for number in buffers:
+                        os.close(number)
+                    buffers = sent
+                if len(head) < 8:
+                    raise ConnectionError("the display socket ended")
+                size, kind, _ = struct.unpack("<IHH", head)
+                body = client.recv(size - 8, socket.MSG_WAITALL) if size > 8 else b""
+                if kind == 2:
+                    _, width, height, _, stride = struct.unpack("<QIIII", body[:24])
+                    shape = width, height, stride
+                elif kind == 3 and shape:
+                    number = struct.unpack("<QI", body[:12])[1]
+                    with mmap.mmap(buffers[number], shape[1] * shape[2], prot=mmap.PROT_READ) as pixels:
+                        return *shape, pixels[:]
+        finally:
+            for number in buffers:
+                os.close(number)
+
+
+def words(image):
+    """The text of a picture, read by tesseract: its green part at twice the size."""
+    width, height, stride, pixels = image
+    rows = []
+    for y in range(height):
+        green = pixels[y * stride + 1:y * stride + width * 4:4]
+        row = bytearray(2 * width)
+        row[0::2] = row[1::2] = green
+        rows += [row, row]
+    read = subprocess.run(["tesseract", "-", "-", "--psm", "11"], capture_output=True, check=True,
+                          input=b"P5\n%d %d\n255\n" % (2 * width, 2 * height) + b"".join(rows))
+    return " ".join(read.stdout.decode(errors="replace").split())
+
+
+def is_on(image, x, y):
+    """Whether the box or choice at (x, y) is on: macOS then fills it with blue."""
+    _, _, stride, pixels = image
+    seen = [pixels[(y + j) * stride + 4 * (x + i):][:3] for j in range(-6, 6) for i in range(-7, 7)]
+    return 2 * sum(blue - red > 40 for blue, _, red in seen) > len(seen)
+
+
 class Keyboard:
     """The keys of the machine, over the display socket (vmlab-hv-display's protocol: Hello is 1, Key is 8)."""
 
@@ -407,11 +478,58 @@ class Keyboard:
             self.press(*CHORDS.get(character, (character,)))
         self.press("ret")
 
+    def click(self, x, y):
+        """Move the pointer to (x, y) and press its first button."""
+        for place in [(x - 6, y - 4), (x, y)]:
+            self.send(9, struct.pack("<IIII", *place, 0, 0))
+            time.sleep(10 * KEY)
+        for down in (1, 0):
+            self.send(10, struct.pack("<I", down))
+            time.sleep(6 * KEY)
+
     def close(self):
         # The shutdown wakes the thread that reads.
         with contextlib.suppress(OSError):
             self.socket.shutdown(socket.SHUT_RDWR)
         self.socket.close()
+
+
+class Pages:
+    """The pages of the setup after the first login: step() looks at the screen once and answers the page it shows."""
+
+    def __init__(self, pages, keyboard, display, since):
+        self.pages, self.keyboard, self.display, self.since = pages, keyboard, display, since
+        self.pressed = {}
+
+    def choose(self, x, y, want):
+        """Bring the choice at (x, y) into the state `want`: whether the screen shows it."""
+        for _ in range(3):
+            if is_on(picture(self.display), x, y) == want:
+                return True
+            self.keyboard.click(x, y)
+            end = time.monotonic() + PAGE_CHOICE
+            while time.monotonic() < end and is_on(picture(self.display), x, y) != want:
+                time.sleep(PAGE_LOOK / 3)
+        return is_on(picture(self.display), x, y) == want
+
+    def step(self):
+        """The name of the page that got its answer, or None. A choice that does not take its state is an error: the
+        page must not go on with it."""
+        text = words(picture(self.display))
+        page = next((page for page in self.pages if page[1] in text), None)
+        if page is None or time.monotonic() - self.pressed.get(page[0], -PAGE_AGAIN) < PAGE_AGAIN:
+            return None
+        name, _, choices, button = page
+        if not all(self.choose(*choice) for choice in choices):
+            raise PageError(f"a choice of the page {name} does not take its state")
+        self.keyboard.click(*button)
+        self.pressed[name] = time.monotonic()
+        print(f"{self.since()} s: the setup page {name} is answered", flush=True)
+        return name
+
+
+class PageError(Exception):
+    """A page of the setup that cannot be answered as it must."""
 
 
 def first_boot(agent, going, since, facts, longest=None):
@@ -469,8 +587,8 @@ def account(password):
     return work
 
 
-def first_login(password, run, limit):
-    """The work of a boot that logs the account in. The work after the desktop may take until `limit`: the disk is good
+def first_login(password, run, limit, pages=()):
+    """The work of a boot that logs the account in and answers the `pages` of the setup that come before the desktop. The work after the desktop may take until `limit`: the disk is good
     without its end, which the facts then do not have."""
 
     def work(agent, going, since, facts):
@@ -513,8 +631,13 @@ def first_login(password, run, limit):
             else:
                 return False
             facts["login"] = since()
-            if not wait(DESKTOP, limit):
-                return False
+            setup = Pages(pages, keyboard, run / "display.sock", since)
+            while not wait(DESKTOP, min(limit, since() + LOGIN_POLL)):
+                if not going() or since() >= limit:
+                    return False
+                if pages:
+                    setup.step()
+                    time.sleep(PAGE_LOOK)
             facts["desktop"] = since()
             print(f"the Dock and the Finder run at {since()} s", flush=True)
             facts["keyboard_type"] = keyboard_type()
@@ -591,6 +714,8 @@ def boot(args, render, disk, run, work, keyboard=False):
         facts["ended"] = since()
     except (ConnectionError, BrokenPipeError) as error:
         print(f"the agent's connection ended: {error}", file=sys.stderr)
+    except PageError as error:
+        print(f"{since()} s: {error}", flush=True)
     finally:
         if agent:
             agent.socket.close()
@@ -717,7 +842,7 @@ def warm(args):
     password = word.read_text().strip()
     try:
         # The order to shut down comes within the limit of the boot.
-        work = lambda log: first_login(password, log, args.limit - 60)
+        work = lambda log: first_login(password, log, args.limit - 60, PAGES.get(args.release, ()))
         fact = keep_trying(args, args.render, source, disk, run, "warm", work, keyboard=True)
         if fact is None:
             return "no boot logged the user in"
