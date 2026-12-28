@@ -215,7 +215,7 @@ class Pages(unittest.TestCase):
             self.on ^= {(x, y)}
 
     def test_only_a_choice_in_the_wrong_state_is_pressed_before_the_button(self):
-        self.text = "x Analytics & Privacy... Continue"
+        self.text = "x Analytics x Continue"
         self.on = {(744, 608)}
         self.assertEqual(self.pages.step(), "analytics")
         self.assertEqual(self.clicks, [(744, 608), (1276, 797)])
@@ -272,6 +272,16 @@ class Screen(unittest.TestCase):
                 os.close(buffer)
         self.assertEqual(self.hello, struct.pack("<IHHII", 16, 1, 0, 1, 257))
         self.assertEqual(image, (2, 2, 12, b"\x01" * 24))
+
+    def test_the_picture_that_tesseract_gets_is_twice_as_large_with_the_values_between(self):
+        self.assertEqual(BASE.between(bytes([0, 255, 10]), bytes([100, 255, 21])), bytes([50, 254, 15]))
+        # Two pixels in two rows, of which only the green part counts, with 4 bytes behind each row.
+        rows = [bytes([9, 0, 9, 9, 9, 100, 9, 9, 7, 7, 7, 7]), bytes([9, 200, 9, 9, 9, 40, 9, 9, 7, 7, 7, 7])]
+        done = subprocess.CompletedProcess([], 0, stdout=b" Not\n\nNow \n")
+        with mock.patch.object(BASE.subprocess, "run", return_value=done) as run:
+            self.assertEqual(BASE.words((2, 2, 12, b"".join(rows))), "Not Now")
+        self.assertEqual(run.call_args.kwargs["input"], b"P5\n4 4\n255\n" + bytes(
+            [0, 50, 100, 100, 0, 50, 100, 100, 100, 85, 70, 70, 200, 120, 40, 40]))
 
     def test_a_choice_is_on_when_it_is_blue(self):
         grey, blue = bytes([200, 200, 200, 0]), bytes([250, 120, 20, 0])

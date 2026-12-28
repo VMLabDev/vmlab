@@ -143,7 +143,7 @@ SETUP_DONE = guest("keyboard-done")
 PAGES = {"27.3.1": (
     ("no internet", "Try Again", (), (1005, 612)),
     ("network", "does not connect to the internet", ((744, 473, True),), (1276, 797)),
-    ("analytics", "Analytics & Privacy", ((744, 524, False), (744, 608, False)), (1276, 797)),
+    ("analytics", "Analytics", ((744, 524, False), (744, 608, False)), (1276, 797)),
     ("FileVault, sure", "FileVault?", (), (1018, 603)),
     ("FileVault", "FileVault", (), (1136, 797)),
     ("updates", "Only Download Automatically", (), (682, 803)),
@@ -429,15 +429,24 @@ def picture(path):
                 os.close(number)
 
 
+def between(one, other):
+    """The bytes half way between two rows of the same length: the halves of all bytes are added as one number."""
+    halves = int.from_bytes(b"\x7f" * len(one))
+    total = sum(int.from_bytes(row) >> 1 & halves for row in (one, other))
+    return total.to_bytes(len(one))
+
+
 def words(image):
-    """The text of a picture, read by tesseract: its green part at twice the size."""
+    """The text of a picture, read by tesseract: its green part at twice the size, with the values between two pixels
+    in the new ones. With each pixel doubled it misread two pages of the setup."""
     width, height, stride, pixels = image
-    rows = []
+    rows, before = [], None
     for y in range(height):
         green = pixels[y * stride + 1:y * stride + width * 4:4]
         row = bytearray(2 * width)
-        row[0::2] = row[1::2] = green
-        rows += [row, row]
+        row[0::2], row[1::2] = green, between(green, green[1:] + green[-1:])
+        rows += [between(before or row, row), row]
+        before = row
     read = subprocess.run(["tesseract", "-", "-", "--psm", "11"], capture_output=True, check=True,
                           input=b"P5\n%d %d\n255\n" % (2 * width, 2 * height) + b"".join(rows))
     return " ".join(read.stdout.decode(errors="replace").split())
