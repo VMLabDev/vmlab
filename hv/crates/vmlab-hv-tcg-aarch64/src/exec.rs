@@ -698,6 +698,25 @@ impl Side {
         }
     }
 
+    /// The CPU runs no guest code and uses no translation until
+    /// `back_in_loop`, so no other CPU has to wait for it (macos-m1 card
+    /// #3672): it is out of its run loop, as in a device access. Whether it
+    /// was in it.
+    fn leave_loop(&self) -> bool {
+        self.shootdown
+            .as_ref()
+            .is_some_and(|(shootdown, id)| shootdown.leave(*id))
+    }
+
+    /// The CPU goes back to where `leave_loop` found it. It takes the mail of
+    /// that time before it uses a translation or runs a block again.
+    fn back_in_loop(&mut self, was: bool) {
+        if was && let Some((shootdown, id)) = &self.shootdown {
+            shootdown.enter(*id);
+        }
+        self.take_mail();
+    }
+
     /// Hand `invalidation` to the other CPUs, or code mail for `None`, and
     /// return when every one of them that runs has taken it
     /// (`shootdown.rs`). The caller holds no lock that another CPU could
@@ -721,22 +740,19 @@ impl Side {
         let started = std::time::Instant::now();
         let waited = shootdown.outstanding(id);
         if waited {
-            // The CPU runs no guest code here, so none of the others has to
-            // wait for it (macos-m1 card #3672): it is out of its run loop,
-            // as in a device access. It takes its mail when it comes back,
-            // before it uses a translation or runs a block again.
+            // None of the others waits for this CPU while it waits itself
+            // (macos-m1 card #3672).
             self.keep_part();
-            shootdown.while_away(id, || {
-                let mut wait = Wait::new();
-                while shootdown.outstanding(id) {
-                    if wait.pause() {
-                        // A kick that the head of a block overwrote.
-                        shootdown.kick_outstanding(id);
-                    }
+            let was = self.leave_loop();
+            let mut wait = Wait::new();
+            while shootdown.outstanding(id) {
+                if wait.pause() {
+                    // A kick that the head of a block overwrote.
+                    shootdown.kick_outstanding(id);
                 }
-            });
+            }
             self.keep_all();
-            self.take_mail();
+            self.back_in_loop(was);
         }
         let ns = started.elapsed().as_nanos() as u64;
         self.machine.wait_ns += ns;
@@ -8228,6 +8244,16 @@ impl<M: Memory> Cpu<M> {
         }
     }
 
+    /// Run `work`, which runs no guest code and uses no translation, with the
+    /// CPU out of its run loop (macos-m1 card #3672). A translation that the
+    /// CPU looked up before can be gone after it.
+    fn out_of_loop<T>(&mut self, work: impl FnOnce(&mut Self) -> T) -> T {
+        let was = self.side.leave_loop();
+        let done = work(self);
+        self.side.back_in_loop(was);
+        done
+    }
+
     /// Translate the block at the PC of the state, whose code is at the
     /// physical address `phys`: one instruction with `single`, else at most
     /// `BLOCK_INSTRUCTIONS`.
@@ -8655,13 +8681,13 @@ impl<M: Memory> Cpu<M> {
         if !ready {
             let started = std::time::Instant::now();
             let mailed = self.side.machine.tlbi.mailed;
-            let translated = self.translate(phys, single);
+            let translated = self.out_of_loop(|cpu| cpu.translate(phys, single));
             self.translation_ns += started.elapsed().as_nanos() as u64;
             let moved = self.side.machine.tlbi.mailed != mailed;
             let compiled = match translated {
-                // Another CPU invalidated translations while this one waited
-                // for the others, and `phys` is of before: what was read there
-                // does not run (macos-m1 card #3672).
+                // Another CPU invalidated translations meanwhile, and `phys`
+                // is of before: what was read there does not run (macos-m1
+                // card #3672).
                 _ if moved => return self.run_block_unchecked(single, budget, None),
                 Ok(mut compiled) => {
                     let key = (phys, context_key(context) | u64::from(single) << 32);

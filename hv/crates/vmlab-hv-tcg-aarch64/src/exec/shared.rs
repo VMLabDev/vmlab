@@ -14,9 +14,9 @@
 //! **Who compiles.** A vCPU that finds no record claims the key under the
 //! lock of its bucket (W1), compiles with no lock held into a part of the
 //! region that it alone writes, and puts the record in the slot. A second one
-//! waits for the claim, and takes its mail while it waits (W2): the compiling
-//! vCPU may be waiting for that. A claim that is dropped without a record is
-//! free again (W3, `Claim`).
+//! waits for the claim out of its run loop (W2, macos-m1 card #3672): the
+//! compiling vCPU may be waiting until the others took its mail. A claim that
+//! is dropped without a record is free again (W3, `Claim`).
 //!
 //! **A lookup** takes no lock and writes nothing (F1).
 //!
@@ -1347,7 +1347,7 @@ impl<M: Memory> Cpu<M> {
             .as_mut()
             .is_some_and(|member| std::mem::take(&mut member.full))
         {
-            self.await_part();
+            self.out_of_loop(Self::await_part);
             // The blocks that found no part count as refused.
             self.singles = Cache::new();
         }
@@ -1365,11 +1365,10 @@ impl<M: Memory> Cpu<M> {
         let store = unsafe { member.store() };
         member.leave();
         loop {
-            turn(
-                || !store.signals.stopping.load(Ordering::SeqCst),
-                // Another CPU can wait for this one to take its mail.
-                |_| self.side.take_mail(),
-            );
+            // No other CPU waits for this one to take its mail.
+            self.out_of_loop(|_| {
+                turn(|| !store.signals.stopping.load(Ordering::SeqCst), |_| {});
+            });
             if self.shared.as_ref().is_none_or(Member::enter) {
                 break;
             }
@@ -1406,7 +1405,8 @@ impl<M: Memory> Cpu<M> {
     }
 
     /// Wait until a part of the region is free. The CPU holds no address of a
-    /// record or of code, and no claim, so this is a quiet point.
+    /// record or of code, and no claim, so this is a quiet point. The caller
+    /// has the CPU out of its run loop.
     #[cold]
     fn await_part(&mut self) {
         let Some(member) = &self.shared else {
@@ -1425,8 +1425,6 @@ impl<M: Memory> Cpu<M> {
             if store.code.free_parts() > 0 {
                 break;
             }
-            // A CPU that waits for this one to take its mail.
-            self.side.take_mail();
             // Again and again: a kick can be lost.
             if turns == 0 {
                 store.kick_late();
@@ -1469,7 +1467,8 @@ impl<M: Memory> Cpu<M> {
     }
 
     /// The block of the code at `phys` for the state of now: of the store,
-    /// or compiled by this CPU for all of them.
+    /// or compiled by this CPU for all of them. The CPU can take mail here, so
+    /// `phys` can be of a translation that is gone after it.
     pub(super) fn take_shared(&mut self, phys: u64) -> Result<Next, Refused> {
         let context = self.state.context;
         let Some(member) = &self.shared else {
@@ -1484,7 +1483,19 @@ impl<M: Memory> Cpu<M> {
             self.side.mark_code(phys);
             return Ok(Next::Block(block));
         }
-        let (cpu, key) = (member.cpu, member.key(phys, context));
+        let key = member.key(phys, context);
+        self.out_of_loop(|cpu| cpu.compile_shared(phys, key))
+    }
+
+    /// `take_shared` for a block that is not in the table: compile it, or wait
+    /// for the CPU that does. The CPU is out of its run loop: this reads the
+    /// memory at physical addresses alone, and whether the block is of the code
+    /// that is there says its watch word.
+    fn compile_shared(&mut self, phys: u64, key: Key) -> Result<Next, Refused> {
+        let Some(member) = &self.shared else {
+            return Err(Refused::Stop(host("the CPU shares no blocks")));
+        };
+        let cpu = member.cpu;
         // SAFETY: the member stays to the end of the function.
         let store = unsafe { member.store() };
         if store.is_full() {
@@ -1578,14 +1589,14 @@ impl<M: Memory> Cpu<M> {
     }
 
     /// Wait until the CPU that holds the claim `other` gave it back or put
-    /// its block into the store (W2). This is a quiet point.
+    /// its block into the store (W2). This is a quiet point, and the CPU is out
+    /// of its run loop (`take_shared`).
     fn await_claim(&mut self, store: &SharedCode, other: &Awaited) {
         let _stands = track::enter(track::What::Claim, 0);
         let started = std::time::Instant::now();
         turn(
             || other.over() || store.stopping(),
             |_| {
-                self.side.take_mail();
                 if self
                     .shared
                     .as_ref()

@@ -27,10 +27,11 @@
 //! device returns, before the block goes on (`Away`).
 //!
 //! A CPU that waits for the others to take its post leaves its run loop too
-//! (macos-m1 card #3672, `Shootdown::while_away`). It ran no guest code while
+//! (macos-m1 card #3672, `Side::leave_loop`). It ran no guest code while
 //! it waited, but the others waited until it took their mail, and one that
 //! the host gave no CPU took none. Two CPUs that post at the same time so do
-//! not wait on each other either.
+//! not wait on each other either. The same holds for one that translates a
+//! block or waits for the shared code (`Cpu::out_of_loop`).
 //!
 //! The mailbox also holds what the events of `SEV` and `WFE` need across
 //! CPUs (card #1607): the event register as another CPU's `SEV` sets it,
@@ -227,26 +228,14 @@ impl Shootdown {
         })
     }
 
-    /// Run `wait`, in which `cpu` runs no guest code and uses no
-    /// translation, with the CPU out of its run loop: no other CPU waits for
-    /// it. The caller takes the mail after this, before anything else.
-    pub(crate) fn while_away(&self, cpu: usize, wait: impl FnOnce()) {
-        let was = self.leave(cpu);
-        wait();
-        if was {
-            self.enter(cpu);
-        }
-    }
-
-    /// `cpu` leaves its run loop for a device access or a wait, and says
-    /// whether it was in it.
-    fn leave(&self, cpu: usize) -> bool {
+    /// `cpu` leaves its run loop for a device access, a wait or a translation,
+    /// and says whether it was in it.
+    pub(crate) fn leave(&self, cpu: usize) -> bool {
         self.cpus[cpu].running.swap(false, Ordering::SeqCst)
     }
 
-    /// `cpu` comes back from a device access or a wait. Its mail is looked at
-    /// after this.
-    fn enter(&self, cpu: usize) {
+    /// `cpu` comes back into its run loop. Its mail is looked at after this.
+    pub(crate) fn enter(&self, cpu: usize) {
         self.cpus[cpu].running.store(true, Ordering::SeqCst);
         fence(Ordering::SeqCst);
     }

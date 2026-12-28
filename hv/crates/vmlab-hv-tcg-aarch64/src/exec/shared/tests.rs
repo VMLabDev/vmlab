@@ -43,7 +43,11 @@ struct Ram {
     /// The write of `strike` has only its first half (`Common::put_bytes`).
     half: bool,
     device: Arc<Device>,
+    /// Once, when the word at the address is read.
+    at_read: Option<(u64, AtRead)>,
 }
+
+type AtRead = Box<dyn FnOnce() + Send>;
 
 /// The RAM of a machine as one of its CPUs reaches it. It names the pages
 /// whose code a write ended.
@@ -65,6 +69,7 @@ impl Common {
                 strike: None,
                 half: false,
                 device: Arc::default(),
+                at_read: None,
             })),
             own: 0,
         }
@@ -119,6 +124,10 @@ impl Common {
 
 impl Memory for Common {
     fn read(&mut self, address: u64, bytes: &mut [u8]) -> vmlab_hv_tcg::Result<()> {
+        let at_read = lock(&self.ram).at_read.take_if(|(at, _)| *at == address);
+        if let Some((_, run)) = at_read {
+            run();
+        }
         let strike = {
             let mut ram = lock(&self.ram);
             ram.flat.read(address, bytes)?;
@@ -332,10 +341,11 @@ fn cpus_that_want_one_block_compile_it_once() {
     assert_eq!(machine.records() as u64, published);
 }
 
-/// W2: a CPU that waits for the claim of another takes its mail, so that the
-/// one that holds the claim can wait for that. After the claim it goes on.
+/// W2: a CPU that waits for the claim of another is not waited for, so that
+/// the one that holds the claim can wait for the others. After the claim it
+/// goes on, and has its mail.
 #[test]
-fn a_cpu_that_waits_for_a_claim_takes_its_mail() {
+fn a_cpu_that_waits_for_a_claim_is_not_waited_for() {
     let machine = Machine::new(2, &chain(2));
     let mut holder = machine.cpu(0);
     holder.join_machine();
@@ -355,19 +365,21 @@ fn a_cpu_that_waits_for_a_claim_takes_its_mail() {
             (cpu.state.x(0), cpu.jit_counts())
         });
         let place = &machine.store.cpus[1];
-        until("the waiter runs", || place.is_busy());
+        until("the waiter waits out of its loop", || {
+            place.is_busy() && !machine.shootdown.is_running(1)
+        });
         for _ in 0..100 {
             machine.shootdown.post(0, Invalidation::CodePage(BASE));
-            until("the waiter takes its mail", || {
-                !machine.shootdown.outstanding(0)
-            });
+            assert!(!machine.shootdown.outstanding(0));
         }
+        assert!(machine.shootdown.has_mail(1));
         assert!(!waiter.is_finished());
         assert_eq!(machine.records(), 0);
         // W3: the claim is given back, and the waiter compiles the block.
         drop(claim);
         let (sum, counts) = waiter.join().unwrap();
         assert_eq!(sum, 2);
+        assert!(!machine.shootdown.has_mail(1));
         assert_eq!(counts.shared.published, 3);
         assert_eq!(counts.shared.claims.count, 1, "{counts:?}");
         assert!(counts.shared.claims.ns > 0);
@@ -1740,12 +1752,18 @@ fn with_an_old_translation(
     (machine, cpu)
 }
 
+/// The `TLBI` of `VIEW`, as another CPU posts it.
+const OF_VIEW: Invalidation = Invalidation::Page {
+    argument: VIEW >> 12,
+    asid: None,
+    regime: crate::mmu::Regime::El10,
+};
+
 /// Run `cpu`, the CPU 0 of `machine`, to its next `HVC`. It posts and waits
 /// for CPU 1, which is in a block and takes no mail yet. Meanwhile CPU 2
 /// invalidates `VIEW`: it has nobody to wait for but CPU 1, and CPU 0 has not
 /// taken the mail. Then CPU 1 takes its own.
 fn invalidate_while_it_waits(machine: &Machine, cpu: &mut Cpu<Common>, name: &str) {
-    use crate::shootdown::Invalidation;
     let shootdown = &machine.shootdown;
     // The code pages of `first`.
     shootdown.take(1);
@@ -1760,14 +1778,7 @@ fn invalidate_while_it_waits(machine: &Machine, cpu: &mut Cpu<Common>, name: &st
                 done()
             };
             let left = soon(&|| shootdown.has_mail(1) && !shootdown.is_running(0));
-            shootdown.post(
-                2,
-                Invalidation::Page {
-                    argument: VIEW >> 12,
-                    asid: None,
-                    regime: crate::mmu::Regime::El10,
-                },
-            );
+            shootdown.post(2, OF_VIEW);
             let untaken = shootdown.has_mail(0) && !shootdown.is_running(0);
             // In all cases, so that CPU 0 comes to its end.
             shootdown.set_running(1, false);
@@ -1811,5 +1822,26 @@ fn a_block_whose_address_is_invalidated_while_its_cpu_waits_does_not_run() {
         let (machine, mut cpu) = with_an_old_translation(how, &[asm::blr(1), HVC], words);
         invalidate_while_it_waits(&machine, &mut cpu, &name);
         assert_eq!(cpu.state.x(5), 2, "{name}: code of the page before");
+    }
+}
+
+/// Card #3672: no CPU waits for one that translates a block. When the fetch
+/// address of the block is invalidated meanwhile, nothing of it runs.
+#[test]
+fn a_cpu_that_translates_is_not_waited_for_and_runs_no_block_of_an_address_that_went() {
+    for how in [Runs::Interpreter, Runs::OwnBlocks, Runs::SharedBlocks] {
+        let words = [1, 2].map(|value| [asm::movz(5, value, 0), asm::RET]);
+        let (machine, mut cpu) = with_an_old_translation(how, &[asm::blr(1), HVC], words);
+        let held_up = Arc::new(Mutex::new(None));
+        let (shootdown, held) = (machine.shootdown.clone(), held_up.clone());
+        // CPU 2 posts when CPU 0 reads the first word of the block.
+        let post = move || {
+            shootdown.post(2, OF_VIEW);
+            *lock(&held) = Some(shootdown.outstanding(2));
+        };
+        lock(&machine.memory.ram).at_read = Some((BEFORE, Box::new(post)));
+        assert!(matches!(cpu.run(1 << 20), Stop::Hypercall { .. }));
+        assert_eq!(*lock(&held_up), Some(false), "{how:?}: CPU 2 waits");
+        assert_eq!(cpu.state.x(5), 2, "{how:?}: code of the page before");
     }
 }
