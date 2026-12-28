@@ -81,11 +81,15 @@ mod tests {
             let waits = scope.spawn(|| {
                 stay_on(&one);
                 let started = Instant::now();
-                for _ in 0..100 {
-                    // The answer comes after a thousand looks, some 10 us.
+                for _ in 0..3000 {
+                    // The answer comes after some hundred looks, or sooner
+                    // when the host took the CPU away in between.
                     let mut wait = Wait::new();
-                    for _ in 0..1000 {
+                    for _ in 0..4 * LOOKS {
                         wait.pause();
+                        if wait.started.elapsed() > SPIN {
+                            break;
+                        }
                     }
                 }
                 started.elapsed()
@@ -94,6 +98,9 @@ mod tests {
             over.store(true, Ordering::Relaxed);
             took.unwrap()
         });
-        assert!(took < Duration::from_millis(500), "100 waits took {took:?}");
+        assert!(
+            took < Duration::from_millis(1500),
+            "3000 waits took {took:?}"
+        );
     }
 }
