@@ -628,8 +628,8 @@ fn the_components_of_an_access_in_one_page_share_a_look_up() {
     assert_eq!(words(0b0001, 0), 4);
     assert_eq!(words(0b1111, 0), 4);
     assert_eq!(words(0b1111, PAGE - 16), 4);
-    // Across the end of the page: five words, each by itself.
-    assert_eq!(words(0b1111, PAGE - 8), 20);
+    // Across the end of the page: a look-up for each of the two pages.
+    assert_eq!(words(0b1111, PAGE - 8), 8);
 }
 
 #[test]
