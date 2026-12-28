@@ -2270,6 +2270,83 @@ fn commands_the_driver_does_not_queue_are_refused_by_name() {
     assert_eq!(queues.queues.len(), 1, "the vertex queue that waits");
 }
 
+/// A `RunBlitter` of 50 by 38 pixels in place of the fragment job, alone in its
+/// queue and with its stamps. Its list is at the start of the user's pages.
+fn blitter_for_fragment(scene: &Scene) {
+    use super::queue::{layout::blitter, op};
+    let command = fuzzing::RUN_FRAGMENT;
+    scene.kwrite(command, &vec![0u8; blitter::SIZE as usize]);
+    scene.kwrite32(command, super::queue::command::RUN_BLITTER);
+    scene.kwrite32(command + blitter::VM_SLOT, fuzzing::VM_SLOT);
+    let config = blitter::PARAMS + super::queue::layout::fragment::UTILE_CONFIG;
+    // Tiles of 32 by 32 pixels.
+    scene.kwrite32(command + config, 2 << 12 | 2 << 14);
+    scene.kwrite64(command + blitter::TILE_LIST, fuzzing::UVA);
+    scene.kwrite64(command + blitter::USC_EXEC_BASE, 0x11_0000_0000);
+    for (n, side) in [(0, 50.0f32), (1, 38.0)] {
+        let value = 3f32.sqrt() / side;
+        scene.kwrite32(command + blitter::SIDES + 4 * n, value.to_bits());
+    }
+    scene.kwrite32(command + blitter::TILES, 2 << 16 | 2);
+    let slot = 4 * u64::from(fuzzing::FRAG_SLOT);
+    let meta = command + blitter::META;
+    scene.kwrite64(meta + layout::meta::STAMP, fuzzing::STAMPS + slot);
+    scene.kwrite64(meta + layout::meta::FW_STAMP, fuzzing::FW_STAMPS + slot);
+    scene.kwrite32(meta + layout::meta::STAMP_VALUE, fuzzing::FRAG_VALUE);
+    scene.kwrite32(meta + layout::meta::STAMP_SLOT, fuzzing::FRAG_SLOT);
+    let at = fuzzing::FRAG_MICROSEQ;
+    let mut ops = vec![0u8; 0x16c + 4 + 0xf4];
+    ops.extend_from_slice(&(op::RETIRE_STAMP | 0x4000_0000).to_le_bytes());
+    scene.kwrite(at, &ops);
+    scene.kwrite32(at, op::START_BLIT);
+    scene.kwrite32(at + op::start_blit::VM_SLOT, fuzzing::VM_SLOT);
+    scene.kwrite32(at + 0x16c, op::WAIT_FOR_IDLE | 1 << 16);
+    let finalize = at + 0x170;
+    scene.kwrite32(finalize, op::FINALIZE_BLIT);
+    let stamp = fuzzing::FW_STAMPS + slot;
+    scene.kwrite64(finalize + op::finalize_blit::FW_STAMP, stamp);
+    let value = finalize + op::finalize_blit::STAMP_VALUE;
+    scene.kwrite32(value, fuzzing::FRAG_VALUE);
+    scene.kwrite64(command + blitter::MICROSEQUENCE, at);
+    // The driver's size ends inside the finalize operation.
+    let size = ops.len() as u32 - blitter::MICROSEQUENCE_REST;
+    scene.kwrite32(command + blitter::MICROSEQUENCE_SIZE, size);
+    scene.kwrite64(fuzzing::FRAG_RING, command);
+}
+
+/// G2561 (card #3640), mark TR: a `RunBlitter` of 13.5 hands the renderer a kernel
+/// over the tiles of a pass and completes both stamps, so the program that waits
+/// for the levels of its texture goes on. One whose sides do not agree with its
+/// tiles is refused and answers with an error event.
+#[test]
+fn a_run_blitter_runs_a_kernel_over_the_tiles_of_its_pass() {
+    let (mut asc, scene, seen) = gpu_with_job();
+    blitter_for_fragment(&scene);
+    let kick = scene.kick(pipe::FRAGMENT, fuzzing::FRAG_INFO, 1, fuzzing::FRAG_SLOT);
+    doorbell(&mut asc, kick);
+    assert_eq!(poll(&mut asc), vec![RX_DOORBELL]);
+    let jobs = seen.0.lock().unwrap().clone();
+    assert_eq!(jobs.len(), 1);
+    assert_eq!((jobs[0].pipe, jobs[0].stream), (pipe::COMPUTE, fuzzing::UVA));
+    assert_eq!(jobs[0].usc_base, 0x11_0000_0000);
+    let pass = jobs[0].fragment.unwrap();
+    assert_eq!((pass.width, pass.height), (50, 38));
+    assert_eq!(pass.tile_size, Some((32, 32)));
+    for base in [fuzzing::STAMPS, fuzzing::FW_STAMPS] {
+        assert_eq!(stamp(&scene, base, fuzzing::FRAG_SLOT), fuzzing::FRAG_VALUE);
+    }
+
+    let (mut asc, scene, seen) = gpu_with_job();
+    blitter_for_fragment(&scene);
+    let tiles = super::queue::layout::blitter::TILES;
+    scene.kwrite32(fuzzing::RUN_FRAGMENT + tiles, 3 << 16 | 2);
+    let kick = scene.kick(pipe::FRAGMENT, fuzzing::FRAG_INFO, 1, fuzzing::FRAG_SLOT);
+    doorbell(&mut asc, kick);
+    assert_eq!(poll(&mut asc), vec![RX_DOORBELL]);
+    assert_eq!(event(&scene, 0).0, event_msg::CHANNEL_ERROR);
+    assert!(seen.0.lock().unwrap().is_empty());
+}
+
 /// `DestroyContext` of a context drops its queues, also one that waits
 /// at its barrier; one that is a cache flush (a context byte of 0xff)
 /// keeps them.

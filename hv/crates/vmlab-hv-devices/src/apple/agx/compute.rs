@@ -302,6 +302,14 @@ pub fn launches(job: &Job, users: &mut UserVm) -> Result<Vec<Launch>, String> {
     let mut read = |va: u64, buf: &mut [u8]| -> Result<(), String> {
         users.read(slot, va, buf).map_err(|f| f.to_string())
     };
+    // G2561: a kernel over the tiles of a pass.
+    if let Some(pass) = job.fragment {
+        let tile = pass
+            .tile_size
+            .ok_or("a tile kernel in a pass whose tile has no known size")?;
+        let size = [pass.width, pass.height];
+        return Ok(vec![cdm::tile_launch(&mut read, job.stream, size, tile)?]);
+    }
     cdm::walk(&mut read, job.stream)
         .map_err(|e| format!("the CDM stream at {:#x}: {e}", job.stream))
 }

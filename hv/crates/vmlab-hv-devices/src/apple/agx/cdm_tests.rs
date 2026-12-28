@@ -4571,3 +4571,35 @@ fn a_block_under_the_vertex_compute_layout_is_one_texel_or_refused() {
         assert!(why.contains(part) && why.contains("(G70)"), "{why}");
     }
 }
+
+/// G2561 (card #3640), mark TR: the kernel over the tiles of a pass. Its list has
+/// one entry, which names the two words that begin a launch, and the grid is the
+/// pass in whole tiles. Another entry, or an empty pass, is refused by name.
+#[test]
+fn a_tile_kernel_runs_over_whole_tiles_of_its_pass() {
+    const LIST: u64 = BASE + 0x2000;
+    let mut m = Memory::new();
+    let words = [
+        pack(
+            "CDM Launch Word 0",
+            &[
+                ("Uniform register count", 64),
+                ("Texture state register count", 8),
+            ],
+        ),
+        pack("CDM Launch Word 1", &[("Pipeline", PIPELINE)]),
+    ];
+    m.at(WORDS, &words.concat());
+    let launch = |m: &Memory, size| cdm::tile_launch(&mut m.reader(), LIST, size, (32, 32));
+    m.at(LIST, &(WORDS << 22 | 0x202e).to_le_bytes());
+    let l = launch(&m, [50, 38]).unwrap();
+    assert_eq!((l.at, l.pipeline), (WORDS, PIPELINE));
+    assert_eq!((l.counts.uniforms, l.counts.textures), (64, 8));
+    let grid = m.grid(&l).unwrap();
+    assert_eq!((grid.global, grid.groups()), ([64, 64, 1], [2, 2, 1]));
+    m.at(LIST, &(WORDS << 22 | 0x202f).to_le_bytes());
+    let why = launch(&m, [50, 38]).unwrap_err();
+    assert!(why.contains("0x202f below its address"), "{why}");
+    m.at(LIST, &((BASE + 0x10_0000) << 22 | 0x202e).to_le_bytes());
+    assert!(launch(&m, [50, 38]).is_err());
+}

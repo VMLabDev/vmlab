@@ -1174,6 +1174,17 @@ impl VulkanRenderer {
         // GD9: a compute job runs its launches at its start (GZ14), one
         // dispatch each (GZ14c).
         if job.pipe == pipe::COMPUTE {
+            // G2561: the pass of a tile kernel stores nothing at the end of a
+            // tile. The kernel makes each store itself.
+            if let Some(pass) = &job.fragment
+                && let stored = targets(job, users)?.len()
+                && stored != 0
+            {
+                return Err(format!(
+                    "a RunBlitter of {} by {} whose end-of-tile program stores {stored} targets",
+                    pass.width, pass.height
+                ));
+            }
             if self.open().is_err() {
                 // The device did not open: the launches are translated, so
                 // a refusal still fails by name, and nothing runs; `open`

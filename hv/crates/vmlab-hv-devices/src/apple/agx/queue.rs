@@ -264,6 +264,38 @@ pub mod layout {
         pub const SAMPLER_ARRAY: u64 = 0x274;
         pub const SAMPLER_COUNT: u64 = 0x27c;
     }
+    /// `RunBlitter` (G2561, card #3640): a pass with no vertex stream that runs
+    /// a kernel for each of its tiles, which 13.5 queues for the smaller levels
+    /// of a texture. m1n1 names the layout (`cmdqueue.py`: `WorkCommandBlit`,
+    /// `BlitInfo`, `pipeline_base`) and leaves the most fields without a
+    /// meaning. From [`blitter::PARAMS`] to `ISP_CTL` they are those of a
+    /// fragment job's `JobParameters1`. Mark TR for that and for the fields that
+    /// m1n1 leaves open: from the commands for the levels of three textures of
+    /// our own test program.
+    pub mod blitter {
+        pub const VM_SLOT: u64 = 0x0c;
+        /// The words of `JobParameters1`: `UTILE_CONFIG`, `BG_USC`,
+        /// `PPP_MULTISAMPLECTL` and `ISP_CTL` of [`super::fragment`].
+        pub const PARAMS: u64 = 0x18;
+        /// The list that names the kernel ([`super::super::cdm::tile_launch`]), a
+        /// VA of the context.
+        pub const TILE_LIST: u64 = 0xf0;
+        /// `pipeline_base`.
+        pub const USC_EXEC_BASE: u64 = 0x108;
+        pub const EOT_USC: u64 = 0x364;
+        /// The square root of 3 over the width, and then over the height, of the
+        /// largest level that the pass stores, as 32-bit floats.
+        pub const SIDES: u64 = 0x370;
+        /// The size of that level in tiles, 16 bits for each side.
+        pub const TILES: u64 = 0x380;
+        pub const MICROSEQUENCE: u64 = 0x498;
+        pub const MICROSEQUENCE_SIZE: u64 = 0x4a0;
+        /// The driver writes a size that ends inside the finalize operation. This
+        /// many bytes more hold that operation, of m1n1's size, and the end.
+        pub const MICROSEQUENCE_REST: u32 = 0x60;
+        pub const META: u64 = 0x5b8;
+        pub const SIZE: u64 = 0x680;
+    }
     /// `Barrier`.
     pub mod barrier {
         pub const WAIT_STAMP: u64 = 0x04;
@@ -296,6 +328,9 @@ pub mod op {
     pub const FINALIZE_VERTEX: u32 = 0x23;
     pub const START_FRAGMENT: u32 = 0x24;
     pub const FINALIZE_FRAGMENT: u32 = 0x25;
+    /// `StartBlitCmd` and `FinalizeBlitCmd` of m1n1 (G2561).
+    pub const START_BLIT: u32 = 0x26;
+    pub const FINALIZE_BLIT: u32 = 0x27;
     pub const START_COMPUTE: u32 = 0x29;
     pub const FINALIZE_COMPUTE: u32 = 0x2a;
 
@@ -321,6 +356,13 @@ pub mod op {
         pub const JOB_PARAMS1: u64 = 0x0c;
         pub const VM_SLOT: u64 = 0x24;
         pub const ATTACHMENTS: u64 = 0x4c;
+    }
+    pub mod start_blit {
+        pub const VM_SLOT: u64 = 0x28;
+    }
+    pub mod finalize_blit {
+        pub const FW_STAMP: u64 = 0x28;
+        pub const STAMP_VALUE: u64 = 0x30;
     }
     pub mod finalize_vertex {
         pub const FW_STAMP: u64 = 0x3c;
@@ -559,7 +601,9 @@ pub struct Job {
     /// The attachments of the start operation: a VA of the context and a
     /// size each.
     pub attachments: Vec<(u64, u32)>,
-    /// What a fragment job's parameters say of its render pass (GZ5).
+    /// What a fragment job's parameters say of its render pass (GZ5). A compute
+    /// job that has it is a kernel over the tiles of that pass (G2561), and its
+    /// stream is the list that names the kernel.
     pub fragment: Option<Fragment>,
     /// The sampler heap of the command (GF36, GD19, GZ23): a VA of the
     /// context and the count of 8-byte samplers; 0 and 0 when the stream
@@ -623,6 +667,31 @@ pub fn tile_size(utile_config: u32) -> Option<(u32, u32)> {
         _ => None,
     };
     Some((side(12)?, side(14)?))
+}
+
+/// The width and height of the pass of a `RunBlitter` (G2561), from
+/// [`layout::blitter::SIDES`], when they agree with its tiles.
+pub fn blit_size(
+    sides: [f32; 2],
+    tiles: u32,
+    tile: Option<(u32, u32)>,
+) -> Result<[u32; 2], String> {
+    let size = sides.map(|s| (3f64.sqrt() / f64::from(s)).round());
+    let fits = |n: usize, side: u32, tiles: u32| {
+        (1.0..=16384.0).contains(&size[n]) && (size[n] as u32).div_ceil(side) == tiles
+    };
+    match tile {
+        Some((w, h)) if fits(0, w, tiles & 0xffff) && fits(1, h, tiles >> 16) => {
+            Ok(size.map(|s| s as u32))
+        }
+        _ => Err(format!(
+            "a RunBlitter of {:.2}x{:.2} pixels in {}x{} tiles of {tile:?}",
+            size[0],
+            size[1],
+            tiles & 0xffff,
+            tiles >> 16
+        )),
+    }
 }
 
 /// The samples of a pixel of the render pass, by `utile_config` (G445, card
@@ -1304,9 +1373,16 @@ impl Engine<'_> {
             {
                 self.job(queue, NO_PIPE, command, fields, state)
             }
-            command::RUN_BLITTER => Step::Refused(format!(
-                "a RunBlitter at {command:#x}, which the driver never queues"
-            )),
+            command::RUN_BLITTER if queue.pipe == pipe::FRAGMENT => {
+                let Some(fields) = self.table.jobs.blitter else {
+                    return Step::Refused(format!(
+                        "a RunBlitter at {command:#x}, which the model does not know in this firmware interface"
+                    ));
+                };
+                let step = self.job(queue, queue.pipe, command, fields, state);
+                self.count(queue, &step);
+                step
+            }
             _ => Step::Refused(format!(
                 "a command of type {tag} at {command:#x} on a work queue of pipe {}",
                 queue.pipe
@@ -1450,6 +1526,7 @@ impl Engine<'_> {
             Ok(fields) => fields,
             Err(f) => return Step::Refused(format!("a job at {command:#x}: {f}")),
         };
+        let blit = pipe_type == pipe::FRAGMENT && self.table.jobs.blitter == Some(fields);
         let mut retire = match self.meta(command + fields.meta) {
             Ok(retire) => retire,
             Err(why) => return Step::Refused(why),
@@ -1464,6 +1541,7 @@ impl Engine<'_> {
                 format!("a job at {command:#x} with a microsequence of {size} bytes"),
             );
         }
+        let size = size + blit as u32 * layout::blitter::MICROSEQUENCE_REST;
         let mut ops = vec![0u8; size as usize];
         if let Err(f) = self.vm.read(micro, &mut ops) {
             return refused(retire, format!("the microsequence at {micro:#x}: {f}"));
@@ -1485,7 +1563,10 @@ impl Engine<'_> {
         }
         let mut stream = None;
         if pipe_type == pipe::FRAGMENT {
-            stream = state.stream_of(queue.info, vm_slot);
+            // G2561: a RunBlitter has no draws. The stream is for the render.
+            if !blit {
+                stream = state.stream_of(queue.info, vm_slot);
+            }
             state.passed.retain(|p| p.queue != queue.info);
         }
         let mut run = Box::new(Running {
@@ -1592,8 +1673,12 @@ impl Engine<'_> {
             let at = run.micro + pc as u64;
             run.pc += size as usize;
             match does {
-                Does::Start { .. } => {
-                    if !self.start(run, does, at)? {
+                Does::Start { .. } | Does::StartBlit { .. } => {
+                    let job = match does {
+                        Does::StartBlit { vm_slot } => self.start_blit(run, vm_slot, at)?,
+                        does => self.start(run, does, at)?,
+                    };
+                    if !self.hand(run, job, at)? {
                         return Ok(false);
                     }
                 }
@@ -1632,9 +1717,60 @@ impl Engine<'_> {
         Ok(true)
     }
 
-    /// A start operation hands the job to the renderer: `true` when the job
-    /// is done, `false` when the render thread has it.
-    fn start(&mut self, run: &mut Running, does: Does, at: u64) -> Result<bool, Failure> {
+    /// The job of a `RunBlitter` (G2561): a kernel over the tiles of a pass,
+    /// whose fields are in the command. A field that has no use here is 0.
+    fn start_blit(&mut self, run: &Running, slot: u64, at: u64) -> Result<Job, Failure> {
+        use layout::{blitter, fragment};
+        let command = run.command;
+        let params = command + blitter::PARAMS;
+        let read = || -> Result<(u32, u64, [f32; 2], u32, Fragment), Fault> {
+            let side = |n: u64| self.vm.read_u32(command + blitter::SIDES + 4 * n);
+            let config = self.vm.read_u32(params + fragment::UTILE_CONFIG)?;
+            Ok((
+                self.vm.read_u32(at + slot)?,
+                self.vm.read_u64(command + blitter::TILE_LIST)?,
+                [f32::from_bits(side(0)?), f32::from_bits(side(1)?)],
+                self.vm.read_u32(command + blitter::TILES)?,
+                Fragment {
+                    width: 0,
+                    height: 0,
+                    usc_base: self.vm.read_u64(command + blitter::USC_EXEC_BASE)?,
+                    eot_usc: self.vm.read_u32(command + blitter::EOT_USC)?,
+                    bg_usc: self.vm.read_u32(params + fragment::BG_USC)?,
+                    zs: ZsWords {
+                        isp_ctl: self.vm.read_u32(params + fragment::ISP_CTL)?,
+                        ..ZsWords::default()
+                    },
+                    sampler_heap: 0,
+                    sampler_count: 0,
+                    multisamplectl: self.vm.read_u64(params + fragment::PPP_MULTISAMPLECTL)?,
+                    oclqry_base: 0,
+                    tile_size: tile_size(config),
+                    samples: pass_samples(config),
+                },
+            ))
+        };
+        let (vm_slot, stream, sides, tiles, mut pass) = read()
+            .map_err(fault("a RunBlitter", command))
+            .map_err(Failure::Refused)?;
+        [pass.width, pass.height] =
+            blit_size(sides, tiles, pass.tile_size).map_err(Failure::Refused)?;
+        Ok(Job {
+            pipe: pipe::COMPUTE,
+            command,
+            vm_slot,
+            stream,
+            usc_base: pass.usc_base,
+            attachments: Vec::new(),
+            fragment: Some(pass),
+            sampler_heap: 0,
+            sampler_count: 0,
+            layers: 1,
+        })
+    }
+
+    /// The job that a start operation names.
+    fn start(&mut self, run: &mut Running, does: Does, at: u64) -> Result<Job, Failure> {
         let (pipe_type, command) = (run.pipe_type, run.command);
         let refused = Failure::Refused;
         let Does::Start {
@@ -1761,7 +1897,7 @@ impl Engine<'_> {
                 context: run.context,
             });
         }
-        let job = Job {
+        Ok(Job {
             pipe: pipe_type,
             command,
             vm_slot,
@@ -1772,9 +1908,15 @@ impl Engine<'_> {
             sampler_heap,
             sampler_count,
             layers,
-        };
+        })
+    }
+
+    /// Hand the job of a start operation to the renderer: `true` when the job
+    /// is done, `false` when the render thread has it.
+    fn hand(&mut self, run: &mut Running, job: Job, at: u64) -> Result<bool, Failure> {
+        let vm_slot = job.vm_slot;
         if let Err(why) = self.hardware().users.bind(vm_slot) {
-            return Err(refused(format!(
+            return Err(Failure::Refused(format!(
                 "the context {vm_slot} of a start operation at {at:#x}: {why}"
             )));
         }
