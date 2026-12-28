@@ -3783,7 +3783,7 @@ fn user_tree(
         // firmware is loaded in them.
         dcp_firmware: dcp.is_some().then_some(iboot.dcp_firmware),
         pmp_firmware: iboot.pmp_firmware,
-        boot_uuid: boot.as_ref().map(|volume| volume.uuid),
+        boot_uuid: boot.as_ref().map(|volume| volume.chosen_uuid()),
         root_auth,
         cryptex_ticket,
         gpu: has_agx(desc),
