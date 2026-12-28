@@ -303,6 +303,9 @@ pub struct Shader {
     /// The probe form of such a program, and where its real form is read
     /// from once the probe has run.
     pub probe: Option<Source>,
+    /// Where such a fragment shader has the mask of the quads that it runs in
+    /// its uniforms (G2680, `translate::Interface::probe_word`).
+    pub probe_word: Option<u32>,
     /// GD38 (GZ33w): which of its keys at computed offsets depend on a
     /// value the probe makes zero, for the name of a refusal.
     pub dependence: translate::Dependence,
@@ -391,6 +394,7 @@ impl Shader {
             writes_memory: false,
             written: Vec::new(),
             probe: None,
+            probe_word: None,
             dependence: translate::Dependence::default(),
             table: Vec::new(),
             cubic_words: Vec::new(),
@@ -1047,18 +1051,20 @@ impl Plan {
     /// index of each in this plan, or `None` when no draw does. Every
     /// other draw is left out: with colour and depth writes off it would
     /// change nothing the probe reads.
-    pub fn probe_plan(&self) -> Option<(Plan, Vec<usize>)> {
+    ///
+    /// `quads`: the mask of the quads that its fragment shaders run (G2680).
+    pub fn probe_plan(&self, quads: u32) -> Option<(Plan, Vec<usize>)> {
         let at: Vec<usize> = (0..self.draws.len())
             .filter(|n| self.probes(&self.draws[*n]))
             .collect();
-        (!at.is_empty()).then(|| (self.probe_plan_of(&at), at))
+        (!at.is_empty()).then(|| (self.probe_plan_of(&at, quads), at))
     }
 
     /// The probe's plan of the draws `at` alone, each of which runs a probe.
     /// G2210: a draw that calls functions through a register is probed without
     /// its tests of depth and stencil, as the draws that are left out may write
     /// what lets more of its threads pass.
-    pub fn probe_plan_of(&self, at: &[usize]) -> Plan {
+    pub fn probe_plan_of(&self, at: &[usize], quads: u32) -> Plan {
         let draw = |n: &usize| {
             let mut d = self.draws[*n].clone();
             if self.shaders[d.fs].calls.is_some() {
@@ -1071,8 +1077,15 @@ impl Plan {
             }
             d
         };
+        let mut shaders = self.shaders.clone();
+        for s in &mut shaders {
+            if let Some(word) = s.probe_word {
+                let at = word as usize * 4;
+                s.uniforms[at..at + 4].copy_from_slice(&quads.to_le_bytes());
+            }
+        }
         Plan {
-            shaders: self.shaders.clone(),
+            shaders,
             draws: at.iter().map(draw).collect(),
             zs: self.zs,
             occlusion_base: self.occlusion_base,
@@ -3620,6 +3633,10 @@ fn build(
     if let Some(first) = i.target_words {
         append_target(&mut uniforms, first, (fragment.width, fragment.height));
     }
+    if let Some(word) = i.probe_word {
+        // A probe runs in every quad, unless its plan says another mask.
+        uniforms.resize((word as usize + 4) * 4, 0);
+    }
     let varyings = match stage {
         Stage::Vertex => i
             .varyings
@@ -3658,6 +3675,7 @@ fn build(
             _ => written,
         },
         probe: (computed == Computed::Probe).then_some(source),
+        probe_word: i.probe_word,
         dependence,
         table: table_uses,
         cubic_words,

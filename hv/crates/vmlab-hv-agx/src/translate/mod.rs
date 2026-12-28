@@ -194,6 +194,12 @@ pub struct TilePlace {
 /// The words of the uniform buffer at [`Interface::target_words`].
 pub const TARGET_WORDS: u32 = 2;
 
+/// G2680 (card #3652): with this mask at [`Interface::probe_word`] the probe form
+/// of a fragment shader runs in one quad of eight, with 0 in each. The quads that
+/// run are those whose column plus three times their row has none of the bits, so
+/// every eight quads of a row and of a column have one, also in a thin line.
+pub const PROBE_QUADS: u32 = 7;
+
 /// Where a translated program runs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Stage {
@@ -716,6 +722,9 @@ pub struct Interface {
     /// G2710 (card #3652): not constants, as the host takes seconds to build a
     /// long module, and the guest draws with one at many sizes.
     pub target_words: Option<u32>,
+    /// The word of the uniform buffer, after those, with the [mask of the
+    /// quads](PROBE_QUADS) that the probe form of a fragment shader runs.
+    pub probe_word: Option<u32>,
     /// The uniform halves that an image load takes as its level (#1890):
     /// Mesa's compiler can put the level 0 of a load of a storage image in
     /// a uniform half that the word list fills and that the program does
@@ -905,7 +914,12 @@ fn translate_as(
         false => 0,
     };
     let placed = stage == Stage::Fragment && program.main.iter().any(frag::names_a_place);
-    let own = OwnWords { called, placed };
+    let probe = stage == Stage::Fragment && bindings.computed == Computed::Probe;
+    let own = OwnWords {
+        called,
+        placed,
+        probe,
+    };
     let mut t = Tx::new(stage, bindings, uniform_halves, &sparse, own);
     t.group = subgroup::group(program, stage)?;
     t.stack_words = stack::stack_words(program);
@@ -993,6 +1007,7 @@ fn translate_as(
         // instructions compute from `r0l`.
         t.exec = Some(t.m.variable(num::SC_PRIVATE, &Type::Bool));
     }
+    t.leave_out_quads();
     if stage == Stage::Fragment {
         // Slice 4's work at the start of the module, ahead of any control
         // flow: the coefficients of `ldcf`, the tiles `ld_tile` reads, and
@@ -1322,8 +1337,9 @@ fn format_class(format: u32) -> Class {
 struct OwnWords {
     /// How many [`Interface::call_words`] there are.
     called: u32,
-    /// Whether it has [`Interface::target_words`].
+    /// [`Interface::target_words`], and [`Interface::probe_word`].
     placed: bool,
+    probe: bool,
 }
 
 impl<'a> Tx<'a> {
@@ -1334,7 +1350,11 @@ impl<'a> Tx<'a> {
         sparse: &[u32],
         own: OwnWords,
     ) -> Tx<'a> {
-        let OwnWords { called, placed } = own;
+        let OwnWords {
+            called,
+            placed,
+            probe,
+        } = own;
         let mut m = Module::new();
         m.capability(num::CAP_SHADER);
         m.capability(num::CAP_INT16);
@@ -1361,9 +1381,10 @@ impl<'a> Tx<'a> {
             .collect();
         let first_call = first_block + sparse.len() as u32 * residency::RESIDENCY_WORDS;
         let target = first_call + called.next_multiple_of(4);
+        let quads = target + 4 * u32::from(placed);
         let words = Type::Block(Box::new(Type::Array(
             Box::new(uvec4),
-            target / 4 + u32::from(placed),
+            quads / 4 + u32::from(probe),
         )));
         let ubo = m.variable(num::SC_UNIFORM, &words);
         m.decorate(ubo, num::DEC_DESCRIPTOR_SET, &[descriptor_set(stage)]);
@@ -1432,6 +1453,7 @@ impl<'a> Tx<'a> {
                 residency: blocks,
                 call_words: (called != 0).then_some((first_call, called)),
                 target_words: placed.then_some(target),
+                probe_word: probe.then_some(quads),
                 ..Interface::default()
             },
         };

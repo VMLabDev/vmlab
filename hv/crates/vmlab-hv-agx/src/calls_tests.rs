@@ -1003,7 +1003,7 @@ fn pixels(
     t: &Translation,
     pixels: impl IntoIterator<Item = (u32, u32)>,
 ) -> (Vec<u32>, u32, Vec<u64>) {
-    pixels_with(t, &[0; 4], pixels)
+    pixels_with(t, &[0; 32], pixels)
 }
 
 /// [`pixels`] with the words of the uniform buffer.
@@ -1125,6 +1125,33 @@ fn one_pixel_of_the_probe_names_the_functions_of_its_quad() {
     let t = fragment(text.choose(&FOUR).unwrap(), Computed::Refused);
     let (out, ..) = pixels(&t, square());
     assert_eq!(out, picture(|x, y| called(x, y, y * ROW + x)));
+}
+
+/// G2680 (card #3652): with a mask in its uniforms the probe runs in the quads
+/// whose column plus three times their row is a multiple of eight, so in one of
+/// every eight along a row and along a column. The others name nothing.
+#[test]
+fn the_probe_runs_in_the_quads_that_its_mask_leaves() {
+    let text = chooser(call_register(12));
+    let t = fragment(text.choose(&FOUR).unwrap(), Computed::Probe);
+    let mut uniforms = [0; 32];
+    uniforms[t.interface.probe_word.unwrap() as usize] = crate::translate::PROBE_QUADS;
+    let runs = |column: u32, row: u32| {
+        let all = [(0, 0), (1, 0), (0, 1), (1, 1)].map(|(x, y)| (2 * column + x, 2 * row + y));
+        let (.., keys) = pixels_with(&t, &uniforms, all);
+        !keys.is_empty()
+    };
+    let grid: Vec<Vec<bool>> = (0..8)
+        .map(|row| (0..8).map(|column| runs(column, row)).collect())
+        .collect();
+    for n in 0..8 {
+        assert_eq!(grid[n].iter().filter(|r| **r).count(), 1, "row {n}");
+        assert_eq!(grid.iter().filter(|r| r[n]).count(), 1, "column {n}");
+        assert!(grid[n][5 * n % 8], "row {n}");
+    }
+    // The form that draws has no such word.
+    let t = fragment(text.choose(&FOUR).unwrap(), Computed::Refused);
+    assert_eq!(t.interface.probe_word, None);
 }
 
 /// Card #3652: a pixel names the unknown function of its neighbour in the quad

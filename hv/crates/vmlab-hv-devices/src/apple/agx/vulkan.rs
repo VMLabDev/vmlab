@@ -452,6 +452,11 @@ pub struct VulkanRenderer {
     /// The programs and the translations of the fragment jobs' shaders
     /// (card #2998, GD7).
     shaders: ShaderCache,
+    /// The probes of the job that runs take every quad (G2680).
+    probe_all: bool,
+    /// How many jobs ran their probes in a few quads, and how many in every one.
+    #[cfg(test)]
+    pub(super) probes: (usize, usize),
     /// The page watch of the machine's guest RAM, set once the bus exists;
     /// with none, every texture is converted at each job.
     watch: Arc<OnceLock<Arc<dyn PageWatch>>>,
@@ -562,6 +567,9 @@ impl VulkanRenderer {
             kernels: compute::KernelCache::default(),
             kernel_parts: KernelParts::default(),
             shaders: ShaderCache::default(),
+            probe_all: false,
+            #[cfg(test)]
+            probes: (0, 0),
             watch: Arc::new(OnceLock::new()),
             log: None,
             job_started: std::time::Instant::now(),
@@ -1146,15 +1154,23 @@ impl Renderer for VulkanRenderer {
         // device is dropped, and the next job opens a new one (B4). A job
         // past its deadline is late (GD32).
         self.shaders.again = false;
+        self.probe_all = false;
         let mut result = self.draw(job, users);
         // N1 of card #3598: what the draws found is resolved before anything is
         // written, so the job starts again with the samples of a program named
         // apart. Each start names those of one more program.
-        for _ in 0..MAX_STARTS {
-            if result.is_ok() || !std::mem::take(&mut self.shaders.again) {
+        // G2680: so it does, one time, with probes of every quad, when those of a
+        // few did not find enough.
+        for _ in 0..=MAX_STARTS {
+            let Err(why) = &result else { break };
+            if !self.probe_all && why.contains(TOO_FEW_QUADS) {
+                log::debug!("apple/agx: the job starts again with probes of every quad: {why}");
+                self.probe_all = true;
+            } else if std::mem::take(&mut self.shaders.again) {
+                log::debug!("apple/agx: the job starts again, each call with samples of its own");
+            } else {
                 break;
             }
-            log::debug!("apple/agx: the job starts again, each call with samples of its own");
             result = self.draw(job, users);
         }
         result.map_err(|why| {
@@ -1482,10 +1498,26 @@ impl VulkanRenderer {
         let mut probed_draws = 0;
         // G2395: the plan before its tables and the keys of its probes.
         let mut again = None;
+        // G2680 (card #3652): a probe costs the device as much as its draws, so
+        // it runs in a few quads. The real pass says when it misses a key that
+        // those did not name, before anything is written.
+        // A draw that stores runs one time, so its probe finds every key.
+        let stores = bg.as_ref().is_some_and(|b| b.push)
+            || plan.as_ref().is_some_and(|p| p.writes_memory());
+        let mut few = !self.probe_all && !stores;
+        let quads = if few { translate::PROBE_QUADS } else { 0 };
         if let Some(p) = plan.as_mut()
-            && let Some((probe_plan, at)) = p.probe_plan()
+            && let Some((probe_plan, at)) = p.probe_plan(quads)
         {
             probed_draws = at.len();
+            few &= at
+                .iter()
+                .any(|n| p.shaders[p.draws[*n].fs].probe_word.is_some());
+            #[cfg(test)]
+            match few {
+                true => self.probes.0 += 1,
+                false => self.probes.1 += 1,
+            }
             let mut probed = Vec::new();
             // G2210 (card #3571): a draw whose fragment shader calls functions
             // through a register is probed again with those that it named, until
@@ -1555,7 +1587,7 @@ impl VulkanRenderer {
                 let converting = std::time::Instant::now();
                 textures = self.textures(users, job.vm_slot, p)?;
                 probe_parts.convert_ns += converting.elapsed().as_nanos() as u64;
-                probe_plan = p.probe_plan_of(&open);
+                probe_plan = p.probe_plan_of(&open, quads);
             }
             probed.sort_by_key(|p| p.draw);
             // GD38 (GZ33w): a host copy of the table of a dependent draw
@@ -1600,7 +1632,17 @@ impl VulkanRenderer {
                 probe_parts.convert_ns / 1000,
                 if made.is_err() { ", refused" } else { "" }
             );
-            textures = made?;
+            // A function that the probe named can store too.
+            let made = made.and_then(|t| match few && p.writes_memory() {
+                true => Err("a draw stores".to_string()),
+                false => Ok(t),
+            });
+            textures = match made {
+                Err(why) if few && !self.shaders.again => {
+                    return Err(format!("{TOO_FEW_QUADS}: {why}"));
+                }
+                made => made?,
+            };
             again = Some((unresolved, probed));
             let now = started.elapsed();
             probe_ns = (now - converted).as_nanos() as u64;
@@ -1612,6 +1654,7 @@ impl VulkanRenderer {
         if bg.as_ref().is_some_and(|b| b.push) || plan.as_ref().is_some_and(|p| p.writes_memory()) {
             again = None;
         }
+        few &= again.is_some();
         let mut passes = 1;
         let result = loop {
             let mut missed = Vec::new();
@@ -1631,6 +1674,12 @@ impl VulkanRenderer {
             let Some((unresolved, probed)) = again.as_mut() else {
                 break result;
             };
+            if let Err(why) = &result
+                && few
+                && !ended(why)
+            {
+                break Err(format!("{TOO_FEW_QUADS}: {why}"));
+            }
             if result.is_err() || missed.is_empty() {
                 break result;
             }
@@ -1664,6 +1713,7 @@ impl VulkanRenderer {
                 }
                 // The job starts again.
                 Err(why) if self.shaders.again => break Err(why),
+                Err(why) if few => break Err(format!("{TOO_FEW_QUADS}: {why}")),
                 Err(why) => {
                     log::warn!(
                         "apple/agx: G2395: the textures at computed offsets that a pass missed are not in its table: {why}"
@@ -1673,6 +1723,9 @@ impl VulkanRenderer {
             }
             passes += 1;
             if passes >= MAX_MISSED_PASSES {
+                if few {
+                    break Err(format!("{TOO_FEW_QUADS}: keys missed in {passes} passes"));
+                }
                 again = None;
             }
         };
@@ -4801,6 +4854,10 @@ pub(super) fn late(why: &str) -> bool {
     why.contains(LATE)
 }
 
+/// The words of a job whose probes did not find enough in a few quads
+/// (G2680): it starts again with probes of every quad.
+const TOO_FEW_QUADS: &str = "a probe of a few quads is not enough (G2680)";
+
 /// The words of a job that waits for a pipeline of the host (G2670).
 const BUILDS: &str = "a job that waits for a pipeline of the host (G2670)";
 
@@ -4817,6 +4874,12 @@ const STOPPED: &str = "a job stopped by the halt of the firmware (card #3220)";
 /// ([`Gpu::stop_checked`]'s form).
 fn stopped(why: &str) -> bool {
     why.contains(STOPPED)
+}
+
+/// Whether `why` ends the job whatever its probes found: it waits for a
+/// pipeline, is late or stopped, or its device is lost.
+fn ended(why: &str) -> bool {
+    why.contains(BUILDS) || late(why) || stopped(why) || device_lost(why)
 }
 
 /// The features that every translated module needs of a device whose

@@ -527,6 +527,37 @@ impl Tx<'_> {
             .emit(OP_ATOMIC_I_ADD, &u, &[ptr, scope, relaxed, one]);
     }
 
+    /// The probe form of a fragment shader ends the threads of the quads that
+    /// the mask at [`Interface::probe_word`](super::Interface) leaves out
+    /// ([`PROBE_QUADS`](super::PROBE_QUADS)).
+    pub(super) fn leave_out_quads(&mut self) {
+        let Some(word) = self.iface.probe_word else {
+            return;
+        };
+        let u = u32_type();
+        let word = self.m.constant_u32(word);
+        let mask = self.ubo_word(word);
+        let one = self.m.constant_u32(1);
+        let three = self.m.constant_u32(3);
+        let [column, row] = [0, 1].map(|c| {
+            let pixel = self.pixel(c);
+            self.m.emit(op::SHIFT_RIGHT_LOGICAL, &u, &[pixel, one])
+        });
+        let row = self.m.emit(op::I_MUL, &u, &[row, three]);
+        let quad = self.m.emit(op::I_ADD, &u, &[column, row]);
+        let quad = self.m.emit(op::BITWISE_AND, &u, &[quad, mask]);
+        let zero = self.m.constant_u32(0);
+        let out = self.m.emit(op::I_NOT_EQUAL, &Type::Bool, &[quad, zero]);
+        let then = self.m.id();
+        let merge = self.m.id();
+        self.m.emit_void(op::SELECTION_MERGE, &[merge, 0]);
+        self.m
+            .emit_void(op::BRANCH_CONDITIONAL, &[out, then, merge]);
+        self.m.label(then);
+        self.m.emit_void(op::RETURN, &[]);
+        self.m.label(merge);
+    }
+
     /// The probe: put `key` into the set of the probe's buffer. An invocation
     /// past the global size puts none: its registers are no thread's (O5 of
     /// card #3483).

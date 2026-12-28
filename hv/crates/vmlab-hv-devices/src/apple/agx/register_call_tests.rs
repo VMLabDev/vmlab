@@ -278,6 +278,42 @@ fn each_pixel_of_a_quad_calls_its_own_function() {
     });
 }
 
+/// G2680 (card #3652): one pixel calls a function that no other calls, in a quad
+/// that the probe leaves out. The shader is made without it, so the job starts
+/// again with a probe of every quad, and nothing of the first try is written.
+#[test]
+fn a_function_that_a_probe_of_a_few_quads_left_out_is_found() {
+    let main = [
+        FRAME16.to_vec(),
+        // The pixel in `r2` and `r3`.
+        NUMBER[..8].to_vec(),
+        coordinates(),
+        ldimm(0, 0),
+        ldimm(12, BASE),
+        // `r13` is 0 where x is 2, and `r3` where y is 0.
+        ldimm(8, 1),
+        ldimm(9, 2u32.wrapping_neg()),
+        scaled(13, 2),
+        if_zero(13),
+        if_zero(3),
+        ldimm(12, BASE + EACH as u32),
+        POP1.repeat(2),
+        call_register(12),
+        STORE.to_vec(),
+    ]
+    .concat();
+    let (code, at) = program(&[sample(0), sample(1)], &main);
+    let scene = scene_of(&code, at, 4);
+    let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+    if open(&mut renderer).is_none() {
+        return;
+    }
+    let notes = run_job_to(&scene, &mut renderer, true);
+    assert!(notes.is_empty(), "{notes:?}");
+    assert_eq!(renderer.probes, (1, 1), "of a few quads, of every quad");
+    check(&scene, |x, y| sampled(((x, y) == (2, 0)).into(), x, y));
+}
+
 /// G2670 (card #3645): a render whose pipelines are missing starts none of its
 /// submissions and leaves guest memory as it is. A thread builds each pipeline,
 /// the probe's first, and the render that starts again draws what a render that

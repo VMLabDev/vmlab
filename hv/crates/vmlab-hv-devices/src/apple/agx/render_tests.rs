@@ -8406,6 +8406,34 @@ fn a_pick_of_64_textures_runs_the_probe_and_the_table_on_the_device() {
     }
 }
 
+/// G2680 (card #3652): the probe runs in one quad of eight. The texture 9 is
+/// picked by one block of 8 by 2 pixels, whose four quads are all left out: the
+/// real pass misses it and runs again before anything is written, so its picture
+/// is that of a probe of every quad.
+#[test]
+fn a_texture_that_a_probe_of_a_few_quads_left_out_is_drawn() {
+    let scene = pick_scene("pick", 0);
+    // The block of a pixel is `(y & !1) + x / 8`: only the pixels from (8, 0) to
+    // (15, 1) have the block 1.
+    let mask = GuestAddress(more_phys(PICK_UNIFORMS + 4 * 14));
+    scene.memory.write_obj(!1u32, mask).unwrap();
+    let element = |b: u32| if b == 1 { 9u32 } else { 3 };
+    let words: Vec<u8> = (0..PICK_WORDS_COUNT)
+        .flat_map(|b| element(b).to_le_bytes())
+        .collect();
+    let at = GuestAddress(more_phys(PICK_SET + PICK_BUFFER));
+    scene.memory.write_slice(&words, at).unwrap();
+    let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+    if open(&mut renderer).is_none() {
+        return;
+    }
+    let notes = run_job(&scene, &mut renderer);
+    assert!(notes.is_empty(), "{notes:?}");
+    assert_eq!(renderer.probes, (1, 0), "of a few quads, of every quad");
+    let (count, wrong) = pick_wrong(&scene, |x, y| pick_texel(element((y & !1) + x / 8)));
+    assert_eq!(count, 0, "{count} pixels wrong: {wrong:#?}");
+}
+
 /// G2676 (card #3645): a card with a memory of its own has the set of a probe
 /// there and copies it for the CPU, any other device has it in the host's. The
 /// keys are the same, so the picture is.
