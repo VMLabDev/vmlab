@@ -639,6 +639,10 @@ pub struct Interface {
     /// The elements of that array whose sampler is bicubic: the module takes
     /// the texels of such a sample itself, each at its centre (G2470).
     pub heap_cubic: Vec<u32>,
+    /// The tags of the computed samples that such a sampler can filter: the
+    /// draw gives the range of each texture of its table ([`cubic::Range`],
+    /// card #3638).
+    pub cubic_tags: Vec<Tag>,
     /// A sample whose sampler is an element of that array, which a register
     /// chooses, is of a view that is not a plain 2D one (N1 of #2944): the
     /// host allows no sampler of unnormalised coordinates there.

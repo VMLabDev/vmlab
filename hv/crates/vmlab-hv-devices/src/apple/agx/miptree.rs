@@ -423,6 +423,10 @@ pub fn solid_tile_word(bytes: u32) -> Option<u64> {
     Some(mode * 0x0101_0101_0101_0101)
 }
 
+/// The word of a tile of 8-byte pixels whose 8 subtiles are one colour of 40
+/// bits ([`unpack_tile`], G2610).
+pub(super) const PACKED_SOLID: u64 = 0x0404_0404_0404_0404;
+
 /// Put the subtiles of a packed 16 by 16 tile to their places, where the
 /// tile's metadata `word` is one of a packed tile; `tile` is its memory
 /// and `bytes` those of a pixel. Whether it was one.
@@ -442,6 +446,16 @@ pub fn solid_tile_word(bytes: u32) -> Option<u64> {
 /// bytes, and its subtile is twice as large. The texels that macOS showed
 /// as zero are those that this rule moves.
 ///
+/// G2610 (card #3638), mark TR: a mode is the bytes of the subtile's data less
+/// 1, so [`PACKED_SOLID`] is one colour of 40 bits, four channels of ten. The
+/// clear of 27.3.1 marks each subtile so and stores 8 copies of the colour one
+/// behind another at the start of the tile. A pixel of BGRA10_XR has each ten
+/// bits at the top of 16. Every channel of the colour that was seen is 384, the
+/// zero of the format. So its place in the 40 bits is not seen: the first
+/// channel is taken from the low bits, as in the packed formats of 32 bits. As
+/// with the other solid tile (GZ33j), copies that differ are memory that the
+/// image never wrote.
+///
 /// `tile` can end before the tile does, as the span of an image ends at its
 /// last texel ([`Miptree::through_level`], `Target::reach`). A subtile's data
 /// lies at its place or before it, so the bytes that are missing hold no texel
@@ -450,6 +464,25 @@ pub(super) fn unpack_tile(tile: &mut [u8], word: u64, bytes: u32) -> bool {
     let Some(plain) = uncompressed_tile_word(bytes) else {
         return false;
     };
+    if bytes == 8 && word == PACKED_SOLID {
+        let Some(colour) = tile.first_chunk::<5>().copied() else {
+            return false;
+        };
+        if tile.as_chunks::<5>().0.iter().take(8).any(|c| *c != colour) {
+            return false;
+        }
+        let bits = colour
+            .iter()
+            .rev()
+            .fold(0u64, |v, b| v << 8 | u64::from(*b));
+        let pixel = [0, 10, 20, 30].map(|at| ((bits >> at & 0x3ff) as u16) << 6);
+        for texel in tile.as_chunks_mut::<8>().0 {
+            for (to, channel) in texel.as_chunks_mut::<2>().0.iter_mut().zip(pixel) {
+                *to = channel.to_le_bytes();
+            }
+        }
+        return true;
+    }
     let (modes, plain) = (word.to_le_bytes(), plain as u8);
     if modes.iter().any(|m| *m != 0 && *m != plain) || modes.iter().all(|m| *m == modes[0]) {
         return false;
