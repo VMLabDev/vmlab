@@ -1845,3 +1845,40 @@ fn a_cpu_that_translates_is_not_waited_for_and_runs_no_block_of_an_address_that_
         assert_eq!(cpu.state.x(5), 2, "{how:?}: code of the page before");
     }
 }
+
+/// Card #3672: a CPU that translates a block is not waited for when another
+/// one writes into code that it has in its jump cache. The new block does not
+/// go through that entry.
+#[test]
+fn a_cpu_that_translates_while_code_changes_runs_none_of_the_old_code_after() {
+    const FRESH: u64 = BASE + 0x2000;
+    for how in [Runs::Interpreter, Runs::OwnBlocks, Runs::SharedBlocks] {
+        let machine = with_function();
+        machine.memory.put(FRESH, &[asm::blr(2), HVC]);
+        let state = State::reset(BASE);
+        let mut cpu = match how {
+            Runs::SharedBlocks => machine.cpu_of(0, state),
+            _ => machine.private_cpu(0, state),
+        };
+        cpu.set_chaining(true).unwrap();
+        if how == Runs::Interpreter {
+            cpu.set_jit(false).unwrap();
+        }
+        cpu.state.set_x(2, FUNCTION);
+        cpu.state.set_x(4, DATA);
+        for _ in 0..3 {
+            call(&mut cpu, BASE);
+            assert_eq!(cpu.state.x(1), 1, "{how:?}");
+        }
+        assert_eq!(cpu.jit_counts().jump_hits > 0, how != Runs::Interpreter);
+        let (memory, shootdown) = (machine.memory.handle(), machine.shootdown.clone());
+        let write = move || {
+            memory.put(FUNCTION, &[asm::movz(1, 2, 0)]);
+            shootdown.post_code(1);
+            assert!(!shootdown.outstanding(1), "CPU 1 waits");
+        };
+        lock(&machine.memory.ram).at_read = Some((FRESH, Box::new(write)));
+        call(&mut cpu, FRESH);
+        assert_eq!(cpu.state.x(1), 2, "{how:?}: the code of before");
+    }
+}

@@ -437,6 +437,10 @@ struct Side {
     /// The mailboxes of the machine and the index of this CPU: a copy of
     /// `Cpu::shootdown`, which a store and a translation post to.
     shootdown: Option<(std::sync::Arc<crate::shootdown::Shootdown>, usize)>,
+    /// The mails that can end what the CPU looked up before it took them: a
+    /// translation, or a block and what its jump cache leads to. A CPU that
+    /// takes one between the lookup of a block and its run looks again.
+    moved: u64,
     /// `Memory::ended_code` when this CPU last told the others.
     ended_code: u64,
     /// The store that the CPU shares with the others, and the block that it
@@ -627,6 +631,7 @@ impl Side {
             mmu: Mmu::new(state),
             user: false,
             shootdown: None,
+            moved: 0,
             ended_code: 0,
             store: None,
             running: Running(std::ptr::null()),
@@ -691,7 +696,9 @@ impl Side {
             for invalidation in mail.invalidations {
                 self.invalidate(invalidation);
             }
-            self.machine.tlbi.mailed += self.machine.tlbi.total() - before;
+            let mailed = self.machine.tlbi.total() - before;
+            self.machine.tlbi.mailed += mailed;
+            self.moved += u64::from(mailed > 0 || mail.code);
             if mail.code {
                 self.code_written = true;
             }
@@ -8680,15 +8687,20 @@ impl<M: Memory> Cpu<M> {
         }
         if !ready {
             let started = std::time::Instant::now();
-            let mailed = self.side.machine.tlbi.mailed;
+            let before = self.side.moved;
             let translated = self.out_of_loop(|cpu| cpu.translate(phys, single));
             self.translation_ns += started.elapsed().as_nanos() as u64;
-            let moved = self.side.machine.tlbi.mailed != mailed;
+            let moved = self.side.moved != before;
             let compiled = match translated {
-                // Another CPU invalidated translations meanwhile, and `phys`
-                // is of before: what was read there does not run (macos-m1
-                // card #3672).
-                _ if moved => return self.run_block_unchecked(single, budget, None),
+                // Another CPU invalidated translations or wrote into code
+                // meanwhile: `phys` and the jump cache are of before, and
+                // nothing runs through them (macos-m1 card #3672).
+                _ if moved => {
+                    if self.side.code_written {
+                        self.settle();
+                    }
+                    return self.run_block_unchecked(single, budget, None);
+                }
                 Ok(mut compiled) => {
                     let key = (phys, context_key(context) | u64::from(single) << 32);
                     compiled.origin = if stale {
@@ -8762,12 +8774,11 @@ impl<M: Memory> Cpu<M> {
         pending: Option<Pending>,
     ) -> Result<(u32, Option<Halt>), Stop> {
         let pc = self.state.pc();
-        let mailed = self.side.machine.tlbi.mailed;
+        let before = self.side.moved;
         let next = match self.take_shared(phys) {
-            // As in `run_block_unchecked`: `phys` can be of a translation that
-            // is gone. The block stays in the store, for whoever finds it
-            // through one that is not.
-            _ if self.side.machine.tlbi.mailed != mailed => return Ok((0, None)),
+            // As in `run_block_unchecked`: the loop settles and looks again.
+            // The block stays in the store, for whoever finds it there.
+            _ if self.side.moved != before => return Ok((0, None)),
             Ok(Next::Again) => return Ok((0, None)),
             Ok(next) => next,
             Err(Refused::Stop(stop)) => return Err(stop),
