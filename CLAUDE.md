@@ -346,6 +346,15 @@ Module map under `src/`:
   `labd/vm_agent.rs` is the host-side client; `build-agent.sh` builds the
   per-target binaries (musl, windows-gnu, and apple-darwin through
   cargo-zigbuild and rcodesign).
+- `link/` — the encrypted connection of server mode (§23.1, unfinished, no
+  command uses it yet; `docs/plans/server-mode/DESIGN.md`): the key pair and
+  its file (`key.rs`), TLS 1.3 with raw public keys that each side pins
+  (`tls.rs`), the first bytes and the version check (`hello.rs`), the frames
+  (`frame.rs`) and the channels with their windows, order, limits and signs of
+  life as a state machine without I/O (`mux.rs`), the tokio task over a stream
+  (`conn.rs`) and every number (`limits.rs`). It uses no other module of vmlab,
+  because the port service will link it alone. `measure.rs` is an ignored test
+  that measures speed, delay and processor time.
 - `media/` — folder → ISO/floppy with content-addressed cache.
 - `vision/` — screenshot, template matching, OCR.
 - `hvdisplay.rs` — vmlab-hv's native frame protocol as vmlab consumes it
