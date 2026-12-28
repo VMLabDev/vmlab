@@ -1636,7 +1636,9 @@ fn a_clear_of_a_target_of_the_32_bit_extended_range_format_arrives_as_its_number
 #[test]
 fn a_raw_i16_clear_of_a_packed_16_bit_target_arrives_as_its_colour() {
     // Red 1, green 0.25, blue 0, alpha 1, blue in the low bits.
-    let colour = [0x3c00u16, 0x3400, 0, 0x3c00].map(u16::to_le_bytes).concat();
+    let colour = [0x3c00u16, 0x3400, 0, 0x3c00]
+        .map(u16::to_le_bytes)
+        .concat();
     for (channels, format, want) in [
         (values::R5G6B5, "b5g6r5_unorm", 31 << 11 | 16 << 5),
         (
@@ -4442,19 +4444,55 @@ fn a_fragment_shader_reads_the_place_of_its_tile() {
 
 /// G86: a read of places of the tile is refused by name, with nothing
 /// written, when the job names no tile size, and when the program stores
-/// the target that it reads.
+/// the target that it reads, at a place that is not its own pixel (G2556).
 #[test]
 fn a_read_of_the_tile_outside_the_model_is_refused_by_name() {
     for (utile_config, store, why) in [
         (0, 4, "tile size is not known"),
         (2 << 12 | 2 << 14, 0, "which the program stores"),
     ] {
-        let scene = tile_place_scene(utile_config, false, false, false, store);
+        let scene = tile_place_scene(utile_config, false, true, false, store);
         let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
         let notes = run_job_to(&scene, &mut renderer, false);
         assert!(notes.iter().any(|n| n.contains(why)), "{why}: {notes:?}");
         assert_eq!(read(&scene, LINEAR, 4), place_pattern(0, 0));
     }
+}
+
+/// G2556 (card #3640), the tile function of the scene of #3630 that swaps
+/// colours, in small: it loads the first target at the place that
+/// `thread_in_threadgroup` names, its own pixel, and stores both targets there.
+/// The first target holds what it stored.
+#[test]
+fn a_tile_function_reads_and_writes_the_pixel_that_it_runs_for() {
+    let scene = tile_place_scene(2 << 12 | 1 << 14, false, false, false, 4);
+    let mut code = vec![0x48, 0x0c, 0x00, 0x00]; // pixwait 12, 0
+    // mfsr r0l, sr48; mfsr r0h, sr49
+    code.extend([0x72, 0x00, 0x30, 0x00, 0x72, 0x02, 0x31, 0x00]);
+    // ld_tile r4l_r4h_r5l_r5h, r0l_r0h, 1, 64, u8norm, xyzw
+    code.extend([0x49, 0x90, 0x00, 0x04, 0xfc, 0x04, 0x80, 0x00, 0x00, 0x00]);
+    // ldimm r6l, 1.0h; ldimm r6h, 1.0h
+    code.extend([0x62, 0x18, 0x00, 0x3c, 0x62, 0x1a, 0x00, 0x3c]);
+    // st_tile r5l_r5h_r6l_r6h, r0l_r0h, 255, 0, explicit_coords, u8norm, xyzw
+    code.extend([0x09, 0x14, 0x00, 0x04, 0xf8, 0xfc, 0x80, 0x03]);
+    // st_tile r4l_r4h_r5l_r5h, r0l_r0h, 255, 4, explicit_coords, u8norm, xyzw
+    code.extend([0x09, 0x10, 0x00, 0x44, 0xf8, 0xfc, 0x80, 0x03]);
+    code.extend([0x88, 0x00]);
+    write(&scene, FS_CODE, &code);
+    let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+    if open(&mut renderer).is_none() {
+        return;
+    }
+    let notes = run_job(&scene, &mut renderer);
+    assert!(notes.is_empty(), "{notes:?}");
+    check_targets_of(&scene, &[1], |x, y, _| {
+        let [r, g, b, a] = place_pattern(x, y);
+        [b, g, r, a]
+    });
+    check_targets_of(&scene, &[0], |x, y, _| {
+        let [_, _, b, a] = place_pattern(x, y);
+        [b, a, 0xff, 0xff]
+    });
 }
 
 /// G44 and G61 (card #2943): a draw of primitive 13 that the rectangle of

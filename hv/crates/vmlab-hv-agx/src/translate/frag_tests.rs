@@ -1698,3 +1698,54 @@ fn ld_color_masks_is_refused_in_a_tile_function_and_with_unmeasured_operands() {
         assert!(e.contains("samples a pixel"), "{e}");
     }
 }
+
+/// G2556 (card #3640): a tile function that reads and writes the pixel it runs
+/// for names that pixel in registers, which `mfsr`s of
+/// `thread_in_threadgroup_x` and `_y` filled. Both accesses are at the own
+/// pixel. A register that holds another value, or holds one on one way only,
+/// keeps the place, and the store there is refused by name. The words are those
+/// of the test of G620 and of `tile_place_scene`.
+#[test]
+fn a_tile_function_at_its_own_place_reads_and_writes_its_own_pixel() {
+    // `ld_tile` and `st_tile` of `r4l_r4h_r5l_r5h` at `r0l_r0h`.
+    const LOAD: &str = "49900004fc0480000000";
+    const STORE: &str = "09100004f8fc8003";
+    const X: &str = "72003000";
+    const Y: &str = "72023100";
+    // `if r0, 0, 1, ieq` and `pop_exec 1`: each writes r0l, so the pair at r0
+    // does not hold the place after them.
+    const IF_R0: &str = "520840020000";
+    const POP_EXEC: &str = "520e00000000";
+    const WAIT: &str = "480c0000";
+    let mut b = bindings(Vec::new());
+    b.tile_place = Some(super::super::TilePlace {
+        tile: (32, 16),
+        target: (64, 64),
+    });
+    let program = |main: &[&str]| from_parts(&hex(main), None).unwrap();
+    let mut own = program(&[WAIT, X, Y, LOAD, STORE, "8800"]);
+    let e = translate(&own, Stage::Fragment, &b).unwrap_err();
+    assert!(e.why.contains("which the program stores"), "{e}");
+    assert_eq!(super::super::own_pixel(&mut own), 2);
+    assert_eq!(super::super::own_pixel(&mut own), 0);
+    let t = translate(&own, Stage::Fragment, &b).unwrap();
+    assert!(t.interface.tile_copies.is_empty());
+    let masks: Vec<_> = t.interface.outputs.iter().map(|o| (o.rt, o.mask)).collect();
+    assert_eq!(masks, [(0, 0b1111)]);
+    for main in [
+        // Swapped, x alone, x written over, nothing, and after control flow.
+        &[WAIT, "72023000", "72003100", STORE, "8800"][..],
+        &[WAIT, X, STORE, "8800"],
+        &[WAIT, X, Y, "62000000", STORE, "8800"],
+        &[WAIT, STORE, "8800"],
+        &[WAIT, IF_R0, X, Y, POP_EXEC, STORE, "8800"],
+    ] {
+        let mut p = program(main);
+        assert_eq!(super::super::own_pixel(&mut p), 0, "{main:?}");
+        let e = translate(&p, Stage::Fragment, &b).unwrap_err();
+        assert!(e.why.contains("only the invocation's own pixel"), "{e}");
+    }
+    // The bit that adds 1 to x keeps the place.
+    let mut moved = program(&[WAIT, X, Y, "49900004fc0480000100", STORE, "8800"]);
+    assert_eq!(super::super::own_pixel(&mut moved), 1);
+}

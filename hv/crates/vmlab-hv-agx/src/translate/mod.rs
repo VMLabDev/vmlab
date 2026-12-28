@@ -66,6 +66,7 @@ mod lines;
 mod live;
 mod memory;
 mod order;
+mod own_pixel;
 mod places;
 mod planes;
 mod rects;
@@ -112,6 +113,7 @@ pub use kernel::{
 };
 pub use lines::{LineParts, LineStage, MAX_LINE_VIEWS, wide_lines};
 pub use memory::DEVICE_SEQUENCE;
+pub use own_pixel::own_pixel;
 pub use places::{Halves, Places};
 pub use planes::{PLANES_PUSH_BYTES, PUSH_VIEWPORT, PlaneStage, Planes, flat_triangles};
 pub use rects::{RectStage, rectangles};
