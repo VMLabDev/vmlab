@@ -975,3 +975,14 @@ fn the_missed_keys_of_a_draw_join_those_of_its_probe() {
     assert!(!draw::add_missed(&mut probed, &[of(4, &[24])]));
     assert!(!draw::add_missed(&mut probed, &[of(2, &[32])]), "no probe");
 }
+
+/// G2652 (card #3641): the probe of a pass with many pixels takes blocks of quads,
+/// and that of a small one single quads, so that a small draw is not between them.
+#[test]
+fn the_probe_of_a_large_pass_takes_blocks_of_quads() {
+    use super::vulkan::few_quads;
+    use vmlab_hv_agx::translate::{PROBE_BLOCKS, PROBE_QUADS};
+    assert_eq!(few_quads((256, 256)), PROBE_BLOCKS);
+    assert_eq!(few_quads((255, 256)), PROBE_QUADS);
+    assert_eq!(few_quads((u32::MAX, u32::MAX)), PROBE_BLOCKS);
+}

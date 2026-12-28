@@ -418,6 +418,16 @@ impl Tx<'_> {
                             self.barrier().map_err(|w| outside(ins, part, w))?;
                             continue;
                         }
+                        // Card #3641: the group writes a block together,
+                        // behind the selection of the thread that asks.
+                        if ins.op == Op::Imgwblk && self.writes_together() {
+                            self.guarded(&std::mem::take(&mut piece), part)?;
+                            self.write_together(
+                                |tx| tx.guarded(&[ins], part),
+                                |w| outside(ins, part, w),
+                            )?;
+                            continue;
+                        }
                         // G2210: the probe of a draw also names what the
                         // quad's other threads call, and its real form
                         // checks it, outside the selection.

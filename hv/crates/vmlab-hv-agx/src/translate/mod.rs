@@ -202,6 +202,12 @@ pub const TARGET_WORDS: u32 = 2;
 /// every eight quads of a row and of a column have one, also in a thin line.
 pub const PROBE_QUADS: u32 = 7;
 
+/// G2652 (card #3641): [`PROBE_QUADS`], but of blocks of 4 by 4 quads. The host runs
+/// some 16 quads that are neighbours together, and all of them wait for the one
+/// that runs: with single quads the probe took the time of a probe in every quad.
+/// The bits from the ninth are the shift from a quad to its block.
+pub const PROBE_BLOCKS: u32 = PROBE_QUADS | 2 << 8;
+
 /// Where a translated program runs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Stage {
@@ -753,7 +759,8 @@ pub struct Interface {
     /// long module, and the guest draws with one at many sizes.
     pub target_words: Option<u32>,
     /// The word of the uniform buffer, after those, with the [mask of the
-    /// quads](PROBE_QUADS) that the probe form of a fragment shader runs.
+    /// quads](PROBE_QUADS), or of [the blocks](PROBE_BLOCKS), that the probe form
+    /// of a fragment shader runs.
     pub probe_word: Option<u32>,
     /// The uniform halves that an image load takes as its level (#1890):
     /// Mesa's compiler can put the level 0 of a load of a storage image in
