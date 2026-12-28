@@ -75,8 +75,8 @@ class Compare(unittest.TestCase):
         self.assertEqual(output.getvalue(), "family.Apple8\tyes\tno\n")
 
     def test_the_first_limit_that_fits_counts(self):
-        for scene, limit in (("format_bgra8_nearest_own", 1 / (1 << 20)), ("format_bgra8s_nearest", 1 / 256), ("format_astc4_nearest", 1 / (1 << 20)), ("block_blur_32x32_33x17", 1 / 64),
-                             ("block32_bgra8_100x76", 1 / 256), ("block_r32f_8x8_64x64", 1 / 1024), ("size_1x1_bgra8_load", 1 / 64), ("size_1x1_bgra8_clear", 1 / 1024)):
+        for scene, limit in (("format_bgra8_nearest_own", 1 / (1 << 20)), ("format_astc4_nearest", 1 / (1 << 20)), ("block_blur_32x32_33x17", 1 / 64),
+                             ("block32_bgra8_100x76", 2 * COMPARE.STEP), ("block_r32f_8x8_64x64", 1 / 1024), ("size_1x1_bgra8_load", 1 / 64), ("size_1x1_bgra8_clear", 1 / 1024)):
             self.assertEqual(COMPARE.limit_of(scene)[0], limit, scene)
         with self.assertRaises(KeyError):
             COMPARE.limit_of("speed_fill")

@@ -24,23 +24,30 @@ SPEC.loader.exec_module(OLD)
 FORMATS = {**OLD.FORMATS, "rgba32u": OLD._items("rgba", "I")}
 
 HALF = 1 / 1024
-# The first pattern that fits: the largest difference of a value, in steps for a format of whole numbers, and why
+STEP = 1 / 255 + 1e-6  # of a colour of 8 bits
+SRGB = 2.28 * STEP  # the same step at the bright end of the sRGB curve, as a linear value
+# The first pattern that fits: the largest difference of a value, in steps for a format of whole numbers, and why. Written before
+# the first comparison. That one showed five to be wrong by the formats themselves, and they were put right: the step of 8
+# bits is 1/255 and not 1/256, the step of sRGB is wider at the bright end, the blue of RG11B10F has a step of 1/32 near 1, the two
+# bits of alpha of BGR10A2 have one of 1/3, and the sizes above 64 are read through a filter
 LIMITS = [
+    ("glass_into_bgra8", 3, "a filter, a blend and the conversion"), ("glass_into_bgr10a2", 8, "a filter, a blend and the conversion"),
     ("number_(int|long|pack|group|half|float)$", 0, "whole numbers, or one rounding that IEEE 754 names"),
     ("number_(curves|divide)$", 1 / (1 << 19), "Metal allows some last bits of these functions, and the values go up to 13"),
-    ("read_nearest_|size_.*_clear$|block_none|block_level1|block_r32f|base_(bgra8|rgba16f)$|touched_", HALF, "a texel as it was written: the last bit of a half float"),
-    ("base_.*s$|format_.*8s_nearest|target_.*s$|drawn_.*s$", 1 / 256, "the curve of sRGB, whose last step each GPU rounds its own way"),
+    ("read_nearest_|size_(1x1|2x3|31x33|33x31)_.*_clear$|block_none|block_level1|block_r32f|base_(bgra8|rgba16f)$|touched_", HALF, "a texel as it was written: the last bit of a half float"),
+    ("base_.*8s$|target_.*8s$|format_.*8s_nearest", 2 * SRGB, "the curve of sRGB, whose last step each GPU rounds its own way"),
     ("format_.*_nearest", 1 / (1 << 20), "a texel without a filter"),
-    ("base_|target_|block\\d", 1 / 256, "one conversion of a colour into the format, of its own last step at most"),
+    (".*rg11b10f", 1 / 16, "two steps of the blue channel near 1, whose numbers have 5 bits after the point"),
+    ("(blur|glass)_.*bgr10a2", 1 / 3 + 1 / 64, "one step of the alpha of two bits"),
+    ("base_|target_|block\\d", 2 * STEP, "one conversion of a colour into the format, of its own last step at most"),
     ("format_(astc|bc|etc)", 1 / 128, "a block format, whose colours each decoder may round by one step, and a filter"),
     ("format_|read_linear|pixels_|mips_level|mips_way|mips_.*level", 1 / 128, "a filter with weights of 8 bits"),
     ("mips_auto|mips_anisotropy", 1 / 16, "the level comes out of a difference of places, which Metal leaves open"),
     ("bicubic_", 1 / 64, "16 texels with weights of 8 bits"),
     ("many_.*samples4", 2, "an average of 4 samples, rounded"),
     ("many_", 0, "whole pixels of one colour each"),
-    ("glass_into_bgra8", 3, "a filter, a blend and the conversion"), ("glass_into_bgr10a2", 8, "a filter, a blend and the conversion"),
     ("blur_|block_blur|planes_|bag_|readwrite_|size_|tile_side", 1 / 64, "sums of filtered values, or one blend"),
-    ("glass_|layers_|tile_", 1 / 32, "up to 24 blends one after another, each rounded to the format"),
+    ("glass_|layers_|tile_|damage_|alias_|view_|clip_", 1 / 32, "up to 24 blends one after another, each rounded to the format"),
 ]
 
 

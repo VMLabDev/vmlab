@@ -49,11 +49,16 @@ kernel void k_up(texture2d<half> t [[texture(0)]], texture2d<half, access::write
 fragment float4 f_level(V v [[stage_in]], texture2d<float> t [[texture(0)]], sampler s [[sampler(0)]], constant float4 &k [[buffer(0)]]) { return t.sample(s, v.uv * k.z + k.y, level(k.x)); }
 fragment float4 f_auto(V v [[stage_in]], texture2d<float> t [[texture(0)]], sampler s [[sampler(0)]], constant float4 &k [[buffer(0)]]) { return t.sample(s, float2(v.uv.x * k.z + v.uv.y * k.w, v.uv.y * k.z) + k.y); }
 fragment float4 f_bicubic(V v [[stage_in]], texture2d<float> t [[texture(0)]], constant float4 &k [[buffer(0)]]) { constexpr sampler s(filter::bicubic, address::clamp_to_edge); return t.sample(s, v.uv * k.z + k.y); }
+constexpr sampler cubic(filter::bicubic, address::clamp_to_edge);
+fragment float4 f_cubic_level(V v [[stage_in]], texture2d<float> t [[texture(0)]]) { return t.sample(cubic, v.uv * 1.3 - 0.15, level(v.uv.x * 3)); }
+fragment float4 f_cubic_array(V v [[stage_in]], texture2d_array<float> t [[texture(0)]]) { return t.sample(cubic, v.uv * 1.3 - 0.15, uint(v.at.x) / 16 % 4); }
+fragment float4 f_cubic_choice(V v [[stage_in]], texture2d<float> t [[texture(0)]], texture2d_array<float> u [[texture(1)]]) { return (uint(v.at.y) / 8 & 1) ? t.sample(cubic, v.uv) : u.sample(cubic, v.uv, 2); }
+kernel void k_cubic(texture2d<float> t [[texture(0)]], texture2d<float, access::write> o [[texture(1)]], uint2 p [[thread_position_in_grid]]) { o.write(t.sample(cubic, (float2(p) + 0.5) / float2(o.get_width(), o.get_height()) * 1.3 - 0.15, level(0)), p); }
 fragment float4 f_pixels(V v [[stage_in]], texture2d<float> t [[texture(0)]], constant float4 &k [[buffer(0)]]) { constexpr sampler s(filter::linear, address::clamp_to_edge, coord::pixel); return t.sample(s, v.at.xy * k.z + k.y); }
 fragment float4 f_gather(V v [[stage_in]], texture2d<float> t [[texture(0)]]) { return t.gather(lin, v.uv, int2(1, -1), component::y); }
 
 // Layers, masks, soft and bent edges
-static half4 glaze(R v) { half a = half(v.n % 4 + 1) / 4 * (v.uv.y < 0.5 ? 1.0h : 0.5h); return half4(wheel(v.n + 1).rgb, 1) * a; }
+static half4 glaze(R v) { half a = half(v.n % 4 + 1) / 4 * (v.uv.y < 0.503 ? 1.0h : 0.5h); return half4(wheel(v.n + 1).rgb, 1) * a; } // no row of these rectangles has its middle at 0.503
 fragment half4 f_layer(R v [[stage_in]]) { return glaze(v); }
 static float box(float2 p, float2 b, float r) { float2 q = abs(p) - b + r; return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r; }
 fragment half4 f_round(R v [[stage_in]]) { half a = half(saturate(0.5 - box((v.uv - 0.5) * v.size, v.size * 0.5 - 1, 11))); return half4(wheel(v.n + 2).rgb, 1) * a * 0.75h; }
@@ -94,6 +99,10 @@ kernel void k_block_blur(texture2d<half> t [[texture(0)]], texture2d<half, acces
 }
 kernel void k_scene(texture2d<half, access::write> o [[texture(0)]], uint2 p [[thread_position_in_grid]]) { if (p.x < o.get_width() && p.y < o.get_height()) o.write(scene(p) + half(JITTER), p); }
 kernel void k_add(texture2d<float, access::read_write> t [[texture(0)]], uint2 p [[thread_position_in_grid]]) { if (p.x < t.get_width() && p.y < t.get_height()) t.write(t.read(p) * 0.5 + 0.25, p); }
+
+// A part of a picture, at a place of its own; and a rounded shape that writes no colour but the stencil
+kernel void k_patch(texture2d<half, access::write> o [[texture(0)]], constant uint2 &at [[buffer(0)]], uint2 p [[thread_position_in_grid]]) { if (all(p + at < uint2(o.get_width(), o.get_height()))) o.write(wheel(p.x / 7 + p.y / 5), p + at); }
+fragment half4 f_clip(R v [[stage_in]]) { if (box((v.uv - 0.5) * v.size, v.size * 0.5, 23.3) > 0) discard_fragment(); return 0; }
 
 // Textures and samplers by an index out of a buffer: the same for the draw, for each pixel, and out of a texel
 struct Bag { array<texture2d<float>, 8> t; array<sampler, 4> s; };

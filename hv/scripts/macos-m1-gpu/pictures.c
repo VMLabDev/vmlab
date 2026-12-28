@@ -18,6 +18,7 @@ static const struct { int f; const char *name; int bytes; } FORMAT[] = {{A8, "a8
     {RG16F, "rg16f", 4}, {RGBA8, "rgba8", 4}, {RGBA8S, "rgba8s", 4}, {BGRA8, "bgra8", 4}, {BGRA8S, "bgra8s", 4}, {RGB10A2, "rgb10a2", 4}, {RG11B10F, "rg11b10f", 4}, {RGB9E5, "rgb9e5", 4}, {BGR10A2, "bgr10a2", 4}, {RGBA16, "rgba16", 8},
     {RGBA16F, "rgba16f", 8}, {RGBA32U, "rgba32u", 16}, {RGBA32F, "rgba32f", 16}, {XR64, "bgra10xr", 8}, {XR32, "bgr10xr", 4}, {BC1, "bc1", 8}, {BC3, "bc3", 16}, {BC7, "bc7", 16}, {ETC2, "etc2", 8}, {ASTC4, "astc4", 16}, {ASTC8, "astc8", 16}};
 #define N(a) (int)(sizeof(a) / sizeof *(a))
+typedef struct { ul x, y, w, h; } Region4;
 static int entry(int f) { for (int i = 0; i < N(FORMAT); i++) if (FORMAT[i].f == f) return i; exit(1); }
 static const char *fname(int f) { return FORMAT[entry(f)].name; }
 static int bytes(int f) { return FORMAT[entry(f)].bytes; }
@@ -55,13 +56,13 @@ static void upload(id t, int l, int layer, int f, int w, int h, const void *data
 static id noise(int slot, int f, int w, int h) {
     if (textures[slot]) return textures[slot];
     id t = texture(slot, (Tex){f, w, h, 1, SHARED, 0, 0, 0}); int block = f == ASTC8 ? 8 : f >= 130 && f < 250 ? 4 : 1; ul n = (ul)((w + block - 1) / block) * ((h + block - 1) / block) * bytes(f);
-    uint32_t *d = calloc(1, n + 4); seed = 3630; for (ul i = 0; i < n / 4 + 1; i++) d[i] = f == RGBA16F || f == RG16F || f == R16F ? rnd() & 0x3fff3fff : f == R32F || f == RGBA32F ? (rnd() & 0x007fffff) | 0x3f000000 : f == XR64 ? rnd() & 0xffc0ffc0 : f == RG11B10F ? rnd() & 0xdfeffbff : rnd();
+    uint32_t *d = calloc(1, n + 4); seed = 3630; for (ul i = 0; i < n / 4 + 1; i++) d[i] = f == RGBA16F || f == RG16F || f == R16F ? rnd() & 0x3fff3fff : f == R32F || f == RGBA32F ? (rnd() & 0x007fffff) | 0x3f000000 : f == XR64 ? rnd() & 0xffc0ffc0 : f == RG11B10F ? rnd() & 0x7fdffbff : f == RGB9E5 ? (rnd() & 0x07ffffff) | 0x80000000 : rnd();
     if (f == ASTC4 || f == ASTC8) for (ul i = 0; i < n / 16; i++) { uint8_t *b = (uint8_t *)d + i * 16; b[0] = 0xfc; b[1] = 0xfd; b[2] = b[3] = b[4] = b[5] = b[6] = b[7] = 0xff; } /* one colour a block, by the public format */
     upload(t, 0, 0, f, w, h, d); free(d); return t;
 }
 
 /* Encoding */
-static id cb, enc; static int fmts[4], nfmts, msaa; static float target[2];
+static id cb, enc, stencil; static int fmts[4], nfmts, msaa; static float target[2];
 typedef struct { id t; int f, load, store, l; id resolve; } Target; /* load: 0 no matter, 1 load, 2 clear. store: 1 yes */
 static void begin(int n, Target *a, int w, int h) {
     id d = get(objc_class("MTLRenderPassDescriptor"), "renderPassDescriptor");
@@ -70,16 +71,18 @@ static void begin(int n, Target *a, int w, int h) {
         if (a[i].resolve) put(c, "setResolveTexture:", a[i].resolve);
         SEND(void, c, "setClearColor:", Colour), i ? (Colour){0, 0, 0, 0} : (Colour){.25, .5, .75, 1}); fmts[i] = a[i].f;
     }
+    if (stencil) { id c = get(d, "stencilAttachment"); put(c, "setTexture:", stencil); set(c, "setLoadAction:", 2); set(c, "setStoreAction:", 0); }
     nfmts = n; target[0] = w; target[1] = h; msaa = 1; enc = with(cb, "renderCommandEncoderWithDescriptor:", d); SEND(void, enc, "setVertexBytes:length:atIndex:", const void *, ul, ul), target, 8, 0);
 }
 static void pass(id t, int f, int load, int w, int h) { begin(1, &(Target){t, f, load, 1, 0, 0}, w, h); }
 static void end(void) { get(enc, "endEncoding"); }
 enum { NONE, OVER, ADD, MULTIPLY, SCREEN };
 static void state(const char *v, const char *f, int blend) {
-    static const int B[][4] = {{0}, {1, 5, 1, 5}, {1, 1, 1, 1}, {6, 0, 8, 0}, {1, 3, 1, 5}}; char k[120]; int n = snprintf(k, 120, "%s %s %d %d", v, f, blend, msaa); for (int i = 0; i < nfmts; i++) n += snprintf(k + n, 120 - n, " %d", fmts[i]);
+    static const int B[][4] = {{0}, {1, 5, 1, 5}, {1, 1, 1, 1}, {6, 0, 8, 0}, {1, 3, 1, 5}}; char k[120]; int n = snprintf(k, 120, "%s %s %d %d %d", v, f, blend, msaa, !!stencil); for (int i = 0; i < nfmts; i++) n += snprintf(k + n, 120 - n, " %d", fmts[i]);
     id p = saved(k);
     if (!p) {
         id d = make("MTLRenderPipelineDescriptor"); put(d, "setVertexFunction:", function(lib, v)); put(d, "setFragmentFunction:", function(lib, f)); set(d, "setRasterSampleCount:", msaa);
+        if (stencil) set(d, "setStencilAttachmentPixelFormat:", 253);
         for (int i = 0; i < nfmts; i++) {
             id a = at(get(d, "colorAttachments"), i); set(a, "setPixelFormat:", fmts[i]);
             if (blend) { set(a, "setBlendingEnabled:", 1); set(a, "setSourceRGBBlendFactor:", B[blend][0]); set(a, "setDestinationRGBBlendFactor:", B[blend][1]); set(a, "setSourceAlphaBlendFactor:", B[blend][2]); set(a, "setDestinationAlphaBlendFactor:", B[blend][3]); }
@@ -109,8 +112,9 @@ static void kernel(const char *name, int n, id *t, int w, int h, int gw, int gh,
 
 /* The scenes. Each has a function, four numbers and a picture `out`, which it draws in full */
 typedef struct { char name[80]; void (*run)(int, int, int, int); int a, b, c, d, f, w, h; } Scene;
-static Scene scenes[600]; static int nscenes; static const Scene *S; static id out;
+static Scene scenes[900]; static int nscenes; static const Scene *S; static id out;
 static void add(void (*run)(int, int, int, int), int a, int b, int c, int d, int f, int w, int h, const char *name, ...) {
+    if (nscenes == N(scenes)) { fprintf(stderr, "too many scenes\n"); exit(1); }
     Scene *s = &scenes[nscenes++]; va_list v; va_start(v, name); vsnprintf(s->name, sizeof s->name, name, v); va_end(v); s->run = run; s->a = a; s->b = b; s->c = c; s->d = d; s->f = f; s->w = w; s->h = h;
 }
 static void source(int slot, int f, int w, int h) { if (!textures[slot]) { texture(slot, (Tex){f, w, h, 1, PRIVATE, 0, 0, 0}); pass(textures[slot], f, 2, w, h); full("f_scene", NONE); end(); } }
@@ -186,7 +190,7 @@ static void tile(int f, int draws, int how, int d) {
     for (int i = 0; i < draws; i++) {
         r[0] = rnd() % (w * 3 / 4); r[1] = rnd() % (h * 3 / 4); r[2] = 5 + rnd() % (w / 2); r[3] = 5 + rnd() % (h / 2);
         if (how == 2) rects("f_side", NONE, 1, r); else if (how == 1 || (how == 3 && i & 1)) rects("f_fetch", NONE, 1, r); else rects("f_layer", i % 3 ? OVER : ADD, 1, r);
-        if (how >= 4 && i % 4 == 3) {
+        if (how >= 4 && (how == 5 ? i == draws - 1 : i % 4 == 3)) {
             char k[40]; const char *n = how == 5 ? "t_save" : "t_swap"; snprintf(k, 40, "%s %d", n, f); id p = saved(k), e = 0;
             if (!p) { id x = make("MTLTileRenderPipelineDescriptor"); put(x, "setTileFunction:", function(lib, n)); set(at(get(x, "colorAttachments"), 0), "setPixelFormat:", f); set(x, "setThreadgroupSizeMatchesTileSize:", 1); p = save(k, SEND(id, dev, "newRenderPipelineStateWithTileDescriptor:options:reflection:error:", id, ul, id, id *), x, 0, 0, &e)); }
             put(enc, "setRenderPipelineState:", p); if (copy) SEND(void, enc, "setTileTexture:atIndex:", id, ul), copy, 0); SEND(void, enc, "dispatchThreadsPerTile:", Size), (Size){num(enc, "tileWidth"), num(enc, "tileHeight"), 1});
@@ -205,6 +209,14 @@ static void readwrite(int f, int b, int c, int d) { (void)b; (void)c; (void)d; i
 static void reads(int f, int filter, int address, int how) {
     source(0, f, 61, 47); pass(out, S->f, 2, S->w, S->h); input(0, textures[0]); if (how) { numbers(0, how == 1 ? -.15 : -3.5, how == 1 ? 1.3 : 1.1, 0); full(how == 1 ? "f_bicubic" : "f_pixels", NONE); }
     else { SEND(void, enc, "setFragmentSamplerState:atIndex:", id, ul), sampler(filter, 0, address, 1), 0); numbers(0, -.6, 2.2, 0); full("f_level", NONE); } end();
+}
+/* cubic: the bicubic filter in other forms. a: 0 a level by number, 1 an array, 2 a plain texture and an array in one program, 3 a kernel, 4 a smaller picture */
+static void cubic(int how, int b, int c, int d) {
+    (void)b; (void)c; (void)d; source(0, RGBA16F, 61, 47); id layers = 0;
+    if (how == 0) { layers = texture(1, (Tex){RGBA16F, 64, 48, 3, PRIVATE, 0, 0, 0}); for (int l = 0; l < 3; l++) { begin(1, &(Target){layers, RGBA16F, 2, 1, l, 0}, 64 >> l, 48 >> l); input(0, textures[0]); full("f_lin", NONE); end(); } }
+    if (how == 1 || how == 2) { layers = textures[1]; if (!layers) { layers = texture(1, (Tex){RGBA8, 32, 24, 1, SHARED, 3, 4, 0}); static uint32_t p[32 * 24]; seed = 8; for (int l = 0; l < 4; l++) { for (int i = 0; i < 32 * 24; i++) p[i] = rnd(); upload(layers, 0, l, RGBA8, 32, 24, p); } } }
+    if (how == 3) { id t[2] = {textures[0], out}; kernel("k_cubic", 2, t, S->w, S->h, 8, 8, 0); return; }
+    pass(out, S->f, 2, S->w, S->h); input(0, how == 2 ? textures[0] : how == 4 ? textures[0] : layers); if (how == 2) input(1, layers); numbers(0, -.15, 1.3, 0); full(how == 0 ? "f_cubic_level" : how == 1 ? "f_cubic_array" : how == 2 ? "f_cubic_choice" : "f_bicubic", NONE); end();
 }
 /* bag: textures and samplers in an argument buffer. a: 0 an index for each pixel, 1 one for the draw, 2 out of a texel, 3 a kernel */
 static void bag(int how, int b, int c, int d) {
@@ -228,6 +240,49 @@ static void many(int f, int n, int depth, int samples) {
     (void)depth; id t = texture(0, (Tex){f, S->w, S->h, 1, PRIVATE, 0, 0, samples}); begin(1, &(Target){t, f, 2, 1, 0, samples > 1 ? out : 0}, S->w, S->h); msaa = samples > 1 ? samples : 1; state("v_many", "f_depth", NONE); draw(3, 0, n * 3, 1); end(); if (samples < 2) show(t, "f_near");
 }
 static void number(int which, int a, int b, int c) { (void)a; (void)b; (void)c; static const char *K[] = {"n_int", "n_long", "n_float", "n_half", "n_curves", "n_divide", "n_pack", "n_group"}; buffer(0, 0, 64); kernel(K[which], 1, &out, S->w, S->h, 8, 8, 0); }
+
+/* damage: a target that stays is changed in parts, each in a commit of its own, as a window server does it. a: format, b: who changes it: 0 a pass with
+   a scissor, 1 a kernel, 2 a copy, 3 the program, 4 all in turn, c: 0 private, 1 shared, 2 on a surface, d: width. The picture shows every fourth pixel */
+static void scissor(int x, int y, int w, int h) { SEND(void, enc, "setScissorRect:", Region4), (Region4){x, y, w, h}); }
+static id surface_texture(int f, int w, int h) {
+    id p = make("NSMutableDictionary"), nf = objc_class("NSNumber"); PUT(p, w, "IOSurfaceWidth"); PUT(p, h, "IOSurfaceHeight"); PUT(p, f == RGBA16F ? 0x52476841 : 0x42475241, "IOSurfacePixelFormat"); PUT(p, bytes(f), "IOSurfaceBytesPerElement");
+    id s = with(get(objc_class("IOSurface"), "alloc"), "initWithProperties:", p), d = make("MTLTextureDescriptor"); set(d, "setPixelFormat:", f); set(d, "setWidth:", w); set(d, "setHeight:", h); set(d, "setUsage:", 7); set(d, "setStorageMode:", SHARED);
+    return SEND(id, dev, "newTextureWithDescriptor:iosurface:plane:", id, id, ul), d, s, 0);
+}
+static void damage(int f, int who, int where, int w) {
+    int h = w * 7 / 10; id t = where == 2 ? (textures[0] ? textures[0] : (textures[0] = surface_texture(f, w, h))) : texture(0, (Tex){f, w, h, 1, where ? SHARED : PRIVATE, 0, 0, 0});
+    uint32_t *at_ = SEND(uint32_t *, buffer(0, 0, 64), "contents")); pass(t, f, 2, w, h); full("f_scene", NONE); end(); commit(); seed = 41;
+    for (int i = 0; i < 8; i++) {
+        int k = who == 4 ? i % 4 : who, x = rnd() % (w - 100), y = i == 7 ? h - 61 : rnd() % (h - 90); if (k == 3 && !where) k = 1;
+        if (k == 0) { pass(t, f, 1, w, h); scissor(x, y, 97, 61); float r[8] = {x - 9, y - 5, 90, 60, x + 30, y + 20, 100, 90}; rects("f_round", OVER, 2, r); end(); }
+        else if (k == 1) { at_[0] = x; at_[1] = y; kernel("k_patch", 1, &t, 97, 61, 8, 8, 0); }
+        else if (k == 2) { id e = get(cb, "blitCommandEncoder"); SEND(void, e, "copyFromTexture:sourceSlice:sourceLevel:sourceOrigin:sourceSize:toTexture:destinationSlice:destinationLevel:destinationOrigin:", id, ul, ul, Size, Size, id, ul, ul, Size), t, 0, 0, (Size){3, 2, 0}, (Size){97, 61, 1}, texture(1, (Tex){f, 100, 70, 1, PRIVATE, 0, 0, 0}), 0, 0, (Size){0, 0, 0});
+            SEND(void, e, "copyFromTexture:sourceSlice:sourceLevel:sourceOrigin:sourceSize:toTexture:destinationSlice:destinationLevel:destinationOrigin:", id, ul, ul, Size, Size, id, ul, ul, Size), textures[1], 0, 0, (Size){0, 0, 0}, (Size){97, 61, 1}, t, 0, 0, (Size){x, y, 0}); get(e, "endEncoding"); }
+        else { static uint32_t mine[97 * 61 * 2]; int n = bytes(f) / 4; for (int j = 0; j < 97 * 61 * n; j++) mine[j] = n == 2 ? 0x38003000u + (j % 97) : 0xff000000u | (j * 911u + i); SEND(void, t, "replaceRegion:mipmapLevel:withBytes:bytesPerRow:", Region, ul, const void *, ul), (Region){x, y, 0, 97, 61, 1}, 0, mine, 97 * bytes(f)); }
+        commit();
+    }
+    show(t, "f_near");
+}
+/* alias: two textures in the same memory of a heap, one after the other. The first is large and drawn, the second is drawn over it and read */
+static void alias(int f, int second, int b, int c) {
+    (void)b; (void)c; id d = make("MTLHeapDescriptor"), h; set(d, "setSize:", 4 << 20); set(d, "setStorageMode:", PRIVATE); h = with(dev, "newHeapWithDescriptor:", d);
+    for (int i = 0; i < 4; i++) {
+        int g = i & 1 ? second : f, w = i & 1 ? 200 : 333, hh = i & 1 ? 150 : 211; id x = make("MTLTextureDescriptor"); set(x, "setPixelFormat:", g); set(x, "setWidth:", w); set(x, "setHeight:", hh); set(x, "setUsage:", 5); set(x, "setStorageMode:", PRIVATE);
+        id t = with(h, "newTextureWithDescriptor:", x); if (!t) _exit(97); pass(t, g, 2, w, hh); full("f_scene", NONE); float r[4] = {5 + 20 * i, 9, 90, 100}; rects("f_layer", OVER, 1, r); end(); commit(); if (i == 3) show(t, "f_near"); else { pass(t, g, 1, w, hh); rects("f_layer", OVER, 1, r); end(); commit(); get(t, "makeAliasable"); }
+    }
+}
+/* view: a target drawn as one format and drawn again as its sRGB twin, then read as the first. clip: a rounded shape in the stencil cuts what is drawn */
+static void view(int f, int twin, int b, int c) { (void)b; (void)c; int w = S->w, h = S->h; id t = texture(0, (Tex){f, w, h, 1, PRIVATE, 0, 0, 0}), v = level(1, t, twin, 0); pass(t, f, 2, w, h); full("f_scene", NONE); end(); pass(v, twin, 1, w, h); float r[4] = {w * .2f, h * .2f, w * .6f, h * .6f}; rects("f_layer", OVER, 1, r); end(); show(t, "f_near"); }
+static void clip(int f, int samples, int b, int c) {
+    (void)b; (void)c; int w = S->w, h = S->h; id t = texture(0, (Tex){f, w, h, 1, PRIVATE, 0, 0, 0}), many = samples > 1 ? texture(1, (Tex){f, w, h, 1, PRIVATE, 0, 0, samples}) : t; id d = make("MTLTextureDescriptor"); if (samples > 1) { set(d, "setTextureType:", 4); set(d, "setSampleCount:", samples); }
+    set(d, "setPixelFormat:", 253); set(d, "setWidth:", w); set(d, "setHeight:", h); set(d, "setUsage:", 4); set(d, "setStorageMode:", MEMORYLESS); stencil = with(dev, "newTextureWithDescriptor:", d);
+    begin(1, &(Target){many, f, 2, 1, 0, samples > 1 ? t : 0}, w, h); msaa = samples > 1 ? samples : 1;
+    for (int k = 0; k < 2; k++) {
+        id s = make("MTLDepthStencilDescriptor"), a = make("MTLStencilDescriptor"); set(a, "setStencilCompareFunction:", k ? 3 : 7); set(a, "setDepthStencilPassOperation:", k ? 0 : 2); put(s, "setFrontFaceStencil:", a); put(s, "setBackFaceStencil:", a);
+        put(enc, "setDepthStencilState:", with(dev, "newDepthStencilStateWithDescriptor:", s)); set(enc, "setStencilReferenceValue:", 1); float r[8] = {w * .1f, h * .1f, w * .5f, h * .7f, w * .5f, h * .4f, w * .45f, h * .5f}; if (k) full("f_scene", OVER); else rects("f_clip", OVER, 2, r);
+    }
+    end(); get(stencil, "release"); stencil = 0; show(t, "f_near");
+}
 
 /* speed: work large enough to time. a: which */
 static void speed(int which, int a, int b, int c) {
@@ -265,6 +320,7 @@ static void scenes_make(void) {
     for (int w = 0; w < 6; w++) { add(mips, RGBA16F, 6, w, 0, RGBA16F, 100, 76, "mips_way_%s", WAY[w]); for (int n = 0; n < 2; n++) add(reads, BGRA8, n, w, 0, RGBA16F, 128, 96, "read_%s_%s", n ? "linear" : "nearest", WAY[w]); }
     add(mips, RGBA16F, 0, 2, 1, RGBA16F, 100, 76, "mips_auto"); add(mips, RGBA16F, 0, 2, 2, RGBA16F, 100, 76, "mips_anisotropy");
     for (int i = 0; i < 7; i++) { add(reads, BASIC[i], 1, 0, 1, RGBA16F, 128, 96, "bicubic_%s", fname(BASIC[i])); add(reads, BASIC[i], 1, 0, 2, RGBA16F, 64, 64, "pixels_%s", fname(BASIC[i])); }
+    for (int i = 0; i < 5; i++) add(cubic, i, 0, 0, 0, RGBA16F, i == 4 ? 23 : 128, i == 4 ? 17 : 96, "bicubic_%s", (const char *[]){"level", "array", "choice", "kernel", "smaller"}[i]);
     for (int i = 0; i < 7; i++) for (int o = 0; o < 5; o++) for (int l = 0; l < 2; l++) if (o < 3 || i < 3) add(layers, BASIC[i], o, l, 0, RGBA16F, 100, 76, "layers_%s_order%d_%s", fname(BASIC[i]), o, l ? "load" : "clear");
     add(layers, BGRA8, 1, 1, 0, RGBA16F, 400, 300, "layers_large_load"); add(layers, BGRA8, 1, 1, 1, RGBA16F, 400, 300, "layers_large_load_shared"); add(layers, RGBA16F, 4, 1, 0, RGBA16F, 400, 300, "layers_large_load_half");
     add(touched, BGRA8, 128, 0, 0, RGBA16F, 64, 64, "touched_small"); add(touched, BGRA8, 512, 0, 0, RGBA16F, 64, 64, "touched_large");
@@ -288,6 +344,12 @@ static void scenes_make(void) {
     static const int Z[][2] = {{1, 1}, {2, 3}, {31, 33}, {33, 31}, {127, 5}, {1000, 3}, {3, 1000}, {2049, 17}, {17, 2049}, {513, 511}, {1920, 1080}, {3001, 1999}, {16384, 2}};
     for (int i = 0; i < 13; i++) for (int f = 0; f < 3; f += 2) for (int o = 0; o < 2; o++) add(size, BASIC[f], Z[i][0], Z[i][1], o, RGBA16F, 64, 64, "size_%dx%d_%s_%s", Z[i][0], Z[i][1], fname(BASIC[f]), o ? "load" : "clear");
     for (int s = 1; s <= 4; s += 3) for (int n = 0; n < 3; n++) add(many, BGRA8, (int[]){50, 5000, 40000}[n], 0, s, BGRA8, 200, 150, "many_%d_samples%d", (int[]){50, 5000, 40000}[n], s);
+    static const char *WHO[] = {"pass", "kernel", "copy", "program", "all"}, *WHERE[] = {"private", "shared", "surface"};
+    for (int i = 0; i < 4; i++) for (int k = 0; k < 3; k++) for (int o = 0; o < 5; o++) if (!(k == 0 && o == 3) && !(k == 2 && i > 1)) { int f = (int[]){BGRA8, RGBA16F, BGR10A2, XR64}[i]; if (f == XR64 && o > 2) continue; add(damage, f, o, k, 1000, RGBA16F, 250, 175, "damage_%s_%s_%s", fname(f), WHERE[k], WHO[o]); }
+    add(damage, BGRA8, 4, 2, 300, RGBA16F, 75, 52, "damage_small");
+    add(alias, BGRA8, RGBA16F, 0, 0, RGBA16F, 200, 150, "alias_half_after_bgra8"); add(alias, RGBA16F, BGRA8, 0, 0, RGBA16F, 200, 150, "alias_bgra8_after_half"); add(alias, RGBA16F, BGR10A2, 0, 0, RGBA16F, 200, 150, "alias_bgr10a2_after_half");
+    add(view, BGRA8, BGRA8S, 0, 0, RGBA16F, 100, 76, "view_srgb_of_bgra8"); add(view, BGRA8S, BGRA8, 0, 0, RGBA16F, 100, 76, "view_bgra8_of_srgb");
+    for (int i = 0; i < 4; i++) for (int s = 1; s <= 4; s += 3) add(clip, (int[]){BGRA8, RGBA16F, BGR10A2, XR64}[i], s, 0, 0, RGBA16F, 100, 76, "clip_%s_samples%d", fname((int[]){BGRA8, RGBA16F, BGR10A2, XR64}[i]), s);
     static const char *NUM[] = {"int", "long", "float", "half", "curves", "divide", "pack", "group"}; static const int NF[] = {RGBA32U, RGBA32U, RGBA32F, RGBA16F, RGBA32F, RGBA32F, RGBA32U, RGBA32U}; for (int i = 0; i < 8; i++) add(number, i, 0, 0, 0, NF[i], 64, 64, "number_%s", NUM[i]);
     static const char *SP[] = {"nothing", "clear", "fill", "40_layers", "40_reads_of_target", "40_passes_load", "40_small_passes", "20000_triangles", "blur_pass", "blur_kernel", "kernel_fill", "kernel_block32", "kernel_block32_blur", "arithmetic", "bicubic", "mipmaps", "40_small_kernels", "upload_copy", "glass"};
     for (int i = 0; i < N(SP); i++) add(speed, i, 0, 0, 0, RGBA8, 16, 16, "speed_%s", SP[i]);
@@ -300,13 +362,15 @@ static void run(double *wall, double *gpu) {
     if (num(cb, "status") != 4) { fprintf(stderr, "the GPU failed: status %lu\n", num(cb, "status")); _exit(98); }
     *gpu = SEND(double, cb, "GPUEndTime")) - SEND(double, cb, "GPUStartTime")); pool_close(pool);
 }
+#define LATE 95
+static void late(int s) { (void)s; _exit(LATE); }
 /* The child draws or times one scene after another, from the number `first`. It tells each start and end on its output */
 static int child(int first, const char *mode, const char *where, int argc, char **argv) {
-    metal_open(); int runs = strcmp(mode, "time") ? 1 : atoi(where); char head[80]; snprintf(head, 80, "#define JITTER %dE-13\n", strcmp(mode, "time") ? 0 : (int)(getpid() % 100000) + 1);
+    metal_open(); signal(SIGALRM, late); int runs = strcmp(mode, "time") ? 1 : atoi(where); char head[80]; snprintf(head, 80, "#define JITTER %dE-13\n", strcmp(mode, "time") ? 0 : (int)(getpid() % 100000) + 1);
     char *src = malloc(strlen(head) + strlen(SHADERS) + 1); strcpy(src, head); strcat(src, SHADERS); lib = library(src, 0);
     for (int i = first; i < nscenes; i++) {
         if (!wanted(scenes[i].name, argc, argv)) continue;
-        S = &scenes[i]; printf("@%d\n", i); fflush(stdout); id pool = pool_open(); memset(textures, 0, sizeof textures); memset(buffers, 0, sizeof buffers); if (runs > 1) npipes = 0;
+        S = &scenes[i]; printf("@%d\n", i); fflush(stdout); alarm(runs > 1 ? 60 : 25); id pool = pool_open(); memset(textures, 0, sizeof textures); memset(buffers, 0, sizeof buffers); if (runs > 1) npipes = 0;
         id o = make("MTLTextureDescriptor"); set(o, "setPixelFormat:", S->f); set(o, "setWidth:", S->w); set(o, "setHeight:", S->h); set(o, "setUsage:", S->f == BGR10A2 || S->f == BGRA8 ? 5 : 7); set(o, "setStorageMode:", SHARED); out = with(dev, "newTextureWithDescriptor:", o);
         double w, g, first_wall, first_gpu; run(&first_wall, &first_gpu);
         if (runs > 1) {
@@ -334,7 +398,7 @@ int main(int argc, char **argv) {
         while (fgets(line, sizeof line, f)) { if (!strncmp(line, "@end", 4)) done = 1; else if (*line == '@') { here = atoi(line + 1); open = true; } else { fputs(line, index); fflush(index); open = false; } }
         fclose(f); int status; waitpid(pid, &status, 0); int code = WIFEXITED(status) ? WEXITSTATUS(status) : 100 + WTERMSIG(status); if (done) break;
         if (here < 0) { fprintf(stderr, "the child ended with %d before a scene\n", code); return 1; }
-        if (open) { const char *why = code == DIED ? "the process ended" : code == 98 ? "the GPU failed the job" : code == 97 ? "no pipeline or texture" : "ended"; if (timed) fprintf(index, "%s\t%s\n", scenes[here].name, why); else fprintf(index, "{\"scene\": \"%s\", \"error\": \"%s, code %d\"}\n", scenes[here].name, why, code); fflush(index); }
+        if (open) { const char *why = code == DIED ? "the process ended" : code == 98 ? "the GPU failed the job" : code == 97 ? "no pipeline or texture" : code == LATE ? "the GPU gave no answer" : "ended"; if (timed) fprintf(index, "%s\t%s\n", scenes[here].name, why); else fprintf(index, "{\"scene\": \"%s\", \"error\": \"%s, code %d\"}\n", scenes[here].name, why, code); fflush(index); }
         next = here + 1;
     }
     return 0;
