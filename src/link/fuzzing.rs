@@ -561,6 +561,13 @@ mod tests {
     }
 
     #[test]
+    fn what_the_fuzz_target_found_stays_repaired() {
+        // Several channels are opened, and the first is given up before
+        // anything goes out.
+        one(b"\x06\x31\x2e\x7b\x31\x2e\x00\x00\x30\x00\x29\x02\x03\x01\x00\x01\x32\x02\x05\x09\x0a\x0b\x0c\x0d\x0e\x00\x01");
+    }
+
+    #[test]
     fn the_fuzz_body_holds_over_a_seeded_mutator() {
         let mut random = Random(0x9e37_79b9_7f4a_7c15);
         for round in 0..3000u32 {

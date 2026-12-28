@@ -651,6 +651,28 @@ async fn an_open_that_the_caller_gives_up_leaves_nothing() {
     near.unwrap();
 }
 
+#[test]
+fn an_open_that_is_given_up_early_keeps_its_place() {
+    let now = Instant::now();
+    let mut client = Mux::new(Side::Client, now);
+    let mut server = Mux::new(Side::Server, now);
+    let first = client.open(Kind::Files, b"", now).unwrap();
+    client.open(Kind::Command, b"", now).unwrap();
+    client.release(first, now);
+    let mut bytes = Vec::new();
+    while client.next_frame(&mut bytes) {}
+    let mut decoder = super::frame::Decoder::new();
+    decoder.space()[..bytes.len()].copy_from_slice(&bytes);
+    decoder.filled(bytes.len());
+    while let Some(frame) = decoder.next_frame().unwrap() {
+        server.handle(frame, now).unwrap();
+    }
+    assert_eq!(server.next_offer().unwrap().kind, Kind::Command);
+    assert_eq!(server.next_offer(), None);
+    client.check();
+    server.check();
+}
+
 // ---- The end -------------------------------------------------------------
 
 #[tokio::test]

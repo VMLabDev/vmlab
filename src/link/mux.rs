@@ -1116,12 +1116,13 @@ impl Mux {
         self.drop_if_over(channel);
     }
 
-    /// Takes a channel out of the queues for sending.
+    /// Takes a channel out of the queues for sending. One that still owes its
+    /// `OPEN` keeps its place, because the numbers have to go out in order.
     fn unqueue(&mut self, channel: u32) {
         let entry = self.entry(channel);
         let class = entry.kind.class() as usize;
         let in_ready = std::mem::take(&mut entry.in_ready);
-        let in_control = std::mem::take(&mut entry.in_control);
+        let in_control = entry.owed.open.is_none() && std::mem::take(&mut entry.in_control);
         if in_ready {
             self.ready[class].retain(|c| *c != channel);
         }
