@@ -1127,6 +1127,26 @@ fn one_pixel_of_the_probe_names_the_functions_of_its_quad() {
     assert_eq!(out, picture(|x, y| called(x, y, y * ROW + x)));
 }
 
+/// Card #3652: a pixel names the unknown function of its neighbour in the quad
+/// too. The neighbour can be a helper invocation, which cannot name its own, and
+/// what it computes goes into the slopes and the levels of the quad.
+#[test]
+fn a_pixel_names_the_unknown_function_of_its_neighbour() {
+    let text = chooser(call_register(12));
+    let without = |name: &str| {
+        let chosen: Vec<&str> = FOUR.into_iter().filter(|f| *f != name).collect();
+        fragment(text.choose(&chosen).unwrap(), Computed::Refused)
+    };
+    // The pixel (0, 0) calls `double` itself.
+    for name in ["slope", "f", "ends"] {
+        let (_, status, _) = pixels(&without(name), [(0, 0)]);
+        assert_eq!(status, text.labels[name] | 1, "{name}");
+    }
+    let all = fragment(text.choose(&FOUR).unwrap(), Computed::Refused);
+    let (_, status, _) = pixels(&all, [(0, 0)]);
+    assert_eq!(status, 0);
+}
+
 /// A pixel that calls a function which the shader was not made with ends, and
 /// its address is in the status buffer. The others are as they were.
 #[test]

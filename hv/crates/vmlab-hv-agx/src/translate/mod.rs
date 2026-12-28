@@ -982,6 +982,9 @@ fn translate_as(
     let calls = stage == Stage::Fragment && calls::by_register(&program.main);
     t.call_check = bindings.count_steps && calls && bindings.computed != Computed::Probe;
     t.iface.checks_calls = t.call_check;
+    if t.call_check {
+        t.called = calls::call_addresses(&program.main);
+    }
     t.names_calls = calls && bindings.computed == Computed::Probe;
     t.iface.computed |= t.names_calls;
     t.mark_writes = bindings.mark_writes;
@@ -1228,6 +1231,9 @@ struct Tx<'a> {
     /// G2210: a fragment shader of a draw checks the functions that it calls
     /// through a register ([`Interface::checks_calls`]).
     call_check: bool,
+    /// The functions that such a shader was made with, in the order of
+    /// [`Interface::call_words`].
+    called: Vec<u32>,
     /// G2210: the probe form of such a shader, which puts the functions that it
     /// calls into the set.
     names_calls: bool,
@@ -1411,6 +1417,7 @@ impl<'a> Tx<'a> {
             point_check: false,
             texture_check: false,
             call_check: false,
+            called: Vec::new(),
             names_calls: false,
             chosen_from: 0,
             hoisted: None,
