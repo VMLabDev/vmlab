@@ -1750,9 +1750,7 @@ fn a_tile_function_at_its_own_place_reads_and_writes_its_own_pixel() {
     const POP_EXEC: &str = "520e00000000";
     const WAIT: &str = "480c0000";
     let mut b = bindings(Vec::new());
-    b.tile_place = Some(super::super::TilePlace {
-        tile: (32, 16),
-    });
+    b.tile_place = Some(super::super::TilePlace { tile: (32, 16) });
     let program = |main: &[&str]| from_parts(&hex(main), None).unwrap();
     let mut own = program(&[WAIT, X, Y, LOAD, STORE, "8800"]);
     let e = translate(&own, Stage::Fragment, &b).unwrap_err();
