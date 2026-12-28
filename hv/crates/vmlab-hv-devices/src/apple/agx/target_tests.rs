@@ -176,9 +176,14 @@ fn every_attachment_format_is_loaded_exactly_as_it_was_stored() {
             let span = t.span();
             assert!(span > 0, "{format:?} {what}");
             let before: Vec<u8> = (0..span).map(|i| byte(i, 7 + n as u64)).collect();
-            let packed: Vec<u8> = (0..t.packed_size())
+            let mut packed: Vec<u8> = (0..t.packed_size())
                 .map(|i| byte(i, 1000 + n as u64))
                 .collect();
+            // Half floats on the host (G2554): those that a texel gives.
+            if format.host_bytes() != format.bytes() {
+                format.to_guest(&mut packed);
+                format.to_host(&mut packed);
+            }
             let mut guest = before.clone();
             t.store(&packed, &mut guest);
             let mut back = vec![0u8; t.packed_size()];
