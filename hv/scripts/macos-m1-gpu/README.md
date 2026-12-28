@@ -9,6 +9,7 @@ answers. They use the public Metal interface only. The report is `hv/docs/plans/
 | `pictures.c`, `shaders.metal` | draws small pictures offscreen, each for one thing, or takes the time of each |
 | `metal.h` | Metal from plain C, through the Objective-C runtime |
 | `compare.py` | the comparison, with the allowed difference of each picture and its reason (`LIMITS`) |
+| `mac` | the pictures of a real M1 for the scenes that the emulated GPU refuses or draws otherwise, packed with xz. All are shapes of our own |
 | `build.sh` | builds both programs on Linux with zig, for macOS 13.0 on arm64. One file runs on every later version |
 
 ```
@@ -18,6 +19,7 @@ pictures draw FOLDER [PART...]                 # PART is the start of a scene's 
 pictures time 30 [PART...] > times.tsv         # speed_ is the work that is large enough to compare
 ./compare.py features MAC.tsv GUEST.tsv...
 ./compare.py pictures MAC GUEST --again MAC2   # MAC2 is a second set of the Mac
+./compare.py pictures mac GUEST                # against the pictures in the repo, one or more for each stop of the report
 ./compare.py times MAC.tsv GUEST.tsv
 ```
 
