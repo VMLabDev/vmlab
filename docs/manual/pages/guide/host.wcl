@@ -282,6 +282,13 @@ Applications, Safari and long runs were not tried on the Intel and the NVIDIA
 GPU. No other GPU was tried.
 DOC
 
+  p <<'DOC'
+The first start of macOS makes the host's driver compile large shaders, for
+which it takes many seconds each. The driver keeps them for the next start in
+`~/.local/share/vmlab/shaders`, which takes at most 4 GB. You can delete the
+folder while no VM runs. The next start is then as slow as the first one.
+DOC
+
   h3 "The viewer"
 
   p <<'DOC'

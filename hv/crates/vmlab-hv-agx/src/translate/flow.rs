@@ -348,7 +348,7 @@ impl Tx<'_> {
         };
         let nodes = structure_shared(code, part, &copies, &|bytes, by| self.copy_alike(bytes, by))?;
         let nodes = if self.skip {
-            let names = self.names_calls;
+            let names = self.names_calls || self.call_check;
             let marks = |i: &Instr| i.modifier(crate::calls::MARK).is_some();
             skip::Skips {
                 quad: &|i| needs_derivative(i) || (names && marks(i)),
@@ -419,7 +419,8 @@ impl Tx<'_> {
                             continue;
                         }
                         // G2210: the probe of a draw also names what the
-                        // quad's other threads call, outside the selection.
+                        // quad's other threads call, and its real form
+                        // checks it, outside the selection.
                         if self.names_neighbours(ins) {
                             self.guarded(&std::mem::take(&mut piece), part)?;
                             self.neighbour_calls(ins)

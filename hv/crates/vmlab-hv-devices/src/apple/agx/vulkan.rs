@@ -81,6 +81,7 @@ use super::builds::Builds;
 use super::compute;
 use super::draw::{self, Plan, Shader, Topology, ZsPlan};
 use super::kept::{self, Kept, KeptTargets, PageLog, Reader};
+use super::parts::{Held, Parts};
 use super::queue::{Built, JOB_DEADLINE_NS, Job, RenderError, Renderer, Stop, pipe};
 use super::sampling::{self, HostBorder, HostImage};
 use super::shader_cache::{self, ShaderCache};
@@ -455,6 +456,11 @@ pub struct VulkanRenderer {
     /// The programs and the translations of the fragment jobs' shaders
     /// (card #2998, GD7).
     shaders: ShaderCache,
+    /// The probes of the job that runs take every quad (G2680).
+    probe_all: bool,
+    /// How many jobs ran their probes in a few quads, and how many in every one.
+    #[cfg(test)]
+    pub(super) probes: (usize, usize),
     /// The page watch of the machine's guest RAM, set once the bus exists;
     /// with none, every texture is converted at each job.
     watch: Arc<OnceLock<Arc<dyn PageWatch>>>,
@@ -565,6 +571,9 @@ impl VulkanRenderer {
             kernels: compute::KernelCache::default(),
             kernel_parts: KernelParts::default(),
             shaders: ShaderCache::default(),
+            probe_all: false,
+            #[cfg(test)]
+            probes: (0, 0),
             watch: Arc::new(OnceLock::new()),
             log: None,
             job_started: std::time::Instant::now(),
@@ -581,6 +590,21 @@ impl VulkanRenderer {
     pub(super) fn builds_beside_from(mut self, words: usize) -> Self {
         self.beside = words;
         self
+    }
+
+    /// Compile each fragment shader of `words` or more alone (G2711), for a
+    /// test; the renderer has its device.
+    #[cfg(test)]
+    pub(super) fn parts_from(&mut self, words: usize) {
+        self.gpu.as_mut().unwrap().part_from = words;
+    }
+
+    /// How many pipelines of draws there are, and how many fragment shaders
+    /// they share.
+    #[cfg(test)]
+    pub(super) fn shared_parts(&self) -> (usize, usize) {
+        let gpu = self.gpu.as_ref().unwrap();
+        (gpu.draws.len(), gpu.parts.len())
     }
 
     /// The slot the machine puts its page watch in once its bus exists
@@ -1168,15 +1192,23 @@ impl Renderer for VulkanRenderer {
         // device is dropped, and the next job opens a new one (B4). A job
         // past its deadline is late (GD32).
         self.shaders.again = false;
+        self.probe_all = false;
         let mut result = self.draw(job, users);
         // N1 of card #3598: what the draws found is resolved before anything is
         // written, so the job starts again with the samples of a program named
         // apart. Each start names those of one more program.
-        for _ in 0..MAX_STARTS {
-            if result.is_ok() || !std::mem::take(&mut self.shaders.again) {
+        // G2680: so it does, one time, with probes of every quad, when those of a
+        // few did not find enough.
+        for _ in 0..=MAX_STARTS {
+            let Err(why) = &result else { break };
+            if !self.probe_all && why.contains(TOO_FEW_QUADS) {
+                log::debug!("apple/agx: the job starts again with probes of every quad: {why}");
+                self.probe_all = true;
+            } else if std::mem::take(&mut self.shaders.again) {
+                log::debug!("apple/agx: the job starts again, each call with samples of its own");
+            } else {
                 break;
             }
-            log::debug!("apple/agx: the job starts again, each call with samples of its own");
             result = self.draw(job, users);
         }
         result.map_err(|why| {
@@ -1524,10 +1556,28 @@ impl VulkanRenderer {
         let mut probed_draws = 0;
         // G2395: the plan before its tables and the keys of its probes.
         let mut again = None;
+        // G2680 (card #3652): a probe costs the device as much as its draws, so
+        // it runs in a few quads. The real pass says when it misses a key that
+        // those did not name, before anything is written.
+        // A draw that stores runs one time, so its probe finds every key. An
+        // image write through a computed descriptor is a store only when its key
+        // is known, so the probe and the passes below look again.
+        let stores =
+            bg.as_ref().is_some_and(|b| b.push) || plan.as_ref().is_some_and(|p| p.writes_memory());
+        let mut few = !self.probe_all && !stores;
+        let quads = if few { translate::PROBE_QUADS } else { 0 };
         if let Some(p) = plan.as_mut()
-            && let Some((probe_plan, at)) = p.probe_plan()
+            && let Some((probe_plan, at)) = p.probe_plan(quads)
         {
             probed_draws = at.len();
+            few &= at
+                .iter()
+                .any(|n| p.shaders[p.draws[*n].fs].probe_word.is_some());
+            #[cfg(test)]
+            match few {
+                true => self.probes.0 += 1,
+                false => self.probes.1 += 1,
+            }
             let mut probed = Vec::new();
             // G2210 (card #3571): a draw whose fragment shader calls functions
             // through a register is probed again with those that it named, until
@@ -1597,7 +1647,7 @@ impl VulkanRenderer {
                 let converting = std::time::Instant::now();
                 textures = self.textures(users, job.vm_slot, p)?;
                 probe_parts.convert_ns += converting.elapsed().as_nanos() as u64;
-                probe_plan = p.probe_plan_of(&open);
+                probe_plan = p.probe_plan_of(&open, quads);
             }
             probed.sort_by_key(|p| p.draw);
             // GD38 (GZ33w): a host copy of the table of a dependent draw
@@ -1642,18 +1692,29 @@ impl VulkanRenderer {
                 probe_parts.convert_ns / 1000,
                 if made.is_err() { ", refused" } else { "" }
             );
-            textures = made?;
+            // A function that the probe named can store too.
+            let made = made.and_then(|t| match few && p.writes_memory() {
+                true => Err("a draw stores".to_string()),
+                false => Ok(t),
+            });
+            textures = match made {
+                Err(why) if few && !self.shaders.again => {
+                    return Err(format!("{TOO_FEW_QUADS}: {why}"));
+                }
+                made => made?,
+            };
             again = Some((unresolved, probed));
             let now = started.elapsed();
             probe_ns = (now - converted).as_nanos() as u64;
             converted = now;
         }
-        let stores =
+        let mut stores =
             bg.as_ref().is_some_and(|b| b.push) || plan.as_ref().is_some_and(|p| p.stores());
         // What a pass stored by address stays, so it does not run twice.
         if bg.as_ref().is_some_and(|b| b.push) || plan.as_ref().is_some_and(|p| p.writes_memory()) {
             again = None;
         }
+        few &= again.is_some();
         let mut passes = 1;
         let result = loop {
             let mut missed = Vec::new();
@@ -1673,6 +1734,12 @@ impl VulkanRenderer {
             let Some((unresolved, probed)) = again.as_mut() else {
                 break result;
             };
+            if let Err(why) = &result
+                && few
+                && !ended(why)
+            {
+                break Err(format!("{TOO_FEW_QUADS}: {why}"));
+            }
             if result.is_err() || missed.is_empty() {
                 break result;
             }
@@ -1700,12 +1767,22 @@ impl VulkanRenderer {
                 resolving.elapsed().as_micros()
             );
             match made {
+                // The key of an image write: nothing is stored yet, and the next
+                // pass would store, so the job starts again.
+                Ok(_) if few && fuller.writes_memory() => {
+                    break Err(format!("{TOO_FEW_QUADS}: a missed key makes a draw store"));
+                }
                 Ok(t) => {
                     textures = t;
+                    stores |= fuller.stores();
+                    if fuller.writes_memory() {
+                        again = None;
+                    }
                     plan = Some(fuller);
                 }
                 // The job starts again.
                 Err(why) if self.shaders.again => break Err(why),
+                Err(why) if few => break Err(format!("{TOO_FEW_QUADS}: {why}")),
                 Err(why) => {
                     log::warn!(
                         "apple/agx: G2395: the textures at computed offsets that a pass missed are not in its table: {why}"
@@ -1715,6 +1792,9 @@ impl VulkanRenderer {
             }
             passes += 1;
             if passes >= MAX_MISSED_PASSES {
+                if few {
+                    break Err(format!("{TOO_FEW_QUADS}: keys missed in {passes} passes"));
+                }
                 again = None;
             }
         };
@@ -2478,7 +2558,7 @@ struct GuestPipeline {
 /// state (GP-b step 4, GD7: cached): set 0 is the fragment shader's uniform
 /// buffer, set 1 the vertex shader's, and the push constants the address
 /// table of shaders that read guest memory, for both stages.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct DrawPipeline {
     vs: vk::ShaderModule,
     fs: vk::ShaderModule,
@@ -2490,6 +2570,11 @@ struct DrawPipeline {
     push_stages: vk::ShaderStageFlags,
     sets: [vk::DescriptorSetLayout; 2],
     layout: vk::PipelineLayout,
+    /// What the pipeline links, or null and `None` for a whole one (G2711): the
+    /// part of its own, and the one of the fragment shader. They stay as long
+    /// as the pipeline: NVIDIA's driver reads them when it draws.
+    rest: vk::Pipeline,
+    part: Option<Held<FragmentPart>>,
     pipeline: vk::Pipeline,
 }
 
@@ -2545,7 +2630,38 @@ type DrawKey = (
 struct Maker {
     device: ash::Device,
     features: Features,
+    /// The fragment shaders that are compiled alone, and from how many words
+    /// on ([`BESIDE_SHADER`]).
+    parts: Arc<FragmentParts>,
+    part_from: usize,
 }
+
+/// What a [`FragmentPart`] is found by: the module, the bytes of the push
+/// constants and the stages that take them, and the samples of the attachments.
+type PartKey = (ModuleKey, u32, vk::ShaderStageFlags, u32);
+
+/// A fragment shader that the host compiled alone (G2711), with its layout, for
+/// the pipelines of every vertex shader and of targets of every format.
+#[derive(Clone, Copy)]
+struct FragmentPart {
+    pipeline: vk::Pipeline,
+    layout: vk::PipelineLayout,
+}
+
+/// What of a pipeline a call makes: all of it, a fragment shader for others to
+/// link, or the rest of one that links such a [`FragmentPart`] (G2711).
+#[derive(Clone, Copy)]
+enum Share {
+    Whole,
+    Fragment,
+    Rest,
+}
+
+type FragmentParts = Parts<PartKey, FragmentPart>;
+
+/// The most fragment shaders that are kept compiled alone. A boot of 27.3.1 had
+/// 47 long ones, each in up to 48 pipelines.
+const MAX_FRAGMENT_PARTS: usize = 128;
 
 /// A pipeline to build for a draw, and whether it is only for a draw that may
 /// come ([`draw::ahead`]).
@@ -3568,6 +3684,10 @@ struct Features {
     /// `VK_EXT_line_rasterization` with `bresenhamLines`: a draw of
     /// Bresenham lines (GZ31k).
     bresenham: bool,
+    /// `VK_EXT_graphics_pipeline_library`, whose parts link fast and may name
+    /// their varyings each for itself: the part that the draws with one long
+    /// fragment shader share (G2711).
+    pipeline_parts: bool,
     /// `fillModeNonSolid`: a draw of triangles in the polygon mode `Line`
     /// or `Point` (GZ31k).
     fill_non_solid: bool,
@@ -4024,6 +4144,10 @@ pub struct Gpu {
     /// From how many words of a shader on; `None` for a job that nobody starts
     /// again ([`Renderer::run`]).
     beside: Option<usize>,
+    /// The long fragment shaders that are compiled alone (G2711), and from how
+    /// many words on.
+    parts: Arc<FragmentParts>,
+    part_from: usize,
     /// What the job that runs waits for, when it ended with [`BUILDS`].
     waits: Option<Built>,
     /// `vkCmdSetDepthBias2EXT`, where the device has the float
@@ -4841,6 +4965,10 @@ pub(super) fn late(why: &str) -> bool {
     why.contains(LATE)
 }
 
+/// The words of a job whose probes did not find enough in a few quads
+/// (G2680): it starts again with probes of every quad.
+const TOO_FEW_QUADS: &str = "a probe of a few quads is not enough (G2680)";
+
 /// The words of a job that waits for a pipeline of the host (G2670).
 const BUILDS: &str = "a job that waits for a pipeline of the host (G2670)";
 
@@ -4857,6 +4985,12 @@ const STOPPED: &str = "a job stopped by the halt of the firmware (card #3220)";
 /// ([`Gpu::stop_checked`]'s form).
 fn stopped(why: &str) -> bool {
     why.contains(STOPPED)
+}
+
+/// Whether `why` ends the job whatever its probes found: it waits for a
+/// pipeline, is late or stopped, or its device is lost.
+fn ended(why: &str) -> bool {
+    why.contains(BUILDS) || late(why) || stopped(why) || device_lost(why)
 }
 
 /// The features that every translated module needs of a device whose
@@ -4915,6 +5049,8 @@ impl Gpu {
         Maker {
             device: self.device.clone(),
             features: self.features,
+            parts: self.parts.clone(),
+            part_from: self.part_from,
         }
     }
 
@@ -5079,6 +5215,8 @@ impl Gpu {
                 draws: HashMap::new(),
                 builds: Builds::default(),
                 beside: None,
+                parts: Arc::new(Parts::new(MAX_FRAGMENT_PARTS)),
+                part_from: BESIDE_SHADER,
                 waits: None,
                 kernels: HashMap::new(),
                 resuming: HashMap::new(),
@@ -5524,6 +5662,21 @@ impl Gpu {
                 instance.get_physical_device_features2(physical, &mut features);
                 c.conditional_rendering != 0
             };
+            // G2711: the part of a pipeline that the draws with one fragment
+            // shader share.
+            let pipeline_parts = has(ash::khr::pipeline_library::NAME)
+                && has(ash::ext::graphics_pipeline_library::NAME)
+                && {
+                    let mut l = vk::PhysicalDeviceGraphicsPipelineLibraryFeaturesEXT::default();
+                    let mut features = vk::PhysicalDeviceFeatures2::default().push_next(&mut l);
+                    instance.get_physical_device_features2(physical, &mut features);
+                    let mut p = vk::PhysicalDeviceGraphicsPipelineLibraryPropertiesEXT::default();
+                    let mut props = vk::PhysicalDeviceProperties2::default().push_next(&mut p);
+                    instance.get_physical_device_properties2(physical, &mut props);
+                    l.graphics_pipeline_library != 0
+                        && p.graphics_pipeline_library_fast_linking != 0
+                        && p.graphics_pipeline_library_independent_interpolation_decoration != 0
+                };
             let robustness2 = has(ash::ext::robustness2::NAME);
             let access2 = robustness2 && {
                 let mut r2 = vk::PhysicalDeviceRobustness2FeaturesEXT::default();
@@ -5563,6 +5716,7 @@ impl Gpu {
                 depth_clip_enable: has(ash::ext::depth_clip_enable::NAME)
                     && fclip.depth_clip_enable != 0,
                 bresenham: has(ash::ext::line_rasterization::NAME) && flines.bresenham_lines != 0,
+                pipeline_parts,
                 fill_non_solid: base.fill_mode_non_solid != 0,
                 wide_lines: (base.wide_lines != 0).then_some(props.limits.line_width_range[1]),
                 point_size_max: props.limits.point_size_range[1],
@@ -5658,6 +5812,10 @@ impl Gpu {
             if features.fused_fma || features.native_halves && features.native_half_fma {
                 extensions.push(SHADER_FMA_NAME.as_ptr());
             }
+            if features.pipeline_parts {
+                extensions.push(ash::khr::pipeline_library::NAME.as_ptr());
+                extensions.push(ash::ext::graphics_pipeline_library::NAME.as_ptr());
+            }
             if features.robust_images == RobustImages::Access2 {
                 extensions.push(ash::ext::robustness2::NAME.as_ptr());
             }
@@ -5748,6 +5906,11 @@ impl Gpu {
             }
             if features.robust_images == RobustImages::Access2 {
                 info = info.push_next(&mut erobust);
+            }
+            let mut eparts = vk::PhysicalDeviceGraphicsPipelineLibraryFeaturesEXT::default()
+                .graphics_pipeline_library(true);
+            if features.pipeline_parts {
+                info = info.push_next(&mut eparts);
             }
             let mut em8 = Maintenance8Features::new(true);
             if features.sample_offsets {
@@ -6476,6 +6639,7 @@ impl Gpu {
                 &[],
                 samples,
                 HostRaster::FILL,
+                Share::Whole,
             )
         }
     }
@@ -6489,7 +6653,8 @@ impl Maker {
     /// formats (`UNDEFINED` for none), the depth and stencil state is
     /// dynamic too (GZ9b). The attachments have `samples` samples
     /// (GZ26b2c). `writes` are the components `frag` writes into each
-    /// render target it names ([`write_mask`]). GZ31k: the pipeline
+    /// render target it names ([`write_mask`]). `share` says which part of a
+    /// pipeline it is (G2711). GZ31k: the pipeline
     /// rasterizes as `rasterize` says, and with `cull` the line width is
     /// dynamic too.
     #[allow(clippy::too_many_arguments)]
@@ -6509,6 +6674,7 @@ impl Maker {
         writes: &[(u32, u32)],
         samples: u32,
         rasterize: HostRaster,
+        share: Share,
     ) -> VkResult<vk::Pipeline> {
         // SAFETY: the function's contract: handles of this live device and
         // structures that ash builds.
@@ -6525,8 +6691,13 @@ impl Maker {
                 stages.push(stage(vk::ShaderStageFlags::GEOMETRY, geom));
             }
             // GZ25d: a null `frag` is a pipeline of the vertex stage alone.
-            if frag != vk::ShaderModule::null() {
-                stages.push(stage(vk::ShaderStageFlags::FRAGMENT, frag));
+            match share {
+                Share::Fragment => stages = vec![stage(vk::ShaderStageFlags::FRAGMENT, frag)],
+                Share::Whole if frag != vk::ShaderModule::null() => {
+                    stages.push(stage(vk::ShaderStageFlags::FRAGMENT, frag));
+                }
+                // The part has it.
+                Share::Whole | Share::Rest => {}
             }
             let stages = &stages[..];
             let vertex = vk::PipelineVertexInputStateCreateInfo::default();
@@ -6614,7 +6785,19 @@ impl Maker {
                 .depth_attachment_format(depth_format)
                 .stencil_attachment_format(stencil_format);
             let depth_stencil = vk::PipelineDepthStencilStateCreateInfo::default();
-            let info = vk::GraphicsPipelineCreateInfo::default()
+            use vk::GraphicsPipelineLibraryFlagsEXT as Of;
+            // What of a pipeline this is, unless it is a whole one.
+            let of = match share {
+                Share::Whole => Of::empty(),
+                Share::Fragment => Of::FRAGMENT_SHADER,
+                Share::Rest => {
+                    Of::VERTEX_INPUT_INTERFACE
+                        | Of::PRE_RASTERIZATION_SHADERS
+                        | Of::FRAGMENT_OUTPUT_INTERFACE
+                }
+            };
+            let mut of = vk::GraphicsPipelineLibraryCreateInfoEXT::default().flags(of);
+            let mut info = vk::GraphicsPipelineCreateInfo::default()
                 .stages(stages)
                 .vertex_input_state(&vertex)
                 .input_assembly_state(&assembly)
@@ -6626,6 +6809,11 @@ impl Maker {
                 .dynamic_state(&dynamic)
                 .layout(layout)
                 .push_next(&mut rendering);
+            if !matches!(share, Share::Whole) {
+                info = info
+                    .flags(vk::PipelineCreateFlags::LIBRARY_KHR)
+                    .push_next(&mut of);
+            }
             Ok(self
                 .device
                 .create_graphics_pipelines(vk::PipelineCache::null(), &[info], None)
@@ -8999,7 +9187,7 @@ impl Gpu {
                         );
                     }
                     self.device.update_descriptor_sets(&writes, &[]);
-                    recorded.push((*p, sets));
+                    recorded.push((p.clone(), sets));
                 }
             }
             // GZ26b2c: each pass of a multisampled target, its pipeline
@@ -11693,7 +11881,7 @@ impl Gpu {
         let mut out = Vec::with_capacity(keys.len());
         for (k, d) in keys.into_iter().zip(&plan.draws) {
             if let Some(p) = self.draws.get(&k) {
-                out.push(*p);
+                out.push(p.clone());
                 continue;
             }
             // The cache was dropped with it above.
@@ -11706,7 +11894,7 @@ impl Gpu {
             };
             // SAFETY: the function's contract.
             let p = unsafe { self.maker().build_draw(&build, formats, zs, samples)? };
-            self.draws.insert(build.key, p);
+            self.draws.insert(build.key, p.clone());
             out.push(p);
         }
         Ok(out)
@@ -11827,6 +12015,8 @@ impl Maker {
             },
             sets: [vk::DescriptorSetLayout::null(); 2],
             layout: vk::PipelineLayout::null(),
+            rest: vk::Pipeline::null(),
+            part: None,
             pipeline: vk::Pipeline::null(),
         };
         // SAFETY: the function's contract: handles of this live device and
@@ -11960,17 +12150,35 @@ impl Maker {
                         )
                         .map_err(vkerr("vkCreateDescriptorSetLayout"))?;
                 }
-                let ranges = [vk::PushConstantRange::default()
-                    .stage_flags(p.push_stages)
-                    .size(push)];
-                let mut info = vk::PipelineLayoutCreateInfo::default().set_layouts(&p.sets);
-                if push != 0 {
-                    info = info.push_constant_ranges(&ranges);
-                }
-                p.layout = self
-                    .device
-                    .create_pipeline_layout(&info, None)
-                    .map_err(vkerr("vkCreatePipelineLayout"))?;
+                let alone = self.features.pipeline_parts
+                    && !fs.is_none()
+                    && fs.spirv.len() >= self.part_from;
+                let layout = |sets: &[vk::DescriptorSetLayout]| {
+                    let ranges = [vk::PushConstantRange::default()
+                        .stage_flags(p.push_stages)
+                        .size(push)];
+                    let mut info = vk::PipelineLayoutCreateInfo::default().set_layouts(sets);
+                    if push != 0 {
+                        info = info.push_constant_ranges(&ranges);
+                    }
+                    if alone {
+                        info = info.flags(vk::PipelineLayoutCreateFlags::INDEPENDENT_SETS_EXT);
+                    }
+                    self.device
+                        .create_pipeline_layout(&info, None)
+                        .map_err(vkerr("vkCreatePipelineLayout"))
+                };
+                p.layout = layout(&p.sets)?;
+                // G2711: the fragment shader, compiled one time for all draws.
+                p.part = if alone {
+                    let key = (ModuleKey(fs.spirv.clone()), push, p.push_stages, samples);
+                    // The set of the vertex shader is not the part's.
+                    let sets = [p.sets[0], vk::DescriptorSetLayout::null()];
+                    let make = || self.fragment_part(p.fs, layout(&sets)?, samples);
+                    Some(self.parts.of(key, make, |old| self.destroy_part(&old))?)
+                } else {
+                    None
+                };
                 let rectangles = topology == Topology::Rectangles;
                 let topology = match topology {
                     Topology::Points => vk::PrimitiveTopology::POINT_LIST,
@@ -12024,7 +12232,8 @@ impl Maker {
                         )
                         .map_err(vkerr("vkCreateShaderModule of a draw's geometry shader"))?;
                 }
-                p.pipeline = self.pipeline_of(
+                let part = p.part.as_ref().and_then(Held::get);
+                let made = self.pipeline_of(
                     p.vs,
                     p.gs,
                     p.fs,
@@ -12039,7 +12248,14 @@ impl Maker {
                     &fs.writes,
                     samples,
                     rasterize,
+                    part.map_or(Share::Whole, |_| Share::Rest),
                 )?;
+                if let Some(part) = part {
+                    p.rest = made;
+                    p.pipeline = self.link(p.layout, [part.pipeline, made])?;
+                } else {
+                    p.pipeline = made;
+                }
                 Ok(())
             })()
         };
@@ -12328,11 +12544,78 @@ impl Gpu {
 }
 
 impl Maker {
+    /// The fragment shader `fs` of `layout`, compiled for attachments of
+    /// `samples` samples, for each pipeline that links it. The layout is the
+    /// part's, also when it is refused.
+    unsafe fn fragment_part(
+        &self,
+        fs: vk::ShaderModule,
+        layout: vk::PipelineLayout,
+        samples: u32,
+    ) -> VkResult<FragmentPart> {
+        // SAFETY: the function's contract: handles of this live device.
+        let made = unsafe {
+            self.pipeline_of(
+                vk::ShaderModule::null(),
+                vk::ShaderModule::null(),
+                fs,
+                layout,
+                &[],
+                vk::PrimitiveTopology::TRIANGLE_LIST,
+                false,
+                true,
+                Some((vk::Format::UNDEFINED, vk::Format::UNDEFINED)),
+                false,
+                true,
+                &[],
+                samples,
+                HostRaster::FILL,
+                Share::Fragment,
+            )
+        };
+        let pipeline = made.inspect_err(|_| {
+            // SAFETY: nothing was made of the layout.
+            unsafe { self.device.destroy_pipeline_layout(layout, None) };
+        })?;
+        Ok(FragmentPart { pipeline, layout })
+    }
+
+    /// The pipelines that link `part` do not need it any more.
+    unsafe fn destroy_part(&self, part: &FragmentPart) {
+        // SAFETY: the function's contract: handles of this device, and a
+        // library is in no command.
+        unsafe {
+            self.device.destroy_pipeline(part.pipeline, None);
+            self.device.destroy_pipeline_layout(part.layout, None);
+        }
+    }
+
+    /// A pipeline of the two parts, which has no state of its own: RADV draws
+    /// nothing with one that has the state of its outputs beside a linked
+    /// fragment shader.
+    unsafe fn link(
+        &self,
+        layout: vk::PipelineLayout,
+        parts: [vk::Pipeline; 2],
+    ) -> VkResult<vk::Pipeline> {
+        let mut links = vk::PipelineLibraryCreateInfoKHR::default().libraries(&parts);
+        let info = vk::GraphicsPipelineCreateInfo::default()
+            .layout(layout)
+            .push_next(&mut links);
+        // SAFETY: the function's contract: handles of this live device.
+        let made = unsafe {
+            self.device
+                .create_graphics_pipelines(vk::PipelineCache::null(), &[info], None)
+        };
+        Ok(made.map_err(|(_, e)| format!("vkCreateGraphicsPipelines of parts: {e}"))?[0])
+    }
+
     unsafe fn destroy_draw(&self, p: &DrawPipeline) {
         // SAFETY: the function's contract: handles of this device, or null,
         // that no pending command uses.
         unsafe {
             self.device.destroy_pipeline(p.pipeline, None);
+            self.device.destroy_pipeline(p.rest, None);
             self.device.destroy_pipeline_layout(p.layout, None);
             for set in p.sets {
                 self.device.destroy_descriptor_set_layout(set, None);
@@ -12693,6 +12976,7 @@ impl Gpu {
                     &[],
                     samples,
                     HostRaster::FILL,
+                    Share::Whole,
                 )?,
                 ZsPass::GatherDepth => {
                     self.graphics(self.zs_gather_depth, self.ms_layout, &[formats.0], 1)?
@@ -13365,6 +13649,9 @@ impl Drop for Gpu {
             let maker = self.maker();
             for p in self.draws.values() {
                 maker.destroy_draw(p);
+            }
+            for part in maker.parts.take() {
+                maker.destroy_part(&part);
             }
             for k in self.kernels.values().chain(self.resuming.values()) {
                 self.destroy_kernel(k);
