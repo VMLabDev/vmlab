@@ -6671,28 +6671,18 @@ impl Maker {
                 .stencil_attachment_format(stencil_format);
             let depth_stencil = vk::PipelineDepthStencilStateCreateInfo::default();
             use vk::GraphicsPipelineLibraryFlagsEXT as Of;
-            let (flags, of, linked) = match share {
-                Share::Whole => (vk::PipelineCreateFlags::empty(), Of::empty(), None),
-                Share::Fragment => (
-                    vk::PipelineCreateFlags::LIBRARY_KHR,
-                    Of::FRAGMENT_SHADER,
-                    None,
-                ),
-                Share::With(part) => (
-                    vk::PipelineCreateFlags::empty(),
+            // What of a pipeline this is, unless it is a whole one.
+            let of = match share {
+                Share::Whole => Of::empty(),
+                Share::Fragment => Of::FRAGMENT_SHADER,
+                Share::With(_) => {
                     Of::VERTEX_INPUT_INTERFACE
                         | Of::PRE_RASTERIZATION_SHADERS
-                        | Of::FRAGMENT_OUTPUT_INTERFACE,
-                    Some([part]),
-                ),
+                        | Of::FRAGMENT_OUTPUT_INTERFACE
+                }
             };
             let mut of = vk::GraphicsPipelineLibraryCreateInfoEXT::default().flags(of);
-            let mut links = vk::PipelineLibraryCreateInfoKHR::default();
-            if let Some(linked) = &linked {
-                links = links.libraries(linked);
-            }
             let mut info = vk::GraphicsPipelineCreateInfo::default()
-                .flags(flags)
                 .stages(stages)
                 .vertex_input_state(&vertex)
                 .input_assembly_state(&assembly)
@@ -6705,15 +6695,32 @@ impl Maker {
                 .layout(layout)
                 .push_next(&mut rendering);
             if !matches!(share, Share::Whole) {
-                info = info.push_next(&mut of);
+                info = info
+                    .flags(vk::PipelineCreateFlags::LIBRARY_KHR)
+                    .push_next(&mut of);
             }
-            if linked.is_some() {
-                info = info.push_next(&mut links);
-            }
-            Ok(self
-                .device
-                .create_graphics_pipelines(vk::PipelineCache::null(), &[info], None)
-                .map_err(|(_, e)| format!("vkCreateGraphicsPipelines: {e}"))?[0])
+            let create = |info| {
+                self.device
+                    .create_graphics_pipelines(vk::PipelineCache::null(), &[info], None)
+                    .map(|made| made[0])
+                    .map_err(|(_, e)| format!("vkCreateGraphicsPipelines: {e}"))
+            };
+            let made = create(info)?;
+            let Share::With(part) = share else {
+                return Ok(made);
+            };
+            // The rest is a part too, and the link has no state of its own:
+            // RADV draws nothing with a pipeline that has the state of its
+            // outputs beside a linked fragment shader.
+            let parts = [made, part];
+            let mut links = vk::PipelineLibraryCreateInfoKHR::default().libraries(&parts);
+            let linked = create(
+                vk::GraphicsPipelineCreateInfo::default()
+                    .layout(layout)
+                    .push_next(&mut links),
+            );
+            self.device.destroy_pipeline(made, None);
+            linked
         }
     }
 }
