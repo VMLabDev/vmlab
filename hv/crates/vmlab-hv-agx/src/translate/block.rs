@@ -279,8 +279,20 @@ impl Tx<'_> {
         }
         let u = u32_type();
         let b = Type::Bool;
-        let x = self.read(&coord, 0, false).ok_or("coordinate")?;
-        let mut y = self.read(&coord, 1, false).ok_or("coordinate")?;
+        // G2561 (card #3640), mark TR: in a group that is a tile, an access with
+        // bit 34 clear is at the thread's own pixel and does not read its
+        // register, as in a fragment function (G620). The kernel of 13.5 for the
+        // levels of a texture stores its first level so, from every thread, and
+        // its register holds one place for all of them.
+        let named = ins.immediate("offset").unwrap_or(0) as u32 & super::TILE_PLACE != 0;
+        let [x, mut y] = if self.bindings.tile_threads && !named {
+            [self.kernel_sr(48)?, self.kernel_sr(49)?]
+        } else {
+            [
+                self.read(&coord, 0, false).ok_or("coordinate")?,
+                self.read(&coord, 1, false).ok_or("coordinate")?,
+            ]
+        };
         // G2473 (card #3597), mark TR: a kernel of 27.3.1 with 16 by 16 threads
         // stores the lower half of its block of 16 by 32 so.
         if ins.modifier("y16") == Some(1) {

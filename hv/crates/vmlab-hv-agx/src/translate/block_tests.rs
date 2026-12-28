@@ -841,6 +841,40 @@ fn a_part_of_a_block_is_written_from_the_place_that_the_write_names() {
     }
 }
 
+/// G2561 (card #3640), mark TR: in a group that is a tile, a store with bit 34
+/// clear is at the thread's own pixel, whatever its register holds, and one with
+/// the bit is at the place in the register. The blit with `r0`, which is not the
+/// thread's place, as the coordinate of its store.
+#[test]
+fn a_store_without_bit_34_in_a_tile_is_at_the_threads_own_pixel() {
+    let writes = |st_tile: &str, tile: bool| {
+        let code = BLIT.replace("09111204f8048000", st_tile);
+        let program = from_parts(&hex(&code), None).unwrap();
+        let mut bindings = bindings(true);
+        bindings.tile_threads = tile;
+        let t = translate(&program, Stage::Kernel, &bindings).unwrap();
+        let mut uniforms = vec![0u32; 10];
+        uniforms[8] = 1.0f32.to_bits();
+        uniforms[9] = 1.0f32.to_bits();
+        let mut push = vec![0u32; (KERNEL_PUSH_BYTES / 4) as usize];
+        push[4..10].copy_from_slice(&[32, 0, 32, 0, 1, 0]);
+        let grid = Grid {
+            groups: [1, 1, 1],
+            local: [32, 32, 1],
+            limit: None,
+        };
+        let mut device = Device::default();
+        exec::dispatch(&t.spirv, &grid, &uniforms, &push, &mut device).unwrap();
+        device.writes
+    };
+    let blit = writes("09111204f8048000", false);
+    assert_eq!(writes("09110004f8048000", true), blit);
+    // With the bit, and in a kernel of its own size, the register counts.
+    assert_eq!(writes("09111204fc048000", true), blit);
+    assert_ne!(writes("09110004fc048000", true), blit);
+    assert_ne!(writes("09110004f8048000", false), blit);
+}
+
 /// G2561 (card #3640), mark TR: the kernel of 13.5 for the levels of a texture
 /// stores two blocks and computes the tile offset of the one that it writes. A
 /// value where it stores none writes nothing, and the renderer refuses the job.
