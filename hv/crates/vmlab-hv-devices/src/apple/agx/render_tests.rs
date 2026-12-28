@@ -8406,6 +8406,26 @@ fn a_pick_of_64_textures_runs_the_probe_and_the_table_on_the_device() {
     }
 }
 
+/// G2676 (card #3645): a card with a memory of its own has the set of a probe
+/// there and copies it for the CPU, any other device has it in the host's. The
+/// keys are the same, so the picture is.
+#[test]
+fn the_set_of_a_probe_is_in_the_memory_of_a_card_that_has_its_own() {
+    for own in [true, false] {
+        let scene = pick_scene("pick", 0);
+        let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+        if open(&mut renderer).is_none() {
+            return;
+        }
+        renderer.own_memory(own);
+        let notes = run_job(&scene, &mut renderer);
+        assert!(notes.is_empty(), "{own}: {notes:?}");
+        assert_eq!(renderer.copied_sets() > 0, own);
+        let (count, wrong) = pick_wrong(&scene, |x, y| pick_texel(pick_element(x, y, 0)));
+        assert_eq!(count, 0, "{own}: {count} pixels wrong: {wrong:#?}");
+    }
+}
+
 /// `pick`'s main part with `links` more samples behind its first: each of the
 /// element that six bits of the red of the texel before name.
 /// `shr r10, r12, 17`, `and r10, r10, 63`, `shl r11, r10, 6`,

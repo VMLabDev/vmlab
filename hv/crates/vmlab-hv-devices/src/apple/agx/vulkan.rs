@@ -1105,6 +1105,19 @@ impl VulkanRenderer {
         ))
     }
 
+    /// Take the open device as a card with a memory of its own, or as one
+    /// without, for a test of G2676.
+    #[cfg(test)]
+    pub(super) fn own_memory(&mut self, own: bool) {
+        self.gpu.as_mut().unwrap().features.own_memory = own;
+    }
+
+    /// The sets of probes that the device copied for the CPU so far.
+    #[cfg(test)]
+    pub(super) fn copied_sets(&self) -> usize {
+        self.gpu.as_ref().unwrap().copied_sets
+    }
+
     /// GZ34a: the open device's widest line as `most`, as a host whose
     /// `lineWidthRange` ends there, for a test that draws a line wider
     /// than that in parts on a host that draws it whole: the device's own
@@ -3318,6 +3331,11 @@ struct DrawBuffers {
     /// GZ24: each draw's probe buffer, mapped, and its bytes: the set and
     /// the lost count of a probe, the miss count of a real draw.
     probes: Vec<Option<(*mut u8, usize)>>,
+    /// The sets of a probe that are in the card's own memory, each with the
+    /// buffer that the CPU reads, which takes it at the end of the pass
+    /// (G2676, card #3645): each sample of each pixel has eight atomic
+    /// operations on its set, which went over the bus one by one.
+    sets: Vec<(vk::Buffer, vk::Buffer)>,
     /// GZ24: the pass is a probe's: colour, depth and stencil writes off.
     probe: bool,
 }
@@ -4044,6 +4062,9 @@ pub struct Gpu {
     /// a test of a kernel with no loop.
     #[cfg(test)]
     save_always: bool,
+    /// G2676: the sets of probes that were copied for the CPU.
+    #[cfg(test)]
+    copied_sets: usize,
     /// GZ32i: the time of the last render's submission, for a test that
     /// prints it.
     #[cfg(test)]
@@ -5056,6 +5077,8 @@ impl Gpu {
                 resumes: 0,
                 #[cfg(test)]
                 save_always: false,
+                #[cfg(test)]
+                copied_sets: 0,
                 #[cfg(test)]
                 last_render: None,
                 #[cfg(test)]
@@ -7668,6 +7691,10 @@ impl Gpu {
                     }
                 }
                 self.read_back_ns = read_back.elapsed().as_nanos() as u64;
+                #[cfg(test)]
+                {
+                    self.copied_sets += buffers.sets.len();
+                }
                 if pass.runs_again() {
                     return Ok(());
                 }
@@ -10016,6 +10043,17 @@ impl Gpu {
                 if bg_stores || draw_stores {
                     shader_writes(vk::AccessFlags::HOST_READ, vk::PipelineStageFlags::HOST);
                 }
+                // G2676: the sets of a probe, for the CPU.
+                if let Some((_, buffers)) = draws.filter(|(_, b)| !b.sets.is_empty()) {
+                    shader_writes(
+                        vk::AccessFlags::TRANSFER_READ,
+                        vk::PipelineStageFlags::TRANSFER,
+                    );
+                    for (set, read) in &buffers.sets {
+                        let whole = [vk::BufferCopy::default().size(PROBE_BYTES)];
+                        d.cmd_copy_buffer(cb, *set, *read, &whole);
+                    }
+                }
                 // GZ33c: the depth and stencil attachment back in the layout
                 // its store and read-back take it from.
                 if zs_now != vk::ImageLayout::DEPTH_STENCIL_ATTACHMENT_OPTIMAL
@@ -11121,12 +11159,25 @@ impl Gpu {
                 if plan.computed(d) {
                     // G2395: the real draw's has the set too, for its misses.
                     let bytes = PROBE_BYTES;
-                    let buffer = self.host_buffer(bytes)?;
+                    let own = probe && self.features.own_memory;
+                    let buffer = match own {
+                        true => self.shader_buffer(bytes)?,
+                        false => self.host_buffer(bytes)?,
+                    };
                     std::ptr::write_bytes(buffer.map, 0, bytes as usize);
                     push[PUSH_PROBE as usize..PUSH_PROBE as usize + 8]
                         .copy_from_slice(&buffer.address.to_le_bytes());
                     mapped = Some((buffer.map, bytes as usize));
-                    extra.push(buffer);
+                    if own {
+                        let set = buffer.buffer;
+                        extra.push(buffer);
+                        let read = self.read_back_buffer(bytes)?;
+                        mapped = Some((read.map, bytes as usize));
+                        out.sets.push((set, read.buffer));
+                        extra.push(read);
+                    } else {
+                        extra.push(buffer);
+                    }
                     if !probe {
                         if d.keys.is_empty() {
                             return Err(
