@@ -210,7 +210,7 @@ impl SmbServer {
         }
         // smbd's own listener keeps every later reservation out now, and the
         // kernel must hand no connection to this one.
-        drop(reserved);
+        release_port(reserved);
 
         Ok(SmbServer {
             child: Some(child),
@@ -264,6 +264,18 @@ fn reserve_port(port: u16) -> std::io::Result<socket2::Socket> {
     let socket = socket2::Socket::from(listener);
     socket.set_reuse_port(true)?;
     Ok(socket)
+}
+
+/// End the reservation of [`reserve_port`], in every process that has it.
+///
+/// Closing the descriptor is not enough. A child that another thread forked
+/// holds a copy until its `exec`, and as long as one copy is open the kernel
+/// gives it a share of the connections. Nobody accepts those, and the last
+/// close resets them. The shutdown stops the listener behind all the copies.
+fn release_port(reserved: socket2::Socket) {
+    if let Err(error) = reserved.shutdown(std::net::Shutdown::Read) {
+        tracing::warn!(%error, "smb: could not stop the listener that reserved the port of smbd");
+    }
 }
 
 /// Give smbd time to report a bind failure even if another server already
@@ -730,6 +742,37 @@ mod tests {
                 "{second:?}"
             );
         }
+    }
+
+    /// A thread that starts another process at this moment leaves a copy of
+    /// the reservation in the forked child until its `exec`. Such a copy took
+    /// connections for smbd and reset them (`NT_STATUS_CONNECTION_RESET`).
+    #[test]
+    fn a_released_reservation_takes_no_connection_while_a_fork_has_a_copy() {
+        let (reserved, port) = loop {
+            let port = free_high_port();
+            if let Ok(reserved) = reserve_port(port) {
+                break (reserved, port);
+            }
+        };
+        let smbd =
+            socket2::Socket::new(socket2::Domain::IPV4, socket2::Type::STREAM, None).unwrap();
+        smbd.set_reuse_address(true).unwrap();
+        smbd.set_reuse_port(true).unwrap();
+        smbd.bind(&std::net::SocketAddr::from(([127, 0, 0, 1], port)).into())
+            .unwrap();
+        smbd.listen(128).unwrap();
+        smbd.set_nonblocking(true).unwrap();
+        let _in_the_fork = reserved.try_clone().unwrap();
+        release_port(reserved);
+
+        // The kernel picks a listener by a hash of the client's port, so with
+        // two of them 64 connections do not all reach the same one.
+        let clients: Vec<_> = (0..64)
+            .map(|_| TcpStream::connect(("127.0.0.1", port)).unwrap())
+            .collect();
+        let served = std::iter::from_fn(|| smbd.accept().ok()).count();
+        assert_eq!(served, clients.len(), "connections that reached smbd");
     }
 
     #[test]
