@@ -66,6 +66,7 @@ mod lines;
 mod live;
 mod memory;
 mod order;
+mod own_pixel;
 mod places;
 mod planes;
 mod rects;
@@ -102,7 +103,6 @@ pub use flow::MEMORY_STEPS;
 pub use frag::{
     CfBinding, Input, PointCoord, SLOT_POINT_COORD, SLOT_POS, SLOT_PRIMITIVE_ID, TILE_PLACE,
 };
-pub use kernel::STATUS_LEVEL;
 pub use kernel::{
     DRAW_STATUS_BYTES, DRAW_STATUS_CALL, DRAW_STATUS_CARRY, DRAW_STATUS_COUNT, DRAW_STATUS_LIMIT,
     DRAW_STATUS_MOST, DRAW_STATUS_POINT, DRAW_STATUS_POINT_LIMIT, DRAW_STATUS_TEXTURE,
@@ -110,8 +110,10 @@ pub use kernel::{
     PUSH_GROUP_BASE, PUSH_RESUME, PUSH_SAVE, PUSH_STATUS, RECORD_HEADER_WORDS, RENDER_CHUNK_SHIFT,
     RENDER_REPORT_CHUNKS, SAVED, STATUS_SAVED, STEPS_PUSH_BYTES, UNCALLED,
 };
+pub use kernel::{LEVEL_STATUS_BLOCK, STATUS_LEVEL, STATUS_TEXTURE};
 pub use lines::{LineParts, LineStage, MAX_LINE_VIEWS, wide_lines};
 pub use memory::DEVICE_SEQUENCE;
+pub use own_pixel::own_pixel;
 pub use places::{Halves, Places};
 pub use planes::{PLANES_PUSH_BYTES, PUSH_VIEWPORT, PlaneStage, Planes, flat_triangles};
 pub use rects::{RectStage, rectangles};
@@ -254,8 +256,8 @@ pub struct Cubic {
     /// Those of all the bound slots, in a program that takes the number of a
     /// sampler from a register (G2470, card #3597).
     pub bound: Vec<u32>,
-    /// The texture slots of 2D textures of floats or normalised values of up
-    /// to 16 bits, with the range of their values.
+    /// The texture slots of 2D textures of floats or normalised values, with
+    /// the range of their values.
     pub textures: Vec<(u32, cubic::Range)>,
 }
 
@@ -297,6 +299,17 @@ pub struct Bindings {
     /// of `agx_nir_lower_tilebuffer.c` loads a format whose tilebuffer
     /// form is `r16_float` as `r16_uint` and takes each half as a float.
     pub half_targets: Vec<u32>,
+    /// The render targets of the packed float format of 11, 11 and 10 bits
+    /// (G2562, card #3640). The tile holds a store in the format, rounded to
+    /// the nearest value and at most the largest one, as measured on an M1. A
+    /// host attachment cuts the bits that do not fit, so the module rounds.
+    pub packed_float_targets: Vec<u32>,
+    /// The render targets of the packed unorm formats of 16 bits (G2554, card
+    /// #3640). A store of a colour outside 0 to 1 leaves 0 or 1 for the next
+    /// blend, as the pictures `target_b5g6r5` and `target_bgr5a1` of #3630 of
+    /// an M1 show. The host attachment is of half floats, which keep such a
+    /// colour, so the module holds it.
+    pub packed_unorm_targets: Vec<u32>,
     /// The render targets whose format holds signed integers (GZ28e): a
     /// `st_tile` of an integer format (`i8`, `i16`, `i32`) into one writes
     /// the integers that the target holds, so the output is of the signed
@@ -443,6 +456,14 @@ pub struct Bindings {
     /// GZ18c: the imageblock of a kernel whose `USC Shared` word has an
     /// imageblock layout (`block.rs`); `None` for any other program.
     pub imageblock: Option<Imageblock>,
+    /// G2561 (card #3640): the group of a kernel is a tile of a pass, as in the
+    /// mip command of 13.5. Its threads are then in the order of the pixels: a
+    /// quad is 2 by 2 of them and a SIMD group 8 by 4. The tile is cut into
+    /// strips of 16 threads, and each strip has its SIMD groups from the top, two
+    /// in a row. Measured on an M1 with tile functions of our own, for tiles of
+    /// 32 by 32, 32 by 16 and 16 by 16. In any other kernel the threads count up
+    /// along the rows of the group, as measured with a kernel of our own.
+    pub tile_threads: bool,
     /// GZ30b, GZ30e: what a binding of [`SLOT_POINT_COORD`] reads: the
     /// host's `PointCoord` from the upper left or the lower left in a draw
     /// of points, and fixed values in any other draw ([`PointCoord`]).
@@ -479,7 +500,8 @@ pub struct Bindings {
     /// shader. A branch that takes a derivative is then jumped over where no
     /// thread of the quad takes it (G1611, card #3598).
     pub quads: bool,
-    /// G2031 (card #3522): the textures that the state slots of a draw hold,
+    /// G2031 (card #3522): the textures that the state slots of a draw or a
+    /// kernel hold,
     /// for a program with a sample whose texture number is in a register
     /// ([`in_register`]). Empty refuses such a sample by name.
     pub bound_textures: Vec<BoundTexture>,
@@ -685,6 +707,10 @@ pub struct Interface {
     /// `shaderImageGatherExtended`. A fetch adds such an offset to its
     /// coordinate instead, and needs neither.
     pub sample_offsets: bool,
+    /// G2559 (card #3640): the threads of a subgroup can each name another
+    /// element of the array of samplers: the host needs
+    /// `shaderSampledImageArrayNonUniformIndexing`.
+    pub sampler_per_thread: bool,
     /// G377: a fragment module swaps values in its quad: the host needs the
     /// quad operations of a subgroup in the fragment stage.
     pub quad_swaps: bool,
@@ -1001,6 +1027,10 @@ fn translate_as(
         && bindings.computed != Computed::Probe
         && by_register::in_register(program);
     t.iface.checks_textures = t.texture_check;
+    // G2559: a kernel's status word is in its push constants anyway.
+    t.texture_check |= stage == Stage::Kernel
+        && bindings.computed != Computed::Probe
+        && by_register::in_register(program);
     // G2210: the functions of a draw are found by its probe, and the real form
     // checks that a thread calls no other.
     let calls = stage == Stage::Fragment && calls::by_register(&program.main);
@@ -1250,8 +1280,8 @@ struct Tx<'a> {
     /// N3 of GZ33o: a vertex shader of a draw that writes `PointSize`
     /// checks it ([`Interface::checks_point_size`]).
     point_check: bool,
-    /// G2031: a shader of a draw checks the number of a texture in a register
-    /// ([`Interface::checks_textures`]).
+    /// G2031: a shader of a draw, or a kernel (G2559), checks the number of a
+    /// texture in a register ([`Interface::checks_textures`]).
     texture_check: bool,
     /// G2210: a fragment shader of a draw checks the functions that it calls
     /// through a register ([`Interface::checks_calls`]).
@@ -2325,6 +2355,13 @@ impl<'a> Tx<'a> {
         self.writes_components(rt, mask);
         let old = self.m.emit(op::LOAD, &out_ty, &[var]);
         let mut new = self.tile_texel(&value, mask, class, old)?;
+        let cut = enum_name(crate::isa::FORMAT, format) == Some("rg11b10f_rtz");
+        if !cut && class == Class::Float && self.bindings.packed_float_targets.contains(&rt) {
+            new = self.packed_tile(new);
+        }
+        if class == Class::Float && self.bindings.packed_unorm_targets.contains(&rt) {
+            new = self.unorm_tile(new);
+        }
         // A mask of some samples, or one in a register (the samples of an
         // iteration of the loop of a program shaded per sample, GZ9d),
         // writes only for the invocation's sample.
@@ -2343,6 +2380,41 @@ impl<'a> Tx<'a> {
         }
         self.m.emit_void(op::STORE, &[var, new]);
         Ok(())
+    }
+
+    /// The texel `texel` as a tile of 11, 11 and 10 bits holds its colour
+    /// ([`Bindings::packed_float_targets`]).
+    fn packed_tile(&mut self, texel: Id) -> Id {
+        let format = TexelFormat::isa_packed("rg11b10f").expect("a format of the ISA");
+        let bits: [Id; 4] = std::array::from_fn(|c| {
+            let f = self
+                .m
+                .emit(op::COMPOSITE_EXTRACT, &Type::Float, &[texel, c as u32]);
+            self.m.emit(op::BITCAST, &u32_type(), &[f])
+        });
+        let words = self.encode_texel(&format, bits);
+        let held = self.decode_texel(&format, &words);
+        (0..3).fold(texel, |t, c| {
+            let f = self.m.emit(op::BITCAST, &Type::Float, &[held[c]]);
+            self.m
+                .emit(op::COMPOSITE_INSERT, &vec4(Class::Float), &[f, t, c as u32])
+        })
+    }
+
+    /// The texel `texel` as a tile of a packed unorm format holds its colour
+    /// ([`Bindings::packed_unorm_targets`]).
+    fn unorm_tile(&mut self, texel: Id) -> Id {
+        let glsl = self.m.glsl();
+        let [zero, one] = [0.0, 1.0].map(|v| self.m.constant_f32(v));
+        (0..4).fold(texel, |t, c| {
+            let v = self
+                .m
+                .emit(op::COMPOSITE_EXTRACT, &Type::Float, &[texel, c]);
+            let clamp = [glsl, num::GLSL_NCLAMP, v, zero, one];
+            let v = self.m.emit(op::EXT_INST, &Type::Float, &clamp);
+            self.m
+                .emit(op::COMPOSITE_INSERT, &vec4(Class::Float), &[v, t, c])
+        })
     }
 
     /// Add the components of `mask` to those the module writes into render

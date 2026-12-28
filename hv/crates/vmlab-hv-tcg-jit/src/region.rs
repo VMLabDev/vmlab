@@ -13,6 +13,14 @@
 //! code all over hundreds of MiB of the region, and the host CPU keeps the
 //! addresses of a few MiB of small pages.
 //!
+//! Who writes first into a huge page makes it, and the kernel can compact the
+//! memory of the host for it: it moves pages of other processes and waits for
+//! a GPU that has them mapped. A vCPU stood up to 2.25 s in that, and a guest
+//! whose vCPU holds a lock gives up after 0.125 s (macos-m1 card #3655). So
+//! the writable view of a region that CPUs share asks for no huge pages. A
+//! thread of its own makes those of the next parts through a third view
+//! (`Warmer`), and a CPU that comes before it gets small pages at once.
+//!
 //! The CPUs of a machine can share one region (macos-m1 card #3145): each has
 //! a `Region` of its own that is a view of the same mappings, and writes into
 //! parts that it took from the `Pool` and that no other view writes. Each part
@@ -27,8 +35,9 @@
 
 use std::collections::VecDeque;
 use std::io;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::thread::JoinHandle;
 
 /// `MFD_EXEC` of Linux 6.3: the file may be mapped executable also where
 /// `vm.memfd_noexec` would refuse it. An older kernel rejects the flag, and
@@ -61,8 +70,14 @@ const FEWEST_PARTS: usize = 4;
 const HUGE_PAGE: usize = 2 << 20;
 
 /// Map the first `len` bytes of `fd` at an address that the kernel picks. A
-/// view of a huge page or more is aligned to one and asks for huge pages.
-fn map_view(fd: libc::c_int, len: usize, protection: libc::c_int) -> io::Result<*mut u8> {
+/// view of a huge page or more is aligned to one, and asks for huge pages
+/// when `huge`.
+fn map_view(
+    fd: libc::c_int,
+    len: usize,
+    protection: libc::c_int,
+    huge: bool,
+) -> io::Result<*mut u8> {
     let map = |address: *mut libc::c_void, len, protection, flags, fd| {
         // SAFETY: a new mapping, at an address that the kernel picks or, with
         // `MAP_FIXED`, inside the reservation made below. It aliases no Rust
@@ -102,7 +117,9 @@ fn map_view(fd: libc::c_int, len: usize, protection: libc::c_int) -> io::Result<
                 libc::munmap(start, lead);
             }
             libc::munmap(view.wrapping_byte_add(len), span - lead - len);
-            libc::madvise(view, len, libc::MADV_HUGEPAGE);
+            if huge {
+                libc::madvise(view, len, libc::MADV_HUGEPAGE);
+            }
         }
     }
     mapped.map(<*mut _>::cast)
@@ -185,6 +202,114 @@ pub struct Pool {
     /// The parts that held code before: a CPU may have read the old bytes
     /// ahead (`Region::reused`).
     used: Box<[AtomicBool]>,
+    /// `None`: the host did not give the view or the thread, or the region is
+    /// smaller than a huge page.
+    warmer: Option<Warmer>,
+}
+
+/// The thread that makes the huge pages of the parts of a pool that no CPU
+/// wrote into yet. It touches one byte of each through a view of its own, so
+/// its page faults hold no lock of the views that the CPUs use.
+struct Warmer {
+    /// The parts up to this one are to be made, and the end of the thread.
+    wanted: Arc<(Mutex<(usize, bool)>, Condvar)>,
+    /// The parts that are made, counted from the first.
+    made: Arc<AtomicUsize>,
+    ahead: usize,
+    thread: Option<JoinHandle<()>>,
+}
+
+/// The view of a `Warmer`.
+struct WarmView {
+    at: *mut u8,
+    /// Keeps the file and its length.
+    mapping: Arc<Mapping>,
+}
+
+// SAFETY: plain memory, which the thread that has the view touches only by
+// atomic operations that change nothing.
+unsafe impl Send for WarmView {}
+
+impl WarmView {
+    /// Make the pages of the bytes `start` to `end`.
+    fn touch(&self, start: usize, end: usize) {
+        for at in (start..end.min(self.mapping.len)).step_by(4096) {
+            // SAFETY: the byte is inside the view. A CPU can write the same
+            // byte through its own view: an atomic or with 0 changes nothing.
+            unsafe { AtomicU8::from_ptr(self.at.add(at)) }.fetch_or(0, Ordering::Relaxed);
+        }
+    }
+}
+
+impl Drop for WarmView {
+    fn drop(&mut self) {
+        // SAFETY: the view that `Warmer::start` mapped, used by nothing else.
+        unsafe { libc::munmap(self.at.cast(), self.mapping.len) };
+    }
+}
+
+impl Warmer {
+    fn start(mapping: &Arc<Mapping>, part_shift: u32, ahead: usize) -> Option<Self> {
+        if 1 << part_shift < HUGE_PAGE {
+            return None;
+        }
+        let protection = libc::PROT_READ | libc::PROT_WRITE;
+        let view = WarmView {
+            at: map_view(mapping.fd, mapping.len, protection, true).ok()?,
+            mapping: mapping.clone(),
+        };
+        let parts = mapping.len.div_ceil(1 << part_shift);
+        view.touch(0, ahead << part_shift);
+        let made = Arc::new(AtomicUsize::new(ahead.min(parts)));
+        let wanted = Arc::new((Mutex::new((0, false)), Condvar::new()));
+        let (asked, count) = (wanted.clone(), made.clone());
+        let thread = std::thread::Builder::new()
+            .name("code-pages".into())
+            .spawn(move || {
+                let (lock, changed) = &*asked;
+                loop {
+                    let part = count.load(Ordering::Relaxed);
+                    {
+                        let mut wanted = lock.lock().unwrap_or_else(|e| e.into_inner());
+                        while !wanted.1 && wanted.0.min(parts) <= part {
+                            wanted = changed.wait(wanted).unwrap_or_else(|e| e.into_inner());
+                        }
+                        if wanted.1 {
+                            return;
+                        }
+                    }
+                    view.touch(part << part_shift, (part + 1) << part_shift);
+                    count.store(part + 1, Ordering::Release);
+                }
+            })
+            .ok()?;
+        Some(Self {
+            wanted,
+            made,
+            ahead,
+            thread: Some(thread),
+        })
+    }
+
+    /// A CPU took the part `part`: those after it are wanted soon.
+    fn took(&self, part: usize) {
+        let (lock, changed) = &*self.wanted;
+        // The thread holds the lock only to look at the count.
+        let mut wanted = lock.lock().unwrap_or_else(|e| e.into_inner());
+        wanted.0 = wanted.0.max(part + 1 + self.ahead);
+        changed.notify_one();
+    }
+}
+
+impl Drop for Warmer {
+    fn drop(&mut self) {
+        let (lock, changed) = &*self.wanted;
+        lock.lock().unwrap_or_else(|e| e.into_inner()).1 = true;
+        changed.notify_one();
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
 }
 
 impl Pool {
@@ -208,7 +333,18 @@ impl Pool {
     }
 
     fn take(&self) -> Option<usize> {
-        self.free().pop_front()
+        let part = self.free().pop_front()?;
+        if let Some(warmer) = &self.warmer {
+            warmer.took(part);
+        }
+        Some(part)
+    }
+
+    /// The parts whose pages are made ahead of the CPUs, counted from the
+    /// first. `None`: nothing makes them.
+    pub fn warm_parts(&self) -> Option<usize> {
+        let warmer = self.warmer.as_ref()?;
+        Some(warmer.made.load(Ordering::Acquire))
     }
 
     /// Where the code of the part `part` starts and ends.
@@ -347,6 +483,16 @@ impl Region {
 
     /// `new` with at least `fewest` parts.
     pub fn with_parts(len: usize, fewest: usize) -> io::Result<Self> {
+        Self::map(len, fewest, true)
+    }
+
+    /// `with_parts` for a region that CPUs share (`share`): no write into it
+    /// makes a huge page.
+    pub fn to_share(len: usize, fewest: usize) -> io::Result<Self> {
+        Self::map(len, fewest, false)
+    }
+
+    fn map(len: usize, fewest: usize, huge_writes: bool) -> io::Result<Self> {
         let page = 4096;
         let len = len.div_ceil(page).max(1) * page;
         let name = c"vmlab-hv-jit";
@@ -370,11 +516,11 @@ impl Region {
         if unsafe { libc::ftruncate(fd, len as libc::off_t) } != 0 {
             return close(io::Error::last_os_error());
         }
-        let write = match map_view(fd, len, libc::PROT_READ | libc::PROT_WRITE) {
+        let write = match map_view(fd, len, libc::PROT_READ | libc::PROT_WRITE, huge_writes) {
             Ok(address) => address,
             Err(error) => return close(error),
         };
-        let exec = match map_view(fd, len, libc::PROT_READ | libc::PROT_EXEC) {
+        let exec = match map_view(fd, len, libc::PROT_READ | libc::PROT_EXEC, true) {
             Ok(address) => address,
             Err(error) => {
                 // SAFETY: the mapping made just above, used by nothing.
@@ -487,8 +633,11 @@ impl Region {
     }
 
     /// Make this region, whose floor is sealed and which holds no code after
-    /// it, the pool of more than one CPU.
-    pub fn share(self) -> Arc<Pool> {
+    /// it, the pool of more than one CPU. The huge pages of its first
+    /// `ahead` parts are made now, and a thread keeps as many ahead of the
+    /// CPUs.
+    pub fn share(self, ahead: usize) -> Arc<Pool> {
+        let warmer = Warmer::start(&self.mapping, self.part_shift, ahead);
         Arc::new(Pool {
             mapping: self.mapping.clone(),
             floor: self.floor,
@@ -498,6 +647,7 @@ impl Region {
             used: (0..self.parts.len())
                 .map(|_| AtomicBool::new(false))
                 .collect(),
+            warmer,
         })
     }
 
@@ -691,7 +841,7 @@ mod tests {
         let floor = region.next(64).expect("room");
         region.put(floor, &[0xc3; 64]);
         region.seal_floor();
-        let pool = region.share();
+        let pool = region.share(0);
         let mut views: Vec<_> = (0..4).map(|_| pool.view()).collect();
         let fill = |views: &mut Vec<Region>| {
             let mut blocks = Vec::new();
@@ -759,7 +909,7 @@ mod tests {
         let floor = region.next(64).expect("room");
         region.put(floor, &[0xc3; 64]);
         region.seal_floor();
-        let pool = region.share();
+        let pool = region.share(0);
         let (mut first, mut second) = (pool.view(), pool.view());
         assert_eq!((first.open_part(), first.take_closed()), (None, vec![]));
         let mut blocks = Vec::new();
@@ -812,6 +962,46 @@ mod tests {
         region.reset();
         assert_ne!(region.generation(), generation);
         assert_eq!(region.next(16), Some(next));
+    }
+
+    /// The flags of the mapping of `len` bytes at `view`.
+    fn flags(view: *mut u8, len: usize) -> String {
+        let maps = std::fs::read_to_string("/proc/self/smaps").expect("the maps of the process");
+        let head = format!("{:x}-{:x} ", view as usize, view as usize + len);
+        let (_, entry) = maps.split_once(&head).expect("the view has its own entry");
+        let flags = entry.lines().find(|line| line.starts_with("VmFlags:"));
+        flags.expect("the flags of the view").to_owned()
+    }
+
+    /// macos-m1 card #3655: a CPU that wrote first into a huge page made it,
+    /// and stood for as long as the host needed to find one.
+    #[test]
+    fn a_thread_makes_the_huge_pages_of_a_pool_ahead_of_the_cpus() {
+        let region = Region::to_share(8 * PART_BYTES, 8).expect("a memfd region");
+        let pool = region.share(2);
+        let hugepage = |view| flags(view, pool.mapping.len).contains(" hg");
+        assert!(!hugepage(pool.mapping.write), "a CPU makes huge pages");
+        assert!(hugepage(pool.mapping.exec), "the code runs in small pages");
+        let given = || {
+            // SAFETY: a zeroed `stat` is a valid value, and the descriptor is
+            // that of the pool.
+            let mut stat: libc::stat = unsafe { std::mem::zeroed() };
+            // SAFETY: as above.
+            assert_eq!(unsafe { libc::fstat(pool.mapping.fd, &mut stat) }, 0);
+            stat.st_blocks as usize * 512 / PART_BYTES
+        };
+        assert_eq!((pool.warm_parts(), given()), (Some(2), 2));
+        // The CPUs write nothing here: the thread makes the pages.
+        let mut view = pool.view();
+        for taken in 1..=8 {
+            assert!(view.take());
+            let made = (taken + 2).min(8);
+            let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
+            while pool.warm_parts() < Some(made) && std::time::Instant::now() < end {
+                std::thread::yield_now();
+            }
+            assert_eq!((pool.warm_parts(), given()), (Some(made), made));
+        }
     }
 
     #[test]

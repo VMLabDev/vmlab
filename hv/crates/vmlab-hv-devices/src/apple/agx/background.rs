@@ -252,6 +252,24 @@ pub struct Unstored {
     pub rt: u32,
 }
 
+/// The render targets of the packed float format (G2562,
+/// [`translate::Bindings::packed_float_targets`]).
+pub fn packed_floats(targets: &[Target]) -> Vec<u32> {
+    use target::values::{FLOAT, R11G11B10};
+    targets
+        .iter()
+        .filter(|t| (t.format.channels, t.format.kind) == (R11G11B10, FLOAT))
+        .map(|t| t.index)
+        .collect()
+}
+
+/// The render targets of the packed unorm formats of 16 bits (G2554,
+/// [`translate::Bindings::packed_unorm_targets`]).
+pub fn packed_unorms(targets: &[Target]) -> Vec<u32> {
+    let small = targets.iter().filter(|t| t.format.is_small());
+    small.map(|t| t.index).collect()
+}
+
 /// The render target number of each tile offset, as `Tilebuffer::offsets`
 /// has them.
 type TileMap = Vec<(u32, u32)>;
@@ -842,14 +860,15 @@ pub fn same_bytes(users: &mut UserVm, slot: u32, va: u64, bytes: &[u8]) -> bool 
 
 /// The USC word list at `va`, read from the job's context.
 pub fn usc(users: &mut UserVm, slot: u32, va: u64, what: &str) -> Result<UscList, String> {
-    read_parsed(
-        users,
-        slot,
-        va,
-        target::MAX_USC,
-        &format!("{what}'s USC words"),
-        target::usc_list,
-    )
+    let what = format!("{what}'s USC words");
+    let mut list = read_parsed(users, slot, va, target::MAX_USC, &what, target::usc_list)?;
+    let read = |at, bytes: &mut [u8]| {
+        let read = users.read(slot, at, bytes);
+        read.map_err(|f| format!("the loader reads {at:#x}: {f}"))
+    };
+    list.load(read)
+        .map_err(|why| format!("{what} at {va:#x}: {why}"))?;
+    Ok(list)
 }
 
 /// The uniform buffer the uniform words of a list fill, for a translation
@@ -1053,6 +1072,8 @@ pub fn background(
             .filter(|t| t.format.is_word_float())
             .map(|t| t.index)
             .collect(),
+        packed_float_targets: packed_floats(targets),
+        packed_unorm_targets: packed_unorms(targets),
         // GZ28e: the clear of a signed integer target writes signed.
         sint_targets: targets
             .iter()
@@ -1064,7 +1085,7 @@ pub fn background(
         // G45: the raw halves of a clear of a 16-bit float target.
         half_targets: targets
             .iter()
-            .filter(|t| t.format.is_half_float())
+            .filter(|t| t.format.has_half_tile())
             .map(|t| t.index)
             .chain(half_places.map(|p| p.rt))
             .collect(),
@@ -1096,6 +1117,7 @@ pub fn background(
         native_half_fma: false,
         call_words: false,
         copies_apart: false,
+        tile_threads: false,
         quads: false,
         bound_textures: Vec::new(),
         zs_tests: None,
@@ -1246,6 +1268,8 @@ pub fn end_of_tile(
         uvs_varyings: false,
         float_targets: Vec::new(),
         half_targets: Vec::new(),
+        packed_float_targets: Vec::new(),
+        packed_unorm_targets: Vec::new(),
         sint_targets: Vec::new(),
         target_components: Vec::new(),
         heap_samplers: 0,
@@ -1273,6 +1297,7 @@ pub fn end_of_tile(
         native_half_fma: false,
         call_words: false,
         copies_apart: false,
+        tile_threads: false,
         quads: false,
         bound_textures: Vec::new(),
         zs_tests: None,

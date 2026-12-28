@@ -20,7 +20,7 @@
 //! image takes no write outside it. A block held as texels, not as the
 //! bytes of the tile format, rounds where the image's format rounds, once.
 
-use super::{Class, Imageblock, Tx, format_class, vec4};
+use super::{Class, Imageblock, LEVEL_STATUS_BLOCK, Tx, format_class, vec4};
 use crate::isa::{Instr, Kind, Op, Operand, enum_name};
 use crate::spirv::{Id, Type, num, op, u32_type};
 
@@ -70,8 +70,7 @@ impl Tx<'_> {
     fn written_size(&mut self, ins: &Instr) -> Result<[Id; 2], String> {
         let [x, y, _] = self.bindings.local_size;
         let group = [x, y].map(|n| self.m.constant_u32(n));
-        let bits = ins.bytes.get(8).map_or(0, |b| (b >> 4) & 1);
-        if bits == 0 {
+        if !Self::names_its_part(ins) {
             return Ok(group);
         }
         let u = u32_type();
@@ -105,6 +104,50 @@ impl Tx<'_> {
             *size = self.m.emit(op::SELECT, &u, &[some, inside, group[n]]);
         }
         Ok(size)
+    }
+
+    /// Whether the two halves behind the tile offset of `ins`, an `imgwblk`,
+    /// say what part of the block it writes: bit 68 (G2401).
+    fn names_its_part(ins: &Instr) -> bool {
+        ins.bytes.get(8).is_some_and(|b| (b >> 4) & 1 == 1)
+    }
+
+    /// The tile offset that `ins`, an `imgwblk`, names, or `None` where only the
+    /// run knows it, and the place in the block of the first texel that it
+    /// writes.
+    ///
+    /// G2561 (card #3640), mark TR: the part of the block starts at the x in
+    /// bits 8 to 17 of the three halves and at the y in bits 18 to 27, in front
+    /// of its size (G2401). The kernel of 13.5 for the levels of a texture
+    /// keeps each level beside the one before, and computes the place of each
+    /// and with it the tile offset below.
+    fn block_place(&mut self, ins: &Instr) -> Result<(Option<u32>, [Id; 2]), String> {
+        let first = ins.srcs[0];
+        if first.kind != Kind::Reg {
+            return Err("tile offset".into());
+        }
+        let known = self.known.get(&(first.value as u16)).copied();
+        if !Self::names_its_part(ins) {
+            let offset = known.ok_or("a tile offset that is not a known constant")?;
+            let zero = self.m.constant_u32(0);
+            return Ok((Some(offset.into()), [zero, zero]));
+        }
+        let offset = known.map(|half| u32::from(half & 0xff));
+        let u = u32_type();
+        let second = Operand {
+            value: first.value + 1,
+            ..first
+        };
+        let low = self.read(&first, 0, false).ok_or("the place in a block")?;
+        let high = self.read(&second, 0, false).ok_or("the place in a block")?;
+        let [two, eight, below, field] = [2, 8, 0x300, 0x3ff].map(|n| self.m.constant_u32(n));
+        let x = self.m.emit(op::SHIFT_RIGHT_LOGICAL, &u, &[low, eight]);
+        let more = self.m.emit(op::SHIFT_LEFT_LOGICAL, &u, &[high, eight]);
+        let more = self.m.emit(op::BITWISE_AND, &u, &[more, below]);
+        let x = self.m.emit(op::BITWISE_OR, &u, &[x, more]);
+        let y = self.m.emit(op::SHIFT_RIGHT_LOGICAL, &u, &[high, two]);
+        let y = self.m.emit(op::BITWISE_AND, &u, &[y, field]);
+        Ok((offset, [x, y]))
     }
 
     /// The class of the texels an `st_tile` of `format` puts into a block:
@@ -218,7 +261,12 @@ impl Tx<'_> {
         if samples.kind != Kind::Imm || samples.value & 1 == 0 {
             return Err("a block for no sample or a computed one".into());
         }
-        let offset = ins.immediate("offset").unwrap_or(0) as u32;
+        // A sample holds at most 64 bytes (`MAX_BYTES_PER_SAMPLE` of Mesa's
+        // `agx_tilebuffer.c`), so the 64 is no place in one. It is bit 34, which
+        // says that a register names the pixel (G100, G524 of card #3046, R1 of
+        // card #2944), mark TR. The kernel of G2561 (card #3640) stores its block
+        // without the bit and loads it with the bit.
+        let offset = ins.immediate("offset").unwrap_or(0) as u32 & !super::TILE_PLACE;
         let class = self.block_class(ins.modifier("format").unwrap_or(0), size);
         let var = self.block(offset, class)?;
         if ins.op == Op::StTile {
@@ -231,8 +279,20 @@ impl Tx<'_> {
         }
         let u = u32_type();
         let b = Type::Bool;
-        let x = self.read(&coord, 0, false).ok_or("coordinate")?;
-        let mut y = self.read(&coord, 1, false).ok_or("coordinate")?;
+        // G2561 (card #3640), mark TR: in a group that is a tile, an access with
+        // bit 34 clear is at the thread's own pixel and does not read its
+        // register, as in a fragment function (G620). The kernel of 13.5 for the
+        // levels of a texture stores its first level so, from every thread, and
+        // its register holds one place for all of them.
+        let named = ins.immediate("offset").unwrap_or(0) as u32 & super::TILE_PLACE != 0;
+        let [x, mut y] = if self.bindings.tile_threads && !named {
+            [self.kernel_sr(48)?, self.kernel_sr(49)?]
+        } else {
+            [
+                self.read(&coord, 0, false).ok_or("coordinate")?,
+                self.read(&coord, 1, false).ok_or("coordinate")?,
+            ]
+        };
         // G2473 (card #3597), mark TR: a kernel of 27.3.1 with 16 by 16 threads
         // stores the lower half of its block of 16 by 32 so.
         if ins.modifier("y16") == Some(1) {
@@ -255,30 +315,6 @@ impl Tx<'_> {
             &[var, at],
         );
         Ok((ptr, inside, class))
-    }
-
-    /// The tile offset whose block an `imgwblk` of tile offset `offset`
-    /// writes: `offset` itself, but for one form.
-    ///
-    /// R1 (card #2944): a kernel can store its one block at tile offset
-    /// 64 and more, and write it with an `imgwblk` of the offset less 64
-    /// whose bits 67 and 68 are 0 and 1, where Mesa writes 1 and 0. No
-    /// public source names this. That the two mean one block is inferred:
-    /// a sample holds at most 64 bytes (`MAX_BYTES_PER_SAMPLE` of Mesa's
-    /// `agx_tilebuffer.c`), so 64 is no place in one, and the kernel stores
-    /// no other block that its `imgwblk` could write.
-    ///
-    /// G524 (card #3046), mark TR: the same with bit 68 clear, in our own
-    /// kernels `kernel_block_*`. The 64 is bit 34 of the `st_tile`, which says
-    /// in an `ld_tile` that the register names the pixel (G100).
-    fn stored_block(&self, ins: &Instr, offset: u32) -> u32 {
-        const PAST_A_SAMPLE: u32 = 64;
-        let bits = ins.bytes.get(8).map_or(0, |b| (b >> 3) & 3);
-        let mut stored = self.ks.blocks.keys();
-        match (stored.next(), stored.next()) {
-            (Some(one), None) if bits & 1 == 0 && *one == offset + PAST_A_SAMPLE => *one,
-            _ => offset,
-        }
     }
 
     /// `imgwblk` with explicit coordinates in a kernel with an imageblock:
@@ -357,41 +393,71 @@ impl Tx<'_> {
     }
 
     /// The write of [`Tx::imgwblk_block`] into the image of one level, of
-    /// slot `slot`.
+    /// slot `slot`. G2561 (card #3640), mark TR: the kernel of 13.5 for the
+    /// levels of a texture keeps two blocks, at the tile offsets 0 and 4, and
+    /// computes which one it writes. So each block that the kernel stores is
+    /// written where the thread names its offset, and a thread with an offset
+    /// of none sets a word by which the renderer refuses the job.
     fn write_block(&mut self, ins: &Instr, block: &Imageblock, slot: u32) -> Result<(), String> {
-        let (offset, coord) = (ins.srcs[0], ins.srcs[3]);
+        let coord = ins.srcs[3];
         if ins.modifier("explicit_coords") != Some(1) {
             return Err("an imgwblk of a kernel without explicit coordinates".into());
         }
-        // G514 (card #3046), mark TR: the Metal compiler of the guest sets
-        // the rounding toward zero in the `imgwblk` of our own kernels, as
-        // in their `imgw` (G101).
-        let toward_zero = ins.modifier("rtz") == Some(1);
         // GZ28: the copy kernel of Mesa's Vulkan driver writes its block
         // into a 2D array always, the layer the third coordinate. G2067
         // (card #3484), mark TR: so does a kernel of 27.3.1 into a 3D image,
         // the slice the third coordinate.
-        let arrayed = match enum_name(crate::isa::DIM, ins.modifier("dim").unwrap_or(0)) {
-            Some("2d") => false,
-            Some("2d_array" | "3d") => true,
-            _ => {
-                return Err(
-                    "an imgwblk of a kernel into an image other than 2D, a 2D array or 3D".into(),
-                );
-            }
-        };
+        if !matches!(
+            enum_name(crate::isa::DIM, ins.modifier("dim").unwrap_or(0)),
+            Some("2d" | "2d_array" | "3d")
+        ) {
+            return Err(
+                "an imgwblk of a kernel into an image other than 2D, a 2D array or 3D".into(),
+            );
+        }
         if coord.kind != Kind::Reg || coord.size != 32 {
             return Err("the coordinate of a block is not in 32-bit registers".into());
         }
-        let offset = match offset.kind {
-            Kind::Reg => self
-                .known
-                .get(&(offset.value as u16))
-                .copied()
-                .ok_or("a tile offset that is not a known constant")?,
-            _ => return Err("tile offset".into()),
-        };
-        let offset = self.stored_block(ins, u32::from(offset));
+        let (offset, from) = self.block_place(ins)?;
+        if let Some(offset) = offset {
+            return self.write_block_at(ins, block, slot, offset & !super::TILE_PLACE, from);
+        }
+        let mut stored: Vec<u32> = self.ks.blocks.keys().copied().collect();
+        stored.sort_unstable();
+        let (u, b) = (u32_type(), Type::Bool);
+        let named = self.read(&ins.srcs[0], 0, false).ok_or("tile offset")?;
+        let bits = self.m.constant_u32(0xff & !super::TILE_PLACE);
+        let named = self.m.emit(op::BITWISE_AND, &u, &[named, bits]);
+        let mut hit = self.m.constant_bool(false);
+        for offset in stored {
+            let here = self.m.constant_u32(offset);
+            let here = self.m.emit(op::I_EQUAL, &b, &[named, here]);
+            hit = self.m.emit(op::LOGICAL_OR, &b, &[hit, here]);
+            let merge = self.when(here);
+            self.write_block_at(ins, block, slot, offset, from)?;
+            self.close(merge);
+        }
+        let missed = self.m.emit(op::LOGICAL_NOT, &b, &[hit]);
+        self.set_level_status(missed, LEVEL_STATUS_BLOCK);
+        Ok(())
+    }
+
+    /// The write of [`Tx::write_block`] of the block at tile offset `offset`,
+    /// from the texel at `from` in it.
+    fn write_block_at(
+        &mut self,
+        ins: &Instr,
+        block: &Imageblock,
+        slot: u32,
+        offset: u32,
+        [from_x, from_y]: [Id; 2],
+    ) -> Result<(), String> {
+        let coord = ins.srcs[3];
+        // G514 (card #3046), mark TR: the Metal compiler of the guest sets
+        // the rounding toward zero in the `imgwblk` of our own kernels, as
+        // in their `imgw` (G101).
+        let toward_zero = ins.modifier("rtz") == Some(1);
+        let arrayed = enum_name(crate::isa::DIM, ins.modifier("dim").unwrap_or(0)) != Some("2d");
         let [width, height] = block
             .extents
             .iter()
@@ -463,7 +529,7 @@ impl Tx<'_> {
         } else {
             None
         };
-        let [w, _] = self.block_size();
+        let [w, h] = self.block_size();
         let [across, down] = self.written_size(ins)?;
         let texels = self.m.emit(op::I_MUL, &u32_type(), &[across, down]);
 
@@ -492,8 +558,11 @@ impl Tx<'_> {
         let row = self.m.emit(op::I_MUL, &u, &[dy, across]);
         let dx = self.m.emit(op::I_SUB, &u, &[i, row]);
         let wc = self.m.constant_u32(w);
-        let row = self.m.emit(op::I_MUL, &u, &[dy, wc]);
-        let at = self.m.emit(op::I_ADD, &u, &[row, dx]);
+        let hc = self.m.constant_u32(h);
+        let bx = self.m.emit(op::I_ADD, &u, &[from_x, dx]);
+        let by = self.m.emit(op::I_ADD, &u, &[from_y, dy]);
+        let row = self.m.emit(op::I_MUL, &u, &[by, wc]);
+        let at = self.m.emit(op::I_ADD, &u, &[row, bx]);
         let x = self.m.emit(op::I_ADD, &u, &[x0, dx]);
         let y = self.m.emit(op::I_ADD, &u, &[y0, dy]);
         let wi = self.m.constant_u32(width);
@@ -501,6 +570,11 @@ impl Tx<'_> {
         let in_x = self.m.emit(op::U_LESS_THAN, &b, &[x, wi]);
         let in_y = self.m.emit(op::U_LESS_THAN, &b, &[y, hi]);
         let inside = self.m.emit(op::LOGICAL_AND, &b, &[in_x, in_y]);
+        // No texel is read past the block.
+        let in_x = self.m.emit(op::U_LESS_THAN, &b, &[bx, wc]);
+        let in_y = self.m.emit(op::U_LESS_THAN, &b, &[by, hc]);
+        let held = self.m.emit(op::LOGICAL_AND, &b, &[in_x, in_y]);
+        let inside = self.m.emit(op::LOGICAL_AND, &b, &[inside, held]);
         let write = self.m.id();
         let after = self.m.id();
         self.m.emit_void(op::SELECTION_MERGE, &[after, 0]);

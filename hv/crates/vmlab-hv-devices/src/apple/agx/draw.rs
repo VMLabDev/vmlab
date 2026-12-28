@@ -336,6 +336,10 @@ pub struct Shader {
     /// (GZ28c, `translate::Interface::sample_offsets`): its draw needs
     /// the host's `VK_KHR_maintenance8`.
     pub sample_offsets: bool,
+    /// The threads of a subgroup can name samplers of their own (G2559,
+    /// `translate::Interface::sampler_per_thread`): its draw needs the host's
+    /// `shaderSampledImageArrayNonUniformIndexing`.
+    pub sampler_per_thread: bool,
     /// The shader swaps values in its quad (G377,
     /// `translate::Interface::quad_swaps`): its draw needs the host's quad
     /// operations in the fragment stage.
@@ -404,6 +408,7 @@ impl Shader {
             layer_varying: None,
             clip_distances: 0,
             sample_offsets: false,
+            sampler_per_thread: false,
             quad_swaps: false,
             primitive_id: false,
             stencil_ref: false,
@@ -1281,9 +1286,9 @@ impl Plan {
     }
 
     /// How the render of the job runs past its budget of steps (GD30 and
-    /// GD31 of GZ32l, design row GZ31t). `probe` is the pass of a probe
-    /// (GZ24).
-    pub fn render_parts(&self, probe: bool) -> RenderParts {
+    /// GD31 of GZ32l, design row GZ31t). `probe` is the pixels of the pass of
+    /// a probe (GZ24), `None` for the render of the job.
+    pub fn render_parts(&self, probe: Option<u64>) -> RenderParts {
         let fragment_steps = self.draws.iter().any(|d| self.shaders[d.fs].steps);
         if !fragment_steps {
             return RenderParts::Never(
@@ -1304,10 +1309,15 @@ impl Plan {
                 "a fragment program of the render reads other pixels of its tile, which a later part has not drawn yet (G86)",
             );
         }
-        if probe {
-            return RenderParts::Never(
-                "the probe of a computed texture runs whole, because its sets are one render's (GU28 of GZ32l)",
-            );
+        if let Some(pixels) = probe {
+            // G2511: a part adds its keys to the set that the parts before it
+            // left, and a probe draws nothing, so it runs in parts too.
+            return match pixels > super::cdm::MAX_PROBE_PART_PIXELS {
+                true => RenderParts::FromTheStart,
+                false => RenderParts::Never(
+                    "the probe of a computed texture over few pixels runs whole (G2511)",
+                ),
+            };
         }
         if self.draws.iter().any(|d| self.shaders[d.fs].stores) {
             RenderParts::FromTheStart
@@ -2844,12 +2854,19 @@ fn cubic_range(bytes: &[u8]) -> Option<translate::cubic::Range> {
     use translate::cubic::Range;
     let t = texture::decode_texture(bytes).ok()?;
     let chans = sampling::host_format(&t).ok()?.chans;
+    // The type of the extended range formats (`sampling::host_format`).
+    const XR: u64 = 5;
+    // The packed floats, whose channels the host's format does not name.
+    const PACKED: [u64; 2] = [0x25, 0x27];
     match chans[0] {
         _ if t.dimension != texture::Dimension::D2 || t.shape.samples != 1 => None,
+        _ if t.kind == XR => Some(Range::Extended),
+        _ if t.kind == 4 && PACKED.contains(&t.channels) => Some(Range::Any),
         sampling::Chan::Unorm(_) => Some(Range::Unorm),
         sampling::Chan::Snorm(_) => Some(Range::Snorm),
         sampling::Chan::Float(bits) if bits <= 16 => Some(Range::Any),
-        // The public measurement has 32-bit floats filtered linearly.
+        // G2555 (card #3640): the M1 does not filter these.
+        sampling::Chan::Float(_) => Some(Range::Texel),
         _ => None,
     }
 }
@@ -2871,7 +2888,7 @@ pub fn cubic_words(table: &Table, tags: &[translate::Tag]) -> Result<Vec<u64>, S
                 let format = texture::decode_texture(bytes)
                     .map(|t| format!("{:?} of channels {:#x}, kind {}", t.dimension, t.channels, t.kind));
                 return Err(format!(
-                    "a bicubic sample of computed texture {n}, which is not a 2D texture of up to 16 bits a channel: {format:?} (G2470)"
+                    "a bicubic sample of computed texture {n}, which is not a 2D texture of floats or normalised values: {format:?} (G2470)"
                 ));
             }
         });
@@ -3321,11 +3338,14 @@ fn build(
         _ => (Vec::new(), false),
     };
     // G460: a target that the background program did not show as sRGB would
-    // hold the linear colour.
-    if let (Link::Fragment { .. }, Some(rt)) = (
-        &link,
-        background::srgb_in_tile(&program, targets, tile).first(),
-    ) {
+    // hold the linear colour. G2551 (card #3640): the renderer plans the draws
+    // again with it as sRGB, when the pass starts it with nothing.
+    let encoded = match link {
+        Link::Fragment { .. } => background::srgb_in_tile(&program, targets, tile),
+        Link::Vertex { .. } => Vec::new(),
+    };
+    if let Some(rt) = encoded.first().copied() {
+        cache.srgb = encoded;
         return Err(format!(
             "{what} at {va:#x}: render target {rt} is srgba8 in the tile, which neither the background program nor the end-of-tile program of the pass says"
         ));
@@ -3424,7 +3444,7 @@ fn build(
             // G376: a place of halves that no attachment has is one too.
             half_targets: targets
                 .iter()
-                .filter(|t| t.format.is_half_float())
+                .filter(|t| t.format.has_half_tile())
                 .map(|t| t.index)
                 .chain(
                     mine.iter()
@@ -3432,6 +3452,10 @@ fn build(
                         .map(|p| p.rt),
                 )
                 .collect(),
+            // G2562: the rounding of a packed float target.
+            packed_float_targets: background::packed_floats(targets),
+            // G2554: a packed unorm target holds 0 to 1.
+            packed_unorm_targets: background::packed_unorms(targets),
             // GZ28e: an integer store into a signed target writes signed.
             sint_targets: targets
                 .iter()
@@ -3688,6 +3712,7 @@ fn build(
         layer_varying: i.layer_varying,
         clip_distances: i.clip_distances,
         sample_offsets: i.sample_offsets,
+        sampler_per_thread: i.sampler_per_thread,
         quad_swaps: i.quad_swaps,
         primitive_id: i.primitive_id,
         stencil_ref: i.writes_stencil,
@@ -4040,9 +4065,35 @@ pub fn slot_descriptors(
             .max()
             .unwrap_or(0);
         let uniforms = background::uniforms(users, slot, words, halves)?;
+        // G2558: the uniforms that the preamble leaves, where it computes a
+        // base.
+        let left = if in_memory.iter().any(|d| d.written) {
+            let filled = background::uniform_halves(users, slot, words)?;
+            let mut read = |at, bytes: &mut [u8]| {
+                let read = users.read(slot, at, bytes);
+                read.map_err(|f| f.to_string())
+            };
+            super::eot::after_preamble(program, &filled, &mut read)
+                .map_err(|why| format!("{what}: the preamble computes a descriptor base: {why}"))?
+        } else {
+            HashMap::new()
+        };
         for d in in_memory {
             let at = usize::from(d.base) * 2;
-            let base = u64::from_le_bytes(uniforms[at..at + 8].try_into().expect("8 bytes"));
+            let base = if d.written {
+                (0..4).try_fold(0u64, |v, n| {
+                    let half = left.get(&(d.base + n)).copied().flatten();
+                    let half = half.ok_or_else(|| {
+                        format!(
+                            "{what}: the descriptor base in u{}, which the preamble computes from what the host does not know",
+                            d.base >> 1
+                        )
+                    })?;
+                    Ok::<u64, String>(v | u64::from(half) << (16 * n))
+                })?
+            } else {
+                u64::from_le_bytes(uniforms[at..at + 8].try_into().expect("8 bytes"))
+            };
             let at = base.wrapping_add(u64::from(d.offset));
             let kind = match d.kind {
                 translate::DescriptorKind::Texture => "texture",

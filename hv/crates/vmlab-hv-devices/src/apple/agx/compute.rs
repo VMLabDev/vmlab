@@ -94,6 +94,7 @@ use super::draw::{self, Sampled};
 use super::image::{self, Compressed, WrittenImage};
 use super::prepared::Prepared;
 use super::queue::Job;
+use super::sampling;
 use super::target::{self, UscList};
 use super::texture::{self, TEXTURE_SIZE};
 use super::uat::{self, UserVm};
@@ -152,6 +153,9 @@ pub struct Dispatch {
     /// The bytes of the hidden array of the subgroup exchanges beside it
     /// (GD13, GZ17).
     pub exchange_bytes: u32,
+    /// The threads of a subgroup can name samplers of their own (G2559,
+    /// `translate::Interface::sampler_per_thread`).
+    pub sampler_per_thread: bool,
     /// The textures and samplers the kernel samples, and the job's sampler
     /// heap when it indexes it (#1843).
     pub sampled: Sampled,
@@ -302,6 +306,14 @@ pub fn launches(job: &Job, users: &mut UserVm) -> Result<Vec<Launch>, String> {
     let mut read = |va: u64, buf: &mut [u8]| -> Result<(), String> {
         users.read(slot, va, buf).map_err(|f| f.to_string())
     };
+    // G2561: a kernel over the tiles of a pass.
+    if let Some(pass) = job.fragment {
+        let tile = pass
+            .tile_size
+            .ok_or("a tile kernel in a pass whose tile has no known size")?;
+        let size = [pass.width, pass.height];
+        return Ok(vec![cdm::tile_launch(&mut read, job.stream, size, tile)?]);
+    }
     cdm::walk(&mut read, job.stream)
         .map_err(|e| format!("the CDM stream at {:#x}: {e}", job.stream))
 }
@@ -711,6 +723,7 @@ fn translate_kernel(
         // address, as for a draw.
         call_words: calls::by_register(&kernel.program.main),
         copies_apart: kernel.program.copies_apart(),
+        tile_threads: job.fragment.is_some(),
         ..Bindings::default()
     };
     // GZ28v: the probe form until the launch's probe has run, then the
@@ -735,6 +748,12 @@ fn translate_kernel(
     // GZ31z: the class of each computed sample's textures.
     if let Some((t, _)) = table {
         bindings.table_classes = draw::table_classes(t).map_err(|e| format!("{what}: {e}"))?;
+    }
+    // G2559 (card #3640): a sample can take any texture that is bound, as in a
+    // draw.
+    if kernel.program.texture_in_register() {
+        bindings.null_textures = sampling::null_slots(&slots.textures);
+        bindings.bound_textures = sampling::bound_textures(&slots.textures);
     }
     let probe = bindings.computed == translate::Computed::Probe;
     let all = || {
@@ -1052,6 +1071,7 @@ fn translate_kernel(
         by_address,
         local_bytes,
         exchange_bytes: i.exchange_bytes,
+        sampler_per_thread: i.sampler_per_thread,
         sampled,
         resume_bytes: if local_bytes == 0 { i.resume_bytes } else { 0 },
         resuming,

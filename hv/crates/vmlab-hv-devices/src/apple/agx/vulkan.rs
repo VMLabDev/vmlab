@@ -386,6 +386,9 @@ fn stored_slots(
 ) -> Result<Vec<u32>, String> {
     let what = "the end-of-tile program";
     let list = target::usc_list(words).map_err(|why| format!("{what}'s USC words: {why}"))?;
+    if !list.loader.is_empty() {
+        return Err(format!("{what}'s USC words begin with a loader (G2559)"));
+    }
     let program = background::program(users, slot, base, &list, what)?;
     let uniforms = background::uniform_halves(users, slot, &list)?;
     let stores = background::stores(users, slot, &program, &uniforms)
@@ -950,6 +953,25 @@ impl VulkanRenderer {
         }
     }
 
+    /// Wait no longer than `ns` for a submission of the open device: for a test
+    /// of a device that does not answer (G2511).
+    #[cfg(test)]
+    pub fn set_wait(&mut self, ns: u64) {
+        if let Some(gpu) = self.gpu.as_mut() {
+            gpu.wait_ns = ns;
+        }
+    }
+
+    /// The submissions of the open device end as those that a host's driver
+    /// stopped: their fence is signalled, and their last timestamp is missing
+    /// (G2511).
+    #[cfg(test)]
+    pub fn end_without_results(&mut self) {
+        if let Some(gpu) = self.gpu.as_mut() {
+            gpu.without_results = true;
+        }
+    }
+
     /// GZ31o: give every launch a save area (#1912), once the device is
     /// open, so that each is submitted as it is recorded, as a launch whose
     /// threads save themselves is.
@@ -1266,6 +1288,17 @@ impl VulkanRenderer {
         // GD9: a compute job runs its launches at its start (GZ14), one
         // dispatch each (GZ14c).
         if job.pipe == pipe::COMPUTE {
+            // G2561: the pass of a tile kernel stores nothing at the end of a
+            // tile. The kernel makes each store itself.
+            if let Some(pass) = &job.fragment
+                && let stored = targets(job, users)?.len()
+                && stored != 0
+            {
+                return Err(format!(
+                    "a RunBlitter of {} by {} whose end-of-tile program stores {stored} targets",
+                    pass.width, pass.height
+                ));
+            }
             if self.open().is_err() {
                 // The device did not open: the launches are translated, so
                 // a refusal still fails by name, and nothing runs; `open`
@@ -1427,19 +1460,8 @@ impl VulkanRenderer {
                     )?)
                 };
                 // G460: the tile of these holds the encoded colour.
-                let srgb = bg.as_ref().map_or(&[][..], |bg| &bg.srgb);
-                for t in targets.iter_mut().filter(|t| srgb.contains(&t.index)) {
-                    t.format = t
-                        .format
-                        .with_srgb()
-                        .ok()
-                        .filter(|f| host_format(*f).is_some())
-                        .ok_or_else(|| {
-                            format!(
-                                "render target {}: in the tile as srgba8, but {:?} has no sRGB form",
-                                t.index, t.format
-                            )
-                        })?;
+                if let Some(bg) = &bg {
+                    srgb_targets(&mut targets, &bg.srgb)?;
                 }
                 bg
             }
@@ -1447,17 +1469,37 @@ impl VulkanRenderer {
         };
         // GZ7c: the draws of the vertex job's stream, as values (GD3).
         let plan = match (program, stream) {
-            (Program::Guest, Some(stream)) => Some(draw::plan(
-                users,
-                job.vm_slot,
-                &fragment,
-                &targets,
-                &tile,
-                bg.as_ref(),
-                extent,
-                stream,
-                &mut self.shaders,
-            )?),
+            (Program::Guest, Some(stream)) => {
+                self.shaders.srgb.clear();
+                let mut plan = |targets: &[Target], shaders: &mut _| {
+                    draw::plan(
+                        users,
+                        job.vm_slot,
+                        &fragment,
+                        targets,
+                        &tile,
+                        bg.as_ref(),
+                        extent,
+                        stream,
+                        shaders,
+                    )
+                };
+                let mut planned = plan(&targets, &mut self.shaders);
+                // G2551 (card #3640): a pass whose target starts with nothing
+                // has no background program that names the target's place in
+                // the tile, so the first draw that does says that it is sRGB.
+                // Each turn takes one more target.
+                while planned.is_err() {
+                    let srgb = std::mem::take(&mut self.shaders.srgb);
+                    let started = bg.as_ref().map_or(&[][..], |bg| &bg.outputs);
+                    if srgb.is_empty() || srgb.iter().any(|rt| started.contains(rt)) {
+                        break;
+                    }
+                    srgb_targets(&mut targets, &srgb)?;
+                    planned = plan(&targets, &mut self.shaders);
+                }
+                Some(planned?)
+            }
             _ => None,
         };
         // GZ26b2b: the layers the render pass draws; GZ32q: its depth and
@@ -4050,10 +4092,10 @@ struct ComputeLimits {
 
 /// The Vulkan device of the renderer.
 pub struct Gpu {
-    _entry: ash::Entry,
+    entry: ash::Entry,
     instance: ash::Instance,
     physical: vk::PhysicalDevice,
-    device: ash::Device,
+    device: HostDevice,
     queue: vk::Queue,
     pool: vk::CommandPool,
     fence: vk::Fence,
@@ -4170,6 +4212,12 @@ pub struct Gpu {
     /// from there (GD32): [`JOB_DEADLINE_NS`], less in a test.
     job_started: std::time::Instant,
     job_deadline_ns: u64,
+    /// The longest wait for one submission (G2511): [`JOB_DEADLINE_NS`], less
+    /// in a test.
+    wait_ns: u64,
+    /// [`VulkanRenderer::end_without_results`].
+    #[cfg(test)]
+    without_results: bool,
     /// [`VulkanRenderer::stop`].
     stop: Stop,
     /// The steps a thread of a kernel may take in one submission, from the
@@ -4585,16 +4633,11 @@ fn zs_clear_layer(z: &ZsPlan, host: &ZsHost, values: &mut [u8]) {
 }
 
 /// The host format of a render target's format, whose texels have the
-/// bytes of the guest's in memory, but for the two conversions at load and
+/// bytes of the guest's in memory, but for the conversions at load and
 /// store ([`Format::to_host`]), or `None` where the renderer
 /// has none.
 ///
-/// GZ31d C4: the packed 16-bit formats with alpha and the shared exponent
-/// take the host formats of their bits, channel 0 in the low bits, as
-/// Vulkan's packed formats name them from the high bits. `R5G5B5A1` with
-/// red in the low bits is the host's `A1R5G5B5`, red and blue swapped at
-/// load and store, as its own (`A1B5G5R5`) is not Vulkan 1.3's. Whether
-/// the device renders to one is asked when the job runs
+/// GZ31d C4: whether the device renders to one is asked when the job runs
 /// ([`VulkanRenderer`]'s check of its attachments).
 pub fn host_format(format: Format) -> Option<vk::Format> {
     use target::values::*;
@@ -4702,21 +4745,11 @@ pub fn host_format(format: Format) -> Option<vk::Format> {
             None,
         ),
         (R11G11B10, _, _) => by_kind(None, None, None, None, Some(F::B10G11R11_UFLOAT_PACK32)),
-        (R5G6B5, _, false) => by_kind(Some(F::B5G6R5_UNORM_PACK16), None, None, None, None),
-        (R5G6B5, _, true) => by_kind(Some(F::R5G6B5_UNORM_PACK16), None, None, None, None),
-        (R5G5B5A1, false, _) => by_kind(Some(F::A1R5G5B5_UNORM_PACK16), None, None, None, None),
-        (R4G4B4A4, false, bgra) => by_kind(
-            Some(match (format.alpha_first, bgra) {
-                (false, false) => F::A4B4G4R4_UNORM_PACK16,
-                (false, true) => F::A4R4G4B4_UNORM_PACK16,
-                (true, false) => F::B4G4R4A4_UNORM_PACK16,
-                (true, true) => F::R4G4B4A4_UNORM_PACK16,
-            }),
-            None,
-            None,
-            None,
-            None,
-        ),
+        // G2554 (card #3640): half floats, as in the M1's tile, which
+        // `Format::to_guest` packs.
+        (R5G6B5, _, _) | (R5G5B5A1 | R4G4B4A4, false, _) => {
+            by_kind(Some(F::R16G16B16A16_SFLOAT), None, None, None, None)
+        }
         (R9G9B9E5, false, _) => by_kind(None, None, None, None, Some(F::E5B9G9R9_UFLOAT_PACK32)),
         // G2057: `Target::join` makes the packed form.
         (PLANES_444, false, false) => by_kind(Some(F::R8G8B8A8_UNORM), None, None, None, None),
@@ -4724,6 +4757,25 @@ pub fn host_format(format: Format) -> Option<vk::Format> {
         (PLANES_XR10A8, false, true) if format.kind == XR => Some(F::R16G16B16A16_SFLOAT),
         _ => None,
     }
+}
+
+/// Make those of `targets` whose index is in `srgb` sRGB: the tile holds their
+/// encoded colour (G460).
+fn srgb_targets(targets: &mut [Target], srgb: &[u32]) -> Result<(), String> {
+    for t in targets.iter_mut().filter(|t| srgb.contains(&t.index)) {
+        t.format = t
+            .format
+            .with_srgb()
+            .ok()
+            .filter(|f| host_format(*f).is_some())
+            .ok_or_else(|| {
+                format!(
+                    "render target {}: in the tile as srgba8, but {:?} has no sRGB form",
+                    t.index, t.format
+                )
+            })?;
+    }
+    Ok(())
 }
 
 /// The Vulkan sample count of `samples`, 1, 2 or 4 (`View::samples`).
@@ -4881,26 +4933,14 @@ fn vkerr(what: &'static str) -> impl Fn(vk::Result) -> String {
 /// How long the device works on a submission before a line says so.
 const LONG_WAIT: std::time::Duration = std::time::Duration::from_secs(1);
 
-/// Wait for `fence`, which a submission of `what` signals, with no limit of
-/// time. A long wait is told while it lasts and at its end, so that a log tells
-/// it from the build of a pipeline (G2511, card #3598).
-///
-/// # Safety
-/// `fence` is a live handle of `d`, and a submission to signal it is pending.
-unsafe fn wait_for_device(d: &ash::Device, fence: vk::Fence, what: &str) -> Result<(), vk::Result> {
-    let started = std::time::Instant::now();
-    // SAFETY: the function's contract.
-    unsafe {
-        match d.wait_for_fences(&[fence], true, LONG_WAIT.as_nanos() as u64) {
-            Err(vk::Result::TIMEOUT) => {}
-            waited => return waited,
-        }
-        log::info!("apple/agx: the device works on {what} for more than 1 s");
-        let waited = d.wait_for_fences(&[fence], true, u64::MAX);
-        let took = started.elapsed().as_millis();
-        log::info!("apple/agx: the device was done with {what} after {took} ms");
-        waited
-    }
+/// The error of a device that ended `what` without its results, in the form of
+/// [`device_lost`] (G2511). A host's driver that ends work which ran too long
+/// may signal the fence as for work that ended well: amdgpu does.
+fn no_results(what: &str) -> String {
+    vkerr_text(
+        &format!("the device ended {what} without its results"),
+        vk::Result::ERROR_DEVICE_LOST,
+    )
 }
 
 /// The text of a Vulkan call's error, as the renderer's refusals carry it.
@@ -5142,13 +5182,13 @@ impl Gpu {
                 .conditional
                 .then(|| ash::ext::conditional_rendering::Device::new(&instance, &device));
             let mut gpu = Gpu {
-                _entry: entry,
+                entry,
                 instance,
                 physical,
                 queue: device.get_device_queue(family, 0),
                 pool: vk::CommandPool::null(),
                 fence: vk::Fence::null(),
-                device,
+                device: HostDevice::new(device),
                 name,
                 imported: Vec::new(),
                 import_failures: Vec::new(),
@@ -5209,6 +5249,9 @@ impl Gpu {
                 read_back_ns: 0,
                 job_started: std::time::Instant::now(),
                 job_deadline_ns: JOB_DEADLINE_NS,
+                wait_ns: JOB_DEADLINE_NS,
+                #[cfg(test)]
+                without_results: false,
                 stop: Stop::default(),
                 step_budget: super::cdm::MAX_THREAD_STEPS,
                 step_most: super::cdm::MAX_THREAD_STEPS,
@@ -5294,15 +5337,76 @@ impl Gpu {
                 let submit = vk::SubmitInfo::default().command_buffers(&buffers);
                 d.queue_submit(self.queue, &[submit], self.fence)
                     .map_err(vkerr("vkQueueSubmit"))?;
-                let waited = wait_for_device(d, self.fence, "an empty submission");
-                d.reset_fences(&[self.fence])
-                    .map_err(vkerr("vkResetFences"))?;
-                waited.map_err(vkerr("vkWaitForFences"))
+                self.wait_for_device("an empty submission")
             })();
             d.free_command_buffers(self.pool, &buffers);
             ran?;
         }
         Ok(started.elapsed().as_nanos() as u64)
+    }
+
+    /// Wait for the submission of `what` that signals the renderer's fence,
+    /// and make the fence ready for the next. A long wait is told while it lasts
+    /// and at its end, so that a log tells it from the build of a pipeline
+    /// (card #3598).
+    ///
+    /// A device that does not end it in [`Self::wait_ns`] counts as lost
+    /// (G2511), and is [left](HostDevice::leave) with its work. The wait starts
+    /// at the submission and not at the job, so that a long build before it
+    /// takes nothing from it.
+    ///
+    /// # Safety
+    ///
+    /// A submission to signal the fence is pending.
+    unsafe fn wait_for_device(&self, what: &str) -> VkResult<()> {
+        let started = std::time::Instant::now();
+        let d = &self.device;
+        // SAFETY: the function's contract. The fence is reset only when no
+        // submission is pending on it.
+        unsafe {
+            let first = self.wait_ns.min(LONG_WAIT.as_nanos() as u64);
+            let mut waited = d.wait_for_fences(&[self.fence], true, first);
+            if waited == Err(vk::Result::TIMEOUT) {
+                log::info!("apple/agx: the device works on {what} for more than 1 s");
+                waited = d.wait_for_fences(&[self.fence], true, self.wait_ns - first);
+                let took = started.elapsed().as_millis();
+                if waited == Err(vk::Result::TIMEOUT) {
+                    d.leave();
+                    return Err(vkerr_text(
+                        &format!("the device did not end {what} in {took} ms"),
+                        vk::Result::ERROR_DEVICE_LOST,
+                    ));
+                }
+                log::info!("apple/agx: the device was done with {what} after {took} ms");
+            }
+            d.reset_fences(&[self.fence])
+                .map_err(vkerr("vkResetFences"))?;
+            waited.map_err(vkerr("vkWaitForFences"))
+        }
+    }
+
+    /// The results `out` of the queries of `pool` from `first`, which `what`
+    /// wrote. They are there once the fence is signalled, so one that is missing
+    /// says that the host's driver ended the work (G2511): a call that waits for
+    /// it stands for two minutes on RADV.
+    ///
+    /// # Safety
+    ///
+    /// `pool` is a pool of this device that holds these queries, and the
+    /// submission that wrote them has been waited for.
+    unsafe fn query_results(
+        &self,
+        pool: vk::QueryPool,
+        first: u32,
+        out: &mut [u64],
+        what: &str,
+    ) -> VkResult<()> {
+        let flags = vk::QueryResultFlags::TYPE_64;
+        // SAFETY: the function's contract.
+        match unsafe { self.device.get_query_pool_results(pool, first, out, flags) } {
+            Err(vk::Result::NOT_READY) => Err(no_results(what)),
+            got => got.map_err(vkerr("vkGetQueryPoolResults")),
+        }
     }
 
     /// #1916: the pool of the two timestamps of a submission of kernels
@@ -5370,6 +5474,10 @@ impl Gpu {
         if self.timestamps == vk::QueryPool::null() {
             return;
         }
+        #[cfg(test)]
+        if self.without_results {
+            return;
+        }
         // SAFETY: the function's contract.
         unsafe {
             self.device.cmd_write_timestamp(
@@ -5393,16 +5501,7 @@ impl Gpu {
         }
         let mut ticks = [0u64; 2];
         // SAFETY: the function's contract.
-        unsafe {
-            self.device
-                .get_query_pool_results(
-                    self.timestamps,
-                    first,
-                    &mut ticks,
-                    vk::QueryResultFlags::TYPE_64 | vk::QueryResultFlags::WAIT,
-                )
-                .map_err(vkerr("vkGetQueryPoolResults"))?;
-        }
+        unsafe { self.query_results(self.timestamps, first, &mut ticks, "a submission")? };
         Ok(Some(super::cdm::device_ns(
             ticks[0],
             ticks[1],
@@ -7463,6 +7562,18 @@ impl Gpu {
                     ))
                 }
                 Some(plan)
+                    if !self.features.computed
+                        && plan
+                            .draws
+                            .iter()
+                            .any(|d| plan.shaders[d.fs].sampler_per_thread) =>
+                {
+                    Err(format!(
+                        "a sampler that a register names, which needs shaderSampledImageArrayNonUniformIndexing, which {} lacks (G2559)",
+                        self.name
+                    ))
+                }
+                Some(plan)
                     if !self.features.occlusion_precise
                         && plan
                             .draws
@@ -7653,7 +7764,9 @@ impl Gpu {
                     true => draw::RenderParts::Never(
                         "a draw of the render samples what an earlier draw stored, which a later part has not stored yet (G448)",
                     ),
-                    false => p.render_parts(probe),
+                    false => p.render_parts(
+                        probe.then(|| u64::from(extent.0) * u64::from(extent.1)),
+                    ),
                 });
                 let forced = self.forced_parts().is_some() && plan.is_some();
                 let from_start = forced || matches!(mode, Some(draw::RenderParts::FromTheStart));
@@ -7974,16 +8087,7 @@ impl Gpu {
         // SAFETY: the function's contract: a pool of this device of the
         // draws' host queries, each ended in a command buffer that has
         // finished.
-        unsafe {
-            self.device
-                .get_query_pool_results(
-                    queries,
-                    0,
-                    &mut host,
-                    vk::QueryResultFlags::TYPE_64 | vk::QueryResultFlags::WAIT,
-                )
-                .map_err(vkerr("vkGetQueryPoolResults"))?;
-        }
+        unsafe { self.query_results(queries, 0, &mut host, "the draws of a render")? };
         // GD29 of GZ32l: the parts of a render before the last, added.
         for (n, b) in host.iter_mut().zip(before) {
             *n += b;
@@ -8124,8 +8228,8 @@ impl Gpu {
         steps_refusal(plan, &words, thread_steps, part)
     }
 
-    /// Submit the render's command buffer `cb` and wait for the device,
-    /// with no limit of time: a job is done when the call returns
+    /// Submit the render's command buffer `cb` and wait for the device
+    /// ([`Self::wait_for_device`]): a job is done when the call returns
     /// (queue.rs). The host time of the submission (#1889) and the
     /// device's (#1928), which size the budget of the draws' steps.
     ///
@@ -8150,11 +8254,8 @@ impl Gpu {
                 self.fence,
             )
             .map_err(vkerr("vkQueueSubmit"))?;
-            let waited = wait_for_device(d, self.fence, "a render");
+            self.wait_for_device("a render")?;
             let host_ns = u64::try_from(started.elapsed().as_nanos()).unwrap_or(u64::MAX);
-            d.reset_fences(&[self.fence])
-                .map_err(vkerr("vkResetFences"))?;
-            waited.map_err(vkerr("vkWaitForFences"))?;
             Ok(super::cdm::SubmissionTime {
                 host_ns,
                 device_ns: self.timed(RENDER_TIMESTAMPS)?,
@@ -9683,7 +9784,9 @@ impl Gpu {
                 let mut budget = self.render_steps;
                 let mut before_refresh: Option<super::cdm::SubmissionTime> = None;
                 let pixels_all = u64::from(extent.0) * u64::from(extent.1);
-                let forced = self.forced_parts();
+                let forced = self.forced_parts().or(draws
+                    .filter(|(_, buffers)| buffers.probe)
+                    .map(|_| super::cdm::MAX_PROBE_PART_PIXELS));
                 let mut left = super::cdm::Area::new(extent);
                 let mut region = parts.and_then(|run| {
                     let pixels = forced.unwrap_or(super::cdm::first_render_part_of(
@@ -10123,13 +10226,7 @@ impl Gpu {
                     // The host's queries of the part, added (GD29).
                     if query_count != 0 {
                         let mut got = vec![0u64; query_count as usize];
-                        d.get_query_pool_results(
-                            *queries,
-                            0,
-                            &mut got,
-                            vk::QueryResultFlags::TYPE_64 | vk::QueryResultFlags::WAIT,
-                        )
-                        .map_err(vkerr("vkGetQueryPoolResults"))?;
+                        self.query_results(*queries, 0, &mut got, "a part of a render")?;
                         for (sum, n) in sums.iter_mut().zip(got) {
                             *sum += n;
                         }
@@ -13492,14 +13589,23 @@ impl Gpu {
     }
 }
 
+#[path = "vulkan_device.rs"]
+mod host_device;
 #[path = "vulkan_kernels.rs"]
 mod kernels;
+use host_device::HostDevice;
 pub use kernels::{
     MAX_COPY_PAGES, MAX_KEPT_IMAGES, MAX_KERNEL_PIPELINES, Parts as KernelParts, RECORD_FROM_BYTES,
 };
 
 impl Drop for Gpu {
     fn drop(&mut self) {
+        // G2511: work that did not end uses the driver, which goes with the
+        // entry, and guest RAM.
+        if self.device.was_left() {
+            std::mem::forget((self.entry.clone(), self._memory.clone()));
+            return;
+        }
         // SAFETY: no command is pending (each job waits for its fence), and
         // every handle is of this device and instance.
         unsafe {

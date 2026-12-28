@@ -28,6 +28,13 @@ vmlab runs machines on QEMU/KVM, driven directly over QMP — no libvirt — and
 - **Multi-host scheduling.** vmlab runs VMs on one host. The only cross-host feature is attaching a network segment to a peer daemon (§9.4); placing or migrating VMs across hosts is out of scope.
 - **Multi-tenancy.** vmlab is a lab tool for a single trusted host user, not a multi-tenant service. Guest input and pulled templates are untrusted.
 
+  *Unfinished, not in a release:* server mode (§23) amends this. A server may
+  have a few users who trust each other, each with their own account and their
+  own daemons, and one network port. vmlab keeps their labs apart by the
+  accounts of the system. It still has no roles, no shared labs and no limits
+  per person, and is no service for users who do not trust each other. Without
+  server mode the rule above holds unchanged.
+
   Guest-to-host channels must validate messages and bound resource use. Shares must confine guest access to the declared host directory and enforce read-only declarations. Pulled templates, including their metadata and disk contents, must be treated as untrusted input rather than authority to access host resources. This does not isolate X11 shared apps from the host desktop: opting into the X11 app-share transport grants the desktop access described in ADR-0016, and a guest cannot opt in for the user (§20.1).
   Declaring a synced workspace authorizes the guest to edit host content
   under the declared root (§19.6). Guest messages and paths still require
@@ -95,9 +102,21 @@ it reaps the child and reports a startup error. For later registry write
 failures it logs the error, keeps tracking daemons in memory and writes the
 full registry on the next change. A restart before then may read stale state.
 
+**Server mode (unfinished, not in a release).** With §23 the CLI may run on
+another machine than the daemons. The two tiers stay as they are: a program of
+the user's account on the server starts that server's own `vmlab`, and this CLI
+drives the supervisor and the lab daemons of its own build as described here.
+A port service and one link daemon per account are added in front of them.
+
 ### 3.1 Sockets and protocols
 
 All control sockets are unix domain sockets under `$XDG_RUNTIME_DIR/vmlab/`: `vmlabd.sock` for the supervisor, `labs/<lab>/control.sock` per lab daemon (plus per-VM QMP/agent/NIC/VNC sockets in the same lab directory). A lab or machine path component whose longest socket would not fit in `sun_path` is replaced by `_` and 12 hex characters of the name's SHA-256; `_` cannot begin a DNS label, so a hashed component never collides with a name. The CLI↔daemon wire protocol (framing, request/response/event shapes) is an implementation detail but must support request/response commands, a subscribable event stream, and streamed output for long operations (template builds, provision runs). Supervisor↔lab-daemon control uses the same protocol.
+
+*Unfinished, not in a release:* with server mode (§23) these sockets stay local
+and private to their user. Clients on other machines do not reach them. They
+reach one TCP port of the port service, whose own local socket
+`/run/vmlab-port/accounts.sock` is the only one that accounts share. The wire
+protocol of this section does not cross the network.
 
 **Segment trunks.** A lab daemon attaches to a supervisor-hosted global segment over a frame-forwarding trunk connection (unix socket locally). The **same trunk protocol over TCP** is what connects two supervisors for cross-host segments (§9.2) — one mechanism, two transports. A frame on a trunk carries the class of the switch port it entered the segment on (service, guest, or isolated guest), so the switch at the far end applies port isolation (§9.1) to it as to a frame of its own ports.
 
@@ -128,6 +147,9 @@ An instance renames the lab, not its file: a fixed `host_port` (§9.8, §18) —
 | `~/.local/share/vmlab/templates/<arch>/<name>/<version>/` | Template store: sealed qcow2 + `template.wcl` metadata. |
 | `~/.local/state/vmlab/` | Daemon state, per-lab and per-VM logs (JSON lines), event history. |
 | `$XDG_RUNTIME_DIR/vmlab/` | `vmlabd.sock` (supervisor) and `labs/<lab>/` directories holding each lab daemon's control socket and per-VM QMP/agent/NIC/VNC sockets. |
+| `/var/lib/vmlab-port/`, `/run/vmlab-port/` | *Unfinished (§23), server only:* the key of the server and the list of paired clients (0700), and the socket for the accounts. |
+| `~/.config/vmlab/servers/` | *Unfinished (§23), client only:* for each server its address, its public key and the client's private key, and which lab folder uses which server. |
+| `~/.local/state/vmlab/clients/<number>/root/`, `~/.local/share/vmlab/clients/<number>/labs/` | *Unfinished (§23), server only:* the FUSE mount of a client's folders, and the state directories of the labs that run from it. |
 
 `install.sh` requires cosign v2.6.1 and a release key signature over
 `SHA256SUMS` by default. Legacy CI signatures are ignored. The explicit
@@ -1352,6 +1374,7 @@ values stay unchanged. Interactive shell and console sessions remain raw.
 | `vmlab template build / status / list / rm / export / import` | Template store; `status` lists running builds and pushes with the build VM's machine reference (§6.1) |
 | `vmlab template push / pull / login` | OCI registry distribution (§6.4) |
 | `vmlab daemon start / stop / status` | Supervisor control (normally automatic); status lists lab daemons and the supervisor's build. Every other verb refuses a supervisor or lab daemon of another build than the CLI's (§3), and `daemon stop` is the fix it names |
+| `vmlab server …` | *Unfinished, not in a release:* server mode. Set up a server, pair a client, choose the server of a lab (§23.6) |
 
 ---
 
@@ -4323,3 +4346,90 @@ m1n1, U-Boot and Linux.
   which the 13.5 kernel answered with a panic within 30 ms). The online
   snapshot refusal of A7 stays until a machine booted from its template's
   disk (MS5) has been restored.
+
+---
+
+## 23. Server mode
+
+> **Unfinished.** Nothing of this section is in a release. Server mode stays off
+> and is marked as unfinished in the help and the manual until its first
+> release. The plan and the design are in `docs/plans/server-mode/`, and
+> ADR-0023 records the decision. The design has the details and the numbers.
+> This section has what must hold.
+
+A user types `vmlab` on a **client**, and the lab runs on a **server**. Clients
+are Linux, and Windows through WSL. Servers are Linux with systemd. Without a
+server setting everything works as in the sections before.
+
+### 23.1 The connection
+
+- One TCP port for all users of the server. It is closed until an administrator
+  installs the port service.
+- Everything between client and server goes through one connection with TLS 1.3.
+  Each side checks the stored public key of the other one. There are no
+  certificate authorities, and SSH is not used.
+- Only the protocol of this connection has a version. When client and server
+  have none in common, both say which side to update. Within the server the rule
+  of one build (§3) stays.
+- Small messages such as key presses go before large transfers.
+
+### 23.2 Accounts and rights
+
+- The **port service** runs in an account of its own without root rights. It
+  finds the account of the client's key and passes the connection to the **link
+  daemon** of that account. The kernel tells it whose link daemon it is.
+- A paired client can do what its account can do through vmlab, and nothing in
+  another account. Users do not see each other's labs.
+- Only vmlab commands run, from a list that names each allowed one. It is no
+  general shell. `exec`, `shell` and the scripts of a lab run code by design.
+- The port service can read the traffic of all its users. Server mode is meant
+  for people who trust each other and the administrator.
+
+### 23.3 Pairing
+
+- `vmlab server pair`, run in the account on the server, prints one command with
+  the address, the fingerprint of the server's key and a one-time code. It is
+  valid for 10 minutes and one time.
+- The client checks the key of the server before it sends the code.
+- Users list and remove their own clients, the administrator all. Removal cuts
+  a live connection at once and leaves the other clients alone.
+- A client that is not paired learns nothing except that a TLS server with a
+  certain key is there, and if a pairing is open.
+
+### 23.4 Files
+
+- Nothing is copied to the server beforehand. Each host path in a lab file, a
+  script or a command means the client, also `~` and absolute paths. `.vmlab`,
+  templates and the host config are those of the account on the server.
+- The client serves only the lab folder, what the lab file names, and for the
+  time of one command the paths in its arguments. It makes this list itself, and
+  the server cannot make it longer. A path outside of the lab folder that the
+  lab file names is served only after the user has accepted it once. The client
+  enforces read-only.
+- The link daemon mounts these folders with FUSE, without root rights and for
+  its own account only.
+- Two clients of one user can both control a lab. Its files come from the client
+  that started it.
+
+### 23.5 A lost connection
+
+- Running machines go on, and the client connects again by itself.
+- An access to a file of the client waits for a short time and then fails. No
+  program waits without an end, and no write that was reported as finished is
+  lost.
+- A command says when it ends which work goes on at the server.
+
+### 23.6 Verbs
+
+All unfinished. On the server, by the administrator: `vmlab server install`,
+`uninstall`, `allow <user>`, `disallow <user>`, `new-key`. On the server, by a
+user: `pair`, `clients`, `remove <client>`. On the client: `add`, `list`,
+`use <server>`, `accept`, `forget <server>`. On both: `status`. The server of a command is
+the first match of `--server`, `VMLAB_SERVER` and the choice for the lab folder.
+
+### 23.7 Non-goals
+
+USB devices of the client, a folder of the server or a guest that opens on the
+client, a synced copy of shared folders, roles and shared labs, a shared
+template store, native clients for Windows or macOS, and one lab over several
+servers.

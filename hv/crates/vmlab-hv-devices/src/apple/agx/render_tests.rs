@@ -1348,6 +1348,36 @@ fn a_job_with_no_background_program_starts_from_guest_memory() {
     check_targets_of(&scene, &[0], |_, _, _| [0xee; 4]);
 }
 
+/// G2551 (card #3640): a job with no background program, whose draw stores its
+/// colour as `srgba8` (the scene `srgb_dontcare` of #3630 in small). The tile
+/// holds the encoded colour: the linear half arrives as 188, alpha as it is.
+#[test]
+fn a_draw_in_srgba8_over_a_target_that_starts_with_nothing_is_encoded() {
+    let whole = [[-1.0, -1.0], [3.0, -1.0], [-1.0, 3.0]];
+    let scene = triangle_scene(&whole, false, [0, 0, WIDTH.into(), HEIGHT.into()]);
+    let params = fuzzing::RUN_FRAGMENT + layout::fragment::JOB_PARAMS1;
+    scene.kwrite32(params + layout::fragment::BG_USC, 0);
+    let mut code = tri_program("uniform").0;
+    let at = (0..code.len() - 7)
+        .step_by(2)
+        .find(|i| code[*i] == 0x09 && code[i + 3] == 0x04 && code[i + 5..i + 7] == [0xfc, 0]);
+    // The format is in the low four bits of the byte: 10 is `srgba8`.
+    code[at.unwrap() + 3] = 0x0a;
+    write(&scene, FS_CODE, &code);
+    let colour = [0.5f32, 0.0, 1.0, 0.5].map(f32::to_le_bytes).concat();
+    write(&scene, FS_UNIFORMS, &colour);
+    let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+    if open(&mut renderer).is_none() {
+        return;
+    }
+    let notes = run_job(&scene, &mut renderer);
+    assert!(notes.is_empty(), "{notes:?}");
+    for (x, y) in [(0, 0), (WIDTH / 2, HEIGHT / 2), (WIDTH - 1, HEIGHT - 1)] {
+        let got = pixel_at(&scene, x, y);
+        assert!(near(got, [188.0 / 255.0, 0.0, 1.0, 0.5]), "{got:?}");
+    }
+}
+
 /// The halves that the raw clear of [`half_float_target`] writes.
 const HALVES: [u16; 4] = [0x3c00, 0xc000, 0x3555, 0x7bff];
 
@@ -1607,6 +1637,105 @@ fn a_clear_of_a_target_of_the_32_bit_extended_range_format_arrives_as_its_number
             let at = LINEAR + u64::from((y * WIDTH + x) * 4);
             assert_eq!(read(&scene, at, 4), expected, "({x}, {y})");
         }
+    }
+}
+
+/// G2554 (card #3640): the raw `i16` clear of the packed formats of 16 bits,
+/// whose tile holds half floats too (the scenes `target_b5g6r5` and
+/// `target_bgr5a1` of #3630 in small).
+#[test]
+fn a_raw_i16_clear_of_a_packed_16_bit_target_arrives_as_its_colour() {
+    // Red 1, green 0.25, blue 0, alpha 1, blue in the low bits.
+    let colour = [0x3c00u16, 0x3400, 0, 0x3c00]
+        .map(u16::to_le_bytes)
+        .concat();
+    for (channels, format, want) in [
+        (values::R5G6B5, "b5g6r5_unorm", 31 << 11 | 16 << 5),
+        (
+            values::R5G5B5A1,
+            "b5g5r5a1_unorm",
+            1 << 15 | 31 << 10 | 8 << 5,
+        ),
+    ] {
+        let scene = guest_scene(PBE0, "r8g8b8a8_unorm", "clear");
+        half_float_target(&scene);
+        // A row is a whole number of 16 bytes.
+        let stride = (WIDTH * 2).next_multiple_of(16);
+        let layout = Layout::Linear { stride };
+        let pbe = target::encode_pbe(
+            channels,
+            values::UNORM,
+            [2, 1, 0, 3],
+            WIDTH,
+            HEIGHT,
+            LINEAR,
+            layout,
+        );
+        write(&scene, PBE0, &pbe);
+        let (code, main, preamble) = corpus_program(format, "store");
+        write(&scene, EOT_CODE, &code);
+        let word = target::encode_texture_word(0, 1, PBE0);
+        let words = program_words(&[word], EOT_CODE, main, preamble);
+        write(&scene, EOT_WORDS, &words);
+        write(&scene, CLEAR, &colour);
+        let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+        if open(&mut renderer).is_none() {
+            return;
+        }
+        let notes = run_job(&scene, &mut renderer);
+        assert!(notes.is_empty(), "{format}: {notes:?}");
+        let bytes = read(&scene, LINEAR, (stride * HEIGHT) as usize);
+        let rows = bytes.chunks_exact(stride as usize);
+        let texels = rows.flat_map(|r| r[..WIDTH as usize * 2].as_chunks::<2>().0);
+        let wrong = texels.filter(|t| u16::from_le_bytes(**t) != want).count();
+        assert_eq!(wrong, 0, "{format}: {:?}", &bytes[..2]);
+    }
+}
+
+/// G2562 (card #3640), `blur_pass_rg11b10f` of #3630 in small: a store into a
+/// target of 11, 11 and 10 bits is rounded to the nearest value, a tie to the
+/// even one, and what is past the format is its largest value. Measured on an
+/// M1 with every half float from 0 to 65504.
+#[test]
+fn a_store_into_a_packed_float_target_is_rounded_to_the_nearest() {
+    let bits = |r: u32, g: u32, b: u32| r | g << 11 | b << 22;
+    for (colour, want) in [
+        // The step of red and green at 1 is 1/64 and that of blue 1/32.
+        (
+            [1.0 + 0.6 / 64.0, 1.0 + 0.4 / 64.0, 1.0 + 0.6 / 32.0],
+            bits(0x3c1, 0x3c0, 0x1e1),
+        ),
+        (
+            [1.0 + 0.5 / 64.0, 1.0 + 1.5 / 64.0, 1.0 + 0.5 / 32.0],
+            bits(0x3c0, 0x3c2, 0x1e0),
+        ),
+        ([65504.0, 65280.0, 65504.0], bits(0x7bf, 0x7bf, 0x3df)),
+        ([0.0, -1.0, 0.25], bits(0, 0, 0x1a0)),
+    ] {
+        let scene = guest_scene(PBE0, "r11g11b10_float", "clear");
+        let stride = WIDTH * 4;
+        let pbe = target::encode_pbe(
+            values::R11G11B10,
+            values::FLOAT,
+            RGBA,
+            WIDTH,
+            HEIGHT,
+            LINEAR,
+            Layout::Linear { stride },
+        );
+        write(&scene, PBE0, &pbe);
+        let words: Vec<u8> = colour.iter().flat_map(|c: &f32| c.to_le_bytes()).collect();
+        write(&scene, CLEAR, &words);
+        let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+        if open(&mut renderer).is_none() {
+            return;
+        }
+        let notes = run_job(&scene, &mut renderer);
+        assert!(notes.is_empty(), "{notes:?}");
+        let bytes = read(&scene, LINEAR, (stride * HEIGHT) as usize);
+        let texels = bytes.as_chunks::<4>().0.iter();
+        let wrong = texels.filter(|t| u32::from_le_bytes(**t) != want).count();
+        assert_eq!(wrong, 0, "{colour:?}: {:x?}, not {want:x}", &bytes[..4]);
     }
 }
 
@@ -3776,16 +3905,21 @@ fn the_varyings_of_a_rectangle_are_linear_to_its_fourth_corner() {
 
 /// The value at pixel (`x`, `y`) of a varying that is `values` at `corners`
 /// (in pixels), as the M1 finds it (card #3183): a plane from the corner
-/// that is the topmost and then the leftmost, its slopes and its value at
-/// the origin of the pixel's tile of 32 by 32 the nearest floats, summed
-/// once and rounded toward zero. The sum of these three fits a double.
+/// that is the topmost and then the leftmost, its slopes (by the reciprocal
+/// of the area in 25 bits, G2564) and its value at the origin of the pixel's
+/// tile of 32 by 32 (by the slopes before their rounding) the nearest floats,
+/// summed once and rounded toward zero. The sum of these three fits a double.
 fn m1_plane(corners: [[f64; 2]; 3], values: [f32; 3], x: u32, y: u32) -> f32 {
     let v = values.map(f64::from);
     let side = |n: usize, axis: usize| corners[n][axis] - corners[0][axis];
     let area = side(1, 0) * side(2, 1) - side(2, 0) * side(1, 1);
-    let a = ((v[1] - v[0]) * side(2, 1) - (v[2] - v[0]) * side(1, 1)) / area;
-    let b = ((v[2] - v[0]) * side(1, 0) - (v[1] - v[0]) * side(2, 0)) / area;
-    let [a, b] = [a, b].map(|slope| f64::from(slope as f32));
+    let reciprocal = {
+        let (whole, split) = (area.recip(), f64::from((1 << 28) + 1));
+        let wide = whole * split;
+        wide - (wide - whole)
+    };
+    let a = ((v[1] - v[0]) * side(2, 1) - (v[2] - v[0]) * side(1, 1)) * reciprocal;
+    let b = ((v[2] - v[0]) * side(1, 0) - (v[1] - v[0]) * side(2, 0)) * reciprocal;
     let from = (0..3)
         .min_by(|p, q| {
             let key = |n: &usize| (corners[*n][1], corners[*n][0]);
@@ -3795,6 +3929,7 @@ fn m1_plane(corners: [[f64; 2]; 3], values: [f32; 3], x: u32, y: u32) -> f32 {
     let tile = [x, y].map(|p| f64::from(p / 32 * 32));
     let c = v[from] + a * (tile[0] - corners[from][0]) + b * (tile[1] - corners[from][1]);
     let c = f64::from(c as f32);
+    let [a, b] = [a, b].map(|slope| f64::from(slope as f32));
     let sum = a * (f64::from(x % 32) + 0.5) + b * (f64::from(y % 32) + 0.5) + c;
     let near = sum as f32;
     if f64::from(near).abs() > sum.abs() {
@@ -3813,13 +3948,26 @@ fn m1_plane(corners: [[f64; 2]; 3], values: [f32; 3], x: u32, y: u32) -> f32 {
 /// another one in each row.
 #[test]
 fn the_varyings_of_two_triangles_are_the_planes_of_the_m1() {
+    the_varyings_are_planes([7, 5, 90, 64], 1.0);
+}
+
+/// G2564 (card #3640), the scene `between_1000` of #3630 in small: the same of
+/// a quad whose slopes are the next float of the exact ones, because the M1
+/// rounds the reciprocal of the area.
+#[test]
+fn the_slopes_of_two_triangles_have_the_rounding_of_the_m1() {
+    the_varyings_are_planes([7, 5, 74, 61], 3.0);
+}
+
+/// The colours of the quad `[x0, y0, x1, y1]`, whose slopes are the `part`th
+/// part of those of the first test, are those of [`m1_plane`].
+fn the_varyings_are_planes([x0, y0, x1, y1]: [u32; 4], part: f64) {
     use super::vdm_tests::Stream;
     let scene = blend_scene(false);
-    let [x0, y0, x1, y1] = [7u32, 5, 90, 64];
     let colour = |x: u32, y: u32| {
-        let r = (f64::from(x) - 41.5) * 25_000.0 + 0.5;
-        let g = (f64::from(y) - 37.5) * 35_000.0 + 0.5;
-        let b = (f64::from(x) - f64::from(y) - 4.0) * 21_000.0 + 0.5;
+        let r = (f64::from(x) - 41.5) * (25_000.0 / part) + 0.5;
+        let g = (f64::from(y) - 37.5) * (35_000.0 / part) + 0.5;
+        let b = (f64::from(x) - f64::from(y) - 4.0) * (21_000.0 / part) + 0.5;
         [r as f32, g as f32, b as f32, 1.0]
     };
     let quad = [
@@ -4372,19 +4520,55 @@ fn a_fragment_shader_reads_the_place_of_its_tile() {
 
 /// G86: a read of places of the tile is refused by name, with nothing
 /// written, when the job names no tile size, and when the program stores
-/// the target that it reads.
+/// the target that it reads, at a place that is not its own pixel (G2556).
 #[test]
 fn a_read_of_the_tile_outside_the_model_is_refused_by_name() {
     for (utile_config, store, why) in [
         (0, 4, "tile size is not known"),
         (2 << 12 | 2 << 14, 0, "which the program stores"),
     ] {
-        let scene = tile_place_scene(utile_config, false, false, false, store);
+        let scene = tile_place_scene(utile_config, false, true, false, store);
         let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
         let notes = run_job_to(&scene, &mut renderer, false);
         assert!(notes.iter().any(|n| n.contains(why)), "{why}: {notes:?}");
         assert_eq!(read(&scene, LINEAR, 4), place_pattern(0, 0));
     }
+}
+
+/// G2556 (card #3640), the tile function of the scene of #3630 that swaps
+/// colours, in small: it loads the first target at the place that
+/// `thread_in_threadgroup` names, its own pixel, and stores both targets there.
+/// The first target holds what it stored.
+#[test]
+fn a_tile_function_reads_and_writes_the_pixel_that_it_runs_for() {
+    let scene = tile_place_scene(2 << 12 | 1 << 14, false, false, false, 4);
+    let mut code = vec![0x48, 0x0c, 0x00, 0x00]; // pixwait 12, 0
+    // mfsr r0l, sr48; mfsr r0h, sr49
+    code.extend([0x72, 0x00, 0x30, 0x00, 0x72, 0x02, 0x31, 0x00]);
+    // ld_tile r4l_r4h_r5l_r5h, r0l_r0h, 1, 64, u8norm, xyzw
+    code.extend([0x49, 0x90, 0x00, 0x04, 0xfc, 0x04, 0x80, 0x00, 0x00, 0x00]);
+    // ldimm r6l, 1.0h; ldimm r6h, 1.0h
+    code.extend([0x62, 0x18, 0x00, 0x3c, 0x62, 0x1a, 0x00, 0x3c]);
+    // st_tile r5l_r5h_r6l_r6h, r0l_r0h, 255, 0, explicit_coords, u8norm, xyzw
+    code.extend([0x09, 0x14, 0x00, 0x04, 0xf8, 0xfc, 0x80, 0x03]);
+    // st_tile r4l_r4h_r5l_r5h, r0l_r0h, 255, 4, explicit_coords, u8norm, xyzw
+    code.extend([0x09, 0x10, 0x00, 0x44, 0xf8, 0xfc, 0x80, 0x03]);
+    code.extend([0x88, 0x00]);
+    write(&scene, FS_CODE, &code);
+    let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+    if open(&mut renderer).is_none() {
+        return;
+    }
+    let notes = run_job(&scene, &mut renderer);
+    assert!(notes.is_empty(), "{notes:?}");
+    check_targets_of(&scene, &[1], |x, y, _| {
+        let [r, g, b, a] = place_pattern(x, y);
+        [b, g, r, a]
+    });
+    check_targets_of(&scene, &[0], |x, y, _| {
+        let [_, _, b, a] = place_pattern(x, y);
+        [b, a, 0xff, 0xff]
+    });
 }
 
 /// G44 and G61 (card #2943): a draw of primitive 13 that the rectangle of
@@ -7263,6 +7447,66 @@ fn a_kernel_samples_two_kinds_of_view_through_one_slot() {
                     check_two_views(got, at, linear, border, &what);
                 }
             }
+        }
+    }
+}
+
+/// G2559 (card #3640) on a device, `bag_kernel` of #3630 in small: a kernel takes
+/// the numbers of its texture and its sampler from registers. `ts1` is `ts0` with
+/// red and blue changed over. A number with no texture has its job refused.
+#[test]
+fn a_kernel_samples_the_texture_and_the_sampler_that_registers_name() {
+    use super::cdm_tests::{BLIT_IMAGES, blit_main_by_register, blit_shape, two_views_job};
+    use super::miptree::Miptree;
+    use super::texture::{Dimension, TEXTURE_SIZE, decode_texture, encode_texture};
+    let (side, layers, _) = TWO_VIEWS;
+    let [src, dst] = BLIT_IMAGES.map(|va| GuestAddress(fuzzing::user_phys(va)));
+    let to = Miptree::new(blit_shape(side, 1)).unwrap();
+    for number in [0u8, 1, 9] {
+        let scene = Scene::with_memory(memfd_memory());
+        let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+        if open(&mut renderer).is_none() {
+            return;
+        }
+        let main = blit_main_by_register(number);
+        let sampler = two_views_sampler(false, false);
+        let view = (Dimension::D2Array, layers);
+        let job = two_views_job(&scene, &main, BLIT_IMAGES, side, view, &sampler, 0.5);
+        let set = GuestAddress(fuzzing::user_phys(fuzzing::UVA + 4 * uat::PAGE));
+        let mut first = [0u8; TEXTURE_SIZE];
+        scene.memory.read_slice(&mut first, set).unwrap();
+        let mut other = decode_texture(&first).unwrap();
+        other.swizzle = [2, 1, 0, 3];
+        let at = GuestAddress(set.0 + TEXTURE_SIZE as u64);
+        scene
+            .memory
+            .write_slice(&encode_texture(&other), at)
+            .unwrap();
+        scene.memory.write_slice(&two_views_picture(), src).unwrap();
+        let mut users = UserVm::new(scene.memory.clone(), fuzzing::TTBS);
+        users.bind(fuzzing::VM_SLOT).unwrap();
+        let done = renderer.run(&job, &mut users);
+        if number == 9 {
+            let why = done.unwrap_err().to_string();
+            assert!(why.contains("took texture 9 from a register"), "{why}");
+            continue;
+        }
+        done.unwrap_or_else(|e| panic!("{number}: {e}"));
+        let read = |at| {
+            let mut guest = vec![0u8; to.size as usize];
+            scene.memory.read_slice(&mut guest, at).unwrap();
+            to.to_host(&guest)
+        };
+        let (picture, drawn) = (read(src), read(dst));
+        assert!(picture.iter().any(|b| *b != 0));
+        for (from, got) in picture.chunks(4).zip(drawn.chunks(4)) {
+            let [r, g, b, a] = from.try_into().unwrap();
+            let want = if number == 0 {
+                [r, g, b, a]
+            } else {
+                [b, g, r, a]
+            };
+            assert_eq!(got, want, "texture {number}");
         }
     }
 }
@@ -12163,29 +12407,45 @@ fn a_bicubic_sampler_takes_16_texels_of_a_texture_at_a_computed_offset() {
 }
 
 /// G2470 (card #3638) on a device: the sum keeps to the range of the texture
-/// that the thread took from the table. The texture has one texel of 1 among
-/// texels of 0, the place is beside it, and the program adds 0.5 to the sum,
-/// which is below 0 there. A normalised texture gives 0 for it, and one of
-/// halves keeps it.
+/// that the thread took from the table. The texture has one texel among others
+/// of one value, the place is beside it, and the program adds a number to the
+/// sum, which leaves the range there: a normalised texture gives 0 for it, and
+/// one of halves keeps it. G2563 (card #3640): an extended range one gives its
+/// largest number. G2555: one of 32-bit floats gives the texel at the place.
 #[test]
 fn a_bicubic_sum_keeps_to_the_range_of_the_texture_of_the_table() {
     use super::miptree::{Element, Miptree, Shape};
     let (t, _) = cubic_texture();
-    // `ldimm r12, 0.5` and `fadd r4, r4, r12`, after the wait.
-    let mut code = pick_filter(1);
-    code.extend([0x62, 0x31, 0x00, 0x00, 0x00, 0x3f]);
-    code.extend([0xaa, 0x91, 0xc8, 0x82, 0x2d, 0x00]);
-    let whole = vk_program_with("pick", Some(&code));
-    let program = vmlab_hv_agx::program::from_parts(&whole[0x100..], None).unwrap();
-    let text: Vec<String> = program.main.iter().map(|i| i.disasm(0)).collect();
-    assert!(text.join("\n").contains("r4, ^r4, ^r12"), "{text:?}");
-    // The texel (2, 1) alone, and a place one and a half texels to its right.
+    // A place one and a half texels to the right of the texel (2, 1), at the
+    // left side of the texel (4, 1).
     let at = [4.0f32 / 5.0, 1.5 / 4.0];
-    for (channels, kind, one, want) in [
-        (0x00, 0, vec![0xffu8], 0.5),
-        // -1/16 is Catmull and Rom's weight there.
-        (0x09, 4, 0x3c00u16.to_le_bytes().to_vec(), 0.5 - 0.0625),
+    let half = |v: u16| v.to_le_bytes().to_vec();
+    let word = |v: u32| v.to_le_bytes().to_vec();
+    // -1/16 is Catmull and Rom's weight of the texel (2, 1) there.
+    for (channels, kind, x, one, others, add, want) in [
+        (0x00, 0, 2, vec![0xffu8], vec![0], 0.5f32, 0.5),
+        (0x09, 4, 2, half(0x3c00), half(0), 0.5, 0.5 - 0.0625),
+        // The sum is 1.25 + 0.125, or the largest number, 639/510.
+        (
+            0x26,
+            5,
+            2,
+            word(0),
+            word(0x3fff_ffff),
+            -0.75,
+            639.0 / 510.0 - 0.75,
+        ),
+        (0x21, 4, 4, word(0x3f80_0000), word(0), -0.75, 0.25),
     ] {
+        // `ldimm r12, add` and `fadd r4, r4, r12`, after the wait.
+        let mut code = pick_filter(1);
+        code.extend([0x62, 0x31]);
+        code.extend(add.to_le_bytes());
+        code.extend([0xaa, 0x91, 0xc8, 0x82, 0x2d, 0x00]);
+        let whole = vk_program_with("pick", Some(&code));
+        let program = vmlab_hv_agx::program::from_parts(&whole[0x100..], None).unwrap();
+        let text: Vec<String> = program.main.iter().map(|i| i.disasm(0)).collect();
+        assert!(text.join("\n").contains("r4, ^r4, ^r12"), "{text:?}");
         let t = super::texture::Texture {
             channels,
             kind,
@@ -12195,8 +12455,8 @@ fn a_bicubic_sum_keeps_to_the_range_of_the_texture_of_the_table() {
             },
             ..t
         };
-        let mut rows = vec![0u8; 20 * one.len()];
-        rows[7 * one.len()..8 * one.len()].copy_from_slice(&one);
+        let mut rows = others.repeat(20);
+        rows[(5 + x) * one.len()..(6 + x) * one.len()].copy_from_slice(&one);
         let tree = Miptree::new(t.shape).unwrap();
         let mut texels = vec![0u8; tree.size as usize];
         tree.to_guest(&rows, &mut texels);
@@ -13888,7 +14148,13 @@ fn rendered_bytes(make: fn() -> Scene, parts: Option<u64>) -> Option<(Vec<u8>, O
 fn a_render_in_parts_gives_the_bytes_of_the_whole_render() {
     use super::texture::Dimension;
     type Named = (&'static str, fn() -> Scene);
-    let scenes: [Named; 4] = [
+    let scenes: [Named; 5] = [
+        // G2511: its probe runs in parts too.
+        ("a texture by a computed offset", || {
+            let scene = pick_scene("pick", 0);
+            pick_buffer(&scene, 0);
+            scene
+        }),
         ("a cut quad of derivatives", || lod_scene(2, 0.0, 0)),
         ("a multisampled colour target", || {
             spill_ms_scene(Dimension::D2, 4, SPILLED_MS_SAMPLE, [0.0, 1.0, 0.0, 1.0])
@@ -14440,6 +14706,118 @@ fn a_launch_that_resumes_past_its_deadline_stops_after_its_first_submission() {
         if mode == ImportMode::Copy {
             assert_eq!(out_words(&scene, 64), vec![UNWRITTEN; 64]);
         }
+    }
+}
+
+type Lose = fn(&mut VulkanRenderer);
+
+/// The two ways in which the host ends no submission of a job (G2511): its
+/// driver stops the work and signals the fence all the same, or nothing comes
+/// back in the time that a submission has.
+const LOSSES: [(&str, Lose); 2] = [
+    ("without its results", VulkanRenderer::end_without_results),
+    ("did not end", |renderer| renderer.set_wait(0)),
+];
+
+/// Every byte of guest RAM.
+fn guest_ram(memory: &GuestMemory) -> Vec<(GuestAddress, Vec<u8>)> {
+    use vm_memory::{GuestMemoryBackend as _, GuestMemoryRegion as _};
+    memory
+        .iter()
+        .map(|region| {
+            let mut bytes = vec![0; region.len() as usize];
+            memory.read_slice(&mut bytes, region.start_addr()).unwrap();
+            (region.start_addr(), bytes)
+        })
+        .collect()
+}
+
+/// G2511 (card #3648): a render that the host does not finish is a lost device
+/// at once. Its job ends with the firmware's `Timeout`, nothing of the render
+/// is in guest RAM, and the same job on the next device is drawn. Before, the
+/// read of the missing timestamp stood for two minutes on RADV, and the guest
+/// ended with a panic.
+#[test]
+fn a_render_that_the_host_does_not_finish_is_lost_and_the_next_is_drawn() {
+    // Loops of 2^23 steps in 64 fragments: work that is still on the device
+    // when the wait for it ends.
+    let scene = || endless_triangle_scene([21, 20, 29, 28]);
+    let image = |scene: &Scene| read(scene, LINEAR, (STRIDE * HEIGHT) as usize);
+    // The shader with a loop that ends in place of the endless one.
+    let end_loop = |scene: &Scene| {
+        let code = LOOP_101.concat();
+        let at = GuestAddress(more_phys(FS_CODE));
+        scene.memory.write_slice(&code, at).unwrap();
+    };
+    let whole = {
+        let scene = scene();
+        end_loop(&scene);
+        let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+        if open(&mut renderer).is_none() {
+            return;
+        }
+        run_job(&scene, &mut renderer);
+        image(&scene)
+    };
+    for (said, lose) in LOSSES {
+        let scene = scene();
+        let before = image(&scene);
+        let fresh = guest_ram(&scene.memory);
+        assert!(before != whole);
+        let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+        open(&mut renderer).expect("the device opened once");
+        lose(&mut renderer);
+        let started = std::time::Instant::now();
+        let (notes, ran) = run_kicks(&scene, &mut renderer, None);
+        eprintln!("G2511: {said}: {:?}, {notes:?}", started.elapsed());
+        assert!(!ran);
+        assert!(
+            notes
+                .iter()
+                .any(|n| n.contains("the host lost the device") && n.contains(said)),
+            "{notes:?}"
+        );
+        assert!(
+            image(&scene) == before,
+            "{said}: a render that was lost wrote guest RAM"
+        );
+        // The next job, with the rings as the first one found them.
+        for (at, bytes) in &fresh {
+            scene.memory.write_slice(bytes, *at).unwrap();
+        }
+        end_loop(&scene);
+        let notes = run_job(&scene, &mut renderer);
+        assert!(notes.is_empty(), "{said}: {notes:?}");
+        assert!(image(&scene) == whole, "{said}: the next render differs");
+    }
+}
+
+/// The same for a job of kernels.
+#[test]
+fn a_kernel_that_the_host_does_not_finish_is_lost_and_the_next_runs() {
+    use super::cdm_tests::Stream;
+    use super::queue::RenderError;
+    for (said, lose) in LOSSES {
+        let (scene, lists) = compute_scene(memfd_memory(), &["loop"]);
+        let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+        if open(&mut renderer).is_none() {
+            return;
+        }
+        let mut s = Stream::new();
+        s.first_barrier();
+        let a = s.words.len();
+        s.direct([50, 1, 1], [16, 1, 1]).barrier().terminate();
+        put_stream(&scene, s.words.clone(), &[(a, lists[0])]);
+        let mut users = UserVm::new(scene.memory.clone(), fuzzing::TTBS);
+        users.bind(fuzzing::VM_SLOT).unwrap();
+        lose(&mut renderer);
+        match renderer.run(&compute_job(), &mut users) {
+            Err(RenderError::Lost(why)) => assert!(why.contains(said), "{why}"),
+            other => panic!("{said}: {other:?}"),
+        }
+        renderer
+            .run(&compute_job(), &mut users)
+            .unwrap_or_else(|why| panic!("{said}: the next job: {why}"));
     }
 }
 

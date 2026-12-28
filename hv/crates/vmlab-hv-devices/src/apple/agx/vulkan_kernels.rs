@@ -33,8 +33,8 @@
 //!   a save area of the launch (`cdm::save_bytes`), and the part is
 //!   submitted at once and again, resumed, until no thread saved itself,
 //!   at most `cdm::MAX_RESUMES` times.
-//! - **A wait** submits the command buffer and waits for its fence, with no
-//!   limit of time, as a fragment job does. [`compute::run`] waits before an
+//! - **A wait** submits the command buffer and waits for its fence, as a
+//!   fragment job does (`Gpu::wait_for_device`). [`compute::run`] waits before an
 //!   indirect launch, whose words it then reads from guest memory, and after
 //!   the last launch, before the job's stamp (GD9, GD10).
 //! - **The stores reach guest RAM** (GD4) through the import of guest RAM,
@@ -1506,6 +1506,12 @@ impl<'a> Dispatches<'a> {
                 dispatch.at, self.gpu.name
             ));
         }
+        if dispatch.sampler_per_thread && !self.gpu.features.computed {
+            return Err(format!(
+                "the launch at {:#x}: a sampler that a register names, which needs shaderSampledImageArrayNonUniformIndexing, which {} lacks (G2559)",
+                dispatch.at, self.gpu.name
+            ));
+        }
         // GD11, O2 of GZ13: a kernel whose local memory the device does not
         // have is refused by name; GU8 found none in the corpus
         // (`GZ15-REPORT.md`).
@@ -2072,13 +2078,9 @@ impl<'a> Dispatches<'a> {
                 self.gpu.fence,
             )
             .map_err(vkerr("vkQueueSubmit"))?;
-            // A job is done when the call returns (queue.rs): wait for the
-            // device, with no limit of time.
-            let waited = super::wait_for_device(d, self.gpu.fence, "kernels");
+            // A job is done when the call returns (queue.rs).
+            self.gpu.wait_for_device("kernels")?;
             let took = started.elapsed();
-            d.reset_fences(&[self.gpu.fence])
-                .map_err(vkerr("vkResetFences"))?;
-            waited.map_err(vkerr("vkWaitForFences"))?;
             for h in self.images.values_mut() {
                 h.uploading = false;
             }
@@ -2102,7 +2104,7 @@ impl<'a> Dispatches<'a> {
             }
             self.log_misses();
             let launches = std::mem::take(&mut self.launches);
-            self.levels_checked(&launches)?;
+            self.names_checked(&launches)?;
             let saved = self.steps_checked(&launches, took)?;
             Ok((took, saved))
         }
@@ -2129,29 +2131,36 @@ impl<'a> Dispatches<'a> {
         }
     }
 
-    /// G2054 (card #3484): after a submission of `launches`, the refusal of the
-    /// job when a thread wrote a block at a level its image does not have.
-    unsafe fn levels_checked(&mut self, launches: &[u64]) -> VkResult<()> {
+    /// After a submission of `launches`, the refusal of the job when a thread
+    /// wrote a block at a level its image does not have (G2054, card #3484), or
+    /// named a texture that it cannot sample by a register (G2559, card #3640).
+    unsafe fn names_checked(&mut self, launches: &[u64]) -> VkResult<()> {
         let Some(status) = &self.status else {
             return Ok(());
         };
         // SAFETY: the function's contract: the submission that wrote the
-        // host-coherent word has been waited for.
-        let level = unsafe {
-            let at = vmlab_hv_agx::translate::STATUS_LEVEL as usize / 4;
-            let word = status.map.cast::<u32>().add(at);
-            let level = std::ptr::read_volatile(word);
+        // host-coherent words has been waited for.
+        let take = |at: u64| unsafe {
+            let word = status.map.cast::<u32>().add(at as usize / 4);
+            let value = std::ptr::read_volatile(word);
             std::ptr::write_volatile(word, 0);
-            level
+            value
         };
-        if level == 0 {
-            return Ok(());
-        }
+        let level = take(vmlab_hv_agx::translate::STATUS_LEVEL);
+        let texture = take(vmlab_hv_agx::translate::STATUS_TEXTURE);
+        let did = match (level, texture) {
+            (0, 0) => return Ok(()),
+            (0, n) => format!(
+                "took texture {} from a register, which is no texture of the kind that it samples (G2559)",
+                n - 1
+            ),
+            (vmlab_hv_agx::translate::LEVEL_STATUS_BLOCK, _) => {
+                "wrote a block at a tile offset where its kernel stores none (G2561)".to_string()
+            }
+            _ => "wrote a block at a level that its image does not have (G2054)".to_string(),
+        };
         let at: Vec<String> = launches.iter().map(|a| format!("{a:#x}")).collect();
-        Err(format!(
-            "a thread of the launch at {} wrote a block at a level that its image does not have (G2054)",
-            at.join(", ")
-        ))
+        Err(format!("a thread of the launch at {} {did}", at.join(", ")))
     }
 
     /// After a submission of `launches` that took `took` (#1882): the

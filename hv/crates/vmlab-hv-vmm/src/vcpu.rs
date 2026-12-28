@@ -11,6 +11,7 @@
 pub mod emulated;
 pub mod guest_bus;
 mod kvm;
+pub mod stall;
 mod windows;
 
 #[cfg(test)]

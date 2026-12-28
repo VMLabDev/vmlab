@@ -86,13 +86,15 @@ fn a_state_store_of_the_preamble_names_its_descriptor() {
                 kind: DescriptorKind::Texture,
                 slot: 0,
                 base: 4,
-                offset: 48
+                offset: 48,
+                written: false,
             },
             Descriptor {
                 kind: DescriptorKind::Sampler,
                 slot: 1,
                 base: 4,
-                offset: 72
+                offset: 72,
+                written: false,
             },
         ]
     );
@@ -118,13 +120,50 @@ fn an_offset_the_preamble_puts_in_a_uniform_is_traced() {
             kind: DescriptorKind::Texture,
             slot: MEMORY_SLOT,
             base: 4,
-            offset: 112
+            offset: 112,
+            written: false,
         }]
     );
     let t = translate(&p, Stage::Fragment, &bindings(&[MEMORY_SLOT], 8)).unwrap();
     assert_eq!(t.interface.textures[0].binding, MEMORY_SLOT);
     assert_eq!(t.interface.heap_samplers, 8);
     assert!(t.interface.samplers.is_empty());
+}
+
+/// G2558 (card #3640), the shader of the scene `bag_texel` of #3630 on 13.5: the
+/// preamble adds the number in u4 to the address in du0, and the main part
+/// samples the texture at that address. The descriptor says that the program
+/// writes its base. The same sample in the preamble is refused by name.
+#[test]
+fn a_base_that_the_preamble_computes_is_named_as_written() {
+    const ADD: [&str; 5] = [
+        // iadd r1, u0, u4; csel r0l, r1, u0, 1, 0, ult; iadd r0, r0l, u1
+        "8e05808118000000",
+        "9200420218010130",
+        "0e01c02018000000",
+        // mov u6, r1; mov u7, r0
+        "c508c03d00803000",
+        "c500e03d00803000",
+    ];
+    // smpf r0_r1_r2_r3, du6, 0, r2l, r0_r1
+    const SAMPLE: &str = "3181400080620f4403000000";
+    let p = program(&[&ADD[..], &[STOP]].concat(), &[SAMPLE, STOP]);
+    let d = descriptors(&p).unwrap();
+    assert_eq!(
+        d,
+        vec![Descriptor {
+            kind: DescriptorKind::Texture,
+            slot: MEMORY_SLOT,
+            base: 12,
+            offset: 0,
+            written: true,
+        }]
+    );
+    let t = translate(&p, Stage::Fragment, &bindings(&[MEMORY_SLOT], 8)).unwrap();
+    assert_eq!(t.interface.descriptors, d);
+    let early = program(&[&ADD[..], &[SAMPLE, STOP]].concat(), &[STOP]);
+    let e = descriptors(&early).unwrap_err();
+    assert!(e.why.contains("which the program writes"), "{e}");
 }
 
 #[test]
