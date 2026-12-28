@@ -81,6 +81,7 @@ use super::builds::Builds;
 use super::compute;
 use super::draw::{self, Plan, Shader, Topology, ZsPlan};
 use super::kept::{self, Kept, KeptTargets, PageLog, Reader};
+use super::parts::{Held, Parts};
 use super::queue::{Built, JOB_DEADLINE_NS, Job, RenderError, Renderer, Stop, pipe};
 use super::sampling::{self, HostBorder, HostImage};
 use super::shader_cache::{self, ShaderCache};
@@ -586,6 +587,21 @@ impl VulkanRenderer {
     pub(super) fn builds_beside_from(mut self, words: usize) -> Self {
         self.beside = words;
         self
+    }
+
+    /// Compile each fragment shader of `words` or more alone (G2711), for a
+    /// test; the renderer has its device.
+    #[cfg(test)]
+    pub(super) fn parts_from(&mut self, words: usize) {
+        self.gpu.as_mut().unwrap().part_from = words;
+    }
+
+    /// How many pipelines of draws there are, and how many fragment shaders
+    /// they share.
+    #[cfg(test)]
+    pub(super) fn shared_parts(&self) -> (usize, usize) {
+        let gpu = self.gpu.as_ref().unwrap();
+        (gpu.draws.len(), gpu.parts.len())
     }
 
     /// The slot the machine puts its page watch in once its bus exists
@@ -2556,7 +2572,38 @@ type DrawKey = (
 struct Maker {
     device: ash::Device,
     features: Features,
+    /// The fragment shaders that are compiled alone, and from how many words
+    /// on ([`BESIDE_SHADER`]).
+    parts: Arc<FragmentParts>,
+    part_from: usize,
 }
+
+/// What a [`FragmentPart`] is found by: the module, the bytes of the push
+/// constants and the stages that take them, and the samples of the attachments.
+type PartKey = (ModuleKey, u32, vk::ShaderStageFlags, u32);
+
+/// A fragment shader that the host compiled alone (G2711), with its layout, for
+/// the pipelines of every vertex shader and of targets of every format.
+#[derive(Clone, Copy)]
+struct FragmentPart {
+    pipeline: vk::Pipeline,
+    layout: vk::PipelineLayout,
+}
+
+/// What of a pipeline a call makes: all of it, a fragment shader for others to
+/// link, or a pipeline that links such a [`FragmentPart`] (G2711).
+#[derive(Clone, Copy)]
+enum Share {
+    Whole,
+    Fragment,
+    With(vk::Pipeline),
+}
+
+type FragmentParts = Parts<PartKey, FragmentPart>;
+
+/// The most fragment shaders that are kept compiled alone. A boot of 27.3.1 had
+/// 47 long ones, each in up to 48 pipelines.
+const MAX_FRAGMENT_PARTS: usize = 128;
 
 /// A pipeline to build for a draw, and whether it is only for a draw that may
 /// come ([`draw::ahead`]).
@@ -3579,6 +3626,10 @@ struct Features {
     /// `VK_EXT_line_rasterization` with `bresenhamLines`: a draw of
     /// Bresenham lines (GZ31k).
     bresenham: bool,
+    /// `VK_EXT_graphics_pipeline_library`, whose parts link fast and may name
+    /// their varyings each for itself: the part that the draws with one long
+    /// fragment shader share (G2711).
+    pipeline_parts: bool,
     /// `fillModeNonSolid`: a draw of triangles in the polygon mode `Line`
     /// or `Point` (GZ31k).
     fill_non_solid: bool,
@@ -4035,6 +4086,10 @@ pub struct Gpu {
     /// From how many words of a shader on; `None` for a job that nobody starts
     /// again ([`Renderer::run`]).
     beside: Option<usize>,
+    /// The long fragment shaders that are compiled alone (G2711), and from how
+    /// many words on.
+    parts: Arc<FragmentParts>,
+    part_from: usize,
     /// What the job that runs waits for, when it ended with [`BUILDS`].
     waits: Option<Built>,
     /// `vkCmdSetDepthBias2EXT`, where the device has the float
@@ -4938,6 +4993,8 @@ impl Gpu {
         Maker {
             device: self.device.clone(),
             features: self.features,
+            parts: self.parts.clone(),
+            part_from: self.part_from,
         }
     }
 
@@ -5102,6 +5159,8 @@ impl Gpu {
                 draws: HashMap::new(),
                 builds: Builds::default(),
                 beside: None,
+                parts: Arc::new(Parts::new(MAX_FRAGMENT_PARTS)),
+                part_from: BESIDE_SHADER,
                 waits: None,
                 kernels: HashMap::new(),
                 resuming: HashMap::new(),
@@ -5488,6 +5547,21 @@ impl Gpu {
                 instance.get_physical_device_features2(physical, &mut features);
                 c.conditional_rendering != 0
             };
+            // G2711: the part of a pipeline that the draws with one fragment
+            // shader share.
+            let pipeline_parts = has(ash::khr::pipeline_library::NAME)
+                && has(ash::ext::graphics_pipeline_library::NAME)
+                && {
+                    let mut l = vk::PhysicalDeviceGraphicsPipelineLibraryFeaturesEXT::default();
+                    let mut features = vk::PhysicalDeviceFeatures2::default().push_next(&mut l);
+                    instance.get_physical_device_features2(physical, &mut features);
+                    let mut p = vk::PhysicalDeviceGraphicsPipelineLibraryPropertiesEXT::default();
+                    let mut props = vk::PhysicalDeviceProperties2::default().push_next(&mut p);
+                    instance.get_physical_device_properties2(physical, &mut props);
+                    l.graphics_pipeline_library != 0
+                        && p.graphics_pipeline_library_fast_linking != 0
+                        && p.graphics_pipeline_library_independent_interpolation_decoration != 0
+                };
             let robustness2 = has(ash::ext::robustness2::NAME);
             let access2 = robustness2 && {
                 let mut r2 = vk::PhysicalDeviceRobustness2FeaturesEXT::default();
@@ -5527,6 +5601,7 @@ impl Gpu {
                 depth_clip_enable: has(ash::ext::depth_clip_enable::NAME)
                     && fclip.depth_clip_enable != 0,
                 bresenham: has(ash::ext::line_rasterization::NAME) && flines.bresenham_lines != 0,
+                pipeline_parts,
                 fill_non_solid: base.fill_mode_non_solid != 0,
                 wide_lines: (base.wide_lines != 0).then_some(props.limits.line_width_range[1]),
                 point_size_max: props.limits.point_size_range[1],
@@ -5622,6 +5697,10 @@ impl Gpu {
             if features.fused_fma || features.native_halves && features.native_half_fma {
                 extensions.push(SHADER_FMA_NAME.as_ptr());
             }
+            if features.pipeline_parts {
+                extensions.push(ash::khr::pipeline_library::NAME.as_ptr());
+                extensions.push(ash::ext::graphics_pipeline_library::NAME.as_ptr());
+            }
             if features.robust_images == RobustImages::Access2 {
                 extensions.push(ash::ext::robustness2::NAME.as_ptr());
             }
@@ -5712,6 +5791,11 @@ impl Gpu {
             }
             if features.robust_images == RobustImages::Access2 {
                 info = info.push_next(&mut erobust);
+            }
+            let mut eparts = vk::PhysicalDeviceGraphicsPipelineLibraryFeaturesEXT::default()
+                .graphics_pipeline_library(true);
+            if features.pipeline_parts {
+                info = info.push_next(&mut eparts);
             }
             let mut em8 = Maintenance8Features::new(true);
             if features.sample_offsets {
@@ -6440,6 +6524,7 @@ impl Gpu {
                 &[],
                 samples,
                 HostRaster::FILL,
+                Share::Whole,
             )
         }
     }
@@ -6453,7 +6538,8 @@ impl Maker {
     /// formats (`UNDEFINED` for none), the depth and stencil state is
     /// dynamic too (GZ9b). The attachments have `samples` samples
     /// (GZ26b2c). `writes` are the components `frag` writes into each
-    /// render target it names ([`write_mask`]). GZ31k: the pipeline
+    /// render target it names ([`write_mask`]). `share` says which part of a
+    /// pipeline it is (G2711). GZ31k: the pipeline
     /// rasterizes as `rasterize` says, and with `cull` the line width is
     /// dynamic too.
     #[allow(clippy::too_many_arguments)]
@@ -6473,6 +6559,7 @@ impl Maker {
         writes: &[(u32, u32)],
         samples: u32,
         rasterize: HostRaster,
+        share: Share,
     ) -> VkResult<vk::Pipeline> {
         // SAFETY: the function's contract: handles of this live device and
         // structures that ash builds.
@@ -6489,8 +6576,13 @@ impl Maker {
                 stages.push(stage(vk::ShaderStageFlags::GEOMETRY, geom));
             }
             // GZ25d: a null `frag` is a pipeline of the vertex stage alone.
-            if frag != vk::ShaderModule::null() {
-                stages.push(stage(vk::ShaderStageFlags::FRAGMENT, frag));
+            match share {
+                Share::Fragment => stages = vec![stage(vk::ShaderStageFlags::FRAGMENT, frag)],
+                Share::Whole if frag != vk::ShaderModule::null() => {
+                    stages.push(stage(vk::ShaderStageFlags::FRAGMENT, frag));
+                }
+                // The part has it.
+                Share::Whole | Share::With(_) => {}
             }
             let stages = &stages[..];
             let vertex = vk::PipelineVertexInputStateCreateInfo::default();
@@ -6578,7 +6670,29 @@ impl Maker {
                 .depth_attachment_format(depth_format)
                 .stencil_attachment_format(stencil_format);
             let depth_stencil = vk::PipelineDepthStencilStateCreateInfo::default();
-            let info = vk::GraphicsPipelineCreateInfo::default()
+            use vk::GraphicsPipelineLibraryFlagsEXT as Of;
+            let (flags, of, linked) = match share {
+                Share::Whole => (vk::PipelineCreateFlags::empty(), Of::empty(), None),
+                Share::Fragment => (
+                    vk::PipelineCreateFlags::LIBRARY_KHR,
+                    Of::FRAGMENT_SHADER,
+                    None,
+                ),
+                Share::With(part) => (
+                    vk::PipelineCreateFlags::empty(),
+                    Of::VERTEX_INPUT_INTERFACE
+                        | Of::PRE_RASTERIZATION_SHADERS
+                        | Of::FRAGMENT_OUTPUT_INTERFACE,
+                    Some([part]),
+                ),
+            };
+            let mut of = vk::GraphicsPipelineLibraryCreateInfoEXT::default().flags(of);
+            let mut links = vk::PipelineLibraryCreateInfoKHR::default();
+            if let Some(linked) = &linked {
+                links = links.libraries(linked);
+            }
+            let mut info = vk::GraphicsPipelineCreateInfo::default()
+                .flags(flags)
                 .stages(stages)
                 .vertex_input_state(&vertex)
                 .input_assembly_state(&assembly)
@@ -6590,6 +6704,12 @@ impl Maker {
                 .dynamic_state(&dynamic)
                 .layout(layout)
                 .push_next(&mut rendering);
+            if !matches!(share, Share::Whole) {
+                info = info.push_next(&mut of);
+            }
+            if linked.is_some() {
+                info = info.push_next(&mut links);
+            }
             Ok(self
                 .device
                 .create_graphics_pipelines(vk::PipelineCache::null(), &[info], None)
@@ -11926,17 +12046,40 @@ impl Maker {
                         )
                         .map_err(vkerr("vkCreateDescriptorSetLayout"))?;
                 }
-                let ranges = [vk::PushConstantRange::default()
-                    .stage_flags(p.push_stages)
-                    .size(push)];
-                let mut info = vk::PipelineLayoutCreateInfo::default().set_layouts(&p.sets);
-                if push != 0 {
-                    info = info.push_constant_ranges(&ranges);
-                }
-                p.layout = self
-                    .device
-                    .create_pipeline_layout(&info, None)
-                    .map_err(vkerr("vkCreatePipelineLayout"))?;
+                let alone = self.features.pipeline_parts
+                    && !fs.is_none()
+                    && fs.spirv.len() >= self.part_from;
+                let layout = |sets: &[vk::DescriptorSetLayout]| {
+                    let ranges = [vk::PushConstantRange::default()
+                        .stage_flags(p.push_stages)
+                        .size(push)];
+                    let mut info = vk::PipelineLayoutCreateInfo::default().set_layouts(sets);
+                    if push != 0 {
+                        info = info.push_constant_ranges(&ranges);
+                    }
+                    if alone {
+                        info = info.flags(vk::PipelineLayoutCreateFlags::INDEPENDENT_SETS_EXT);
+                    }
+                    self.device
+                        .create_pipeline_layout(&info, None)
+                        .map_err(vkerr("vkCreatePipelineLayout"))
+                };
+                p.layout = layout(&p.sets)?;
+                // G2711: the fragment shader, compiled one time for all draws.
+                let part = if alone {
+                    let key = (
+                        ModuleKey(fs.spirv.clone()),
+                        push,
+                        p.push_stages,
+                        samples,
+                    );
+                    // The set of the vertex shader is not the part's.
+                    let sets = [p.sets[0], vk::DescriptorSetLayout::null()];
+                    let make = || self.fragment_part(p.fs, layout(&sets)?, samples);
+                    Some(self.parts.of(key, make, |old| self.destroy_part(&old))?)
+                } else {
+                    None
+                };
                 let rectangles = topology == Topology::Rectangles;
                 let topology = match topology {
                     Topology::Points => vk::PrimitiveTopology::POINT_LIST,
@@ -12005,6 +12148,10 @@ impl Maker {
                     &fs.writes,
                     samples,
                     rasterize,
+                    match part.as_ref().and_then(Held::get) {
+                        Some(part) => Share::With(part.pipeline),
+                        None => Share::Whole,
+                    },
                 )?;
                 Ok(())
             })()
@@ -12294,6 +12441,52 @@ impl Gpu {
 }
 
 impl Maker {
+    /// The fragment shader `fs` of `layout`, compiled for attachments of
+    /// `samples` samples, for each pipeline that links it. The layout is the
+    /// part's, also when it is refused.
+    unsafe fn fragment_part(
+        &self,
+        fs: vk::ShaderModule,
+        layout: vk::PipelineLayout,
+        samples: u32,
+    ) -> VkResult<FragmentPart> {
+        // SAFETY: the function's contract: handles of this live device.
+        let made = unsafe {
+            self.pipeline_of(
+                vk::ShaderModule::null(),
+                vk::ShaderModule::null(),
+                fs,
+                layout,
+                &[],
+                vk::PrimitiveTopology::TRIANGLE_LIST,
+                false,
+                true,
+                Some((vk::Format::UNDEFINED, vk::Format::UNDEFINED)),
+                false,
+                true,
+                &[],
+                samples,
+                HostRaster::FILL,
+                Share::Fragment,
+            )
+        };
+        let pipeline = made.inspect_err(|_| {
+            // SAFETY: nothing was made of the layout.
+            unsafe { self.device.destroy_pipeline_layout(layout, None) };
+        })?;
+        Ok(FragmentPart { pipeline, layout })
+    }
+
+    /// The pipelines that link `part` do not need it any more.
+    unsafe fn destroy_part(&self, part: &FragmentPart) {
+        // SAFETY: the function's contract: handles of this device, and a
+        // library is in no command.
+        unsafe {
+            self.device.destroy_pipeline(part.pipeline, None);
+            self.device.destroy_pipeline_layout(part.layout, None);
+        }
+    }
+
     unsafe fn destroy_draw(&self, p: &DrawPipeline) {
         // SAFETY: the function's contract: handles of this device, or null,
         // that no pending command uses.
@@ -12659,6 +12852,7 @@ impl Gpu {
                     &[],
                     samples,
                     HostRaster::FILL,
+                    Share::Whole,
                 )?,
                 ZsPass::GatherDepth => {
                     self.graphics(self.zs_gather_depth, self.ms_layout, &[formats.0], 1)?
@@ -13322,6 +13516,9 @@ impl Drop for Gpu {
             let maker = self.maker();
             for p in self.draws.values() {
                 maker.destroy_draw(p);
+            }
+            for part in maker.parts.take() {
+                maker.destroy_part(&part);
             }
             for k in self.kernels.values().chain(self.resuming.values()) {
                 self.destroy_kernel(k);

@@ -8434,6 +8434,50 @@ fn a_texture_that_a_probe_of_a_few_quads_left_out_is_drawn() {
     assert_eq!(count, 0, "{count} pixels wrong: {wrong:#?}");
 }
 
+/// G2711 (card #3652): the host compiles a long fragment shader one time, for
+/// each pipeline that has it. The same draws come a second time as strips of one
+/// triangle, which are pipelines of their own, and both pictures are right.
+#[test]
+fn pipelines_share_their_long_fragment_shader() {
+    use super::vdm_tests::pack;
+    let scene = pick_scene("pick", 0);
+    let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+    if open(&mut renderer).is_none() {
+        return;
+    }
+    renderer.parts_from(1);
+    let ram = GuestAddress(fuzzing::RAM);
+    let mut before = vec![0u8; fuzzing::RAM_BYTES];
+    scene.memory.read_slice(&mut before, ram).unwrap();
+    let mut made = Vec::new();
+    for primitive in [6, 9] {
+        scene.memory.write_slice(&before, ram).unwrap();
+        let draw = |primitive| {
+            let on = |name| (name, 1);
+            let counts = ["Index count present", "Instance count present", "Start present"];
+            let fields = [("Primitive", primitive)].into_iter().chain(counts.map(on));
+            pack("Index List", &fields.collect::<Vec<_>>())
+        };
+        let mut stream = read(&scene, STREAM, 0x100);
+        for word in stream.chunks_exact_mut(4).filter(|w| **w == draw(6)) {
+            word.copy_from_slice(&draw(primitive));
+        }
+        let at = GuestAddress(more_phys(STREAM));
+        scene.memory.write_slice(&stream, at).unwrap();
+        let notes = run_job(&scene, &mut renderer);
+        assert!(notes.is_empty(), "{primitive}: {notes:?}");
+        let (count, wrong) = pick_wrong(&scene, |x, y| pick_texel(pick_element(x, y, 0)));
+        assert_eq!(count, 0, "{primitive}: {count} pixels wrong: {wrong:#?}");
+        made.push(renderer.shared_parts());
+    }
+    let [(pipelines, parts), second] = made[..] else {
+        panic!("{made:?}")
+    };
+    // The probe and the draw have a shader each.
+    assert!(parts >= 2 && pipelines == parts, "{made:?}");
+    assert_eq!(second, (2 * pipelines, parts));
+}
+
 /// G2676 (card #3645): a card with a memory of its own has the set of a probe
 /// there and copies it for the CPU, any other device has it in the host's. The
 /// keys are the same, so the picture is.
