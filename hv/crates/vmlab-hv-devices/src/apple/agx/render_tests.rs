@@ -5200,9 +5200,9 @@ fn looping_layers_under(layers: usize, budget: u64, done: bool) -> (Vec<String>,
 /// drawn. Under a render budget of 500 steps a pixel (3.5 million steps),
 /// the share of a pixel was 500 steps, under the loop's 909, and refused
 /// the job. Each thread now takes a kernel thread's most, and the one
-/// layer of the looping triangle (about 1,100 pixels, 768 counted steps
+/// layer of the looping triangle (about 1,100 pixels, 512 counted steps
 /// each, under a million) is drawn in its colour. Sixteen layers over the
-/// same pixels count about 13.8 million steps, past the render's budget,
+/// same pixels count about 9 million steps, past the render's budget,
 /// and the count refuses the whole render. GZ32l: the render, which stores
 /// nothing, then runs in parts (GD30), each sized for twice the steps of
 /// one thread, which the overdraw of 16 passes: a part of rows across the
@@ -5248,7 +5248,7 @@ fn a_draw_of_few_fragments_past_the_old_share_is_drawn_and_one_past_the_count_is
 /// by the count, and runs again in parts by screen regions, each sized
 /// from the most steps of one thread, and is drawn. Under a pinned budget
 /// of 400,000 steps the one layer of the looping triangle (about 1,100
-/// pixels of 768 counted steps, 860,000 in all) is past it whole, and a
+/// pixels of 512 counted steps, 560,000 in all) is past it whole, and a
 /// part of rows holds it.
 #[test]
 fn a_looping_draw_past_its_renders_budget_is_drawn_in_parts_after_the_refusal() {
@@ -5502,15 +5502,15 @@ fn one_thread_of_a_draw_at_its_budgets(label: &str, scene: fn([u64; 4]) -> Scene
 /// #1908 on a device: overdraw. Under a render budget of 1,000 steps a
 /// pixel, a thread's budget (a kernel thread's most since GD28 of GZ31y)
 /// is past the loop's 909 steps, so no thread stops by its own budget. One
-/// layer of the looping triangle (about 1,100 of the 7,000 pixels, 768
-/// counted steps each) is drawn in its colour. Sixteen layers over the
+/// layer of the looping triangle (about 1,100 of the 7,000 pixels, 512
+/// counted steps each) is drawn in its colour. 24 layers over the
 /// same pixels in one draw count about 13.8 million steps, past the
 /// render's 7 million, and the count refuses the whole render. GZ32l: it
 /// then runs in parts, sized for one thread's steps and not for the
 /// overdraw, and a part of rows across the triangle is refused by the
 /// count (GR26). GZ32v (GD33 of GS1): the render starts again in smaller
-/// parts, at most four starts, and the sixteen layers are drawn with the
-/// bytes of the whole budget. Sixty-four layers pass even the parts of
+/// parts, at most four starts, and the 24 layers are drawn with the
+/// bytes of the whole budget. 96 layers pass even the parts of
 /// the fourth start, sized for sixteen: the job is refused by the count
 /// by name, after the whole render and four starts. The budgets are
 /// pinned, so that they do not grow between the parts.
@@ -5533,12 +5533,12 @@ fn overdraw_of_a_looping_draw_starts_again_in_smaller_parts_up_to_its_last_start
     );
     let got = pixel_at(&scene, x, y);
     assert!(near(got, TRI_COLOUR), "inside at ({x}, {y}): {got:?}");
-    // The renderer reads the memory it was made with: the sixteen layers
+    // The renderer reads the memory it was made with: the 24 layers
     // have a renderer of their own.
-    let whole = looping_layers_whole(16).expect("the device opened once");
+    let whole = looping_layers_whole(24).expect("the device opened once");
     let started = std::time::Instant::now();
-    let (notes, runs, bytes) = looping_layers_under(16, budget, true);
-    eprintln!("sixteen layers took {:?} on the host", started.elapsed());
+    let (notes, runs, bytes) = looping_layers_under(24, budget, true);
+    eprintln!("24 layers took {:?} on the host", started.elapsed());
     assert!(notes.is_empty(), "{notes:?}");
     assert!(
         (3..=1 + super::cdm::MAX_RENDER_STARTS).contains(&runs),
@@ -5546,9 +5546,9 @@ fn overdraw_of_a_looping_draw_starts_again_in_smaller_parts_up_to_its_last_start
     );
     assert!(
         bytes == whole,
-        "the sixteen layers in parts differ from the whole render"
+        "the 24 layers in parts differ from the whole render"
     );
-    let (notes, runs, _) = looping_layers_under(64, budget, false);
+    let (notes, runs, _) = looping_layers_under(96, budget, false);
     assert!(
         notes
             .iter()
@@ -13523,7 +13523,7 @@ fn a_render_in_parts_gives_the_bytes_of_the_whole_render() {
 }
 
 /// [`spill_scene`]'s fragment program after [`LOOP_101`]: a loop of 909
-/// steps (768 counted, three chunks), then the store of the draw's colour
+/// steps (512 counted, two of its three chunks), then the store of the draw's colour
 /// into the spilled target, by address.
 fn looping_spill_scene(draws: &[([[f32; 2]; 3], [f32; 4])]) -> Scene {
     let mut code = LOOP_101.concat();
