@@ -2386,9 +2386,31 @@ struct DrawPipeline {
     pipeline: vk::Pipeline,
 }
 
+/// The words of a translated module as a part of a cache's key (G2672, card
+/// #3645). Its hash takes the length and at most [`HASHED_WORDS`] words from
+/// all over the module: a shader of 27.3.1 has up to 700,000 words, and to hash
+/// all of them for each draw of each pass took longer than the draws. Two
+/// modules with one hash are told apart by their words, which are compared only
+/// where they are not the very same allocation.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct ModuleKey(pub Arc<Vec<u32>>);
+
+/// The most words of a module that [`ModuleKey`]'s hash reads.
+const HASHED_WORDS: usize = 64;
+
+impl std::hash::Hash for ModuleKey {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        state.write_usize(self.0.len());
+        let step = self.0.len().div_ceil(HASHED_WORDS).max(1);
+        for word in self.0.iter().step_by(step) {
+            state.write_u32(*word);
+        }
+    }
+}
+
 /// What a [`GuestPipeline`] is found by: the program, the formats of the
 /// attachments, whether they have layers, and their samples.
-type GuestKey = (Arc<Vec<u32>>, Vec<vk::Format>, bool, u32);
+type GuestKey = (ModuleKey, Vec<vk::Format>, bool, u32);
 
 /// What a draw pipeline is cached by: the two modules, the attachment
 /// formats, the depth and stencil formats, the topology, the primitive
@@ -2396,8 +2418,8 @@ type GuestKey = (Arc<Vec<u32>>, Vec<vk::Format>, bool, u32);
 /// probe, the samples of the attachments (GZ26b2c) and the polygon mode
 /// (GZ31k).
 type DrawKey = (
-    Arc<Vec<u32>>,
-    Arc<Vec<u32>>,
+    ModuleKey,
+    ModuleKey,
     Vec<vk::Format>,
     (vk::Format, vk::Format),
     Topology,
@@ -10688,7 +10710,7 @@ impl Gpu {
         layered: bool,
         samples: u32,
     ) -> VkResult<GuestPipeline> {
-        let key = (bg.spirv.clone(), formats.to_vec(), layered, samples);
+        let key = (ModuleKey(bg.spirv.clone()), formats.to_vec(), layered, samples);
         if let Some(guest) = self.guest.get(&key) {
             return Ok(*guest);
         }
@@ -11242,8 +11264,8 @@ impl Gpu {
     ) -> VkResult<Vec<DrawPipeline>> {
         let key = |plan: &Plan, d: &draw::Draw, probe: bool| -> DrawKey {
             (
-                plan.shaders[d.vs].spirv.clone(),
-                plan.shaders[d.fs].spirv.clone(),
+                ModuleKey(plan.shaders[d.vs].spirv.clone()),
+                ModuleKey(plan.shaders[d.fs].spirv.clone()),
                 formats.to_vec(),
                 zs,
                 d.topology,

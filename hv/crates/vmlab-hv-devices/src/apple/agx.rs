@@ -169,6 +169,8 @@ pub mod late;
 pub mod miptree;
 pub mod prepared;
 #[cfg(test)]
+mod pipeline_key_tests;
+#[cfg(test)]
 mod prepared_tests;
 pub mod probe_set;
 #[cfg(test)]
