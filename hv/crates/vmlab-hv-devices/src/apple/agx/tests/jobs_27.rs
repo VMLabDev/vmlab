@@ -533,6 +533,9 @@ fn a_halt_request_of_27_3_1_does_not_hold_a_vcpu_for_the_length_of_a_render() {
 /// Card #3602: the vCPU that ends a context goes on while a render of that
 /// context runs. The message stays in the channel until the jobs of the context
 /// are over, the ready ones too, and then the driver finds it taken.
+///
+/// The message and its offsets are those of the tables `initdata.rs` and
+/// `jobs.rs` have for 27.3.1.
 #[test]
 fn a_destroyed_context_of_27_3_1_does_not_hold_a_vcpu_for_the_length_of_a_render() {
     const CONTEXT: u64 = KVA + 0xe_0000;
