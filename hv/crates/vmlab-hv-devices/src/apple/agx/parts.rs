@@ -20,6 +20,12 @@ pub(super) struct Parts<K, P> {
 /// A part that stays while this is held.
 pub(super) struct Held<P>(Slot<P>);
 
+impl<P> Clone for Held<P> {
+    fn clone(&self) -> Self {
+        Self(self.0.clone())
+    }
+}
+
 fn locked<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
 }

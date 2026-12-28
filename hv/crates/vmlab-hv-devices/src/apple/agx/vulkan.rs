@@ -2506,7 +2506,7 @@ struct GuestPipeline {
 /// state (GP-b step 4, GD7: cached): set 0 is the fragment shader's uniform
 /// buffer, set 1 the vertex shader's, and the push constants the address
 /// table of shaders that read guest memory, for both stages.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct DrawPipeline {
     vs: vk::ShaderModule,
     fs: vk::ShaderModule,
@@ -2518,6 +2518,11 @@ struct DrawPipeline {
     push_stages: vk::ShaderStageFlags,
     sets: [vk::DescriptorSetLayout; 2],
     layout: vk::PipelineLayout,
+    /// What the pipeline links, or null and `None` for a whole one (G2711): the
+    /// part of its own, and the one of the fragment shader. They stay as long
+    /// as the pipeline: NVIDIA's driver reads them when it draws.
+    rest: vk::Pipeline,
+    part: Option<Held<FragmentPart>>,
     pipeline: vk::Pipeline,
 }
 
@@ -2592,12 +2597,12 @@ struct FragmentPart {
 }
 
 /// What of a pipeline a call makes: all of it, a fragment shader for others to
-/// link, or a pipeline that links such a [`FragmentPart`] (G2711).
+/// link, or the rest of one that links such a [`FragmentPart`] (G2711).
 #[derive(Clone, Copy)]
 enum Share {
     Whole,
     Fragment,
-    With(vk::Pipeline),
+    Rest,
 }
 
 type FragmentParts = Parts<PartKey, FragmentPart>;
@@ -6583,7 +6588,7 @@ impl Maker {
                     stages.push(stage(vk::ShaderStageFlags::FRAGMENT, frag));
                 }
                 // The part has it.
-                Share::Whole | Share::With(_) => {}
+                Share::Whole | Share::Rest => {}
             }
             let stages = &stages[..];
             let vertex = vk::PipelineVertexInputStateCreateInfo::default();
@@ -6676,7 +6681,7 @@ impl Maker {
             let of = match share {
                 Share::Whole => Of::empty(),
                 Share::Fragment => Of::FRAGMENT_SHADER,
-                Share::With(_) => {
+                Share::Rest => {
                     Of::VERTEX_INPUT_INTERFACE
                         | Of::PRE_RASTERIZATION_SHADERS
                         | Of::FRAGMENT_OUTPUT_INTERFACE
@@ -6700,28 +6705,10 @@ impl Maker {
                     .flags(vk::PipelineCreateFlags::LIBRARY_KHR)
                     .push_next(&mut of);
             }
-            let create = |info| {
-                self.device
-                    .create_graphics_pipelines(vk::PipelineCache::null(), &[info], None)
-                    .map(|made| made[0])
-                    .map_err(|(_, e)| format!("vkCreateGraphicsPipelines: {e}"))
-            };
-            let made = create(info)?;
-            let Share::With(part) = share else {
-                return Ok(made);
-            };
-            // The rest is a part too, and the link has no state of its own:
-            // RADV draws nothing with a pipeline that has the state of its
-            // outputs beside a linked fragment shader.
-            let parts = [made, part];
-            let mut links = vk::PipelineLibraryCreateInfoKHR::default().libraries(&parts);
-            let linked = create(
-                vk::GraphicsPipelineCreateInfo::default()
-                    .layout(layout)
-                    .push_next(&mut links),
-            );
-            self.device.destroy_pipeline(made, None);
-            linked
+            Ok(self
+                .device
+                .create_graphics_pipelines(vk::PipelineCache::null(), &[info], None)
+                .map_err(|(_, e)| format!("vkCreateGraphicsPipelines: {e}"))?[0])
         }
     }
 }
@@ -9089,7 +9076,7 @@ impl Gpu {
                         );
                     }
                     self.device.update_descriptor_sets(&writes, &[]);
-                    recorded.push((*p, sets));
+                    recorded.push((p.clone(), sets));
                 }
             }
             // GZ26b2c: each pass of a multisampled target, its pipeline
@@ -11787,7 +11774,7 @@ impl Gpu {
         let mut out = Vec::with_capacity(keys.len());
         for (k, d) in keys.into_iter().zip(&plan.draws) {
             if let Some(p) = self.draws.get(&k) {
-                out.push(*p);
+                out.push(p.clone());
                 continue;
             }
             // The cache was dropped with it above.
@@ -11800,7 +11787,7 @@ impl Gpu {
             };
             // SAFETY: the function's contract.
             let p = unsafe { self.maker().build_draw(&build, formats, zs, samples)? };
-            self.draws.insert(build.key, p);
+            self.draws.insert(build.key, p.clone());
             out.push(p);
         }
         Ok(out)
@@ -11921,6 +11908,8 @@ impl Maker {
             },
             sets: [vk::DescriptorSetLayout::null(); 2],
             layout: vk::PipelineLayout::null(),
+            rest: vk::Pipeline::null(),
+            part: None,
             pipeline: vk::Pipeline::null(),
         };
         // SAFETY: the function's contract: handles of this live device and
@@ -12074,7 +12063,7 @@ impl Maker {
                 };
                 p.layout = layout(&p.sets)?;
                 // G2711: the fragment shader, compiled one time for all draws.
-                let part = if alone {
+                p.part = if alone {
                     let key = (ModuleKey(fs.spirv.clone()), push, p.push_stages, samples);
                     // The set of the vertex shader is not the part's.
                     let sets = [p.sets[0], vk::DescriptorSetLayout::null()];
@@ -12136,7 +12125,8 @@ impl Maker {
                         )
                         .map_err(vkerr("vkCreateShaderModule of a draw's geometry shader"))?;
                 }
-                p.pipeline = self.pipeline_of(
+                let part = p.part.as_ref().and_then(Held::get);
+                let made = self.pipeline_of(
                     p.vs,
                     p.gs,
                     p.fs,
@@ -12151,11 +12141,14 @@ impl Maker {
                     &fs.writes,
                     samples,
                     rasterize,
-                    match part.as_ref().and_then(Held::get) {
-                        Some(part) => Share::With(part.pipeline),
-                        None => Share::Whole,
-                    },
+                    part.map_or(Share::Whole, |_| Share::Rest),
                 )?;
+                if let Some(part) = part {
+                    p.rest = made;
+                    p.pipeline = self.link(p.layout, [part.pipeline, made])?;
+                } else {
+                    p.pipeline = made;
+                }
                 Ok(())
             })()
         };
@@ -12490,11 +12483,32 @@ impl Maker {
         }
     }
 
+    /// A pipeline of the two parts, which has no state of its own: RADV draws
+    /// nothing with one that has the state of its outputs beside a linked
+    /// fragment shader.
+    unsafe fn link(
+        &self,
+        layout: vk::PipelineLayout,
+        parts: [vk::Pipeline; 2],
+    ) -> VkResult<vk::Pipeline> {
+        let mut links = vk::PipelineLibraryCreateInfoKHR::default().libraries(&parts);
+        let info = vk::GraphicsPipelineCreateInfo::default()
+            .layout(layout)
+            .push_next(&mut links);
+        // SAFETY: the function's contract: handles of this live device.
+        let made = unsafe {
+            self.device
+                .create_graphics_pipelines(vk::PipelineCache::null(), &[info], None)
+        };
+        Ok(made.map_err(|(_, e)| format!("vkCreateGraphicsPipelines of parts: {e}"))?[0])
+    }
+
     unsafe fn destroy_draw(&self, p: &DrawPipeline) {
         // SAFETY: the function's contract: handles of this device, or null,
         // that no pending command uses.
         unsafe {
             self.device.destroy_pipeline(p.pipeline, None);
+            self.device.destroy_pipeline(p.rest, None);
             self.device.destroy_pipeline_layout(p.layout, None);
             for set in p.sets {
                 self.device.destroy_descriptor_set_layout(set, None);
