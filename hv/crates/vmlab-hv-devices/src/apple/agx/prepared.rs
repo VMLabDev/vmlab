@@ -84,6 +84,7 @@ pub struct Prepared {
     texture_slots: OnceLock<Vec<u32>>,
     sampler_slots: OnceLock<Vec<u32>>,
     texture_in_register: OnceLock<bool>,
+    sampler_in_register: OnceLock<bool>,
 }
 
 impl From<Program> for Prepared {
@@ -181,6 +182,13 @@ impl Prepared {
         *self
             .texture_in_register
             .get_or_init(|| translate::in_register(&self.program))
+    }
+
+    /// Whether it takes the number of a sampler from a register (G2470).
+    pub fn sampler_in_register(&self) -> bool {
+        *self
+            .sampler_in_register
+            .get_or_init(|| translate::sampler_in_register(&self.program))
     }
 
     /// The sampler state slots that it names, in order.

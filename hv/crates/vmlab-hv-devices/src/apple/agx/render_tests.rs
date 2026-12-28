@@ -8113,6 +8113,7 @@ pub(super) const PICK_SET: u64 = TILED;
 const PICK_TEXTURES: u64 = TILED + 0x4000;
 pub(super) const PICK_HEAP: u64 = TILED + 0x6000;
 const PICK_UNIFORMS: u64 = TILED + 0x7100;
+const PICK_SAMPLERS: u64 = TILED + 0x7200;
 pub(super) const PICK_CODE: u64 = TILED + 0x8000;
 /// The set as the Vulkan driver lays out `pick.frag`'s (GZ24-REPORT.md):
 /// binding 4, 64 combined image samplers of 64 bytes, at 256; binding 5,
@@ -8392,6 +8393,116 @@ fn a_pick_of_64_textures_runs_the_probe_and_the_table_on_the_device() {
             t.probe_ns / 1000,
             t.render_ns / 1000
         );
+    }
+}
+
+/// `pick`'s main part with `links` more samples behind its first: each of the
+/// element that six bits of the red of the texel before name.
+/// `shr r10, r12, 17`, `and r10, r10, 63`, `shl r11, r10, 6`,
+/// `iadd r11, r11, u13` and the first sample again, at `r11`. Then a memory
+/// barrier, as the guest's programs have one.
+fn chained_pick(links: usize) -> Vec<u8> {
+    const LINK: [u8; 44] = [
+        0xae, 0xa9, 0x00, 0x80, 0x29, 0x11, 0x00, 0x00, 0xfe, 0x29, 0xd4, 0xf2, 0x83, 0x00, 0xae,
+        0x2d, 0x00, 0x40, 0x29, 0x06, 0x00, 0x00, 0x0e, 0x2d, 0xd6, 0xa6, 0x59, 0x00, 0x00, 0x00,
+        0x31, 0xb1, 0x10, 0x0a, 0xd6, 0x62, 0x5f, 0x43, 0x04, 0x00, 0x00, 0x00, 0x38, 0x00,
+    ];
+    let mut code = vk_program("pick");
+    // The main part is at 0x100 and the `if` behind its first sample at 0xd0.
+    let tail = code.split_off(0x100 + 0xd0);
+    for _ in 0..links {
+        code.extend(LINK);
+    }
+    // `memory_barrier`, which changes no guest memory.
+    code.extend([0xf5, 0x96]);
+    code.extend(tail);
+    code
+}
+
+/// G2395 (card #3597): a draw whose texel names the next texture. The probe
+/// gives zero for each sample, so it sees no texture past the first; the real
+/// pass finds the others, one link in each pass, and only the last pass, which
+/// misses none, is written.
+#[test]
+fn textures_that_the_texels_of_others_name_are_drawn() {
+    let program = vmlab_hv_agx::program::from_parts(&chained_pick(1)[0x100..], None).unwrap();
+    let text: Vec<String> = program.main.iter().map(|i| i.disasm(0)).collect();
+    let text = text.join("\n");
+    for want in ["r12, 17", "r10, 63", "r10, 6", "du8, r11, r1h, r8, r5l"] {
+        assert!(text.contains(want), "{want} in\n{text}");
+    }
+    let next = |i: u32| (f32::from(pick_texel(i)[0]) / 255.0).to_bits() >> 17 & 63;
+    for links in 1..3 {
+        let scene = pick_scene("pick", 0);
+        let code = chained_pick(links);
+        let at = GuestAddress(more_phys(PICK_CODE));
+        scene.memory.write_slice(&code, at).unwrap();
+        let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+        if open(&mut renderer).is_none() {
+            return;
+        }
+        let notes = run_job(&scene, &mut renderer);
+        assert!(notes.is_empty(), "{links}: {notes:?}");
+        let (count, wrong) = pick_wrong(&scene, |x, y| {
+            let first = pick_element(x, y, 0);
+            pick_texel((0..links).fold(first, |i, _| next(i)))
+        });
+        assert_eq!(count, 0, "{links}: {count} pixels wrong: {wrong:#?}");
+    }
+}
+
+/// G2395 (card #3597): a pass that runs again starts from what guest memory
+/// holds, not from what the pass before it drew. The target stays on the device,
+/// the job has no background program, and the draw of
+/// [`textures_that_the_texels_of_others_name_are_drawn`] adds its texel to the
+/// tile: each pixel has the texel added one time. With two links the first pass
+/// adds the texel of element 0 to the pixels whose second texture it misses.
+#[test]
+fn a_pass_that_runs_again_starts_from_guest_memory() {
+    // `ld_tile r12..r15, 0, 255, 0, u8norm, xyzw`, and `fadd` of r12 to r4, r13
+    // to r5, r14 to r6 and r15 to r7.
+    const ADD: [u8; 32] = [
+        0x49, 0x31, 0x00, 0x04, 0xf8, 0xfc, 0x00, 0x03, 0xaa, 0x91, 0xc8, 0x82, 0x2d, 0x00, 0xaa,
+        0x95, 0xca, 0xa2, 0x2d, 0x00, 0xaa, 0x99, 0xcc, 0xc2, 0x2d, 0x00, 0xaa, 0x9d, 0xce, 0xe2,
+        0x2d, 0x00,
+    ];
+    let pattern = |x: u32, y: u32| [x as u8, y as u8 ^ 0x33, 0x11, 0x07];
+    let next = |i: u32| (f32::from(pick_texel(i)[0]) / 255.0).to_bits() >> 17 & 63;
+    for links in 1..3 {
+        let scene = pick_scene("pick", 0);
+        let params = fuzzing::RUN_FRAGMENT + layout::fragment::JOB_PARAMS1;
+        scene.kwrite32(params + layout::fragment::BG_USC, 0);
+        let mut code = chained_pick(links);
+        // Before the `st_tile` and the `stop` at the end.
+        let tail = code.split_off(code.len() - 10);
+        code.extend(ADD);
+        code.extend(tail);
+        let program = vmlab_hv_agx::program::from_parts(&code[0x100..], None).unwrap();
+        let text: Vec<String> = program.main.iter().map(|i| i.disasm(0)).collect();
+        let text = text.join("\n");
+        for want in ["r12_r13_r14_r15, 0, 255", "r4, ^r4, ^r12", "r7, ^r7, ^r15"] {
+            assert!(text.contains(want), "{want} in\n{text}");
+        }
+        let at = GuestAddress(more_phys(PICK_CODE));
+        scene.memory.write_slice(&code, at).unwrap();
+        fill_linear(&scene, pattern);
+        let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+        // Without a watch each pass reads the whole target again.
+        let watch = super::kept_tests::Watch::on(&scene.memory);
+        assert!(renderer.watch_slot().set(watch).is_ok());
+        if open(&mut renderer).is_none() {
+            return;
+        }
+        renderer.stays_from(0);
+        let notes = run_job(&scene, &mut renderer);
+        assert!(notes.is_empty(), "{links}: {notes:?}");
+        let (count, wrong) = pick_wrong(&scene, |x, y| {
+            let first = pick_element(x, y, 0);
+            let texel = pick_texel((0..links).fold(first, |i, _| next(i)));
+            let held = pattern(x, y);
+            std::array::from_fn(|c| held[c].saturating_add(texel[c]))
+        });
+        assert_eq!(count, 0, "{links}: {count} pixels wrong: {wrong:#?}");
     }
 }
 
@@ -10309,13 +10420,12 @@ fn a_kernel_fetches_both_planes_of_a_texture() {
     });
 }
 
-/// G2399 (card #3580), mark TR: the same with ten bits a channel, in the high
-/// bits of 16-bit words, as the kernels of the setup of 27.3.1 sample it.
-#[test]
-fn a_kernel_fetches_both_planes_of_ten_bits_of_a_texture() {
-    let raw = super::texture_tests::ten_bit_planes;
-    let luma = |x: u32, y: u32| (y * 16 + x) as u16 * 10 + 7;
-    let chroma = |x: u32, y: u32, c: u32| (y * 8 + x) as u16 * 40 + 11 + c as u16 * 25;
+/// The bytes of two planes of ten bits a channel, 16 by 6 pixels in rows of 32
+/// and 48 bytes, of the values that `luma` and `chroma` give.
+fn ten_bit_planes_bytes(
+    luma: impl Fn(u32, u32) -> u16,
+    chroma: impl Fn(u32, u32, u32) -> u16,
+) -> (Vec<u8>, Vec<u8>) {
     let rows = |stride: usize, rows: u32, words: &dyn Fn(u32) -> Vec<u16>| -> Vec<u8> {
         let row = |y| {
             let mut row: Vec<u8> = words(y)
@@ -10331,13 +10441,42 @@ fn a_kernel_fetches_both_planes_of_ten_bits_of_a_texture() {
     let second = rows(48, 3, &|y| {
         (0..16).map(|k| chroma(k / 2, y, k % 2)).collect()
     });
-    check_kernel_planes(raw, (first, second), |x, y| {
+    (first, second)
+}
+
+/// G2399 (card #3580), mark TR: the same with ten bits a channel, in the high
+/// bits of 16-bit words, as the kernels of the setup of 27.3.1 sample it.
+#[test]
+fn a_kernel_fetches_both_planes_of_ten_bits_of_a_texture() {
+    let raw = super::texture_tests::ten_bit_planes;
+    let luma = |x: u32, y: u32| (y * 16 + x) as u16 * 10 + 7;
+    let chroma = |x: u32, y: u32, c: u32| (y * 8 + x) as u16 * 40 + 11 + c as u16 * 25;
+    check_kernel_planes(raw, ten_bit_planes_bytes(luma, chroma), |x, y| {
         let pair = [0, 1].map(|c| chroma(x / 2, y / 2, c));
         [pair[1], luma(x, y), pair[0], 1023].map(|c| f32::from(c) / 1023.0)
     });
 }
 
-/// The kernel of the two tests above on the texture that `raw` describes at the
+/// G2403 (card #3597), mark TR: the same planes with the conversion of BT.709 in
+/// video range give RGB. The chroma is one for the image, so the place between
+/// the pixels of the second plane does not count here. The descriptor gives the
+/// kernel the three channels in the order blue, red and green, which it undoes.
+#[test]
+fn a_kernel_fetches_the_rgb_of_two_planes_of_ten_bits() {
+    let raw = |first, second| {
+        let mut raw = super::texture_tests::ten_bit_planes(first, second);
+        super::cmdbuf::set_bits(&mut raw, 180, 6, 0x1d);
+        raw
+    };
+    let luma = |x: u32, y: u32| (y * 16 + x) as u16 * 9 + 60;
+    let planes = ten_bit_planes_bytes(luma, |_, _, c| [440, 610][c as usize]);
+    check_kernel_planes(raw, planes, |x, y| {
+        let [r, g, b] = super::sampling_tests::bt709(luma(x, y).into(), 440., 610.);
+        [b, r, g, 1.0].map(|c| c as f32)
+    });
+}
+
+/// The kernel of the three tests above on the texture that `raw` describes at the
 /// places of its two `planes`: each pixel is `want` of it.
 fn check_kernel_planes(
     raw: fn(u64, u64) -> Vec<u8>,
@@ -11558,6 +11697,116 @@ fn a_bicubic_sample_is_the_weighted_sum_of_16_texels() {
         }
     }
     assert_eq!(clamped, [true; 2], "no sum left the range");
+}
+
+/// What a linear sample of [`CUBIC`] at `at` gives, clamped to the edge.
+fn linear_sample(at: [f32; 2]) -> f64 {
+    let axis = |u: f32, n: i64| {
+        let place = f64::from(u) * n as f64 - 0.5;
+        let (first, t) = (place.floor() as i64, place - place.floor());
+        [(1.0 - t, first), (t, first + 1)].map(|(w, texel)| (w, texel.clamp(0, n - 1) as usize))
+    };
+    let mut sum = 0.0;
+    for (wy, y) in axis(at[1], 4) {
+        for (wx, x) in axis(at[0], 5) {
+            sum += wx * wy * f64::from(CUBIC[y][x]) / 255.0;
+        }
+    }
+    sum
+}
+
+/// G2470 (card #3597) on a device: a sample whose sampler number is in a
+/// register takes the 16 texels where the slot that the register names is
+/// bicubic, and the host's linear filter where it is linear.
+#[test]
+fn a_bicubic_sampler_that_a_register_names_takes_16_texels() {
+    use super::cmdbuf::by_name;
+    use super::miptree::{Miptree, Shape};
+    use super::target;
+    use super::texture::encode_texture;
+    let base = lod_texture(2);
+    let t = super::texture::Texture {
+        last_level: 0,
+        shape: Shape {
+            width: 5,
+            height: 4,
+            mipmapped: false,
+            ..base.shape
+        },
+        ..base
+    };
+    let tree = Miptree::new(t.shape).unwrap();
+    let mut texels = vec![0u8; tree.size as usize];
+    tree.to_guest(&CUBIC.concat(), &mut texels);
+    // Slot 0 is linear and slot 1 bicubic, both clamped to the edge.
+    let samplers = [1u64, 2].map(|filter| {
+        by_name("Sampler").pack(&[
+            ("Maximum LOD", 14 * 64),
+            ("Maximum anisotropy", 1),
+            ("Magnify", filter),
+            ("Minify", filter),
+            ("Compare func", 7),
+            ("Compare enable", 1),
+        ])
+    });
+    for (named, sampler) in samplers.iter().enumerate() {
+        // `mov r2, u12`, `mov r3, u13`, `ldimm r4, named` and
+        // `smpf r4..r7, ts0, r4l, r2`.
+        let code = [
+            &[0x7e, 0x09, 0x98, 0x09, 0x80, 0x00][..],
+            &[0x7e, 0x0d, 0x9a, 0x09, 0x80, 0x00],
+            &[0x62, 0x11, named as u8, 0x00, 0x00, 0x00],
+            &[0x31, 0x11, 0x04, 0x00, 0x00, 0x62, 0x0f, 0x48],
+            &[0x38, 0x00],
+        ]
+        .concat();
+        for at in [
+            // Places between four texels, where the two filters differ.
+            [0.41f32, 0.44],
+            [0.337, 0.61],
+            [0.63, 0.5],
+            [0.72, 0.8],
+            [0.22, 0.27],
+        ] {
+            let scene = lod_scene(2, 0.0, 0);
+            let mut slots = target::encode_texture_word(0, 2, PICK_SAMPLERS);
+            slots[0] = target::usc::SAMPLER;
+            let words = program_words(
+                &[target::encode_uniform_word(0, 32, PICK_UNIFORMS), slots],
+                PICK_CODE,
+                0x100,
+                Some(0),
+            );
+            let place: Vec<u8> = at.iter().flat_map(|c| c.to_le_bytes()).collect();
+            for (va, bytes) in [
+                (MS_TEXELS, &texels),
+                (PICK_SET, &encode_texture(&t)),
+                (PICK_SET + 24, sampler),
+                (PICK_SAMPLERS, &samplers.concat()),
+                (FS_WORDS, &words),
+                (PICK_SET + 48, &place),
+                (PICK_CODE, &vk_program_with("tex2d", Some(&code))),
+            ] {
+                scene
+                    .memory
+                    .write_slice(bytes, GuestAddress(more_phys(va)))
+                    .unwrap();
+            }
+            let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+            if open(&mut renderer).is_none() {
+                return;
+            }
+            let (notes, _) = run_kicks(&scene, &mut renderer, Some(true));
+            assert!(notes.is_empty(), "slot {named}: {notes:?}");
+            let got = f64::from(read(&scene, LINEAR, 1)[0]);
+            let want = [linear_sample(at), cubic_sample(at, 0)].map(|v| v * 255.0);
+            assert!((want[0] - want[1]).abs() > 2.0, "{at:?} tells them apart");
+            assert!(
+                (got - want[named]).abs() <= 1.0,
+                "slot {named} at {at:?}: {got}, want {want:?}"
+            );
+        }
+    }
 }
 
 // ---------------------------------------------------------------------

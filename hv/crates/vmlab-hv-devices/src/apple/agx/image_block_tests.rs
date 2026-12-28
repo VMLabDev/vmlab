@@ -134,6 +134,7 @@ fn run(image: &WrittenImage, by_address: bool, guest: &mut Blit) {
         local_size: [32, 32, 1],
         textures: vec![(0, Class::Float)],
         imageblock: Some(Imageblock {
+            size: [32, 32],
             extents: vec![(2, EXTENT)],
             levels: Vec::new(),
         }),

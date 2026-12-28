@@ -9,9 +9,11 @@
 //! form into a 2D array, the layer the third coordinate (GZ28).
 //!
 //! The block is work group memory of the host: an array of four-component
-//! texels of the class of the tile format, one for each thread of the group
-//! (the local size on x by the local size on y, 32 by 32 in Mesa's blit),
-//! in rows. The `imgwblk` is a loop over that array in the one thread that
+//! texels of the class of the tile format, in rows, of the size that the layout
+//! of the kernel's `USC Shared` word names ([`super::Imageblock::size`]). G2401
+//! (card #3597), mark TR: a group can be smaller than that. A kernel of 27.3.1
+//! has 20 by 20 threads, each of which stores 2 by 2 texels of a block of 32 by
+//! 32. The `imgwblk` is a loop over that array in the one thread that
 //! runs it, each texel written to the storage image of its PBE slot at the
 //! coordinate plus its place in the block. A texel past the extent of the
 //! image ([`super::Imageblock::extents`]) is not written: the host's storage
@@ -41,15 +43,68 @@ impl Tx<'_> {
         Ok(var)
     }
 
-    /// The texels of a block: one a thread of the group, in rows.
+    /// The texels of a block.
     fn block_texels(&self) -> Result<u32, String> {
-        let [x, y, z] = self.bindings.local_size;
+        let [_, _, z] = self.bindings.local_size;
+        let [x, y] = self.block_size();
         if x == 0 || y == 0 || z != 1 {
             return Err(format!(
                 "an imageblock in a group of {x} by {y} by {z}, not one of rows"
             ));
         }
         Ok(x * y)
+    }
+
+    /// The width and height of a block.
+    fn block_size(&self) -> [u32; 2] {
+        self.bindings.imageblock.as_ref().map_or([0; 2], |b| b.size)
+    }
+
+    /// The width and height of what `ins`, an `imgwblk`, writes of its block.
+    ///
+    /// G2401 (card #3597), mark TR: with bit 68 set, the two halves behind the
+    /// tile offset hold it, the width from bit 12 and the height from bit 22.
+    /// The kernels of 27.3.1 have the size of their block there, or build the
+    /// value from the size of a picture. Without that bit, and with a size of
+    /// 0, which no kernel has shown, it is the group.
+    fn written_size(&mut self, ins: &Instr) -> Result<[Id; 2], String> {
+        let [x, y, _] = self.bindings.local_size;
+        let group = [x, y].map(|n| self.m.constant_u32(n));
+        let bits = ins.bytes.get(8).map_or(0, |b| (b >> 4) & 1);
+        if bits == 0 {
+            return Ok(group);
+        }
+        let u = u32_type();
+        let half = |n: i64| Operand {
+            value: ins.srcs[0].value + n,
+            ..ins.srcs[0]
+        };
+        let low = self.read(&half(1), 0, false).ok_or("the size of a block")?;
+        let high = self.read(&half(2), 0, false).ok_or("the size of a block")?;
+        let sixteen = self.m.constant_u32(16);
+        let high = self.m.emit(op::SHIFT_LEFT_LOGICAL, &u, &[high, sixteen]);
+        let named = self.m.emit(op::BITWISE_OR, &u, &[low, high]);
+        let (twelve, ten, field) = (
+            self.m.constant_u32(12),
+            self.m.constant_u32(22),
+            self.m.constant_u32(0x3ff),
+        );
+        let w = self.m.emit(op::SHIFT_RIGHT_LOGICAL, &u, &[named, twelve]);
+        let w = self.m.emit(op::BITWISE_AND, &u, &[w, field]);
+        let h = self.m.emit(op::SHIFT_RIGHT_LOGICAL, &u, &[named, ten]);
+        let zero = self.m.constant_u32(0);
+        let some_w = self.m.emit(op::I_NOT_EQUAL, &Type::Bool, &[w, zero]);
+        let some_h = self.m.emit(op::I_NOT_EQUAL, &Type::Bool, &[h, zero]);
+        let some = self.m.emit(op::LOGICAL_AND, &Type::Bool, &[some_w, some_h]);
+        let block = self.block_size();
+        let mut size = [w, h];
+        for (n, size) in size.iter_mut().enumerate() {
+            let most = self.m.constant_u32(block[n]);
+            let past = self.m.emit(op::U_GREATER_THAN, &Type::Bool, &[*size, most]);
+            let inside = self.m.emit(op::SELECT, &u, &[past, most, *size]);
+            *size = self.m.emit(op::SELECT, &u, &[some, inside, group[n]]);
+        }
+        Ok(size)
     }
 
     /// The class of the texels an `st_tile` of `format` puts into a block:
@@ -129,7 +184,7 @@ impl Tx<'_> {
     /// G624 (card #3097), mark TR: `ld_tile` in a kernel with an imageblock,
     /// at the place that its register names (bit 34, G620): the texel of the
     /// block there. Our own `kernel_block_part` reads so what another thread
-    /// of the group stored. A place outside the group, which no thread
+    /// of the group stored. A place outside the block, which no thread
     /// stores, reads the first texel (D).
     pub(super) fn ld_tile_block(&mut self, ins: &Instr) -> Result<(), String> {
         if self.bindings.imageblock.is_none() {
@@ -148,7 +203,7 @@ impl Tx<'_> {
     }
 
     /// The texel of the block that `ins` names by `coord` and `samples`: its
-    /// pointer (of the first texel for a place outside the group), whether
+    /// pointer (of the first texel for a place outside the block), whether
     /// the place is inside, and the class of the block.
     fn block_texel(
         &mut self,
@@ -177,8 +232,14 @@ impl Tx<'_> {
         let u = u32_type();
         let b = Type::Bool;
         let x = self.read(&coord, 0, false).ok_or("coordinate")?;
-        let y = self.read(&coord, 1, false).ok_or("coordinate")?;
-        let [w, h, _] = self.bindings.local_size;
+        let mut y = self.read(&coord, 1, false).ok_or("coordinate")?;
+        // G2473 (card #3597), mark TR: a kernel of 27.3.1 with 16 by 16 threads
+        // stores the lower half of its block of 16 by 32 so.
+        if ins.modifier("y16") == Some(1) {
+            let sixteen = self.m.constant_u32(16);
+            y = self.m.emit(op::I_ADD, &u, &[y, sixteen]);
+        }
+        let [w, h] = self.block_size();
         let wc = self.m.constant_u32(w);
         let hc = self.m.constant_u32(h);
         let in_x = self.m.emit(op::U_LESS_THAN, &b, &[x, wc]);
@@ -402,8 +463,9 @@ impl Tx<'_> {
         } else {
             None
         };
-        let texels = self.block_texels()?;
-        let [w, _, _] = self.bindings.local_size;
+        let [w, _] = self.block_size();
+        let [across, down] = self.written_size(ins)?;
+        let texels = self.m.emit(op::I_MUL, &u32_type(), &[across, down]);
 
         // for (i = 0; i < texels; i++)
         let u = u32_type();
@@ -422,15 +484,16 @@ impl Tx<'_> {
         self.m.emit_void(op::BRANCH, &[check]);
         self.m.label(check);
         let i = self.m.emit(op::LOAD, &u, &[counter]);
-        let n = self.m.constant_u32(texels);
-        let more = self.m.emit(op::U_LESS_THAN, &b, &[i, n]);
+        let more = self.m.emit(op::U_LESS_THAN, &b, &[i, texels]);
         self.m
             .emit_void(op::BRANCH_CONDITIONAL, &[more, body, merge]);
         self.m.label(body);
-        let wc = self.m.constant_u32(w);
-        let dy = self.m.emit(op::U_DIV, &u, &[i, wc]);
-        let row = self.m.emit(op::I_MUL, &u, &[dy, wc]);
+        let dy = self.m.emit(op::U_DIV, &u, &[i, across]);
+        let row = self.m.emit(op::I_MUL, &u, &[dy, across]);
         let dx = self.m.emit(op::I_SUB, &u, &[i, row]);
+        let wc = self.m.constant_u32(w);
+        let row = self.m.emit(op::I_MUL, &u, &[dy, wc]);
+        let at = self.m.emit(op::I_ADD, &u, &[row, dx]);
         let x = self.m.emit(op::I_ADD, &u, &[x0, dx]);
         let y = self.m.emit(op::I_ADD, &u, &[y0, dy]);
         let wi = self.m.constant_u32(width);
@@ -448,7 +511,7 @@ impl Tx<'_> {
         let ptr = self.m.emit(
             op::ACCESS_CHAIN,
             &Type::Pointer(SC_WORKGROUP, Box::new(t.clone())),
-            &[var, i],
+            &[var, at],
         );
         let mut texel = self.m.emit(op::LOAD, &t, &[ptr]);
         let mut tile_class = tile_class;

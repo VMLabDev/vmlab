@@ -279,6 +279,9 @@ pub enum YCbCr {
     Full,
     /// Luma of 16 to 235 and chroma of 16 to 240.
     Video,
+    /// The range of [`YCbCr::Video`] with the public matrix of BT.709 (G2403),
+    /// seen with ten bits a channel only ([`ten_bit_ycbcr`]).
+    Video709,
 }
 
 /// [`YCbCr`] by the value of its bits, which `Texture::kind` holds.
@@ -289,6 +292,25 @@ pub fn ycbcr(value: u64) -> Result<YCbCr, String> {
         4 => Ok(YCbCr::Video),
         v => Err(format!(
             "two planes with the conversion {v}, of which no colours are known (G468)"
+        )),
+    }
+}
+
+/// [`YCbCr`] by the value of its three bits in a texture of
+/// [`PLANES_420_10`].
+///
+/// G2403 (card #3597), mark TR: 5 is BT.709 in video range. The draw of 27.3.1
+/// that samples such a texture treats its three channels alike, so it gets RGB
+/// and no planes. It undoes a power of 1.961 with a slope of 1/16 near black
+/// and has no matrix for other primaries, and a kernel of the same guest takes
+/// the offsets of video range off planes of the same size and layout that it
+/// gets with 0. Any other value is refused by name.
+pub fn ten_bit_ycbcr(value: u64) -> Result<YCbCr, String> {
+    match value {
+        0 => Ok(YCbCr::Planes),
+        5 => Ok(YCbCr::Video709),
+        v => Err(format!(
+            "two planes of ten bits with the conversion {v}, of which no colours are known (G2403)"
         )),
     }
 }
@@ -341,11 +363,12 @@ pub fn second_plane(descriptor: &[u8], t: &Texture) -> Result<Option<(u64, Miptr
     //
     // G2399 (card #3580), mark TR: with ten bits a channel, bits 183 and 184
     // are set in place of bit 185. So bits 183 to 185 are 4 for 8 bits and 3
-    // for ten, and the conversion before them is 0: the kernel that samples
-    // the texture has the offsets and the products of a conversion itself.
-    // Any other value of them is refused.
+    // for ten, and the conversion is the three bits before them
+    // ([`ten_bit_ycbcr`]): with 0 the kernel that samples the texture has the
+    // offsets and the products of a conversion itself. Any other value of the
+    // bits from 183 on is refused.
     let deep = t.channels == PLANES_420_10;
-    if deep && bits(180, 12) != TEN_BITS {
+    if deep && bits(183, 9) != TEN_BITS {
         return Err(format!(
             "a texture of two planes of ten bits with {:#x} past its second stride (G2399)",
             bits(180, 12)
@@ -390,9 +413,9 @@ pub fn plane_spans(descriptor: &[u8], t: &Texture) -> Vec<std::ops::Range<u64>> 
     std::iter::once(first).chain(second).collect()
 }
 
-/// The bits past the second stride of a texture of [`PLANES_420_10`], from bit
-/// 180 on.
-const TEN_BITS: u64 = 0x18;
+/// The bits past the conversion of a texture of [`PLANES_420_10`], from bit 183
+/// on.
+const TEN_BITS: u64 = 3;
 
 /// Decode a `Texture` descriptor.
 pub fn decode_texture(bytes: &[u8]) -> Result<Texture, String> {
@@ -646,8 +669,9 @@ pub fn decode_texture(bytes: &[u8]) -> Result<Texture, String> {
         dimension,
         channels,
         kind: if channels == PLANES_420_10 {
-            // No conversion: `second_plane` holds the bits to that.
-            0
+            let conversion = super::cmdbuf::bits(bytes, 180, 3);
+            ten_bit_ycbcr(conversion).map_err(name)?;
+            conversion
         } else if planes {
             let conversion = super::cmdbuf::bits(bytes, 180, 4);
             ycbcr(conversion).map_err(name)?;
