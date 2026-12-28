@@ -128,6 +128,16 @@ impl Stream {
     }
 
     pub(super) fn draw(&mut self, primitive: u64, count: u64, start: u64) -> &mut Self {
+        self.draw_instances(primitive, count, start, 1)
+    }
+
+    pub(super) fn draw_instances(
+        &mut self,
+        primitive: u64,
+        count: u64,
+        start: u64,
+        instances: u64,
+    ) -> &mut Self {
         let parts = [
             pack(
                 "Index List",
@@ -139,7 +149,7 @@ impl Stream {
                 ],
             ),
             pack("Index List: Count", &[("Count", count)]),
-            pack("Index List: Instances", &[("Count", 1)]),
+            pack("Index List: Instances", &[("Count", instances)]),
             pack("Index List: Start", &[("Start", start)]),
         ];
         self.push(&parts.concat())

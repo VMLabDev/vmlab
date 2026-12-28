@@ -1028,6 +1028,24 @@ impl VulkanRenderer {
             .map(|gpu| (gpu.last_submissions, gpu.conditional.is_some()))
     }
 
+    /// G2654: measure each render of more than `few` triangles, once the
+    /// device is open.
+    #[cfg(test)]
+    pub fn set_few_triangles(&mut self, few: u32) {
+        if let Some(gpu) = self.gpu.as_mut() {
+            gpu.few_triangles = few;
+            gpu.last_groups = None;
+        }
+    }
+
+    /// G2654: the groups of the last measured render, and its triangles.
+    /// `None` inside for none, and outside where the device captures nothing.
+    #[cfg(test)]
+    pub fn last_groups(&self) -> Option<Option<(usize, usize)>> {
+        let gpu = self.gpu.as_ref().filter(|gpu| gpu.features.capture)?;
+        Some(gpu.last_groups)
+    }
+
     /// Card #3574: give each part of a render a submission of its own, as on a
     /// device without `VK_EXT_conditional_rendering`, once the device is open.
     #[cfg(test)]
@@ -4276,6 +4294,12 @@ pub struct Gpu {
     /// Card #3574: no part shares a submission, as a test asks.
     #[cfg(test)]
     parts_alone: bool,
+    /// G2654: a render of no more triangles in draws that read the tile keeps
+    /// a barrier before each ([`super::apart`]).
+    few_triangles: u32,
+    /// The groups of triangles of the last measured render, and its triangles.
+    #[cfg(test)]
+    last_groups: Option<(usize, usize)>,
     /// The steps all the threads of the draws of one render may take, from
     /// the rate of the renders before (#1889, `cdm::next_budget`).
     render_steps: u64,
@@ -5311,6 +5335,9 @@ impl Gpu {
                 last_submissions: 0,
                 #[cfg(test)]
                 parts_alone: false,
+                few_triangles: super::apart::FEW_TRIANGLES,
+                #[cfg(test)]
+                last_groups: None,
                 render_steps: pinned.unwrap_or(super::cdm::MAX_RENDER_STEPS),
                 render_pinned: pinned.is_some(),
                 draw_thread_steps: super::cdm::MAX_THREAD_STEPS,
@@ -9452,13 +9479,25 @@ impl Gpu {
                 let (mut measured, mut measured_in) = (Vec::new(), None);
                 if let Some((plan, buffers)) = draws
                     && !bg.is_some_and(|(b, _, _)| b.push)
-                    && let Some(captures) = super::apart::captures(plan, buffers.probe, |n| {
+                    && let Some(captures) = super::apart::captures(plan, buffers.probe, self.few_triangles, |n| {
                         recorded[n].0.capture != vk::Pipeline::null()
                     })
                 {
                     let took;
                     (measured, took) = self.measure(cb, plan, buffers, &recorded, &captures)?;
                     measured_in = Some(took);
+                    let groups = || measured.iter().flatten().flat_map(|m| &m.groups);
+                    let (many, triangles) =
+                        (groups().count(), groups().map(Vec::len).sum::<usize>());
+                    log::debug!(
+                        "apple/agx: G2654: {triangles} triangles of {} draws that read the tile in {many} groups, measured in {} us",
+                        captures.draws.len(),
+                        took.host_ns / 1000
+                    );
+                    #[cfg(test)]
+                    {
+                        self.last_groups = Some((many, triangles));
+                    }
                     d.begin_command_buffer(
                         cb,
                         &vk::CommandBufferBeginInfo::default()
@@ -10262,6 +10301,12 @@ impl Gpu {
                                 }
                             }
                         }
+                    }
+                    if barriers.get() != 0 {
+                        log::debug!(
+                            "apple/agx: G2654: {} barriers between groups of triangles",
+                            barriers.take()
+                        );
                     }
                     d.cmd_end_rendering(cb);
                     // GD29 of GZ32l: after a part that is not the last, its

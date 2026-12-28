@@ -45,7 +45,7 @@ const MAX_TRIANGLES: u32 = 1024;
 const MAX_DRAWN: usize = 1024;
 /// A render that has no more triangles than this in draws that read the tile is
 /// not measured: the submission would take longer than the barriers.
-const FEW_TRIANGLES: u32 = 8;
+pub(super) const FEW_TRIANGLES: u32 = 8;
 /// The bytes of a triangle's positions: three times four floats.
 const TRIANGLE_BYTES: usize = 48;
 
@@ -230,11 +230,12 @@ pub(super) struct Measured {
 
 /// The draws of `plan` to measure. `None` keeps the order of the guest in the
 /// whole render: for a probe, which needs no order, for a render that writes
-/// guest memory, which a vertex shader could read, and for one of few
-/// triangles. `ready` says whether the host has the pipeline for a draw.
+/// guest memory, which a vertex shader could read, and for one of no more than
+/// `few` triangles. `ready` says whether the host has the pipeline for a draw.
 pub(super) fn captures(
     plan: &Plan,
     probe: bool,
+    few: u32,
     ready: impl Fn(usize) -> bool,
 ) -> Option<Captures> {
     // A fragment shader may have a memory barrier alone, which stores nothing.
@@ -265,7 +266,7 @@ pub(super) fn captures(
         out.bytes += bytes;
         triangles = triangles.saturating_add(many);
     }
-    (triangles > FEW_TRIANGLES).then_some(out)
+    (triangles > few).then_some(out)
 }
 
 /// The triangles of `d`, a list, over all its instances.
