@@ -2185,6 +2185,25 @@ unsafe fn write_back_copies(users: &UserVm, table: &Table, before: &mut [u8]) ->
     Ok(())
 }
 
+/// A mapped buffer for `reads` from `new`. On a refusal `drop_spares` gives up
+/// what waits for a job, and `new` is asked again if there was any. What
+/// shaders read then goes to the host's memory: the part of the card's memory
+/// that the CPU sees can be small, or full of the buffers of other VMs.
+pub(super) fn allocate_or_fall_back<T>(
+    reads: Reads,
+    mut new: impl FnMut(Reads) -> VkResult<T>,
+    drop_spares: impl FnOnce() -> bool,
+) -> VkResult<T> {
+    let mut made = new(reads);
+    if made.is_err() && drop_spares() {
+        made = new(reads);
+    }
+    match made {
+        Err(_) if reads == Reads::Shaders => new(Reads::Device),
+        made => made,
+    }
+}
+
 /// The first of the memory types `types` that `bits` allows and that has
 /// `flags`.
 fn memory_type_of(
@@ -6013,12 +6032,11 @@ impl Gpu {
                     return Ok(had);
                 }
             }
-            match self.new_buffer(bytes, reads) {
-                Err(_) if self.drop_spares() => self.new_buffer(bytes, reads),
-                // The part of the card's memory that the CPU sees can be small.
-                Err(_) if reads == Reads::Shaders => self.new_buffer(bytes, Reads::Device),
-                made => made,
-            }
+            allocate_or_fall_back(
+                reads,
+                |reads| self.new_buffer(bytes, reads),
+                || self.drop_spares(),
+            )
         }
     }
 

@@ -12,7 +12,7 @@ use vm_memory::{Bytes, FileOffset, GuestAddress};
 use super::render_tests::{node, open};
 use super::target::{Format, Layout, Target};
 use super::uat::{PAGE, UserVm};
-use super::vulkan::{Reads, VulkanRenderer, host_type};
+use super::vulkan::{Reads, VulkanRenderer, allocate_or_fall_back, host_type};
 use crate::GuestMemory;
 
 const RAM: u64 = 0x8_0000_0000;
@@ -196,4 +196,45 @@ fn a_buffer_that_the_cpu_reads_back_is_in_cached_memory() {
     let types = [mapped, M::HOST_VISIBLE | M::HOST_CACHED];
     assert_eq!(host_type(&types, 0b11, Reads::Cpu), Some(0));
     assert_eq!(host_type(&[M::DEVICE_LOCAL], 1, Reads::Cpu), None);
+}
+
+/// What is asked for, in order, when the card's memory is full: the same
+/// memory again after the spares are dropped, and then the host's memory for
+/// what shaders read, whether there were spares or not. The other readers have
+/// no second kind of memory.
+#[test]
+fn a_buffer_of_shaders_falls_back_to_the_hosts_memory_after_the_spares() {
+    use Reads::{Cpu, Device, Shaders};
+    // `refused` of the calls fail, one after the other.
+    let ask = |reads, spares: bool, refused: usize| {
+        let mut asked = Vec::new();
+        let made = allocate_or_fall_back(
+            reads,
+            |reads| {
+                asked.push(reads);
+                match asked.len() > refused {
+                    true => Ok(reads),
+                    false => Err(format!("refusal {}", asked.len())),
+                }
+            },
+            || spares,
+        );
+        (made.ok(), asked)
+    };
+    for spares in [false, true] {
+        for reads in [Device, Cpu, Shaders] {
+            assert_eq!(ask(reads, spares, 0), (Some(reads), vec![reads]));
+        }
+    }
+    let again = vec![Shaders, Shaders];
+    assert_eq!(ask(Shaders, true, 1), (Some(Shaders), again));
+    let all = vec![Shaders, Shaders, Device];
+    assert_eq!(ask(Shaders, true, 2), (Some(Device), all.clone()));
+    assert_eq!(ask(Shaders, true, 3), (None, all));
+    let no_spares = vec![Shaders, Device];
+    assert_eq!(ask(Shaders, false, 1), (Some(Device), no_spares));
+    for reads in [Device, Cpu] {
+        assert_eq!(ask(reads, true, 2), (None, vec![reads, reads]));
+        assert_eq!(ask(reads, false, 1), (None, vec![reads]));
+    }
 }
