@@ -1565,7 +1565,15 @@ impl VulkanRenderer {
         let stores =
             bg.as_ref().is_some_and(|b| b.push) || plan.as_ref().is_some_and(|p| p.writes_memory());
         let mut few = !self.probe_all && !stores;
-        let quads = if few { translate::PROBE_QUADS } else { 0 };
+        // G2652 (card #3641): in blocks of them, where the pass has many. A draw
+        // over few pixels can lie between the blocks: then the pass misses its keys.
+        let quads = match few {
+            true if u64::from(extent.0) * u64::from(extent.1) >= PROBE_BLOCKS_FROM => {
+                translate::PROBE_BLOCKS
+            }
+            true => translate::PROBE_QUADS,
+            false => 0,
+        };
         if let Some(p) = plan.as_mut()
             && let Some((probe_plan, at)) = p.probe_plan(quads)
         {
@@ -4964,6 +4972,10 @@ const LATE: &str = "a job past its deadline of host time (JOB_DEADLINE_NS, GD32)
 pub(super) fn late(why: &str) -> bool {
     why.contains(LATE)
 }
+
+/// The fewest pixels of a pass whose probes run in blocks of quads
+/// ([`translate::PROBE_BLOCKS`]).
+const PROBE_BLOCKS_FROM: u64 = 1 << 16;
 
 /// The words of a job whose probes did not find enough in a few quads
 /// (G2680): it starts again with probes of every quad.
@@ -10037,7 +10049,11 @@ impl Gpu {
                         };
                         for ((draw, (p, sets)), n) in plan.draws.iter().zip(&recorded).zip(0..) {
                             let push = plan.push_bytes(draw);
-                            let split: Option<&dyn Fn()> = if plan.reads_zs_of(draw) {
+                            // G2653 (card #3641): a probe writes no attachment
+                            // and no guest memory, so its draws need no order.
+                            let split: Option<&dyn Fn()> = if buffers.probe {
+                                None
+                            } else if plan.reads_zs_of(draw) {
                                 Some(&restart_always)
                             } else if plan.shaders[draw.fs].writes_memory {
                                 match plan.reads_tile(draw) {
