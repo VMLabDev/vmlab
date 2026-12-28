@@ -104,7 +104,7 @@ alive in WSL.
 | | |
 |---|---|
 | Licence | `rustls`: Apache-2.0, ISC or MIT. `tokio-rustls`: MIT or Apache-2.0. Both fit |
-| Upkeep | `rustls` 0.23.49 is from 2026-12-18, with 374 million downloads in 90 days. Faults are published in the RustSec database |
+| Upkeep | `rustls` 0.23.49 is from 2026-12-11, with 374 million downloads in 90 days. Faults are published in the RustSec database |
 | Size | `Cargo.lock` has both already, because `reqwest` uses them for registries. The cryptography is `aws-lc-rs`, also there already. No new package comes in for TLS |
 | What we need | Raw public keys, a check of our own for the other side's key, TLS 1.3 only: all in 0.23 |
 
