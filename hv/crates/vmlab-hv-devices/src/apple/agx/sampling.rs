@@ -293,17 +293,68 @@ pub fn join_full_planes(host: &[u8], ycbcr: super::texture::YCbCr) -> Vec<u8> {
     out
 }
 
+/// The pixels that [`join_full`] and [`split_full_planes`] convert at once. The
+/// compiler makes vector code of a loop with a fixed count (G2671): a target of
+/// the screen's size took most of the render thread's time pixel by pixel.
+const PIXELS_AT_ONCE: usize = 16;
+
+/// `f` with each conversion as a constant of its own copy, so that no pixel
+/// looks which one it is.
+macro_rules! by_conversion {
+    ($ycbcr:expr, $f:ident($($arg:expr),*)) => {{
+        use super::texture::YCbCr;
+        match $ycbcr {
+            YCbCr::Planes => $f(YCbCr::Planes, $($arg),*),
+            YCbCr::Full => $f(YCbCr::Full, $($arg),*),
+            YCbCr::Video => $f(YCbCr::Video, $($arg),*),
+            YCbCr::Video709 => $f(YCbCr::Video709, $($arg),*),
+        }
+    }};
+}
+
 /// [`join_full_planes`] of the two planes into `out`.
 pub fn join_full(first: &[u8], second: &[u8], ycbcr: super::texture::YCbCr, out: &mut [u8]) {
+    by_conversion!(ycbcr, join_full_by(first, second, out))
+}
+
+#[inline(always)]
+fn join_full_by(ycbcr: super::texture::YCbCr, first: &[u8], second: &[u8], out: &mut [u8]) {
+    const N: usize = PIXELS_AT_ONCE;
+    let pixels = out.len().min(first.len() * 4).min(second.len() / 2 * 4) / 4;
+    let (blocks, rest) = out[..pixels * 4].as_chunks_mut::<{ 4 * N }>();
+    let (firsts, first) = first[..pixels].as_chunks::<N>();
+    let (seconds, second) = second[..pixels * 2].as_chunks::<{ 2 * N }>();
+    for ((out, first), second) in blocks.iter_mut().zip(firsts).zip(seconds) {
+        for n in 0..N {
+            let planes = [first[n], second[2 * n], second[2 * n + 1]];
+            let [r, g, b] = rgb_of(ycbcr, planes.map(f32::from));
+            out[4 * n] = r;
+            out[4 * n + 1] = g;
+            out[4 * n + 2] = b;
+            out[4 * n + 3] = 0xff;
+        }
+    }
     let pixels = first.iter().zip(second.as_chunks::<2>().0);
-    for (out, (&value, &[one, two])) in out.as_chunks_mut::<4>().0.iter_mut().zip(pixels) {
+    for (out, (&value, &[one, two])) in rest.as_chunks_mut::<4>().0.iter_mut().zip(pixels) {
         let [r, g, b] = rgb_of(ycbcr, [value, one, two].map(f32::from));
         *out = [r, g, b, 0xff];
     }
 }
 
+/// `c.round() as u8`, which keeps to the range of the integer, without the call
+/// of the library that `round` is on the oldest x86-64 (G2671).
+#[inline(always)]
+fn nearest(c: f32) -> u8 {
+    let c = c.clamp(0.0, 255.0);
+    // SAFETY: the value is of 0 to 255, no NaN: the conversions make sums and
+    // products of finite numbers.
+    let whole: i32 = unsafe { c.to_int_unchecked() };
+    (whole + i32::from(c - whole as f32 >= 0.5)) as u8
+}
+
 /// The public luma weights of red, green and blue of the matrix of `ycbcr`, and
 /// the factors of Cr and Cb that follow from them.
+#[inline(always)]
 fn matrix(ycbcr: super::texture::YCbCr) -> ([f32; 3], [f32; 2]) {
     match ycbcr {
         super::texture::YCbCr::Video709 => ([0.2126, 0.7152, 0.0722], [1.5748, 1.8556]),
@@ -314,15 +365,17 @@ fn matrix(ycbcr: super::texture::YCbCr) -> ([f32; 3], [f32; 2]) {
 /// G468: the RGB of a luma, a Cb and a Cr, by the matrix of BT.601 (its
 /// luma weights 0.299, 0.587 and 0.114) or that of BT.709 (G2403), in the range
 /// that `ycbcr` names.
+#[inline(always)]
 fn rgb_of(ycbcr: super::texture::YCbCr, planes: [f32; 3]) -> [u8; 3] {
     if ycbcr == super::texture::YCbCr::Planes {
         return planes.map(|c| c as u8);
     }
     // A float to an integer keeps to the range of the integer.
-    rgb_values(ycbcr, planes).map(|c| c.round() as u8)
+    rgb_values(ycbcr, planes).map(nearest)
 }
 
 /// [`rgb_of`] before the rounding and the limits, for a conversion.
+#[inline(always)]
 fn rgb_values(ycbcr: super::texture::YCbCr, planes: [f32; 3]) -> [f32; 3] {
     use super::texture::YCbCr;
     let (low, luma, chroma) = match ycbcr {
@@ -341,6 +394,7 @@ fn rgb_values(ycbcr: super::texture::YCbCr, planes: [f32; 3]) -> [f32; 3] {
 
 /// The luma, the Cb and the Cr of an RGB pixel, the inverse of [`rgb_of`]
 /// (G2057, card #3484).
+#[inline(always)]
 fn planes_of(ycbcr: super::texture::YCbCr, rgb: [u8; 3]) -> [u8; 3] {
     use super::texture::YCbCr;
     let (low, luma, chroma) = match ycbcr {
@@ -356,19 +410,38 @@ fn planes_of(ycbcr: super::texture::YCbCr, rgb: [u8; 3]) -> [u8; 3] {
         128.0 + (b - y) / of_cb * chroma,
         128.0 + (r - y) / of_cr * chroma,
     ]
-    .map(|c| c.round() as u8)
+    .map(nearest)
 }
 
 /// The two planes of the RGBA pixels of `packed` (G2057, card #3484), mark TR,
 /// the inverse of [`join_full_planes`]. They have no alpha.
 pub fn split_full_planes(packed: &[u8], ycbcr: super::texture::YCbCr) -> (Vec<u8>, Vec<u8>) {
-    let texels = packed.as_chunks::<4>().0;
-    let mut first = Vec::with_capacity(texels.len());
-    let mut second = Vec::with_capacity(2 * texels.len());
-    for &[r, g, b, _] in texels {
+    by_conversion!(ycbcr, split_full_by(packed))
+}
+
+#[inline(always)]
+fn split_full_by(ycbcr: super::texture::YCbCr, packed: &[u8]) -> (Vec<u8>, Vec<u8>) {
+    const N: usize = PIXELS_AT_ONCE;
+    let texels = packed.len() / 4;
+    let (mut first, mut second) = (vec![0; texels], vec![0; 2 * texels]);
+    let (blocks, rest) = packed[..texels * 4].as_chunks::<{ 4 * N }>();
+    let (firsts, first_rest) = first.as_chunks_mut::<N>();
+    let (seconds, second_rest) = second.as_chunks_mut::<{ 2 * N }>();
+    for ((texels, first), second) in blocks.iter().zip(firsts).zip(seconds) {
+        for n in 0..N {
+            let rgb = [texels[4 * n], texels[4 * n + 1], texels[4 * n + 2]];
+            let [y, cb, cr] = planes_of(ycbcr, rgb);
+            first[n] = y;
+            second[2 * n] = cb;
+            second[2 * n + 1] = cr;
+        }
+    }
+    let rest = rest.as_chunks::<4>().0.iter();
+    let to = first_rest.iter_mut().zip(second_rest.as_chunks_mut::<2>().0);
+    for (&[r, g, b, _], (first, second)) in rest.zip(to) {
         let [y, cb, cr] = planes_of(ycbcr, [r, g, b]);
-        first.push(y);
-        second.extend_from_slice(&[cb, cr]);
+        *first = y;
+        *second = [cb, cr];
     }
     (first, second)
 }
