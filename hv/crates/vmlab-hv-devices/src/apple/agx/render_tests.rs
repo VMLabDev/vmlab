@@ -8451,6 +8451,61 @@ fn textures_that_the_texels_of_others_name_are_drawn() {
     }
 }
 
+/// G2395 (card #3597): a pass that runs again starts from what guest memory
+/// holds, not from what the pass before it drew. The target stays on the device,
+/// the job has no background program, and the draw of
+/// [`textures_that_the_texels_of_others_name_are_drawn`] adds its texel to the
+/// tile: each pixel has the texel added one time. With two links the first pass
+/// adds the texel of element 0 to the pixels whose second texture it misses.
+#[test]
+fn a_pass_that_runs_again_starts_from_guest_memory() {
+    // `ld_tile r12..r15, 0, 255, 0, u8norm, xyzw`, and `fadd` of r12 to r4, r13
+    // to r5, r14 to r6 and r15 to r7.
+    const ADD: [u8; 32] = [
+        0x49, 0x31, 0x00, 0x04, 0xf8, 0xfc, 0x00, 0x03, 0xaa, 0x91, 0xc8, 0x82, 0x2d, 0x00, 0xaa,
+        0x95, 0xca, 0xa2, 0x2d, 0x00, 0xaa, 0x99, 0xcc, 0xc2, 0x2d, 0x00, 0xaa, 0x9d, 0xce, 0xe2,
+        0x2d, 0x00,
+    ];
+    let pattern = |x: u32, y: u32| [x as u8, y as u8 ^ 0x33, 0x11, 0x07];
+    let next = |i: u32| (f32::from(pick_texel(i)[0]) / 255.0).to_bits() >> 17 & 63;
+    for links in 1..3 {
+        let scene = pick_scene("pick", 0);
+        let params = fuzzing::RUN_FRAGMENT + layout::fragment::JOB_PARAMS1;
+        scene.kwrite32(params + layout::fragment::BG_USC, 0);
+        let mut code = chained_pick(links);
+        // Before the `st_tile` and the `stop` at the end.
+        let tail = code.split_off(code.len() - 10);
+        code.extend(ADD);
+        code.extend(tail);
+        let program = vmlab_hv_agx::program::from_parts(&code[0x100..], None).unwrap();
+        let text: Vec<String> = program.main.iter().map(|i| i.disasm(0)).collect();
+        let text = text.join("\n");
+        for want in ["r12_r13_r14_r15, 0, 255", "r4, ^r4, ^r12", "r7, ^r7, ^r15"] {
+            assert!(text.contains(want), "{want} in\n{text}");
+        }
+        let at = GuestAddress(more_phys(PICK_CODE));
+        scene.memory.write_slice(&code, at).unwrap();
+        fill_linear(&scene, pattern);
+        let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+        // Without a watch each pass reads the whole target again.
+        let watch = super::kept_tests::Watch::on(&scene.memory);
+        assert!(renderer.watch_slot().set(watch).is_ok());
+        if open(&mut renderer).is_none() {
+            return;
+        }
+        renderer.stays_from(0);
+        let notes = run_job(&scene, &mut renderer);
+        assert!(notes.is_empty(), "{links}: {notes:?}");
+        let (count, wrong) = pick_wrong(&scene, |x, y| {
+            let first = pick_element(x, y, 0);
+            let texel = pick_texel((0..links).fold(first, |i, _| next(i)));
+            let held = pattern(x, y);
+            std::array::from_fn(|c| held[c].saturating_add(texel[c]))
+        });
+        assert_eq!(count, 0, "{links}: {count} pixels wrong: {wrong:#?}");
+    }
+}
+
 /// GZ31a (C1) on the host: the `tex2d` frame of
 /// [`a_pick_of_64_textures_runs_the_probe_and_the_table_on_the_device`],
 /// its texture named as Mesa's Vulkan driver names the view of one level

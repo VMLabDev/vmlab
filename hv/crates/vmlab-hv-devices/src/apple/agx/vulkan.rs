@@ -2715,6 +2715,16 @@ impl Staged {
             None => map.copy_from_slice(self.kept.packed()),
         }
     }
+
+    /// The next run copies the whole attachment in from the buffer: a run whose
+    /// result is not stored drew into it.
+    fn reload_attachment(&mut self) {
+        if let Some(images) = &mut self.buffers.images
+            && let Some(image) = &mut images.attachment
+        {
+            image.stale.fill(true);
+        }
+    }
 }
 
 /// The packed form that the write-back of a resolve stores (G445): the mean
@@ -6468,8 +6478,13 @@ impl Gpu {
                     // GZ24: a probe writes nothing back; G2395: nor does a
                     // pass that runs again.
                     true => {
-                        for (target, s) in targets.iter().zip(&staged) {
+                        for (target, s) in targets.iter().zip(&mut staged) {
                             s.fill(target);
+                            // The pass drew into the attachment; a probe has
+                            // images of its own.
+                            if !probe {
+                                s.reload_attachment();
+                            }
                         }
                         Ok(())
                     }
@@ -7233,11 +7248,7 @@ impl Gpu {
                         for (target, s) in stored.iter().zip(&mut *staged) {
                             s.fill(target);
                             // The run before drew into the attachment.
-                            if let Some(images) = &mut s.buffers.images
-                                && let Some(image) = &mut images.attachment
-                            {
-                                image.stale.fill(true);
-                            }
+                            s.reload_attachment();
                         }
                         if let (Some((z, host)), Some(buffer)) = (&zs, &zs_buffer) {
                             zs_load(users, slot, z, host, buffer.map)?;
