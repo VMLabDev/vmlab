@@ -202,6 +202,7 @@ fn a_kernel_calls_the_functions_of_its_list_as_it_is_at_the_launch() {
 
 /// G2673 (card #3645): the same kernel with the same functions at other
 /// addresses has the same pipelines: the addresses are in its uniform buffer.
+/// G2678: also when the functions change their places with each other.
 #[test]
 fn a_kernel_whose_functions_move_has_the_same_pipelines() {
     let scene = Scene::with_memory(memfd_memory());
@@ -216,6 +217,9 @@ fn a_kernel_whose_functions_move_has_the_same_pipelines() {
     let pipelines = renderer.cached_kernels().unwrap();
     let moved = steps(&scene, &mut renderer, &[7, 1, 20], [g, h, g]).unwrap();
     assert_eq!(moved, first);
+    assert_eq!(renderer.cached_kernels(), Some(pipelines));
+    let swapped = steps(&scene, &mut renderer, &[20, 1, 7], [g, f, g]).unwrap();
+    assert_eq!(swapped, first);
     assert_eq!(renderer.cached_kernels(), Some(pipelines));
 }
 
@@ -394,18 +398,23 @@ fn the_search_for_functions_has_an_end() {
 }
 
 /// G1613: a draw that names a part of the functions that its shader was made
-/// with leaves the shader as it is, and one that names another adds it. Past
-/// a number of them only those that are named now stay.
+/// with leaves the shader as it is. G2678: one that names another takes those
+/// that are named now, so the set does not depend on the draws before.
 #[test]
 fn the_shader_of_a_draw_keeps_the_functions_that_it_has() {
     let mut search = CallSearch::of_draws(vec![1, 2, 3]);
     assert!(!search.goes_on(vec![2]));
     assert_eq!(search.chosen(), [1, 2, 3]);
     assert!(search.goes_on(vec![0, 2]));
-    assert_eq!(search.chosen(), [0, 1, 2, 3]);
+    assert_eq!(search.chosen(), [0, 2]);
     let many: Vec<u32> = (10..26).collect();
     assert!(search.goes_on(many.clone()));
     assert_eq!(search.chosen(), many);
+    assert!(!search.goes_on(vec![10]));
+    // Past a number of them only those that are named now stay.
+    let mut search = CallSearch::of_draws((10..27).collect());
+    assert!(search.goes_on(vec![10]));
+    assert_eq!(search.chosen(), [10]);
     // A kernel has those of its last pass alone.
     let mut search = CallSearch::new(vec![1, 2]);
     assert!(search.goes_on(vec![2]));
