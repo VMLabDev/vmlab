@@ -4028,9 +4028,35 @@ pub fn slot_descriptors(
             .max()
             .unwrap_or(0);
         let uniforms = background::uniforms(users, slot, words, halves)?;
+        // G2558: the uniforms that the preamble leaves, where it computes a
+        // base.
+        let left = if in_memory.iter().any(|d| d.written) {
+            let filled = background::uniform_halves(users, slot, words)?;
+            let mut read = |at, bytes: &mut [u8]| {
+                let read = users.read(slot, at, bytes);
+                read.map_err(|f| f.to_string())
+            };
+            super::eot::after_preamble(program, &filled, &mut read)
+                .map_err(|why| format!("{what}: the preamble computes a descriptor base: {why}"))?
+        } else {
+            HashMap::new()
+        };
         for d in in_memory {
             let at = usize::from(d.base) * 2;
-            let base = u64::from_le_bytes(uniforms[at..at + 8].try_into().expect("8 bytes"));
+            let base = if d.written {
+                (0..4).try_fold(0u64, |v, n| {
+                    let half = left.get(&(d.base + n)).copied().flatten();
+                    let half = half.ok_or_else(|| {
+                        format!(
+                            "{what}: the descriptor base in u{}, which the preamble computes from what the host does not know",
+                            d.base >> 1
+                        )
+                    })?;
+                    Ok::<u64, String>(v | u64::from(half) << (16 * n))
+                })?
+            } else {
+                u64::from_le_bytes(uniforms[at..at + 8].try_into().expect("8 bytes"))
+            };
             let at = base.wrapping_add(u64::from(d.offset));
             let kind = match d.kind {
                 translate::DescriptorKind::Texture => "texture",

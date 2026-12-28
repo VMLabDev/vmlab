@@ -772,6 +772,11 @@ impl Tx<'_> {
                 .memory
                 .get(&(self.in_preamble, ins.offset))
                 .ok_or("a texture in memory with no traced descriptor")?,
+            // G2558 (card #3640): at the base itself, the offset an immediate.
+            (Kind::Uniform, Kind::Imm) => *self
+                .memory
+                .get(&(self.in_preamble, ins.offset))
+                .ok_or("a texture from the heap at an offset not in a register")?,
             (Kind::None, _) => return Err("a texture in a register".into()),
             _ => return Err("a texture from the heap at an offset not in a register".into()),
         };
