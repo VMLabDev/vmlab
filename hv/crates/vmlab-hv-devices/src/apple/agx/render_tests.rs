@@ -6455,7 +6455,13 @@ fn triangles_without_a_barrier_between_them_give_the_same_picture() {
         ),
         ("a pixel between", grid(0.4, 0.4 - pixel), 6, 1, None),
         ("half on each other", grid(0.2, 0.4), 6, 1, None),
-        ("one place", squares(&[(-0.5, -0.5); 6], 1.0), 6, 1, Some(12)),
+        (
+            "one place",
+            squares(&[(-0.5, -0.5); 6], 1.0),
+            6,
+            1,
+            Some(12),
+        ),
         ("a strip over itself", folded, 9, 1, Some(12)),
     ];
     for (what, vertices, primitive, instances, groups) in scenes {

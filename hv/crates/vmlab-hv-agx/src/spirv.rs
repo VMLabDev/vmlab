@@ -421,11 +421,7 @@ pub fn capturing_position(words: &[u32]) -> Option<Vec<u32>> {
         .iter()
         .find(|w| opcode(w) == op::ENTRY_POINT && w.len() > 2)?[2];
     let mut out = words[..5].to_vec();
-    inst(
-        &mut out,
-        op::CAPABILITY,
-        &[num::CAP_TRANSFORM_FEEDBACK],
-    );
+    inst(&mut out, op::CAPABILITY, &[num::CAP_TRANSFORM_FEEDBACK]);
     let mut mode = false;
     let mut placed = false;
     for w in instructions {

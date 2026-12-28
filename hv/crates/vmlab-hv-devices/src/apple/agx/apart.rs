@@ -32,7 +32,6 @@
 
 use super::draw::{self, Draw, Plan, Shader, Topology};
 
-
 /// The farthest place of a corner, in pixels from the origin, whose box is
 /// taken as known.
 const FARTHEST: f64 = 16384.0;
@@ -201,10 +200,8 @@ pub(super) fn measured(vs: &Shader, fs: &Shader, topology: Topology) -> bool {
         && !vs.call_check
         && vs.textures.is_empty()
         && vs.table.is_empty();
-    let own_pixel = !fs.attachments.is_empty()
-        && !fs.writes_memory
-        && !fs.depth_input
-        && !fs.stencil_input;
+    let own_pixel =
+        !fs.attachments.is_empty() && !fs.writes_memory && !fs.depth_input && !fs.stencil_input;
     list && alone && own_pixel && vs.position && !vs.layer
 }
 
@@ -286,9 +283,8 @@ impl Captures {
             let boxes: Vec<PixelBox> = triangles
                 .iter()
                 .map(|t| {
-                    let float = |at: usize| {
-                        f32::from_le_bytes([t[at], t[at + 1], t[at + 2], t[at + 3]])
-                    };
+                    let float =
+                        |at: usize| f32::from_le_bytes([t[at], t[at + 1], t[at + 2], t[at + 3]]);
                     let corners = [0, 1, 2].map(|v| [0, 1, 2, 3].map(|c| float(16 * v + 4 * c)));
                     let rectangle = d.topology == Topology::Rectangles;
                     box_of(corners, rectangle, &d.viewports[0], d.scissors[0])

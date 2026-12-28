@@ -5940,8 +5940,8 @@ impl Gpu {
                 vk::PhysicalDeviceLineRasterizationFeaturesEXT::default().bresenham_lines(true);
             let mut econditional = vk::PhysicalDeviceConditionalRenderingFeaturesEXT::default()
                 .conditional_rendering(true);
-            let mut ecapture = vk::PhysicalDeviceTransformFeedbackFeaturesEXT::default()
-                .transform_feedback(true);
+            let mut ecapture =
+                vk::PhysicalDeviceTransformFeedbackFeaturesEXT::default().transform_feedback(true);
             let mut elr = vk::PhysicalDeviceDynamicRenderingLocalReadFeaturesKHR::default()
                 .dynamic_rendering_local_read(true);
             let mut ebias = vk::PhysicalDeviceDepthBiasControlFeaturesEXT::default()
@@ -9479,9 +9479,10 @@ impl Gpu {
                 let (mut measured, mut measured_in) = (Vec::new(), None);
                 if let Some((plan, buffers)) = draws
                     && !bg.is_some_and(|(b, _, _)| b.push)
-                    && let Some(captures) = super::apart::captures(plan, buffers.probe, self.few_triangles, |n| {
-                        recorded[n].0.capture != vk::Pipeline::null()
-                    })
+                    && let Some(captures) =
+                        super::apart::captures(plan, buffers.probe, self.few_triangles, |n| {
+                            recorded[n].0.capture != vk::Pipeline::null()
+                        })
                 {
                     let took;
                     (measured, took) = self.measure(cb, plan, buffers, &recorded, &captures)?;
@@ -12723,7 +12724,13 @@ impl Gpu {
                         range.2.as_ptr(),
                     );
                     let none = std::ptr::null();
-                    (capture.fp().cmd_begin_transform_feedback_ext)(cb, 0, 0, none, std::ptr::null());
+                    (capture.fp().cmd_begin_transform_feedback_ext)(
+                        cb,
+                        0,
+                        0,
+                        none,
+                        std::ptr::null(),
+                    );
                     match &draw.indices {
                         Some(i) => {
                             let kind = match i.wide {
