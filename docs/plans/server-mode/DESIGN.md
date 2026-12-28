@@ -171,7 +171,7 @@ length u16 | type u8 | flags u8 | channel u32 | data (length bytes)
 | `END` | The sender has no more data. The other direction stays open |
 | `RESET` | The channel ends at once, with a code |
 | `PING`, `PONG` | Sign of life, with 8 bytes that come back |
-| `BYE` | The connection ends in order, with a code: ended, removed, replaced, going down |
+| `BYE` | The connection ends in order, with a code: ended, going down, key used twice |
 
 - **C15.** The frames are our own code, in one module without I/O, with a fuzz target.
   The frames of the guest agent (`guest/agent-proto`) are the model, but are not used
@@ -597,9 +597,10 @@ paired and hostile.
   that does not fit, because waiting does not help there.
 - **W3.** The session number in the hello says if it is the same client program as
   before. The same key with a new connection replaces the old connection, which is often
-  a dead one that the server has not noticed. When two running programs with the same key
-  replace each other again and again, because a machine was copied, both print that the
-  key is used twice and that one has to pair again.
+  a dead one that the server has not noticed. When two session numbers replace each other
+  again and again, because a machine was copied, the link daemon ends the new connection
+  with `BYE`, "key used twice". The client then says that one of the two has to pair again,
+  and stops trying.
 
 | What | During the loss | When the client is back | When it does not come back |
 |---|---|---|---|
@@ -631,6 +632,10 @@ paired and hostile.
   reason, and an update of vmlab does not restart it while a lab uses it.
 - **W9.** An update of vmlab on the client replaces the client program at the next
   command. The files are opened again by D5.
+- **W10.** A restart of the port service is a loss for all its connections. The link
+  daemons register again and the clients connect again by themselves. The service cuts
+  connections without a message, because it does not speak the protocol of the frames
+  (U7). A client that was removed learns it when it connects again (C10).
 
 ## 10. Start with the machine
 
@@ -665,17 +670,18 @@ The server needs systemd, `/dev/fuse` and `fusermount3` (package `fuse3`), and
 **Steps of the administrator**
 
 1. Install `fuse3`, and vmlab in the own account.
-2. `sudo vmlab server install`. It prints each file, account and unit before it makes
-   them, and asks. `--address` sets the address that `pair` prints, `--port` the port.
+2. `sudo "$(command -v vmlab)" server install`, because the program is in the own home and
+   not in the path of root. It prints each file, account and unit before it makes them, and
+   asks. `--address` sets the address that `pair` prints, `--port` the port.
 3. Open TCP port 8655 in the firewall, only for the network of the clients. vmlab changes
    no firewall.
-4. For each user: `sudo vmlab server allow <user>`. It allows the account and turns on
+4. For each user, with the same `sudo`: `vmlab server allow <user>`. It allows the account and turns on
    its start without a login.
 
 The user then runs `vmlab server pair`. The first time it writes the two user units into
 the user's own home, with the path of the user's own `vmlab`, and starts them.
 
-`sudo vmlab server uninstall` stops the service, takes away what `install` made, and asks
+`vmlab server uninstall`, with the same `sudo`, stops the service, takes away what `install` made, and asks
 before it deletes the key and the list of clients. It names the accounts whose start
 without a login it turned on, and leaves that setting, because others may use it.
 
