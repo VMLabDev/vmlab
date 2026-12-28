@@ -1114,8 +1114,8 @@ pub fn decompress(users: &mut UserVm, slot: u32, c: &Compressed) -> Result<usize
 ///
 /// G2401 (card #3597), mark TR: under the layout of a block the bytes are those
 /// of the block and of the local memory together. Two kernels of 27.3.1 have
-/// 11,520 bytes for a block of 32 by 32 texels of 8 bytes and 3,200 of local
-/// memory, and 9,984 for one of 16 by 32. Their local memory starts at address
+/// 11,520 bytes for a block of 32 by 32 texels of 8 bytes and 3,328 of local
+/// memory, and 9,984 for one of 16 by 32 and 5,888. Their local memory starts at address
 /// 0, as every kernel's does, so all the bytes are taken as its size.
 pub fn local_bytes(kernel: &Kernel) -> Result<u32, String> {
     let code = kernel.program.preamble.iter().flatten();
