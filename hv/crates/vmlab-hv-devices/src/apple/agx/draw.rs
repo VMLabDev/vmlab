@@ -294,6 +294,8 @@ pub struct Shader {
     /// rasterization shader of Mesa's geometry shader, which writes the
     /// transform feedback. Its draw needs `vertexPipelineStoresAndAtomics`.
     pub stores: bool,
+    /// It changes guest memory (G2395, `translate::Interface::writes`).
+    pub writes_memory: bool,
     /// G448: the guest memory of the images a fragment shader writes by
     /// address ([`written_images`]), which a later draw of the pass may
     /// sample ([`Plan::refreshes`]).
@@ -383,6 +385,7 @@ impl Shader {
             calls: None,
             call_check: false,
             stores: false,
+            writes_memory: false,
             written: Vec::new(),
             probe: None,
             dependence: translate::Dependence::default(),
@@ -1302,6 +1305,15 @@ impl Plan {
         self.draws
             .iter()
             .any(|d| self.shaders[d.vs].stores || self.shaders[d.fs].stores)
+    }
+
+    /// Whether a draw of the job changes guest memory, so that the job may not
+    /// run twice (G2395). A memory barrier alone is a store of the host's
+    /// ([`stores`](Self::stores)) and changes nothing.
+    pub fn writes_memory(&self) -> bool {
+        self.draws
+            .iter()
+            .any(|d| self.shaders[d.vs].writes_memory || self.shaders[d.fs].writes_memory)
     }
 
     /// The input attachments of the job's draws.
@@ -2753,15 +2765,42 @@ pub fn program_samplers(
     extended: bool,
     program: &Prepared,
 ) -> Vec<(u32, texture::Sampler)> {
+    let slots = program.sampler_slots().iter().copied();
+    samplers_of(users, slot, words, found, extended, slots)
+}
+
+/// The samplers of all the bound slots, where `program` takes the number of
+/// one from a register, and none where it does not (G2470, card #3597).
+pub fn register_samplers(
+    users: &mut UserVm,
+    slot: u32,
+    words: &UscList,
+    found: &SlotDescriptors,
+    extended: bool,
+    program: &Prepared,
+) -> Vec<(u32, texture::Sampler)> {
+    if !program.sampler_in_register() {
+        return Vec::new();
+    }
+    let slots = 0..bound_samplers(words);
+    samplers_of(users, slot, words, found, extended, slots)
+}
+
+fn samplers_of(
+    users: &mut UserVm,
+    slot: u32,
+    words: &UscList,
+    found: &SlotDescriptors,
+    extended: bool,
+    slots: impl Iterator<Item = u32>,
+) -> Vec<(u32, texture::Sampler)> {
     let stride = if extended {
         (SAMPLER_SIZE + BORDER_SIZE) as u64
     } else {
         SAMPLER_SIZE as u64
     };
-    program
-        .sampler_slots()
-        .iter()
-        .filter_map(|&ss| {
+    slots
+        .filter_map(|ss| {
             let mut bytes = [0u8; SAMPLER_SIZE];
             match found.samplers.get(&ss) {
                 Some(b) => bytes.copy_from_slice(&b[..SAMPLER_SIZE]),
@@ -2787,21 +2826,28 @@ pub fn pixel_samplers(samplers: &[(u32, texture::Sampler)]) -> Vec<u32> {
 /// [`Bindings::cubic`]. A sampler with one filter bicubic, a mip filter,
 /// coordinates in texels or a mirrored wrap was not seen, and nothing says
 /// what it gives (a public measurement found one constant texel with a
-/// mirrored one), so it is not here and is refused by name.
-pub fn cubic(samplers: &[(u32, texture::Sampler)], found: &SlotDescriptors) -> translate::Cubic {
+/// mirrored one), so it is not here and is refused by name. `bound` has the
+/// samplers of [`register_samplers`].
+pub fn cubic(
+    samplers: &[(u32, texture::Sampler)],
+    bound: &[(u32, texture::Sampler)],
+    found: &SlotDescriptors,
+) -> translate::Cubic {
     use texture::{Filter, MipFilter, Wrap};
     use translate::cubic::Range;
     let plain = |w: &Wrap| matches!(w, Wrap::ClampToEdge | Wrap::ClampToBorder | Wrap::Repeat);
-    let samplers: Vec<_> = samplers
-        .iter()
-        .filter(|(_, s)| {
-            (s.magnify, s.minify, s.mip) == (Filter::Bicubic, Filter::Bicubic, MipFilter::None)
-                && !s.pixel_coordinates
-                && s.wrap[..2].iter().all(plain)
-        })
-        .map(|(ss, _)| *ss)
-        .collect();
-    if samplers.is_empty() {
+    let bicubic = |of: &[(u32, texture::Sampler)]| -> Vec<u32> {
+        of.iter()
+            .filter(|(_, s)| {
+                (s.magnify, s.minify, s.mip) == (Filter::Bicubic, Filter::Bicubic, MipFilter::None)
+                    && !s.pixel_coordinates
+                    && s.wrap[..2].iter().all(plain)
+            })
+            .map(|(ss, _)| *ss)
+            .collect()
+    };
+    let (samplers, bound) = (bicubic(samplers), bicubic(bound));
+    if samplers.is_empty() && bound.is_empty() {
         return translate::Cubic::default();
     }
     let range = |bytes: &[u8]| {
@@ -2821,7 +2867,11 @@ pub fn cubic(samplers: &[(u32, texture::Sampler)], found: &SlotDescriptors) -> t
         .filter_map(|(ts, bytes)| Some((*ts, range(bytes)?)))
         .collect();
     textures.sort_unstable_by_key(|(ts, _)| *ts);
-    translate::Cubic { samplers, textures }
+    translate::Cubic {
+        samplers,
+        bound,
+        textures,
+    }
 }
 
 /// The samples of `program` whose texel the module chooses as the M1 does
@@ -3349,6 +3399,7 @@ fn build(
         },
     };
     bindings.computed = computed;
+    bindings.missed_keys = matches!(computed, Computed::Table { .. });
     if let Some(table) = table {
         bindings.table_classes =
             table_classes(table).map_err(|e| format!("{what} at {va:#x}: {e}"))?;
@@ -3362,7 +3413,8 @@ fn build(
     let samplers = program_samplers(users, slot, &words, &found, extended, &program);
     bindings.pixel_samplers = pixel_samplers(&samplers);
     bindings.nearest = nearest(&samplers, &found, &program);
-    bindings.cubic = cubic(&samplers, &found);
+    let bound = register_samplers(users, slot, &words, &found, extended, &program);
+    bindings.cubic = cubic(&samplers, &bound, &found);
     // #1889: a draw's shader counts the steps of its loops.
     bindings.count_steps = true;
     // G2271: the programs that call through a register are long, and the guest
@@ -3539,6 +3591,7 @@ fn build(
         calls,
         call_check: i.checks_calls,
         stores: i.stores,
+        writes_memory: i.writes,
         written: match stage {
             Stage::Vertex => Vec::new(),
             _ => written,
@@ -4090,6 +4143,8 @@ pub fn sampled(
             };
             let sampler = match of {
                 Some(s) if s.cubic => sampling::of_texels(sampler),
+                // G2470: an element of the array that a register names.
+                None if i.heap_cubic.contains(&ss) => sampling::of_texels(sampler),
                 _ => sampler,
             };
             sampling::host_sampler(&sampler, border, class, pair)
@@ -4613,6 +4668,26 @@ pub(super) fn find_calls(
     }
     again.sort_unstable();
     Ok(again)
+}
+
+/// G2395 (card #3597): add the keys that the samples of real draws missed to
+/// those of their probes. A probe gives zero for each sample, so it does not
+/// see a texture that a draw reads only behind a test of such a texel. False
+/// when no key is new, so a further pass would miss the same.
+pub fn add_missed(probed: &mut [Probed], missed: &[Probed]) -> bool {
+    let mut new = false;
+    for m in missed {
+        let Some(p) = probed.iter_mut().find(|p| p.draw == m.draw) else {
+            continue;
+        };
+        for k in &m.keys {
+            if !p.keys.contains(k) {
+                p.keys.push(*k);
+                new = true;
+            }
+        }
+    }
+    new
 }
 
 /// The real form of each probed draw of `plan` (GZ24): the descriptor at

@@ -1062,6 +1062,7 @@ pub fn background(
         // address, from the table of `hk_usc_upload_spilled_rt_descs`.
         address_images: super::draw::spilled_images(users, slot, &list, &program, what)?,
         computed: Default::default(),
+        missed_keys: false,
         table_classes: Vec::new(),
         computed_pbes: Vec::new(),
         computed_loads: Vec::new(),
@@ -1234,6 +1235,7 @@ pub fn end_of_tile(
         local_bytes: 0,
         address_images: Vec::new(),
         computed: Default::default(),
+        missed_keys: false,
         table_classes: Vec::new(),
         computed_pbes: Vec::new(),
         computed_loads: Vec::new(),

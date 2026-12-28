@@ -56,12 +56,8 @@ impl Tx<'_> {
         if !why.is_empty() {
             return Err(format!("a bicubic sample {why} (G2398)"));
         }
-        let textures = &self.bindings.cubic.textures;
-        let range = textures.iter().find(|(ts, _)| *ts == slot).map(|(_, r)| *r);
-        let range = range.ok_or_else(|| {
-            format!("a bicubic sample of ts{slot}, which is not a 2D texture of up to 16 bits a channel (G2398)")
-        })?;
-        let (f, class) = (Type::Float, Class::Float);
+        let range = self.cubic_range(slot)?;
+        let class = Class::Float;
         let image_t = Type::Image {
             sampled_type: Box::new(class_type(class)),
             dim: s.dim,
@@ -76,7 +72,72 @@ impl Tx<'_> {
         let smp = self.m.emit(op::LOAD, &Type::Sampler, &[var]);
         let si_t = Type::SampledImage(Box::new(image_t));
         let si = self.m.emit(op::SAMPLED_IMAGE, &si_t, &[image, smp]);
+        let texel = self.cubic_texel(image, si, coord, range)?;
+        self.put_texel(
+            &ins.dests[0],
+            ins.modifier("mask").unwrap_or(0),
+            class,
+            texel,
+        )
+    }
 
+    /// The range of the values of texture `slot` of a bicubic sample.
+    fn cubic_range(&self, slot: u32) -> Result<Range, String> {
+        let textures = &self.bindings.cubic.textures;
+        let range = textures.iter().find(|(ts, _)| *ts == slot).map(|(_, r)| *r);
+        range.ok_or_else(|| {
+            format!("a bicubic sample of ts{slot}, which is not a 2D texture of up to 16 bits a channel (G2398)")
+        })
+    }
+
+    /// The texel of a sample whose sampler is element `index` of the array of
+    /// the bound ones: `texel`, or the bicubic one where that element is
+    /// bicubic (G2470, card #3597). `of` is the texture's slot, or `None` for
+    /// a sample that has no bicubic form here, which is refused.
+    pub(super) fn cubic_or(
+        &mut self,
+        of: Option<u32>,
+        index: Id,
+        [image, si]: [Id; 2],
+        coord: &Operand,
+        texel: Id,
+    ) -> Result<Id, String> {
+        let bound = self.bindings.cubic.bound.clone();
+        let slot = of.ok_or(
+            "a sample that is not a plain 2D one, through a sampler in a register where a bicubic one is bound (G2470)",
+        )?;
+        let range = self.cubic_range(slot)?;
+        let mut cubic: Option<Id> = None;
+        for ss in &bound {
+            let ss = self.m.constant_u32(*ss);
+            let this = self.m.emit(op::I_EQUAL, &Type::Bool, &[index, ss]);
+            cubic = Some(match cubic {
+                Some(any) => self.m.emit(op::LOGICAL_OR, &Type::Bool, &[any, this]),
+                None => this,
+            });
+        }
+        let Some(cubic) = cubic else {
+            return Ok(texel);
+        };
+        self.iface.heap_cubic = bound;
+        let own = self.cubic_texel(image, si, coord, range)?;
+        let b4 = Type::Vector(Box::new(Type::Bool), 4);
+        let cubic = self.m.emit(op::COMPOSITE_CONSTRUCT, &b4, &[cubic; 4]);
+        Ok(self
+            .m
+            .emit(op::SELECT, &vec4(Class::Float), &[cubic, own, texel]))
+    }
+
+    /// The weighted sum of the 4 by 4 texels of `image` around `coord`, each
+    /// taken at its centre through `si`.
+    fn cubic_texel(
+        &mut self,
+        image: Id,
+        si: Id,
+        coord: &Operand,
+        range: Range,
+    ) -> Result<Id, String> {
+        let (f, class) = (Type::Float, Class::Float);
         self.m.capability(num::CAP_IMAGE_QUERY);
         let zero = self.m.constant_u32(0);
         let pair = Type::Vector(Box::new(u32_type()), 2);
@@ -121,13 +182,7 @@ impl Tx<'_> {
             let (low, high) = (self.m.constant_f32(low), self.m.constant_f32(1.0));
             sum = sum.map(|c| self.ext(num::GLSL_FCLAMP, &[c, low, high]));
         }
-        let texel = self.m.emit(op::COMPOSITE_CONSTRUCT, &vec4(class), &sum);
-        self.put_texel(
-            &ins.dests[0],
-            ins.modifier("mask").unwrap_or(0),
-            class,
-            texel,
-        )
+        Ok(self.m.emit(op::COMPOSITE_CONSTRUCT, &vec4(class), &sum))
     }
 
     /// The centres of the four texels around the coordinate `u` of an axis of

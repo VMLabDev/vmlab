@@ -74,6 +74,14 @@ pub fn in_register(program: &Program) -> bool {
         .any(is_by_register)
 }
 
+/// Whether a sample of `program` takes the number of its sampler from a
+/// register, so that it can sample through any slot that is bound (G2470).
+pub fn sampler_in_register(program: &Program) -> bool {
+    let code = program.preamble.iter().flatten().chain(&program.main);
+    code.into_iter()
+        .any(|i| matches!(i.op, Op::Smpf | Op::Smpi) && i.srcs[2].kind == Kind::Reg)
+}
+
 impl Tx<'_> {
     /// `smpf` and `smpi` whose texture number is in a register.
     pub(super) fn sample_by_register(&mut self, ins: &Instr) -> Result<(), String> {
