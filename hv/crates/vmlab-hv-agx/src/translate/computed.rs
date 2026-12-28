@@ -496,12 +496,6 @@ impl Tx<'_> {
         self.m.emit(op::I_ADD, &u64_type(), &[probe, k])
     }
 
-    /// Add one to the 32-bit count at byte `at` of the probe's buffer
-    /// where `cond` holds.
-    fn count_if(&mut self, cond: Id, at: u64) {
-        self.where_true(cond, |tx| tx.count(at));
-    }
-
     /// What `then` emits, in a block that runs where `cond` holds.
     fn where_true(&mut self, cond: Id, then: impl FnOnce(&mut Self)) {
         let yes = self.m.id();
