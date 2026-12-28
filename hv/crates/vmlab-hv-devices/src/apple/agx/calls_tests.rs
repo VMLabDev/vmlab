@@ -398,8 +398,9 @@ fn the_search_for_functions_has_an_end() {
 }
 
 /// G1613: a draw that names a part of the functions that its shader was made
-/// with leaves the shader as it is. G2678: one that names another takes those
-/// that are named now, so the set does not depend on the draws before.
+/// with leaves the shader as it is, so the set still depends on the order of
+/// the draws. G2678: one that names another takes only those that are named
+/// now, and the set does not grow with each draw.
 #[test]
 fn the_shader_of_a_draw_keeps_the_functions_that_it_has() {
     let mut search = CallSearch::of_draws(vec![1, 2, 3]);

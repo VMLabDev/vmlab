@@ -614,8 +614,9 @@ impl Firmware {
     /// locks, or before the lock of this model that another vCPU has (stop
     /// G2402, card #3602). A compute job gets [`HALT_GRACE`] to end by itself,
     /// is then told to stop, and mostly ends in the same time again. The jobs
-    /// behind it wait for the answer alone. The answer to a render has no upper
-    /// limit (stop G2511). `true` as [`Self::settle`].
+    /// behind it wait for the answer alone. The answer to a render that
+    /// runs has no upper limit (stop G2511). A render that waits for a build
+    /// has one, [`HALT_BUILDS_NS`] (G2675). `true` as [`Self::settle`].
     fn request_halt(&mut self, number: u64) -> bool {
         // A render that waits for a pipeline of the host is the one that takes
         // the driver too long: the answer comes at its end (G2670).

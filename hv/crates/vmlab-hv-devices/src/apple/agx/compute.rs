@@ -1690,7 +1690,8 @@ impl CallSearch {
     /// draws the same. No other function is added to them (G2678): each draw of
     /// a long shader calls one of many, and a set that grows with every draw is
     /// a longer module each time, in the order of the draws of this boot, which
-    /// no cache of the host's driver has.
+    /// no cache of the host's driver has. The order of the draws still counts
+    /// where a set that is kept has more than those named now.
     fn with(&self, named: &[u32]) -> Vec<u32> {
         let has = |to: &u32| self.chosen.contains(to);
         let keeps = self.draws && self.chosen.len() <= MAX_KEPT_CALLS && named.iter().all(has);
