@@ -524,19 +524,23 @@ impl Tx<'_> {
 
     /// The probe form of a fragment shader ends the threads of the quads that
     /// the mask at [`Interface::probe_word`](super::Interface) leaves out
-    /// ([`PROBE_QUADS`](super::PROBE_QUADS)).
+    /// ([`PROBE_QUADS`](super::PROBE_QUADS), [`PROBE_BLOCKS`](super::PROBE_BLOCKS)).
     pub(super) fn leave_out_quads(&mut self) {
         let Some(word) = self.iface.probe_word else {
             return;
         };
         let u = u32_type();
         let word = self.m.constant_u32(word);
-        let mask = self.ubo_word(word);
+        let word = self.ubo_word(word);
+        let [eight, bits] = [8, 0xff].map(|k| self.m.constant_u32(k));
+        let mask = self.m.emit(op::BITWISE_AND, &u, &[word, bits]);
         let one = self.m.constant_u32(1);
+        let shift = self.m.emit(op::SHIFT_RIGHT_LOGICAL, &u, &[word, eight]);
+        let shift = self.m.emit(op::I_ADD, &u, &[shift, one]);
         let three = self.m.constant_u32(3);
         let [column, row] = [0, 1].map(|c| {
             let pixel = self.pixel(c);
-            self.m.emit(op::SHIFT_RIGHT_LOGICAL, &u, &[pixel, one])
+            self.m.emit(op::SHIFT_RIGHT_LOGICAL, &u, &[pixel, shift])
         });
         let row = self.m.emit(op::I_MUL, &u, &[row, three]);
         let quad = self.m.emit(op::I_ADD, &u, &[column, row]);

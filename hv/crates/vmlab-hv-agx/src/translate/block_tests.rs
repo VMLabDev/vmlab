@@ -717,6 +717,86 @@ fn a_kernel_loads_from_its_block_what_another_thread_stored() {
     }
 }
 
+/// Card #3641: the threads of a group write the texels of a block together,
+/// each the ones of its own number, and not the one thread that runs the
+/// `imgwblk`. A launch that ends inside a group leaves some of its texels to
+/// invocations past the global size, and none is left out.
+#[test]
+fn the_group_writes_a_block_together() {
+    struct ByThread(Vec<(u32, u32)>);
+    impl DeviceMemory for ByThread {
+        fn read(&self, _: u64) -> Option<u32> {
+            None
+        }
+        fn write(&mut self, _: u64, _: u32) -> bool {
+            true
+        }
+        fn sample(&self, q: &Sample) -> Option<[u32; 4]> {
+            Some(answer(q))
+        }
+        fn write_texel(&mut self, _: u32, coord: [u32; 3], _: [u32; 4]) -> bool {
+            self.0.push((coord[0], coord[1]));
+            true
+        }
+    }
+    let program = from_parts(&code(), None).unwrap();
+    let mut bindings = bindings(true);
+    bindings.imageblock.as_mut().unwrap().extents = vec![(2, [32, 32])];
+    let t = translate(&program, Stage::Kernel, &bindings).unwrap();
+    let mut uniforms = vec![0u32; 10];
+    uniforms[8] = 1.0f32.to_bits();
+    uniforms[9] = 1.0f32.to_bits();
+    let mut push = vec![0u32; (KERNEL_PUSH_BYTES / 4) as usize];
+    // 20 by 9 of the 32 by 32 invocations are threads.
+    push[4..10].copy_from_slice(&[20, 0, 9, 0, 1, 0]);
+    let grid = Grid {
+        groups: [1, 1, 1],
+        local: [32, 32, 1],
+        limit: None,
+    };
+    let mut device = ByThread(Vec::new());
+    exec::dispatch(&t.spirv, &grid, &uniforms, &push, &mut device).unwrap();
+    // The executor runs the invocations one after the other, so the order of
+    // the texels is that of their threads.
+    let want: Vec<_> = (0..1024).map(|i| (i % 32, i / 32)).collect();
+    assert_eq!(device.0, want);
+}
+
+/// Card #3641: each thread that runs the `imgwblk` writes its own block when
+/// more than one does: the blit in a group of 2 by 1 with its `imgwblk` behind
+/// the `if`, each thread at its own place.
+#[test]
+fn a_block_that_two_threads_write_goes_to_both_places() {
+    let blit = BLIT.split_whitespace().collect::<Vec<_>>().join(" ");
+    let all = blit
+        .replace("5208c1000000", "5208c1000000 520e00000000")
+        .replace("b1848480024a00000a00 520e00000000", "b1848480024a00000a00");
+    assert_ne!(all, blit);
+    let program = from_parts(&hex(&all), None).unwrap();
+    let mut bindings = bindings(true);
+    bindings.local_size = [2, 1, 1];
+    let block = bindings.imageblock.as_mut().unwrap();
+    block.size = [2, 1];
+    block.extents = vec![(2, [8, 1])];
+    let t = translate(&program, Stage::Kernel, &bindings).unwrap();
+    let mut uniforms = vec![0u32; 10];
+    uniforms[8] = 1.0f32.to_bits();
+    uniforms[9] = 1.0f32.to_bits();
+    let mut push = vec![0u32; (KERNEL_PUSH_BYTES / 4) as usize];
+    push[4..10].copy_from_slice(&[2, 0, 1, 0, 1, 0]);
+    let grid = Grid {
+        groups: [1, 1, 1],
+        local: [2, 1, 1],
+        limit: None,
+    };
+    let mut device = Device::default();
+    exec::dispatch(&t.spirv, &grid, &uniforms, &push, &mut device).unwrap();
+    let mut at: Vec<_> = device.writes.keys().copied().collect();
+    at.sort_unstable();
+    assert_eq!(at, [(0, 0), (1, 0), (2, 0)]);
+    assert_eq!(device.twice, 1, "both write the place between them");
+}
+
 /// G2401 (card #3597), mark TR: a thread stores past the size of its group, into
 /// a block of the size that the layout names, and an `imgwblk` with bit 68
 /// writes the part of the block whose size is behind its tile offset. The

@@ -222,6 +222,8 @@ pub(super) struct KernelState {
     /// The format of the `st_tile`s of each block, or `u32::MAX` for a
     /// block of two formats (G2392).
     pub(super) block_formats: std::collections::BTreeMap<u32, u32>,
+    /// The `imgwblk` at hand, whose block the group writes (`block.rs`).
+    pub(super) together: Option<super::block::Together>,
     /// G71: the samples a thread can reach after it wrote an image
     /// ([`super::flow::late_samples`]).
     pub(super) late_samples: std::collections::HashSet<(bool, usize)>,
@@ -335,19 +337,22 @@ impl Tx<'_> {
                 self.uvec3_component(var, c)
             }
             Sr::Index if self.bindings.tile_threads => self.tile_thread_index()?,
-            Sr::Index => {
-                let var = match self.ks.index {
-                    Some(v) => v,
-                    None => {
-                        let v = self.input(&u32_type(), BUILTIN_LOCAL_INVOCATION_INDEX);
-                        self.ks.index = Some(v);
-                        v
-                    }
-                };
-                self.m.emit(op::LOAD, &u32_type(), &[var])
-            }
+            Sr::Index => self.host_index(),
             Sr::Size(c) => self.m.constant_u32(self.bindings.local_size[c as usize]),
         })
+    }
+
+    /// The number of the invocation in its group, as the host counts.
+    pub(super) fn host_index(&mut self) -> Id {
+        let var = match self.ks.index {
+            Some(v) => v,
+            None => {
+                let v = self.input(&u32_type(), BUILTIN_LOCAL_INVOCATION_INDEX);
+                self.ks.index = Some(v);
+                v
+            }
+        };
+        self.m.emit(op::LOAD, &u32_type(), &[var])
     }
 
     /// The index of a thread in a group that is a tile of a pass

@@ -542,6 +542,11 @@ impl Area {
 /// one of 840 by 838 pixels took 36 ms whole and 394 ms in 28 parts.
 pub const MAX_PROBE_PART_PIXELS: u64 = 1 << 17;
 
+/// The most pixels of a render with a memory barrier and no write that runs whole
+/// first (G2650, card #3641): each holds 4096 steps of [`MAX_RENDER_STEPS`]. One
+/// of 3840 by 2160 pixels with a long loop was refused after 170 ms and ran again.
+pub const MAX_BARRIER_PIXELS: u64 = 1 << 20;
+
 /// The pixels of the first part of a render in parts (GD30 of GZ32l): as
 /// many as `budget`, the steps of a render, holds at
 /// [`MAX_THREAD_STEPS`] a pixel, at least one: 512 at
