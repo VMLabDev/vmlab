@@ -58,6 +58,16 @@ impl Tx<'_> {
         self.m.emit(op::EXT_INST, &Type::Float, &operands)
     }
 
+    /// The host's conversion of `x` to `t`, a half or a float. Without
+    /// `NoContraction` RADV leaves out a conversion to a half and back, so that
+    /// the result of a half operation keeps the bits of a float in the next one
+    /// (card #3598: 9 of 10 values were not rounded).
+    fn convert_half(&mut self, t: &Type, x: Id) -> Id {
+        let v = self.m.emit(op::F_CONVERT, t, &[x]);
+        self.m.decorate(v, num::DEC_NO_CONTRACTION, &[]);
+        v
+    }
+
     /// The half in the low 16 bits of `bits` as a 32-bit float, exactly.
     /// GZ28y: in integer operations, not `unpackHalf2x16`, whose
     /// treatment of a subnormal half the host chooses: the AGX keeps
@@ -69,7 +79,7 @@ impl Tx<'_> {
         if self.bindings.native_halves {
             let low = self.m.emit(op::U_CONVERT, &half_bits(), &[bits]);
             let half = self.m.emit(op::BITCAST, &Type::Half, &[low]);
-            return self.m.emit(op::F_CONVERT, &Type::Float, &[half]);
+            return self.convert_half(&Type::Float, half);
         }
         let u = u32_type();
         let b = Type::Bool;
@@ -119,7 +129,7 @@ impl Tx<'_> {
     /// the module.
     pub(super) fn float_to_half(&mut self, f: Id) -> Id {
         if self.bindings.native_halves {
-            let half = self.m.emit(op::F_CONVERT, &Type::Half, &[f]);
+            let half = self.convert_half(&Type::Half, f);
             let low = self.m.emit(op::BITCAST, &half_bits(), &[half]);
             return self.m.emit(op::U_CONVERT, &u32_type(), &[low]);
         }
