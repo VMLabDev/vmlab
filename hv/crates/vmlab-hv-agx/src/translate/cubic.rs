@@ -45,6 +45,23 @@ impl Range {
     }
 }
 
+/// The words of the buffer of a draw's table, and the bytes of it before the
+/// first key: `keys` with their padding, and before them, for a module with a
+/// bicubic sample, `ranges`, the [`Range::word`] of each texture. An entry of
+/// the padding has a range too: the guest can make a key of all ones, which
+/// finds such an entry, and the module loads the word of the entry that it
+/// found (review of card #3638).
+pub fn table_words(ranges: &[u64], keys: &[u64]) -> (Vec<u64>, u64) {
+    let before = match ranges.len() {
+        0 => 0,
+        n => n.max(keys.len()),
+    };
+    let mut words = vec![Range::Unorm.word(); before - ranges.len()];
+    words.extend(ranges.iter().rev());
+    words.extend(keys);
+    (words, 8 * before as u64)
+}
+
 /// The range that a sum keeps to: one that the module knows, or the
 /// [`Range::word`] of the texture that the thread took from the table.
 #[derive(Clone, Copy)]

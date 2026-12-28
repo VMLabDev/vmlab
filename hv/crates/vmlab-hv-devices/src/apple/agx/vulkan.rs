@@ -11014,14 +11014,14 @@ impl Gpu {
                             );
                         }
                         // G2470 (card #3638): the ranges of a bicubic sample
-                        // stand before the keys, the first next to them.
+                        // stand before the keys, the first next to them, with
+                        // one for each entry of the padding.
                         let ranges = [d.fs, d.vs].map(|s| &plan.shaders[s].cubic_words);
                         let ranges = ranges.into_iter().find(|r| !r.is_empty());
                         let ranges = ranges.map_or(&[][..], |r| r);
-                        let first = 8 * ranges.len() as u64;
-                        let bytes = 8 * d.keys.len() as u64;
-                        let keys = self.shader_buffer(first + bytes)?;
-                        for (i, k) in ranges.iter().rev().chain(&d.keys).enumerate() {
+                        let (words, first) = translate::cubic::table_words(ranges, &d.keys);
+                        let keys = self.shader_buffer(8 * words.len() as u64)?;
+                        for (i, k) in words.iter().enumerate() {
                             std::ptr::copy_nonoverlapping(
                                 k.to_le_bytes().as_ptr(),
                                 keys.map.add(8 * i),
