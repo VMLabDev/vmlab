@@ -1807,10 +1807,12 @@ static TABLE: LazyLock<Vec<Spec>> = LazyLock::new(|| {
         // not have it.
         let spec = if matches!(op, Op::Dfdx | Op::Dfdy) {
             spec.flag("kill", "46")
-        } else if op == Op::Rcp {
+        } else if matches!(op, Op::Rcp | Op::Floor) {
             // G2397 (card #3580, TR, Q9 = O1): bit 46 of `rcp`, the one
             // after the destination as bit 46 of `mov` is, in a fragment
-            // program of the setup of 27.3.1.
+            // program of the setup of 27.3.1. G1614 (card #3262, TR,
+            // Q9 = O1): the same bit of `floor`, in a fragment program of
+            // the login window of 27.3.1.
             spec.unread("46")
         } else {
             spec
@@ -1969,8 +1971,11 @@ static TABLE: LazyLock<Vec<Spec>> = LazyLock::new(|| {
             // (G473, `eot::tile_store_register`).
             // G2056 (card #3484, TR): bit 76, in the 10-byte form of a
             // kernel of the setup window of 27.3.1. Neither Mesa's compiler,
-            // which writes 8 bytes only, nor applegpu names it.
-            .unread("23 76")
+            // which writes 8 bytes only, nor applegpu names it. G2473 (card
+            // #3597, TR): at an explicit place it adds 16 to the row, as bit 72
+            // of an `ld_tile` adds 1 (G86).
+            .unread("23")
+            .flag("y16", "76")
             .done(),
     ]);
     for (op, name, intcoord) in [(Op::Smpf, "smpf", "0"), (Op::Smpi, "smpi", "1")] {
@@ -2022,6 +2027,8 @@ static TABLE: LazyLock<Vec<Spec>> = LazyLock::new(|| {
             .exact("0:7", "10110001")
             // G46 (TR): bit 68, set in a kernel where bit 67 is clear.
             // Mesa and applegpu have it in a run of zeros with no name.
+            // G2401 (card #3597, TR): with it the two halves behind the tile
+            // offset hold a size (`translate/block.rs`).
             .zero("69:77")
             .unread("68")
             // G46 (TR): bit 67, which Mesa writes 1 under the comment
@@ -2763,13 +2770,17 @@ mod tests {
     }
 
     #[test]
-    fn bit_76_of_st_tile_is_taken_unread_at_any_offset() {
-        // G2056 (card #3484), mark TR: seen in a kernel of the setup window
-        // of 27.3.1, in the 10-byte form. No public source names it. The
-        // word is our own: the `st_tile` of the test of bit 23, 10 bytes
+    fn bit_76_of_st_tile_adds_16_to_its_row() {
+        // G2473 (card #3597), mark TR: seen in a kernel of the setup window
+        // of 27.3.1, in the 10-byte form (G2056). No public source names it.
+        // The word is our own: the `st_tile` of the test of bit 23, 10 bytes
         // long. Bit 77 stays refused.
-        let plain = "0981000210fc00030000";
-        taken_unread(plain, "0981000210fc00030010", "0981000210fc00030020", 77);
+        for (word, set) in [("0981000210fc00030000", 0), ("0981000210fc00030010", 1)] {
+            let ins = decode_one(&hex(word), 0).unwrap();
+            assert_eq!((ins.op, ins.modifier("y16")), (Op::StTile, Some(set)));
+        }
+        let e = decode_one(&hex("0981000210fc00030020"), 0).unwrap_err();
+        assert!(matches!(e, DecodeError::UnknownBit { bit: 77, .. }), "{e}");
     }
 
     #[test]
@@ -3275,9 +3286,22 @@ mod tests {
         let plain = "0a8000890000";
         assert!(line(plain).starts_with(" rcp "), "{}", line(plain));
         taken_unread(plain, "0a8000890040", "0a8000890080", 47);
-        // `floor`, in which no run showed the bit, does not take it.
-        let e = decode_one(&hex("0a8000090040"), 0).unwrap_err();
+        // `rsqrts`, in which no run showed the bit, does not take it.
+        let plain = "0a8000190000";
+        assert!(line(plain).starts_with(" rsqrts "), "{}", line(plain));
+        let e = decode_one(&hex("0a8000190040"), 0).unwrap_err();
         assert!(matches!(e, DecodeError::UnknownBit { bit: 46, .. }), "{e}");
+    }
+
+    #[test]
+    fn bit_46_of_floor_is_taken_unread() {
+        // G1614 (card #3262, the rule of Q9 = O1), mark TR: seen in a
+        // fragment program of the login window of 27.3.1. No public source
+        // names it. The word is our own: that of the test of `rcp` with the
+        // opcode of `floor`. Bit 47 stays refused.
+        let plain = "0a8000090000";
+        assert!(line(plain).starts_with(" floor "), "{}", line(plain));
+        taken_unread(plain, "0a8000090040", "0a8000090080", 47);
     }
 
     #[test]

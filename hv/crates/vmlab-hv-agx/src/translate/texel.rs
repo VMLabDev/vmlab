@@ -1536,7 +1536,7 @@ impl Tx<'_> {
         if self.stage == super::Stage::Fragment {
             // GZ26b3: a spilled render target is guest memory that the
             // draw writes, as a vertex program's store is (GZ18b).
-            self.iface.stores = true;
+            self.writes_memory();
         }
         img.format.check()?;
         let class = img.format.class();

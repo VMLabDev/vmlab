@@ -52,6 +52,7 @@ fn bindings(imageblock: bool) -> Bindings {
         textures: vec![(0, Class::Float)],
         images: vec![(2, Class::Float)],
         imageblock: imageblock.then(|| Imageblock {
+            size: [32, 32],
             extents: vec![(2, EXTENT)],
             levels: Vec::new(),
         }),
@@ -179,8 +180,9 @@ fn st_tile_and_imgwblk_need_the_imageblock_in_a_kernel() {
 /// R1 (card #2944): an `imgwblk` of a tile offset at which the kernel stores
 /// no block is refused with both offsets, but for one form. The blit with
 /// bit 34 of its `st_tile` set stores at offset 64 and writes the block at
-/// 0. With bit 67 of the `imgwblk` clear it is the module of the blit, whether
-/// bit 68 is set or not (G524, card #3046), and with Mesa's 1 and 0, or a store
+/// 0. With bit 67 of the `imgwblk` clear it is the module of the blit (G524,
+/// card #3046), also with bit 68 set, by which the write names its size
+/// (G2401), and with Mesa's 1 and 0, or a store
 /// at 65, it is refused.
 #[test]
 fn an_imgwblk_writes_the_block_stored_64_bytes_on_only_with_its_bit_67_clear() {
@@ -199,9 +201,9 @@ fn an_imgwblk_writes_the_block_stored_64_bytes_on_only_with_its_bit_67_clear() {
     const CHANGED: &str = "b1848480024a00001200";
     const CLEAR: &str = "b1848480024a00000200";
     let mesa = run(MESA[0], MESA[1]).unwrap();
-    assert_eq!(run(AT_64, CHANGED).unwrap(), mesa);
     assert_eq!(run(AT_64, CLEAR).unwrap(), mesa);
-    assert_eq!(run(MESA[0], CHANGED).unwrap(), mesa);
+    assert_eq!(run(AT_64, CHANGED), run(MESA[0], CHANGED));
+    assert!(run(MESA[0], CHANGED).is_ok());
     for (st_tile, imgwblk, at) in [(AT_64, MESA[1], 64), (AT_65, CHANGED, 65)] {
         let e = run(st_tile, imgwblk).unwrap_err();
         let want = format!("tile offset 0, where the kernel stores none: it stores at [{at}]");
@@ -579,6 +581,7 @@ fn a_raw_block_of_a_kernel_with_float_and_integer_images_is_right_in_both() {
         let bindings = Bindings {
             images: vec![(floats, Class::Float), (7 - floats, integers)],
             imageblock: Some(Imageblock {
+                size: [32, 32],
                 extents: vec![(2, EXTENT), (5, EXTENT)],
                 levels: Vec::new(),
             }),
@@ -677,6 +680,7 @@ fn part_bindings() -> Bindings {
         local_size: [9, 18, 1],
         images: vec![(0, Class::Float)],
         imageblock: Some(Imageblock {
+            size: [16, 32],
             extents: vec![(0, [18, 18])],
             levels: Vec::new(),
         }),
@@ -711,6 +715,105 @@ fn a_kernel_loads_from_its_block_what_another_thread_stored() {
             let want = [mx as f32, my as f32, sum as f32, w].map(f32::to_bits);
             assert_eq!(device.writes.get(&(x, y)), Some(&want), "({x}, {y})");
         }
+    }
+}
+
+/// G2401 (card #3597), mark TR: a thread stores past the size of its group, into
+/// a block of the size that the layout names, and an `imgwblk` with bit 68
+/// writes the part of the block whose size is behind its tile offset. The
+/// program is the blit in a group of 16 by 16 threads, each at twice its column,
+/// and a block of 32 by 16. Texels of odd columns are not stored.
+#[test]
+fn a_block_is_larger_than_its_group_and_its_write_has_the_size_it_names() {
+    let run = |size: [u32; 2], imgwblk: &str| {
+        let [w, h] = size;
+        // `ldimm r4, _` has the tile offset 0 in its low half.
+        let named = (w << 12 | h << 22).to_le_bytes();
+        let (low, high) = (&named[..2], &named[2..]);
+        let size = format!(
+            "62110000{:02x}{:02x} 6214{:02x}{:02x} {imgwblk}",
+            low[0], low[1], high[0], high[1]
+        );
+        // `iadd r9l, 0, r3l, lsl 1` for `mov r9l, r3l`.
+        let code = BLIT
+            .replace("7e2486088000", "0e24006088000000")
+            .replace("b1848480024a00000a00", &size);
+        let mut bindings = bindings(true);
+        bindings.local_size = [16, 16, 1];
+        bindings.imageblock.as_mut().unwrap().size = [32, 16];
+        let program = from_parts(&hex(&code), None).unwrap();
+        let t = translate(&program, Stage::Kernel, &bindings).unwrap();
+        let mut uniforms = vec![0u32; 10];
+        uniforms[8] = 1.0f32.to_bits();
+        uniforms[9] = 1.0f32.to_bits();
+        let mut push = vec![0u32; (KERNEL_PUSH_BYTES / 4) as usize];
+        push[4..10].copy_from_slice(&[16, 0, 16, 0, 1, 0]);
+        let grid = Grid {
+            groups: [1, 1, 1],
+            local: [16, 16, 1],
+            limit: None,
+        };
+        let mut device = Device::default();
+        exec::dispatch(&t.spirv, &grid, &uniforms, &push, &mut device).unwrap();
+        assert_eq!(device.twice, 0, "no texel written twice");
+        device.writes
+    };
+    const SIZED: &str = "b1908480024a00001200";
+    const PLAIN: &str = "b1908480024a00000200";
+    for (size, imgwblk, want) in [
+        ([32, 16], SIZED, [32, 16]),
+        ([20, 9], SIZED, [20, 9]),
+        // More than the block, and none.
+        ([64, 40], SIZED, [32, 16]),
+        ([0, 0], SIZED, [16, 16]),
+        ([20, 9], PLAIN, [16, 16]),
+    ] {
+        let texels = run(size, imgwblk);
+        assert_eq!(texels.len() as u32, want[0] * want[1], "{size:?} {imgwblk}");
+        for ((x, y), texel) in &texels {
+            assert!(*x < want[0] && *y < want[1], "({x}, {y}) of {want:?}");
+            if x % 2 == 0 {
+                let place = [(x / 2) as f32, *y as f32].map(f32::to_bits);
+                assert_eq!(texel[..2], place, "({x}, {y})");
+            }
+        }
+    }
+}
+
+/// G2473 (card #3597), mark TR: bit 76 of an `st_tile` adds 16 to the row of its
+/// place. The blit in a group of 16 by 16 threads and a block of 16 by 32, with a
+/// second `st_tile` that has the bit: the lower half of the block has the texels
+/// of the upper half.
+#[test]
+fn a_tile_store_16_rows_further_down_fills_the_lower_half_of_a_block() {
+    // The size 16 by 32 in the halves behind the tile offset 0.
+    let [a, b, c, d] = (16u32 << 12 | 32 << 22).to_le_bytes();
+    let sized = format!("62110000{a:02x}{b:02x} 6214{c:02x}{d:02x} b1908480024a00001200");
+    let code = BLIT
+        .replace("09111204f8048000", "09111204f8048000 09911204f80480000010")
+        .replace("b1848480024a00000a00", &sized);
+    let mut bindings = bindings(true);
+    bindings.local_size = [16, 16, 1];
+    let block = bindings.imageblock.as_mut().unwrap();
+    (block.size, block.extents) = ([16, 32], vec![(2, [40, 40])]);
+    let program = from_parts(&hex(&code), None).unwrap();
+    let t = translate(&program, Stage::Kernel, &bindings).unwrap();
+    let mut uniforms = vec![0u32; 10];
+    uniforms[8] = 1.0f32.to_bits();
+    uniforms[9] = 1.0f32.to_bits();
+    let mut push = vec![0u32; (KERNEL_PUSH_BYTES / 4) as usize];
+    push[4..10].copy_from_slice(&[16, 0, 16, 0, 1, 0]);
+    let grid = Grid {
+        groups: [1, 1, 1],
+        local: [16, 16, 1],
+        limit: None,
+    };
+    let mut device = Device::default();
+    exec::dispatch(&t.spirv, &grid, &uniforms, &push, &mut device).unwrap();
+    assert_eq!(device.writes.len(), 16 * 32);
+    for ((x, y), texel) in &device.writes {
+        let place = [*x as f32, (*y % 16) as f32].map(f32::to_bits);
+        assert_eq!(texel[..2], place, "({x}, {y})");
     }
 }
 

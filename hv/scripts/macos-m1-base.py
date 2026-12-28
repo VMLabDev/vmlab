@@ -9,20 +9,26 @@ Each boot has the GPU that --render names. Without one the window server aborts 
 is for a look at such a guest. In a first boot the watchdog of macOS can end it too, when the guest is slow. Each boot
 counts the problem reports about the window server into the .json file and removes them before the shutdown. --lock names a lock file, which is held for each boot with a GPU. --host-config names a private
 vmlab host configuration: its pmp_clpc_name goes to vmlab-hv in such a boot, through a pipe, and into no file, output
-or log.
+or log. --release 27.3.1 says that --set is a boot set of that release: the machine then has the two monitors of the set,
+and the dcp_interface of the host configuration goes the same way as the name. Without it the set is of 13.5.
 
   macos-m1-base.py make --work DIR --hv BIN --set DIR --disk FILE [--render NODE|software|none] [--lock FILE]
-                        [--host-config FILE]
+                        [--host-config FILE] [--release 27.3.1]
   macos-m1-base.py user --work DIR --hv BIN --set DIR [--render NODE|software|none] [--lock FILE] [--host-config FILE]
+                        [--release 27.3.1]
   macos-m1-base.py warm --work DIR --hv BIN --set DIR --render NODE [--lock FILE] [--host-config FILE]
+                        [--release 27.3.1]
   macos-m1-base.py use --work DIR [--user | --warm] OUT
 
 `user` boots a copy of the base, makes the administrator `lab` in it and keeps the disk as user.img.
-The password is random. It stands only in user.pw beside the disk, mode 600, and is never printed.
+The password is the known one of the test VMs and templates, PASSWORD, and stands in user.pw beside the disk too: a disk
+of an older run has a random one there.
 
 `warm` boots a copy of user.img with the GPU, logs `lab` in through the USB keyboard, waits for the desktop and the end
 of the work of a first login, and keeps the disk as user-warm.img: a login from it is a second one. In that login it
 goes through the window that asks for the type of the USB keyboard, so that no later login shows it.
+With --release 27.3.1 it first answers the pages that the setup shows before the desktop, each so that nothing is sent
+and no account is made, and turns the automatic updates off. It reads the pages with the program tesseract.
 
 DIR gets base.img and base.json (seconds and counts only). The set is the composer's boot-set folder
 (VMLAB_MACOS_COMPOSE_WORK, src/template/macos.rs), and the disk is its macos-disk.img.
@@ -40,16 +46,16 @@ import base64
 import contextlib
 import errno
 import fcntl
+import functools
 import hashlib
 import json
+import mmap
 import os
 from pathlib import Path
 import plistlib
 import re
-import secrets
 import signal
 import socket
-import string
 import struct
 import subprocess
 import sys
@@ -68,6 +74,10 @@ BUSY = 0.25
 STEADY = {
     "WindowServer", "ReportCrash", "mds", "mds_stores", "mdworker", "mdworker_shared", "mdsync", "mdbulkimport",
 }
+# How long the first-boot work may take, in seconds of the boot, before the disk is kept without its end. In 27.3.1
+# audiomxd uses 0.64 to 0.70 of a CPU without an end (G1612), so the work is never over by the rule above. 13.5 has no
+# such time: its work ends.
+LONGEST = {"27.3.1": 900.0}
 # How long the guest has from the request for the shutdown to the power-off.
 SHUTDOWN = 240.0
 POWER_OFF = "the SMC powers the machine off"
@@ -85,6 +95,9 @@ SAMPLE = guest("sample")
 AWAKE = guest("awake")
 DOWN = ["/sbin/shutdown", "-h", "now"]
 REPORTS = guest("reports")
+# The releases of a boot set: the first is what a call without --release has.
+FIRST = "13.5"
+RELEASES = (FIRST, "27.3.1")
 # The callbacks and the endpoints of the display coprocessor that the 13.5 guest needs (cards #2828 and #2943).
 DCP_CALLBACKS = (
     "D108,D109,D110,D111,D112,D113,D100,D206,D207,D121,D122,D574,D120,D000,D001,D577,D126,D127,D128,D576,D552,"
@@ -105,6 +118,9 @@ LOGIN_AGAIN = 60.0
 LOGIN_POLL = 3.0
 LOGINS = 5
 KEY = 0.06
+PASSWORD = "vmlab123!"
+# The keys of a character of a password that is not a key of its own, on the US layout.
+CHORDS = {"!": ("shift", "1")}
 LOGGED_IN = guest("login-done", "lab")
 DESKTOP = guest("desktop", "lab")
 # macOS does not know the model's USB keyboard and asks for its type in a window, in each login until it has an answer
@@ -120,6 +136,27 @@ SETUP_KEYS = ("ret", "z", "slash", "ret")
 SETUP_RUNS = guest("keyboard-runs")
 SETUP_FRONT = guest("keyboard-front", "lab")
 SETUP_DONE = guest("keyboard-done")
+# The pages that the setup shows after the first login, by release, before the desktop: (name, text on the page, what
+# each choice at (x, y) must be, the button that goes on). 13.5 shows none there. Each answer needs no account and no
+# network and sends nothing (card #3262, seen in the boots c3262w1, c3262w4 and c3262w5). A page is known by its text, and the
+# first that matches counts: the question of FileVault lies over its page.
+PAGES = {"27.3.1": (
+    ("no internet", "Try Again", (), (1005, 612)),
+    ("network", "does not connect to the internet", ((744, 473, True),), (1276, 797)),
+    ("analytics", "Analytics", ((744, 524, False), (744, 608, False)), (1276, 797)),
+    ("FileVault, sure", "FileVault?", (), (1018, 603)),
+    ("FileVault", "FileVault", (), (1136, 797)),
+    ("updates", "Only Download Automatically", (), (682, 803)),
+    ("look of the windows", "Liquid Glass", (), (1276, 797)),
+)}
+# The page of the updates of 27.3.1 leaves the download on, so this step turns it off after the desktop is there.
+UPDATES_OFF = guest("updates-off")
+# A look at the screen every PAGE_LOOK seconds. The guest draws slowly: a choice has PAGE_CHOICE seconds to show its new
+# state, and the button of a page is pressed again only when the page is still there after PAGE_AGAIN: a press while a
+# question still opens is lost, and a page leaves within 20 s of a press.
+PAGE_LOOK = 6.0
+PAGE_CHOICE = 60.0
+PAGE_AGAIN = 60.0
 
 
 def cpu_seconds(text):
@@ -210,7 +247,7 @@ def folder_refusal(work, names=("base.img",)):
     return None
 
 
-def machine(boot_set, disk, run, render, keyboard=False):
+def machine(boot_set, disk, run, render, keyboard=False, release=FIRST):
     """The machine description of the boot. `keyboard` adds the USB keyboard and tablet that vmlab gives a machine."""
     boot_set, run = str(boot_set), str(run)
     display = {"device": "apple-boot-fb", "pci": {"bus": 0, "device": 0, "function": 0}, "rom": None}
@@ -218,6 +255,11 @@ def machine(boot_set, disk, run, render, keyboard=False):
         display["gpu"] = "agx"
         display["render_node" if render.startswith("/dev/") else "render_device"] = render
     inputs = {"usb_keyboard": True, "tablet": {"bus": 0, "device": 0, "function": 0}} if keyboard else {}
+    later = {}
+    if release != FIRST:
+        # As vmlab describes a machine of this release. The stop mode is a tool for the first boots of 13.5.
+        later = {"release": release, "stop_at_unknown": False, "monitors": {
+            "sptm": boot_set + "/macos-sptm.im4p", "txm": boot_set + "/macos-txm.im4p"}}
     return {
         "name": "j274", "arch": "aarch64", "accel": "tcg", "machine": {"apple": "j274"}, "cpu_model": "apple-m1",
         "vcpus": 8, "memory_mib": 8192,
@@ -227,7 +269,7 @@ def machine(boot_set, disk, run, render, keyboard=False):
             "trust_cache": boot_set + "/macos-static.trustcache",
             "sep_firmware": boot_set + "/macos-sep-firmware.im4p",
             "device_tree": boot_set + "/macos-devicetree.im4p",
-            "cmdline": "-v serial=3", "stop_at_unknown": True,
+            "cmdline": "-v serial=3", "stop_at_unknown": True, **later,
         },
         "disks": [{"bus": "apple_nvme", "id": "disk0", "path": str(disk), "format": "raw", "read_only": False}],
         "nics": [],
@@ -245,11 +287,27 @@ def private_name(path):
     return found[0]
 
 
-def start(command, path, description, name, **options):
-    """Start vmlab-hv with the description at `path`. With a private name, vmlab-hv reads the description from a pipe
-    there, and the file that stays has no name."""
+def private_interface(path):
+    """The dcp_interface of a vmlab host configuration, a secret like the name."""
+    found = re.findall(r'^[^#\n]*?\bdcp_interface\s*=\s*"([^"\n]*)"', Path(path).read_text(), re.MULTILINE)
+    if len(found) != 1 or not re.fullmatch("(0x)?[0-9a-fA-F]{1,8}", found[0]):
+        sys.exit(f"macos-m1-base: {path} has no dcp_interface of at most 8 hexadecimal digits")
+    return found[0]
+
+
+def private_values(path, release):
+    """The fields of the machine description that come from a vmlab host configuration."""
+    values = {"apple_pmp_clpc_name": private_name(path)}
+    if release != FIRST:
+        values["apple_dcp_interface"] = private_interface(path)
+    return values
+
+
+def start(command, path, description, private, **options):
+    """Start vmlab-hv with the description at `path`. With private values, vmlab-hv reads the description from a pipe
+    there, and the file that stays has none of them."""
     text = json.dumps(description, indent=1)
-    if name is None:
+    if not private:
         path.write_text(text)
         return subprocess.Popen(command, **options)
     os.mkfifo(path, 0o600)
@@ -266,7 +324,7 @@ def start(command, path, description, name, **options):
     if pipe is not None:
         os.set_blocking(pipe, True)
         with contextlib.suppress(BrokenPipeError), open(pipe, "w") as file:
-            file.write(json.dumps({**description, "apple_pmp_clpc_name": name}))
+            file.write(json.dumps({**description, **private}))
     path.unlink()
     path.write_text(text)
     return child
@@ -339,6 +397,68 @@ class Agent:
         return None
 
 
+def picture(path):
+    """The present picture of the machine as (width, height, stride, bytes of 4 for a pixel, blue first), from a client
+    of its own (Hello is 1, Buffers is 2, Frame is 3)."""
+    with socket.socket(socket.AF_UNIX) as client:
+        client.settimeout(10)
+        client.connect(str(path))
+        # Version 1, with the capabilities FRAMES and POINTER_PIXELS.
+        client.sendall(struct.pack("<IHHII", 16, 1, 0, 1, 1 | 256))
+        buffers, shape = [], None
+        try:
+            while True:
+                head, sent, _, _ = socket.recv_fds(client, 8, 16)
+                if sent:
+                    for number in buffers:
+                        os.close(number)
+                    buffers = sent
+                if len(head) < 8:
+                    raise ConnectionError("the display socket ended")
+                size, kind, _ = struct.unpack("<IHH", head)
+                body = client.recv(size - 8, socket.MSG_WAITALL) if size > 8 else b""
+                if kind == 2:
+                    _, width, height, _, stride = struct.unpack("<QIIII", body[:24])
+                    shape = width, height, stride
+                elif kind == 3 and shape:
+                    number = struct.unpack("<QI", body[:12])[1]
+                    with mmap.mmap(buffers[number], shape[1] * shape[2], prot=mmap.PROT_READ) as pixels:
+                        return *shape, pixels[:]
+        finally:
+            for number in buffers:
+                os.close(number)
+
+
+def between(one, other):
+    """The bytes half way between two rows of the same length: the halves of all bytes are added as one number."""
+    halves = int.from_bytes(b"\x7f" * len(one))
+    total = sum(int.from_bytes(row) >> 1 & halves for row in (one, other))
+    return total.to_bytes(len(one))
+
+
+def words(image):
+    """The text of a picture, read by tesseract: its green part at twice the size, with the values between two pixels
+    in the new ones. With each pixel doubled it misread two pages of the setup."""
+    width, height, stride, pixels = image
+    rows, before = [], None
+    for y in range(height):
+        green = pixels[y * stride + 1:y * stride + width * 4:4]
+        row = bytearray(2 * width)
+        row[0::2], row[1::2] = green, between(green, green[1:] + green[-1:])
+        rows += [between(before or row, row), row]
+        before = row
+    read = subprocess.run(["tesseract", "-", "-", "--psm", "11"], capture_output=True, check=True,
+                          input=b"P5\n%d %d\n255\n" % (2 * width, 2 * height) + b"".join(rows))
+    return " ".join(read.stdout.decode(errors="replace").split())
+
+
+def is_on(image, x, y):
+    """Whether the box or choice at (x, y) is on: macOS then fills it with blue."""
+    _, _, stride, pixels = image
+    seen = [pixels[(y + j) * stride + 4 * (x + i):][:3] for j in range(-6, 6) for i in range(-7, 7)]
+    return 2 * sum(blue - red > 40 for blue, _, red in seen) > len(seen)
+
+
 class Keyboard:
     """The keys of the machine, over the display socket (vmlab-hv-display's protocol: Hello is 1, Key is 8)."""
 
@@ -369,9 +489,18 @@ class Keyboard:
         """Type the password over what the field holds, and Return."""
         self.press("meta_l", "a")
         self.press("backspace")
-        for key in password:
-            self.press(key)
+        for character in password:
+            self.press(*CHORDS.get(character, (character,)))
         self.press("ret")
+
+    def click(self, x, y):
+        """Move the pointer to (x, y) and press its first button."""
+        for place in [(x - 6, y - 4), (x, y)]:
+            self.send(9, struct.pack("<IIII", *place, 0, 0))
+            time.sleep(10 * KEY)
+        for down in (1, 0):
+            self.send(10, struct.pack("<I", down))
+            time.sleep(6 * KEY)
 
     def close(self):
         # The shutdown wakes the thread that reads.
@@ -380,8 +509,47 @@ class Keyboard:
         self.socket.close()
 
 
-def first_boot(agent, going, since, facts):
-    """Wait for the end of the first-boot work. True when it is over."""
+class Pages:
+    """The pages of the setup after the first login: step() looks at the screen once and answers the page it shows."""
+
+    def __init__(self, pages, keyboard, display, since):
+        self.pages, self.keyboard, self.display, self.since = pages, keyboard, display, since
+        self.pressed = {}
+
+    def choose(self, x, y, want):
+        """Bring the choice at (x, y) into the state `want`: whether the screen shows it."""
+        for _ in range(3):
+            if is_on(picture(self.display), x, y) == want:
+                return True
+            self.keyboard.click(x, y)
+            end = time.monotonic() + PAGE_CHOICE
+            while time.monotonic() < end and is_on(picture(self.display), x, y) != want:
+                time.sleep(PAGE_LOOK / 3)
+        return is_on(picture(self.display), x, y) == want
+
+    def step(self):
+        """The name of the page that got its answer, or None. A choice that does not take its state is an error: the
+        page must not go on with it."""
+        text = words(picture(self.display))
+        page = next((page for page in self.pages if page[1] in text), None)
+        if page is None or time.monotonic() - self.pressed.get(page[0], -PAGE_AGAIN) < PAGE_AGAIN:
+            return None
+        name, _, choices, button = page
+        if not all(self.choose(*choice) for choice in choices):
+            raise PageError(f"a choice of the page {name} does not take its state")
+        self.keyboard.click(*button)
+        self.pressed[name] = time.monotonic()
+        print(f"{self.since()} s: the setup page {name} is answered", flush=True)
+        return name
+
+
+class PageError(Exception):
+    """A page of the setup that cannot be answered as it must."""
+
+
+def first_boot(agent, going, since, facts, longest=None):
+    """Wait for the end of the first-boot work. True when it is over, or at `longest` seconds of the boot: then the
+    facts and the output name the process that was still busy."""
     facts["loads"] = []
     before = None
     while going() and not settled(facts["loads"]):
@@ -393,6 +561,11 @@ def first_boot(agent, going, since, facts):
                 facts["loads"].append(busiest(before, sample))
                 print(f"{since()} s: {len(sample[1])} processes, the busiest {facts['loads'][-1]}", flush=True)
             before = sample
+        if longest is not None and since() >= longest and facts["loads"] and not settled(facts["loads"]) and going():
+            name, load = facts["still_busy"] = facts["loads"][-1]
+            print(f"the first-boot work is NOT over at {since()} s, {name} still uses {load} of a CPU: the guest shuts "
+                  "down without its end", flush=True)
+            return True
         time.sleep(max(0.0, EVERY - (time.monotonic() - started)))
     if not going() or not settled(facts["loads"]):
         return False
@@ -429,8 +602,8 @@ def account(password):
     return work
 
 
-def first_login(password, run, limit):
-    """The work of a boot that logs the account in. The work after the desktop may take until `limit`: the disk is good
+def first_login(password, run, limit, pages=()):
+    """The work of a boot that logs the account in and answers the `pages` of the setup that come before the desktop. The work after the desktop may take until `limit`: the disk is good
     without its end, which the facts then do not have."""
 
     def work(agent, going, since, facts):
@@ -473,10 +646,21 @@ def first_login(password, run, limit):
             else:
                 return False
             facts["login"] = since()
-            if not wait(DESKTOP, limit):
-                return False
+            setup = Pages(pages, keyboard, run / "display.sock", since)
+            while not wait(DESKTOP, min(limit, since() + LOGIN_POLL)):
+                if not going() or since() >= limit:
+                    return False
+                if pages:
+                    setup.step()
+                    time.sleep(PAGE_LOOK)
             facts["desktop"] = since()
             print(f"the Dock and the Finder run at {since()} s", flush=True)
+            if pages:
+                agent.run(UPDATES_OFF, 120)
+                facts["updates_off"] = agent.code == 0
+                print(f"{since()} s: the step for no automatic updates ended with {agent.code}", flush=True)
+                if not facts["updates_off"]:
+                    return False
             facts["keyboard_type"] = keyboard_type()
             print(f"{since()} s: the window for the type of the keyboard is through: {facts['keyboard_type']}",
                   flush=True)
@@ -492,7 +676,7 @@ def boot(args, render, disk, run, work, keyboard=False):
     """Boot `disk`, do `work` in the guest and shut down: the facts of the boot, and why the disk is not kept (None:
     it is)."""
     description = run / "machine.json"
-    name = private_name(args.host_config) if args.host_config and render != "none" else None
+    private = private_values(args.host_config, args.release) if args.host_config and render != "none" else {}
     begin = time.monotonic()
     facts = {"load_at_start": os.getloadavg()[0]}
     asked = False
@@ -512,7 +696,7 @@ def boot(args, render, disk, run, work, keyboard=False):
     with open(run / "hv.log", "wb") as log:
         child = start(
             [args.hv, "--machine", description, "--control", run / "control.sock"], description,
-            machine(args.set.resolve(), disk, run, render, keyboard), name,
+            machine(args.set.resolve(), disk, run, render, keyboard, args.release), private,
             stdout=log, stderr=log, env=environment, start_new_session=True,
         )
 
@@ -551,6 +735,8 @@ def boot(args, render, disk, run, work, keyboard=False):
         facts["ended"] = since()
     except (ConnectionError, BrokenPipeError) as error:
         print(f"the agent's connection ended: {error}", file=sys.stderr)
+    except PageError as error:
+        print(f"{since()} s: {error}", flush=True)
     finally:
         if agent:
             agent.socket.close()
@@ -615,7 +801,8 @@ def make(args):
     except FileExistsError:
         return f"{run} is there: another run makes the base, or one was cut off. Look at it and remove it"
     try:
-        fact = keep_trying(args, args.render, args.disk, disk, run, "make", lambda _: first_boot)
+        fact = keep_trying(args, args.render, args.disk, disk, run, "make",
+                           lambda _: functools.partial(first_boot, longest=LONGEST.get(args.release)))
         if fact is None:
             return "no boot made a base"
         (work / "base.json").write_text(json.dumps(fact) + "\n")
@@ -641,10 +828,9 @@ def user(args):
         run.mkdir()
     except FileExistsError:
         return f"{run} is there: another run makes the disk, or one was cut off. Look at it and remove it"
-    password = "".join(secrets.choice(string.ascii_lowercase + string.digits) for _ in range(20))
     try:
-        word.write_text(password + "\n")
-        fact = keep_trying(args, args.render, base, disk, run, "user", lambda _: account(password))
+        word.write_text(PASSWORD + "\n")
+        fact = keep_trying(args, args.render, base, disk, run, "user", lambda _: account(PASSWORD))
         if fact is None:
             return "no boot made the user"
         facts.write_text(json.dumps(fact) + "\n")
@@ -677,7 +863,7 @@ def warm(args):
     password = word.read_text().strip()
     try:
         # The order to shut down comes within the limit of the boot.
-        work = lambda log: first_login(password, log, args.limit - 60)
+        work = lambda log: first_login(password, log, args.limit - 60, PAGES.get(args.release, ()))
         fact = keep_trying(args, args.render, source, disk, run, "warm", work, keyboard=True)
         if fact is None:
             return "no boot logged the user in"
@@ -718,7 +904,8 @@ def gpu(verb, **render):
     """The arguments of a verb that boots with the GPU. `render` is what --render has more than its help."""
     verb.add_argument("--render", help="the GPU: a render node, software, or none", **render)
     verb.add_argument("--lock", type=Path, help="the lock file of the GPU")
-    verb.add_argument("--host-config", type=Path, help="a private host configuration, for its pmp_clpc_name")
+    verb.add_argument("--host-config", type=Path, help="a private host configuration, for its values of the machine")
+    verb.add_argument("--release", choices=RELEASES, default=FIRST, help="the macOS version of the boot set")
 
 
 def main():
@@ -745,6 +932,8 @@ def main():
     verb.add_argument("out", type=Path)
     verb.set_defaults(action=use)
     args = parser.parse_args()
+    if getattr(args, "release", FIRST) != FIRST and (args.render == "none" or not args.host_config):
+        sys.exit(f"macos-m1-base: a boot of {args.release} needs a GPU and --host-config")
     if why := args.action(args):
         sys.exit(f"macos-m1-base: {why}")
 

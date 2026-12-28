@@ -607,6 +607,12 @@ impl Asc {
         }
     }
 
+    /// Whether the GPU's firmware ends its jobs before a sleep. Then it takes
+    /// no message, and its answers wait ([`Firmware::sleeps`]).
+    fn falls_asleep(&self) -> bool {
+        matches!(&self.function, Function::Agx(firmware) if firmware.falls_asleep())
+    }
+
     /// The coprocessor takes what A2I holds and answers into I2A as room
     /// allows.
     fn pump(&mut self) {
@@ -615,7 +621,9 @@ impl Asc {
             return;
         }
         self.after_firmware(Firmware::poll);
-        while let Some(message) = self.mailbox.iop_receive() {
+        while !self.falls_asleep()
+            && let Some(message) = self.mailbox.iop_receive()
+        {
             log::trace!(
                 "{}: from the AP on endpoint {:#x}: {:#x}",
                 self.id,
@@ -660,7 +668,7 @@ impl Asc {
         if let Function::Pmp(pmp) = &mut self.function {
             pmp.poll(&mut self.rtkit);
         }
-        while self.mailbox.i2a_room() {
+        while !self.falls_asleep() && self.mailbox.i2a_room() {
             let Some((ep, msg0)) = self.rtkit.take() else {
                 break;
             };

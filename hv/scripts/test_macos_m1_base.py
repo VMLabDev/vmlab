@@ -11,9 +11,12 @@ import os
 from pathlib import Path
 import plistlib
 import shutil
+import socket
+import struct
 import subprocess
 import sys
 import tempfile
+import threading
 from types import SimpleNamespace
 import unittest
 from unittest import mock
@@ -103,6 +106,24 @@ class Rules(unittest.TestCase):
         self.assertEqual(BASE.cpu_seconds("2:00:01"), 7201)
         self.assertEqual(BASE.cpu_seconds("1-00:00:01"), 86401)
 
+    def test_a_work_without_an_end_ends_at_its_longest_time_with_the_busy_name(self):
+        # G1612: 27.3.1 has such a time, 13.5 has none and goes on.
+        self.assertNotIn(BASE.FIRST, BASE.LONGEST)
+        clock = [0.0]
+
+        def run(argv, seconds):
+            clock[0] += 20
+            return "a sample"
+
+        agent = SimpleNamespace(run=run)
+        for longest, going, kept in ((100, lambda: True, True), (None, lambda: clock[0] < 400, False)):
+            clock[0], facts, said = 0.0, {}, io.StringIO()
+            with mock.patch.object(BASE, "parse_sample", lambda _: (int(clock[0]), {("7", "/a/endless"): clock[0]})), \
+                    mock.patch.object(BASE.time, "sleep"), contextlib.redirect_stdout(said):
+                self.assertIs(BASE.first_boot(agent, going, lambda: clock[0], facts, longest), kept)
+            self.assertEqual(facts.get("still_busy"), ("endless", 1.0) if kept else None)
+            self.assertEqual("NOT over at 100.0 s, endless" in said.getvalue(), kept)
+
     def test_the_load_is_that_of_the_busiest_name_but_for_the_steady_ones(self):
         before = BASE.parse_sample("100\nPID TIME COMM\n1 0:10.00 /a/one\n2 0:05.00 a name\n4 0:00.00 WindowServer\n")
         after = BASE.parse_sample(
@@ -145,6 +166,17 @@ class Rules(unittest.TestCase):
                 path = {**os.environ, "PATH": f"{name}:{os.environ['PATH']}", "OFF": off, "IDLE": idle}
                 self.assertEqual(subprocess.run(BASE.AWAKE, env=path).returncode, code, (off, idle))
 
+    def test_the_step_for_no_updates_reads_the_settings_back(self):
+        with tempfile.TemporaryDirectory() as name:
+            tool = Path(name) / "defaults"
+            tool.write_text('#!/bin/sh\necho "$1 $3" >> "$SEEN"\n[ "$1" = write ] || echo "$BACK"\n')
+            tool.chmod(0o700)
+            seen = Path(name) / "seen"
+            for back, code in [("0", 0), ("1", 1)]:
+                path = {**os.environ, "PATH": f"{name}:{os.environ['PATH']}", "SEEN": str(seen), "BACK": back}
+                self.assertEqual(subprocess.run(BASE.UPDATES_OFF, env=path).returncode, code)
+            self.assertIn("write AutomaticDownload", seen.read_text())
+
     def test_the_disk_lies_in_no_cache_and_in_no_tracked_folder(self):
         self.assertIsNotNone(BASE.folder_refusal(Path("/var/build/cache/x")))
         with tempfile.TemporaryDirectory() as name:
@@ -156,6 +188,107 @@ class Rules(unittest.TestCase):
             self.assertIsNone(BASE.folder_refusal(tree / "work"))
 
 
+class Pages(unittest.TestCase):
+    """The setup pages of 27.3.1. The screen is one of the test: its text, and the choices that are on."""
+
+    def setUp(self):
+        self.text, self.on, self.clicks, self.deaf = "", set(), [], False
+        self.choices = {(x, y) for page in BASE.PAGES["27.3.1"] for x, y, _ in page[2]}
+        keyboard = SimpleNamespace(click=self.click)
+        clock = mock.patch.object(BASE.time, "monotonic", lambda: self.now)
+        self.now = 1000.0
+        for patch in [clock, mock.patch.object(BASE.time, "sleep", self.sleep),
+                      mock.patch.object(BASE, "picture", lambda _: None),
+                      mock.patch.object(BASE, "words", lambda _: self.text),
+                      mock.patch.object(BASE, "is_on", lambda _, x, y: (x, y) in self.on),
+                      contextlib.redirect_stdout(io.StringIO())]:
+            patch.__enter__()
+            self.addCleanup(patch.__exit__, None, None, None)
+        self.pages = BASE.Pages(BASE.PAGES["27.3.1"], keyboard, None, lambda: 0.0)
+
+    def sleep(self, seconds):
+        self.now += seconds
+
+    def click(self, x, y):
+        self.clicks.append((x, y))
+        if (x, y) in self.choices and not self.deaf:
+            self.on ^= {(x, y)}
+
+    def test_only_a_choice_in_the_wrong_state_is_pressed_before_the_button(self):
+        self.text = "x Analytics x Continue"
+        self.on = {(744, 608)}
+        self.assertEqual(self.pages.step(), "analytics")
+        self.assertEqual(self.clicks, [(744, 608), (1276, 797)])
+        self.assertEqual(self.on, set())
+
+    def test_a_choice_that_stays_wrong_never_reaches_the_button(self):
+        self.text, self.deaf = "My computer does not connect to the internet", True
+        with self.assertRaises(BASE.PageError):
+            self.pages.step()
+        self.assertNotIn((1276, 797), self.clicks)
+
+    def test_a_page_that_stays_gets_its_button_again_only_after_a_time(self):
+        self.text = "FileVault"
+        self.assertEqual([self.pages.step(), self.pages.step()], ["FileVault", None])
+        self.now += BASE.PAGE_AGAIN
+        self.assertEqual(self.pages.step(), "FileVault")
+        self.assertEqual(len(self.clicks), 2)
+
+    def test_the_question_over_a_page_comes_first_and_an_unknown_screen_gets_nothing(self):
+        self.text = "a page that nobody knows"
+        self.assertIsNone(self.pages.step())
+        self.assertEqual(self.clicks, [])
+        self.text = "FileVault FileVault? Not Now"
+        self.assertEqual(self.pages.step(), "FileVault, sure")
+
+    def test_13_5_has_no_pages(self):
+        self.assertNotIn(BASE.FIRST, BASE.PAGES)
+
+
+class Screen(unittest.TestCase):
+    def test_the_picture_is_the_buffer_that_the_frame_names(self):
+        with tempfile.TemporaryDirectory() as name, socket.socket(socket.AF_UNIX) as server:
+            server.bind(name + "/display.sock")
+            server.listen(1)
+            # Two buffers of 2 x 2 pixels with a stride of 12: the frame names the second.
+            buffers = [os.memfd_create("buffer") for _ in range(2)]
+            for number, buffer in enumerate(buffers):
+                os.write(buffer, bytes([number]) * 24)
+
+            def serve():
+                client = server.accept()[0]
+                self.hello = client.recv(64)
+                body = struct.pack("<QIIII", 7, 2, 2, 0, 12)
+                socket.send_fds(client, [struct.pack("<IHH", len(body) + 8, 2, 0) + body], buffers)
+                body = struct.pack("<QIQQ", 7, 1, 1, 0)
+                client.sendall(struct.pack("<IHH", len(body) + 8, 3, 0) + body)
+                client.close()
+
+            thread = threading.Thread(target=serve)
+            thread.start()
+            image = BASE.picture(name + "/display.sock")
+            thread.join()
+            for buffer in buffers:
+                os.close(buffer)
+        self.assertEqual(self.hello, struct.pack("<IHHII", 16, 1, 0, 1, 257))
+        self.assertEqual(image, (2, 2, 12, b"\x01" * 24))
+
+    def test_the_picture_that_tesseract_gets_is_twice_as_large_with_the_values_between(self):
+        self.assertEqual(BASE.between(bytes([0, 255, 10]), bytes([100, 255, 21])), bytes([50, 254, 15]))
+        # Two pixels in two rows, of which only the green part counts, with 4 bytes behind each row.
+        rows = [bytes([9, 0, 9, 9, 9, 100, 9, 9, 7, 7, 7, 7]), bytes([9, 200, 9, 9, 9, 40, 9, 9, 7, 7, 7, 7])]
+        done = subprocess.CompletedProcess([], 0, stdout=b" Not\n\nNow \n")
+        with mock.patch.object(BASE.subprocess, "run", return_value=done) as run:
+            self.assertEqual(BASE.words((2, 2, 12, b"".join(rows))), "Not Now")
+        self.assertEqual(run.call_args.kwargs["input"], b"P5\n4 4\n255\n" + bytes(
+            [0, 50, 100, 100, 0, 50, 100, 100, 100, 85, 70, 70, 200, 120, 40, 40]))
+
+    def test_a_choice_is_on_when_it_is_blue(self):
+        grey, blue = bytes([200, 200, 200, 0]), bytes([250, 120, 20, 0])
+        for pixel, on in [(grey, False), (blue, True)]:
+            self.assertIs(BASE.is_on((40, 40, 160, pixel * 1600), 20, 20), on)
+
+
 class Boots(unittest.TestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
@@ -165,9 +298,9 @@ class Boots(unittest.TestCase):
         fake.write_text(FAKE.format(python=sys.executable))
         fake.chmod(0o700)
         (self.root / "disk").write_bytes(b"composed")
-        self.args = SimpleNamespace(work=self.root / "work", hv=fake, set=self.root, disk=self.root / "disk",
-                                    render="none", lock=None, limit=30.0, tries=1, host_config=None, user=False,
-                                    warm=False)
+        self.args = SimpleNamespace(release="13.5", work=self.root / "work", hv=fake, set=self.root,
+                                    disk=self.root / "disk", render="none", lock=None, limit=30.0, tries=1,
+                                    host_config=None, user=False, warm=False)
         # The file system of the test may share no blocks.
         plain = lambda source, target: Path(target).write_bytes(Path(source).read_bytes())
         for name, value in [("AGENT_FROM", 0.0), ("EVERY", 0.02), ("SHUTDOWN", 1.0), ("copy", plain),
@@ -289,13 +422,37 @@ class Boots(unittest.TestCase):
             BASE.private_name(self.args.host_config)
         self.assertNotIn("ZQZ", str(error.exception))
 
+    def test_a_boot_of_27_3_1_has_its_monitors_and_the_value_of_its_display(self):
+        old = BASE.machine("/set", "/disk", "/run", "software", True)
+        new = BASE.machine("/set", "/disk", "/run", "software", True, "27.3.1")
+        self.assertEqual([key for key in old if old[key] != new[key]], ["boot"])
+        self.assertNotIn("release", old["boot"])
+        self.assertEqual({key: new["boot"][key] for key in new["boot"] if new["boot"][key] != old["boot"].get(key)}, {
+            "release": "27.3.1", "stop_at_unknown": False,
+            "monitors": {"sptm": "/set/macos-sptm.im4p", "txm": "/set/macos-txm.im4p"}})
+        config = self.root / "host.wcl"
+        config.write_text('host { apple {\n pmp_clpc_name = "ZQZ"\n dcp_interface = "12ab34cd"\n} }')
+        self.assertEqual(BASE.private_values(config, "13.5"), {"apple_pmp_clpc_name": "ZQZ"})
+        self.assertEqual(BASE.private_values(config, "27.3.1"),
+                         {"apple_pmp_clpc_name": "ZQZ", "apple_dcp_interface": "12ab34cd"})
+        config.write_text('host { apple {\n pmp_clpc_name = "ZQZ"\n dcp_interface = "12ab34cd9"\n} }')
+        with self.assertRaises(SystemExit) as error:
+            BASE.private_values(config, "27.3.1")
+        self.assertNotIn("12ab34cd9", str(error.exception))
+        # Without the GPU or the values the machine has no display, so the verb says so and boots nothing.
+        verb = ["base", "user", "--work", "w", "--hv", "h", "--set", "s", "--release", "27.3.1"]
+        for more in [[], ["--host-config", "c", "--render", "none"]]:
+            with mock.patch.object(BASE, "user") as user, mock.patch.object(sys, "argv", verb + more):
+                self.assertRaises(SystemExit, BASE.main)
+            user.assert_not_called()
+
     def make_user(self, end):
         output, stdin = io.StringIO(), self.root / "stdin"
         with mock.patch.dict(os.environ, FAKE_END=end, FAKE_STDIN=str(stdin)), contextlib.redirect_stdout(output):
             why = BASE.user(self.args)
         return why, output.getvalue(), stdin
 
-    def test_the_disk_with_the_user_comes_from_the_base_and_hides_its_password(self):
+    def test_the_disk_with_the_user_comes_from_the_base_and_has_the_known_password(self):
         self.assertIn("run make first", self.make_user("off")[0])
         self.assertIsNone(self.make("off"))
         why, output, stdin = self.make_user("off")
@@ -306,7 +463,7 @@ class Boots(unittest.TestCase):
         self.assertEqual((work / "base.img").read_bytes(), b"composedbooted")
         self.assertEqual([path.stat().st_mode & 0o777 for path in [made, word]], [0o400, 0o600])
         password = word.read_text().strip()
-        self.assertRegex(password, "^[a-z0-9]{20}$")
+        self.assertEqual(password, "vmlab123!")
         # Each step gets the hash of the record and the password.
         lines = stdin.read_text().split()
         self.assertEqual(lines[1::2], [password] * len(BASE.ACCOUNT))
@@ -314,10 +471,6 @@ class Boots(unittest.TestCase):
         self.assertEqual(record["entropy"], hashlib.pbkdf2_hmac(
             "sha512", password.encode(), record["salt"], record["iterations"], 128))
         self.assertNotIn("a secret line", output)
-        self.assertNotIn(password, output)
-        for path in work.rglob("*"):
-            if path.is_file() and path != word:
-                self.assertNotIn(password.encode(), path.read_bytes(), path)
         self.args.out, self.args.user = self.root / "run.img", True
         self.assertIsNone(BASE.use(self.args))
         self.assertEqual(self.args.out.read_bytes(), made.read_bytes())
@@ -347,7 +500,6 @@ class Boots(unittest.TestCase):
         self.assertIsNone(self.make("off"))
         self.assertIsNone(self.make_user("off")[0])
         work = self.root / "work"
-        password = (work / "user.pw").read_text().strip()
         self.args.render = "none"
         self.assertIn("needs the GPU", BASE.warm(self.args))
         self.args.lock, self.args.limit = self.root / "lock", 90.0
@@ -356,7 +508,8 @@ class Boots(unittest.TestCase):
         made = work / "user-warm.img"
         self.assertEqual(made.read_bytes(), (work / "user.img").read_bytes() + b"booted")
         self.assertEqual(made.stat().st_mode & 0o777, 0o400)
-        login = ["meta_l", "meta_l+a", "backspace", *password, "ret"]
+        # The "!" is Shift and 1: no key has its name.
+        login = ["meta_l", "meta_l+a", "backspace", *"vmlab123", "shift", "shift+1", "ret"]
         # The window for the type of the keyboard gets its keys until it is through.
         self.assertEqual(json.loads(keys.read_text()), login * 2 + ["ret", "z", "slash", "ret"] * 2)
         facts = json.loads((work / "user-warm.json").read_text())
@@ -364,14 +517,20 @@ class Boots(unittest.TestCase):
         self.assertLessEqual(facts["login"], facts["desktop"])
         self.assertLessEqual(facts["desktop"], facts["settled"])
         self.assertIs(facts["keyboard_type"], True)
-        self.assertNotIn(password, output)
-        for path in work.rglob("*"):
-            if path.is_file() and path.name != "user.pw":
-                self.assertNotIn(password.encode(), path.read_bytes(), path)
         self.args.out, self.args.warm = self.root / "run.img", True
         self.assertIsNone(BASE.use(self.args))
         self.assertEqual(self.args.out.read_bytes(), made.read_bytes())
         self.assertIn("there already", self.make_warm("off")[0])
+
+    def test_a_disk_of_an_older_run_keeps_its_own_password(self):
+        # The disks of 13.5 that exist have a random one in user.pw.
+        self.assertIsNone(self.make("off"))
+        self.assertIsNone(self.make_user("off")[0])
+        (self.root / "work/user.pw").write_text("abc7\n")
+        self.args.limit = 90.0
+        why, _, keys = self.make_warm("off")
+        self.assertIsNone(why)
+        self.assertEqual(json.loads(keys.read_text())[2:8], ["backspace", *"abc7", "ret"])
 
     def test_a_login_without_the_window_for_the_keyboard_gets_no_keys_for_it(self):
         self.assertIsNone(self.make("off"))
