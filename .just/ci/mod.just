@@ -72,6 +72,7 @@ asahi-proxy-test:
 	python3 -m unittest discover -s hv/scripts -p 'test_agx_render.py'
 	python3 -m unittest discover -s hv/scripts -p 'test_sep_layout.py'
 	python3 -m unittest discover -s hv/scripts -p 'test_macos_m1_pictures.py'
+	python3 -m unittest discover -s hv/scripts -p 'test_macos_m1_gpu.py'
 	uv run --no-project --with numpy==2.3.5 python -m unittest discover -s hv/scripts -p 'test_tone_breaks.py'
 	python3 -m unittest discover -s hv/scripts -p 'test_click_latency.py'
 
