@@ -103,6 +103,24 @@ class Rules(unittest.TestCase):
         self.assertEqual(BASE.cpu_seconds("2:00:01"), 7201)
         self.assertEqual(BASE.cpu_seconds("1-00:00:01"), 86401)
 
+    def test_a_work_without_an_end_ends_at_its_longest_time_with_the_busy_name(self):
+        # G1612: 27.3.1 has such a time, 13.5 has none and goes on.
+        self.assertNotIn(BASE.FIRST, BASE.LONGEST)
+        clock = [0.0]
+
+        def run(argv, seconds):
+            clock[0] += 20
+            return "a sample"
+
+        agent = SimpleNamespace(run=run)
+        for longest, going, kept in ((100, lambda: True, True), (None, lambda: clock[0] < 400, False)):
+            clock[0], facts, said = 0.0, {}, io.StringIO()
+            with mock.patch.object(BASE, "parse_sample", lambda _: (int(clock[0]), {("7", "/a/endless"): clock[0]})), \
+                    mock.patch.object(BASE.time, "sleep"), contextlib.redirect_stdout(said):
+                self.assertIs(BASE.first_boot(agent, going, lambda: clock[0], facts, longest), kept)
+            self.assertEqual(facts.get("still_busy"), ("endless", 1.0) if kept else None)
+            self.assertEqual("NOT over at 100.0 s, endless" in said.getvalue(), kept)
+
     def test_the_load_is_that_of_the_busiest_name_but_for_the_steady_ones(self):
         before = BASE.parse_sample("100\nPID TIME COMM\n1 0:10.00 /a/one\n2 0:05.00 a name\n4 0:00.00 WindowServer\n")
         after = BASE.parse_sample(

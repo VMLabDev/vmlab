@@ -44,6 +44,7 @@ import base64
 import contextlib
 import errno
 import fcntl
+import functools
 import hashlib
 import json
 import os
@@ -70,6 +71,10 @@ BUSY = 0.25
 STEADY = {
     "WindowServer", "ReportCrash", "mds", "mds_stores", "mdworker", "mdworker_shared", "mdsync", "mdbulkimport",
 }
+# How long the first-boot work may take, in seconds of the boot, before the disk is kept without its end. In 27.3.1
+# audiomxd uses 0.64 to 0.70 of a CPU without an end (G1612), so the work is never over by the rule above. 13.5 has no
+# such time: its work ends.
+LONGEST = {"27.3.1": 900.0}
 # How long the guest has from the request for the shutdown to the power-off.
 SHUTDOWN = 240.0
 POWER_OFF = "the SMC powers the machine off"
@@ -409,8 +414,9 @@ class Keyboard:
         self.socket.close()
 
 
-def first_boot(agent, going, since, facts):
-    """Wait for the end of the first-boot work. True when it is over."""
+def first_boot(agent, going, since, facts, longest=None):
+    """Wait for the end of the first-boot work. True when it is over, or at `longest` seconds of the boot: then the
+    facts and the output name the process that was still busy."""
     facts["loads"] = []
     before = None
     while going() and not settled(facts["loads"]):
@@ -422,6 +428,11 @@ def first_boot(agent, going, since, facts):
                 facts["loads"].append(busiest(before, sample))
                 print(f"{since()} s: {len(sample[1])} processes, the busiest {facts['loads'][-1]}", flush=True)
             before = sample
+        if longest is not None and since() >= longest and facts["loads"] and not settled(facts["loads"]) and going():
+            name, load = facts["still_busy"] = facts["loads"][-1]
+            print(f"the first-boot work is NOT over at {since()} s, {name} still uses {load} of a CPU: the guest shuts "
+                  "down without its end", flush=True)
+            return True
         time.sleep(max(0.0, EVERY - (time.monotonic() - started)))
     if not going() or not settled(facts["loads"]):
         return False
@@ -644,7 +655,8 @@ def make(args):
     except FileExistsError:
         return f"{run} is there: another run makes the base, or one was cut off. Look at it and remove it"
     try:
-        fact = keep_trying(args, args.render, args.disk, disk, run, "make", lambda _: first_boot)
+        fact = keep_trying(args, args.render, args.disk, disk, run, "make",
+                           lambda _: functools.partial(first_boot, longest=LONGEST.get(args.release)))
         if fact is None:
             return "no boot made a base"
         (work / "base.json").write_text(json.dumps(fact) + "\n")
