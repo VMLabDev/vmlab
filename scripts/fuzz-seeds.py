@@ -550,3 +550,20 @@ script += device_fill(7, 0x5000, bytes([0, 0, 1, 0, 0, 0]))
 script += bytes([5, 1, 9, 8]) + gpu_command(7, 0x102, [1, 0]) + bytes([9, 6])
 (gpu / "draw-and-cursor").write_bytes(script)
 (gpu / "draw-and-cursor-sink").write_bytes(bytes([2]) + script[1:])
+
+# link: a mode byte, then a script. Mode 0 is a hostile client against a
+# server: OPEN (channel 1), the server's accept, frames going out, DATA, END.
+# Mode 1 is a hostile server: the client's open, frames going out, ACCEPT,
+# DATA. Mode 2 is a correct pair that opens, writes, sends and reads. Mode 3
+# is the content of a hello (`src/link/fuzzing.rs`).
+link = root / "link" / "corpus"
+link.mkdir(parents=True, exist_ok=True)
+(link / "server").write_bytes(bytes([
+    0, 0, 1, 3, 9, 0x1D, 3, 1, 100, 3, 1, 230, 10, 0, 50, 5, 1, 0, 11, 0, 90, 0x1D, 7, 0x1D]))
+(link / "client").write_bytes(bytes([
+    1, 0x29, 0x1D, 1, 1, 255, 10, 0, 1, 3, 1, 100, 10, 0, 50, 11, 0, 90, 0x1D, 4, 1, 9, 12, 0]))
+(link / "pair").write_bytes(bytes([
+    2, 0, 2, 13, 255, 0x80, 1, 0x8D, 255, 5, 0, 1, 1, 0, 230, 0x81, 0, 100, 13, 255, 13, 255,
+    0x85, 0, 250, 0x8D, 255, 5, 0, 200, 9, 0, 0x89, 0, 13, 255, 0x8D, 255]))
+(link / "hello").write_bytes(
+    bytes([3]) + struct.pack("<HHB", 1, 1, 6) + b"0.61.0" + bytes(range(16)))
