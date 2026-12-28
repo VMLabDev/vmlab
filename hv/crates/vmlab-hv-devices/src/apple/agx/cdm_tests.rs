@@ -1330,7 +1330,7 @@ fn a_compute_job_dispatches_each_launch_in_order_and_waits_before_an_indirect_on
     // kernel its bytes of local memory, 0 counting 65,536 (GF22); without
     // its flag the kernel has none. GZ18c: the 32x32 imageblock layout of
     // Mesa's compute blit is a block of the host's work group memory, 16
-    // bytes a thread (`u32::MAX` below); another imageblock layout is
+    // bytes a texel (`u32::MAX` below); another imageblock layout is
     // refused.
     for (word, bytes) in [
         ([usc::SHARED, 0x01 | (0x24 << 2), 0, 0x11], Some(0x1100)),
@@ -1350,7 +1350,7 @@ fn a_compute_job_dispatches_each_launch_in_order_and_waits_before_an_indirect_on
             (Ok(()), Some(b)) => {
                 assert!(!r.dispatches.is_empty());
                 assert!(r.dispatches.iter().all(|d| {
-                    let block = 16 * d.grid.local.iter().product::<u32>();
+                    let block = 16 * 32 * 32;
                     d.local_bytes == if b == u32::MAX { block } else { b }
                 }));
             }
@@ -4333,13 +4333,12 @@ fn a_kernel_samples_an_array_and_a_3d_picture_in_texels() {
 }
 
 /// G511 of macos-m1 (card #3046), mark TR: each layout of an imageblock has a
-/// block of its size, which is the group, and is taken as the 32x32 layout of
-/// Mesa's blit is, also when the group is smaller than the block. A larger
-/// group is refused by name. The layouts are
+/// block of its size, also when the group is smaller than the block (G2401, card
+/// #3597). A larger group is refused by name. The layouts are
 /// those that the guest's Metal gives our own kernels `kernel_block_*` of
 /// `hv/scripts/macos-m1-pictures`.
 #[test]
-fn a_block_of_each_imageblock_layout_is_its_group() {
+fn a_block_of_each_imageblock_layout_has_its_size() {
     let main = blit_main();
     let run = |layout, local| run_blit(&main, layout, local, BLIT_IMAGES, 32);
     for (layout, w, h) in [
@@ -4357,16 +4356,26 @@ fn a_block_of_each_imageblock_layout_is_its_group() {
         let area = (w * h).ilog2() - 4;
         assert_eq!(layout, gray(area) << 3 | gray(w.ilog2()), "{layout:#x}");
         let one = run(layout, [w, h, 1]).unwrap();
-        let same = run(0x2f, [w, h, 1]).unwrap();
-        assert_eq!((one.len(), same.len()), (1, 1));
-        assert_eq!(one[0].spirv, same[0].spirv, "{layout:#x}");
-        assert_eq!(one[0].local_bytes, w * h * 16);
+        assert_eq!((one.len(), one[0].local_bytes), (1, w * h * 16));
         let part = [w / 2 + 1, h / 2 + 2, 1];
-        let same = run(0x2f, part).unwrap();
-        assert_eq!(run(layout, part).unwrap()[0].spirv, same[0].spirv);
+        let part = run(layout, part).unwrap();
+        assert_eq!(part[0].local_bytes, w * h * 16, "{layout:#x}");
         let why = run(layout, [h, w + 1, 1]).unwrap_err();
         assert!(why.contains("(G511)"), "{layout:#x}: {why}");
     }
+}
+
+/// G2401 (card #3597), mark TR: a kernel with a block has the local memory that
+/// its `USC Shared` word names too. The first program is the blit after a
+/// store into local memory, `lstore r8..r9, r10l, 0, stride1, i16, xyzw`. The
+/// word of [`blit_job`] names 4096 bytes.
+#[test]
+fn a_kernel_with_a_block_has_its_local_memory_too() {
+    let stores = [&[0x29, 0x20, 0x14, 0x01, 0xf4, 0x81][..], &blit_main()].concat();
+    let run = |main: &[u8]| run_blit(main, 0x2f, [20, 20, 1], BLIT_IMAGES, 32).unwrap();
+    let (with, without) = (run(&stores), run(&blit_main()));
+    assert_eq!(without[0].local_bytes, 32 * 32 * 16);
+    assert_eq!(with[0].local_bytes, 32 * 32 * 16 + 0x1000);
 }
 
 /// G2070 of macos-m1 (card #3484), mark TR: the layout 0x26, whose block holds a
@@ -4376,8 +4385,8 @@ fn a_block_of_the_layout_0x26_holds_a_group_of_2_by_2() {
     let main = blit_main();
     let run = |layout, local| run_blit(&main, layout, local, BLIT_IMAGES, 32);
     for local in [[2, 2, 1], [1, 2, 1], [1, 1, 1]] {
-        let (one, same) = (run(0x26, local).unwrap(), run(0x2f, local).unwrap());
-        assert_eq!(one[0].spirv, same[0].spirv, "{local:?}");
+        let one = run(0x26, local).unwrap();
+        assert_eq!(one[0].local_bytes, 2 * 2 * 16, "{local:?}");
     }
     for local in [[3, 2, 1], [2, 3, 1]] {
         let why = run(0x26, local).unwrap_err();
@@ -4536,10 +4545,7 @@ fn a_block_under_the_vertex_compute_layout_is_one_texel_or_refused() {
     let main = blit_main();
     let run = |layout, local, size| run_blit(&main, layout, local, BLIT_IMAGES, size);
     let one = run(0x24, [1, 1, 1], 1).unwrap();
-    let same = run(0x2f, [1, 1, 1], 1).unwrap();
-    assert_eq!((one.len(), same.len()), (1, 1));
-    assert_eq!(one[0].spirv, same[0].spirv);
-    assert_eq!((one[0].local_bytes, same[0].local_bytes), (16, 16));
+    assert_eq!((one.len(), one[0].local_bytes), (1, 16));
     for (local, size, part) in [
         ([32, 32, 1], 32, "in a group of 32 by 32 by 1"),
         ([1, 1, 1], 32, "into an image of 32 by 32"),

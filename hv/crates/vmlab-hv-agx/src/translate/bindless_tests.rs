@@ -6,7 +6,8 @@
 use super::*;
 use crate::isa::decode_one;
 use crate::program::from_parts;
-use crate::translate::{Bindings, Class, Stage, translate};
+use crate::translate::cubic::Range;
+use crate::translate::{Bindings, Class, Cubic, Stage, sampler_in_register, translate};
 
 /// `load ts0, du2, 48, a`: the texture of a sampled image descriptor at
 /// byte 48 of the set in `du2`.
@@ -161,6 +162,39 @@ fn a_sampler_in_a_register_of_a_job_with_no_heap_is_a_bound_slot() {
     let t = translate(&p, Stage::Fragment, &heap).unwrap();
     assert_eq!(t.interface.heap_samplers, 8);
     assert!(!t.interface.heap_bound);
+}
+
+/// G2470 (card #3597): the module takes the texels itself where the element
+/// that the register names is bicubic, and tells the renderer which elements
+/// those are. A sample with no bicubic form is refused by name.
+#[test]
+fn a_bicubic_sampler_among_those_a_register_names_is_the_modules() {
+    // `smpf r4..r7, ts0, r4l, r2, 2d`, and of an array.
+    let (flat, array) = ("3111040000620f48", "3111040000630f48");
+    let of = |code: &str, bound: &[u32], textures: &[u32]| {
+        let p = program(&[], &[code, STOP]);
+        assert!(sampler_in_register(&p));
+        let b = Bindings {
+            bound_samplers: 7,
+            cubic: Cubic {
+                samplers: vec![],
+                bound: bound.to_vec(),
+                textures: textures.iter().map(|t| (*t, Range::Unorm)).collect(),
+            },
+            ..bindings(&[0], 0)
+        };
+        translate(&p, Stage::Fragment, &b)
+    };
+    let none = of(flat, &[], &[]).unwrap();
+    assert!(none.interface.heap_cubic.is_empty());
+    let one = of(flat, &[6], &[0]).unwrap();
+    assert_eq!(one.interface.heap_cubic, [6]);
+    assert!(one.interface.heap_bound && one.spirv.len() > none.spirv.len());
+    assert!(of(array, &[], &[]).is_ok());
+    let e = of(array, &[6], &[0]).unwrap_err();
+    assert!(e.why.contains("G2470"), "{e}");
+    let e = of(flat, &[6], &[]).unwrap_err();
+    assert!(e.why.contains("a bicubic sample of ts0"), "{e}");
 }
 
 #[test]

@@ -380,7 +380,7 @@ impl Tx<'_> {
                     self.m.emit_void(op::BRANCH, &[merge]);
                     self.m.label(merge);
                 }
-                self.count_miss(hit);
+                self.count_miss(hit, key);
                 Ok(())
             }
         }
@@ -498,14 +498,26 @@ impl Tx<'_> {
     /// Add one to the 32-bit count at byte `at` of the probe's buffer
     /// where `cond` holds.
     fn count_if(&mut self, cond: Id, at: u64) {
-        let k = self.m.constant_u64(at);
-        let address = self.probe_at(k);
-        let then = self.m.id();
+        self.where_true(cond, |tx| tx.count(at));
+    }
+
+    /// What `then` emits, in a block that runs where `cond` holds.
+    fn where_true(&mut self, cond: Id, then: impl FnOnce(&mut Self)) {
+        let yes = self.m.id();
         let merge = self.m.id();
         self.m.emit_void(op::SELECTION_MERGE, &[merge, 0]);
         self.m
-            .emit_void(op::BRANCH_CONDITIONAL, &[cond, then, merge]);
-        self.m.label(then);
+            .emit_void(op::BRANCH_CONDITIONAL, &[cond, yes, merge]);
+        self.m.label(yes);
+        then(self);
+        self.m.emit_void(op::BRANCH, &[merge]);
+        self.m.label(merge);
+    }
+
+    /// Add one to the 32-bit count at byte `at` of the probe's buffer.
+    fn count(&mut self, at: u64) {
+        let k = self.m.constant_u64(at);
+        let address = self.probe_at(k);
         let u = u32_type();
         let ptr = self.host_ptr(address, &u);
         let scope = self.m.constant_u32(SCOPE_DEVICE);
@@ -513,8 +525,6 @@ impl Tx<'_> {
         let one = self.m.constant_u32(1);
         self.m
             .emit(OP_ATOMIC_I_ADD, &u, &[ptr, scope, relaxed, one]);
-        self.m.emit_void(op::BRANCH, &[merge]);
-        self.m.label(merge);
     }
 
     /// The probe: put `key` into the set of the probe's buffer. An invocation
@@ -722,9 +732,21 @@ impl Tx<'_> {
 
     /// Count a miss of the table (GX16) where `hit` does not hold. The probe
     /// has no key of an invocation past the global size, so none counts.
-    pub(super) fn count_miss(&mut self, hit: Id) {
+    ///
+    /// G2395 (card #3597): with [`Bindings::missed_keys`](super::Bindings) the
+    /// key goes into the set too, as the probe's does, so that the renderer
+    /// can put it into the table and draw again.
+    pub(super) fn count_miss(&mut self, hit: Id, key: Id) {
         let miss = self.m.emit(op::LOGICAL_NOT, &Type::Bool, &[hit]);
-        self.in_grid(|tx| tx.count_if(miss, PROBE_MISSES));
+        let put = self.bindings.missed_keys;
+        self.in_grid(|tx| {
+            tx.where_true(miss, |tx| {
+                tx.count(PROBE_MISSES);
+                if put {
+                    tx.put_key(key);
+                }
+            });
+        });
     }
 
     /// Mark an index into an array of descriptors as not uniform.

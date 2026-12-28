@@ -760,6 +760,7 @@ pub fn shaders(data: &[u8]) -> bool {
                 } else {
                     vmlab_hv_agx::translate::Computed::Refused
                 },
+                missed_keys: false,
                 table_classes: Vec::new(),
                 computed_pbes: Vec::new(),
                 computed_loads: Vec::new(),

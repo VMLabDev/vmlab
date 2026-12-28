@@ -284,6 +284,28 @@ fn the_real_draw_samples_the_element_of_its_key_and_counts_a_miss() {
     assert_eq!(device.word(PROBE + PROBE_MISSES), 3);
 }
 
+/// G2395 (card #3597): the real form leaves the keys that missed in the set, as
+/// the probe leaves those that it sees, and no key that hit.
+#[test]
+fn the_real_draw_leaves_the_keys_that_missed_in_the_set() {
+    let mut b = bindings(Computed::Table {
+        images: 1,
+        samplers: 0,
+        class: Class::Float,
+    });
+    b.missed_keys = true;
+    let t = translate(&program(), Stage::Fragment, &b).unwrap();
+    let device = Device::new(&tagged(&[SET + 0x20], &t));
+    for offset in [0x20, 0x40, 0x400, 0x40] {
+        run(&t.spirv, &device, offset);
+    }
+    assert_eq!(device.word(PROBE + PROBE_MISSES), 3);
+    let mut left = device.raw_slots();
+    left.retain(|k| *k != 0);
+    left.sort_unstable();
+    assert_eq!(left, tagged(&[SET + 0x40, SET + 0x400], &t));
+}
+
 #[test]
 fn a_table_outside_its_limits_is_refused() {
     let computed = Computed::Table {
