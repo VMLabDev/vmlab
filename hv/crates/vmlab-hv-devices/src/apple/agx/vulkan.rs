@@ -461,6 +461,9 @@ pub struct VulkanRenderer {
     /// How many jobs ran their probes in a few quads, and how many in every one.
     #[cfg(test)]
     pub(super) probes: (usize, usize),
+    /// With a count, a probe of every quad forgets its keys, which it counts here.
+    #[cfg(test)]
+    pub(super) forgotten: Option<usize>,
     /// The page watch of the machine's guest RAM, set once the bus exists;
     /// with none, every texture is converted at each job.
     watch: Arc<OnceLock<Arc<dyn PageWatch>>>,
@@ -574,6 +577,8 @@ impl VulkanRenderer {
             probe_all: false,
             #[cfg(test)]
             probes: (0, 0),
+            #[cfg(test)]
+            forgotten: None,
             watch: Arc::new(OnceLock::new()),
             log: None,
             job_started: std::time::Instant::now(),
@@ -1565,7 +1570,10 @@ impl VulkanRenderer {
         let stores =
             bg.as_ref().is_some_and(|b| b.push) || plan.as_ref().is_some_and(|p| p.writes_memory());
         let mut few = !self.probe_all && !stores;
-        let quads = if few { translate::PROBE_QUADS } else { 0 };
+        let quads = match few {
+            true => few_quads(extent),
+            false => 0,
+        };
         if let Some(p) = plan.as_mut()
             && let Some((probe_plan, at)) = p.probe_plan(quads)
         {
@@ -1650,6 +1658,11 @@ impl VulkanRenderer {
                 probe_plan = p.probe_plan_of(&open, quads);
             }
             probed.sort_by_key(|p| p.draw);
+            #[cfg(test)]
+            if let Some(count) = self.forgotten.as_mut().filter(|_| !few) {
+                *count += probed.iter().map(|p| p.keys.len()).sum::<usize>();
+                probed.iter_mut().for_each(|p| p.keys.clear());
+            }
             // GD38 (GZ33w): a host copy of the table of a dependent draw
             // that is refused names rung 3 too.
             let dependence = at.iter().map(|n| p.dependence(&p.draws[*n])).fold(
@@ -4965,6 +4978,20 @@ pub(super) fn late(why: &str) -> bool {
     why.contains(LATE)
 }
 
+/// The fewest pixels of a pass whose probes run in blocks of quads
+/// ([`translate::PROBE_BLOCKS`]).
+const PROBE_BLOCKS_FROM: u64 = 1 << 16;
+
+/// G2652 (card #3641): the quads that a probe of a few of them takes in a pass of
+/// `extent` pixels: blocks of them, where the pass has many. A draw over few
+/// pixels can lie between the blocks: then the pass misses its keys.
+pub(super) fn few_quads(extent: (u32, u32)) -> u32 {
+    match u64::from(extent.0) * u64::from(extent.1) >= PROBE_BLOCKS_FROM {
+        true => translate::PROBE_BLOCKS,
+        false => translate::PROBE_QUADS,
+    }
+}
+
 /// The words of a job whose probes did not find enough in a few quads
 /// (G2680): it starts again with probes of every quad.
 const TOO_FEW_QUADS: &str = "a probe of a few quads is not enough (G2680)";
@@ -7764,9 +7791,9 @@ impl Gpu {
                     true => draw::RenderParts::Never(
                         "a draw of the render samples what an earlier draw stored, which a later part has not stored yet (G448)",
                     ),
-                    false => p.render_parts(
-                        probe.then(|| u64::from(extent.0) * u64::from(extent.1)),
-                    ),
+                    false => {
+                        p.render_parts(u64::from(extent.0) * u64::from(extent.1), probe)
+                    }
                 });
                 let forced = self.forced_parts().is_some() && plan.is_some();
                 let from_start = forced || matches!(mode, Some(draw::RenderParts::FromTheStart));
@@ -10037,9 +10064,13 @@ impl Gpu {
                         };
                         for ((draw, (p, sets)), n) in plan.draws.iter().zip(&recorded).zip(0..) {
                             let push = plan.push_bytes(draw);
-                            let split: Option<&dyn Fn()> = if plan.reads_zs_of(draw) {
+                            // G2653 (card #3641): a probe writes no attachment
+                            // and no guest memory, so its draws need no order.
+                            let split: Option<&dyn Fn()> = if buffers.probe {
+                                None
+                            } else if plan.reads_zs_of(draw) {
                                 Some(&restart_always)
-                            } else if plan.shaders[draw.fs].stores {
+                            } else if plan.shaders[draw.fs].writes_memory {
                                 match plan.reads_tile(draw) {
                                     true => Some(&restart_tile),
                                     false => Some(&restart),

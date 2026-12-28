@@ -1147,7 +1147,7 @@ impl Plan {
     /// target by address (GZ26b4) or reads the depth and stencil
     /// attachment (GZ33c), of a list topology.
     pub fn renders_apart(&self, d: &Draw) -> bool {
-        (self.shaders[d.fs].stores || self.reads_zs_of(d))
+        (self.shaders[d.fs].writes_memory || self.reads_zs_of(d))
             && primitive_vertices(d.topology).is_some()
     }
 
@@ -1235,7 +1235,7 @@ impl Plan {
     /// GZ33c), which sees the depth of the draw's earlier primitives only
     /// in a rendering begun after them.
     pub fn split(&self, d: &Draw) -> bool {
-        self.reads_tile(d) || self.shaders[d.fs].stores || self.reads_zs_of(d)
+        self.reads_tile(d) || self.shaders[d.fs].writes_memory || self.reads_zs_of(d)
     }
 
     /// Whether draw `n` begins a rendering of its own (GZ30a): the draw
@@ -1286,9 +1286,9 @@ impl Plan {
     }
 
     /// How the render of the job runs past its budget of steps (GD30 and
-    /// GD31 of GZ32l, design row GZ31t). `probe` is the pixels of the pass of
-    /// a probe (GZ24), `None` for the render of the job.
-    pub fn render_parts(&self, probe: Option<u64>) -> RenderParts {
+    /// GD31 of GZ32l, design row GZ31t). `pixels` are those of the render, and
+    /// `probe` tells whether it is a probe (GZ24) or the render of the job.
+    pub fn render_parts(&self, pixels: u64, probe: bool) -> RenderParts {
         let fragment_steps = self.draws.iter().any(|d| self.shaders[d.fs].steps);
         if !fragment_steps {
             return RenderParts::Never(
@@ -1309,7 +1309,7 @@ impl Plan {
                 "a fragment program of the render reads other pixels of its tile, which a later part has not drawn yet (G86)",
             );
         }
-        if let Some(pixels) = probe {
+        if probe {
             // G2511: a part adds its keys to the set that the parts before it
             // left, and a probe draws nothing, so it runs in parts too.
             return match pixels > super::cdm::MAX_PROBE_PART_PIXELS {
@@ -1319,7 +1319,12 @@ impl Plan {
                 ),
             };
         }
-        if self.draws.iter().any(|d| self.shaders[d.fs].stores) {
+        // G2650 (card #3641): a memory barrier alone changes nothing, so such a
+        // render can start again. Each part of a long program takes the time of
+        // the whole render however few pixels it has. Over many pixels the parts
+        // cost little beside a whole render that is refused for its steps.
+        let barrier = self.draws.iter().any(|d| self.shaders[d.fs].stores);
+        if self.writes_memory() || barrier && pixels > super::cdm::MAX_BARRIER_PIXELS {
             RenderParts::FromTheStart
         } else {
             RenderParts::AfterRefusal

@@ -1135,7 +1135,23 @@ fn the_probe_runs_in_the_quads_that_its_mask_leaves() {
     let text = chooser(call_register(12));
     let t = fragment(text.choose(&FOUR).unwrap(), Computed::Probe);
     let mut uniforms = [0; 32];
-    uniforms[t.interface.probe_word.unwrap() as usize] = crate::translate::PROBE_QUADS;
+    let word = t.interface.probe_word.unwrap() as usize;
+    uniforms[word] = crate::translate::PROBE_BLOCKS;
+    // G2652: the same of blocks of 4 by 4 quads, and a block runs whole.
+    for (column, row, want) in [
+        (0, 0, true),
+        (3, 3, true),
+        (4, 0, false),
+        (0, 4, false),
+        (20, 4, true),
+        (23, 7, true),
+        (24, 7, false),
+        (32, 0, true),
+    ] {
+        let (.., keys) = pixels_with(&t, &uniforms, [(2 * column, 2 * row); 4]);
+        assert_eq!(!keys.is_empty(), want, "quad {column}, {row}");
+    }
+    uniforms[word] = crate::translate::PROBE_QUADS;
     let runs = |column: u32, row: u32| {
         let all = [(0, 0), (1, 0), (0, 1), (1, 1)].map(|(x, y)| (2 * column + x, 2 * row + y));
         let (.., keys) = pixels_with(&t, &uniforms, all);
