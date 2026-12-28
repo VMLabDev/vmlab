@@ -21,6 +21,8 @@ mod instance;
 pub mod lab_init;
 mod labd;
 mod lifecycle;
+#[allow(dead_code)] // The port service and the link daemon of server mode (§23) are its first callers.
+mod link;
 pub mod logs;
 mod media;
 mod net;
