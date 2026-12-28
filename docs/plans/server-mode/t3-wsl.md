@@ -67,7 +67,7 @@ in the rows with a service.
 | A command, without systemd | the command ends | lives on (535 s, then `wsl --shutdown`) |
 | A command, in a scope (`systemd-run --user --scope`) | the command ends | lives on (263 s, then `wsl --shutdown`) |
 | A window of Windows Terminal | the shell ends by `exit` | lives on (92 s, then we ended it) |
-| A window of Windows Terminal | the window is closed with X | dead after 16 s |
+| A window of Windows Terminal | the window is closed with X | dead after 15 to 23 s |
 | A window of the classic console | the window is closed with X | dead after 16 s |
 | A systemd user service, no lingering | the last command ends | dead after 15 s |
 | A systemd user service, with lingering | the last command ends | dead after 16 s (2.7.14: 21 s) |
@@ -98,7 +98,7 @@ never close a window.
   `guiApplications=false`, with a user who is not the default user of the distribution,
   and from a systemd service.
 - L2: `[interop] enabled=false` in `/etc/wsl.conf` turns off the start of Windows
-  programs. Then `wslg.exe` did nothing and gave no error.
+  programs. Then `wslg.exe` did nothing and gave no error, also through `/init`.
 - L3: On WSL 2.7.14 Linux could not start any `.exe` ("Exec format error") after another
   distribution with systemd had stopped. Its shutdown removes an entry of the kernel
   that all distributions share (`WSLInterop` in `/proc/sys/fs/binfmt_misc`). WSL 3.0.5
