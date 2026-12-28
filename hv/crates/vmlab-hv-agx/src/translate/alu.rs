@@ -898,8 +898,17 @@ impl Tx<'_> {
     /// and even), which a later rounding to 13 bits fewer rounds
     /// correctly. Each operation is `NoContraction`, which keeps the host
     /// from fusing or reordering the two-sum.
+    ///
+    /// With [`Bindings::native_half_fma`] the host does it in one operation.
     pub(super) fn half_fma(&mut self, a: Id, b: Id, c: Id) -> Id {
         let f = Type::Float;
+        if self.bindings.native_halves && self.bindings.native_half_fma {
+            let halves = [a, b, c].map(|x| self.convert_half(&Type::Half, x));
+            let r = self.m.emit(op::FMA_KHR, &Type::Half, &halves);
+            // Else the host may join it with the operations around it.
+            self.m.decorate(r, num::DEC_NO_CONTRACTION, &[]);
+            return self.convert_half(&f, r);
+        }
         let u = u32_type();
         let bool_ = Type::Bool;
         let exact = |tx: &mut Self, opcode: u16, x: Id, y: Id| {

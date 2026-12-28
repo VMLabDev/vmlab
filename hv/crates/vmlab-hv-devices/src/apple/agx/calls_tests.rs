@@ -276,6 +276,25 @@ fn the_search_for_functions_has_an_end() {
     assert!(!CallSearch::new(vec![1]).first_group);
 }
 
+/// G1613: a draw that names a part of the functions that its shader was made
+/// with leaves the shader as it is, and one that names another adds it. Past
+/// a number of them only those that are named now stay.
+#[test]
+fn the_shader_of_a_draw_keeps_the_functions_that_it_has() {
+    let mut search = CallSearch::of_draws(vec![1, 2, 3]);
+    assert!(!search.goes_on(vec![2]));
+    assert_eq!(search.chosen(), [1, 2, 3]);
+    assert!(search.goes_on(vec![0, 2]));
+    assert_eq!(search.chosen(), [0, 1, 2, 3]);
+    let many: Vec<u32> = (10..26).collect();
+    assert!(search.goes_on(many.clone()));
+    assert_eq!(search.chosen(), many);
+    // A kernel has those of its last pass alone.
+    let mut search = CallSearch::new(vec![1, 2]);
+    assert!(search.goes_on(vec![2]));
+    assert_eq!(search.chosen(), [2]);
+}
+
 /// The cache of the fragment jobs' programs: the same code at another
 /// address is the same program, and one changed byte of a function is
 /// another. The program holds the function twice and no call.

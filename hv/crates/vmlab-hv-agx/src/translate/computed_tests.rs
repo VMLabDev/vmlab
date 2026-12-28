@@ -1087,7 +1087,10 @@ fn a_shared_function_samples_at_a_computed_offset_as_its_copies_do() {
         assert!(run(&t.spirv, &device, 0x40).is_empty());
         let mut got = device.raw_slots();
         got.sort_unstable();
-        assert_eq!(got.iter().map(|k| key_address(*k)).collect::<Vec<_>>(), want);
+        assert_eq!(
+            got.iter().map(|k| key_address(*k)).collect::<Vec<_>>(),
+            want
+        );
         assert!(got.iter().all(|k| key_tag(*k) == key_tag(got[0])));
         keys = got;
     }
@@ -1103,9 +1106,85 @@ fn a_shared_function_samples_at_a_computed_offset_as_its_copies_do() {
         // The executor starts again for the gradients of a sample, so the
         // last three are those of the whole run.
         let got: Vec<u32> = asked.iter().map(|s| s.image).collect();
-        assert!(got.ends_with(&[0, 1, 2].map(|i| TABLE_BINDING + i)), "{got:?}");
+        assert!(
+            got.ends_with(&[0, 1, 2].map(|i| TABLE_BINDING + i)),
+            "{got:?}"
+        );
         assert_eq!(device.word(PROBE + PROBE_MISSES), 0);
     }
+}
+
+/// G1613: how long the module of a shader with many samples is, whose colours
+/// take 4000 half multiply-adds. The host builds a module of 700,000 words for
+/// seconds, and the job of the guest waits. A change that makes the modules
+/// longer fails here.
+#[test]
+fn the_module_of_a_long_shader_stays_short() {
+    const SAMPLES: usize = 40;
+    const COLOURS: usize = 100;
+    const LOAD: &str = "0541000e00c8f200";
+    let mut code = MOV_R4.to_string();
+    // Each sample after four loads of the shape `du0[r0]`, four words each.
+    code.push_str(&format!("{}{SMPF_MEMORY}", LOAD.repeat(4)).repeat(SAMPLES));
+    code.push_str("520e00000000");
+    code.push_str(STOP);
+    let bytes: Vec<u8> = (0..code.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&code[i..i + 2], 16).unwrap())
+        .collect();
+    let mut p = from_parts(&bytes, None).unwrap();
+    let half = |value: i64| Operand {
+        kind: Kind::Reg,
+        value,
+        size: 16,
+        count: 1,
+        hint: crate::isa::Hint::None,
+        cache: false,
+        lu: false,
+        abs: false,
+        neg: false,
+        sx: false,
+    };
+    let mut main = Vec::new();
+    for ins in std::mem::take(&mut p.main) {
+        let sample = ins.op == Op::Smpf;
+        main.push(ins);
+        if sample {
+            main.extend((0..COLOURS as i64).map(|n| Instr {
+                op: Op::Hfma,
+                offset: 0,
+                bytes: vec![0; 2],
+                dests: vec![half(40 + n % 8)],
+                srcs: vec![half(40 + n % 8), half(48), half(49 + n % 4)],
+                imms: Vec::new(),
+                mods: Vec::new(),
+            }));
+        }
+    }
+    let mut at = 0;
+    for ins in &mut main {
+        ins.offset = at;
+        at += ins.len();
+    }
+    p.main = main;
+    let words = |computed: Computed| {
+        let b = Bindings {
+            native_halves: true,
+            native_half_fma: true,
+            ..bindings(computed)
+        };
+        translate(&p, Stage::Fragment, &b).unwrap().spirv.len()
+    };
+    let real = words(Computed::Table {
+        images: 128,
+        samplers: 0,
+        class: Class::Float,
+    });
+    let probe = words(Computed::Probe);
+    // 802,367 words of the real form when this was written, a seventh of them
+    // decorations, which cost the host nothing.
+    assert!(real < 830_000, "{real} words");
+    assert!(probe < 830_000, "{probe} words of the probe");
 }
 
 #[test]

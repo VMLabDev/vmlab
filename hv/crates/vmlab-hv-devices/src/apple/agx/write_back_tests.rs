@@ -12,7 +12,7 @@ use vm_memory::{Bytes, FileOffset, GuestAddress};
 use super::render_tests::{node, open};
 use super::target::{Format, Layout, Target};
 use super::uat::{PAGE, UserVm};
-use super::vulkan::{VulkanRenderer, host_type};
+use super::vulkan::{Reads, VulkanRenderer, host_type};
 use crate::GuestMemory;
 
 const RAM: u64 = 0x8_0000_0000;
@@ -184,13 +184,16 @@ fn a_buffer_that_the_cpu_reads_back_is_in_cached_memory() {
     let mapped = M::HOST_VISIBLE | M::HOST_COHERENT;
     let cached = mapped | M::HOST_CACHED;
     let types = [M::DEVICE_LOCAL, mapped, M::DEVICE_LOCAL | mapped, cached];
-    assert_eq!(host_type(&types, 0b1111, true), Some(3));
-    assert_eq!(host_type(&types, 0b1111, false), Some(1));
+    assert_eq!(host_type(&types, 0b1111, Reads::Cpu), Some(3));
+    assert_eq!(host_type(&types, 0b1111, Reads::Device), Some(1));
+    // What shaders read is in the card's memory, if the CPU can write there.
+    assert_eq!(host_type(&types, 0b1111, Reads::Shaders), Some(2));
+    assert_eq!(host_type(&types, 0b1011, Reads::Shaders), Some(1));
     // The buffer cannot take the cached type, or there is none.
-    assert_eq!(host_type(&types, 0b0111, true), Some(1));
-    assert_eq!(host_type(&types[..3], 0b1111, true), Some(1));
+    assert_eq!(host_type(&types, 0b0111, Reads::Cpu), Some(1));
+    assert_eq!(host_type(&types[..3], 0b1111, Reads::Cpu), Some(1));
     // A cached type that is not coherent needs flushes that no one makes.
     let types = [mapped, M::HOST_VISIBLE | M::HOST_CACHED];
-    assert_eq!(host_type(&types, 0b11, true), Some(0));
-    assert_eq!(host_type(&[M::DEVICE_LOCAL], 1, true), None);
+    assert_eq!(host_type(&types, 0b11, Reads::Cpu), Some(0));
+    assert_eq!(host_type(&[M::DEVICE_LOCAL], 1, Reads::Cpu), None);
 }

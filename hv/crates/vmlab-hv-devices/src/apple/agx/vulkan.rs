@@ -782,11 +782,11 @@ impl VulkanRenderer {
     /// The bytes of a buffer as a job of `size` bytes takes it, which is given
     /// back.
     #[cfg(test)]
-    pub(super) fn taken_buffer(&mut self, size: u64, read_back: bool) -> Vec<u8> {
+    pub(super) fn taken_buffer(&mut self, size: u64, reads: Reads) -> Vec<u8> {
         let gpu = self.gpu.as_mut().expect("the device is open");
         // SAFETY: the mapping holds the bytes, and no command uses them.
         unsafe {
-            let buffer = gpu.mapped_buffer(size, read_back).unwrap();
+            let buffer = gpu.mapped_buffer(size, reads).unwrap();
             let bytes = std::slice::from_raw_parts(buffer.map, buffer.bytes as usize).to_vec();
             gpu.free(&buffer);
             bytes
@@ -1021,6 +1021,8 @@ impl VulkanRenderer {
                         gpu.first_submission_ns / 1000
                     );
                     self.shaders.native_halves = gpu.features.native_halves;
+                    self.shaders.native_half_fma = gpu.features.native_half_fma;
+                    self.shaders.quads = gpu.features.quad_swaps;
                     self.gpu = Some(gpu);
                 }
                 Err(why) => {
@@ -1295,6 +1297,7 @@ impl VulkanRenderer {
                 (w.min(target.width), h.min(target.height))
             });
         let started = std::time::Instant::now();
+        let kept = self.shaders.counts().translated;
         // G2271: what the device converts itself is in the translation. A
         // device that does not open stops no translation: a program that it
         // refuses still fails the job by name (GD8), and `open` said why.
@@ -1430,6 +1433,21 @@ impl VulkanRenderer {
                 passes += 1;
                 let mut found = Vec::new();
                 let pass = std::time::Instant::now();
+                // G1613: a shader that is new here is new to the host too.
+                let ahead = (self.shaders.counts().translated != kept)
+                    .then(|| {
+                        draw::ahead(
+                            users,
+                            job.vm_slot,
+                            &fragment,
+                            &targets,
+                            &tile,
+                            p,
+                            &open,
+                            &mut self.shaders,
+                        )
+                    })
+                    .flatten();
                 self.gpu.as_mut().unwrap().render(
                     users,
                     job.vm_slot,
@@ -1441,7 +1459,7 @@ impl VulkanRenderer {
                     None,
                     Some(&probe_plan),
                     &textures,
-                    Pass::Probe(&mut found),
+                    Pass::Probe(&mut found, ahead.as_ref()),
                 )?;
                 let rendered = pass.elapsed().as_nanos() as u64;
                 let gpu = self.gpu.as_ref().unwrap();
@@ -1686,7 +1704,7 @@ impl VulkanRenderer {
             }
             // GZ24: the table's elements after the shader's own textures.
             let mut table = uses.split_off(shader.textures.len());
-            if let Some(blank) = &shader.table_blank {
+            if let Some((blank, elements)) = &shader.table_blank {
                 let (host, copies) = sampling::blank_upload(blank);
                 out.uploads.push(Upload {
                     copies,
@@ -1696,7 +1714,8 @@ impl VulkanRenderer {
                     source: None,
                     spans: Vec::new(),
                 });
-                table.push(out.uploads.len() - 1);
+                let blank = out.uploads.len() - 1;
+                table.extend((0..*elements).map(|_| blank));
             }
             out.of_shader.push(uses);
             out.of_table.push(table);
@@ -2119,19 +2138,31 @@ fn memory_type_of(
     (0..types.len() as u32).find(|i| bits & (1 << i) != 0 && types[*i as usize].contains(flags))
 }
 
-/// The memory type of a mapped buffer: host-visible and coherent, and with
-/// `read_back` one that the CPU caches, where there is one (card #2989).
-pub(super) fn host_type(
-    types: &[vk::MemoryPropertyFlags],
-    bits: u32,
-    read_back: bool,
-) -> Option<u32> {
+/// Who reads a mapped buffer.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub(super) enum Reads {
+    /// The device, after the CPU wrote it.
+    Device,
+    /// The CPU, after the device wrote it.
+    Cpu,
+    /// Every thread of a shader, on a card with a memory of its own. Each read
+    /// of the host's memory goes over the bus there, and a load of guest memory
+    /// has two reads of the address table: the picture of the language window of
+    /// 27.3.1 took more than 10 s (G2491, card #3598).
+    Shaders,
+}
+
+/// The memory type of a mapped buffer: host-visible and coherent, and by its
+/// reader one that the CPU caches (card #2989) or the card's own, where there
+/// is one.
+pub(super) fn host_type(types: &[vk::MemoryPropertyFlags], bits: u32, reads: Reads) -> Option<u32> {
     let mapped = vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT;
-    let cached = mapped | vk::MemoryPropertyFlags::HOST_CACHED;
-    read_back
-        .then(|| memory_type_of(types, bits, cached))
-        .flatten()
-        .or_else(|| memory_type_of(types, bits, mapped))
+    let best = match reads {
+        Reads::Device => mapped,
+        Reads::Cpu => mapped | vk::MemoryPropertyFlags::HOST_CACHED,
+        Reads::Shaders => mapped | vk::MemoryPropertyFlags::DEVICE_LOCAL,
+    };
+    memory_type_of(types, bits, best).or_else(|| memory_type_of(types, bits, mapped))
 }
 
 /// One buffer over an imported region: at most `maxBufferSize`, so a
@@ -2150,9 +2181,9 @@ struct Allocation {
     memory: vk::DeviceMemory,
     map: *mut u8,
     address: u64,
-    /// Its size, and whether the host reads it back.
+    /// Its size, and who reads it.
     bytes: u64,
-    read_back: bool,
+    reads: Reads,
 }
 
 /// The address table of a job (GD4) and the copies of GD4's fallback: the
@@ -2301,6 +2332,16 @@ type DrawKey = (
     u32,
     HostRaster,
 );
+
+/// A pipeline to build for a draw, and whether it is only for a draw that may
+/// come ([`draw::ahead`]).
+struct Build<'a> {
+    key: DrawKey,
+    vs: &'a Shader,
+    fs: &'a Shader,
+    topology: Topology,
+    ahead: bool,
+}
 
 /// How a host pipeline rasterizes (GZ31k): the polygon mode of its
 /// triangles, and its depth clip and depth clamp.
@@ -3048,6 +3089,9 @@ const RENDER_TIMESTAMPS: u32 = 2;
 /// pass it drops the cache first, and a job of more distinct pipelines than
 /// this is refused by name.
 pub const MAX_DRAW_PIPELINES: usize = 256;
+/// The words of a module from which a host takes a notable part of a second for
+/// its pipeline (G1613): two or more of them are built side by side.
+const LONG_SHADER: usize = 50_000;
 
 /// The buffers of a job's draws: every shader's uniforms in one buffer, every
 /// draw's indices in another, and the push constants of the address table.
@@ -3122,7 +3166,10 @@ struct Refresh<'a> {
 /// draw's set.
 pub enum Pass<'a> {
     Real,
-    Probe(&'a mut Vec<draw::Probed>),
+    /// The keys that the probe found, and the plan whose draws come after it, as
+    /// far as it is known: its pipelines are built beside those of the probe
+    /// ([`draw::ahead`]).
+    Probe(&'a mut Vec<draw::Probed>, Option<&'a Plan>),
 }
 
 /// The host image of a texture of a job, and the copies that fill it from
@@ -3344,6 +3391,11 @@ struct Features {
     /// `shaderSignedZeroInfNanPreserveFloat16`: the host converts halves as a
     /// module asks (G2271, `translate::Bindings::native_halves`).
     native_halves: bool,
+    /// `shaderFmaFloat16` beside `shaderFloat16` (G1613,
+    /// `translate::Bindings::native_half_fma`).
+    native_half_fma: bool,
+    /// The device is a card with a memory of its own ([`Reads::Shaders`]).
+    own_memory: bool,
     /// How the host bounds an image access outside its image (GZ31v, S5,
     /// [`robust_images`]).
     robust_images: RobustImages,
@@ -3433,11 +3485,11 @@ const SHADER_FMA_FEATURES: vk::StructureType = vk::StructureType::from_raw(1_000
 const SHADER_FMA_NAME: &CStr = c"VK_KHR_shader_fma";
 
 impl ShaderFmaFeatures {
-    fn new(float32: bool) -> Self {
+    fn new(float32: bool, float16: bool) -> Self {
         ShaderFmaFeatures {
             s_type: SHADER_FMA_FEATURES,
             p_next: std::ptr::null_mut(),
-            float16: vk::FALSE,
+            float16: float16.into(),
             float32: float32.into(),
             float64: vk::FALSE,
         }
@@ -3754,7 +3806,7 @@ pub struct Gpu {
     kept_textures: DeviceImages<MadeImage>,
     /// The buffers that no job uses, by their size and whether the host reads
     /// them back (card #3455).
-    spare_buffers: RefCell<Spares<(u64, bool), Allocation>>,
+    spare_buffers: RefCell<Spares<(u64, Reads), Allocation>>,
     /// The address tables of the contexts between two jobs, by the table base.
     kept_tables: Spares<u64, KeptTable>,
     /// The images that no job uses, and those that one does, with their bytes
@@ -4487,6 +4539,31 @@ fn vkerr(what: &'static str) -> impl Fn(vk::Result) -> String {
     move |e| vkerr_text(what, e)
 }
 
+/// How long the device works on a submission before a line says so.
+const LONG_WAIT: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// Wait for `fence`, which a submission of `what` signals, with no limit of
+/// time. A long wait is told while it lasts and at its end, so that a log tells
+/// it from the build of a pipeline (G2511, card #3598).
+///
+/// # Safety
+/// `fence` is a live handle of `d`, and a submission to signal it is pending.
+unsafe fn wait_for_device(d: &ash::Device, fence: vk::Fence, what: &str) -> Result<(), vk::Result> {
+    let started = std::time::Instant::now();
+    // SAFETY: the function's contract.
+    unsafe {
+        match d.wait_for_fences(&[fence], true, LONG_WAIT.as_nanos() as u64) {
+            Err(vk::Result::TIMEOUT) => {}
+            waited => return waited,
+        }
+        log::info!("apple/agx: the device works on {what} for more than 1 s");
+        let waited = d.wait_for_fences(&[fence], true, u64::MAX);
+        let took = started.elapsed().as_millis();
+        log::info!("apple/agx: the device was done with {what} after {took} ms");
+        waited
+    }
+}
+
 /// The text of a Vulkan call's error, as the renderer's refusals carry it.
 pub(super) fn vkerr_text(what: &str, e: vk::Result) -> String {
     format!("{what}: {e}")
@@ -4843,7 +4920,7 @@ impl Gpu {
                 let submit = vk::SubmitInfo::default().command_buffers(&buffers);
                 d.queue_submit(self.queue, &[submit], self.fence)
                     .map_err(vkerr("vkQueueSubmit"))?;
-                let waited = d.wait_for_fences(&[self.fence], true, u64::MAX);
+                let waited = wait_for_device(d, self.fence, "an empty submission");
                 d.reset_fences(&[self.fence])
                     .map_err(vkerr("vkResetFences"))?;
                 waited.map_err(vkerr("vkWaitForFences"))
@@ -5098,11 +5175,13 @@ impl Gpu {
                 m8.maintenance8 != 0
             };
             // GZ31w (M5): a fused `Fma`.
-            let fused_fma = has(SHADER_FMA_NAME) && {
-                let mut fma = ShaderFmaFeatures::new(false);
+            let (fused_fma, half_fma) = if has(SHADER_FMA_NAME) {
+                let mut fma = ShaderFmaFeatures::new(false, false);
                 let mut features = vk::PhysicalDeviceFeatures2::default().push_next(&mut fma);
                 instance.get_physical_device_features2(physical, &mut features);
-                fma.float32 != 0
+                (fma.float32 != 0, fma.float16 != 0)
+            } else {
+                (false, false)
             };
             let conditional = has(ash::ext::conditional_rendering::NAME) && {
                 let mut c = vk::PhysicalDeviceConditionalRenderingFeaturesEXT::default();
@@ -5188,6 +5267,8 @@ impl Gpu {
                     0
                 },
                 fused_fma,
+                native_half_fma: half_fma && f12.shader_float16 != 0,
+                own_memory: props.device_type == vk::PhysicalDeviceType::DISCRETE_GPU,
                 float_preserve,
                 // A mode of 16 bits beside none of 32 bits needs the
                 // independence of the two.
@@ -5239,7 +5320,7 @@ impl Gpu {
             if features.sample_offsets {
                 extensions.push(MAINTENANCE_8_NAME.as_ptr());
             }
-            if features.fused_fma {
+            if features.fused_fma || features.native_halves && features.native_half_fma {
                 extensions.push(SHADER_FMA_NAME.as_ptr());
             }
             if features.robust_images == RobustImages::Access2 {
@@ -5337,8 +5418,9 @@ impl Gpu {
             if features.sample_offsets {
                 info = info.push_next(&mut em8);
             }
-            let mut efma = ShaderFmaFeatures::new(true);
-            if features.fused_fma {
+            let half_fma = features.native_halves && features.native_half_fma;
+            let mut efma = ShaderFmaFeatures::new(features.fused_fma, half_fma);
+            if features.fused_fma || half_fma {
                 info = info.push_next(&mut efma);
             }
             let device = instance
@@ -5810,7 +5892,7 @@ impl Gpu {
     /// A host-visible buffer of `size` bytes with a device address.
     unsafe fn host_buffer(&self, size: u64) -> VkResult<Allocation> {
         // SAFETY: the function's contract.
-        unsafe { self.mapped_buffer(size, false) }
+        unsafe { self.mapped_buffer(size, Reads::Device) }
     }
 
     /// A [`Gpu::host_buffer`] whose bytes the CPU reads after the device
@@ -5820,39 +5902,51 @@ impl Gpu {
     /// the store of a 1920 by 1080 target, one read a pixel, took 0.5 s.
     unsafe fn read_back_buffer(&self, size: u64) -> VkResult<Allocation> {
         // SAFETY: the function's contract.
-        unsafe { self.mapped_buffer(size, true) }
+        unsafe { self.mapped_buffer(size, Reads::Cpu) }
+    }
+
+    /// A [`Gpu::host_buffer`] that the threads of a shader read
+    /// ([`Reads::Shaders`]).
+    unsafe fn shader_buffer(&self, size: u64) -> VkResult<Allocation> {
+        let reads = match self.features.own_memory {
+            true => Reads::Shaders,
+            false => Reads::Device,
+        };
+        // SAFETY: the function's contract.
+        unsafe { self.mapped_buffer(size, reads) }
     }
 
     /// The buffer of an earlier job, filled with zeros, or a new one. On a
     /// refusal what waits for a job is given up, and the host asked again.
-    unsafe fn mapped_buffer(&self, size: u64, read_back: bool) -> VkResult<Allocation> {
+    unsafe fn mapped_buffer(&self, size: u64, reads: Reads) -> VkResult<Allocation> {
         let spare = spares::buffer_size(size);
         let bytes = spare.unwrap_or(size);
         // SAFETY: the function's contract, and no command uses a buffer that
         // an earlier job gave back; its mapping holds `bytes`.
         unsafe {
             if spare.is_some() {
-                let had = self.spare_buffers.borrow_mut().take(&(bytes, read_back));
+                let had = self.spare_buffers.borrow_mut().take(&(bytes, reads));
                 if let Some(had) = had {
                     std::ptr::write_bytes(had.map, 0, bytes as usize);
                     return Ok(had);
                 }
             }
-            match self.new_buffer(bytes, read_back) {
-                Err(_) if self.drop_spares() => self.new_buffer(bytes, read_back),
+            match self.new_buffer(bytes, reads) {
+                Err(_) if self.drop_spares() => self.new_buffer(bytes, reads),
+                // The part of the card's memory that the CPU sees can be small.
+                Err(_) if reads == Reads::Shaders => self.new_buffer(bytes, Reads::Device),
                 made => made,
             }
         }
     }
 
-    unsafe fn new_buffer(&self, size: u64, read_back: bool) -> VkResult<Allocation> {
+    unsafe fn new_buffer(&self, size: u64, reads: Reads) -> VkResult<Allocation> {
         // SAFETY: the function's contract: handles of this live device and
         // structures that ash builds.
         unsafe {
             let buffer = self.buffer(size, None)?;
             let req = self.device.get_buffer_memory_requirements(buffer);
-            let Some(index) = host_type(&self.memory_types(), req.memory_type_bits, read_back)
-            else {
+            let Some(index) = host_type(&self.memory_types(), req.memory_type_bits, reads) else {
                 self.device.destroy_buffer(buffer, None);
                 return Err("no host-visible memory type".into());
             };
@@ -5876,7 +5970,7 @@ impl Gpu {
                 map: std::ptr::null_mut(),
                 address: 0,
                 bytes: size,
-                read_back,
+                reads,
             };
             let made = (|| -> VkResult<()> {
                 self.device
@@ -5956,7 +6050,7 @@ impl Gpu {
 
     /// Give a buffer back, for a later job. No command uses it.
     unsafe fn free(&self, allocation: &Allocation) {
-        let (key, bytes) = ((allocation.bytes, allocation.read_back), allocation.bytes);
+        let (key, bytes) = ((allocation.bytes, allocation.reads), allocation.bytes);
         let gone = match spares::buffer_size(bytes) {
             Some(size) if size == bytes => {
                 let mut spares = self.spare_buffers.borrow_mut();
@@ -6290,7 +6384,7 @@ impl Gpu {
             let chunks: std::collections::BTreeSet<u64> =
                 pages.iter().map(|(va, _)| va >> 25).collect();
             let words = TABLE_TOP + TABLE_HEAD + chunks.len() * TABLE_SECOND;
-            let made = self.host_buffer(words as u64 * 8).and_then(|table| {
+            let made = self.shader_buffer(words as u64 * 8).and_then(|table| {
                 let marks = self
                     .marks(chunks.len(), stores)
                     .inspect_err(|_| self.free(&table))?;
@@ -6369,7 +6463,7 @@ impl Gpu {
         self.pipeline_ns = 0;
         self.run_ns = 0;
         self.read_back_ns = 0;
-        let probe = matches!(pass, Pass::Probe(_));
+        let probe = matches!(pass, Pass::Probe(..));
         let mut staged = Vec::with_capacity(targets.len());
         // SAFETY: handles of this live device; every submission of the job is
         // waited for, so the device uses no buffer of the targets.
@@ -6649,7 +6743,10 @@ impl Gpu {
         mut pass: Pass<'_>,
         staged: &mut [Staged],
     ) -> Result<(), String> {
-        let probe = matches!(pass, Pass::Probe(_));
+        let (probe, ahead) = match &pass {
+            Pass::Probe(_, ahead) => (true, *ahead),
+            Pass::Real => (false, None),
+        };
         // G445: the pass draws into the attachments, and the write-back
         // stores into the targets, which are the same but for a resolve.
         let targets: &[Target] = &stored.iter().map(Target::attachment).collect::<Vec<_>>();
@@ -7217,6 +7314,7 @@ impl Gpu {
                     }),
                     bg.zip(uniforms.as_ref()).map(|(b, u)| (b, u, &bg_samplers[..])),
                     plan.map(|p| (p, &buffers)),
+                    ahead,
                     zs.zip(zs_buffer.as_ref())
                         .map(|((z, host), buffer)| (z, host, buffer)),
                     &mut images,
@@ -7325,7 +7423,7 @@ impl Gpu {
                     let Some((map, len)) = *mapped else { continue };
                     let bytes = std::slice::from_raw_parts(map as *const u8, len);
                     match &mut pass {
-                        Pass::Probe(out) => {
+                        Pass::Probe(out, _) => {
                             let (keys, lost) = super::probe_set::read_set(bytes)
                                 .map_err(|e| format!("draw {n}: {e}"))?;
                             out.push(draw::Probed { draw: n, keys, lost });
@@ -7605,7 +7703,7 @@ impl Gpu {
                 self.fence,
             )
             .map_err(vkerr("vkQueueSubmit"))?;
-            let waited = d.wait_for_fences(&[self.fence], true, u64::MAX);
+            let waited = wait_for_device(d, self.fence, "a render");
             let host_ns = u64::try_from(started.elapsed().as_nanos()).unwrap_or(u64::MAX);
             d.reset_fences(&[self.fence])
                 .map_err(vkerr("vkResetFences"))?;
@@ -7827,6 +7925,7 @@ impl Gpu {
         table: Option<(u64, u64)>,
         bg: Option<BoundBackground>,
         draws: Option<(&Plan, &DrawBuffers)>,
+        ahead: Option<&Plan>,
         zs: Option<(ZsPlan, ZsHost, &Allocation)>,
         images: &mut Vec<(vk::Image, vk::ImageView, vk::DeviceMemory)>,
         pool: &mut vk::DescriptorPool,
@@ -8313,7 +8412,7 @@ impl Gpu {
                 );
                 let made = std::time::Instant::now();
                 let pipelines =
-                    self.draw_pipelines(plan, &formats, zs_formats, buffers.probe, samples)?;
+                    self.draw_pipelines(plan, ahead, &formats, zs_formats, buffers.probe, samples)?;
                 self.pipeline_ns += made.elapsed().as_nanos() as u64;
                 for (d, p) in plan.draws.iter().zip(&pipelines) {
                     let sets = self
@@ -10678,7 +10777,7 @@ impl Gpu {
                 out.uniform_offsets.push(size);
                 size += shader.uniforms.len().next_multiple_of(UNIFORM_ALIGN);
             }
-            let uniforms = self.host_buffer(size.max(16) as u64)?;
+            let uniforms = self.shader_buffer(size.max(16) as u64)?;
             for (shader, at) in plan.shaders.iter().zip(&out.uniform_offsets) {
                 std::ptr::copy_nonoverlapping(
                     shader.uniforms.as_ptr(),
@@ -10730,7 +10829,7 @@ impl Gpu {
             let calls = plan.draws.iter().any(|d| plan.checks_calls(d));
             let status = if steps || points || numbers || calls {
                 let bytes = STATUS_BYTES;
-                let word = self.host_buffer(bytes)?;
+                let word = self.shader_buffer(bytes)?;
                 std::ptr::write_bytes(word.map, 0, bytes as usize);
                 // #1908: the limit of the render's count of steps, which
                 // every thread of the draws adds to, so that overdraw is
@@ -10798,7 +10897,7 @@ impl Gpu {
                             );
                         }
                         let bytes = 8 * d.keys.len();
-                        let keys = self.host_buffer(bytes as u64)?;
+                        let keys = self.shader_buffer(bytes as u64)?;
                         for (i, k) in d.keys.iter().enumerate() {
                             std::ptr::copy_nonoverlapping(
                                 k.to_le_bytes().as_ptr(),
@@ -11011,16 +11110,20 @@ impl Gpu {
     }
 
     /// The pipeline of each of `plan`'s draws, for attachments of
-    /// `formats`, from the cache or made (GP-b step 4).
+    /// `formats`, from the cache or made (GP-b step 4). Those that are missing
+    /// are made side by side, with those of `ahead`, a plan of real draws that
+    /// may come after this one: the host takes seconds for a long shader, and
+    /// the guest waits for the job (G1613, card #3598).
     unsafe fn draw_pipelines(
         &mut self,
         plan: &Plan,
+        ahead: Option<&Plan>,
         formats: &[vk::Format],
         zs: (vk::Format, vk::Format),
         probe: bool,
         samples: u32,
     ) -> VkResult<Vec<DrawPipeline>> {
-        let key = |d: &draw::Draw| -> DrawKey {
+        let key = |plan: &Plan, d: &draw::Draw, probe: bool| -> DrawKey {
             (
                 plan.shaders[d.vs].spirv.clone(),
                 plan.shaders[d.fs].spirv.clone(),
@@ -11038,25 +11141,79 @@ impl Gpu {
                 },
             )
         };
-        let keys: Vec<DrawKey> = plan.draws.iter().map(key).collect();
-        let fresh: std::collections::HashSet<&DrawKey> = keys
-            .iter()
-            .filter(|k| !self.draws.contains_key(*k))
-            .collect();
-        if fresh.len() > MAX_DRAW_PIPELINES {
+        let keys: Vec<DrawKey> = plan.draws.iter().map(|d| key(plan, d, probe)).collect();
+        let mut seen = std::collections::HashSet::new();
+        let mut fresh: Vec<Build> = Vec::new();
+        let ours = keys.iter().cloned().zip(&plan.draws);
+        let ours = ours.map(|(k, d)| (k, plan, d));
+        let next = ahead
+            .into_iter()
+            .flat_map(|a| a.draws.iter().map(move |d| (a, d)));
+        let next = next.map(|(a, d)| (key(a, d, false), a, d));
+        for (n, (key, plan, draw)) in ours.chain(next).enumerate() {
+            if !self.draws.contains_key(&key) && seen.insert(key.clone()) {
+                fresh.push(Build {
+                    key,
+                    vs: &plan.shaders[draw.vs],
+                    fs: &plan.shaders[draw.fs],
+                    topology: draw.topology,
+                    ahead: n >= keys.len(),
+                });
+            }
+        }
+        let needed = fresh.iter().filter(|b| !b.ahead).count();
+        if needed > MAX_DRAW_PIPELINES {
             return Err(format!(
-                "a job of {} distinct draw pipelines, past the {MAX_DRAW_PIPELINES} the renderer keeps",
-                fresh.len()
+                "a job of {needed} distinct draw pipelines, past the {MAX_DRAW_PIPELINES} the renderer keeps",
             ));
         }
+        fresh.truncate(MAX_DRAW_PIPELINES);
         if self.draws.len() + fresh.len() > MAX_DRAW_PIPELINES {
             // GR8: drop the cache (GD7); no command is pending, as each job
-            // waits for its fence.
+            // waits for its fence. What this job takes of it is made again.
             for old in std::mem::take(&mut self.draws).into_values() {
                 // SAFETY: handles of this device that no pending command
                 // uses.
                 unsafe { self.destroy_draw(&old) };
             }
+        }
+        let words = |b: &Build| b.fs.spirv.len();
+        if let Some(most) = fresh.iter().map(words).max().filter(|w| *w > LONG_SHADER) {
+            log::info!(
+                "apple/agx: the host builds the pipelines of {} draws: {most} words of the longest fragment shader",
+                fresh.len(),
+            );
+        }
+        // SAFETY: the function's contract.
+        let made = unsafe { self.build_draws(&fresh, formats, zs, samples) };
+        let mut refused = None;
+        for (build, (made, took)) in fresh.into_iter().zip(made) {
+            if took > kernels::SLOW_BUILD {
+                log::info!(
+                    "apple/agx: the host built the pipeline of a draw{} in {} ms: {} words of the fragment shader{}",
+                    if build.key.8 { "'s probe" } else { "" },
+                    took.as_millis(),
+                    build.fs.spirv.len(),
+                    if build.ahead {
+                        ", ahead of the draw"
+                    } else {
+                        ""
+                    },
+                );
+            }
+            match made {
+                Ok(p) => {
+                    self.draws.insert(build.key, p);
+                }
+                // The draw builds it again, and gives the refusal.
+                Err(why) if build.ahead => {
+                    log::debug!("apple/agx: a draw's pipeline is not built ahead: {why}");
+                }
+                Err(why) => refused = refused.or(Some(why)),
+            }
+        }
+        if let Some(why) = refused {
+            return Err(why);
         }
         let mut out = Vec::with_capacity(keys.len());
         for (k, d) in keys.into_iter().zip(&plan.draws) {
@@ -11064,26 +11221,124 @@ impl Gpu {
                 out.push(*p);
                 continue;
             }
-            // SAFETY: the function's contract.
-            let p = unsafe {
-                self.draw_pipeline(
-                    &plan.shaders[d.vs],
-                    &plan.shaders[d.fs],
-                    formats,
-                    zs,
-                    d.topology,
-                    k.5,
-                    k.6,
-                    k.7,
-                    !k.8,
-                    samples,
-                    k.10,
-                )?
+            // The cache was dropped with it above.
+            let build = Build {
+                key: k,
+                vs: &plan.shaders[d.vs],
+                fs: &plan.shaders[d.fs],
+                topology: d.topology,
+                ahead: false,
             };
-            self.draws.insert(k, p);
+            // SAFETY: the function's contract.
+            let p = unsafe { self.build_draw(&build, formats, zs, samples)? };
+            self.draws.insert(build.key, p);
             out.push(p);
         }
         Ok(out)
+    }
+
+    /// The pipeline of `build`.
+    unsafe fn build_draw(
+        &self,
+        build: &Build,
+        formats: &[vk::Format],
+        zs: (vk::Format, vk::Format),
+        samples: u32,
+    ) -> VkResult<DrawPipeline> {
+        let k = &build.key;
+        // SAFETY: the function's contract.
+        unsafe {
+            self.draw_pipeline(
+                build.vs,
+                build.fs,
+                formats,
+                zs,
+                build.topology,
+                k.5,
+                k.6,
+                k.7,
+                !k.8,
+                samples,
+                k.10,
+            )
+        }
+    }
+
+    /// The pipelines of `builds` in their order, each with the time it took: on
+    /// threads of their own when two or more have a long shader
+    /// ([`LONG_SHADER`]), which each take one thread of the host for seconds.
+    unsafe fn build_draws(
+        &self,
+        builds: &[Build],
+        formats: &[vk::Format],
+        zs: (vk::Format, vk::Format),
+        samples: u32,
+    ) -> Vec<(VkResult<DrawPipeline>, std::time::Duration)> {
+        /// The device for the threads of the builds. `draw_pipeline` takes
+        /// from it the device's functions and features alone, and none of its
+        /// cells: a device's pipelines are made on any thread (Vulkan 1.3,
+        /// 3.6, "Threading Behavior").
+        #[derive(Clone, Copy)]
+        struct Builder<'a>(&'a Gpu);
+        // SAFETY: as above, and the threads end before the borrow does.
+        unsafe impl Send for Builder<'_> {}
+        // SAFETY: as above.
+        unsafe impl Sync for Builder<'_> {}
+        impl Builder<'_> {
+            unsafe fn build(
+                &self,
+                build: &Build,
+                formats: &[vk::Format],
+                zs: (vk::Format, vk::Format),
+                samples: u32,
+            ) -> (VkResult<DrawPipeline>, std::time::Duration) {
+                let started = std::time::Instant::now();
+                // SAFETY: the function's contract.
+                let made = unsafe { self.0.build_draw(build, formats, zs, samples) };
+                (made, started.elapsed())
+            }
+        }
+        let builder = Builder(self);
+        // SAFETY: the function's contract.
+        let one = |b: &Build| unsafe { builder.build(b, formats, zs, samples) };
+        let long = |b: &&Build| b.vs.spirv.len().max(b.fs.spirv.len()) >= LONG_SHADER;
+        if builds.iter().filter(long).count() < 2 {
+            return builds.iter().map(one).collect();
+        }
+        let cpus = std::thread::available_parallelism().map_or(1, usize::from);
+        let threads = builds.len().min(kernels::BUILD_THREADS).min(cpus);
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        let work = || {
+            let mut built = Vec::new();
+            loop {
+                let n = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                match builds.get(n) {
+                    Some(b) => built.push((n, one(b))),
+                    None => return built,
+                }
+            }
+        };
+        let mut out: Vec<_> = builds.iter().map(|_| None).collect();
+        let built: Vec<_> = std::thread::scope(|s| {
+            let threads: Vec<_> = (0..threads)
+                .filter_map(|_| {
+                    let named = std::thread::Builder::new().name("agx-build".into());
+                    named
+                        .stack_size(kernels::BUILD_STACK)
+                        .spawn_scoped(s, work)
+                        .ok()
+                })
+                .collect();
+            let ended = threads.into_iter().map(|t| t.join().unwrap_or_default());
+            ended.flatten().collect()
+        });
+        for (n, made) in built {
+            out[n] = Some(made);
+        }
+        // One that no thread took is made here.
+        let out = out.into_iter().zip(builds);
+        out.map(|(made, b)| made.unwrap_or_else(|| one(b)))
+            .collect()
     }
 
     /// A draw pipeline of the vertex shader `vs` and the fragment shader

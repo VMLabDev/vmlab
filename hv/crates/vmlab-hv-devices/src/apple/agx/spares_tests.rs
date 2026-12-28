@@ -13,7 +13,7 @@ use super::render_tests::{
 use super::spares::{MAX_SPARE_BUFFER, Spares, buffer_size};
 use super::target::{Format, Layout, Target};
 use super::uat::{PAGE, UserVm};
-use super::vulkan::{ImportMode, Program, VulkanRenderer};
+use super::vulkan::{ImportMode, Program, Reads, VulkanRenderer};
 use super::write_back_tests::{SLOT, TTBS, VA, guest, phys};
 use crate::GuestMemory;
 
@@ -54,13 +54,13 @@ fn no_job_sees_what_an_earlier_one_left_in_a_buffer() {
     let want = picture(&mut b);
     let (waiting, before) = b.kept.spare_buffers();
     assert!(waiting > 0, "the job left its buffers");
-    for read_back in [false, true] {
+    for reads in [Reads::Device, Reads::Cpu, Reads::Shaders] {
         for size in [16, 5000, 100_000] {
             // Once for a new buffer to be left, and once to take that.
-            b.kept.taken_buffer(size, read_back);
+            b.kept.taken_buffer(size, reads);
             b.kept.fill_spare_buffers(0xa5);
-            let bytes = b.kept.taken_buffer(size, read_back);
-            assert!(bytes.iter().all(|b| *b == 0), "{size} {read_back}");
+            let bytes = b.kept.taken_buffer(size, reads);
+            assert!(bytes.iter().all(|b| *b == 0), "{size} {reads:?}");
         }
     }
     b.kept.fill_spare_buffers(0xa5);

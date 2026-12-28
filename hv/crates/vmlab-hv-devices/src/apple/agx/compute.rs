@@ -1539,6 +1539,8 @@ pub(super) struct CallSearch {
     passes: usize,
     /// The functions that the kernel of the last pass was made with, sorted.
     chosen: Vec<u32>,
+    /// The search is of draws: functions that they do not name now stay.
+    draws: bool,
     /// The next pass runs one thread group alone. A pass over a whole launch
     /// takes long, and the first ones only add a function each. The last pass
     /// always runs the whole launch.
@@ -1548,6 +1550,10 @@ pub(super) struct CallSearch {
 /// The time after which a launch's search for its functions ends: each pass
 /// builds a kernel on the host, and the guest waits for its job.
 const SEARCH_TIME: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// The most functions called through a register that a draw's shader has when
+/// its draws do not name them all.
+const MAX_KEPT_CALLS: usize = 16;
 
 /// Whether a key of a probe's set is a function that a call through a register
 /// named.
@@ -1563,6 +1569,7 @@ impl CallSearch {
             passes: 0,
             first_group: chosen.is_empty(),
             chosen,
+            draws: false,
         }
     }
 
@@ -1571,6 +1578,7 @@ impl CallSearch {
     pub(super) fn of_draws(chosen: Vec<u32>) -> CallSearch {
         CallSearch {
             first_group: false,
+            draws: true,
             ..CallSearch::new(chosen)
         }
     }
@@ -1615,7 +1623,7 @@ impl CallSearch {
         }
         self.passes += 1;
         let over = self.passes > calls::MAX_FUNCTIONS || self.started.elapsed() > SEARCH_TIME;
-        if over && named != self.chosen {
+        if over && self.with(&named) != self.chosen {
             return Err(format!(
                 "{what}: the functions that it calls through a register are not all found after {} passes in {} ms",
                 self.passes,
@@ -1633,9 +1641,26 @@ impl CallSearch {
             self.chosen = named;
             return true;
         }
-        let other = named != self.chosen;
-        self.chosen = named;
+        let next = self.with(&named);
+        let other = next != self.chosen;
+        self.chosen = next;
         other
+    }
+
+    /// The functions to go on with after a pass that named `named`. A shader of
+    /// draws keeps those that it was made with (G1613, card #3598): the host
+    /// takes seconds to build one with a function less, which draws the same.
+    fn with(&self, named: &[u32]) -> Vec<u32> {
+        let mut all = named.to_vec();
+        if self.draws {
+            all.extend(&self.chosen);
+            all.sort_unstable();
+            all.dedup();
+            if all.len() > MAX_KEPT_CALLS {
+                return named.to_vec();
+            }
+        }
+        all
     }
 }
 

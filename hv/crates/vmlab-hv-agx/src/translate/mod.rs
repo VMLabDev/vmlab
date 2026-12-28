@@ -73,6 +73,7 @@ mod residency;
 mod resume;
 mod sample;
 mod shared;
+mod skip;
 mod stack;
 mod subgroup;
 mod texel;
@@ -446,6 +447,20 @@ pub struct Bindings {
     /// conversion where it else has 20 to 50 integer operations, by which a
     /// host's compiler takes seconds for a long program.
     pub native_halves: bool,
+    /// The host has a fused multiply-add of halves (G1613, card #3598:
+    /// `shaderFmaFloat16`), and [`native_halves`](Self::native_halves) is set.
+    /// A half fma is then this one operation, where it else has some 20.
+    pub native_half_fma: bool,
+    /// The module takes the addresses of the functions that the program calls
+    /// through a register from words of the uniform buffer
+    /// ([`Interface::call_words`]), not as constants (G1613, card #3598). They
+    /// are other ones in each process of the guest, and a host's compiler takes
+    /// seconds for such a program: so one module serves them all.
+    pub call_words: bool,
+    /// The host can exchange values between the threads of a quad in a fragment
+    /// shader. A branch that takes a derivative is then jumped over where no
+    /// thread of the quad takes it (G1611, card #3598).
+    pub quads: bool,
     /// G2031 (card #3522): the textures that the state slots of a draw hold,
     /// for a program with a sample whose texture number is in a register
     /// ([`in_register`]). Empty refuses such a sample by name.
@@ -662,6 +677,11 @@ pub struct Interface {
     /// the uniform buffer from `word`, after the uniform registers, which
     /// the renderer fills; the buffer is that much longer.
     pub residency: Vec<ResidencyBlock>,
+    /// The first word of the uniform buffer that holds the address of a
+    /// function called through a register, after the residency blocks, and how
+    /// many there are ([`Bindings::call_words`]): the renderer writes the
+    /// functions that the program was made with, in their order.
+    pub call_words: Option<(u32, u32)>,
     /// The uniform halves that an image load takes as its level (#1890):
     /// Mesa's compiler can put the level 0 of a load of a storage image in
     /// a uniform half that the word list fills and that the program does
@@ -775,31 +795,34 @@ pub fn translate(
     // G2120: a refusal in the form with each function once can come from
     // that form alone, which knows fewer constants.
     let shared = (!shared::copies(&program.main).is_empty())
-        .then(|| translate_as(program, stage, bindings, true).ok());
+        .then(|| translate_as(program, stage, bindings, true, true).ok());
     match shared.flatten() {
         Some(t) => Ok(t),
-        None => translate_as(program, stage, bindings, false),
+        None => translate_as(program, stage, bindings, false, true),
     }
 }
 
-/// [`translate`] with the code of a function at each of its calls, for a test
-/// that compares the two forms.
+/// [`translate`] with the code of a function at each of its calls, and with
+/// every thread going through every branch, for a test that compares the two
+/// forms.
 #[cfg(test)]
 pub(crate) fn translate_every_copy(
     program: &Program,
     stage: Stage,
     bindings: &Bindings,
 ) -> Result<Translation, TranslateError> {
-    translate_as(program, stage, bindings, false)
+    translate_as(program, stage, bindings, false, false)
 }
 
 /// The translation, with each function of much code in the module once
-/// (`share`, [`shared`]) or in the place of each call.
+/// (`share`, [`shared`]) or in the place of each call, and with the branches that
+/// no thread takes jumped over (`skip`, [`skip`]).
 fn translate_as(
     program: &Program,
     stage: Stage,
     bindings: &Bindings,
     share: bool,
+    skip: bool,
 ) -> Result<Translation, TranslateError> {
     let mut uniform_halves = 2;
     for ins in program.preamble.iter().flatten().chain(&program.main) {
@@ -832,10 +855,15 @@ fn translate_as(
     }
     let found = bindless::find(program)?;
     let sparse = residency_slots(program, &found, bindings)?;
-    let mut t = Tx::new(stage, bindings, uniform_halves, &sparse);
+    let called = match bindings.call_words {
+        true => calls::call_words(&program.main),
+        false => 0,
+    };
+    let mut t = Tx::new(stage, bindings, uniform_halves, &sparse, called);
     t.group = subgroup::group(program, stage)?;
     t.stack_words = stack::stack_words(program);
     t.share = share;
+    t.skip = skip && stage == Stage::Fragment;
     t.written_uniforms = program
         .preamble
         .iter()
@@ -1112,6 +1140,8 @@ struct Tx<'a> {
     /// The functions of the main part are in the module once ([`shared`]),
     /// and the bytes from the copy that is translated to each other copy.
     share: bool,
+    /// Branches that no thread takes are jumped over ([`skip`]).
+    skip: bool,
     copies: Vec<usize>,
     /// The offset of a sample of a called function in the first copy of it
     /// ([`shared::first_places`]).
@@ -1234,7 +1264,13 @@ fn format_class(format: u32) -> Class {
 }
 
 impl<'a> Tx<'a> {
-    fn new(stage: Stage, bindings: &'a Bindings, uniform_halves: u32, sparse: &[u32]) -> Tx<'a> {
+    fn new(
+        stage: Stage,
+        bindings: &'a Bindings,
+        uniform_halves: u32,
+        sparse: &[u32],
+        called: u32,
+    ) -> Tx<'a> {
         let mut m = Module::new();
         m.capability(num::CAP_SHADER);
         m.capability(num::CAP_INT16);
@@ -1259,9 +1295,10 @@ impl<'a> Tx<'a> {
                 word: first_block + i as u32 * residency::RESIDENCY_WORDS,
             })
             .collect();
+        let first_call = first_block + sparse.len() as u32 * residency::RESIDENCY_WORDS;
         let words = Type::Block(Box::new(Type::Array(
             Box::new(uvec4),
-            uniform_halves.div_ceil(8) + sparse.len() as u32 * residency::RESIDENCY_WORDS / 4,
+            first_call / 4 + called.div_ceil(4),
         )));
         let ubo = m.variable(num::SC_UNIFORM, &words);
         m.decorate(ubo, num::DEC_DESCRIPTOR_SET, &[descriptor_set(stage)]);
@@ -1300,6 +1337,7 @@ impl<'a> Tx<'a> {
             volatile_loads: false,
             part_end: None,
             share: false,
+            skip: false,
             copies: Vec::new(),
             first_places: HashMap::new(),
             pairs: HashMap::new(),
@@ -1326,6 +1364,7 @@ impl<'a> Tx<'a> {
             iface: Interface {
                 uniform_halves,
                 residency: blocks,
+                call_words: (called != 0).then_some((first_call, called)),
                 ..Interface::default()
             },
         };
@@ -2458,6 +2497,10 @@ impl<'a> Tx<'a> {
             }
             self.m.capability(num::CAP_FLOAT16);
             modes.push(vec![num::MODE_SIGNED_ZERO_INF_NAN_PRESERVE, 16]);
+            if self.bindings.native_half_fma {
+                self.m.capability(num::CAP_FMA_KHR);
+                self.m.extension("SPV_KHR_fma");
+            }
         }
         Translation {
             stage: self.stage,

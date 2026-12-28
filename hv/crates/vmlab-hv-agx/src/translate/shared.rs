@@ -171,10 +171,7 @@ impl Tx<'_> {
     /// save themselves names its loops by their order in the program (#1912),
     /// and a barrier of GD25 comes before one offset.
     pub(super) fn shares(&self, part: &str) -> bool {
-        self.share
-            && part == "main"
-            && self.ks.resume.is_none()
-            && self.order.is_empty()
+        self.share && part == "main" && self.ks.resume.is_none() && self.order.is_empty()
     }
 
     /// The constant that the operand `o` has at the instruction being

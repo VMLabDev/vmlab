@@ -158,12 +158,15 @@ fn bindings(p: &Value) -> Bindings {
         computed: Default::default(),
         table_classes: Vec::new(),
         computed_pbes: Vec::new(),
+        call_words: false,
+        quads: false,
         computed_loads: Vec::new(),
         count_steps: false,
         imageblock: None,
         point_coord: Default::default(),
         null_textures: Vec::new(),
         native_halves: false,
+        native_half_fma: false,
         bound_textures: Vec::new(),
         zs_tests: None,
         mark_writes: false,
@@ -325,6 +328,19 @@ impl Point<'_> {
         [self.x as f32 + 0.5, self.y as f32 + 0.5, 0.375, RHW]
     }
 
+    /// The difference of `f` between the pixel's two of the quad in x, at
+    /// offsets from the pixel.
+    fn across(&self, f: impl Fn(f32, f32) -> f32) -> f32 {
+        let first = -((self.x & 1) as f32);
+        f(first + 1.0, 0.0) - f(first, 0.0)
+    }
+
+    /// The same in y.
+    fn down(&self, f: impl Fn(f32, f32) -> f32) -> f32 {
+        let first = -((self.y & 1) as f32);
+        f(0.0, first + 1.0) - f(0.0, first)
+    }
+
     fn var_at(&self, v: Var, dx: f32, dy: f32) -> f32 {
         let mut fc = self.fc();
         fc[0] += dx;
@@ -478,7 +494,7 @@ fn reference(name: &str, p: &Point) -> Option<Want> {
             }
             w
         }
-        // A derivative is the neighbour's value less the pixel's, as the
+        // A derivative is the difference of the two pixels of the quad, as the
         // executor takes it: computed here in the same order, so exact.
         "dfdx" => {
             let x = |dx, dy| p.var_at(smooth(VAR0, 0), dx, dy);
@@ -487,10 +503,10 @@ fn reference(name: &str, p: &Point) -> Option<Want> {
             let w = |dx, dy| p.var_at(smooth(VAR0, 3), dx, dy);
             Want::colour(
                 [
-                    x(1.0, 0.0) - x(0.0, 0.0),
-                    y(0.0, 1.0) - y(0.0, 0.0),
-                    z(1.0, 0.0) * z(1.0, 0.0) - z(0.0, 0.0) * z(0.0, 0.0),
-                    w(0.0, 1.0) * x(0.0, 1.0) - w(0.0, 0.0) * x(0.0, 0.0),
+                    p.across(x),
+                    p.down(y),
+                    p.across(|a, b| z(a, b) * z(a, b)),
+                    p.down(|a, b| w(a, b) * x(a, b)),
                 ],
                 1e-6,
             )
@@ -499,8 +515,8 @@ fn reference(name: &str, p: &Point) -> Option<Want> {
             let h = |c, dx, dy| f16_round(p.var_at(smooth(VAR0, c), dx, dy));
             Want::colour(
                 [
-                    f16_round(h(0, 1.0, 0.0) - h(0, 0.0, 0.0)),
-                    f16_round(h(1, 0.0, 1.0) - h(1, 0.0, 0.0)),
+                    f16_round(p.across(|a, b| h(0, a, b))),
+                    f16_round(p.down(|a, b| h(1, a, b))),
                     0.0,
                     0.0,
                 ],
@@ -513,7 +529,8 @@ fn reference(name: &str, p: &Point) -> Option<Want> {
             let taken = |dx, dy| y(dx, dy) > p.u.u1;
             // The quad must take the branch together for the derivative
             // to be defined.
-            if taken(0.0, 0.0) != taken(1.0, 0.0) || taken(0.0, 0.0) != taken(0.0, 1.0) {
+            let parts = |dx, dy| f32::from(u8::from(taken(dx, dy)));
+            if p.across(parts) != 0.0 || p.down(parts) != 0.0 {
                 return None;
             }
             let v = v4(&with(At::Center, false));
@@ -522,8 +539,8 @@ fn reference(name: &str, p: &Point) -> Option<Want> {
                 w.killed = Some(false);
                 return Some(w);
             }
-            let a = x(1.0, 0.0) * x(1.0, 0.0) - x(0.0, 0.0) * x(0.0, 0.0);
-            let b = x(0.0, 1.0) * y(0.0, 1.0) - x(0.0, 0.0) * y(0.0, 0.0);
+            let a = p.across(|a, b| x(a, b) * x(a, b));
+            let b = p.down(|a, b| x(a, b) * y(a, b));
             let mut w = Want::colour([a, b, v[2], v[3]], 1e-6);
             w.killed = Some(a < p.u.u0);
             w
@@ -535,9 +552,9 @@ fn reference(name: &str, p: &Point) -> Option<Want> {
             let mut a = 0.0f32;
             for i in 0..(p.u.u2 as i32).max(0) {
                 let k = (i + 1) as f32;
-                a += x(1.0, 0.0) * x(1.0, 0.0) * k - x(0.0, 0.0) * x(0.0, 0.0) * k;
+                a += p.across(|a, b| x(a, b) * x(a, b) * k);
             }
-            Want::colour([a, y(0.0, 1.0) - y(0.0, 0.0), 0.0, 0.0], 1e-6)
+            Want::colour([a, p.down(y), 0.0, 0.0], 1e-6)
         }
         other => panic!("no reference for {other}"),
     })
