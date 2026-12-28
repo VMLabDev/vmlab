@@ -6,7 +6,13 @@
 //! `A x + B y + C`, `x` and `y` the pixel's centre in its tile of 32 by 32:
 //!
 //! - `A` and `B` are the slopes over the triangle, whose corners are at
-//!   whole 1/256 pixels (the nearest, a half up), as the nearest floats.
+//!   whole 1/256 pixels (the nearest, a half up). G2564 (card #3640): the
+//!   M1 rounds the reciprocal of the area to 25 bits, and the slope is the
+//!   nearest float of its product with the exact numerator. Of 6144 slopes of
+//!   quads of 2 to 2001 pixels, measured on a real M1, 90 % are that float
+//!   and the others are the next one. The slope divided exactly is right in
+//!   86 %, and wrong for a quad of 250 by 175, where it put a sample on the
+//!   border of two texels into the wrong one at three pixels of four.
 //! - `C` is the value at the tile's origin, `v + A (X - vx) + B (Y - vy)` as
 //!   the nearest float, `v` the value at the corner `(vx, vy)` that is the
 //!   topmost, and of those the leftmost.
@@ -296,6 +302,16 @@ fn planes(m: &mut Module, clip: [Id; 3], varyings: &[Option<[Id; 3]>]) -> Vec<Id
     let area = cross(m, x1, y2, x2, y1);
     let nothing = m.constant_f64(0.0);
     let some = m.emit(op::F_ORD_NOT_EQUAL, &bool_t, &[area, nothing]);
+    // G2564: the reciprocal in 25 of the 53 bits, by Dekker's splitting.
+    let one = m.constant_f64(1.0);
+    let whole = m.emit(op::F_DIV, &double, &[one, area]);
+    let split = m.constant_f64(f64::from((1u32 << 28) + 1));
+    let wide = m.emit(op::F_MUL, &double, &[whole, split]);
+    let low = m.emit(op::F_SUB, &double, &[wide, whole]);
+    let reciprocal = m.emit(op::F_SUB, &double, &[wide, low]);
+    for id in [wide, low, reciprocal] {
+        m.decorate(id, num::DEC_NO_CONTRACTION, &[]);
+    }
     holds = m.emit(op::LOGICAL_AND, &bool_t, &[holds, some]);
 
     // The reference corner: the topmost, and of those the leftmost.
@@ -333,7 +349,7 @@ fn planes(m: &mut Module, clip: [Id; 3], varyings: &[Option<[Id; 3]>]) -> Vec<Id
         let a = cross(m, d1, y2, d2, y1);
         let b = cross(m, d2, x1, d1, x2);
         let [a, b] = [a, b].map(|s| {
-            let s = m.emit(op::F_DIV, &double, &[s, area]);
+            let s = m.emit(op::F_MUL, &double, &[s, reciprocal]);
             m.emit(OP_F_CONVERT, &float, &[s])
         });
         let mut v = values[0];

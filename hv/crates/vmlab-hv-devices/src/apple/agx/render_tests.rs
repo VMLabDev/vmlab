@@ -3895,15 +3895,21 @@ fn the_varyings_of_a_rectangle_are_linear_to_its_fourth_corner() {
 
 /// The value at pixel (`x`, `y`) of a varying that is `values` at `corners`
 /// (in pixels), as the M1 finds it (card #3183): a plane from the corner
-/// that is the topmost and then the leftmost, its slopes and its value at
+/// that is the topmost and then the leftmost, its slopes (by the reciprocal
+/// of the area in 25 bits, G2564) and its value at
 /// the origin of the pixel's tile of 32 by 32 the nearest floats, summed
 /// once and rounded toward zero. The sum of these three fits a double.
 fn m1_plane(corners: [[f64; 2]; 3], values: [f32; 3], x: u32, y: u32) -> f32 {
     let v = values.map(f64::from);
     let side = |n: usize, axis: usize| corners[n][axis] - corners[0][axis];
     let area = side(1, 0) * side(2, 1) - side(2, 0) * side(1, 1);
-    let a = ((v[1] - v[0]) * side(2, 1) - (v[2] - v[0]) * side(1, 1)) / area;
-    let b = ((v[2] - v[0]) * side(1, 0) - (v[1] - v[0]) * side(2, 0)) / area;
+    let reciprocal = {
+        let (whole, split) = (area.recip(), f64::from((1 << 28) + 1));
+        let wide = whole * split;
+        wide - (wide - whole)
+    };
+    let a = ((v[1] - v[0]) * side(2, 1) - (v[2] - v[0]) * side(1, 1)) * reciprocal;
+    let b = ((v[2] - v[0]) * side(1, 0) - (v[1] - v[0]) * side(2, 0)) * reciprocal;
     let [a, b] = [a, b].map(|slope| f64::from(slope as f32));
     let from = (0..3)
         .min_by(|p, q| {
@@ -3932,13 +3938,26 @@ fn m1_plane(corners: [[f64; 2]; 3], values: [f32; 3], x: u32, y: u32) -> f32 {
 /// another one in each row.
 #[test]
 fn the_varyings_of_two_triangles_are_the_planes_of_the_m1() {
+    the_varyings_are_planes([7, 5, 90, 64], 1.0);
+}
+
+/// G2564 (card #3640), the scene `between_1000` of #3630 in small: the same of
+/// a quad whose slopes are the next float of the exact ones, because the M1
+/// rounds the reciprocal of the area.
+#[test]
+fn the_slopes_of_two_triangles_have_the_rounding_of_the_m1() {
+    the_varyings_are_planes([7, 5, 74, 61], 3.0);
+}
+
+/// The colours of the quad `[x0, y0, x1, y1]`, whose slopes are the `part`th
+/// part of those of the first test, are those of [`m1_plane`].
+fn the_varyings_are_planes([x0, y0, x1, y1]: [u32; 4], part: f64) {
     use super::vdm_tests::Stream;
     let scene = blend_scene(false);
-    let [x0, y0, x1, y1] = [7u32, 5, 90, 64];
     let colour = |x: u32, y: u32| {
-        let r = (f64::from(x) - 41.5) * 25_000.0 + 0.5;
-        let g = (f64::from(y) - 37.5) * 35_000.0 + 0.5;
-        let b = (f64::from(x) - f64::from(y) - 4.0) * 21_000.0 + 0.5;
+        let r = (f64::from(x) - 41.5) * (25_000.0 / part) + 0.5;
+        let g = (f64::from(y) - 37.5) * (35_000.0 / part) + 0.5;
+        let b = (f64::from(x) - f64::from(y) - 4.0) * (21_000.0 / part) + 0.5;
         [r as f32, g as f32, b as f32, 1.0]
     };
     let quad = [
