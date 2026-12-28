@@ -8,7 +8,7 @@ connection of [DESIGN.md](DESIGN.md) section 2 costs with it. The code is `src/l
 - **One stream fills 1 Gbit/s**, with and without TLS.
 - **Without a limit, one stream with TLS reaches about 3 GB/s**, 2.5 to 4.2 GB/s in three
   rounds. That is above 10 Gbit/s.
-- **TLS costs 0.05 to 0.17 s of processor time for each GB on each side.** At 1 Gbit/s a
+- **TLS costs 0.03 to 0.17 s of processor time for each GB on each side.** At 1 Gbit/s a
   side uses about 6 % of one thread or less for the whole connection.
 - **A small message beside a full transfer takes 2.1 to 2.8 ms at 1 Gbit/s**, and 0.6 ms
   when the connection is idle. TLS changes neither. The rest is data that the socket has
