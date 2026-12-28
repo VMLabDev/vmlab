@@ -318,3 +318,10 @@ path = "fuzz_targets/apple_wkdm.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "link"
+path = "fuzz_targets/link.rs"
+test = false
+doc = false
+bench = false
