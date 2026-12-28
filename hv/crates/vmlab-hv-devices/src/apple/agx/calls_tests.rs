@@ -199,6 +199,25 @@ fn a_kernel_calls_the_functions_of_its_list_as_it_is_at_the_launch() {
     assert_eq!(got[15], 18);
 }
 
+/// G2673 (card #3645): the same kernel with the same functions at other
+/// addresses has the same pipelines: the addresses are in its uniform buffer.
+#[test]
+fn a_kernel_whose_functions_move_has_the_same_pipelines() {
+    let scene = Scene::with_memory(memfd_memory());
+    let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+    if open(&mut renderer).is_none() {
+        return;
+    }
+    let size = plus(0).len() as u32;
+    let [f, g, h] = [0, size, 2 * size];
+    let first = steps(&scene, &mut renderer, &[1, 20, 7], [f, g, f]).unwrap();
+    assert_eq!(first[0], 22);
+    let pipelines = renderer.cached_kernels().unwrap();
+    let moved = steps(&scene, &mut renderer, &[7, 1, 20], [g, h, g]).unwrap();
+    assert_eq!(moved, first);
+    assert_eq!(renderer.cached_kernels(), Some(pipelines));
+}
+
 /// The first passes of the search run one thread group. A function that only
 /// a thread of the second group calls is found by the pass over the whole
 /// launch.

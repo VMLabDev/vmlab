@@ -707,6 +707,9 @@ fn translate_kernel(
         nearest: draw::nearest(&samplers, &slots, &kernel.program),
         cubic: draw::cubic(&samplers, &bound, &slots),
         mark_writes: true,
+        // G2673 (card #3645): one pipeline serves the functions at every
+        // address, as for a draw.
+        call_words: calls::by_register(&kernel.program.main),
         ..Bindings::default()
     };
     // GZ28v: the probe form until the launch's probe has run, then the
@@ -1005,6 +1008,9 @@ fn translate_kernel(
         &sampled.textures,
     )
     .map_err(|e| format!("{what}: {e}"))?;
+    if let Some((first, count)) = i.call_words {
+        draw::append_calls(&mut uniforms, &kernel.program.main, first, count);
+    }
     // The probe leaves out every store, atomic and image write.
     let stores =
         !probe && (writes_by_address || all().any(|ins| matches!(ins.op, Op::Store | Op::Atomic)));

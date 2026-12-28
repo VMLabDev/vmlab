@@ -3574,10 +3574,7 @@ fn build(
     append_residency(users, slot, &mut uniforms, &i.residency, &textures)
         .map_err(|e| format!("{what} at {va:#x}: {e}"))?;
     if let Some((first, count)) = i.call_words {
-        uniforms.resize(first as usize * 4, 0);
-        let called = calls.iter().flatten().take(count as usize);
-        uniforms.extend(called.flat_map(|to| to.to_le_bytes()));
-        uniforms.resize((first + count).next_multiple_of(4) as usize * 4, 0);
+        append_calls(&mut uniforms, &program.main, first, count);
     }
     let varyings = match stage {
         Stage::Vertex => i
@@ -4898,6 +4895,21 @@ pub fn append_residency(
         uniforms.extend(words.iter().flat_map(|w| w.to_le_bytes()));
     }
     Ok(())
+}
+
+/// G1613, G2673: the addresses of the functions that the program `main` calls
+/// through a register, `count` words of the uniform buffer from the word `first` on
+/// (`translate::Interface::call_words`).
+pub fn append_calls(
+    uniforms: &mut Vec<u8>,
+    main: &[vmlab_hv_agx::isa::Instr],
+    first: u32,
+    count: u32,
+) {
+    uniforms.resize(first as usize * 4, 0);
+    let called = calls::call_addresses(main);
+    uniforms.extend(called.iter().flat_map(|to| to.to_le_bytes()));
+    uniforms.resize((first + count).next_multiple_of(4) as usize * 4, 0);
 }
 
 /// The binding of the texture of slot `ts`, as the translation declares
