@@ -14041,10 +14041,12 @@ fn a_launch_that_resumes_past_its_deadline_stops_after_its_first_submission() {
     }
 }
 
+type Lose = fn(&mut VulkanRenderer);
+
 /// The two ways in which the host ends no submission of a job (G2511): its
 /// driver stops the work and signals the fence all the same, or nothing comes
 /// back in the time that a submission has.
-const LOSSES: [(&str, fn(&mut VulkanRenderer)); 2] = [
+const LOSSES: [(&str, Lose); 2] = [
     ("without its results", VulkanRenderer::end_without_results),
     ("did not end", |renderer| renderer.set_wait(0)),
 ];
