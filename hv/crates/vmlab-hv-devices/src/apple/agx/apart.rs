@@ -119,8 +119,7 @@ pub(super) fn box_of(
         for (axis, (start, size)) in axes.into_iter().enumerate() {
             let half = f64::from(size) / 2.0;
             let at = f64::from(start) + half + corner[axis] / corner[2] * half;
-            // Also false for a NaN.
-            if !(at.abs() <= FARTHEST) {
+            if at.is_nan() || at.abs() > FARTHEST {
                 return PixelBox::ALL;
             }
             low[axis] = low[axis].min(at);

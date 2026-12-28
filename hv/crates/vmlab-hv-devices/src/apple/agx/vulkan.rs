@@ -3234,6 +3234,10 @@ unsafe fn set_parts_status(status: *mut u8) {
     }
 }
 
+/// Draws the triangles of a draw in their groups (G2654) with the function it
+/// is given, which draws the one of a number.
+type InGroups<'a> = dyn FnMut(&dyn Fn(u32)) + 'a;
+
 /// What the host writes for [`Gpu::places`] (G2654): the positions of the
 /// vertices, and the status of the shaders that count their steps.
 #[derive(Clone, Copy)]
@@ -10307,11 +10311,10 @@ impl Gpu {
                                     group.iter().for_each(|(n, _)| issue(*n));
                                 }
                             };
-                            let groups: Option<&mut dyn FnMut(&dyn Fn(u32))> =
-                                match reads && boxes.is_some() {
-                                    true => Some(&mut in_groups),
-                                    false => None,
-                                };
+                            let groups: Option<&mut InGroups<'_>> = match reads && boxes.is_some() {
+                                true => Some(&mut in_groups),
+                                false => None,
+                            };
                             let known = groups.is_some();
                             self.record_draw(
                                 cb, draw, &views, p, sets, buffers, n, push, split, groups, clip,
@@ -12503,7 +12506,7 @@ impl Gpu {
         n: usize,
         push: u32,
         split: Option<&dyn Fn()>,
-        apart: Option<&mut dyn FnMut(&dyn Fn(u32))>,
+        apart: Option<&mut InGroups<'_>>,
         clip: Option<super::cdm::Region>,
     ) {
         let d = &self.device;

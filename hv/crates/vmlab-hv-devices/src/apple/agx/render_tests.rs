@@ -6442,7 +6442,8 @@ fn triangles_without_a_barrier_between_them_give_the_same_picture() {
         .collect();
     // The vertices of draw A, its primitive, its instances, and its groups
     // where the scene fixes them.
-    let scenes: [(&str, Vec<Vertex>, u64, u64, Option<usize>); 8] = [
+    type Scene = (&'static str, Vec<Vertex>, u64, u64, Option<usize>);
+    let scenes: [Scene; 8] = [
         ("apart", apart.clone(), 6, 1, Some(2)),
         ("three instances", apart, 6, 3, Some(6)),
         ("a shared edge", grid(0.4, 0.4), 6, 1, None),
