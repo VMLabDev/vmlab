@@ -71,8 +71,9 @@ daemons together.
 | Client program | the first command that needs a server | 60 s after nothing needs it |
 
 The client program is needed while a command runs, and while a lab on a server uses
-folders or ports of this client. The short test T3 of the plan decides how it stays
-alive in WSL.
+folders or ports of this client. On normal Linux it starts in a scope of its own, as the
+supervisor does. In WSL it starts through `wslg.exe`, so that WSL does not stop while it
+runs. The rules WS1 to WS7 of [t3-wsl.md](t3-wsl.md) hold for it.
 
 ## 2. The connection
 
@@ -815,7 +816,7 @@ have added files, ports, console, clipboard and microphone.
 
 | | Point | Decided by |
 |---|---|---|
-| O1 | How the client program stays alive in WSL, and if normal Linux gets a user unit. Without one it comes back after a restart of the client with the first vmlab command | T3, then S1 |
+| O1 | Decided: no user unit, on WSL and on normal Linux. The first vmlab command starts the client program, also after a restart of the client ([t3-wsl.md](t3-wsl.md)) | T3 |
 | O2 | The speed of TLS and of the way through the port service. The FUSE test had no encryption | S0, part 2 and 3 |
 | O3 | The form of the requests in `files`, and if small files come with the list of a folder | S1 |
 | O4 | Where results go that vmlab puts below `.vmlab` today, such as pictures without a given path. They must land on the client, and F8 hides its `.vmlab` | S3 |
