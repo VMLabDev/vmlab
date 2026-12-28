@@ -3308,11 +3308,14 @@ fn build(
         _ => (Vec::new(), false),
     };
     // G460: a target that the background program did not show as sRGB would
-    // hold the linear colour.
-    if let (Link::Fragment { .. }, Some(rt)) = (
-        &link,
-        background::srgb_in_tile(&program, targets, tile).first(),
-    ) {
+    // hold the linear colour. G2551 (card #3640): the renderer plans the draws
+    // again with it as sRGB, when the pass starts it with nothing.
+    let encoded = match link {
+        Link::Fragment { .. } => background::srgb_in_tile(&program, targets, tile),
+        Link::Vertex { .. } => Vec::new(),
+    };
+    if let Some(rt) = encoded.first().copied() {
+        cache.srgb = encoded;
         return Err(format!(
             "{what} at {va:#x}: render target {rt} is srgba8 in the tile, which neither the background program nor the end-of-tile program of the pass says"
         ));

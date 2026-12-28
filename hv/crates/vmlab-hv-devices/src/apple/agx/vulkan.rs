@@ -1332,19 +1332,8 @@ impl VulkanRenderer {
                     )?)
                 };
                 // G460: the tile of these holds the encoded colour.
-                let srgb = bg.as_ref().map_or(&[][..], |bg| &bg.srgb);
-                for t in targets.iter_mut().filter(|t| srgb.contains(&t.index)) {
-                    t.format = t
-                        .format
-                        .with_srgb()
-                        .ok()
-                        .filter(|f| host_format(*f).is_some())
-                        .ok_or_else(|| {
-                            format!(
-                                "render target {}: in the tile as srgba8, but {:?} has no sRGB form",
-                                t.index, t.format
-                            )
-                        })?;
+                if let Some(bg) = &bg {
+                    srgb_targets(&mut targets, &bg.srgb)?;
                 }
                 bg
             }
@@ -1352,17 +1341,37 @@ impl VulkanRenderer {
         };
         // GZ7c: the draws of the vertex job's stream, as values (GD3).
         let plan = match (program, stream) {
-            (Program::Guest, Some(stream)) => Some(draw::plan(
-                users,
-                job.vm_slot,
-                &fragment,
-                &targets,
-                &tile,
-                bg.as_ref(),
-                extent,
-                stream,
-                &mut self.shaders,
-            )?),
+            (Program::Guest, Some(stream)) => {
+                self.shaders.srgb.clear();
+                let mut plan = |targets: &[Target], shaders: &mut _| {
+                    draw::plan(
+                        users,
+                        job.vm_slot,
+                        &fragment,
+                        targets,
+                        &tile,
+                        bg.as_ref(),
+                        extent,
+                        stream,
+                        shaders,
+                    )
+                };
+                let mut planned = plan(&targets, &mut self.shaders);
+                // G2551 (card #3640): a pass whose target starts with nothing
+                // has no background program that names the target's place in
+                // the tile, so the first draw that does says that it is sRGB.
+                // Each turn takes one more target.
+                while planned.is_err() {
+                    let srgb = std::mem::take(&mut self.shaders.srgb);
+                    let started = bg.as_ref().map_or(&[][..], |bg| &bg.outputs);
+                    if srgb.is_empty() || srgb.iter().any(|rt| started.contains(rt)) {
+                        break;
+                    }
+                    srgb_targets(&mut targets, &srgb)?;
+                    planned = plan(&targets, &mut self.shaders);
+                }
+                Some(planned?)
+            }
             _ => None,
         };
         // GZ26b2b: the layers the render pass draws; GZ32q: its depth and
@@ -4486,6 +4495,25 @@ pub fn host_format(format: Format) -> Option<vk::Format> {
         (PLANES_XR10A8, false, true) if format.kind == XR => Some(F::R16G16B16A16_SFLOAT),
         _ => None,
     }
+}
+
+/// Make those of `targets` whose index is in `srgb` sRGB: the tile holds their
+/// encoded colour (G460).
+fn srgb_targets(targets: &mut [Target], srgb: &[u32]) -> Result<(), String> {
+    for t in targets.iter_mut().filter(|t| srgb.contains(&t.index)) {
+        t.format = t
+            .format
+            .with_srgb()
+            .ok()
+            .filter(|f| host_format(*f).is_some())
+            .ok_or_else(|| {
+                format!(
+                    "render target {}: in the tile as srgba8, but {:?} has no sRGB form",
+                    t.index, t.format
+                )
+            })?;
+    }
+    Ok(())
 }
 
 /// The Vulkan sample count of `samples`, 1, 2 or 4 (`View::samples`).

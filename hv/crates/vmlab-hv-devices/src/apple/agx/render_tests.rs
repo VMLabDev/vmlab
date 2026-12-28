@@ -1338,6 +1338,36 @@ fn a_job_with_no_background_program_starts_from_guest_memory() {
     check_targets_of(&scene, &[0], |_, _, _| [0xee; 4]);
 }
 
+/// G2551 (card #3640): a job with no background program, whose draw stores its
+/// colour as `srgba8` (the scene `srgb_dontcare` of #3630 in small). The tile
+/// holds the encoded colour: the linear half arrives as 188, alpha as it is.
+#[test]
+fn a_draw_in_srgba8_over_a_target_that_starts_with_nothing_is_encoded() {
+    let whole = [[-1.0, -1.0], [3.0, -1.0], [-1.0, 3.0]];
+    let scene = triangle_scene(&whole, false, [0, 0, WIDTH.into(), HEIGHT.into()]);
+    let params = fuzzing::RUN_FRAGMENT + layout::fragment::JOB_PARAMS1;
+    scene.kwrite32(params + layout::fragment::BG_USC, 0);
+    let mut code = tri_program("uniform").0;
+    let at = (0..code.len() - 7)
+        .step_by(2)
+        .find(|i| code[*i] == 0x09 && code[i + 3] == 0x04 && code[i + 5..i + 7] == [0xfc, 0]);
+    // The format is in the low four bits of the byte: 10 is `srgba8`.
+    code[at.unwrap() + 3] = 0x0a;
+    write(&scene, FS_CODE, &code);
+    let colour = [0.5f32, 0.0, 1.0, 0.5].map(f32::to_le_bytes).concat();
+    write(&scene, FS_UNIFORMS, &colour);
+    let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+    if open(&mut renderer).is_none() {
+        return;
+    }
+    let notes = run_job(&scene, &mut renderer);
+    assert!(notes.is_empty(), "{notes:?}");
+    for (x, y) in [(0, 0), (WIDTH / 2, HEIGHT / 2), (WIDTH - 1, HEIGHT - 1)] {
+        let got = pixel_at(&scene, x, y);
+        assert!(near(got, [188.0 / 255.0, 0.0, 1.0, 0.5]), "{got:?}");
+    }
+}
+
 /// The halves that the raw clear of [`half_float_target`] writes.
 const HALVES: [u16; 4] = [0x3c00, 0xc000, 0x3555, 0x7bff];
 
