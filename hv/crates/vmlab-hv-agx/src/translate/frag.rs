@@ -513,6 +513,11 @@ impl Tx<'_> {
                 *v = self.m.emit(op::F_DIV, &Type::Float, &[*v, q]);
             }
         }
+        // G2758 (card #3656): the bound of a gradient's table, which a
+        // program of 27.3.1 reads at the position it iterates.
+        if ins.modifier("sat") == Some(1) {
+            values = values.into_iter().map(|v| self.clamped(v)).collect();
+        }
         self.write_floats(&d, &values)
     }
 

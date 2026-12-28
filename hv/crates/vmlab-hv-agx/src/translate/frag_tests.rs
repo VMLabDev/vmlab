@@ -283,6 +283,37 @@ fn an_iterator_projects_by_a_varying_of_the_program() {
     assert!(e.why.contains("neither 1/w nor a smooth varying"), "{e}");
 }
 
+/// G2758 (card #3656): an iterator with its clamp gives 1 for a value above 1,
+/// 0 for one below 0, and any other as it is. The words are those of the test
+/// above, and an `iter` of cf0, with the bit of the clamp.
+#[test]
+fn an_iterator_with_a_clamp_gives_0_to_1() {
+    const PLAIN: &str = "2181000000000000";
+    let clamp = |word: &str| format!("{}0400", &word[..12]);
+    let perspective = |cf_base, slot, count| CfBinding {
+        perspective: true,
+        ..linear(cf_base, slot, count)
+    };
+    let mut b = bindings(vec![
+        perspective(0, VAR0, 4),
+        perspective(4, VAR0 + 1, 1),
+        CfBinding {
+            offset: 3,
+            ..linear(5, SLOT_POS, 1)
+        },
+    ]);
+    for (word, projected) in [(PLAIN, false), ("6181000500000000", true)] {
+        b.varyings[0].perspective = projected;
+        assert!(run(&b, &[word, STORE], 0, 9, 4).iter().all(|v| *v > 1.0));
+        assert_eq!(run(&b, &[&clamp(word), STORE], 0, 9, 4), [1.0; 4]);
+    }
+    // Quotients under 1.
+    let by_cf4 = "6181000400000000";
+    let plain = run(&b, &[by_cf4, STORE], 0, 9, 4);
+    assert!(plain.iter().all(|v| (0.0..1.0).contains(v)), "{plain:?}");
+    assert_eq!(run(&b, &[&clamp(by_cf4), STORE], 0, 9, 4), plain);
+}
+
 /// G464 (card #3027): 16-bit varyings are inputs after the words of the UVS,
 /// and not past it, where a register reads 0.
 #[test]
