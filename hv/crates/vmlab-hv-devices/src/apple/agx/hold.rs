@@ -77,8 +77,9 @@ impl Held {
     }
 }
 
-impl Renderer for Held {
-    fn run(&mut self, job: &Job, users: &mut UserVm) -> Result<(), RenderError> {
+impl Held {
+    /// Hold `job` back when the file says so.
+    fn holds(&mut self, job: &Job) -> Result<(), RenderError> {
         if let Some(time) = self.take(job.pipe) {
             log::warn!(
                 "apple/agx: {HOLD_ENV} holds a job of pipe {} for {} ms",
@@ -87,7 +88,19 @@ impl Renderer for Held {
             );
             self.wait(time)?;
         }
+        Ok(())
+    }
+}
+
+impl Renderer for Held {
+    fn run(&mut self, job: &Job, users: &mut UserVm) -> Result<(), RenderError> {
+        self.holds(job)?;
         self.inner.run(job, users)
+    }
+
+    fn run_beside(&mut self, job: &Job, users: &mut UserVm) -> Result<(), RenderError> {
+        self.holds(job)?;
+        self.inner.run_beside(job, users)
     }
 
     fn stop_by(&mut self, stop: Stop) {

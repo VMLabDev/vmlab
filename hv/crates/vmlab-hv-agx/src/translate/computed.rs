@@ -15,7 +15,8 @@
 //!   whose device address is the push word [`PUSH_PROBE`], open addressed
 //!   with [`PROBE_TRIES`] tries and a 64-bit compare and exchange from an
 //!   empty slot (0), so each key is in it once however many threads reach
-//!   it. A key that finds no slot adds one to the word at [`PROBE_LOST`].
+//!   it. A thread reads a slot before that, and one that finds its key there
+//!   writes nothing. A key that finds no slot adds one to the word at [`PROBE_LOST`].
 //! - **The table** ([`Computed::Table`]): the renderer reads the set,
 //!   reads each descriptor, makes or finds its host copy (GD4), and gives
 //!   the real draw an array of those images at [`TABLE_BINDING`] and a
@@ -495,12 +496,6 @@ impl Tx<'_> {
         self.m.emit(op::I_ADD, &u64_type(), &[probe, k])
     }
 
-    /// Add one to the 32-bit count at byte `at` of the probe's buffer
-    /// where `cond` holds.
-    fn count_if(&mut self, cond: Id, at: u64) {
-        self.where_true(cond, |tx| tx.count(at));
-    }
-
     /// What `then` emits, in a block that runs where `cond` holds.
     fn where_true(&mut self, cond: Id, then: impl FnOnce(&mut Self)) {
         let yes = self.m.id();
@@ -530,6 +525,12 @@ impl Tx<'_> {
     /// The probe: put `key` into the set of the probe's buffer. An invocation
     /// past the global size puts none: its registers are no thread's (O5 of
     /// card #3483).
+    ///
+    /// The threads of a draw have few keys between them, so nearly every thread
+    /// finds its own in the set, and a read tells it. Each compare and exchange
+    /// takes its slot from all other threads of the device: with one for every
+    /// try of every thread, the probe of one draw over 424 by 424 pixels took up to
+    /// 1560 ms for a draw of 0.7 ms (G2511).
     pub(super) fn probe_key(&mut self, key: Id) {
         self.in_grid(|tx| tx.put_key(key));
     }
@@ -556,12 +557,11 @@ impl Tx<'_> {
         let eight = self.m.constant_u64(8);
         let slots = self.m.constant_u64(PROBE_SLOTS_AT);
         let empty = self.m.constant_u64(0);
-        // A done thread compares with a key no slot holds, so it writes
-        // nothing more.
-        let never = self.m.constant_u64(EMPTY_KEY);
         let scope = self.m.constant_u32(SCOPE_DEVICE);
         let relaxed = self.m.constant_u32(0);
-        let mut done = self.m.constant_bool(false);
+        // Each try is in the selection of the one before it that found no place,
+        // so a thread whose key is there leaves after the read.
+        let mut open = Vec::new();
         for t in 0..PROBE_TRIES {
             let kt = self.m.constant_u64(t);
             let slot = self.m.emit(op::I_ADD, &w, &[h, kt]);
@@ -570,19 +570,27 @@ impl Tx<'_> {
             let at = self.m.emit(op::I_ADD, &w, &[at, slots]);
             let address = self.probe_at(at);
             let ptr = self.host_ptr(address, &w);
-            let cmp = self.m.emit(op::SELECT, &w, &[done, never, empty]);
+            let seen = self.m.emit(
+                op::LOAD,
+                &w,
+                &[ptr, super::kernel::MEMORY_ACCESS_VOLATILE_ALIGNED, 8],
+            );
+            let other = self.m.emit(op::I_NOT_EQUAL, &b, &[seen, key]);
+            open.push(self.when(other));
             let old = self.m.emit(
                 OP_ATOMIC_COMPARE_EXCHANGE,
                 &w,
-                &[ptr, scope, relaxed, relaxed, key, cmp],
+                &[ptr, scope, relaxed, relaxed, key, empty],
             );
-            let was_empty = self.m.emit(op::I_EQUAL, &b, &[old, empty]);
-            let was_key = self.m.emit(op::I_EQUAL, &b, &[old, key]);
-            let here = self.m.emit(op::LOGICAL_OR, &b, &[was_empty, was_key]);
-            done = self.m.emit(op::LOGICAL_OR, &b, &[done, here]);
+            let full = self.m.emit(op::I_NOT_EQUAL, &b, &[old, empty]);
+            let other = self.m.emit(op::I_NOT_EQUAL, &b, &[old, key]);
+            let next = self.m.emit(op::LOGICAL_AND, &b, &[full, other]);
+            open.push(self.when(next));
         }
-        let lost = self.m.emit(op::LOGICAL_NOT, &b, &[done]);
-        self.count_if(lost, PROBE_LOST);
+        self.count(PROBE_LOST);
+        while let Some(end) = open.pop() {
+            self.close(end);
+        }
     }
 
     /// Card #3483: a mark of a call through a register ([`crate::calls`]).

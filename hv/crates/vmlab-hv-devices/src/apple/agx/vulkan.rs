@@ -77,10 +77,11 @@ use vmlab_hv_proto::host::GpuRamFacts;
 use vmlab_hv_proto::udmabuf::{self, Udmabuf};
 
 use super::background::{self, Background};
+use super::builds::Builds;
 use super::compute;
 use super::draw::{self, Plan, Shader, Topology, ZsPlan};
 use super::kept::{self, Kept, KeptTargets, PageLog, Reader};
-use super::queue::{JOB_DEADLINE_NS, Job, RenderError, Renderer, Stop, pipe};
+use super::queue::{Built, JOB_DEADLINE_NS, Job, RenderError, Renderer, Stop, pipe};
 use super::sampling::{self, HostBorder, HostImage};
 use super::shader_cache::{self, ShaderCache};
 use super::spares::{self, Spares};
@@ -460,6 +461,12 @@ pub struct VulkanRenderer {
     job_started: std::time::Instant,
     /// The firmware's word that the job is to end (card #3220).
     stop: Stop,
+    /// From how many words of a shader on its pipeline is built beside the jobs
+    /// ([`BESIDE_SHADER`]).
+    beside: usize,
+    /// How often a job ended because it waits for a pipeline.
+    #[cfg(test)]
+    pub(super) waited: u32,
 }
 
 /// A watch that arms nothing: the cache keeps no image.
@@ -559,7 +566,18 @@ impl VulkanRenderer {
             log: None,
             job_started: std::time::Instant::now(),
             stop: Stop::default(),
+            beside: BESIDE_SHADER,
+            #[cfg(test)]
+            waited: 0,
         }
+    }
+
+    /// Build the pipeline of each shader of `words` or more beside the jobs
+    /// ([`BESIDE_SHADER`]), for a test.
+    #[cfg(test)]
+    pub(super) fn builds_beside_from(mut self, words: usize) -> Self {
+        self.beside = words;
+        self
     }
 
     /// The slot the machine puts its page watch in once its bus exists
@@ -908,6 +926,25 @@ impl VulkanRenderer {
         }
     }
 
+    /// Wait no longer than `ns` for a submission of the open device: for a test
+    /// of a device that does not answer (G2511).
+    #[cfg(test)]
+    pub fn set_wait(&mut self, ns: u64) {
+        if let Some(gpu) = self.gpu.as_mut() {
+            gpu.wait_ns = ns;
+        }
+    }
+
+    /// The submissions of the open device end as those that a host's driver
+    /// stopped: their fence is signalled, and their last timestamp is missing
+    /// (G2511).
+    #[cfg(test)]
+    pub fn end_without_results(&mut self) {
+        if let Some(gpu) = self.gpu.as_mut() {
+            gpu.without_results = true;
+        }
+    }
+
     /// GZ31o: give every launch a save area (#1912), once the device is
     /// open, so that each is submitted as it is recorded, as a launch whose
     /// threads save themselves is.
@@ -1087,6 +1124,19 @@ impl VulkanRenderer {
         ))
     }
 
+    /// Take the open device as a card with a memory of its own, or as one
+    /// without, for a test of G2676.
+    #[cfg(test)]
+    pub(super) fn own_memory(&mut self, own: bool) {
+        self.gpu.as_mut().unwrap().features.own_memory = own;
+    }
+
+    /// The sets of probes that the device copied for the CPU so far.
+    #[cfg(test)]
+    pub(super) fn copied_sets(&self) -> usize {
+        self.gpu.as_ref().unwrap().copied_sets
+    }
+
     /// GZ34a: the open device's widest line as `most`, as a host whose
     /// `lineWidthRange` ends there, for a test that draws a line wider
     /// than that in parts on a host that draws it whole: the device's own
@@ -1114,8 +1164,23 @@ impl Renderer for VulkanRenderer {
         // What the renderer does not take is refused by name (GD8). A lost
         // device is dropped, and the next job opens a new one (B4). A job
         // past its deadline is late (GD32).
-        self.draw(job, users).map_err(|why| {
-            if late(&why) {
+        self.shaders.again = false;
+        let mut result = self.draw(job, users);
+        // N1 of card #3598: what the draws found is resolved before anything is
+        // written, so the job starts again with the samples of a program named
+        // apart. Each start names those of one more program.
+        for _ in 0..MAX_STARTS {
+            if result.is_ok() || !std::mem::take(&mut self.shaders.again) {
+                break;
+            }
+            log::debug!("apple/agx: the job starts again, each call with samples of its own");
+            result = self.draw(job, users);
+        }
+        result.map_err(|why| {
+            let waits = self.gpu.as_mut().and_then(|gpu| gpu.waits.take());
+            if let Some(built) = waits.filter(|_| why.contains(BUILDS)) {
+                RenderError::Builds(built)
+            } else if late(&why) {
                 log::warn!("apple/agx: {why}");
                 RenderError::Late(why)
             } else if stopped(&why) {
@@ -1130,6 +1195,23 @@ impl Renderer for VulkanRenderer {
                 RenderError::Refused(why)
             }
         })
+    }
+
+    fn run_beside(&mut self, job: &Job, users: &mut UserVm) -> Result<(), RenderError> {
+        let _ = self.open();
+        let words = self.beside;
+        if let Some(gpu) = self.gpu.as_mut() {
+            gpu.beside = Some(words);
+        }
+        let result = self.run(job, users);
+        if let Some(gpu) = self.gpu.as_mut() {
+            gpu.beside = None;
+        }
+        #[cfg(test)]
+        {
+            self.waited += u32::from(matches!(result, Err(RenderError::Builds(_))));
+        }
+        result
     }
 
     fn stop_by(&mut self, stop: Stop) {
@@ -1599,6 +1681,8 @@ impl VulkanRenderer {
                     textures = t;
                     plan = Some(fuller);
                 }
+                // The job starts again.
+                Err(why) if self.shaders.again => break Err(why),
                 Err(why) => {
                     log::warn!(
                         "apple/agx: G2395: the textures at computed offsets that a pass missed are not in its table: {why}"
@@ -2386,9 +2470,31 @@ struct DrawPipeline {
     pipeline: vk::Pipeline,
 }
 
+/// The words of a translated module as a part of a cache's key (G2672, card
+/// #3645). Its hash takes the length and at most [`HASHED_WORDS`] words from
+/// all over the module: a shader of 27.3.1 has up to 700,000 words, and to hash
+/// all of them for each draw of each pass took longer than the draws. Two
+/// modules with one hash are told apart by their words, which are compared only
+/// where they are not the very same allocation.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct ModuleKey(pub Arc<Vec<u32>>);
+
+/// The most words of a module that [`ModuleKey`]'s hash reads.
+const HASHED_WORDS: usize = 64;
+
+impl std::hash::Hash for ModuleKey {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        state.write_usize(self.0.len());
+        let step = self.0.len().div_ceil(HASHED_WORDS).max(1);
+        for word in self.0.iter().step_by(step) {
+            state.write_u32(*word);
+        }
+    }
+}
+
 /// What a [`GuestPipeline`] is found by: the program, the formats of the
 /// attachments, whether they have layers, and their samples.
-type GuestKey = (Arc<Vec<u32>>, Vec<vk::Format>, bool, u32);
+type GuestKey = (ModuleKey, Vec<vk::Format>, bool, u32);
 
 /// What a draw pipeline is cached by: the two modules, the attachment
 /// formats, the depth and stencil formats, the topology, the primitive
@@ -2396,8 +2502,8 @@ type GuestKey = (Arc<Vec<u32>>, Vec<vk::Format>, bool, u32);
 /// probe, the samples of the attachments (GZ26b2c) and the polygon mode
 /// (GZ31k).
 type DrawKey = (
-    Arc<Vec<u32>>,
-    Arc<Vec<u32>>,
+    ModuleKey,
+    ModuleKey,
     Vec<vk::Format>,
     (vk::Format, vk::Format),
     Topology,
@@ -2408,6 +2514,15 @@ type DrawKey = (
     u32,
     HostRaster,
 );
+
+/// What the making of a draw's pipeline takes of the device: its functions and
+/// its features. A device's pipelines are made on any thread (Vulkan 1.3, 3.6,
+/// "Threading Behavior").
+#[derive(Clone)]
+struct Maker {
+    device: ash::Device,
+    features: Features,
+}
 
 /// A pipeline to build for a draw, and whether it is only for a draw that may
 /// come ([`draw::ahead`]).
@@ -3235,6 +3350,11 @@ struct DrawBuffers {
     /// GZ24: each draw's probe buffer, mapped, and its bytes: the set and
     /// the lost count of a probe, the miss count of a real draw.
     probes: Vec<Option<(*mut u8, usize)>>,
+    /// The sets of a probe that are in the card's own memory, each with the
+    /// buffer that the CPU reads, which takes it at the end of the pass
+    /// (G2676, card #3645): each sample of each pixel has eight atomic
+    /// operations on its set, which went over the bus one by one.
+    sets: Vec<(vk::Buffer, vk::Buffer)>,
     /// GZ24: the pass is a probe's: colour, depth and stencil writes off.
     probe: bool,
 }
@@ -3251,6 +3371,9 @@ struct Refresh<'a> {
 /// textures at computed offsets. Each pass can find those that the texels of
 /// the pass before lead to.
 const MAX_MISSED_PASSES: u32 = 4;
+/// The most times that a job starts again to name the samples of a program's
+/// calls apart (N1 of card #3598): one start for each such program.
+const MAX_STARTS: u32 = 16;
 
 /// Which pass a render is (GZ24): the job's, or the probe of its draws
 /// with a computed texture, which writes nothing back and gives each
@@ -3826,10 +3949,10 @@ struct ComputeLimits {
 
 /// The Vulkan device of the renderer.
 pub struct Gpu {
-    _entry: ash::Entry,
+    entry: ash::Entry,
     instance: ash::Instance,
     physical: vk::PhysicalDevice,
-    device: ash::Device,
+    device: HostDevice,
     queue: vk::Queue,
     pool: vk::CommandPool,
     fence: vk::Fence,
@@ -3873,6 +3996,13 @@ pub struct Gpu {
     guest: HashMap<GuestKey, GuestPipeline>,
     /// The pipelines of draws (GZ7c, GD7: a cache).
     draws: HashMap<DrawKey, DrawPipeline>,
+    /// The pipelines of draws that are built beside the jobs (G2670).
+    builds: Builds<DrawKey, DrawPipeline>,
+    /// From how many words of a shader on; `None` for a job that nobody starts
+    /// again ([`Renderer::run`]).
+    beside: Option<usize>,
+    /// What the job that runs waits for, when it ended with [`BUILDS`].
+    waits: Option<Built>,
     /// `vkCmdSetDepthBias2EXT`, where the device has the float
     /// representation of a depth bias (GZ25d).
     depth_bias2: Option<ash::ext::depth_bias_control::Device>,
@@ -3935,6 +4065,12 @@ pub struct Gpu {
     /// from there (GD32): [`JOB_DEADLINE_NS`], less in a test.
     job_started: std::time::Instant,
     job_deadline_ns: u64,
+    /// The longest wait for one submission (G2511): [`JOB_DEADLINE_NS`], less
+    /// in a test.
+    wait_ns: u64,
+    /// [`VulkanRenderer::end_without_results`].
+    #[cfg(test)]
+    without_results: bool,
     /// [`VulkanRenderer::stop`].
     stop: Stop,
     /// The steps a thread of a kernel may take in one submission, from the
@@ -3951,6 +4087,9 @@ pub struct Gpu {
     /// a test of a kernel with no loop.
     #[cfg(test)]
     save_always: bool,
+    /// G2676: the sets of probes that were copied for the CPU.
+    #[cfg(test)]
+    copied_sets: usize,
     /// GZ32i: the time of the last render's submission, for a test that
     /// prints it.
     #[cfg(test)]
@@ -4643,26 +4782,14 @@ fn vkerr(what: &'static str) -> impl Fn(vk::Result) -> String {
 /// How long the device works on a submission before a line says so.
 const LONG_WAIT: std::time::Duration = std::time::Duration::from_secs(1);
 
-/// Wait for `fence`, which a submission of `what` signals, with no limit of
-/// time. A long wait is told while it lasts and at its end, so that a log tells
-/// it from the build of a pipeline (G2511, card #3598).
-///
-/// # Safety
-/// `fence` is a live handle of `d`, and a submission to signal it is pending.
-unsafe fn wait_for_device(d: &ash::Device, fence: vk::Fence, what: &str) -> Result<(), vk::Result> {
-    let started = std::time::Instant::now();
-    // SAFETY: the function's contract.
-    unsafe {
-        match d.wait_for_fences(&[fence], true, LONG_WAIT.as_nanos() as u64) {
-            Err(vk::Result::TIMEOUT) => {}
-            waited => return waited,
-        }
-        log::info!("apple/agx: the device works on {what} for more than 1 s");
-        let waited = d.wait_for_fences(&[fence], true, u64::MAX);
-        let took = started.elapsed().as_millis();
-        log::info!("apple/agx: the device was done with {what} after {took} ms");
-        waited
-    }
+/// The error of a device that ended `what` without its results, in the form of
+/// [`device_lost`] (G2511). A host's driver that ends work which ran too long
+/// may signal the fence as for work that ended well: amdgpu does.
+fn no_results(what: &str) -> String {
+    vkerr_text(
+        &format!("the device ended {what} without its results"),
+        vk::Result::ERROR_DEVICE_LOST,
+    )
 }
 
 /// The text of a Vulkan call's error, as the renderer's refusals carry it.
@@ -4686,6 +4813,14 @@ const LATE: &str = "a job past its deadline of host time (JOB_DEADLINE_NS, GD32)
 pub(super) fn late(why: &str) -> bool {
     why.contains(LATE)
 }
+
+/// The words of a job that waits for a pipeline of the host (G2670).
+const BUILDS: &str = "a job that waits for a pipeline of the host (G2670)";
+
+/// From how many words of a shader on its pipeline is built beside the jobs
+/// (G2670, card #3645): the host takes about 3 s for this many when its own
+/// cache does not have them, and no shader of 13.5 is as long.
+pub const BESIDE_SHADER: usize = 200_000;
 
 /// The words of a job that the renderer ended because the firmware halts,
 /// which [`stopped`] tells from a refusal.
@@ -4746,6 +4881,14 @@ impl Gpu {
     /// A translated module as this host takes it ([`host_module`]).
     pub(super) fn host_module<'a>(&self, words: &'a [u32]) -> VkResult<Cow<'a, [u32]>> {
         host_module(words, self.features.fused_fma, self.features.float_preserve)
+    }
+
+    /// What makes the pipelines of draws, on any thread.
+    fn maker(&self) -> Maker {
+        Maker {
+            device: self.device.clone(),
+            features: self.features,
+        }
     }
 
     /// Open the device of `node`, check GH1 and GH2, and import guest RAM.
@@ -4876,13 +5019,13 @@ impl Gpu {
                 .conditional
                 .then(|| ash::ext::conditional_rendering::Device::new(&instance, &device));
             let mut gpu = Gpu {
-                _entry: entry,
+                entry,
                 instance,
                 physical,
                 queue: device.get_device_queue(family, 0),
                 pool: vk::CommandPool::null(),
                 fence: vk::Fence::null(),
-                device,
+                device: HostDevice::new(device),
                 name,
                 imported: Vec::new(),
                 import_failures: Vec::new(),
@@ -4907,6 +5050,9 @@ impl Gpu {
                 depth_bias2,
                 conditional,
                 draws: HashMap::new(),
+                builds: Builds::default(),
+                beside: None,
+                waits: None,
                 kernels: HashMap::new(),
                 resuming: HashMap::new(),
                 kept_images: kernels::KeptImages::default(),
@@ -4938,12 +5084,17 @@ impl Gpu {
                 read_back_ns: 0,
                 job_started: std::time::Instant::now(),
                 job_deadline_ns: JOB_DEADLINE_NS,
+                wait_ns: JOB_DEADLINE_NS,
+                #[cfg(test)]
+                without_results: false,
                 stop: Stop::default(),
                 step_budget: super::cdm::MAX_THREAD_STEPS,
                 step_most: super::cdm::MAX_THREAD_STEPS,
                 resumes: 0,
                 #[cfg(test)]
                 save_always: false,
+                #[cfg(test)]
+                copied_sets: 0,
                 #[cfg(test)]
                 last_render: None,
                 #[cfg(test)]
@@ -5021,15 +5172,76 @@ impl Gpu {
                 let submit = vk::SubmitInfo::default().command_buffers(&buffers);
                 d.queue_submit(self.queue, &[submit], self.fence)
                     .map_err(vkerr("vkQueueSubmit"))?;
-                let waited = wait_for_device(d, self.fence, "an empty submission");
-                d.reset_fences(&[self.fence])
-                    .map_err(vkerr("vkResetFences"))?;
-                waited.map_err(vkerr("vkWaitForFences"))
+                self.wait_for_device("an empty submission")
             })();
             d.free_command_buffers(self.pool, &buffers);
             ran?;
         }
         Ok(started.elapsed().as_nanos() as u64)
+    }
+
+    /// Wait for the submission of `what` that signals the renderer's fence,
+    /// and make the fence ready for the next. A long wait is told while it lasts
+    /// and at its end, so that a log tells it from the build of a pipeline
+    /// (card #3598).
+    ///
+    /// A device that does not end it in [`Self::wait_ns`] counts as lost
+    /// (G2511), and is [left](HostDevice::leave) with its work. The wait starts
+    /// at the submission and not at the job, so that a long build before it
+    /// takes nothing from it.
+    ///
+    /// # Safety
+    ///
+    /// A submission to signal the fence is pending.
+    unsafe fn wait_for_device(&self, what: &str) -> VkResult<()> {
+        let started = std::time::Instant::now();
+        let d = &self.device;
+        // SAFETY: the function's contract. The fence is reset only when no
+        // submission is pending on it.
+        unsafe {
+            let first = self.wait_ns.min(LONG_WAIT.as_nanos() as u64);
+            let mut waited = d.wait_for_fences(&[self.fence], true, first);
+            if waited == Err(vk::Result::TIMEOUT) {
+                log::info!("apple/agx: the device works on {what} for more than 1 s");
+                waited = d.wait_for_fences(&[self.fence], true, self.wait_ns - first);
+                let took = started.elapsed().as_millis();
+                if waited == Err(vk::Result::TIMEOUT) {
+                    d.leave();
+                    return Err(vkerr_text(
+                        &format!("the device did not end {what} in {took} ms"),
+                        vk::Result::ERROR_DEVICE_LOST,
+                    ));
+                }
+                log::info!("apple/agx: the device was done with {what} after {took} ms");
+            }
+            d.reset_fences(&[self.fence])
+                .map_err(vkerr("vkResetFences"))?;
+            waited.map_err(vkerr("vkWaitForFences"))
+        }
+    }
+
+    /// The results `out` of the queries of `pool` from `first`, which `what`
+    /// wrote. They are there once the fence is signalled, so one that is missing
+    /// says that the host's driver ended the work (G2511): a call that waits for
+    /// it stands for two minutes on RADV.
+    ///
+    /// # Safety
+    ///
+    /// `pool` is a pool of this device that holds these queries, and the
+    /// submission that wrote them has been waited for.
+    unsafe fn query_results(
+        &self,
+        pool: vk::QueryPool,
+        first: u32,
+        out: &mut [u64],
+        what: &str,
+    ) -> VkResult<()> {
+        let flags = vk::QueryResultFlags::TYPE_64;
+        // SAFETY: the function's contract.
+        match unsafe { self.device.get_query_pool_results(pool, first, out, flags) } {
+            Err(vk::Result::NOT_READY) => Err(no_results(what)),
+            got => got.map_err(vkerr("vkGetQueryPoolResults")),
+        }
     }
 
     /// #1916: the pool of the two timestamps of a submission of kernels
@@ -5097,6 +5309,10 @@ impl Gpu {
         if self.timestamps == vk::QueryPool::null() {
             return;
         }
+        #[cfg(test)]
+        if self.without_results {
+            return;
+        }
         // SAFETY: the function's contract.
         unsafe {
             self.device.cmd_write_timestamp(
@@ -5120,16 +5336,7 @@ impl Gpu {
         }
         let mut ticks = [0u64; 2];
         // SAFETY: the function's contract.
-        unsafe {
-            self.device
-                .get_query_pool_results(
-                    self.timestamps,
-                    first,
-                    &mut ticks,
-                    vk::QueryResultFlags::TYPE_64 | vk::QueryResultFlags::WAIT,
-                )
-                .map_err(vkerr("vkGetQueryPoolResults"))?;
-        }
+        unsafe { self.query_results(self.timestamps, first, &mut ticks, "a submission")? };
         Ok(Some(super::cdm::device_ns(
             ticks[0],
             ticks[1],
@@ -6227,7 +6434,7 @@ impl Gpu {
     ) -> VkResult<vk::Pipeline> {
         // SAFETY: the function's contract.
         unsafe {
-            self.pipeline_of(
+            self.maker().pipeline_of(
                 vert,
                 vk::ShaderModule::null(),
                 frag,
@@ -6245,7 +6452,9 @@ impl Gpu {
             )
         }
     }
+}
 
+impl Maker {
     /// A pipeline of the vertex shader `vert` and the fragment shader
     /// `frag` for attachments of `formats`, with the viewport and the
     /// scissor as dynamic state, and the cull mode and the front face too
@@ -6396,7 +6605,9 @@ impl Gpu {
                 .map_err(|(_, e)| format!("vkCreateGraphicsPipelines: {e}"))?[0])
         }
     }
+}
 
+impl Gpu {
     /// The address table of the job's context, in a host-visible buffer:
     /// a page's device address is its imported RAM's, or, for a page of
     /// RAM that is not imported and that the job names, its copy's. With
@@ -7326,7 +7537,9 @@ impl Gpu {
                     true => draw::RenderParts::Never(
                         "a draw of the render samples what an earlier draw stored, which a later part has not stored yet (G448)",
                     ),
-                    false => p.render_parts(probe),
+                    false => p.render_parts(
+                        probe.then(|| u64::from(extent.0) * u64::from(extent.1)),
+                    ),
                 });
                 let forced = self.forced_parts().is_some() && plan.is_some();
                 let from_start = forced || matches!(mode, Some(draw::RenderParts::FromTheStart));
@@ -7552,6 +7765,10 @@ impl Gpu {
                     }
                 }
                 self.read_back_ns = read_back.elapsed().as_nanos() as u64;
+                #[cfg(test)]
+                {
+                    self.copied_sets += buffers.sets.len();
+                }
                 if pass.runs_again() {
                     return Ok(());
                 }
@@ -7643,16 +7860,7 @@ impl Gpu {
         // SAFETY: the function's contract: a pool of this device of the
         // draws' host queries, each ended in a command buffer that has
         // finished.
-        unsafe {
-            self.device
-                .get_query_pool_results(
-                    queries,
-                    0,
-                    &mut host,
-                    vk::QueryResultFlags::TYPE_64 | vk::QueryResultFlags::WAIT,
-                )
-                .map_err(vkerr("vkGetQueryPoolResults"))?;
-        }
+        unsafe { self.query_results(queries, 0, &mut host, "the draws of a render")? };
         // GD29 of GZ32l: the parts of a render before the last, added.
         for (n, b) in host.iter_mut().zip(before) {
             *n += b;
@@ -7793,8 +8001,8 @@ impl Gpu {
         steps_refusal(plan, &words, thread_steps, part)
     }
 
-    /// Submit the render's command buffer `cb` and wait for the device,
-    /// with no limit of time: a job is done when the call returns
+    /// Submit the render's command buffer `cb` and wait for the device
+    /// ([`Self::wait_for_device`]): a job is done when the call returns
     /// (queue.rs). The host time of the submission (#1889) and the
     /// device's (#1928), which size the budget of the draws' steps.
     ///
@@ -7819,11 +8027,8 @@ impl Gpu {
                 self.fence,
             )
             .map_err(vkerr("vkQueueSubmit"))?;
-            let waited = wait_for_device(d, self.fence, "a render");
+            self.wait_for_device("a render")?;
             let host_ns = u64::try_from(started.elapsed().as_nanos()).unwrap_or(u64::MAX);
-            d.reset_fences(&[self.fence])
-                .map_err(vkerr("vkResetFences"))?;
-            waited.map_err(vkerr("vkWaitForFences"))?;
             Ok(super::cdm::SubmissionTime {
                 host_ns,
                 device_ns: self.timed(RENDER_TIMESTAMPS)?,
@@ -9352,7 +9557,9 @@ impl Gpu {
                 let mut budget = self.render_steps;
                 let mut before_refresh: Option<super::cdm::SubmissionTime> = None;
                 let pixels_all = u64::from(extent.0) * u64::from(extent.1);
-                let forced = self.forced_parts();
+                let forced = self.forced_parts().or(draws
+                    .filter(|(_, buffers)| buffers.probe)
+                    .map(|_| super::cdm::MAX_PROBE_PART_PIXELS));
                 let mut left = super::cdm::Area::new(extent);
                 let mut region = parts.and_then(|run| {
                     let pixels = forced.unwrap_or(super::cdm::first_render_part_of(
@@ -9792,13 +9999,7 @@ impl Gpu {
                     // The host's queries of the part, added (GD29).
                     if query_count != 0 {
                         let mut got = vec![0u64; query_count as usize];
-                        d.get_query_pool_results(
-                            *queries,
-                            0,
-                            &mut got,
-                            vk::QueryResultFlags::TYPE_64 | vk::QueryResultFlags::WAIT,
-                        )
-                        .map_err(vkerr("vkGetQueryPoolResults"))?;
+                        self.query_results(*queries, 0, &mut got, "a part of a render")?;
                         for (sum, n) in sums.iter_mut().zip(got) {
                             *sum += n;
                         }
@@ -9899,6 +10100,17 @@ impl Gpu {
                 }
                 if bg_stores || draw_stores {
                     shader_writes(vk::AccessFlags::HOST_READ, vk::PipelineStageFlags::HOST);
+                }
+                // G2676: the sets of a probe, for the CPU.
+                if let Some((_, buffers)) = draws.filter(|(_, b)| !b.sets.is_empty()) {
+                    shader_writes(
+                        vk::AccessFlags::TRANSFER_READ,
+                        vk::PipelineStageFlags::TRANSFER,
+                    );
+                    for (set, read) in &buffers.sets {
+                        let whole = [vk::BufferCopy::default().size(PROBE_BYTES)];
+                        d.cmd_copy_buffer(cb, *set, *read, &whole);
+                    }
                 }
                 // GZ33c: the depth and stencil attachment back in the layout
                 // its store and read-back take it from.
@@ -10688,7 +10900,12 @@ impl Gpu {
         layered: bool,
         samples: u32,
     ) -> VkResult<GuestPipeline> {
-        let key = (bg.spirv.clone(), formats.to_vec(), layered, samples);
+        let key = (
+            ModuleKey(bg.spirv.clone()),
+            formats.to_vec(),
+            layered,
+            samples,
+        );
         if let Some(guest) = self.guest.get(&key) {
             return Ok(*guest);
         }
@@ -11000,12 +11217,25 @@ impl Gpu {
                 if plan.computed(d) {
                     // G2395: the real draw's has the set too, for its misses.
                     let bytes = PROBE_BYTES;
-                    let buffer = self.host_buffer(bytes)?;
+                    let own = probe && self.features.own_memory;
+                    let buffer = match own {
+                        true => self.shader_buffer(bytes)?,
+                        false => self.host_buffer(bytes)?,
+                    };
                     std::ptr::write_bytes(buffer.map, 0, bytes as usize);
                     push[PUSH_PROBE as usize..PUSH_PROBE as usize + 8]
                         .copy_from_slice(&buffer.address.to_le_bytes());
                     mapped = Some((buffer.map, bytes as usize));
-                    extra.push(buffer);
+                    if own {
+                        let set = buffer.buffer;
+                        extra.push(buffer);
+                        let read = self.read_back_buffer(bytes)?;
+                        mapped = Some((read.map, bytes as usize));
+                        out.sets.push((set, read.buffer));
+                        extra.push(read);
+                    } else {
+                        extra.push(buffer);
+                    }
                     if !probe {
                         if d.keys.is_empty() {
                             return Err(
@@ -11232,6 +11462,80 @@ impl Gpu {
         )
     }
 
+    /// Start the builds of the pipelines in `fresh` that have a shader of
+    /// `most` words or more, each on a thread, where none builds it yet. What
+    /// the job is to wait for, or `None` when it needs none of them now.
+    fn build_beside(
+        &mut self,
+        fresh: &[Build],
+        most: usize,
+        formats: &[vk::Format],
+        zs: (vk::Format, vk::Format),
+        samples: u32,
+    ) -> Option<Built> {
+        let mut waits = None;
+        for b in fresh {
+            let words = b.vs.spirv.len().max(b.fs.spirv.len());
+            let mut built = self.builds.of(&b.key);
+            if built.is_none() {
+                if words < most || self.builds.was_refused(&b.key) {
+                    continue;
+                }
+                let maker = self.maker();
+                let (key, vs, fs) = (b.key.clone(), b.vs.clone(), b.fs.clone());
+                let (topology, ahead, formats) = (b.topology, b.ahead, formats.to_vec());
+                let make = move || {
+                    let build = Build {
+                        key,
+                        vs: &vs,
+                        fs: &fs,
+                        topology,
+                        ahead,
+                    };
+                    // SAFETY: the device outlives the thread: its drop waits
+                    // for the builds first.
+                    unsafe { maker.build_draw(&build, &formats, zs, samples) }
+                };
+                let threads = kernels::BUILD_THREADS;
+                built = self
+                    .builds
+                    .start(&b.key, threads, kernels::BUILD_STACK, make);
+                match &built {
+                    Some(_) => log::info!(
+                        "apple/agx: G2670: the host builds a pipeline beside the jobs: {words} words{}",
+                        if ahead { ", ahead of the draw" } else { "" }
+                    ),
+                    // No room: when another one is there, the job looks again.
+                    None => built = self.builds.first(),
+                }
+            }
+            if !b.ahead && waits.is_none() {
+                waits = built;
+            }
+        }
+        waits
+    }
+
+    /// Keep the pipelines that were built beside the jobs; with `all` wait for
+    /// each of them.
+    ///
+    /// # Safety
+    ///
+    /// No command is pending.
+    unsafe fn take_built(&mut self, all: bool) {
+        for (key, made, took) in self.builds.take(all) {
+            log::info!(
+                "apple/agx: G2670: a pipeline was built beside the jobs in {} ms: {} words of the fragment shader",
+                took.as_millis(),
+                key.1.0.len()
+            );
+            if let Some(old) = self.draws.insert(key, made) {
+                // SAFETY: the function's contract.
+                unsafe { self.maker().destroy_draw(&old) };
+            }
+        }
+    }
+
     /// The pipeline of each of `plan`'s draws, for attachments of
     /// `formats`, from the cache or made (GP-b step 4). Those that are missing
     /// are made side by side, with those of `ahead`, a plan of real draws that
@@ -11246,10 +11550,12 @@ impl Gpu {
         probe: bool,
         samples: u32,
     ) -> VkResult<Vec<DrawPipeline>> {
+        // SAFETY: the function's contract.
+        unsafe { self.take_built(false) };
         let key = |plan: &Plan, d: &draw::Draw, probe: bool| -> DrawKey {
             (
-                plan.shaders[d.vs].spirv.clone(),
-                plan.shaders[d.fs].spirv.clone(),
+                ModuleKey(plan.shaders[d.vs].spirv.clone()),
+                ModuleKey(plan.shaders[d.fs].spirv.clone()),
                 formats.to_vec(),
                 zs,
                 d.topology,
@@ -11284,6 +11590,13 @@ impl Gpu {
                 });
             }
         }
+        if let Some(most) = self.beside {
+            if let Some(built) = self.build_beside(&fresh, most, formats, zs, samples) {
+                self.waits = Some(built);
+                return Err(BUILDS.into());
+            }
+            fresh.retain(|b| self.builds.of(&b.key).is_none());
+        }
         let needed = fresh.iter().filter(|b| !b.ahead).count();
         if needed > MAX_DRAW_PIPELINES {
             return Err(format!(
@@ -11297,7 +11610,7 @@ impl Gpu {
             for old in std::mem::take(&mut self.draws).into_values() {
                 // SAFETY: handles of this device that no pending command
                 // uses.
-                unsafe { self.destroy_draw(&old) };
+                unsafe { self.maker().destroy_draw(&old) };
             }
         }
         let words = |b: &Build| b.fs.spirv.len();
@@ -11308,7 +11621,7 @@ impl Gpu {
             );
         }
         // SAFETY: the function's contract.
-        let made = unsafe { self.build_draws(&fresh, formats, zs, samples) };
+        let made = unsafe { self.maker().build_draws(&fresh, formats, zs, samples) };
         let mut refused = None;
         for (build, (made, took)) in fresh.into_iter().zip(made) {
             if took > kernels::SLOW_BUILD {
@@ -11353,13 +11666,15 @@ impl Gpu {
                 ahead: false,
             };
             // SAFETY: the function's contract.
-            let p = unsafe { self.build_draw(&build, formats, zs, samples)? };
+            let p = unsafe { self.maker().build_draw(&build, formats, zs, samples)? };
             self.draws.insert(build.key, p);
             out.push(p);
         }
         Ok(out)
     }
+}
 
+impl Maker {
     /// The pipeline of `build`.
     unsafe fn build_draw(
         &self,
@@ -11397,33 +11712,12 @@ impl Gpu {
         zs: (vk::Format, vk::Format),
         samples: u32,
     ) -> Vec<(VkResult<DrawPipeline>, std::time::Duration)> {
-        /// The device for the threads of the builds. `draw_pipeline` takes
-        /// from it the device's functions and features alone, and none of its
-        /// cells: a device's pipelines are made on any thread (Vulkan 1.3,
-        /// 3.6, "Threading Behavior").
-        #[derive(Clone, Copy)]
-        struct Builder<'a>(&'a Gpu);
-        // SAFETY: as above, and the threads end before the borrow does.
-        unsafe impl Send for Builder<'_> {}
-        // SAFETY: as above.
-        unsafe impl Sync for Builder<'_> {}
-        impl Builder<'_> {
-            unsafe fn build(
-                &self,
-                build: &Build,
-                formats: &[vk::Format],
-                zs: (vk::Format, vk::Format),
-                samples: u32,
-            ) -> (VkResult<DrawPipeline>, std::time::Duration) {
-                let started = std::time::Instant::now();
-                // SAFETY: the function's contract.
-                let made = unsafe { self.0.build_draw(build, formats, zs, samples) };
-                (made, started.elapsed())
-            }
-        }
-        let builder = Builder(self);
-        // SAFETY: the function's contract.
-        let one = |b: &Build| unsafe { builder.build(b, formats, zs, samples) };
+        let one = |b: &Build| {
+            let started = std::time::Instant::now();
+            // SAFETY: the function's contract.
+            let made = unsafe { self.build_draw(b, formats, zs, samples) };
+            (made, started.elapsed())
+        };
         let long = |b: &&Build| b.vs.spirv.len().max(b.fs.spirv.len()) >= LONG_SHADER;
         if builds.iter().filter(long).count() < 2 {
             return builds.iter().map(one).collect();
@@ -11500,10 +11794,19 @@ impl Gpu {
         // structures that ash builds.
         let made = unsafe {
             (|| -> VkResult<()> {
+                let Features {
+                    fused_fma,
+                    float_preserve,
+                    ..
+                } = self.features;
                 let module = |code: &[u32]| {
                     self.device
                         .create_shader_module(
-                            &vk::ShaderModuleCreateInfo::default().code(&self.host_module(code)?),
+                            &vk::ShaderModuleCreateInfo::default().code(&host_module(
+                                code,
+                                fused_fma,
+                                float_preserve,
+                            )?),
                             None,
                         )
                         .map_err(vkerr("vkCreateShaderModule of a translated shader"))
@@ -11710,7 +12013,9 @@ impl Gpu {
             }
         }
     }
+}
 
+impl Gpu {
     /// Record draw `n` of a job into `cb`, inside the render pass, with the
     /// host's viewports and scissors `views` (`draw::host_views`); `push`
     /// when its shaders take the address table, `split` when its fragment
@@ -11981,7 +12286,9 @@ impl Gpu {
             );
         }
     }
+}
 
+impl Maker {
     unsafe fn destroy_draw(&self, p: &DrawPipeline) {
         // SAFETY: the function's contract: handles of this device, or null,
         // that no pending command uses.
@@ -11996,7 +12303,9 @@ impl Gpu {
             self.device.destroy_shader_module(p.gs, None);
         }
     }
+}
 
+impl Gpu {
     unsafe fn destroy_guest(&self, guest: &GuestPipeline) {
         // SAFETY: the function's contract: handles of this device, or null,
         // that no pending command uses.
@@ -12326,7 +12635,7 @@ impl Gpu {
         // SAFETY: the function's contract.
         let p = unsafe {
             match pass {
-                ZsPass::SpreadDepth | ZsPass::SpreadStencil => self.pipeline_of(
+                ZsPass::SpreadDepth | ZsPass::SpreadStencil => self.maker().pipeline_of(
                     self.vert,
                     vk::ShaderModule::null(),
                     if pass == ZsPass::SpreadDepth {
@@ -12957,17 +13266,28 @@ impl Gpu {
     }
 }
 
+#[path = "vulkan_device.rs"]
+mod host_device;
 #[path = "vulkan_kernels.rs"]
 mod kernels;
+use host_device::HostDevice;
 pub use kernels::{
     MAX_COPY_PAGES, MAX_KEPT_IMAGES, MAX_KERNEL_PIPELINES, Parts as KernelParts, RECORD_FROM_BYTES,
 };
 
 impl Drop for Gpu {
     fn drop(&mut self) {
+        // G2511: work that did not end uses the driver, which goes with the
+        // entry, and guest RAM.
+        if self.device.was_left() {
+            std::mem::forget((self.entry.clone(), self._memory.clone()));
+            return;
+        }
         // SAFETY: no command is pending (each job waits for its fence), and
         // every handle is of this device and instance.
         unsafe {
+            // The builds use the device.
+            self.take_built(true);
             let _ = self.device.device_wait_idle();
             self.drop_kept_images();
             self.drop_kept_targets();
@@ -13003,8 +13323,9 @@ impl Drop for Gpu {
             for guest in self.guest.values() {
                 self.destroy_guest(guest);
             }
+            let maker = self.maker();
             for p in self.draws.values() {
-                self.destroy_draw(p);
+                maker.destroy_draw(p);
             }
             for k in self.kernels.values().chain(self.resuming.values()) {
                 self.destroy_kernel(k);

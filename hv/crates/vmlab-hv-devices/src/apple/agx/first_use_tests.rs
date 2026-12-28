@@ -8,12 +8,13 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use vm_memory::{Bytes, GuestAddress};
-use vmlab_hv_agx::program::decode_run;
-use vmlab_hv_agx::translate::{Bindings, Stage, translate};
+use vmlab_hv_agx::program::{Program, decode_run};
+use vmlab_hv_agx::translate::{Bindings, Stage, TilePlace, ZsTests, translate};
 
 use super::background;
 use super::dispatch_tests::{REACHED, dispatch_of};
 use super::eot::{self, Loads};
+use super::prepared::Prepared;
 use super::queue::Fragment;
 use super::shader_cache::{Counts, MAX_KEPT, MAX_KEPT_STORES, ShaderCache};
 use super::target::{self, Format, Layout, Target, Tilebuffer, usc};
@@ -202,6 +203,59 @@ fn an_end_of_tile_program_is_translated_once_also_when_it_is_refused() {
 fn users_address(memory: &GuestMemory, va: u64) -> GuestAddress {
     let mut users = UserVm::new(memory.clone(), TTBS);
     GuestAddress(users.translate(SLOT, va).unwrap())
+}
+
+/// G2674 (card #3645): a pass of another size, or a draw with other tests of
+/// depth, takes the translation that is kept when the program reads neither.
+/// One that asks for its place in the tile is translated for each size of it.
+#[test]
+fn a_binding_that_the_program_does_not_read_translates_nothing_again() {
+    let place = |width| {
+        Some(TilePlace {
+            tile: (32, 32),
+            target: (width, 64),
+        })
+    };
+    let tests = |compare| {
+        Some(ZsTests {
+            depth: Some(compare),
+            ..ZsTests::default()
+        })
+    };
+    let all = [
+        (place(64), None),
+        (place(128), None),
+        (None, tests(1)),
+        (place(64), tests(2)),
+        (None, None),
+    ];
+    // `mfsr r0l, thread_in_threadgroup_x; stop`, and `stop` alone.
+    let reads = [0x72, 0x00, 0x30, 0x00, 0x88, 0];
+    for (code, sizes) in [(&reads[4..], 1), (&reads[..], 2)] {
+        let main = decode_run(code, "main").unwrap();
+        let program = Program {
+            preamble: None,
+            main,
+        };
+        let program = Arc::new(Prepared::from(program));
+        let mut cache = ShaderCache::default();
+        for (n, (tile_place, zs_tests)) in all.into_iter().enumerate() {
+            let bindings = Bindings {
+                samples: 1,
+                tile_place,
+                zs_tests,
+                ..Bindings::default()
+            };
+            let fresh = translate(&program, Stage::Fragment, &bindings);
+            let kept = cache.translate(&program, Stage::Fragment, &bindings);
+            match (fresh, kept) {
+                (Ok(fresh), Ok(kept)) => assert!(fresh.spirv == *kept.spirv, "{n}"),
+                (Err(_), Err(_)) => assert_eq!((tile_place, sizes), (None, 2)),
+                (fresh, _) => panic!("{n}: {:?}", fresh.err()),
+            }
+        }
+        assert_eq!(cache.counts().translated, sizes);
+    }
 }
 
 /// The cache holds a bounded number of programs and of bytes (GR8), and the

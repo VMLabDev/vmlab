@@ -1,0 +1,823 @@
+# Server mode: the design
+
+> **Unfinished.** This is the design for the steps S0 to S6 of [PLAN.md](PLAN.md).
+> Nothing of it is in a release.
+
+Each rule has a code, so that code, tests and the security review can name it. `D1` to
+`D15` are the rules of [t1-fuse.md](t1-fuse.md), and "the FUSE test" is that document.
+S0 to S6 are the steps of the plan. The threat model is section 12.
+
+When the code shows that a rule is wrong, the card that finds it changes the rule here
+and says why.
+
+## 1. The parts
+
+| Part | Runs as | One for each | Does |
+|---|---|---|---|
+| **Port service** (`vmlab-port`) | system account `vmlab-port`, no root rights | server | Owns the TCP port and the key of the server, ends TLS, knows which client key belongs to which account, does the pairing, passes the bytes of a connection on |
+| **Link daemon** (`vmlab __linkd`) | the account of the user | account on the server | Speaks the protocol with the client, starts vmlab commands, mounts the folders of the client |
+| **Supervisor**, **lab daemons** | the account of the user | as today | As today. They do not know the connection |
+| **Client program** (`vmlab __clientd`) | the user of the client | user on the client | Holds one connection to each server in use, serves files, change messages and ports |
+| **CLI** (`vmlab`) | the user of the client | command | Finds the server of the lab, hands the command to the client program, shows the output |
+
+"The daemon of the user" in the plan is the link daemon, the supervisor and the lab
+daemons together.
+
+```
+ client                                    server
++----------------+                        +-------------------------------------------+
+| vmlab (CLI)    |                        | vmlab-port       (account vmlab-port)     |
+|   | unix socket|   one TCP connection   |   TLS ends here, bytes are passed on      |
+| client program |<======================>|   | socket pair, one for each connection  |
+|   files, ports |   TLS 1.3, the keys    |   |                                       |
++----------------+   of both sides pinned | link daemon      (account of the user)    |
+                                          |   |- FUSE mount of the client's folders   |
+                                          |   `- vmlab <command> -> supervisor,       |
+                                          |                         lab daemons       |
+                                          +-------------------------------------------+
+```
+
+- **P1.** The link daemon is a process of its own, and not a part of the supervisor.
+  The supervisor and the lab daemons open paths on the mount, and a program that waits
+  on the mount must not be the one that brings the connection back or removes the
+  mount (D7). The mount also outlives a restart of the supervisor, which leaves the
+  labs running (PRD §3.1).
+- **P2.** The link daemon does no file operation below its own mount, except for the
+  mount and its removal. The start of a command is a trap here: the new process changes
+  into a folder of the mount, and the call that starts it waits for that. So each start
+  has a thread of its own, and none of them serves the mount or the connection.
+- **P3.** The link daemon starts the same `vmlab` program that the user would start on
+  the server. So the server's CLI, supervisor and lab daemons are of one build, as PRD
+  §3 demands, and the client can be of another build.
+- **P4.** The port service is a program of its own with few dependencies: TLS, JSON,
+  sockets. It links none of the code for labs, images or guests.
+
+- **P5.** The CLI reaches the client program over the unix socket
+  `$XDG_RUNTIME_DIR/vmlab/client.sock` (mode 0600). It lies in the runtime directory that
+  vmlab has today: mode 0700, owned by the user, and refused when somebody else owns it,
+  also at its place in `/tmp` when `XDG_RUNTIME_DIR` is not set. The client program serves
+  only callers whose uid is its own, and the CLI checks the uid of the other end in the
+  same way. The kernel names both (`SO_PEERCRED`). The client program opens no other way
+  in for commands.
+
+**Who starts whom**
+
+| Part | Started by | Ends |
+|---|---|---|
+| Port service | systemd, as a system unit | with the machine |
+| Link daemon | systemd, as a user unit of the account | with the machine |
+| Supervisor | a user unit that runs `vmlab daemon start`, or any command, as today | as today |
+| `vmlab <command>` on the server | the link daemon | with its work, see section 9 |
+| Client program | the first command that needs a server | 60 s after nothing needs it |
+
+The client program is needed while a command runs, and while a lab on a server uses
+folders or ports of this client. The short test T3 of the plan decides how it stays
+alive in WSL.
+
+## 2. The connection
+
+### 2.1 TLS
+
+- **C1.** TLS 1.3 only, over TCP. The default port is **8655**. IANA lists the range
+  8616 to 8664 as unassigned (2026-12-28), and it is below the range from which Linux
+  takes outgoing ports. The administrator can choose another one.
+- **C2.** Both sides prove a key in the handshake. The keys are Ed25519 keys, sent as
+  raw public keys (RFC 7250). There is no certificate, no name, no date and no
+  authority, so nothing of them can be checked wrongly. A side that offers only
+  certificates is refused.
+- **C3.** Each side compares the whole public key of the other side with the stored
+  one. During a pairing the client has only the fingerprint, and compares that. The
+  fingerprint is the SHA-256 of the DER `SubjectPublicKeyInfo`, all 256 bits.
+- **C4.** No resumption, no session tickets and no early data, on both sides. A ticket
+  would let a removed client come back, and early data can be sent again by an
+  attacker.
+- **C5.** The key exchange offers X25519MLKEM768 first and X25519 second. The cipher
+  suites are the three of TLS 1.3 that the library has.
+- **C6.** No key log, also not by an environment variable.
+- **C7.** In TLS 1.3 the client ends the handshake before the server has checked the
+  client's key. The client treats the connection as up only after it has read the
+  first answer of the server (section 2.2).
+
+**The library: `rustls` with `tokio-rustls`.**
+
+| | |
+|---|---|
+| Licence | `rustls`: Apache-2.0, ISC or MIT. `tokio-rustls`: MIT or Apache-2.0. Both fit |
+| Upkeep | `rustls` 0.23.49 is from 2026-12-18, with 374 million downloads in 90 days. Faults are published in the RustSec database |
+| Size | `Cargo.lock` has both already, because `reqwest` uses them for registries. The cryptography is `aws-lc-rs`, also there already. No new package comes in for TLS |
+| What we need | Raw public keys, a check of our own for the other side's key, TLS 1.3 only: all in 0.23 |
+
+- **C8.** `Cargo.toml` names `rustls` 0.23.49 or later. The card that adds it looks
+  into the RustSec database again, and so does the security review.
+- **C9.** `reqwest` turns on more features of `rustls` than server mode needs, TLS 1.2
+  among them, and Cargo joins the features of one build. So the code states the version,
+  the suites and the key exchange itself and takes no default.
+- Not taken: `openssl` (a C library of the host, with raw public keys only in new
+  versions), `snow` (the Noise protocol, but the plan says TLS), a certificate that
+  each side signs itself (more to parse, and `rcgen` as a new package, for no gain).
+
+### 2.2 The first bytes
+
+All numbers are little-endian. These parts never change their form, so that two builds
+of any age can tell each other what is wrong.
+
+1. The client sends 9 bytes: `VMLABSRV` and a purpose, 1 for "connect" and 2 for "pair".
+   For "pair" the pairing message follows at once.
+2. The port service answers with one byte:
+
+| Byte | Purpose | Meaning | What the client says |
+|---|---|---|---|
+| 0 | connect | The connection goes to the link daemon. All later bytes are its bytes | |
+| 0 | pair | Paired. The pairing answer follows, and then the connection ends | The name of the account |
+| 1 | connect | The link daemon of the account does not run | The daemon of your account does not run on the server, and how to start it |
+| 2 | both | Too many connections | Try again later. For "connect" the client does so by itself |
+| 3 | connect | The key is not known (C11) | As in C10 |
+| 4 | other | The service does not know this purpose | Update vmlab on the server |
+| 5 | pair | The code is not valid (A5), or the message is broken | The code is wrong, too old or used. Run `vmlab server pair` again |
+| 6 | pair | This key is paired already (A8) | This key is paired already |
+| 7 | pair | The account has too many clients | Remove a client on the server first |
+| other | | Unknown | Update vmlab on this machine |
+
+   After each byte except for 0 the service closes the connection.
+3. For "connect", client and link daemon send each other a **hello**: a length (`u16`, at
+   most 512), the lowest and the highest version that the side speaks (`u16` each), the
+   build as text for messages, and from the client a session number of 16 random bytes.
+
+The two messages of the pairing. A text is one byte for its length and then UTF-8:
+
+| Message | Content | Longest |
+|---|---|---|
+| Pairing message | length `u16` of the rest, code (16 bytes), name of the client (text, 1 to 64 bytes) | 83 bytes |
+| Pairing answer | length `u16` of the rest, number of the client (16 bytes), name of the account (text), name of the server (text) | 530 bytes |
+
+  A length that is over the limit or does not fit the content makes the message broken.
+
+- **C10.** A key that is not known, while no pairing is open, gets the TLS alert
+  `access_denied` and nothing else: no version, no name, no reason. The client then says:
+  "This server does not know this machine. It was removed there, or the server was set up
+  again. Pair it again." During `vmlab server add` it says the text of byte 5.
+- **C11.** While a pairing of any account is open, the service has to finish the handshake
+  with a key that is not known. With the purpose "connect" this key gets byte 3 and the
+  connection ends. With the purpose "pair" it gets the answer to its pairing message. In
+  both cases it learns nothing about versions, accounts or clients. So somebody without a
+  pairing can see three things: that a TLS server is there, its public key, which TLS 1.3
+  sends before it knows the client, and if some pairing is open.
+
+### 2.3 The version
+
+- **C12.** Only this protocol has a version: the frames, the kinds of channels and their
+  messages. Version 1 is the one of the first release. Until then all may change without
+  a new number.
+- **C23.** The parts of section 2.2 have no version, because their form is fixed from the
+  first release on: the 9 bytes, the answer byte, both messages of the pairing and the
+  hello. They change only by a new purpose or a new answer byte, and the old ones stay.
+  So the side to update is always known: byte 4 means the server, and an unknown byte
+  means the client. A version for the pairing would have to be told to strangers.
+- **C13.** Both sides take the highest version that both speak. When there is none, the
+  side with the lower highest version is the old one, and both print the same thing:
+
+```
+This vmlab (0.52.0) and the vmlab on the server "lab" (0.61.0) cannot talk to each other.
+Update vmlab on this machine.
+```
+
+  or "Update vmlab on the server."
+- **C14.** Builds that differ with a common version work together. A command or an
+  option that the server's vmlab does not know is refused by it as usual.
+
+### 2.4 Frames
+
+A frame has a header of 8 bytes and up to 16,376 bytes of data. So each frame fits
+into one TLS record, and a key press waits for at most one frame of another channel.
+
+```
+length u16 | type u8 | flags u8 | channel u32 | data (length bytes)
+```
+
+| Type | Meaning |
+|---|---|
+| `OPEN` | Open a channel: its kind, the first window of the sender, and the data of the kind |
+| `ACCEPT`, `REFUSE` | The answer. `ACCEPT` has the first window, `REFUSE` a code and a text |
+| `DATA` | Bytes of the channel |
+| `WINDOW` | The receiver allows more bytes |
+| `END` | The sender has no more data. The other direction stays open |
+| `RESET` | The channel ends at once, with a code |
+| `PING`, `PONG` | Sign of life, with 8 bytes that come back |
+| `BYE` | The connection ends in order, with a code: ended, going down, key used twice |
+
+- **C15.** The frames are our own code, in one module without I/O, with a fuzz target.
+  The frames of the guest agent (`guest/agent-proto`) are the model, but are not used
+  again: they have no order of importance, and a marker to find the start again that a
+  TCP stream does not need. `yamux` has no order of importance either. QUIC has
+  separate streams, but over UDP, and it would move the end of TLS and the hand-over
+  to the account. S6 may look at it again.
+- **C16.** Only the client opens channels. The server never opens one. What the server
+  wants from the client (files, ports) it can ask only on a channel that the client
+  opened for that. A channel number is not used again in one connection.
+- **C17.** A frame that breaks a rule ends the connection: a length over the limit, an
+  unknown type, data for a channel that was never opened, data over the window. Frames
+  for a channel that was just closed are read and dropped.
+
+### 2.5 Kinds of channels
+
+| Kind | Class | Step | Content |
+|---|---|---|---|
+| `status` | interactive | S0 | The state of the link daemon, for messages |
+| `command` | interactive | S0 for `status`, S1 for the rest | One vmlab command: section 8 |
+| `files` | bulk | S1 | Requests of the server for files of the client: section 6 |
+| `changes` | interactive | S1 | Change messages of the client (D1) |
+| `vnc` | interactive | S1 | One VNC connection to a machine |
+| `forward` | bulk | S3 | One connection to a port forward |
+| `picture`, `input`, `sound` | set by S4 | S4 | The console of S4 |
+
+The later cards add the messages of their kinds to this document.
+
+### 2.6 Order and flow control
+
+- **C18.** Three classes. *Control* (all frames except `DATA`) goes first.
+  *Interactive* goes before *bulk*, but one of eight data frames is a bulk frame when
+  one waits, so that nothing stands still. Channels of one class take turns, frame by
+  frame.
+- **C19.** What is written can no longer be overtaken, so little may wait below the
+  frames. TCP sockets get `TCP_NODELAY` and a `TCP_NOTSENT_LOWAT` of 128 KiB, the
+  socket pair to the port service gets send buffers of 64 KiB, and the port service
+  holds at most 64 KiB for each direction. At 1 Gbit/s this is about 2 ms. On a slow
+  connection it is too much (0.4 s at 5 Mbit/s), and S6 makes the numbers follow the
+  measured speed.
+- **C20.** Each direction of each channel has a window. The sender may have only that
+  many bytes on the way that the receiver has not used yet. A window starts at 64 KiB and
+  grows up to 4 MiB while the reader keeps up. For `files` and `forward` it starts at
+  1 MiB, as far as C21 allows.
+- **C21.** The first 64 KiB of the window of each channel are always there. All that the
+  windows of one connection have above their first 64 KiB comes out of one store of
+  32 MiB for each receiver. When the store is empty, a new channel starts with 64 KiB and
+  no window grows. A channel gives its part back when it ends. So 1,024 channels have
+  64 KiB each at any time, and a receiver never holds more than 64 + 32 = 96 MiB.
+
+A side that never reads one channel stops only this channel. A side that reads nothing
+is found by the missing `PONG` (section 9).
+
+### 2.7 Limits
+
+| What | Limit | Over it |
+|---|---|---|
+| Time for the handshake and the first 9 bytes | 10 s | closed |
+| Connections that are not known yet, in total | 64 | the oldest one of the address with the most is closed |
+| The same, for one address (IPv4) or one /64 (IPv6) | 8 | the new one is closed |
+| New connections of one address | 20 in one second | closed before TLS |
+| Handshake data of a side that is not known | 64 KiB | closed |
+| Pairing message | 83 bytes | byte 5, closed |
+| Live connections for one client key | 1 | the new one replaces the old one (W3) |
+| Clients for one account | 32 | byte 7, closed |
+| Channels in one connection | 1,024 | `REFUSE` |
+| One message in a channel (not the content of files) | 1 MiB | `RESET` |
+| Data in one request for file content | 1 MiB | `RESET` |
+| Requests for files without an answer | 256 | the server waits |
+
+- **C22.** The numbers are constants in one place, and each has a test. A full table of
+  unknown connections does not touch the ones that are up. The port service must stay
+  below 64 MiB of memory when all limits for unknown connections are used, and its
+  unit has a limit of 256 MiB.
+
+## 3. From the port service to the right account
+
+The port service has no root rights, so it cannot become another user, and it cannot
+open the runtime directory of a user (mode 0700). So the account comes to the service:
+
+```
+link daemon ── connects ──► /run/vmlab-port/accounts.sock   (owned by vmlab-port, 0666)
+                            the kernel names the uid of the caller (SO_PEERCRED)
+client ── TLS ──► port service: key → client → account → registered link daemon
+                  makes a socket pair, sends one end to the link daemon (SCM_RIGHTS),
+                  copies bytes between TLS and its own end
+```
+
+- **U1.** The account of a caller is the uid that the kernel gives for the socket. No
+  message contains a claim of who somebody is. A user who says to be another one has no
+  way to say it.
+- **U2.** The administrator allows each account (`vmlab server allow <user>`). Any other
+  account can register nothing and pair nothing. Without this a system account that was
+  broken into could make itself a way in from outside. Root can manage, but can neither
+  pair nor register.
+- **U3.** The list has the uid and the name of an account. When both do not belong
+  together any more, because an account was removed and its uid was given to somebody
+  else, its clients are refused until the administrator allows the account again. That
+  starts with an empty list of clients.
+- **U4.** One link daemon for each account. A second one is refused while the first one
+  lives. All processes of one account have the same rights, so this protects nothing. It
+  makes a mistake visible.
+- **U5.** The caller checks the service too: the socket and its directory belong to the
+  same account that the kernel names for the other end of the socket, that is not the
+  caller's own account, and only root and this account can write there. `/run` belongs to
+  root, so no user can put a wrong socket in its place. The service makes the socket
+  itself. With socket activation of systemd the kernel would name root.
+- **U6.** The messages on this socket are JSON in packets (`SOCK_SEQPACKET`) of at most
+  4 KiB, with a version of their own, because an account may have another build of vmlab
+  than the service. On a mismatch the message says which one to update. One account gets
+  at most 16 connections to it.
+- **U7.** After the answer byte the service copies bytes and does not look into them.
+  It reads no frame, no path and no command, so an error in the protocol code hurts the
+  account of the client and nobody else.
+- **U8.** The service gives the link daemon the name and the number of the client with
+  each connection. The link daemon trusts the service in this.
+
+**What the service can read: everything.** TLS ends in it, so it sees the traffic of
+all users, and it can act as each client towards each registered account. The plan
+accepts this (R4). It is the reason for P4, U7, the hardening of the unit in section 10
+and the security review. These ways were looked at and not taken:
+
+| Way | Why not |
+|---|---|
+| The service reads the wanted account from the first packet and passes the TCP socket on, and each account ends TLS itself | The service would read nothing. But it could not recognise the key of the client, as the plan demands, because TLS 1.3 encrypts it. Each stranger would reach the TLS code in a process with the full rights of a user, and neither the limits for unknown connections nor the removal by the administrator would have one place |
+| After the handshake the kernel takes over TLS (kTLS), and the socket goes to the account | Needs a kernel module that only root can load, and the service could not cut off a removed client any more |
+| A second encryption inside of the first one, from the client to the link daemon | Possible later without a change of the parts. It doubles the work for each byte, and the service would still decide which key belongs to an account |
+
+## 4. Pairing
+
+On the server, in the account of the user:
+
+```
+$ vmlab server pair
+Run this on your own machine within 10 minutes. It works once.
+
+  vmlab server add 192.0.2.10:8655 --key sha256:<43 characters> --code <26 characters>
+
+Waiting ... paired: "laptop"
+```
+
+- **A1.** The code is 128 random bits. The service keeps only its SHA-256, in memory
+  only, with the account and the end of the 10 minutes. A restart of the service ends
+  all pairings.
+- **A2.** Order on the client: check the command, make a key pair and store it, connect,
+  compare the key of the server with the fingerprint **inside of the handshake**, and
+  only then send the code. A machine that pretends to be the server gets no code.
+- **A3.** The pairing message contains the code and a name for the client, by default the
+  name of the machine, at most 64 bytes. Section 2.2 has its form. The key that gets
+  paired is the one that the client just proved in the handshake. It is not part of the
+  message.
+- **A4.** The service uses the code up, writes the new client to disk, and then answers
+  with the number of the client and the name of the account. When the answer gets lost,
+  the client tries to connect with the new key. If that works, it is paired. The client
+  connects once after each pairing, so that a version that does not fit shows at once.
+- **A5.** A code that is wrong, old, used or taken back gets one and the same answer,
+  byte 5. When no pairing is open at all, the handshake fails (C10), and the client prints
+  the same text. The connection ends after one try.
+- **A6.** One open pairing for each account. A new `vmlab server pair` ends the older
+  one of the same account and says so. Pairings of different accounts do not touch each
+  other, because the code finds the account.
+- **A7.** `vmlab server pair` shows the name of the client that paired, or that the time
+  is over. Ctrl-C ends the waiting only. `--cancel` ends the pairing.
+- **A8.** A key that is in the list already cannot pair again. The client makes a new
+  key pair for each pairing, so one machine that is paired with two accounts has two
+  keys, and each key belongs to one account.
+- **A9.** `vmlab server pair --replace <client>` gives a client that exists a new key.
+  Its number stays, and so its labs keep their state (F4). The old key ends at once.
+- **A10.** The printed address is the one that the administrator set, else the address
+  of the interface with the default route. A wrong address does no harm, because the
+  client checks the key.
+- **A11.** Pairing is not possible through a paired client (X3).
+
+**What an attacker on the network can try**
+
+| Try | Result |
+|---|---|
+| Listen | Sees addresses, sizes and times. The code and all else is encrypted |
+| Pretend to be the server | Has not the key with this fingerprint. The client stops before it sends the code |
+| Guess the code | 128 bits, 10 minutes, one try for each connection, and the limits of section 2.7 |
+| Block or slow down the pairing | Works, like for any network service. The user pairs again |
+| Send a recorded pairing again | A new handshake has new keys, and the code is used up |
+
+Many wrong codes do not end an open pairing. Else a stranger could stop each pairing.
+
+**The command itself is the secret.** Who reads it within the 10 minutes and before its
+use can pair in place of the user, for example another account on the client that looks
+at the process list. The user then sees a refused code and, on the server, a client with
+an unknown name. After its use the command is worth nothing, also in the history of the
+shell. The manual tells users to send it only through a way that they trust.
+
+## 5. Keys and lists on disk
+
+**Server**, all in `/var/lib/vmlab-port` (mode 0700, owner `vmlab-port`):
+
+| File | Mode | Content |
+|---|---|---|
+| `server.key` | 0600 | The private key of the server, made at the first start |
+| `clients.json` | 0600 | Allowed accounts, and for each client: number, name, account, public key, time of the pairing, time and address of the last connection |
+
+**Client**, in `~/.config/vmlab/servers/` (mode 0700):
+
+| File | Mode | Content |
+|---|---|---|
+| `<server>/key` | 0600 | The private key for this server |
+| `<server>/server.json` | 0600 | Address, public key of the server, name of the account |
+| `labs.json` | 0600 | Which lab folder uses which server |
+| `paths.json` | 0600 | For each lab folder the paths outside of it that the user accepted, each with its right (F10) |
+
+- **K1.** A private key is made on the machine that uses it and never leaves it. It is in
+  no output, no log, no error message and no list of arguments. Its type in the code has
+  no `Debug` output that shows it.
+- **K2.** A side refuses a key file that somebody else owns or that others can read, and
+  says how to repair it.
+- **K3.** Lists are written as PRD §3 says for the registry: a temporary file, `fsync`, a
+  rename, `fsync` of the directory. A change is on disk before it is confirmed. A list
+  that cannot be read stops the service. It does not start with an empty one.
+- **K4.** The keys are not encrypted on disk. Who can read the files of the account can
+  act as the client, as with other programs of this kind. The manual says so.
+
+**Change of a key.** The client: `pair --replace` (A9). The server:
+`vmlab server new-key`, by the administrator. It ends all connections, and each client
+has to pair again, with `--replace` to keep its labs. There is no silent change, because
+a client that takes a new key of the server by itself would also take the one of an
+attacker.
+
+**Removal of a client.** `vmlab server remove <client>`:
+
+- **K5.** The service takes the client from the list, writes the list, and then cuts
+  the live connection of this client, all under the one lock that also admits
+  connections. So a connection that is just coming up is either cut or refused.
+- **K6.** It tells the link daemon that the client is removed. The link daemon ends the
+  commands of this client that end with the connection (W6), makes its folders answer
+  with an error at once and not after the usual time, and removes its mount as soon as
+  no lab uses it.
+- **K7.** Running machines go on. The answer of `remove` names the labs that use files
+  of this client, so that the user can stop them.
+- **K8.** The removal takes away the way in. It does not undo what the client did
+  before. After the loss of a machine the user also looks through the list of clients
+  and the labs.
+- **K9.** `vmlab server disallow <user>` does the same for all clients of an account.
+
+**The log.** The service writes one line to the journal for each pairing, removal,
+connection and refusal: time, account, number and name of the client, address. Never a
+code, a key or the content of a message. Refusals of unknown keys are counted and
+written at most once a minute for each address. Names from a client are escaped as PRD
+§12 says for output.
+
+## 6. Files of the client
+
+### 6.1 The picture of the client on the server
+
+- **F1.** One FUSE mount for each client, made by the link daemon with `fuser` (the FUSE
+  test, section 9), without `allow_other`. It shows the paths of the client as they are: the
+  folder `/home/ann/lab` of the client is `<mount>/home/ann/lab`. A folder on the way to
+  an allowed one shows only the allowed names and cannot be changed.
+- **F2.** The mount is at `~/.local/state/vmlab/clients/<number>/root`. The folder below
+  it takes no writes (D15). A mount that is left over after a crash is removed with
+  `fusermount3 -uz` before the new one is made.
+- **F3.** A lab on a server has its root in the mount. Its state directory is not
+  `<root>/.vmlab`, but `~/.local/share/vmlab/clients/<number>/labs/<name>-<hash>`, the
+  way that `VMLAB_WORK_DIR` has already (`src/paths.rs`). `lab_local_dir` derives it from the
+  root alone, so that each process gets the same answer. This also keeps sockets, locks
+  and databases on a disk of the server (D14).
+- **F4.** So the state of a lab hangs on the number of the client and the path of the
+  folder. The number is random and stays the same with a new key (A9).
+
+### 6.2 How a path is resolved
+
+A path in a lab file, a script or a command means the client. On the server a plain
+join of strings would be wrong three times: `~` would be the home of the account, an
+absolute path or an absolute link would leave the mount, and so would enough `..`.
+
+- **F5.** All code that opens a host path which a user wrote goes through one resolver
+  of the lab. For a local lab it does what the code does today. For a lab on a server it
+  puts the home folder of the client in for `~`, and opens the path with `openat2` and
+  `RESOLVE_IN_ROOT` at the mount. The kernel then treats the mount as `/`, for absolute
+  paths, for links and for `..`, and no path can reach the disk of the server.
+- **F6.** Programs that need a path as text (vmlab-hv, `smbd`, `ffmpeg`) get the path
+  that the resolver found, without a link in it.
+- **F7.** The resolver is a value that is computed before a machine starts (ADR-0003),
+  and S1 lists each place that takes a host path, so that none is left out.
+
+### 6.3 What the client allows
+
+- **F8.** The client computes the list itself, from the lab file on its own disk, with
+  the same code that reads lab files today. The server can ask for the list, but no
+  message can make it longer.
+
+| Entry | Right |
+|---|---|
+| The folder of the lab file, without its `.vmlab` | read and write |
+| Each file that the lab file names: ISO and floppy images, disk images, scripts, handlers, boot files, logos, imports | read |
+| Folders of playbooks and the sources of media | read |
+| `share` and volumes with a host folder | read, and write unless `readonly` |
+| The host folder of a workspace (S5) | read and write |
+| Path arguments of one command (`cp`, `script`, a picture, a recording) | as the command needs it, until the command ends |
+
+  When entries overlap, the longest path decides. So a read-only share in the lab folder
+  cannot be written over the connection at all, also not by a script.
+
+  vmlab's own folders on the client are never served, also not when an allowed folder
+  holds them, for example when the lab folder is the home folder: the config, state, data
+  and runtime directories of vmlab. Else the server could read the keys of section 5 or
+  write its own entry into `paths.json`.
+- **F9.** The list is made again when the user runs a command for this lab on this
+  client, and not when the lab file changes. A running lab keeps the entries that it was
+  started with until it is down.
+- **F10.** The lab folder can be written from the server, so the server, or a guest with
+  a share on it, could write a new path into the lab file and wait for the next `up`. So
+  the client serves a path outside of the lab folder only after the user has accepted it.
+  - It asks one time for each path, and again when the right grows from read to write. It
+    does not matter who changed the lab file or when, so there is no mark that could get
+    lost or be passed by.
+  - Outside is judged by the real path, after all links. The real path is what gets shown,
+    stored and later compared.
+  - The answer is on disk in `paths.json` (K3) before the path is served, and outlives the
+    client program. A "no", a Ctrl-C or a crash stores nothing. The command stops, and the
+    next one asks again.
+  - Without a terminal the command stops, lists the paths and names `vmlab server accept`.
+    This lists the open paths of the lab in this folder, asks, and stores them. No option
+    of `up` or another command accepts paths, because it would stay in scripts and accept
+    each later path too.
+  - Path arguments of a command need no question. The user has just typed them.
+- **F11.** The client enforces the list for each request, and read-only with it. A
+  request that is not allowed gets `EACCES`. The server's own view of the list is only
+  for good messages.
+- **F12.** The file server opens each path below an allowed folder without following a
+  link (D12). The content of a link is given as it is, and the kernel of the server
+  follows it inside of the mount (F5). So a link into another allowed folder works, and
+  one that leaves them all is refused. The message says to name the real path in the lab
+  file. Inside of a share the usual rules stay: the virtio-fs device does not follow
+  links on the server, and Samba follows none that leaves the share. An absolute link in
+  a share of a Windows guest therefore does not work, also when its target is in the
+  share.
+- **F13.** Only normal files, folders and links are served. A socket, a pipe or a device
+  is shown, but cannot be opened.
+- **F14.** A folder or file that the client cannot read is an error at the server, with
+  the error of the client. It is never an empty folder, a short list or an empty file.
+  This holds also when reading a list fails in the middle.
+- **F15.** New files belong to the user of the client and get the rights that a local
+  command would give. The server sees all owners as its own account (D9). Bits for
+  setuid and setgid are not set over the connection.
+
+### 6.4 Rules from the test
+
+| Rule | Where it goes |
+|---|---|
+| D1, D2: change messages, and dropping all after a gap | `changes` channel. S1 builds it, S5 uses it for the syncer |
+| D3, D4, D8, D10, D11: writes behind, errors of `close` and `fsync`, append, old answers, names of a file | the mount code of the link daemon |
+| D5: sessions of the file server, numbers of requests, number of the client's boot | section 9, client program |
+| D6: limit for the wait, killed programs, sign of life | section 9, link daemon |
+| D7 | P1, P2 |
+| D9 | F1, F15 |
+| D12 | F12 |
+| D13: extended attributes "not supported" | the mount code |
+| D14 | F3 |
+| D15 | F2 |
+
+- **F16.** The client watches only folders that the server has listed. When the system
+  allows no more watches, the folders that did not get one fall back to the cache of one
+  second that asks at each `open` (D1), the user gets one warning that names the setting
+  of the system, and nothing is wrong, only slower. The same holds for folders that
+  report nothing, such as the Windows drive in WSL.
+
+## 7. Two clients and one lab
+
+- **F17.** A lab runs from the client that started it. Its root is in the mount of that
+  client.
+- **F18.** From another client of the same user the lab is reached by its name:
+  `vmlab lab list`, `vmlab lab info <lab>`, `lab stop`, `lab destroy`, and each command
+  that takes `[lab/]machine`. The lab name is unique for the account (ADR-0011).
+- **F19.** The same lab file in a folder of the second client is another root. Commands
+  there get the usual message about a taken name, which then names the client and its
+  folder and not the path of the mount.
+- **F20.** Commands that work by name and do not need the lab file must work while the
+  client of the lab is away: list, status, stop, console, `exec`. They do not open the
+  root of the lab. S1 tests this with the client switched off.
+
+## 8. Commands
+
+### 8.1 The server setting
+
+- **X1.** The server of a command is, first match wins: `--server <name>`,
+  `VMLAB_SERVER`, the server that was chosen for this lab folder with
+  `vmlab server use <name>`. Without one the command runs locally, and no code of server
+  mode runs. An empty value means local. There is no setting for all labs, so no command
+  goes to a server by surprise.
+
+| On the server | | On the client | |
+|---|---|---|---|
+| `server install`, `uninstall` | administrator | `server add` | the printed command |
+| `server allow`, `disallow` | administrator | `server list` | known servers and their state |
+| `server new-key` | administrator | `server use <name>` | choose for this lab, `--local` takes it back |
+| `server pair` | user | `server forget <name>` | delete the key and the entry here |
+| | | `server accept` | accept outside paths of this lab (F10) |
+| `server clients`, `remove` | user, or administrator for all | | |
+| `server status` | both | | |
+
+### 8.2 How a command runs
+
+1. The CLI reads its own arguments with its normal parser. That finds errors early, and
+   the path arguments of F8. It takes `--server` out of the list. The link daemon refuses
+   a list that still has it, so a server never passes a command on to another one.
+2. It sends over a `command` channel: the arguments as a list, the current folder, the
+   lab instance that it found (PRD §3.2, the client can see the git worktree and the
+   server cannot), whether input, output and errors are terminals, the size of the
+   window, and the allowed variables.
+3. The link daemon reads the list with the parser of its own build, and looks up the
+   command in its table of rules (X2).
+4. It starts its own `vmlab` program with this list, with the folder of the client in
+   the mount as the current one. With a terminal it gives it a pseudo-terminal.
+5. Input, output, errors, window size, signals and the exit code go over the channel.
+
+- **X2.** The table is one `match` over all commands of the CLI, without a default
+  branch. A new command does not compile until somebody has decided: run on the server,
+  run on the client, or refuse with a reason. Not decided for a step means refused: "`x`
+  does not work with a server yet."
+- **X3.** Refused for good over the connection: all of `vmlab server`, and the hidden
+  commands of the daemons. So a client cannot pair another machine or remove one, and a
+  stolen client that is removed has left no second key by this way.
+- **X4.** The environment on the server is that of the account. From the client come only
+  `TERM`, `COLORTERM`, `NO_COLOR`, `LANG`, `LC_ALL` and `VMLAB_DEV_MACHINE`, with a limit
+  of 256 bytes each, and the link daemon checks this list itself.
+- **X5.** The host config, the guest profiles, the templates and the logins for
+  registries are those of the account on the server.
+
+**Why this is no general shell.** The client sends a list of arguments and never a
+command line. The link daemon starts one fixed program, its own `vmlab`, without a shell
+between, and only with commands of the table. No field of the message names a program, a
+library, a folder outside of the mount or another variable.
+
+**What it still can do, by design.** `exec`, `shell`, provisions, playbooks and handlers
+run code in the guests. Scripts of a lab run in the lab daemon on the server, against the
+API of PRD §10. A lab can use the network, the processors, the memory and the disk of the
+server. So a paired client is to be trusted like the account itself. The table of
+commands makes the way in narrow and clear. It is no wall against a client that is
+paired and hostile.
+
+## 9. When the connection is lost
+
+- **W1.** A side that received nothing for 2 s sends `PING`. A side that received nothing
+  for 6 s takes the connection as dead and closes it.
+- **W2.** In the first 30 s after the loss a try to connect is given up after 2 s, and the
+  next one starts 0.5 s later. So a network that is back within about 17 s is found before
+  the 20 s of W4 are over. After that the waits are 2, 4, 8, 16 and then 30 s, each with a
+  random part. A command that starts causes a try at once. The client goes on as long as a command
+  or a lab on the server needs it. It stops after "not known" (C10) and after a version
+  that does not fit, because waiting does not help there.
+- **W3.** The session number in the hello says if it is the same client program as
+  before. The same key with a new connection replaces the old connection, which is often
+  a dead one that the server has not noticed. When two session numbers replace each other
+  again and again, because a machine was copied, the link daemon ends the new connection
+  with `BYE`, "key used twice". The client then says that one of the two has to pair again,
+  and stops trying.
+
+| What | During the loss | When the client is back | When it does not come back |
+|---|---|---|---|
+| Running machines | go on | | go on |
+| A file access that waits | waits | is sent again and goes on, nothing runs twice (D5) | ends with `EIO` 20 s after the loss |
+| A new file access after the 20 s | `EIO` at once | works again | `EIO` |
+| Files open in the server | stay open | go on, also after a new start of the client program when inode and creation time are the same (D5) | stay open until the program closes them |
+| Writes that were not confirmed | wait | are sent again | are dropped, and `close` and `fsync` report the error (D4) |
+| The mount | stays | stays | goes when no lab and no command uses it for 60 s |
+| `exec`, `shell`, `logs`, console and other commands that only show something | end on both sides | the user starts them again | |
+| `up`, `down`, `destroy`, snapshots, pulls, template builds | go on at the server, the command on the client ends | `vmlab status` and `vmlab logs` show the result | `up` stops at the first file that it cannot read, with the name of the client and of the file |
+| Port forwards on the client | the port stays open, its connections end | new connections work | |
+| Console of S4 | the viewer says that it waits | shows the picture again | |
+
+- **W4.** The 20 s count from the last byte that came from the client. The FUSE test
+  tried this limit: the longest wait was 21 s. It is below the 60 s after which Windows by
+  default gives up a request to a share. The user can change it for each server.
+- **W5.** A write that ended with an error may have reached the client or not, as on a
+  local disk that fails. The server never sends it again later.
+- **W6.** Each command in the table of X2 is one of two kinds: it ends with the
+  connection, or it runs to its end. The first kind gets `SIGHUP`, and `SIGKILL` after
+  10 s. The message on the client says which one it was: "Connection lost. `up` goes on
+  at the server. See it with `vmlab status`."
+- **W7.** The link daemon answers waiting calls of killed programs itself (D6), so
+  `kill -9` works during the loss.
+- **W8.** After a restart of the link daemon the mount is new. Programs that had files
+  open in the old one get errors until they open them again, and a machine with a shared
+  folder must be started again. The link daemon must be small and seldom change for this
+  reason, and an update of vmlab does not restart it while a lab uses it.
+- **W9.** An update of vmlab on the client replaces the client program at the next
+  command. The files are opened again by D5.
+- **W10.** A restart of the port service is a loss for all its connections. The link
+  daemons register again and the clients connect again by themselves. The service cuts
+  connections without a message, because it does not speak the protocol of the frames
+  (U7). A client that was removed learns it when it connects again (C10).
+
+## 10. Start with the machine
+
+The server needs systemd, `/dev/fuse` and `fusermount3` (package `fuse3`), and
+`vmlab server install` checks them.
+
+| Unit | Kind | Runs |
+|---|---|---|
+| `vmlab-port.service` | system, `User=vmlab-port` | `/usr/local/libexec/vmlab-port` |
+| `vmlab-link.service` | user | `vmlab __linkd`, started again after a failure |
+| `vmlab-daemon.service` | user, one shot | `vmlab daemon start` |
+
+- **B1.** `vmlab` is installed into the home of a user, and a system service must not run
+  a program that a user can change. So `server install` copies `vmlab-port` to
+  `/usr/local/libexec`, owned by root, and refuses a target that others can write to. An
+  update of vmlab does not update this copy. `server status` says when it is older, and
+  `server install` run again replaces it.
+- **B2.** The system unit has: `StateDirectory` (0700) and `RuntimeDirectory` (0755),
+  `NoNewPrivileges`, an empty set of capabilities, `ProtectSystem=strict`, `ProtectHome`,
+  `PrivateTmp`, `PrivateDevices`, `RestrictAddressFamilies` for IPv4, IPv6 and unix, the
+  system calls of `@system-service`, `MemoryMax=256M`, and a limit for open files.
+- **B3.** The user unit of the link daemon must have none of these. `NoNewPrivileges`
+  breaks the setuid bit of `fusermount3`, and options with a file system of their own hide
+  the mount from the supervisor and the lab daemons.
+- **B4.** The supervisor keeps its way to start. `vmlab daemon start` puts it into its
+  own scope (PRD §3.1), so a stop of the unit does not stop labs. Commands that the link
+  daemon starts do the same when they have to start a supervisor.
+- **B5.** The user units need an account that runs without a login (`loginctl
+  enable-linger`). Machines do not start by themselves after a restart of the server, as
+  today.
+
+**Steps of the administrator**
+
+1. Install `fuse3`, and vmlab in the own account.
+2. `sudo "$(command -v vmlab)" server install`, because the program is in the own home and
+   not in the path of root. It prints each file, account and unit before it makes them, and
+   asks. `--address` sets the address that `pair` prints, `--port` the port.
+3. Open TCP port 8655 in the firewall, only for the network of the clients. vmlab changes
+   no firewall.
+4. For each user, with the same `sudo`: `vmlab server allow <user>`. It allows the account
+   and turns on its start without a login.
+
+The user then runs `vmlab server pair`. The first time it writes the two user units into
+the user's own home, with the path of the user's own `vmlab`, and starts them.
+
+`vmlab server uninstall`, with the same `sudo`, stops the service, takes away what
+`install` made, and asks before it deletes the key and the list of clients. It names the
+accounts whose start without a login it turned on, and leaves that setting, because others
+may use it.
+
+## 11. Without server mode
+
+- **B6.** Without `server install` on a server and without `server add` on a client,
+  vmlab opens no port, starts no other process, and reads no other file, except for one
+  look for `labs.json`. The tests of today stay as they are.
+- **B7.** Until the release the help of `vmlab` and of `vmlab server` marks server mode as
+  unfinished, and each `vmlab server` command prints it too.
+
+## 12. Threat model
+
+### 12.1 What is protected
+
+| | |
+|---|---|
+| G1 | The accounts of the server: nobody without a paired key can do or learn anything of them |
+| G2 | The users from each other: labs, files, consoles, clients |
+| G3 | The content of the connection: nobody on the way can read or change it |
+| G4 | The files of the client outside of the lab folder and of what the lab file names |
+| G5 | The private keys of both sides and the pairing code |
+| G6 | The service for paired clients, against somebody on the network who has no key |
+
+### 12.2 Who may attack
+
+| | Attacker | Can do | Is held by |
+|---|---|---|---|
+| H1 | Somebody on the network without a key | Connect, listen, change, block, flood | C1 to C11, C23, A1 to A5, section 2.7 |
+| H2 | A machine that pretends to be the server | Take the address of the server | C3, A2. The server's key is pinned, with no "trust it this time" |
+| H3 | Somebody with the pairing command | Pair within 10 minutes when faster than the user | A1, A7, K5. See section 4 |
+| H4 | A removed client | Has a key that was valid once | C4, C10, K5, K6 |
+| H5 | Another user of the server, or a system account | Use the local socket, connect to the port, look at processes and files | U1 to U6, K2, mode 0700 of the runtime directories, F1 (the mount is closed for others) |
+| H6 | A paired client of user A that wants to reach user B | Send any bytes after the handshake | U1, U7, U8. Its bytes only ever reach the link daemon of A, which has only the rights of A |
+| H7 | A paired client that is hostile or broken, against its own account | Send broken frames, use up memory, use every command | C16, C17, C20, C21, X2 to X4. It is trusted like the account. The limits keep the damage to that account |
+| H8 | A server that is hostile or was broken into, against the client | Answer wrongly, ask for each path, write into the lab folder | F8 to F15, C16. The client gives only what is allowed, whatever the server says. The client's viewer and terminal treat all data of the server as not trusted |
+| H9 | A guest | Use its shares, change files there, send bad data | As today (PRD §1.2, §7.5). In addition F10 and F12, because a share now leads to the client |
+| H10 | A program that broke the port service | Read and change the traffic of all users, act as each client | B2, P4 and U7 make it hard. It is not held after that: see N1 below |
+| H11 | Another account on the client, or a program in it | Look for the socket of the client program, read the key files, look at the process list | P5, K2, mode 0700 of the folders. For the pairing command see H3. Port forwards on the loopback address are open to all accounts of the client, as local ones are today |
+
+### 12.3 What is not protected
+
+These are accepted, and the manual names them.
+
+- **N1.** The port service sees all traffic, and who controls it controls all accounts
+  that are allowed for server mode. It cannot do more than those accounts can.
+- **N2.** A paired client can do what its account can do through vmlab. That includes code
+  in guests, the network of the server as the labs reach it, and the deletion of all labs
+  of the account. Pair only machines that you trust.
+- **N3.** Root on the server, and on the client, can do everything.
+- **N4.** The server gets the lab folder with the right to write. A hostile server can
+  change scripts, sources and settings in it that the user may run later on the client.
+- **N5.** A paired user can fill the disk, the memory and the processors of the server.
+- **N6.** Somebody on the way can see who talks to whom, when and how much, and can cut the
+  connection.
+- **N7.** A flood from many addresses can keep new connections out. The ones that are up
+  stay. The firewall should let in only the networks of the clients.
+- **N8.** Somebody who copies the key file of a client is that client until it is removed.
+- **N9.** The port is meant for a home network or a VPN. If it may be open to the internet
+  is decided in S6.
+
+### 12.4 What the review of S0 checks
+
+For each of H1 to H6, H10 and H11, the place in the code and the test. By hand, in a lab:
+an unknown key, a removed key while connected and after it, the key of another account, a
+copied pairing command, a wrong server, a flood of open and half-open connections, broken
+frames, a second account at the local socket of the server, and one at the socket of the
+client program. H7 to H9 are checked again when S1 to S4
+have added files, ports, console, clipboard and microphone.
+
+## 13. Open points
+
+| | Point | Decided by |
+|---|---|---|
+| O1 | How the client program stays alive in WSL, and if normal Linux gets a user unit. Without one it comes back after a restart of the client with the first vmlab command | T3, then S1 |
+| O2 | The speed of TLS and of the way through the port service. The FUSE test had no encryption | S0, part 2 and 3 |
+| O3 | The form of the requests in `files`, and if small files come with the list of a folder | S1 |
+| O4 | Where results go that vmlab puts below `.vmlab` today, such as pictures without a given path. They must land on the client, and F8 hides its `.vmlab` | S3 |
+| O5 | Labs in linked git worktrees on a frozen lab (PRD §21). They need the main checkout, which is outside of the lab folder. Refused until a card covers them | after S5 |
+| O6 | Codec, clipboard, sound and microphone, and what the user of the client has to allow | S4 |
