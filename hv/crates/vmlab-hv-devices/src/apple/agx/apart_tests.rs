@@ -281,6 +281,18 @@ fn a_draw_that_is_not_clear_keeps_its_order() {
     assert!(captures(&plan, false, FEW_TRIANGLES, |_| false).is_none());
 }
 
+/// The renders of many triangles are measured up to a bound, and the draws
+/// after it keep their order.
+#[test]
+fn a_render_is_measured_up_to_a_bound() {
+    let mut plan = plan_with(|_, _, d| d.instances = 85);
+    plan.draws = vec![plan.draws[0].clone(); 20];
+    let captured = captures(&plan, true, 0, |_| true).unwrap();
+    // 1020 triangles in each draw.
+    assert_eq!(captured.draws.len(), 16);
+    assert_eq!(captured.bytes, 16 * 1020 * 48);
+}
+
 /// What a probe measures holds for the same draw after it, and for no other.
 #[test]
 fn the_places_of_a_probe_are_those_of_its_draws() {

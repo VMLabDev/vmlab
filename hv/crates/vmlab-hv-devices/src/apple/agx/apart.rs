@@ -43,6 +43,9 @@ const MARGIN: f64 = 1.0;
 /// The most triangles of a draw that are compared, each with each other. A
 /// draw of more keeps a barrier before each.
 const MAX_TRIANGLES: u32 = 1024;
+/// The most triangles of a render that are measured, which bounds the memory
+/// and the time for them. The draws after them keep a barrier before each.
+const MAX_MEASURED: u32 = 16 * MAX_TRIANGLES;
 /// The most triangles that are remembered since the last barrier.
 const MAX_DRAWN: usize = 1024;
 /// A render that has no more triangles than this is not measured in a submission
@@ -300,7 +303,7 @@ pub(super) fn captures(
             && d.viewports.len() == 1
             && d.scissors.len() == 1
             && !d.indices.as_ref().is_some_and(|i| i.restart);
-        if !known || many == 0 || many > MAX_TRIANGLES || !ready(n) {
+        if !known || many == 0 || many > MAX_TRIANGLES.min(MAX_MEASURED - triangles) || !ready(n) {
             continue;
         }
         let bytes = u64::from(many) * TRIANGLE_BYTES as u64;
@@ -310,7 +313,7 @@ pub(super) fn captures(
             bytes,
         });
         out.bytes += bytes;
-        triangles = triangles.saturating_add(many);
+        triangles += many;
     }
     (triangles > few).then_some(out)
 }

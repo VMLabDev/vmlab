@@ -9515,8 +9515,11 @@ impl Gpu {
                         let few = self.few_triangles;
                         if let Some(c) = super::apart::captures(plan, false, few, ready) {
                             let held = self.capture(cb, plan, buffers, &recorded, &c)?;
+                            captured = Some((c, held));
                             measured_in = Some(self.submit_and_wait(cb)?);
-                            self.places = self.places(plan, &c, held);
+                            if let Some((c, held)) = captured.take() {
+                                self.places = self.places(plan, &c, held);
+                            }
                             d.begin_command_buffer(
                                 cb,
                                 &vk::CommandBufferBeginInfo::default()
@@ -10666,9 +10669,11 @@ impl Gpu {
             self.kept_targets.counts.uploaded += uploaded.get();
             if let Ok(rendered) = &result {
                 self.render_steps = rendered.render_steps;
-                if let (Some((plan, _)), Some((captures, held))) = (draws, captured) {
-                    self.places = self.places(plan, &captures, held);
+                if let (Some((plan, _)), Some((captures, held))) = (draws, &captured) {
+                    self.places = self.places(plan, captures, *held);
                 }
+            } else if let Some((_, held)) = &captured {
+                self.free_captured(held);
             }
             result
         }
@@ -12825,10 +12830,7 @@ impl Gpu {
                 true => plan.draws.iter().map(|_| None).collect(),
                 false => captures.measure(plan, bytes),
             };
-            self.free(&held.positions);
-            if let Some(status) = &held.status {
-                self.free(status);
-            }
+            self.free_captured(&held);
             places
         };
         let groups = || places.iter().flatten().flat_map(|m| &m.groups);
@@ -12839,6 +12841,17 @@ impl Gpu {
             groups().count()
         );
         places
+    }
+
+    /// Free what [`Gpu::capture`] made, which the device does not use any more.
+    unsafe fn free_captured(&self, held: &Captured) {
+        // SAFETY: the function's contract.
+        unsafe {
+            self.free(&held.positions);
+            if let Some(status) = &held.status {
+                self.free(status);
+            }
+        }
     }
 
     /// The barrier between two renderings of the draws when the first
