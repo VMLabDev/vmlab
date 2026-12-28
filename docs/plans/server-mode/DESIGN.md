@@ -309,7 +309,7 @@ is found by the missing `PONG` (section 9).
 
 - **C22.** The numbers are constants in one place, and each has a test. A full table of
   unknown connections does not touch the ones that are up. The port service must stay
-  below 64 MiB of memory when all limits for unknown connections are used (measured: 13
+  below 64 MiB of memory when all limits for unknown connections are used (measured: 14
   MiB), and its unit has a limit of 256 MiB.
 
 ## 3. From the port service to the right account

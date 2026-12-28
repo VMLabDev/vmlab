@@ -102,8 +102,9 @@ fn its_memory_stays_below_64_mib_when_strangers_use_all_limits() {
     let hello = endless_hello();
     let begin = Instant::now();
     let mut open = Vec::new();
-    // All places are taken over and over, from many addresses.
-    for n in 0..1500u32 {
+    // All places are taken over and over, from many addresses. This program may
+    // have only 1,024 open files.
+    for n in 0..600u32 {
         let socket = socket2::Socket::new(socket2::Domain::IPV4, socket2::Type::STREAM, None);
         let socket = socket.unwrap();
         let from = SocketAddr::from(([127, 1, (n / 200) as u8, (n % 200) as u8 + 1], 0));
