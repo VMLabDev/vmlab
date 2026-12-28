@@ -10,7 +10,8 @@ This is the agreed plan, shortened to what a developer needs. The points under
 "Decisions" are decided. A card that cannot keep one stops and says so. It does not
 choose another way. Names of commands and times are proposals of the plan, and
 [DESIGN.md](DESIGN.md) sets them. [t1-fuse.md](t1-fuse.md) has the measurements that
-the file way rests on.
+the file way rests on, and [s0-connection.md](s0-connection.md) those of the encrypted
+connection.
 
 ## Decisions
 
