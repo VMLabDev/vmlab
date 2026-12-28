@@ -100,6 +100,7 @@
 //! Mesa does not write.
 
 use super::computed::KeyFrom;
+use super::cubic::Clamp;
 use super::{Class, Fold, Hoisted, Image, Stage, Tx, class_type, descriptor_set, vec4};
 use crate::isa::{DIM, Instr, Kind, Op, Operand, enum_name};
 use crate::spirv::{Id, Type, num, op, u32_type};
@@ -1037,6 +1038,8 @@ impl Tx<'_> {
         // real draw samples the element of the table that holds the key,
         // and zero where none does (GX16).
         let mut hit = None;
+        // The element of the table that a computed sample reads.
+        let mut table_index = None;
         // GZ32g: the key and tag of a computed load in the real draw.
         let mut load_key = None;
         // GZ28v: the probe puts the key of a computed sampler into its set
@@ -1071,6 +1074,7 @@ impl Tx<'_> {
                 let (index, h) = self.table_lookup(key, images, samplers, false);
                 self.count_miss(h, key);
                 hit = Some(h);
+                table_index = Some(index);
                 if image_load {
                     load_key = Some((key, tag));
                 }
@@ -1412,13 +1416,25 @@ impl Tx<'_> {
                     Some(index)
                         if self.iface.heap_bound && !self.bindings.cubic.bound.is_empty() =>
                     {
-                        let plain = s.plain_2d()
-                            && class == Class::Float
-                            && computed.is_none()
-                            && gather == 0
-                            && !sparse
-                            && zs.kind == Kind::None;
-                        self.cubic_or(plain.then_some(slot), index, [image, si], &coord, r)?
+                        let why = if !s.plain_2d() {
+                            "of a view that is not one 2D image"
+                        } else if class != Class::Float {
+                            "of integers"
+                        } else if gather != 0 || sparse || zs.kind != Kind::None {
+                            "with a gather, an offset or a residency code"
+                        } else {
+                            ""
+                        };
+                        if !why.is_empty() {
+                            return Err(format!(
+                                "a sample {why}, through a sampler in a register where a bicubic one is bound (G2470)"
+                            ));
+                        }
+                        let clamp = match table_index {
+                            Some(at) => self.cubic_table_clamp(at)?,
+                            None => Clamp::Of(self.cubic_range(slot)?),
+                        };
+                        self.cubic_or(clamp, index, [image, si], &coord, r)?
                     }
                     _ => r,
                 }

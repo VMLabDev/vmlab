@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use super::*;
 use crate::exec::{self, Env, Sample};
 use crate::isa::{Kind, Op};
-use crate::program::from_parts;
+use crate::program::{Program, from_parts};
 use crate::translate::{
     AddressImage, Bindings, Channel, ChannelKind, Class, Encoding, HEAP_BINDING, KERNEL_PUSH_BYTES,
     Stage, TexelFormat, TexelLayout, TexelTiling, computed_samples, computed_state_slots,
@@ -104,9 +104,20 @@ fn tagged(keys: &[u64], t: &crate::translate::Translation) -> Vec<u64> {
 /// Run the module with `u10` = `offset`, and give the samples it asked
 /// for.
 fn run(spirv: &[u32], device: &Device, offset: u32) -> Vec<Sample> {
+    run_from(spirv, device, SET, offset).unwrap()
+}
+
+/// [`run`] with the descriptor set at `set`. A load outside the device's words
+/// is an error.
+fn run_from(
+    spirv: &[u32],
+    device: &Device,
+    set: u64,
+    offset: u32,
+) -> Result<Vec<Sample>, exec::ExecError> {
     let mut uniforms = vec![0u32; 12];
-    uniforms[2] = SET as u32;
-    uniforms[3] = (SET >> 32) as u32;
+    uniforms[2] = set as u32;
+    uniforms[3] = (set >> 32) as u32;
     uniforms[10] = offset;
     let push = [
         0,
@@ -148,8 +159,8 @@ fn run(spirv: &[u32], device: &Device, offset: u32) -> Vec<Sample> {
         memory: &read,
         sample: &sample,
     };
-    exec::run_device(spirv, &env, &store).unwrap();
-    asked.into_inner()
+    exec::run_device(spirv, &env, &store)?;
+    Ok(asked.into_inner())
 }
 
 #[test]
@@ -1715,4 +1726,90 @@ fn a_computed_sampler_says_whether_its_views_are_plain_2d() {
         let t = translate(&p, Stage::Fragment, &bindings(computed)).unwrap();
         assert_eq!(t.interface.table_sampler_other_views, other);
     }
+}
+
+/// G2470 (card #3638): a sample of a texture at a computed offset, whose
+/// sampler is in a register that can name a bicubic one, names its tag, so
+/// that the draw gives the range of each texture. A view that is not one 2D
+/// image is refused by name.
+#[test]
+fn a_bicubic_sampler_filters_a_texture_of_the_table() {
+    use crate::translate::Cubic;
+    let p = two_samples();
+    let of = |main: Vec<crate::isa::Instr>, bound: Vec<u32>| {
+        let mut b = bindings(Computed::Table {
+            images: 1,
+            samplers: 0,
+            class: Class::Float,
+        });
+        b.heap_samplers = 0;
+        b.bound_samplers = 7;
+        b.cubic = Cubic {
+            bound,
+            ..Cubic::default()
+        };
+        translate(&Program { main, ..p.clone() }, Stage::Fragment, &b)
+    };
+    let mut flat = p.main.clone();
+    flat.remove(2);
+    let plain = of(flat.clone(), vec![]).unwrap().interface;
+    assert!(plain.heap_cubic.is_empty() && plain.cubic_tags.is_empty());
+    let named = of(flat, vec![6]).unwrap().interface;
+    assert_eq!(
+        (named.heap_cubic, named.cubic_tags),
+        (vec![6], vec![TAG_2D])
+    );
+    let e = of(p.main.clone(), vec![6]).unwrap_err();
+    assert!(e.why.contains("G2470"), "{e}");
+}
+
+/// Review of card #3638: a base of all ones gives the key of the padding, which
+/// finds the last entry of a table with more images than keys (G1613). The
+/// module loads the range of that entry, so the buffer has a word for it.
+#[test]
+fn a_key_of_all_ones_reads_no_range_outside_the_buffer_of_the_table() {
+    use crate::translate::Cubic;
+    use crate::translate::cubic::{Range, table_words};
+    let images = 128;
+    let mut b = bindings(Computed::Table {
+        images,
+        samplers: 0,
+        class: Class::Float,
+    });
+    b.heap_samplers = 0;
+    b.bound_samplers = 7;
+    b.cubic = Cubic {
+        bound: vec![6],
+        ..Cubic::default()
+    };
+    let t = translate(&program(), Stage::Fragment, &b).unwrap();
+    assert_eq!(t.interface.cubic_tags, [TAG_2D]);
+    let mut keys = tagged(&[SET + 0x20], &t);
+    keys.resize(table_entries(images) as usize, EMPTY_KEY);
+    let ranges = [Range::Any.word()];
+    let device = |words: &[u64], first: u64| {
+        let device = Device::new(&keys);
+        for (i, w) in words.iter().enumerate() {
+            let at = LOOKUP - first + 8 * i as u64;
+            device.words.borrow_mut().insert(at, *w as u32);
+            device.words.borrow_mut().insert(at + 4, (*w >> 32) as u32);
+        }
+        device
+    };
+    // With the range of the one texture alone the load is outside.
+    let short = device(&ranges, 8);
+    assert!(run_from(&t.spirv, &short, SET, 0x20).is_ok());
+    let e = run_from(&t.spirv, &short, u64::MAX, 0).unwrap_err();
+    assert!(e.0.contains(&format!("{:#x}", LOOKUP - 8 * 128)), "{}", e.0);
+
+    let (words, first) = table_words(&ranges, &keys);
+    assert_eq!((words.len(), first), (256, 8 * 128));
+    assert_eq!(words[127], ranges[0], "that of the first key is next to it");
+    assert_eq!(words[128..], keys);
+    let whole = device(&words, first);
+    for (set, offset) in [(SET, 0x20), (SET, 0x40), (u64::MAX, 0)] {
+        assert!(!run_from(&t.spirv, &whole, set, offset).unwrap().is_empty());
+    }
+    // A module with no bicubic sample has the keys alone.
+    assert_eq!(table_words(&[], &keys), (keys, 0));
 }

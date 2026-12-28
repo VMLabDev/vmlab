@@ -821,6 +821,88 @@ fn a_packed_tile_has_its_subtiles_one_behind_another() {
     }
 }
 
+/// G2610 (card #3638), mark TR: the clear of 27.3.1 marks the tiles of a
+/// compressed BGRA10_XR image with a colour of 40 bits and leaves the old bytes
+/// behind it. Each of the three readers sees the colour in every pixel of such a
+/// tile, and the pixels of the tiles beside it as they are. A tile whose copies
+/// differ is one that the image never wrote.
+#[test]
+fn a_tile_with_a_colour_of_40_bits_is_that_colour_in_every_pixel() {
+    use super::target::{Format, Layout, Target, View};
+    let (width, height, format) = (40u32, 27u32, Format::Bgra10XrWide);
+    let c = Compressed {
+        image: image(Dimension::D2, shape(8, width, height, 1), 0),
+        meta: META,
+    };
+    let tree = c.tree().unwrap();
+    let at = |x, y| tree.offset(0, 0, x, y) as usize;
+    let old = noise(tree.size as usize, 3);
+    let mut meta = vec![0u8; tree.metadata.as_ref().unwrap().size as usize];
+    tree.mark_uncompressed(&mut meta);
+    let channels = [384u64, 500, 1023, 894];
+    let bits = (0..4).fold(0, |v, n| v | channels[n] << (10 * n));
+    let colour: Vec<u8> = channels
+        .iter()
+        .flat_map(|c| ((*c as u16) << 6).to_le_bytes())
+        .collect();
+    // The tiles at (16, 0) and at the lower edge (0, 16).
+    let mut guest = old.clone();
+    for (tx, ty) in [(1, 0), (0, 1)] {
+        set_word(&tree, &mut meta, 0, 0, tx, ty, 0x0404_0404_0404_0404);
+        for copy in guest[at(tx * 16, ty * 16)..][..40].as_chunks_mut::<5>().0 {
+            copy.copy_from_slice(&bits.to_le_bytes()[..5]);
+        }
+    }
+    let written = |x: u32, y: u32| [(1, 0), (0, 1)].contains(&(x / 16, y / 16));
+    let want = |x: u32, y: u32| match written(x, y) {
+        true => colour.clone(),
+        false => old[at(x, y)..][..8].to_vec(),
+    };
+    let check = |got: &dyn Fn(u32, u32) -> Vec<u8>, what: &str| {
+        for (x, y) in (0..height).flat_map(|y| (0..width).map(move |x| (x, y))) {
+            assert_eq!(got(x, y), want(x, y), "{what}, ({x}, {y})");
+        }
+    };
+    let mut read = guest.clone();
+    assert_eq!(tree.resolve_compression(&mut read, &meta), Ok(0));
+    check(&|x, y| read[at(x, y)..][..8].to_vec(), "a texture");
+    let target = Target {
+        index: 0,
+        format,
+        layout: Layout::GpuTiled,
+        width,
+        height,
+        address: ADDRESS,
+        view: View {
+            meta: Some(META),
+            ..View::PLAIN
+        },
+    };
+    assert!(!target.plain_meta(&meta));
+    let mut packed = vec![0u8; target.packed_size()];
+    target.load(&guest, &mut packed);
+    let found = target.load_meta(&guest, &meta, &mut packed).unwrap();
+    assert_eq!((found.solid, found.undefined), (2, 0));
+    let host = format.host_bytes();
+    for (x, y) in (0..height).flat_map(|y| (0..width).map(move |x| (x, y))) {
+        let mut want = want(x, y);
+        format.to_host(&mut want);
+        let got = &packed[(y * width + x) as usize * host..][..host];
+        assert_eq!(got, want, "a target, ({x}, {y})");
+    }
+    // One copy with another colour: the tile is read as it is.
+    let mut torn = guest.clone();
+    torn[at(16, 0) + 39] ^= 1;
+    let before = torn.clone();
+    assert_eq!(tree.resolve_compression(&mut torn, &meta), Ok(1));
+    assert_eq!(torn[at(16, 0)..][..2048], before[at(16, 0)..][..2048]);
+    let found = c.decompress(&tree, &mut guest, &mut meta).unwrap();
+    assert_eq!((found.solid, found.undefined), (2, 0));
+    check(&|x, y| guest[at(x, y)..][..8].to_vec(), "a written image");
+    assert_eq!(tree.resolve_compression(&mut guest, &meta), Ok(0));
+    check(&|x, y| guest[at(x, y)..][..8].to_vec(), "a second reading");
+}
+
 /// G1250 (card #3216), mark TR: a picture that macOS wrote reads right for
 /// every texel size, at sizes that are no multiple of a tile, in every level
 /// and every layer. A picture of 16-byte texels was read as it lies in memory.
