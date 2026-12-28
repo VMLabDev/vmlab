@@ -822,14 +822,15 @@ pub fn same_bytes(users: &mut UserVm, slot: u32, va: u64, bytes: &[u8]) -> bool 
 
 /// The USC word list at `va`, read from the job's context.
 pub fn usc(users: &mut UserVm, slot: u32, va: u64, what: &str) -> Result<UscList, String> {
-    read_parsed(
-        users,
-        slot,
-        va,
-        target::MAX_USC,
-        &format!("{what}'s USC words"),
-        target::usc_list,
-    )
+    let what = format!("{what}'s USC words");
+    let mut list = read_parsed(users, slot, va, target::MAX_USC, &what, target::usc_list)?;
+    let read = |at, bytes: &mut [u8]| {
+        let read = users.read(slot, at, bytes);
+        read.map_err(|f| format!("the loader reads {at:#x}: {f}"))
+    };
+    list.load(read)
+        .map_err(|why| format!("{what} at {va:#x}: {why}"))?;
+    Ok(list)
 }
 
 /// The uniform buffer the uniform words of a list fill, for a translation

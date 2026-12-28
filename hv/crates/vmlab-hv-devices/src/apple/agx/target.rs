@@ -26,14 +26,19 @@
 //! name (GD8): the job is refused, its queue takes a channel error (GZ4),
 //! and nothing is written.
 
+use std::collections::HashMap;
+
+use vmlab_hv_agx::isa::{FORMAT, Instr, Kind, Op, Operand, decode_one, enum_name};
+
 use super::cmdbuf::by_name;
 use super::image::{Decompressed, linear_stride};
 use super::miptree::{self, Element, Miptree, Shape, Tiling};
 use super::texture::YCbCr;
 
 /// The longest USC word list the model reads: Mesa's end-of-tile program
-/// has at most three words and one for each of eight render targets.
-pub const MAX_USC: usize = 0x200;
+/// has at most three words and one for each of eight render targets. The
+/// loader of one of 13.5 (G2559) takes 18 bytes for each of up to 128 textures.
+pub const MAX_USC: usize = 0x1000;
 /// The render targets of a job, which the `Texture` words index.
 pub const MAX_TARGETS: u32 = 8;
 /// The size of a PBE descriptor.
@@ -58,6 +63,9 @@ pub mod usc {
     /// `Uniform` word, in the list of a kernel that gets every uniform and
     /// every texture that it reads from the other words.
     pub const EMPTY: u8 = 0x08;
+    /// 32 bits for the uniforms (G2559, card #3640), mark TR: no public source
+    /// names it. The loader of a list of 13.5 starts with it ([`super::Load`]).
+    pub const CONSTANT: u8 = 0x5d;
     pub const SHADER: u8 = 0x0d;
     pub const UNIFORM: u8 = 0x1d;
     pub const PRESHADER: u8 = 0x38;
@@ -76,7 +84,7 @@ pub mod usc {
             EMPTY | NO_PRESHADER => 2,
             SHARED | REGISTERS | FRAGMENT_PROPERTIES => 4,
             SHADER => 6,
-            UNIFORM | UNIFORM_HIGH | SAMPLER | TEXTURE | PRESHADER => 8,
+            UNIFORM | UNIFORM_HIGH | SAMPLER | TEXTURE | PRESHADER | CONSTANT => 8,
             _ => return None,
         })
     }
@@ -110,6 +118,63 @@ pub struct UniformWord {
     pub buffer: u64,
 }
 
+/// A step of the loader of a word list (G2559, card #3640), mark TR: the list
+/// of a kernel of 13.5 that takes its textures from an argument buffer begins
+/// with one. Its [`usc::CONSTANT`] words give the address of the descriptors,
+/// and instructions follow that load the handles of the argument buffer, each
+/// the offset of a descriptor, and copy each descriptor into a state slot. The
+/// usual words are behind it. [`UscList::load`] runs it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Load {
+    /// 32 bits into the uniform halves from `start` on.
+    Uniform { start: u32, value: u32 },
+    /// 32 bits into the register halves from `half` on.
+    Set { half: u32, value: u32 },
+    /// 32 bits of guest memory into the register halves from `half` on, from
+    /// `offset` bytes past the address in the four halves from `base` on.
+    Read { half: u32, base: u32, offset: u64 },
+    /// The texture descriptor of slot `slot`: the address in the four uniform
+    /// halves from `base` on, and the offset in the two register halves from
+    /// `offset` on.
+    Texture { slot: u32, base: u32, offset: u32 },
+}
+
+/// The step of the loader that the instruction `ins` is, or `None` for one that
+/// waits.
+fn load_step(ins: &Instr) -> Result<Option<Load>, String> {
+    let other = || format!("`{}` in the loader of a word list (G2559)", ins.disasm(0));
+    let half = |o: &Operand| (o.value as u32, o.kind, o.size, o.count);
+    let dest = ins.dests.first().map(half);
+    let srcs: Vec<_> = ins.srcs.iter().map(half).collect();
+    Ok(Some(match (ins.op, dest, srcs.as_slice()) {
+        (Op::Wait, ..) => return Ok(None),
+        (Op::Ldimm32, Some((half, Kind::Reg, 32, 1)), _) => Load::Set {
+            half,
+            value: ins.immediate("imm").ok_or_else(other)? as u32,
+        },
+        (
+            Op::Load,
+            Some((half, Kind::Reg, 32, 1)),
+            &[(base, Kind::Reg, 64, _), (index, Kind::Imm, ..), ..],
+        ) if enum_name(FORMAT, ins.modifier("format").unwrap_or(0)) == Some("i32")
+            && ins.modifier("shift").unwrap_or(0) == 0 =>
+        {
+            let offset = 4 * i64::from(index as i32);
+            Load::Read {
+                half,
+                base,
+                offset: offset as u64,
+            }
+        }
+        (
+            Op::TexStateStore,
+            Some((slot, Kind::Ts, ..)),
+            &[(base, Kind::Uniform, 64, _), (offset, Kind::Reg, 32, _), ..],
+        ) => Load::Texture { slot, base, offset },
+        _ => return Err(other()),
+    }))
+}
+
 /// The words of a USC word list that the renderer reads (GZ5, GZ6).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct UscList {
@@ -125,6 +190,48 @@ pub struct UscList {
     pub preshader: Option<u32>,
     /// The `USC Shared` word (GF22, GZ15).
     pub shared: Option<SharedWord>,
+    /// The loader in front of the other words (G2559).
+    pub loader: Vec<Load>,
+}
+
+impl UscList {
+    /// Run the loader, which reads guest memory through `read`: each descriptor
+    /// that it copies becomes a `Texture` word. The registers and the uniforms
+    /// that it sets are its own: those of the program come from the other words.
+    pub fn load(
+        &mut self,
+        mut read: impl FnMut(u64, &mut [u8]) -> Result<(), String>,
+    ) -> Result<(), String> {
+        let (mut uniforms, mut registers) = (HashMap::new(), HashMap::new());
+        let set = |of: &mut HashMap<u32, u16>, half: u32, value: u32| {
+            of.insert(half, value as u16);
+            of.insert(half + 1, (value >> 16) as u16);
+        };
+        let get = |of: &HashMap<u32, u16>, half: u32, halves: u32| -> Result<u64, String> {
+            (0..halves).try_fold(0u64, |v, n| match of.get(&(half + n)) {
+                Some(h) => Ok(v | u64::from(*h) << (16 * n)),
+                None => Err("a value that the loader did not set (G2559)".to_string()),
+            })
+        };
+        for step in std::mem::take(&mut self.loader) {
+            match step {
+                Load::Uniform { start, value } => set(&mut uniforms, start, value),
+                Load::Set { half, value } => set(&mut registers, half, value),
+                Load::Read { half, base, offset } => {
+                    let mut word = [0u8; 4];
+                    let at = get(&registers, base, 4)?.wrapping_add(offset);
+                    read(at, &mut word)?;
+                    set(&mut registers, half, u32::from_le_bytes(word));
+                }
+                Load::Texture { slot, base, offset } => self.textures.push(TextureWord {
+                    start: slot,
+                    count: 1,
+                    buffer: get(&uniforms, base, 4)?.wrapping_add(get(&registers, offset, 2)?),
+                }),
+            }
+        }
+        Ok(())
+    }
 }
 
 /// A `USC Shared` word: whether the program uses local memory, its layout,
@@ -179,6 +286,9 @@ pub fn block_size(layout: u8) -> Option<(u32, u32)> {
 pub fn usc_list(bytes: &[u8]) -> Result<UscList, String> {
     let mut out = UscList::default();
     let mut at = 0usize;
+    // G2559: the constants at the start, and after them instructions up to the
+    // first of the usual words.
+    let mut loading = bytes.first() == Some(&usc::CONSTANT);
     loop {
         let Some(&tag) = bytes.get(at) else {
             return Err(format!(
@@ -186,6 +296,15 @@ pub fn usc_list(bytes: &[u8]) -> Result<UscList, String> {
                 bytes.len()
             ));
         };
+        loading &= !matches!(tag, usc::UNIFORM | usc::UNIFORM_HIGH | usc::TEXTURE)
+            && !matches!(tag, usc::SAMPLER | usc::SHADER | usc::SHARED);
+        if loading && tag != usc::CONSTANT {
+            let ins = decode_one(bytes, at)
+                .map_err(|e| format!("the loader of the USC words: {e} (G2559)"))?;
+            out.loader.extend(load_step(&ins)?);
+            at += ins.len();
+            continue;
+        }
         let size = usc::size(tag).ok_or_else(|| {
             format!("a USC word {tag:#04x} at +{at:#x}, which Mesa does not emit")
         })?;
@@ -215,6 +334,20 @@ pub fn usc_list(bytes: &[u8]) -> Result<UscList, String> {
                         + if tag == usc::UNIFORM_HIGH { 256 } else { 0 },
                     size: if size == 0 { 64 } else { size },
                     buffer: ((value >> 26) & ((1 << 38) - 1)) << 2,
+                });
+            }
+            usc::CONSTANT => {
+                // Two halves, their first one, and 32 bits: no other bit was
+                // seen set.
+                let start = (value >> 8) as u32 & 0xff;
+                if !loading || (value >> 16) & 0xff != 0x20 || value >> 56 != 0 {
+                    return Err(format!(
+                        "a constant USC word {value:#018x} at +{at:#x} of another form (G2559)"
+                    ));
+                }
+                out.loader.push(Load::Uniform {
+                    start,
+                    value: (value >> 24) as u32,
                 });
             }
             usc::SHADER => out.shader = Some((value >> 16) as u32),

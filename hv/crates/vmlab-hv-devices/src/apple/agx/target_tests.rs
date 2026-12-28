@@ -1530,3 +1530,72 @@ fn empty_words_of_a_usc_list_give_nothing() {
     let why = list(&[usc::EMPTY, 1]).unwrap_err();
     assert!(why.contains("0x0108 at +0x8"), "{why}");
 }
+
+/// G2559 (card #3640), mark TR: the loader in front of the words of a kernel of
+/// 13.5 that takes its textures from an argument buffer, with two of the eight
+/// that the scene `bag_kernel` of #3630 has. The addresses are our own.
+#[test]
+fn the_loader_of_a_usc_list_takes_its_textures_from_an_argument_buffer() {
+    use super::target::{TextureWord, usc, usc_list};
+    const DESCRIPTORS: u64 = 0x15_0040_0000;
+    const ARGUMENTS: u64 = 0x15_0000_4900;
+    let constant = |start: u64, value: u64| {
+        let word = u64::from(usc::CONSTANT) | start << 8 | 0x20 << 16 | value << 24;
+        word.to_le_bytes().to_vec()
+    };
+    // `ldimm r0` and `ldimm r1`, 32 bits each.
+    let ldimm = |register: u8, value: u32| {
+        let mut code = vec![0x62, 0x81 | register << 2];
+        code.extend(value.to_le_bytes());
+        code.extend([0, 0]);
+        code
+    };
+    // `load r2, dr0, index`, a wait, and the store of the state of `slot`.
+    let texture = |index: u8, slot: u8| {
+        let mut code = vec![0x05, 0x11, index << 4, 0x43, 0, 0x90, 0x12, 0, 0x38, 1];
+        code.extend([0xed, slot, 0x10, 0x10, 0, 0, 0, 0]);
+        code
+    };
+    let end = [usc::SHADER, 0, 0x40, 0, 0, 0, usc::NO_PRESHADER, 0];
+    let bytes = [
+        constant(0, DESCRIPTORS & 0xffff_ffff),
+        constant(2, DESCRIPTORS >> 32),
+        ldimm(0, ARGUMENTS as u32),
+        ldimm(1, (ARGUMENTS >> 32) as u32),
+        texture(0, 2),
+        texture(2, 3),
+        target::encode_texture_word(0, 2, 0x15_0010_0000).to_vec(),
+        end.to_vec(),
+    ]
+    .concat();
+    let mut list = usc_list(&bytes).unwrap();
+    assert_eq!((list.loader.len(), list.shader), (8, Some(0x40)));
+    let handles = [(ARGUMENTS, 0x30u32), (ARGUMENTS + 8, 0x60)];
+    list.load(|at, bytes| {
+        let handle = handles.iter().find(|(va, _)| *va == at);
+        let (_, handle) = handle.ok_or_else(|| format!("{at:#x}"))?;
+        bytes.copy_from_slice(&handle.to_le_bytes());
+        Ok(())
+    })
+    .unwrap();
+    let word = |start, count, buffer| TextureWord {
+        start,
+        count,
+        buffer,
+    };
+    assert_eq!(
+        list.textures,
+        [
+            word(0, 2, 0x15_0010_0000),
+            word(2, 1, DESCRIPTORS + 0x30),
+            word(3, 1, DESCRIPTORS + 0x60),
+        ]
+    );
+    // Another instruction, and a constant behind the usual words.
+    let stop = [constant(0, 1), vec![0x88, 0]].concat();
+    let why = usc_list(&stop).unwrap_err();
+    assert!(why.contains("in the loader of a word list"), "{why}");
+    let late = [end[..6].to_vec(), constant(0, 1)].concat();
+    let why = usc_list(&late).unwrap_err();
+    assert!(why.contains("of another form"), "{why}");
+}

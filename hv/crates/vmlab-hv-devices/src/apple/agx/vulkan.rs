@@ -384,6 +384,9 @@ fn stored_slots(
 ) -> Result<Vec<u32>, String> {
     let what = "the end-of-tile program";
     let list = target::usc_list(words).map_err(|why| format!("{what}'s USC words: {why}"))?;
+    if !list.loader.is_empty() {
+        return Err(format!("{what}'s USC words begin with a loader (G2559)"));
+    }
     let program = background::program(users, slot, base, &list, what)?;
     let uniforms = background::uniform_halves(users, slot, &list)?;
     let stores = background::stores(users, slot, &program, &uniforms)
