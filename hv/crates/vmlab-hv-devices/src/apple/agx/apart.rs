@@ -30,8 +30,8 @@
 //! - Two triangles whose boxes touch are never in one group, and the one that
 //!   the guest drew first is in an earlier group, so a barrier is between them.
 
-use super::draw::{self, Draw, Plan, Shader};
-use super::vdm::Topology;
+use super::draw::{self, Draw, Plan, Shader, Topology};
+
 
 /// The farthest place of a corner, in pixels from the origin, whose box is
 /// taken as known.
