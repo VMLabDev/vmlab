@@ -27,6 +27,8 @@ of an older run has a random one there.
 `warm` boots a copy of user.img with the GPU, logs `lab` in through the USB keyboard, waits for the desktop and the end
 of the work of a first login, and keeps the disk as user-warm.img: a login from it is a second one. In that login it
 goes through the window that asks for the type of the USB keyboard, so that no later login shows it.
+With --release 27.3.1 it first answers the pages that the setup shows before the desktop, each so that nothing is sent
+and no account is made, and turns the automatic updates off. It reads the pages with the program tesseract.
 
 DIR gets base.img and base.json (seconds and counts only). The set is the composer's boot-set folder
 (VMLAB_MACOS_COMPOSE_WORK, src/template/macos.rs), and the disk is its macos-disk.img.
