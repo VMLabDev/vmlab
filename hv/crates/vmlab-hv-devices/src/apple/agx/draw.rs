@@ -3630,6 +3630,9 @@ fn build(
     if let Some((first, count)) = i.call_words {
         append_calls(&mut uniforms, &program.main, first, count);
     }
+    if let Some((first, _)) = i.load_words {
+        append_load_offsets(&mut uniforms, &program.main, first);
+    }
     if let Some(first) = i.target_words {
         append_target(&mut uniforms, first, (fragment.width, fragment.height));
     }
@@ -4985,6 +4988,15 @@ pub fn append_calls(
     let called = calls::call_addresses(main);
     uniforms.extend(called.iter().flat_map(|to| to.to_le_bytes()));
     uniforms.resize((first + count).next_multiple_of(4) as usize * 4, 0);
+}
+
+/// G2712: the numbers that the program `main` only loads its memory at, from
+/// the word `first` of the uniform buffer on (`translate::Interface::load_words`).
+pub fn append_load_offsets(uniforms: &mut Vec<u8>, main: &[vmlab_hv_agx::isa::Instr], first: u32) {
+    uniforms.resize(first as usize * 4, 0);
+    let numbers = calls::load_offsets(main);
+    uniforms.extend(numbers.iter().flat_map(|(_, n)| n.to_le_bytes()));
+    uniforms.resize(uniforms.len().next_multiple_of(16), 0);
 }
 
 /// G2710: the last column and the last row of the render targets of `size`, at

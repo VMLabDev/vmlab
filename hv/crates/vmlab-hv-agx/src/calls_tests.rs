@@ -1276,6 +1276,57 @@ fn one_module_serves_the_functions_at_every_address() {
     }
 }
 
+/// G2712: two programs that differ in the number that a load takes as its index
+/// are one module, and the uniform buffer says the number. The pixels are those
+/// of the module with the number in it. The other numbers of the program, which
+/// go into sums, stay in the module.
+#[test]
+fn one_module_serves_a_load_at_every_offset() {
+    let program = |index: u32| {
+        // `load r8, du0, r8, lsl 2, i32, x`: the word `4 * index` of the page.
+        let load = vec![0x05, 0x41, 0x00, 0x0e, 0x01, 0xc8, 0x12, 0x00];
+        let after = [call_register(12), ldimm(8, index), load, add(4, 8, 4)];
+        let text = chooser(after.concat());
+        let main = text.choose(&FOUR).unwrap();
+        let of_loads: Vec<u32> = load_offsets(&main).iter().map(|(_, n)| *n).collect();
+        assert_eq!(of_loads, [index]);
+        let addresses = call_addresses(&main);
+        let preamble = None;
+        (Program { preamble, main }, addresses)
+    };
+    let mut seen = Vec::new();
+    for computed in [Computed::Refused, Computed::Probe] {
+        let translated = |index: u32, call_words: bool| {
+            let bindings = Bindings {
+                call_words,
+                ..draw(computed)
+            };
+            translate(&program(index).0, Stage::Fragment, &bindings).unwrap()
+        };
+        assert_ne!(translated(1, false).spirv, translated(2, false).spirv);
+        assert_eq!(translated(1, false).interface.load_words, None);
+        let t = translated(1, true);
+        assert_eq!(t.spirv, translated(2, true).spirv);
+        let (calls, count) = t.interface.call_words.unwrap();
+        let (loads, 1) = t.interface.load_words.unwrap() else {
+            panic!("{:?}", t.interface.load_words);
+        };
+        assert!(loads >= calls + count);
+        for index in [1, 2] {
+            // `du0` is the page of memory.
+            let mut uniforms = vec![0; loads as usize + 4];
+            (uniforms[0], uniforms[1]) = (OUT as u32, (OUT >> 32) as u32);
+            uniforms[calls as usize..][..4].copy_from_slice(&program(index).1);
+            uniforms[loads as usize] = index;
+            let got = pixels_with(&t, &uniforms, square());
+            let want = pixels_with(&translated(index, false), &uniforms, square());
+            assert_eq!(got, want, "index {index}");
+            seen.push(got.0);
+        }
+    }
+    assert_ne!(seen[0], seen[1]);
+}
+
 /// A random program of a fragment shader: sums, slopes, branches inside one
 /// another with and without an `else`, ends of the thread, and a loop, over `r4`
 /// to `r7` and the pixel in `r2` and `r3`.

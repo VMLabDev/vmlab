@@ -714,6 +714,10 @@ pub struct Interface {
     /// many there are ([`Bindings::call_words`]): the renderer writes the
     /// functions that the program was made with, in their order.
     pub call_words: Option<(u32, u32)>,
+    /// G2712 (card #3652): the first of the words after those, and how many
+    /// there are, that hold the numbers of [`calls::load_offsets`] in their
+    /// order, for a program with [`Bindings::call_words`].
+    pub load_words: Option<(u32, u32)>,
     /// The first of the [`TARGET_WORDS`] words of the uniform buffer, after
     /// those, that hold the last column and the last row of the render
     /// targets, for a program that loads at a place of its tile (G86). A tile
@@ -913,14 +917,20 @@ fn translate_as(
         true => calls::call_words(&program.main),
         false => 0,
     };
+    let offsets = match bindings.call_words {
+        true => calls::load_offsets(&program.main),
+        false => Vec::new(),
+    };
     let placed = stage == Stage::Fragment && program.main.iter().any(frag::names_a_place);
     let probe = stage == Stage::Fragment && bindings.computed == Computed::Probe;
     let own = OwnWords {
         called,
+        offsets: offsets.len() as u32,
         placed,
         probe,
     };
     let mut t = Tx::new(stage, bindings, uniform_halves, &sparse, own);
+    t.load_offsets = offsets.into_iter().map(|(at, _)| at).collect();
     t.group = subgroup::group(program, stage)?;
     t.stack_words = stack::stack_words(program);
     t.share = share;
@@ -1249,6 +1259,9 @@ struct Tx<'a> {
     /// The functions that such a shader was made with, in the order of
     /// [`Interface::call_words`].
     called: Vec<u32>,
+    /// Where the instructions of [`Interface::load_words`] are in the main
+    /// part, in their order.
+    load_offsets: Vec<usize>,
     /// G2210: the probe form of such a shader, which puts the functions that it
     /// calls into the set.
     names_calls: bool,
@@ -1337,6 +1350,8 @@ fn format_class(format: u32) -> Class {
 struct OwnWords {
     /// How many [`Interface::call_words`] there are.
     called: u32,
+    /// How many [`Interface::load_words`] there are.
+    offsets: u32,
     /// [`Interface::target_words`], and [`Interface::probe_word`].
     placed: bool,
     probe: bool,
@@ -1352,6 +1367,7 @@ impl<'a> Tx<'a> {
     ) -> Tx<'a> {
         let OwnWords {
             called,
+            offsets,
             placed,
             probe,
         } = own;
@@ -1380,7 +1396,8 @@ impl<'a> Tx<'a> {
             })
             .collect();
         let first_call = first_block + sparse.len() as u32 * residency::RESIDENCY_WORDS;
-        let target = first_call + called.next_multiple_of(4);
+        let first_offset = first_call + called.next_multiple_of(4);
+        let target = first_offset + offsets.next_multiple_of(4);
         let quads = target + 4 * u32::from(placed);
         let words = Type::Block(Box::new(Type::Array(
             Box::new(uvec4),
@@ -1439,6 +1456,7 @@ impl<'a> Tx<'a> {
             texture_check: false,
             call_check: false,
             called: Vec::new(),
+            load_offsets: Vec::new(),
             names_calls: false,
             chosen_from: 0,
             hoisted: None,
@@ -1452,6 +1470,7 @@ impl<'a> Tx<'a> {
                 uniform_halves,
                 residency: blocks,
                 call_words: (called != 0).then_some((first_call, called)),
+                load_words: (offsets != 0).then_some((first_offset, offsets)),
                 target_words: placed.then_some(target),
                 probe_word: probe.then_some(quads),
                 ..Interface::default()
@@ -1908,7 +1927,14 @@ impl<'a> Tx<'a> {
                 }
                 let d = ins.dests[0];
                 let value = ins.immediate("imm").unwrap_or(0);
-                let c = self.m.constant_u32(value as u32);
+                let n = self.load_offsets.iter().position(|at| *at == ins.offset);
+                let c = match (self.iface.load_words, n) {
+                    (Some((first, _)), Some(n)) if part == "main" => {
+                        let word = self.m.constant_u32(first + n as u32);
+                        self.ubo_word(word)
+                    }
+                    _ => self.m.constant_u32(value as u32),
+                };
                 self.write(&d, 0, c).ok_or_else(|| bad("dest"))?;
                 self.know(&d, value);
             }
