@@ -385,6 +385,9 @@ fn stored_slots(
 ) -> Result<Vec<u32>, String> {
     let what = "the end-of-tile program";
     let list = target::usc_list(words).map_err(|why| format!("{what}'s USC words: {why}"))?;
+    if !list.loader.is_empty() {
+        return Err(format!("{what}'s USC words begin with a loader (G2559)"));
+    }
     let program = background::program(users, slot, base, &list, what)?;
     let uniforms = background::uniform_halves(users, slot, &list)?;
     let stores = background::stores(users, slot, &program, &uniforms)
@@ -1253,6 +1256,17 @@ impl VulkanRenderer {
         // GD9: a compute job runs its launches at its start (GZ14), one
         // dispatch each (GZ14c).
         if job.pipe == pipe::COMPUTE {
+            // G2561: the pass of a tile kernel stores nothing at the end of a
+            // tile. The kernel makes each store itself.
+            if let Some(pass) = &job.fragment
+                && let stored = targets(job, users)?.len()
+                && stored != 0
+            {
+                return Err(format!(
+                    "a RunBlitter of {} by {} whose end-of-tile program stores {stored} targets",
+                    pass.width, pass.height
+                ));
+            }
             if self.open().is_err() {
                 // The device did not open: the launches are translated, so
                 // a refusal still fails by name, and nothing runs; `open`
@@ -1414,19 +1428,8 @@ impl VulkanRenderer {
                     )?)
                 };
                 // G460: the tile of these holds the encoded colour.
-                let srgb = bg.as_ref().map_or(&[][..], |bg| &bg.srgb);
-                for t in targets.iter_mut().filter(|t| srgb.contains(&t.index)) {
-                    t.format = t
-                        .format
-                        .with_srgb()
-                        .ok()
-                        .filter(|f| host_format(*f).is_some())
-                        .ok_or_else(|| {
-                            format!(
-                                "render target {}: in the tile as srgba8, but {:?} has no sRGB form",
-                                t.index, t.format
-                            )
-                        })?;
+                if let Some(bg) = &bg {
+                    srgb_targets(&mut targets, &bg.srgb)?;
                 }
                 bg
             }
@@ -1434,17 +1437,37 @@ impl VulkanRenderer {
         };
         // GZ7c: the draws of the vertex job's stream, as values (GD3).
         let plan = match (program, stream) {
-            (Program::Guest, Some(stream)) => Some(draw::plan(
-                users,
-                job.vm_slot,
-                &fragment,
-                &targets,
-                &tile,
-                bg.as_ref(),
-                extent,
-                stream,
-                &mut self.shaders,
-            )?),
+            (Program::Guest, Some(stream)) => {
+                self.shaders.srgb.clear();
+                let mut plan = |targets: &[Target], shaders: &mut _| {
+                    draw::plan(
+                        users,
+                        job.vm_slot,
+                        &fragment,
+                        targets,
+                        &tile,
+                        bg.as_ref(),
+                        extent,
+                        stream,
+                        shaders,
+                    )
+                };
+                let mut planned = plan(&targets, &mut self.shaders);
+                // G2551 (card #3640): a pass whose target starts with nothing
+                // has no background program that names the target's place in
+                // the tile, so the first draw that does says that it is sRGB.
+                // Each turn takes one more target.
+                while planned.is_err() {
+                    let srgb = std::mem::take(&mut self.shaders.srgb);
+                    let started = bg.as_ref().map_or(&[][..], |bg| &bg.outputs);
+                    if srgb.is_empty() || srgb.iter().any(|rt| started.contains(rt)) {
+                        break;
+                    }
+                    srgb_targets(&mut targets, &srgb)?;
+                    planned = plan(&targets, &mut self.shaders);
+                }
+                Some(planned?)
+            }
             _ => None,
         };
         // GZ26b2b: the layers the render pass draws; GZ32q: its depth and
@@ -4486,16 +4509,11 @@ fn zs_clear_layer(z: &ZsPlan, host: &ZsHost, values: &mut [u8]) {
 }
 
 /// The host format of a render target's format, whose texels have the
-/// bytes of the guest's in memory, but for the two conversions at load and
+/// bytes of the guest's in memory, but for the conversions at load and
 /// store ([`Format::to_host`]), or `None` where the renderer
 /// has none.
 ///
-/// GZ31d C4: the packed 16-bit formats with alpha and the shared exponent
-/// take the host formats of their bits, channel 0 in the low bits, as
-/// Vulkan's packed formats name them from the high bits. `R5G5B5A1` with
-/// red in the low bits is the host's `A1R5G5B5`, red and blue swapped at
-/// load and store, as its own (`A1B5G5R5`) is not Vulkan 1.3's. Whether
-/// the device renders to one is asked when the job runs
+/// GZ31d C4: whether the device renders to one is asked when the job runs
 /// ([`VulkanRenderer`]'s check of its attachments).
 pub fn host_format(format: Format) -> Option<vk::Format> {
     use target::values::*;
@@ -4603,21 +4621,11 @@ pub fn host_format(format: Format) -> Option<vk::Format> {
             None,
         ),
         (R11G11B10, _, _) => by_kind(None, None, None, None, Some(F::B10G11R11_UFLOAT_PACK32)),
-        (R5G6B5, _, false) => by_kind(Some(F::B5G6R5_UNORM_PACK16), None, None, None, None),
-        (R5G6B5, _, true) => by_kind(Some(F::R5G6B5_UNORM_PACK16), None, None, None, None),
-        (R5G5B5A1, false, _) => by_kind(Some(F::A1R5G5B5_UNORM_PACK16), None, None, None, None),
-        (R4G4B4A4, false, bgra) => by_kind(
-            Some(match (format.alpha_first, bgra) {
-                (false, false) => F::A4B4G4R4_UNORM_PACK16,
-                (false, true) => F::A4R4G4B4_UNORM_PACK16,
-                (true, false) => F::B4G4R4A4_UNORM_PACK16,
-                (true, true) => F::R4G4B4A4_UNORM_PACK16,
-            }),
-            None,
-            None,
-            None,
-            None,
-        ),
+        // G2554 (card #3640): half floats, as in the M1's tile, which
+        // `Format::to_guest` packs.
+        (R5G6B5, _, _) | (R5G5B5A1 | R4G4B4A4, false, _) => {
+            by_kind(Some(F::R16G16B16A16_SFLOAT), None, None, None, None)
+        }
         (R9G9B9E5, false, _) => by_kind(None, None, None, None, Some(F::E5B9G9R9_UFLOAT_PACK32)),
         // G2057: `Target::join` makes the packed form.
         (PLANES_444, false, false) => by_kind(Some(F::R8G8B8A8_UNORM), None, None, None, None),
@@ -4625,6 +4633,25 @@ pub fn host_format(format: Format) -> Option<vk::Format> {
         (PLANES_XR10A8, false, true) if format.kind == XR => Some(F::R16G16B16A16_SFLOAT),
         _ => None,
     }
+}
+
+/// Make those of `targets` whose index is in `srgb` sRGB: the tile holds their
+/// encoded colour (G460).
+fn srgb_targets(targets: &mut [Target], srgb: &[u32]) -> Result<(), String> {
+    for t in targets.iter_mut().filter(|t| srgb.contains(&t.index)) {
+        t.format = t
+            .format
+            .with_srgb()
+            .ok()
+            .filter(|f| host_format(*f).is_some())
+            .ok_or_else(|| {
+                format!(
+                    "render target {}: in the tile as srgba8, but {:?} has no sRGB form",
+                    t.index, t.format
+                )
+            })?;
+    }
+    Ok(())
 }
 
 /// The Vulkan sample count of `samples`, 1, 2 or 4 (`View::samples`).
@@ -7343,6 +7370,18 @@ impl Gpu {
                 {
                     Err(format!(
                         "a texture at an offset the thread computes, which needs fragmentStoresAndAtomics, shaderBufferInt64Atomics and shaderSampledImageArrayNonUniformIndexing, which {} lacks (GZ24)",
+                        self.name
+                    ))
+                }
+                Some(plan)
+                    if !self.features.computed
+                        && plan
+                            .draws
+                            .iter()
+                            .any(|d| plan.shaders[d.fs].sampler_per_thread) =>
+                {
+                    Err(format!(
+                        "a sampler that a register names, which needs shaderSampledImageArrayNonUniformIndexing, which {} lacks (G2559)",
                         self.name
                     ))
                 }

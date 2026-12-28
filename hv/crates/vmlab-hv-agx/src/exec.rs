@@ -2234,7 +2234,7 @@ fn run_parsed(
                         width,
                     }
                 }
-                num::GLSL_FCLAMP => {
+                num::GLSL_FCLAMP | num::GLSL_NCLAMP => {
                     let x = float(&get(&values, w[4])?)?;
                     let lo = float(&get(&values, w[5])?)?;
                     let hi = float(&get(&values, w[6])?)?;

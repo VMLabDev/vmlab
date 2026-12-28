@@ -6,15 +6,19 @@
 //! `A x + B y + C`, `x` and `y` the pixel's centre in its tile of 32 by 32:
 //!
 //! - `A` and `B` are the slopes over the triangle, whose corners are at
-//!   whole 1/256 pixels (the nearest, a half up), as the nearest floats.
+//!   whole 1/256 pixels (the nearest, a half up). G2564 (card #3640): the
+//!   M1 rounds the reciprocal of the area to 25 bits, and the slope is the
+//!   nearest float of its product with the exact numerator. Of 6144 slopes of
+//!   quads of 2 to 2001 pixels, measured on a real M1, 90 % are that float
+//!   and the others are the next one. The slope divided exactly is right in
+//!   86 %, and wrong for a quad of 250 by 175, where it put a sample on the
+//!   border of two texels into the wrong one at three pixels of four.
 //! - `C` is the value at the tile's origin, `v + A (X - vx) + B (Y - vy)` as
 //!   the nearest float, `v` the value at the corner `(vx, vy)` that is the
-//!   topmost, and of those the leftmost.
+//!   topmost, and of those the leftmost. G2564: here `A` and `B` are the
+//!   products before their rounding. With that all 1586 coordinates of the
+//!   rows and columns of four quads are those of the M1 to the last bit.
 //! - The sum is made once and rounded toward zero.
-//!
-//! Every pixel of the turned quads fits it. In 88 of 96 tiles of the scenes
-//! `C` does too, and in the others it is the next float: the M1 loses a
-//! little in a product that nothing names.
 //!
 //! What matters is that a slope that is 0 leaves its axis out: the two
 //! triangles of a quad give one value at a pixel, whatever its row. The host
@@ -67,7 +71,8 @@ pub struct Planes {
     /// where the planes hold, else 0.
     pub base: u32,
     /// The varyings (location, component) that the locations after `base`
-    /// have the plane of: `A`, `B` and the value at the reference corner.
+    /// have the plane of: `A`, `B`, the value at the reference corner, and what
+    /// the two floats leave of the slopes ([`left_of`]).
     pub of: Vec<(u32, u32)>,
 }
 
@@ -296,6 +301,10 @@ fn planes(m: &mut Module, clip: [Id; 3], varyings: &[Option<[Id; 3]>]) -> Vec<Id
     let area = cross(m, x1, y2, x2, y1);
     let nothing = m.constant_f64(0.0);
     let some = m.emit(op::F_ORD_NOT_EQUAL, &bool_t, &[area, nothing]);
+    // G2564: the reciprocal in 25 bits.
+    let one = m.constant_f64(1.0);
+    let whole = m.emit(op::F_DIV, &double, &[one, area]);
+    let reciprocal = to_bits(m, whole, 25);
     holds = m.emit(op::LOGICAL_AND, &bool_t, &[holds, some]);
 
     // The reference corner: the topmost, and of those the leftmost.
@@ -332,20 +341,70 @@ fn planes(m: &mut Module, clip: [Id; 3], varyings: &[Option<[Id; 3]>]) -> Vec<Id
         let [d1, d2] = [1, 2].map(|v| m.emit(op::F_SUB, &double, &[wide[v], wide[0]]));
         let a = cross(m, d1, y2, d2, y1);
         let b = cross(m, d2, x1, d1, x2);
-        let [a, b] = [a, b].map(|s| {
-            let s = m.emit(op::F_DIV, &double, &[s, area]);
-            m.emit(OP_F_CONVERT, &float, &[s])
-        });
+        let slopes = [a, b].map(|s| m.emit(op::F_MUL, &double, &[s, reciprocal]));
+        // As doubles: a compiler may take the conversion to a float and back
+        // for nothing.
+        let near = slopes.map(|s| to_bits(m, s, 24));
+        let rest = left_of(m, slopes, near);
+        let [a, b] = near.map(|s| m.emit(OP_F_CONVERT, &float, &[s]));
         let mut v = values[0];
         for (n, value) in values.iter().enumerate().skip(1) {
             let this = m.constant_i32(n as i32);
             let is = m.emit(op::I_EQUAL, &bool_t, &[at, this]);
             v = m.emit(op::SELECT, &float, &[is, *value, v]);
         }
-        let value = m.emit(op::COMPOSITE_CONSTRUCT, &v4(), &[a, b, v, zero]);
+        let value = m.emit(op::COMPOSITE_CONSTRUCT, &v4(), &[a, b, v, rest]);
         out.push(value);
     }
     out
+}
+
+/// The double `x` rounded to the nearest value of `bits` bits, by Dekker's
+/// splitting.
+fn to_bits(m: &mut Module, x: Id, bits: u32) -> Id {
+    let split = m.constant_f64(f64::from((1u32 << (53 - bits)) + 1));
+    let wide = m.emit(op::F_MUL, &Type::Double, &[x, split]);
+    let low = m.emit(op::F_SUB, &Type::Double, &[wide, x]);
+    let near = m.emit(op::F_SUB, &Type::Double, &[wide, low]);
+    for id in [wide, low, near] {
+        m.decorate(id, num::DEC_NO_CONTRACTION, &[]);
+    }
+    near
+}
+
+/// What the values `near` leave of the `slopes`, for the start of a plane in a
+/// tile, in one float that [`Tx::left_of_slopes`] takes apart. Each part is a
+/// half float: 2 and the rest in steps of 2^-24 of the slope, so that the float
+/// is no NaN and no denormal. A slope that is 0 or too small has no rest.
+fn left_of(m: &mut Module, slopes: [Id; 2], near: [Id; 2]) -> Id {
+    let (float, double) = (Type::Float, Type::Double);
+    let steps = m.constant_f64(f64::from(1 << 24));
+    let (zero, one, two) = (
+        m.constant_f32(0.0),
+        m.constant_f32(1.0),
+        m.constant_f32(2.0),
+    );
+    let glsl = m.glsl();
+    let parts = [0, 1].map(|n| {
+        let left = m.emit(op::F_SUB, &double, &[slopes[n], near[n]]);
+        m.decorate(left, num::DEC_NO_CONTRACTION, &[]);
+        let left = m.emit(op::F_DIV, &double, &[left, near[n]]);
+        let left = m.emit(op::F_MUL, &double, &[left, steps]);
+        let left = m.emit(OP_F_CONVERT, &float, &[left]);
+        // Neither a NaN is under it.
+        let size = m.emit(op::EXT_INST, &float, &[glsl, num::GLSL_FABS, left]);
+        let holds = m.emit(op::F_ORD_LESS_THAN_EQUAL, &Type::Bool, &[size, one]);
+        let left = m.emit(op::SELECT, &float, &[holds, left, zero]);
+        m.emit(op::F_ADD, &float, &[left, two])
+    });
+    let v2 = Type::Vector(Box::new(Type::Float), 2);
+    let pair = m.emit(op::COMPOSITE_CONSTRUCT, &v2, &parts);
+    let word = m.emit(
+        op::EXT_INST,
+        &u32_type(),
+        &[glsl, num::GLSL_PACK_HALF_2X16, pair],
+    );
+    m.emit(op::BITCAST, &Type::Float, &[word])
 }
 
 impl Tx<'_> {
@@ -379,8 +438,8 @@ impl Tx<'_> {
             }
         };
         self.iface.planes = Some(planes);
-        let [vx, vy, flag] = self.plane_input(base);
-        let [a, b, v] = self.plane_input(base + 1 + n as u32);
+        let [vx, vy, flag, _] = self.plane_input(base);
+        let [a, b, v, left] = self.plane_input(base + 1 + n as u32);
 
         // The tile's origin from the reference corner, and the pixel's
         // centre in the tile: both are exact.
@@ -399,8 +458,10 @@ impl Tx<'_> {
             inside[axis] = self.exact(op::F_SUB, &[at, t]);
         }
         let mut terms = Vec::new();
-        for (slope, d) in [a, b].into_iter().zip(from_corner) {
+        let left = self.left_of_slopes(left, [a, b]);
+        for ((slope, left), d) in [a, b].into_iter().zip(left).zip(from_corner) {
             terms.extend(self.product(slope, d));
+            terms.push(self.exact(op::F_MUL, &[left, d]));
         }
         let (c, rest) = self.sum(v, &terms);
         let c = self.exact(op::F_ADD, &[c, rest]);
@@ -434,8 +495,27 @@ impl Tx<'_> {
         self.m.emit(op::SELECT, &Type::Float, &[holds, value, host])
     }
 
-    /// The first three floats of the flat input at `location`.
-    fn plane_input(&mut self, location: u32) -> [Id; 3] {
+    /// What the floats `near` leave of two slopes, out of the float of
+    /// [`left_of`].
+    fn left_of_slopes(&mut self, packed: Id, near: [Id; 2]) -> [Id; 2] {
+        let glsl = self.m.glsl();
+        let v2 = Type::Vector(Box::new(Type::Float), 2);
+        let word = self.m.emit(op::BITCAST, &u32_type(), &[packed]);
+        let pair = self
+            .m
+            .emit(op::EXT_INST, &v2, &[glsl, num::GLSL_UNPACK_HALF_2X16, word]);
+        let two = self.m.constant_f32(2.0);
+        let step = self.m.constant_f32(1.0 / (1 << 24) as f32);
+        [0, 1].map(|n| {
+            let part = self.m.emit(op::COMPOSITE_EXTRACT, &Type::Float, &[pair, n]);
+            let part = self.exact(op::F_SUB, &[part, two]);
+            let part = self.exact(op::F_MUL, &[part, step]);
+            self.exact(op::F_MUL, &[part, near[n as usize]])
+        })
+    }
+
+    /// The four floats of the flat input at `location`.
+    fn plane_input(&mut self, location: u32) -> [Id; 4] {
         let var = match self.fs.planes.get(&location) {
             Some(v) => *v,
             None => {
@@ -448,7 +528,7 @@ impl Tx<'_> {
             }
         };
         let value = self.m.emit(op::LOAD, &v4(), &[var]);
-        [0, 1, 2].map(|c| {
+        [0, 1, 2, 3].map(|c| {
             self.m
                 .emit(op::COMPOSITE_EXTRACT, &Type::Float, &[value, c])
         })

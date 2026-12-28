@@ -758,6 +758,47 @@ pub fn walk(read: &mut Read, va: u64) -> Result<Vec<Launch>, String> {
     Err(format!("a CDM stream of more than {MAX_BLOCKS} blocks"))
 }
 
+/// The launch of a kernel over the tiles of a pass of `size` pixels (G2561, card
+/// #3640), which 13.5 makes the smaller levels of a texture with. `list` has one
+/// entry of 64 bits: an address in bits 22 and up, and [`TILE_ENTRY`] below. At
+/// the address are the two words that begin a launch, less its mode. A group is
+/// a tile, and the threads past the edge of the pass run too. Mark TR: from the
+/// commands of our own test program.
+pub fn tile_launch(
+    read: &mut Read,
+    list: u64,
+    size: [u32; 2],
+    tile: (u32, u32),
+) -> Result<Launch, String> {
+    let entry = read_bytes(read, list, 8, "the entry of a tile kernel")?;
+    let entry = u64::from_le_bytes(entry.try_into().unwrap());
+    if entry & ((1 << 22) - 1) != TILE_ENTRY {
+        return Err(format!(
+            "the entry of a tile kernel at {list:#x} with {:#x} below its address",
+            entry & ((1 << 22) - 1)
+        ));
+    }
+    let at = entry >> 22;
+    let w0 = word(read, at, "CDM Launch Word 0")?;
+    let w1 = word(read, at + 4, "CDM Launch Word 1")?;
+    let local = [tile.0, tile.1, 1];
+    let global = [
+        size[0].next_multiple_of(tile.0),
+        size[1].next_multiple_of(tile.1),
+        1,
+    ];
+    check(global, local).map_err(|e| format!("the tile kernel at {at:#x}: {e}"))?;
+    Ok(Launch {
+        at,
+        counts: ShaderCounts::read(&by_name("CDM Launch Word 0").unpack(&w0)?),
+        pipeline: by_name("CDM Launch Word 1").unpack(&w1)?.get("Pipeline"),
+        size: Size::Direct { global, local },
+    })
+}
+
+/// What an entry of a tile list holds below the address, for a tile kernel.
+const TILE_ENTRY: u64 = 0x202e;
+
 /// A launch at `at`, and where the next block is.
 fn launch(read: &mut Read, at: u64) -> Result<(Launch, u64), String> {
     let w0 = word(read, at, "CDM Launch Word 0")?;

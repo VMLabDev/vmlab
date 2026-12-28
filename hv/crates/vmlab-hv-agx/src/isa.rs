@@ -2208,8 +2208,11 @@ static TABLE: LazyLock<Vec<Spec>> = LazyLock::new(|| {
             // G368 (card #3002, TR, Q9 = O1): bit 26, which Mesa's table
             // holds at 1 with no name and the applegpu documentation lists
             // as `u1`, is clear in fragment shaders of the setup.
-            .exact("46", "1")
-            .unread("26")
+            // G2559 (card #3640), TR: bit 46, which Mesa's table holds at 1
+            // with no name, is clear in the loader of a word list of 13.5
+            // (`usc_list` of the device). The handles it loads are those of the
+            // argument buffer, so the bit changes nothing that shows.
+            .unread("26 46")
             .dest(Memory, "10:15 40:41 49 52:55")
             .src(Membase, "16:19 36:39 27")
             .src(Memindex, "20:23 32:35 56:63 24 25")
