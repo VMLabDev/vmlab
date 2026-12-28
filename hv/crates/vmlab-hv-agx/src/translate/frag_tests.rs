@@ -1466,6 +1466,28 @@ fn a_store_into_a_packed_unorm_target_is_held_to_zero_to_one() {
     }
 }
 
+/// G2755 (card #3656): only a program that takes the difference of a tile value
+/// inside its quad reads the copy of the target from before the draw, and only
+/// where the renderer can make one.
+#[test]
+fn a_difference_of_the_tile_reads_the_target_from_before_the_draw() {
+    const LOAD: &str = "49100004f8fc0003";
+    const SWAP: &str = "ef1148124000";
+    const STORE: &str = "09100004f0fc0003";
+    let copies = |main: &[&str], tile_before: &[u32]| {
+        let program = from_parts(&hex(&[&["480c0000"], main, &["8800"]].concat()), None).unwrap();
+        let mut b = bindings(Vec::new());
+        b.tile_before = tile_before.to_vec();
+        let t = translate(&program, Stage::Fragment, &b).unwrap();
+        t.interface.tile_copies.len()
+    };
+    assert_eq!(copies(&[LOAD, SWAP, STORE], &[0]), 1);
+    assert_eq!(copies(&[LOAD, SWAP, STORE], &[1]), 0);
+    assert_eq!(copies(&[LOAD, SWAP, STORE], &[]), 0);
+    assert_eq!(copies(&[LOAD, STORE], &[0]), 0);
+    assert_eq!(copies(&[SWAP, LOAD, STORE], &[0]), 0);
+}
+
 /// Stop G283 (card #2997): a raw `i16` load at a place of the tile of a
 /// target whose tile holds 16-bit floats reads the copy of the target as
 /// floats, and the registers hold the halves. In another target it stays an
