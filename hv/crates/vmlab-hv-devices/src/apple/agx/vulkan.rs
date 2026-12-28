@@ -9414,7 +9414,9 @@ impl Gpu {
                 let mut budget = self.render_steps;
                 let mut before_refresh: Option<super::cdm::SubmissionTime> = None;
                 let pixels_all = u64::from(extent.0) * u64::from(extent.1);
-                let forced = self.forced_parts();
+                let forced = self.forced_parts().or(draws
+                    .filter(|(_, buffers)| buffers.probe)
+                    .map(|_| super::cdm::MAX_PROBE_PART_PIXELS));
                 let mut left = super::cdm::Area::new(extent);
                 let mut region = parts.and_then(|run| {
                     let pixels = forced.unwrap_or(super::cdm::first_render_part_of(

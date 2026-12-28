@@ -1291,7 +1291,7 @@ impl Plan {
         if let Some(pixels) = probe {
             // G2511: a part adds its keys to the set that the parts before it
             // left, and a probe draws nothing, so it runs in parts too.
-            return match pixels > super::cdm::MAX_WHOLE_PROBE_PIXELS {
+            return match pixels > super::cdm::MAX_PROBE_PART_PIXELS {
                 true => RenderParts::FromTheStart,
                 false => RenderParts::Never(
                     "the probe of a computed texture over few pixels runs whole (G2511)",

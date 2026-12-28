@@ -3938,9 +3938,9 @@ fn a_render_runs_in_parts_after_a_refusal_from_the_start_or_never() {
     // G2511: a probe over many pixels.
     for stores in [true, false] {
         let probe = |pixels| plan(false, false, true, stores).render_parts(Some(pixels));
-        assert!(never(probe(cdm::MAX_WHOLE_PROBE_PIXELS)));
+        assert!(never(probe(cdm::MAX_PROBE_PART_PIXELS)));
         assert_eq!(
-            probe(cdm::MAX_WHOLE_PROBE_PIXELS + 1),
+            probe(cdm::MAX_PROBE_PART_PIXELS + 1),
             RenderParts::FromTheStart
         );
     }
