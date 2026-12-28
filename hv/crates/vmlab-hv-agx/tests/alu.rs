@@ -706,12 +706,15 @@ fn bindings() -> Bindings {
         missed_keys: false,
         table_classes: Vec::new(),
         computed_pbes: Vec::new(),
+        call_words: false,
+        quads: false,
         computed_loads: Vec::new(),
         count_steps: false,
         imageblock: None,
         point_coord: Default::default(),
         null_textures: Vec::new(),
         native_halves: false,
+        native_half_fma: false,
         bound_textures: Vec::new(),
         zs_tests: None,
         mark_writes: false,
@@ -1097,6 +1100,26 @@ fn a_half_fma_rounds_the_exact_value_once() {
     assert_eq!(fused_half(a, b, c), 0x3c01, "the reference");
     let got = run(&fma, [u32::from(a), u32::from(b), u32::from(c), 0], 0, 0).unwrap()[0];
     assert_eq!(got, 0x3c01, "the translation");
+    // G1613: and as the host's own fma of halves, in fewer words.
+    let program = program_of(
+        &lines("alu.jsonl")
+            .into_iter()
+            .find(|p| p["name"] == "ffma" && num(p, "bits") == 16)
+            .unwrap(),
+    );
+    let one = Bindings {
+        native_halves: true,
+        native_half_fma: true,
+        ..bindings()
+    };
+    let one = translate(&program.unwrap(), Stage::Fragment, &one).unwrap();
+    assert!(one.spirv.len() < fma.spirv.len());
+    let fma_khr = u32::from(vmlab_hv_agx::spirv::op::FMA_KHR);
+    let has = |w: &&[u32]| w[0] & 0xffff == fma_khr;
+    assert_eq!(
+        instructions(&one.spirv).iter().filter(|w| has(w)).count(),
+        1
+    );
     let mut x = 0x2468_ace1u32;
     let mut next = || {
         x = x.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
@@ -1106,7 +1129,15 @@ fn a_half_fma_rounds_the_exact_value_once() {
     for _ in 0..20_000 {
         let (a, b, c) = (next(), next(), next());
         let want = fused_half(a, b, c);
-        let got = run(&fma, [u32::from(a), u32::from(b), u32::from(c), 0], 0, 0).unwrap()[0];
+        let of = |t| run(t, [u32::from(a), u32::from(b), u32::from(c), 0], 0, 0).unwrap()[0];
+        let got = of(&fma);
+        if !f16_value(want).is_nan() {
+            assert_eq!(
+                of(&one),
+                u32::from(want),
+                "fma({a:#06x}, {b:#06x}, {c:#06x})"
+            );
+        }
         if f16_value(want).is_nan() {
             assert!(
                 f16_value(got as u16).is_nan(),

@@ -388,8 +388,8 @@ pub fn pinned_render_steps(value: Option<&str>) -> Option<u64> {
 /// `1 << translate::RENDER_CHUNK_SHIFT` steps: the budget of the render,
 /// at least one chunk. The count bounds the steps of the render whatever
 /// its invocations, its overdraw and the pixels its draws cover, to this
-/// limit and the steps short of a chunk that each invocation does not
-/// count. A refusal by the count has taken the whole budget, which
+/// limit and the steps that each invocation does not count, those after its
+/// last report. A refusal by the count has taken the whole budget, which
 /// [`next_budget`] assumes (GD28 of GZ31y).
 pub fn render_chunk_limit(render_steps: u64) -> u32 {
     let chunks = render_steps >> vmlab_hv_agx::translate::RENDER_CHUNK_SHIFT;
@@ -544,10 +544,19 @@ pub fn first_render_part(budget: u64) -> u64 {
 
 /// The most steps one thread of a render took, from the word of the most
 /// chunks one thread reached (`translate::DRAW_STATUS_MOST`, GD30 of
-/// GZ32l): a chunk more than those, because the steps short of a chunk
-/// are not counted.
+/// GZ32l): fewer than those of its next report
+/// (`translate::RENDER_REPORT_CHUNKS`), because it does not count the steps
+/// after its last one.
 pub fn thread_most_steps(chunks: u32) -> u64 {
-    (u64::from(chunks) + 1) << vmlab_hv_agx::translate::RENDER_CHUNK_SHIFT
+    let (chunks, every) = (
+        u64::from(chunks),
+        vmlab_hv_agx::translate::RENDER_REPORT_CHUNKS,
+    );
+    let next = match chunks < u64::from(every) {
+        true => (chunks + 1).next_power_of_two(),
+        false => (chunks + 1).next_multiple_of(u64::from(every)),
+    };
+    next << vmlab_hv_agx::translate::RENDER_CHUNK_SHIFT
 }
 
 /// The pixels of the next part of a render in parts, after a part of

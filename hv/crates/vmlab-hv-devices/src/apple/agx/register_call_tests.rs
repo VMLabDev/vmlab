@@ -161,11 +161,22 @@ fn program(functions: &[Vec<u8>], main: &[u8]) -> (Vec<u8>, usize) {
     (code, at)
 }
 
+/// A conversion of [`converts`].
+#[derive(Clone, Copy)]
+enum Convert {
+    /// A half to a float.
+    Widen,
+    /// A float to a half.
+    Narrow,
+    /// A float to a half, and that to a float.
+    Round,
+}
+
 /// A function that converts each of `values` between a half and a float, and
 /// gives [`OWN`] in `r4` to `r7` when every result has the bits it should. A
 /// value counts from `r13`, which has the number `n` of the pixel, so no
 /// compiler does the conversion.
-fn converts(n: u32, widens: bool, values: &[u32]) -> Vec<u8> {
+fn converts(n: u32, how: Convert, values: &[u32]) -> Vec<u8> {
     let mut code: Vec<u8> = (4..8).flat_map(|r| ldimm(r, 0)).collect();
     // The number of the pixel from `r2` and `r3`, in `r13`.
     let mut of_pixel = NUMBER[8..].to_vec();
@@ -174,14 +185,15 @@ fn converts(n: u32, widens: bool, values: &[u32]) -> Vec<u8> {
     code.extend(of_pixel);
     code.extend(ldimm(8, 1));
     for v in values {
-        let (convert, want) = if widens {
-            // `fadd r11, r10l, -0.0`.
-            let want = f16_to_f32(*v as u16).to_bits();
-            ([0x2a, 0xad, 0x54, 0, 0, 2], want)
-        } else {
-            // `fadd r11l, r10, -0.0`.
-            let want = u32::from(f32_to_f16(f32::from_bits(*v)));
-            ([0xaa, 0xac, 0x54, 2, 0, 2], want)
+        // `fadd r11, r10l, -0.0`, `fadd r11l, r10, -0.0`, `fadd r11, r11l, -0.0`.
+        const WIDEN: [u8; 6] = [0x2a, 0xad, 0x54, 0, 0, 2];
+        const NARROW: [u8; 6] = [0xaa, 0xac, 0x54, 2, 0, 2];
+        const BACK: [u8; 6] = [0x2a, 0xad, 0x56, 0, 0, 2];
+        let half = f32_to_f16(f32::from_bits(*v));
+        let (convert, want) = match how {
+            Convert::Widen => (WIDEN.to_vec(), f16_to_f32(*v as u16).to_bits()),
+            Convert::Narrow => (NARROW.to_vec(), u32::from(half)),
+            Convert::Round => ([NARROW, BACK].concat(), f16_to_f32(half).to_bits()),
         };
         // `r12` is 0 for the right bits: a selection by each half of it.
         let mut high = if_zero(12);
@@ -191,7 +203,7 @@ fn converts(n: u32, widens: bool, values: &[u32]) -> Vec<u8> {
                 ldimm(9, v.wrapping_sub(n)),
                 scaled(10, 13),
                 ldimm(11, 0),
-                convert.to_vec(),
+                convert,
                 ldimm(9, want.wrapping_neg()),
                 scaled(12, 11),
                 if_zero(12),
@@ -264,7 +276,8 @@ fn each_pixel_of_a_quad_calls_its_own_function() {
 /// G2271: a shader that calls through a register has the host's own conversion
 /// between a half and a float, and its results are those of the written-out one
 /// at every edge: the subnormal halves, the ties, the largest half and the
-/// infinity.
+/// infinity. Card #3598: and the host does not leave out a conversion to a half
+/// and back, which rounds.
 #[test]
 fn the_functions_of_a_shader_convert_halves_exactly() {
     let floats = [
@@ -285,29 +298,39 @@ fn the_functions_of_a_shader_convert_halves_exactly() {
     let halves = [
         0, 1, 2, 3, 0x200, 0x3ff, 0x400, 0x401, 0x3c00, 0x3c01, 0x7bfe, 0x7bff, 0x7c00,
     ];
-    let functions = [
-        converts(0, false, &floats),
-        converts(1, false, &floats.map(|v| v | 0x8000_0000)),
-        converts(2, true, &halves),
-        converts(3, true, &halves.map(|v| v | 0x8000)),
+    let negative = |values: [u32; 13], sign: u32| values.map(|v| v | sign);
+    let below = negative(floats, 1 << 31);
+    let edges = [
+        converts(0, Convert::Narrow, &floats),
+        converts(1, Convert::Narrow, &below),
+        converts(2, Convert::Widen, &halves),
+        converts(3, Convert::Widen, &negative(halves, 1 << 15)),
     ];
-    let mut code = Vec::new();
-    for f in &functions {
-        code.extend(f);
-        code.resize(code.len().next_multiple_of(0x400), 0);
+    let rounded = [
+        converts(0, Convert::Round, &floats[..7]),
+        converts(1, Convert::Round, &floats[7..]),
+        converts(2, Convert::Round, &below[..7]),
+        converts(3, Convert::Round, &below[7..]),
+    ];
+    for functions in [edges, rounded] {
+        let mut code = Vec::new();
+        for f in &functions {
+            code.extend(f);
+            code.resize(code.len().next_multiple_of(0x400), 0);
+        }
+        let at = code.len();
+        assert_eq!(at, 4 * 0x400);
+        code.extend(main(BASE, 0x400));
+        let scene = scene_of(&code, at, 4);
+        let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+        if open(&mut renderer).is_none() {
+            return;
+        }
+        println!("the host's own conversion: {}", renderer.converts_halves());
+        let notes = run_job_to(&scene, &mut renderer, true);
+        assert!(notes.is_empty(), "{notes:?}");
+        check(&scene, |_, _| OWN);
     }
-    let at = code.len();
-    assert_eq!(at, 4 * 0x400);
-    code.extend(main(BASE, 0x400));
-    let scene = scene_of(&code, at, 4);
-    let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
-    if open(&mut renderer).is_none() {
-        return;
-    }
-    println!("the host's own conversion: {}", renderer.converts_halves());
-    let notes = run_job_to(&scene, &mut renderer, true);
-    assert!(notes.is_empty(), "{notes:?}");
-    check(&scene, |_, _| OWN);
 }
 
 /// What a guest can put into the register is refused by name, and the job

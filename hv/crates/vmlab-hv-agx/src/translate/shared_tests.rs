@@ -85,7 +85,7 @@ fn constant_in(calls: &[u32]) -> Option<u64> {
         main,
     };
     let bindings = Bindings::default();
-    let mut t = Tx::new(Stage::Fragment, &bindings, 2, &[]);
+    let mut t = Tx::new(Stage::Fragment, &bindings, 2, &[], 0);
     t.found = bindless::find(&program).unwrap();
     let length = program.main[602].offset;
     t.copies = (1..calls.len()).map(|n| n * length).collect();
@@ -105,7 +105,7 @@ fn a_constant_is_known_in_a_shared_function_where_each_call_has_it() {
 #[test]
 fn a_register_read_again_counts_as_read() {
     let bindings = Bindings::default();
-    let mut t = Tx::new(Stage::Kernel, &bindings, 2, &[]);
+    let mut t = Tx::new(Stage::Kernel, &bindings, 2, &[], 0);
     let label = t.m.id();
     t.m.label(label);
     let r5 = Operand::register32(10);

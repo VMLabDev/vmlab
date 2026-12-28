@@ -11,7 +11,8 @@ use crate::program::from_parts;
 use crate::spirv::num;
 use crate::translate::{
     Bindings, DRAW_STATUS_BYTES, DRAW_STATUS_CARRY, DRAW_STATUS_COUNT, DRAW_STATUS_MOST, PAGE,
-    PUSH_BYTES, RENDER_CHUNK_SHIFT, TABLE_HEAD, TABLE_MARKS, TABLE_SECOND, TABLE_TOP, translate,
+    PUSH_BYTES, RENDER_CHUNK_SHIFT, RENDER_REPORT_CHUNKS, TABLE_HEAD, TABLE_MARKS, TABLE_SECOND,
+    TABLE_TOP, translate,
 };
 
 /// `mov $r0, thread_in_grid_x`.
@@ -627,8 +628,8 @@ fn the_components_of_an_access_in_one_page_share_a_look_up() {
     assert_eq!(words(0b0001, 0), 4);
     assert_eq!(words(0b1111, 0), 4);
     assert_eq!(words(0b1111, PAGE - 16), 4);
-    // Across the end of the page: five words, each by itself.
-    assert_eq!(words(0b1111, PAGE - 8), 20);
+    // Across the end of the page: a look-up for each of the two pages.
+    assert_eq!(words(0b1111, PAGE - 8), 8);
 }
 
 #[test]
@@ -1232,15 +1233,25 @@ fn a_fragment_shader_of_a_draw_stops_its_loop_at_its_budget_of_steps() {
     );
 }
 
+/// The chunks that a thread of `steps` steps has reported, which adds few in a
+/// pass ([`RENDER_REPORT_CHUNKS`]).
+fn reported(steps: u64) -> u32 {
+    match (steps >> RENDER_CHUNK_SHIFT) as u32 {
+        0 => 0,
+        n if n < RENDER_REPORT_CHUNKS => 1 << n.ilog2(),
+        n => n / RENDER_REPORT_CHUNKS * RENDER_REPORT_CHUNKS,
+    }
+}
+
 /// #1908: overdraw. Each primitive that covers a pixel runs the fragment
 /// shader there again, so the render runs more invocations than the share
 /// of its budget was sized for, and each of them may take its whole share.
 /// The render's count of steps bounds them all: every invocation of the
-/// loop of 101 passes (909 steps, three chunks of 256) adds its chunks to
-/// the one count, and under a limit of ten chunks the first three
-/// invocations run whole while the fourth, which reaches eleven, stops and
-/// sets the status word, as does every one after it, whatever the budget
-/// of a thread.
+/// loop of 101 passes (909 steps, three chunks of 256, of which it reports
+/// two) adds its chunks to the one count, and under a limit of ten chunks the
+/// first five invocations run whole while the sixth, which reaches eleven,
+/// stops and sets the status word, as does every one after it, whatever the
+/// budget of a thread.
 #[test]
 fn overdraw_of_a_looping_fragment_shader_stops_at_the_steps_of_the_render() {
     let mut code = loop_101();
@@ -1249,11 +1260,12 @@ fn overdraw_of_a_looping_fragment_shader_stops_at_the_steps_of_the_render() {
     let t = translate(&program, Stage::Fragment, &draw_bindings()).unwrap();
     spirv_valid(&t.spirv, "fragment-overdraw");
     let pass = 101 * LOOP_101_PASS;
-    let chunks = (pass >> RENDER_CHUNK_SHIFT) as u32;
-    assert_eq!(chunks, 3);
+    assert_eq!(pass >> RENDER_CHUNK_SHIFT, 3);
+    let chunks = reported(pass);
+    assert_eq!(chunks, 2);
     let status = std::cell::RefCell::new(status_buffer(10));
     let push = draw_push(u64::MAX);
-    for n in 1..=3 {
+    for n in 1..=5 {
         assert_eq!(
             run_draw_on(&t.spirv, &push, &status),
             Vec::new(),
@@ -1264,16 +1276,16 @@ fn overdraw_of_a_looping_fragment_shader_stops_at_the_steps_of_the_render() {
     assert_eq!(
         run_draw_on(&t.spirv, &push, &status),
         vec![(DRAW_STATUS, 1)],
-        "the fourth invocation"
+        "the sixth invocation"
     );
     // It stopped at the end of the pass that reached the eleventh chunk,
     // not at the end of its loop.
-    assert_eq!(status.borrow()[1], 3 * chunks + 2);
+    assert_eq!(status.borrow()[1], 5 * chunks + 1);
     status.borrow_mut()[0] = 0;
     assert_eq!(
         run_draw_on(&t.spirv, &push, &status),
         vec![(DRAW_STATUS, 1)],
-        "the fifth"
+        "the seventh"
     );
     // Under a render limit that holds every invocation, none stops.
     let status = std::cell::RefCell::new(status_buffer(5 * chunks));
@@ -1284,17 +1296,16 @@ fn overdraw_of_a_looping_fragment_shader_stops_at_the_steps_of_the_render() {
 
 /// GD30 of GZ32l: each thread raises the word of the most chunks one
 /// thread of the render reached ([`DRAW_STATUS_MOST`]) to its own count,
-/// once a chunk, beside its add to the render's count. A thread of the
-/// loop of 101 passes reaches three chunks: after any number of them the
-/// word is three, while the count adds them all. A word the host left
-/// higher stays.
+/// beside its add to the render's count. A thread of the loop of 101 passes
+/// reports two chunks: after any number of them the word is two, while the
+/// count adds them all. A word the host left higher stays.
 #[test]
 fn the_most_chunks_of_one_thread_are_the_word_beside_the_renders_count() {
     let mut code = loop_101();
     code.extend(STOP);
     let program = from_parts(&code, None).unwrap();
     let t = translate(&program, Stage::Fragment, &draw_bindings()).unwrap();
-    let chunks = ((101 * LOOP_101_PASS) >> RENDER_CHUNK_SHIFT) as u32;
+    let chunks = reported(101 * LOOP_101_PASS);
     let most = (DRAW_STATUS_MOST / 4) as usize;
     let status = std::cell::RefCell::new(status_buffer(u32::MAX));
     let push = draw_push(u64::MAX);
@@ -1312,10 +1323,10 @@ fn the_most_chunks_of_one_thread_are_the_word_beside_the_renders_count() {
 /// gives, a thread's most of 2^23 steps and a render's count. Under the
 /// old share of a render of 1,000 pixels at 500 steps a pixel (half a
 /// million steps), the loop's 909 steps stopped the first thread. Under
-/// 2^23 a thread, 100 fragments of the loop (300 chunks) are drawn whole
+/// 2^23 a thread, 100 fragments of the loop (200 chunks) are drawn whole
 /// within the render's limit of 1,953 chunks, and the render stops only
 /// where its count passes that limit: the invocation of the same loop
-/// after the 651st is refused, at the pass that reached a chunk past it.
+/// after the 976th is refused, at the pass that reached a chunk past it.
 #[test]
 fn a_draw_of_few_fragments_is_bounded_by_its_render_not_by_a_share() {
     let mut code = loop_101();
@@ -1325,7 +1336,7 @@ fn a_draw_of_few_fragments_is_bounded_by_its_render_not_by_a_share() {
     let render = 1_000u64 * 500;
     let limit = (render >> RENDER_CHUNK_SHIFT) as u32;
     assert_eq!(limit, 1_953);
-    let chunks = ((101 * LOOP_101_PASS) >> RENDER_CHUNK_SHIFT) as u32;
+    let chunks = reported(101 * LOOP_101_PASS);
     // The old share: refused at the first thread.
     let share = render / 1_000;
     let status = std::cell::RefCell::new(status_buffer(limit));
@@ -1347,7 +1358,7 @@ fn a_draw_of_few_fragments_is_bounded_by_its_render_not_by_a_share() {
     assert_eq!(status.borrow()[1], 100 * chunks);
     // Past the count: the invocation whose chunks pass the limit stops.
     let fit = limit / chunks;
-    assert_eq!(fit, 651);
+    assert_eq!(fit, 976);
     for _ in 100..fit {
         assert_eq!(run_draw_on(&t.spirv, &push, &status), Vec::new());
     }
@@ -1357,6 +1368,33 @@ fn a_draw_of_few_fragments_is_bounded_by_its_render_not_by_a_share() {
         "the fragment past the count"
     );
     assert!(status.borrow()[1] > limit);
+}
+
+/// G1611 (card #3598): a thread reports at 1, 2, 4, 8 and 16 chunks and then at
+/// each 16 more, each time what it took since its last report. So after a long
+/// loop the count of the render lacks fewer than 16 chunks of the thread.
+#[test]
+fn a_long_thread_reports_each_sixteenth_chunk() {
+    // 91 more instructions of six bytes in the body, 100 steps in a pass.
+    const MORE: usize = 91;
+    let mut code = LOOP_101[..4].concat();
+    code.extend(LOOP_101[3].repeat(MORE));
+    code.extend(LOOP_101[4..10].concat());
+    let back = -58 - 6 * MORE as i32;
+    code.extend([0x00, 0xc0]);
+    code.extend(back.to_le_bytes());
+    code.extend(LOOP_101[11]);
+    code.extend(STOP);
+    let program = from_parts(&code, None).unwrap();
+    let t = translate(&program, Stage::Fragment, &draw_bindings()).unwrap();
+    let status = std::cell::RefCell::new(status_buffer(u32::MAX));
+    let push = draw_push(u64::MAX);
+    assert_eq!(run_draw_on(&t.spirv, &push, &status), Vec::new());
+    let steps = 101 * (LOOP_101_PASS + MORE as u64);
+    assert_eq!(steps >> RENDER_CHUNK_SHIFT, 39);
+    assert_eq!(reported(steps), 32);
+    assert_eq!(status.borrow()[1], 32);
+    assert_eq!(status.borrow()[(DRAW_STATUS_MOST / 4) as usize], 32);
 }
 
 /// #1916: the render's count cannot wrap. A count two chunks short of
@@ -1393,12 +1431,13 @@ fn a_render_count_that_would_wrap_carries_and_stops_the_render() {
     );
     // It added its first chunk and stopped there.
     assert_eq!(status.borrow()[..4], [1, 1, u32::MAX, 1]);
-    // Without the carry the same invocation runs whole under that limit.
+    // Without the carry the same invocation runs whole under that limit,
+    // and reports two of its three chunks.
     let status = std::cell::RefCell::new(status_buffer(u32::MAX));
     assert_eq!(run_draw_on(&t.spirv, &push, &status), Vec::new());
-    assert_eq!(status.borrow()[..4], [0, 3, u32::MAX, 0]);
+    assert_eq!(status.borrow()[..4], [0, 2, u32::MAX, 0]);
     // GZ32l: and the most chunks of one thread beside the count.
-    assert_eq!(status.borrow()[(DRAW_STATUS_MOST / 4) as usize], 3);
+    assert_eq!(status.borrow()[(DRAW_STATUS_MOST / 4) as usize], 2);
 }
 
 /// #1908: a draw's status word at address 0 has no render count either: a
