@@ -2168,6 +2168,8 @@ second time, which GD30 uses, not for how long it may run.
   a time (`MAX_SPLIT_PRIMITIVES`) and the renderings that resume
   (GZ30a). GD29 repeats each inside its part. GZ31t names what it
   cannot repeat and leaves it refused.
+  Card #3648 (G2511): a probe runs in parts of 131,072 pixels too. Its
+  parts add their keys to one set.
 
 **The cards**, in the form of the GZ table. The rules of the GZ table
 hold, with the lines of GR9 and MD15. No test asserts a time.

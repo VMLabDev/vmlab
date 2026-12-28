@@ -33,8 +33,8 @@
 //!   a save area of the launch (`cdm::save_bytes`), and the part is
 //!   submitted at once and again, resumed, until no thread saved itself,
 //!   at most `cdm::MAX_RESUMES` times.
-//! - **A wait** submits the command buffer and waits for its fence, with no
-//!   limit of time, as a fragment job does. [`compute::run`] waits before an
+//! - **A wait** submits the command buffer and waits for its fence, as a
+//!   fragment job does (`Gpu::wait_for_device`). [`compute::run`] waits before an
 //!   indirect launch, whose words it then reads from guest memory, and after
 //!   the last launch, before the job's stamp (GD9, GD10).
 //! - **The stores reach guest RAM** (GD4) through the import of guest RAM,
@@ -2072,13 +2072,9 @@ impl<'a> Dispatches<'a> {
                 self.gpu.fence,
             )
             .map_err(vkerr("vkQueueSubmit"))?;
-            // A job is done when the call returns (queue.rs): wait for the
-            // device, with no limit of time.
-            let waited = super::wait_for_device(d, self.gpu.fence, "kernels");
+            // A job is done when the call returns (queue.rs).
+            self.gpu.wait_for_device("kernels")?;
             let took = started.elapsed();
-            d.reset_fences(&[self.gpu.fence])
-                .map_err(vkerr("vkResetFences"))?;
-            waited.map_err(vkerr("vkWaitForFences"))?;
             for h in self.images.values_mut() {
                 h.uploading = false;
             }
