@@ -6,8 +6,13 @@
 //! the time that it ran, and the time that it was ready and the host had no
 //! CPU for it. What is left of a period that the guest did not ask to wait in
 //! is time that the thread slept: in a lock of this program, in a fault of a
-//! host page, or in the kernel, whose name for the place is noted. A vCPU that ran for less than `RAN_NS` in
-//! `GAP_NS` is a gap, and each gap is one line of the log at `info`.
+//! host page, or in the kernel, whose name for the place is noted.
+//!
+//! A gap is a vCPU that worked for less than `RAN_NS` in `GAP_NS`, or that
+//! did one thing outside the guest's code for `GAP_NS`. Turning in a wait for
+//! another vCPU is no work, and neither is time in the host's kernel: both
+//! use a host CPU, and the vCPU takes no mail in the kernel. Each gap is one
+//! line of the log at `info`.
 //!
 //! The last `KEEP_NS` are written when the watchdog resets the machine, which
 //! is what a guest does that panicked, and when the machine ends.
@@ -41,8 +46,12 @@ struct Sample {
     ran: u64,
     /// The time that it was ready to run and did not.
     ready: u64,
+    /// The time that it ran in the host's kernel, in steps of 10 ms.
+    kernel: u64,
     /// The faults of host pages that waited for a disk.
     faults: u64,
+    /// How long it does what it does now, when that is not the guest's code.
+    stay: u64,
     /// `Track::spent` of each reason, with the stay that goes on.
     spent: [u64; What::COUNT],
     /// Where in the kernel the thread slept, when it slept for most of the
@@ -69,7 +78,10 @@ struct Period {
     ran: u64,
     ready: u64,
     waited: u64,
+    kernel: u64,
     faults: u64,
+    /// `Sample::stay` of the new sample.
+    stay: u64,
     spent: [u64; What::COUNT],
     /// `Sample::place` of the new sample.
     place: Option<String>,
@@ -83,7 +95,9 @@ impl Period {
             ran: new.ran.saturating_sub(old.ran),
             ready: new.ready.saturating_sub(old.ready),
             waited: new.waited().saturating_sub(old.waited()),
+            kernel: new.kernel.saturating_sub(old.kernel),
             faults: new.faults.saturating_sub(old.faults),
+            stay: new.stay,
             place: new.place.clone(),
             spent: std::array::from_fn(|n| new.spent[n].saturating_sub(old.spent[n])),
         }
@@ -105,7 +119,8 @@ impl Period {
 
     /// The vCPU was to run and the guest got hardly anything.
     fn is_gap(&self) -> bool {
-        self.long >= GAP_NS && self.waited + self.ran.saturating_sub(self.turned()) < RAN_NS
+        let worked = self.ran.saturating_sub(self.turned() + self.kernel);
+        self.long >= GAP_NS && (self.waited + worked < RAN_NS || self.stay >= GAP_NS)
     }
 
     fn line(&self) -> String {
@@ -124,6 +139,9 @@ impl Period {
                 line += &format!(", {} {:.1}", what.name(), ms(spent));
             }
         }
+        if self.kernel > 0 {
+            line += &format!(", in the kernel {:.0}", ms(self.kernel));
+        }
         if self.faults > 0 {
             line += &format!(", {} faults from a disk", self.faults);
         }
@@ -141,10 +159,15 @@ fn schedstat(text: &str) -> Option<(u64, u64)> {
 }
 
 /// The major faults in a `stat`, whose second word is a name that can hold
-/// anything.
-fn major_faults(text: &str) -> Option<u64> {
+/// anything, and the time in the kernel.
+fn faults_and_kernel(text: &str) -> Option<(u64, u64)> {
+    /// `stat` counts in 1/100 s.
+    const TICK_NS: u64 = 10_000_000;
     let (_, words) = text.rsplit_once(')')?;
-    words.split_ascii_whitespace().nth(9)?.parse().ok()
+    let mut words = words.split_ascii_whitespace();
+    let faults = words.nth(9)?.parse().ok()?;
+    let ticks: u64 = words.nth(2)?.parse().ok()?;
+    Some((faults, ticks * TICK_NS))
 }
 
 /// The files of one thread in `/proc`.
@@ -197,12 +220,24 @@ impl Seen {
         let at = self.track.now();
         let mut spent = What::ALL.map(|what| self.track.spent(what));
         let (what, _, since) = self.track.doing();
-        spent[what as usize] += at.saturating_sub(since);
+        let stay = at.saturating_sub(since);
+        spent[what as usize] += stay;
+        let (faults, kernel) = Files::read(&files.stat, faults_and_kernel).unwrap_or_else(|| {
+            self.samples
+                .back()
+                .map_or((0, 0), |old| (old.faults, old.kernel))
+        });
         let mut sample = Sample {
             at,
             ran,
             ready,
-            faults: Files::read(&files.stat, major_faults).unwrap_or(0),
+            kernel,
+            faults,
+            stay: if matches!(what, What::Loop | What::Guest) || what.waits() {
+                0
+            } else {
+                stay
+            },
             spent,
             place: None,
         };
@@ -344,7 +379,7 @@ impl Stall {
             );
             for part in seen.parts() {
                 // A part in which it ran, or waited as asked, says nothing.
-                if part.ran + part.waited < part.long * 3 / 4 {
+                if part.ran.saturating_sub(part.kernel) + part.waited < part.long * 3 / 4 {
                     log::log!(
                         level,
                         "vcpu {id}: {:.0} ms ago, {}",
@@ -406,6 +441,13 @@ mod tests {
         assert!(!Period::between(&start, &turned).is_gap());
         turned.spent[What::Broadcast as usize] = GAP_NS;
         assert!(Period::between(&start, &turned).is_gap());
+        // It uses a host CPU, and the guest gets nothing.
+        let mut kernel = sample(ends, 5 + GAP_NS, 7, 0);
+        kernel.kernel = GAP_NS;
+        assert!(Period::between(&start, &kernel).is_gap());
+        let mut translates = sample(ends, 5 + GAP_NS, 7, 0);
+        translates.stay = GAP_NS;
+        assert!(Period::between(&start, &translates).is_gap());
     }
 
     #[test]
@@ -429,7 +471,7 @@ mod tests {
     fn the_two_times_of_the_host_are_read() {
         assert_eq!(schedstat("123 45 6\n"), Some((123, 45)));
         assert_eq!(schedstat(""), None);
-        let stat = "7 (vcpu) 0) S 1 2 3 4 5 6 7 8 9 10";
-        assert_eq!(major_faults(stat), Some(9));
+        let stat = "7 (vcpu) 0) S 1 2 3 4 5 6 7 8 9 10 11 12 13";
+        assert_eq!(faults_and_kernel(stat), Some((9, 120_000_000)));
     }
 }
