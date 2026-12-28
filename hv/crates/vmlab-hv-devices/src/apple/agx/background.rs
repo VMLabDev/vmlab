@@ -299,7 +299,12 @@ pub fn unstored_map(
         let place = match known {
             Some(p) => *p,
             None => {
+                // G2713: from the offset on, and not the first that is free. The
+                // number is in the module, and the draws of a pass come to
+                // the places in another order from time to time: then the host
+                // compiled a long shader again.
                 let rt = (0..target::MAX_TARGETS)
+                    .map(|n| (a.offset / 4 + n) % target::MAX_TARGETS)
                     .find(|rt| {
                         targets.iter().all(|t| t.index != *rt)
                             && tile.offsets.iter().all(|(_, r)| r != rt)
