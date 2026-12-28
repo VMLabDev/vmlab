@@ -56,10 +56,16 @@ pub(super) struct Copy {
 
 /// The functions of a part that may be shared, in the order of the code.
 pub(super) fn copies(code: &[Instr]) -> Vec<Copy> {
+    copies_from(code, MIN_FUNCTION)
+}
+
+/// The placed functions of a part of `least` instructions or more, in the
+/// order of the code.
+fn copies_from(code: &[Instr], least: usize) -> Vec<Copy> {
     let copy = |(n, ins): (usize, &Instr)| {
         let packed = ins.immediate(PLACED)?;
         let len = (packed & u64::from(u32::MAX)) as usize;
-        (len >= MIN_FUNCTION).then_some(Copy {
+        (len >= least).then_some(Copy {
             function: packed >> 32,
             start: n + 1,
             end: n + 1 + len,
@@ -84,6 +90,30 @@ fn same(code: &[Instr], a: Copy, b: Copy) -> bool {
                 && a.imms == b.imms
                 && a.mods == b.mods
         })
+}
+
+/// The offset that each instruction in a further copy of a function has in the
+/// first copy of it, by its own offset (G1613, card #3598).
+///
+/// The key of a texture at a computed place names its sample by the offset
+/// ([`super::computed`]). The probe and the real draw are two translations, and
+/// one of them can have a function once where the other has every copy. So a
+/// sample of a function has the same name in each copy.
+pub(super) fn first_places(code: &[Instr]) -> HashMap<usize, usize> {
+    let mut first: HashMap<u64, Copy> = HashMap::new();
+    let mut out = HashMap::new();
+    for c in copies_from(code, 1) {
+        let f = *first.entry(c.function).or_insert(c);
+        if f == c || !same(code, f, c) {
+            continue;
+        }
+        // The first copy is before this one, so its own places are known.
+        for (a, b) in code[f.start..f.end].iter().zip(&code[c.start..c.end]) {
+            let place = out.get(&a.offset).copied().unwrap_or(a.offset);
+            out.insert(b.offset, place);
+        }
+    }
+    out
 }
 
 /// The calls of the one function in `code[start..end]` whose sharing leaves
@@ -139,14 +169,12 @@ impl Tx<'_> {
 
     /// Whether the functions of `part` can be shared: a kernel whose threads
     /// save themselves names its loops by their order in the program (#1912),
-    /// a barrier of GD25 comes before one offset, and a descriptor at a
-    /// computed offset has the offset in its key (GZ24).
+    /// and a barrier of GD25 comes before one offset.
     pub(super) fn shares(&self, part: &str) -> bool {
         self.share
             && part == "main"
             && self.ks.resume.is_none()
             && self.order.is_empty()
-            && !self.found.has_computed()
     }
 
     /// The constant that the operand `o` has at the instruction being

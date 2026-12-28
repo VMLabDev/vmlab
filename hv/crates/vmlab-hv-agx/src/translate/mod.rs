@@ -865,6 +865,9 @@ fn translate_as(
     t.iface.computed = found.has_computed();
     t.iface.descriptors = found.descriptors.clone();
     t.memory = found.memory.clone();
+    if found.has_computed() {
+        t.first_places = shared::first_places(&program.main);
+    }
     t.found = found;
     if stage == Stage::Kernel {
         t.ks.late_samples = flow::late_samples(program);
@@ -1110,6 +1113,9 @@ struct Tx<'a> {
     /// and the bytes from the copy that is translated to each other copy.
     share: bool,
     copies: Vec<usize>,
+    /// The offset of a sample of a called function in the first copy of it
+    /// ([`shared::first_places`]).
+    first_places: HashMap<usize, usize>,
     /// The 32-bit values of register and uniform pairs (`true` for a
     /// register), by their first half, and the block of the module in which
     /// each is defined ([`Tx::settle`]).
@@ -1295,6 +1301,7 @@ impl<'a> Tx<'a> {
             part_end: None,
             share: false,
             copies: Vec::new(),
+            first_places: HashMap::new(),
             pairs: HashMap::new(),
             known: HashMap::new(),
             written_uniforms: HashSet::new(),
