@@ -1360,7 +1360,7 @@ impl VulkanRenderer {
         target::sample_locations(fragment.multisamplectl, samples)?;
         // GZ26b: where each target is in the tile, and whether it is sRGB,
         // are the end-of-tile program's stores (F4, F5 of GZ26).
-        let mut tile = match program {
+        let tile = match program {
             Program::Guest if empty => Tilebuffer {
                 samples,
                 ..Tilebuffer::default()
@@ -1410,7 +1410,6 @@ impl VulkanRenderer {
                     &tile,
                     &mut self.shaders,
                 )?;
-                tile.number_by_place(&mut targets);
                 // G1978 (card #3444), mark TR: a word of 0, with none of the
                 // flags of a program's address, names no program. The guest
                 // asks for no start of the tile, and here it is what guest

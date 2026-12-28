@@ -437,26 +437,6 @@ impl Tilebuffer {
             dropped: Vec::new(),
         })
     }
-
-    /// Give `targets` their numbers again, in the order of their places in the
-    /// tile (G2713, card #3652). The number of a target is the texture slot
-    /// that the guest stores it through, and passes with one tile have other
-    /// slots for it. On the host it is only the name of an attachment, but a
-    /// shader is made for it, and the host takes seconds to build a long one.
-    /// The end-of-tile program, whose slots these are, is checked before.
-    pub fn number_by_place(&mut self, targets: &mut [Target]) {
-        let of = |rt: u32| self.offsets.iter().find(|(_, x)| *x == rt);
-        if targets.len() != self.offsets.len() || targets.iter().any(|t| of(t.index).is_none()) {
-            return;
-        }
-        targets.sort_by_key(|t| of(t.index).map(|(place, _)| *place));
-        let mut numbers: Vec<u32> = targets.iter().map(|t| t.index).collect();
-        numbers.sort_unstable();
-        self.offsets.sort_unstable();
-        for ((t, (_, rt)), number) in targets.iter_mut().zip(&mut self.offsets).zip(numbers) {
-            (t.index, *rt) = (number, number);
-        }
-    }
 }
 
 /// [`tile_layout`] at `samples`, with a spilled target refused by name.

@@ -198,33 +198,6 @@ fn the_offsets_are_the_stores_when_an_attachment_is_not_stored() {
     );
 }
 
-/// G2713: passes whose tiles are the same, and which store two of the targets
-/// through each other's slots, have the same numbers on the host.
-#[test]
-fn the_targets_of_a_pass_are_numbered_by_their_places() {
-    let pass = |half: u32, other: u32| {
-        let mut targets = vec![
-            at(0, Format::Rgba16Float),
-            at(half, Format::Rgba16Float),
-            at(other, Format::Rgba8Unorm),
-        ];
-        targets.sort_by_key(|t| t.index);
-        let stores = [
-            store(0, 0, "f16"),
-            store(8, half, "f16"),
-            store(16, other, "u8norm"),
-        ];
-        let mut tile = target::tilebuffer(&mut targets, &stores).unwrap();
-        tile.number_by_place(&mut targets);
-        (targets, tile)
-    };
-    let (targets, tile) = pass(4, 1);
-    assert_eq!(tile.offsets, [(0, 0), (8, 1), (16, 4)]);
-    assert_eq!(targets[1], at(1, Format::Rgba16Float));
-    assert_eq!(targets[2], at(4, Format::Rgba8Unorm));
-    assert_eq!((targets, tile), pass(1, 4));
-}
-
 /// F4: the Vulkan driver's PBE names no sRGB; a store in `srgba8` makes
 /// the target sRGB, and its host attachment the sRGB format.
 #[test]
