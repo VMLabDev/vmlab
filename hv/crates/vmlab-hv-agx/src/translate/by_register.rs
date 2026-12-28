@@ -20,12 +20,13 @@
 //! - **A null texture** reads zero in any shape, as when a slot names it.
 //! - **Any other number** (no slot, an empty one, a texture of another
 //!   dimension) reads zero, and the thread puts the number into the status
-//!   word ([`super::DRAW_STATUS_TEXTURE`]), by which the renderer refuses the
-//!   job by name.
+//!   word ([`super::DRAW_STATUS_TEXTURE`], [`super::STATUS_TEXTURE`] of a
+//!   kernel), by which the renderer refuses the job by name.
+//! - **A sampler in a register too** (G2559, card #3640) is chosen in each of
+//!   the samples, as when a slot names the texture.
 //!
-//! Refused by name: a kernel's (the renderer gives it no textures to choose
-//! from), the sparse form, `rw`, a level query, a sampler in a register too,
-//! and a program that fills a texture slot at a computed offset.
+//! Refused by name: the sparse form, `rw`, a level query, and a program that
+//! fills a texture slot at a computed offset.
 
 use super::{Class, Hoisted, Stage, Tx, needs_derivative};
 use crate::isa::{Instr, Kind, Op, Operand};
@@ -96,9 +97,6 @@ impl Tx<'_> {
             if ins.modifier(flag) != Some(0) {
                 return Err(format!("a texture in a register with {flag}"));
             }
-        }
-        if ins.srcs[2].kind == Kind::Reg && ins.op == Op::Smpf {
-            return Err("a texture and a sampler in registers".into());
         }
         if self
             .found

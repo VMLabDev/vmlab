@@ -104,29 +104,30 @@ pub fn run(
     uniforms: &HashMap<u16, u16>,
     read: &mut Read,
 ) -> Result<Run, String> {
-    let mut m = Machine {
-        uniforms: uniforms.iter().map(|(h, v)| (*h, Some(*v))).collect(),
-        regs: [None; REG_HALVES],
-        writers: [None; REG_HALVES],
-        origins: [None; REG_HALVES],
-        at: (Op::Stop, 0),
-        cause: None,
-        read,
-        out: Run::default(),
-        exec: Vec::new(),
-        unknown_flow: None,
-        stored: HashMap::new(),
-        stack: HashMap::new(),
-        stack_lost: None,
-        last_load: None,
-        loads_known: 0,
-        textures_known: 0,
-    };
+    let mut m = Machine::new(uniforms, read);
     if let Some(code) = &program.preamble {
         m.part(code, "preamble")?;
     }
     m.part(&program.main, "main")?;
     Ok(m.out)
+}
+
+/// The uniform halves that the main part of `program` starts with (G2558, card
+/// #3640): those of `uniforms`, and those that the preamble stores, `None` for
+/// one that the run cannot know.
+pub fn after_preamble(
+    program: &Program,
+    uniforms: &HashMap<u16, u16>,
+    read: &mut Read,
+) -> Result<HashMap<u16, Option<u16>>, String> {
+    let mut m = Machine::new(uniforms, read);
+    if let Some(code) = &program.preamble {
+        // A state store writes neither a register nor a uniform.
+        let state = |i: &&Instr| !matches!(i.op, Op::TexStateStore | Op::SamplerStateStore);
+        let code: Vec<Instr> = code.iter().filter(state).cloned().collect();
+        m.part_dispatch(&code, "preamble", Loads::Kept)?;
+    }
+    Ok(m.uniforms)
 }
 
 /// How a run of a dispatch gives back a `load` whose values it knows.
@@ -208,24 +209,7 @@ pub fn dispatch(
     loads: Loads,
     read: &mut Read,
 ) -> Result<(Program, Dispatch), String> {
-    let mut m = Machine {
-        uniforms: uniforms.iter().map(|(h, v)| (*h, Some(*v))).collect(),
-        regs: [None; REG_HALVES],
-        writers: [None; REG_HALVES],
-        origins: [None; REG_HALVES],
-        at: (Op::Stop, 0),
-        cause: None,
-        read,
-        out: Run::default(),
-        exec: Vec::new(),
-        unknown_flow: None,
-        stored: HashMap::new(),
-        stack: HashMap::new(),
-        stack_lost: None,
-        last_load: None,
-        loads_known: 0,
-        textures_known: 0,
-    };
+    let mut m = Machine::new(uniforms, read);
     let preamble = match &program.preamble {
         Some(code) => Some(m.part_dispatch(code, "preamble", loads)?),
         None => None,
@@ -325,7 +309,29 @@ struct Machine<'r, 'a> {
 /// A failure of one instruction, to be named with where it is.
 type Step<T> = Result<T, String>;
 
-impl Machine<'_, '_> {
+impl<'r, 'a> Machine<'r, 'a> {
+    /// A thread before its first part, its uniforms those of `uniforms`.
+    fn new(uniforms: &HashMap<u16, u16>, read: &'r mut Read<'a>) -> Self {
+        Machine {
+            uniforms: uniforms.iter().map(|(h, v)| (*h, Some(*v))).collect(),
+            regs: [None; REG_HALVES],
+            writers: [None; REG_HALVES],
+            origins: [None; REG_HALVES],
+            at: (Op::Stop, 0),
+            cause: None,
+            read,
+            out: Run::default(),
+            exec: Vec::new(),
+            unknown_flow: None,
+            stored: HashMap::new(),
+            stack: HashMap::new(),
+            stack_lost: None,
+            last_load: None,
+            loads_known: 0,
+            textures_known: 0,
+        }
+    }
+
     fn part(&mut self, code: &[Instr], part: &'static str) -> Result<(), String> {
         // A part starts with no register known but `r0l`, 0: the thread is
         // active (Mesa's `begin_cf`, as the translation sets it).

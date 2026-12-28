@@ -8,7 +8,8 @@
 //!   reads: `thread_in_grid` is `GlobalInvocationId`, `threadgroup_in_grid`
 //!   `WorkgroupId`, `thread_in_threadgroup` `LocalInvocationId`,
 //!   `thread_index_in_threadgroup` `LocalInvocationIndex`, and
-//!   `threads_per_threadgroup` the local size, a constant of the module.
+//!   `threads_per_threadgroup` the local size, a constant of the module,
+//!   as is `dispatch_threads_per_threadgroup` (G2550).
 //!   Mesa's compiler reads these for the five compute system values of NIR
 //!   (`agx_compile.c`, `agx_load_compute_dimension`). The subgroup and
 //!   quad registers are GZ17's (GD13), and the rest have no meaning in a
@@ -96,6 +97,14 @@ pub const STATUS_SAVED: u64 = 4;
 /// which writes a block at a level its image does not have sets to 1, by
 /// which the renderer refuses the job.
 pub const STATUS_LEVEL: u64 = 8;
+/// The value of that word after a thread wrote a block at a tile offset where
+/// its kernel stores none (G2561, card #3640).
+pub const LEVEL_STATUS_BLOCK: u32 = 2;
+/// G2559 (card #3640): the byte of the status word's buffer that a kernel's
+/// thread sets to the number of a texture that it took from a register and that
+/// names no texture of the kind it samples, plus 1, as
+/// [`DRAW_STATUS_TEXTURE`] of a draw.
+pub const STATUS_TEXTURE: u64 = 12;
 /// #1912: a thread's record in the save area, in 32-bit words: whether it
 /// saved itself ([`SAVED`]), the loop it continues in, by its order in the
 /// main part, then its registers and its uniform registers, two halves a
@@ -275,6 +284,8 @@ fn kernel_sr(code: u32) -> Result<Sr, String> {
         48..=50 => Sr::Local(code - 48),
         51 => Sr::Index,
         4..=6 => Sr::Size(code - 4),
+        // G2550 (card #3640): the size that the dispatch names.
+        8..=10 => Sr::Size(code - 8),
         other => {
             return Err(format!(
                 "special register {} has no meaning in a kernel of the host",
@@ -323,6 +334,7 @@ impl Tx<'_> {
                 let var = self.uvec3_input(1, BUILTIN_LOCAL_INVOCATION_ID);
                 self.uvec3_component(var, c)
             }
+            Sr::Index if self.bindings.tile_threads => self.tile_thread_index()?,
             Sr::Index => {
                 let var = match self.ks.index {
                     Some(v) => v,
@@ -336,6 +348,44 @@ impl Tx<'_> {
             }
             Sr::Size(c) => self.m.constant_u32(self.bindings.local_size[c as usize]),
         })
+    }
+
+    /// The index of a thread in a group that is a tile of a pass
+    /// ([`Bindings::tile_threads`](super::Bindings::tile_threads)), from its
+    /// place `x`, `y` in the tile.
+    fn tile_thread_index(&mut self) -> Result<Id, String> {
+        let [w, h, d] = self.bindings.local_size;
+        if w % 16 != 0 || h % 4 != 0 || d != 1 {
+            return Err(format!(
+                "the thread index in a tile of {w} by {h} by {d}, not of whole strips (G2561)"
+            ));
+        }
+        let u = u32_type();
+        let [x, y] = [0, 1].map(|c| {
+            let var = self.uvec3_input(1, BUILTIN_LOCAL_INVOCATION_ID);
+            self.uvec3_component(var, c)
+        });
+        // Bits of x or y, moved up to their place in the index.
+        let mut index = self.m.constant_u32(0);
+        for (v, mask, up) in [
+            (x, 1u32, 0u32),
+            (y, 1, 1),
+            (x, 6, 1),
+            (y, 2, 3),
+            (x, 8, 2),
+            (y, !3, 4),
+        ] {
+            let mask = self.m.constant_u32(mask);
+            let up = self.m.constant_u32(up);
+            let bits = self.m.emit(op::BITWISE_AND, &u, &[v, mask]);
+            let bits = self.m.emit(op::SHIFT_LEFT_LOGICAL, &u, &[bits, up]);
+            index = self.m.emit(op::BITWISE_OR, &u, &[index, bits]);
+        }
+        let four = self.m.constant_u32(4);
+        let strip = self.m.emit(op::SHIFT_RIGHT_LOGICAL, &u, &[x, four]);
+        let threads = self.m.constant_u32(16 * h);
+        let first = self.m.emit(op::I_MUL, &u, &[strip, threads]);
+        Ok(self.m.emit(op::I_ADD, &u, &[first, index]))
     }
 
     /// GZ28y: axis `c` of the first thread group of the part of the
@@ -557,10 +607,24 @@ impl Tx<'_> {
         self.m.label(written);
     }
 
-    /// G2031: a thread of a draw whose texture number `number` names no texture
-    /// it can sample puts the number plus 1 into [`DRAW_STATUS_TEXTURE`], when
-    /// the status word has an address.
+    /// G2031: a thread whose texture number `number` names no texture it can
+    /// sample puts the number plus 1 into [`DRAW_STATUS_TEXTURE`], or into
+    /// [`STATUS_TEXTURE`] of a kernel (G2559), when the status word has an
+    /// address.
     pub(super) fn set_texture_status(&mut self, number: Id) {
+        if self.stage == Stage::Kernel {
+            let status = self.push_word(PUSH_STATUS);
+            let c0 = self.m.constant_u64(0);
+            let named = self.m.emit(op::I_NOT_EQUAL, &Type::Bool, &[status, c0]);
+            let merge = self.when(named);
+            let off = self.m.constant_u64(STATUS_TEXTURE);
+            let at = self.m.emit(op::I_ADD, &u64_type(), &[status, off]);
+            let one = self.m.constant_u32(1);
+            let value = self.m.emit(op::I_ADD, &u32_type(), &[number, one]);
+            self.store_word(at, value);
+            self.close(merge);
+            return;
+        }
         self.set_draw_status(DRAW_STATUS_TEXTURE, op::I_ADD, number);
     }
 
@@ -602,6 +666,13 @@ impl Tx<'_> {
         let b = Type::Bool;
         let count = self.m.constant_u32(count);
         let other = self.m.emit(op::U_GREATER_THAN_EQUAL, &b, &[level, count]);
+        self.set_level_status(other, 1);
+    }
+
+    /// Where `other` holds, put `value` into the word at [`STATUS_LEVEL`], when
+    /// the status word has an address.
+    pub(super) fn set_level_status(&mut self, other: Id, value: u32) {
+        let b = Type::Bool;
         let status = self.push_word(PUSH_STATUS);
         let c0 = self.m.constant_u64(0);
         let named = self.m.emit(op::I_NOT_EQUAL, &b, &[status, c0]);
@@ -609,8 +680,8 @@ impl Tx<'_> {
         let merge = self.when(set);
         let off = self.m.constant_u64(STATUS_LEVEL);
         let at = self.m.emit(op::I_ADD, &u64_type(), &[status, off]);
-        let one = self.m.constant_u32(1);
-        self.store_word(at, one);
+        let value = self.m.constant_u32(value);
+        self.store_word(at, value);
         self.close(merge);
     }
 

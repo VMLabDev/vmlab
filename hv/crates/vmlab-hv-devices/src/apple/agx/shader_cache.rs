@@ -182,6 +182,9 @@ pub struct ShaderCache {
     /// The host's device exchanges values in a quad ([`Bindings::quads`]):
     /// false until the device is open.
     pub quads: bool,
+    /// G2551 (card #3640): the render targets that the fragment shader refused
+    /// last holds as sRGB in the tile, where nothing before it said so.
+    pub srgb: Vec<u32>,
     /// A program was refused whose copies of a function are named apart from
     /// now on ([`Prepared::take_copies_apart`]): the job can start again.
     pub again: bool,
