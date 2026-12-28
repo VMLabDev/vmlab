@@ -14049,6 +14049,19 @@ const LOSSES: [(&str, fn(&mut VulkanRenderer)); 2] = [
     ("did not end", |renderer| renderer.set_wait(0)),
 ];
 
+/// Every byte of guest RAM.
+fn guest_ram(memory: &GuestMemory) -> Vec<(GuestAddress, Vec<u8>)> {
+    use vm_memory::{GuestMemoryBackend as _, GuestMemoryRegion as _};
+    memory
+        .iter()
+        .map(|region| {
+            let mut bytes = vec![0; region.len() as usize];
+            memory.read_slice(&mut bytes, region.start_addr()).unwrap();
+            (region.start_addr(), bytes)
+        })
+        .collect()
+}
+
 /// G2511 (card #3648): a render that the host does not finish is a lost device
 /// at once. Its job ends with the firmware's `Timeout`, nothing of the render
 /// is in guest RAM, and the same job on the next device is drawn. Before, the
@@ -14079,6 +14092,7 @@ fn a_render_that_the_host_does_not_finish_is_lost_and_the_next_is_drawn() {
     for (said, lose) in LOSSES {
         let scene = scene();
         let before = image(&scene);
+        let fresh = guest_ram(&scene.memory);
         assert!(before != whole);
         let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
         open(&mut renderer).expect("the device opened once");
@@ -14097,6 +14111,10 @@ fn a_render_that_the_host_does_not_finish_is_lost_and_the_next_is_drawn() {
             image(&scene) == before,
             "{said}: a render that was lost wrote guest RAM"
         );
+        // The next job, with the rings as the first one found them.
+        for (at, bytes) in &fresh {
+            scene.memory.write_slice(bytes, *at).unwrap();
+        }
         end_loop(&scene);
         let notes = run_job(&scene, &mut renderer);
         assert!(notes.is_empty(), "{said}: {notes:?}");
