@@ -10,8 +10,10 @@ Codes: `D` rule for the design, `L` limit.
 ## Verdict
 
 **It works with these limits.** Labs, shared folders, ISO files and Samba work on
-the mount. No test gave wrong data in the end state of the prototype, and no
-process waited without an end. Large files use the full speed of the connection.
+the mount. The tests of sections 3 to 7 ran with the last version of the prototype.
+The mount gave no wrong data in them, and no process waited without an end. Earlier
+versions did give wrong data in another test (see "How it was tested"). Large files
+use the full speed of the connection.
 
 - L1: Work on many small files, one after the other, misses the goal of "at most
   5 times slower than locally". Each new, changed or removed file costs one to
@@ -27,7 +29,7 @@ process waited without an end. Large files use the full speed of the connection.
 
 | Goal | Result | |
 |---|---|---|
-| No wrong data, no process that hangs (tests 3 to 7) | none with the last version | met |
+| No wrong data from the mount, no process that hangs (sections 3 to 7) | none, all five sections run with the last version | met |
 | Large files: at least 70 % of the connection | 100 % at 1 Gbit/s | met |
 | Small files at most 5 times slower than locally | 1.3 to 4 times for what is known already, 32 to 390 times for the rest | missed, see L1 |
 | Changes seen after about one second | at most 1.0 s, with change messages about 3 ms | met |
@@ -51,8 +53,26 @@ not encrypted, so the cost of encryption is not in the numbers.
   local folder and compares each result, and at the end the trees on the mount, on
   the client and in the local folder. The last version passed 32 of 32 runs, with
   round trips from none to 2 ms.
-- The tests of section 7 and the large files were repeated with the last version. Sections 4
-  to 6 and the values without a limit in table 1 come from versions before it.
+- Versions: sections 2 to 8 are from the last version, except where they name an
+  earlier one. Table 1 is from earlier versions. Its large file, in order and behind,
+  was repeated with the last one: 119 MB/s written and 121 MB/s read at 1 Gbit/s, 2557
+  and 3950 MB/s without a limit.
+- The last version was built a second time from the same source for sections 3 to 6,
+  and passed 16 more runs of the test with random calls.
+- Sections 3 to 5 compare the mount with a local folder, through the same devices of
+  the same guests. They say what the mount changes, and nothing about the devices.
+
+Earlier versions had these faults. The test with random calls and the test of section
+8 found them on the server itself, without a guest, and each is a rule for the design:
+
+| Fault of an earlier version | Rule |
+|---|---|
+| Appended data and pages of an `mmap` went to the wrong place | D8 |
+| A file with several hard links lost its path | D11 |
+| A late answer put an older state of a file back | D10 |
+| A folder that the client could not read was listed as empty | the server must report the error |
+| A list stayed old after a change on the client | D1 |
+| `open` of a file that was just replaced ended in `ESTALE` | D1 |
 
 Three ways to write were compared:
 
@@ -104,15 +124,16 @@ changed, so the server may keep what it knows (D1).
 
 What limits it is the round trip and not the speed. A program that works on one
 file after the other waits for each answer: a new file needs a look-up, the
-creation, and the write that `close` waits for. With 16 threads the same work is 5
-to 13 times faster. With a round trip of 1 ms and an earlier version the times were
+creation, and the write that `close` waits for. With 16 threads and a cache of one
+second, writing, reading and removing are 8 to 15 times faster, and listing is not. With a round trip of 1 ms and an earlier version the times were
 about double (write 95 s).
 
 What helps, in the order of its effect:
 
 - Change messages, so that nothing that is known is asked again (measured above).
-- Reading the next small files of a folder in advance. It took the first read from
-  20.7 s to 2.5 s.
+- Reading the next small files of a folder in advance. With change messages, the
+  first read takes 2.6 s with it (the table) and 14.6 s without it. The second value
+  is from a run while the computer had more other work.
 - Not measured: sending the lists of the subfolders with the list of a folder. The
   first `git status` waits mostly for 1,000 lists.
 - Work with many small files, such as a build or a `git clone`, belongs on the
@@ -122,7 +143,8 @@ What helps, in the order of its effect:
 ## 3. An ISO file as the CD drive of a VM
 
 A 734 MB ISO file on the mount was the CD of a Linux guest. The SHA-256 of a 734 MB
-file on it was right. It was read at 92 MB/s, and at 268 MB/s from a local folder.
+file on it was right in each run. It was read at 82 MB/s with change messages, at 91
+MB/s with the cache of one second, and at 278 MB/s from a local folder.
 
 ## 4. A Linux guest with the folder as a shared folder
 
@@ -130,14 +152,18 @@ The whole lab folder was on the mount: the lab file, `.vmlab`, the disk overlays
 both guests and the shared folders. A Linux and a Windows guest that existed already
 started from it in 22 s together. The share is served by the virtio-fs device of vmlab-hv.
 
-| | on the mount | on a local folder |
-|---|---|---|
-| Write 512 MiB with `fsync` | 76 MB/s | 74 MB/s |
-| Read 512 MiB | 114 MB/s | 3.2 GB/s |
-| 500 small files: write, read, remove | 2396, 450, 783 ms | 303, 84, 71 ms |
-| Rename over an open file, deleted open file, shared mmap, `O_DIRECT` | right | the same |
-| `flock` and `fcntl` locks between two programs of the guest | right | the same |
-| Sparse file of 1 GiB, `SEEK_DATA` | right, takes no space | the same |
+| | mount, change messages | mount, cache 1 s | local folder |
+|---|---|---|---|
+| Write 512 MiB with `fsync` | 59 MB/s | 76 MB/s | 383 MB/s |
+| Read 512 MiB | 115 MB/s | 116 MB/s | 3.2 GB/s |
+| 500 small files: write, read, remove | 2218, 111, 788 ms | 2232, 851, 786 ms | 175, 88, 70 ms |
+| Rename over an open file, deleted open file, shared mmap, `O_DIRECT` | right | right | right |
+| `flock` and `fcntl` locks between two programs of the guest | right | right | right |
+| Sparse file of 1 GiB, `SEEK_DATA` | right, takes no space | the same | the same |
+
+The disk had other work, so its write speed changes much: an earlier run gave 74 MB/s
+on the local folder. After the tests all files of the shared folders were the same on
+the mount and on the client.
 
 What the device needs from the file system, and what FUSE gives:
 
@@ -155,25 +181,28 @@ sockets and other special files, and the locks of a program on the client.
 ## 5. A Windows guest through Samba
 
 The `smbd` that vmlab starts served a folder of the mount to Windows Server 2025.
-Each result was the same as on a local folder.
+Each result was the same as on a local folder, with change messages and with the cache
+of one second.
 
-| | on the mount | on a local folder |
-|---|---|---|
-| Write 256 MiB | 95 MB/s | 246 MB/s |
-| Read 256 MiB and compute the hash | 33 MB/s, right | 30 MB/s, right |
-| 500 small files: write, read, remove | 5297, 1387, 915 ms | 761, 636, 404 ms |
-| Rename a file, a folder with files, over an existing file | right | the same |
-| Second program opens a file that is held without sharing | refused | the same |
-| Second program reads a file that is open with sharing | right | the same |
-| Second program locks the same bytes | refused | the same |
-| Remove a file that is open | refused | the same |
-| Create `Readme.TXT`, open `README.txt`, rename to other case | right | the same |
-| Name of 204 letters, path of over 300 letters, name outside of ASCII | right | the same |
+| | mount, change messages | mount, cache 1 s | local folder |
+|---|---|---|---|
+| Write 256 MiB | 109 MB/s | 101 MB/s | 242 MB/s |
+| Read 256 MiB and compute the hash | 31 MB/s, right | 27 MB/s, right | 29 MB/s, right |
+| 500 small files: write, read, remove | 4680, 645, 1089 ms | 4726, 1677, 1254 ms | 710, 699, 411 ms |
+| Rename a file, a folder with files, over an existing file | right | the same | the same |
+| Second program opens a file that is held without sharing | refused | the same | the same |
+| Second program reads a file that is open with sharing | right | the same | the same |
+| Second program locks the same bytes | refused | the same | the same |
+| Remove a file that is open | refused | the same | the same |
+| Create `Readme.TXT`, open `README.txt`, rename to other case | right | the same | the same |
+| Name of 204 letters, path of over 300 letters, name outside of ASCII | right | the same | the same |
 
 The databases of Samba in `.vmlab/smb` work on the mount (they use `mmap` and
 `fcntl` locks), but each change in them waits for an `fsync` on the client's disk.
 
 ## 6. Who can reach the mount
+
+The result is the same with change messages and with the cache of one second.
 
 | Program | Reaches the mount |
 |---|---|
@@ -191,7 +220,7 @@ option `allow_other` is not needed, and so no change of `/etc/fuse.conf`.
 
 Programs read a large file, copied one, wrote with `fsync`, wrote files with
 `close`, used an open file and listed folders while the connection went down. "Cut"
-closes the connection. "Silent" lets it stand and passes nothing. After it, each
+closes the connection. All rows are with change messages. "Silent" lets it stand and passes nothing. After it, each
 record that was reported as finished was looked for on the client.
 
 | | Result | Longest wait of a program |
