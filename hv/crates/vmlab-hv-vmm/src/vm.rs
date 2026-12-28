@@ -930,6 +930,8 @@ impl VmShared {
     /// threads. Parking is counted in `parked` so a snapshot can wait for
     /// every vCPU to leave KVM_RUN before it reads machine state.
     pub(crate) fn park(&self, id: u8) {
+        use vmlab_hv_tcg_aarch64::track;
+        let _stands = track::enter(track::What::Parked, 0);
         {
             let mut parked = self.parked.lock();
             *parked += 1;

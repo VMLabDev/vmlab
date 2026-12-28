@@ -101,6 +101,8 @@ use vmlab_hv_tcg::{
     CodeStamp, Error, HostPage, Memory, Quiesce, Result, Rmw, WATCH_CODE, WATCH_GPU, WATCHED,
 };
 
+use vmlab_hv_tcg_aarch64::track;
+
 use super::VcpuHost;
 
 const PAGE: u64 = 4096;
@@ -688,6 +690,7 @@ impl Shared {
         if self.touches_ram(address, bytes.len()) {
             return Err(Error::Memory(address));
         }
+        let _stands = track::enter(track::What::Device, address);
         let started = std::time::Instant::now();
         let mut away = quiesce;
         if let Some(quiesce) = away.as_deref_mut() {
@@ -720,6 +723,7 @@ impl Shared {
         if self.touches_ram(address, bytes.len()) {
             return Err(Error::Memory(address));
         }
+        let _stands = track::enter(track::What::Device, address);
         let started = std::time::Instant::now();
         let mut away = quiesce;
         if let Some(quiesce) = away.as_deref_mut() {
@@ -1100,6 +1104,7 @@ impl Memory for GuestBus {
         // The GPU model sets its own bit at any time, so the bit is or-ed in.
         let odd = word.fetch_or(WATCH_CODE, Ordering::SeqCst) | WATCH_CODE;
         if shared.serialize {
+            let _stands = track::enter(track::What::Barrier, 0);
             barrier();
         }
         Some((odd, true))

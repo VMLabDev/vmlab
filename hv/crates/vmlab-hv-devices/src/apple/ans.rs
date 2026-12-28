@@ -89,7 +89,10 @@
 //!   that is open for 20 s in the log, and more when the environment asks
 //!   for it.
 //! - Every other word of the NVMe block is stored (0x1210 and 0x1304
-//!   among them).
+//!   among them). [`AnsNvme`] serves such a word without waiting for the
+//!   commands before it (card #3655): macOS 27 uses 0x28000 to 0x2801c while
+//!   it reads and writes the disk, and the wait for the host's disk there
+//!   kept the doorbells of the other CPUs waiting too.
 
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -180,15 +183,36 @@ struct Registers {
     num_tcbs: u32,
     tcb_base: [u64; 2],
     tcb_inval: u32,
-    /// Every other word that was written.
+    /// Every other word that was written, in a snapshot. The words of a
+    /// running ANS2 are in [`Ans::words`].
     words: BTreeMap<u64, u32>,
 }
 
-impl Registers {
-    /// Whether one of the two switches has the linear queues on.
-    fn linear(&self) -> bool {
-        let coast_guard = self.words.get(&COAST_GUARD).copied().unwrap_or(0);
-        self.linear_sq_ctrl & LINEAR_SQ_EN != 0 || coast_guard & COAST_GUARD_EN != 0
+/// The words of the NVMe block that are stored and do nothing.
+type Words = Arc<Mutex<BTreeMap<u64, u32>>>;
+
+/// Whether the word at `offset` is stored and does nothing else.
+fn plain(offset: u64) -> bool {
+    offset >= CORE_END
+        && !matches!(
+            offset,
+            COAST_GUARD
+                | BOOT_STATUS
+                | UNKNOWN_CTRL
+                | LINEAR_SQ_CTRL
+                | LINEAR_ASQ_DB
+                | LINEAR_IOSQ_DB
+                | NVMMU_NUM_TCBS..=NVMMU_TCB_STAT
+        )
+}
+
+/// Whether an access of `len` bytes at `offset` is one or two whole words
+/// that are all [`plain`].
+fn plain_access(offset: u64, len: usize) -> bool {
+    match len {
+        4 => offset.is_multiple_of(4) && plain(offset),
+        8 => offset.is_multiple_of(8) && plain(offset) && plain(offset + 4),
+        _ => false,
     }
 }
 
@@ -227,6 +251,8 @@ pub struct Ans {
     nvme: Nvme,
     memory: GuestMemory,
     registers: Registers,
+    /// Shared with [`AnsNvme`], which serves the plain ones.
+    words: Words,
     /// The slots whose completion queue was full, by queue, in order.
     held: VecDeque<(u8, u32)>,
     /// The slots that wait for the flush in flight to end, in order
@@ -286,6 +312,7 @@ impl Ans {
             nvme,
             memory,
             registers: Registers::default(),
+            words: Words::default(),
             held: VecDeque::new(),
             after_flush: VecDeque::new(),
             generation: Arc::new(AtomicU64::new(0)),
@@ -367,6 +394,12 @@ impl Ans {
         }
     }
 
+    /// Whether one of the two switches has the linear queues on.
+    fn linear(&self) -> bool {
+        let coast_guard = self.words.lock().get(&COAST_GUARD).copied().unwrap_or(0);
+        self.registers.linear_sq_ctrl & LINEAR_SQ_EN != 0 || coast_guard & COAST_GUARD_EN != 0
+    }
+
     fn register(&self, offset: u64) -> u32 {
         let r = &self.registers;
         match offset {
@@ -386,7 +419,7 @@ impl Ans {
             0x2_8114 => (r.tcb_base[1] >> 32) as u32,
             NVMMU_TCB_INVAL => r.tcb_inval,
             NVMMU_TCB_STAT | LINEAR_ASQ_DB | LINEAR_IOSQ_DB => 0,
-            _ => r.words.get(&offset).copied().unwrap_or(0),
+            _ => self.words.lock().get(&offset).copied().unwrap_or(0),
         }
     }
 
@@ -404,11 +437,13 @@ impl Ans {
             UNKNOWN_CTRL => r.unknown_ctrl = value,
             LINEAR_SQ_CTRL => {
                 r.linear_sq_ctrl = value;
-                self.nvme.set_linear(r.linear());
+                let linear = self.linear();
+                self.nvme.set_linear(linear);
             }
             COAST_GUARD => {
-                r.words.insert(offset, value);
-                self.nvme.set_linear(r.linear());
+                self.words.lock().insert(offset, value);
+                let linear = self.linear();
+                self.nvme.set_linear(linear);
             }
             LINEAR_ASQ_DB => self.submit(0, value),
             LINEAR_IOSQ_DB => self.submit(1, value),
@@ -419,7 +454,7 @@ impl Ans {
             0x2_8114 => half(&mut r.tcb_base[1], true),
             NVMMU_TCB_INVAL => r.tcb_inval = value,
             _ => {
-                r.words.insert(offset, value);
+                self.words.lock().insert(offset, value);
             }
         }
     }
@@ -446,7 +481,7 @@ impl Ans {
 
     /// A tag written to the linear doorbell of queue `qid`.
     fn submit(&mut self, qid: usize, tag: u32) {
-        if !self.registers.linear() {
+        if !self.linear() {
             log::warn!("{}: a linear doorbell while linear queues are off", self.id);
             if let Some(recorder) = &self.recorder {
                 recorder.ignored(qid, tag);
@@ -641,6 +676,7 @@ enum NvmeWork {
 pub struct AnsNvme {
     ans: Arc<Mutex<Ans>>,
     completions: Arc<Mutex<CompletionQueues>>,
+    words: Words,
     recorder: Option<Arc<Recorder>>,
     generation: Arc<AtomicU64>,
     pending: mpsc::SyncSender<NvmeWork>,
@@ -652,7 +688,7 @@ impl AnsNvme {
         // Room for the 64 I/O tags, each with a submission, TCB
         // invalidation and completion acknowledgement, and admin traffic.
         let (pending, work) = mpsc::sync_channel(256);
-        let (generation, completions, recorder) = {
+        let (generation, completions, words, recorder) = {
             let mut ans = ans.lock();
             // The thread of a flush tells the worker that its sync
             // returned. It never waits for room: the worker takes every
@@ -664,6 +700,7 @@ impl AnsNvme {
             (
                 ans.generation.clone(),
                 ans.nvme.completion_queues(),
+                ans.words.clone(),
                 ans.recorder.clone(),
             )
         };
@@ -703,6 +740,7 @@ impl AnsNvme {
         Ok(Self {
             ans,
             completions,
+            words,
             recorder,
             generation,
             pending,
@@ -725,6 +763,13 @@ impl BusDevice for AnsNvme {
         // this status after each completion, still under its queue lock.
         if (offset & !3) == NVMMU_TCB_STAT && data.len() <= 4 {
             data.fill(0);
+            return;
+        }
+        if plain_access(offset, data.len()) {
+            let words = self.words.lock();
+            for (at, word) in (offset..).step_by(4).zip(data.chunks_mut(4)) {
+                word.copy_from_slice(&words.get(&at).copied().unwrap_or(0).to_le_bytes());
+            }
             return;
         }
         self.drain();
@@ -782,6 +827,13 @@ impl BusDevice for AnsNvme {
                 .expect("ANS2 worker is alive");
             return;
         }
+        if plain_access(offset, data.len()) {
+            let mut words = self.words.lock();
+            for (at, word) in (offset..).step_by(4).zip(data.as_chunks::<4>().0) {
+                words.insert(at, u32::from_le_bytes(*word));
+            }
+            return;
+        }
         self.drain();
         self.ans.lock().nvme_write(offset, data);
     }
@@ -833,6 +885,7 @@ impl Resettable for Ans {
         self.nvme.reset()?;
         self.nvme.set_linear(false);
         self.registers = Registers::default();
+        self.words.lock().clear();
         self.held.clear();
         self.after_flush.clear();
         Ok(())
@@ -856,7 +909,10 @@ impl Snapshot for Ans {
             &State {
                 asc: self.asc.save_state()?,
                 nvme,
-                registers: self.registers.clone(),
+                registers: Registers {
+                    words: self.words.lock().clone(),
+                    ..self.registers.clone()
+                },
                 held: self.held.clone(),
                 after_flush: self.after_flush.clone(),
                 ended_flush: None,
@@ -903,8 +959,10 @@ impl Snapshot for Ans {
         self.nvme
             .restore_ended(state.ended_flush.into_iter().chain(state.ended).collect());
         self.nvme.restore_sync_lost(state.sync_lost);
-        self.nvme.set_linear(state.registers.linear());
         self.registers = state.registers;
+        *self.words.lock() = std::mem::take(&mut self.registers.words);
+        let linear = self.linear();
+        self.nvme.set_linear(linear);
         self.held = state.held;
         self.after_flush = state.after_flush;
         Ok(())

@@ -1791,6 +1791,54 @@ fn acknowledging_a_completion_lowers_the_irq_while_backing_io_is_blocked() {
     assert!(!rig.line.0.load(Ordering::SeqCst));
 }
 
+/// Card #3655: macOS 27 uses these words beside its commands, and an access
+/// waited for the disk with the doorbells of the other CPUs behind it.
+#[test]
+fn a_stored_word_does_not_wait_for_backing_io() {
+    const WORD: u64 = 0x2_8000;
+    let mut rig = Rig::new();
+    rig.boot_as_linux();
+    rig.enable_as_linux();
+    rig.io_queues(64);
+    rig.submit(1, 3, 0x02, 1, (DATA, 0), [0; 6]);
+    assert_eq!(rig.complete(1, 64), Some((3, 0)));
+
+    let ans = Arc::new(Mutex::new(rig.ans));
+    let mut nvme = AnsNvme::new(ans.clone()).unwrap();
+    let disk = rig.disk.0.lock().unwrap();
+    nvme.write(LINEAR_IOSQ_DB, &3u32.to_le_bytes());
+    // The worker holds Ans as it waits for this disk lock.
+    while ans.try_lock().is_some() {
+        std::thread::yield_now();
+    }
+    let (done, over) = std::sync::mpsc::channel();
+    let cpu = std::thread::spawn(move || {
+        nvme.write(WORD, &7u32.to_le_bytes());
+        nvme.write(WORD + 8, &(9u64 << 32 | 8).to_le_bytes());
+        let mut one = [0; 4];
+        nvme.read(WORD + 12, &mut one);
+        let mut two = [0; 8];
+        nvme.read(WORD, &mut two);
+        done.send((u32::from_le_bytes(one), u64::from_le_bytes(two)))
+            .unwrap();
+        nvme
+    });
+    let read = over.recv_timeout(std::time::Duration::from_secs(10));
+    drop(disk);
+    let mut nvme = cpu.join().unwrap();
+    assert_eq!(read, Ok((9, 7)), "the access waited for the disk");
+
+    // A snapshot keeps the words, and a reset clears them.
+    let state = nvme.save_state().unwrap();
+    nvme.reset().unwrap();
+    let mut word = [0xff; 4];
+    nvme.read(WORD, &mut word);
+    assert_eq!(word, [0; 4]);
+    nvme.restore_state(&state).unwrap();
+    nvme.read(WORD + 8, &mut word);
+    assert_eq!(word, 8u32.to_le_bytes());
+}
+
 /// Card #2923: macOS masks and unmasks the interrupt around its handler,
 /// and the write waited for the disk with every other access behind it.
 #[test]

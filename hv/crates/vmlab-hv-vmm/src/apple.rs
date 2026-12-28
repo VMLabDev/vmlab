@@ -1609,6 +1609,8 @@ pub struct Peripherals {
     touched: Mutex<BTreeSet<(u64, bool)>>,
     aic: Arc<Mutex<Aic>>,
     wdt: Arc<Mutex<Watchdog>>,
+    /// What the vCPUs did in the last seconds (macos-m1 card #3655).
+    stall: Arc<crate::vcpu::stall::Stall>,
     pmgr: Arc<Mutex<PowerManager>>,
     /// The CPU implementation registers of each CPU.
     cpu_impl: Vec<Arc<Mutex<RegisterFile>>>,
@@ -1795,6 +1797,11 @@ impl Peripherals {
         }
     }
 
+    /// Write what the vCPUs did in the last seconds to the log.
+    pub(crate) fn report_stall(&self) {
+        self.stall.report(log::Level::Info);
+    }
+
     /// The counters of the watchdog stand still while the machine sleeps
     /// (card #3118).
     pub(crate) fn watchdog_stopped(&self, stopped: bool) {
@@ -1896,6 +1903,8 @@ impl Peripherals {
         };
         if events.reset {
             log::info!("apple: the watchdog bit: the machine resets");
+            // A guest that panicked waits for the watchdog.
+            self.stall.report(log::Level::Warn);
         }
         match self.smc.lock().smc_function().and_then(Smc::take_action) {
             Some(smc::Action::Reset) => {
@@ -5668,6 +5677,12 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
     let shootdown = Arc::new(vmlab_hv_tcg_aarch64::shootdown::Shootdown::new(cpus));
     let mut vcpus = Vec::with_capacity(cpus);
     let mut fiqs = Vec::with_capacity(cpus);
+    let stall = {
+        let clock = clock.clone();
+        crate::vcpu::stall::Stall::start(cpus, move || {
+            (u128::from(clock.now_ns()) * u128::from(COUNTER_FREQUENCY) / 1_000_000_000) as u64
+        })
+    };
     for (id, irq) in irq_lines.iter().enumerate() {
         let mut vcpu = EmulatedVcpu::new(
             id as u8,
@@ -5678,6 +5693,7 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
         if cpus > 1 {
             vcpu.set_shootdown(shootdown.clone());
         }
+        vcpu.set_track(stall.track(id));
         let counter = clock.clone();
         vcpu.set_counter(Arc::new(move || counter.anchor()), COUNTER_FREQUENCY);
         let lines = vcpu.lines();
@@ -5857,6 +5873,7 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
             touched: Mutex::new(BTreeSet::new()),
             aic,
             wdt,
+            stall,
             pmgr,
             cpu_impl: cpu_impls.clone(),
             files,

@@ -787,9 +787,11 @@ impl Shared {
     /// `memory` says. A jump reaches 2 GiB, so it is no larger.
     pub fn new(bytes: usize, cpus: usize, memory: Memory) -> std::io::Result<Self> {
         let bytes = bytes.min(1 << 31);
-        let mut region = Region::with_parts(bytes, 8 * cpus.max(1))?;
+        let mut region = Region::to_share(bytes, 8 * cpus.max(1))?;
         let entry = Trampoline::put(&mut region)?;
-        let pool = region.share();
+        // Four parts for each CPU, as they can all fill theirs at the same
+        // time while the host is slow to give a huge page.
+        let pool = region.share(4 * cpus.max(1));
         Ok(Self {
             links: Arc::new(SharedLinks::new(pool.parts())),
             pool,
