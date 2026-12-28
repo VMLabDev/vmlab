@@ -1412,13 +1412,25 @@ impl Tx<'_> {
                     Some(index)
                         if self.iface.heap_bound && !self.bindings.cubic.bound.is_empty() =>
                     {
-                        let plain = s.plain_2d()
-                            && class == Class::Float
-                            && computed.is_none()
-                            && gather == 0
-                            && !sparse
-                            && zs.kind == Kind::None;
-                        self.cubic_or(plain.then_some(slot), index, [image, si], &coord, r)?
+                        let why = if !s.plain_2d() {
+                            "of a view that is not one 2D image"
+                        } else if class != Class::Float {
+                            "of integers"
+                        } else if gather != 0 || sparse || zs.kind != Kind::None {
+                            "with a gather, an offset or a residency code"
+                        } else {
+                            ""
+                        };
+                        if !why.is_empty() {
+                            return Err(format!(
+                                "a sample {why}, through a sampler in a register where a bicubic one is bound (G2470)"
+                            ));
+                        }
+                        let range = match computed {
+                            Some(_) => self.cubic_table_range(self.sample_tag()?)?,
+                            None => self.cubic_range(slot)?,
+                        };
+                        self.cubic_or(range, index, [image, si], &coord, r)?
                     }
                     _ => r,
                 }

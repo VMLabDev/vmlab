@@ -180,6 +180,7 @@ fn a_bicubic_sampler_among_those_a_register_names_is_the_modules() {
                 samplers: vec![],
                 bound: bound.to_vec(),
                 textures: textures.iter().map(|t| (*t, Range::Unorm)).collect(),
+                tables: vec![],
             },
             ..bindings(&[0], 0)
         };

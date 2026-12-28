@@ -705,7 +705,6 @@ fn translate_kernel(
         // where the view asks for it, as a draw's shader does.
         pixel_samplers: draw::pixel_samplers(&samplers),
         nearest: draw::nearest(&samplers, &slots, &kernel.program),
-        cubic: draw::cubic(&samplers, &bound, &slots),
         mark_writes: true,
         ..Bindings::default()
     };
@@ -728,6 +727,7 @@ fn translate_kernel(
             class: draw::table_class(&t.textures),
         },
     };
+    bindings.cubic = draw::cubic(&samplers, &bound, &slots, table.map(|(t, _)| t));
     // GZ31z: the class of each computed sample's textures.
     if let Some((t, _)) = table {
         bindings.table_classes = draw::table_classes(t).map_err(|e| format!("{what}: {e}"))?;

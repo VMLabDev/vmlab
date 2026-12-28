@@ -775,7 +775,7 @@ fn a_bicubic_sampler_is_the_modules_in_one_form_only() {
         let mut found = SlotDescriptors::default();
         let bytes = encode_texture(&t).try_into().unwrap();
         found.textures.insert(0, bytes);
-        cubic(&[(1, s)], &[], &found)
+        cubic(&[(1, s)], &[], &found, None)
     };
     let seen = Sampler {
         magnify: Filter::Bicubic,
@@ -797,6 +797,7 @@ fn a_bicubic_sampler_is_the_modules_in_one_form_only() {
             samplers: vec![1],
             bound: vec![],
             textures: range.map(|r| (0, r)).into_iter().collect(),
+            tables: vec![],
         };
         assert_eq!(of(seen, flat(channels, kind)), want, "{channels:#x} {kind}");
     }
@@ -839,8 +840,28 @@ fn a_bicubic_sampler_is_the_modules_in_one_form_only() {
         &[],
         &[(0, sampler()), (6, seen)],
         &SlotDescriptors::default(),
+        None,
     );
     assert_eq!((named.samplers, named.bound), (vec![], vec![6]));
+    // G2470 (card #3638): the range of the textures of a table, by the tag of
+    // the sample that reads them. Tag 2 has two ranges and tag 3 integers.
+    let bytes = |channels, kind| encode_texture(&flat(channels, kind)).try_into().unwrap();
+    let table = super::draw::Table {
+        textures: vec![
+            bytes(0x28, 0),
+            bytes(0x28, 0),
+            bytes(0x32, 4),
+            bytes(0x28, 0),
+            bytes(0x32, 4),
+            bytes(0x28, 2),
+        ],
+        tags: vec![0, 0, 1, 2, 2, 3],
+        keys: Vec::new(),
+        samplers: Vec::new(),
+        pbes: Vec::new(),
+    };
+    let named = cubic(&[], &[(6, seen)], &SlotDescriptors::default(), Some(&table));
+    assert_eq!(named.tables, [(0, Range::Unorm), (1, Range::Any)]);
     let h = host_sampler(&of_texels(seen), None, Class::Float, None).unwrap();
     assert_eq!((h.mag, h.min), (vk::Filter::NEAREST, vk::Filter::NEAREST));
 
@@ -860,6 +881,7 @@ fn a_bicubic_sampler_is_the_modules_in_one_form_only() {
                 samplers: vec![1],
                 bound: vec![],
                 textures,
+                tables: vec![],
             },
             ..Bindings::default()
         };

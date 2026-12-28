@@ -2827,11 +2827,13 @@ pub fn pixel_samplers(samplers: &[(u32, texture::Sampler)]) -> Vec<u32> {
 /// coordinates in texels or a mirrored wrap was not seen, and nothing says
 /// what it gives (a public measurement found one constant texel with a
 /// mirrored one), so it is not here and is refused by name. `bound` has the
-/// samplers of [`register_samplers`].
+/// samplers of [`register_samplers`], and `table` the textures at computed
+/// offsets, which only a sampler among those can filter (G2470, card #3638).
 pub fn cubic(
     samplers: &[(u32, texture::Sampler)],
     bound: &[(u32, texture::Sampler)],
     found: &SlotDescriptors,
+    table: Option<&Table>,
 ) -> translate::Cubic {
     use texture::{Filter, MipFilter, Wrap};
     use translate::cubic::Range;
@@ -2867,10 +2869,22 @@ pub fn cubic(
         .filter_map(|(ts, bytes)| Some((*ts, range(bytes)?)))
         .collect();
     textures.sort_unstable_by_key(|(ts, _)| *ts);
+    // The range of each tag whose textures are all of one, else none.
+    let mut tags: Vec<(translate::Tag, Option<Range>)> = Vec::new();
+    for (d, tag) in table.iter().flat_map(|t| t.textures.iter().zip(&t.tags)) {
+        let range = range(d);
+        match tags.iter_mut().find(|(t, _)| t == tag) {
+            Some((_, r)) if *r != range => *r = None,
+            Some(_) => {}
+            None => tags.push((*tag, range)),
+        }
+    }
+    let tables = tags.into_iter().filter_map(|(t, r)| Some((t, r?)));
     translate::Cubic {
         samplers,
         bound,
         textures,
+        tables: tables.collect(),
     }
 }
 
@@ -3414,7 +3428,7 @@ fn build(
     bindings.pixel_samplers = pixel_samplers(&samplers);
     bindings.nearest = nearest(&samplers, &found, &program);
     let bound = register_samplers(users, slot, &words, &found, extended, &program);
-    bindings.cubic = cubic(&samplers, &bound, &found);
+    bindings.cubic = cubic(&samplers, &bound, &found, table);
     // #1889: a draw's shader counts the steps of its loops.
     bindings.count_steps = true;
     // G2271: the programs that call through a register are long, and the guest

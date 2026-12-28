@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use super::*;
 use crate::exec::{self, Env, Sample};
 use crate::isa::{Kind, Op};
-use crate::program::from_parts;
+use crate::program::{Program, from_parts};
 use crate::translate::{
     AddressImage, Bindings, Channel, ChannelKind, Class, Encoding, HEAP_BINDING, KERNEL_PUSH_BYTES,
     Stage, TexelFormat, TexelLayout, TexelTiling, computed_samples, computed_state_slots,
@@ -1565,5 +1565,40 @@ fn a_computed_sampler_says_whether_its_views_are_plain_2d() {
         };
         let t = translate(&p, Stage::Fragment, &bindings(computed)).unwrap();
         assert_eq!(t.interface.table_sampler_other_views, other);
+    }
+}
+
+/// G2470 (card #3638): a sample of a texture at a computed offset, whose
+/// sampler is in a register that can name a bicubic one, takes the range of the
+/// textures of its tag. One whose textures have none is refused by name.
+#[test]
+fn a_bicubic_sampler_filters_a_texture_of_the_table() {
+    use crate::translate::{Cubic, cubic::Range};
+    let p = two_samples();
+    let of = |tables: Vec<(Tag, Range)>, bound: Vec<u32>| {
+        let mut b = bindings(Computed::Table {
+            images: 1,
+            samplers: 0,
+            class: Class::Float,
+        });
+        b.heap_samplers = 0;
+        b.bound_samplers = 7;
+        b.cubic = Cubic {
+            bound,
+            tables,
+            ..Cubic::default()
+        };
+        // The first sample alone: the second is of an array.
+        let main = p.main[..2].iter().chain(&p.main[3..]).cloned().collect();
+        translate(&Program { main, ..p.clone() }, Stage::Fragment, &b)
+    };
+    let plain = of(vec![], vec![]).unwrap();
+    assert!(plain.interface.heap_cubic.is_empty());
+    let named = of(vec![(TAG_2D, Range::Unorm)], vec![6]).unwrap();
+    assert_eq!(named.interface.heap_cubic, [6]);
+    assert!(named.spirv.len() > plain.spirv.len());
+    for tables in [vec![], vec![(TAG_ARRAY, Range::Unorm)]] {
+        let e = of(tables, vec![6]).unwrap_err();
+        assert!(e.why.contains("a computed offset"), "{e}");
     }
 }

@@ -16,7 +16,7 @@
 //! sampler is refused by name.
 
 use super::sample::Shape;
-use super::{Class, Tx, class_type, vec4};
+use super::{Class, Tag, Tx, class_type, vec4};
 use crate::isa::{Instr, Kind, Operand};
 use crate::spirv::{Id, Type, num, op, u32_type};
 
@@ -82,7 +82,7 @@ impl Tx<'_> {
     }
 
     /// The range of the values of texture `slot` of a bicubic sample.
-    fn cubic_range(&self, slot: u32) -> Result<Range, String> {
+    pub(super) fn cubic_range(&self, slot: u32) -> Result<Range, String> {
         let textures = &self.bindings.cubic.textures;
         let range = textures.iter().find(|(ts, _)| *ts == slot).map(|(_, r)| *r);
         range.ok_or_else(|| {
@@ -90,23 +90,28 @@ impl Tx<'_> {
         })
     }
 
+    /// The range of the values of the textures that the computed sample of
+    /// `tag` reads (G2470, card #3638).
+    pub(super) fn cubic_table_range(&self, tag: Tag) -> Result<Range, String> {
+        let tables = &self.bindings.cubic.tables;
+        let range = tables.iter().find(|(t, _)| *t == tag).map(|(_, r)| *r);
+        range.ok_or_else(|| {
+            "a bicubic sample of textures at a computed offset that are not all 2D textures of up to 16 bits a channel, of one range (G2470)".into()
+        })
+    }
+
     /// The texel of a sample whose sampler is element `index` of the array of
     /// the bound ones: `texel`, or the bicubic one where that element is
-    /// bicubic (G2470, card #3597). `of` is the texture's slot, or `None` for
-    /// a sample that has no bicubic form here, which is refused.
+    /// bicubic (G2470, card #3597). The values of the texture are of `range`.
     pub(super) fn cubic_or(
         &mut self,
-        of: Option<u32>,
+        range: Range,
         index: Id,
         [image, si]: [Id; 2],
         coord: &Operand,
         texel: Id,
     ) -> Result<Id, String> {
         let bound = self.bindings.cubic.bound.clone();
-        let slot = of.ok_or(
-            "a sample that is not a plain 2D one, through a sampler in a register where a bicubic one is bound (G2470)",
-        )?;
-        let range = self.cubic_range(slot)?;
         let mut cubic: Option<Id> = None;
         for ss in &bound {
             let ss = self.m.constant_u32(*ss);

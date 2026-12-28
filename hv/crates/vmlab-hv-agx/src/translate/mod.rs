@@ -251,6 +251,10 @@ pub struct Cubic {
     /// The texture slots of 2D textures of floats or normalised values of up
     /// to 16 bits, with the range of their values.
     pub textures: Vec<(u32, cubic::Range)>,
+    /// The same of the textures at computed offsets, by the tag of the sample
+    /// that reads them: those tags whose textures are all such ones, of one
+    /// range (G2470, card #3638).
+    pub tables: Vec<(Tag, cubic::Range)>,
 }
 
 /// What a sampler does with a coordinate past the edge, before the M1
