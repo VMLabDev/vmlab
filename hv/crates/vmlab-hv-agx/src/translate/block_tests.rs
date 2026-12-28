@@ -76,14 +76,16 @@ struct Device {
     asked: RefCell<Vec<Sample>>,
     writes: HashMap<(u32, u32), [u32; 4]>,
     twice: usize,
+    words: Vec<(u64, u32)>,
 }
 
 impl DeviceMemory for Device {
     fn read(&self, _: u64) -> Option<u32> {
         None
     }
-    fn write(&mut self, _: u64, _: u32) -> bool {
-        false
+    fn write(&mut self, at: u64, value: u32) -> bool {
+        self.words.push((at, value));
+        true
     }
     fn sample(&self, q: &Sample) -> Option<[u32; 4]> {
         self.asked.borrow_mut().push(q.clone());
@@ -178,14 +180,12 @@ fn st_tile_and_imgwblk_need_the_imageblock_in_a_kernel() {
 }
 
 /// R1 (card #2944): an `imgwblk` of a tile offset at which the kernel stores
-/// no block is refused with both offsets, but for one form. The blit with
-/// bit 34 of its `st_tile` set stores at offset 64 and writes the block at
-/// 0. With bit 67 of the `imgwblk` clear it is the module of the blit (G524,
-/// card #3046), also with bit 68 set, by which the write names its size
-/// (G2401), and with Mesa's 1 and 0, or a store
-/// at 65, it is refused.
+/// no block is refused with both offsets. The 64 of an `st_tile` is its bit 34,
+/// not a place in the tile (G524, card #3046, and G2561, card #3640): the blit
+/// with that bit is the module of the blit without it, whatever bits 67 and 68
+/// of the `imgwblk` are. A store at 65 is one at 1.
 #[test]
-fn an_imgwblk_writes_the_block_stored_64_bytes_on_only_with_its_bit_67_clear() {
+fn an_imgwblk_writes_the_block_whose_st_tile_names_its_pixel_or_not() {
     let run = |st_tile: &str, imgwblk: &str| {
         let blit = BLIT
             .replace("09111204f8048000", st_tile)
@@ -204,11 +204,10 @@ fn an_imgwblk_writes_the_block_stored_64_bytes_on_only_with_its_bit_67_clear() {
     assert_eq!(run(AT_64, CLEAR).unwrap(), mesa);
     assert_eq!(run(AT_64, CHANGED), run(MESA[0], CHANGED));
     assert!(run(MESA[0], CHANGED).is_ok());
-    for (st_tile, imgwblk, at) in [(AT_64, MESA[1], 64), (AT_65, CHANGED, 65)] {
-        let e = run(st_tile, imgwblk).unwrap_err();
-        let want = format!("tile offset 0, where the kernel stores none: it stores at [{at}]");
-        assert!(e.contains(&want), "{e}");
-    }
+    assert_eq!(run(AT_64, MESA[1]).unwrap(), mesa);
+    let e = run(AT_65, CHANGED).unwrap_err();
+    let want = "tile offset 0, where the kernel stores none: it stores at [1]";
+    assert!(e.contains(want), "{e}");
 }
 
 /// G2054, G2059 (card #3484), mark TR: the level of an `imgwblk` in `r5h`,
@@ -777,6 +776,160 @@ fn a_block_is_larger_than_its_group_and_its_write_has_the_size_it_names() {
                 assert_eq!(texel[..2], place, "({x}, {y})");
             }
         }
+    }
+}
+
+/// G2561 (card #3640), mark TR: the part of a block that an `imgwblk` with bit 68
+/// writes starts at the place in front of its size. The kernel of 13.5 for the
+/// levels of a texture keeps two levels in one block and writes the second so.
+/// The low half of the place comes from the module, or from a uniform, and then
+/// it is not known when the module is made. Nothing past the block is written.
+#[test]
+fn a_part_of_a_block_is_written_from_the_place_that_the_write_names() {
+    for known in [true, false] {
+        for (from, size, want) in [
+            ([6u32, 3u32], [8u32, 4u32], [8, 4]),
+            ([28, 14], [8, 4], [4, 2]),
+        ] {
+            let named = u64::from(from[0]) << 8
+                | u64::from(from[1]) << 18
+                | u64::from(size[0]) << 28
+                | u64::from(size[1]) << 38;
+            let b = named.to_le_bytes();
+            // `ldimm r4` and `ldimm r5l`, and `mov r4l, u0h` over the low half.
+            let (low, mov) = match known {
+                true => ([b[0], b[1]], ""),
+                false => ([0xff, 0xff], "7e1001098000"),
+            };
+            let write = format!(
+                "6211{:02x}{:02x}{:02x}{:02x} 6214{:02x}{:02x} {mov} b1908480024a00001200",
+                low[0], low[1], b[2], b[3], b[4], b[5]
+            );
+            let code = BLIT
+                .replace("7e2486088000", "0e24006088000000")
+                .replace("b1848480024a00000a00", &write);
+            let mut bindings = bindings(true);
+            bindings.local_size = [16, 16, 1];
+            bindings.imageblock.as_mut().unwrap().size = [32, 16];
+            let program = from_parts(&hex(&code), None).unwrap();
+            let t = translate(&program, Stage::Kernel, &bindings).unwrap();
+            let mut uniforms = vec![0u32; 10];
+            uniforms[0] = u32::from(u16::from_le_bytes([b[0], b[1]])) << 16;
+            uniforms[8] = 1.0f32.to_bits();
+            uniforms[9] = 1.0f32.to_bits();
+            let mut push = vec![0u32; (KERNEL_PUSH_BYTES / 4) as usize];
+            push[4..10].copy_from_slice(&[16, 0, 16, 0, 1, 0]);
+            let grid = Grid {
+                groups: [1, 1, 1],
+                local: [16, 16, 1],
+                limit: None,
+            };
+            let mut device = Device::default();
+            exec::dispatch(&t.spirv, &grid, &uniforms, &push, &mut device).unwrap();
+            assert_eq!(device.twice, 0, "no texel written twice");
+            let texels = device.writes;
+            let case = format!("{from:?} {size:?} {known}");
+            assert_eq!(texels.len(), want[0] * want[1], "{case}");
+            for ((x, y), texel) in &texels {
+                let (bx, by) = (x + from[0], y + from[1]);
+                if bx % 2 == 0 {
+                    let place = [(bx / 2) as f32, by as f32].map(f32::to_bits);
+                    assert_eq!(texel[..2], place, "({x}, {y}) of {case}");
+                }
+            }
+        }
+    }
+}
+
+/// G2561 (card #3640), mark TR: in a group that is a tile, a store with bit 34
+/// clear is at the thread's own pixel, whatever its register holds, and one with
+/// the bit is at the place in the register. The blit with `r0`, which is not the
+/// thread's place, as the coordinate of its store.
+#[test]
+fn a_store_without_bit_34_in_a_tile_is_at_the_threads_own_pixel() {
+    let writes = |st_tile: &str, tile: bool| {
+        let code = BLIT.replace("09111204f8048000", st_tile);
+        let program = from_parts(&hex(&code), None).unwrap();
+        let mut bindings = bindings(true);
+        bindings.tile_threads = tile;
+        let t = translate(&program, Stage::Kernel, &bindings).unwrap();
+        let mut uniforms = vec![0u32; 10];
+        uniforms[8] = 1.0f32.to_bits();
+        uniforms[9] = 1.0f32.to_bits();
+        let mut push = vec![0u32; (KERNEL_PUSH_BYTES / 4) as usize];
+        push[4..10].copy_from_slice(&[32, 0, 32, 0, 1, 0]);
+        let grid = Grid {
+            groups: [1, 1, 1],
+            local: [32, 32, 1],
+            limit: None,
+        };
+        let mut device = Device::default();
+        exec::dispatch(&t.spirv, &grid, &uniforms, &push, &mut device).unwrap();
+        device.writes
+    };
+    let blit = writes("09111204f8048000", false);
+    assert_eq!(writes("09110004f8048000", true), blit);
+    // With the bit, and in a kernel of its own size, the register counts.
+    assert_eq!(writes("09111204fc048000", true), blit);
+    assert_ne!(writes("09110004fc048000", true), blit);
+    assert_ne!(writes("09110004f8048000", false), blit);
+}
+
+/// G2561 (card #3640), mark TR: the kernel of 13.5 for the levels of a texture
+/// stores two blocks and computes the tile offset of the one that it writes. A
+/// value where it stores none writes nothing, and the renderer refuses the job.
+#[test]
+fn a_kernel_writes_the_block_whose_tile_offset_it_computes() {
+    const STATUS: u64 = 0x5000;
+    // A store of `r5` to `r8` at tile offset 4 behind that of `r4` to `r7` at 0.
+    // Then `ldimm r4`, `ldimm r5l`, and `mov r4l, u0h` over the low half.
+    let code = BLIT
+        .replace("7e2486088000", "0e24006088000000")
+        .replace("09111204f8048000", "09111204f8048000 09151244f8048000")
+        .replace(
+            "b1848480024a00000a00",
+            "6211ffff0080 62140002 7e1001098000 b1908480024a00001200",
+        );
+    let mut bindings = bindings(true);
+    bindings.local_size = [16, 16, 1];
+    bindings.imageblock.as_mut().unwrap().size = [32, 16];
+    let program = from_parts(&hex(&code), None).unwrap();
+    let t = translate(&program, Stage::Kernel, &bindings).unwrap();
+    let mut push = vec![0u32; (KERNEL_PUSH_BYTES / 4) as usize];
+    push[4..10].copy_from_slice(&[16, 0, 16, 0, 1, 0]);
+    push[(crate::translate::PUSH_STATUS / 4) as usize] = STATUS as u32;
+    let grid = Grid {
+        groups: [1, 1, 1],
+        local: [16, 16, 1],
+        limit: None,
+    };
+    // Bit 6 is no part of the offset (G524).
+    for (offset, stored) in [(0u32, Some(0)), (4, Some(1)), (0x44, Some(1)), (9, None)] {
+        let mut uniforms = vec![0u32; 10];
+        uniforms[0] = offset << 16;
+        uniforms[8] = 1.0f32.to_bits();
+        uniforms[9] = 1.0f32.to_bits();
+        let mut device = Device::default();
+        exec::dispatch(&t.spirv, &grid, &uniforms, &push, &mut device).unwrap();
+        // The size is 8 by 8, from the first texel of the block.
+        let texels = if stored.is_some() { 64 } else { 0 };
+        assert_eq!(device.writes.len(), texels, "{offset:#x}");
+        for ((x, y), texel) in &device.writes {
+            if x % 2 == 0 {
+                let place = [(x / 2) as f32, *y as f32].map(f32::to_bits);
+                let first = stored.unwrap();
+                assert_eq!(
+                    texel[..2 - first],
+                    place[first..],
+                    "({x}, {y}) of {offset:#x}"
+                );
+            }
+        }
+        let word = (
+            STATUS + crate::translate::STATUS_LEVEL,
+            crate::translate::LEVEL_STATUS_BLOCK,
+        );
+        assert_eq!(device.words.contains(&word), stored.is_none());
     }
 }
 

@@ -223,6 +223,8 @@ pub mod num {
     pub const GLSL_FCLAMP: u32 = 43;
     pub const GLSL_FMA: u32 = 50;
     pub const GLSL_FIND_U_MSB: u32 = 75;
+    /// GLSL.std.450 `NClamp`: a NaN becomes the least value.
+    pub const GLSL_NCLAMP: u32 = 81;
     /// GLSL.std.450 `InterpolateAtCentroid` and `InterpolateAtSample`.
     pub const GLSL_INTERPOLATE_AT_CENTROID: u32 = 76;
     pub const GLSL_INTERPOLATE_AT_SAMPLE: u32 = 77;

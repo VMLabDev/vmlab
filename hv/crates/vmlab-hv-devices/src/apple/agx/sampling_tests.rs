@@ -789,9 +789,15 @@ fn a_bicubic_sampler_is_the_modules_in_one_form_only() {
         (0x28, 0, Some(Range::Unorm)),
         (0x28, 1, Some(Range::Snorm)),
         (0x32, 4, Some(Range::Any)),
-        // Integers, and floats of 32 bits.
+        // G2555 and G2563 (card #3640): the packed floats, floats of 32 bits,
+        // and the two extended range formats.
+        (0x25, 4, Some(Range::Any)),
+        (0x27, 4, Some(Range::Any)),
+        (0x21, 4, Some(Range::Texel)),
+        (0x32, 5, Some(Range::Extended)),
+        (0x26, 5, Some(Range::Extended)),
+        // Integers.
         (0x28, 2, None),
-        (0x21, 4, None),
     ] {
         let want = Cubic {
             samplers: vec![1],

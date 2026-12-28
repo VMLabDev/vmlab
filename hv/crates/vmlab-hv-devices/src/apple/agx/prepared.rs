@@ -62,6 +62,10 @@ impl Taker {
                     draw::elide_unread,
                     "iter or iterproj with elide taken without it (G28, G80, TR)",
                 ),
+                (
+                    translate::own_pixel,
+                    "accesses of the tile at the invocation's own place taken without it (G2556)",
+                ),
             ],
         }
     }

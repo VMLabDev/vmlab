@@ -26,14 +26,19 @@
 //! name (GD8): the job is refused, its queue takes a channel error (GZ4),
 //! and nothing is written.
 
+use std::collections::HashMap;
+
+use vmlab_hv_agx::isa::{FORMAT, Instr, Kind, Op, Operand, decode_one, enum_name};
+
 use super::cmdbuf::by_name;
 use super::image::{Decompressed, linear_stride};
 use super::miptree::{self, Element, Miptree, Shape, Tiling};
 use super::texture::YCbCr;
 
 /// The longest USC word list the model reads: Mesa's end-of-tile program
-/// has at most three words and one for each of eight render targets.
-pub const MAX_USC: usize = 0x200;
+/// has at most three words and one for each of eight render targets. The
+/// loader of one of 13.5 (G2559) takes 18 bytes for each of up to 128 textures.
+pub const MAX_USC: usize = 0x1000;
 /// The render targets of a job, which the `Texture` words index.
 pub const MAX_TARGETS: u32 = 8;
 /// The size of a PBE descriptor.
@@ -58,6 +63,9 @@ pub mod usc {
     /// `Uniform` word, in the list of a kernel that gets every uniform and
     /// every texture that it reads from the other words.
     pub const EMPTY: u8 = 0x08;
+    /// 32 bits for the uniforms (G2559, card #3640), mark TR: no public source
+    /// names it. The loader of a list of 13.5 starts with it ([`super::Load`]).
+    pub const CONSTANT: u8 = 0x5d;
     pub const SHADER: u8 = 0x0d;
     pub const UNIFORM: u8 = 0x1d;
     pub const PRESHADER: u8 = 0x38;
@@ -76,7 +84,7 @@ pub mod usc {
             EMPTY | NO_PRESHADER => 2,
             SHARED | REGISTERS | FRAGMENT_PROPERTIES => 4,
             SHADER => 6,
-            UNIFORM | UNIFORM_HIGH | SAMPLER | TEXTURE | PRESHADER => 8,
+            UNIFORM | UNIFORM_HIGH | SAMPLER | TEXTURE | PRESHADER | CONSTANT => 8,
             _ => return None,
         })
     }
@@ -110,6 +118,63 @@ pub struct UniformWord {
     pub buffer: u64,
 }
 
+/// A step of the loader of a word list (G2559, card #3640), mark TR: the list
+/// of a kernel of 13.5 that takes its textures from an argument buffer begins
+/// with one. Its [`usc::CONSTANT`] words give the address of the descriptors,
+/// and instructions follow that load the handles of the argument buffer, each
+/// the offset of a descriptor, and copy each descriptor into a state slot. The
+/// usual words are behind it. [`UscList::load`] runs it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Load {
+    /// 32 bits into the uniform halves from `start` on.
+    Uniform { start: u32, value: u32 },
+    /// 32 bits into the register halves from `half` on.
+    Set { half: u32, value: u32 },
+    /// 32 bits of guest memory into the register halves from `half` on, from
+    /// `offset` bytes past the address in the four halves from `base` on.
+    Read { half: u32, base: u32, offset: u64 },
+    /// The texture descriptor of slot `slot`: the address in the four uniform
+    /// halves from `base` on, and the offset in the two register halves from
+    /// `offset` on.
+    Texture { slot: u32, base: u32, offset: u32 },
+}
+
+/// The step of the loader that the instruction `ins` is, or `None` for one that
+/// waits.
+fn load_step(ins: &Instr) -> Result<Option<Load>, String> {
+    let other = || format!("`{}` in the loader of a word list (G2559)", ins.disasm(0));
+    let half = |o: &Operand| (o.value as u32, o.kind, o.size, o.count);
+    let dest = ins.dests.first().map(half);
+    let srcs: Vec<_> = ins.srcs.iter().map(half).collect();
+    Ok(Some(match (ins.op, dest, srcs.as_slice()) {
+        (Op::Wait, ..) => return Ok(None),
+        (Op::Ldimm32, Some((half, Kind::Reg, 32, 1)), _) => Load::Set {
+            half,
+            value: ins.immediate("imm").ok_or_else(other)? as u32,
+        },
+        (
+            Op::Load,
+            Some((half, Kind::Reg, 32, 1)),
+            &[(base, Kind::Reg, 64, _), (index, Kind::Imm, ..), ..],
+        ) if enum_name(FORMAT, ins.modifier("format").unwrap_or(0)) == Some("i32")
+            && ins.modifier("shift").unwrap_or(0) == 0 =>
+        {
+            let offset = 4 * i64::from(index as i32);
+            Load::Read {
+                half,
+                base,
+                offset: offset as u64,
+            }
+        }
+        (
+            Op::TexStateStore,
+            Some((slot, Kind::Ts, ..)),
+            &[(base, Kind::Uniform, 64, _), (offset, Kind::Reg, 32, _), ..],
+        ) => Load::Texture { slot, base, offset },
+        _ => return Err(other()),
+    }))
+}
+
 /// The words of a USC word list that the renderer reads (GZ5, GZ6).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct UscList {
@@ -125,6 +190,48 @@ pub struct UscList {
     pub preshader: Option<u32>,
     /// The `USC Shared` word (GF22, GZ15).
     pub shared: Option<SharedWord>,
+    /// The loader in front of the other words (G2559).
+    pub loader: Vec<Load>,
+}
+
+impl UscList {
+    /// Run the loader, which reads guest memory through `read`: each descriptor
+    /// that it copies becomes a `Texture` word. The registers and the uniforms
+    /// that it sets are its own: those of the program come from the other words.
+    pub fn load(
+        &mut self,
+        mut read: impl FnMut(u64, &mut [u8]) -> Result<(), String>,
+    ) -> Result<(), String> {
+        let (mut uniforms, mut registers) = (HashMap::new(), HashMap::new());
+        let set = |of: &mut HashMap<u32, u16>, half: u32, value: u32| {
+            of.insert(half, value as u16);
+            of.insert(half + 1, (value >> 16) as u16);
+        };
+        let get = |of: &HashMap<u32, u16>, half: u32, halves: u32| -> Result<u64, String> {
+            (0..halves).try_fold(0u64, |v, n| match of.get(&(half + n)) {
+                Some(h) => Ok(v | u64::from(*h) << (16 * n)),
+                None => Err("a value that the loader did not set (G2559)".to_string()),
+            })
+        };
+        for step in std::mem::take(&mut self.loader) {
+            match step {
+                Load::Uniform { start, value } => set(&mut uniforms, start, value),
+                Load::Set { half, value } => set(&mut registers, half, value),
+                Load::Read { half, base, offset } => {
+                    let mut word = [0u8; 4];
+                    let at = get(&registers, base, 4)?.wrapping_add(offset);
+                    read(at, &mut word)?;
+                    set(&mut registers, half, u32::from_le_bytes(word));
+                }
+                Load::Texture { slot, base, offset } => self.textures.push(TextureWord {
+                    start: slot,
+                    count: 1,
+                    buffer: get(&uniforms, base, 4)?.wrapping_add(get(&registers, offset, 2)?),
+                }),
+            }
+        }
+        Ok(())
+    }
 }
 
 /// A `USC Shared` word: whether the program uses local memory, its layout,
@@ -179,6 +286,9 @@ pub fn block_size(layout: u8) -> Option<(u32, u32)> {
 pub fn usc_list(bytes: &[u8]) -> Result<UscList, String> {
     let mut out = UscList::default();
     let mut at = 0usize;
+    // G2559: the constants at the start, and after them instructions up to the
+    // first of the usual words.
+    let mut loading = bytes.first() == Some(&usc::CONSTANT);
     loop {
         let Some(&tag) = bytes.get(at) else {
             return Err(format!(
@@ -186,6 +296,15 @@ pub fn usc_list(bytes: &[u8]) -> Result<UscList, String> {
                 bytes.len()
             ));
         };
+        loading &= !matches!(tag, usc::UNIFORM | usc::UNIFORM_HIGH | usc::TEXTURE)
+            && !matches!(tag, usc::SAMPLER | usc::SHADER | usc::SHARED);
+        if loading && tag != usc::CONSTANT {
+            let ins = decode_one(bytes, at)
+                .map_err(|e| format!("the loader of the USC words: {e} (G2559)"))?;
+            out.loader.extend(load_step(&ins)?);
+            at += ins.len();
+            continue;
+        }
         let size = usc::size(tag).ok_or_else(|| {
             format!("a USC word {tag:#04x} at +{at:#x}, which Mesa does not emit")
         })?;
@@ -215,6 +334,20 @@ pub fn usc_list(bytes: &[u8]) -> Result<UscList, String> {
                         + if tag == usc::UNIFORM_HIGH { 256 } else { 0 },
                     size: if size == 0 { 64 } else { size },
                     buffer: ((value >> 26) & ((1 << 38) - 1)) << 2,
+                });
+            }
+            usc::CONSTANT => {
+                // Two halves, their first one, and 32 bits: no other bit was
+                // seen set.
+                let start = (value >> 8) as u32 & 0xff;
+                if !loading || (value >> 16) & 0xff != 0x20 || value >> 56 != 0 {
+                    return Err(format!(
+                        "a constant USC word {value:#018x} at +{at:#x} of another form (G2559)"
+                    ));
+                }
+                out.loader.push(Load::Uniform {
+                    start,
+                    value: (value >> 24) as u32,
                 });
             }
             usc::SHADER => out.shader = Some((value >> 16) as u32),
@@ -721,13 +854,6 @@ impl Format {
         }
     }
 
-    /// Whether the host texel differs from the guest's by red and blue
-    /// swapped (GZ31d C4): `R5G5B5A1` with red in the low bits, which the
-    /// host holds as `A1R5G5B5` (`vulkan::host_format`).
-    pub fn host_swaps(self) -> bool {
-        self.channels == pbe::R5G5B5A1 && !self.bgra
-    }
-
     /// Turn texels of the format from the guest's bytes to the host's
     /// ([`Format::host_bytes`]).
     pub fn to_host(self, texels: &mut Vec<u8>) {
@@ -742,7 +868,10 @@ impl Format {
                 *t = swap_ends(tables.wide_halves(*t));
             }
         }
-        self.swap_host(texels);
+        if self.is_small() {
+            let words = texels.as_chunks::<2>().0.iter();
+            *texels = words.flat_map(|w| self.small_halves(*w)).collect();
+        }
     }
 
     /// Turn texels of the format from the host's bytes to the guest's: the
@@ -759,19 +888,51 @@ impl Format {
                 *t = tables.wide(swap_ends(*t));
             }
         }
-        self.swap_host(texels);
+        if self.is_small() {
+            let halves = texels.as_chunks::<8>().0.iter();
+            *texels = halves.flat_map(|h| self.small(*h)).collect();
+        }
     }
 
-    /// The part of the two conversions that is its own inverse (GZ31d C4).
-    fn swap_host(self, texels: &mut [u8]) {
-        if !self.host_swaps() {
-            return;
+    /// The place of red, green, blue and alpha in a texel of a packed format of
+    /// 16 bits: the first bit and the largest value, 0 for a component that the
+    /// format does not have.
+    fn small_fields(self) -> [(u32, u32); 4] {
+        let bits = match self.channels {
+            pbe::R5G6B5 => [5, 6, 5, 0],
+            pbe::R5G5B5A1 => [5, 5, 5, 1],
+            _ => [4; 4],
+        };
+        let mut fields = [(0, 0); 4];
+        let mut at = 0;
+        for (component, bits) in self.pbe_swizzle().into_iter().zip(bits) {
+            fields[component as usize] = (at, (1 << bits) - 1);
+            at += bits;
         }
-        for t in texels.as_chunks_mut::<2>().0 {
-            let v = u16::from_le_bytes(*t);
-            let v = (v & 0x83e0) | (v & 0x1f) << 10 | (v >> 10) & 0x1f;
-            *t = v.to_le_bytes();
+        fields
+    }
+
+    /// The four half floats of the texel `word` of a packed format of 16 bits.
+    fn small_halves(self, word: [u8; 2]) -> [u8; 8] {
+        let word = u32::from(u16::from_le_bytes(word));
+        super::xr::halves(self.small_fields().map(|(at, most)| match most {
+            0 => 1.0,
+            most => ((word >> at) & most) as f32 / most as f32,
+        }))
+    }
+
+    /// The texel of a packed format of 16 bits from four half floats. A value
+    /// between two of the format goes to the nearest, and from the middle to
+    /// the even one, as on an M1 (G2554, card #3640: the pictures
+    /// `target_b5g6r5` and `target_bgr5a1` of #3630).
+    fn small(self, halves: [u8; 8]) -> [u8; 2] {
+        let halves = halves.as_chunks::<2>().0;
+        let mut word = 0;
+        for ((at, most), half) in self.small_fields().into_iter().zip(halves) {
+            let v = super::sampling::half(u16::from_le_bytes(*half)).clamp(0.0, 1.0);
+            word |= ((v * most as f32).round_ties_even() as u32) << at;
         }
+        (word as u16).to_le_bytes()
     }
 
     /// The PBE's swizzle of a format of four components: the component
@@ -875,6 +1036,20 @@ impl Format {
             || self.kind == FLOAT && matches!(self.channels, R16 | R16G16 | R16G16B16A16)
     }
 
+    /// Whether the tile holds each component as a 16-bit float, also where the
+    /// memory does not: the packed formats of 16 bits have the renderable
+    /// format `F16` in Mesa's table. A clear of 13.5 and of 27.3.1 stores them
+    /// as raw halves (G2554, card #3640).
+    pub fn has_half_tile(self) -> bool {
+        self.is_half_float() || self.is_small()
+    }
+
+    /// The packed unorm formats of 16 bits.
+    pub(super) fn is_small(self) -> bool {
+        use pbe::*;
+        self.kind == UNORM && matches!(self.channels, R5G6B5 | R5G5B5A1 | R4G4B4A4)
+    }
+
     /// The two planes of G162 ([`Self::Bgr10A8Planes`]).
     fn is_planes(self) -> bool {
         (self.channels, self.kind) == (pbe::PLANES_XR10A8, pbe::XR)
@@ -924,9 +1099,14 @@ impl Format {
     }
 
     /// Bytes per pixel of the packed form on the host: those in memory, but
-    /// for [`Self::Bgr10Xr`], whose 32 bits are four half floats there.
+    /// for [`Self::Bgr10Xr`] and the packed formats of 16 bits, whose texels are
+    /// four half floats there, as in the tile.
     pub fn host_bytes(self) -> usize {
-        if self.is_narrow() { 8 } else { self.bytes() }
+        if self.is_narrow() || self.is_small() {
+            8
+        } else {
+            self.bytes()
+        }
     }
 
     /// The alignment of the target in a sample of the tilebuffer: the

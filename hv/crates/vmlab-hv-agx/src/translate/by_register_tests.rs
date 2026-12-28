@@ -3,11 +3,12 @@
 use std::cell::{Cell, RefCell};
 
 use super::*;
-use crate::exec::{self, Env, InputAt, Sample, SampleKind};
+use crate::exec::{self, DeviceMemory, Env, Grid, InputAt, Sample, SampleKind};
 use crate::program::from_parts;
 use crate::translate::lines::tests::spirv_valid;
 use crate::translate::{
-    Bindings, CfBinding, Computed, DRAW_STATUS_TEXTURE, STEPS_PUSH_BYTES, Translation, translate,
+    Bindings, CfBinding, Computed, DRAW_STATUS_TEXTURE, KERNEL_PUSH_BYTES, PUSH_STATUS,
+    STATUS_TEXTURE, STEPS_PUSH_BYTES, Translation, translate,
 };
 
 /// `mov r2, thread_in_grid_x`, `mov r3, thread_in_grid_y`,
@@ -227,9 +228,7 @@ fn what_a_number_in_a_register_cannot_be_is_refused_by_name() {
         ..bindings()
     };
     refused(SAMPLE, &none, "a texture in a register");
-    // `sparse`, and a sampler in a register too.
     refused("3191100042620f0040000000", &bindings(), "with sparse");
-    refused("3111100042620f40", &bindings(), "a sampler in registers");
     let many = |n: u32| Bindings {
         textures: (0..n).map(|ts| (ts, Class::Float)).collect(),
         bound_textures: (0..n).map(|ts| bound(ts, num::DIM_2D)).collect(),
@@ -267,4 +266,71 @@ fn a_comparison_chooses_from_the_depth_textures() {
     assert_eq!(slots, [1]);
     assert_eq!(run(&t, 0, 0).2, 1, "number 0 is no depth texture");
     assert_eq!(run(&t, 1, 0).1[0].dref, Some(0.5));
+}
+
+/// G2559 (card #3640), `bag_kernel` of #3630 in small: a kernel takes the number
+/// of its texture and that of its sampler from registers, and each thread its own.
+/// A number that names no texture of the kind reads zero and puts itself plus 1
+/// into the kernel's status word.
+#[test]
+fn a_kernel_takes_a_texture_and_a_sampler_from_registers() {
+    #[derive(Default)]
+    struct Asked {
+        samples: RefCell<Vec<u32>>,
+        words: Vec<(u64, u32)>,
+    }
+    impl DeviceMemory for Asked {
+        fn read(&self, _: u64) -> Option<u32> {
+            None
+        }
+        fn write(&mut self, at: u64, value: u32) -> bool {
+            self.words.push((at, value));
+            true
+        }
+        fn sample(&self, q: &Sample) -> Option<[u32; 4]> {
+            self.samples.borrow_mut().push(q.image);
+            Some([q.image, 7, 8, 9])
+        }
+    }
+    // The coordinates in `r8` and `r9`, and the sampler's number in `r0l`.
+    const HEAD: &str = "62210000003e62250000003f62000100";
+    let sample = "3111100042620f40";
+    let code = hex(&[NUMBER, HEAD, sample, "8800"]);
+    let program = from_parts(&code, None).unwrap();
+    let text: Vec<String> = program.main.iter().map(|i| i.disasm(0)).collect();
+    let text = text.join("\n");
+    assert!(text.contains("r1l, r0l, r8, 0, 2d"), "{text}");
+    let mut b = bindings();
+    b.count_steps = false;
+    b.heap_samplers = 4;
+    b.local_size = [1, 1, 1];
+    let t = translate(&program, Stage::Kernel, &b).unwrap();
+    spirv_valid(&t.spirv, "by-register-kernel");
+    let slots: Vec<u32> = t.interface.textures.iter().map(|i| i.slot).collect();
+    assert_eq!((slots, t.interface.heap_samplers), (vec![0, 1], 4));
+    // Each thread of a subgroup can name another sampler: `NonUniform`.
+    let marked = |words: &[u32]| words[0] == 3 << 16 | 71 && words[2] == 5300;
+    assert!(t.spirv.windows(3).any(marked));
+    assert!(t.interface.sampler_per_thread);
+    for x in 0..4u32 {
+        let grid = Grid {
+            groups: [1, 1, 1],
+            local: [1, 1, 1],
+            limit: None,
+        };
+        let mut push = vec![0u32; (KERNEL_PUSH_BYTES / 4) as usize];
+        push[4..10].copy_from_slice(&[4, 0, 1, 0, 1, 0]);
+        // The first thread group: thread `x` of the grid.
+        push[crate::translate::PUSH_GROUP_BASE as usize / 4] = x;
+        push[PUSH_STATUS as usize / 4] = STATUS as u32;
+        let mut device = Asked::default();
+        exec::dispatch(&t.spirv, &grid, &[0; 64], &push, &mut device).unwrap();
+        let want = if x < 2 { vec![1 + x] } else { vec![] };
+        assert_eq!(device.samples.into_inner(), want, "{x}");
+        let words = match x {
+            3 => vec![(STATUS + STATUS_TEXTURE, 4)],
+            _ => vec![],
+        };
+        assert_eq!(device.words, words, "{x}");
+    }
 }

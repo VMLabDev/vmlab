@@ -15,6 +15,8 @@ pub struct Jobs {
     pub wait_value: u64,
     /// The run commands by pipe, where the model knows them.
     pub commands: [Option<Command>; 3],
+    /// A `RunBlitter` on a fragment queue, where the model knows it (G2561).
+    pub blitter: Option<Command>,
     /// The command of a job that gives the hardware nothing and only writes its
     /// stamps, on a queue of any pipe: its type and its fields.
     pub signal: Option<(u32, Command)>,
@@ -66,6 +68,11 @@ pub enum Does {
         vm_slot: u64,
         /// The attachment list, where it is known.
         attachments: Option<u64>,
+    },
+    /// Hand the pass of a `RunBlitter` to the hardware (G2561). Its fields are
+    /// in the command itself.
+    StartBlit {
+        vm_slot: u64,
     },
     Timestamp,
     /// Write the firmware stamp.
@@ -127,6 +134,13 @@ pub const JOBS_13_5: Jobs = Jobs {
             )),
         }),
     ],
+    blitter: Some(Command {
+        vm_slot: layout::blitter::VM_SLOT,
+        microsequence: layout::blitter::MICROSEQUENCE,
+        microsequence_size: layout::blitter::MICROSEQUENCE_SIZE,
+        meta: layout::blitter::META,
+        samplers: None,
+    }),
     signal: None,
     tiler_buffer: None,
     ops: &[
@@ -171,6 +185,21 @@ pub const JOBS_13_5: Jobs = Jobs {
             },
         ),
         known(
+            op::START_BLIT,
+            0x16c,
+            Does::StartBlit {
+                vm_slot: op::start_blit::VM_SLOT,
+            },
+        ),
+        known(
+            op::FINALIZE_BLIT,
+            0xf4,
+            Does::Finalize {
+                fw_stamp: op::finalize_blit::FW_STAMP,
+                stamp_value: op::finalize_blit::STAMP_VALUE,
+            },
+        ),
+        known(
             op::START_COMPUTE,
             0x16c,
             Does::Start {
@@ -198,10 +227,14 @@ pub const JOBS_13_5: Jobs = Jobs {
 ///
 /// The sampler heap of a kernel is from the job of card #3483: an address of its
 /// context with eight samplers after an empty place, then the count 9, as far
-/// in front of `meta` as at 13.5.
+/// in front of `meta` as at 13.5. Those of a vertex and of a fragment job are
+/// from the render of our own program that takes its samplers from an argument
+/// buffer (G2566 and G2567, card #3640): four samplers after an empty place and
+/// the count 5, 0x28 in front of `meta` in both. Without them the number of a
+/// sampler in a register was taken for a bound slot.
 ///
-/// Not known, and left out: the place of the attachment list of a render and of
-/// its sampler heap (they were empty).
+/// Not known, and left out: the place of the attachment list of a render (it was
+/// empty).
 pub const JOBS_27_3: Jobs = Jobs {
     message: Message {
         size: 0x18,
@@ -219,14 +252,14 @@ pub const JOBS_27_3: Jobs = Jobs {
             microsequence: 0x46c,
             microsequence_size: 0x474,
             meta: 0x580,
-            samplers: None,
+            samplers: Some((0x558, 0x560)),
         }),
         Some(Command {
             vm_slot: 0x0c,
             microsequence: 0x14,
             microsequence_size: 0x1c,
             meta: 0x8e4,
-            samplers: None,
+            samplers: Some((0x8bc, 0x8c4)),
         }),
         Some(Command {
             vm_slot: 0x0c,
@@ -239,6 +272,8 @@ pub const JOBS_27_3: Jobs = Jobs {
     // G1972: behind a barrier on the fragment queue of the window server. Its
     // one operation (0x0e) has the firmware's stamp, and an address beside it
     // that the model does not know and leaves alone.
+    // The mip command of 27.3.1 is a kernel (#3638).
+    blitter: None,
     signal: Some((
         9,
         Command {
