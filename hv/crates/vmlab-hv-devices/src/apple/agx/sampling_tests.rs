@@ -877,7 +877,7 @@ fn a_bicubic_sampler_is_the_modules_in_one_form_only() {
                 samplers: vec![1],
                 bound: vec![],
                 textures,
-                },
+            },
             ..Bindings::default()
         };
         translate(&program, Stage::Fragment, &b).map_err(|e| e.to_string())

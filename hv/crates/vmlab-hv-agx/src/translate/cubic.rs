@@ -15,8 +15,8 @@
 //! 2D textures, with no mip filter. Every other sample through a bicubic
 //! sampler is refused by name.
 
-use super::sample::Shape;
 use super::alu::u64_type;
+use super::sample::Shape;
 use super::{Class, Stage, Tx, class_type, vec4};
 use crate::isa::{Instr, Kind, Operand};
 use crate::spirv::{Id, Type, num, op, u32_type};

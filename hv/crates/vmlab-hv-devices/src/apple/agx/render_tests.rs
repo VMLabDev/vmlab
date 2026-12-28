@@ -8885,7 +8885,10 @@ fn a_draw_reads_what_a_draw_before_it_wrote_at_an_offset_that_is_not_stored() {
 /// loads it as `f16` and stores its colour into the target at offset 0.
 #[test]
 fn a_target_that_is_not_stored_is_behind_the_six_bytes_of_an_extended_range_one() {
-    let scene = layer_scene_at(0x63, &["480c0000", "49100063f8fc0003", "09100003f0fc0003", "8800"]);
+    let scene = layer_scene_at(
+        0x63,
+        &["480c0000", "49100063f8fc0003", "09100003f0fc0003", "8800"],
+    );
     half_float_target(&scene);
     let layout = Layout::Linear { stride: WIDTH * 4 };
     let (channels, bgra) = (values::R10G10B10A2, [2, 1, 0, 3]);
@@ -8901,7 +8904,11 @@ fn a_target_that_is_not_stored_is_behind_the_six_bytes_of_an_extended_range_one(
     // The red of the first draw where it drew, and zeros where it did not.
     for ((x, y), want) in [((10, 10), [894, 384, 384]), ((90, 60), [384; 3])] {
         let at = LINEAR + u64::from((y * WIDTH + x) * 4);
-        assert_eq!(read(&scene, at, 4), number(want).to_le_bytes(), "({x}, {y})");
+        assert_eq!(
+            read(&scene, at, 4),
+            number(want).to_le_bytes(),
+            "({x}, {y})"
+        );
     }
 }
 
@@ -11857,7 +11864,12 @@ fn a_bicubic_sampler_that_a_register_names_takes_16_texels() {
 /// `texels`, is element 9 of the set, at the offset in `u14`, and `at` is in
 /// `u12` and `u13`. The register's samplers are [`linear_and_cubic`]. `None`
 /// with no device.
-fn pick_filtered(t: &super::texture::Texture, texels: &[u8], at: [f32; 2], code: &[u8]) -> Option<u8> {
+fn pick_filtered(
+    t: &super::texture::Texture,
+    texels: &[u8],
+    at: [f32; 2],
+    code: &[u8],
+) -> Option<u8> {
     use super::target;
     use super::texture::encode_texture;
     let place = PICK_COMBINED + 64 * 9;
