@@ -1176,4 +1176,35 @@ mod tests {
             without_float_preserve(&float_module(body)).unwrap();
         }
     }
+
+    /// G2654: the module with transform feedback is the module with one
+    /// capability, one mode and three decorations of `Position` more, each in
+    /// its section. A module with no `Position` has none.
+    #[test]
+    fn a_module_captures_the_position_of_its_vertices() {
+        let module = |builtin: u32| {
+            let mut m = Module::new();
+            m.capability(num::CAP_SHADER);
+            let v4 = Type::Vector(Box::new(Type::Float), 4);
+            let v = m.variable(num::SC_OUTPUT, &v4);
+            m.decorate(v, num::DEC_BUILTIN, &[builtin]);
+            (m.finish(num::MODEL_VERTEX, &[v], &[]), v)
+        };
+        let (words, v) = module(num::BUILTIN_POSITION);
+        let made = capturing_position(&words).unwrap();
+        let (old, new) = (opcodes(&words), opcodes(&made));
+        let mut added: Vec<&[u32]> = new.iter().copied().filter(|w| !old.contains(w)).collect();
+        assert_eq!(new.len(), old.len() + added.len());
+        assert_eq!(added.remove(0)[1..], [num::CAP_TRANSFORM_FEEDBACK]);
+        assert_eq!(added.remove(0)[2..], [num::MODE_XFB]);
+        let decorations: Vec<&[u32]> = added.iter().map(|w| &w[1..]).collect();
+        assert_eq!(decorations, [[v, 35, 0], [v, 36, 0], [v, 37, 16]]);
+        // Capabilities, the entry point, modes and decorations in this order.
+        let order: Vec<u16> = new.iter().map(|w| (w[0] & 0xffff) as u16).collect();
+        let at = |opcode: u16| order.iter().position(|o| *o == opcode).unwrap();
+        assert_eq!(at(op::CAPABILITY), 0);
+        assert_eq!(at(op::EXECUTION_MODE), at(op::ENTRY_POINT) + 1);
+        assert!(at(op::DECORATE) > at(op::EXECUTION_MODE));
+        assert_eq!(capturing_position(&module(1).0), None);
+    }
 }

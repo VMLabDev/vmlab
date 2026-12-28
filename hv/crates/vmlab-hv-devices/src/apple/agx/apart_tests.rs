@@ -202,3 +202,94 @@ fn a_barrier_stands_only_before_a_group_that_touches_one_drawn_since_the_last() 
     assert!(!next(&mut drawn, &far));
     assert!(next(&mut drawn, &right[..1]));
 }
+
+/// A plan of one draw of 12 triangles that is measured, after `change`.
+fn plan_with(change: impl FnOnce(&mut Shader, &mut Shader, &mut Draw)) -> Plan {
+    let mut vs = Shader {
+        position: true,
+        ..Shader::none()
+    };
+    let mut fs = Shader {
+        attachments: vec![0],
+        ..Shader::none()
+    };
+    let mut d = super::super::probe_set_tests::a_draw(0, 1);
+    d.count = 36;
+    change(&mut vs, &mut fs, &mut d);
+    Plan {
+        shaders: vec![vs, fs],
+        draws: vec![d],
+        ..Plan::default()
+    }
+}
+
+fn is_measured(plan: &Plan) -> bool {
+    captures(plan, false, FEW_TRIANGLES, |_| true).is_some()
+}
+
+#[test]
+fn a_draw_that_reads_its_pixel_is_measured() {
+    let plan = plan_with(|_, _, d| d.instances = 2);
+    let captured = captures(&plan, false, FEW_TRIANGLES, |_| true).unwrap();
+    let whole = Capture {
+        draw: 0,
+        at: 0,
+        bytes: 24 * 48,
+    };
+    assert_eq!(captured.draws, [whole]);
+    // A memory barrier alone changes no memory (G2650).
+    assert!(is_measured(&plan_with(|_, fs, _| fs.stores = true)));
+}
+
+/// Each case whose triangles have no known place, or that needs more than the
+/// order of a pixel, keeps the order of the guest.
+#[test]
+fn a_draw_that_is_not_clear_keeps_its_order() {
+    type Change = fn(&mut Shader, &mut Shader, &mut Draw);
+    let kept: [(&str, Change); 18] = [
+        ("the tile is not read", |_, fs, _| fs.attachments.clear()),
+        ("a store", |_, fs, _| fs.writes_memory = true),
+        ("depth is read", |_, fs, _| fs.depth_input = true),
+        ("stencil is read", |_, fs, _| fs.stencil_input = true),
+        ("a vertex shader stores", |vs, _, _| vs.stores = true),
+        ("a vertex shader writes", |vs, _, _| vs.writes_memory = true),
+        ("no position", |vs, _, _| vs.position = false),
+        ("a layer", |vs, _, _| vs.layer = true),
+        ("counted steps", |vs, _, _| vs.steps = true),
+        ("a computed texture", |vs, _, _| vs.computed_push = true),
+        ("points", |_, _, d| d.topology = Topology::Points),
+        ("lines", |_, _, d| d.topology = Topology::Lines),
+        ("a strip", |_, _, d| d.topology = Topology::TriangleStrip),
+        ("two viewports", |_, _, d| {
+            d.viewports.push(d.viewports[0]);
+            d.scissors.push(d.scissors[0]);
+        }),
+        ("a restart", |_, _, d| {
+            d.indices = Some(draw::IndexData {
+                bytes: vec![0; 72],
+                wide: false,
+                restart: true,
+            });
+        }),
+        ("too many triangles", |_, _, d| d.instances = 86),
+        ("an overflow", |_, _, d| d.instances = u32::MAX),
+        ("few triangles", |_, _, d| d.count = 24),
+    ];
+    for (what, change) in kept {
+        assert!(!is_measured(&plan_with(change)), "{what}");
+    }
+    let plan = plan_with(|_, _, _| {});
+    assert!(captures(&plan, true, FEW_TRIANGLES, |_| true).is_none());
+    assert!(captures(&plan, false, FEW_TRIANGLES, |_| false).is_none());
+}
+
+/// A position that the host did not write is not known.
+#[test]
+fn an_unwritten_position_touches_everything() {
+    let plan = plan_with(|_, _, _| {});
+    let captured = captures(&plan, false, FEW_TRIANGLES, |_| true).unwrap();
+    let measured = captured.measure(&plan, &vec![0; captured.bytes as usize]);
+    let groups = &measured[0].as_ref().unwrap().groups;
+    assert_eq!(groups.len(), 12);
+    assert!(groups.iter().all(|g| g[0].1 == PixelBox::ALL));
+}
