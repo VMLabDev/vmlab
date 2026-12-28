@@ -8,7 +8,8 @@
 //!   reads: `thread_in_grid` is `GlobalInvocationId`, `threadgroup_in_grid`
 //!   `WorkgroupId`, `thread_in_threadgroup` `LocalInvocationId`,
 //!   `thread_index_in_threadgroup` `LocalInvocationIndex`, and
-//!   `threads_per_threadgroup` the local size, a constant of the module.
+//!   `threads_per_threadgroup` the local size, a constant of the module,
+//!   as is `dispatch_threads_per_threadgroup` (G2550).
 //!   Mesa's compiler reads these for the five compute system values of NIR
 //!   (`agx_compile.c`, `agx_load_compute_dimension`). The subgroup and
 //!   quad registers are GZ17's (GD13), and the rest have no meaning in a
@@ -275,6 +276,8 @@ fn kernel_sr(code: u32) -> Result<Sr, String> {
         48..=50 => Sr::Local(code - 48),
         51 => Sr::Index,
         4..=6 => Sr::Size(code - 4),
+        // G2550 (card #3640): the size that the dispatch names.
+        8..=10 => Sr::Size(code - 8),
         other => {
             return Err(format!(
                 "special register {} has no meaning in a kernel of the host",

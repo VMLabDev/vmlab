@@ -150,8 +150,9 @@ fn run_with(
 
 #[test]
 fn the_local_size_is_a_constant_of_the_module() {
-    // threads_per_threadgroup_x, _y and _z (4 to 6).
-    for (sr, want) in [(4, 8), (5, 2), (6, 1)] {
+    // threads_per_threadgroup_x, _y and _z (4 to 6), and the same of
+    // dispatch_threads_per_threadgroup (8 to 10; G2550, card #3640).
+    for (sr, want) in [(4, 8), (5, 2), (6, 1), (8, 8), (9, 2), (10, 1)] {
         let mut m = Memory::new(true);
         run(
             &kernel(sr, STORE, BASE_LO),
