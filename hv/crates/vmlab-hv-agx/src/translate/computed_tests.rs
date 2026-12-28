@@ -1792,10 +1792,7 @@ fn a_key_of_all_ones_reads_no_range_outside_the_buffer_of_the_table() {
         for (i, w) in words.iter().enumerate() {
             let at = LOOKUP - first + 8 * i as u64;
             device.words.borrow_mut().insert(at, *w as u32);
-            device
-                .words
-                .borrow_mut()
-                .insert(at + 4, (*w >> 32) as u32);
+            device.words.borrow_mut().insert(at + 4, (*w >> 32) as u32);
         }
         device
     };
