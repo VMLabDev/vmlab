@@ -24,6 +24,7 @@ use std::time::Duration;
 use vmlab_hv_devices::IrqLine;
 use vmlab_hv_tcg_aarch64::exec::{Lines, SharedCode, Unknown, machine_jit_from_environment};
 use vmlab_hv_tcg_aarch64::timer::Clock;
+use vmlab_hv_tcg_aarch64::track::{self, Track, What};
 use vmlab_hv_tcg_aarch64::{Cpu, State, Stop};
 
 use super::guest_bus::GuestBus;
@@ -199,6 +200,8 @@ pub struct EmulatedVcpu {
     event_wait: bool,
     /// What the waits in `WFE` did, for the log (`log_jit`).
     wfe: WfeCounts,
+    /// What this vCPU does when it runs no guest code (macos-m1 card #3655).
+    track: Option<&'static Track>,
 }
 
 /// The waits of a vCPU in `WFE` (card #1607): how many, how many of them
@@ -377,6 +380,7 @@ impl EmulatedVcpu {
             wait: None,
             event_wait: false,
             wfe: WfeCounts::default(),
+            track: None,
         }
     }
 
@@ -509,6 +513,11 @@ impl EmulatedVcpu {
     /// slice where it asks (card Z6).
     pub fn set_instruction_watch(&mut self, watch: Arc<dyn InstructionWatch>) {
         self.watch = Some(watch);
+    }
+
+    /// Write what the vCPU does outside guest code to `track`.
+    pub fn set_track(&mut self, track: &'static Track) {
+        self.track = Some(track);
     }
 
     /// Give the machine a CPU that a `WFI` stops (card Z22).
@@ -865,6 +874,7 @@ impl EmulatedVcpu {
     fn wait_event(&mut self) {
         let started = std::time::Instant::now();
         let watching = self.cpu.holds_mark();
+        let _stands = track::enter(What::Event, u64::from(watching));
         self.wfe.waits += 1;
         if watching {
             self.wfe.marked += 1;
@@ -945,6 +955,7 @@ impl EmulatedVcpu {
 
 impl VcpuBackend for EmulatedVcpu {
     fn run(&mut self, running: bool) -> Exit {
+        track::attach(self.track);
         // No exit of this backend leaves an access open.
         if !running {
             return Exit::Again;
@@ -1092,6 +1103,7 @@ impl VcpuBackend for EmulatedVcpu {
             self.wait_event();
             return;
         }
+        let _stands = track::enter(What::Halt, 0);
         loop {
             self.sync_counter();
             self.drive_timer();

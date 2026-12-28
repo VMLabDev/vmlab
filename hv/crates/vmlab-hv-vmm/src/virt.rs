@@ -1502,6 +1502,9 @@ pub fn assemble(
 
 impl Virt {
     pub(crate) fn report_boot_counts(&self) {
+        if let Some(apple) = &self.apple {
+            apple.report_stall();
+        }
         let instructions = std::env::var_os("VMLAB_HV_BOOT_INSTRUCTIONS").is_some();
         if instructions || std::env::var_os("VMLAB_HV_BOOT_BLOCK_COUNTS").is_some() {
             for vcpu in &self.vcpus {
