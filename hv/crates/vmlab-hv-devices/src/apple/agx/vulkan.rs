@@ -10710,7 +10710,12 @@ impl Gpu {
         layered: bool,
         samples: u32,
     ) -> VkResult<GuestPipeline> {
-        let key = (ModuleKey(bg.spirv.clone()), formats.to_vec(), layered, samples);
+        let key = (
+            ModuleKey(bg.spirv.clone()),
+            formats.to_vec(),
+            layered,
+            samples,
+        );
         if let Some(guest) = self.guest.get(&key) {
             return Ok(*guest);
         }

@@ -48,7 +48,11 @@ fn modules_with_one_hash_are_two_keys() {
     let mut cache: HashMap<ModuleKey, usize> = (1..=40).map(|n| (module(n), n)).collect();
     assert_eq!(cache.len(), 40);
     for n in 1..=40 {
-        assert_eq!(cache.get(&module(n)), Some(&n), "equal words, another place");
+        assert_eq!(
+            cache.get(&module(n)),
+            Some(&n),
+            "equal words, another place"
+        );
     }
     assert_eq!(cache.get(&module(41)), None);
     assert_eq!(cache.insert(module(3), 0), Some(3));

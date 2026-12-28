@@ -437,7 +437,9 @@ fn split_full_by(ycbcr: super::texture::YCbCr, packed: &[u8]) -> (Vec<u8>, Vec<u
         }
     }
     let rest = rest.as_chunks::<4>().0.iter();
-    let to = first_rest.iter_mut().zip(second_rest.as_chunks_mut::<2>().0);
+    let to = first_rest
+        .iter_mut()
+        .zip(second_rest.as_chunks_mut::<2>().0);
     for (&[r, g, b, _], (first, second)) in rest.zip(to) {
         let [y, cb, cr] = planes_of(ycbcr, [r, g, b]);
         *first = y;
