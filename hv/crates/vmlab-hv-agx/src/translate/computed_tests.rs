@@ -1569,13 +1569,14 @@ fn a_computed_sampler_says_whether_its_views_are_plain_2d() {
 }
 
 /// G2470 (card #3638): a sample of a texture at a computed offset, whose
-/// sampler is in a register that can name a bicubic one, takes the range of the
-/// textures of its tag. One whose textures have none is refused by name.
+/// sampler is in a register that can name a bicubic one, names its tag, so
+/// that the draw gives the range of each texture. A view that is not one 2D
+/// image is refused by name.
 #[test]
 fn a_bicubic_sampler_filters_a_texture_of_the_table() {
-    use crate::translate::{Cubic, cubic::Range};
+    use crate::translate::Cubic;
     let p = two_samples();
-    let of = |tables: Vec<(Tag, Range)>, bound: Vec<u32>| {
+    let of = |main: Vec<crate::isa::Instr>, bound: Vec<u32>| {
         let mut b = bindings(Computed::Table {
             images: 1,
             samplers: 0,
@@ -1585,20 +1586,16 @@ fn a_bicubic_sampler_filters_a_texture_of_the_table() {
         b.bound_samplers = 7;
         b.cubic = Cubic {
             bound,
-            tables,
             ..Cubic::default()
         };
-        // The first sample alone: the second is of an array.
-        let main = p.main[..2].iter().chain(&p.main[3..]).cloned().collect();
         translate(&Program { main, ..p.clone() }, Stage::Fragment, &b)
     };
-    let plain = of(vec![], vec![]).unwrap();
-    assert!(plain.interface.heap_cubic.is_empty());
-    let named = of(vec![(TAG_2D, Range::Unorm)], vec![6]).unwrap();
-    assert_eq!(named.interface.heap_cubic, [6]);
-    assert!(named.spirv.len() > plain.spirv.len());
-    for tables in [vec![], vec![(TAG_ARRAY, Range::Unorm)]] {
-        let e = of(tables, vec![6]).unwrap_err();
-        assert!(e.why.contains("a computed offset"), "{e}");
-    }
+    let mut flat = p.main.clone();
+    flat.remove(2);
+    let plain = of(flat.clone(), vec![]).unwrap().interface;
+    assert!(plain.heap_cubic.is_empty() && plain.cubic_tags.is_empty());
+    let named = of(flat, vec![6]).unwrap().interface;
+    assert_eq!((named.heap_cubic, named.cubic_tags), (vec![6], vec![TAG_2D]));
+    let e = of(p.main.clone(), vec![6]).unwrap_err();
+    assert!(e.why.contains("G2470"), "{e}");
 }

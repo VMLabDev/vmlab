@@ -228,6 +228,7 @@ pub(super) fn shader(push: bool, computed: bool) -> Shader {
         probe: None,
         dependence: vmlab_hv_agx::translate::Dependence::default(),
         table: Vec::new(),
+        cubic_words: Vec::new(),
         table_blank: None,
         table_samplers: Vec::new(),
         layer: false,

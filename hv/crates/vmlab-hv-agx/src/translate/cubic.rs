@@ -16,7 +16,8 @@
 //! sampler is refused by name.
 
 use super::sample::Shape;
-use super::{Class, Tag, Tx, class_type, vec4};
+use super::alu::u64_type;
+use super::{Class, Stage, Tx, class_type, vec4};
 use crate::isa::{Instr, Kind, Operand};
 use crate::spirv::{Id, Type, num, op, u32_type};
 
@@ -29,6 +30,27 @@ pub enum Range {
     Snorm,
     /// Floats: the sum stays as it is.
     Any,
+}
+
+impl Range {
+    /// The word of a texture of this range in front of the keys of a draw's
+    /// table: that of element `i` is `i + 1` words of 64 bits before the first
+    /// key (card #3638).
+    pub fn word(self) -> u64 {
+        match self {
+            Range::Unorm => 0,
+            Range::Snorm => 1,
+            Range::Any => 2,
+        }
+    }
+}
+
+/// The range that a sum keeps to: one that the module knows, or the
+/// [`Range::word`] of the texture that the thread took from the table.
+#[derive(Clone, Copy)]
+pub(super) enum Clamp {
+    Of(Range),
+    Word(Id),
 }
 
 impl Tx<'_> {
@@ -72,7 +94,7 @@ impl Tx<'_> {
         let smp = self.m.emit(op::LOAD, &Type::Sampler, &[var]);
         let si_t = Type::SampledImage(Box::new(image_t));
         let si = self.m.emit(op::SAMPLED_IMAGE, &si_t, &[image, smp]);
-        let texel = self.cubic_texel(image, si, coord, range)?;
+        let texel = self.cubic_texel(image, si, coord, Clamp::Of(range))?;
         self.put_texel(
             &ins.dests[0],
             ins.modifier("mask").unwrap_or(0),
@@ -90,22 +112,36 @@ impl Tx<'_> {
         })
     }
 
-    /// The range of the values of the textures that the computed sample of
-    /// `tag` reads (G2470, card #3638).
-    pub(super) fn cubic_table_range(&self, tag: Tag) -> Result<Range, String> {
-        let tables = &self.bindings.cubic.tables;
-        let range = tables.iter().find(|(t, _)| *t == tag).map(|(_, r)| *r);
-        range.ok_or_else(|| {
-            "a bicubic sample of textures at a computed offset that are not all 2D textures of up to 16 bits a channel, of one range (G2470)".into()
-        })
+    /// The range of the texture that the computed sample here takes from
+    /// element `index` of the draw's table (G2470, card #3638). The draw gives
+    /// it, so the module is the same for tables of other textures. No kernel
+    /// with such a sample was seen.
+    pub(super) fn cubic_table_clamp(&mut self, index: Id) -> Result<Clamp, String> {
+        if self.stage == Stage::Kernel {
+            return Err(
+                "a bicubic sample of a texture at a computed offset in a kernel (G2470)".into(),
+            );
+        }
+        let tag = self.sample_tag()?;
+        if !self.iface.cubic_tags.contains(&tag) {
+            self.iface.cubic_tags.push(tag);
+        }
+        let wide = u64_type();
+        let keys = self.computed_word(false);
+        let (one, eight) = (self.m.constant_u32(1), self.m.constant_u32(8));
+        let back = self.m.emit(op::I_ADD, &u32_type(), &[index, one]);
+        let back = self.m.emit(op::I_MUL, &u32_type(), &[back, eight]);
+        let back = self.m.emit(op::U_CONVERT, &wide, &[back]);
+        let at = self.m.emit(op::I_SUB, &wide, &[keys, back]);
+        Ok(Clamp::Word(self.device_load(at, &u32_type(), 4)))
     }
 
     /// The texel of a sample whose sampler is element `index` of the array of
     /// the bound ones: `texel`, or the bicubic one where that element is
-    /// bicubic (G2470, card #3597). The values of the texture are of `range`.
+    /// bicubic (G2470, card #3597). `clamp` is the range of the texture's values.
     pub(super) fn cubic_or(
         &mut self,
-        range: Range,
+        clamp: Clamp,
         index: Id,
         [image, si]: [Id; 2],
         coord: &Operand,
@@ -125,7 +161,7 @@ impl Tx<'_> {
             return Ok(texel);
         };
         self.iface.heap_cubic = bound;
-        let own = self.cubic_texel(image, si, coord, range)?;
+        let own = self.cubic_texel(image, si, coord, clamp)?;
         let b4 = Type::Vector(Box::new(Type::Bool), 4);
         let cubic = self.m.emit(op::COMPOSITE_CONSTRUCT, &b4, &[cubic; 4]);
         Ok(self
@@ -140,7 +176,7 @@ impl Tx<'_> {
         image: Id,
         si: Id,
         coord: &Operand,
-        range: Range,
+        clamp: Clamp,
     ) -> Result<Id, String> {
         let (f, class) = (Type::Float, Class::Float);
         self.m.capability(num::CAP_IMAGE_QUERY);
@@ -182,10 +218,29 @@ impl Tx<'_> {
             }
         }
         let mut sum = sum.ok_or("no texels")?;
-        if range != Range::Any {
-            let low = if range == Range::Unorm { 0.0 } else { -1.0 };
-            let (low, high) = (self.m.constant_f32(low), self.m.constant_f32(1.0));
-            sum = sum.map(|c| self.ext(num::GLSL_FCLAMP, &[c, low, high]));
+        let high = self.m.constant_f32(1.0);
+        let ends = [Range::Unorm, Range::Snorm].map(|r| {
+            let low = if r == Range::Unorm { 0.0 } else { -1.0 };
+            (self.m.constant_f32(low), r.word() as u32)
+        });
+        match clamp {
+            Clamp::Of(Range::Any) => {}
+            Clamp::Of(range) => {
+                let (low, _) = ends[range.word() as usize];
+                sum = sum.map(|c| self.ext(num::GLSL_FCLAMP, &[c, low, high]));
+            }
+            Clamp::Word(word) => {
+                let is = ends.map(|(low, of)| {
+                    let of = self.m.constant_u32(of);
+                    (low, self.m.emit(op::I_EQUAL, &Type::Bool, &[word, of]))
+                });
+                sum = sum.map(|c| {
+                    is.iter().fold(c, |kept, (low, is)| {
+                        let within = self.ext(num::GLSL_FCLAMP, &[c, *low, high]);
+                        self.m.emit(op::SELECT, &f, &[*is, within, kept])
+                    })
+                });
+            }
         }
         Ok(self.m.emit(op::COMPOSITE_CONSTRUCT, &vec4(class), &sum))
     }

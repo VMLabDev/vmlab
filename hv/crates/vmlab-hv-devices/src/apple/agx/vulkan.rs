@@ -10896,9 +10896,15 @@ impl Gpu {
                                     .into(),
                             );
                         }
-                        let bytes = 8 * d.keys.len();
-                        let keys = self.host_buffer(bytes as u64)?;
-                        for (i, k) in d.keys.iter().enumerate() {
+                        // G2470 (card #3638): the ranges of a bicubic sample
+                        // stand before the keys, the first next to them.
+                        let ranges = [d.fs, d.vs].map(|s| &plan.shaders[s].cubic_words);
+                        let ranges = ranges.into_iter().find(|r| !r.is_empty());
+                        let ranges = ranges.map_or(&[][..], |r| r);
+                        let first = 8 * ranges.len() as u64;
+                        let bytes = 8 * d.keys.len() as u64;
+                        let keys = self.host_buffer(first + bytes)?;
+                        for (i, k) in ranges.iter().rev().chain(&d.keys).enumerate() {
                             std::ptr::copy_nonoverlapping(
                                 k.to_le_bytes().as_ptr(),
                                 keys.map.add(8 * i),
@@ -10906,7 +10912,7 @@ impl Gpu {
                             );
                         }
                         push[PUSH_LOOKUP as usize..PUSH_LOOKUP as usize + 8]
-                            .copy_from_slice(&keys.address.to_le_bytes());
+                            .copy_from_slice(&(keys.address + first).to_le_bytes());
                         extra.push(keys);
                     }
                 }

@@ -653,7 +653,7 @@ impl Tx<'_> {
     /// The push word of the table's keys, or of the probe's buffer: after
     /// the address table in a draw's shader, after the words of a kernel
     /// in a kernel (GZ28v).
-    fn computed_word(&mut self, probe: bool) -> Id {
+    pub(super) fn computed_word(&mut self, probe: bool) -> Id {
         let at = match (self.stage == Stage::Kernel, probe) {
             (true, true) => PUSH_KERNEL_PROBE,
             (true, false) => PUSH_KERNEL_LOOKUP,

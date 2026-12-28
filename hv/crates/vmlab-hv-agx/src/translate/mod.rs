@@ -251,10 +251,6 @@ pub struct Cubic {
     /// The texture slots of 2D textures of floats or normalised values of up
     /// to 16 bits, with the range of their values.
     pub textures: Vec<(u32, cubic::Range)>,
-    /// The same of the textures at computed offsets, by the tag of the sample
-    /// that reads them: those tags whose textures are all such ones, of one
-    /// range (G2470, card #3638).
-    pub tables: Vec<(Tag, cubic::Range)>,
 }
 
 /// What a sampler does with a coordinate past the edge, before the M1
@@ -623,6 +619,10 @@ pub struct Interface {
     /// The elements of that array whose sampler is bicubic: the module takes
     /// the texels of such a sample itself, each at its centre (G2470).
     pub heap_cubic: Vec<u32>,
+    /// The tags of the computed samples that such a sampler can filter: the
+    /// draw gives the range of each texture of its table ([`cubic::Range`],
+    /// card #3638).
+    pub cubic_tags: Vec<Tag>,
     /// A sample whose sampler is an element of that array, which a register
     /// chooses, is of a view that is not a plain 2D one (N1 of #2944): the
     /// host allows no sampler of unnormalised coordinates there.
