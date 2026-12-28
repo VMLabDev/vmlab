@@ -138,7 +138,7 @@ SETUP_FRONT = guest("keyboard-front", "lab")
 SETUP_DONE = guest("keyboard-done")
 # The pages that the setup shows after the first login, by release, before the desktop: (name, text on the page, what
 # each choice at (x, y) must be, the button that goes on). 13.5 shows none there. Each answer needs no account and no
-# network and sends nothing (card #3262, seen in the boots c3262w1 and c3262w4). A page is known by its text, and the
+# network and sends nothing (card #3262, seen in the boots c3262w1, c3262w4 and c3262w5). A page is known by its text, and the
 # first that matches counts: the question of FileVault lies over its page.
 PAGES = {"27.3.1": (
     ("no internet", "Try Again", (), (1005, 612)),
@@ -147,14 +147,16 @@ PAGES = {"27.3.1": (
     ("FileVault, sure", "FileVault?", (), (1018, 603)),
     ("FileVault", "FileVault", (), (1136, 797)),
     ("updates", "Only Download Automatically", (), (682, 803)),
+    ("look of the windows", "Liquid Glass", (), (1276, 797)),
 )}
 # The page of the updates of 27.3.1 leaves the download on, so this step turns it off after the desktop is there.
 UPDATES_OFF = guest("updates-off")
 # A look at the screen every PAGE_LOOK seconds. The guest draws slowly: a choice has PAGE_CHOICE seconds to show its new
-# state, and the button of a page is pressed again only when the page is still there after PAGE_AGAIN.
+# state, and the button of a page is pressed again only when the page is still there after PAGE_AGAIN: a press while a
+# question still opens is lost, and a page leaves within 20 s of a press.
 PAGE_LOOK = 6.0
 PAGE_CHOICE = 60.0
-PAGE_AGAIN = 150.0
+PAGE_AGAIN = 60.0
 
 
 def cpu_seconds(text):
