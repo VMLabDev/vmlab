@@ -20,9 +20,10 @@ use super::*;
 use crate::apple::asc::{Asc, CPU_CTRL, CPU_CTRL_START, DCP_ENDPOINTS, MAILBOX};
 use crate::apple::mailbox;
 use crate::apple::rtkit::*;
-use crate::{BusDevice, Snapshot};
+use crate::{BusDevice, Resettable, Snapshot};
 
 mod element_tests;
+mod idle_tests;
 mod lead_tests;
 mod release_tests;
 mod screen_tests;
