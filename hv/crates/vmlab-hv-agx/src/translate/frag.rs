@@ -909,6 +909,7 @@ impl Tx<'_> {
 
     /// G86: component `c` of the pixel in its tile.
     pub(super) fn pixel_in_tile(&mut self, c: u32) -> Result<Id, String> {
+        self.iface.reads_tile_place = true;
         let place = self.bindings.tile_place.ok_or(
             "thread_in_threadgroup in a fragment program, of a render pass whose tile size is not known (G86)",
         )?;
@@ -923,6 +924,7 @@ impl Tx<'_> {
     /// is drawn as one rectangle a tile. It writes its image at 16 times
     /// this place plus the pixel in the tile.
     pub(super) fn tile_in_grid(&mut self, c: u32) -> Result<Id, String> {
+        self.iface.reads_tile_place = true;
         let place = self.bindings.tile_place.ok_or(
             "threadgroup_in_grid in a fragment program, of a render pass whose tile size is not known (G100)",
         )?;
@@ -941,6 +943,7 @@ impl Tx<'_> {
     /// stores the target too is refused, as is every form no run showed.
     fn ld_tile_placed(&mut self, ins: &Instr) -> Result<(), String> {
         let (dest, coord, samples) = (ins.dests[0], ins.srcs[0], ins.srcs[1]);
+        self.iface.reads_tile_place = true;
         let place = self
             .bindings
             .tile_place
@@ -1238,14 +1241,15 @@ impl Tx<'_> {
     /// to guest memory are gated too where the AGX gates them
     /// ([`plain_writes_tested`]).
     fn tests_prologue(&mut self, code: &[Instr]) {
-        let Some(tests) = self.bindings.zs_tests else {
-            return;
-        };
-        self.fs.tests_at_zs_emit = code.iter().any(|i| i.op == Op::ZsEmit);
         let plain = plain_writes_tested(code);
         if !plain && !code.iter().any(|i| i.op == Op::Imgw) {
             return;
         }
+        self.iface.reads_zs_tests = true;
+        let Some(tests) = self.bindings.zs_tests else {
+            return;
+        };
+        self.fs.tests_at_zs_emit = code.iter().any(|i| i.op == Op::ZsEmit);
         self.fs.plain_writes_tested = plain;
         let passed = self.m.variable(num::SC_PRIVATE, &Type::Bool);
         let yes = self.m.constant_bool(true);

@@ -1303,6 +1303,60 @@ fn two_planes_of_one_size_join_pixel_by_pixel() {
     assert_eq!(got, [254, 0, 0, 255, 255, 255, 255, 255]);
 }
 
+/// G2671 (card #3645): the join and the split of two planes convert many pixels
+/// at once, and give each pixel what its definition gives: the nearest number to
+/// the float, halves away from zero. Every luma with a grid of chromas, every
+/// colour of a grid, and every count of pixels up to two blocks and a rest.
+#[test]
+fn many_pixels_at_once_are_converted_as_one_alone() {
+    use super::sampling::{join_full, split_full_planes};
+    use super::texture::YCbCr::{Full, Planes, Video, Video709};
+    let mut seed = 1u32;
+    let mut noise = |count: usize| -> Vec<u8> {
+        let mut next = || {
+            seed = seed.wrapping_mul(0x41c6_4e6d).wrapping_add(12345);
+            (seed >> 16) as u8
+        };
+        (0..count).map(|_| next()).collect()
+    };
+    for ycbcr in [Planes, Full, Video, Video709] {
+        // One pixel alone goes the way of the rest behind the blocks.
+        let one = |y: u8, c: &[u8]| {
+            let mut out = [0; 4];
+            join_full(&[y], c, ycbcr, &mut out);
+            out
+        };
+        for count in (0..40).chain([4096]) {
+            let (first, second) = (noise(count), noise(2 * count));
+            let mut out = vec![0; 4 * count];
+            join_full(&first, &second, ycbcr, &mut out);
+            for (n, got) in out.as_chunks::<4>().0.iter().enumerate() {
+                assert_eq!(*got, one(first[n], &second[2 * n..2 * n + 2]), "{ycbcr:?}");
+            }
+            let (firsts, seconds) = split_full_planes(&out, ycbcr);
+            assert_eq!((firsts.len(), seconds.len()), (count, 2 * count));
+            for (n, texel) in out.as_chunks::<4>().0.iter().enumerate() {
+                let (y, c) = split_full_planes(texel, ycbcr);
+                assert_eq!((firsts[n], &seconds[2 * n..2 * n + 2]), (y[0], &c[..]));
+            }
+        }
+    }
+    // The definition of BT.601 in full range, with the library's rounding.
+    for y in 0..=255u8 {
+        for cb in (0..=255u8).step_by(5) {
+            for cr in (0..=255u8).step_by(5) {
+                let [l, b, r] = [y, cb, cr].map(f32::from);
+                let (b, r) = (b - 128.0, r - 128.0);
+                let green = l - (0.114 * 1.772 * b + 0.299 * 1.402 * r) / 0.587;
+                let want = [l + 1.402 * r, green, l + 1.772 * b].map(|c| c.round() as u8);
+                let mut got = [0; 4];
+                join_full(&[y], &[cb, cr], Full, &mut got);
+                assert_eq!(got[..3], want, "{y} {cb} {cr}");
+            }
+        }
+    }
+}
+
 /// G468 (card #3027), mark TR: the same join with a conversion gives RGB.
 /// Black, white and red by the public definition of BT.601 in both ranges,
 /// and a pixel of our own picture `yuv_two_plane`, for which a real M1 has
