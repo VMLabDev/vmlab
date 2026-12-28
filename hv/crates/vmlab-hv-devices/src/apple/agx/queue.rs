@@ -1296,6 +1296,9 @@ impl Engine<'_> {
                 self.count(queue, &step);
                 step
             }
+            tag if queue.pipe == pipe::VERTEX && self.table.jobs.tiler_buffer == Some(tag) => {
+                Step::Done
+            }
             tag if let Some((signal, fields)) = self.table.jobs.signal
                 && tag == signal =>
             {

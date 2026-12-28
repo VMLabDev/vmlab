@@ -215,6 +215,37 @@ fn a_signal_waits_writes_its_stamps_and_starts_nothing() {
     }
 }
 
+/// G2400 (card #3597), mark TR: a command of type 5 ahead of a vertex job is
+/// done without an effect, and the job runs. On a queue of another pipe it is
+/// refused by name.
+#[test]
+fn a_command_of_the_tilers_buffer_is_done_ahead_of_a_vertex_job() {
+    let (mut asc, scene, seen) = gpu_with_render();
+    scene.kwrite32(fuzzing::INIT_BUFFER, 5);
+    kick(&scene, pipe::VERTEX, fuzzing::VTX_INFO, fuzzing::VTX_SLOT);
+    send(&mut asc, EP_DOORBELL, PIPE_DOORBELL);
+    assert_eq!(poll(&mut asc), vec![RX_DOORBELL]);
+    let jobs: Vec<_> = seen.0.lock().unwrap().iter().map(|j| j.pipe).collect();
+    assert_eq!(jobs, [pipe::VERTEX]);
+    let (stamp, fw_stamp) = stamps(fuzzing::VTX_SLOT);
+    for at in [stamp, fw_stamp] {
+        assert_eq!(scene.kread32(at), fuzzing::VTX_VALUE);
+    }
+    assert_eq!(logged(&mut asc, "a command of type"), 0);
+
+    let (mut asc, scene, _) = gpu_with_render();
+    scene.kwrite32(fuzzing::BARRIER, 5);
+    kick(
+        &scene,
+        pipe::FRAGMENT,
+        fuzzing::FRAG_INFO,
+        fuzzing::FRAG_SLOT,
+    );
+    send(&mut asc, EP_DOORBELL, PIPE_DOORBELL | 1);
+    poll(&mut asc);
+    assert_eq!(logged(&mut asc, "a command of type 5"), 1);
+}
+
 /// G1971: the number of the firmware in the handoff is that of its release.
 #[test]
 fn the_magic_number_of_the_handoff_is_that_of_the_release() {
