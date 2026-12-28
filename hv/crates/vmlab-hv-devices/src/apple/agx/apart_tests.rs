@@ -246,7 +246,7 @@ fn a_draw_that_reads_its_pixel_is_measured() {
 #[test]
 fn a_draw_that_is_not_clear_keeps_its_order() {
     type Change = fn(&mut Shader, &mut Shader, &mut Draw);
-    let kept: [(&str, Change); 18] = [
+    let kept: [(&str, Change); 17] = [
         ("the tile is not read", |_, fs, _| fs.attachments.clear()),
         ("a store", |_, fs, _| fs.writes_memory = true),
         ("depth is read", |_, fs, _| fs.depth_input = true),
@@ -255,7 +255,6 @@ fn a_draw_that_is_not_clear_keeps_its_order() {
         ("a vertex shader writes", |vs, _, _| vs.writes_memory = true),
         ("no position", |vs, _, _| vs.position = false),
         ("a layer", |vs, _, _| vs.layer = true),
-        ("counted steps", |vs, _, _| vs.steps = true),
         ("a computed texture", |vs, _, _| vs.computed_push = true),
         ("points", |_, _, d| d.topology = Topology::Points),
         ("lines", |_, _, d| d.topology = Topology::Lines),
@@ -279,8 +278,34 @@ fn a_draw_that_is_not_clear_keeps_its_order() {
         assert!(!is_measured(&plan_with(change)), "{what}");
     }
     let plan = plan_with(|_, _, _| {});
-    assert!(captures(&plan, true, FEW_TRIANGLES, |_| true).is_none());
     assert!(captures(&plan, false, FEW_TRIANGLES, |_| false).is_none());
+}
+
+/// What a probe measures holds for the same draw after it, and for no other.
+#[test]
+fn the_places_of_a_probe_are_those_of_its_draws() {
+    let probe = plan_with(|vs, fs, _| {
+        vs.steps = true;
+        // Whether the draw reads the tile is not known yet.
+        fs.attachments.clear();
+    });
+    let captured = captures(&probe, true, 0, |_| true).unwrap();
+    let places = captured.measure(&probe, &vec![0; captured.bytes as usize]);
+    let used = |change: fn(&mut Shader, &mut Shader, &mut Draw)| {
+        let plan = plan_with(|vs, fs, d| {
+            vs.steps = true;
+            change(vs, fs, d);
+        });
+        in_groups(&plan, &places)[0].is_some()
+    };
+    assert!(used(|_, _, _| {}));
+    assert!(!used(|_, fs, _| fs.attachments.clear()));
+    assert!(!used(|_, fs, _| fs.writes_memory = true));
+    assert!(!used(|vs, _, _| vs.uniforms[3] = 1));
+    assert!(!used(|vs, _, _| vs.spirv = Arc::new(vec![1])));
+    assert!(!used(|_, _, d| d.start = 1));
+    assert!(!used(|_, _, d| d.instances = 2));
+    assert!(!used(|_, _, d| d.scissors[0].0 = 1));
 }
 
 /// A position that the host did not write is not known.

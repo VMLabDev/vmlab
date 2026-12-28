@@ -6,7 +6,8 @@
 //! draw, so each triangle was a draw of its own with a barrier before it. Only
 //! triangles that share a pixel need that order. So the renderer first has the
 //! host's vertex stage write the positions of the vertices
-//! (`Gpu::measure`), and this module finds from them, for each triangle, a box
+//! (`Gpu::capture`), in the submission of the job's probe where there is one,
+//! and this module finds from them, for each triangle, a box
 //! of pixels that holds all that it writes and reads. Triangles whose boxes do
 //! not touch go into one group, with no barrier between them.
 //!
@@ -30,6 +31,8 @@
 //! - Two triangles whose boxes touch are never in one group, and the one that
 //!   the guest drew first is in an earlier group, so a barrier is between them.
 
+use std::sync::Arc;
+
 use super::draw::{self, Draw, Plan, Shader, Topology};
 
 /// The farthest place of a corner, in pixels from the origin, whose box is
@@ -42,8 +45,9 @@ const MARGIN: f64 = 1.0;
 const MAX_TRIANGLES: u32 = 1024;
 /// The most triangles that are remembered since the last barrier.
 const MAX_DRAWN: usize = 1024;
-/// A render that has no more triangles than this in draws that read the tile is
-/// not measured: the submission would take longer than the barriers.
+/// A render that has no more triangles than this is not measured in a submission
+/// of its own, which would take longer than the barriers. A probe measures in
+/// its submission, whatever the count.
 pub(super) const FEW_TRIANGLES: u32 = 8;
 /// The bytes of a triangle's positions: three times four floats.
 const TRIANGLE_BYTES: usize = 48;
@@ -185,24 +189,35 @@ impl Drawn {
 }
 
 /// Whether the vertex shader `vs` can run one more time, ahead of the draw, for
-/// the positions alone, and the fragment shader `fs` needs only an order in
-/// each pixel. What samples a texture is left out, because the job's
-/// textures are filled later, and what stores or counts, because it would do so
-/// two times.
-pub(super) fn measured(vs: &Shader, fs: &Shader, topology: Topology) -> bool {
-    let list = matches!(topology, Topology::Triangles | Topology::Rectangles);
-    let alone = !vs.stores
+/// the positions alone. What samples a texture is left out, because the job's
+/// textures are filled later, and what stores, because it would do so two
+/// times. The steps of a loop are counted apart (`Gpu::capture`).
+pub(super) fn has_places(vs: &Shader, topology: Topology) -> bool {
+    matches!(topology, Topology::Triangles | Topology::Rectangles)
+        && vs.position
+        && !vs.layer
+        && !vs.stores
         && !vs.writes_memory
         && vs.probe.is_none()
         && !vs.computed_push
-        && !vs.steps
         && !vs.texture_check
         && !vs.call_check
         && vs.textures.is_empty()
-        && vs.table.is_empty();
-    let own_pixel =
-        !fs.attachments.is_empty() && !fs.writes_memory && !fs.depth_input && !fs.stencil_input;
-    list && alone && own_pixel && vs.position && !vs.layer
+        && vs.table.is_empty()
+}
+
+/// Whether the fragment shader `fs` reads the tile, and needs only an order in
+/// each pixel.
+pub(super) fn reads_own_pixel(fs: &Shader) -> bool {
+    !fs.attachments.is_empty() && !fs.writes_memory && !fs.depth_input && !fs.stencil_input
+}
+
+/// Whether the vertex shaders of `plan` read what no draw of the render
+/// writes. Else the positions could change between the draws, and the render
+/// keeps the order of the guest. A fragment shader with a memory barrier alone
+/// writes nothing.
+fn still(plan: &Plan) -> bool {
+    !plan.writes_memory() && !plan.draws.iter().any(|d| plan.shaders[d.vs].stores)
 }
 
 /// A draw whose positions are captured, and where.
@@ -220,24 +235,57 @@ pub(super) struct Captures {
     pub bytes: u64,
 }
 
-/// The triangles of a draw in groups.
+/// The triangles of a draw in groups, and what gave them their places.
+#[derive(Debug)]
 pub(super) struct Measured {
     pub groups: Vec<Vec<(u32, PixelBox)>>,
+    spirv: Arc<Vec<u32>>,
+    uniforms: Vec<u8>,
+    draw: Draw,
 }
 
-/// The draws of `plan` to measure. `None` keeps the order of the guest in the
-/// whole render: for a probe, which needs no order, for a render that writes
-/// guest memory, which a vertex shader could read, and for one of no more than
-/// `few` triangles. `ready` says whether the host has the pipeline for a draw.
+impl Measured {
+    /// Whether draw `d` of `plan` has the same triangles in the same places:
+    /// the draws of a probe and those after it do.
+    fn is_of(&self, plan: &Plan, d: &Draw) -> bool {
+        let (vs, of) = (&plan.shaders[d.vs], &self.draw);
+        vs.spirv == self.spirv
+            && vs.uniforms == self.uniforms
+            && d.topology == of.topology
+            && (d.count, d.instances, d.start) == (of.count, of.instances, of.start)
+            && d.indices == of.indices
+            && d.viewports == of.viewports
+            && d.scissors == of.scissors
+    }
+}
+
+/// The measured draws of a job, by their number.
+pub(super) type Places = Vec<Option<Arc<Measured>>>;
+
+/// What of `places` holds for the draws of `plan`: those that read their pixel
+/// and are drawn in groups.
+pub(super) fn in_groups(plan: &Plan, places: &Places) -> Places {
+    let still = still(plan);
+    let of = |(n, d): (usize, &Draw)| {
+        let known = places.get(n)?.as_ref()?;
+        let fits = still && reads_own_pixel(&plan.shaders[d.fs]) && known.is_of(plan, d);
+        fits.then(|| known.clone())
+    };
+    plan.draws.iter().enumerate().map(of).collect()
+}
+
+/// The draws of `plan` to measure: of a `probe` each that has places, because
+/// which of them read the tile is known after it, and else those that read it.
+/// `None` where that is no more than `few` triangles, or where the render
+/// writes guest memory. `ready` says whether the host has the pipeline for a
+/// draw.
 pub(super) fn captures(
     plan: &Plan,
     probe: bool,
     few: u32,
     ready: impl Fn(usize) -> bool,
 ) -> Option<Captures> {
-    // A fragment shader may have a memory barrier alone, which stores nothing.
-    let stores = plan.draws.iter().any(|d| plan.shaders[d.vs].stores);
-    if probe || stores || plan.writes_memory() {
+    if !still(plan) {
         return None;
     }
     let mut out = Captures {
@@ -247,7 +295,8 @@ pub(super) fn captures(
     let mut triangles = 0u32;
     for (n, d) in plan.draws.iter().enumerate() {
         let many = triangles_of(d);
-        let known = measured(&plan.shaders[d.vs], &plan.shaders[d.fs], d.topology)
+        let known = has_places(&plan.shaders[d.vs], d.topology)
+            && (probe || reads_own_pixel(&plan.shaders[d.fs]))
             && d.viewports.len() == 1
             && d.scissors.len() == 1
             && !d.indices.as_ref().is_some_and(|i| i.restart);
@@ -274,8 +323,8 @@ fn triangles_of(d: &Draw) -> u32 {
 impl Captures {
     /// The groups of each draw of `plan` from the captured `positions`, `None`
     /// for one that was not measured.
-    pub fn measure(&self, plan: &Plan, positions: &[u8]) -> Vec<Option<Measured>> {
-        let mut out: Vec<Option<Measured>> = plan.draws.iter().map(|_| None).collect();
+    pub fn measure(&self, plan: &Plan, positions: &[u8]) -> Places {
+        let mut out: Places = plan.draws.iter().map(|_| None).collect();
         for c in &self.draws {
             let d = &plan.draws[c.draw];
             let bytes = &positions[c.at as usize..(c.at + c.bytes) as usize];
@@ -290,9 +339,12 @@ impl Captures {
                     box_of(corners, rectangle, &d.viewports[0], d.scissors[0])
                 })
                 .collect();
-            out[c.draw] = Some(Measured {
+            out[c.draw] = Some(Arc::new(Measured {
                 groups: groups(&boxes),
-            });
+                spirv: plan.shaders[d.vs].spirv.clone(),
+                uniforms: plan.shaders[d.vs].uniforms.clone(),
+                draw: d.clone(),
+            }));
         }
         out
     }

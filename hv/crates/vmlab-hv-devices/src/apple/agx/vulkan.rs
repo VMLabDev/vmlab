@@ -1569,7 +1569,9 @@ impl VulkanRenderer {
             return Ok(());
         }
         let log = self.page_log();
-        self.gpu.as_mut().expect("open").log = log;
+        let gpu = self.gpu.as_mut().expect("open");
+        gpu.log = log;
+        gpu.places.clear();
         // GZ24: the draws with a texture at a computed offset run their
         // probe first, and are translated again with the table of what it
         // found, whose textures are converted then.
@@ -1611,6 +1613,9 @@ impl VulkanRenderer {
             let mut searches = draw::CallSearches::default();
             let mut probe_plan = probe_plan;
             let mut open = at.clone();
+            // G2654: where the triangles of the draws are, which the probe's
+            // vertex stage says.
+            let mut places: super::apart::Places = vec![None; p.draws.len()];
             let mut passes = 0;
             loop {
                 passes += 1;
@@ -1653,6 +1658,10 @@ impl VulkanRenderer {
                 for one in &mut found {
                     one.draw = open[one.draw];
                 }
+                let measured = std::mem::take(&mut self.gpu.as_mut().unwrap().places);
+                for (n, place) in open.iter().zip(measured) {
+                    places[*n] = place;
+                }
                 let searching = std::time::Instant::now();
                 open = draw::find_calls(
                     users,
@@ -1675,6 +1684,7 @@ impl VulkanRenderer {
                 probe_parts.convert_ns += converting.elapsed().as_nanos() as u64;
                 probe_plan = p.probe_plan_of(&open, quads);
             }
+            self.gpu.as_mut().unwrap().places = places;
             probed.sort_by_key(|p| p.draw);
             #[cfg(test)]
             if let Some(count) = self.forgotten.as_mut().filter(|_| !few) {
@@ -3224,6 +3234,14 @@ unsafe fn set_parts_status(status: *mut u8) {
     }
 }
 
+/// What the host writes for [`Gpu::places`] (G2654): the positions of the
+/// vertices, and the status of the shaders that count their steps.
+#[derive(Clone, Copy)]
+struct Captured {
+    positions: Allocation,
+    status: Option<Allocation>,
+}
+
 /// The parts that ran of a submission of `parts` parts, and the chunks of
 /// steps of all but the last of them.
 ///
@@ -4297,6 +4315,9 @@ pub struct Gpu {
     /// G2654: a render of no more triangles in draws that read the tile keeps
     /// a barrier before each ([`super::apart`]).
     few_triangles: u32,
+    /// Where the triangles of the job's draws are, from its probe or its first
+    /// pass.
+    places: super::apart::Places,
     /// The groups of triangles of the last measured render, and its triangles.
     #[cfg(test)]
     last_groups: Option<(usize, usize)>,
@@ -5336,6 +5357,7 @@ impl Gpu {
                 #[cfg(test)]
                 parts_alone: false,
                 few_triangles: super::apart::FEW_TRIANGLES,
+                places: Vec::new(),
                 #[cfg(test)]
                 last_groups: None,
                 render_steps: pinned.unwrap_or(super::cdm::MAX_RENDER_STEPS),
@@ -9465,6 +9487,8 @@ impl Gpu {
             let on_device = |staged: &[Staged], at: usize| {
                 staged.get(at).is_some_and(|s| s.buffers.images.is_some())
             };
+            // G2654: what a probe captures of its draws.
+            let mut captured: Option<(super::apart::Captures, Captured)> = None;
             let result = (|| -> VkResult<Rendered> {
                 let d = &self.device;
                 d.begin_command_buffer(
@@ -9475,37 +9499,43 @@ impl Gpu {
                 .map_err(vkerr("vkBeginCommandBuffer"))?;
                 // #1928: the device's time of the render starts here.
                 self.time_from(cb, RENDER_TIMESTAMPS);
-                // G2654: where the triangles are, in a submission of its own.
-                let (mut measured, mut measured_in) = (Vec::new(), None);
-                if let Some((plan, buffers)) = draws
-                    && !bg.is_some_and(|(b, _, _)| b.push)
-                    && let Some(captures) =
-                        super::apart::captures(plan, buffers.probe, self.few_triangles, |n| {
-                            recorded[n].0.capture != vk::Pipeline::null()
-                        })
-                {
-                    let took;
-                    (measured, took) = self.measure(cb, plan, buffers, &recorded, &captures)?;
-                    measured_in = Some(took);
-                    let groups = || measured.iter().flatten().flat_map(|m| &m.groups);
-                    let (many, triangles) =
-                        (groups().count(), groups().map(Vec::len).sum::<usize>());
-                    log::debug!(
-                        "apple/agx: G2654: {triangles} triangles of {} draws that read the tile in {many} groups, measured in {} us",
-                        captures.draws.len(),
-                        took.host_ns / 1000
-                    );
-                    #[cfg(test)]
-                    {
-                        self.last_groups = Some((many, triangles));
+                // G2654: where the triangles are: from the job's probe, or in a
+                // submission of its own.
+                let still = draws.filter(|_| !bg.is_some_and(|(b, _, _)| b.push));
+                let ready = |n: usize| recorded[n].0.capture != vk::Pipeline::null();
+                let mut measured_in = None;
+                match still {
+                    Some((plan, buffers)) if buffers.probe => {
+                        if let Some(c) = super::apart::captures(plan, true, 0, ready) {
+                            let held = self.capture(cb, plan, buffers, &recorded, &c)?;
+                            captured = Some((c, held));
+                        }
                     }
-                    d.begin_command_buffer(
-                        cb,
-                        &vk::CommandBufferBeginInfo::default()
-                            .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT),
-                    )
-                    .map_err(vkerr("vkBeginCommandBuffer"))?;
-                    self.time_from(cb, RENDER_TIMESTAMPS);
+                    Some((plan, buffers)) if self.places.is_empty() => {
+                        let few = self.few_triangles;
+                        if let Some(c) = super::apart::captures(plan, false, few, ready) {
+                            let held = self.capture(cb, plan, buffers, &recorded, &c)?;
+                            measured_in = Some(self.submit_and_wait(cb)?);
+                            self.places = self.places(plan, &c, held);
+                            d.begin_command_buffer(
+                                cb,
+                                &vk::CommandBufferBeginInfo::default()
+                                    .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT),
+                            )
+                            .map_err(vkerr("vkBeginCommandBuffer"))?;
+                            self.time_from(cb, RENDER_TIMESTAMPS);
+                        }
+                    }
+                    _ => {}
+                }
+                let measured = still
+                    .filter(|(_, buffers)| !buffers.probe)
+                    .map(|(plan, _)| super::apart::in_groups(plan, &self.places))
+                    .unwrap_or_default();
+                #[cfg(test)]
+                if measured.iter().any(Option::is_some) {
+                    let groups = || measured.iter().flatten().flat_map(|m| &m.groups);
+                    self.last_groups = Some((groups().count(), groups().map(Vec::len).sum()));
                 }
                 if query_count != 0 {
                     d.cmd_reset_query_pool(cb, *queries, 0, query_count);
@@ -10636,6 +10666,9 @@ impl Gpu {
             self.kept_targets.counts.uploaded += uploaded.get();
             if let Ok(rendered) = &result {
                 self.render_steps = rendered.render_steps;
+                if let (Some((plan, _)), Some((captures, held))) = (draws, captured) {
+                    self.places = self.places(plan, &captures, held);
+                }
             }
             result
         }
@@ -12409,10 +12442,15 @@ impl Maker {
                 } else {
                     p.pipeline = made;
                 }
+                // A draw that has a probe is measured in it.
+                let measured = match colour_writes {
+                    true => super::apart::reads_own_pixel(fs) && !fs.computed_push,
+                    false => true,
+                };
                 if self.features.capture
-                    && colour_writes
+                    && measured
                     && !restart
-                    && super::apart::measured(vs, fs, given)
+                    && super::apart::has_places(vs, given)
                     && rasterize.polygon == vk::PolygonMode::FILL
                     && !rasterize.discard
                     && let Some(words) = vmlab_hv_agx::spirv::capturing_position(&vs.spirv)
@@ -12657,117 +12695,150 @@ impl Gpu {
         }
     }
 
-    /// G2654 (card #3682): the triangles of the draws `captures` of `plan`, in
-    /// groups of ones that do not touch ([`super::apart`]), from the
-    /// positions that the host's vertex stage gives them. `cb` records, and is
-    /// submitted and waited for.
-    unsafe fn measure(
+    /// G2654 (card #3682): record into `cb`, outside a rendering, what writes
+    /// the positions of the vertices of `captures`' draws into the buffer that
+    /// it gives, for [`Gpu::places`] once the device is done. The steps of the
+    /// shaders are counted apart from those of the render.
+    unsafe fn capture(
         &self,
         cb: vk::CommandBuffer,
         plan: &Plan,
         buffers: &DrawBuffers,
         recorded: &[(DrawPipeline, Vec<vk::DescriptorSet>)],
         captures: &super::apart::Captures,
-    ) -> VkResult<(
-        Vec<Option<super::apart::Measured>>,
-        super::cdm::SubmissionTime,
-    )> {
+    ) -> VkResult<Captured> {
         let d = &self.device;
-        let capture = self.capture.as_ref().ok_or("no transform feedback")?;
-        // SAFETY: the function's contract: handles of this live device, `cb`
-        // records outside a rendering, and each draw writes inside its range of
-        // the buffer, whose mapping holds `captures.bytes`.
+        let xfb = self.capture.as_ref().ok_or("no transform feedback")?;
+        // SAFETY: the function's contract: handles of this live device, and
+        // each draw writes inside its range of the buffer, whose mapping holds
+        // `captures.bytes`. The status buffer has its own size.
         unsafe {
+            let counts = |c: &super::apart::Capture| plan.shaders[plan.draws[c.draw].vs].steps;
+            let status = match captures.draws.iter().any(counts) {
+                true => {
+                    let made = self.shader_buffer(STATUS_BYTES)?;
+                    std::ptr::write_bytes(made.map, 0, STATUS_BYTES as usize);
+                    set_steps_limit(made.map, self.render_steps);
+                    Some(made)
+                }
+                false => None,
+            };
             let held = self.read_back_buffer(captures.bytes)?;
             // A position that is not written has a w of 0: it is not known.
             std::ptr::write_bytes(held.map, 0, captures.bytes as usize);
-            let result = (|| {
-                let area = vk::Rect2D {
-                    offset: vk::Offset2D::default(),
-                    extent: vk::Extent2D {
-                        width: 1,
-                        height: 1,
-                    },
-                };
-                d.cmd_begin_rendering(
-                    cb,
-                    &vk::RenderingInfo::default()
-                        .render_area(area)
-                        .layer_count(1),
-                );
-                d.cmd_set_viewport_with_count(
-                    cb,
-                    &[vk::Viewport {
-                        width: 1.0,
-                        height: 1.0,
-                        ..Default::default()
-                    }],
-                );
-                d.cmd_set_scissor_with_count(cb, &[area]);
-                for c in &captures.draws {
-                    let (draw, (p, sets)) = (&plan.draws[c.draw], &recorded[c.draw]);
-                    d.cmd_bind_pipeline(cb, vk::PipelineBindPoint::GRAPHICS, p.capture);
-                    let point = vk::PipelineBindPoint::GRAPHICS;
-                    d.cmd_bind_descriptor_sets(cb, point, p.layout, 0, sets, &[]);
-                    let push = plan.push_bytes(draw) as usize;
-                    if push != 0 {
-                        let bytes = &buffers.draw_push[c.draw][..push];
-                        d.cmd_push_constants(cb, p.layout, p.push_stages, 0, bytes);
+            let area = vk::Rect2D {
+                offset: vk::Offset2D::default(),
+                extent: vk::Extent2D {
+                    width: 1,
+                    height: 1,
+                },
+            };
+            let nothing = vk::RenderingInfo::default()
+                .render_area(area)
+                .layer_count(1);
+            d.cmd_begin_rendering(cb, &nothing);
+            let viewport = vk::Viewport {
+                width: 1.0,
+                height: 1.0,
+                ..Default::default()
+            };
+            d.cmd_set_viewport_with_count(cb, &[viewport]);
+            d.cmd_set_scissor_with_count(cb, &[area]);
+            for c in &captures.draws {
+                let (draw, (p, sets)) = (&plan.draws[c.draw], &recorded[c.draw]);
+                let graphics = vk::PipelineBindPoint::GRAPHICS;
+                d.cmd_bind_pipeline(cb, graphics, p.capture);
+                d.cmd_bind_descriptor_sets(cb, graphics, p.layout, 0, sets, &[]);
+                let push = plan.push_bytes(draw) as usize;
+                if push != 0 {
+                    let mut words = buffers.draw_push[c.draw];
+                    if let Some(status) = status.filter(|_| counts(c)) {
+                        let at = PUSH_DRAW_STATUS as usize;
+                        words[at..at + 8].copy_from_slice(&status.address.to_le_bytes());
                     }
-                    let range = (&[held.buffer], &[c.at], &[c.bytes]);
-                    (capture.fp().cmd_bind_transform_feedback_buffers_ext)(
-                        cb,
-                        0,
-                        1,
-                        range.0.as_ptr(),
-                        range.1.as_ptr(),
-                        range.2.as_ptr(),
-                    );
-                    let none = std::ptr::null();
-                    (capture.fp().cmd_begin_transform_feedback_ext)(
-                        cb,
-                        0,
-                        0,
-                        none,
-                        std::ptr::null(),
-                    );
-                    match &draw.indices {
-                        Some(i) => {
-                            let kind = match i.wide {
-                                true => vk::IndexType::UINT32,
-                                false => vk::IndexType::UINT16,
-                            };
-                            let at = buffers.index_offsets[c.draw];
-                            d.cmd_bind_index_buffer(cb, buffers.indices, at, kind);
-                            let start = draw.start as i32;
-                            d.cmd_draw_indexed(cb, draw.count, draw.instances, 0, start, 0);
-                        }
-                        None => d.cmd_draw(cb, draw.count, draw.instances, draw.start, 0),
-                    }
-                    (capture.fp().cmd_end_transform_feedback_ext)(cb, 0, 0, none, std::ptr::null());
+                    d.cmd_push_constants(cb, p.layout, p.push_stages, 0, &words[..push]);
                 }
-                d.cmd_end_rendering(cb);
-                d.cmd_pipeline_barrier(
+                let (buffer, at, bytes) = ([held.buffer], [c.at], [c.bytes]);
+                (xfb.fp().cmd_bind_transform_feedback_buffers_ext)(
                     cb,
-                    vk::PipelineStageFlags::TRANSFORM_FEEDBACK_EXT,
-                    vk::PipelineStageFlags::HOST,
-                    vk::DependencyFlags::empty(),
-                    &[vk::MemoryBarrier::default()
-                        .src_access_mask(vk::AccessFlags::TRANSFORM_FEEDBACK_WRITE_EXT)
-                        .dst_access_mask(vk::AccessFlags::HOST_READ)],
-                    &[],
-                    &[],
+                    0,
+                    1,
+                    buffer.as_ptr(),
+                    at.as_ptr(),
+                    bytes.as_ptr(),
                 );
-                let took = self.submit_and_wait(cb)?;
-                let bytes = std::slice::from_raw_parts(held.map, captures.bytes as usize);
-                Ok((captures.measure(plan, bytes), took))
-            })();
-            // After an error the device may still write there: the buffer stays.
-            if result.is_ok() {
-                self.free(&held);
+                let (counters, offsets) = (std::ptr::null(), std::ptr::null());
+                (xfb.fp().cmd_begin_transform_feedback_ext)(cb, 0, 0, counters, offsets);
+                match &draw.indices {
+                    Some(i) => {
+                        let kind = match i.wide {
+                            true => vk::IndexType::UINT32,
+                            false => vk::IndexType::UINT16,
+                        };
+                        let at = buffers.index_offsets[c.draw];
+                        d.cmd_bind_index_buffer(cb, buffers.indices, at, kind);
+                        let start = draw.start as i32;
+                        d.cmd_draw_indexed(cb, draw.count, draw.instances, 0, start, 0);
+                    }
+                    None => d.cmd_draw(cb, draw.count, draw.instances, draw.start, 0),
+                }
+                (xfb.fp().cmd_end_transform_feedback_ext)(cb, 0, 0, counters, offsets);
             }
-            result
+            d.cmd_end_rendering(cb);
+            let written = vk::MemoryBarrier::default()
+                .src_access_mask(
+                    vk::AccessFlags::TRANSFORM_FEEDBACK_WRITE_EXT | vk::AccessFlags::SHADER_WRITE,
+                )
+                .dst_access_mask(vk::AccessFlags::HOST_READ);
+            d.cmd_pipeline_barrier(
+                cb,
+                vk::PipelineStageFlags::TRANSFORM_FEEDBACK_EXT
+                    | vk::PipelineStageFlags::VERTEX_SHADER,
+                vk::PipelineStageFlags::HOST,
+                vk::DependencyFlags::empty(),
+                &[written],
+                &[],
+                &[],
+            );
+            Ok(Captured {
+                positions: held,
+                status,
+            })
         }
+    }
+
+    /// The groups of the triangles of `captures`, whose positions the device
+    /// wrote into `held`, which it does not use any more. None when a thread
+    /// ran past its steps, because its position is not the one of the draw.
+    unsafe fn places(
+        &self,
+        plan: &Plan,
+        captures: &super::apart::Captures,
+        held: Captured,
+    ) -> super::apart::Places {
+        // SAFETY: the function's contract: the mapping holds the bytes that
+        // `Gpu::capture` asked for.
+        let places = unsafe {
+            let bytes = std::slice::from_raw_parts(held.positions.map, captures.bytes as usize);
+            let over = held.status.is_some_and(|s| take_steps_status(s.map).over);
+            let places = match over {
+                true => plan.draws.iter().map(|_| None).collect(),
+                false => captures.measure(plan, bytes),
+            };
+            self.free(&held.positions);
+            if let Some(status) = &held.status {
+                self.free(status);
+            }
+            places
+        };
+        let groups = || places.iter().flatten().flat_map(|m| &m.groups);
+        log::debug!(
+            "apple/agx: G2654: {} triangles of {} draws in {} groups",
+            groups().map(Vec::len).sum::<usize>(),
+            captures.draws.len(),
+            groups().count()
+        );
+        places
     }
 
     /// The barrier between two renderings of the draws when the first
