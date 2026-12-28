@@ -9860,6 +9860,109 @@ fn a_draw_samples_what_an_earlier_draw_of_its_pass_stored() {
     }
 }
 
+/// G2680 (card #3652): only left-out quads of the probe reach an image write
+/// through a computed descriptor, so the draw stores as soon as the real pass
+/// names its key. The job starts again with a probe of every quad, and the pages
+/// that it stored count as changed: the next job, which only copies the image,
+/// samples what was stored and not the texture that the first one kept.
+#[test]
+fn an_image_write_that_a_probe_of_a_few_quads_left_out_is_stored() {
+    use super::miptree::Tiling;
+    const RED: [f32; 4] = [1.0, 0.0, 0.0, 1.0];
+    const SET: u64 = MS_TEXELS;
+    let point = |x: f32, y: f32| [2.0 * x / WIDTH as f32 - 1.0, 2.0 * y / HEIGHT as f32 - 1.0];
+    let all = vec![
+        [-1.0, -1.0],
+        [1.0, -1.0],
+        [-1.0, 1.0],
+        [1.0, -1.0],
+        [1.0, 1.0],
+        [-1.0, 1.0],
+    ];
+    // Pixels of the quads 1 to 6 of the first row, which the probe leaves out.
+    let small = vec![point(2.0, 0.0), point(14.0, 0.0), point(8.0, 2.0)];
+    // `ldimm r1, 360`, the offset of the PBE descriptor, becomes `mov r1, u12`.
+    let mut code = spill_fs_code();
+    let ldimm = [0x62, 0x05, 0x68, 0x01, 0x00, 0x00];
+    let at = code.windows(6).position(|w| w == ldimm).unwrap();
+    code[at..at + 6].copy_from_slice(&[0x7e, 0x05, 0x98, 0x09, 0x80, 0x00]);
+    let scene = spill_scene_of(&[(all, RED, None), (small, RED, None)], &code, &spill_pbe());
+    let write = |va: u64, bytes: &[u8]| {
+        scene
+            .memory
+            .write_slice(bytes, GuestAddress(more_phys(va)))
+            .unwrap();
+    };
+    write(
+        FS_UNIFORMS + 0x80 + 48,
+        &(SPILL_PBE_AT as u32).to_le_bytes(),
+    );
+    // The first draw copies the image to the target.
+    let mut t = ms_texture(1);
+    t.address = SPILLED;
+    t.shape.tiling = Tiling::Linear;
+    t.shape.width = WIDTH;
+    t.shape.height = HEIGHT;
+    t.shape.linear_stride = SPILLED_STRIDE;
+    write(SET, &super::texture::encode_texture(&t));
+    let mut u = [0u8; 64];
+    u[32..40].copy_from_slice(&SET.to_le_bytes());
+    write(PICK_UNIFORMS, &u);
+    let mut main = vec![0xf2, 0x09, 0x10, 0x04, 0xf2, 0x0d, 0x11, 0x04];
+    main.extend(FETCH_2D);
+    write(PICK_CODE, &vk_program_with("fetch", Some(&main)));
+    let copy = program_words(
+        &[target::encode_uniform_word(0, 32, PICK_UNIFORMS)],
+        PICK_CODE,
+        0x100,
+        Some(0),
+    );
+    write(SPILL_WORDS, &copy);
+    let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+    let watch = super::kept_tests::Watch::on(&scene.memory);
+    assert!(renderer.watch_slot().set(watch).is_ok());
+    if open(&mut renderer).is_none() {
+        return;
+    }
+    let mut ram = vec![0u8; fuzzing::RAM_BYTES];
+    let start = GuestAddress(fuzzing::RAM);
+    scene.memory.read_slice(&mut ram, start).unwrap();
+
+    let notes = run_job(&scene, &mut renderer);
+    assert!(notes.is_empty(), "{notes:?}");
+    assert_eq!(renderer.probes, (1, 1), "of a few quads, of every quad");
+    for (x, y) in [(8, 0), (5, 0), (8, 1)] {
+        let got = spilled_at(&scene, x, y);
+        assert!(near(got, RED), "the image at ({x}, {y}): {got:?}");
+        let got = pixel_at(&scene, x, y);
+        assert_eq!(got, [0xee; 4], "the target before the store, ({x}, {y})");
+    }
+    for (x, y) in [(0, 0), (15, 0), (8, 2), (50, 40)] {
+        assert_eq!(spilled_at(&scene, x, y), [0xee; 4], "({x}, {y})");
+    }
+
+    // The same job with two copies, from the same memory. The pages of the image
+    // are not written here, as the watch would see that.
+    let image = (more_phys(SPILLED) - fuzzing::RAM) as usize;
+    let end = image + 2 * uat::PAGE as usize;
+    scene.memory.write_slice(&ram[..image], start).unwrap();
+    scene
+        .memory
+        .write_slice(&ram[end..], GuestAddress(fuzzing::RAM + end as u64))
+        .unwrap();
+    write(SPILL_WORDS + 0x40, &copy);
+    let notes = run_job(&scene, &mut renderer);
+    assert!(notes.is_empty(), "{notes:?}");
+    for (x, y) in [(8, 0), (5, 0), (8, 1)] {
+        let got = pixel_at(&scene, x, y);
+        assert!(
+            near(got, RED),
+            "the target of the next job, ({x}, {y}): {got:?}"
+        );
+    }
+    assert_eq!(pixel_at(&scene, 50, 40), [0xee; 4]);
+}
+
 /// GZ33i (C9 of GZ33d, dEQP's `query_pool.concurrent_queries`): an
 /// occlusion query of a draw whose fragment shader writes a spilled render
 /// target by address, which the renderer draws a primitive at a time in

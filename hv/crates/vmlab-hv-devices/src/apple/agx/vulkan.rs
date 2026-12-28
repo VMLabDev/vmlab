@@ -1517,7 +1517,9 @@ impl VulkanRenderer {
         // G2680 (card #3652): a probe costs the device as much as its draws, so
         // it runs in a few quads. The real pass says when it misses a key that
         // those did not name, before anything is written.
-        // A draw that stores runs one time, so its probe finds every key.
+        // A draw that stores runs one time, so its probe finds every key. An
+        // image write through a computed descriptor is a store only when its key
+        // is known, so the probe and the passes below look again.
         let stores =
             bg.as_ref().is_some_and(|b| b.push) || plan.as_ref().is_some_and(|p| p.writes_memory());
         let mut few = !self.probe_all && !stores;
@@ -1664,7 +1666,7 @@ impl VulkanRenderer {
             probe_ns = (now - converted).as_nanos() as u64;
             converted = now;
         }
-        let stores =
+        let mut stores =
             bg.as_ref().is_some_and(|b| b.push) || plan.as_ref().is_some_and(|p| p.stores());
         // What a pass stored by address stays, so it does not run twice.
         if bg.as_ref().is_some_and(|b| b.push) || plan.as_ref().is_some_and(|p| p.writes_memory()) {
@@ -1723,8 +1725,17 @@ impl VulkanRenderer {
                 resolving.elapsed().as_micros()
             );
             match made {
+                // The key of an image write: nothing is stored yet, and the next
+                // pass would store, so the job starts again.
+                Ok(_) if few && fuller.writes_memory() => {
+                    break Err(format!("{TOO_FEW_QUADS}: a missed key makes a draw store"));
+                }
                 Ok(t) => {
                     textures = t;
+                    stores |= fuller.stores();
+                    if fuller.writes_memory() {
+                        again = None;
+                    }
                     plan = Some(fuller);
                 }
                 // The job starts again.
