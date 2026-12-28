@@ -126,7 +126,11 @@ mod tests {
     fn the_part_that_waited_longest_goes_and_one_in_use_stays() {
         let parts = Parts::new(2);
         let gone = RefCell::new(Vec::new());
-        let of = |n: u32| parts.of(n, || Ok(n), |p| gone.borrow_mut().push(p)).unwrap();
+        let of = |n: u32| {
+            parts
+                .of(n, || Ok(n), |p| gone.borrow_mut().push(p))
+                .unwrap()
+        };
         let first = of(1);
         of(2);
         of(3);

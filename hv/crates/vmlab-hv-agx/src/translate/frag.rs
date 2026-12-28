@@ -983,8 +983,8 @@ impl Tx<'_> {
             .ok_or("at a place of a target whose size is not known (G2710)")?;
         let mut at = [0; 2];
         for (c, (tile, bit)) in [(place.tile.0, "x1"), (place.tile.1, "y1")]
-        .into_iter()
-        .enumerate()
+            .into_iter()
+            .enumerate()
         {
             let v = self.read(&coord, c as u16, false).ok_or("coordinate")?;
             let one = self.m.constant_u32(ins.modifier(bit).unwrap_or(0));

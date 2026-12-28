@@ -8454,12 +8454,21 @@ fn pipelines_share_their_long_fragment_shader() {
         scene.memory.write_slice(&before, ram).unwrap();
         let draw = |primitive| {
             let on = |name| (name, 1);
-            let counts = ["Index count present", "Instance count present", "Start present"];
+            let counts = [
+                "Index count present",
+                "Instance count present",
+                "Start present",
+            ];
             let fields = [("Primitive", primitive)].into_iter().chain(counts.map(on));
             pack("Index List", &fields.collect::<Vec<_>>())
         };
         let mut stream = read(&scene, STREAM, 0x100);
-        for word in stream.chunks_exact_mut(4).filter(|w| **w == draw(6)) {
+        for word in stream
+            .as_chunks_mut::<4>()
+            .0
+            .iter_mut()
+            .filter(|w| **w == *draw(6))
+        {
             word.copy_from_slice(&draw(primitive));
         }
         let at = GuestAddress(more_phys(STREAM));

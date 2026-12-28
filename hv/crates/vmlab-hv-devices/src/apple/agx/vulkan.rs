@@ -1518,8 +1518,8 @@ impl VulkanRenderer {
         // it runs in a few quads. The real pass says when it misses a key that
         // those did not name, before anything is written.
         // A draw that stores runs one time, so its probe finds every key.
-        let stores = bg.as_ref().is_some_and(|b| b.push)
-            || plan.as_ref().is_some_and(|p| p.writes_memory());
+        let stores =
+            bg.as_ref().is_some_and(|b| b.push) || plan.as_ref().is_some_and(|p| p.writes_memory());
         let mut few = !self.probe_all && !stores;
         let quads = if few { translate::PROBE_QUADS } else { 0 };
         if let Some(p) = plan.as_mut()
@@ -12067,12 +12067,7 @@ impl Maker {
                 p.layout = layout(&p.sets)?;
                 // G2711: the fragment shader, compiled one time for all draws.
                 let part = if alone {
-                    let key = (
-                        ModuleKey(fs.spirv.clone()),
-                        push,
-                        p.push_stages,
-                        samples,
-                    );
+                    let key = (ModuleKey(fs.spirv.clone()), push, p.push_stages, samples);
                     // The set of the vertex shader is not the part's.
                     let sets = [p.sets[0], vk::DescriptorSetLayout::null()];
                     let make = || self.fragment_part(p.fs, layout(&sets)?, samples);
