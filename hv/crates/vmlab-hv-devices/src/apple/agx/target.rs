@@ -152,7 +152,11 @@ pub const SHARED_LAYOUT_32X32: u8 = 0x2f;
 /// high three. G2069 (card #3484), mark TR: a kernel of 27.3.1 has 0xa, which is
 /// 8x4 by that. G2070, mark TR: 0x26 is not of that rule. The kernels of 27.3.1
 /// that have it store blocks in groups of 2x2, so that much of the block is known,
-/// and a larger group is refused.
+/// and a larger group is refused. G2568 (card #3638), mark TR: 0x22 is not of that
+/// rule either. The guest's command that makes the levels of a texture of 100 by
+/// 76 runs one kernel for each level and picks the layout by the group: 12x9
+/// has that of 16x16, 6x4 that of 8x4, 3x2 has 0x22, and 1x1 has the
+/// `Vertex/compute` one. So 0x22 is the next size down, 4x2.
 pub fn block_size(layout: u8) -> Option<(u32, u32)> {
     match layout {
         SHARED_LAYOUT_32X32 => Some((32, 32)),
@@ -165,6 +169,7 @@ pub fn block_size(layout: u8) -> Option<(u32, u32)> {
         0x0a => Some((8, 4)),
         0x03 => Some((4, 4)),
         0x26 => Some((2, 2)),
+        0x22 => Some((4, 2)),
         _ => None,
     }
 }
