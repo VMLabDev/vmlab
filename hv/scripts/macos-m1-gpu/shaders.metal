@@ -24,6 +24,7 @@ fragment float4 f_wide(V v [[stage_in]]) { half4 c = scene(uint2(v.at.xy)); retu
 fragment float4 f_depth(R v [[stage_in]]) { return float4(wheel(v.n)); }
 fragment half4 f_read(V v [[stage_in]], texture2d<half> t [[texture(0)]]) { return t.read(uint2(v.at.xy)); }
 fragment float4 f_near(V v [[stage_in]], texture2d<float> t [[texture(0)]]) { return t.sample(near, v.uv); }
+fragment float4 f_fourth(V v [[stage_in]], texture2d<float> t [[texture(0)]]) { return t.read(uint2(v.at.xy) * 4 + 1); }
 fragment float4 f_lin(V v [[stage_in]], texture2d<float> t [[texture(0)]]) { return t.sample(lin, v.uv); }
 fragment float4 f_stretch(V v [[stage_in]], texture2d<float> t [[texture(0)]]) { return t.sample(lin, v.uv * 0.71 + 0.13); }
 

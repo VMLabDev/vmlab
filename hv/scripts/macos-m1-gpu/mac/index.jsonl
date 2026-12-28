@@ -21,3 +21,8 @@
 {"scene": "bicubic_choice", "format": "rgba16f", "width": 128, "height": 96, "row_bytes": 1024}
 {"scene": "bicubic_kernel", "format": "rgba16f", "width": 128, "height": 96, "row_bytes": 1024}
 {"scene": "bicubic_smaller", "format": "rgba16f", "width": 23, "height": 17, "row_bytes": 184}
+{"scene": "between_1000", "format": "rgba16f", "width": 250, "height": 175, "row_bytes": 2000}
+{"scene": "tile_save_bgra10xr", "format": "rgba16f", "width": 100, "height": 76, "row_bytes": 800}
+{"scene": "bag_pixel", "format": "rgba16f", "width": 64, "height": 64, "row_bytes": 512}
+{"scene": "format_rgb9e5_linear_own", "format": "rgba32f", "width": 48, "height": 40, "row_bytes": 768}
+{"scene": "format_bgra10xr_nearest", "format": "rgba32f", "width": 48, "height": 40, "row_bytes": 768}

@@ -242,7 +242,7 @@ static void many(int f, int n, int depth, int samples) {
 static void number(int which, int a, int b, int c) { (void)a; (void)b; (void)c; static const char *K[] = {"n_int", "n_long", "n_float", "n_half", "n_curves", "n_divide", "n_pack", "n_group"}; buffer(0, 0, 64); kernel(K[which], 1, &out, S->w, S->h, 8, 8, 0); }
 
 /* damage: a target that stays is changed in parts, each in a commit of its own, as a window server does it. a: format, b: who changes it: 0 a pass with
-   a scissor, 1 a kernel, 2 a copy, 3 the program, 4 all in turn, c: 0 private, 1 shared, 2 on a surface, d: width. The picture shows every fourth pixel */
+   a scissor, 1 a kernel, 2 a copy, 3 the program, 4 all in turn, 5 nobody, and the picture is a nearest sample whose place is just between two texels, c: 0 private, 1 shared, 2 on a surface, d: width. The picture shows every fourth pixel */
 static void scissor(int x, int y, int w, int h) { SEND(void, enc, "setScissorRect:", Region4), (Region4){x, y, w, h}); }
 static id surface_texture(int f, int w, int h) {
     id p = make("NSMutableDictionary"), nf = objc_class("NSNumber"); PUT(p, w, "IOSurfaceWidth"); PUT(p, h, "IOSurfaceHeight"); PUT(p, f == RGBA16F ? 0x52476841 : 0x42475241, "IOSurfacePixelFormat"); PUT(p, bytes(f), "IOSurfaceBytesPerElement");
@@ -252,7 +252,7 @@ static id surface_texture(int f, int w, int h) {
 static void damage(int f, int who, int where, int w) {
     int h = w * 7 / 10; id t = where == 2 ? (textures[0] ? textures[0] : (textures[0] = surface_texture(f, w, h))) : texture(0, (Tex){f, w, h, 1, where ? SHARED : PRIVATE, 0, 0, 0});
     uint32_t *at_ = SEND(uint32_t *, buffer(0, 0, 64), "contents")); pass(t, f, 2, w, h); full("f_scene", NONE); end(); commit(); seed = 41;
-    for (int i = 0; i < 8; i++) {
+    for (int i = 0; i < 8 && who < 5; i++) {
         int k = who == 4 ? i % 4 : who, x = rnd() % (w - 100), y = i == 7 ? h - 61 : rnd() % (h - 90); if (k == 3 && !where) k = 1;
         if (k == 0) { pass(t, f, 1, w, h); scissor(x, y, 97, 61); float r[8] = {x - 9, y - 5, 90, 60, x + 30, y + 20, 100, 90}; rects("f_round", OVER, 2, r); end(); }
         else if (k == 1) { at_[0] = x; at_[1] = y; kernel("k_patch", 1, &t, 97, 61, 8, 8, 0); }
@@ -261,7 +261,7 @@ static void damage(int f, int who, int where, int w) {
         else { static uint32_t mine[97 * 61 * 2]; int n = bytes(f) / 4; for (int j = 0; j < 97 * 61 * n; j++) mine[j] = n == 2 ? 0x38003000u + (j % 97) : 0xff000000u | (j * 911u + i); SEND(void, t, "replaceRegion:mipmapLevel:withBytes:bytesPerRow:", Region, ul, const void *, ul), (Region){x, y, 0, 97, 61, 1}, 0, mine, 97 * bytes(f)); }
         commit();
     }
-    show(t, "f_near");
+    show(t, who == 5 ? "f_near" : "f_fourth");
 }
 /* alias: two textures in the same memory of a heap, one after the other. The first is large and drawn, the second is drawn over it and read */
 static void alias(int f, int second, int b, int c) {
@@ -347,6 +347,7 @@ static void scenes_make(void) {
     static const char *WHO[] = {"pass", "kernel", "copy", "program", "all"}, *WHERE[] = {"private", "shared", "surface"};
     for (int i = 0; i < 4; i++) for (int k = 0; k < 3; k++) for (int o = 0; o < 5; o++) if (!(k == 0 && o == 3) && !(k == 2 && i > 1)) { int f = (int[]){BGRA8, RGBA16F, BGR10A2, XR64}[i]; if (f == XR64 && o > 2) continue; add(damage, f, o, k, 1000, RGBA16F, 250, 175, "damage_%s_%s_%s", fname(f), WHERE[k], WHO[o]); }
     add(damage, BGRA8, 4, 2, 300, RGBA16F, 75, 52, "damage_small");
+    add(damage, BGRA8, 5, 0, 1000, RGBA16F, 250, 175, "between_1000"); add(damage, BGRA8, 5, 0, 1024, RGBA16F, 256, 179, "between_1024");
     add(alias, BGRA8, RGBA16F, 0, 0, RGBA16F, 200, 150, "alias_half_after_bgra8"); add(alias, RGBA16F, BGRA8, 0, 0, RGBA16F, 200, 150, "alias_bgra8_after_half"); add(alias, RGBA16F, BGR10A2, 0, 0, RGBA16F, 200, 150, "alias_bgr10a2_after_half");
     add(view, BGRA8, BGRA8S, 0, 0, RGBA16F, 100, 76, "view_srgb_of_bgra8"); add(view, BGRA8S, BGRA8, 0, 0, RGBA16F, 100, 76, "view_bgra8_of_srgb");
     for (int i = 0; i < 4; i++) for (int s = 1; s <= 4; s += 3) add(clip, (int[]){BGRA8, RGBA16F, BGR10A2, XR64}[i], s, 0, 0, RGBA16F, 100, 76, "clip_%s_samples%d", fname((int[]){BGRA8, RGBA16F, BGR10A2, XR64}[i]), s);

@@ -48,7 +48,7 @@ LIMITS = [
     ("many_.*samples4", 2, "an average of 4 samples, rounded"),
     ("many_", 0, "whole pixels of one colour each"),
     ("blur_|block_blur|planes_|bag_|readwrite_|size_|tile_side", 1 / 64, "sums of filtered values, or one blend"),
-    ("glass_|layers_|tile_|damage_|alias_|view_|clip_", 1 / 32, "up to 24 blends one after another, each rounded to the format"),
+    ("glass_|layers_|tile_|damage_|between_|alias_|view_|clip_", 1 / 32, "up to 24 blends one after another, each rounded to the format"),
 ]
 
 
