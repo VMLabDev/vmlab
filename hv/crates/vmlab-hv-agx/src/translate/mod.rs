@@ -710,6 +710,11 @@ pub struct Interface {
     pub writes_sample_mask: bool,
     pub writes_depth: bool,
     pub writes_stencil: bool,
+    /// The translation read [`Bindings::tile_place`], or
+    /// [`Bindings::zs_tests`] (G2674, card #3645). It is the same for whatever
+    /// values of those that it did not read.
+    pub reads_tile_place: bool,
+    pub reads_zs_tests: bool,
     /// GZ33c: the program reads the depth attachment at
     /// [`DEPTH_INPUT_BINDING`] and the stencil attachment at
     /// [`STENCIL_INPUT_BINDING`] by local read, for its tests
