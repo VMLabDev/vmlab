@@ -108,9 +108,10 @@
 //! - **A doorbell** notes its queue and starts nothing.
 //! - **A `DestroyContext` of the job's context, a stop of the CPU, the power
 //!   domain, the init message**: first every job that is ready ends, inside the
-//!   call, as when the vCPU ran them ([`Firmware::drain`]). The driver of 27.3.1
-//!   goes on after a `DestroyContext`, and the message waits in its channel for
-//!   the jobs of the context (card #3602).
+//!   call, as when the vCPU ran them ([`Firmware::drain`]). At 27.3.1 the vCPU
+//!   does not wait at a `DestroyContext`: the message waits in its channel for
+//!   the jobs of the context (card #3602). No boot has shown one that meets a
+//!   job.
 //! - **A sleep** does the same for a limited time. No other job starts until
 //!   the firmware wakes, also not at the stop of the CPU that follows, and then
 //!   the queues go on ([`Firmware::sleeps`], card #3578). At 27.3.1 the vCPU
@@ -469,8 +470,9 @@ pub const HALT_GRACE: std::time::Duration = std::time::Duration::from_millis(20)
 /// How long the firmware goes on with the jobs that are ready after the AP
 /// told it to sleep (stop G2350, card #3578, mark D). Apple's driver of 27.3.1
 /// gives the whole sleep of the machine 35 s (TR), and a guest that was left
-/// alone had 35 s of renders queued. The job that runs at the limit ends too,
-/// which takes [`queue::JOB_DEADLINE_NS`] at the most.
+/// alone had 35 s of renders queued. The job that runs at the limit ends too.
+/// [`queue::JOB_DEADLINE_NS`] cuts it between two submissions only, so one long
+/// submission or pipeline build has no limit (stop G2511, card #3602).
 pub const SLEEP_DRAIN_NS: u64 = 5_000_000_000;
 
 /// The line of GD35 for a call that ran `jobs` jobs in `took` ns on the
@@ -597,7 +599,8 @@ impl Firmware {
     /// locks, or before the lock of this model that another vCPU has (stop
     /// G2402, card #3602). A compute job gets [`HALT_GRACE`] to end by itself,
     /// is then told to stop, and mostly ends in the same time again. The jobs
-    /// behind it wait for the answer alone. `true` as [`Self::settle`].
+    /// behind it wait for the answer alone. The answer to a render has no upper
+    /// limit (stop G2511). `true` as [`Self::settle`].
     fn request_halt(&mut self, number: u64) -> bool {
         let Some(flight) = &self.flight else {
             return self.with_engine(|engine, state, _| {
