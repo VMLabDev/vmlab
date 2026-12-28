@@ -533,6 +533,15 @@ impl Area {
     }
 }
 
+/// The most pixels of one part of a probe of computed textures (G2511, card
+/// #3648): a probe over fewer runs whole. Only a loop counts steps, so nothing
+/// says how long the straight code of a program with hundreds of thousands of words
+/// takes, and a host's driver ends a submission of a few seconds with the device.
+/// A part of such a program takes some 14 ms on RADV however few pixels it has, so
+/// the parts of a probe do not start small as those of a render do ([`first_render_part`]):
+/// one of 840 by 838 pixels took 36 ms whole and 394 ms in 28 parts.
+pub const MAX_PROBE_PART_PIXELS: u64 = 1 << 17;
+
 /// The pixels of the first part of a render in parts (GD30 of GZ32l): as
 /// many as `budget`, the steps of a render, holds at
 /// [`MAX_THREAD_STEPS`] a pixel, at least one: 512 at

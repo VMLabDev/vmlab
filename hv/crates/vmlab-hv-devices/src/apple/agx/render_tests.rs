@@ -13964,7 +13964,13 @@ fn rendered_bytes(make: fn() -> Scene, parts: Option<u64>) -> Option<(Vec<u8>, O
 fn a_render_in_parts_gives_the_bytes_of_the_whole_render() {
     use super::texture::Dimension;
     type Named = (&'static str, fn() -> Scene);
-    let scenes: [Named; 4] = [
+    let scenes: [Named; 5] = [
+        // G2511: its probe runs in parts too.
+        ("a texture by a computed offset", || {
+            let scene = pick_scene("pick", 0);
+            pick_buffer(&scene, 0);
+            scene
+        }),
         ("a cut quad of derivatives", || lod_scene(2, 0.0, 0)),
         ("a multisampled colour target", || {
             spill_ms_scene(Dimension::D2, 4, SPILLED_MS_SAMPLE, [0.0, 1.0, 0.0, 1.0])
@@ -14516,6 +14522,118 @@ fn a_launch_that_resumes_past_its_deadline_stops_after_its_first_submission() {
         if mode == ImportMode::Copy {
             assert_eq!(out_words(&scene, 64), vec![UNWRITTEN; 64]);
         }
+    }
+}
+
+type Lose = fn(&mut VulkanRenderer);
+
+/// The two ways in which the host ends no submission of a job (G2511): its
+/// driver stops the work and signals the fence all the same, or nothing comes
+/// back in the time that a submission has.
+const LOSSES: [(&str, Lose); 2] = [
+    ("without its results", VulkanRenderer::end_without_results),
+    ("did not end", |renderer| renderer.set_wait(0)),
+];
+
+/// Every byte of guest RAM.
+fn guest_ram(memory: &GuestMemory) -> Vec<(GuestAddress, Vec<u8>)> {
+    use vm_memory::{GuestMemoryBackend as _, GuestMemoryRegion as _};
+    memory
+        .iter()
+        .map(|region| {
+            let mut bytes = vec![0; region.len() as usize];
+            memory.read_slice(&mut bytes, region.start_addr()).unwrap();
+            (region.start_addr(), bytes)
+        })
+        .collect()
+}
+
+/// G2511 (card #3648): a render that the host does not finish is a lost device
+/// at once. Its job ends with the firmware's `Timeout`, nothing of the render
+/// is in guest RAM, and the same job on the next device is drawn. Before, the
+/// read of the missing timestamp stood for two minutes on RADV, and the guest
+/// ended with a panic.
+#[test]
+fn a_render_that_the_host_does_not_finish_is_lost_and_the_next_is_drawn() {
+    // Loops of 2^23 steps in 64 fragments: work that is still on the device
+    // when the wait for it ends.
+    let scene = || endless_triangle_scene([21, 20, 29, 28]);
+    let image = |scene: &Scene| read(scene, LINEAR, (STRIDE * HEIGHT) as usize);
+    // The shader with a loop that ends in place of the endless one.
+    let end_loop = |scene: &Scene| {
+        let code = LOOP_101.concat();
+        let at = GuestAddress(more_phys(FS_CODE));
+        scene.memory.write_slice(&code, at).unwrap();
+    };
+    let whole = {
+        let scene = scene();
+        end_loop(&scene);
+        let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+        if open(&mut renderer).is_none() {
+            return;
+        }
+        run_job(&scene, &mut renderer);
+        image(&scene)
+    };
+    for (said, lose) in LOSSES {
+        let scene = scene();
+        let before = image(&scene);
+        let fresh = guest_ram(&scene.memory);
+        assert!(before != whole);
+        let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+        open(&mut renderer).expect("the device opened once");
+        lose(&mut renderer);
+        let started = std::time::Instant::now();
+        let (notes, ran) = run_kicks(&scene, &mut renderer, None);
+        eprintln!("G2511: {said}: {:?}, {notes:?}", started.elapsed());
+        assert!(!ran);
+        assert!(
+            notes
+                .iter()
+                .any(|n| n.contains("the host lost the device") && n.contains(said)),
+            "{notes:?}"
+        );
+        assert!(
+            image(&scene) == before,
+            "{said}: a render that was lost wrote guest RAM"
+        );
+        // The next job, with the rings as the first one found them.
+        for (at, bytes) in &fresh {
+            scene.memory.write_slice(bytes, *at).unwrap();
+        }
+        end_loop(&scene);
+        let notes = run_job(&scene, &mut renderer);
+        assert!(notes.is_empty(), "{said}: {notes:?}");
+        assert!(image(&scene) == whole, "{said}: the next render differs");
+    }
+}
+
+/// The same for a job of kernels.
+#[test]
+fn a_kernel_that_the_host_does_not_finish_is_lost_and_the_next_runs() {
+    use super::cdm_tests::Stream;
+    use super::queue::RenderError;
+    for (said, lose) in LOSSES {
+        let (scene, lists) = compute_scene(memfd_memory(), &["loop"]);
+        let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+        if open(&mut renderer).is_none() {
+            return;
+        }
+        let mut s = Stream::new();
+        s.first_barrier();
+        let a = s.words.len();
+        s.direct([50, 1, 1], [16, 1, 1]).barrier().terminate();
+        put_stream(&scene, s.words.clone(), &[(a, lists[0])]);
+        let mut users = UserVm::new(scene.memory.clone(), fuzzing::TTBS);
+        users.bind(fuzzing::VM_SLOT).unwrap();
+        lose(&mut renderer);
+        match renderer.run(&compute_job(), &mut users) {
+            Err(RenderError::Lost(why)) => assert!(why.contains(said), "{why}"),
+            other => panic!("{said}: {other:?}"),
+        }
+        renderer
+            .run(&compute_job(), &mut users)
+            .unwrap_or_else(|why| panic!("{said}: the next job: {why}"));
     }
 }
 

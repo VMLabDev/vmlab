@@ -4991,6 +4991,60 @@ fn with_agx(dir: &Path) -> MachineDescription {
     desc
 }
 
+/// Card #3655: a vCPU that is off, or whose machine is paused, sleeps in
+/// `park` for as long as it takes. The watcher counts no gap for it.
+#[test]
+fn a_parked_vcpu_is_no_gap() {
+    use vmlab_hv_tcg_aarch64::track;
+    let dir = tempfile::tempdir().unwrap();
+    let mut desc = description(dir.path());
+    desc.vcpus = 2;
+    let assembled = assemble(&desc).unwrap();
+    let shared = &assembled.shared;
+    let virt = shared.virt.get().unwrap();
+    let stall = &virt.apple.as_ref().unwrap().stall;
+    let handle = crate::vm::VmHandle::from_shared(shared.clone());
+    let part = std::time::Duration::from_millis(400);
+    let parked = |id: u8| {
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let track = stall.track(usize::from(id));
+        while track.doing().0 != track::What::Parked && std::time::Instant::now() < end {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        track.doing().0 == track::What::Parked
+    };
+    // Nothing is asserted before the machine ends: its threads stay parked
+    // until then, and the scope waits for them.
+    let (paused, off) = std::thread::scope(|scope| {
+        let threads: Vec<_> = [0, 1]
+            .map(|id| {
+                scope.spawn(move || {
+                    track::attach(Some(stall.track(usize::from(id))));
+                    shared.park(id);
+                })
+            })
+            .into();
+        // Before the start the machine is paused.
+        let paused = [parked(0), parked(1)];
+        std::thread::sleep(part);
+        // It runs, and its second CPU is off.
+        handle.resume().unwrap();
+        std::thread::sleep(part);
+        let off = stall.track(1).doing().0;
+        handle.quit();
+        for thread in threads {
+            thread.join().unwrap();
+        }
+        (paused, off)
+    });
+    assert_eq!(paused, [true; 2], "the machine is paused");
+    assert_eq!(off, track::What::Parked, "the second CPU is off");
+    for id in [0, 1] {
+        assert!(stall.track(id).spent(track::What::Parked) >= part.as_nanos() as u64);
+    }
+    assert_eq!(stall.gaps(), 0);
+}
+
 /// Card #3182: the jobs of the GPU run beside the vCPUs, and in no state of
 /// the machine in which guest memory must stand still: before the start, in a
 /// pause, in a snapshot operation and after the end.

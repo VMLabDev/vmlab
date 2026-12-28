@@ -119,6 +119,8 @@ use crate::state::{Context, State, slot};
 use crate::stored;
 use crate::sysreg::{self, Denied, Environment, Extensions, reg, sctlr};
 use crate::timer::{self, Clock};
+use crate::track;
+use crate::wait::Wait;
 use std::sync::atomic::{AtomicU32, Ordering, compiler_fence};
 use vmlab_hv_tcg::run::{self, Exit, Pending};
 use vmlab_hv_tcg::{CodeStamp, Error, Memory};
@@ -715,22 +717,19 @@ impl Side {
                 shootdown.post_code(id);
             }
         }
+        let _stands = track::enter(track::What::Broadcast, 0);
         let started = std::time::Instant::now();
         let waited = shootdown.outstanding(id);
         if waited {
             self.keep_part();
         }
-        let mut spins = 0u32;
+        let mut wait = Wait::new();
         while shootdown.outstanding(id) {
             // Mail of a CPU that waits on this one is taken here.
             self.take_mail();
-            spins = spins.wrapping_add(1);
-            if spins.is_multiple_of(64) {
+            if wait.pause() {
                 // A kick that the head of a block overwrote.
                 shootdown.kick_outstanding(id);
-                std::thread::yield_now();
-            } else {
-                std::hint::spin_loop();
             }
         }
         if waited {
@@ -8954,7 +8953,9 @@ impl<M: Memory> Cpu<M> {
         }
         self.enter_shared();
         self.check_generation();
+        let guest = track::enter(track::What::Guest, 0);
         let stop = self.run_inner(budget, whole);
+        drop(guest);
         self.settle();
         self.exit_shared();
         if let Some((shootdown, id)) = &self.shootdown {

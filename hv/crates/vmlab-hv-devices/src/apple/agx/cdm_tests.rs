@@ -3901,9 +3901,10 @@ fn each_start_in_parts_after_a_refused_part_sizes_its_parts_smaller() {
 /// GD30 and GD31 of GZ32l: how a render past its budget runs. A storing
 /// fragment program with a loop runs in parts from the start; one that
 /// does not store runs whole, then in parts after a refusal; a vertex
-/// program that stores, a render whose only loops are vertex programs, a
-/// probe and a fragment program that reads other pixels of its tile (G86 of
-/// card #2957) are never split.
+/// program that stores, a render whose only loops are vertex programs and a
+/// fragment program that reads other pixels of its tile (G86 of card #2957)
+/// are never split. A probe runs in parts from the start over many pixels, and
+/// whole over few (G2511).
 #[test]
 fn a_render_runs_in_parts_after_a_refusal_from_the_start_or_never() {
     use super::draw::{Plan, RenderParts};
@@ -3925,16 +3926,24 @@ fn a_render_runs_in_parts_after_a_refusal_from_the_start_or_never() {
     };
     let never = |p: RenderParts| matches!(p, RenderParts::Never(_));
     assert_eq!(
-        plan(false, false, true, true).render_parts(false),
+        plan(false, false, true, true).render_parts(None),
         RenderParts::FromTheStart
     );
     assert_eq!(
-        plan(false, false, true, false).render_parts(false),
+        plan(false, false, true, false).render_parts(None),
         RenderParts::AfterRefusal
     );
-    assert!(never(plan(true, false, false, false).render_parts(false)));
-    assert!(never(plan(false, true, true, false).render_parts(false)));
-    assert!(never(plan(false, false, true, true).render_parts(true)));
+    assert!(never(plan(true, false, false, false).render_parts(None)));
+    assert!(never(plan(false, true, true, false).render_parts(None)));
+    // G2511: a probe over many pixels.
+    for stores in [true, false] {
+        let probe = |pixels| plan(false, false, true, stores).render_parts(Some(pixels));
+        assert!(never(probe(cdm::MAX_PROBE_PART_PIXELS)));
+        assert_eq!(
+            probe(cdm::MAX_PROBE_PART_PIXELS + 1),
+            RenderParts::FromTheStart
+        );
+    }
     // The read of the tile alone decides, with a store and without one, and
     // also when another draw of the render has the loop.
     for stores in [true, false] {
@@ -3946,7 +3955,7 @@ fn a_render_runs_in_parts_after_a_refusal_from_the_start_or_never() {
         two.shaders.push(reader);
         two.draws.push(a_draw(0, 2));
         for p in [one, two] {
-            let RenderParts::Never(why) = p.render_parts(false) else {
+            let RenderParts::Never(why) = p.render_parts(None) else {
                 panic!("a render that reads its tile ran in parts");
             };
             assert!(why.contains("pixels of its tile"), "{why}");
