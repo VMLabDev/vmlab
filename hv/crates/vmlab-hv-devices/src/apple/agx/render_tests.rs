@@ -7451,6 +7451,66 @@ fn a_kernel_samples_two_kinds_of_view_through_one_slot() {
     }
 }
 
+/// G2559 (card #3640) on a device, `bag_kernel` of #3630 in small: a kernel takes
+/// the numbers of its texture and its sampler from registers. `ts1` is `ts0` with
+/// red and blue changed over. A number with no texture has its job refused.
+#[test]
+fn a_kernel_samples_the_texture_and_the_sampler_that_registers_name() {
+    use super::cdm_tests::{BLIT_IMAGES, blit_main_by_register, blit_shape, two_views_job};
+    use super::miptree::Miptree;
+    use super::texture::{Dimension, TEXTURE_SIZE, decode_texture, encode_texture};
+    let (side, layers, _) = TWO_VIEWS;
+    let [src, dst] = BLIT_IMAGES.map(|va| GuestAddress(fuzzing::user_phys(va)));
+    let to = Miptree::new(blit_shape(side, 1)).unwrap();
+    for number in [0u8, 1, 9] {
+        let scene = Scene::with_memory(memfd_memory());
+        let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+        if open(&mut renderer).is_none() {
+            return;
+        }
+        let main = blit_main_by_register(number);
+        let sampler = two_views_sampler(false, false);
+        let view = (Dimension::D2Array, layers);
+        let job = two_views_job(&scene, &main, BLIT_IMAGES, side, view, &sampler, 0.5);
+        let set = GuestAddress(fuzzing::user_phys(fuzzing::UVA + 4 * uat::PAGE));
+        let mut first = [0u8; TEXTURE_SIZE];
+        scene.memory.read_slice(&mut first, set).unwrap();
+        let mut other = decode_texture(&first).unwrap();
+        other.swizzle = [2, 1, 0, 3];
+        let at = GuestAddress(set.0 + TEXTURE_SIZE as u64);
+        scene
+            .memory
+            .write_slice(&encode_texture(&other), at)
+            .unwrap();
+        scene.memory.write_slice(&two_views_picture(), src).unwrap();
+        let mut users = UserVm::new(scene.memory.clone(), fuzzing::TTBS);
+        users.bind(fuzzing::VM_SLOT).unwrap();
+        let done = renderer.run(&job, &mut users);
+        if number == 9 {
+            let why = done.unwrap_err().to_string();
+            assert!(why.contains("took texture 9 from a register"), "{why}");
+            continue;
+        }
+        done.unwrap_or_else(|e| panic!("{number}: {e}"));
+        let read = |at| {
+            let mut guest = vec![0u8; to.size as usize];
+            scene.memory.read_slice(&mut guest, at).unwrap();
+            to.to_host(&guest)
+        };
+        let (picture, drawn) = (read(src), read(dst));
+        assert!(picture.iter().any(|b| *b != 0));
+        for (from, got) in picture.chunks(4).zip(drawn.chunks(4)) {
+            let [r, g, b, a] = from.try_into().unwrap();
+            let want = if number == 0 {
+                [r, g, b, a]
+            } else {
+                [b, g, r, a]
+            };
+            assert_eq!(got, want, "texture {number}");
+        }
+    }
+}
+
 /// G2274 (card #3580) on a device: a fragment shader samples a 2D view and an
 /// array or a 3D one through one sampler slot of coordinates in texels, over a
 /// target that is larger than the picture. The program is [`lod_main`]'s with

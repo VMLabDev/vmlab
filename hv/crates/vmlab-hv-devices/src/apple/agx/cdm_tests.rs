@@ -4146,6 +4146,17 @@ pub(super) fn blit_main_of(dim: &str, third: u32) -> Vec<u8> {
     main
 }
 
+/// The blit whose `smpf` takes the numbers of its texture and of its sampler
+/// from registers: `ts<texture>` and `ss1`.
+pub(super) fn blit_main_by_register(texture: u8) -> Vec<u8> {
+    let mut main = blit_main();
+    // `ldimm r6l, texture`, `ldimm r6h, 1`, `smpf r4.., r6l, r6h, ^r4, 0, 2d`.
+    let mut code = vec![0x62, 0x18, texture, 0, 0x62, 0x1a, 1, 0];
+    code.extend([0x31, 0x11, 0x48, 0, 0x4c, 0x62, 0x0f, 0x4d]);
+    main.splice(blit_smpf(&main), code);
+    main
+}
+
 /// The blit with two samples through `ss1` for its one, at the same place: the
 /// red and green of `ts0` in 2D, and as blue and alpha the red and green of
 /// `ts1` in `dim`, whose third coordinate is `third`.

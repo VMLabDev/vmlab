@@ -103,7 +103,6 @@ pub use flow::MEMORY_STEPS;
 pub use frag::{
     CfBinding, Input, PointCoord, SLOT_POINT_COORD, SLOT_POS, SLOT_PRIMITIVE_ID, TILE_PLACE,
 };
-pub use kernel::STATUS_LEVEL;
 pub use kernel::{
     DRAW_STATUS_BYTES, DRAW_STATUS_CALL, DRAW_STATUS_CARRY, DRAW_STATUS_COUNT, DRAW_STATUS_LIMIT,
     DRAW_STATUS_MOST, DRAW_STATUS_POINT, DRAW_STATUS_POINT_LIMIT, DRAW_STATUS_TEXTURE,
@@ -111,6 +110,7 @@ pub use kernel::{
     PUSH_GROUP_BASE, PUSH_RESUME, PUSH_SAVE, PUSH_STATUS, RECORD_HEADER_WORDS, RENDER_CHUNK_SHIFT,
     RENDER_REPORT_CHUNKS, SAVED, STATUS_SAVED, STEPS_PUSH_BYTES, UNCALLED,
 };
+pub use kernel::{STATUS_LEVEL, STATUS_TEXTURE};
 pub use lines::{LineParts, LineStage, MAX_LINE_VIEWS, wide_lines};
 pub use memory::DEVICE_SEQUENCE;
 pub use own_pixel::own_pixel;
@@ -481,7 +481,8 @@ pub struct Bindings {
     /// shader. A branch that takes a derivative is then jumped over where no
     /// thread of the quad takes it (G1611, card #3598).
     pub quads: bool,
-    /// G2031 (card #3522): the textures that the state slots of a draw hold,
+    /// G2031 (card #3522): the textures that the state slots of a draw or a
+    /// kernel hold,
     /// for a program with a sample whose texture number is in a register
     /// ([`in_register`]). Empty refuses such a sample by name.
     pub bound_textures: Vec<BoundTexture>,
@@ -975,6 +976,10 @@ fn translate_as(
         && bindings.computed != Computed::Probe
         && by_register::in_register(program);
     t.iface.checks_textures = t.texture_check;
+    // G2559: a kernel's status word is in its push constants anyway.
+    t.texture_check |= stage == Stage::Kernel
+        && bindings.computed != Computed::Probe
+        && by_register::in_register(program);
     // G2210: the functions of a draw are found by its probe, and the real form
     // checks that a thread calls no other.
     let calls = stage == Stage::Fragment && calls::by_register(&program.main);
@@ -1220,8 +1225,8 @@ struct Tx<'a> {
     /// N3 of GZ33o: a vertex shader of a draw that writes `PointSize`
     /// checks it ([`Interface::checks_point_size`]).
     point_check: bool,
-    /// G2031: a shader of a draw checks the number of a texture in a register
-    /// ([`Interface::checks_textures`]).
+    /// G2031: a shader of a draw, or a kernel (G2559), checks the number of a
+    /// texture in a register ([`Interface::checks_textures`]).
     texture_check: bool,
     /// G2210: a fragment shader of a draw checks the functions that it calls
     /// through a register ([`Interface::checks_calls`]).

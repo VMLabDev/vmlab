@@ -2102,7 +2102,7 @@ impl<'a> Dispatches<'a> {
             }
             self.log_misses();
             let launches = std::mem::take(&mut self.launches);
-            self.levels_checked(&launches)?;
+            self.names_checked(&launches)?;
             let saved = self.steps_checked(&launches, took)?;
             Ok((took, saved))
         }
@@ -2129,29 +2129,33 @@ impl<'a> Dispatches<'a> {
         }
     }
 
-    /// G2054 (card #3484): after a submission of `launches`, the refusal of the
-    /// job when a thread wrote a block at a level its image does not have.
-    unsafe fn levels_checked(&mut self, launches: &[u64]) -> VkResult<()> {
+    /// After a submission of `launches`, the refusal of the job when a thread
+    /// wrote a block at a level its image does not have (G2054, card #3484), or
+    /// named a texture that it cannot sample by a register (G2559, card #3640).
+    unsafe fn names_checked(&mut self, launches: &[u64]) -> VkResult<()> {
         let Some(status) = &self.status else {
             return Ok(());
         };
         // SAFETY: the function's contract: the submission that wrote the
-        // host-coherent word has been waited for.
-        let level = unsafe {
-            let at = vmlab_hv_agx::translate::STATUS_LEVEL as usize / 4;
-            let word = status.map.cast::<u32>().add(at);
-            let level = std::ptr::read_volatile(word);
+        // host-coherent words has been waited for.
+        let take = |at: u64| unsafe {
+            let word = status.map.cast::<u32>().add(at as usize / 4);
+            let value = std::ptr::read_volatile(word);
             std::ptr::write_volatile(word, 0);
-            level
+            value
         };
-        if level == 0 {
-            return Ok(());
-        }
+        let level = take(vmlab_hv_agx::translate::STATUS_LEVEL);
+        let texture = take(vmlab_hv_agx::translate::STATUS_TEXTURE);
+        let did = match (level, texture) {
+            (0, 0) => return Ok(()),
+            (0, n) => format!(
+                "took texture {} from a register, which is no texture of the kind that it samples (G2559)",
+                n - 1
+            ),
+            _ => "wrote a block at a level that its image does not have (G2054)".to_string(),
+        };
         let at: Vec<String> = launches.iter().map(|a| format!("{a:#x}")).collect();
-        Err(format!(
-            "a thread of the launch at {} wrote a block at a level that its image does not have (G2054)",
-            at.join(", ")
-        ))
+        Err(format!("a thread of the launch at {} {did}", at.join(", ")))
     }
 
     /// After a submission of `launches` that took `took` (#1882): the

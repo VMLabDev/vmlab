@@ -94,6 +94,7 @@ use super::draw::{self, Sampled};
 use super::image::{self, Compressed, WrittenImage};
 use super::prepared::Prepared;
 use super::queue::Job;
+use super::sampling;
 use super::target::{self, UscList};
 use super::texture::{self, TEXTURE_SIZE};
 use super::uat::{self, UserVm};
@@ -743,6 +744,12 @@ fn translate_kernel(
     // GZ31z: the class of each computed sample's textures.
     if let Some((t, _)) = table {
         bindings.table_classes = draw::table_classes(t).map_err(|e| format!("{what}: {e}"))?;
+    }
+    // G2559 (card #3640): a sample can take any texture that is bound, as in a
+    // draw.
+    if kernel.program.texture_in_register() {
+        bindings.null_textures = sampling::null_slots(&slots.textures);
+        bindings.bound_textures = sampling::bound_textures(&slots.textures);
     }
     let probe = bindings.computed == translate::Computed::Probe;
     let all = || {

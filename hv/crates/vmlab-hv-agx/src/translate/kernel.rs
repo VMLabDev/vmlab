@@ -97,6 +97,11 @@ pub const STATUS_SAVED: u64 = 4;
 /// which writes a block at a level its image does not have sets to 1, by
 /// which the renderer refuses the job.
 pub const STATUS_LEVEL: u64 = 8;
+/// G2559 (card #3640): the byte of the status word's buffer that a kernel's
+/// thread sets to the number of a texture that it took from a register and that
+/// names no texture of the kind it samples, plus 1, as
+/// [`DRAW_STATUS_TEXTURE`] of a draw.
+pub const STATUS_TEXTURE: u64 = 12;
 /// #1912: a thread's record in the save area, in 32-bit words: whether it
 /// saved itself ([`SAVED`]), the loop it continues in, by its order in the
 /// main part, then its registers and its uniform registers, two halves a
@@ -560,10 +565,24 @@ impl Tx<'_> {
         self.m.label(written);
     }
 
-    /// G2031: a thread of a draw whose texture number `number` names no texture
-    /// it can sample puts the number plus 1 into [`DRAW_STATUS_TEXTURE`], when
-    /// the status word has an address.
+    /// G2031: a thread whose texture number `number` names no texture it can
+    /// sample puts the number plus 1 into [`DRAW_STATUS_TEXTURE`], or into
+    /// [`STATUS_TEXTURE`] of a kernel (G2559), when the status word has an
+    /// address.
     pub(super) fn set_texture_status(&mut self, number: Id) {
+        if self.stage == Stage::Kernel {
+            let status = self.push_word(PUSH_STATUS);
+            let c0 = self.m.constant_u64(0);
+            let named = self.m.emit(op::I_NOT_EQUAL, &Type::Bool, &[status, c0]);
+            let merge = self.when(named);
+            let off = self.m.constant_u64(STATUS_TEXTURE);
+            let at = self.m.emit(op::I_ADD, &u64_type(), &[status, off]);
+            let one = self.m.constant_u32(1);
+            let value = self.m.emit(op::I_ADD, &u32_type(), &[number, one]);
+            self.store_word(at, value);
+            self.close(merge);
+            return;
+        }
         self.set_draw_status(DRAW_STATUS_TEXTURE, op::I_ADD, number);
     }
 
