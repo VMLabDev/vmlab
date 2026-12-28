@@ -1065,3 +1065,32 @@ fn the_samples_of_a_pass_are_in_its_tile_configuration() {
     let tile = 1 << 12 | 1 << 14;
     assert_eq!([0, 1, 2, 3].map(|n| pass_samples(tile | n)), [1, 2, 4, 1]);
 }
+
+/// G2558 (card #3640): the preamble of `bag_texel` of #3630 on 13.5 adds u4 to
+/// the address in du0, over the 32 bits of its low half, into du6. The uniform
+/// halves after it hold the sum, and a base that the word list does not fill
+/// leaves them unknown.
+#[test]
+fn the_uniforms_after_a_preamble_hold_the_address_that_it_adds_up() {
+    let words = "8e058081180000009200420218010130\
+                 0e01c02018000000c508c03d00803000c500e03d008030008800";
+    let code = Program {
+        preamble: Some(decode_run(&hex(words), "preamble").unwrap()),
+        main: decode_run(&hex("8800"), "main").unwrap(),
+    };
+    let mut nothing = |_: u64, _: &mut [u8]| Err("nothing is mapped".to_string());
+    let sum = |uniforms: &HashMap<u16, u16>, nothing: &mut super::eot::Read| {
+        let left = super::eot::after_preamble(&code, uniforms, nothing).unwrap();
+        (0..4).try_fold(0u64, |v, n| {
+            let half = left.get(&(12 + n)).copied().flatten()?;
+            Some(v | u64::from(half) << (16 * n))
+        })
+    };
+    // u0 0xffff_fff0, u1 2 and u4 0x30.
+    let mut uniforms = HashMap::from([(0, 0xfff0), (1, 0xffff), (2, 2), (3, 0), (8, 0x30), (9, 0)]);
+    assert_eq!(sum(&uniforms, &mut nothing), Some(0x3_0000_0020));
+    uniforms.insert(8, 0);
+    assert_eq!(sum(&uniforms, &mut nothing), Some(0x2_ffff_fff0));
+    uniforms.remove(&3);
+    assert_eq!(sum(&uniforms, &mut nothing), None);
+}

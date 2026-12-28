@@ -176,9 +176,14 @@ fn every_attachment_format_is_loaded_exactly_as_it_was_stored() {
             let span = t.span();
             assert!(span > 0, "{format:?} {what}");
             let before: Vec<u8> = (0..span).map(|i| byte(i, 7 + n as u64)).collect();
-            let packed: Vec<u8> = (0..t.packed_size())
+            let mut packed: Vec<u8> = (0..t.packed_size())
                 .map(|i| byte(i, 1000 + n as u64))
                 .collect();
+            // Half floats on the host (G2554): those that a texel gives.
+            if format.host_bytes() != format.bytes() {
+                format.to_guest(&mut packed);
+                format.to_host(&mut packed);
+            }
             let mut guest = before.clone();
             t.store(&packed, &mut guest);
             let mut back = vec![0u8; t.packed_size()];
@@ -703,10 +708,8 @@ fn the_tilebuffer_layout_of_eight_attachments_is_mesas() {
     assert!(why.starts_with("render target 4 does not fit"), "{why}");
 }
 
-/// GZ31d C4: every renderable format has a host colour attachment, and
-/// the formats GZ31 found without one take the host format of their bits,
-/// channel 0 in the low bits, as Vulkan's packed formats name them from the
-/// high bits. Whether the device renders to it is asked at the job.
+/// GZ31d C4: every renderable format has a host colour attachment. Whether the
+/// device renders to it is asked at the job.
 #[test]
 fn every_renderable_format_has_a_host_colour_attachment() {
     use ash::vk::Format as F;
@@ -715,30 +718,13 @@ fn every_renderable_format_has_a_host_colour_attachment() {
         .filter(|f| vulkan::host_format(*f).is_none())
         .collect();
     assert_eq!(without, Vec::<Format>::new());
-    let a4 = |bgra| {
-        Format::of(values::R4G4B4A4, values::UNORM, false, bgra)
-            .with_alpha_first()
-            .unwrap()
-    };
+    // Half floats, as in the M1's tile (G2554, card #3640).
+    let small = [values::R5G6B5, values::R5G5B5A1, values::R4G4B4A4]
+        .map(|c| Format::of(c, values::UNORM, false, true));
     for (format, host) in [
-        (
-            Format::of(values::R4G4B4A4, values::UNORM, false, false),
-            F::A4B4G4R4_UNORM_PACK16,
-        ),
-        (
-            Format::of(values::R4G4B4A4, values::UNORM, false, true),
-            F::A4R4G4B4_UNORM_PACK16,
-        ),
-        (a4(false), F::B4G4R4A4_UNORM_PACK16),
-        (a4(true), F::R4G4B4A4_UNORM_PACK16),
-        (
-            Format::of(values::R5G5B5A1, values::UNORM, false, false),
-            F::A1R5G5B5_UNORM_PACK16,
-        ),
-        (
-            Format::of(values::R5G5B5A1, values::UNORM, false, true),
-            F::A1R5G5B5_UNORM_PACK16,
-        ),
+        (small[0], F::R16G16B16A16_SFLOAT),
+        (small[1], F::R16G16B16A16_SFLOAT),
+        (small[2], F::R16G16B16A16_SFLOAT),
         (
             Format::of(values::R9G9B9E5, values::FLOAT, false, false),
             F::E5B9G9R9_UFLOAT_PACK32,
@@ -748,37 +734,47 @@ fn every_renderable_format_has_a_host_colour_attachment() {
     }
 }
 
-/// GZ31d C4: `R5G5B5A1` with red in the low bits is the host's `A1R5G5B5`
-/// with red and blue swapped at store and at load; every other bit, and
-/// the order of `B5G5R5A1`, stays as it is.
+/// G2554 (card #3640), `target_b5g6r5` and `target_bgr5a1` of #3630 in small:
+/// the host has a packed format of 16 bits as half floats. Every word comes back,
+/// in each order of its components, red is where the order says, and a value in
+/// the middle of two goes to the even one, as on the M1.
 #[test]
-fn red_in_the_low_bits_of_r5g5b5a1_is_swapped_with_blue_at_store_and_load() {
-    let rgb = Format::of(values::R5G5B5A1, values::UNORM, false, false);
-    let bgr = Format::of(values::R5G5B5A1, values::UNORM, false, true);
-    assert!(rgb.host_swaps() && !bgr.host_swaps());
-    let t = Target::plain(0, rgb, Layout::Linear { stride: 4 }, 2, 1, 0);
-    // Host A1R5G5B5: red at bits 10 to 14, green 5 to 9, blue 0 to 4.
-    let host: Vec<u8> = [0x7c00u16, 0x8000 | 0x03e0 | 0x0005]
-        .iter()
-        .flat_map(|v| v.to_le_bytes())
-        .collect();
-    let mut guest = vec![0u8; t.span()];
-    t.store(&host, &mut guest);
-    let words: Vec<u16> = guest
-        .as_chunks::<2>()
-        .0
-        .iter()
-        .map(|w| u16::from_le_bytes(*w))
-        .collect();
-    // Guest: red at bits 0 to 4, blue at 10 to 14.
-    assert_eq!(words, vec![0x001f, 0x8000 | 0x03e0 | 0x1400]);
-    let mut back = vec![0u8; t.packed_size()];
-    t.load(&guest, &mut back);
-    assert_eq!(back, host);
-    let plain = Target::plain(0, bgr, Layout::Linear { stride: 4 }, 2, 1, 0);
-    let mut guest = vec![0u8; plain.span()];
-    plain.store(&host, &mut guest);
-    assert_eq!(guest, host);
+fn the_packed_formats_of_16_bits_are_half_floats_on_the_host() {
+    let of = |channels, bgra| Format::of(channels, values::UNORM, false, bgra);
+    let a4 = |bgra| of(values::R4G4B4A4, bgra).with_alpha_first().unwrap();
+    // The format, and its words of a red and of an alpha of 1.
+    for (format, red, alpha) in [
+        (of(values::R5G6B5, false), 0x001f, 0),
+        (of(values::R5G6B5, true), 0xf800, 0),
+        (of(values::R5G5B5A1, false), 0x001f, 0x8000),
+        (of(values::R5G5B5A1, true), 0x7c00, 0x8000),
+        (of(values::R4G4B4A4, false), 0x000f, 0xf000),
+        (of(values::R4G4B4A4, true), 0x0f00, 0xf000),
+        (a4(false), 0x00f0, 0x000f),
+        (a4(true), 0xf000, 0x000f),
+    ] {
+        let words: Vec<u8> = (0..=u16::MAX).flat_map(u16::to_le_bytes).collect();
+        let mut there = words.clone();
+        format.to_host(&mut there);
+        assert_eq!(there.len(), words.len() / 2 * format.host_bytes());
+        format.to_guest(&mut there);
+        assert!(there == words, "{format:?}");
+        let pack = |colour: [u16; 4]| {
+            let mut texel = colour.map(u16::to_le_bytes).concat();
+            format.to_guest(&mut texel);
+            u16::from_le_bytes(texel.try_into().unwrap())
+        };
+        assert_eq!(pack([0x3c00, 0, 0, 0]), red, "{format:?}");
+        assert_eq!(pack([0x4000, 0xbc00, 0x7e00, 0x3c00]), red | alpha);
+    }
+    // 0.5 is between 0 and 1 of one bit, between 15 and 16 of 5 bits, and
+    // between 31 and 32 of 6 bits.
+    let mut texel = [0x3800u16; 4].map(u16::to_le_bytes).concat();
+    of(values::R5G5B5A1, true).to_guest(&mut texel);
+    assert_eq!(texel, (16u16 << 10 | 16 << 5 | 16).to_le_bytes());
+    let mut texel = [0x3800u16; 4].map(u16::to_le_bytes).concat();
+    of(values::R5G6B5, true).to_guest(&mut texel);
+    assert_eq!(texel, (16u16 << 11 | 32 << 5 | 16).to_le_bytes());
 }
 
 /// The descriptor's own refusals of what the driver's attachments add: a
@@ -1529,4 +1525,73 @@ fn empty_words_of_a_usc_list_give_nothing() {
     assert_eq!(list(&[usc::EMPTY, 0].repeat(4)).unwrap(), plain);
     let why = list(&[usc::EMPTY, 1]).unwrap_err();
     assert!(why.contains("0x0108 at +0x8"), "{why}");
+}
+
+/// G2559 (card #3640), mark TR: the loader in front of the words of a kernel of
+/// 13.5 that takes its textures from an argument buffer, with two of the eight
+/// that the scene `bag_kernel` of #3630 has. The addresses are our own.
+#[test]
+fn the_loader_of_a_usc_list_takes_its_textures_from_an_argument_buffer() {
+    use super::target::{TextureWord, usc, usc_list};
+    const DESCRIPTORS: u64 = 0x15_0040_0000;
+    const ARGUMENTS: u64 = 0x15_0000_4900;
+    let constant = |start: u64, value: u64| {
+        let word = u64::from(usc::CONSTANT) | start << 8 | 0x20 << 16 | value << 24;
+        word.to_le_bytes().to_vec()
+    };
+    // `ldimm r0` and `ldimm r1`, 32 bits each.
+    let ldimm = |register: u8, value: u32| {
+        let mut code = vec![0x62, 0x81 | register << 2];
+        code.extend(value.to_le_bytes());
+        code.extend([0, 0]);
+        code
+    };
+    // `load r2, dr0, index`, a wait, and the store of the state of `slot`.
+    let texture = |index: u8, slot: u8| {
+        let mut code = vec![0x05, 0x11, index << 4, 0x43, 0, 0x90, 0x12, 0, 0x38, 1];
+        code.extend([0xed, slot, 0x10, 0x10, 0, 0, 0, 0]);
+        code
+    };
+    let end = [usc::SHADER, 0, 0x40, 0, 0, 0, usc::NO_PRESHADER, 0];
+    let bytes = [
+        constant(0, DESCRIPTORS & 0xffff_ffff),
+        constant(2, DESCRIPTORS >> 32),
+        ldimm(0, ARGUMENTS as u32),
+        ldimm(1, (ARGUMENTS >> 32) as u32),
+        texture(0, 2),
+        texture(2, 3),
+        target::encode_texture_word(0, 2, 0x15_0010_0000).to_vec(),
+        end.to_vec(),
+    ]
+    .concat();
+    let mut list = usc_list(&bytes).unwrap();
+    assert_eq!((list.loader.len(), list.shader), (8, Some(0x40)));
+    let handles = [(ARGUMENTS, 0x30u32), (ARGUMENTS + 8, 0x60)];
+    list.load(|at, bytes| {
+        let handle = handles.iter().find(|(va, _)| *va == at);
+        let (_, handle) = handle.ok_or_else(|| format!("{at:#x}"))?;
+        bytes.copy_from_slice(&handle.to_le_bytes());
+        Ok(())
+    })
+    .unwrap();
+    let word = |start, count, buffer| TextureWord {
+        start,
+        count,
+        buffer,
+    };
+    assert_eq!(
+        list.textures,
+        [
+            word(0, 2, 0x15_0010_0000),
+            word(2, 1, DESCRIPTORS + 0x30),
+            word(3, 1, DESCRIPTORS + 0x60),
+        ]
+    );
+    // Another instruction, and a constant behind the usual words.
+    let stop = [constant(0, 1), vec![0x88, 0]].concat();
+    let why = usc_list(&stop).unwrap_err();
+    assert!(why.contains("in the loader of a word list"), "{why}");
+    let late = [end[..6].to_vec(), constant(0, 1)].concat();
+    let why = usc_list(&late).unwrap_err();
+    assert!(why.contains("of another form"), "{why}");
 }
