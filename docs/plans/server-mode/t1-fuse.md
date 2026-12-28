@@ -5,7 +5,7 @@ server mounts it with FUSE, without root rights. The daemon, the machines and
 Samba then open normal paths. This document says if that holds, how fast it is,
 and what the design must respect. A prototype was built for it and thrown away.
 
-Codes: `F` finding, `D` rule for the design, `L` limit.
+Codes: `D` rule for the design, `L` limit.
 
 ## Verdict
 
