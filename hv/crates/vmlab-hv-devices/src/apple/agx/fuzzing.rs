@@ -776,6 +776,7 @@ pub fn shaders(data: &[u8]) -> bool {
                 native_half_fma: data.get(1).is_some_and(|b| b & 32 != 0),
                 call_words: data.get(1).is_some_and(|b| b & 32 != 0),
                 copies_apart: data.get(1).is_some_and(|b| b & 64 != 0),
+                tile_threads: data.get(1).is_some_and(|b| b & 32 != 0),
                 quads: true,
                 bound_textures: [0, 3]
                     .map(|slot| vmlab_hv_agx::translate::BoundTexture {

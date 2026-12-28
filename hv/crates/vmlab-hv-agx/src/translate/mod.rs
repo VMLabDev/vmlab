@@ -451,6 +451,14 @@ pub struct Bindings {
     /// GZ18c: the imageblock of a kernel whose `USC Shared` word has an
     /// imageblock layout (`block.rs`); `None` for any other program.
     pub imageblock: Option<Imageblock>,
+    /// G2561 (card #3640): the group of a kernel is a tile of a pass, as in the
+    /// mip command of 13.5. Its threads are then in the order of the pixels: a
+    /// quad is 2 by 2 of them and a SIMD group 8 by 4. The tile is cut into
+    /// strips of 16 threads, and each strip has its SIMD groups from the top, two
+    /// in a row. Measured on an M1 with tile functions of our own, for tiles of
+    /// 32 by 32, 32 by 16 and 16 by 16. In any other kernel the threads count up
+    /// along the rows of the group, as measured with a kernel of our own.
+    pub tile_threads: bool,
     /// GZ30b, GZ30e: what a binding of [`SLOT_POINT_COORD`] reads: the
     /// host's `PointCoord` from the upper left or the lower left in a draw
     /// of points, and fixed values in any other draw ([`PointCoord`]).

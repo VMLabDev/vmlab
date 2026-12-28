@@ -2,7 +2,8 @@
 //! GD13 decides.
 //!
 //! An AGX subgroup is 32 threads in the order of the thread index in the
-//! group, and a quad four of them. A host's subgroup has its own size and
+//! group, and a quad four of them. Where the group is a tile of a pass, that
+//! index follows the pixels ([`Bindings::tile_threads`](super::Bindings::tile_threads)). A host's subgroup has its own size and
 //! order, so no host subgroup instruction is used. Each kernel with a
 //! subgroup instruction gets a hidden array in work group memory, three
 //! words a thread and one more word: at an instruction every thread of the

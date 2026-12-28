@@ -723,6 +723,7 @@ fn translate_kernel(
         // address, as for a draw.
         call_words: calls::by_register(&kernel.program.main),
         copies_apart: kernel.program.copies_apart(),
+        tile_threads: job.fragment.is_some(),
         ..Bindings::default()
     };
     // GZ28v: the probe form until the launch's probe has run, then the

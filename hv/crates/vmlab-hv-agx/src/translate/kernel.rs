@@ -334,6 +334,7 @@ impl Tx<'_> {
                 let var = self.uvec3_input(1, BUILTIN_LOCAL_INVOCATION_ID);
                 self.uvec3_component(var, c)
             }
+            Sr::Index if self.bindings.tile_threads => self.tile_thread_index()?,
             Sr::Index => {
                 let var = match self.ks.index {
                     Some(v) => v,
@@ -347,6 +348,44 @@ impl Tx<'_> {
             }
             Sr::Size(c) => self.m.constant_u32(self.bindings.local_size[c as usize]),
         })
+    }
+
+    /// The index of a thread in a group that is a tile of a pass
+    /// ([`Bindings::tile_threads`](super::Bindings::tile_threads)), from its
+    /// place `x`, `y` in the tile.
+    fn tile_thread_index(&mut self) -> Result<Id, String> {
+        let [w, h, d] = self.bindings.local_size;
+        if w % 16 != 0 || h % 4 != 0 || d != 1 {
+            return Err(format!(
+                "the thread index in a tile of {w} by {h} by {d}, not of whole strips (G2561)"
+            ));
+        }
+        let u = u32_type();
+        let [x, y] = [0, 1].map(|c| {
+            let var = self.uvec3_input(1, BUILTIN_LOCAL_INVOCATION_ID);
+            self.uvec3_component(var, c)
+        });
+        // Bits of x or y, moved up to their place in the index.
+        let mut index = self.m.constant_u32(0);
+        for (v, mask, up) in [
+            (x, 1u32, 0u32),
+            (y, 1, 1),
+            (x, 6, 1),
+            (y, 2, 3),
+            (x, 8, 2),
+            (y, !3, 4),
+        ] {
+            let mask = self.m.constant_u32(mask);
+            let up = self.m.constant_u32(up);
+            let bits = self.m.emit(op::BITWISE_AND, &u, &[v, mask]);
+            let bits = self.m.emit(op::SHIFT_LEFT_LOGICAL, &u, &[bits, up]);
+            index = self.m.emit(op::BITWISE_OR, &u, &[index, bits]);
+        }
+        let four = self.m.constant_u32(4);
+        let strip = self.m.emit(op::SHIFT_RIGHT_LOGICAL, &u, &[x, four]);
+        let threads = self.m.constant_u32(16 * h);
+        let first = self.m.emit(op::I_MUL, &u, &[strip, threads]);
+        Ok(self.m.emit(op::I_ADD, &u, &[first, index]))
     }
 
     /// GZ28y: axis `c` of the first thread group of the part of the

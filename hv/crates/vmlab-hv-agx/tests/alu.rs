@@ -710,6 +710,7 @@ fn bindings() -> Bindings {
         computed_pbes: Vec::new(),
         call_words: false,
         copies_apart: false,
+        tile_threads: false,
         quads: false,
         computed_loads: Vec::new(),
         count_steps: false,
