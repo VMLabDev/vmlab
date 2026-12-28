@@ -1411,7 +1411,8 @@ fn a_target_of_the_32_bit_extended_range_format_has_half_floats_on_the_host() {
     let t = target::decode_pbe(0, &pbe([2, 1, 0, 3])).unwrap();
     assert_eq!(t.format, Format::Bgr10Xr);
     assert_eq!((t.span(), t.packed_size()), (64 * 32 * 4, 64 * 32 * 8));
-    assert_eq!((t.format.tile_bytes(), t.planes()), (8, vec![t]));
+    // G2557 (card #3638): the three halves of the colour.
+    assert_eq!((t.format.tile_bytes(), t.planes()), (6, vec![t]));
     let got = target::decode_pbe(0, &pbe([0, 1, 2, 3])).unwrap_err();
     assert!(got.contains("in the order R, G, B"), "{got}");
 

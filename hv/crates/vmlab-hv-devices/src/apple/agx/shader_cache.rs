@@ -15,7 +15,9 @@ use std::sync::Arc;
 
 use vmlab_hv_agx::isa::Instr;
 use vmlab_hv_agx::program::Program;
-use vmlab_hv_agx::translate::{self, Bindings, Interface, Stage, TranslateError, Translation};
+use vmlab_hv_agx::translate::{
+    self, Bindings, Interface, Stage, TilePlace, TranslateError, Translation, ZsTests,
+};
 
 use super::background::{self, Code};
 use super::prepared::Prepared;
@@ -23,13 +25,15 @@ use super::target::UscList;
 use super::uat::{self, UserVm};
 
 /// The most programs, and the most translations, that are kept (GR8).
-pub const MAX_KEPT: usize = 256;
+pub const MAX_KEPT: usize = 1024;
 /// The most translations of end-of-tile programs that are kept: apart from the
 /// others, as their bindings hold the values of the uniforms.
 pub const MAX_KEPT_STORES: usize = 16;
 /// The most host memory that the programs take, and the translations
-/// (GR8): five programs of the length of the generic background program.
-pub const MAX_KEPT_BYTES: usize = 128 << 20;
+/// (GR8). A long shader of 27.3.1 takes about 6 MiB with its module, and its
+/// desktop has more than 60 of them: with 128 MiB one in six was translated
+/// again (G2674, card #3645).
+pub const MAX_KEPT_BYTES: usize = 768 << 20;
 /// What a decoded instruction takes on the host with its lists, about.
 const INSTR_BYTES: usize = 512;
 
@@ -92,16 +96,48 @@ struct Decoded {
 struct Translated<T> {
     program: Arc<Prepared>,
     stage: Stage,
+    /// Without the two of [`Self::read`].
     bindings: Bindings,
+    read: Read,
     made: T,
+}
+
+/// The bindings that change from one pass to the next and that few programs
+/// read: the values with which a translation was made, `None` where it did not
+/// read them, so that every value gives the same one (G2674, card #3645).
+struct Read {
+    tile_place: Option<Option<TilePlace>>,
+    zs_tests: Option<Option<ZsTests>>,
+}
+
+/// `bindings` without those of [`Read`].
+fn without_read(bindings: &Bindings) -> Bindings {
+    Bindings {
+        tile_place: None,
+        zs_tests: None,
+        ..bindings.clone()
+    }
 }
 
 impl<T> Translated<T> {
     /// Whether it was made of the same: mostly the very program, which is
     /// then not read.
-    fn is(&self, program: &Arc<Prepared>, stage: Stage, bindings: &Bindings) -> bool {
+    /// `rest`: `bindings` [`without_read`].
+    fn is(
+        &self,
+        program: &Arc<Prepared>,
+        stage: Stage,
+        bindings: &Bindings,
+        rest: &Bindings,
+    ) -> bool {
+        let Read {
+            tile_place,
+            zs_tests,
+        } = self.read;
         self.stage == stage
-            && self.bindings == *bindings
+            && tile_place.is_none_or(|p| p == bindings.tile_place)
+            && zs_tests.is_none_or(|t| t == bindings.zs_tests)
+            && self.bindings == *rest
             && (Arc::ptr_eq(&self.program, program) || **self.program == ***program)
     }
 }
@@ -146,6 +182,9 @@ pub struct ShaderCache {
     /// The host's device exchanges values in a quad ([`Bindings::quads`]):
     /// false until the device is open.
     pub quads: bool,
+    /// A program was refused whose copies of a function are named apart from
+    /// now on ([`Prepared::take_copies_apart`]): the job can start again.
+    pub again: bool,
     counts: Counts,
 }
 
@@ -233,9 +272,10 @@ impl ShaderCache {
         stage: Stage,
         bindings: &Bindings,
     ) -> Result<Shared, TranslateError> {
+        let rest = without_read(bindings);
         let found = self
             .translations
-            .find(|(_, t)| t.is(program, stage, bindings));
+            .find(|(_, t)| t.is(program, stage, bindings, &rest));
         if let Some(t) = found {
             self.counts.translations += 1;
             return Ok(t.made.clone());
@@ -246,13 +286,19 @@ impl ShaderCache {
             interface: Arc::new(made.interface),
         };
         self.counts.translated += 1;
+        let i = &made.interface;
+        let read = Read {
+            tile_place: i.reads_tile_place.then_some(bindings.tile_place),
+            zs_tests: i.reads_zs_tests.then_some(bindings.zs_tests),
+        };
         self.translations.keep(
             MAX_KEPT,
             program_bytes(program) + made.spirv.len() * 4,
             Translated {
                 program: program.clone(),
                 stage,
-                bindings: bindings.clone(),
+                bindings: rest,
+                read,
                 made: made.clone(),
             },
         );
@@ -263,7 +309,9 @@ impl ShaderCache {
     /// refusal, which depends on nothing else either.
     pub fn translate_store(&mut self, program: &Arc<Prepared>, bindings: &Bindings) -> StoreMade {
         let stage = Stage::Compute;
-        if let Some(t) = self.stores.find(|(_, t)| t.is(program, stage, bindings)) {
+        let rest = without_read(bindings);
+        let is = |t: &Translated<StoreMade>| t.is(program, stage, bindings, &rest);
+        if let Some(t) = self.stores.find(|(_, t)| is(t)) {
             self.counts.stores += 1;
             return t.made.clone();
         }
@@ -276,7 +324,12 @@ impl ShaderCache {
             Translated {
                 program: program.clone(),
                 stage,
-                bindings: bindings.clone(),
+                bindings: rest,
+                // A refusal does not say what it read.
+                read: Read {
+                    tile_place: Some(bindings.tile_place),
+                    zs_tests: Some(bindings.zs_tests),
+                },
                 made: made.clone(),
             },
         );

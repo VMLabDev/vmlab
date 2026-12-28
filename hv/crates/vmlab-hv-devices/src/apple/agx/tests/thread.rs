@@ -987,3 +987,63 @@ fn a_wake_with_no_stop_of_the_cpu_goes_on_with_the_queues() {
     t.end_job();
     eventually("the job ends", || idle(&t.gpu));
 }
+
+/// G2670 (card #3645): a render that waits for a pipeline of the host is at the
+/// head of its queue again, with none of its stamps, and the jobs of the other
+/// queues run. When the pipeline is there it starts again, with the vertex
+/// stream that it had, and what a snapshot keeps in between has that stream.
+#[test]
+fn a_render_that_waits_for_a_pipeline_lets_the_other_queues_run() {
+    use super::queue::{Built, layout};
+    let t = beside(nothing());
+    let frag_stamp = || stamp(&t.scene, fuzzing::STAMPS, fuzzing::FRAG_SLOT);
+    let before = frag_stamp();
+    t.vertex_flies();
+    t.kick(pipe::FRAGMENT, 2);
+    t.end_job();
+    let render = t.next_job();
+    assert_eq!(render.pipe, pipe::FRAGMENT);
+    let built = Built::default();
+    let waits = Err(RenderError::Builds(built.clone()));
+    t.release.send(waits).unwrap();
+    let flying = || t.gpu.lock().agx_function().unwrap().flying();
+    eventually("the render is back in its queue", || !flying());
+
+    // A vertex job with a stream of its own runs beside it.
+    let base =
+        fuzzing::RUN_VERTEX + layout::vertex::JOB_PARAMS1 + layout::vertex::VDM_CTRL_STREAM_BASE;
+    t.scene.kwrite64(base, render.stream + 0x40);
+    t.scene
+        .kwrite64(fuzzing::VTX_RING + 16, fuzzing::RUN_VERTEX);
+    t.scene
+        .kwrite32(fuzzing::VTX_RING_STATE + queue_info::CPU_WPTR, 3);
+    t.kick(pipe::VERTEX, 3);
+    let other = t.next_job();
+    assert_eq!(
+        (other.pipe, other.stream),
+        (pipe::VERTEX, render.stream + 0x40)
+    );
+    t.end_job();
+    eventually("the vertex job ends", || !flying());
+    t.gpu.lock().poll_firmware();
+    std::thread::sleep(A_WHILE);
+    assert!(t.no_job(), "the pipeline is not there");
+    assert_eq!(frag_stamp(), before);
+    {
+        let mut gpu = t.gpu.lock();
+        let queues = &gpu.agx_function().unwrap().state().queues;
+        let kept = serde_json::to_string(queues).unwrap();
+        let back: queue::QueueState = serde_json::from_str(&kept).unwrap();
+        assert_eq!(back.put_back.len(), 1);
+        assert_eq!(back.put_back[0].stream.address, render.stream);
+        assert!(queues.builds() && !back.builds(), "it looks again");
+    }
+
+    built.over();
+    t.gpu.lock().poll_firmware();
+    let again = t.next_job();
+    assert_eq!(again, render);
+    t.end_job();
+    eventually("the render ends", || idle(&t.gpu));
+    assert_ne!(frag_stamp(), before);
+}

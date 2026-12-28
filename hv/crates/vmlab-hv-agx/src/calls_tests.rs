@@ -1199,6 +1199,8 @@ fn one_module_serves_the_functions_at_every_address() {
             functions += 1;
         }
         assert_eq!(functions, 4);
+        let moved = FOUR.map(|f| text.labels[f] + by);
+        assert_eq!(call_addresses(&main), moved);
         Program {
             preamble: None,
             main,

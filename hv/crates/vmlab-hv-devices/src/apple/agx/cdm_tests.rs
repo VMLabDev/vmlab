@@ -4403,6 +4403,23 @@ fn a_block_of_the_layout_0x26_holds_a_group_of_2_by_2() {
     }
 }
 
+/// G2568 of macos-m1 (card #3638), mark TR: the layout 0x22, whose block holds a
+/// group of 4x2, so also the 3x2 one of a level of a texture. A larger group is
+/// refused by name.
+#[test]
+fn a_block_of_the_layout_0x22_holds_a_group_of_4_by_2() {
+    let main = blit_main();
+    let run = |layout, local| run_blit(&main, layout, local, BLIT_IMAGES, 32);
+    for local in [[4, 2, 1], [3, 2, 1], [2, 1, 1]] {
+        let one = run(0x22, local).unwrap();
+        assert_eq!(one[0].local_bytes, 4 * 2 * 16, "{local:?}");
+    }
+    for local in [[5, 2, 1], [3, 3, 1]] {
+        let why = run(0x22, local).unwrap_err();
+        assert!(why.contains("(G511)"), "{why}");
+    }
+}
+
 /// G2059 of macos-m1 (card #3484), mark TR: a kernel whose `imgwblk` takes its
 /// level from a register writes the levels that the descriptor names, each by
 /// address. The program is Mesa's compute blit with a `mov r5h, u0h` before the

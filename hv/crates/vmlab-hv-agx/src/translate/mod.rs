@@ -465,6 +465,11 @@ pub struct Bindings {
     /// are other ones in each process of the guest, and a host's compiler takes
     /// seconds for such a program: so one module serves them all.
     pub call_words: bool,
+    /// The sample at a computed offset of a function has a tag of its own in
+    /// each copy of the function (N1 of card #3598, card #3645), where it else
+    /// has that of the first copy: two calls can then sample textures of two
+    /// classes. No function is in the module once.
+    pub copies_apart: bool,
     /// The host can exchange values between the threads of a quad in a fragment
     /// shader. A branch that takes a derivative is then jumped over where no
     /// thread of the quad takes it (G1611, card #3598).
@@ -634,6 +639,10 @@ pub struct Interface {
     /// The elements of that array whose sampler is bicubic: the module takes
     /// the texels of such a sample itself, each at its centre (G2470).
     pub heap_cubic: Vec<u32>,
+    /// The tags of the computed samples that such a sampler can filter: the
+    /// draw gives the range of each texture of its table ([`cubic::Range`],
+    /// card #3638).
+    pub cubic_tags: Vec<Tag>,
     /// A sample whose sampler is an element of that array, which a register
     /// chooses, is of a view that is not a plain 2D one (N1 of #2944): the
     /// host allows no sampler of unnormalised coordinates there.
@@ -710,6 +719,11 @@ pub struct Interface {
     pub writes_sample_mask: bool,
     pub writes_depth: bool,
     pub writes_stencil: bool,
+    /// The translation read [`Bindings::tile_place`], or
+    /// [`Bindings::zs_tests`] (G2674, card #3645). It is the same for whatever
+    /// values of those that it did not read.
+    pub reads_tile_place: bool,
+    pub reads_zs_tests: bool,
     /// GZ33c: the program reads the depth attachment at
     /// [`DEPTH_INPUT_BINDING`] and the stencil attachment at
     /// [`STENCIL_INPUT_BINDING`] by local read, for its tests
@@ -812,12 +826,18 @@ pub fn translate(
 ) -> Result<Translation, TranslateError> {
     // G2120: a refusal in the form with each function once can come from
     // that form alone, which knows fewer constants.
-    let shared = (!shared::copies(&program.main).is_empty())
+    let shared = (!bindings.copies_apart && !shared::copies(&program.main).is_empty())
         .then(|| translate_as(program, stage, bindings, true, true).ok());
     match shared.flatten() {
         Some(t) => Ok(t),
         None => translate_as(program, stage, bindings, false, true),
     }
+}
+
+/// Whether `program` has the code of a function more than once, so that
+/// [`Bindings::copies_apart`] changes the tags of its samples.
+pub fn has_copies(program: &Program) -> bool {
+    !shared::first_places(&program.main).is_empty()
 }
 
 /// [`translate`] with the code of a function at each of its calls, and with
@@ -911,7 +931,7 @@ fn translate_as(
     t.iface.computed = found.has_computed();
     t.iface.descriptors = found.descriptors.clone();
     t.memory = found.memory.clone();
-    if found.has_computed() {
+    if found.has_computed() && !bindings.copies_apart {
         t.first_places = shared::first_places(&program.main);
     }
     t.found = found;

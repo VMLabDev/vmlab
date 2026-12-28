@@ -767,7 +767,7 @@ fn a_nearest_sampler_and_a_view_of_an_odd_size_are_bound_as_such() {
 /// it is refused by name. The program samples `ts0` through `ss1`.
 #[test]
 fn a_bicubic_sampler_is_the_modules_in_one_form_only() {
-    use super::draw::{SlotDescriptors, cubic};
+    use super::draw::{SlotDescriptors, cubic, cubic_words};
     use super::sampling::{host_sampler, of_texels};
     use vmlab_hv_agx::translate::cubic::Range;
     use vmlab_hv_agx::translate::{Bindings, Cubic, Stage, translate};
@@ -841,6 +841,23 @@ fn a_bicubic_sampler_is_the_modules_in_one_form_only() {
         &SlotDescriptors::default(),
     );
     assert_eq!((named.samplers, named.bound), (vec![], vec![6]));
+    // G2470 (card #3638): the word of the range of each texture of a table.
+    // Only a sample that can be bicubic asks for one.
+    let bytes = |channels, kind| encode_texture(&flat(channels, kind)).try_into().unwrap();
+    let table = |textures: Vec<[u8; 24]>, tags| super::draw::Table {
+        textures,
+        tags,
+        keys: Vec::new(),
+        samplers: Vec::new(),
+        pbes: Vec::new(),
+    };
+    let mixed = [(0x28, 0), (0x28, 1), (0x32, 4), (0x28, 2)].map(|(c, k)| bytes(c, k));
+    let mixed = table(mixed.to_vec(), vec![0, 0, 0, 5]);
+    assert_eq!(cubic_words(&mixed, &[0]).unwrap(), [0, 1, 2, 0]);
+    assert!(cubic_words(&mixed, &[]).unwrap().is_empty());
+    let why = cubic_words(&mixed, &[0, 5]).unwrap_err();
+    assert!(why.contains("channels 0x28, kind 2"), "{why}");
+    assert_eq!(cubic_words(&table(vec![], vec![]), &[0]).unwrap(), [0]);
     let h = host_sampler(&of_texels(seen), None, Class::Float, None).unwrap();
     assert_eq!((h.mag, h.min), (vk::Filter::NEAREST, vk::Filter::NEAREST));
 
@@ -1284,6 +1301,60 @@ fn two_planes_of_one_size_join_pixel_by_pixel() {
     assert_eq!(got, [1, 10, 20, 255, 2, 30, 40, 255, 3, 50, 60, 255]);
     let got = join_full_planes(&[76, 255, 85, 255, 128, 128], Full);
     assert_eq!(got, [254, 0, 0, 255, 255, 255, 255, 255]);
+}
+
+/// G2671 (card #3645): the join and the split of two planes convert many pixels
+/// at once, and give each pixel what its definition gives: the nearest number to
+/// the float, halves away from zero. Every luma with a grid of chromas, every
+/// colour of a grid, and every count of pixels up to two blocks and a rest.
+#[test]
+fn many_pixels_at_once_are_converted_as_one_alone() {
+    use super::sampling::{join_full, split_full_planes};
+    use super::texture::YCbCr::{Full, Planes, Video, Video709};
+    let mut seed = 1u32;
+    let mut noise = |count: usize| -> Vec<u8> {
+        let mut next = || {
+            seed = seed.wrapping_mul(0x41c6_4e6d).wrapping_add(12345);
+            (seed >> 16) as u8
+        };
+        (0..count).map(|_| next()).collect()
+    };
+    for ycbcr in [Planes, Full, Video, Video709] {
+        // One pixel alone goes the way of the rest behind the blocks.
+        let one = |y: u8, c: &[u8]| {
+            let mut out = [0; 4];
+            join_full(&[y], c, ycbcr, &mut out);
+            out
+        };
+        for count in (0..40).chain([4096]) {
+            let (first, second) = (noise(count), noise(2 * count));
+            let mut out = vec![0; 4 * count];
+            join_full(&first, &second, ycbcr, &mut out);
+            for (n, got) in out.as_chunks::<4>().0.iter().enumerate() {
+                assert_eq!(*got, one(first[n], &second[2 * n..2 * n + 2]), "{ycbcr:?}");
+            }
+            let (firsts, seconds) = split_full_planes(&out, ycbcr);
+            assert_eq!((firsts.len(), seconds.len()), (count, 2 * count));
+            for (n, texel) in out.as_chunks::<4>().0.iter().enumerate() {
+                let (y, c) = split_full_planes(texel, ycbcr);
+                assert_eq!((firsts[n], &seconds[2 * n..2 * n + 2]), (y[0], &c[..]));
+            }
+        }
+    }
+    // The definition of BT.601 in full range, with the library's rounding.
+    for y in 0..=255u8 {
+        for cb in (0..=255u8).step_by(5) {
+            for cr in (0..=255u8).step_by(5) {
+                let [l, b, r] = [y, cb, cr].map(f32::from);
+                let (b, r) = (b - 128.0, r - 128.0);
+                let green = l - (0.114 * 1.772 * b + 0.299 * 1.402 * r) / 0.587;
+                let want = [l + 1.402 * r, green, l + 1.772 * b].map(|c| c.round() as u8);
+                let mut got = [0; 4];
+                join_full(&[y], &[cb, cr], Full, &mut got);
+                assert_eq!(got[..3], want, "{y} {cb} {cr}");
+            }
+        }
+    }
 }
 
 /// G468 (card #3027), mark TR: the same join with a conversion gives RGB.

@@ -66,7 +66,7 @@ impl RenderThread {
                 let mut next = taken.recv().ok();
                 while let Some((job, mut hardware)) = next {
                     let from = Spent::now();
-                    let result = hardware.renderer.run(&job, &mut hardware.users);
+                    let result = hardware.renderer.run_beside(&job, &mut hardware.users);
                     let spent = from.since();
                     let landed = Landed {
                         hardware,
