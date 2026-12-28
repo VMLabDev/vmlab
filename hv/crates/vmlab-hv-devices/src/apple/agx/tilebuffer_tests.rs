@@ -198,6 +198,37 @@ fn the_offsets_are_the_stores_when_an_attachment_is_not_stored() {
     );
 }
 
+/// G2713: the places of the tile that no attachment is stored from have the
+/// same numbers in every order in which the programs of a pass use them.
+#[test]
+fn an_unstored_place_has_the_number_of_its_offset() {
+    use background::{TileAccess, TileKind, unstored_map};
+    let mut targets = [at(0, Format::Rgba8Unorm)];
+    let tile = target::tilebuffer(&mut targets, &[store(0, 0, "u8norm")]).unwrap();
+    let numbers = |offsets: &[u32]| {
+        let mut places = Vec::new();
+        for offset in offsets {
+            let access = TileAccess {
+                offset: *offset,
+                kind: TileKind::Unorm8,
+                bytes: 4,
+                reads: false,
+                writes: true,
+                mixed: false,
+            };
+            unstored_map(&[access], &targets, &tile, &mut places).unwrap();
+        }
+        let mut of: Vec<(u32, u32)> = places.iter().map(|p| (p.offset, p.rt)).collect();
+        of.sort_unstable();
+        of
+    };
+    for (one, other) in [([4, 12], [12, 4]), ([8, 16], [16, 8])] {
+        assert_eq!(numbers(&one), numbers(&other));
+    }
+    // Two places of one number: the second takes the next one.
+    assert_eq!(numbers(&[4, 6]), [(4, 1), (6, 2)]);
+}
+
 /// F4: the Vulkan driver's PBE names no sRGB; a store in `srgba8` makes
 /// the target sRGB, and its host attachment the sRGB format.
 #[test]

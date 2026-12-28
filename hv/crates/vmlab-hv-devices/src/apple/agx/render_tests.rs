@@ -9088,12 +9088,12 @@ fn the_places_of_the_tile_that_are_not_stored_are_those_of_the_whole_pass() {
     };
     let half = |offset, reads| access(offset, TileKind::Half, 8, reads);
     let small = |offset, reads| access(offset, TileKind::Unorm8, 4, reads);
-    assert_eq!(map(&[half(8, false)]), [(0, 1), (8, 0)]);
-    assert_eq!(map(&[small(4, false)]), [(0, 1), (4, 2)]);
-    assert_eq!(map(&[small(8, false)]), [(0, 1), (8, 3)]);
+    assert_eq!(map(&[half(8, false)]), [(0, 1), (8, 2)]);
+    assert_eq!(map(&[small(4, false)]), [(0, 1), (4, 3)]);
+    assert_eq!(map(&[small(8, false)]), [(0, 1), (8, 4)]);
     assert_eq!(
         map(&[small(4, true), half(8, true)]),
-        [(0, 1), (4, 2), (8, 0)]
+        [(0, 1), (4, 3), (8, 2)]
     );
 
     let mut contents = Contents::default();
