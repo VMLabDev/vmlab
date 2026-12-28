@@ -252,6 +252,17 @@ pub struct Unstored {
     pub rt: u32,
 }
 
+/// The render targets of the packed float format (G2562,
+/// [`translate::Bindings::packed_float_targets`]).
+pub fn packed_floats(targets: &[Target]) -> Vec<u32> {
+    use target::values::{FLOAT, R11G11B10};
+    targets
+        .iter()
+        .filter(|t| (t.format.channels, t.format.kind) == (R11G11B10, FLOAT))
+        .map(|t| t.index)
+        .collect()
+}
+
 /// The render target number of each tile offset, as `Tilebuffer::offsets`
 /// has them.
 type TileMap = Vec<(u32, u32)>;
@@ -1034,6 +1045,7 @@ pub fn background(
             .filter(|t| t.format.is_word_float())
             .map(|t| t.index)
             .collect(),
+        packed_float_targets: packed_floats(targets),
         // GZ28e: the clear of a signed integer target writes signed.
         sint_targets: targets
             .iter()
@@ -1226,6 +1238,7 @@ pub fn end_of_tile(
         uvs_varyings: false,
         float_targets: Vec::new(),
         half_targets: Vec::new(),
+        packed_float_targets: Vec::new(),
         sint_targets: Vec::new(),
         target_components: Vec::new(),
         heap_samplers: 0,

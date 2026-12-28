@@ -1682,6 +1682,53 @@ fn a_raw_i16_clear_of_a_packed_16_bit_target_arrives_as_its_colour() {
     }
 }
 
+/// G2562 (card #3640), `blur_pass_rg11b10f` of #3630 in small: a store into a
+/// target of 11, 11 and 10 bits is rounded to the nearest value, a tie to the
+/// even one, and what is past the format is its largest value. Measured on an
+/// M1 with every half float from 0 to 65504.
+#[test]
+fn a_store_into_a_packed_float_target_is_rounded_to_the_nearest() {
+    let bits = |r: u32, g: u32, b: u32| r | g << 11 | b << 22;
+    for (colour, want) in [
+        // The step of red and green at 1 is 1/64 and that of blue 1/32.
+        (
+            [1.0 + 0.6 / 64.0, 1.0 + 0.4 / 64.0, 1.0 + 0.6 / 32.0],
+            bits(0x3c1, 0x3c0, 0x1e1),
+        ),
+        (
+            [1.0 + 0.5 / 64.0, 1.0 + 1.5 / 64.0, 1.0 + 0.5 / 32.0],
+            bits(0x3c0, 0x3c2, 0x1e0),
+        ),
+        ([65504.0, 65280.0, 65504.0], bits(0x7bf, 0x7bf, 0x3df)),
+        ([0.0, -1.0, 0.25], bits(0, 0, 0x1a0)),
+    ] {
+        let scene = guest_scene(PBE0, "r11g11b10_float", "clear");
+        let stride = WIDTH * 4;
+        let pbe = target::encode_pbe(
+            values::R11G11B10,
+            values::FLOAT,
+            RGBA,
+            WIDTH,
+            HEIGHT,
+            LINEAR,
+            Layout::Linear { stride },
+        );
+        write(&scene, PBE0, &pbe);
+        let words: Vec<u8> = colour.iter().flat_map(|c: &f32| c.to_le_bytes()).collect();
+        write(&scene, CLEAR, &words);
+        let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+        if open(&mut renderer).is_none() {
+            return;
+        }
+        let notes = run_job(&scene, &mut renderer);
+        assert!(notes.is_empty(), "{notes:?}");
+        let bytes = read(&scene, LINEAR, (stride * HEIGHT) as usize);
+        let texels = bytes.as_chunks::<4>().0.iter();
+        let wrong = texels.filter(|t| u32::from_le_bytes(**t) != want).count();
+        assert_eq!(wrong, 0, "{colour:?}: {:x?}, not {want:x}", &bytes[..4]);
+    }
+}
+
 /// G45 in a draw (card #2932): a fragment shader that writes a target of
 /// 16-bit floats with a raw `i16` store, over the raw clear. The triangle
 /// scene, its fragment shader [`raw_i16_code`] with halves of its own:

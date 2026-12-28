@@ -294,6 +294,11 @@ pub struct Bindings {
     /// of `agx_nir_lower_tilebuffer.c` loads a format whose tilebuffer
     /// form is `r16_float` as `r16_uint` and takes each half as a float.
     pub half_targets: Vec<u32>,
+    /// The render targets of the packed float format of 11, 11 and 10 bits
+    /// (G2562, card #3640). The tile holds a store in the format, rounded to
+    /// the nearest value and at most the largest one, as measured on an M1. A
+    /// host attachment cuts the bits that do not fit, so the module rounds.
+    pub packed_float_targets: Vec<u32>,
     /// The render targets whose format holds signed integers (GZ28e): a
     /// `st_tile` of an integer format (`i8`, `i16`, `i32`) into one writes
     /// the integers that the target holds, so the output is of the signed
@@ -2234,6 +2239,10 @@ impl<'a> Tx<'a> {
         self.writes_components(rt, mask);
         let old = self.m.emit(op::LOAD, &out_ty, &[var]);
         let mut new = self.tile_texel(&value, mask, class, old)?;
+        let cut = enum_name(crate::isa::FORMAT, format) == Some("rg11b10f_rtz");
+        if !cut && class == Class::Float && self.bindings.packed_float_targets.contains(&rt) {
+            new = self.packed_tile(new);
+        }
         // A mask of some samples, or one in a register (the samples of an
         // iteration of the loop of a program shaded per sample, GZ9d),
         // writes only for the invocation's sample.
@@ -2252,6 +2261,25 @@ impl<'a> Tx<'a> {
         }
         self.m.emit_void(op::STORE, &[var, new]);
         Ok(())
+    }
+
+    /// The texel `texel` as a tile of 11, 11 and 10 bits holds its colour
+    /// ([`Bindings::packed_float_targets`]).
+    fn packed_tile(&mut self, texel: Id) -> Id {
+        let format = TexelFormat::isa_packed("rg11b10f").expect("a format of the ISA");
+        let bits: [Id; 4] = std::array::from_fn(|c| {
+            let f = self
+                .m
+                .emit(op::COMPOSITE_EXTRACT, &Type::Float, &[texel, c as u32]);
+            self.m.emit(op::BITCAST, &u32_type(), &[f])
+        });
+        let words = self.encode_texel(&format, bits);
+        let held = self.decode_texel(&format, &words);
+        (0..3).fold(texel, |t, c| {
+            let f = self.m.emit(op::BITCAST, &Type::Float, &[held[c]]);
+            self.m
+                .emit(op::COMPOSITE_INSERT, &vec4(Class::Float), &[f, t, c as u32])
+        })
     }
 
     /// Add the components of `mask` to those the module writes into render

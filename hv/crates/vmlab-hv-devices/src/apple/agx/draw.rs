@@ -3431,6 +3431,8 @@ fn build(
                         .map(|p| p.rt),
                 )
                 .collect(),
+            // G2562: the rounding of a packed float target.
+            packed_float_targets: background::packed_floats(targets),
             // GZ28e: an integer store into a signed target writes signed.
             sint_targets: targets
                 .iter()
