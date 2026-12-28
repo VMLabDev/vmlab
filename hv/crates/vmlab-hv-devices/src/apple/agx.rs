@@ -132,6 +132,9 @@
 
 pub mod astc;
 pub mod background;
+pub(crate) mod builds;
+#[cfg(test)]
+mod builds_tests;
 pub mod cdm;
 #[cfg(test)]
 pub mod cdm_fuzzing;
@@ -167,9 +170,9 @@ pub mod jobs;
 pub mod kept;
 pub mod late;
 pub mod miptree;
-pub mod prepared;
 #[cfg(test)]
 mod pipeline_key_tests;
+pub mod prepared;
 #[cfg(test)]
 mod prepared_tests;
 pub mod probe_set;
@@ -436,8 +439,11 @@ pub struct Firmware {
     /// The word to the job in the air that it is to end (card #3220).
     stop: Stop,
     /// The number of the driver's halt request that the end of the job in the
-    /// air answers (stop G2402, card #3602). `Some` only while a job is there.
+    /// air answers (stop G2402, card #3602), or that of a job which waits for a
+    /// pipeline of the host (G2670). `Some` only while one of them is there.
     halting: Option<u64>,
+    /// When that request came, by [`Self::call_clock`].
+    asked: u64,
     /// A `DestroyContext` of the driver of 27.3.1 stays in the device control
     /// channel until the jobs of its context are over (card #3602).
     control_waits: bool,
@@ -468,6 +474,12 @@ pub const LONG_CALL_NS: u64 = 1_000_000_000;
 /// (card #3220). A job of a few milliseconds ends by itself in it, so that a
 /// request which meets a new job by chance fails none.
 pub const HALT_GRACE: std::time::Duration = std::time::Duration::from_millis(20);
+/// How long a halt request of 27.3.1 waits for a render that waits for a
+/// pipeline of the host (stop G2675, card #3645). The driver asks when the
+/// render takes longer than 5 s, so with these 5 s the render has the time of
+/// one job. The guest panicked when two pipelines took longer than 18 s and its
+/// request had no answer.
+pub const HALT_BUILDS_NS: u64 = 5_000_000_000;
 
 /// How long the firmware goes on with the jobs that are ready after the AP
 /// told it to sleep (stop G2350, card #3578, mark D). Apple's driver of 27.3.1
@@ -511,6 +523,7 @@ impl Firmware {
             clock_offset: 0,
             stop: Stop::default(),
             halting: None,
+            asked: 0,
             control_waits: false,
             falls_asleep: None,
             logged: BTreeSet::new(),
@@ -604,13 +617,18 @@ impl Firmware {
     /// behind it wait for the answer alone. The answer to a render has no upper
     /// limit (stop G2511). `true` as [`Self::settle`].
     fn request_halt(&mut self, number: u64) -> bool {
-        let Some(flight) = &self.flight else {
+        // A render that waits for a pipeline of the host is the one that takes
+        // the driver too long: the answer comes at its end (G2670).
+        let builds = self.state.queues.builds();
+        if self.flight.is_none() && !builds {
             return self.with_engine(|engine, state, _| {
                 engine.halt_on_request(&mut state.queues, number, false)
             });
-        };
-        let computes = flight.pipe() == queue::pipe::COMPUTE;
+        }
+        let in_air = self.flight.as_ref();
+        let computes = !builds && in_air.is_some_and(|f| f.pipe() == queue::pipe::COMPUTE);
         self.halting = Some(number);
+        self.asked = (self.call_clock)();
         let mut ring = false;
         for stop in [false, true] {
             if !computes || self.flight.is_none() {
@@ -703,11 +721,13 @@ impl Firmware {
         self.held = held;
         match &self.flight {
             // A second start operation of the same command.
-            Some(flight) if self.halting.is_some() => {
+            Some(flight) if self.halting.is_some() && !self.state.queues.builds() => {
                 let computes = flight.pipe() == queue::pipe::COMPUTE;
                 self.stop.store(computes, Ordering::SeqCst);
             }
             Some(_) => {}
+            // A job that waits for a pipeline is not over (G2670).
+            None if self.state.queues.builds() => {}
             None => {
                 if let Some(number) = self.halting.take() {
                     ring |= self.with_engine(|engine, state, _| {
@@ -956,11 +976,29 @@ impl Firmware {
         if let Some(since) = self.falls_asleep {
             self.state.asleep = self.slept_enough(since);
         }
+        // G2675: the build takes too long for the driver. The render starts
+        // again, fails as late, and with its end the request has its answer.
+        // The build goes on for the next render.
+        let queues = &mut self.state.queues;
+        let limit = self.asked.saturating_add(HALT_BUILDS_NS);
+        queues.no_waits = self.halting.is_some() && (self.call_clock)() >= limit;
+        if queues.no_waits {
+            queues.builds.clear();
+        }
         if !self.state.queues.idle() || waits {
             ring |= self.with_engine(|engine, state, init| {
                 engine.take_pipe_messages(&init.pipes, &mut state.queues);
                 engine.resume(&mut state.queues);
                 engine.run(&mut state.queues);
+            });
+        }
+        // The job that waited for a pipeline went with its context.
+        if self.flight.is_none()
+            && !self.state.queues.builds()
+            && let Some(number) = self.halting.take()
+        {
+            ring |= self.with_engine(|engine, state, _| {
+                engine.halt_on_request(&mut state.queues, number, true)
             });
         }
         if self.control_waits {

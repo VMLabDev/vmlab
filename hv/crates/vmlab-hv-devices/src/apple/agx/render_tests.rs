@@ -694,8 +694,18 @@ pub(super) fn run_job_to(scene: &Scene, renderer: &mut VulkanRenderer, done: boo
 struct Lent(Arc<Mutex<VulkanRenderer>>);
 
 impl Renderer for Lent {
+    /// A job that waits for a pipeline starts again when it is there (G2670).
     fn run(&mut self, job: &Job, users: &mut UserVm) -> Result<(), RenderError> {
-        self.0.lock().unwrap().run(job, users)
+        let mut renderer = self.0.lock().unwrap();
+        loop {
+            let result = renderer.run_beside(job, users);
+            let Err(RenderError::Builds(built)) = result else {
+                return result;
+            };
+            while !built.is_over() {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+        }
     }
 }
 

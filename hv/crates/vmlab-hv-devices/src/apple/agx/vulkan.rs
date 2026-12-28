@@ -77,10 +77,11 @@ use vmlab_hv_proto::host::GpuRamFacts;
 use vmlab_hv_proto::udmabuf::{self, Udmabuf};
 
 use super::background::{self, Background};
+use super::builds::Builds;
 use super::compute;
 use super::draw::{self, Plan, Shader, Topology, ZsPlan};
 use super::kept::{self, Kept, KeptTargets, PageLog, Reader};
-use super::queue::{JOB_DEADLINE_NS, Job, RenderError, Renderer, Stop, pipe};
+use super::queue::{Built, JOB_DEADLINE_NS, Job, RenderError, Renderer, Stop, pipe};
 use super::sampling::{self, HostBorder, HostImage};
 use super::shader_cache::{self, ShaderCache};
 use super::spares::{self, Spares};
@@ -460,6 +461,12 @@ pub struct VulkanRenderer {
     job_started: std::time::Instant,
     /// The firmware's word that the job is to end (card #3220).
     stop: Stop,
+    /// From how many words of a shader on its pipeline is built beside the jobs
+    /// ([`BESIDE_SHADER`]).
+    beside: usize,
+    /// How often a job ended because it waits for a pipeline.
+    #[cfg(test)]
+    pub(super) waited: u32,
 }
 
 /// A watch that arms nothing: the cache keeps no image.
@@ -559,7 +566,18 @@ impl VulkanRenderer {
             log: None,
             job_started: std::time::Instant::now(),
             stop: Stop::default(),
+            beside: BESIDE_SHADER,
+            #[cfg(test)]
+            waited: 0,
         }
+    }
+
+    /// Build the pipeline of each shader of `words` or more beside the jobs
+    /// ([`BESIDE_SHADER`]), for a test.
+    #[cfg(test)]
+    pub(super) fn builds_beside_from(mut self, words: usize) -> Self {
+        self.beside = words;
+        self
     }
 
     /// The slot the machine puts its page watch in once its bus exists
@@ -1115,7 +1133,10 @@ impl Renderer for VulkanRenderer {
         // device is dropped, and the next job opens a new one (B4). A job
         // past its deadline is late (GD32).
         self.draw(job, users).map_err(|why| {
-            if late(&why) {
+            let waits = self.gpu.as_mut().and_then(|gpu| gpu.waits.take());
+            if let Some(built) = waits.filter(|_| why.contains(BUILDS)) {
+                RenderError::Builds(built)
+            } else if late(&why) {
                 log::warn!("apple/agx: {why}");
                 RenderError::Late(why)
             } else if stopped(&why) {
@@ -1130,6 +1151,23 @@ impl Renderer for VulkanRenderer {
                 RenderError::Refused(why)
             }
         })
+    }
+
+    fn run_beside(&mut self, job: &Job, users: &mut UserVm) -> Result<(), RenderError> {
+        let _ = self.open();
+        let words = self.beside;
+        if let Some(gpu) = self.gpu.as_mut() {
+            gpu.beside = Some(words);
+        }
+        let result = self.run(job, users);
+        if let Some(gpu) = self.gpu.as_mut() {
+            gpu.beside = None;
+        }
+        #[cfg(test)]
+        {
+            self.waited += u32::from(matches!(result, Err(RenderError::Builds(_))));
+        }
+        result
     }
 
     fn stop_by(&mut self, stop: Stop) {
@@ -2430,6 +2468,15 @@ type DrawKey = (
     u32,
     HostRaster,
 );
+
+/// What the making of a draw's pipeline takes of the device: its functions and
+/// its features. A device's pipelines are made on any thread (Vulkan 1.3, 3.6,
+/// "Threading Behavior").
+#[derive(Clone)]
+struct Maker {
+    device: ash::Device,
+    features: Features,
+}
 
 /// A pipeline to build for a draw, and whether it is only for a draw that may
 /// come ([`draw::ahead`]).
@@ -3895,6 +3942,13 @@ pub struct Gpu {
     guest: HashMap<GuestKey, GuestPipeline>,
     /// The pipelines of draws (GZ7c, GD7: a cache).
     draws: HashMap<DrawKey, DrawPipeline>,
+    /// The pipelines of draws that are built beside the jobs (G2670).
+    builds: Builds<DrawKey, DrawPipeline>,
+    /// From how many words of a shader on; `None` for a job that nobody starts
+    /// again ([`Renderer::run`]).
+    beside: Option<usize>,
+    /// What the job that runs waits for, when it ended with [`BUILDS`].
+    waits: Option<Built>,
     /// `vkCmdSetDepthBias2EXT`, where the device has the float
     /// representation of a depth bias (GZ25d).
     depth_bias2: Option<ash::ext::depth_bias_control::Device>,
@@ -4709,6 +4763,14 @@ pub(super) fn late(why: &str) -> bool {
     why.contains(LATE)
 }
 
+/// The words of a job that waits for a pipeline of the host (G2670).
+const BUILDS: &str = "a job that waits for a pipeline of the host (G2670)";
+
+/// From how many words of a shader on its pipeline is built beside the jobs
+/// (G2670, card #3645): the host takes about 3 s for this many when its own
+/// cache does not have them, and no shader of 13.5 is as long.
+pub const BESIDE_SHADER: usize = 200_000;
+
 /// The words of a job that the renderer ended because the firmware halts,
 /// which [`stopped`] tells from a refusal.
 const STOPPED: &str = "a job stopped by the halt of the firmware (card #3220)";
@@ -4768,6 +4830,14 @@ impl Gpu {
     /// A translated module as this host takes it ([`host_module`]).
     pub(super) fn host_module<'a>(&self, words: &'a [u32]) -> VkResult<Cow<'a, [u32]>> {
         host_module(words, self.features.fused_fma, self.features.float_preserve)
+    }
+
+    /// What makes the pipelines of draws, on any thread.
+    fn maker(&self) -> Maker {
+        Maker {
+            device: self.device.clone(),
+            features: self.features,
+        }
     }
 
     /// Open the device of `node`, check GH1 and GH2, and import guest RAM.
@@ -4929,6 +4999,9 @@ impl Gpu {
                 depth_bias2,
                 conditional,
                 draws: HashMap::new(),
+                builds: Builds::default(),
+                beside: None,
+                waits: None,
                 kernels: HashMap::new(),
                 resuming: HashMap::new(),
                 kept_images: kernels::KeptImages::default(),
@@ -6249,7 +6322,7 @@ impl Gpu {
     ) -> VkResult<vk::Pipeline> {
         // SAFETY: the function's contract.
         unsafe {
-            self.pipeline_of(
+            self.maker().pipeline_of(
                 vert,
                 vk::ShaderModule::null(),
                 frag,
@@ -6267,7 +6340,9 @@ impl Gpu {
             )
         }
     }
+}
 
+impl Maker {
     /// A pipeline of the vertex shader `vert` and the fragment shader
     /// `frag` for attachments of `formats`, with the viewport and the
     /// scissor as dynamic state, and the cull mode and the front face too
@@ -6418,7 +6493,9 @@ impl Gpu {
                 .map_err(|(_, e)| format!("vkCreateGraphicsPipelines: {e}"))?[0])
         }
     }
+}
 
+impl Gpu {
     /// The address table of the job's context, in a host-visible buffer:
     /// a page's device address is its imported RAM's, or, for a page of
     /// RAM that is not imported and that the job names, its copy's. With
@@ -11253,6 +11330,80 @@ impl Gpu {
         )
     }
 
+    /// Start the builds of the pipelines in `fresh` that have a shader of
+    /// `most` words or more, each on a thread, where none builds it yet. What
+    /// the job is to wait for, or `None` when it needs none of them now.
+    fn build_beside(
+        &mut self,
+        fresh: &[Build],
+        most: usize,
+        formats: &[vk::Format],
+        zs: (vk::Format, vk::Format),
+        samples: u32,
+    ) -> Option<Built> {
+        let mut waits = None;
+        for b in fresh {
+            let words = b.vs.spirv.len().max(b.fs.spirv.len());
+            let mut built = self.builds.of(&b.key);
+            if built.is_none() {
+                if words < most || self.builds.was_refused(&b.key) {
+                    continue;
+                }
+                let maker = self.maker();
+                let (key, vs, fs) = (b.key.clone(), b.vs.clone(), b.fs.clone());
+                let (topology, ahead, formats) = (b.topology, b.ahead, formats.to_vec());
+                let make = move || {
+                    let build = Build {
+                        key,
+                        vs: &vs,
+                        fs: &fs,
+                        topology,
+                        ahead,
+                    };
+                    // SAFETY: the device outlives the thread: its drop waits
+                    // for the builds first.
+                    unsafe { maker.build_draw(&build, &formats, zs, samples) }
+                };
+                let threads = kernels::BUILD_THREADS;
+                built = self
+                    .builds
+                    .start(&b.key, threads, kernels::BUILD_STACK, make);
+                match &built {
+                    Some(_) => log::info!(
+                        "apple/agx: G2670: the host builds a pipeline beside the jobs: {words} words{}",
+                        if ahead { ", ahead of the draw" } else { "" }
+                    ),
+                    // No room: when another one is there, the job looks again.
+                    None => built = self.builds.first(),
+                }
+            }
+            if !b.ahead && waits.is_none() {
+                waits = built;
+            }
+        }
+        waits
+    }
+
+    /// Keep the pipelines that were built beside the jobs; with `all` wait for
+    /// each of them.
+    ///
+    /// # Safety
+    ///
+    /// No command is pending.
+    unsafe fn take_built(&mut self, all: bool) {
+        for (key, made, took) in self.builds.take(all) {
+            log::info!(
+                "apple/agx: G2670: a pipeline was built beside the jobs in {} ms: {} words of the fragment shader",
+                took.as_millis(),
+                key.1.0.len()
+            );
+            if let Some(old) = self.draws.insert(key, made) {
+                // SAFETY: the function's contract.
+                unsafe { self.maker().destroy_draw(&old) };
+            }
+        }
+    }
+
     /// The pipeline of each of `plan`'s draws, for attachments of
     /// `formats`, from the cache or made (GP-b step 4). Those that are missing
     /// are made side by side, with those of `ahead`, a plan of real draws that
@@ -11267,6 +11418,8 @@ impl Gpu {
         probe: bool,
         samples: u32,
     ) -> VkResult<Vec<DrawPipeline>> {
+        // SAFETY: the function's contract.
+        unsafe { self.take_built(false) };
         let key = |plan: &Plan, d: &draw::Draw, probe: bool| -> DrawKey {
             (
                 ModuleKey(plan.shaders[d.vs].spirv.clone()),
@@ -11305,6 +11458,13 @@ impl Gpu {
                 });
             }
         }
+        if let Some(most) = self.beside {
+            if let Some(built) = self.build_beside(&fresh, most, formats, zs, samples) {
+                self.waits = Some(built);
+                return Err(BUILDS.into());
+            }
+            fresh.retain(|b| self.builds.of(&b.key).is_none());
+        }
         let needed = fresh.iter().filter(|b| !b.ahead).count();
         if needed > MAX_DRAW_PIPELINES {
             return Err(format!(
@@ -11318,7 +11478,7 @@ impl Gpu {
             for old in std::mem::take(&mut self.draws).into_values() {
                 // SAFETY: handles of this device that no pending command
                 // uses.
-                unsafe { self.destroy_draw(&old) };
+                unsafe { self.maker().destroy_draw(&old) };
             }
         }
         let words = |b: &Build| b.fs.spirv.len();
@@ -11329,7 +11489,7 @@ impl Gpu {
             );
         }
         // SAFETY: the function's contract.
-        let made = unsafe { self.build_draws(&fresh, formats, zs, samples) };
+        let made = unsafe { self.maker().build_draws(&fresh, formats, zs, samples) };
         let mut refused = None;
         for (build, (made, took)) in fresh.into_iter().zip(made) {
             if took > kernels::SLOW_BUILD {
@@ -11374,13 +11534,15 @@ impl Gpu {
                 ahead: false,
             };
             // SAFETY: the function's contract.
-            let p = unsafe { self.build_draw(&build, formats, zs, samples)? };
+            let p = unsafe { self.maker().build_draw(&build, formats, zs, samples)? };
             self.draws.insert(build.key, p);
             out.push(p);
         }
         Ok(out)
     }
+}
 
+impl Maker {
     /// The pipeline of `build`.
     unsafe fn build_draw(
         &self,
@@ -11418,33 +11580,12 @@ impl Gpu {
         zs: (vk::Format, vk::Format),
         samples: u32,
     ) -> Vec<(VkResult<DrawPipeline>, std::time::Duration)> {
-        /// The device for the threads of the builds. `draw_pipeline` takes
-        /// from it the device's functions and features alone, and none of its
-        /// cells: a device's pipelines are made on any thread (Vulkan 1.3,
-        /// 3.6, "Threading Behavior").
-        #[derive(Clone, Copy)]
-        struct Builder<'a>(&'a Gpu);
-        // SAFETY: as above, and the threads end before the borrow does.
-        unsafe impl Send for Builder<'_> {}
-        // SAFETY: as above.
-        unsafe impl Sync for Builder<'_> {}
-        impl Builder<'_> {
-            unsafe fn build(
-                &self,
-                build: &Build,
-                formats: &[vk::Format],
-                zs: (vk::Format, vk::Format),
-                samples: u32,
-            ) -> (VkResult<DrawPipeline>, std::time::Duration) {
-                let started = std::time::Instant::now();
-                // SAFETY: the function's contract.
-                let made = unsafe { self.0.build_draw(build, formats, zs, samples) };
-                (made, started.elapsed())
-            }
-        }
-        let builder = Builder(self);
-        // SAFETY: the function's contract.
-        let one = |b: &Build| unsafe { builder.build(b, formats, zs, samples) };
+        let one = |b: &Build| {
+            let started = std::time::Instant::now();
+            // SAFETY: the function's contract.
+            let made = unsafe { self.build_draw(b, formats, zs, samples) };
+            (made, started.elapsed())
+        };
         let long = |b: &&Build| b.vs.spirv.len().max(b.fs.spirv.len()) >= LONG_SHADER;
         if builds.iter().filter(long).count() < 2 {
             return builds.iter().map(one).collect();
@@ -11521,10 +11662,19 @@ impl Gpu {
         // structures that ash builds.
         let made = unsafe {
             (|| -> VkResult<()> {
+                let Features {
+                    fused_fma,
+                    float_preserve,
+                    ..
+                } = self.features;
                 let module = |code: &[u32]| {
                     self.device
                         .create_shader_module(
-                            &vk::ShaderModuleCreateInfo::default().code(&self.host_module(code)?),
+                            &vk::ShaderModuleCreateInfo::default().code(&host_module(
+                                code,
+                                fused_fma,
+                                float_preserve,
+                            )?),
                             None,
                         )
                         .map_err(vkerr("vkCreateShaderModule of a translated shader"))
@@ -11731,7 +11881,9 @@ impl Gpu {
             }
         }
     }
+}
 
+impl Gpu {
     /// Record draw `n` of a job into `cb`, inside the render pass, with the
     /// host's viewports and scissors `views` (`draw::host_views`); `push`
     /// when its shaders take the address table, `split` when its fragment
@@ -12002,7 +12154,9 @@ impl Gpu {
             );
         }
     }
+}
 
+impl Maker {
     unsafe fn destroy_draw(&self, p: &DrawPipeline) {
         // SAFETY: the function's contract: handles of this device, or null,
         // that no pending command uses.
@@ -12017,7 +12171,9 @@ impl Gpu {
             self.device.destroy_shader_module(p.gs, None);
         }
     }
+}
 
+impl Gpu {
     unsafe fn destroy_guest(&self, guest: &GuestPipeline) {
         // SAFETY: the function's contract: handles of this device, or null,
         // that no pending command uses.
@@ -12347,7 +12503,7 @@ impl Gpu {
         // SAFETY: the function's contract.
         let p = unsafe {
             match pass {
-                ZsPass::SpreadDepth | ZsPass::SpreadStencil => self.pipeline_of(
+                ZsPass::SpreadDepth | ZsPass::SpreadStencil => self.maker().pipeline_of(
                     self.vert,
                     vk::ShaderModule::null(),
                     if pass == ZsPass::SpreadDepth {
@@ -12989,6 +13145,8 @@ impl Drop for Gpu {
         // SAFETY: no command is pending (each job waits for its fence), and
         // every handle is of this device and instance.
         unsafe {
+            // The builds use the device.
+            self.take_built(true);
             let _ = self.device.device_wait_idle();
             self.drop_kept_images();
             self.drop_kept_targets();
@@ -13024,8 +13182,9 @@ impl Drop for Gpu {
             for guest in self.guest.values() {
                 self.destroy_guest(guest);
             }
+            let maker = self.maker();
             for p in self.draws.values() {
-                self.destroy_draw(p);
+                maker.destroy_draw(p);
             }
             for k in self.kernels.values().chain(self.resuming.values()) {
                 self.destroy_kernel(k);

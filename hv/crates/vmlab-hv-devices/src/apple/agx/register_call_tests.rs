@@ -273,6 +273,33 @@ fn each_pixel_of_a_quad_calls_its_own_function() {
     });
 }
 
+/// G2670 (card #3645): a render whose pipelines are missing starts none of its
+/// submissions and leaves guest memory as it is. A thread builds each pipeline,
+/// the probe's first, and the render that starts again draws what a render that
+/// builds in place draws.
+#[test]
+fn a_render_waits_for_the_pipelines_that_are_built_beside_it() {
+    let main = main(BASE, EACH as u32);
+    let (code, at) = program(&four(), &main);
+    let scene = scene_of(&code, at, 4);
+    let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+    if open(&mut renderer).is_none() {
+        return;
+    }
+    assert!(run_job_to(&scene, &mut renderer, true).is_empty());
+    assert_eq!(renderer.waited, 0, "no shader is long enough");
+    let want = read(&scene, LINEAR, (STRIDE * SIDE) as usize);
+
+    let scene = scene_of(&code, at, 4);
+    let mut renderer = VulkanRenderer::new(scene.memory.clone(), node()).builds_beside_from(1);
+    open(&mut renderer).unwrap();
+    let notes = run_job_to(&scene, &mut renderer, true);
+    assert!(notes.is_empty(), "{notes:?}");
+    assert!(renderer.waited >= 2, "for the probe and for the draw");
+    let got = read(&scene, LINEAR, (STRIDE * SIDE) as usize);
+    assert!(got == want, "the picture");
+}
+
 /// G2271: a shader that calls through a register has the host's own conversion
 /// between a half and a float, and its results are those of the written-out one
 /// at every edge: the subnormal halves, the ties, the largest half and the
