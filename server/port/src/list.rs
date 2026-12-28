@@ -1,0 +1,324 @@
+//! The accounts and clients of the server, in `clients.json` (section 5 of the
+//! design, K2, K3).
+
+use std::fs::{File, OpenOptions};
+use std::io::{self, Read as _, Write as _};
+use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _};
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+use vmlab_link::accounts::ClientNumber;
+use vmlab_link::key::PublicKey;
+
+use crate::limits;
+
+const FILE: &str = "clients.json";
+
+/// The form of the file.
+const VERSION: u32 = 1;
+
+/// More than any list has: a client takes about 200 bytes.
+const FILE_LIMIT: u64 = 8 * 1024 * 1024;
+
+#[derive(Debug, thiserror::Error)]
+pub enum ListError {
+    #[error("cannot use {}: {source}", path.display())]
+    Io { path: PathBuf, source: io::Error },
+    #[error(
+        "{} must belong to the account of the port service, and no other account may open it",
+        .0.display()
+    )]
+    NotSafe(PathBuf),
+    #[error("{} is not a list of clients: {why}", path.display())]
+    Broken { path: PathBuf, why: String },
+}
+
+/// An account that may use server mode (U2). Uid and name belong together (U3).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Account {
+    pub uid: u32,
+    pub name: String,
+}
+
+/// A paired client.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Client {
+    pub number: ClientNumber,
+    pub name: String,
+    /// The uid of its account.
+    pub account: u32,
+    pub key: PublicKey,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct List {
+    version: u32,
+    pub accounts: Vec<Account>,
+    pub clients: Vec<Client>,
+}
+
+impl Default for List {
+    fn default() -> Self {
+        Self {
+            version: VERSION,
+            accounts: Vec::new(),
+            clients: Vec::new(),
+        }
+    }
+}
+
+impl List {
+    pub fn account(&self, uid: u32) -> Option<&Account> {
+        self.accounts.iter().find(|account| account.uid == uid)
+    }
+
+    pub fn by_key(&self, key: PublicKey) -> Option<&Client> {
+        self.clients.iter().find(|client| client.key == key)
+    }
+
+    /// Allows an account. When its uid or its name was allowed before with
+    /// another partner, that was another account: it goes, with its clients
+    /// (U3). `false` when the account is in the list already.
+    pub fn allow(&mut self, new: Account) -> bool {
+        if self.accounts.contains(&new) {
+            return false;
+        }
+        let gone: Vec<u32> = self
+            .accounts
+            .extract_if(.., |old| old.uid == new.uid || old.name == new.name)
+            .map(|old| old.uid)
+            .collect();
+        self.clients
+            .retain(|client| !gone.contains(&client.account));
+        self.accounts.push(new);
+        true
+    }
+
+    fn check(&self) -> Result<(), String> {
+        if self.version != VERSION {
+            return Err(format!("version {} is not known here", self.version));
+        }
+        for (i, account) in self.accounts.iter().enumerate() {
+            if account.uid == 0 {
+                return Err("root cannot be in it".into());
+            }
+            let twice = |a: &Account| a.uid == account.uid || a.name == account.name;
+            if self.accounts[..i].iter().any(twice) {
+                return Err(format!("the account {} is in it twice", account.uid));
+            }
+            let clients = self.clients.iter().filter(|c| c.account == account.uid);
+            if clients.count() > limits::CLIENTS {
+                return Err(format!("the account {} has too many clients", account.uid));
+            }
+        }
+        for (i, client) in self.clients.iter().enumerate() {
+            let twice = |c: &Client| c.number == client.number || c.key == client.key;
+            if self.clients[..i].iter().any(twice) {
+                return Err(format!("the client {} is in it twice", client.number));
+            }
+            if self.account(client.account).is_none() {
+                return Err(format!("the client {} has no account", client.number));
+            }
+        }
+        Ok(())
+    }
+
+    /// Reads the list. There is none before the first account is allowed. One
+    /// that cannot be read is an error and never an empty list.
+    pub fn load(folder: &Path) -> Result<Self, ListError> {
+        let path = folder.join(FILE);
+        let error = |source| ListError::Io {
+            path: path.clone(),
+            source,
+        };
+        let file = OpenOptions::new()
+            .read(true)
+            .custom_flags((nix::fcntl::OFlag::O_NOFOLLOW | nix::fcntl::OFlag::O_NONBLOCK).bits())
+            .open(&path);
+        let file = match file {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Self::default()),
+            file => file.map_err(error)?,
+        };
+        let meta = file.metadata().map_err(error)?;
+        if !meta.is_file() || !only_ours(&meta) {
+            return Err(ListError::NotSafe(path));
+        }
+        let mut text = Vec::new();
+        file.take(FILE_LIMIT)
+            .read_to_end(&mut text)
+            .map_err(error)?;
+        let broken = |why| ListError::Broken {
+            path: path.clone(),
+            why,
+        };
+        let list: Self = serde_json::from_slice(&text).map_err(|e| broken(e.to_string()))?;
+        list.check().map_err(broken)?;
+        Ok(list)
+    }
+
+    /// Writes the list so that the old or the new one is on disk at any time,
+    /// and the new one when this returns.
+    pub fn save(&self, folder: &Path) -> Result<(), ListError> {
+        let path = folder.join(FILE);
+        let write = || {
+            // Made with mode 0600.
+            let mut file = tempfile::NamedTempFile::new_in(folder)?;
+            serde_json::to_writer_pretty(&mut file, self)?;
+            file.write_all(b"\n")?;
+            file.as_file().sync_all()?;
+            file.persist(&path).map_err(|e| e.error)?;
+            File::open(folder)?.sync_all()
+        };
+        write().map_err(|source| ListError::Io {
+            path: path.clone(),
+            source,
+        })
+    }
+}
+
+fn only_ours(meta: &std::fs::Metadata) -> bool {
+    meta.uid() == nix::unistd::geteuid().as_raw() && meta.mode() & 0o077 == 0
+}
+
+/// Refuses a folder for key and list that another account can open.
+pub fn check_folder(folder: &Path) -> Result<(), ListError> {
+    let meta = std::fs::symlink_metadata(folder).map_err(|source| ListError::Io {
+        path: folder.to_owned(),
+        source,
+    })?;
+    if !meta.is_dir() || !only_ours(&meta) {
+        return Err(ListError::NotSafe(folder.to_owned()));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    use super::*;
+
+    fn account(uid: u32, name: &str) -> Account {
+        Account {
+            uid,
+            name: name.into(),
+        }
+    }
+
+    fn client(n: u8, account: u32) -> Client {
+        let mut der = [n; 44];
+        der[..12].copy_from_slice(&[
+            0x30, 0x2a, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x03, 0x21, 0x00,
+        ]);
+        Client {
+            number: ClientNumber([n; 16]),
+            name: format!("client {n}"),
+            account,
+            key: PublicKey::from_der(&der).unwrap(),
+        }
+    }
+
+    fn list() -> List {
+        List {
+            accounts: vec![account(1000, "alice"), account(1001, "bob")],
+            clients: vec![client(1, 1000), client(2, 1001), client(3, 1000)],
+            ..List::default()
+        }
+    }
+
+    #[test]
+    fn a_list_is_read_as_it_was_written() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(List::load(dir.path()).unwrap(), List::default());
+        list().save(dir.path()).unwrap();
+        assert_eq!(List::load(dir.path()).unwrap(), list());
+        let path = dir.path().join(FILE);
+        assert_eq!(std::fs::metadata(&path).unwrap().mode() & 0o7777, 0o600);
+        // No temporary file stays.
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn a_list_that_cannot_be_trusted_is_no_empty_list() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(FILE);
+        let put = |text: &str| {
+            std::fs::write(&path, text).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        };
+        let changed = |change: fn(&mut List)| {
+            let mut list = list();
+            change(&mut list);
+            serde_json::to_string(&list).unwrap()
+        };
+        let broken = [
+            String::new(),
+            "{}".into(),
+            changed(|l| l.version = 2),
+            changed(|l| l.accounts[0].uid = 0),
+            changed(|l| l.accounts[1].uid = 1000),
+            changed(|l| l.accounts[1].name = "alice".into()),
+            changed(|l| l.clients[1].key = l.clients[0].key),
+            changed(|l| l.clients[1].number = l.clients[0].number),
+            changed(|l| l.clients[1].account = 1002),
+            changed(|l| l.clients = (0..33).map(|n| client(n, 1000)).collect()),
+        ];
+        for text in broken {
+            put(&text);
+            let error = List::load(dir.path()).unwrap_err();
+            assert!(matches!(error, ListError::Broken { .. }), "{text}: {error}");
+        }
+
+        list().save(dir.path()).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(matches!(
+            List::load(dir.path()),
+            Err(ListError::NotSafe(_))
+        ));
+        std::fs::remove_file(&path).unwrap();
+        std::os::unix::fs::symlink("/dev/null", &path).unwrap();
+        assert!(List::load(dir.path()).is_err());
+    }
+
+    #[test]
+    fn the_folder_belongs_to_the_service_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let mode = |mode| {
+            let mode = std::fs::Permissions::from_mode(mode);
+            std::fs::set_permissions(dir.path(), mode).unwrap();
+            check_folder(dir.path())
+        };
+        assert!(mode(0o700).is_ok());
+        assert!(mode(0o755).is_err());
+        assert!(mode(0o770).is_err());
+    }
+
+    #[test]
+    fn an_account_with_the_uid_or_the_name_of_an_old_one_starts_empty() {
+        let mut same = list();
+        assert!(!same.allow(account(1000, "alice")));
+        assert_eq!(same, list());
+
+        // The uid went to somebody else.
+        let mut uid = list();
+        assert!(uid.allow(account(1000, "carol")));
+        assert_eq!(
+            uid.accounts,
+            [account(1001, "bob"), account(1000, "carol")]
+        );
+        assert_eq!(uid.clients, [client(2, 1001)]);
+
+        // The account was made again with another uid.
+        let mut name = list();
+        assert!(name.allow(account(1005, "alice")));
+        assert_eq!(name.clients, [client(2, 1001)]);
+
+        let mut more = list();
+        assert!(more.allow(account(1005, "carol")));
+        assert_eq!(more.clients, list().clients);
+        assert_eq!(more.accounts.len(), 3);
+    }
+}
