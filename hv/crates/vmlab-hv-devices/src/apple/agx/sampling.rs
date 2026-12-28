@@ -1398,7 +1398,7 @@ fn sign_extend(v: u32, bits: u8) -> i32 {
     ((v << shift) as i32) >> shift
 }
 
-fn half(h: u16) -> f32 {
+pub(super) fn half(h: u16) -> f32 {
     let sign = if h & 0x8000 != 0 { -1.0 } else { 1.0 };
     let exp = i32::from((h >> 10) & 0x1f);
     let frac = f32::from(h & 0x3ff);

@@ -854,13 +854,6 @@ impl Format {
         }
     }
 
-    /// Whether the host texel differs from the guest's by red and blue
-    /// swapped (GZ31d C4): `R5G5B5A1` with red in the low bits, which the
-    /// host holds as `A1R5G5B5` (`vulkan::host_format`).
-    pub fn host_swaps(self) -> bool {
-        self.channels == pbe::R5G5B5A1 && !self.bgra
-    }
-
     /// Turn texels of the format from the guest's bytes to the host's
     /// ([`Format::host_bytes`]).
     pub fn to_host(self, texels: &mut Vec<u8>) {
@@ -875,7 +868,10 @@ impl Format {
                 *t = swap_ends(tables.wide_halves(*t));
             }
         }
-        self.swap_host(texels);
+        if self.is_small() {
+            let words = texels.as_chunks::<2>().0.iter();
+            *texels = words.flat_map(|w| self.small_halves(*w)).collect();
+        }
     }
 
     /// Turn texels of the format from the host's bytes to the guest's: the
@@ -892,19 +888,51 @@ impl Format {
                 *t = tables.wide(swap_ends(*t));
             }
         }
-        self.swap_host(texels);
+        if self.is_small() {
+            let halves = texels.as_chunks::<8>().0.iter();
+            *texels = halves.flat_map(|h| self.small(*h)).collect();
+        }
     }
 
-    /// The part of the two conversions that is its own inverse (GZ31d C4).
-    fn swap_host(self, texels: &mut [u8]) {
-        if !self.host_swaps() {
-            return;
+    /// The place of red, green, blue and alpha in a texel of a packed format of
+    /// 16 bits: the first bit and the largest value, 0 for a component that the
+    /// format does not have.
+    fn small_fields(self) -> [(u32, u32); 4] {
+        let bits = match self.channels {
+            pbe::R5G6B5 => [5, 6, 5, 0],
+            pbe::R5G5B5A1 => [5, 5, 5, 1],
+            _ => [4; 4],
+        };
+        let mut fields = [(0, 0); 4];
+        let mut at = 0;
+        for (component, bits) in self.pbe_swizzle().into_iter().zip(bits) {
+            fields[component as usize] = (at, (1 << bits) - 1);
+            at += bits;
         }
-        for t in texels.as_chunks_mut::<2>().0 {
-            let v = u16::from_le_bytes(*t);
-            let v = (v & 0x83e0) | (v & 0x1f) << 10 | (v >> 10) & 0x1f;
-            *t = v.to_le_bytes();
+        fields
+    }
+
+    /// The four half floats of the texel `word` of a packed format of 16 bits.
+    fn small_halves(self, word: [u8; 2]) -> [u8; 8] {
+        let word = u32::from(u16::from_le_bytes(word));
+        super::xr::halves(self.small_fields().map(|(at, most)| match most {
+            0 => 1.0,
+            most => ((word >> at) & most) as f32 / most as f32,
+        }))
+    }
+
+    /// The texel of a packed format of 16 bits from four half floats. A value
+    /// between two of the format goes to the nearest, and from the middle to
+    /// the even one, as on an M1 (G2554, card #3640: the pictures
+    /// `target_b5g6r5` and `target_bgr5a1` of #3630).
+    fn small(self, halves: [u8; 8]) -> [u8; 2] {
+        let halves = halves.as_chunks::<2>().0;
+        let mut word = 0;
+        for ((at, most), half) in self.small_fields().into_iter().zip(halves) {
+            let v = super::sampling::half(u16::from_le_bytes(*half)).clamp(0.0, 1.0);
+            word |= ((v * most as f32).round_ties_even() as u32) << at;
         }
+        (word as u16).to_le_bytes()
     }
 
     /// The PBE's swizzle of a format of four components: the component
@@ -1013,9 +1041,13 @@ impl Format {
     /// format `F16` in Mesa's table. A clear of 13.5 and of 27.3.1 stores them
     /// as raw halves (G2554, card #3640).
     pub fn has_half_tile(self) -> bool {
+        self.is_half_float() || self.is_small()
+    }
+
+    /// The packed unorm formats of 16 bits.
+    fn is_small(self) -> bool {
         use pbe::*;
-        let packed = matches!(self.channels, R5G6B5 | R5G5B5A1 | R4G4B4A4);
-        self.is_half_float() || packed && self.kind == UNORM
+        self.kind == UNORM && matches!(self.channels, R5G6B5 | R5G5B5A1 | R4G4B4A4)
     }
 
     /// The two planes of G162 ([`Self::Bgr10A8Planes`]).
@@ -1067,9 +1099,14 @@ impl Format {
     }
 
     /// Bytes per pixel of the packed form on the host: those in memory, but
-    /// for [`Self::Bgr10Xr`], whose 32 bits are four half floats there.
+    /// for [`Self::Bgr10Xr`] and the packed formats of 16 bits, whose texels are
+    /// four half floats there, as in the tile.
     pub fn host_bytes(self) -> usize {
-        if self.is_narrow() { 8 } else { self.bytes() }
+        if self.is_narrow() || self.is_small() {
+            8
+        } else {
+            self.bytes()
+        }
     }
 
     /// The alignment of the target in a sample of the tilebuffer: the

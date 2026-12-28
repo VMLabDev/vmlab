@@ -4359,16 +4359,11 @@ fn zs_clear_layer(z: &ZsPlan, host: &ZsHost, values: &mut [u8]) {
 }
 
 /// The host format of a render target's format, whose texels have the
-/// bytes of the guest's in memory, but for the two conversions at load and
+/// bytes of the guest's in memory, but for the conversions at load and
 /// store ([`Format::to_host`]), or `None` where the renderer
 /// has none.
 ///
-/// GZ31d C4: the packed 16-bit formats with alpha and the shared exponent
-/// take the host formats of their bits, channel 0 in the low bits, as
-/// Vulkan's packed formats name them from the high bits. `R5G5B5A1` with
-/// red in the low bits is the host's `A1R5G5B5`, red and blue swapped at
-/// load and store, as its own (`A1B5G5R5`) is not Vulkan 1.3's. Whether
-/// the device renders to one is asked when the job runs
+/// GZ31d C4: whether the device renders to one is asked when the job runs
 /// ([`VulkanRenderer`]'s check of its attachments).
 pub fn host_format(format: Format) -> Option<vk::Format> {
     use target::values::*;
@@ -4476,21 +4471,11 @@ pub fn host_format(format: Format) -> Option<vk::Format> {
             None,
         ),
         (R11G11B10, _, _) => by_kind(None, None, None, None, Some(F::B10G11R11_UFLOAT_PACK32)),
-        (R5G6B5, _, false) => by_kind(Some(F::B5G6R5_UNORM_PACK16), None, None, None, None),
-        (R5G6B5, _, true) => by_kind(Some(F::R5G6B5_UNORM_PACK16), None, None, None, None),
-        (R5G5B5A1, false, _) => by_kind(Some(F::A1R5G5B5_UNORM_PACK16), None, None, None, None),
-        (R4G4B4A4, false, bgra) => by_kind(
-            Some(match (format.alpha_first, bgra) {
-                (false, false) => F::A4B4G4R4_UNORM_PACK16,
-                (false, true) => F::A4R4G4B4_UNORM_PACK16,
-                (true, false) => F::B4G4R4A4_UNORM_PACK16,
-                (true, true) => F::R4G4B4A4_UNORM_PACK16,
-            }),
-            None,
-            None,
-            None,
-            None,
-        ),
+        // G2554 (card #3640): half floats, as in the M1's tile, which
+        // `Format::to_guest` packs.
+        (R5G6B5, _, _) | (R5G5B5A1 | R4G4B4A4, false, _) => {
+            by_kind(Some(F::R16G16B16A16_SFLOAT), None, None, None, None)
+        }
         (R9G9B9E5, false, _) => by_kind(None, None, None, None, Some(F::E5B9G9R9_UFLOAT_PACK32)),
         // G2057: `Target::join` makes the packed form.
         (PLANES_444, false, false) => by_kind(Some(F::R8G8B8A8_UNORM), None, None, None, None),
