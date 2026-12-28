@@ -144,17 +144,10 @@ fn a_stack_access_mesa_does_not_write_is_refused_by_name() {
 }
 
 /// The converting formats of the ISA with no rule for a stack access: the
-/// half float and the packed ones but `srgba8`.
+/// half float and the packed floats that round toward zero.
 #[test]
 fn a_stack_format_with_no_known_rule_is_refused_by_name() {
-    for (format, name) in [
-        (3, "f16"),
-        (8, "rgb10a2"),
-        (12, "rg11b10f"),
-        (13, "rgb9e5"),
-        (14, "rg11b10f_rtz"),
-        (15, "rgb9e5_rtz"),
-    ] {
+    for (format, name) in [(3, "f16"), (14, "rg11b10f_rtz"), (15, "rgb9e5_rtz")] {
         for load in [false, true] {
             let ins = stack_op(load, 2, true, Ix::Imm(4), format, 1, 0);
             let e = translate_code(&[&adjust(16), &ins, &STOP], Stage::Kernel).unwrap_err();
@@ -232,6 +225,29 @@ fn a_colour_goes_through_the_stack_as_one_word_of_srgb() {
     let f = TexelFormat::isa_packed("srgba8").unwrap();
     let word = f.encode([0.5f32, 0.0, 1.0, 0.5].map(f32::to_bits))[0];
     assert_eq!(word, 0x80ff_00bc);
+}
+
+/// G2560 (card #3640), `number_pack` of #3630 in small: each packed format goes
+/// through the stack as the one word that device memory has for it.
+#[test]
+fn every_packed_format_goes_through_the_stack_as_one_word() {
+    for (format, name, mask) in [
+        (8, "rgb10a2", 0xf),
+        (10, "srgba8", 0xf),
+        (12, "rg11b10f", 7),
+        (13, "rgb9e5", 7),
+    ] {
+        assert!(TexelFormat::isa_packed(name).is_some(), "{name}");
+        for load in [false, true] {
+            let ins = stack_op(load, 2, true, Ix::Imm(4), format, mask, 0);
+            assert!(line(&ins).contains(&format!("4, {name}, ")), "{name}");
+            let words = translate_code(&[&adjust(16), &ins, &STOP], Stage::Kernel);
+            assert!(words.is_ok(), "{name}, load {load}: {words:?}");
+        }
+    }
+    let f = TexelFormat::isa_packed("rgb10a2").unwrap();
+    let word = f.encode([1.0f32, 0.0, 1.0, 1.0].map(f32::to_bits))[0];
+    assert_eq!(word, 0xfff0_03ff);
 }
 
 #[test]

@@ -31,7 +31,7 @@
 //!   `applegpu` gives the rule for `device_load` only, and its
 //!   `stack_store` and `stack_load` share the format field with no
 //!   semantics; Mesa's compiler writes no converting format on the stack.
-//!   `f16`, `srgba8` and the packed formats stay refused by name.
+//!   `f16` stays refused by name.
 //! - A kernel with a stack does not save itself past its budget of steps
 //!   (#1912, `resume.rs`): the record holds the registers, not the stack.
 
@@ -227,13 +227,13 @@ impl Tx<'_> {
         Ok(())
     }
 
-    /// G2560 (card #3640): `srgba8`, whose components are one element of four
-    /// bytes, by the conversion of device memory ([`TexelFormat::isa_packed`]).
-    /// A kernel of our own that packs a colour stores it so.
+    /// G2560 (card #3640): a packed format, whose components are one element of
+    /// four bytes, by the conversion of device memory
+    /// ([`TexelFormat::isa_packed`]). A kernel of our own that packs a colour
+    /// into 32 bits stores `srgba8` and `rgb10a2` so.
     fn stack_packed(ins: &Instr) -> Option<TexelFormat> {
         let name = enum_name(FORMAT, ins.modifier("format").unwrap_or(0));
-        name.filter(|f| *f == "srgba8")
-            .and_then(TexelFormat::isa_packed)
+        name.and_then(TexelFormat::isa_packed)
     }
 
     pub(super) fn stack_load(&mut self, ins: &Instr) -> Result<(), String> {
