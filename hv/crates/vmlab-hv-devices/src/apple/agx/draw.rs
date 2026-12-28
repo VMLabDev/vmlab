@@ -3395,12 +3395,10 @@ fn build(
             samples: tile.samples,
             varyings: cf.0.clone(),
             // G86: the tile, for a program that addresses it.
-            tile_place: fragment.tile_size.filter(|_| !tile.layered).map(|size| {
-                translate::TilePlace {
-                    tile: size,
-                    target: (fragment.width, fragment.height),
-                }
-            }),
+            tile_place: fragment
+                .tile_size
+                .filter(|_| !tile.layered)
+                .map(|tile| translate::TilePlace { tile }),
             uvs_varyings: true,
             // GZ26b3: Mesa's epilog stores a 32-bit float target's words.
             float_targets: targets
@@ -3618,6 +3616,9 @@ fn build(
         .map_err(|e| format!("{what} at {va:#x}: {e}"))?;
     if let Some((first, count)) = i.call_words {
         append_calls(&mut uniforms, &program.main, first, count);
+    }
+    if let Some(first) = i.target_words {
+        append_target(&mut uniforms, first, (fragment.width, fragment.height));
     }
     let varyings = match stage {
         Stage::Vertex => i
@@ -4966,6 +4967,15 @@ pub fn append_calls(
     let called = calls::call_addresses(main);
     uniforms.extend(called.iter().flat_map(|to| to.to_le_bytes()));
     uniforms.resize((first + count).next_multiple_of(4) as usize * 4, 0);
+}
+
+/// G2710: the last column and the last row of the render targets of `size`, at
+/// the word `first` of the uniform buffer (`translate::Interface::target_words`).
+fn append_target(uniforms: &mut Vec<u8>, first: u32, size: (u32, u32)) {
+    uniforms.resize(first as usize * 4, 0);
+    for side in [size.0, size.1, 0, 0] {
+        uniforms.extend(side.saturating_sub(1).to_le_bytes());
+    }
 }
 
 /// The binding of the texture of slot `ts`, as the translation declares
