@@ -12,6 +12,7 @@ vmlab-hv-tcg = { path = "../vmlab-hv-tcg" }
 vmlab-hv-tcg-jit = { path = "../vmlab-hv-tcg-jit" }
 
 [dev-dependencies]
+libc.workspace = true
 parking_lot.workspace = true
 
 [build-dependencies]
