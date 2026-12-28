@@ -115,8 +115,9 @@ What helps, in the order of its effect:
   20.7 s to 2.5 s.
 - Not measured: sending the lists of the subfolders with the list of a folder. The
   first `git status` waits mostly for 1,000 lists.
-- Work with many small files, such as a build or a `git clone`, belongs into a
-  folder of the server.
+- Work with many small files, such as a build or a `git clone`, belongs on the
+  guest's own disk, or on a dev machine that syncs the folder into the guest (step
+  S5 of server mode).
 
 ## 3. An ISO file as the CD drive of a VM
 
