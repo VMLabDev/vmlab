@@ -4,7 +4,7 @@
 //!
 //! Each `EVERY` a thread reads `/proc/self/task/<id>/schedstat` of each vCPU:
 //! the time that it ran, and the time that it was ready and the host had no
-//! CPU for it. What is left of a period that the guest did not ask to wait in
+//! CPU for it. What is left of a period in which the vCPU was to run
 //! is time that the thread slept: in a lock of this program, in a fault of a
 //! host page, or in the kernel, whose name for the place is noted.
 //!
@@ -12,7 +12,8 @@
 //! did one thing outside the guest's code for `GAP_NS`. Turning in a wait for
 //! another vCPU is no work, and neither is time in the host's kernel: both
 //! use a host CPU, and the vCPU takes no mail in the kernel. Each gap is one
-//! line of the log at `info`.
+//! line of the log at `info`. A vCPU that waits because the guest asked for
+//! it, that is off, or whose machine does not run is no gap.
 //!
 //! The last `KEEP_NS` are written when the watchdog resets the machine, which
 //! is what a guest does that panicked, and when the machine ends.
@@ -60,7 +61,7 @@ struct Sample {
 }
 
 impl Sample {
-    /// The time in `WFI` and `WFE`.
+    /// The time in which the vCPU was not to run (`What::waits`).
     fn waited(&self) -> u64 {
         What::ALL
             .iter()
@@ -103,7 +104,7 @@ impl Period {
         }
     }
 
-    /// The time that the thread slept while the guest did not ask it to.
+    /// The time that the thread slept while the vCPU was to run.
     fn slept(&self) -> u64 {
         self.long
             .saturating_sub(self.ran + self.ready + self.waited)
@@ -126,7 +127,7 @@ impl Period {
     fn line(&self) -> String {
         let ms = |ns: u64| ns as f64 / 1e6;
         let mut line = format!(
-            "{:.0} ms: ran {:.1}, ready without a host CPU {:.1}, slept {:.1}, asked to wait {:.1}",
+            "{:.0} ms: ran {:.1}, ready without a host CPU {:.1}, slept {:.1}, not to run {:.1}",
             ms(self.long),
             ms(self.ran),
             ms(self.ready),
@@ -337,6 +338,12 @@ impl Stall {
         self.tracks[id]
     }
 
+    /// The gaps so far.
+    #[cfg(test)]
+    pub(crate) fn gaps(&self) -> u64 {
+        self.gaps.load(Ordering::Relaxed)
+    }
+
     fn run(watched: &Weak<Self>) {
         while let Some(stall) = watched.upgrade() {
             stall.look();
@@ -378,7 +385,7 @@ impl Stall {
                 ago(since)
             );
             for part in seen.parts() {
-                // A part in which it ran, or waited as asked, says nothing.
+                // A part in which it ran, or was not to run, says nothing.
                 if part.ran.saturating_sub(part.kernel) + part.waited < part.long * 3 / 4 {
                     log::log!(
                         level,
@@ -390,7 +397,7 @@ impl Stall {
             }
             for stay in seen.track.long(now.saturating_sub(KEEP_NS)) {
                 // A long `WFE` can be a wake that this program lost.
-                if stay.what != What::Halt {
+                if !matches!(stay.what, What::Halt | What::Parked) {
                     log::log!(
                         level,
                         "vcpu {id}: {:.1} ms ago, {} {:#x} for {:.1} ms",

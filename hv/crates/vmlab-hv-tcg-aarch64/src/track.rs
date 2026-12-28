@@ -20,7 +20,8 @@ use std::time::Instant;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
 pub enum What {
-    /// The loop around the guest code, and what has no reason of its own.
+    /// The loop around the guest code, and what has no reason of its own. Its
+    /// time is the time in no other reason.
     Loop,
     /// Guest code, with the walks of the page tables and the faults of the
     /// host pages below it.
@@ -43,10 +44,13 @@ pub enum What {
     Halt,
     /// `WFE`. The detail is 1 with an exclusive mark.
     Event,
+    /// It is off, or the machine does not run: a pause, the guest's sleep, a
+    /// snapshot, a reset.
+    Parked,
 }
 
 impl What {
-    pub const COUNT: usize = 11;
+    pub const COUNT: usize = 12;
     pub const ALL: [Self; Self::COUNT] = [
         Self::Loop,
         Self::Guest,
@@ -59,6 +63,7 @@ impl What {
         Self::Device,
         Self::Halt,
         Self::Event,
+        Self::Parked,
     ];
 
     pub fn name(self) -> &'static str {
@@ -74,12 +79,13 @@ impl What {
             Self::Device => "device",
             Self::Halt => "wfi",
             Self::Event => "wfe",
+            Self::Parked => "parked",
         }
     }
 
-    /// The guest asked the CPU to wait: no gap.
+    /// The CPU is not to run: no gap.
     pub fn waits(self) -> bool {
-        matches!(self, Self::Halt | Self::Event)
+        matches!(self, Self::Halt | Self::Event | Self::Parked)
     }
 }
 
@@ -173,22 +179,28 @@ impl Track {
         self.since.store(since, Ordering::Relaxed);
     }
 
+    /// Only the thread of the vCPU writes.
+    fn add(&self, what: What, time: u64) {
+        let spent = &self.spent[what as usize];
+        spent.store(spent.load(Ordering::Relaxed) + time, Ordering::Relaxed);
+    }
+
     fn begin(&self, what: What, detail: u64) -> Before {
         let (old, old_detail, old_since) = self.doing();
         let now = self.now();
+        if old == What::Loop {
+            self.add(What::Loop, now - old_since);
+        }
         self.set(what, detail, now);
         (old, old_detail, old_since, now)
     }
 
     fn end(&self, what: What, detail: u64, (old, old_detail, old_since, from): Before) {
         let to = self.now();
-        // Only the thread of the vCPU writes.
-        let spent = &self.spent[what as usize];
-        spent.store(
-            spent.load(Ordering::Relaxed) + (to - from),
-            Ordering::Relaxed,
-        );
-        self.set(old, old_detail, old_since);
+        self.add(what, to - from);
+        // The loop begins again: it has the time outside every reason.
+        let since = if old == What::Loop { to } else { old_since };
+        self.set(old, old_detail, since);
         if to - from >= LONG_NS && what != What::Guest {
             let mut long = self.long.lock().unwrap_or_else(|e| e.into_inner());
             if long.len() == KEPT {
@@ -217,6 +229,7 @@ pub fn attach(track: Option<&'static Track>) {
         let id = std::fs::read_link("/proc/thread-self")
             .ok()
             .and_then(|path| path.file_name()?.to_str()?.parse().ok());
+        track.set(What::Loop, 0, track.now());
         track.thread.store(id.unwrap_or(0), Ordering::Relaxed);
     }
     TRACK.set(track);
@@ -272,6 +285,14 @@ mod tests {
         assert_eq!(track.doing().0, What::Guest);
         drop(guest);
         assert_eq!(track.doing().0, What::Loop);
+        // The loop has the time between two reasons, and not that in one.
+        let (before, slept) = (track.spent(What::Loop), Instant::now());
+        assert!(before < track.spent(What::Guest));
+        std::thread::sleep(Duration::from_millis(3));
+        drop(enter(What::Guest, 0));
+        let slept = slept.elapsed().as_nanos() as u64;
+        let grew = track.spent(What::Loop) - before;
+        assert!((LONG_NS..=slept).contains(&grew), "{grew} of {slept}");
         let long = track.long(0);
         assert_eq!(long.len(), 1, "{long:?}");
         assert_eq!((long[0].what, long[0].detail), (What::Device, 0x1000));
