@@ -465,6 +465,11 @@ pub struct Bindings {
     /// are other ones in each process of the guest, and a host's compiler takes
     /// seconds for such a program: so one module serves them all.
     pub call_words: bool,
+    /// The sample at a computed offset of a function has a tag of its own in
+    /// each copy of the function (N1 of card #3598, card #3645), where it else
+    /// has that of the first copy: two calls can then sample textures of two
+    /// classes. No function is in the module once.
+    pub copies_apart: bool,
     /// The host can exchange values between the threads of a quad in a fragment
     /// shader. A branch that takes a derivative is then jumped over where no
     /// thread of the quad takes it (G1611, card #3598).
@@ -817,12 +822,18 @@ pub fn translate(
 ) -> Result<Translation, TranslateError> {
     // G2120: a refusal in the form with each function once can come from
     // that form alone, which knows fewer constants.
-    let shared = (!shared::copies(&program.main).is_empty())
+    let shared = (!bindings.copies_apart && !shared::copies(&program.main).is_empty())
         .then(|| translate_as(program, stage, bindings, true, true).ok());
     match shared.flatten() {
         Some(t) => Ok(t),
         None => translate_as(program, stage, bindings, false, true),
     }
+}
+
+/// Whether `program` has the code of a function more than once, so that
+/// [`Bindings::copies_apart`] changes the tags of its samples.
+pub fn has_copies(program: &Program) -> bool {
+    !shared::first_places(&program.main).is_empty()
 }
 
 /// [`translate`] with the code of a function at each of its calls, and with
@@ -916,7 +927,7 @@ fn translate_as(
     t.iface.computed = found.has_computed();
     t.iface.descriptors = found.descriptors.clone();
     t.memory = found.memory.clone();
-    if found.has_computed() {
+    if found.has_computed() && !bindings.copies_apart {
         t.first_places = shared::first_places(&program.main);
     }
     t.found = found;

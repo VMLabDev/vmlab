@@ -707,6 +707,7 @@ fn bindings() -> Bindings {
         table_classes: Vec::new(),
         computed_pbes: Vec::new(),
         call_words: false,
+        copies_apart: false,
         quads: false,
         computed_loads: Vec::new(),
         count_steps: false,

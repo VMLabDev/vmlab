@@ -710,6 +710,7 @@ fn translate_kernel(
         // G2673 (card #3645): one pipeline serves the functions at every
         // address, as for a draw.
         call_words: calls::by_register(&kernel.program.main),
+        copies_apart: kernel.program.copies_apart(),
         ..Bindings::default()
     };
     // GZ28v: the probe form until the launch's probe has run, then the
@@ -1431,6 +1432,13 @@ pub fn run(
                         );
                     }
                     let table = draw::read_table(users, job.vm_slot, &keys).map_err(what)?;
+                    // N1 of card #3598: one sample of a function whose calls
+                    // give it textures of two classes. The probe runs again
+                    // with a name for the sample of each call.
+                    if draw::table_classes(&table).is_err() && kernel.program.take_copies_apart() {
+                        let binds = |f| device.binds_storage(f);
+                        return translate(job, users, &kernel, &binds, cache, None);
+                    }
                     translate(
                         job,
                         users,

@@ -3406,8 +3406,10 @@ fn build(
     bindings.computed = computed;
     bindings.missed_keys = matches!(computed, Computed::Table { .. });
     if let Some(table) = table {
-        bindings.table_classes =
-            table_classes(table).map_err(|e| format!("{what} at {va:#x}: {e}"))?;
+        bindings.table_classes = table_classes(table).map_err(|e| {
+            cache.again |= program.take_copies_apart();
+            format!("{what} at {va:#x}: {e}")
+        })?;
         // A sample with no class of its own has the table's: with one class the
         // translation is the same for whatever samples the probe saw.
         let class = table_class(&table.textures);
@@ -3433,6 +3435,7 @@ fn build(
     bindings.native_halves = calls.is_some() && cache.native_halves;
     bindings.native_half_fma = bindings.native_halves && cache.native_half_fma;
     bindings.call_words = calls.is_some();
+    bindings.copies_apart = program.copies_apart();
     bindings.quads = cache.quads;
     bindings.mark_writes = true;
     // GZ26b3: the spilled render targets a fragment program writes as

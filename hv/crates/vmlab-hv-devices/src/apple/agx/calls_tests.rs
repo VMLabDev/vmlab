@@ -7,6 +7,7 @@ use super::cdm_tests::Stream;
 use super::compute::CallSearch;
 use super::fuzzing::{self, Scene};
 use super::queue::Renderer as _;
+use super::register_texture_tests::scaled;
 use super::render_tests::{CS_USC, UNWRITTEN, put_stream};
 use super::render_tests::{compute_code_into, compute_job, memfd_memory, node, open, out_words};
 use super::shader_cache::ShaderCache;
@@ -216,6 +217,103 @@ fn a_kernel_whose_functions_move_has_the_same_pipelines() {
     let moved = steps(&scene, &mut renderer, &[7, 1, 20], [g, h, g]).unwrap();
     assert_eq!(moved, first);
     assert_eq!(renderer.cached_kernels(), Some(pipelines));
+}
+
+/// N1 of card #3598: a function of a kernel that samples at the offset in `r13`
+/// is called for a texture of floats and for one of integers. The probe runs
+/// again with a name for the sample of each call.
+#[test]
+fn two_calls_of_a_kernel_sample_textures_of_two_classes() {
+    use super::cmdbuf::by_name;
+    use super::miptree::{Element, Shape, Tiling};
+    use super::target::{encode_texture_word, encode_uniform_word, usc};
+    use super::texture::{Dimension, TEXTURE_SIZE, Texture, encode_texture};
+    use vm_memory::{Bytes, GuestAddress};
+    let scene = Scene::with_memory(memfd_memory());
+    let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+    if open(&mut renderer).is_none() {
+        return;
+    }
+    // `smpf r4_r5_r6_r7, du2, r13, ss0, r14, 0, 2d, xyzw, auto_lod`.
+    let smpf = [
+        0x31, 0x91, 0x1c, 0x00, 0xda, 0x62, 0x0f, 0x4a, 0x01, 0x00, 0x00, 0x00,
+    ];
+    let mut code = [&smpf[..], &RET].concat();
+    let main = code.len();
+    let (before, after) = around();
+    code.extend(
+        [
+            before,
+            ldimm(14, 0.5f32.to_bits()),
+            ldimm(15, 0.5f32.to_bits()),
+        ]
+        .concat(),
+    );
+    for (offset, then) in [(0, mov(16, 4)), (TEXTURE_SIZE, mov(5, 16))] {
+        // The offset plus 0 times the thread, which the translator does not
+        // know.
+        code.extend([ldimm(8, 0), ldimm(9, offset as u32), scaled(13, 10)].concat());
+        code.extend(call(-(code.len() as i32)));
+        code.extend(then);
+    }
+    code.extend([ADD.to_vec(), after].concat());
+    let length = code.len();
+    launch(&scene, code, main as u64);
+
+    let write = |va: u64, bytes: &[u8]| {
+        let at = GuestAddress(fuzzing::user_phys(va));
+        scene.memory.write_slice(bytes, at).unwrap();
+    };
+    let [uniforms, set, heap, texels] = [0x2000, 0x2100, 0x2200, 0x2400].map(|at| CS_USC + at);
+    assert!(length < 0x1f00);
+    for (n, (kind, value)) in [(0, 255), (3, 7)].into_iter().enumerate() {
+        let address = texels + 0x400 * n as u64;
+        let t = Texture {
+            dimension: Dimension::D2,
+            channels: 0x28,
+            kind,
+            swizzle: [0, 1, 2, 3],
+            srgb: false,
+            first_level: 0,
+            last_level: 0,
+            address,
+            acceleration: None,
+            sparse: false,
+            shape: Shape {
+                tiling: Tiling::Gpu,
+                element: Element::pixel(4),
+                width: 16,
+                height: 16,
+                layers: 1,
+                mipmapped: false,
+                mipmapped_z: false,
+                min_levels: 0,
+                stride_levels: 0,
+                linear_stride: 0,
+                linear_layer_stride: 0,
+                page_aligned_layers: false,
+                compressed: false,
+                samples: 1,
+            },
+        };
+        write(address, &[value; 0x400]);
+        write(set + (n * TEXTURE_SIZE) as u64, &encode_texture(&t));
+    }
+    write(heap, &by_name("Sampler").pack(&[]));
+    write(uniforms + 8, &set.to_le_bytes());
+    let mut sampler = encode_texture_word(0, 1, heap);
+    sampler[0] = usc::SAMPLER;
+    let mut list = [encode_uniform_word(0, 8, uniforms), sampler].concat();
+    list.extend([usc::SHADER, 0]);
+    list.extend((CODE + main as u32).to_le_bytes());
+    list.extend([usc::REGISTERS, 0x01, 0, 0, usc::NO_PRESHADER, 0]);
+    write(CS_USC, &list);
+
+    let mut users = UserVm::new(scene.memory.clone(), fuzzing::TTBS);
+    users.bind(fuzzing::VM_SLOT).unwrap();
+    renderer.run(&compute_job(), &mut users).unwrap();
+    let want = 1.0f32.to_bits() + 7;
+    assert_eq!(out_words(&scene, 16), [want; 16]);
 }
 
 /// The first passes of the search run one thread group. A function that only

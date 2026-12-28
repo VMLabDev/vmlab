@@ -1132,7 +1132,19 @@ impl Renderer for VulkanRenderer {
         // What the renderer does not take is refused by name (GD8). A lost
         // device is dropped, and the next job opens a new one (B4). A job
         // past its deadline is late (GD32).
-        self.draw(job, users).map_err(|why| {
+        self.shaders.again = false;
+        let mut result = self.draw(job, users);
+        // N1 of card #3598: what the draws found is resolved before anything is
+        // written, so the job starts again with the samples of a program named
+        // apart. Each start names those of one more program.
+        for _ in 0..MAX_STARTS {
+            if result.is_ok() || !std::mem::take(&mut self.shaders.again) {
+                break;
+            }
+            log::debug!("apple/agx: the job starts again, each call with samples of its own");
+            result = self.draw(job, users);
+        }
+        result.map_err(|why| {
             let waits = self.gpu.as_mut().and_then(|gpu| gpu.waits.take());
             if let Some(built) = waits.filter(|_| why.contains(BUILDS)) {
                 RenderError::Builds(built)
@@ -1637,6 +1649,8 @@ impl VulkanRenderer {
                     textures = t;
                     plan = Some(fuller);
                 }
+                // The job starts again.
+                Err(why) if self.shaders.again => break Err(why),
                 Err(why) => {
                     log::warn!(
                         "apple/agx: G2395: the textures at computed offsets that a pass missed are not in its table: {why}"
@@ -3320,6 +3334,9 @@ struct Refresh<'a> {
 /// textures at computed offsets. Each pass can find those that the texels of
 /// the pass before lead to.
 const MAX_MISSED_PASSES: u32 = 4;
+/// The most times that a job starts again to name the samples of a program's
+/// calls apart (N1 of card #3598): one start for each such program.
+const MAX_STARTS: u32 = 16;
 
 /// Which pass a render is (GZ24): the job's, or the probe of its draws
 /// with a computed texture, which writes nothing back and gives each

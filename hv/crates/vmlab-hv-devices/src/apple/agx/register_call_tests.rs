@@ -11,9 +11,14 @@ use vmlab_hv_agx::exec::{f16_to_f32, f32_to_f16};
 use super::fuzzing;
 use super::register_texture_tests::{
     NUMBER, SAMPLE, SIDE, STORE, check, coordinates, drawn, ldimm, number, sampled, scaled,
-    scene_of, write,
+    scene_of, texture, write,
 };
-use super::render_tests::{LINEAR, PICK_CODE, STRIDE, node, open, read, run_job_to};
+use super::render_tests::{
+    FS_WORDS, LINEAR, PICK_CODE, PICK_HEAP, PICK_SET, STRIDE, node, open, program_words, read,
+    run_job_to,
+};
+use super::target;
+use super::texture::{TEXTURE_SIZE, encode_texture};
 use super::vulkan::VulkanRenderer;
 
 /// The offset of the code from the USC base, from which the address of a
@@ -298,6 +303,93 @@ fn a_render_waits_for_the_pipelines_that_are_built_beside_it() {
     assert!(renderer.waited >= 2, "for the probe and for the draw");
     let got = read(&scene, LINEAR, (STRIDE * SIDE) as usize);
     assert!(got == want, "the picture");
+}
+
+/// N1 of card #3598: a function that samples at the offset in `r13` is called
+/// two times by each pixel, for a texture of floats and for one of integers.
+/// Its sample has one name for both calls, which no table holds: so the job
+/// starts again with a name for each call. It did not draw before.
+#[test]
+fn two_calls_of_a_function_sample_textures_of_two_classes() {
+    // `smpf r4_r5_r6_r7, du2, r13, ss0, r10, 0, 2d, xyzw, auto_lod`.
+    let smpf = [
+        0x31, 0x91, 0x14, 0x00, 0xda, 0x62, 0x0f, 0x4a, 0x01, 0x00, 0x00, 0x00,
+    ];
+    let text = vmlab_hv_agx::isa::decode_one(&smpf, 0).unwrap().disasm(0);
+    for want in ["r4_r5_r6_r7", "du2", "r13", "r10"] {
+        assert!(text.contains(want), "{want} in {text}");
+    }
+    let call = |offset: usize| {
+        [
+            ldimm(12, BASE),
+            ldimm(0, 0),
+            // The offset plus 0 times the column of the pixel, which the
+            // translator does not know.
+            ldimm(8, 0),
+            ldimm(9, offset as u32),
+            scaled(13, 2),
+            call_register(12),
+        ]
+        .concat()
+    };
+    // Red and green are of the first call. Blue and alpha are the integers 0
+    // and 1 of the second one, times the bits of 1.0.
+    let main = [
+        FRAME16.to_vec(),
+        ldimm(1, 0),
+        NUMBER.to_vec(),
+        coordinates(),
+        call(TEXTURE_SIZE),
+        mov(16, 4),
+        mov(17, 5),
+        call(2 * TEXTURE_SIZE),
+        ldimm(8, 1.0f32.to_bits()),
+        ldimm(9, 0),
+        scaled(6, 6),
+        scaled(7, 7),
+        mov(4, 16),
+        mov(5, 17),
+        STORE.to_vec(),
+    ]
+    .concat();
+    let (code, at) = program(&[[&smpf[..], &RET].concat()], &main);
+    let scene = scene_of(&code, at, 4);
+    let mut whole = texture(2);
+    whole.kind = 3;
+    let tree = whole.miptree().unwrap();
+    let mut host = Vec::new();
+    for level in &tree.levels {
+        for (y, x) in (0..level.height).flat_map(|y| (0..level.width).map(move |x| (y, x))) {
+            host.extend([0, 0, x as u8 & 1, 1 - (y as u8 & 1)]);
+        }
+    }
+    let mut guest = vec![0u8; tree.size as usize];
+    tree.to_guest(&host, &mut guest);
+    write(&scene, whole.address, &guest);
+    let set = 2 * TEXTURE_SIZE as u64;
+    write(&scene, PICK_SET + set, &encode_texture(&whole));
+    // The address of the set in `du2`, behind the four descriptors.
+    let uniforms = PICK_SET + 0x100;
+    write(&scene, uniforms + 8, &PICK_SET.to_le_bytes());
+    let mut sampler = target::encode_texture_word(0, 1, PICK_HEAP);
+    sampler[0] = target::usc::SAMPLER;
+    let words = [target::encode_uniform_word(0, 8, uniforms), sampler];
+    write(
+        &scene,
+        FS_WORDS,
+        &program_words(&words, PICK_CODE, at, None),
+    );
+
+    let Some(notes) = drawn(&scene, true) else {
+        return;
+    };
+    assert!(notes.is_empty(), "{notes:?}");
+    check(&scene, |x, y| {
+        let [r, g, ..] = sampled(1, x, y);
+        let at = |i: u32| (2 * i + 1) * 8 / (2 * SIDE);
+        let bit = |on: bool| if on { 255 } else { 0 };
+        [r, g, bit(at(x) & 1 == 1), bit(at(y) & 1 == 0)]
+    });
 }
 
 /// G2271: a shader that calls through a register has the host's own conversion
