@@ -337,7 +337,9 @@ mod model {
     /// the same bits, a NaN and a denormal included: Mesa's copy of an
     /// image into this format unpacks the source's bits to floats and
     /// stores them, and the copy is bitwise (`hk_cmd_meta.c`).
-    pub fn ufloat(f: f32, k: u32) -> u32 {
+    ///
+    /// G2553: with `toward_zero` the rounding is a cut.
+    pub fn ufloat(f: f32, k: u32, toward_zero: bool) -> u32 {
         let mb = 10 - k;
         let b = f.to_bits();
         let e = (b >> 23) & 0xff;
@@ -364,7 +366,7 @@ mod model {
         let q = v >> s;
         let rem = v & ((1 << s) - 1);
         let half = 1 << (s - 1);
-        let up = u32::from(rem > half || (rem == half && q & 1 == 1));
+        let up = u32::from(!toward_zero && (rem > half || (rem == half && q & 1 == 1)));
         let r = base + q + up;
         if r >= inf { inf - 1 } else { r }
     }
@@ -396,7 +398,9 @@ mod model {
         f32::from_bits(((e + 127) as u32) << 23)
     }
 
-    pub fn rgb9e5(c: [f32; 3]) -> u32 {
+    /// G2553: with `toward_zero` nothing is added before the cut.
+    pub fn rgb9e5(c: [f32; 3], toward_zero: bool) -> u32 {
+        let half = if toward_zero { 0.0 } else { 0.5 };
         let c = c.map(|f| {
             let x = if f > 0.0 { f } else { 0.0 };
             if x < RGB9E5_MAX { x } else { RGB9E5_MAX }
@@ -406,10 +410,10 @@ mod model {
         let e = ((m.to_bits() >> 23) & 0xff) as i32 - 127;
         let e = if e > -16 { e } else { -16 };
         let es = e + 16;
-        let maxm = (m * pow2(24 - es) + 0.5).floor() as u32;
+        let maxm = (m * pow2(24 - es) + half).floor() as u32;
         let es = if maxm == 512 { es + 1 } else { es };
         let scale = pow2(24 - es);
-        let [r, g, b] = c.map(|x| (x * scale + 0.5).floor() as u32);
+        let [r, g, b] = c.map(|x| (x * scale + half).floor() as u32);
         r | g << 9 | b << 18 | (es as u32) << 27
     }
 
@@ -536,19 +540,19 @@ impl TexelFormat {
     /// which it does not change, and half floats (G443, card #3018, seen in the session of
     /// a user). An integer has no fraction to round, so its store is the same
     /// in either mode (G2391, card #3580): a kernel of 27.3.1 writes a block of
-    /// 32-bit integers with the mode set (TR). The packed floats are refused
-    /// by name, as no run showed them.
+    /// 32-bit integers with the mode set (TR). The packed floats take it too
+    /// (G2553, card #3640): a kernel of our own that writes them has the mode.
     pub(super) fn check_toward_zero(&self) -> Result<(), String> {
         let rounds = |c: &Channel| match c.kind {
             ChannelKind::Float => matches!(c.bits, 16 | 32),
             _ => true,
         };
         match self.encoding {
-            Encoding::Channels(chans) if chans.iter().flatten().all(rounds) => Ok(()),
-            _ => Err(format!(
-                "rtz into {:?}: not a packed float (G101)",
+            Encoding::Channels(chans) if !chans.iter().flatten().all(rounds) => Err(format!(
+                "rtz into {:?}: a float of other than 16 or 32 bits (G101)",
                 self.encoding
             )),
+            _ => Ok(()),
         }
     }
 
@@ -671,11 +675,14 @@ impl TexelFormat {
         let mut words = [0u32; 4];
         match self.encoding {
             Encoding::Rg11B10F => {
-                words[0] = model::ufloat(fl(0), 4)
-                    | model::ufloat(fl(1), 4) << 11
-                    | model::ufloat(fl(2), 5) << 22;
+                let cut = self.toward_zero;
+                words[0] = model::ufloat(fl(0), 4, cut)
+                    | model::ufloat(fl(1), 4, cut) << 11
+                    | model::ufloat(fl(2), 5, cut) << 22;
             }
-            Encoding::Rgb9E5 => words[0] = model::rgb9e5([fl(0), fl(1), fl(2)]),
+            Encoding::Rgb9E5 => {
+                words[0] = model::rgb9e5([fl(0), fl(1), fl(2)], self.toward_zero);
+            }
             Encoding::Channels(chans) => {
                 for (m, c) in chans.iter().enumerate() {
                     let Some(c) = c else { continue };
@@ -983,7 +990,7 @@ impl Tx<'_> {
     }
 
     /// [`model::ufloat`], step for step on the float's bits.
-    fn ufloat(&mut self, f: Id, k: u32) -> Id {
+    fn ufloat(&mut self, f: Id, k: u32, toward_zero: bool) -> Id {
         let u = u32_type();
         let bool_ = Type::Bool;
         let mb = 10 - k;
@@ -1036,7 +1043,11 @@ impl Tx<'_> {
         let up = self.m.emit(op::LOGICAL_OR, &bool_, &[above, tie_odd]);
         let up = self.sel(&u, up, one, zero);
         let r = self.uop(op::I_ADD, base, q);
-        let r = self.uop(op::I_ADD, r, up);
+        let r = if toward_zero {
+            r
+        } else {
+            self.uop(op::I_ADD, r, up)
+        };
         let r = self.sel(&u, far, zero, r);
         let past = self.m.emit(op::U_GREATER_THAN_EQUAL, &bool_, &[r, inf]);
         let largest = self.u((0x1f << mb) - 1);
@@ -1102,7 +1113,7 @@ impl Tx<'_> {
         self.m.emit(op::BITCAST, &Type::Float, &[x])
     }
 
-    fn rgb9e5(&mut self, c: [Id; 3]) -> Id {
+    fn rgb9e5(&mut self, c: [Id; 3], toward_zero: bool) -> Id {
         let u = u32_type();
         let zero = self.f(0.0);
         let top = self.f(RGB9E5_MAX);
@@ -1132,7 +1143,7 @@ impl Tx<'_> {
         let k16 = self.u(16);
         let es = self.uop(op::I_ADD, e, k16);
         let k24 = self.u(24);
-        let half = self.f(0.5);
+        let half = self.f(if toward_zero { 0.0 } else { 0.5 });
         let scale_of = |t: &mut Self, es: Id| {
             let d = t.uop(op::I_SUB, k24, es);
             t.pow2(d)
@@ -1198,9 +1209,9 @@ impl Tx<'_> {
         match format.encoding {
             Encoding::Rg11B10F => {
                 let (r, g, b) = (fl(self, 0), fl(self, 1), fl(self, 2));
-                let r = self.ufloat(r, 4);
-                let g = self.ufloat(g, 4);
-                let b = self.ufloat(b, 5);
+                let r = self.ufloat(r, 4, format.toward_zero);
+                let g = self.ufloat(g, 4, format.toward_zero);
+                let b = self.ufloat(b, 5, format.toward_zero);
                 let s11 = self.u(11);
                 let s22 = self.u(22);
                 let g = self.uop(op::SHIFT_LEFT_LOGICAL, g, s11);
@@ -1210,7 +1221,7 @@ impl Tx<'_> {
             }
             Encoding::Rgb9E5 => {
                 let c = [fl(self, 0), fl(self, 1), fl(self, 2)];
-                words[0] = Some(self.rgb9e5(c));
+                words[0] = Some(self.rgb9e5(c, format.toward_zero));
             }
             Encoding::Channels(chans) => {
                 for (m, c) in chans.iter().enumerate() {

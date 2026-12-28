@@ -473,13 +473,12 @@ fn a_store_into_a_3d_image_takes_three_coordinates_in_16_bit_registers() {
 /// G101 (card #2957): bit 53 of an image write is its rounding, toward
 /// zero when set (applegpu's table). A store of the same values into each
 /// normalised format, which takes the nearest number all the same (G490,
-/// card #3036), and into floats of 32 and 16 bits (G443, card #3018),
-/// against the model's rounding.
+/// card #3036), into floats of 32 and 16 bits (G443, card #3018) and into
+/// the packed floats (G2553, card #3640), against the model's rounding.
 #[test]
 fn a_store_by_address_rounds_toward_zero_when_the_write_says_so() {
     let mut table = Vec::new();
-    let takes = |f: &&Format| f.kind != 4 || matches!(f.bytes, 8 | 16);
-    for f in FLOAT_FORMATS.iter().filter(takes) {
+    for f in &FLOAT_FORMATS {
         assert!(run_edited("store_2d_rgba32f", f, true, false, &mut table) > 0);
     }
     // G490: a normalised channel takes the nearest number all the same.
@@ -517,6 +516,36 @@ fn a_store_of_integers_by_address_has_nothing_to_round() {
     }
 }
 
+/// G2553 (card #3640): the packed floats of a store that rounds toward zero
+/// are cut, where the others take the nearest: a value just below 1, one three
+/// quarters of the way between two numbers, and one past the largest.
+#[test]
+fn a_store_that_rounds_toward_zero_cuts_a_packed_float() {
+    let ident = [0, 1, 2, 3];
+    let step = 1.0 + 0.75 / 64.0;
+    for (channels, near, cut) in [
+        (0x25, [1.0, 1.0 + 1.0 / 64.0, 64512.0], [1.0 - 1.0 / 128.0, 1.0, 64512.0]),
+        (0x27, [65408.0, 0.0, 0.0], [65408.0, 0.0, 0.0]),
+    ] {
+        let mut f = super::image::texel_format(channels, 4, false, ident, ident).unwrap();
+        let values = if channels == 0x25 {
+            [0.99999, step, 1.0e6]
+        } else {
+            [1.0e6, 0.99, step]
+        };
+        let bits = |v: [f32; 3]| [v[0], v[1], v[2], 1.0].map(f32::to_bits);
+        assert_eq!(f.decode(f.encode(bits(values))), bits(near), "{channels:#x}");
+        f.toward_zero = true;
+        assert_eq!(f.decode(f.encode(bits(values))), bits(cut), "{channels:#x}");
+    }
+    // A shared exponent: a mantissa just below 512 stays there.
+    let mut e5 = super::image::texel_format(0x27, 4, false, ident, ident).unwrap();
+    let just_below = [0.999_99f32, 0.501, 0.0, 1.0].map(f32::to_bits);
+    assert_eq!(e5.encode(just_below)[0], 256 | 128 << 9 | 16 << 27);
+    e5.toward_zero = true;
+    assert_eq!(e5.encode(just_below)[0], 511 | 256 << 9 | 15 << 27);
+}
+
 /// G2552 (card #3640): the 32-bit extended range format has the numbers of the
 /// wide one, blue in the low bits by its swizzle, and the two bits past them set.
 #[test]
@@ -528,38 +557,6 @@ fn a_store_by_address_into_the_32_bit_extended_range_format() {
     assert_eq!(word, 1023 | 894 << 10 | 129 << 20 | 3 << 30);
     let back = f.decode([word, 0, 0, 0]).map(f32::from_bits);
     assert_eq!(back, [-0.5, 1.0, 639.0 / 510.0, 1.0]);
-}
-
-/// G101: a store that rounds toward zero into a packed float is refused by
-/// name.
-#[test]
-fn a_store_that_rounds_toward_zero_into_another_format_is_refused_by_name() {
-    let p = corpus("img.jsonl")
-        .into_iter()
-        .find(|p| p["name"] == "store_2d_rgba32f")
-        .unwrap();
-    let mut program = program_of(&p);
-    round_toward_zero(&mut program);
-    let (_, shape, level) = layouts(4).remove(0);
-    for (channels, kind) in [(0x25, 4), (0x27, 4)] {
-        let image = WrittenImage {
-            dimension: Dimension::D2,
-            channels,
-            kind,
-            swizzle: [0, 1, 2, 3],
-            srgb: false,
-            level,
-            address: IMAGE,
-            shape,
-        };
-        let bindings = Bindings {
-            local_size: [1, 1, 1],
-            address_images: vec![image.address_image(1, [0, 1, 2, 3]).unwrap()],
-            ..Bindings::default()
-        };
-        let e = translate(&program, Stage::Kernel, &bindings).unwrap_err();
-        assert!(e.why.contains("rtz into"), "{e}");
-    }
 }
 
 #[test]
