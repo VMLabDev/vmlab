@@ -533,6 +533,14 @@ impl Area {
     }
 }
 
+/// The most pixels of a probe of computed textures that runs in one submission
+/// (G2511, card #3648). Only a loop counts steps, so nothing says how long the
+/// straight code of a program with hundreds of thousands of words takes, and a
+/// host's driver ends a submission of a few seconds with the device: a probe over
+/// more pixels runs in parts, whose times are measured. One over fewer runs whole,
+/// because each submission costs the host some milliseconds.
+pub const MAX_WHOLE_PROBE_PIXELS: u64 = 1 << 16;
+
 /// The pixels of the first part of a render in parts (GD30 of GZ32l): as
 /// many as `budget`, the steps of a render, holds at
 /// [`MAX_THREAD_STEPS`] a pixel, at least one: 512 at

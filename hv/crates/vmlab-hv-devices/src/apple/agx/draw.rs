@@ -1265,9 +1265,9 @@ impl Plan {
     }
 
     /// How the render of the job runs past its budget of steps (GD30 and
-    /// GD31 of GZ32l, design row GZ31t). `probe` is the pass of a probe
-    /// (GZ24).
-    pub fn render_parts(&self, probe: bool) -> RenderParts {
+    /// GD31 of GZ32l, design row GZ31t). `probe` is the pixels of the pass of
+    /// a probe (GZ24), `None` for the render of the job.
+    pub fn render_parts(&self, probe: Option<u64>) -> RenderParts {
         let fragment_steps = self.draws.iter().any(|d| self.shaders[d.fs].steps);
         if !fragment_steps {
             return RenderParts::Never(
@@ -1288,10 +1288,15 @@ impl Plan {
                 "a fragment program of the render reads other pixels of its tile, which a later part has not drawn yet (G86)",
             );
         }
-        if probe {
-            return RenderParts::Never(
-                "the probe of a computed texture runs whole, because its sets are one render's (GU28 of GZ32l)",
-            );
+        if let Some(pixels) = probe {
+            // G2511: a part adds its keys to the set that the parts before it
+            // left, and a probe draws nothing, so it runs in parts too.
+            return match pixels > super::cdm::MAX_WHOLE_PROBE_PIXELS {
+                true => RenderParts::FromTheStart,
+                false => RenderParts::Never(
+                    "the probe of a computed texture over few pixels runs whole (G2511)",
+                ),
+            };
         }
         if self.draws.iter().any(|d| self.shaders[d.fs].stores) {
             RenderParts::FromTheStart

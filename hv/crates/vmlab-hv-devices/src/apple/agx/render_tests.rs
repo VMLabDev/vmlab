@@ -13486,7 +13486,13 @@ fn rendered_bytes(make: fn() -> Scene, parts: Option<u64>) -> Option<(Vec<u8>, O
 fn a_render_in_parts_gives_the_bytes_of_the_whole_render() {
     use super::texture::Dimension;
     type Named = (&'static str, fn() -> Scene);
-    let scenes: [Named; 4] = [
+    let scenes: [Named; 5] = [
+        // G2511: its probe runs in parts too.
+        ("a texture by a computed offset", || {
+            let scene = pick_scene("pick", 0);
+            pick_buffer(&scene, 0);
+            scene
+        }),
         ("a cut quad of derivatives", || lod_scene(2, 0.0, 0)),
         ("a multisampled colour target", || {
             spill_ms_scene(Dimension::D2, 4, SPILLED_MS_SAMPLE, [0.0, 1.0, 0.0, 1.0])

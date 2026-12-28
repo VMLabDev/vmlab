@@ -529,8 +529,8 @@ impl Tx<'_> {
     /// The threads of a draw have few keys between them, so nearly every thread
     /// finds its own in the set, and a read tells it. Each compare and exchange
     /// takes its slot from all other threads of the device: with one for every
-    /// try of every thread, a pass of 828 by 828 pixels took up to 750 ms, and a
-    /// host's driver ends the work of a device that takes 2 s (G2511).
+    /// try of every thread, the probe of one draw over 424 by 424 pixels took up to
+    /// 1560 ms for a draw of 0.7 ms (G2511).
     pub(super) fn probe_key(&mut self, key: Id) {
         self.in_grid(|tx| tx.put_key(key));
     }

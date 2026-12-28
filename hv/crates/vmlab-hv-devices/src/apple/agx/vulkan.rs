@@ -7398,7 +7398,9 @@ impl Gpu {
                     true => draw::RenderParts::Never(
                         "a draw of the render samples what an earlier draw stored, which a later part has not stored yet (G448)",
                     ),
-                    false => p.render_parts(probe),
+                    false => p.render_parts(
+                        probe.then(|| u64::from(extent.0) * u64::from(extent.1)),
+                    ),
                 });
                 let forced = self.forced_parts().is_some() && plan.is_some();
                 let from_start = forced || matches!(mode, Some(draw::RenderParts::FromTheStart));
