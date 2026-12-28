@@ -11,9 +11,7 @@ use rustls::server::AlwaysResolvesServerRawPublicKeys;
 use rustls::{
     ClientConfig, DigitallySignedStruct, NamedGroup, ProtocolVersion, ServerConfig, SignatureScheme,
 };
-use tokio::io::{
-    AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _, DuplexStream,
-};
+use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _, DuplexStream};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::time::{Instant, timeout};
 use tokio_rustls::{TlsAcceptor, TlsConnector};
@@ -723,16 +721,26 @@ async fn stuck() -> (Connection, Channel, DuplexStream) {
 async fn stuck_on<N, F>(near: N, mut far: F) -> (Connection, Channel, F)
 where
     N: AsyncRead + AsyncWrite + Send + 'static,
-    F: AsyncWrite + Unpin,
+    F: AsyncRead + AsyncWrite + Unpin,
 {
     let client = Connection::start(near, Side::Client);
-    let accept = encoded(&[Frame::Accept {
+    let open = Frame::Open {
+        channel: 1,
+        kind: Kind::Files.code(),
+        window: 1,
+        data: b"",
+    };
+    let accept = Frame::Accept {
         channel: 1,
         window: limits::MAX_WINDOW,
-    }]);
-    far.write_all(&accept).await.unwrap();
-    far.flush().await.unwrap();
-    let mut channel = client.open(Kind::Files, b"").await.unwrap();
+    };
+    let mut asked = vec![0; encoded(&[open]).len()];
+    let (channel, ()) = tokio::join!(client.open(Kind::Files, b""), async {
+        far.read_exact(&mut asked).await.unwrap();
+        far.write_all(&encoded(&[accept])).await.unwrap();
+        far.flush().await.unwrap();
+    });
+    let mut channel = channel.unwrap();
     let full = vec![0; limits::MAX_WINDOW as usize];
     let sent = timeout(Duration::from_secs(1), channel.write_all(&full)).await;
     assert!(sent.is_err(), "the pipe is full");
