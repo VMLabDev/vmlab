@@ -34,6 +34,7 @@ pub mod sysreg;
 pub mod timer;
 pub mod trace;
 pub mod track;
+mod wait;
 pub mod wkdm;
 
 pub use exec::{Conduit, Cpu, Stop, Taken};

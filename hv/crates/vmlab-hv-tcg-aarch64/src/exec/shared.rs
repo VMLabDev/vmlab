@@ -295,18 +295,15 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// Turn until `done`, and let another thread run now and then. `each` runs
-/// at every turn, with its number.
+/// Turn until `done` (`Wait`). `each` runs at every turn, with its number.
 fn turn(mut done: impl FnMut() -> bool, mut each: impl FnMut(u32)) {
     let mut turns = 0u32;
+    // The first look at a lock that is free costs no look at the clock.
+    let mut wait = None;
     while !done() {
         turns = turns.wrapping_add(1);
         each(turns);
-        if turns.is_multiple_of(64) {
-            std::thread::yield_now();
-        } else {
-            std::hint::spin_loop();
-        }
+        wait.get_or_insert_with(Wait::new).pause();
     }
 }
 
@@ -1420,6 +1417,7 @@ impl<M: Memory> Cpu<M> {
         let started = std::time::Instant::now();
         let _stands = track::enter(track::What::Part, 1);
         let mut turns = 0u32;
+        let mut wait = Wait::new();
         loop {
             self.pass_shared();
             self.make_room();
@@ -1430,11 +1428,11 @@ impl<M: Memory> Cpu<M> {
             // A CPU that waits for this one to take its mail.
             self.side.take_mail();
             // Again and again: a kick can be lost.
-            if turns.is_multiple_of(64) {
+            if turns == 0 {
                 store.kick_late();
-                std::thread::yield_now();
-            } else {
-                std::hint::spin_loop();
+            }
+            if wait.pause() {
+                store.kick_late();
             }
             turns += 1;
         }
