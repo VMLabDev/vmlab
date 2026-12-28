@@ -3896,9 +3896,9 @@ fn the_varyings_of_a_rectangle_are_linear_to_its_fourth_corner() {
 /// The value at pixel (`x`, `y`) of a varying that is `values` at `corners`
 /// (in pixels), as the M1 finds it (card #3183): a plane from the corner
 /// that is the topmost and then the leftmost, its slopes (by the reciprocal
-/// of the area in 25 bits, G2564) and its value at
-/// the origin of the pixel's tile of 32 by 32 the nearest floats, summed
-/// once and rounded toward zero. The sum of these three fits a double.
+/// of the area in 25 bits, G2564) and its value at the origin of the pixel's
+/// tile of 32 by 32 (by the slopes before their rounding) the nearest floats,
+/// summed once and rounded toward zero. The sum of these three fits a double.
 fn m1_plane(corners: [[f64; 2]; 3], values: [f32; 3], x: u32, y: u32) -> f32 {
     let v = values.map(f64::from);
     let side = |n: usize, axis: usize| corners[n][axis] - corners[0][axis];
@@ -3910,7 +3910,6 @@ fn m1_plane(corners: [[f64; 2]; 3], values: [f32; 3], x: u32, y: u32) -> f32 {
     };
     let a = ((v[1] - v[0]) * side(2, 1) - (v[2] - v[0]) * side(1, 1)) * reciprocal;
     let b = ((v[2] - v[0]) * side(1, 0) - (v[1] - v[0]) * side(2, 0)) * reciprocal;
-    let [a, b] = [a, b].map(|slope| f64::from(slope as f32));
     let from = (0..3)
         .min_by(|p, q| {
             let key = |n: &usize| (corners[*n][1], corners[*n][0]);
@@ -3920,6 +3919,7 @@ fn m1_plane(corners: [[f64; 2]; 3], values: [f32; 3], x: u32, y: u32) -> f32 {
     let tile = [x, y].map(|p| f64::from(p / 32 * 32));
     let c = v[from] + a * (tile[0] - corners[from][0]) + b * (tile[1] - corners[from][1]);
     let c = f64::from(c as f32);
+    let [a, b] = [a, b].map(|slope| f64::from(slope as f32));
     let sum = a * (f64::from(x % 32) + 0.5) + b * (f64::from(y % 32) + 0.5) + c;
     let near = sum as f32;
     if f64::from(near).abs() > sum.abs() {
