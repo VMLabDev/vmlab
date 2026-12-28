@@ -46,6 +46,8 @@ fn bindings(computed: Computed) -> Bindings {
 
 struct Device {
     words: RefCell<HashMap<u64, u32>>,
+    /// The addresses of the words that `run` read or wrote, in order.
+    touched: RefCell<Vec<u64>>,
 }
 
 impl Device {
@@ -61,6 +63,7 @@ impl Device {
         }
         Device {
             words: RefCell::new(words),
+            touched: RefCell::default(),
         }
     }
 
@@ -129,8 +132,12 @@ fn run_from(
         PROBE as u32,
         (PROBE >> 32) as u32,
     ];
-    let read = |a: u64| device.words.borrow().get(&a).copied();
+    let read = |a: u64| {
+        device.touched.borrow_mut().push(a);
+        device.words.borrow().get(&a).copied()
+    };
     let store = |a: u64, v: u32| {
+        device.touched.borrow_mut().push(a);
         let mut w = device.words.borrow_mut();
         match w.get_mut(&a) {
             Some(slot) => {
@@ -196,6 +203,43 @@ fn the_probe_puts_each_key_into_its_set_once_and_samples_nothing() {
     assert_eq!(keys, want);
     assert_eq!(device.word(PROBE + PROBE_LOST), 0);
     assert_eq!(device.word(PROBE + PROBE_MISSES), 0);
+}
+
+/// G2511: a thread whose key is in the set reads that one slot and does
+/// nothing more. With a compare and exchange for each try, all the threads of
+/// a draw took the same slots from each other.
+#[test]
+fn a_probe_that_finds_its_key_reads_one_slot() {
+    let t = translate(&program(), Stage::Fragment, &bindings(Computed::Probe)).unwrap();
+    let device = Device::new(&[]);
+    run(&t.spirv, &device, 0x40);
+    let [key] = device.raw_slots()[..] else {
+        panic!("one key")
+    };
+    let slot = PROBE + PROBE_SLOTS_AT + 8 * probe_slot(key);
+    device.touched.borrow_mut().clear();
+    run(&t.spirv, &device, 0x40);
+    assert_eq!(*device.touched.borrow(), [slot, slot + 4]);
+    assert_eq!(device.raw_slots(), [key]);
+}
+
+/// The search goes past the slots of other keys, and finds its own there.
+#[test]
+fn a_probe_puts_its_key_behind_the_keys_of_others_once() {
+    let t = translate(&program(), Stage::Fragment, &bindings(Computed::Probe)).unwrap();
+    let device = Device::new(&[]);
+    let key = (SET + 0x40) | 3 << 40;
+    for k in 0..3 {
+        let a = PROBE + PROBE_SLOTS_AT + 8 * ((probe_slot(key) + k) % PROBE_SLOTS);
+        device.words.borrow_mut().insert(a, 0xdead_0000 + k as u32);
+    }
+    for _ in 0..2 {
+        run(&t.spirv, &device, 0x40);
+        let slots = device.raw_slots();
+        assert_eq!(slots.len(), 4);
+        assert_eq!(slots.iter().filter(|k| **k == key).count(), 1);
+        assert_eq!(device.word(PROBE + PROBE_LOST), 0);
+    }
 }
 
 #[test]
