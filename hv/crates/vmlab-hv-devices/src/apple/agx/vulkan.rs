@@ -7302,6 +7302,18 @@ impl Gpu {
                     ))
                 }
                 Some(plan)
+                    if !self.features.computed
+                        && plan
+                            .draws
+                            .iter()
+                            .any(|d| plan.shaders[d.fs].sampler_per_thread) =>
+                {
+                    Err(format!(
+                        "a sampler that a register names, which needs shaderSampledImageArrayNonUniformIndexing, which {} lacks (G2559)",
+                        self.name
+                    ))
+                }
+                Some(plan)
                     if !self.features.occlusion_precise
                         && plan
                             .draws

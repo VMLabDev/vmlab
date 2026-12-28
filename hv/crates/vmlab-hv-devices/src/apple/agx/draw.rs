@@ -333,6 +333,10 @@ pub struct Shader {
     /// (GZ28c, `translate::Interface::sample_offsets`): its draw needs
     /// the host's `VK_KHR_maintenance8`.
     pub sample_offsets: bool,
+    /// The threads of a subgroup can name samplers of their own (G2559,
+    /// `translate::Interface::sampler_per_thread`): its draw needs the host's
+    /// `shaderSampledImageArrayNonUniformIndexing`.
+    pub sampler_per_thread: bool,
     /// The shader swaps values in its quad (G377,
     /// `translate::Interface::quad_swaps`): its draw needs the host's quad
     /// operations in the fragment stage.
@@ -400,6 +404,7 @@ impl Shader {
             layer_varying: None,
             clip_distances: 0,
             sample_offsets: false,
+            sampler_per_thread: false,
             quad_swaps: false,
             primitive_id: false,
             stencil_ref: false,
@@ -3680,6 +3685,7 @@ fn build(
         sample_offsets: i.sample_offsets,
         quad_swaps: i.quad_swaps,
         primitive_id: i.primitive_id,
+        sampler_per_thread: i.sampler_per_thread,
         stencil_ref: i.writes_stencil,
         depth_input: i.depth_input,
         stencil_input: i.stencil_input,

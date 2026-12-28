@@ -153,6 +153,9 @@ pub struct Dispatch {
     /// The bytes of the hidden array of the subgroup exchanges beside it
     /// (GD13, GZ17).
     pub exchange_bytes: u32,
+    /// The threads of a subgroup can name samplers of their own (G2559,
+    /// `translate::Interface::sampler_per_thread`).
+    pub sampler_per_thread: bool,
     /// The textures and samplers the kernel samples, and the job's sampler
     /// heap when it indexes it (#1843).
     pub sampled: Sampled,
@@ -1064,6 +1067,7 @@ fn translate_kernel(
         by_address,
         local_bytes,
         exchange_bytes: i.exchange_bytes,
+        sampler_per_thread: i.sampler_per_thread,
         sampled,
         resume_bytes: if local_bytes == 0 { i.resume_bytes } else { 0 },
         resuming,

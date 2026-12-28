@@ -476,8 +476,16 @@ impl Tx<'_> {
         let ptr = self.m.emit(op::ACCESS_CHAIN, &ptr_t, &[var, i]);
         let smp = self.m.emit(op::LOAD, &Type::Sampler, &[ptr]);
         // In a program with a computed texture the handle is the thread's
-        // too (GZ24).
-        if self.found.has_computed() {
+        // too (GZ24). So is the number of a bound sampler, and that of a
+        // program that takes its texture from a register (G2559, card #3640:
+        // `bag_kernel` of #3630 took one sampler for a whole subgroup).
+        let per_thread = bound || !self.bindings.bound_textures.is_empty();
+        if per_thread {
+            self.m
+                .capability(super::computed::CAP_SAMPLED_IMAGE_ARRAY_NON_UNIFORM_INDEXING);
+            self.iface.sampler_per_thread = true;
+        }
+        if per_thread || self.found.has_computed() {
             self.non_uniform(ptr);
             self.non_uniform(smp);
         }

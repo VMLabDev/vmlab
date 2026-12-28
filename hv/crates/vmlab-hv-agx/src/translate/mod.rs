@@ -694,6 +694,10 @@ pub struct Interface {
     /// #1889: the module counts the steps of its loops: its push constants
     /// are [`STEPS_PUSH_BYTES`], with the budget at [`PUSH_DRAW_BUDGET`]
     /// and the status word's address at [`PUSH_DRAW_STATUS`], and a draw
+    /// G2559 (card #3640): the threads of a subgroup can each name another
+    /// element of the array of samplers: the host needs
+    /// `shaderSampledImageArrayNonUniformIndexing`.
+    pub sampler_per_thread: bool,
     /// of it needs stores in its stage on the host.
     pub counts_steps: bool,
     /// A vertex program stores to guest memory (GZ18b): the rasterization

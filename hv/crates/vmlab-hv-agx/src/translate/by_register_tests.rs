@@ -308,6 +308,10 @@ fn a_kernel_takes_a_texture_and_a_sampler_from_registers() {
     spirv_valid(&t.spirv, "by-register-kernel");
     let slots: Vec<u32> = t.interface.textures.iter().map(|i| i.slot).collect();
     assert_eq!((slots, t.interface.heap_samplers), (vec![0, 1], 4));
+    // Each thread of a subgroup can name another sampler: `NonUniform`.
+    let marked = |words: &[u32]| words[0] == 3 << 16 | 71 && words[2] == 5300;
+    assert!(t.spirv.windows(3).any(marked));
+    assert!(t.interface.sampler_per_thread);
     for x in 0..4u32 {
         let grid = Grid {
             groups: [1, 1, 1],

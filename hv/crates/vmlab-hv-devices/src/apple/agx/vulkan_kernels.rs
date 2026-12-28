@@ -1506,6 +1506,12 @@ impl<'a> Dispatches<'a> {
                 dispatch.at, self.gpu.name
             ));
         }
+        if dispatch.sampler_per_thread && !self.gpu.features.computed {
+            return Err(format!(
+                "the launch at {:#x}: a sampler that a register names, which needs shaderSampledImageArrayNonUniformIndexing, which {} lacks (G2559)",
+                dispatch.at, self.gpu.name
+            ));
+        }
         // GD11, O2 of GZ13: a kernel whose local memory the device does not
         // have is refused by name; GU8 found none in the corpus
         // (`GZ15-REPORT.md`).
