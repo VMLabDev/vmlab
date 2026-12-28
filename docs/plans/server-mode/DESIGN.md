@@ -230,8 +230,10 @@ meaning yet, so each must be zero.
   channels without reading the answers loses the connection. Else a side that sends and
   never reads could fill the memory of the other one with answers.
 - **C25.** The side that sends `BYE` waits up to 2 s until the other one has closed the
-  connection. A close at once could throw the `BYE` away on its way. A side that still
-  wants its data to arrive ends its channels first and reads them to the end.
+  connection. A close at once could throw the `BYE` away on its way. The 2 s start with the
+  end and hold for all that is left, also for a write that the other side does not take.
+  After them this side closes the connection. A side that still wants its data to arrive
+  ends its channels first and reads them to the end.
 
 ### 2.5 Kinds of channels
 

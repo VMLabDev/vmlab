@@ -124,10 +124,11 @@ T39's body is `wkdm::fuzzing::one` (#3485), which a test of
 
 T40's body is `link::fuzzing::one` (#3612), compiled under
 `cfg(any(test, fuzzing))`. A test of the main crate runs it over a seeded
-mutator, so the merge bar fuzzes it too. Over that mutator the pair of correct
-ends found one fault before the code was merged: a server that takes a channel
-and lets go of it at once sends `RESET` without `ACCEPT`, which the client took
-for a broken rule. `scripts/fuzz-seeds.py` writes one seed for each way.
+mutator, so the merge bar fuzzes it too. The body found three faults before the
+code was merged. A server that takes a channel and lets go of it at once sends
+`RESET` without `ACCEPT`, which the client took for a broken rule. A client that
+gave up an open before it was sent put its opens out of order. A channel that
+ended with the connection did not give its window back. `scripts/fuzz-seeds.py` writes one seed for each way.
 
 ## 2. The list
 
@@ -225,7 +226,7 @@ external crate.
 
 | Code | Parser | Entry | Target |
 |---|---|---|---|
-| P80 | greeting, answer byte, hello, frames and the channel state machine | `src/link/hello.rs` `Hello::parse`, `src/link/frame.rs` `Decoder::next`, `src/link/mux.rs` `Mux::handle` | **yes, T40** |
+| P89 | greeting, answer byte, hello, frames and the channel state machine | `src/link/hello.rs` `Hello::parse`, `src/link/frame.rs` `Decoder::next_frame`, `src/link/mux.rs` `Mux::handle` | **yes, T40** |
 
 ### 2.5 vmlab: what a registry, a template or an image supplies
 

@@ -54,7 +54,8 @@ pub const PING_AFTER: Duration = Duration::from_secs(2);
 /// A side that received nothing for this long takes the connection as dead.
 pub const DEAD_AFTER: Duration = Duration::from_secs(6);
 
-/// How long the side that ends the connection waits for the other one.
+/// The time that the side that ends the connection has for all that is left: a
+/// write that is under way, the `BYE` and the wait for the other side (C25).
 pub const BYE_WAIT: Duration = Duration::from_secs(2);
 
 /// Time for the TLS handshake with the first bytes, and once more for the hello.

@@ -11,7 +11,9 @@ use rustls::server::AlwaysResolvesServerRawPublicKeys;
 use rustls::{
     ClientConfig, DigitallySignedStruct, NamedGroup, ProtocolVersion, ServerConfig, SignatureScheme,
 };
-use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _, DuplexStream};
+use tokio::io::{
+    AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _, DuplexStream,
+};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::time::{Instant, timeout};
 use tokio_rustls::{TlsAcceptor, TlsConnector};
@@ -709,6 +711,100 @@ async fn a_side_that_ends_does_not_wait_for_ever() {
     let mut sent = Vec::new();
     far.read_to_end(&mut sent).await.unwrap();
     assert_eq!(sent, encoded(&[Frame::Bye(1)]));
+}
+
+/// A connection whose write is stuck: the pipe is full in the middle of a
+/// transfer, and the other side does not read.
+async fn stuck() -> (Connection, Channel, DuplexStream) {
+    let (near, far) = tokio::io::duplex(64 * 1024);
+    stuck_on(near, far).await
+}
+
+async fn stuck_on<N, F>(near: N, mut far: F) -> (Connection, Channel, F)
+where
+    N: AsyncRead + AsyncWrite + Send + 'static,
+    F: AsyncWrite + Unpin,
+{
+    let client = Connection::start(near, Side::Client);
+    let accept = encoded(&[Frame::Accept {
+        channel: 1,
+        window: limits::MAX_WINDOW,
+    }]);
+    far.write_all(&accept).await.unwrap();
+    far.flush().await.unwrap();
+    let mut channel = client.open(Kind::Files, b"").await.unwrap();
+    let full = vec![0; limits::MAX_WINDOW as usize];
+    let sent = timeout(Duration::from_secs(1), channel.write_all(&full)).await;
+    assert!(sent.is_err(), "the pipe is full");
+    (client, channel, far)
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_end_does_not_wait_for_a_write_that_is_stuck() {
+    let (client, _channel, _far) = stuck().await;
+    let start = Instant::now();
+    let end = timeout(Duration::from_secs(60), client.close(ByeCode::Ended)).await;
+    assert_eq!(end, Ok(End::Here));
+    assert_eq!(start.elapsed(), limits::BYE_WAIT);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_side_that_only_talks_cannot_hold_up_the_end() {
+    let (client, _channel, far) = stuck().await;
+    let (_unread, mut far) = tokio::io::split(far);
+    let talk = async {
+        loop {
+            let ping = encoded(&[Frame::Ping([1; 8])]);
+            if far.write_all(&ping).await.is_err() {
+                std::future::pending::<()>().await;
+            }
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+    };
+    let start = Instant::now();
+    tokio::select! {
+        () = talk => unreachable!(),
+        end = timeout(Duration::from_secs(60), client.close(ByeCode::Ended)) => {
+            assert_eq!(end, Ok(End::Here));
+        }
+    }
+    assert_eq!(start.elapsed(), limits::BYE_WAIT);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_dropped_connection_lets_go_of_a_write_that_is_stuck() {
+    let (client, _channel, mut far) = stuck().await;
+    let start = Instant::now();
+    drop(client);
+    // Nothing is read here, so only a stream that is gone makes this fail.
+    let ping = encoded(&[Frame::Ping([1; 8])]);
+    let gone = async {
+        while far.write_all(&ping).await.is_ok() {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    };
+    timeout(Duration::from_secs(60), gone).await.unwrap();
+    let most = limits::BYE_WAIT + Duration::from_millis(100);
+    assert!(start.elapsed() <= most, "{:?}", start.elapsed());
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_end_of_tls_does_not_wait_for_a_side_that_never_reads() {
+    let (client, server) = (new_key(), new_key());
+    let to_server = Client::new(&client, ServerKey::Key(server.public()));
+    let to_client = Server::new(&server, only(client.public()));
+    let (near, far) = tokio::io::duplex(64 * 1024);
+    let (near, far) = tokio::join!(to_server.connect(near, Purpose::Connect, b""), async {
+        let mut far = to_client.accept(far).await.unwrap().stream;
+        far.write_all(&[Answer::Yes.byte()]).await.unwrap();
+        far.flush().await.unwrap();
+        far
+    });
+    let (client, _channel, _far) = stuck_on(near.unwrap().0, far).await;
+    let start = Instant::now();
+    let end = timeout(Duration::from_secs(60), client.close(ByeCode::Ended)).await;
+    assert_eq!(end, Ok(End::Here));
+    assert_eq!(start.elapsed(), limits::BYE_WAIT);
 }
 
 #[tokio::test]

@@ -27,6 +27,8 @@ struct Shared {
     output: Notify,
     /// There is an offer, or the connection has ended.
     offers: Notify,
+    /// This side has ended the connection.
+    ending: Notify,
     /// The task is done with the stream.
     done: tokio::sync::watch::Sender<bool>,
 }
@@ -46,6 +48,12 @@ impl Shared {
             self.output.notify_one();
         }
         result
+    }
+
+    fn say_bye(&self, code: ByeCode) {
+        self.with(|mux| mux.say_bye(code));
+        self.offers.notify_waiters();
+        self.ending.notify_one();
     }
 
     fn finish(&self, end: End) {
@@ -71,6 +79,7 @@ impl Connection {
             mux: Mutex::new(Mux::new(side, Instant::now())),
             output: Notify::new(),
             offers: Notify::new(),
+            ending: Notify::new(),
             done: tokio::sync::watch::Sender::new(false),
         });
         tokio::spawn(run(stream, Running(shared.clone())));
@@ -128,8 +137,7 @@ impl Connection {
     /// a side that still wants data to arrive ends its channels first and reads
     /// them to the end.
     pub async fn close(&self, code: ByeCode) -> End {
-        self.shared.with(|mux| mux.say_bye(code));
-        self.shared.offers.notify_waiters();
+        self.shared.say_bye(code);
         self.ended().await
     }
 
@@ -143,7 +151,7 @@ impl Connection {
 
 impl Drop for Connection {
     fn drop(&mut self) {
-        self.shared.with(|mux| mux.say_bye(ByeCode::Ended));
+        self.shared.say_bye(ByeCode::Ended);
     }
 }
 
@@ -335,15 +343,27 @@ impl Drop for Running {
 
 async fn run<S: AsyncRead + AsyncWrite>(stream: S, running: Running) {
     let shared = &*running.0;
-    let (mut reader, mut writer) = tokio::io::split(stream);
-    let end = tokio::select! {
-        end = read(&mut reader, shared) => end,
-        end = write(&mut writer, shared) => end,
-        end = watch(shared) => end,
+    let work = async {
+        let (mut reader, mut writer) = tokio::io::split(stream);
+        let end = tokio::select! {
+            end = read(&mut reader, shared) => end,
+            end = write(&mut writer, shared) => end,
+            end = watch(shared) => end,
+        };
+        shared.finish(end);
+        // Closes TLS in order as well. A dead connection must not hold it up.
+        let _ = timeout(Duration::from_secs(1), writer.shutdown()).await;
     };
-    shared.finish(end);
-    // Closes TLS in order as well. A dead connection must not hold it up.
-    let _ = timeout(Duration::from_secs(1), writer.shutdown()).await;
+    // The limit holds for all that comes after the end, also for a write that
+    // had started before it and that the other side does not take.
+    let overdue = async {
+        shared.ending.notified().await;
+        sleep(limits::BYE_WAIT).await;
+    };
+    tokio::select! {
+        () = work => {}
+        () = overdue => {}
+    }
 }
 
 async fn read<S: AsyncRead>(stream: &mut ReadHalf<S>, shared: &Shared) -> End {
@@ -394,10 +414,10 @@ async fn write<S: AsyncWrite>(stream: &mut WriteHalf<S>, shared: &Shared) -> End
         }
         if ended {
             // The `BYE` is out. The other side closes the connection when it
-            // has read it. A close here could throw the `BYE` away.
+            // has read it. A close here could throw the `BYE` away, so `run`
+            // limits the wait.
             let _ = stream.shutdown().await;
-            sleep(limits::BYE_WAIT).await;
-            return End::Here;
+            return std::future::pending().await;
         }
         if batch.is_empty() {
             shared.output.notified().await;
@@ -413,7 +433,7 @@ async fn watch(shared: &Shared) -> End {
             mux.end().is_none().then(|| mux.deadline())
         };
         let Some(deadline) = deadline else {
-            // The writer watches over the end.
+            // `run` limits the time after the end.
             return std::future::pending().await;
         };
         sleep_until(deadline).await;

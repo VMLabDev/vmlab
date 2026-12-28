@@ -404,7 +404,7 @@ pub fn nat_tcp(data: &[u8]) {
     crate::net::nat::fuzzing::one(data);
 }
 
-/// What the other side of a server mode connection sends (P80): the first
+/// What the other side of a server mode connection sends (P89): the first
 /// bytes, the frames and the channel state machine (`crate::link::fuzzing`).
 pub fn link(data: &[u8]) {
     crate::link::fuzzing::one(data);
