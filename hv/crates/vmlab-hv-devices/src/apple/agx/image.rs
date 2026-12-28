@@ -809,7 +809,7 @@ pub fn texel_format(
         2 => ChannelKind::Uint,
         3 => ChannelKind::Sint,
         4 => ChannelKind::Float,
-        5 if channels == 0x32 && !srgb => ChannelKind::Extended,
+        5 if matches!(channels, 0x26 | 0x32) && !srgb => ChannelKind::Extended,
         k => return Err(format!("an image by address of type {k}")),
     };
     let ch = |bits: &[u32]| {
@@ -841,6 +841,19 @@ pub fn texel_format(
     };
     let (bytes, encoding) = match (channels, kind) {
         (0x32, 5) => (8, extended()),
+        // G2552 (card #3640): the 32-bit one, its two bits past the colour set.
+        (0x26, 5) => (
+            4,
+            Encoding::Channels(std::array::from_fn(|m| {
+                let (kind, bits) = if m == 3 {
+                    (ChannelKind::Ones, 2)
+                } else {
+                    (ck, 10)
+                };
+                let shift = 10 * m as u32;
+                Some(Channel { kind, bits, shift })
+            })),
+        ),
         (0x00, _) => (1, ch(&[8])),
         (0x0a, _) => (2, ch(&[8, 8])),
         (0x28, _) => (4, ch(&[8, 8, 8, 8])),

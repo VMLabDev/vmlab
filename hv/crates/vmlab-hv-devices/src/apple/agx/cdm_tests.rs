@@ -4155,6 +4155,17 @@ pub(super) fn blit_main_of(dim: &str, third: u32) -> Vec<u8> {
     main
 }
 
+/// The blit whose `smpf` takes the numbers of its texture and of its sampler
+/// from registers: `ts<texture>` and `ss1`.
+pub(super) fn blit_main_by_register(texture: u8) -> Vec<u8> {
+    let mut main = blit_main();
+    // `ldimm r6l, texture`, `ldimm r6h, 1`, `smpf r4.., r6l, r6h, ^r4, 0, 2d`.
+    let mut code = vec![0x62, 0x18, texture, 0, 0x62, 0x1a, 1, 0];
+    code.extend([0x31, 0x11, 0x48, 0, 0x4c, 0x62, 0x0f, 0x4d]);
+    main.splice(blit_smpf(&main), code);
+    main
+}
+
 /// The blit with two samples through `ss1` for its one, at the same place: the
 /// red and green of `ts0` in 2D, and as blue and alpha the red and green of
 /// `ts1` in `dim`, whose third coordinate is `third`.
@@ -4579,4 +4590,36 @@ fn a_block_under_the_vertex_compute_layout_is_one_texel_or_refused() {
         let why = run(0x24, local, size).unwrap_err();
         assert!(why.contains(part) && why.contains("(G70)"), "{why}");
     }
+}
+
+/// G2561 (card #3640), mark TR: the kernel over the tiles of a pass. Its list has
+/// one entry, which names the two words that begin a launch, and the grid is the
+/// pass in whole tiles. Another entry, or an empty pass, is refused by name.
+#[test]
+fn a_tile_kernel_runs_over_whole_tiles_of_its_pass() {
+    const LIST: u64 = BASE + 0x2000;
+    let mut m = Memory::new();
+    let words = [
+        pack(
+            "CDM Launch Word 0",
+            &[
+                ("Uniform register count", 64),
+                ("Texture state register count", 8),
+            ],
+        ),
+        pack("CDM Launch Word 1", &[("Pipeline", PIPELINE)]),
+    ];
+    m.at(WORDS, &words.concat());
+    let launch = |m: &Memory, size| cdm::tile_launch(&mut m.reader(), LIST, size, (32, 32));
+    m.at(LIST, &(WORDS << 22 | 0x202e).to_le_bytes());
+    let l = launch(&m, [50, 38]).unwrap();
+    assert_eq!((l.at, l.pipeline), (WORDS, PIPELINE));
+    assert_eq!((l.counts.uniforms, l.counts.textures), (64, 8));
+    let grid = m.grid(&l).unwrap();
+    assert_eq!((grid.global, grid.groups()), ([64, 64, 1], [2, 2, 1]));
+    m.at(LIST, &(WORDS << 22 | 0x202f).to_le_bytes());
+    let why = launch(&m, [50, 38]).unwrap_err();
+    assert!(why.contains("0x202f below its address"), "{why}");
+    m.at(LIST, &((BASE + 0x10_0000) << 22 | 0x202e).to_le_bytes());
+    assert!(launch(&m, [50, 38]).is_err());
 }

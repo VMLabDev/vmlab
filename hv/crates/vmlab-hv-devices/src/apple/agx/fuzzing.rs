@@ -743,6 +743,8 @@ pub fn shaders(data: &[u8]) -> bool {
                 uvs_varyings: false,
                 float_targets: Vec::new(),
                 half_targets: Vec::new(),
+                packed_float_targets: Vec::new(),
+                packed_unorm_targets: Vec::new(),
                 sint_targets: Vec::new(),
                 target_components: Vec::new(),
                 local_size: [8, 4, 1],
@@ -774,6 +776,7 @@ pub fn shaders(data: &[u8]) -> bool {
                 native_half_fma: data.get(1).is_some_and(|b| b & 32 != 0),
                 call_words: data.get(1).is_some_and(|b| b & 32 != 0),
                 copies_apart: data.get(1).is_some_and(|b| b & 64 != 0),
+                tile_threads: data.get(1).is_some_and(|b| b & 32 != 0),
                 quads: true,
                 bound_textures: [0, 3]
                     .map(|slot| vmlab_hv_agx::translate::BoundTexture {

@@ -150,8 +150,9 @@ fn run_with(
 
 #[test]
 fn the_local_size_is_a_constant_of_the_module() {
-    // threads_per_threadgroup_x, _y and _z (4 to 6).
-    for (sr, want) in [(4, 8), (5, 2), (6, 1)] {
+    // threads_per_threadgroup_x, _y and _z (4 to 6), and the same of
+    // dispatch_threads_per_threadgroup (8 to 10; G2550, card #3640).
+    for (sr, want) in [(4, 8), (5, 2), (6, 1), (8, 8), (9, 2), (10, 1)] {
         let mut m = Memory::new(true);
         run(
             &kernel(sr, STORE, BASE_LO),
@@ -293,6 +294,89 @@ fn the_registers_of_the_subgroup_count_the_threads_of_the_grid() {
     let program = from_parts(&kernel(20, STORE, BASE_LO), None).unwrap();
     let e = translate(&program, Stage::Kernel, &bindings([8, 1, 1])).unwrap_err();
     assert!(e.why.contains("core_index"), "{e}");
+}
+
+/// G2561 (card #3640): the index of each thread of a tile, as our own tile
+/// functions had it on an M1. The kernel stores its place on one axis at its
+/// index.
+#[test]
+fn the_threads_of_a_tile_count_in_quads_and_strips() {
+    // The first index over 32 of each 8 by 4 threads, in rows, from the M1.
+    let rows: [(u32, u32, &[u32]); 3] = [
+        (
+            32,
+            32,
+            &[
+                0, 1, 16, 17, 2, 3, 18, 19, 4, 5, 20, 21, 6, 7, 22, 23, 8, 9, 24, 25, 10, 11, 26,
+                27, 12, 13, 28, 29, 14, 15, 30, 31,
+            ],
+        ),
+        (
+            32,
+            16,
+            &[0, 1, 8, 9, 2, 3, 10, 11, 4, 5, 12, 13, 6, 7, 14, 15],
+        ),
+        (16, 16, &[0, 1, 2, 3, 4, 5, 6, 7]),
+    ];
+    for (w, h, groups) in rows {
+        // `mov r0, thread_index_in_threadgroup`, the place of the store.
+        let mut code = [kernel(80, STORE, BASE_LO), kernel(81, STORE, BASE_LO)];
+        let mut b = bindings([w, h, 1]);
+        b.tile_threads = true;
+        let mut at = [Memory::new(true), Memory::new(true)];
+        for (code, m) in code.iter_mut().zip(&mut at) {
+            code[2..4].copy_from_slice(&[0x33, 0x00]);
+            run_with(code, &b, [1; 3], [w, h, 1], [0; 3], m);
+        }
+        for y in 0..h {
+            for x in 0..w {
+                // The lane in the 8 by 4: a quad has its threads in rows of two.
+                let quad = (x % 8) / 2 + (y % 4) / 2 * 4;
+                let lane = quad * 4 + x % 2 + y % 2 * 2;
+                let index = groups[(y / 4 * (w / 8) + x / 8) as usize] * 32 + lane;
+                let word = DEVICE_PAGE + 4 * u64::from(index);
+                let got = [at[0].page[&word], at[1].page[&word]];
+                assert_eq!(got, [x, y], "index {index} of {w} by {h}");
+            }
+        }
+    }
+    // A tile that has no whole strips is refused by name.
+    let mut b = bindings([24, 32, 1]);
+    b.tile_threads = true;
+    let program = from_parts(&kernel(51, STORE, BASE_LO), None).unwrap();
+    let e = translate(&program, Stage::Kernel, &b).unwrap_err();
+    assert!(e.why.contains("strips"), "{e}");
+}
+
+/// G2561 (card #3640): the shuffles of a quad by a distance, which the mip
+/// kernel of 13.5 has. The values are those of a Metal kernel of our own on an
+/// M1: a thread with no lane at the distance keeps its own.
+#[test]
+fn a_quad_shuffle_by_a_distance_reads_the_lane_there_or_keeps_its_own() {
+    for (op, name, sign) in [(0xc0u8, "down", 1i64), (0x80, "up", -1)] {
+        for by in 1..4u8 {
+            // `shuffle r1, r1, by, quad, op`: the operation in bits 38 and 39.
+            let shuffle = [0xef, 0x05, 0x42, 0x02 | by << 4, op, 0x00];
+            let text = crate::isa::decode_one(&shuffle, 0).unwrap().disasm(0);
+            let want = format!("shuffle  $r1, r1, {by}, quad, {name}");
+            assert!(text.contains(&want), "{text}, not {want}");
+            let mut code = kernel(80, STORE, BASE_LO);
+            // After the two reads of special registers.
+            code.splice(8..8, shuffle);
+            let mut m = Memory::new(true);
+            run(&code, [8, 1, 1], [1, 1, 1], [8, 1, 1], &mut m);
+            for i in 0..8i64 {
+                let lane = i % 4 + sign * i64::from(by);
+                let from = if (0..4).contains(&lane) {
+                    i / 4 * 4 + lane
+                } else {
+                    i
+                };
+                let got = m.page[&(DEVICE_PAGE + 4 * i as u64)];
+                assert_eq!(i64::from(got), from, "{name} by {by}, thread {i}");
+            }
+        }
+    }
 }
 
 /// The store with its format field "7:9 48" set: i8 is 0, i16 is 1 and

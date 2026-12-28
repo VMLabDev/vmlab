@@ -262,7 +262,7 @@ const OP_ATOMIC_I_ADD: u16 = 234;
 const SCOPE_DEVICE: u32 = 1;
 const CAP_INT64_ATOMICS: u32 = 12;
 const CAP_SHADER_NON_UNIFORM: u32 = 5301;
-const CAP_SAMPLED_IMAGE_ARRAY_NON_UNIFORM_INDEXING: u32 = 5307;
+pub(super) const CAP_SAMPLED_IMAGE_ARRAY_NON_UNIFORM_INDEXING: u32 = 5307;
 const DEC_NON_UNIFORM: u32 = 5300;
 
 /// Where a computed sample's key comes from.

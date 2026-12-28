@@ -128,10 +128,13 @@ pub struct Descriptor {
     /// in the memory form its slot from [`MEMORY_SLOT`].
     pub slot: u32,
     /// The uniform half at which the 64-bit base starts. The word list
-    /// fills it, and the program does not write it.
+    /// fills it, and the program does not write it unless `written` says so.
     pub base: u16,
     /// The byte offset from the base.
     pub offset: u32,
+    /// G2558 (card #3640): the preamble computes the base, and a sample of the
+    /// main part takes it. The renderer runs the preamble to know it.
+    pub written: bool,
 }
 
 /// The descriptors of a program, and the slot of each sample in the memory
@@ -677,7 +680,11 @@ pub(super) fn find(program: &Program) -> Result<Found, TranslateError> {
             if base.kind != Kind::Uniform || base.size != 64 {
                 return Err(bad("a descriptor base that is not a uniform pair".into()));
             }
-            if trace.writes_uniform(&base) {
+            // G2558 (card #3640): 13.5 samples a texture of an argument buffer
+            // at the address that the preamble adds up. The main part writes no
+            // uniform, so it has the value that the preamble left.
+            let written = trace.writes_uniform(&base);
+            if written && (preamble || slot.is_some()) {
                 return Err(bad(format!(
                     "a descriptor base in u{}, which the program writes",
                     base.value >> 1
@@ -694,6 +701,12 @@ pub(super) fn find(program: &Program) -> Result<Found, TranslateError> {
             });
             let offset = match known {
                 Some(v) => v,
+                None if written => {
+                    return Err(bad(format!(
+                        "a descriptor at an offset that the program computes, from a base in u{} that it writes",
+                        base.value >> 1
+                    )));
+                }
                 // A texture sampled at an offset that the thread computes
                 // is rung 2 (GZ24, [`super::computed`]): the main part
                 // takes it from the table of the draw. GZ31s: so does a
@@ -749,6 +762,7 @@ pub(super) fn find(program: &Program) -> Result<Found, TranslateError> {
                 slot,
                 base,
                 offset,
+                written,
             };
             if found
                 .computed_slots
