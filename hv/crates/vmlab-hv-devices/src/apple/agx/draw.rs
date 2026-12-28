@@ -311,8 +311,9 @@ pub struct Shader {
     pub table: Vec<TextureUse>,
     /// The words of [`cubic_words`] of that table.
     pub cubic_words: Vec<u64>,
-    /// The one blank image of a table whose probe found no key.
-    pub table_blank: Option<HostImage>,
+    /// The one blank image of the elements past the last key, and how many
+    /// those are.
+    pub table_blank: Option<(HostImage, u32)>,
     /// GZ28v: the real form's samplers of the table, element `i` at
     /// binding [`translate::SAMPLER_TABLE_BINDING`] `+ i`: the sampler of
     /// the draw's sampler key `i`, or one default sampler where the probe
@@ -417,7 +418,7 @@ impl Shader {
     /// The images of its table of computed textures: the array's size at
     /// [`translate::TABLE_BINDING`], 0 for none (GZ24).
     pub fn table_images(&self) -> u32 {
-        (self.table.len() + usize::from(self.table_blank.is_some())) as u32
+        self.table.len() as u32 + self.table_blank.map_or(0, |(_, n)| n)
     }
 }
 
@@ -3331,7 +3332,11 @@ fn build(
         None if !probed && (computed_samples != 0 || calls.is_some()) => Computed::Probe,
         None => Computed::Refused,
         Some(table) => Computed::Table {
-            images: table.textures.len() as u32,
+            // The sorted keys hold the samplers after the last texture.
+            images: match (&calls, table.samplers.len()) {
+                (Some(_), 0) => long_table(table.textures.len()),
+                _ => table.textures.len(),
+            } as u32,
             samplers: table.samplers.len() as u32,
             class: table_class(&table.textures),
         },
@@ -3437,6 +3442,12 @@ fn build(
     if let Some(table) = table {
         bindings.table_classes =
             table_classes(table).map_err(|e| format!("{what} at {va:#x}: {e}"))?;
+        // A sample with no class of its own has the table's: with one class the
+        // translation is the same for whatever samples the probe saw.
+        let class = table_class(&table.textures);
+        if bindings.table_classes.iter().all(|(_, c)| *c == class) {
+            bindings.table_classes.clear();
+        }
     }
     // GZ32c (V11): a level query of a null descriptor reads 0.
     bindings.null_textures = sampling::null_slots(&found.textures);
@@ -3454,6 +3465,9 @@ fn build(
     // G2271: the programs that call through a register are long, and the guest
     // waits while the host builds them.
     bindings.native_halves = calls.is_some() && cache.native_halves;
+    bindings.native_half_fma = bindings.native_halves && cache.native_half_fma;
+    bindings.call_words = calls.is_some();
+    bindings.quads = cache.quads;
     bindings.mark_writes = true;
     // GZ26b3: the spilled render targets a fragment program writes as
     // images, by address.
@@ -3599,6 +3613,12 @@ fn build(
     }
     append_residency(users, slot, &mut uniforms, &i.residency, &textures)
         .map_err(|e| format!("{what} at {va:#x}: {e}"))?;
+    if let Some((first, count)) = i.call_words {
+        uniforms.resize(first as usize * 4, 0);
+        let called = calls.iter().flatten().take(count as usize);
+        uniforms.extend(called.flat_map(|to| to.to_le_bytes()));
+        uniforms.resize((first + count).next_multiple_of(4) as usize * 4, 0);
+    }
     let varyings = match stage {
         Stage::Vertex => i
             .varyings
@@ -4377,14 +4397,26 @@ pub fn table_samplers_of(
 }
 
 /// What a translation's table binds (GZ24, GZ28v): element `i` of the
-/// image array the texture of key `i`, or one blank image where the probe
-/// found no texture, and the samplers of the sampler array.
+/// image array the texture of key `i`, a blank image in the elements past the
+/// last key and how many those are, and the samplers of the sampler array.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct TableParts {
     pub textures: Vec<TextureUse>,
-    pub blank: Option<HostImage>,
+    pub blank: Option<(HostImage, u32)>,
     pub samplers: Vec<HostSampler>,
 }
+
+/// How many textures the table has of a shader that calls functions through a
+/// register, for `textures` that its probe found (G1613, card #3598): the
+/// length is in the module, and the host takes seconds to build this one, so
+/// one length serves the draws that differ by some textures. The others are
+/// blank and have no key ([`table_parts`]).
+fn long_table(textures: usize) -> usize {
+    textures.next_power_of_two().max(LONG_TABLE)
+}
+
+/// The least length of [`long_table`].
+const LONG_TABLE: usize = 128;
 
 /// The [`TableParts`] of `table` for a translation whose interface is
 /// `i`. Shared by draws and kernels (GZ28v).
@@ -4419,11 +4451,16 @@ pub fn table_parts(
     let image = i
         .table_image
         .ok_or_else(|| format!("{what}: the real form of a computed texture declares no table"))?;
-    if table.textures.is_empty() {
-        out.blank = Some(
-            sampling::blank_image(&image)
-                .map_err(|e| format!("{what}, the blank table image: {e}"))?,
-        );
+    // G1613: an image of its own, which needs no guest memory: a guest that is
+    // not Mesa's has nothing at the address of the null texture.
+    let left = i
+        .table_images
+        .max(1)
+        .saturating_sub(table.textures.len() as u32);
+    if left > 0 {
+        let blank = sampling::blank_image(&image)
+            .map_err(|e| format!("{what}, the blank table image: {e}"))?;
+        out.blank = Some((blank, left));
     }
     for (n, descriptor) in table.textures.iter().enumerate() {
         let tag = table.tags.get(n).copied().unwrap_or(0);
@@ -4711,6 +4748,72 @@ pub(super) fn find_calls(
     Ok(again)
 }
 
+/// `plan` with the draws `at`, which a probe pass comes for, in the real form
+/// that they have when the probe finds what is expected: no other function
+/// called through a register, and textures of floats (G1613, card #3598). Only
+/// the pipelines are made of it, beside those of the probe, as the host takes
+/// seconds for each; the draws themselves are made of what the probe finds
+/// ([`resolve`]). `None` with no draw whose shader calls such a function, or
+/// when one is not translated so: then nothing is built ahead.
+#[allow(clippy::too_many_arguments)]
+pub fn ahead(
+    users: &mut UserVm,
+    slot: u32,
+    fragment: &Fragment,
+    targets: &[Target],
+    tile: &Tilebuffer,
+    plan: &Plan,
+    at: &[usize],
+    cache: &mut ShaderCache,
+) -> Option<Plan> {
+    let calls = |n: &&usize| {
+        let fs = &plan.shaders[plan.draws[**n].fs];
+        fs.calls.is_some() && fs.probe.is_some()
+    };
+    let at: Vec<usize> = at.iter().filter(calls).copied().collect();
+    if at.is_empty() {
+        return None;
+    }
+    let mut out = plan.clone();
+    out.draws = at.iter().map(|n| plan.draws[*n].clone()).collect();
+    let none = Table::default();
+    let mut made = HashMap::new();
+    for d in &mut out.draws {
+        for end in [&mut d.vs, &mut d.fs] {
+            let shader = &plan.shaders[*end];
+            let Some(source) = shader.probe else {
+                continue;
+            };
+            if let Some(real) = made.get(end) {
+                *end = *real;
+                continue;
+            }
+            let calls = shader.calls.as_deref();
+            // The places of the pass are the plan's own.
+            let places = &mut out.places;
+            let real = build(
+                users,
+                slot,
+                fragment,
+                targets,
+                tile,
+                places,
+                source,
+                Some(&none),
+                calls,
+                cache,
+            );
+            let real = real
+                .inspect_err(|why| log::debug!("apple/agx: not built ahead of the probe: {why}"))
+                .ok()?;
+            out.shaders.push(real);
+            made.insert(*end, out.shaders.len() - 1);
+            *end = out.shaders.len() - 1;
+        }
+    }
+    Some(out)
+}
+
 /// G2395 (card #3597): add the keys that the samples of real draws missed to
 /// those of their probes. A probe gives zero for each sample, so it does not
 /// see a texture that a draw reads only behind a test of such a texel. False
@@ -4787,7 +4890,13 @@ pub fn resolve(
             plan.shaders.push(made);
             *end = plan.shaders.len() - 1;
         }
-        let padded = padded_keys(keys);
+        let mut padded = padded_keys(keys);
+        // G1613: the lookup of a shader with a long table goes over all of it.
+        let longest = ends.iter().map(|e| plan.shaders[*e].table_images());
+        let entries = translate::table_entries(longest.max().unwrap_or(0)) as usize;
+        if padded.len() < entries {
+            padded.resize(entries, translate::EMPTY_KEY);
+        }
         let draw = &mut plan.draws[n];
         draw.vs = ends[0];
         draw.fs = ends[1];

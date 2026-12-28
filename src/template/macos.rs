@@ -742,6 +742,16 @@ impl Version {
         matches!(self, Version::V27_3_1)
     }
 
+    /// The volume whose identifier names the volume group on the disk of the
+    /// version. 27.3.1 needs the one of a Mac (card #3262, stop G1610), and
+    /// the disks of the other versions stay as they are.
+    pub fn group_by(self) -> disk::GroupBy {
+        match self {
+            Version::V13_5 | Version::V13_7_8 => disk::GroupBy::System,
+            Version::V27_3_1 => disk::GroupBy::Data,
+        }
+    }
+
     /// The releases that a template is built of: those with a restore image.
     fn templates() -> impl Iterator<Item = Version> {
         Version::ALL
@@ -1062,6 +1072,7 @@ pub fn prepare_install(
             size,
             work,
             keys: None,
+            group: disk::GroupBy::default(),
         },
         &disk,
     )?;
@@ -1118,6 +1129,8 @@ pub struct DiskPlan<'a> {
     /// The keys of the encrypted images ([`archive_key`]); `None` for an
     /// image without any, whose encrypted member is then refused.
     pub keys: Option<archive_key::Keys<'a>>,
+    /// The volume whose identifier names the volume group.
+    pub group: disk::GroupBy,
 }
 
 /// The boot objects of the Preboot volume: the files of the boot set and
@@ -1470,6 +1483,7 @@ fn compose_container(
             .iter()
             .find(|f| f.key == SEP_KEY)
             .map(|f| f.member.to_string()),
+        group: plan.group,
         size: plan.size,
         uuids: fresh_uuids(),
         time: std::time::SystemTime::now()
@@ -1551,6 +1565,7 @@ pub fn prepare_from(
             size,
             work,
             keys: None,
+            group: disk::GroupBy::default(),
         },
         &disk,
     )?;
@@ -1688,6 +1703,7 @@ pub fn prepare_by_manifest(
             size,
             work,
             keys: Some(keys),
+            group: keys.release.group_by(),
         },
         &disk,
     )?;

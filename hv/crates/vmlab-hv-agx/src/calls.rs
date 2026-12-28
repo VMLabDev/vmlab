@@ -81,6 +81,11 @@ pub const MARK_NONE: u32 = 1;
 /// high word which function it is, by the order of the first calls.
 pub const PLACED: &str = "placed";
 
+/// The immediate of the `if` or `else` that [`place`] leaves for a function
+/// called through a register, whose address it compares with: the place of the
+/// function among those that the program was made with (G1613).
+pub const CALLED: &str = "called";
+
 /// The functions of a program, by their addresses.
 pub type Functions = BTreeMap<u32, Vec<Instr>>;
 
@@ -110,6 +115,14 @@ pub fn has_calls(code: &[Instr]) -> bool {
 /// Whether `code` calls a function through a register.
 pub fn by_register(code: &[Instr]) -> bool {
     code.iter().any(|i| i.op == Op::CallReg)
+}
+
+/// How many words [`Bindings::call_words`](crate::translate::Bindings) of
+/// `code` are: the functions that it was made with, up to the last that a call
+/// through a register reaches.
+pub fn call_words(code: &[Instr]) -> u32 {
+    let called = code.iter().filter_map(|i| i.immediate(CALLED));
+    called.max().map_or(0, |n| n as u32 + 1)
 }
 
 /// The address that the `call` `ins` of code at `base` names.
@@ -373,11 +386,13 @@ impl<'a> Placer<'a> {
         self.push(mark(MARK_CALL), ins, base)?;
         self.conditions += 1;
         let mut op = Op::IfIcmp;
-        for &to in self.chosen {
+        for (n, &to) in self.chosen.iter().enumerate() {
             if self.inside.contains(&to) {
                 continue;
             }
-            self.push(select(op, register, to), ins, base)?;
+            let mut called = select(op, register, to);
+            called.imms.push((CALLED, n as u64));
+            self.push(called, ins, base)?;
             op = Op::ElseIcmp;
             self.call(ins, base, to)?;
         }

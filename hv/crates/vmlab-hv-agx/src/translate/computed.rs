@@ -287,13 +287,17 @@ impl Tx<'_> {
     /// GZ31z: the tag of the sample being translated: the stage, the part
     /// and its offset.
     pub(super) fn sample_tag(&self) -> Result<Tag, String> {
-        if self.current >= TAG_PART_BYTES || !self.current.is_multiple_of(2) {
+        // A sample of a function is the one of its first copy.
+        let at = match self.first_places.get(&self.current) {
+            Some(first) if !self.in_preamble => *first,
+            _ => self.current,
+        };
+        if at >= TAG_PART_BYTES || !at.is_multiple_of(2) {
             return Err(format!(
-                "a sample at a computed offset at byte {} of its part, past the {TAG_PART_BYTES} a key's tag holds",
-                self.current
+                "a sample at a computed offset at byte {at} of its part, past the {TAG_PART_BYTES} a key's tag holds"
             ));
         }
-        let mut tag = (self.current / 2) as Tag;
+        let mut tag = (at / 2) as Tag;
         if self.stage == Stage::Vertex {
             tag |= TAG_VERTEX;
         }

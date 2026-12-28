@@ -141,6 +141,11 @@ pub struct ShaderCache {
     /// The host's device converts halves itself
     /// ([`Bindings::native_halves`]): false until the device is open.
     pub native_halves: bool,
+    /// And has a fused multiply-add of them ([`Bindings::native_half_fma`]).
+    pub native_half_fma: bool,
+    /// The host's device exchanges values in a quad ([`Bindings::quads`]):
+    /// false until the device is open.
+    pub quads: bool,
     counts: Counts,
 }
 
