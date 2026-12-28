@@ -2284,7 +2284,7 @@ fn one(
                     log_program(
                         &format!("{what} at {va:#x}"),
                         "of a varying mismatch",
-                        &program,
+                        &program.into(),
                     );
                 }
             }
@@ -4224,10 +4224,24 @@ pub fn check_sampler_count(what: &str, count: usize, limit: u32) -> Result<(), S
 
 /// A program at the debug level, in chunks of 24 lines that the log keeps
 /// whole: each instruction with its offset and bytes, `how` naming why
-/// (GZ18b: a program that stores; GZ26b3: one refused).
-pub fn log_program(what: &str, how: &str, program: &vmlab_hv_agx::program::Program) {
+/// (GZ18b: a program that stores; GZ26b3: one refused). One time for each
+/// program (G2677): the recorder of vmlab-hv takes every record, so
+/// `log::log_enabled!` is always true there, and a shader of 27.3.1 has
+/// thousands of instructions, which each of its draws would print again.
+pub fn log_program(what: &str, how: &str, program: &Prepared) {
     if !log::log_enabled!(log::Level::Debug) {
         return;
+    }
+    let lines = lines_once(program).unwrap_or_default();
+    for (n, chunk) in lines.chunks(24).enumerate() {
+        log::debug!("apple/agx: {what} {how} ({n}):\n{}", chunk.join("\n"));
+    }
+}
+
+/// The lines of [`log_program`] the first time they are asked for.
+pub(super) fn lines_once(program: &Prepared) -> Option<Vec<String>> {
+    if !program.first_print() {
+        return None;
     }
     let mut lines = Vec::new();
     for (part, code) in [
@@ -4240,9 +4254,7 @@ pub fn log_program(what: &str, how: &str, program: &vmlab_hv_agx::program::Progr
             at += ins.len();
         }
     }
-    for (n, chunk) in lines.chunks(24).enumerate() {
-        log::debug!("apple/agx: {what} {how} ({n}):\n{}", chunk.join("\n"));
-    }
+    Some(lines)
 }
 
 /// The descriptors of a table of computed textures (GZ24): the texture

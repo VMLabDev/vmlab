@@ -87,6 +87,7 @@ pub struct Prepared {
     texture_in_register: OnceLock<bool>,
     sampler_in_register: OnceLock<bool>,
     copies_apart: AtomicBool,
+    printed: AtomicBool,
 }
 
 impl From<Program> for Prepared {
@@ -127,6 +128,11 @@ impl Prepared {
             })
         });
         taken.clone().unwrap_or_else(|| self.clone())
+    }
+
+    /// Whether nobody asked this before: the log takes a program once.
+    pub fn first_print(&self) -> bool {
+        !self.printed.swap(true, Ordering::Relaxed)
     }
 
     /// Say in the log what [`Prepared::taken_by`] changed.
