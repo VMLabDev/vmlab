@@ -1810,10 +1810,12 @@ static TABLE: LazyLock<Vec<Spec>> = LazyLock::new(|| {
         // not have it.
         let spec = if matches!(op, Op::Dfdx | Op::Dfdy) {
             spec.flag("kill", "46")
-        } else if op == Op::Rcp {
+        } else if matches!(op, Op::Rcp | Op::Floor) {
             // G2397 (card #3580, TR, Q9 = O1): bit 46 of `rcp`, the one
             // after the destination as bit 46 of `mov` is, in a fragment
-            // program of the setup of 27.3.1.
+            // program of the setup of 27.3.1. G2614 (card #3638, TR,
+            // Q9 = O1): the same bit of `floor`, in a fragment program of
+            // the login of 27.3.1.
             spec.unread("46")
         } else {
             spec
@@ -3300,9 +3302,20 @@ mod tests {
         let plain = "0a8000890000";
         assert!(line(plain).starts_with(" rcp "), "{}", line(plain));
         taken_unread(plain, "0a8000890040", "0a8000890080", 47);
-        // `floor`, in which no run showed the bit, does not take it.
-        let e = decode_one(&hex("0a8000090040"), 0).unwrap_err();
+        // `ceil`, in which no run showed the bit, does not take it.
+        let e = decode_one(&hex("0a8000090140"), 0).unwrap_err();
         assert!(matches!(e, DecodeError::UnknownBit { bit: 46, .. }), "{e}");
+    }
+
+    #[test]
+    fn bit_46_of_floor_is_taken_unread() {
+        // G2614 (card #3638, the rule of Q9 = O1), mark TR: seen in a
+        // fragment program of the login of 27.3.1. The word is our own: the
+        // one of the test above with the opcode of `floor`. Bit 47 stays
+        // refused.
+        let plain = "0a8000090000";
+        assert!(line(plain).starts_with(" floor "), "{}", line(plain));
+        taken_unread(plain, "0a8000090040", "0a8000090080", 47);
     }
 
     #[test]
