@@ -186,6 +186,12 @@ pub mod num {
     pub const DEC_BINDING: u32 = 33;
     pub const DEC_DESCRIPTOR_SET: u32 = 34;
     pub const DEC_OFFSET: u32 = 35;
+    pub const DEC_INVARIANT: u32 = 18;
+    pub const DEC_XFB_BUFFER: u32 = 36;
+    pub const DEC_XFB_STRIDE: u32 = 37;
+    pub const CAP_TRANSFORM_FEEDBACK: u32 = 53;
+    pub const MODE_XFB: u32 = 11;
+    pub const BUILTIN_POSITION: u32 = 0;
     pub const BUILTIN_FRAG_COORD: u32 = 15;
     pub const BUILTIN_POINT_COORD: u32 = 16;
     pub const BUILTIN_PRIMITIVE_ID: u32 = 7;
@@ -395,6 +401,50 @@ pub fn fuse_fma(words: &[u32]) -> Option<Vec<u32>> {
             inst(&mut out, op::FMA_KHR, &[w[1], w[2], w[5], w[6], w[7]]);
         } else {
             out.extend_from_slice(w);
+        }
+    }
+    Some(out)
+}
+
+/// G2654 (card #3682): `words`, a vertex shader of the translator, with the
+/// transform feedback of its `Position`, four floats a vertex in buffer 0. The
+/// host then writes the position of each vertex of each primitive, in the order
+/// of the primitives. `None` for a module that writes no `Position`.
+pub fn capturing_position(words: &[u32]) -> Option<Vec<u32>> {
+    let instructions = instructions(words)?;
+    let opcode = |w: &[u32]| (w[0] & 0xffff) as u16;
+    let builtin = [num::DEC_BUILTIN, num::BUILTIN_POSITION];
+    let position = instructions
+        .iter()
+        .find(|w| opcode(w) == op::DECORATE && w.len() == 4 && w[2..] == builtin)?[1];
+    let main = instructions
+        .iter()
+        .find(|w| opcode(w) == op::ENTRY_POINT && w.len() > 2)?[2];
+    let mut out = words[..5].to_vec();
+    inst(
+        &mut out,
+        op::CAPABILITY,
+        &[num::CAP_TRANSFORM_FEEDBACK],
+    );
+    let mut mode = false;
+    let mut placed = false;
+    for w in instructions {
+        // The execution modes stand after the entry point, and the
+        // decorations together.
+        if !placed && opcode(w) == op::DECORATE {
+            for (decoration, value) in [
+                (num::DEC_OFFSET, 0),
+                (num::DEC_XFB_BUFFER, 0),
+                (num::DEC_XFB_STRIDE, 16),
+            ] {
+                inst(&mut out, op::DECORATE, &[position, decoration, value]);
+            }
+            placed = true;
+        }
+        out.extend_from_slice(w);
+        if !mode && opcode(w) == op::ENTRY_POINT {
+            inst(&mut out, op::EXECUTION_MODE, &[main, num::MODE_XFB]);
+            mode = true;
         }
     }
     Some(out)

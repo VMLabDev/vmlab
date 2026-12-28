@@ -2589,6 +2589,9 @@ struct DrawPipeline {
     rest: vk::Pipeline,
     part: Option<Held<FragmentPart>>,
     pipeline: vk::Pipeline,
+    /// G2654: the vertex shader alone, which captures the positions of its
+    /// vertices ([`Gpu::measure`]), or null.
+    capture: vk::Pipeline,
 }
 
 /// The words of a translated module as a part of a cache's key (G2672, card
@@ -3731,6 +3734,9 @@ struct Features {
     /// `VK_EXT_conditional_rendering`: the device itself leaves out the parts
     /// of a render that may not run (G2120, [`Gpu::next_part`]).
     conditional: bool,
+    /// `VK_EXT_transform_feedback`: the positions of a draw's vertices, for the
+    /// triangles that need no barrier between them (G2654, [`Gpu::measure`]).
+    capture: bool,
     /// `VK_EXT_shader_stencil_export`: the upload of a multisampled stencil
     /// attachment writes each sample's stencil from a shader (GZ26b2d).
     stencil_export: bool,
@@ -4168,6 +4174,8 @@ pub struct Gpu {
     depth_bias2: Option<ash::ext::depth_bias_control::Device>,
     /// G2120: `VK_EXT_conditional_rendering`, where the device has it.
     conditional: Option<ash::ext::conditional_rendering::Device>,
+    /// G2654: `VK_EXT_transform_feedback`, where the device has it.
+    capture: Option<ash::ext::transform_feedback::Device>,
     /// The pipelines of kernels, by their SPIR-V, which holds the local
     /// size (GZ14c, GD7: a cache).
     kernels: HashMap<Vec<u32>, kernels::KernelPipeline>,
@@ -5208,6 +5216,9 @@ impl Gpu {
             let conditional = features
                 .conditional
                 .then(|| ash::ext::conditional_rendering::Device::new(&instance, &device));
+            let capture = features
+                .capture
+                .then(|| ash::ext::transform_feedback::Device::new(&instance, &device));
             let mut gpu = Gpu {
                 entry,
                 instance,
@@ -5239,6 +5250,7 @@ impl Gpu {
                 guest: HashMap::new(),
                 depth_bias2,
                 conditional,
+                capture,
                 draws: HashMap::new(),
                 builds: Builds::default(),
                 beside: None,
@@ -5689,6 +5701,12 @@ impl Gpu {
                 instance.get_physical_device_features2(physical, &mut features);
                 c.conditional_rendering != 0
             };
+            let capture = has(ash::ext::transform_feedback::NAME) && {
+                let mut t = vk::PhysicalDeviceTransformFeedbackFeaturesEXT::default();
+                let mut features = vk::PhysicalDeviceFeatures2::default().push_next(&mut t);
+                instance.get_physical_device_features2(physical, &mut features);
+                t.transform_feedback != 0
+            };
             // G2711: the part of a pipeline that the draws with one fragment
             // shader share.
             let pipeline_parts = has(ash::khr::pipeline_library::NAME)
@@ -5757,6 +5775,7 @@ impl Gpu {
                 sample_rate_shading: base.sample_rate_shading != 0,
                 ms_counts: props.limits.framebuffer_color_sample_counts,
                 conditional,
+                capture,
                 stencil_export: has(ash::ext::shader_stencil_export::NAME),
                 max_width: props
                     .limits
@@ -5830,6 +5849,9 @@ impl Gpu {
             if features.conditional {
                 extensions.push(ash::ext::conditional_rendering::NAME.as_ptr());
             }
+            if features.capture {
+                extensions.push(ash::ext::transform_feedback::NAME.as_ptr());
+            }
             if features.stencil_export {
                 extensions.push(ash::ext::shader_stencil_export::NAME.as_ptr());
             }
@@ -5891,6 +5913,8 @@ impl Gpu {
                 vk::PhysicalDeviceLineRasterizationFeaturesEXT::default().bresenham_lines(true);
             let mut econditional = vk::PhysicalDeviceConditionalRenderingFeaturesEXT::default()
                 .conditional_rendering(true);
+            let mut ecapture = vk::PhysicalDeviceTransformFeedbackFeaturesEXT::default()
+                .transform_feedback(true);
             let mut elr = vk::PhysicalDeviceDynamicRenderingLocalReadFeaturesKHR::default()
                 .dynamic_rendering_local_read(true);
             let mut ebias = vk::PhysicalDeviceDepthBiasControlFeaturesEXT::default()
@@ -5912,6 +5936,9 @@ impl Gpu {
             }
             if features.conditional {
                 info = info.push_next(&mut econditional);
+            }
+            if features.capture {
+                info = info.push_next(&mut ecapture);
             }
             if features.custom_border {
                 info = info.push_next(&mut eborder);
@@ -6147,10 +6174,14 @@ impl Gpu {
             let mut ext = vk::ExternalMemoryBufferCreateInfo::default()
                 .handle_types(external.unwrap_or_default());
             // G2120: the predicate of a render's parts is in one of these.
-            let usage = match self.features.conditional && external.is_none() {
-                true => Self::USAGE | vk::BufferUsageFlags::CONDITIONAL_RENDERING_EXT,
-                false => Self::USAGE,
-            };
+            // G2654: and the positions of a draw's vertices.
+            let mut usage = Self::USAGE;
+            if self.features.conditional && external.is_none() {
+                usage |= vk::BufferUsageFlags::CONDITIONAL_RENDERING_EXT;
+            }
+            if self.features.capture && external.is_none() {
+                usage |= vk::BufferUsageFlags::TRANSFORM_FEEDBACK_BUFFER_EXT;
+            }
             let mut info = vk::BufferCreateInfo::default().size(size).usage(usage);
             if external.is_some() {
                 info = info.push_next(&mut ext);
@@ -9417,6 +9448,25 @@ impl Gpu {
                 .map_err(vkerr("vkBeginCommandBuffer"))?;
                 // #1928: the device's time of the render starts here.
                 self.time_from(cb, RENDER_TIMESTAMPS);
+                // G2654: where the triangles are, in a submission of its own.
+                let (mut measured, mut measured_in) = (Vec::new(), None);
+                if let Some((plan, buffers)) = draws
+                    && !bg.is_some_and(|(b, _, _)| b.push)
+                    && let Some(captures) = super::apart::captures(plan, buffers.probe, |n| {
+                        recorded[n].0.capture != vk::Pipeline::null()
+                    })
+                {
+                    let took;
+                    (measured, took) = self.measure(cb, plan, buffers, &recorded, &captures)?;
+                    measured_in = Some(took);
+                    d.begin_command_buffer(
+                        cb,
+                        &vk::CommandBufferBeginInfo::default()
+                            .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT),
+                    )
+                    .map_err(vkerr("vkBeginCommandBuffer"))?;
+                    self.time_from(cb, RENDER_TIMESTAMPS);
+                }
                 if query_count != 0 {
                     d.cmd_reset_query_pool(cb, *queries, 0, query_count);
                 }
@@ -9804,12 +9854,13 @@ impl Gpu {
                 };
                 let bg_stores = bg.is_some_and(|(b, _, _)| b.push);
                 let draw_stores = draws.is_some_and(|(plan, _)| plan.stores());
+                let barriers = std::cell::Cell::new(0u32);
                 // GD29 of GZ32l: a render in parts runs the renderings below
                 // once for each region of the render area, one part or many in
                 // a submission (G2120), the host images kept between them; the
                 // write-back's read runs once, after the last part.
                 let mut budget = self.render_steps;
-                let mut before_refresh: Option<super::cdm::SubmissionTime> = None;
+                let mut before_refresh: Option<super::cdm::SubmissionTime> = measured_in;
                 let pixels_all = u64::from(extent.0) * u64::from(extent.1);
                 let forced = self.forced_parts().or(draws
                     .filter(|(_, buffers)| buffers.probe)
@@ -10051,6 +10102,7 @@ impl Gpu {
                             d.cmd_begin_rendering(cb, &again);
                         };
                         let tile = || self.tile_barrier(cb);
+                        let mut drawn = super::apart::Drawn::default();
                         // Card #3574: a draw that stores and reads the tile
                         // reads what the draws before it wrote there, for
                         // its first primitive too, before which `restart`
@@ -10169,9 +10221,31 @@ impl Gpu {
                                 plan.shaders[draw.vs].layer,
                                 self.features.multi_viewport,
                             );
+                            // G2654: a barrier only between triangles that
+                            // may touch.
+                            let reads = split.is_some() && !apart;
+                            let boxes = measured.get(n).and_then(Option::as_ref);
+                            let mut in_groups = |issue: &dyn Fn(u32)| {
+                                for group in boxes.into_iter().flat_map(|m| &m.groups) {
+                                    if drawn.next(group.iter().map(|(_, b)| *b)) {
+                                        barriers.set(barriers.get() + 1);
+                                        tile();
+                                    }
+                                    group.iter().for_each(|(n, _)| issue(*n));
+                                }
+                            };
+                            let groups: Option<&mut dyn FnMut(&dyn Fn(u32))> =
+                                match reads && boxes.is_some() {
+                                    true => Some(&mut in_groups),
+                                    false => None,
+                                };
+                            let known = groups.is_some();
                             self.record_draw(
-                                cb, draw, &views, p, sets, buffers, n, push, split, clip,
+                                cb, draw, &views, p, sets, buffers, n, push, split, groups, clip,
                             );
+                            if !known {
+                                drawn.unknown();
+                            }
                             if let Some((first, count)) = query {
                                 if !apart {
                                     d.cmd_end_query(cb, *queries, first);
@@ -12049,6 +12123,7 @@ impl Maker {
             rest: vk::Pipeline::null(),
             part: None,
             pipeline: vk::Pipeline::null(),
+            capture: vk::Pipeline::null(),
         };
         // SAFETY: the function's contract: handles of this live device and
         // structures that ash builds.
@@ -12211,6 +12286,7 @@ impl Maker {
                     None
                 };
                 let rectangles = topology == Topology::Rectangles;
+                let given = topology;
                 let topology = match topology {
                     Topology::Points => vk::PrimitiveTopology::POINT_LIST,
                     Topology::Lines => vk::PrimitiveTopology::LINE_LIST,
@@ -12287,6 +12363,22 @@ impl Maker {
                 } else {
                     p.pipeline = made;
                 }
+                if self.features.capture
+                    && colour_writes
+                    && !restart
+                    && super::apart::measured(vs, fs, given)
+                    && rasterize.polygon == vk::PolygonMode::FILL
+                    && !rasterize.discard
+                    && let Some(words) = vmlab_hv_agx::spirv::capturing_position(&vs.spirv)
+                {
+                    // Without it the draw keeps a barrier before each triangle.
+                    p.capture = self
+                        .capture_pipeline(module(&words)?, p.layout)
+                        .inspect_err(|why| {
+                            log::debug!("apple/agx: G2654: positions are not captured: {why}")
+                        })
+                        .unwrap_or_default();
+                }
                 Ok(())
             })()
         };
@@ -12308,7 +12400,8 @@ impl Gpu {
     /// shader reads the tile: each primitive is a draw of its own, after a
     /// barrier by region that makes the writes before it visible to its
     /// reads of the input attachments (GZ9b). GD29 of GZ32l: in a part of
-    /// a render, every scissor cut to the part's region `clip`.
+    /// a render, every scissor cut to the part's region `clip`. G2654: `apart`,
+    /// in place of `split`, records the triangles that it gives its function.
     #[allow(clippy::too_many_arguments)]
     unsafe fn record_draw(
         &self,
@@ -12321,6 +12414,7 @@ impl Gpu {
         n: usize,
         push: u32,
         split: Option<&dyn Fn()>,
+        apart: Option<&mut dyn FnMut(&dyn Fn(u32))>,
         clip: Option<super::cdm::Region>,
     ) {
         let d = &self.device;
@@ -12494,6 +12588,15 @@ impl Gpu {
                 None => d.cmd_draw(cb, count, instances, draw.start + first, instance),
             };
             let each = split.zip(draw::primitive_vertices(draw.topology));
+            // G2654: the triangles in the order and with the barriers of
+            // `apart`, by their number over all instances.
+            if let Some(apart) = apart
+                && let Some(each) = draw::primitive_vertices(draw.topology)
+            {
+                let of_instance = draw.count / each;
+                apart(&|n| issue(each, 1, n % of_instance * each, n / of_instance));
+                return;
+            }
             match each {
                 None => issue(draw.count, draw.instances, 0, 0),
                 Some((before, each)) => {
@@ -12505,6 +12608,113 @@ impl Gpu {
                     }
                 }
             }
+        }
+    }
+
+    /// G2654 (card #3682): the triangles of the draws `captures` of `plan`, in
+    /// groups of ones that do not touch ([`super::apart`]), from the
+    /// positions that the host's vertex stage gives them. `cb` records, and is
+    /// submitted and waited for.
+    unsafe fn measure(
+        &self,
+        cb: vk::CommandBuffer,
+        plan: &Plan,
+        buffers: &DrawBuffers,
+        recorded: &[(DrawPipeline, Vec<vk::DescriptorSet>)],
+        captures: &super::apart::Captures,
+    ) -> VkResult<(
+        Vec<Option<super::apart::Measured>>,
+        super::cdm::SubmissionTime,
+    )> {
+        let d = &self.device;
+        let capture = self.capture.as_ref().ok_or("no transform feedback")?;
+        // SAFETY: the function's contract: handles of this live device, `cb`
+        // records outside a rendering, and each draw writes inside its range of
+        // the buffer, whose mapping holds `captures.bytes`.
+        unsafe {
+            let held = self.read_back_buffer(captures.bytes)?;
+            // A position that is not written has a w of 0: it is not known.
+            std::ptr::write_bytes(held.map, 0, captures.bytes as usize);
+            let result = (|| {
+                let area = vk::Rect2D {
+                    offset: vk::Offset2D::default(),
+                    extent: vk::Extent2D {
+                        width: 1,
+                        height: 1,
+                    },
+                };
+                d.cmd_begin_rendering(
+                    cb,
+                    &vk::RenderingInfo::default()
+                        .render_area(area)
+                        .layer_count(1),
+                );
+                d.cmd_set_viewport_with_count(
+                    cb,
+                    &[vk::Viewport {
+                        width: 1.0,
+                        height: 1.0,
+                        ..Default::default()
+                    }],
+                );
+                d.cmd_set_scissor_with_count(cb, &[area]);
+                for c in &captures.draws {
+                    let (draw, (p, sets)) = (&plan.draws[c.draw], &recorded[c.draw]);
+                    d.cmd_bind_pipeline(cb, vk::PipelineBindPoint::GRAPHICS, p.capture);
+                    let point = vk::PipelineBindPoint::GRAPHICS;
+                    d.cmd_bind_descriptor_sets(cb, point, p.layout, 0, sets, &[]);
+                    let push = plan.push_bytes(draw) as usize;
+                    if push != 0 {
+                        let bytes = &buffers.draw_push[c.draw][..push];
+                        d.cmd_push_constants(cb, p.layout, p.push_stages, 0, bytes);
+                    }
+                    let range = (&[held.buffer], &[c.at], &[c.bytes]);
+                    (capture.fp().cmd_bind_transform_feedback_buffers_ext)(
+                        cb,
+                        0,
+                        1,
+                        range.0.as_ptr(),
+                        range.1.as_ptr(),
+                        range.2.as_ptr(),
+                    );
+                    let none = std::ptr::null();
+                    (capture.fp().cmd_begin_transform_feedback_ext)(cb, 0, 0, none, std::ptr::null());
+                    match &draw.indices {
+                        Some(i) => {
+                            let kind = match i.wide {
+                                true => vk::IndexType::UINT32,
+                                false => vk::IndexType::UINT16,
+                            };
+                            let at = buffers.index_offsets[c.draw];
+                            d.cmd_bind_index_buffer(cb, buffers.indices, at, kind);
+                            let start = draw.start as i32;
+                            d.cmd_draw_indexed(cb, draw.count, draw.instances, 0, start, 0);
+                        }
+                        None => d.cmd_draw(cb, draw.count, draw.instances, draw.start, 0),
+                    }
+                    (capture.fp().cmd_end_transform_feedback_ext)(cb, 0, 0, none, std::ptr::null());
+                }
+                d.cmd_end_rendering(cb);
+                d.cmd_pipeline_barrier(
+                    cb,
+                    vk::PipelineStageFlags::TRANSFORM_FEEDBACK_EXT,
+                    vk::PipelineStageFlags::HOST,
+                    vk::DependencyFlags::empty(),
+                    &[vk::MemoryBarrier::default()
+                        .src_access_mask(vk::AccessFlags::TRANSFORM_FEEDBACK_WRITE_EXT)
+                        .dst_access_mask(vk::AccessFlags::HOST_READ)],
+                    &[],
+                    &[],
+                );
+                let took = self.submit_and_wait(cb)?;
+                let bytes = std::slice::from_raw_parts(held.map, captures.bytes as usize);
+                Ok((captures.measure(plan, bytes), took))
+            })();
+            // After an error the device may still write there: the buffer stays.
+            if result.is_ok() {
+                self.free(&held);
+            }
+            result
         }
     }
 
@@ -12611,6 +12821,41 @@ impl Maker {
         Ok(FragmentPart { pipeline, layout })
     }
 
+    /// The pipeline that captures the positions of the vertex shader `vs`,
+    /// a module with transform feedback, which it takes. It draws no pixel.
+    unsafe fn capture_pipeline(
+        &self,
+        vs: vk::ShaderModule,
+        layout: vk::PipelineLayout,
+    ) -> VkResult<vk::Pipeline> {
+        // SAFETY: the function's contract: handles of this live device; a
+        // pipeline does not need its module once it is made.
+        unsafe {
+            let made = self.pipeline_of(
+                vs,
+                vk::ShaderModule::null(),
+                vk::ShaderModule::null(),
+                layout,
+                &[],
+                vk::PrimitiveTopology::TRIANGLE_LIST,
+                false,
+                false,
+                None,
+                false,
+                false,
+                &[],
+                1,
+                HostRaster {
+                    discard: true,
+                    ..HostRaster::FILL
+                },
+                Share::Whole,
+            );
+            self.device.destroy_shader_module(vs, None);
+            made
+        }
+    }
+
     /// The pipelines that link `part` do not need it any more.
     unsafe fn destroy_part(&self, part: &FragmentPart) {
         // SAFETY: the function's contract: handles of this device, and a
@@ -12647,6 +12892,7 @@ impl Maker {
         unsafe {
             self.device.destroy_pipeline(p.pipeline, None);
             self.device.destroy_pipeline(p.rest, None);
+            self.device.destroy_pipeline(p.capture, None);
             self.device.destroy_pipeline_layout(p.layout, None);
             for set in p.sets {
                 self.device.destroy_descriptor_set_layout(set, None);
