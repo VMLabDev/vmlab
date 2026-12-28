@@ -8806,6 +8806,13 @@ const FS2_WORDS: u64 = USC_PAGE + 0x2780;
 /// does not store, over a part of the target, and whose second draw, over
 /// all of it, runs the words `second`.
 fn layer_scene(second: &[&str]) -> Scene {
+    layer_scene_at(0x84, second)
+}
+
+/// [`layer_scene`], whose first draw writes its colour as the byte `place` of
+/// its `st_tile` says: the format in the low four bits, and the tile offset
+/// from bit 4 up.
+fn layer_scene_at(place: u8, second: &[&str]) -> Scene {
     use super::vdm_tests::{Stream, header, pack};
     let vertices = [
         [-1.0, -1.0],
@@ -8816,14 +8823,14 @@ fn layer_scene(second: &[&str]) -> Scene {
         [-1.0, 3.0],
     ];
     let scene = triangle_scene(&vertices, false, [0, 0, WIDTH.into(), HEIGHT.into()]);
-    // The one `st_tile` of the first shader, at tile offset 8 (bits 28:34).
+    // The one `st_tile` of the first shader (its offset is in bits 28:34).
     let mut code = tri_program("uniform").0;
     let at: Vec<usize> = (0..code.len() - 7)
         .step_by(2)
         .filter(|i| code[*i] == 0x09 && code[i + 3] == 0x04 && code[i + 5..i + 7] == [0xfc, 0])
         .collect();
     assert_eq!(at.len(), 1, "{at:?}");
-    code[at[0] + 3] |= 0x80;
+    code[at[0] + 3] = place;
     write(&scene, FS_CODE, &code);
     let hex = second.concat();
     let second: Vec<u8> = (0..hex.len())
@@ -8870,6 +8877,32 @@ fn a_draw_reads_what_a_draw_before_it_wrote_at_an_offset_that_is_not_stored() {
     assert!(notes.is_empty(), "{notes:?}");
     assert!(near(pixel_at(&scene, 10, 10), TRI_COLOUR));
     assert_eq!(pixel_at(&scene, 90, 60), [0; 4]);
+}
+
+/// G2557 (card #3638): a target of the 32-bit extended range format has six
+/// bytes in the tile, so a second target of four half floats that the job does
+/// not store is at tile offset 6. The first draw writes it, and the second one
+/// loads it as `f16` and stores its colour into the target at offset 0.
+#[test]
+fn a_target_that_is_not_stored_is_behind_the_six_bytes_of_an_extended_range_one() {
+    let scene = layer_scene_at(0x63, &["480c0000", "49100063f8fc0003", "09100003f0fc0003", "8800"]);
+    half_float_target(&scene);
+    let layout = Layout::Linear { stride: WIDTH * 4 };
+    let (channels, bgra) = (values::R10G10B10A2, [2, 1, 0, 3]);
+    let pbe = target::encode_pbe(channels, values::XR, bgra, WIDTH, HEIGHT, LINEAR, layout);
+    write(&scene, PBE0, &pbe);
+    let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+    if open(&mut renderer).is_none() {
+        return;
+    }
+    let notes = run_job(&scene, &mut renderer);
+    assert!(notes.is_empty(), "{notes:?}");
+    let number = |[r, g, b]: [u32; 3]| b | g << 10 | r << 20 | 3 << 30;
+    // The red of the first draw where it drew, and zeros where it did not.
+    for ((x, y), want) in [((10, 10), [894, 384, 384]), ((90, 60), [384; 3])] {
+        let at = LINEAR + u64::from((y * WIDTH + x) * 4);
+        assert_eq!(read(&scene, at, 4), number(want).to_le_bytes(), "({x}, {y})");
+    }
 }
 
 /// G376: a draw that reads that place in another layout than the one it was

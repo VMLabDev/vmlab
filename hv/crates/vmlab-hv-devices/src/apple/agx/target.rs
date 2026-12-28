@@ -931,9 +931,13 @@ impl Format {
     }
 
     /// The bytes the target takes in a sample of the tilebuffer: the
-    /// renderable format's, times the components when it holds one.
+    /// renderable format's, times the components when it holds one. Of
+    /// [`Self::Bgr10Xr`] they are the three halves of its colour: a pass of
+    /// 27.3.1 has a second target behind them at tile offset 6 (stop G2557,
+    /// card #3638, mark TR). Its alpha has no place in the format.
     pub fn tile_bytes(self) -> u32 {
         match self.physical() {
+            Some((bytes, _)) if self.is_narrow() => bytes * 3,
             Some((bytes, true)) => bytes,
             Some((bytes, false)) => bytes * self.components(),
             None => 0,
