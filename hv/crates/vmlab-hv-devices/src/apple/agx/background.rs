@@ -1044,7 +1044,7 @@ pub fn background(
         // G45: the raw halves of a clear of a 16-bit float target.
         half_targets: targets
             .iter()
-            .filter(|t| t.format.is_half_float())
+            .filter(|t| t.format.has_half_tile())
             .map(|t| t.index)
             .chain(half_places.map(|p| p.rt))
             .collect(),

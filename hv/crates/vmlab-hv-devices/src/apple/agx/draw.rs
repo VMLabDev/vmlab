@@ -3416,7 +3416,7 @@ fn build(
             // G376: a place of halves that no attachment has is one too.
             half_targets: targets
                 .iter()
-                .filter(|t| t.format.is_half_float())
+                .filter(|t| t.format.has_half_tile())
                 .map(|t| t.index)
                 .chain(
                     mine.iter()

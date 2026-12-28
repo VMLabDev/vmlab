@@ -1630,6 +1630,56 @@ fn a_clear_of_a_target_of_the_32_bit_extended_range_format_arrives_as_its_number
     }
 }
 
+/// G2554 (card #3640): the raw `i16` clear of the packed formats of 16 bits,
+/// whose tile holds half floats too (the scenes `target_b5g6r5` and
+/// `target_bgr5a1` of #3630 in small).
+#[test]
+fn a_raw_i16_clear_of_a_packed_16_bit_target_arrives_as_its_colour() {
+    // Red 1, green 0.25, blue 0, alpha 1, blue in the low bits.
+    let colour = [0x3c00u16, 0x3400, 0, 0x3c00].map(u16::to_le_bytes).concat();
+    for (channels, format, want) in [
+        (values::R5G6B5, "b5g6r5_unorm", 31 << 11 | 16 << 5),
+        (
+            values::R5G5B5A1,
+            "b5g5r5a1_unorm",
+            1 << 15 | 31 << 10 | 8 << 5,
+        ),
+    ] {
+        let scene = guest_scene(PBE0, "r8g8b8a8_unorm", "clear");
+        half_float_target(&scene);
+        // A row is a whole number of 16 bytes.
+        let stride = (WIDTH * 2).next_multiple_of(16);
+        let layout = Layout::Linear { stride };
+        let pbe = target::encode_pbe(
+            channels,
+            values::UNORM,
+            [2, 1, 0, 3],
+            WIDTH,
+            HEIGHT,
+            LINEAR,
+            layout,
+        );
+        write(&scene, PBE0, &pbe);
+        let (code, main, preamble) = corpus_program(format, "store");
+        write(&scene, EOT_CODE, &code);
+        let word = target::encode_texture_word(0, 1, PBE0);
+        let words = program_words(&[word], EOT_CODE, main, preamble);
+        write(&scene, EOT_WORDS, &words);
+        write(&scene, CLEAR, &colour);
+        let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+        if open(&mut renderer).is_none() {
+            return;
+        }
+        let notes = run_job(&scene, &mut renderer);
+        assert!(notes.is_empty(), "{format}: {notes:?}");
+        let bytes = read(&scene, LINEAR, (stride * HEIGHT) as usize);
+        let rows = bytes.chunks_exact(stride as usize);
+        let texels = rows.flat_map(|r| r[..WIDTH as usize * 2].as_chunks::<2>().0);
+        let wrong = texels.filter(|t| u16::from_le_bytes(**t) != want).count();
+        assert_eq!(wrong, 0, "{format}: {:?}", &bytes[..2]);
+    }
+}
+
 /// G45 in a draw (card #2932): a fragment shader that writes a target of
 /// 16-bit floats with a raw `i16` store, over the raw clear. The triangle
 /// scene, its fragment shader [`raw_i16_code`] with halves of its own:

@@ -875,6 +875,16 @@ impl Format {
             || self.kind == FLOAT && matches!(self.channels, R16 | R16G16 | R16G16B16A16)
     }
 
+    /// Whether the tile holds each component as a 16-bit float, also where the
+    /// memory does not: the packed formats of 16 bits have the renderable
+    /// format `F16` in Mesa's table. A clear of 13.5 and of 27.3.1 stores them
+    /// as raw halves (G2554, card #3640).
+    pub fn has_half_tile(self) -> bool {
+        use pbe::*;
+        let packed = matches!(self.channels, R5G6B5 | R5G5B5A1 | R4G4B4A4);
+        self.is_half_float() || packed && self.kind == UNORM
+    }
+
     /// The two planes of G162 ([`Self::Bgr10A8Planes`]).
     fn is_planes(self) -> bool {
         (self.channels, self.kind) == (pbe::PLANES_XR10A8, pbe::XR)
