@@ -109,9 +109,7 @@ alive in WSL.
 | What we need | Raw public keys, a check of our own for the other side's key, TLS 1.3 only: all in 0.23 |
 
 - **C8.** `Cargo.toml` names `rustls` 0.23.49 or later. The card that adds it looks
-  into the RustSec database again, and so does the security review. Part 2 of S0 did on
-  2026-12-28: 0.23.46 repairs four entries that the version before had, and nothing is
-  open for 0.23.49 with `rustls-webpki` 0.103.17 and `tokio-rustls` 0.26.6.
+  into the RustSec database again, and so does the security review.
 - **C9.** `reqwest` turns on more features of `rustls` than server mode needs, TLS 1.2
   among them, and Cargo joins the features of one build. So the code states the version,
   the suites and the key exchange itself and takes no default.
