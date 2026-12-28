@@ -9229,6 +9229,45 @@ fn a_target_that_is_not_stored_is_behind_the_six_bytes_of_an_extended_range_one(
     }
 }
 
+/// G2757 (card #3656): the same behind a target of four halves, of which the
+/// second draw stores the colour alone: the wide extended range format and
+/// plain half floats.
+#[test]
+fn a_target_that_is_not_stored_is_behind_the_colour_of_four_halves() {
+    // The red of the first draw where it drew, and zeros where it did not. The
+    // extended range format holds them blue first, in the upper ten bits of
+    // each 16.
+    let xr = (
+        values::XR,
+        [2, 1, 0, 3],
+        [384 << 6, 384 << 6, 894 << 6],
+        384 << 6,
+    );
+    let float = (values::FLOAT, RGBA, [0x3c00, 0, 0], 0);
+    for (kind, order, drawn, zero) in [xr, float] {
+        let scene = layer_scene_at(
+            0x63,
+            &["480c0000", "49100063f8fc0003", "0910000370fc0003", "8800"],
+        );
+        half_float_target(&scene);
+        let layout = Layout::Linear { stride: WIDTH * 8 };
+        let channels = values::R16G16B16A16;
+        let pbe = target::encode_pbe(channels, kind, order, WIDTH, HEIGHT, LINEAR, layout);
+        write(&scene, PBE0, &pbe);
+        let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+        if open(&mut renderer).is_none() {
+            return;
+        }
+        let notes = run_job(&scene, &mut renderer);
+        assert!(notes.is_empty(), "{kind}: {notes:?}");
+        for ((x, y), want) in [((10, 10), drawn), ((90, 60), [zero; 3])] {
+            let at = LINEAR + u64::from((y * WIDTH + x) * 8);
+            let want: Vec<u8> = want.iter().flat_map(|c: &u16| c.to_le_bytes()).collect();
+            assert_eq!(read(&scene, at, 6), want, "{kind}: ({x}, {y})");
+        }
+    }
+}
+
 /// G376: a draw that reads that place in another layout than the one it was
 /// written in is refused by name, with nothing written. The second program
 /// loads tile offset 8 as `f16`.

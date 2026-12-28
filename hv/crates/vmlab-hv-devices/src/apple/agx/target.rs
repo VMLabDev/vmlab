@@ -1129,6 +1129,20 @@ impl Format {
         }
     }
 
+    /// Whether a load of `bytes` at `offset` from the target's start in the tile
+    /// is one of the target. G2757 (card #3656), mark TR: passes of 27.3.1 have a
+    /// second target of four halves at tile offset 6 behind one of four halves
+    /// too ([`Self::Bgra10XrWide`], [`Self::Rgba16Float`]), whose shaders store
+    /// only its colour. A load that starts there and goes past the target's own
+    /// alpha is of the second.
+    pub fn holds(self, offset: u32, bytes: u32) -> bool {
+        let end = self.tile_bytes();
+        let halves =
+            self.channels == pbe::R16G16B16A16 && matches!(self.kind, pbe::FLOAT | pbe::XR);
+        let behind = halves && offset == Self::Bgr10Xr.tile_bytes() && offset + bytes > end;
+        offset < end && !behind
+    }
+
     /// Whether a shader writes the target as unsigned or signed integers.
     pub fn is_integer(self) -> bool {
         matches!(self.kind, pbe::UINT | pbe::SINT)
