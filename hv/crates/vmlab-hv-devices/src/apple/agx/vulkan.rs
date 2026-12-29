@@ -3535,6 +3535,10 @@ pub const MAX_DRAW_PIPELINES: usize = 256;
 /// its pipeline (G1613): two or more of them are built side by side.
 const LONG_SHADER: usize = 50_000;
 
+/// From one set of a probe to the next in the buffer of a pass: no two are in
+/// one line of a cache, as each has atomic operations of many threads.
+const PROBE_STRIDE: u64 = PROBE_BYTES.next_multiple_of(256);
+
 /// The buffers of a job's draws: every shader's uniforms in one buffer, every
 /// draw's indices in another, and the push constants of the address table.
 #[derive(Default)]
@@ -3591,11 +3595,11 @@ struct DrawBuffers {
     /// GZ24: each draw's probe buffer, mapped, and its bytes: the set and
     /// the lost count of a probe, the miss count of a real draw.
     probes: Vec<Option<(*mut u8, usize)>>,
-    /// The sets of a probe that are in the card's own memory, each with the
-    /// buffer that the CPU reads, which takes it at the end of the pass
-    /// (G2676, card #3645): each sample of each pixel has eight atomic
-    /// operations on its set, which went over the bus one by one.
-    sets: Vec<(vk::Buffer, vk::Buffer)>,
+    /// The sets of a probe where they are in the card's own memory, with the
+    /// buffer that the CPU reads, which takes them at the end of the pass, and
+    /// their bytes (G2676, card #3645): each sample of each pixel has eight
+    /// atomic operations on its set, which went over the bus one by one.
+    sets: Option<(vk::Buffer, vk::Buffer, u64)>,
     /// GZ24: the pass is a probe's: colour, depth and stencil writes off.
     probe: bool,
 }
@@ -4297,12 +4301,12 @@ pub struct Gpu {
     spare_buffers: RefCell<Spares<(u64, Reads), Allocation>>,
     /// The address tables of the contexts between two jobs, by the table base.
     kept_tables: Spares<u64, KeptTable>,
+    /// What the time of the last pass went into (card #3729).
+    costs: Costs,
     /// The images that no job uses, and those that one does, with their bytes
     /// on the device.
     spare_images: RefCell<Spares<SpareImage, (MadeImage, u64)>>,
     lent_images: RefCell<HashMap<vk::Image, (SpareImage, u64)>>,
-    /// What the time of the last pass went into (card #3729).
-    costs: Costs,
     log: Arc<PageLog>,
     limits: ComputeLimits,
     /// `dynamicRenderingLocalRead` is on: a fragment shader may read the
@@ -5429,11 +5433,11 @@ impl Gpu {
                     spares::MAX_SPARES,
                 )),
                 lent_images: RefCell::default(),
+                costs: Costs::default(),
                 kept_tables: Spares::new(spares::MAX_KEPT_TABLE_BYTES, spares::MAX_KEPT_TABLES),
                 log: Arc::new(PageLog::new(Arc::new(NoWatch))),
                 limits,
                 local_read,
-                costs: Costs::default(),
                 features,
                 stored: None,
                 write_back_ns: 0,
@@ -7213,19 +7217,19 @@ impl Gpu {
         self.run_ns = 0;
         self.read_back_ns = 0;
         let probe = matches!(pass, Pass::Probe(..));
+        self.costs.begin();
         let mut staged = Vec::with_capacity(targets.len());
         // SAFETY: handles of this live device; every submission of the job is
         // waited for, so the device uses no buffer of the targets.
         unsafe {
-        self.costs.begin();
             let result = self
                 .stage(users, slot, targets, bg, extent, &mut staged)
                 .and_then(|()| {
+                    self.costs.end_of(Part::Targets);
                     self.render_staged(
                         users,
                         slot,
                         targets,
-                    self.costs.end_of(Part::Targets);
                         extent,
                         samples,
                         layers,
@@ -7253,11 +7257,11 @@ impl Gpu {
                     }
                     false => self.write_back(users, slot, targets, extent, layers, &mut staged),
                 });
+            self.costs.end_of(Part::Store);
             // After a job that failed the buffers are not the targets.
             for (target, s) in targets.iter().zip(staged) {
                 let gone = match &result {
                     Ok(()) => {
-            self.costs.end_of(Part::Store);
                         let bytes = s.bytes(target);
                         self.kept_targets.keep(s.kept, s.buffers, bytes)
                     }
@@ -7270,16 +7274,16 @@ impl Gpu {
                     self.free_target(&buffers);
                 }
             }
-            result
-        }
-    }
-
             self.costs.end_of(Part::Free);
             log::debug!(
                 "apple/agx: a {} by part: {}",
                 if probe { "probe pass" } else { "pass" },
                 self.costs
             );
+            result
+        }
+    }
+
     /// The targets of a job as guest memory holds them, into `staged`: those
     /// kept from an earlier job, brought up to date, or read whole (card
     /// #3169).
@@ -7617,11 +7621,11 @@ impl Gpu {
                 },
                 None => None,
             };
+            self.costs.end_of(Part::Table);
             let mut images = Vec::new();
             let mut pool = vk::DescriptorPool::null();
             let mut queries = vk::QueryPool::null();
             let mut extra = Vec::new();
-            self.costs.end_of(Part::Table);
             // G448: a probe's draws store nothing.
             let refreshes = match plan {
                 Some(p) if !probe => {
@@ -7986,11 +7990,11 @@ impl Gpu {
                 None => Ok(DrawBuffers::default()),
             }
             .and_then(|buffers| {
+                self.costs.end_of(Part::Textures);
                 if let Some((z, host)) = &zs {
                     let buffer = self.read_back_buffer(host.size.max(16) as u64)?;
                     let map = buffer.map;
                     zs_buffer = Some(buffer);
-                self.costs.end_of(Part::Textures);
                     zs_load(users, slot, z, host, map)?;
                 }
                 // G41 (card #2929): the background program's samplers.
@@ -8236,7 +8240,7 @@ impl Gpu {
                 self.read_back_ns = read_back.elapsed().as_nanos() as u64;
                 #[cfg(test)]
                 {
-                    self.copied_sets += buffers.sets.len();
+                    self.copied_sets += usize::from(buffers.sets.is_some());
                 }
                 if pass.runs_again() {
                     return Ok(());
@@ -8257,11 +8261,11 @@ impl Gpu {
                 (Some((z, host)), Some(buffer)) => zs_store(users, slot, z, host, buffer.map),
                 _ => Ok(()),
             });
+            self.costs.end_of(Part::ReadBack);
             if let Some(buffer) = &zs_buffer {
                 self.free(buffer);
             }
             if pool != vk::DescriptorPool::null() {
-            self.costs.end_of(Part::ReadBack);
                 self.device.destroy_descriptor_pool(pool, None);
             }
             if queries != vk::QueryPool::null() {
@@ -8304,11 +8308,11 @@ impl Gpu {
                 }
                 self.free_table(tables);
             }
+            self.costs.end_of(Part::Free);
             result
         }
     }
 
-            self.costs.end_of(Part::Free);
     /// GD21: after the job's command buffer finished, each draw's host
     /// query, in the order of the draws, into the 64-bit slot of the job's
     /// result buffer that it names ([`draw::Occlusion::apply`]).
@@ -8491,20 +8495,20 @@ impl Gpu {
             self.time_to(cb, RENDER_TIMESTAMPS);
             d.end_command_buffer(cb)
                 .map_err(vkerr("vkEndCommandBuffer"))?;
+            self.costs.end_of(Part::Record);
             let started = std::time::Instant::now();
             d.queue_submit(
                 self.queue,
                 &[vk::SubmitInfo::default().command_buffers(&[cb])],
-            self.costs.end_of(Part::Record);
                 self.fence,
             )
             .map_err(vkerr("vkQueueSubmit"))?;
             self.wait_for_device("a render")?;
+            self.costs.end_of(Part::Wait);
             let host_ns = u64::try_from(started.elapsed().as_nanos()).unwrap_or(u64::MAX);
             Ok(super::cdm::SubmissionTime {
                 host_ns,
                 device_ns: self.timed(RENDER_TIMESTAMPS)?,
-            self.costs.end_of(Part::Wait);
             })
         }
     }
@@ -9187,11 +9191,11 @@ impl Gpu {
                     )
                     .map_err(vkerr("vkCreateDescriptorPool"))?;
             }
+            self.costs.end_of(Part::Images);
             let mut set = vk::DescriptorSet::null();
             let pipeline = match (program, bg) {
                 (Program::Test { .. }, _) => Some((self.pipeline(&formats)?, self.layout)),
                 (Program::Guest, Some((bg, uniforms, samplers))) => {
-            self.costs.end_of(Part::Images);
                     let guest = self.guest_pipeline(bg, &formats, layers > 1, samples)?;
                     set = self.descriptors(&guest, uniforms, &textures, images, samplers, *pool)?;
                     Some((guest.pipeline, guest.layout))
@@ -9209,11 +9213,11 @@ impl Gpu {
                 let pipelines =
                     self.draw_pipelines(plan, ahead, &formats, zs_formats, buffers.probe, samples)?;
                 self.pipeline_ns += made.elapsed().as_nanos() as u64;
+                self.costs.end_of(Part::Pipelines);
                 for (d, p) in plan.draws.iter().zip(&pipelines) {
                     let sets = self
                         .device
                         .allocate_descriptor_sets(
-                self.costs.end_of(Part::Pipelines);
                             &vk::DescriptorSetAllocateInfo::default()
                                 .descriptor_pool(*pool)
                                 .set_layouts(&p.sets),
@@ -9438,11 +9442,11 @@ impl Gpu {
                     recorded.push((p.clone(), sets));
                 }
             }
+            self.costs.end_of(Part::Descriptors);
             // GZ26b2c: each pass of a multisampled target, its pipeline
             // and its set: an upload reads the target's one-sample image
             // and writes the raw view, a read-back the other way.
             let mut ms_passes = Vec::with_capacity(ms_sets.len());
-            self.costs.end_of(Part::Descriptors);
             for &(raw_view, wide_view, at, back) in &ms_sets {
                 let target = &targets[at];
                 let raw = raw_format(target.format.host_bytes()).expect("checked above");
@@ -10654,15 +10658,13 @@ impl Gpu {
                     shader_writes(vk::AccessFlags::HOST_READ, vk::PipelineStageFlags::HOST);
                 }
                 // G2676: the sets of a probe, for the CPU.
-                if let Some((_, buffers)) = draws.filter(|(_, b)| !b.sets.is_empty()) {
+                if let Some((set, read, bytes)) = draws.and_then(|(_, b)| b.sets) {
                     shader_writes(
                         vk::AccessFlags::TRANSFER_READ,
                         vk::PipelineStageFlags::TRANSFER,
                     );
-                    for (set, read) in &buffers.sets {
-                        let whole = [vk::BufferCopy::default().size(PROBE_BYTES)];
-                        d.cmd_copy_buffer(cb, *set, *read, &whole);
-                    }
+                    let whole = [vk::BufferCopy::default().size(bytes)];
+                    d.cmd_copy_buffer(cb, set, read, &whole);
                 }
                 // GZ33c: the depth and stencil attachment back in the layout
                 // its store and read-back take it from.
@@ -11033,8 +11035,6 @@ impl Gpu {
         new: impl Fn() -> VkResult<(MadeImage, u64)>,
     ) -> VkResult<MadeImage> {
         let had = self.spare_images.borrow_mut().take(&key);
-        let (made, bytes) = match had {
-            Some(had) => had,
         let new = || {
             let from = std::time::Instant::now();
             let made = new();
@@ -11045,6 +11045,8 @@ impl Gpu {
             self.costs.made.set(calls);
             made
         };
+        let (made, bytes) = match had {
+            Some(had) => had,
             None => match new() {
                 // SAFETY: the function's contract.
                 Err(_) if unsafe { self.drop_spares() } => new()?,
@@ -11762,6 +11764,58 @@ impl Gpu {
             } else {
                 0
             };
+            // G3080 (card #3729): the sets of all draws in one buffer, and the
+            // keys of their tables in one. A buffer or two for each of 289 draws
+            // were more than what waits for a job, so nearly each was made anew.
+            let computed = plan.draws.iter().filter(|d| plan.computed(d)).count() as u64;
+            let own = probe && self.features.own_memory;
+            let mut sets = None;
+            if computed != 0 {
+                let bytes = computed * PROBE_STRIDE;
+                let buffer = match own {
+                    true => self.shader_buffer(bytes)?,
+                    false => self.host_buffer(bytes)?,
+                };
+                let (address, mut map) = (buffer.address, buffer.map);
+                let set = buffer.buffer;
+                extra.push(buffer);
+                std::ptr::write_bytes(map, 0, bytes as usize);
+                if own {
+                    let read = self.read_back_buffer(bytes)?;
+                    map = read.map;
+                    out.sets = Some((set, read.buffer, bytes));
+                    extra.push(read);
+                }
+                sets = Some((address, map));
+            }
+            // G2470 (card #3638): the ranges of a bicubic sample stand before
+            // the keys, the first next to them, with one for each entry of the
+            // padding.
+            let mut words: Vec<u64> = Vec::new();
+            let mut lookups = Vec::new();
+            for d in plan.draws.iter().filter(|d| !probe && plan.computed(d)) {
+                if d.keys.is_empty() {
+                    return Err(
+                        "a draw with a computed texture and no table: its probe did not run".into(),
+                    );
+                }
+                let ranges = [d.fs, d.vs].map(|s| &plan.shaders[s].cubic_words);
+                let ranges = ranges.into_iter().find(|r| !r.is_empty());
+                let ranges = ranges.map_or(&[][..], |r| r);
+                let (table, first) = translate::cubic::table_words(ranges, &d.keys);
+                lookups.push(8 * words.len() as u64 + first);
+                words.extend(table);
+            }
+            let mut tables = 0;
+            if !words.is_empty() {
+                let keys = self.shader_buffer(8 * words.len() as u64)?;
+                let bytes: Vec<u8> = words.iter().flat_map(|k| k.to_le_bytes()).collect();
+                std::ptr::copy_nonoverlapping(bytes.as_ptr(), keys.map, bytes.len());
+                tables = keys.address;
+                extra.push(keys);
+            }
+            let mut lookups = lookups.into_iter();
+            let mut set_at = 0;
             for d in &plan.draws {
                 let mut push = [0u8; PLANES_PUSH_BYTES as usize];
                 push[..16].copy_from_slice(&out.push);
@@ -11783,53 +11837,15 @@ impl Gpu {
                         .copy_from_slice(&status.to_le_bytes());
                 }
                 let mut mapped = None;
-                if plan.computed(d) {
+                if let Some((address, map)) = sets.filter(|_| plan.computed(d)) {
                     // G2395: the real draw's has the set too, for its misses.
-                    let bytes = PROBE_BYTES;
-                    let own = probe && self.features.own_memory;
-                    let buffer = match own {
-                        true => self.shader_buffer(bytes)?,
-                        false => self.host_buffer(bytes)?,
-                    };
-                    std::ptr::write_bytes(buffer.map, 0, bytes as usize);
                     push[PUSH_PROBE as usize..PUSH_PROBE as usize + 8]
-                        .copy_from_slice(&buffer.address.to_le_bytes());
-                    mapped = Some((buffer.map, bytes as usize));
-                    if own {
-                        let set = buffer.buffer;
-                        extra.push(buffer);
-                        let read = self.read_back_buffer(bytes)?;
-                        mapped = Some((read.map, bytes as usize));
-                        out.sets.push((set, read.buffer));
-                        extra.push(read);
-                    } else {
-                        extra.push(buffer);
-                    }
-                    if !probe {
-                        if d.keys.is_empty() {
-                            return Err(
-                                "a draw with a computed texture and no table: its probe did not run"
-                                    .into(),
-                            );
-                        }
-                        // G2470 (card #3638): the ranges of a bicubic sample
-                        // stand before the keys, the first next to them, with
-                        // one for each entry of the padding.
-                        let ranges = [d.fs, d.vs].map(|s| &plan.shaders[s].cubic_words);
-                        let ranges = ranges.into_iter().find(|r| !r.is_empty());
-                        let ranges = ranges.map_or(&[][..], |r| r);
-                        let (words, first) = translate::cubic::table_words(ranges, &d.keys);
-                        let keys = self.shader_buffer(8 * words.len() as u64)?;
-                        for (i, k) in words.iter().enumerate() {
-                            std::ptr::copy_nonoverlapping(
-                                k.to_le_bytes().as_ptr(),
-                                keys.map.add(8 * i),
-                                8,
-                            );
-                        }
+                        .copy_from_slice(&(address + set_at).to_le_bytes());
+                    mapped = Some((map.add(set_at as usize), PROBE_BYTES as usize));
+                    set_at += PROBE_STRIDE;
+                    if let Some(at) = lookups.next() {
                         push[PUSH_LOOKUP as usize..PUSH_LOOKUP as usize + 8]
-                            .copy_from_slice(&(keys.address + first).to_le_bytes());
-                        extra.push(keys);
+                            .copy_from_slice(&(tables + at).to_le_bytes());
                     }
                 }
                 out.draw_push.push(push);
@@ -11840,6 +11856,7 @@ impl Gpu {
             // of an earlier job takes the rows that changed since. One that is
             // converted again inside the job (G448) or that a pass fills
             // (GZ26b2d) is not kept.
+            self.costs.end_of(Part::Buffers);
             let mut views = Vec::with_capacity(textures.uploads.len());
             let mut fills = Vec::with_capacity(textures.uploads.len());
             let mut size = 0u64;
@@ -11856,7 +11873,6 @@ impl Gpu {
                         let made = self.new_texture(&u.image)?;
                         sampled.push(made);
                         made
-            self.costs.end_of(Part::Buffers);
                     }
                     Some((key, found, version)) => {
                         let had = self.kept_textures.take(&key, &u.image);
