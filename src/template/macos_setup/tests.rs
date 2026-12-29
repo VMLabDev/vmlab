@@ -52,6 +52,8 @@ struct State {
     boots: usize,
     /// What each boot found as the key bags' state, on a macOS that has one.
     sep: Vec<Option<String>>,
+    /// What each boot has for the state of a session.
+    sep_session: Vec<Option<String>>,
     /// The backing file of the disk of each boot.
     from: Vec<String>,
     nics: Vec<usize>,
@@ -98,6 +100,9 @@ impl fake::Guest for Mac {
         state.from.push(name.into_string().unwrap());
         state.nics.push(paths.nics.len());
         assert!(paths.macos_boot.is_some() && paths.m1n1.is_none());
+        let session = paths.apple_sep_session.as_ref();
+        let session = session.map(|path| std::fs::read_to_string(path).unwrap());
+        state.sep_session.push(session);
         // The SEP of the made-up Mac adds the number of the boot to its state.
         if let Some(path) = &paths.apple_sep_state {
             let found = std::fs::read_to_string(path).ok();
@@ -522,6 +527,71 @@ async fn the_state_of_the_key_bags_goes_with_the_disk() {
     assert_eq!(build.end, Ok(()));
     assert!(build.mac.state().sep.is_empty());
     assert_eq!(sealed(&build), None);
+}
+
+/// Card #3694: the fields for the state of a session, from a file outside the
+/// folder of the template, are there at each boot of the build and beside the
+/// template's disk, for its owner only. No log, event or record has a word of
+/// them, and neither `export` nor `push` lets the template go.
+#[tokio::test]
+async fn the_fields_for_a_session_stay_with_the_template() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let own = tempfile::tempdir().unwrap();
+    let file = own.path().join("session.txt");
+    std::fs::write(&file, "# sesame\nsesame-shut  locked\n").unwrap();
+    let build = Build::of(Case {
+        version: "27.3.1",
+        blocks: format!("sep_session = \"{}\"", file.display()),
+        ..Case::default()
+    })
+    .await;
+    assert_eq!(build.end, Ok(()), "{}", build.log.lock().unwrap());
+    let kept = "sesame-shut locked\n";
+    let boots = build.mac.state().sep_session.clone();
+    assert_eq!(boots, vec![Some(kept.to_string()); 2]);
+
+    let root = build.dir.path().join("templates");
+    let sealed: Vec<_> = walk(&root)
+        .into_iter()
+        .filter(|f| std::fs::read(f).unwrap().windows(6).any(|w| w == b"sesame"))
+        .collect();
+    let [sealed] = &sealed[..] else {
+        panic!("one file has the fields: {sealed:?}");
+    };
+    assert!(sealed.ends_with("sep-session"));
+    assert_eq!(std::fs::read_to_string(sealed).unwrap(), kept);
+    let mode = std::fs::metadata(sealed).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o600);
+    for said in [&build.log, &build.events] {
+        assert!(!said.lock().unwrap().contains("sesame"));
+    }
+
+    let dir = sealed.parent().unwrap();
+    let meta = crate::template::store::read_meta(dir).unwrap();
+    let out = own.path().join("out.tar");
+    let err = TemplateStore::new(root)
+        .export(&meta.arch, &meta.name, None, &out)
+        .unwrap_err();
+    assert!(format!("{err:#}").contains("does not export"), "{err:#}");
+    assert!(!out.exists());
+    // Port 9 of this host: the refusal comes before any connection.
+    let err = crate::oci::Registry::new("127.0.0.1:9/lab/mac:27.3.1")
+        .unwrap()
+        .push(dir, 1024, "aarch64", &own.path().join("push"), None, None)
+        .await
+        .map(|_| ())
+        .unwrap_err();
+    assert!(format!("{err:#}").contains("does not push"), "{err:#}");
+    assert!(!own.path().join("push").exists());
+
+    // Without the setting there is none.
+    let build = Build::of(Case {
+        version: "27.3.1",
+        ..Case::default()
+    })
+    .await;
+    assert_eq!(build.end, Ok(()));
+    assert_eq!(build.mac.state().sep_session, [None, None]);
 }
 
 /// TS4, the table of section 2: whatever ends a boot, its disk is removed

@@ -228,6 +228,7 @@ pub(crate) fn container(
         apple_pmp_clpc_name: None,
         apple_dcp_interface: None,
         apple_sep_state: None,
+        apple_sep_session: None,
     })
 }
 
@@ -924,6 +925,7 @@ pub(crate) fn vm(
         apple_pmp_clpc_name: None,
         apple_dcp_interface: None,
         apple_sep_state: None,
+        apple_sep_session: None,
     })
 }
 
@@ -1188,6 +1190,7 @@ fn virt(
         apple_pmp_clpc_name: None,
         apple_dcp_interface: None,
         apple_sep_state: None,
+        apple_sep_session: None,
     })
 }
 
@@ -1403,6 +1406,7 @@ fn riscv_virt(
         apple_pmp_clpc_name: None,
         apple_dcp_interface: None,
         apple_sep_state: None,
+        apple_sep_session: None,
     })
 }
 
@@ -1664,6 +1668,7 @@ fn board_machine(
     // The value that the display driver of 27.3.1 asks for (card #3267).
     let apple_dcp_interface = macos.then(|| paths.apple_dcp_interface.clone()).flatten();
     let apple_sep_state = macos.then(|| paths.apple_sep_state.clone()).flatten();
+    let apple_sep_session = macos.then(|| paths.apple_sep_session.clone()).flatten();
     // Card #3019: with the GPU, Apple's display driver runs, and it needs
     // the two lists of the display coprocessor. Without it the machine is
     // the one it was: the boot framebuffer with the kernel's console.
@@ -1759,6 +1764,7 @@ fn board_machine(
         apple_pmp_clpc_name,
         apple_dcp_interface,
         apple_sep_state,
+        apple_sep_session,
     })
 }
 
@@ -2642,6 +2648,8 @@ mod tests {
             apple_dcp_interface: Some(vmlab_hv_proto::machine::AppleDcpInterface::new("12345678")),
             // Card #3678: and the place of the key bags' state.
             apple_sep_state: Some("/lab/.vmlab/vms/v/sep-state".into()),
+            // Card #3694: and of the fields for a session.
+            apple_sep_session: Some("/lab/.vmlab/vms/v/sep-session".into()),
             ..paths.clone()
         };
         assert!(!format!("{named:?}").contains("ZZZ"));
@@ -2653,6 +2661,7 @@ mod tests {
         );
         assert_eq!(d.apple_dcp_interface, named.apple_dcp_interface);
         assert_eq!(d.apple_sep_state, named.apple_sep_state);
+        assert_eq!(d.apple_sep_session, named.apple_sep_session);
         assert!(d.has_secrets());
         assert!(
             !serde_json::to_string(&d.redacted())

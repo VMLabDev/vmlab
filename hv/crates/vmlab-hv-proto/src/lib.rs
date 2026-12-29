@@ -20,6 +20,7 @@ pub mod gdb;
 pub mod host;
 pub mod machine;
 pub mod net;
+pub mod sep_session;
 pub mod server;
 pub mod udmabuf;
 

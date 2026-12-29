@@ -1252,6 +1252,11 @@ pub(super) async fn run_build(
             .context("the macOS build step panicked")?
         })
         .await?;
+        // Beside the boot set, for the boots of the build and for the seal
+        // (card #3694).
+        if let Some(path) = &def.sep_session {
+            super::macos::keep_sep_session(&root.join(path), &prepared.boot.sep_session())?;
+        }
         // Without a `login` the composed disk is the template's disk. With
         // one the build boots it, and the last good boot leaves the disk
         // (TB1). The seal keeps the boot set beside it.
