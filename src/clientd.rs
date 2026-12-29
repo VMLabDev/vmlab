@@ -1083,7 +1083,7 @@ fn pause(lost_for: Duration, count: &mut usize) -> Duration {
 mod tests {
     use std::net::SocketAddr;
 
-    use tokio::net::{TcpListener, TcpStream};
+    use tokio::net::{TcpListener, TcpSocket, TcpStream};
     use tokio::sync::mpsc;
     use tokio::task::{JoinHandle, JoinSet};
 
@@ -1099,14 +1099,29 @@ mod tests {
         address: SocketAddr,
         to: SocketAddr,
         task: JoinHandle<()>,
+        /// It never listens. It keeps the port while the network is cut, or
+        /// another program could get it for a connection of its own.
+        _port: TcpSocket,
+    }
+
+    fn bound(address: SocketAddr) -> TcpSocket {
+        let socket = TcpSocket::new_v4().unwrap();
+        socket.set_reuseaddr(true).unwrap();
+        socket.bind(address).unwrap();
+        socket
     }
 
     impl Wire {
         async fn new(to: SocketAddr) -> Self {
-            let port = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let port = bound("127.0.0.1:0".parse().unwrap());
             let address = port.local_addr().unwrap();
-            let task = tokio::spawn(carry(port, to));
-            Self { address, to, task }
+            let listener = TcpListener::bind(address).await.unwrap();
+            Self {
+                address,
+                to,
+                task: tokio::spawn(carry(listener, to)),
+                _port: port,
+            }
         }
 
         /// Ends all connections. Nothing listens until [`Self::mend`].
