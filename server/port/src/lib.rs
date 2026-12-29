@@ -1,5 +1,5 @@
 //! The port service of server mode (`docs/plans/server-mode/DESIGN.md`, PRD
-//! §23.2). Unfinished: nothing installs it or starts it yet.
+//! §23.2). Unfinished, and only `vmlab server install` starts it.
 //!
 //! It owns the one network port of a server and ends TLS there. It knows which
 //! key of a client belongs to which account, and passes the bytes of the

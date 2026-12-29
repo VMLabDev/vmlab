@@ -40,6 +40,8 @@ class ReleaseDryRun(unittest.TestCase):
         (self.dist / self.asset).write_text('#!/bin/sh\nprintf executed >> "$MARKER"\n')
         self.helper = 'vmlab-fastpath-1.2.3-linux-x86_64'
         (self.dist / self.helper).write_text('#!/bin/sh\nexit 2\n')
+        self.port = 'vmlab-port-1.2.3-linux-x86_64'
+        (self.dist / self.port).write_text('#!/bin/sh\nexit 3\n')
         for name in ['vmlab-guest-1.2.3.tar.gz', 'vmlab-hv-1.2.3-linux-x86_64.tar.gz']:
             (self.dist / name).write_bytes(b'fixture')
             (self.dist / f'{name}.sha256').write_text(f'{ASSETS.digest(self.dist / name)}  {name}\n')
@@ -213,6 +215,25 @@ printf '%s\\n' "$2" >> "$COSIGN_LOG"
                 installed = self.root / 'installed'
                 self.assertEqual(oct((installed / 'vmlab').stat().st_mode & 0o777), '0o755')
                 self.assertEqual(oct((installed / 'vmlab-fastpath').stat().st_mode & 0o777), '0o700')
+                self.assertEqual(oct((installed / 'vmlab-port').stat().st_mode & 0o777), '0o755')
+
+    def test_a_release_without_the_port_service_installs(self):
+        manifest = self.dist / 'SHA256SUMS'
+        lines = manifest.read_text().splitlines(keepends=True)
+        manifest.write_text(''.join(line for line in lines if self.port not in line))
+        (self.dist / self.port).unlink()
+        result = self.install('--no-guest')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertFalse((self.root / 'installed/vmlab-port').exists())
+
+    def test_a_corrupt_port_service_leaves_the_old_install_whole(self):
+        installed = self.old_install()
+        (self.dist / self.port).write_text('tampered')
+        result = self.install('--no-guest')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('checksum mismatch', result.stderr)
+        self.assertIn('old vmlab', (installed / 'vmlab').read_text())
+        self.assertFalse((installed / 'vmlab-port').exists())
 
     def test_failed_cross_filesystem_copy_preserves_installed_binaries(self):
         shared_memory = Path('/dev/shm')
@@ -575,7 +596,7 @@ esac
 
     def staging_left(self):
         return [p.name for p in (self.root / 'installed').iterdir()
-                if p.name not in ('vmlab', 'vmlab-fastpath')]
+                if p.name not in ('vmlab', 'vmlab-fastpath', 'vmlab-port')]
 
     def test_killed_grant_cleans_private_copy(self):
         self.fastpath_tools(swap_in=None)
@@ -946,7 +967,7 @@ fi
 
     def test_provenance_and_checksums(self):
         data = json.loads((self.dist / 'provenance.json').read_text())
-        self.assertEqual(len(data['subject']), 4)
+        self.assertEqual(len(data['subject']), 5)
         self.assertEqual(data['predicateType'], 'https://slsa.dev/provenance/v1')
         # Built on a named host from a named commit, not by a GitHub workflow.
         builder = data['predicate']['runDetails']['builder']['id']

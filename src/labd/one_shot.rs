@@ -20,7 +20,7 @@ use tokio::net::{UnixListener, UnixStream};
 /// open does not leave a socket behind.
 pub const ACCEPT_GRACE: Duration = Duration::from_secs(60);
 
-fn bind_private(path: &std::path::Path) -> std::io::Result<UnixListener> {
+pub(crate) fn bind_private(path: &std::path::Path) -> std::io::Result<UnixListener> {
     let socket = Socket::new(Domain::UNIX, Type::STREAM, None)?;
     // Linux derives the pathname mode from the socket at bind time.
     // Set it before publication without changing the daemon's umask.

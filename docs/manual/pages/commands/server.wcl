@@ -2,29 +2,58 @@ page cmd_server {
   title = "vmlab server"
   chapter_header "vmlab server" {
     kicker       = "Commands · reference"
-    reading_time = "1 min read"
+    reading_time = "4 min read"
     updated      = "2026-12-29"
     version      = "vmlab 0.52"
   }
 
   p <<DOC
-    **Unfinished.** Server mode is not in any release, and this command is of
-    no use yet. With server mode you will type `vmlab` on your own machine
-    while the lab runs on a server. Without it vmlab works as the rest of this
+    **Unfinished.** Server mode is not in any release. With server mode you
+    will type `vmlab` on your own machine while the lab runs on a server. So
+    far only [vmlab status](cmd_status) works over a server, and only for a lab
+    that was started there. Without server mode vmlab works as the rest of this
     manual says.
   DOC
 
   p <<DOC
-    On the server, an administrator allows the account. Then the user opens a
-    pairing, and runs the printed command on the other machine.
+    The server needs Linux with systemd, `/dev/fuse` and the package `fuse3`.
+    An administrator installs the port service there once and allows each
+    account. Then the user opens a pairing, and runs the printed command on the
+    other machine.
   DOC
 
   code sh {
     source = <<SH
-      sudo vmlab server allow alice
+      sudo "$(command -v vmlab)" server install
+      sudo "$(command -v vmlab)" server allow alice
       vmlab server pair
     SH
   }
+
+  p <<DOC
+    `install` prints each file, account and unit before it makes them, and
+    asks. It makes the system account `vmlab-port`, copies the program
+    `vmlab-port` that is beside `vmlab` to `/usr/local/libexec`, where only
+    root can change it, and writes the system unit `vmlab-port.service`. The
+    key of the server and the list of clients are in `/var/lib/vmlab-port`.
+    After an update of vmlab, `vmlab server status` says when the installed
+    copy is another one. Run `install` again to replace it: it does only what
+    is missing or old, and keeps the port and the address.
+  DOC
+
+  callout "Open the port yourself" {
+    kind = :note
+    body = "Server mode uses one TCP port, 8655 unless `--port` names another one. vmlab changes no firewall. Open this port in the firewall of the server, and only for the network of the clients."
+  }
+
+  p <<DOC
+    `allow` also lets the account start without a login
+    (`loginctl enable-linger`), so its labs can be reached after a restart of
+    the server with nobody logged in. The first `pair` writes and starts two
+    units in the user's own `~/.config/systemd/user`: `vmlab-link.service`
+    speaks with the clients, and `vmlab-daemon.service` starts the supervisor.
+    Machines do not start by themselves after a restart.
+  DOC
 
   p <<DOC
     The printed command is a secret until it is used or 10 minutes are over.
@@ -36,14 +65,61 @@ page cmd_server {
     look through your clients and labs.
   DOC
 
+  h2 "Choosing the server"
+
+  p <<DOC
+    The server of a command is the first of these: the option `--server
+    <name>`, the environment variable `VMLAB_SERVER`, and the server that
+    `vmlab server use` chose for the lab folder. An empty name means this
+    machine. The choice is in `~/.config/vmlab/servers/labs.json` and not in
+    `vmlab.wcl`. A command that does not work with a server yet is refused, and
+    does not run on this machine instead. To run it here, add `--server=`.
+  DOC
+
+  code sh {
+    source = <<SH
+      cd ~/labs/web
+      vmlab server use lab
+      vmlab status
+      vmlab --server= status
+    SH
+  }
+
+  p <<DOC
+    The first command that needs a server starts a small vmlab program in the
+    background, which holds the connection for all commands and connects again
+    after a cut. It ends 60 seconds after nothing needs it. Its log is
+    `~/.local/state/vmlab/clientd.log`.
+  DOC
+
+  h2 "Subcommands"
+
   table {
     rows:
       | "Subcommand" | "Meaning" |
-      | "`allow <user>`" | "Allow an account of this machine to use server mode. Only root can do it, and the port service of server mode must run. No other account can be reached from outside." |
+      | "`install`" | "On the server, as root: set the port service up and start it with the machine. `--port` sets the TCP port (1024 or higher), `--address` the address that a pairing gives to the clients, and `--yes` asks nothing." |
+      | "`uninstall`" | "As root: stop the port service and take back what `install` made. It asks before it deletes the key of the server and the list of clients. With `--yes` they stay, and `--all` deletes them. As another user: stop and delete the two units of your account." |
+      | "`status`" | "Show whether this machine is a server and what is missing there, and the servers that it knows." |
+      | "`allow <user>`" | "Allow an account of this machine to use server mode. Only root can do it, and the port service must run. The account then starts without a login. No other account can be reached from outside." |
       | "`disallow <user>`" | "Take that back, and remove all clients of the account. Only root can do it. Their connections are cut at once, and running machines go on." |
       | "`pair`" | "On the server: print the command that pairs another machine with your account, and wait for it. It works once and for 10 minutes. `--replace <client>` gives a client that is in the list a new key, and `--cancel` ends the open pairing." |
       | "`add <address> --key <fingerprint> --code <code>`" | "On your own machine: the printed command. It checks the key of the server before it sends the code. `--name` sets the name of this machine at the server, and `--as` the name of the server here." |
+      | "`list`" | "On your own machine: the servers that it is paired with, and whether they are there." |
+      | "`use <server>`" | "Choose the server for the lab in this folder. `--local` takes it back." |
+      | "`forget <server>`" | "Delete the key and the entry of a server on this machine. Labs that still use it are named, and their commands fail until you choose again." |
       | "`clients`" | "On the server: list the paired clients of your account. Root sees those of all accounts." |
       | "`remove <client>`" | "On the server: remove a client of your account by its name or number. Root can remove any client. Its connection is cut at once, and running machines go on." |
+  }
+
+  h2 "When the server is not there"
+
+  table {
+    rows:
+      | "Message" | "What to do" |
+      | "The server is not reachable" | "Look if the machine runs, if `systemctl status vmlab-port` is active there, and if the firewall lets you in." |
+      | "This machine is not paired with a server" | "`vmlab server list` shows the known names. Run `vmlab server pair` on the server to pair." |
+      | "The server does not know this machine" | "It was removed there, or the server was set up again. Pair it again." |
+      | "The daemon of your account does not run" | "Start it on the server, in your account: `systemctl --user start vmlab-link.service`." |
+      | "The two versions cannot talk to each other" | "Update the side that the message names." |
   }
 }

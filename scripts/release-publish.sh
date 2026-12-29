@@ -65,6 +65,7 @@ prerelease="$(printf '%s\n' "$info" | sed -n 's/^prerelease=//p')"
 [ "$version" != 0.0.0-dry-run ] || die "$version is a dry run, never a release"
 
 files=("$dir/vmlab-$version-linux-x86_64" "$dir/vmlab-fastpath-$version-linux-x86_64"
+       "$dir/vmlab-port-$version-linux-x86_64"
        "$dir/vmlab-guest-$version.tar.gz" "$dir/vmlab-guest-$version.tar.gz.sha256"
        "$dir/vmlab-hv-$version-linux-x86_64.tar.gz" "$dir/vmlab-hv-$version-linux-x86_64.tar.gz.sha256"
        "$dir/SHA256SUMS" "$dir/provenance.json")

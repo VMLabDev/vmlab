@@ -1,14 +1,19 @@
 //! The program itself: what it refuses at its start, and its memory when all
 //! limits for unknown connections are used up (C22).
 
-use std::io::{BufRead as _, BufReader, Read as _, Write as _};
+use std::io::{BufRead, BufReader, Read as _, Write as _};
 use std::net::{SocketAddr, TcpStream};
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
+use vmlab_link::accounts::ClientNumber;
+use vmlab_link::hello::{Answer, Purpose};
+use vmlab_link::key::KeyPair;
+use vmlab_link::tls::{Client, ServerKey};
 use vmlab_port::limits;
+use vmlab_port::list::{Account, Client as Paired, List};
 
 /// A folder that no other account can open, as the service wants it.
 fn private_folder() -> tempfile::TempDir {
@@ -38,7 +43,8 @@ impl Drop for Running {
     }
 }
 
-fn start(folder: &Path) -> (Running, SocketAddr) {
+/// The program, its address, and the rest of its log.
+fn start_with_log(folder: &Path) -> (Running, SocketAddr, impl BufRead + Send + 'static) {
     let mut child = Running(program(folder).spawn().unwrap());
     let mut line = String::new();
     let mut lines = BufReader::new(child.0.stderr.take().unwrap());
@@ -46,9 +52,14 @@ fn start(folder: &Path) -> (Running, SocketAddr) {
     let address = line
         .strip_prefix("listening on ")
         .and_then(|rest| rest.split(',').next()?.parse().ok());
+    (child, address.unwrap_or_else(|| panic!("{line}")), lines)
+}
+
+fn start(folder: &Path) -> (Running, SocketAddr) {
+    let (child, address, mut lines) = start_with_log(folder);
     // The rest of its log must not fill the pipe.
     std::thread::spawn(move || std::io::copy(&mut lines, &mut std::io::sink()));
-    (child, address.unwrap_or_else(|| panic!("{line}")))
+    (child, address)
 }
 
 fn fails(folder: &Path) -> String {
@@ -76,6 +87,60 @@ fn it_does_not_start_with_a_list_or_a_folder_that_it_cannot_trust() {
     std::fs::set_permissions(folder.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
     let error = fails(folder.path());
     assert!(error.contains("no other account may open it"), "{error}");
+}
+
+#[tokio::test]
+async fn each_refusal_of_a_client_has_one_line_for_its_address() {
+    let user = nix::unistd::User::from_uid(nix::unistd::geteuid()).unwrap();
+    let Some(user) = user.filter(|user| !user.uid.is_root()) else {
+        return;
+    };
+    let folder = private_folder();
+    let pair = KeyPair::load_or_create(&folder.path().join("client")).unwrap();
+    let account = Account {
+        uid: user.uid.as_raw(),
+        name: user.name.clone(),
+    };
+    let client = Paired {
+        number: ClientNumber([7; 16]),
+        name: "laptop".into(),
+        account: account.uid,
+        key: pair.public(),
+    };
+    List::new(vec![account], vec![client])
+        .save(folder.path())
+        .unwrap();
+    let (child, address, lines) = start_with_log(folder.path());
+    let server = KeyPair::load(&folder.path().join("server.key")).unwrap();
+    let client = Client::new(&pair, ServerKey::Key(server.public()));
+    for (purpose, expected) in [
+        (Purpose::Connect, Answer::NoLinkDaemon),
+        (Purpose::Other(9), Answer::UnknownPurpose),
+    ] {
+        for _ in 0..3 {
+            let stream = tokio::net::TcpStream::connect(address).await.unwrap();
+            let (_, answer) = client.connect(stream, purpose, b"").await.unwrap();
+            assert_eq!(answer, expected);
+        }
+    }
+    drop(child);
+    let log: Vec<_> = lines.lines().map(Result::unwrap).collect();
+    let [daemon, purpose] = &log[..] else {
+        panic!("{log:?}");
+    };
+    assert!(daemon.contains("the link daemon of the account does not run"));
+    assert!(purpose.contains("does not know"), "{purpose}");
+    for line in [daemon, purpose] {
+        let who = format!(
+            "account {}, client {} \"laptop\"",
+            user.name,
+            "07".repeat(16)
+        );
+        assert!(
+            line.starts_with("refused: ") && line.contains(&who),
+            "{line}"
+        );
+    }
 }
 
 /// The start of a hello whose message is longer than what will come, in records
