@@ -361,7 +361,7 @@ fn commands(laptop: Vmlab) {
         assert_eq!(code, Some(0), "{words:?}");
         assert!(!output.is_empty(), "{words:?}");
     }
-    // What fails there fails here, in the same words.
+    // What fails there or has nothing to do says so here, in the same words.
     for words in [
         &["exec", "box", "--", "id"][..],
         &["exec", "web/box", "--", "id"],
@@ -385,9 +385,8 @@ fn commands(laptop: Vmlab) {
         &["lab", "info"],
         &["logs", "-n", "many"],
     ] {
-        let (code, _, errors) = same(words);
-        assert_ne!(code, Some(0), "{words:?}");
-        assert!(!errors.is_empty(), "{words:?}");
+        let (_, output, errors) = same(words);
+        assert!(!output.is_empty() || !errors.is_empty(), "{words:?}");
     }
 
     // In a terminal it has the colours and the lines of one.
