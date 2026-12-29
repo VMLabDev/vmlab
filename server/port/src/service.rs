@@ -6,7 +6,7 @@ use std::io;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, UdpSocket};
 use std::os::fd::{AsFd as _, BorrowedFd};
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use rustix::io::Errno;
@@ -109,6 +109,9 @@ macro_rules! log {
 }
 
 struct State {
+    /// The key of the server, and TLS with it.
+    key: PublicKey,
+    server: Server,
     list: Arc<List>,
     /// The link daemons, by the uid of their account.
     daemons: HashMap<u32, Daemon>,
@@ -200,7 +203,6 @@ struct Shared {
     accounts: Box<dyn Accounts>,
     folder: PathBuf,
     build: String,
-    key: PublicKey,
     /// The address for pairings that the administrator has set.
     address: Option<ServerAddress>,
     /// The address of the port. It can stand for all addresses.
@@ -228,9 +230,19 @@ fn since_1970() -> u64 {
 pub struct Service {
     port: TcpListener,
     socket: Listener,
-    server: Server,
-    key: PublicKey,
     shared: Arc<Shared>,
+}
+
+/// TLS with this key. While a pairing is open, a key that is not known gets its
+/// answer after the handshake (C11).
+fn server_with(pair: &KeyPair, shared: Weak<Shared>) -> Server {
+    let admit = move |key: PublicKey| {
+        shared.upgrade().is_some_and(|shared| {
+            let state = lock(&shared.state);
+            state.list.by_key(key).is_some() || state.pairings.any(now())
+        })
+    };
+    Server::new(pair, Arc::new(admit))
 }
 
 impl Service {
@@ -248,8 +260,10 @@ impl Service {
             .map(|text| ServerAddress::read(text, local.port()))
             .transpose()?;
         let socket = Listener::bind(&options.run)?;
-        let shared = Arc::new(Shared {
+        let shared = Arc::new_cyclic(|shared| Shared {
             state: Mutex::new(State {
+                key: pair.public(),
+                server: server_with(&pair, shared.clone()),
                 list: Arc::new(list),
                 daemons: HashMap::new(),
                 live: HashMap::new(),
@@ -262,24 +276,14 @@ impl Service {
             accounts: Box::new(accounts),
             folder: options.state.clone(),
             build: options.build.clone(),
-            key: pair.public(),
             address,
             port: local,
             refusals: Mutex::default(),
             change: tokio::sync::Mutex::new(()),
         });
-        let known = shared.clone();
-        // While a pairing is open, a key that is not known gets its answer after
-        // the handshake (C11).
-        let admit = move |key: PublicKey| {
-            let state = lock(&known.state);
-            state.list.by_key(key).is_some() || state.pairings.any(now())
-        };
         Ok(Self {
             port,
             socket,
-            server: Server::new(&pair, Arc::new(admit)),
-            key: pair.public(),
             shared,
         })
     }
@@ -289,7 +293,7 @@ impl Service {
     }
 
     pub fn key(&self) -> PublicKey {
-        self.key
+        lock(&self.shared.state).key
     }
 
     /// Serves both sockets. It ends only when it is dropped, and all
@@ -298,12 +302,10 @@ impl Service {
         let Self {
             port,
             socket,
-            server,
             shared,
-            ..
         } = self;
         tokio::join!(
-            clients(port, server, shared.clone()),
+            clients(port, shared.clone()),
             callers(socket, shared.clone()),
             keep_house(shared)
         );
@@ -374,7 +376,7 @@ async fn accept_failed(error: &io::Error) {
 
 // ---- The network ---------------------------------------------------------
 
-async fn clients(port: TcpListener, server: Server, shared: Arc<Shared>) {
+async fn clients(port: TcpListener, shared: Arc<Shared>) {
     let mut tasks = JoinSet::new();
     loop {
         let (stream, address) = match port.accept().await {
@@ -394,7 +396,11 @@ async fn clients(port: TcpListener, server: Server, shared: Arc<Shared>) {
             shared: shared.clone(),
             number,
         };
-        tasks.spawn(client(stream, address, server.clone(), place, closed));
+        let (server, key) = {
+            let state = lock(&shared.state);
+            (state.server.clone(), state.key)
+        };
+        tasks.spawn(client(stream, address, (server, key), place, closed));
     }
 }
 
@@ -420,7 +426,7 @@ impl Drop for Place {
 async fn client(
     stream: TcpStream,
     address: SocketAddr,
-    server: Server,
+    (server, own_key): (Server, PublicKey),
     place: Place,
     mut closed: oneshot::Receiver<()>,
 ) {
@@ -449,7 +455,7 @@ async fn client(
         return;
     }
     let answer = match greeted.purpose {
-        Purpose::Connect => match shared.hand_over(greeted.key, address).await {
+        Purpose::Connect => match shared.hand_over(greeted.key, own_key, address).await {
             Ok(up) => return up.run(greeted.stream).await,
             Err(answer) => answer,
         },
@@ -594,10 +600,12 @@ impl Drop for Entry {
 
 impl Shared {
     /// Gives a connection of this key to the link daemon of its account, and
-    /// ends the one that the client had before (W3).
+    /// ends the one that the client had before (W3). `own_key` is the key of the
+    /// server that the client has seen.
     async fn hand_over(
         self: &Arc<Self>,
         key: PublicKey,
+        own_key: PublicKey,
         address: SocketAddr,
     ) -> Result<Up, Answer> {
         let list = lock(&self.state).list.clone();
@@ -628,6 +636,11 @@ impl Shared {
         let (closer, cut) = oneshot::channel();
 
         let mut state = lock(&self.state);
+        if state.key != own_key {
+            // The next try of the client shows it the new key.
+            log!("refused: {who}: the server has got a new key just now");
+            return Err(Answer::TooMany);
+        }
         // The list may have changed since the handshake.
         if state.list.by_key(key) != Some(client)
             || state.list.account(account.uid) != Some(account)
@@ -1057,6 +1070,14 @@ async fn serve(
             let text = "Only an administrator can allow or disallow an account. Run it as root";
             Err(refusal(Refusal::NotRoot, text))
         }
+        (Want::NewKey, None) => {
+            let answer = shared.new_key().await?;
+            packets.try_send(&answer, None).map_err(failed)
+        }
+        (Want::NewKey, Some(_)) => {
+            let text = "Only an administrator can give the server a new key. Run it as root";
+            Err(refusal(Refusal::NotRoot, text))
+        }
         (Want::Pair { replace }, Some(account)) => pair(packets, account, replace, shared).await,
         (Want::CancelPairing, Some(account)) => {
             let mut state = lock(&shared.state);
@@ -1114,7 +1135,7 @@ async fn pair(
     let hash = code.hash();
     let name = printable(&account.name);
     let start = now();
-    let (mut end, replaced) = {
+    let (mut end, replaced, own_key) = {
         let mut state = lock(&shared.state);
         // The list may have changed since the caller came.
         if state.list.account(account.uid) != Some(&account) {
@@ -1123,12 +1144,13 @@ async fn pair(
         let replace = replace
             .map(|text| find(&state.list, &text, Some(&account)).map(|client| client.number))
             .transpose()?;
-        state.pairings.open(hash, account, replace, start)
+        let (end, replaced) = state.pairings.open(hash, account, replace, start);
+        (end, replaced, state.key)
     };
     log!("pairing open: account {name}");
     let offer = Offer {
         address,
-        key: shared.key.fingerprint(),
+        key: own_key.fingerprint(),
         code,
         seconds: limits::PAIRING.as_secs(),
         replaced,
@@ -1327,6 +1349,29 @@ impl Shared {
             account: account.name,
             uid: account.uid,
             clients,
+        })
+    }
+
+    /// Gives the server a new key, on disk first. All connections and pairings
+    /// end, and the clients stay in the list, so that `pair --replace` keeps
+    /// their labs. The caller is root.
+    async fn new_key(self: &Arc<Self>) -> Result<FromService, FromService> {
+        let _one = self.change.lock().await;
+        let path = self.folder.join(KEY);
+        let pair = spawn_blocking(move || KeyPair::replace(&path))
+            .await
+            .map_err(|error| refusal(Refusal::Failed, error.to_string()))?
+            .map_err(|error| refusal(Refusal::Failed, error.to_string()))?;
+        let mut state = lock(&self.state);
+        state.key = pair.public();
+        state.server = server_with(&pair, Arc::downgrade(self));
+        state.live.clear();
+        state.pairings.stop_all(PairingEnd::Failed);
+        let key = pair.public().fingerprint();
+        log!("the server has a new key: {key}. All connections and pairings have ended");
+        Ok(FromService::NewKey {
+            key,
+            clients: state.list.clients.len(),
         })
     }
 

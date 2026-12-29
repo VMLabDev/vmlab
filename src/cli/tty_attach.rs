@@ -14,6 +14,29 @@ use anyhow::{Context, Result};
 /// An async "the terminal is now cols×rows" notification.
 pub type ResizeFn = Arc<dyn Fn(u16, u16) -> Pin<Box<dyn Future<Output = ()> + Send>> + Send + Sync>;
 
+/// Raw mode of the terminal at stdin. Dropping it brings the old mode back, also
+/// after an error.
+pub(super) struct RawTerminal(rustix::termios::Termios);
+
+impl RawTerminal {
+    pub(super) fn new() -> Result<Self> {
+        use rustix::termios::{OptionalActions, tcgetattr, tcsetattr};
+
+        let saved = tcgetattr(std::io::stdin()).context("not a terminal")?;
+        let mut raw = saved.clone();
+        raw.make_raw();
+        tcsetattr(std::io::stdin(), OptionalActions::Now, &raw)?;
+        Ok(Self(saved))
+    }
+}
+
+impl Drop for RawTerminal {
+    fn drop(&mut self) {
+        let now = rustix::termios::OptionalActions::Now;
+        let _ = rustix::termios::tcsetattr(std::io::stdin(), now, &self.0);
+    }
+}
+
 /// Attach the current terminal to the raw PTY socket at `path`. Returns when
 /// the user detaches (`Ctrl-]`), the remote side closes, or stdin ends.
 pub async fn attach_tty(path: &Path, banner: &str, resize: ResizeFn) -> Result<()> {
@@ -44,26 +67,7 @@ pub async fn attach_tty(path: &Path, banner: &str, resize: ResizeFn) -> Result<(
 
     println!("{banner}");
 
-    // Raw mode with restore-on-drop (covers errors and ^] alike).
-    struct RawGuard(rustix::termios::Termios);
-    impl Drop for RawGuard {
-        fn drop(&mut self) {
-            let _ = rustix::termios::tcsetattr(
-                std::io::stdin(),
-                rustix::termios::OptionalActions::Now,
-                &self.0,
-            );
-        }
-    }
-    let saved = rustix::termios::tcgetattr(std::io::stdin()).context("not a terminal")?;
-    let mut raw = saved.clone();
-    raw.make_raw();
-    rustix::termios::tcsetattr(
-        std::io::stdin(),
-        rustix::termios::OptionalActions::Now,
-        &raw,
-    )?;
-    let _guard = RawGuard(saved);
+    let raw = RawTerminal::new()?;
 
     let (mut rx, mut tx) = sock.split();
     let mut stdin = read_input(std::io::stdin());
@@ -92,7 +96,7 @@ pub async fn attach_tty(path: &Path, banner: &str, resize: ResizeFn) -> Result<(
             }
         }
     }
-    drop(_guard);
+    drop(raw);
     println!();
     Ok(())
 }
@@ -105,7 +109,7 @@ pub async fn attach_tty(path: &Path, banner: &str, resize: ResizeFn) -> Result<(
 /// When the guest shell exits the attach loop returns, but the process would
 /// then sit until the user pressed one more key. A detached thread holds
 /// nothing open; process exit takes it with it.
-fn read_input<R: std::io::Read + Send + 'static>(
+pub(super) fn read_input<R: std::io::Read + Send + 'static>(
     mut input: R,
 ) -> tokio::sync::mpsc::Receiver<std::io::Result<Vec<u8>>> {
     let (tx, rx) = tokio::sync::mpsc::channel(16);

@@ -201,6 +201,25 @@ impl KeyPair {
             Err(KeyError::Io { source, .. }) if source.kind() == io::ErrorKind::NotFound => {}
             found => return found,
         }
+        Self::write_new(path, |file| match file.persist_noclobber(path) {
+            Err(e) if e.error.kind() != io::ErrorKind::AlreadyExists => Err(e.error),
+            _ => Ok(()),
+        })
+    }
+
+    /// Makes a new key pair in the place of the one in this file. The file has
+    /// the old one or the new one at any time, and the new one when this
+    /// returns.
+    pub fn replace(path: &Path) -> Result<Self, KeyError> {
+        Self::write_new(path, |file| {
+            file.persist(path).map(|_| ()).map_err(|e| e.error)
+        })
+    }
+
+    fn write_new(
+        path: &Path,
+        keep: impl FnOnce(tempfile::NamedTempFile) -> io::Result<()>,
+    ) -> Result<Self, KeyError> {
         let error = |source| KeyError::Io {
             path: path.to_owned(),
             source,
@@ -222,11 +241,7 @@ impl KeyPair {
         )
         .and_then(|()| file.as_file().sync_all())
         .map_err(error)?;
-        match file.persist_noclobber(path) {
-            Ok(_) => {}
-            Err(e) if e.error.kind() == io::ErrorKind::AlreadyExists => {}
-            Err(e) => return Err(error(e.error)),
-        }
+        keep(file).map_err(error)?;
         std::fs::File::open(dir)
             .and_then(|dir| dir.sync_all())
             .map_err(error)?;
@@ -304,6 +319,19 @@ mod tests {
 
         let other = KeyPair::load_or_create(&dir.path().join("other")).unwrap();
         assert_ne!(made.public(), other.public());
+    }
+
+    #[test]
+    fn a_key_is_replaced_by_a_new_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("key");
+        let old = KeyPair::load_or_create(&path).unwrap();
+        let new = KeyPair::replace(&path).unwrap();
+        assert_ne!(old.public(), new.public());
+        assert_eq!(KeyPair::load(&path).unwrap().public(), new.public());
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+        assert_eq!(mode & 0o7777, 0o600);
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
     }
 
     #[test]
