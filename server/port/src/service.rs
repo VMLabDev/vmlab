@@ -3,31 +3,35 @@
 
 use std::collections::HashMap;
 use std::io;
-use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, UdpSocket};
 use std::os::fd::{AsFd as _, BorrowedFd};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use rustix::io::Errno;
-use rustix::net::sockopt::set_socket_send_buffer_size;
+use rustix::net::sockopt::{set_ipv6_v6only, set_socket_send_buffer_size};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::{TcpListener, TcpSocket, TcpStream, UnixStream};
 use tokio::sync::oneshot;
 use tokio::task::{JoinSet, spawn_blocking};
-use tokio::time::timeout;
+use tokio::time::{MissedTickBehavior, interval, sleep_until, timeout};
 use vmlab_link::accounts::{
-    self, ClientName, ClientNumber, FIRST_PACKET, FromService, HIGHEST_VERSION, LOWEST_VERSION,
-    ListenError, Listener, Packets, Refusal, Request, Want,
+    self, ClientInfo, ClientName, ClientNumber, FIRST_PACKET, FromService, HIGHEST_VERSION,
+    LOWEST_VERSION, LastConnection, ListenError, Listener, Offer, Packets, PairingEnd, Refusal,
+    Request, Want,
 };
 use vmlab_link::hello::{Answer, Purpose};
-use vmlab_link::key::{KeyError, KeyPair, PublicKey};
+use vmlab_link::key::{self, KeyError, KeyPair, PublicKey};
 use vmlab_link::mux::printable;
-use vmlab_link::tls::{self, Server, ServerStream};
+use vmlab_link::pairing::{Code, NotAnAddress, PairingAnswer, PairingMessage, ServerAddress};
+use vmlab_link::tls::{self, Greeted, Server, ServerStream, TlsError};
 
 use crate::gate::{Gate, Source};
 use crate::limits;
-use crate::list::{Account, Client, List, ListError, check_folder};
+use crate::list::{Account, Client, List, ListError, NoClient, Times, check_folder};
+use crate::pairings::Pairings;
+use crate::refusals::{Line, Refusals, Why};
 use crate::relay::relay;
 
 const KEY: &str = "server.key";
@@ -71,6 +75,9 @@ pub struct Options {
     /// The build of this program, for messages.
     pub build: String,
     pub listen: Listen,
+    /// What a pairing gives to the client as the address of this server: a name
+    /// or an address, and a port when it is another one (A10).
+    pub address: Option<String>,
     /// The folder of the server's key and of the list. Mode 0700.
     pub state: PathBuf,
     /// The folder of the socket for the accounts.
@@ -83,6 +90,8 @@ pub enum StartError {
     Root,
     #[error("cannot listen on the port: {0}")]
     Port(#[source] io::Error),
+    #[error(transparent)]
+    Address(#[from] NotAnAddress),
     #[error(transparent)]
     Socket(#[from] ListenError),
     #[error(transparent)]
@@ -107,6 +116,9 @@ struct State {
     live: HashMap<ClientNumber, Live>,
     /// Connections to the socket for the accounts, by uid.
     callers: HashMap<u32, usize>,
+    pairings: Pairings,
+    /// The list has a last connection that is not on disk yet.
+    unsaved: bool,
     next: u64,
 }
 
@@ -134,12 +146,51 @@ impl State {
     /// Takes a new list, and ends what it does not allow any more (K5). This
     /// has the lock that also admits connections, so one that is just coming up
     /// is either ended here or refused.
-    fn adopt(&mut self, list: List) {
+    fn adopt(&mut self, mut list: List) {
+        list.keep_last_of(&self.list);
+        let old = self.list.clone();
+        let gone: Vec<_> = old
+            .clients
+            .iter()
+            .filter(|client| list.client(client.number).is_none())
+            .map(|client| (client.account, self.info(client)))
+            .collect();
+        self.pairings.adopt(&list);
         self.daemons
             .retain(|uid, daemon| list.account(*uid) == Some(&daemon.account));
         self.live
             .retain(|_, live| list.by_key(live.client.key) == Some(&live.client));
         self.list = Arc::new(list);
+        for (uid, client) in gone {
+            log!(
+                "removed: account {}, client {} \"{}\"",
+                printable(&client.account),
+                client.number,
+                printable(&client.name)
+            );
+            // The link daemon of an account that is not allowed any more has
+            // lost its place already. One that takes nothing loses it here: it
+            // must not go on as if the client was still paired (K6).
+            if let Some(daemon) = self.daemons.get(&uid)
+                && let Err(error) = daemon.packets.try_send(&FromService::Removed(client), None)
+            {
+                log!("the link daemon of uid {uid} does not take the removal: {error}");
+                self.daemons.remove(&uid);
+            }
+        }
+    }
+
+    fn info(&self, client: &Client) -> ClientInfo {
+        let times = self.list.times.get(&client.number);
+        let account = self.list.account(client.account);
+        ClientInfo {
+            number: client.number,
+            name: client.name.clone(),
+            account: account.map_or_else(String::new, |account| account.name.clone()),
+            connected: self.live.contains_key(&client.number),
+            paired: times.and_then(|times| times.paired),
+            last: times.and_then(|times| times.last),
+        }
     }
 }
 
@@ -149,12 +200,28 @@ struct Shared {
     accounts: Box<dyn Accounts>,
     folder: PathBuf,
     build: String,
+    key: PublicKey,
+    /// The address for pairings that the administrator has set.
+    address: Option<ServerAddress>,
+    /// The address of the port. It can stand for all addresses.
+    port: SocketAddr,
+    refusals: Mutex<Refusals>,
     /// One change of the list at a time.
     change: tokio::sync::Mutex<()>,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// The clock of the pairings.
+fn now() -> tokio::time::Instant {
+    tokio::time::Instant::now()
+}
+
+fn since_1970() -> u64 {
+    let since = SystemTime::now().duration_since(UNIX_EPOCH);
+    since.map_or(0, |time| time.as_secs())
 }
 
 /// The service with its sockets open.
@@ -175,6 +242,11 @@ impl Service {
         // Before the socket for the accounts: a second service fails here and
         // does not take the socket of the first one away.
         let port = listen(options.listen).map_err(StartError::Port)?;
+        let local = port.local_addr().map_err(StartError::Port)?;
+        let address = options.address.as_deref();
+        let address = address
+            .map(|text| ServerAddress::read(text, local.port()))
+            .transpose()?;
         let socket = Listener::bind(&options.run)?;
         let shared = Arc::new(Shared {
             state: Mutex::new(State {
@@ -182,16 +254,27 @@ impl Service {
                 daemons: HashMap::new(),
                 live: HashMap::new(),
                 callers: HashMap::new(),
+                pairings: Pairings::default(),
+                unsaved: false,
                 next: 0,
             }),
             gate: Mutex::default(),
             accounts: Box::new(accounts),
             folder: options.state.clone(),
             build: options.build.clone(),
+            key: pair.public(),
+            address,
+            port: local,
+            refusals: Mutex::default(),
             change: tokio::sync::Mutex::new(()),
         });
         let known = shared.clone();
-        let admit = move |key: PublicKey| lock(&known.state).list.by_key(key).is_some();
+        // While a pairing is open, a key that is not known gets its answer after
+        // the handshake (C11).
+        let admit = move |key: PublicKey| {
+            let state = lock(&known.state);
+            state.list.by_key(key).is_some() || state.pairings.any(now())
+        };
         Ok(Self {
             port,
             socket,
@@ -221,30 +304,65 @@ impl Service {
         } = self;
         tokio::join!(
             clients(port, server, shared.clone()),
-            callers(socket, shared)
+            callers(socket, shared.clone()),
+            keep_house(shared)
         );
     }
 }
 
 fn listen(listen: Listen) -> io::Result<TcpListener> {
-    let bind = |address: SocketAddr| {
+    let bind = |address: SocketAddr, both: bool| {
         let socket = match address {
             SocketAddr::V4(_) => TcpSocket::new_v4()?,
             SocketAddr::V6(_) => TcpSocket::new_v6()?,
         };
         socket.set_reuseaddr(true)?;
+        if both {
+            // The system may have another default (net.ipv6.bindv6only).
+            set_ipv6_v6only(&socket, false)?;
+        }
         socket.bind(address)?;
         socket.listen(1024)
     };
     match listen {
-        Listen::Address(address) => bind(address),
+        Listen::Address(address) => bind(address, false),
         // One socket for both families, where the machine has IPv6.
-        Listen::Port(port) => match bind((Ipv6Addr::UNSPECIFIED, port).into()) {
+        Listen::Port(port) => match bind((Ipv6Addr::UNSPECIFIED, port).into(), true) {
             Err(e) if e.kind() != io::ErrorKind::AddrInUse => {
-                bind((Ipv4Addr::UNSPECIFIED, port).into())
+                bind((Ipv4Addr::UNSPECIFIED, port).into(), false)
             }
             result => result,
         },
+    }
+}
+
+/// The address of the interface with the default route. Nothing is sent: a UDP
+/// socket that connects only picks its route.
+fn outgoing_address() -> Option<IpAddr> {
+    let pick = |own: IpAddr, far: IpAddr| {
+        let socket = UdpSocket::bind((own, 0)).ok()?;
+        socket.connect((far, 9)).ok()?;
+        let address = socket.local_addr().ok()?.ip();
+        (!address.is_loopback() && !address.is_unspecified()).then_some(address)
+    };
+    // Addresses for documentation, which no machine has.
+    let v4 = Ipv4Addr::new(192, 0, 2, 1);
+    let v6 = Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 1);
+    pick(Ipv4Addr::UNSPECIFIED.into(), v4.into())
+        .or_else(|| pick(Ipv6Addr::UNSPECIFIED.into(), v6.into()))
+}
+
+/// Writes the refusals that nobody else writes, and the times of the last
+/// connections.
+async fn keep_house(shared: Arc<Shared>) {
+    let mut turns = interval(limits::SAVE_TIMES);
+    turns.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    loop {
+        turns.tick().await;
+        for line in lock(&shared.refusals).due(Instant::now()) {
+            log!("{line}");
+        }
+        shared.save_times().await;
     }
 }
 
@@ -304,37 +422,112 @@ async fn client(
     address: SocketAddr,
     server: Server,
     place: Place,
-    closed: oneshot::Receiver<()>,
+    mut closed: oneshot::Receiver<()>,
 ) {
     let _ = tls::tune(&stream);
     let greeted = tokio::select! {
         biased;
-        _ = closed => return,
+        _ = &mut closed => return,
         greeted = server.accept(stream) => greeted,
     };
-    // Who is not known gets nothing but the end of the handshake (C10).
-    let Ok(greeted) = greeted else { return };
+    let shared = place.shared.clone();
+    let greeted = match greeted {
+        Ok(greeted) => greeted,
+        Err(error) => {
+            // Who is not known gets nothing but the end of the handshake (C10).
+            if matches!(error, TlsError::UnknownClient) {
+                shared.refused(address, Why::UnknownKey);
+            }
+            return;
+        }
+    };
+    let known = lock(&shared.state).list.by_key(greeted.key).cloned();
+    let Some(known) = known else {
+        return stranger(greeted, address, place, closed).await;
+    };
     if !place.leave() {
         return;
     }
-    let shared = place.shared.clone();
     let answer = match greeted.purpose {
         Purpose::Connect => match shared.hand_over(greeted.key, address).await {
             Ok(up) => return up.run(greeted.stream).await,
             Err(answer) => answer,
         },
-        // No pairing is open: this build cannot open one yet.
-        Purpose::Pair => Answer::BadCode,
+        // A key pairs one time (A8). Its message is not needed for that.
+        Purpose::Pair => {
+            shared.refused_client(&known, address, "it is paired already");
+            Answer::PairedAlready
+        }
         Purpose::Other(_) => Answer::UnknownPurpose,
     };
     refuse(greeted.stream, answer).await;
 }
 
-/// Sends the answer and waits until the client has closed the connection, so
-/// that a close with unread data does not throw the answer away.
-async fn refuse(mut stream: ServerStream<TcpStream>, answer: Answer) {
+/// A client whose key is not known, while a pairing is open (C11). It keeps its
+/// place among the unknown connections until it has shown a code that is valid.
+async fn stranger(
+    greeted: Greeted<TcpStream>,
+    address: SocketAddr,
+    place: Place,
+    mut closed: oneshot::Receiver<()>,
+) {
+    let Greeted {
+        mut stream,
+        key,
+        purpose,
+    } = greeted;
+    let shared = place.shared.clone();
+    let answer = match purpose {
+        Purpose::Connect => {
+            shared.refused(address, Why::UnknownKey);
+            Answer::UnknownKey
+        }
+        Purpose::Other(_) => Answer::UnknownPurpose,
+        Purpose::Pair => {
+            let message = timeout(
+                limits::PAIRING_MESSAGE,
+                PairingMessage::read(&mut stream),
+            );
+            let message = tokio::select! {
+                biased;
+                _ = &mut closed => return,
+                message = message => message,
+            };
+            let Ok(Ok(message)) = message else { return };
+            let open = |message: &PairingMessage| {
+                let state = lock(&shared.state);
+                state.pairings.find(message.code.hash(), now()).is_some()
+            };
+            if let Some(message) = message.filter(open) {
+                if !place.leave() {
+                    return;
+                }
+                let bytes = match shared.complete(key, message, address).await {
+                    Ok(answer) => [vec![Answer::Yes.byte()], answer.encode()].concat(),
+                    Err(answer) => vec![answer.byte()],
+                };
+                return last_words(stream, &bytes).await;
+            }
+            shared.refused(address, Why::BadCode);
+            Answer::BadCode
+        }
+    };
+    tokio::select! {
+        biased;
+        _ = closed => {}
+        () = refuse(stream, answer) => {}
+    }
+}
+
+async fn refuse(stream: ServerStream<TcpStream>, answer: Answer) {
+    last_words(stream, &[answer.byte()]).await;
+}
+
+/// Sends the bytes and waits until the client has closed the connection, so
+/// that a close with unread data does not throw them away.
+async fn last_words(mut stream: ServerStream<TcpStream>, bytes: &[u8]) {
     let _ = timeout(limits::REFUSAL, async {
-        stream.write_all(&[answer.byte()]).await?;
+        stream.write_all(bytes).await?;
         stream.shutdown().await?;
         let mut rest = [0; 1024];
         while stream.read(&mut rest).await? > 0 {}
@@ -407,7 +600,7 @@ impl Shared {
         let list = lock(&self.state).list.clone();
         let client = list.by_key(key).ok_or(Answer::UnknownKey)?;
         let account = list.account(client.account).ok_or(Answer::UnknownKey)?;
-        let who = Who(client, account, address);
+        let who = Who(client, &account.name, address);
         match self.is_still(account).await {
             Ok(true) => {}
             Ok(false) => {
@@ -460,6 +653,13 @@ impl Shared {
             _cut: closer,
         };
         state.live.insert(client.number, live);
+        let last = LastConnection {
+            time: since_1970(),
+            address: address.ip().to_canonical(),
+        };
+        let times = &mut Arc::make_mut(&mut state.list).times;
+        times.entry(client.number).or_default().last = Some(last);
+        state.unsaved = true;
         drop(state);
         log!("connected: {who}");
         Ok(Up {
@@ -469,6 +669,158 @@ impl Shared {
             daemon: near,
             cut,
         })
+    }
+
+    /// Counts a stranger that is refused, for the log.
+    fn refused(&self, address: SocketAddr, why: Why) {
+        let source = Source::from(address.ip());
+        let line: Option<Line> = lock(&self.refusals).note(source, why, Instant::now());
+        if let Some(line) = line {
+            log!("{line}");
+        }
+    }
+
+    fn refused_client(&self, client: &Client, address: SocketAddr, why: &str) {
+        let list = lock(&self.state).list.clone();
+        let account = list.account(client.account);
+        let account = account.map_or("", |account| &account.name);
+        log!("refused: {}: {why}", Who(client, account, address));
+    }
+
+    /// Uses the code of a pairing up, writes the client to disk, and then gives
+    /// the answer for it (A4).
+    async fn complete(
+        self: &Arc<Self>,
+        key: PublicKey,
+        message: PairingMessage,
+        address: SocketAddr,
+    ) -> Result<PairingAnswer, Answer> {
+        let _one = self.change.lock().await;
+        let from = address.ip().to_canonical();
+        let (pairing, mut list) = {
+            let mut state = lock(&self.state);
+            let list = List::clone(&state.list);
+            // The same key on two connections at once.
+            if list.by_key(key).is_some() {
+                log!("refused: a key that is paired already, from {from}");
+                return Err(Answer::PairedAlready);
+            }
+            let code = message.code.hash();
+            // Since the first look at it the code can have been used, or its
+            // time can be over.
+            let Some(found) = state.pairings.find(code, now()) else {
+                drop(state);
+                self.refused(address, Why::BadCode);
+                return Err(Answer::BadCode);
+            };
+            let account = &found.account;
+            let clients = list.clients_of(Some(account.uid)).count();
+            if found.replace.is_none() && clients >= limits::CLIENTS {
+                // The code stays valid, so that the same command works when the
+                // user has removed a client.
+                log!(
+                    "refused: pairing for account {}, from {from}: it has too many clients",
+                    printable(&account.name)
+                );
+                return Err(Answer::TooManyClients);
+            }
+            let taken = state.pairings.take(code, now());
+            (taken.ok_or(Answer::BadCode)?, list)
+        };
+
+        let number = match pairing.replace {
+            Some(number) => Ok(number),
+            None => key::random().map(ClientNumber),
+        };
+        let account = pairing.account.clone();
+        let result = async {
+            let client = Client {
+                number: number.map_err(|e| e.to_string())?,
+                name: message.name,
+                account: account.uid,
+                key,
+            };
+            list.clients.retain(|old| old.number != client.number);
+            list.clients.push(client.clone());
+            list.times.insert(
+                client.number,
+                Times {
+                    paired: Some(since_1970()),
+                    last: None,
+                },
+            );
+            self.commit(list).await.map(|()| client)
+        };
+        match result.await {
+            Ok(client) => {
+                let who = Who(&client, &account.name, address);
+                let new = match pairing.replace {
+                    Some(_) => ", with a new key for this client",
+                    None => "",
+                };
+                log!("paired: {who}{new}");
+                pairing.end(Ok(ClientName {
+                    number: client.number,
+                    name: client.name,
+                }));
+                Ok(PairingAnswer {
+                    number: client.number,
+                    account: account.name,
+                    server: own_name(),
+                })
+            }
+            Err(error) => {
+                let name = printable(&account.name);
+                log!("refused: pairing for account {name}, from {from}: {error}");
+                pairing.end(Err(PairingEnd::Failed));
+                // The code is used up, and so is what this answer says.
+                Err(Answer::BadCode)
+            }
+        }
+    }
+
+    /// Writes a new list and makes it hold: on disk first (K3). The caller has
+    /// the lock `change`.
+    async fn commit(self: &Arc<Self>, list: List) -> Result<(), String> {
+        let folder = self.folder.clone();
+        let list = spawn_blocking(move || list.save(&folder).map(|()| list))
+            .await
+            .map_err(|error| error.to_string())?
+            .map_err(|error| error.to_string())?;
+        lock(&self.state).adopt(list);
+        Ok(())
+    }
+
+    /// The times of the last connections do not go to disk with each
+    /// connection, else a client could keep the disk busy.
+    async fn save_times(self: &Arc<Self>) {
+        let _one = self.change.lock().await;
+        let list = {
+            let mut state = lock(&self.state);
+            if !std::mem::take(&mut state.unsaved) {
+                return;
+            }
+            state.list.clone()
+        };
+        let folder = self.folder.clone();
+        let saved = spawn_blocking(move || list.save(&folder)).await;
+        let error = match saved {
+            Ok(Ok(())) => return,
+            Ok(Err(error)) => error.to_string(),
+            Err(error) => error.to_string(),
+        };
+        log!("cannot write the times of the last connections: {error}");
+        lock(&self.state).unsaved = true;
+    }
+
+    /// The address for the command of a pairing (A10).
+    fn public_address(&self) -> Option<ServerAddress> {
+        if let Some(address) = &self.address {
+            return Some(address.clone());
+        }
+        let own = Some(self.port.ip()).filter(|ip| !ip.is_unspecified());
+        let ip = own.or_else(outgoing_address)?;
+        Some((ip, self.port.port()).into())
     }
 
     /// Whether uid and name belong to one account of the machine still (U3).
@@ -487,6 +839,14 @@ impl Shared {
     }
 }
 
+/// The name of this machine.
+fn own_name() -> String {
+    nix::sys::utsname::uname().map_or_else(
+        |_| String::new(),
+        |system| system.nodename().to_string_lossy().into_owned(),
+    )
+}
+
 fn socket_pair() -> io::Result<(UnixStream, std::os::unix::net::UnixStream)> {
     let (near, far) = std::os::unix::net::UnixStream::pair()?;
     for end in [&near, &far] {
@@ -497,7 +857,7 @@ fn socket_pair() -> io::Result<(UnixStream, std::os::unix::net::UnixStream)> {
 }
 
 /// A client in the log.
-struct Who<'a>(&'a Client, &'a Account, SocketAddr);
+struct Who<'a>(&'a Client, &'a str, SocketAddr);
 
 impl std::fmt::Display for Who<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -505,7 +865,7 @@ impl std::fmt::Display for Who<'_> {
         write!(
             f,
             "account {}, client {} \"{}\", from {}",
-            printable(&account.name),
+            printable(account),
             client.number,
             printable(&client.name),
             address.ip().to_canonical()
@@ -634,7 +994,7 @@ async fn serve(
     }
     match (request.want, account) {
         (Want::Register, Some(account)) => register(packets, account, shared).await,
-        (Want::Register, None) => {
+        (Want::Register | Want::Pair { .. } | Want::CancelPairing, None) => {
             let text = "root cannot use server mode. Use your own account";
             Err(refusal(Refusal::NotAllowed, text))
         }
@@ -642,11 +1002,144 @@ async fn serve(
             let answer = shared.allow(&user).await?;
             packets.try_send(&answer, None).map_err(failed)
         }
-        (Want::Allow { .. }, Some(_)) => {
-            let text = "Only an administrator can allow an account. Run it as root";
+        (Want::Disallow { user }, None) => {
+            let answer = shared.disallow(&user).await?;
+            packets.try_send(&answer, None).map_err(failed)
+        }
+        (Want::Allow { .. } | Want::Disallow { .. }, Some(_)) => {
+            let text = "Only an administrator can allow or disallow an account. Run it as root";
             Err(refusal(Refusal::NotRoot, text))
         }
+        (Want::Pair { replace }, Some(account)) => pair(packets, account, replace, shared).await,
+        (Want::CancelPairing, Some(account)) => {
+            let mut state = lock(&shared.state);
+            let why = PairingEnd::Cancelled;
+            let open = state.pairings.stop(account.uid, why, now());
+            drop(state);
+            if open {
+                log!("pairing cancelled: account {}", printable(&account.name));
+            }
+            packets
+                .try_send(&FromService::Cancelled { open }, None)
+                .map_err(failed)
+        }
+        // Root has no clients of its own, and manages those of all accounts.
+        (Want::Clients, account) => {
+            let clients: Vec<ClientInfo> = {
+                let state = lock(&shared.state);
+                let clients = state.list.clients_of(account.map(|account| account.uid));
+                clients.map(|client| state.info(client)).collect()
+            };
+            let send = async {
+                for client in clients {
+                    packets.send(&FromService::Listed(client)).await?;
+                }
+                packets.send(&FromService::End).await
+            };
+            // One that does not read must not keep its place.
+            timeout(FIRST_PACKET, send)
+                .await
+                .unwrap_or(Ok(()))
+                .map_err(failed)
+        }
+        (Want::Remove { client }, account) => {
+            let answer = shared.remove(&client, account.as_ref()).await?;
+            packets.try_send(&answer, None).map_err(failed)
+        }
     }
+}
+
+/// Opens a pairing for the account of the caller, and tells the caller how it
+/// ends. It stays open when the caller goes away (A7).
+async fn pair(
+    packets: &Arc<Packets>,
+    account: Account,
+    replace: Option<String>,
+    shared: &Arc<Shared>,
+) -> Result<(), FromService> {
+    let failed = |error: io::Error| refusal(Refusal::Failed, format!("It failed: {error}"));
+    let address = shared.public_address().ok_or_else(|| {
+        let text = "This machine has no address with a default route. An administrator gives the \
+                    port service the address for clients with --address";
+        refusal(Refusal::Failed, text)
+    })?;
+    let code = Code::new().map_err(|error| refusal(Refusal::Failed, error.to_string()))?;
+    let hash = code.hash();
+    let name = printable(&account.name);
+    let start = now();
+    let (mut end, replaced) = {
+        let mut state = lock(&shared.state);
+        // The list may have changed since the caller came.
+        if state.list.account(account.uid) != Some(&account) {
+            return Err(not_allowed());
+        }
+        let replace = replace
+            .map(|text| find(&state.list, &text, Some(&account)).map(|client| client.number))
+            .transpose()?;
+        state.pairings.open(hash, account, replace, start)
+    };
+    log!("pairing open: account {name}");
+    let offer = Offer {
+        address,
+        key: shared.key.fingerprint(),
+        code,
+        seconds: limits::PAIRING.as_secs(),
+        replaced,
+    };
+    packets
+        .try_send(&FromService::Pairing(offer), None)
+        .map_err(failed)?;
+    let result = tokio::select! {
+        biased;
+        end = &mut end => end,
+        () = sleep_until(start + limits::PAIRING) => {
+            if lock(&shared.state).pairings.expire(hash, now()) {
+                log!("pairing over: account {name}: no client came in time");
+                Ok(Err(PairingEnd::Expired))
+            } else {
+                // A client came at the last moment.
+                end.await
+            }
+        }
+        // The caller has nothing more to say. It has gone.
+        _ = packets.receive::<serde::de::IgnoredAny>() => return Ok(()),
+    };
+    let answer = match result {
+        Ok(Ok(client)) => FromService::Paired { client },
+        Ok(Err(why)) => FromService::PairingEnded { why },
+        Err(_) => FromService::PairingEnded {
+            why: PairingEnd::Failed,
+        },
+    };
+    packets.try_send(&answer, None).map_err(failed)
+}
+
+/// The client that a caller names. Root sees all accounts, and an account only
+/// its own clients: the answer does not tell if another one has such a client.
+fn find<'a>(
+    list: &'a List,
+    text: &str,
+    account: Option<&Account>,
+) -> Result<&'a Client, FromService> {
+    // An answer has a limit, and no name is longer than this.
+    let shown = printable(&text[..text.floor_char_boundary(vmlab_link::limits::CLIENT_NAME)]);
+    let found = list.find(text, account.map(|account| account.uid));
+    found.map_err(|why| {
+        let text = match (why, account) {
+            (NoClient::Unknown, Some(_)) => {
+                format!("This account has no client \"{shown}\". See: vmlab server clients")
+            }
+            (NoClient::Unknown, None) => {
+                format!("There is no client \"{shown}\". See: vmlab server clients")
+            }
+            (NoClient::Many(numbers), _) => format!(
+                "{} clients have the name \"{shown}\". Give the number of one: vmlab server \
+                 clients shows them",
+                numbers.len()
+            ),
+        };
+        refusal(Refusal::Failed, text)
+    })
 }
 
 /// Makes the caller the link daemon of its account until it goes away.
@@ -753,13 +1246,8 @@ impl Shared {
         let _one = self.change.lock().await;
         let mut list = List::clone(&lock(&self.state).list);
         if list.allow(account.clone()) {
-            let folder = self.folder.clone();
-            // On disk before it holds and before it is confirmed (K3).
-            let list = spawn_blocking(move || list.save(&folder).map(|()| list))
-                .await
-                .map_err(|e| failed(e.into()))?
-                .map_err(|e| refusal(Refusal::Failed, e.to_string()))?;
-            lock(&self.state).adopt(list);
+            let done = self.commit(list).await;
+            done.map_err(|error| refusal(Refusal::Failed, error))?;
             log!(
                 "allowed: account {}, uid {}",
                 printable(&account.name),
@@ -767,5 +1255,50 @@ impl Shared {
             );
         }
         Ok(answer)
+    }
+
+    /// Takes the right of an account back, with all of its clients (K9). The
+    /// caller is root. The account need not exist any more.
+    async fn disallow(self: &Arc<Self>, user: &str) -> Result<FromService, FromService> {
+        let _one = self.change.lock().await;
+        let mut list = List::clone(&lock(&self.state).list);
+        let account = list.accounts.iter().find(|account| account.name == user);
+        let Some(account) = account.cloned() else {
+            let shown = printable(&user[..user.floor_char_boundary(256)]);
+            let text = format!("The account \"{shown}\" is not allowed to use server mode");
+            return Err(refusal(Refusal::Failed, text));
+        };
+        let clients = list.clients_of(Some(account.uid)).count();
+        list.disallow(account.uid);
+        let done = self.commit(list).await;
+        done.map_err(|error| refusal(Refusal::Failed, error))?;
+        log!(
+            "disallowed: account {}, uid {}",
+            printable(&account.name),
+            account.uid
+        );
+        Ok(FromService::Disallowed {
+            account: account.name,
+            uid: account.uid,
+            clients,
+        })
+    }
+
+    /// Removes a client (K5). `account` is `None` for root.
+    async fn remove(
+        self: &Arc<Self>,
+        text: &str,
+        account: Option<&Account>,
+    ) -> Result<FromService, FromService> {
+        let _one = self.change.lock().await;
+        let (mut list, client) = {
+            let state = lock(&self.state);
+            let client = find(&state.list, text, account)?;
+            (List::clone(&state.list), state.info(client))
+        };
+        list.remove(client.number);
+        let done = self.commit(list).await;
+        done.map_err(|error| refusal(Refusal::Failed, error))?;
+        Ok(FromService::Removed(client))
     }
 }

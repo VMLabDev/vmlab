@@ -30,7 +30,9 @@ use tokio::io::Interest;
 use tokio::io::unix::AsyncFd;
 use tokio::time::timeout;
 
+use super::key::Fingerprint;
 use super::mux::printable;
+use super::pairing::{Code, ServerAddress};
 
 /// The folder of the socket. Only root and the account of the service can write
 /// there.
@@ -52,7 +54,7 @@ pub const PACKET: usize = 4096;
 pub const FIRST_PACKET: Duration = Duration::from_secs(10);
 
 /// The number of a client. It stays when the client gets a new key (A9).
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ClientNumber(pub [u8; 16]);
 
 impl fmt::Display for ClientNumber {
@@ -114,9 +116,85 @@ pub enum FromService {
     Registered { account: String },
     /// The account may use server mode.
     Allowed { account: String, uid: u32 },
+    /// The account may not use server mode any more, and its clients are gone.
+    Disallowed {
+        account: String,
+        uid: u32,
+        clients: usize,
+    },
+    /// A pairing is open.
+    Pairing(Offer),
+    /// The end of the caller's pairing: this client has paired.
+    Paired { client: ClientName },
+    /// The end of the caller's pairing, without a client.
+    PairingEnded { why: PairingEnd },
+    /// Whether there was a pairing to end.
+    Cancelled { open: bool },
+    /// One client of the list. There is a packet for each, and then `end`.
+    Listed(ClientInfo),
+    /// The list is complete.
+    End,
+    /// To the one who asked for it, and to the link daemon of the account (K6):
+    /// this client is not paired any more.
+    Removed(ClientInfo),
     /// A client of the account has connected. The packet carries one end of a
     /// socket pair, and all bytes in it are those of the client.
     Connection { client: ClientName },
+}
+
+/// What the user takes to the client (A1, A10).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Offer {
+    pub address: ServerAddress,
+    pub key: Fingerprint,
+    pub code: Code,
+    /// The time until the code is too old.
+    pub seconds: u64,
+    /// This one took the place of an older pairing of the account (A6).
+    pub replaced: bool,
+}
+
+/// Why a pairing ended without a client.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum PairingEnd {
+    /// Its time is over.
+    Expired,
+    /// The account has started another one (A6).
+    Replaced,
+    /// `--cancel`.
+    Cancelled,
+    /// The account may not use server mode any more, or the client could not
+    /// be written to disk.
+    Failed,
+    /// Of a newer service.
+    #[serde(other)]
+    Other,
+}
+
+/// A client in the list of clients.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClientInfo {
+    pub number: ClientNumber,
+    pub name: String,
+    /// The name of its account.
+    pub account: String,
+    /// Its connection is up. For one that was just removed: it was.
+    pub connected: bool,
+    /// When it was paired, in seconds since 1970.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub paired: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last: Option<LastConnection>,
+}
+
+/// The start of the last connection of a client.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LastConnection {
+    /// In seconds since 1970.
+    pub time: u64,
+    pub address: std::net::IpAddr,
 }
 
 /// The client of a connection (U8).
@@ -164,6 +242,20 @@ pub enum Want {
     Register,
     /// Root: to allow an account.
     Allow { user: String },
+    /// Root: to take that back, with all clients of the account (K9).
+    Disallow { user: String },
+    /// To open a pairing for the caller's account. With `replace` the new key
+    /// is for this client (A9), else for a new one.
+    Pair {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        replace: Option<String>,
+    },
+    /// To end the open pairing of the caller's account.
+    CancelPairing,
+    /// The clients of the caller's account, or all of them for root.
+    Clients,
+    /// To remove one of these clients, by its number or its name.
+    Remove { client: String },
 }
 
 /// One end of a `SOCK_SEQPACKET` connection.
@@ -300,7 +392,7 @@ fn decode<T: DeserializeOwned>(buffer: &[u8; PACKET], count: usize) -> io::Resul
 }
 
 /// The service cannot be used. [`Unavailable::may_pass`] tells if a later try
-/// can help.
+/// can help a link daemon.
 #[derive(Debug, thiserror::Error)]
 pub enum Unavailable {
     #[error("server mode is not turned on here: the port service does not run")]
@@ -321,7 +413,11 @@ impl Unavailable {
     pub fn may_pass(&self) -> bool {
         match self {
             Unavailable::NotRunning | Unavailable::NoAnswer | Unavailable::Io(_) => true,
-            Unavailable::Refused { code, .. } => *code == Refusal::TooMany,
+            // The service says `failed` to a link daemon only when the system
+            // did, for example at the look-up of the account.
+            Unavailable::Refused { code, .. } => {
+                matches!(code, Refusal::TooMany | Refusal::Failed)
+            }
             Unavailable::NotTrusted(_) | Unavailable::Version(_) => false,
         }
     }
@@ -453,6 +549,87 @@ impl Caller {
             _ => Err(unexpected()),
         }
     }
+
+    /// Takes the right of an account back, as root. Gives its name, its uid and
+    /// how many clients it had.
+    pub async fn disallow(self, user: &str) -> Result<(String, u32, usize), Unavailable> {
+        let user = user.to_owned();
+        match self.ask(Want::Disallow { user }).await? {
+            FromService::Disallowed {
+                account,
+                uid,
+                clients,
+            } => Ok((account, uid, clients)),
+            _ => Err(unexpected()),
+        }
+    }
+
+    /// Opens a pairing. It stays open when the [`Waiting`] is dropped.
+    pub async fn pair(self, replace: Option<&str>) -> Result<(Offer, Waiting), Unavailable> {
+        let replace = replace.map(str::to_owned);
+        match self.ask(Want::Pair { replace }).await? {
+            FromService::Pairing(offer) => {
+                let waiting = Waiting {
+                    packets: self.packets,
+                    // The service says it itself when the time is over.
+                    most: Duration::from_secs(offer.seconds.min(86_400)) + 2 * FIRST_PACKET,
+                };
+                Ok((offer, waiting))
+            }
+            _ => Err(unexpected()),
+        }
+    }
+
+    /// Ends the open pairing of the account. `false` when there was none.
+    pub async fn cancel_pairing(self) -> Result<bool, Unavailable> {
+        match self.ask(Want::CancelPairing).await? {
+            FromService::Cancelled { open } => Ok(open),
+            _ => Err(unexpected()),
+        }
+    }
+
+    /// The clients of the caller's account, or of all accounts for root.
+    pub async fn clients(self) -> Result<Vec<ClientInfo>, Unavailable> {
+        let mut answer = self.ask(Want::Clients).await?;
+        let mut clients = Vec::new();
+        loop {
+            match answer {
+                FromService::Listed(client) => clients.push(client),
+                FromService::End => return Ok(clients),
+                FromService::Refused { code, text } => return Err(refused(code, &text)),
+                _ => return Err(unexpected()),
+            }
+            answer = first(&self.packets).await?;
+        }
+    }
+
+    /// Removes a client, by its number or its name.
+    pub async fn remove(self, client: &str) -> Result<ClientInfo, Unavailable> {
+        let client = client.to_owned();
+        match self.ask(Want::Remove { client }).await? {
+            FromService::Removed(client) => Ok(client),
+            _ => Err(unexpected()),
+        }
+    }
+}
+
+/// The end of a pairing that the caller has opened.
+pub struct Waiting {
+    packets: Packets,
+    most: Duration,
+}
+
+impl Waiting {
+    pub async fn end(self) -> Result<Result<ClientName, PairingEnd>, Unavailable> {
+        let packet = timeout(self.most, self.packets.receive());
+        let packet = packet.await.map_err(|_| Unavailable::NoAnswer)??;
+        match packet.ok_or(Unavailable::NoAnswer)? {
+            FromService::Paired { client } => Ok(Ok(client)),
+            FromService::PairingEnded { why } => Ok(Err(why)),
+            FromService::Refused { code, text } => Err(refused(code, &text)),
+            _ => Err(unexpected()),
+        }
+    }
 }
 
 /// Connects to the socket at `path`. It does not check who answers there:
@@ -506,17 +683,30 @@ pub struct Registration {
     pub account: String,
 }
 
+/// What the service tells a link daemon.
+#[derive(Debug)]
+pub enum Event {
+    /// A client has connected.
+    Connection(ClientName, UnixStream),
+    /// A client is not paired any more. The service has cut its connection (K6).
+    Removed(ClientName),
+}
+
 impl Registration {
-    /// The next connection of a client. `None` when the service has gone.
-    pub async fn next(&self) -> io::Result<Option<(ClientName, UnixStream)>> {
+    /// The next event. `None` when the service has gone.
+    pub async fn next(&self) -> io::Result<Option<Event>> {
         let Some((message, carried)) = self.packets.receive_carried().await? else {
             return Ok(None);
         };
         match (message, carried) {
             (FromService::Connection { mut client }, Some(stream)) => {
                 client.name = printable(&client.name);
-                Ok(Some((client, UnixStream::from(stream))))
+                Ok(Some(Event::Connection(client, UnixStream::from(stream))))
             }
+            (FromService::Removed(client), None) => Ok(Some(Event::Removed(ClientName {
+                number: client.number,
+                name: printable(&client.name),
+            }))),
             _ => Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "it sent another message than the expected one",
@@ -662,6 +852,33 @@ mod tests {
             serde_json::to_string(&request).unwrap(),
             r#"{"version":1,"build":"0.1","want":"register"}"#
         );
+        // The parts of the command, and the code in no `Debug`.
+        let offer = FromService::Pairing(Offer {
+            address: "192.0.2.1".parse().unwrap(),
+            key: format!("sha256:{}", "A".repeat(43)).parse().unwrap(),
+            code: "a".repeat(26).parse().unwrap(),
+            seconds: 600,
+            replaced: false,
+        });
+        let written = text(&offer);
+        assert_eq!(
+            written,
+            format!(
+                r#"{{"pairing":{{"address":"192.0.2.1:8655","key":"sha256:{}","code":"{}","seconds":600,"replaced":false}}}}"#,
+                "A".repeat(43),
+                "a".repeat(26)
+            )
+        );
+        assert_eq!(serde_json::from_str::<FromService>(&written).unwrap(), offer);
+        assert!(!format!("{offer:?}").contains("aaaa"));
+        for (want, form) in [
+            (Want::Pair { replace: None }, r#"{"pair":{}}"#),
+            (Want::CancelPairing, r#""cancel-pairing""#),
+            (Want::Clients, r#""clients""#),
+        ] {
+            assert_eq!(serde_json::to_string(&want).unwrap(), form);
+            assert_eq!(serde_json::from_str::<Want>(form).unwrap(), want);
+        }
         // A newer service can have refusals that this build does not know.
         let newer = r#"{"refused":{"code":"on-holiday","text":"later"}}"#;
         assert_eq!(
@@ -766,7 +983,10 @@ mod tests {
             packets: account,
             account: "alice".into(),
         };
-        let (name, mut stream) = registration.next().await.unwrap().unwrap();
+        let Event::Connection(name, mut stream) = registration.next().await.unwrap().unwrap()
+        else {
+            panic!("no connection");
+        };
         assert_eq!(name.name, "lap\u{fffd}top");
         client.write_all(b"hello").unwrap();
         drop(client);

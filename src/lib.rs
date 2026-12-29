@@ -19,6 +19,7 @@ mod hashing;
 mod hvdisplay;
 mod instance;
 pub mod lab_init;
+mod known_servers;
 mod labd;
 mod lifecycle;
 mod linkd;
