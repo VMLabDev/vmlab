@@ -70,6 +70,17 @@ pub enum ServerCmd {
         /// The name of the account, as it was allowed
         user: String,
     },
+    /// Unfinished: give the server a new key, when somebody else may have the
+    /// old one (root only)
+    ///
+    /// All connections and open pairings end, and no client can connect until it
+    /// has paired again. `vmlab server pair --replace <client>` in the account
+    /// of the client keeps its labs. Running machines go on.
+    NewKey {
+        /// Do not ask
+        #[arg(long, short)]
+        yes: bool,
+    },
     /// Unfinished: on the server, pair another machine with your account
     ///
     /// Prints the command to run on the other machine. It works once and for 10
@@ -158,6 +169,7 @@ pub fn cmd_server(cmd: ServerCmd) -> Result<()> {
             ServerCmd::Forget { server } => forget(&server),
             ServerCmd::Allow { user } => allow(&user).await,
             ServerCmd::Disallow { user } => disallow(&user).await,
+            ServerCmd::NewKey { yes } => new_key(yes).await,
             ServerCmd::Pair { cancel: true, .. } => cancel().await,
             ServerCmd::Pair { replace, .. } => pair(replace.as_deref()).await,
             ServerCmd::Clients => clients().await,
@@ -212,6 +224,27 @@ async fn disallow(user: &str) -> Result<()> {
         shown(&account)
     );
     server_setup::say_that_it_lingers(&account);
+    Ok(())
+}
+
+async fn new_key(yes: bool) -> Result<()> {
+    // Who may not do it is told so before the question.
+    let service = service().await?;
+    if nix::unistd::geteuid().is_root()
+        && !yes
+        && !server_setup::confirm(
+            "All clients of all accounts lose their connection and have to pair again. Go on?",
+        )?
+    {
+        bail!("Nothing was changed.");
+    }
+    drop(service);
+    let (key, clients) = self::service().await?.new_key().await?;
+    println!(
+        "The server has a new key: {key}\nClients that have to pair again: {clients}. Each user \
+         sees the own ones with `vmlab server clients`, and runs `vmlab server pair --replace \
+         <client>` for each of them. So a client keeps its labs."
+    );
     Ok(())
 }
 
@@ -396,8 +429,8 @@ fn choose(server: Option<&str>) -> Result<()> {
     let lab = lab.display();
     match (server, before) {
         (Some(server), _) => println!(
-            "The lab in {lab} uses the server \"{server}\" now. Of its commands only `vmlab \
-             status` works with a server yet."
+            "The lab in {lab} uses the server \"{server}\" now. Commands that do not work with a \
+             server yet say so."
         ),
         (None, Some(before)) => println!(
             "The lab in {lab} runs on this machine again, and not on \"{}\".",
