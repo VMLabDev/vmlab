@@ -14171,13 +14171,17 @@ fn a_module_has_the_preserve_mode_only_on_a_host_with_the_feature() {
         m.capability(num::CAP_SHADER);
         m.capability(num::CAP_SIGNED_ZERO_INF_NAN_PRESERVE);
         m.extension("SPV_KHR_float_controls");
-        let var = m.variable(num::SC_PRIVATE, &Type::Float);
+        let var = m.variable(num::SC_INPUT, &Type::Float);
         let x = m.emit(op::LOAD, &Type::Float, &[var]);
         let two = m.constant_f32(2.0);
-        m.emit(op::F_MUL, &Type::Float, &[x, two]);
+        let mut last = m.emit(op::F_MUL, &Type::Float, &[x, two]);
         if nan_check {
-            m.emit(op::IS_NAN, &Type::Bool, &[x]);
+            let nan = m.emit(op::IS_NAN, &Type::Bool, &[x]);
+            last = m.emit(op::SELECT, &Type::Float, &[nan, two, last]);
         }
+        // A result that nothing uses is not in the finished module (card #3687).
+        let out = m.variable(num::SC_OUTPUT, &Type::Float);
+        m.emit_void(op::STORE, &[out, last]);
         m.finish(
             num::MODEL_GL_COMPUTE,
             &[],
