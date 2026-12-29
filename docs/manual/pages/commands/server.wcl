@@ -116,8 +116,9 @@ page cmd_server {
     the folders of vmlab (`XDG_CONFIG_HOME`, `XDG_DATA_HOME`, `XDG_STATE_HOME`
     and `VMLAB_WORK_DIR`) of the shell that ran it. To change them, run
     `vmlab server uninstall` in your account on the server and then
-    `vmlab server pair` from a shell with the new values. You can stop the
-    `pair` with Ctrl+C: the units are there, and paired machines stay paired.
+    `vmlab server pair` from a shell with the new values. Paired
+    machines stay paired. When you need no new machine, end that pairing with
+    Ctrl+C and `vmlab server pair --cancel`.
   DOC
 
   h2 "When the server is not there"

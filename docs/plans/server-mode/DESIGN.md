@@ -119,7 +119,8 @@ runs. The rules WS1 to WS7 of [t3-wsl.md](t3-wsl.md) hold for it.
 | What we need | Raw public keys, a check of our own for the other side's key, TLS 1.3 only: all in 0.23 |
 
 - **C8.** `Cargo.toml` names `rustls` 0.23.49 or later. The card that adds it looks
-  into the RustSec database again, and so does the security review.
+  into the RustSec database again, and so does the security review. The one of S0 did it on
+  2026-12-29 ([s0-review.md](s0-review.md)).
 - **C9.** `reqwest` turns on more features of `rustls` than server mode needs, TLS 1.2
   among them, and Cargo joins the features of one build. So the code states the version,
   the suites and the key exchange itself and takes no default.
@@ -934,7 +935,8 @@ an unknown key, a removed key while connected and after it, the key of another a
 copied pairing command, a wrong server, a flood of open and half-open connections, broken
 frames, a second account at the local socket of the server, and one at the socket of the
 client program. H7 to H9 are checked again when S1 to S4
-have added files, ports, console, clipboard and microphone.
+have added files, ports, console, clipboard and microphone. The result is in
+[s0-review.md](s0-review.md).
 
 ## 13. Open points
 
