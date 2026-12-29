@@ -345,7 +345,7 @@ pub(super) async fn install(asked: Choice, yes: bool) -> Result<()> {
     if !has_account {
         steps.push(Step::Account);
     }
-    if !is_installed(&program)? {
+    if !is_installed(Path::new(PROGRAM), 0, &program)? {
         steps.push(Step::Program);
     }
     if old.as_deref() != Some(&unit) {
@@ -431,14 +431,15 @@ impl Step {
     }
 }
 
-/// Whether the installed copy is this program, and safe.
-fn is_installed(program: &[u8]) -> Result<bool> {
-    let path = Path::new(PROGRAM);
+/// Whether the installed copy at `path` is this program, and safe.
+fn is_installed(path: &Path, owner: u32, program: &[u8]) -> Result<bool> {
     let Ok(meta) = std::fs::symlink_metadata(path) else {
         return Ok(false);
     };
-    ensure!(!meta.is_dir(), "{PROGRAM} is a folder");
-    let is_safe = meta.is_file() && meta.uid() == 0 && meta.mode() & 0o7777 == 0o755;
+    ensure!(!meta.is_dir(), "{} is a folder", path.display());
+    // Who can write into the folder can put another program there (B1).
+    check_place(path.parent().context("it has a folder")?, owner)?;
+    let is_safe = meta.is_file() && meta.uid() == owner && meta.mode() & 0o7777 == 0o755;
     Ok(is_safe && std::fs::read(path).is_ok_and(|installed| installed == program))
 }
 
@@ -856,6 +857,13 @@ mod tests {
         let place = folder.path().join("libexec");
         assert!(check_place(&place, own).is_err());
         assert!(place.is_dir());
+        // The same for a copy that is there already, also when it is the same
+        // program.
+        let path = place.join("vmlab-port");
+        assert!(!is_installed(&path, own, b"program").unwrap());
+        super::place(&path, b"program", 0o755).unwrap();
+        let error = is_installed(&path, own, b"program").unwrap_err();
+        assert!(error.to_string().contains("others than root"), "{error}");
     }
 
     #[test]

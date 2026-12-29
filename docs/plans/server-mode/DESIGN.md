@@ -810,7 +810,8 @@ The server needs systemd, `/dev/fuse` and `fusermount3` (package `fuse3`), and
 
 - **B1.** `vmlab` is installed into the home of a user, and a system service must not run
   a program that a user can change. So `server install` copies `vmlab-port` to
-  `/usr/local/libexec`, owned by root, and refuses a target that others can write to. An
+  `/usr/local/libexec`, owned by root, and refuses a target that others can write to, also
+  when the copy is there already. An
   update of vmlab does not update this copy. `server status` says when it is another one than
   the one beside `vmlab`, and `server install` run again replaces it. That run keeps the
   port and the address of the unit, and does nothing when all is in place. vmlab replaces
