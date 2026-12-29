@@ -635,7 +635,8 @@ absolute path or an absolute link would leave the mount, and so would enough `..
   A right belongs to a place, so nothing that has one of its own may leave its place: a
   path of the list, a hidden folder and each folder above one cannot be renamed, removed or
   replaced over the connection. Else a rename of the folder above a read-only share would
-  make the share writable. For the same reason a file that is read-only gets no second name.
+  make the share writable. For the same reason a file that is read-only gets no second name,
+  and where such a place is still empty, only a real folder can be made there.
 
   Links on the way to a named path are part of the list with what they say, because the
   kernel of the server has to follow them. The folders on the way show only the names that
@@ -644,7 +645,8 @@ absolute path or an absolute link would leave the mount, and so would enough `..
 
   vmlab's own folders on the client are never served, also not when an allowed folder
   holds them, for example when the lab folder is the home folder: the config, state, data
-  and runtime directories of vmlab, and the folder that `VMLAB_WORK_DIR` names. Else the
+  and runtime directories of vmlab, and the whole folder that `VMLAB_WORK_DIR` names, because
+  the disks of all labs are in it. Else the
   server could read the keys of section 5 or write its own entry into `paths.json`. They are
   known by device and inode too, so another path to them, such as a second mount or another
   spelling on a Windows drive, does not help. A lab file that names a path in one of them is
@@ -656,8 +658,12 @@ absolute path or an absolute link would leave the mount, and so would enough `..
   to the old one, and the server says with `release` that the lab is down. Each new list has
   a new stamp, and a `release` with an older stamp changes nothing: it came from a run
   before. A list in use keeps the client program and the connection up. A client program
-  that starts again goes on with the lists of the last one. So far `vm start` makes the
-  list, and `up` does it as soon as it works with a server.
+  that starts again goes on with the lists of the last one, and waits for a server that is
+  away for as long as it takes. It gives up when the server refuses the channel or does not
+  know this client any more. The server also sends `release` for a lab in the list that does
+  not run there, such as one whose start has failed. So far `vm start` in the lab folder
+  makes the list, and `up` does it as soon as it works with a server. `vm start <lab>/<vm>`
+  makes none: it names a lab that runs on the server already, and has no lab file here.
 - **F10.** The lab folder can be written from the server, so the server, or a guest with
   a share on it, could write a new path into the lab file and wait for the next `up`. So
   the client serves a path outside of the lab folder only after the user has accepted it.

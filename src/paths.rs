@@ -246,10 +246,15 @@ pub fn find_lab_root(start: &Path) -> Result<PathBuf> {
 /// at a container-native named volume fixes that. The lab file stays editable
 /// on the host. Created on demand by the callers that write into it.
 pub fn lab_local_dir(lab_root: &Path) -> PathBuf {
-    let base = env::var_os("VMLAB_WORK_DIR")
+    lab_local_dir_in(work_base().as_deref(), lab_root)
+}
+
+/// The folder that `VMLAB_WORK_DIR` names. It has the working data of every lab
+/// that was started with it.
+pub fn work_base() -> Option<PathBuf> {
+    env::var_os("VMLAB_WORK_DIR")
         .filter(|v| !v.is_empty())
-        .map(PathBuf::from);
-    lab_local_dir_in(base.as_deref(), lab_root)
+        .map(PathBuf::from)
 }
 
 /// The override-aware core of [`lab_local_dir`], split out so it can be tested

@@ -59,9 +59,17 @@ impl List {
 
 /// The list of the lab in this folder, for the user who runs this.
 pub(crate) fn of_lab(root: &Path) -> Result<List> {
+    let work = crate::paths::work_base();
+    of_lab_with_work(root, &crate::paths::home(), work.as_deref())
+}
+
+/// `work` is the folder for the working data of all labs, when there is one. All
+/// of it is hidden, because the other labs have their disks there too. Without
+/// one the data is in the `.vmlab` of the lab, which [`of_file`] hides.
+pub(super) fn of_lab_with_work(root: &Path, home: &Path, work: Option<&Path>) -> Result<List> {
     let mut hidden = own_folders()?;
-    hidden.insert(real(&crate::paths::lab_local_dir(root))?);
-    of_lab_in(root, &crate::paths::home(), hidden)
+    hidden.extend(work.map(real).transpose()?);
+    of_lab_in(root, home, hidden)
 }
 
 /// The same with this home folder and these folders of vmlab.

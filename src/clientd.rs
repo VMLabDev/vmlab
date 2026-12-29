@@ -757,7 +757,10 @@ impl Program {
         let served = Served::open(&self.servers, name).map_err(failed)?;
         let link = Arc::new(Link::new(name, known, served));
         let need = link.needs.add();
-        tokio::spawn(link.clone().run(self.session));
+        // The server can be away for long, and the labs of the last program still
+        // run there. So they need the link before the first connection.
+        let lab = (!link.served.is_empty()).then(|| link.needs.add());
+        tokio::spawn(link.clone().run(self.session, lab));
         links.insert(name.to_owned(), link.clone());
         Ok((link, need))
     }
@@ -915,16 +918,14 @@ impl Link {
         }
     }
 
-    /// Runs until the link is given up.
-    async fn run(self: Arc<Self>, session: [u8; 16]) {
+    /// Runs until the link is given up. While a lab there uses files of this
+    /// machine, `lab` keeps the link, also when the connection is lost.
+    async fn run(self: Arc<Self>, session: [u8; 16], mut lab: Option<Need>) {
         let mut over = self.over.subscribe();
         let work = async {
             let mut lost = Instant::now();
             // Pauses since the last connection that were not quick.
             let mut pauses = 0;
-            // While a lab there uses files of this machine, the connection is
-            // needed, also when it is lost just now.
-            let mut lab = None;
             loop {
                 let is_wanted = {
                     let mut wanted = false;
@@ -989,7 +990,7 @@ impl Link {
     }
 
     /// Serves files on this connection as long as a lab needs them. `lab` keeps
-    /// the connection from the time on when the server has taken the channel.
+    /// the link, until the server refuses the channel or no lab is left.
     async fn serve(
         &self,
         connection: &Connection,
@@ -997,9 +998,9 @@ impl Link {
     ) -> std::convert::Infallible {
         loop {
             self.served.wait(true).await;
+            lab.get_or_insert_with(|| self.needs.add());
             match connection.open(Kind::Files, b"").await {
                 Ok(channel) => {
-                    *lab = Some(self.needs.add());
                     let ended = tokio::select! {
                         ended = server::serve(channel, self.served.clone()) => ended,
                         never = self.keep_lab(lab) => match never {},
@@ -1014,11 +1015,13 @@ impl Link {
                 }
                 // Such as a server that cannot do it yet. Only another build
                 // there helps, and that comes with another connection.
-                Err(error) => {
+                Err(error @ OpenError::Refused { .. }) => {
                     info!(server = self.name, "the server takes no files: {error}");
                     *lab = None;
                     std::future::pending::<()>().await;
                 }
+                // The connection ends, and the next one goes on.
+                Err(_) => sleep(FILES_AGAIN).await,
             }
         }
     }
@@ -1804,6 +1807,62 @@ mod tests {
         let look = FileRequest::Look(Target::Path(world.path("iso/win.iso")));
         let found = ask(&mut channel, look).await;
         assert!(matches!(found, Answer::Attributes(_)), "{found:?}");
+    }
+
+    #[tokio::test]
+    async fn f9_a_new_client_program_waits_for_a_server_that_is_away() {
+        let server = server();
+        let mut channels = server.file_daemon(ALICE).await;
+        let mut here = here(&server).await;
+        let world = World::new();
+        here.accept(&world.list);
+        here.serve_files(&world.list).await.unwrap();
+        next(&mut channels).await;
+        here.task.abort();
+        here.program.close().await;
+        here.wire.cut().await;
+
+        let program = Program::new(here.servers()).unwrap();
+        program.serve_last();
+        let link = lock(&program.links)["lab"].clone();
+        let mut now = link.now.subscribe();
+        let failed = now.wait_for(|now| now.ended >= 2);
+        timeout(Duration::from_secs(20), failed)
+            .await
+            .unwrap()
+            .unwrap();
+        // The time without a need is over, and only the lab keeps the program.
+        all_over(&program.callers);
+        all_over(&link.needs);
+        assert!(!program.tidy());
+        here.wire.mend().await;
+        let mut channel = next(&mut channels).await;
+        let look = FileRequest::Look(Target::Path(world.path("iso/win.iso")));
+        let found = ask(&mut channel, look).await;
+        assert!(matches!(found, Answer::Attributes(_)), "{found:?}");
+        // One need, however many connections there were.
+        assert_eq!(lock(&link.needs.0).0, 1);
+    }
+
+    #[tokio::test]
+    async fn f9_a_server_that_has_removed_this_machine_is_given_up() {
+        let server = server();
+        let mut channels = server.file_daemon(ALICE).await;
+        let here = here(&server).await;
+        let world = World::new();
+        here.accept(&world.list);
+        here.serve_files(&world.list).await.unwrap();
+        next(&mut channels).await;
+        here.task.abort();
+        here.program.close().await;
+        let removed = server.call(ALICE).await.remove("alice's laptop").await;
+        removed.unwrap();
+
+        let program = Program::new(here.servers()).unwrap();
+        program.serve_last();
+        let link = lock(&program.links)["lab"].clone();
+        assert_eq!(lock(&link.needs.0).0, 1);
+        wait_for("the end of the need", || lock(&link.needs.0).0 == 0).await;
     }
 
     #[tokio::test]

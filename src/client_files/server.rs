@@ -251,7 +251,7 @@ impl FileServer {
                 Answer::Attributes(new.look()?)
             }
             Request::MakeLink { path, target } => {
-                let new = place_for_new(view, &path)?;
+                let new = place_for_other(view, &path)?;
                 rustix::fs::symlinkat(&target, &new.folder, &new.name)?;
                 Answer::Attributes(new.look()?)
             }
@@ -261,7 +261,7 @@ impl FileServer {
                 // away the protection of this one.
                 from.to_write()?;
                 allow(from.kind() == FileKind::File, Errno::ACCESS)?;
-                let new = place_for_new(view, &to)?;
+                let new = place_for_other(view, &to)?;
                 let old = own_path(&from.node.0);
                 let follow = AtFlags::SYMLINK_FOLLOW;
                 rustix::fs::linkat(rustix::fs::CWD, &old, &new.folder, &new.name, follow)?;
@@ -541,6 +541,14 @@ fn existing<'a>(view: &'a View, path: &Path) -> Result<Found<'a, Node>> {
     find(view, path)?.node()
 }
 
+/// Only a folder may come to a place that has a path of its own or is above one.
+/// A link there would lead that path to another place.
+fn place_for_other<'a>(view: &'a View, path: &Path) -> Result<Found<'a>> {
+    let found = place_for_new(view, path)?;
+    allow(!view.tree.is_fixed(&found.path), Errno::ACCESS)?;
+    Ok(found)
+}
+
 /// The place of something that is not there yet.
 fn place_for_new<'a>(view: &'a View, path: &Path) -> Result<Found<'a>> {
     let found = find(view, path)?;
@@ -562,7 +570,7 @@ impl<'a, N> Found<'a, N> {
         allow(self.right()? == Right::Write, Errno::ACCESS)
     }
 
-    /// To take it away from its name.
+    /// To take it away from its name, or to put something else there.
     fn to_move(&self, tree: &Tree) -> Result<()> {
         self.to_write()?;
         allow(!tree.is_fixed(&self.path), Errno::ACCESS)
@@ -782,7 +790,7 @@ fn open(view: &View, path: &Path, how: How, mode: u16) -> Result<(PathBuf, File)
             return Ok((found.path, file));
         }
         allow(how.create, Errno::NOENT)?;
-        found.to_write()?;
+        found.to_move(&view.tree)?;
         found.is_no_other_spelling(&view.tree)?;
         let new = OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC;
         match rustix::fs::openat(&found.folder, &found.name, flags | new, new_mode(mode)) {
@@ -817,6 +825,11 @@ fn write(file: &File, mut content: &[u8], mut offset: u64, append: bool) -> Resu
         true => ReadWriteFlags::APPEND,
         false => ReadWriteFlags::empty(),
     };
+    if append {
+        offset = 0;
+    }
+    // -1 would mean the present position of the file.
+    allow(offset <= i64::MAX as u64, Errno::INVAL)?;
     while !content.is_empty() {
         let part = [IoSlice::new(content)];
         match rustix::io::pwritev2(file, &part, offset, flags) {

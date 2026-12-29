@@ -14,7 +14,7 @@ use vmlab_link::mux::{Kind, Side};
 
 use super::accepted::Accepted;
 use super::fuzzing::{SECRET, World};
-use super::list::{List, Right, of_lab_in};
+use super::list::{List, Right, of_lab_in, of_lab_with_work};
 use super::message::{
     Answer, Attributes, CONTENT, Changes, FileKind, How, Replace, Request, Target, Time, When,
 };
@@ -311,6 +311,48 @@ fn f8_a_folder_of_vmlab_is_no_part_of_a_lab() {
 }
 
 #[test]
+fn f8_the_working_data_of_the_other_labs_is_hidden_too() {
+    let (folder, root) = folder();
+    write(&root, "data/work/other-0123/disk.qcow2", SECRET);
+    write(&root, "data/plain", "plain");
+    write(&root, "lab/src/a.txt", "hello");
+    symlink(root.join("data/work"), root.join("work")).unwrap();
+    let share = |host| LAB_WITH(&format!(r#"share {{ host = "{host}" guest = "/a" }}"#));
+    let list_of = |lab: &str, host| {
+        let content = format!("import <vmlab.wcl>\n{}", share(host));
+        write(&root, &format!("{lab}/vmlab.wcl"), &content);
+        // As `VMLAB_WORK_DIR` has it, here through a link.
+        let work = root.join("work");
+        of_lab_with_work(&root.join(lab), &root.join("home"), Some(&work))
+    };
+    for host in ["../data/work", "../data/work/other-0123", "../work"] {
+        let error = list_of("lab", host).unwrap_err().to_string();
+        assert!(
+            error.contains("a folder of vmlab itself"),
+            "{host}: {error}"
+        );
+    }
+    let lists = ["lab", "second"].map(|lab| list_of(lab, "../data").unwrap());
+    let world = World::with(folder, lists[0].clone());
+    for list in &lists {
+        world.serve(list.clone());
+        assert_eq!(world.names("data"), ["plain"]);
+        for path in ["data/work", "data/work/other-0123/disk.qcow2"] {
+            let fetch = Request::Fetch {
+                path: world.path(path),
+                most: 100,
+            };
+            assert_eq!(world.ask(fetch), error(Errno::ACCESS), "{path}");
+            for request in world.changes_of(path) {
+                let text = format!("{request:?}");
+                assert_eq!(world.ask(request), error(Errno::ACCESS), "{text}");
+            }
+        }
+    }
+    assert_eq!(text(&root, "data/work/other-0123/disk.qcow2"), SECRET);
+}
+
+#[test]
 fn f10_outside_is_judged_by_the_real_path_after_all_links() {
     let (_folder, root) = folder();
     write(&root, "disk/images/win.iso", "");
@@ -565,6 +607,55 @@ fn f11_a_folder_with_a_protected_path_keeps_its_name() {
         assert_eq!(world.ask(request), error(Errno::ACCESS));
     }
     assert!(world.path("lab/scripts/setup.ws").exists());
+}
+
+#[test]
+fn f11_only_a_folder_can_come_above_a_protected_path() {
+    let world = World::new();
+    // As a home folder that has no `~/.local/share` yet.
+    let mut list = world.list.clone();
+    list.hidden.insert(world.path("lab/local/share/vmlab"));
+    world.serve(list);
+    let place = || world.path("lab/local");
+    for request in [
+        Request::MakeLink {
+            path: place(),
+            target: "src".into(),
+        },
+        Request::AddName {
+            from: world.path("lab/src/a.txt"),
+            to: place(),
+        },
+        Request::Open {
+            path: place(),
+            how: CREATE,
+            mode: 0o644,
+        },
+        Request::Rename {
+            from: world.path("lab/src"),
+            to: place(),
+            replace: Replace::No,
+        },
+    ] {
+        let text = format!("{request:?}");
+        assert_eq!(world.ask(request), error(Errno::ACCESS), "{text}");
+    }
+    for (path, is_made) in [
+        ("lab/local", true),
+        ("lab/local/share", true),
+        ("lab/local/share/vmlab", false),
+    ] {
+        let make = Request::MakeFolder {
+            path: world.path(path),
+            mode: 0o755,
+        };
+        let answer = world.ask(make);
+        assert_eq!(
+            matches!(answer, Answer::Attributes(_)),
+            is_made,
+            "{answer:?}"
+        );
+    }
 }
 
 #[test]
@@ -1008,6 +1099,10 @@ fn files_are_read_and_written_as_on_a_disk() {
         size(world.write(handle, 1 << 20, false, b"end")),
         (1 << 20) + 3
     );
+    for offset in [u64::MAX, 1 << 63] {
+        let answer = world.write(handle, offset, false, b"x");
+        assert_eq!(answer, error(Errno::INVAL));
+    }
     // The place does not count for it (D8).
     assert_eq!(size(world.write(handle, 0, true, b"more")), (1 << 20) + 7);
     let read = |offset, length| {

@@ -115,30 +115,42 @@ impl World {
     /// The lab in the folder `lab`, whose user has accepted all paths.
     pub fn over(folder: tempfile::TempDir) -> Self {
         let root = folder.path().canonicalize().unwrap();
-        let servers = root.join("lab/config/servers");
-        fs::create_dir_all(servers.join("lab")).unwrap();
-        // Only the own account can open it, or it is refused.
-        fs::set_permissions(&servers, fs::Permissions::from_mode(0o700)).unwrap();
-        let servers = Servers::at(servers).unwrap();
-        let served = Arc::new(Served::open(&servers, "lab").unwrap());
         let list = of_lab_in(
             &root.join("lab"),
             &root.join("home"),
             [root.join("lab/config")].into(),
         )
         .unwrap();
-        for (path, allowed) in list.outside() {
-            Accepted::accept(&servers, &list.lab, path, allowed.right).unwrap();
-        }
-        served.allow(list.clone()).unwrap();
-        Self {
+        Self::with(folder, list)
+    }
+
+    /// The same with this list.
+    pub fn with(folder: tempfile::TempDir, list: List) -> Self {
+        let root = folder.path().canonicalize().unwrap();
+        let servers = root.join("lab/config/servers");
+        fs::create_dir_all(servers.join("lab")).unwrap();
+        // Only the own account can open it, or it is refused.
+        fs::set_permissions(&servers, fs::Permissions::from_mode(0o700)).unwrap();
+        let servers = Servers::at(servers).unwrap();
+        let served = Arc::new(Served::open(&servers, "lab").unwrap());
+        let world = Self {
             files: FileServer::new(served.clone()),
             folder,
             root,
             list,
             servers,
             served,
+        };
+        world.serve(world.list.clone());
+        world
+    }
+
+    /// The user accepts this list, and the server can use it.
+    pub fn serve(&self, list: List) {
+        for (path, allowed) in list.outside() {
+            Accepted::accept(&self.servers, &list.lab, path, allowed.right).unwrap();
         }
+        self.served.allow(list).unwrap();
     }
 
     pub fn path(&self, path: &str) -> PathBuf {
