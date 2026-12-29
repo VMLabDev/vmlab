@@ -2159,25 +2159,24 @@ static TABLE: LazyLock<Vec<Spec>> = LazyLock::new(|| {
             .done(),
         Spec::new(Op::Iter, "iter", (4, 8))
             .exact("0:7", "00100001")
-            // G2397 (card #3580, TR, Q9 = O1): bit 50 of the 8-byte form,
-            // as that of `iterproj` below (G362), in fragment programs of
-            // the setup of 27.3.1.
-            .unread("50")
             .dest(Diter, "8:14 56:57 30:31")
             .src(Cf, "16:21 58:59 23")
             .src(Itersample, "32:39 48:49")
             .flag("fwd", "22")
             .flag("elide", "46")
             .enumerated("interpolation", INTERPOLATION, "48:49")
+            // G2758 (card #3656): the values are clamped to 0 to 1. Of two
+            // fragment functions of our own, one with `saturate` of the
+            // varying and one without, compiled and drawn on a real M1, the
+            // iterators differ in this bit alone, and only the one that has
+            // it gives clamped pixels. `iterproj` below has it too. Mesa's
+            // table has no name for it, and the applegpu documentation lists
+            // it in a field `unk3` of value 0 (G362, G2397).
+            .flag("sat", "50")
             .flag("kill", "52")
             .done(),
         Spec::new(Op::Iterproj, "iter", (4, 8))
             .exact("0:7", "01100001")
-            // G362 (card #3002, TR, Q9 = O1): bit 50 of the 8-byte form,
-            // in the fragment shaders of the first window. Mesa's table
-            // has no name for it, and the applegpu documentation lists it
-            // in a field `unk3` of value 0.
-            .unread("50")
             .dest(Diter, "8:14 56:57 30:31")
             .src(Cf, "16:21 58:59 23")
             .src(Cfperspective, "24:29 60:61")
@@ -2185,6 +2184,7 @@ static TABLE: LazyLock<Vec<Spec>> = LazyLock::new(|| {
             .flag("fwd", "22")
             .flag("elide", "46")
             .enumerated("interpolation", INTERPOLATION, "48:49")
+            .flag("sat", "50")
             .flag("kill", "52")
             .done(),
         Spec::new(Op::Ldcf, "ldcf", (4, 8))
@@ -3268,32 +3268,17 @@ mod tests {
     }
 
     #[test]
-    fn bit_50_of_iterproj_is_taken_unread() {
-        // G362 (card #3002, GPU YC26, the rule of Q9 = O1), mark TR: seen
-        // in the fragment shaders of the first window in the run c3002a1.
-        // The word is Mesa's: `iter r0l_r0h_r1l_r1h, r0l, cf0`, with that
-        // bit set. Bit 51 stays refused.
-        taken_unread(
-            "6180800000000000",
-            "6180800000000400",
-            "6180800000000800",
-            51,
-        );
-    }
-
-    #[test]
-    fn bit_50_of_iter_is_taken_unread() {
-        // G2397 (card #3580, the rule of Q9 = O1), mark TR: seen in the
-        // fragment programs of the setup of 27.3.1. Mesa's table has no
-        // name for it, and the applegpu documentation lists it in a field
-        // `unk3` of value 0. The word is our own: an `iter` of the 8-byte
-        // form with that bit set. Bit 51 stays refused.
-        taken_unread(
-            "2181000000000000",
-            "2181000000000400",
-            "2181000000000800",
-            51,
-        );
+    fn bit_50_of_an_iterator_is_a_clamp() {
+        // G2758 (card #3656). The words are Mesa's `iter` and `iterproj`,
+        // with that bit set. Bit 51 stays refused.
+        for plain in ["2181000000000000", "6180800000000000"] {
+            let set = format!("{}0400", &plain[..12]);
+            assert_eq!(line(&set), format!("{}, sat", line(plain)));
+            let sat = |hex: &str| decode_one(&self::hex(hex), 0).unwrap().modifier("sat");
+            assert_eq!((sat(plain), sat(&set)), (Some(0), Some(1)));
+            let e = decode_one(&hex(&format!("{}0800", &plain[..12])), 0).unwrap_err();
+            assert!(matches!(e, DecodeError::UnknownBit { bit: 51, .. }), "{e}");
+        }
     }
 
     #[test]

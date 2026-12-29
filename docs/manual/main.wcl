@@ -88,6 +88,7 @@ import "./pages/commands/eventlog.wcl"
 import "./pages/commands/osinfo.wcl"
 import "./pages/commands/logs.wcl"
 import "./pages/commands/fastpath.wcl"
+import "./pages/commands/server.wcl"
 
 // Part V — Appendices.
 import "./pages/appendices/troubleshooting.wcl"
@@ -197,6 +198,7 @@ site manual {
       chapter "vmlab osinfo"     { page = cmd_osinfo }
       chapter "vmlab logs"       { page = cmd_logs }
       chapter "vmlab fastpath"   { page = cmd_fastpath }
+      chapter "vmlab server"     { page = cmd_server }
     }
 
     chapter "Appendices" {

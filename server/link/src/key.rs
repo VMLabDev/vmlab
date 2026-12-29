@@ -48,8 +48,22 @@ pub enum KeyError {
     Readable(PathBuf),
     #[error("the key file {} does not hold an Ed25519 key", .0.display())]
     NotAKey(PathBuf),
-    #[error("the system gave no random numbers for a new key")]
-    NoRandom,
+    #[error(transparent)]
+    NoRandom(#[from] NoRandom),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("the system gave no random numbers")]
+pub struct NoRandom;
+
+/// Random bytes that nobody can guess.
+pub fn random<const N: usize>() -> Result<[u8; N], NoRandom> {
+    let mut bytes = [0; N];
+    aws_lc_rs::default_provider()
+        .secure_random
+        .fill(&mut bytes)
+        .map_err(|_| NoRandom)?;
+    Ok(bytes)
 }
 
 /// The public key of a side.
@@ -80,6 +94,42 @@ impl fmt::Debug for PublicKey {
     }
 }
 
+/// The text of a key in the lists on disk.
+impl fmt::Display for PublicKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "ed25519:{}", URL_SAFE_NO_PAD.encode(self.0))
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("this is not a public key: it has `ed25519:` and 43 characters")]
+pub struct NotAPublicKey;
+
+impl std::str::FromStr for PublicKey {
+    type Err = NotAPublicKey;
+
+    fn from_str(text: &str) -> Result<Self, NotAPublicKey> {
+        text.strip_prefix("ed25519:")
+            .and_then(|text| URL_SAFE_NO_PAD.decode(text).ok())
+            .and_then(|bytes| bytes.try_into().ok())
+            .map(Self)
+            .ok_or(NotAPublicKey)
+    }
+}
+
+impl serde::Serialize for PublicKey {
+    fn serialize<S: serde::Serializer>(&self, out: S) -> Result<S::Ok, S::Error> {
+        out.collect_str(self)
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for PublicKey {
+    fn deserialize<D: serde::Deserializer<'de>>(from: D) -> Result<Self, D::Error> {
+        let text = <String as serde::Deserialize>::deserialize(from)?;
+        text.parse().map_err(serde::de::Error::custom)
+    }
+}
+
 /// The SHA-256 of a public key in DER, all of it. Its text is `sha256:` and 43
 /// characters of base64 in the form for URLs, which no shell changes.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -94,6 +144,19 @@ impl fmt::Display for Fingerprint {
 impl fmt::Debug for Fingerprint {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         fmt::Display::fmt(self, f)
+    }
+}
+
+impl serde::Serialize for Fingerprint {
+    fn serialize<S: serde::Serializer>(&self, out: S) -> Result<S::Ok, S::Error> {
+        out.collect_str(self)
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for Fingerprint {
+    fn deserialize<D: serde::Deserializer<'de>>(from: D) -> Result<Self, D::Error> {
+        let text = <String as serde::Deserialize>::deserialize(from)?;
+        text.parse().map_err(serde::de::Error::custom)
     }
 }
 
@@ -144,10 +207,7 @@ impl KeyPair {
         };
         let mut der = [0; 48];
         der[..16].copy_from_slice(&PRIVATE_PREFIX);
-        aws_lc_rs::default_provider()
-            .secure_random
-            .fill(&mut der[16..])
-            .map_err(|_| KeyError::NoRandom)?;
+        der[16..].copy_from_slice(&random::<32>()?);
 
         let dir = match path.parent() {
             Some(dir) if !dir.as_os_str().is_empty() => dir,
@@ -320,6 +380,11 @@ mod tests {
         for bad in ["", "sha256:", &text[7..], &text[..49], &format!("{text}A")] {
             assert_eq!(bad.parse::<Fingerprint>(), Err(NotAFingerprint), "{bad}");
         }
+        let key = pair.public().to_string();
+        assert_eq!(key.len(), "ed25519:".len() + 43);
+        assert_eq!(key.parse(), Ok(pair.public()));
+        assert_eq!(text.parse::<PublicKey>(), Err(NotAPublicKey));
+        assert_eq!(key[..50].parse::<PublicKey>(), Err(NotAPublicKey));
         let der = pair.public().to_der();
         assert_eq!(PublicKey::from_der(&der), Some(pair.public()));
         assert_eq!(PublicKey::from_der(&der[..43]), None);

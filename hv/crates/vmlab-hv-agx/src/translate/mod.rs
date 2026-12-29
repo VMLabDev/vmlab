@@ -116,7 +116,7 @@ pub use memory::DEVICE_SEQUENCE;
 pub use own_pixel::own_pixel;
 pub use places::{Halves, Places};
 pub use planes::{PLANES_PUSH_BYTES, PUSH_VIEWPORT, PlaneStage, Planes, flat_triangles};
-pub use rects::{RectStage, rectangles};
+pub use rects::{JOINT, RectStage, rectangles};
 pub use residency::{
     MAX_RESIDENCY_SLOTS, RESIDENCY_CODES, RESIDENCY_HEADER, RESIDENCY_LEVELS, RESIDENCY_WORDS,
     ResidencyBlock, ResidencyLevel, cube_face, cube_gradient, encode as residency_block,
@@ -337,6 +337,10 @@ pub struct Bindings {
     /// G86: the tile of the render pass, for a program that addresses it;
     /// `None` when the renderer does not know it.
     pub tile_place: Option<TilePlace>,
+    /// G2755 (card #3656): the render targets that the renderer can copy before
+    /// a draw that reads them: the stored ones of a pass of one layer and one
+    /// sample.
+    pub tile_before: Vec<u32>,
     /// The `slot` of a binding of [`Bindings::varyings`] is a UVS index,
     /// as the renderer links a draw's two shaders (GZ9b), not Mesa's
     /// `gl_varying_slot`: component `c` of the binding is the input at
@@ -1764,10 +1768,9 @@ impl<'a> Tx<'a> {
         self.m.emit(op::SHIFT_LEFT_LOGICAL, &u32_type(), &[one, id])
     }
 
-    /// `is_active_thread` of a fragment program (GZ28): 1, and 0 in a
-    /// helper invocation, which Mesa's `load_helper_invocation` compares
-    /// with zero. The host's `HelperInvocation` says which.
-    fn active_thread(&mut self) -> Id {
+    /// Whether the invocation of a fragment program is a helper, as the host
+    /// says.
+    fn helper(&mut self) -> Id {
         let var = match self.helper_in {
             Some(v) => v,
             None => {
@@ -1776,7 +1779,14 @@ impl<'a> Tx<'a> {
                 v
             }
         };
-        let helper = self.m.emit(op::LOAD, &Type::Bool, &[var]);
+        self.m.emit(op::LOAD, &Type::Bool, &[var])
+    }
+
+    /// `is_active_thread` of a fragment program (GZ28): 1, and 0 in a
+    /// helper invocation, which Mesa's `load_helper_invocation` compares
+    /// with zero. The host's `HelperInvocation` says which.
+    fn active_thread(&mut self) -> Id {
+        let helper = self.helper();
         let zero = self.m.constant_u32(0);
         let one = self.m.constant_u32(1);
         self.m.emit(op::SELECT, &u32_type(), &[helper, zero, one])

@@ -3437,6 +3437,11 @@ fn build(
                 .tile_size
                 .filter(|_| !tile.layered)
                 .map(|tile| translate::TilePlace { tile }),
+            tile_before: targets
+                .iter()
+                .filter(|_| tile.samples == 1 && !tile.layered)
+                .map(|t| t.index)
+                .collect(),
             uvs_varyings: true,
             // GZ26b3: Mesa's epilog stores a 32-bit float target's words.
             float_targets: targets

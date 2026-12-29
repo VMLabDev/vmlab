@@ -146,6 +146,17 @@ agent-conformance: require-cargo require-bwrap require-waypipe
 	cargo build --manifest-path guest/agent/Cargo.toml --target-dir {{quote(agent_target)}}
 	{{host_target_env}}VMLAB_CONFORMANCE_AGENT={{quote(agent_target / 'debug/vmlab-agent')}} VMLAB_CONFORMANCE_TIER=full python3 scripts/ci_test.py agent-conformance --lib external_agent -- --ignored --nocapture --test-threads=1
 
+# Test server mode with real accounts: the port service, `vmlab server allow` and a link daemon in each account, as root in a container without a network that is thrown away (outside the bar: it needs docker and an image with a glibc as new as the host's)
+[group('ci')]
+server-accounts-test image='archlinux:latest': require-cargo
+	#!/usr/bin/env bash
+	set -euo pipefail
+	{{host_target_env}}cargo build -p vmlab-port -p vmlab
+	tests=$({{host_target_env}}cargo test -p vmlab --test server_accounts --no-run --message-format=json | python3 -c 'import json, sys; print([m["executable"] for m in map(json.loads, sys.stdin) if m.get("executable") and m["target"]["name"] == "server_accounts"][-1])')
+	[ -n "$tests" ] && [ -x "$tests" ] || exit 1
+	target={{ if _target_root == '' { quote(justfile_directory() / 'target') } else { quote(_target_root / 'host') } }}
+	docker run --rm --network none --sysctl net.ipv6.bindv6only=1 --init -v "$target:$target:ro" -e VMLAB_PORT_BIN="$target/debug/vmlab-port" {{quote(image)}} "$tests" --ignored --nocapture
+
 # Format check, lint and test one guest-side crate
 [group('ci')]
 guest-crate-check crate: require-cargo
@@ -222,12 +233,12 @@ hv-package version='': require-cargo hv-virgl-build
 hv-fmt-check: require-cargo
 	cargo fmt --all --check
 
-# Lint every hypervisor crate without enabling guest-boot tests
+# Lint every other crate of the workspace (the hypervisor and server mode) without enabling guest-boot tests
 [group('ci')]
 hv-lint: require-cargo hv-virgl-build
 	{{hv_target_env}}PKG_CONFIG_PATH="{{ci_cache}}/{{hv_virgl_key}}/lib/pkgconfig" RUSTFLAGS="--cfg vmlab_ci_no_kvm --cfg vmlab_ci_no_host_assets" cargo clippy --workspace --exclude vmlab --all-targets -- -D warnings
 
-# Run hypervisor tests (all, fast, or slow) without KVM guests and host assets
+# Run the tests of the hypervisor and server mode crates (all, fast, or slow) without KVM guests and host assets
 [group('ci')]
 hv-test partition='all': require-cargo hv-virgl-build hv-ipxe-build
 	{{hv_target_env}}PKG_CONFIG_PATH="{{ci_cache}}/{{hv_virgl_key}}/lib/pkgconfig" LD_LIBRARY_PATH="{{ci_cache}}/{{hv_virgl_key}}/lib" RENDER_SERVER_EXEC_PATH="{{ci_cache}}/{{hv_virgl_key}}/libexec/virgl_render_server" RUSTFLAGS="--cfg vmlab_ci_no_kvm --cfg vmlab_ci_no_host_assets" RUST_TEST_THREADS=2 python3 scripts/ci_test.py {{ if partition == 'slow' { 'hv-slow' } else { 'hv' } }} --hv-partition {{quote(partition)}} --workspace --exclude vmlab

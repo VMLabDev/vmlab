@@ -1,11 +1,13 @@
 //! What the connection costs: speed, delay of a small message and processor
-//! time, with TLS and without it. Not part of the test run:
+//! time, with TLS and without it, and through the port service. Not part of the
+//! test run:
 //!
 //! ```text
-//! cargo test --release --lib link::measure::connection -- --ignored --nocapture
+//! cargo test --release -p vmlab-port --test measure -- --ignored --exact connection --nocapture
 //! ```
 //!
-//! Client and server are two processes. A third one is the network of 1 Gbit/s
+//! Client and server are two processes, and the port service is another one
+//! where it takes part. One more is the network of 1 Gbit/s
 //! and 0.5 ms: it holds each piece of data back for as long as a wire of this
 //! speed and length would. `VMLAB_LINK_SECONDS` sets the time of each transfer.
 //! The results of the first run are in
@@ -21,14 +23,17 @@ use std::time::{Duration, Instant};
 use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _};
 use tokio::net::{TcpListener, TcpStream};
 
-use super::conn::{Channel, Connection};
-use super::hello::{Answer, Purpose};
-use super::key::{KeyPair, PublicKey};
-use super::mux::{ByeCode, Kind, Side};
-use super::tls::{Client, Server, ServerKey, tune};
+use vmlab_link::accounts::{Caller, ClientNumber, Event, SOCKET, dial};
+use vmlab_link::conn::{Channel, Connection};
+use vmlab_link::hello::{Answer, Purpose};
+use vmlab_link::key::{KeyPair, PublicKey};
+use vmlab_link::mux::{ByeCode, Kind, Side};
+use vmlab_link::tls::{Client, Server, ServerKey, tune};
+use vmlab_port::list::{Account, Client as Paired, List};
+use vmlab_port::service::{Accounts, Listen, Options, Service};
 
-/// The part that this process plays: `server <way> <key folder>` or
-/// `network <address>`.
+/// The part that this process plays: `server <way> <key folder>`,
+/// `port <key folder>` or `network <address>`.
 const PART: &str = "VMLAB_LINK_PART";
 
 const BITS: f64 = 1e9;
@@ -41,30 +46,33 @@ enum Way {
     Bare,
     /// The frames without encryption.
     Frames,
-    /// The connection as it is.
+    /// Frames and TLS, without the port service.
     Tls,
+    /// The connection as it is: TLS ends in the port service, and the server
+    /// is a link daemon behind it.
+    Service,
 }
 
 impl Way {
-    const ALL: [Way; 3] = [Way::Bare, Way::Frames, Way::Tls];
+    const ALL: [Way; 4] = [Way::Bare, Way::Frames, Way::Tls, Way::Service];
 
     fn name(self) -> &'static str {
         match self {
             Way::Bare => "TCP alone",
             Way::Frames => "frames",
             Way::Tls => "frames and TLS",
+            Way::Service => "through the port service",
         }
     }
 }
 
-/// Processor time of this process, all threads, in and out of the kernel.
-fn processor_time() -> Duration {
-    let stat = std::fs::read_to_string("/proc/self/stat").unwrap();
+/// Processor time of a process, all threads, in and out of the kernel.
+fn processor_time(process: u32) -> Duration {
+    let stat = std::fs::read_to_string(format!("/proc/{process}/stat")).unwrap();
     let after_name = &stat[stat.rfind(')').unwrap() + 2..];
     let field = |n: usize| -> u64 { after_name.split(' ').nth(n).unwrap().parse().unwrap() };
-    let ticks = nix::unistd::sysconf(nix::unistd::SysconfVar::CLK_TCK)
-        .unwrap()
-        .unwrap() as f64;
+    // `CLK_TCK` is 100 on each architecture that vmlab runs on.
+    let ticks = 100.0;
     Duration::from_secs_f64((field(11) + field(12)) as f64 / ticks)
 }
 
@@ -91,7 +99,7 @@ fn start(part: &str) -> (Part, SocketAddr) {
     let mut child = Part(
         Command::new(std::env::current_exe().unwrap())
             .args(["--ignored", "--exact", "--nocapture"])
-            .arg(module_path!().split_once("::").unwrap().1.to_owned() + "::other_part")
+            .arg("other_part")
             .env(PART, part)
             .stdout(Stdio::piped())
             .spawn()
@@ -119,6 +127,7 @@ fn other_part() {
             let folder = std::path::Path::new(folder);
             runtime().block_on(server(way, folder));
         }
+        ["port", folder] => runtime().block_on(port(std::path::Path::new(folder))),
         ["network", server] => network(server.parse().unwrap()),
         _ => panic!("{part}"),
     }
@@ -127,6 +136,9 @@ fn other_part() {
 // ---- The server ----------------------------------------------------------
 
 async fn server(way: Way, folder: &std::path::Path) {
+    if way == Way::Service {
+        return link_daemon(folder).await;
+    }
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     println!("\naddress {}", listener.local_addr().unwrap());
     let key = KeyPair::load_or_create(&folder.join("server")).unwrap();
@@ -143,8 +155,79 @@ async fn server(way: Way, folder: &std::path::Path) {
                 stream.flush().await.unwrap();
                 tokio::spawn(channels(Connection::start(stream, Side::Server)))
             }
+            Way::Service => unreachable!("it has no port"),
         };
     }
+}
+
+async fn link_daemon(folder: &std::path::Path) {
+    let packets = dial(&folder.join(SOCKET)).unwrap();
+    let caller = Caller::greet(packets, "").await.unwrap();
+    let place = caller.register().await.unwrap();
+    println!("\naddress 0.0.0.0:0");
+    while let Some(event) = place.next().await.unwrap() {
+        let Event::Connection(_, stream) = event else {
+            continue;
+        };
+        stream.set_nonblocking(true).unwrap();
+        let stream = tokio::net::UnixStream::from_std(stream).unwrap();
+        tokio::spawn(channels(Connection::start(stream, Side::Server)));
+    }
+}
+
+/// All callers are one account here.
+struct OneAccount;
+
+const ACCOUNT: u32 = 1;
+
+impl Accounts for OneAccount {
+    fn caller(&self, _: std::os::fd::BorrowedFd<'_>) -> std::io::Result<u32> {
+        Ok(ACCOUNT)
+    }
+
+    fn name(&self, _: u32) -> std::io::Result<Option<String>> {
+        Ok(Some("one".into()))
+    }
+
+    fn uid(&self, _: &str) -> std::io::Result<Option<u32>> {
+        Ok(Some(ACCOUNT))
+    }
+}
+
+/// A folder that no other account can open, as the service wants it.
+fn private_folder() -> tempfile::TempDir {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    tempfile::Builder::new()
+        .permissions(std::fs::Permissions::from_mode(0o700))
+        .tempdir()
+        .unwrap()
+}
+
+async fn port(folder: &std::path::Path) {
+    let client = KeyPair::load_or_create(&folder.join("client")).unwrap();
+    let account = Account {
+        uid: ACCOUNT,
+        name: "one".into(),
+    };
+    let client = Paired {
+        number: ClientNumber([1; 16]),
+        name: "client".into(),
+        account: ACCOUNT,
+        key: client.public(),
+    };
+    let list = List::new(vec![account], vec![client]);
+    list.save(folder).unwrap();
+    let options = Options {
+        build: String::new(),
+        listen: Listen::Address("127.0.0.1:0".parse().unwrap()),
+        address: None,
+        state: folder.into(),
+        run: folder.into(),
+    };
+    let service = Service::open(&options, OneAccount).unwrap();
+    println!("\naddress {}", service.address().unwrap());
+    service.run().await;
 }
 
 async fn channels(connection: Connection) {
@@ -175,7 +258,9 @@ async fn serve<S: AsyncRead + AsyncWrite + Unpin>(mut stream: S) {
             }
         }
         Ok(b'p') => {
-            let _ = stream.write_u64(processor_time().as_millis() as u64).await;
+            let _ = stream
+                .write_u64(processor_time(std::process::id()).as_millis() as u64)
+                .await;
             let _ = stream.shutdown().await;
         }
         _ => {}
@@ -307,7 +392,11 @@ impl Link {
             return Link::Channels(Connection::start(stream, Side::Client));
         }
         let key = |name: &str| KeyPair::load_or_create(&folder.join(name)).unwrap();
-        let client = Client::new(&key("client"), ServerKey::Key(key("server").public()));
+        let server = match way {
+            Way::Service => key("server.key"),
+            _ => key("server"),
+        };
+        let client = Client::new(&key("client"), ServerKey::Key(server.public()));
         let (stream, answer) = client.connect(stream, Purpose::Connect, b"").await.unwrap();
         assert_eq!(answer, Answer::Yes);
         Link::Channels(Connection::start(stream, Side::Client))
@@ -334,7 +423,7 @@ impl Link {
         let mut answer = [0; 8];
         stream.read_exact(&mut answer).await;
         let far = Duration::from_millis(u64::from_be_bytes(answer));
-        (processor_time(), far)
+        (processor_time(std::process::id()), far)
     }
 }
 
@@ -369,8 +458,9 @@ impl Stream {
 }
 
 /// One large stream. Prints the speed and the processor time for each GB.
-async fn transfer(link: &Link, up: bool, time: Duration) -> String {
+async fn transfer(link: &Link, service: Option<u32>, up: bool, time: Duration) -> String {
     let before = link.processor().await;
+    let service_before = service.map(processor_time);
     let mut stream = link.open(Kind::Files, if up { b'u' } else { b'd' }).await;
     let start = Instant::now();
     let mut count = 0u64;
@@ -391,12 +481,17 @@ async fn transfer(link: &Link, up: bool, time: Duration) -> String {
     let speed = count as f64 / start.elapsed().as_secs_f64() / 1e6;
     drop(stream);
     let after = link.processor().await;
+    let service_after = service.map(processor_time);
     let each = |a: Duration, b: Duration| (b - a).as_secs_f64() / (count as f64 / 1e9);
-    format!(
+    let mut text = format!(
         "{speed:.0} MB/s, client {:.2} s/GB, server {:.2} s/GB",
         each(before.0, after.0),
         each(before.1, after.1)
-    )
+    );
+    if let (Some(before), Some(after)) = (service_before, service_after) {
+        text += &format!(", port service {:.2} s/GB", each(before, after));
+    }
+    text
 }
 
 /// The time of one byte there and back, over and over.
@@ -451,11 +546,17 @@ fn connection() {
         .and_then(|text| text.parse().ok())
         .unwrap_or(3.0);
     let time = Duration::from_secs_f64(seconds);
-    let folder = tempfile::tempdir().unwrap();
+    let folder = private_folder();
     for (network, slow) in [("no limit", false), ("1 Gbit/s, 0.5 ms", true)] {
         for (number, way) in Way::ALL.into_iter().enumerate() {
             let part = format!("server {number} {}", folder.path().display());
+            let port =
+                (way == Way::Service).then(|| start(&format!("port {}", folder.path().display())));
             let (_server, mut address) = start(&part);
+            if let Some((_, port)) = &port {
+                address = *port;
+            }
+            let service = port.as_ref().map(|(process, _)| process.0.id());
             let mut _wire = None;
             if slow {
                 let (child, near) = start(&format!("network {address}"));
@@ -467,8 +568,8 @@ fn connection() {
                 let show = |what: &str, result: String| {
                     println!("{network} | {} | {what} | {result}", way.name());
                 };
-                show("to the server", transfer(&link, true, time).await);
-                show("to the client", transfer(&link, false, time).await);
+                show("to the server", transfer(&link, service, true, time).await);
+                show("to the client", transfer(&link, service, false, time).await);
                 show("delay, idle", delay(&link, time / 2).await);
                 // TCP alone would need a second connection for this, and that
                 // is another question.

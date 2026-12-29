@@ -393,6 +393,12 @@ impl Client {
     }
 }
 
+/// The key that the server has proved. A client that knew only the fingerprint
+/// stores it.
+pub fn server_key<S>(stream: &ClientStream<S>) -> Option<PublicKey> {
+    PublicKey::from_der(stream.get_ref().1.peer_certificates()?.first()?)
+}
+
 /// The server's half.
 #[derive(Clone)]
 pub struct Server {

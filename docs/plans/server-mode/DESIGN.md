@@ -136,7 +136,7 @@ of any age can tell each other what is wrong.
 | 3 | connect | The key is not known (C11) | As in C10 |
 | 4 | other | The service does not know this purpose | Update vmlab on the server |
 | 5 | pair | The code is not valid (A5), or the message is broken | The code is wrong, too old or used. Run `vmlab server pair` again |
-| 6 | pair | This key is paired already (A8) | This key is paired already |
+| 6 | pair | This key is paired already (A8). The service says so without reading the message | This key is paired already |
 | 7 | pair | The account has too many clients | Remove a client on the server first |
 | other | | Unknown | Update vmlab on this machine |
 
@@ -153,7 +153,8 @@ The two messages of the pairing. A text is one byte for its length and then UTF-
 | Pairing message | length `u16` of the rest, code (16 bytes), name of the client (text, 1 to 64 bytes) | 83 bytes |
 | Pairing answer | length `u16` of the rest, number of the client (16 bytes), name of the account (text), name of the server (text) | 530 bytes |
 
-  A length that is over the limit or does not fit the content makes the message broken.
+  A length that is over the limit or does not fit the content makes the message broken. So
+  does a name with a control character or one that changes the direction of the text.
 
 - **C10.** A key that is not known, while no pairing is open, gets the TLS alert
   `access_denied` and nothing else: no version, no name, no reason. The client then says:
@@ -250,6 +251,10 @@ meaning yet, so each must be zero.
 
 The later cards add the messages of their kinds to this document.
 
+`status`: the server sends one message, JSON with the `build` of the link daemon, the
+name of the `account` and the name that the server has for the `client`, and ends its
+data. A kind that the link daemon cannot serve yet gets `REFUSE` with the code 2.
+
 ### 2.6 Order and flow control
 
 - **C18.** Three classes. *Control* (all frames except `DATA`) goes first.
@@ -260,8 +265,8 @@ The later cards add the messages of their kinds to this document.
   frames. TCP sockets get `TCP_NODELAY` and a `TCP_NOTSENT_LOWAT` of 128 KiB, the
   socket pair to the port service gets send buffers of 64 KiB, and the port service
   holds at most 64 KiB for each direction. A side hands at most 64 KiB to its socket at
-  once. At 1 Gbit/s this is about 2 ms ([s0-connection.md](s0-connection.md) has 2.7 ms
-  without the port service). On a slow
+  once. At 1 Gbit/s this is about 2 ms ([s0-connection.md](s0-connection.md) has up
+  to 2.7 ms without the port service and 4.0 ms with it). On a slow
   connection it is too much (0.4 s at 5 Mbit/s), and S6 makes the numbers follow the
   measured speed.
 - **C20.** Each direction of each channel has a window. The sender may have only that
@@ -288,10 +293,14 @@ is found by the missing `PONG` (section 9).
 | Connections that are not known yet, in total | 64 | the oldest one of the address with the most is closed |
 | The same, for one address (IPv4) or one /64 (IPv6) | 8 | the new one is closed |
 | New connections of one address | 20 in one second | closed before TLS |
+| New connections in total. It bounds the memory for the counts of the addresses | 1,024 in one second | closed before TLS |
 | Handshake data of a side that is not known | 64 KiB | closed |
+| Time in which a client takes 64 KiB from the service | 30 s | closed |
+| Time for the other direction after one has ended | 3 s | closed |
+| Time for the pairing message after them | 10 s | closed |
 | Pairing message | 83 bytes | byte 5, closed |
 | Live connections for one client key | 1 | the new one replaces the old one (W3) |
-| Clients for one account | 32 | byte 7, closed |
+| Clients for one account | 32 | byte 7, closed. The code stays valid, so the same command works after a removal |
 | Channels in one connection. One counts until both directions have ended and the program has let go of it | 1,024 | `REFUSE` |
 | Refusals that the client has not read | 1,024 | closed |
 | Data of the kind in `OPEN` | 1 KiB | closed |
@@ -302,8 +311,8 @@ is found by the missing `PONG` (section 9).
 
 - **C22.** The numbers are constants in one place, and each has a test. A full table of
   unknown connections does not touch the ones that are up. The port service must stay
-  below 64 MiB of memory when all limits for unknown connections are used, and its
-  unit has a limit of 256 MiB.
+  below 64 MiB of memory when all limits for unknown connections are used (measured: 14
+  MiB), and its unit has a limit of 256 MiB.
 
 ## 3. From the port service to the right account
 
@@ -322,7 +331,8 @@ client ── TLS ──► port service: key → client → account → registe
   message contains a claim of who somebody is. A user who says to be another one has no
   way to say it.
 - **U2.** The administrator allows each account (`vmlab server allow <user>`). Any other
-  account can register nothing and pair nothing. Without this a system account that was
+  account can register nothing and pair nothing. The service refuses it at once, reads
+  nothing of it and keeps nothing for it, because one user can have many uids. Without this a system account that was
   broken into could make itself a way in from outside. Root can manage, but can neither
   pair nor register.
 - **U3.** The list has the uid and the name of an account. When both do not belong
@@ -340,12 +350,39 @@ client ── TLS ──► port service: key → client → account → registe
 - **U6.** The messages on this socket are JSON in packets (`SOCK_SEQPACKET`) of at most
   4 KiB, with a version of their own, because an account may have another build of vmlab
   than the service. On a mismatch the message says which one to update. One account gets
-  at most 16 connections to it.
+  at most 16 connections to it. The table below has the messages.
 - **U7.** After the answer byte the service copies bytes and does not look into them.
   It reads no frame, no path and no command, so an error in the protocol code hurts the
   account of the client and nobody else.
 - **U8.** The service gives the link daemon the name and the number of the client with
   each connection. The link daemon trusts the service in this.
+
+The messages of version 1. The service speaks first, because the kernel has told it the
+caller already. `welcome` and `refused` keep their form in all versions.
+
+| From | Message | When |
+|---|---|---|
+| Service | `{"welcome":{"lowest":1,"highest":1,"build":"..."}}` | First, to a caller that may ask for something |
+| Service | `{"refused":{"code":"...","text":"..."}}` | Last. The text is for the user. The codes: `not-allowed`, `not-root`, `registered`, `too-many`, `version`, `bad-request`, `failed` |
+| Caller | `{"version":1,"build":"...","want":"register"}` | To be the link daemon of its account, as long as the socket is open |
+| Service | `{"registered":{"account":"alice"}}` | The answer to it |
+| Service | `{"connection":{"client":{"number":"<32 digits>","name":"laptop"}}}` | A client has connected. The packet carries one end of the socket pair |
+| Root | `{"version":1,"build":"...","want":{"allow":{"user":"alice"}}}` | `vmlab server allow` |
+| Service | `{"allowed":{"account":"alice","uid":1000}}` | The answer to it. The list is on disk |
+| Root | `{"disallow":{"user":"alice"}}` as `want` | `vmlab server disallow` |
+| Service | `{"disallowed":{"account":"alice","uid":1000,"clients":2}}` | The answer to it |
+| Caller | `{"pair":{}}` or `{"pair":{"replace":"laptop"}}` as `want` | To open a pairing for its account |
+| Service | `{"pairing":{"address":"...","key":"sha256:...","code":"...","seconds":600,"replaced":false}}` | The answer to it: what the command needs, and if an older pairing has ended (A6) |
+| Service | `{"paired":{"client":{...}}}` or `{"pairing-ended":{"why":"expired"}}` | The end of the pairing, to a caller that still waits. The other reasons: `replaced`, `cancelled`, `failed` |
+| Caller | `"cancel-pairing"` as `want` | `vmlab server pair --cancel` |
+| Service | `{"cancelled":{"open":true}}` | The answer to it, and if a pairing was open |
+| Caller, root | `"clients"` as `want` | The clients of the account, for root those of all |
+| Service | `{"listed":{"number":"...","name":"laptop","account":"alice","connected":true,"paired":1798000000,"last":{"time":1798000000,"address":"192.0.2.7"}}}`, then `"end"` | One packet for each client, because all of them do not fit into one |
+| Caller, root | `{"remove":{"client":"laptop"}}` as `want` | A name or a number. For a client of another account the answer is that there is none |
+| Service | `{"removed":{...}}` with the same content as `listed` | To the caller, and to the link daemon of the account (K6) |
+
+The service does not wait for the link daemon to take a connection. When about 40 wait
+there, more get byte 2 (section 2.2).
 
 **What the service can read: everything.** TLS ends in it, so it sees the traffic of
 all users, and it can act as each client towards each registered account. The plan
@@ -397,11 +434,16 @@ Waiting ... paired: "laptop"
   key pair for each pairing, so one machine that is paired with two accounts has two
   keys, and each key belongs to one account.
 - **A9.** `vmlab server pair --replace <client>` gives a client that exists a new key.
-  Its number stays, and so its labs keep their state (F4). The old key ends at once.
-- **A10.** The printed address is the one that the administrator set, else the address
-  of the interface with the default route. A wrong address does no harm, because the
-  client checks the key.
+  Its number stays, and so its labs keep their state (F4). The old key ends at once. The
+  name is the one that the new pairing message has.
+- **A10.** The printed address is the one that the administrator set (`vmlab-port
+  --address`), else the address of the interface with the default route. A wrong address
+  does no harm, because the client checks the key.
 - **A11.** Pairing is not possible through a paired client (X3).
+- **A12.** The name of the server on the client is the one after `--as`, else the first part
+  of the host name that the server gives. It becomes the name of a folder, so it has only
+  letters, digits, `-` and `_`. A second pairing with the same account of the same server
+  takes the place of the first one there. Any other name that is taken gets a number.
 
 **What an attacker on the network can try**
 
@@ -428,7 +470,7 @@ shell. The manual tells users to send it only through a way that they trust.
 | File | Mode | Content |
 |---|---|---|
 | `server.key` | 0600 | The private key of the server, made at the first start |
-| `clients.json` | 0600 | Allowed accounts, and for each client: number, name, account, public key, time of the pairing, time and address of the last connection |
+| `clients.json` | 0600 | Allowed accounts with uid and name, and for each client: number, name, account, public key. The time of its pairing, and the time and address of its last connection |
 
 **Client**, in `~/.config/vmlab/servers/` (mode 0700):
 
@@ -446,7 +488,9 @@ shell. The manual tells users to send it only through a way that they trust.
   says how to repair it.
 - **K3.** Lists are written as PRD §3 says for the registry: a temporary file, `fsync`, a
   rename, `fsync` of the directory. A change is on disk before it is confirmed. A list
-  that cannot be read stops the service. It does not start with an empty one.
+  that cannot be read stops the service. It does not start with an empty one. Only the time
+  and address of the last connection wait, at most one minute: else a client could keep the
+  disk busy by connecting again and again.
 - **K4.** The keys are not encrypted on disk. Who can read the files of the account can
   act as the client, as with other programs of this kind. The manual says so.
 
@@ -464,9 +508,10 @@ attacker.
 - **K6.** It tells the link daemon that the client is removed. The link daemon ends the
   commands of this client that end with the connection (W6), makes its folders answer
   with an error at once and not after the usual time, and removes its mount as soon as
-  no lab uses it.
+  no lab uses it. S0 has the message, and commands, folders and mounts come with S1. A link
+  daemon that does not take the message loses its place.
 - **K7.** Running machines go on. The answer of `remove` names the labs that use files
-  of this client, so that the user can stop them.
+  of this client, so that the user can stop them. This comes with S1, which has such labs.
 - **K8.** The removal takes away the way in. It does not undo what the client did
   before. After the loss of a machine the user also looks through the list of clients
   and the labs.
@@ -474,8 +519,9 @@ attacker.
 
 **The log.** The service writes one line to the journal for each pairing, removal,
 connection and refusal: time, account, number and name of the client, address. Never a
-code, a key or the content of a message. Refusals of unknown keys are counted and
-written at most once a minute for each address. Names from a client are escaped as PRD
+code, a key or the content of a message. Refusals of unknown keys and of codes that are not
+valid are counted and written at most once a minute for each address, and 1,024 addresses
+have a line of their own. Names from a client are escaped as PRD
 §12 says for output.
 
 ## 6. Files of the client
@@ -742,7 +788,9 @@ The server needs systemd, `/dev/fuse` and `fusermount3` (package `fuse3`), and
 - **B2.** The system unit has: `StateDirectory` (0700) and `RuntimeDirectory` (0755),
   `NoNewPrivileges`, an empty set of capabilities, `ProtectSystem=strict`, `ProtectHome`,
   `PrivateTmp`, `PrivateDevices`, `RestrictAddressFamilies` for IPv4, IPv6 and unix, the
-  system calls of `@system-service`, `MemoryMax=256M`, and a limit for open files.
+  system calls of `@system-service`, `MemoryMax=256M`, and `LimitNOFILE=65536`. That limit
+  is higher than the service needs for its own files: the kernel also counts the
+  descriptors that link daemons have not taken yet, for all accounts together.
 - **B3.** The user unit of the link daemon must have none of these. `NoNewPrivileges`
   breaks the setuid bit of `fusermount3`, and options with a file system of their own hide
   the mount from the supervisor and the lab daemons.
@@ -844,7 +892,7 @@ have added files, ports, console, clipboard and microphone.
 | | Point | Decided by |
 |---|---|---|
 | O1 | Decided: no user unit, on WSL and on normal Linux. The first vmlab command starts the client program, also after a restart of the client ([t3-wsl.md](t3-wsl.md)) | T3 |
-| O2 | The speed of the way through the port service. TLS itself is measured: it fills 1 Gbit/s, and one stream reaches about 3 GB/s without a limit ([s0-connection.md](s0-connection.md)) | S0, part 3 |
+| O2 | Decided: the way through the port service stays as it is. It fills 1 Gbit/s, and one stream reaches about 3 GB/s without a limit ([s0-connection.md](s0-connection.md)) | S0, part 3 |
 | O3 | The form of the requests in `files`, and if small files come with the list of a folder | S1 |
 | O4 | Where results go that vmlab puts below `.vmlab` today, such as pictures without a given path. They must land on the client, and F8 hides its `.vmlab` | S3 |
 | O5 | Labs in linked git worktrees on a frozen lab (PRD §21). They need the main checkout, which is outside of the lab folder. Refused until a card covers them | after S5 |

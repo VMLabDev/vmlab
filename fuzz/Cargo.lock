@@ -2828,7 +2828,6 @@ dependencies = [
  "regex",
  "reqwest",
  "rustix",
- "rustls",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -2839,7 +2838,6 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
- "tokio-rustls",
  "tokio-util",
  "toml",
  "tracing",
@@ -2850,6 +2848,7 @@ dependencies = [
  "vmlab-hv-display",
  "vmlab-hv-firmware",
  "vmlab-hv-proto",
+ "vmlab-link",
  "wcl_lang",
  "wscript",
  "zstd",
@@ -2993,6 +2992,24 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "vmlab-link"
+version = "0.1.0"
+dependencies = [
+ "base64",
+ "nix",
+ "rustix",
+ "rustls",
+ "serde",
+ "serde_json",
+ "sha2 0.11.0",
+ "socket2",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-rustls",
 ]
 
 [[package]]
