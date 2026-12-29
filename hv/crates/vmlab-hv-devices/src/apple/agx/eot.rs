@@ -1491,9 +1491,6 @@ impl<'r, 'a> Machine<'r, 'a> {
         if ins.modifier("explicit_coords") != Some(0) || ins.modifier("rtz") != Some(0) {
             return Err("explicit coordinates or rtz".into());
         }
-        if offset.kind != Kind::Reg {
-            return Err("a tile offset not in a register".into());
-        }
         let Some(offset_value) = self.read(&offset, 0, false)? else {
             return Err(self.unknown("a tile offset of", &[offset]));
         };

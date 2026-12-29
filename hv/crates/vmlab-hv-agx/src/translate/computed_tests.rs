@@ -1220,6 +1220,7 @@ fn the_module_of_a_long_shader_stays_short() {
         lu: false,
         abs: false,
         neg: false,
+        sat: false,
         sx: false,
     };
     let mut main = Vec::new();

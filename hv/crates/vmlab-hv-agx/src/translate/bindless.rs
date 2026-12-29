@@ -449,7 +449,7 @@ impl Trace {
         if o.kind == Kind::Imm {
             return Some(o.value as u64);
         }
-        if o.abs || o.neg || o.sx {
+        if o.abs || o.neg || o.sat || o.sx {
             return None;
         }
         let hs = halves_of(o, preamble);
@@ -509,7 +509,7 @@ fn constant_in_reach(
     preamble: bool,
     o: &Operand,
 ) -> Option<u64> {
-    if o.kind != Kind::Reg || o.abs || o.neg || o.sx {
+    if o.kind != Kind::Reg || o.abs || o.neg || o.sat || o.sx {
         return None;
     }
     let want = halves_of(o, preamble);

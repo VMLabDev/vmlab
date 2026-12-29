@@ -183,7 +183,8 @@ fn st_tile_and_imgwblk_need_the_imageblock_in_a_kernel() {
 /// no block is refused with both offsets. The 64 of an `st_tile` is its bit 34,
 /// not a place in the tile (G524, card #3046, and G2561, card #3640): the blit
 /// with that bit is the module of the blit without it, whatever bits 67 and 68
-/// of the `imgwblk` are. A store at 65 is one at 1.
+/// of the `imgwblk` are. A store at 65 is one at 1. G2833 (card #3680): with bits
+/// 67 and 68 clear the `imgwblk` holds its offset.
 #[test]
 fn an_imgwblk_writes_the_block_whose_st_tile_names_its_pixel_or_not() {
     let run = |st_tile: &str, imgwblk: &str| {
@@ -199,12 +200,18 @@ fn an_imgwblk_writes_the_block_whose_st_tile_names_its_pixel_or_not() {
     const AT_64: &str = "09111204fc048000";
     const AT_65: &str = "09111214fc048000";
     const CHANGED: &str = "b1848480024a00001200";
-    const CLEAR: &str = "b1848480024a00000200";
+    const CLEAR: &str = "b1808480024a00000200";
+    const CLEAR_AT_2: &str = "b1848480024a00000200";
     let mesa = run(MESA[0], MESA[1]).unwrap();
     assert_eq!(run(AT_64, CLEAR).unwrap(), mesa);
     assert_eq!(run(AT_64, CHANGED), run(MESA[0], CHANGED));
     assert!(run(MESA[0], CHANGED).is_ok());
     assert_eq!(run(AT_64, MESA[1]).unwrap(), mesa);
+    let e = run(MESA[0], CLEAR_AT_2).unwrap_err();
+    assert!(
+        e.contains("tile offset 2, where the kernel stores none"),
+        "{e}"
+    );
     let e = run(AT_65, CHANGED).unwrap_err();
     let want = "tile offset 0, where the kernel stores none: it stores at [1]";
     assert!(e.contains(want), "{e}");
@@ -838,7 +845,7 @@ fn a_block_is_larger_than_its_group_and_its_write_has_the_size_it_names() {
         device.writes
     };
     const SIZED: &str = "b1908480024a00001200";
-    const PLAIN: &str = "b1908480024a00000200";
+    const PLAIN: &str = "b1908480024a00000a00";
     for (size, imgwblk, want) in [
         ([32, 16], SIZED, [32, 16]),
         ([20, 9], SIZED, [20, 9]),
