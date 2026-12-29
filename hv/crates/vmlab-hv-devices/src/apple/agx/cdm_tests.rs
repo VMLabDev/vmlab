@@ -1813,6 +1813,22 @@ fn the_images_of_a_kernel_are_its_pbe_and_texture_descriptors() {
         ("forget", &["wait".to_string(), "forget".to_string()][..])
     );
 
+    // G3020 (card #3707): the same kernel with its image at another address is
+    // the same module, taken from the cache; the uniform buffer has the place.
+    let mut cache = compute::KernelCache::default();
+    let mut at = |va: u64| {
+        let descriptors = [tex(0x28, 0, 4, va), pbe(0x28, 0, 4, va, true)];
+        kernel("store_2d_rgba8", &descriptors);
+        let mut r = Recorder::default();
+        compute::run(&job, &mut users, &mut r, &mut cache).unwrap();
+        r.dispatches.remove(0)
+    };
+    let (here, there) = (at(image_va), at(other));
+    assert_eq!(here.spirv, there.spirv);
+    assert_ne!(here.uniforms, there.uniforms);
+    let compute::KernelCounts { hits, misses, .. } = cache.counts();
+    assert_eq!((hits, misses), (1, 1));
+
     // So is an image of a format the device binds no storage image of.
     kernel(
         "store_2d_rgba8",

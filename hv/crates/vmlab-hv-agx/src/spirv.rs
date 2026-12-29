@@ -2,6 +2,7 @@
 //! translator emits, written from the SPIR-V specification (GW5). Types and
 //! constants are made once and shared.
 
+use crate::ids::{IdMap, IdSet};
 use crate::shorten::{Adds, Known, shorten};
 use std::collections::{HashMap, HashSet};
 
@@ -334,10 +335,10 @@ pub struct Module {
     /// The start of the function body, ahead of `body`.
     first: Vec<u32>,
     /// The `Private` variables, and those that a draw or dispatch only reads.
-    private: HashSet<Id>,
-    constant: HashSet<Id>,
+    private: IdSet<Id>,
+    constant: IdSet<Id>,
     /// The pointers in `first`, by their variable and index.
-    places: HashMap<(Id, Id), Id>,
+    places: IdMap<(Id, Id), Id>,
     body: Vec<u32>,
     types: HashMap<Type, Id>,
     constants: HashMap<(Id, u32), Id>,

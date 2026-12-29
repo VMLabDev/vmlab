@@ -21,8 +21,9 @@
 //! atomics, derivatives and barriers stay as they are, in their order. A function
 //! with an operation that [`ids`] does not know is left as it is.
 
+use crate::ids::{ById, IdMap, IdSet};
 use crate::spirv::{Id, inst, num, op};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::ops::Range;
 
 /// The most entries of the table of known values, one for each block and
@@ -39,11 +40,11 @@ const OP_CONVERT_U_TO_PTR: u16 = 120;
 /// What the pass has to know of the rest of the module.
 pub(crate) struct Known<'a> {
     /// The scalar and vector variables of the class `Private`, and the arrays.
-    pub private: &'a HashSet<Id>,
+    pub private: &'a IdSet<Id>,
     /// The variables that nothing writes during the draw or dispatch.
-    pub constant: &'a HashSet<Id>,
+    pub constant: &'a IdSet<Id>,
     /// The pointers to elements of private arrays, by array and index.
-    pub places: &'a HashMap<(Id, Id), Id>,
+    pub places: &'a IdMap<(Id, Id), Id>,
     /// The types of the 16-bit and 32-bit unsigned integers and floats; 0 where
     /// the module has none.
     pub u16_type: Id,
@@ -163,15 +164,31 @@ struct Function<'a, 'b> {
     known: &'a Known<'a>,
     adds: Adds<'b>,
     /// The constants of at most 32 bits, with their types and bits.
-    numbers: HashMap<Id, (Id, u32)>,
+    numbers: ById<(Id, u32)>,
     words: Vec<u32>,
     at: Vec<usize>,
     /// The variables whose loads and stores are all seen, numbered.
-    tracked: HashMap<Id, usize>,
+    tracked: ById<usize>,
+    /// How many of them there are.
+    variables: usize,
     /// The ids with a decoration: they stay the results of their operations.
-    decorated: HashSet<Id>,
+    decorated: ById<()>,
     /// What stands for an id.
-    same: HashMap<Id, Id>,
+    same: ById<Id>,
+}
+
+/// The function as a pass has it so far, and where in it an id is made.
+struct Made {
+    at: ById<usize>,
+    words: Vec<u32>,
+}
+
+impl Made {
+    /// The instruction that makes `id`, by the words it has now.
+    fn get(&self, id: &Id) -> Option<&[u32]> {
+        let at = *self.at.get(id)?;
+        Some(&self.words[at..at + (self.words[at] >> 16) as usize])
+    }
 }
 
 /// A block: its instructions, and the blocks after it.
@@ -218,16 +235,16 @@ impl Function<'_, '_> {
 
     /// Number the variables that only loads and stores of the whole name.
     fn track(&mut self) {
-        let arrays: HashMap<Id, Id> = self
+        let arrays: IdMap<Id, Id> = self
             .known
             .places
             .iter()
             .map(|((array, _), p)| (*p, *array))
             .collect();
-        let made: HashSet<Id> = arrays.values().copied().collect();
+        let made: IdSet<Id> = arrays.values().copied().collect();
         // The start of the function makes the places from their arrays.
         let place = |ins: &[u32]| ins[0] as u16 == op::ACCESS_CHAIN && arrays.contains_key(&ins[2]);
-        let mut lost = HashSet::new();
+        let mut lost = IdSet::default();
         for k in 0..self.at.len() {
             let ins = self.ins(k);
             if place(ins) {
@@ -251,13 +268,14 @@ impl Function<'_, '_> {
             .filter(|p| !lost.contains(p) && arrays.get(p).is_none_or(|a| !lost.contains(a)))
             .collect();
         all.sort_unstable();
+        self.variables = all.len();
         self.tracked = all.into_iter().enumerate().map(|(n, p)| (p, n)).collect();
     }
 
     /// The blocks in their order, the first the start of the function.
     fn blocks(&self) -> Vec<Block> {
         let mut starts = vec![0];
-        let mut of = HashMap::new();
+        let mut of = IdMap::default();
         for k in 0..self.at.len() {
             let ins = self.ins(k);
             if ins[0] as u16 == op::LABEL {
@@ -285,7 +303,7 @@ impl Function<'_, '_> {
     /// ways bring was made on all of them, so its operation is ahead of the block
     /// on each way.
     fn known_at_start(&self, blocks: &[Block]) -> Vec<Vec<Id>> {
-        let n = self.tracked.len();
+        let n = self.variables;
         if n.saturating_mul(blocks.len()) > MOST_KNOWN {
             return vec![Vec::new(); blocks.len()];
         }
@@ -300,7 +318,7 @@ impl Function<'_, '_> {
         let left: Vec<Vec<(usize, Id, bool)>> = blocks
             .iter()
             .map(|b| {
-                let mut last: HashMap<usize, (Id, bool)> = HashMap::new();
+                let mut last: IdMap<usize, (Id, bool)> = IdMap::default();
                 for k in b.code.clone() {
                     let ins = self.ins(k);
                     let Some(v) = self.variable(ins) else {
@@ -369,19 +387,22 @@ impl Function<'_, '_> {
         let blocks = self.blocks();
         let start = self.known_at_start(&blocks);
         let above = above(&blocks);
-        // The instruction that makes an id, by the words it has now.
-        let mut made: HashMap<Id, Vec<u32>> = HashMap::new();
+        let mut made = Made {
+            at: ById::new(),
+            words: Vec::with_capacity(self.words.len()),
+        };
         // The operations so far and the loads of constant memory, each with its
         // result and its block.
-        let mut had: HashMap<Vec<u32>, (Id, usize)> = HashMap::new();
-        let mut grains = HashMap::new();
-        let mut widths = HashMap::new();
-        let mut out = Vec::with_capacity(self.words.len());
+        let mut had: IdMap<Vec<u32>, (Id, usize)> = IdMap::default();
+        let mut grains = ById::new();
+        let mut widths = ById::new();
+        let (mut ins, mut key) = (Vec::new(), Vec::new());
         for (b, block) in blocks.iter().enumerate() {
             let mut value = start[b].clone();
-            value.resize(self.tracked.len(), 0);
+            value.resize(self.variables, 0);
             for k in block.code.clone() {
-                let mut ins = self.ins(k).to_vec();
+                ins.clear();
+                ins.extend_from_slice(self.ins(k));
                 for i in ids(&ins).into_iter().flatten().flatten() {
                     ins[i] = self.now(ins[i]);
                 }
@@ -398,9 +419,9 @@ impl Function<'_, '_> {
                         continue;
                     } else {
                         value[v] = ins[2];
-                        made.insert(ins[2], ins.clone());
+                        made.at.insert(ins[2], made.words.len());
                     }
-                    out.extend(ins);
+                    made.words.extend_from_slice(&ins);
                     continue;
                 }
                 let constant = match o {
@@ -416,7 +437,7 @@ impl Function<'_, '_> {
                         self.same.insert(ins[2], x);
                         continue;
                     }
-                    let mut key = ins.clone();
+                    key.clone_from(&ins);
                     key[2] = 0;
                     if let Some(&(x, at)) = had.get(&key)
                         && is_above(&above, at, b)
@@ -424,7 +445,7 @@ impl Function<'_, '_> {
                         self.same.insert(ins[2], x);
                         continue;
                     }
-                    had.insert(key, (ins[2], b));
+                    had.insert(key.clone(), (ins[2], b));
                 }
                 if has_result(&ins) {
                     if let Some(grain) = self.grain(&ins, &made, &grains) {
@@ -434,23 +455,18 @@ impl Function<'_, '_> {
                         let width = self.width(&ins, &made, &widths);
                         widths.insert(ins[2], width);
                     }
-                    made.insert(ins[2], ins.clone());
+                    made.at.insert(ins[2], made.words.len());
                 }
-                out.extend(ins);
+                made.words.extend_from_slice(&ins);
             }
         }
-        self.set(out);
+        self.set(made.words);
     }
 
     /// An `n` for which the float that `ins` makes is a multiple of 2^-n, where
     /// it is no infinity or NaN. A sum or product rounded to a float is still a
     /// multiple of what the exact one is.
-    fn grain(
-        &self,
-        ins: &[u32],
-        made: &HashMap<Id, Vec<u32>>,
-        grains: &HashMap<Id, i32>,
-    ) -> Option<i32> {
+    fn grain(&self, ins: &[u32], made: &Made, grains: &ById<i32>) -> Option<i32> {
         let known = self.known;
         let of = |id: Id| match self.numbers.get(&id) {
             Some((t, bits)) if *t == known.float_type => grain_of(*bits),
@@ -518,9 +534,9 @@ impl Function<'_, '_> {
     fn identity(
         &self,
         ins: &[u32],
-        made: &HashMap<Id, Vec<u32>>,
-        grains: &HashMap<Id, i32>,
-        widths: &HashMap<Id, u32>,
+        made: &Made,
+        grains: &ById<i32>,
+        widths: &ById<u32>,
     ) -> Option<Id> {
         let known = self.known;
         let of = |id: Id, o: u16| made.get(&id).filter(|i| i[0] as u16 == o);
@@ -624,7 +640,7 @@ impl Function<'_, '_> {
     }
 
     /// The most bits that the 32-bit integer `id` has.
-    fn width_of(&self, id: Id, widths: &HashMap<Id, u32>) -> u32 {
+    fn width_of(&self, id: Id, widths: &ById<u32>) -> u32 {
         match self.numbers.get(&id) {
             Some((_, bits)) => 32 - bits.leading_zeros(),
             None => widths.get(&id).copied().unwrap_or(32),
@@ -632,7 +648,7 @@ impl Function<'_, '_> {
     }
 
     /// The most bits that the 32-bit integer has which `ins` makes.
-    fn width(&self, ins: &[u32], made: &HashMap<Id, Vec<u32>>, widths: &HashMap<Id, u32>) -> u32 {
+    fn width(&self, ins: &[u32], made: &Made, widths: &ById<u32>) -> u32 {
         let of = |id: Id| self.width_of(id, widths);
         let by = |id: Id| self.numbers.get(&id).map(|n| n.1);
         match ins[0] as u16 {
@@ -753,7 +769,7 @@ impl Function<'_, '_> {
         self.set(out);
         // How often each block is named: by a branch, or twice as the end or the
         // next pass of a construct, which it has to stay.
-        let mut named: HashMap<Id, usize> = HashMap::new();
+        let mut named: IdMap<Id, usize> = IdMap::default();
         for k in 0..self.at.len() {
             let ins = self.ins(k);
             let (blocks, times): (&[u32], usize) = match ins[0] as u16 {
@@ -767,29 +783,29 @@ impl Function<'_, '_> {
                 *named.entry(*b).or_default() += times;
             }
         }
-        let mut gone = HashSet::new();
+        let mut gone = vec![false; self.at.len()];
         for k in 0..self.at.len().saturating_sub(1) {
             let (ins, next) = (self.ins(k), self.ins(k + 1));
             let follows = ins[0] as u16 == op::BRANCH && next[0] as u16 == op::LABEL;
             // The branch behind `OpLoopMerge` ends the header of the loop.
             let header = k > 0 && self.ins(k - 1)[0] as u16 == op::LOOP_MERGE;
             if follows && !header && ins[1] == next[1] && named[&next[1]] == 1 {
-                gone.extend([k, k + 1]);
+                gone[k..k + 2].fill(true);
             }
         }
-        self.keep(|k, _| !gone.contains(&k));
+        self.keep(|k, _| !gone[k]);
     }
 
     /// Leave out the stores that nothing reads.
     fn drop_stores(&mut self) {
         let blocks = self.blocks();
-        let n = self.tracked.len();
+        let n = self.variables;
         if n.saturating_mul(blocks.len()) > MOST_KNOWN {
             return;
         }
         // The variables that are read from the start of a block on.
         let mut read = vec![vec![false; n]; blocks.len()];
-        let mut gone = HashSet::new();
+        let mut gone = vec![false; self.at.len()];
         let mut last = false;
         // The set of what is read only grows, so this ends.
         loop {
@@ -806,7 +822,7 @@ impl Function<'_, '_> {
                     if let Some(v) = self.variable(ins) {
                         let store = ins[0] as u16 == op::STORE;
                         if last && store && !live[v] {
-                            gone.insert(k);
+                            gone[k] = true;
                         }
                         live[v] = !store;
                     }
@@ -821,13 +837,13 @@ impl Function<'_, '_> {
             }
             last = !again;
         }
-        self.keep(|k, _| !gone.contains(&k));
+        self.keep(|k, _| !gone[k]);
     }
 
     /// Leave out the operations whose results nothing uses.
     fn drop_unused(&mut self) {
-        let mut used: HashSet<Id> = HashSet::new();
-        let mut gone = HashSet::new();
+        let mut used = ById::new();
+        let mut gone = vec![false; self.at.len()];
         // An operation is behind those that make its operands, in the order of
         // the code: a block is behind the ones that it depends on.
         for k in (0..self.at.len()).rev() {
@@ -835,14 +851,14 @@ impl Function<'_, '_> {
             let o = ins[0] as u16;
             let can = droppable(o) || o == op::LOAD && self.variable(ins).is_some();
             if can && !used.contains(&ins[2]) {
-                gone.insert(k);
+                gone[k] = true;
                 continue;
             }
             for i in ids(ins).into_iter().flatten().flatten() {
-                used.insert(ins[i]);
+                used.insert(ins[i], ());
             }
         }
-        self.keep(|k, _| !gone.contains(&k));
+        self.keep(|k, _| !gone[k]);
     }
 
     fn keep(&mut self, keep: impl Fn(usize, &[u32]) -> bool) {
@@ -917,9 +933,10 @@ pub(crate) fn shorten(words: Vec<u32>, known: &Known, adds: Adds) -> Vec<u32> {
         numbers,
         words: Vec::new(),
         at: Vec::new(),
-        tracked: HashMap::new(),
-        decorated: HashSet::new(),
-        same: HashMap::new(),
+        tracked: ById::new(),
+        variables: 0,
+        decorated: ById::new(),
+        same: ById::new(),
     };
     f.set(words);
     if !(0..f.at.len()).all(|k| ids(f.ins(k)).is_some()) {
@@ -927,8 +944,8 @@ pub(crate) fn shorten(words: Vec<u32>, known: &Known, adds: Adds) -> Vec<u32> {
     }
     let marks = std::mem::take(f.adds.annotations);
     let marks = crate::spirv::split(&marks);
-    f.decorated = marks.iter().map(|m| m[1]).collect();
-    let results = |f: &Function| -> HashSet<Id> {
+    f.decorated = marks.iter().map(|m| (m[1], ())).collect();
+    let results = |f: &Function| -> IdSet<Id> {
         let with = |k: usize| droppable(f.ins(k)[0] as u16) || f.ins(k)[0] as u16 == op::LOAD;
         (0..f.at.len())
             .filter(|k| with(*k))

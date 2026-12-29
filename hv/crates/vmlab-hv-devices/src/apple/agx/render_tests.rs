@@ -8972,6 +8972,30 @@ fn the_set_of_a_probe_is_in_the_memory_of_a_card_that_has_its_own() {
     }
 }
 
+/// G3021 (card #3707): the barrier of a fragment shader is an atomic operation
+/// on one word, for each pixel. A card with a memory of its own has the word
+/// there and not behind the bus, any other device in the host's. The picture is
+/// the same.
+#[test]
+fn the_word_of_a_draws_barrier_is_in_the_memory_of_a_card_that_has_its_own() {
+    use super::vulkan::Reads;
+    for (own, reads) in [(true, Reads::Shaders), (false, Reads::Device)] {
+        let scene = pick_scene("pick", 0);
+        let at = GuestAddress(more_phys(PICK_CODE));
+        scene.memory.write_slice(&chained_pick(0), at).unwrap();
+        let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+        if open(&mut renderer).is_none() {
+            return;
+        }
+        renderer.own_memory(own);
+        let notes = run_job(&scene, &mut renderer);
+        assert!(notes.is_empty(), "{own}: {notes:?}");
+        assert_eq!(renderer.barrier_word(), Some(reads));
+        let (count, wrong) = pick_wrong(&scene, |x, y| pick_texel(pick_element(x, y, 0)));
+        assert_eq!(count, 0, "{own}: {count} pixels wrong: {wrong:#?}");
+    }
+}
+
 /// `pick`'s main part with `links` more samples behind its first: each of the
 /// element that six bits of the red of the texel before name.
 /// `shr r10, r12, 17`, `and r10, r10, 63`, `shl r11, r10, 6`,

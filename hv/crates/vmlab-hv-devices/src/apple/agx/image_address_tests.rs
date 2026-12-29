@@ -29,7 +29,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use vmlab_hv_agx::exec::{self, DeviceMemory, Grid};
 use vmlab_hv_agx::translate::{
-    Bindings, PAGE, Stage, TABLE_HEAD, TABLE_MARKS, TABLE_SECOND, TABLE_TOP, translate,
+    Bindings, PAGE, Stage, TABLE_HEAD, TABLE_MARKS, TABLE_SECOND, TABLE_TOP, Translation, translate,
 };
 
 use super::image::WrittenImage;
@@ -235,6 +235,7 @@ fn run_edited(
     let global = global(glsl);
     let groups = [0, 1, 2].map(|c| global[c].div_ceil(local[c]));
     let mut total = 0;
+    let mut modules = Vec::new();
     for (layout, shape, level) in layouts(f.bytes) {
         let what = format!("{name}, {}, {layout}", f.what);
         let image = WrittenImage {
@@ -307,23 +308,45 @@ fn run_edited(
             &mut theirs,
         )
         .unwrap_or_else(|e| panic!("{what}: the SPIR-V of the GLSL: {e}"));
-        let mut ours = Marked {
-            guest: before.clone(),
-            marks: BTreeMap::new(),
-        };
-        ours.guest.images.clear();
-        exec::dispatch(
-            &t.spirv,
-            &Grid {
+        let run = |t: &Translation, uniforms: &[u32]| {
+            let mut ours = Marked {
+                guest: before.clone(),
+                marks: BTreeMap::new(),
+            };
+            ours.guest.images.clear();
+            let grid = Grid {
                 groups,
                 local,
                 limit: None,
-            },
-            &[],
-            &push(global),
-            &mut ours,
-        )
-        .unwrap_or_else(|e| panic!("{what}: the translation: {e}"));
+            };
+            exec::dispatch(&t.spirv, &grid, uniforms, &push(global), &mut ours)
+                .unwrap_or_else(|e| panic!("{what}: the translation: {e}"));
+            ours
+        };
+        let ours = run(&t, &[]);
+        // G3020: with the places of the images in words of the uniform buffer,
+        // one module of each form stores the same.
+        let places: Vec<u32> = bindings
+            .address_images
+            .iter()
+            .flat_map(|a| a.layout.words().unwrap())
+            .collect();
+        for a in &mut bindings.address_images {
+            *a = a.form();
+        }
+        bindings.image_words = true;
+        let by_words = translate(&program, Stage::Kernel, &bindings).unwrap();
+        let first = by_words.interface.image_words.expect("words") as usize;
+        let mut uniforms = vec![0; first];
+        uniforms.extend(places);
+        let same = run(&by_words, &uniforms);
+        assert_eq!(same.guest.words, ours.guest.words, "{what}: by words");
+        assert_eq!(same.marks, ours.marks, "{what}: by words");
+        let form = bindings.address_images[0].layout;
+        match modules.iter().find(|(f, _)| *f == form) {
+            Some((_, module)) => assert_eq!(*module, by_words.spirv, "{what}: one module"),
+            None => modules.push((form, by_words.spirv)),
+        }
         let Marked { guest: ours, marks } = ours;
 
         // The words of each texel the GLSL wrote.
