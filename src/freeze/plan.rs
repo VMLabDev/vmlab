@@ -179,23 +179,30 @@ pub struct FreezeInput {
 
 /// What a freeze copies beside a machine's frozen disks, when present: the
 /// UEFI variables and how they were last booted, the TPM, the template
-/// reference, the first-boot mark and a `tsc = "host"` VM's pinned TSC
-/// frequency (§5.2).
-pub const CARRIED: [&str; 6] = [
+/// reference, the first-boot mark, a `tsc = "host"` VM's pinned TSC
+/// frequency (§5.2) and the key bags' state of macOS 27 on the Apple M1.
+pub const CARRIED: [&str; 7] = [
     "OVMF_VARS.fd",
     "OVMF_VARS.boot",
     "tpm-state",
     "clone-source",
     "firstboot.done",
     "tsc-hz",
+    SEP_STATE,
 ];
+
+/// The file beside the disks of a macOS 27 machine on the Apple M1 in which
+/// vmlab-hv's SEP keeps the root key of the user's key bags (card #3678).
+/// The bags are on the disk and open under this key alone, so it goes
+/// wherever the disk goes, and never into an archive.
+pub const SEP_STATE: &str = "sep-state";
 
 /// What of [`CARRIED`] belongs to the disks' state rather than to the
 /// machine's identity: the UEFI variable store, the record of how it was last
-/// booted, and the TPM. A freeze-point restore returns these with the disks
+/// booted, the TPM, and the key bags' state. A freeze-point restore returns these with the disks
 /// (§21.3), as an offline restore of an ordinary snapshot does (§7.3). The
 /// record comes before its store here, and [`point_firmware`] relies on it.
-pub const POINT_STATE: [&str; 3] = ["OVMF_VARS.boot", "OVMF_VARS.fd", "tpm-state"];
+pub const POINT_STATE: [&str; 4] = ["OVMF_VARS.boot", "OVMF_VARS.fd", "tpm-state", SEP_STATE];
 
 /// One entry of [`POINT_STATE`] on one machine, as the filesystem has it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1294,6 +1301,7 @@ mod tests {
             fact("OVMF_VARS.boot", true, true),
             fact("OVMF_VARS.fd", true, true),
             fact("tpm-state", true, false),
+            fact("sep-state", true, true),
         ];
         let plan = plan_point_restore("dc", "base", 1, &[d], &firmware).unwrap();
         let short = |p: &Path| file_name(p).to_string_lossy().into_owned();
@@ -1313,16 +1321,19 @@ mod tests {
             [
                 "cp OVMF_VARS.boot.restore",
                 "cp OVMF_VARS.fd.restore",
+                "cp sep-state.restore",
                 "disk",
                 "mv OVMF_VARS.boot OVMF_VARS.boot.old",
                 "plain OVMF_VARS.boot",
                 "mv OVMF_VARS.fd OVMF_VARS.fd.old",
                 "mv OVMF_VARS.fd.restore OVMF_VARS.fd",
                 "mv tpm-state tpm-state.old",
+                "mv sep-state sep-state.old",
+                "mv sep-state.restore sep-state",
                 "mv OVMF_VARS.boot.restore OVMF_VARS.boot",
             ]
         );
-        assert_eq!(plan.cleanup.len(), 4, "three set aside, and the hold");
+        assert_eq!(plan.cleanup.len(), 5, "four set aside, and the hold");
     }
 
     #[test]

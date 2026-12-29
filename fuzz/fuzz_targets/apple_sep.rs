@@ -9,6 +9,9 @@
 #[path = "../../hv/crates/vmlab-hv-devices/src/apple/sep/fuzzing.rs"]
 mod fuzzing;
 #[allow(dead_code)]
+#[path = "../../hv/crates/vmlab-hv-devices/src/apple/sep/key_bags.rs"]
+mod key_bags;
+#[allow(dead_code)]
 #[path = "../../hv/crates/vmlab-hv-devices/src/apple/sep/key_store.rs"]
 mod key_store;
 
@@ -16,4 +19,5 @@ use libfuzzer_sys::fuzz_target;
 
 fuzz_target!(|data: &[u8]| {
     let _ = fuzzing::one(data);
+    fuzzing::key_bags(data);
 });

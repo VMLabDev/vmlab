@@ -265,6 +265,11 @@ impl VmDirs {
     pub fn tpm_state(&self) -> PathBuf {
         self.local.join("tpm-state")
     }
+    /// The key bags' state of a macOS 27 on the Apple M1 machine
+    /// ([`crate::freeze::plan::SEP_STATE`]).
+    pub fn sep_state(&self) -> PathBuf {
+        self.local.join(crate::freeze::plan::SEP_STATE)
+    }
     /// What each offline snapshot holds beside the disks (§7.3): one
     /// directory per snapshot.
     pub fn snapshot_state(&self) -> PathBuf {
@@ -276,6 +281,7 @@ impl VmDirs {
             self.ovmf_vars(),
             self.ovmf_vars_boot(),
             self.tpm_state(),
+            self.sep_state(),
         )
     }
     /// The TSC frequency a `tsc = "host"` VM was pinned at, at its first KVM
@@ -947,6 +953,10 @@ impl VmInstance {
             }
         } else {
             let t = self.template();
+            // The key bags on the template's disk open under its root key.
+            if let Some(set) = &t.template_macos {
+                set.copy_sep_state(&self.dirs.sep_state())?;
+            }
             match (&t.backing, t.disk_size) {
                 (Some(backing), _) => {
                     clone_template_disk(
@@ -1298,6 +1308,11 @@ impl VmInstance {
             },
             apple_pmp_clpc_name,
             apple_dcp_interface,
+            apple_sep_state: t
+                .template_macos
+                .as_ref()
+                .is_some_and(|set| set.has_key_bags())
+                .then(|| self.dirs.sep_state()),
             agent_sock: self.dirs.agent_sock(),
             vnc_sock: self.dirs.vnc_sock(),
             display_sock: self.dirs.display_sock(),

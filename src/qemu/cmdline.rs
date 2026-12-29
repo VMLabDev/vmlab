@@ -34,6 +34,9 @@ pub struct VmPaths {
     /// The host's value of the display firmware for a macos-m1 VM of a later
     /// macOS (card #3267), handled as the name above is.
     pub apple_dcp_interface: Option<vmlab_hv_proto::machine::AppleDcpInterface>,
+    /// Where vmlab-hv keeps the key bags' state of a macOS that has them
+    /// (card #3678): `sep-state` beside the disk.
+    pub apple_sep_state: Option<PathBuf>,
     /// vmlab-agent channel (`vmlab.agent.0`): interactive terminals,
     /// streaming exec, file transfer, metrics — see `guest/agent-proto`.
     pub agent_sock: PathBuf,

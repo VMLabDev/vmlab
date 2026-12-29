@@ -246,6 +246,7 @@ use vmlab_hv_devices::apple::pmp;
 use vmlab_hv_devices::apple::regfile::{self, Cpufreq, RegisterFile};
 use vmlab_hv_devices::apple::s2r::{self, SystemSleep};
 use vmlab_hv_devices::apple::sart::{self, Sart};
+use vmlab_hv_devices::apple::sep::key_bags::KeyBags;
 use vmlab_hv_devices::apple::sep::{self, Sep};
 use vmlab_hv_devices::apple::smc::{self, Smc, Sram, SramWindow};
 use vmlab_hv_devices::apple::spi::nor::Nor;
@@ -4908,6 +4909,12 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
     sep.set_irqs(std::array::from_fn(|n| {
         Aic::irq_line(&aic, map::SEP_IRQ + n)
     }));
+    // The user's key bags (card #3678).
+    if let Some(path) = &desc.apple_sep_state {
+        let key_bags = KeyBags::open(path.clone())
+            .map_err(|error| invalid(format!("apple_sep_state {}: {error}", path.display())))?;
+        sep.set_key_bags(key_bags);
+    }
     let sep = Arc::new(Mutex::new(sep));
     place(map::SEP, sep::SIZE, sep.clone())?;
 

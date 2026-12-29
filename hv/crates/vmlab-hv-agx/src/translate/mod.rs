@@ -2597,12 +2597,12 @@ impl<'a> Tx<'a> {
             other => return Err(format!("dimension {}", other.unwrap_or("?"))),
         };
         let offset = match offset.kind {
-            Kind::Reg => self
+            Kind::Imm => offset.value as u16,
+            _ => self
                 .known
                 .get(&(offset.value as u16))
                 .copied()
                 .ok_or("a tile offset that is not a known constant")?,
-            _ => return Err("tile offset".into()),
         };
         let rt = self
             .render_target(u32::from(offset))
