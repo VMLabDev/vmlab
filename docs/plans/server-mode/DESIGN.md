@@ -522,6 +522,11 @@ attacker.
 - **K5.** The service takes the client from the list, writes the list, and then cuts
   the live connection of this client, all under the one lock that also admits
   connections. So a connection that is just coming up is either cut or refused.
+  When the list cannot be written, for example because the disk is full, the client is cut
+  and refused all the same, and `remove` reports an error that says what is missing: the
+  service tries the write again each minute, and a restart before it works brings the
+  client back. The same holds for `disallow`. The review of S0 changed this: with "write
+  first" alone, who fills the disk could not be removed.
 - **K6.** It tells the link daemon that the client is removed. The link daemon ends the
   commands of this client that end with the connection (W6), makes its folders answer
   with an error at once and not after the usual time, and removes its mount as soon as
