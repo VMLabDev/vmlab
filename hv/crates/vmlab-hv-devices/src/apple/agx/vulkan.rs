@@ -4959,10 +4959,59 @@ struct UdmabufCreate {
 const UDMABUF_CREATE: libc::c_ulong = 0x4018_7542;
 const UDMABUF_FLAGS_CLOEXEC: u32 = 1;
 
+/// Make the pages of a region of guest RAM through its mapping, as huge pages
+/// where the host has them, before a udmabuf pins them (G2370, card #3695).
+///
+/// A udmabuf makes the pages that the memfd does not have yet, and all of
+/// them small: the wish for huge pages belongs to a mapping, not to the file.
+/// The host moves small pages to make room for huge ones of other programs,
+/// also pinned ones, where it fails after it took them out of the mappings. A
+/// vCPU that touches such a page meanwhile sleeps until the host is done. A
+/// huge page is never moved for that.
+pub(super) fn make_huge(region: &crate::GuestRegion) {
+    let (at, size) = (region.as_ptr().cast(), region.len() as usize);
+    // SAFETY: the whole mapping of the region, which the caller borrows. The
+    // first advice changes no content, and the second one faults the pages in
+    // as a write that writes nothing.
+    let made = unsafe {
+        // A host without huge pages refuses it: the pages are small then.
+        libc::madvise(at, size, libc::MADV_HUGEPAGE);
+        // The udmabuf holds the pages anyway. Locked, the host does not try to
+        // swap them out, for which it takes them out of the mapping. An account
+        // whose limit is lower gets a refusal, and the tries go on.
+        libc::mlock2(at, size, libc::MLOCK_ONFAULT);
+        let made = libc::madvise(at, size, libc::MADV_POPULATE_WRITE);
+        // A fault that found no free block of 2 MiB took small pages. This
+        // call moves them into huge ones, and is refused while there is no
+        // free block. The guest does not run yet, so there is time to ask
+        // again.
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        while made == 0
+            && libc::madvise(at, size, libc::MADV_COLLAPSE) != 0
+            && matches!(
+                std::io::Error::last_os_error().raw_os_error(),
+                Some(libc::ENOMEM | libc::EAGAIN)
+            )
+            && std::time::Instant::now() < end
+        {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        made
+    };
+    if made != 0 {
+        // The udmabuf makes the pages, or says why it cannot.
+        log::info!(
+            "apple/agx: the pages of RAM at {:#x} are not made ahead: {}",
+            region.start_addr().0,
+            std::io::Error::last_os_error()
+        );
+    }
+}
+
 /// A dma-buf of `size` bytes of the memfd `memfd` from `offset`. The
 /// memfd gains `F_SEAL_SHRINK`, which a udmabuf needs; guest RAM never
 /// shrinks.
-fn udmabuf(memfd: i32, offset: u64, size: u64) -> Result<OwnedFd, String> {
+pub(super) fn udmabuf(memfd: i32, offset: u64, size: u64) -> Result<OwnedFd, String> {
     // SAFETY: plain syscalls on descriptors this function owns or borrows;
     // the ioctl's argument is a live, correctly laid out struct.
     unsafe {
@@ -6413,6 +6462,7 @@ impl Gpu {
             if !problems.is_empty() {
                 return Err(udmabuf::causes(&problems));
             }
+            make_huge(region);
             let fd = udmabuf(file.file().as_raw_fd(), file.start(), size)?;
             let kind = vk::ExternalMemoryHandleTypeFlags::DMA_BUF_EXT;
             let api = ash::khr::external_memory_fd::Device::new(&self.instance, &self.device);

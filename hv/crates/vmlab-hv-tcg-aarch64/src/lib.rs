@@ -37,6 +37,8 @@ pub mod track;
 mod wait;
 pub mod wkdm;
 
+pub use vmlab_hv_tcg_jit::small;
+
 pub use exec::{Conduit, Cpu, Stop, Taken};
 pub use generated::decode::{Decoded, Features, Fields, FormatClass, Record, decode, decode_for};
 pub use state::State;

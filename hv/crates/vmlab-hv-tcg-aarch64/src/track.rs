@@ -13,7 +13,7 @@
 use std::cell::Cell;
 use std::collections::VecDeque;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::time::Instant;
 
 /// What a vCPU does.
@@ -103,6 +103,16 @@ pub struct Stay {
     pub to: u64,
 }
 
+/// The long device accesses to one page of addresses.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Slow {
+    /// The first address of the page.
+    pub page: u64,
+    /// How many took `LONG_NS` or more, and the longest one.
+    pub count: u64,
+    pub longest: u64,
+}
+
 /// What the vCPU did before a stay: the reason, its detail and its time, and
 /// the time at which the stay began.
 type Before = (What, u64, u64, u64);
@@ -120,6 +130,10 @@ pub struct Track {
     /// reason inside another is counted in both.
     spent: [AtomicU64; What::COUNT],
     long: Mutex<VecDeque<Stay>>,
+    /// One for each page of device registers with a long access.
+    slow: Mutex<Vec<Slow>>,
+    /// The vCPU asks for a report (`Track::ask`).
+    asked: AtomicBool,
 }
 
 impl Track {
@@ -136,6 +150,8 @@ impl Track {
             since: AtomicU64::new(0),
             spent: Default::default(),
             long: Mutex::default(),
+            slow: Mutex::default(),
+            asked: AtomicBool::new(false),
         }))
     }
 
@@ -173,6 +189,22 @@ impl Track {
             .collect()
     }
 
+    /// The device pages with long accesses since the start, without an order.
+    pub fn slow(&self) -> Vec<Slow> {
+        self.slow.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    /// The guest did what it does when it panics: the watcher is to write
+    /// its report now, and not when the machine resets.
+    pub fn ask(&self) {
+        self.asked.store(true, Ordering::Relaxed);
+    }
+
+    /// Whether [`Track::ask`] came since the last call.
+    pub fn take_asked(&self) -> bool {
+        self.asked.load(Ordering::Relaxed) && self.asked.swap(false, Ordering::Relaxed)
+    }
+
     fn set(&self, what: What, detail: u64, since: u64) {
         self.what.store(what as usize, Ordering::Relaxed);
         self.detail.store(detail, Ordering::Relaxed);
@@ -201,6 +233,20 @@ impl Track {
         // The loop begins again: it has the time outside every reason.
         let since = if old == What::Loop { to } else { old_since };
         self.set(old, old_detail, since);
+        if to - from >= LONG_NS && what == What::Device {
+            let page = detail & !0x3fff;
+            let mut slow = self.slow.lock().unwrap_or_else(|e| e.into_inner());
+            let at = slow.iter().position(|s| s.page == page).unwrap_or_else(|| {
+                slow.push(Slow {
+                    page,
+                    count: 0,
+                    longest: 0,
+                });
+                slow.len() - 1
+            });
+            slow[at].count += 1;
+            slow[at].longest = slow[at].longest.max(to - from);
+        }
         if to - from >= LONG_NS && what != What::Guest {
             let mut long = self.long.lock().unwrap_or_else(|e| e.into_inner());
             if long.len() == KEPT {
@@ -299,6 +345,12 @@ mod tests {
         assert!(track.spent(What::Device) >= LONG_NS);
         assert!(track.spent(What::Guest) >= track.spent(What::Device));
         assert!(track.long(track.now()).is_empty());
+        let slow = track.slow();
+        assert_eq!((slow.len(), slow[0].page, slow[0].count), (1, 0, 1));
+        assert!(slow[0].longest >= LONG_NS);
+        assert!(!track.take_asked());
+        track.ask();
+        assert!(track.take_asked() && !track.take_asked());
         attach(None);
         let _none = enter(What::Cut, 1);
         assert_eq!(track.doing().0, What::Loop);
