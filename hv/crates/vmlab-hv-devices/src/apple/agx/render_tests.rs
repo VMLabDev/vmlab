@@ -889,21 +889,46 @@ fn a_low_udmabuf_limit_refuses_only_a_device_that_takes_no_host_pointer() {
     }
 }
 
-/// The huge pages in the mapping of `memory`, in KiB.
-fn huge_kib(memory: &GuestMemory) -> u64 {
+/// The line `key` of what the host says of the mapping of the RAM.
+fn mapping_line(memory: &GuestMemory, key: &str) -> String {
     let at = memory.iter().next().unwrap().as_ptr() as u64;
     let mut inside = false;
     for line in std::fs::read_to_string("/proc/self/smaps").unwrap().lines() {
-        let mut words = line.split_ascii_whitespace();
-        let first = words.next().unwrap_or_default();
+        let first = line.split_ascii_whitespace().next().unwrap_or_default();
         if let Some((from, to)) = first.split_once('-') {
             let hex = |text| u64::from_str_radix(text, 16).unwrap();
             inside = (hex(from)..hex(to)).contains(&at);
-        } else if inside && first == "ShmemPmdMapped:" {
-            return words.next().unwrap().parse().unwrap();
+        } else if inside && first == key {
+            return line[key.len()..].into();
         }
     }
-    panic!("no mapping at {at:#x}");
+    panic!("no {key} of a mapping at {at:#x}");
+}
+
+/// The KiB of the RAM that this process has as huge pages.
+fn huge_kib(memory: &GuestMemory) -> u64 {
+    let line = mapping_line(memory, "ShmemPmdMapped:");
+    line.trim().trim_end_matches(" kB").parse().unwrap()
+}
+
+/// Card #3695: the host tried to swap the pinned RAM out, and took its pages
+/// out of the mapping for that.
+#[test]
+fn the_host_does_not_swap_the_ram_of_a_udmabuf_out() {
+    let memory = memfd_memory();
+    let mut limit = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: the argument is a live struct of the right type.
+    unsafe { libc::getrlimit(libc::RLIMIT_MEMLOCK, &mut limit) };
+    if limit.rlim_cur < 1 << 30 {
+        eprintln!("SKIP: the limit of locked memory is {}", limit.rlim_cur);
+        return;
+    }
+    assert!(!mapping_line(&memory, "VmFlags:").contains(" lo"));
+    vulkan::make_huge(memory.iter().next().unwrap());
+    assert!(mapping_line(&memory, "VmFlags:").contains(" lo"));
 }
 
 /// Card #3695 (G2370): the RAM that a udmabuf pins is on huge pages, which

@@ -483,4 +483,34 @@ mod tests {
         });
         assert!(huge.unwrap() >= HUGE_PAGE >> 10, "{huge:?} KiB on huge pages");
     }
+
+    /// Card #3695: the host swapped the records out, and their huge pages came
+    /// back as small ones.
+    #[test]
+    fn the_host_does_not_swap_the_pool_or_the_table_out() {
+        if !crate::region::tests::may_lock() {
+            return;
+        }
+        let locked = |at: usize| {
+            let maps = std::fs::read_to_string("/proc/self/smaps").expect("the maps");
+            let mut inside = false;
+            let flags = maps.lines().find(|line| {
+                let first = line.split_ascii_whitespace().next().unwrap_or_default();
+                if let Some((from, to)) = first.split_once('-') {
+                    let hex = |text| usize::from_str_radix(text, 16).unwrap();
+                    inside = (hex(from)..hex(to)).contains(&at);
+                }
+                inside && first == "VmFlags:"
+            });
+            flags.expect("a mapping").contains(" lo")
+        };
+        let pool = Pool::map(4 * HUGE_PAGE).expect("8 MiB of addresses");
+        assert!(locked(pool.start));
+        let mut table = vec![0u8; 4 * HUGE_PAGE];
+        let middle = table.as_ptr() as usize + 2 * HUGE_PAGE;
+        assert!(!locked(middle));
+        // SAFETY: the bytes are of this test alone.
+        unsafe { make_huge(table.as_mut_ptr(), table.len()) };
+        assert!(locked(middle));
+    }
 }

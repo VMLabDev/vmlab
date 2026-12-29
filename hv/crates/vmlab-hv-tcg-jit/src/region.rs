@@ -869,7 +869,7 @@ impl Drop for Mapping {
 unsafe impl Send for Region {}
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     /// macos-m1 card #3145, W1: each CPU writes into parts of its own, and
@@ -1044,6 +1044,48 @@ mod tests {
             }
             assert_eq!((pool.warm_parts(), given()), (Some(made), made));
         }
+    }
+
+    /// Whether this account may lock what these tests lock. Many hosts allow
+    /// 8 MiB for each account, and there [`keep`] does nothing.
+    pub(crate) fn may_lock() -> bool {
+        let mut limit = libc::rlimit {
+            rlim_cur: 0,
+            rlim_max: 0,
+        };
+        // SAFETY: the argument is a live struct of the right type.
+        let asked = unsafe { libc::getrlimit(libc::RLIMIT_MEMLOCK, &mut limit) };
+        let may = asked == 0 && limit.rlim_cur >= 1 << 30;
+        if !may {
+            eprintln!("SKIP: the limit of locked memory is {}", limit.rlim_cur);
+        }
+        may
+    }
+
+    /// Card #3695: the host swapped the code out, and the huge pages came back
+    /// as small ones. One locked mapping of the file is enough.
+    #[test]
+    fn the_host_does_not_swap_the_code_of_a_shared_pool_out() {
+        if !may_lock() {
+            return;
+        }
+        let region = Region::to_share(8 * PART_BYTES, 8).expect("a memfd region");
+        let pool = region.share(2);
+        // SAFETY: a zeroed `stat` is a valid value, and the descriptor is that
+        // of the pool.
+        let mut stat: libc::stat = unsafe { std::mem::zeroed() };
+        // SAFETY: as above.
+        assert_eq!(unsafe { libc::fstat(pool.mapping.fd, &mut stat) }, 0);
+        let maps = std::fs::read_to_string("/proc/self/smaps").expect("the maps of the process");
+        let mut inside = false;
+        let locked = maps.lines().filter(|line| {
+            let words: Vec<_> = line.split_ascii_whitespace().collect();
+            if words.len() >= 5 && words[0].contains('-') {
+                inside = words[4] == stat.st_ino.to_string();
+            }
+            inside && line.starts_with("VmFlags:") && line.contains(" lo")
+        });
+        assert_eq!(locked.count(), 1);
     }
 
     #[test]
