@@ -1614,14 +1614,26 @@ fn run_parsed(
                 Val::Float(a.mul_add(b, c))
             }
             op::F_ADD | op::F_SUB | op::F_MUL | op::F_DIV => {
-                let a = float(&get(&values, w[2])?)?;
-                let b = float(&get(&values, w[3])?)?;
-                Val::Float(match ins.opcode {
+                let half = matches!(types.get(&w[0]), Some(Ty::Half));
+                let [a, b] = [w[2], w[3]].map(|id| {
+                    let v = get(&values, id)?;
+                    if half { compared(&v) } else { float(&v) }
+                });
+                let (a, b) = (a?, b?);
+                let r = match ins.opcode {
                     op::F_ADD => a + b,
                     op::F_SUB => a - b,
                     op::F_MUL => a * b,
                     _ => a / b,
-                })
+                };
+                // The nearest half of the float is that of the exact value.
+                match half {
+                    true => Val::Int {
+                        bits: u64::from(f32_to_f16(r)),
+                        width: 16,
+                    },
+                    false => Val::Float(r),
+                }
             }
             op::F_ORD_EQUAL
             | op::F_ORD_NOT_EQUAL

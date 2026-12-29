@@ -56,6 +56,7 @@ pub(in crate::translate) fn run_with(main: Vec<Instr>, u: &[u32], native_halves:
         tile: vec![(0, 0)],
         samples: 1,
         native_halves,
+        native_half_fma: native_halves,
         ..Bindings::default()
     };
     let t = translate(&program, Stage::Fragment, &b).unwrap();

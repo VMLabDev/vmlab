@@ -2318,7 +2318,7 @@ impl<'a> Tx<'a> {
         let cond = ins.modifier("condition").unwrap_or(0);
         let c = if ins.op != Op::Fcsel {
             self.icmp(cond, &ins.srcs[0], &ins.srcs[1])?
-        } else if let Some((a, b)) = self.compared_halves(&ins.srcs[0], &ins.srcs[1]) {
+        } else if let Some([a, b]) = self.half_sources([&ins.srcs[0], &ins.srcs[1]]) {
             self.fcmp(cond, a, b)?
         } else {
             let a = self.read_float(&ins.srcs[0]).ok_or("first source")?;

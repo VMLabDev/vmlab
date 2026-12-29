@@ -1,4 +1,4 @@
-//! Tests of the selects of halves (card #3687).
+//! Tests of the selects and the arithmetic of halves (card #3687).
 
 use super::*;
 use crate::isa::Operand;
@@ -137,4 +137,39 @@ fn a_select_of_halves_takes_immediates_and_leaves_the_other_half() {
     assert_eq!(ran.out, [0xabcd, 0, 0, 0]);
     let ran = run_with(over_zeros(fcsel(5, 8, equal)), &[0x5678_3c00], true);
     assert_eq!(ran.out, [0, 0, 0x5678_0000, 0]);
+}
+
+#[test]
+fn arithmetic_of_halves_is_that_of_the_written_out_form() {
+    // `hadd r0l, ...`: its words of the corpus, with other operands.
+    let hadd = one("2680c4000c00");
+    assert_eq!((hadd.op, hadd.dests[0].size), (Op::Hadd, 16));
+    let imm = (0..256).find(|i| minifloat(*i as u8) == 0.5).unwrap();
+    let more = [0x3555u16, 0x3c01, 0x1400, 0x5bff, 0xb8cd];
+    let halves = || HALVES.into_iter().chain(more);
+    let nan = |h: u32| h & 0x7fff > 0x7c00;
+    for (op, count) in [(Op::Hadd, 2), (Op::Hmul, 2), (Op::Hfma, 3)] {
+        for (i, a) in halves().enumerate() {
+            for (j, b) in halves().enumerate() {
+                let c = halves().nth((i * 5 + j * 3) % 17).unwrap();
+                let u = [u32::from(a) | u32::from(b) << 16, u32::from(c)];
+                let mut ins = hadd.clone();
+                ins.op = op;
+                ins.mods = vec![("sat", u32::from((i + j) % 5 == 0))];
+                ins.srcs = vec![uniform(0), uniform(1), uniform(2)];
+                ins.srcs[j % 2].neg = i % 3 == 0;
+                ins.srcs[i % 2].abs = j % 3 == 0;
+                if (i + 2 * j) % 7 == 0 {
+                    ins.srcs[count - 1] = float(imm);
+                }
+                ins.srcs.truncate(count);
+                let [written, native] =
+                    [false, true].map(|n| run_with(over_zeros(ins.clone()), &u, n).out[0]);
+                assert!(
+                    written == native || nan(written) && nan(native),
+                    "{op:?} {a:#x} {b:#x} {c:#x}: {written:#x} and {native:#x}"
+                );
+            }
+        }
+    }
 }
