@@ -724,6 +724,7 @@ fn translate_kernel(
         call_words: calls::by_register(&kernel.program.main),
         copies_apart: kernel.program.copies_apart(),
         tile_threads: job.fragment.is_some(),
+        image_words: true,
         ..Bindings::default()
     };
     // GZ28v: the probe form until the launch's probe has run, then the
@@ -936,14 +937,22 @@ fn translate_kernel(
         .map(|(_, image, _, _)| *image)
         .collect();
     let mut images = Vec::new();
+    // G3020: their places are words of the uniform buffer.
+    let mut places = Vec::new();
     let mut writes_by_address = false;
     if by_address {
         for (ts, image, written, swizzle) in &found {
             let a = image
                 .address_image(*ts, *swizzle)
                 .map_err(|e| format!("{what}: slot {ts}: {e}"))?;
-            bindings.address_images.push(a);
+            let words = a.layout.words();
+            places.push(words.map_err(|e| format!("{what}: slot {ts}: {e}"))?);
+            bindings.address_images.push(a.form());
             writes_by_address |= *written;
+        }
+        // Their size is in those words too.
+        for (_, size) in bindings.imageblock.iter_mut().flat_map(|b| &mut b.extents) {
+            *size = [0; 2];
         }
     } else {
         for (ts, image, written, _) in found {
@@ -1033,6 +1042,10 @@ fn translate_kernel(
     }
     if let Some((first, _)) = i.load_words {
         draw::append_load_offsets(&mut uniforms, &kernel.program.main, first);
+    }
+    if let Some(first) = i.image_words {
+        uniforms.resize(first as usize * 4, 0);
+        uniforms.extend(places.iter().flatten().flat_map(|w| w.to_le_bytes()));
     }
     // The probe leaves out every store, atomic and image write.
     let stores =

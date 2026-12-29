@@ -762,6 +762,7 @@ pub fn shaders(data: &[u8]) -> bool {
                 image_loads: Vec::new(),
                 local_bytes: 256,
                 address_images: Vec::new(),
+                image_words: false,
                 computed: if data.get(1).is_some_and(|b| b & 8 != 0) {
                     vmlab_hv_agx::translate::Computed::Probe
                 } else {
