@@ -76,7 +76,7 @@ page ref_paths {
       | "Path" | "Holds" |
       | "`config.wcl`" | "The host configuration file. See [Host configuration file](ref_host)." |
       | "`registries.json`" | "The searchable OCI namespaces `vmlab template registry` manages. See [Distributing templates over registries](guide_registries)." |
-      | "`servers/`" | "The servers of the unfinished server mode: a folder with the key and the address of each one, and `labs.json` with the server that each lab folder uses. See [vmlab server](cmd_server)." |
+      | "`servers/`" | "The servers of the unfinished server mode: a folder with the key and the address of each one, `labs.json` with the server that each lab folder uses, and `paths.json` with the paths outside of a lab folder that you accepted. `served.json` in the folder of a server has the paths that labs use there. See [vmlab server](cmd_server)." |
       | "`profiles/`" | "User overrides of the shipped guest OS profiles. See [Guest OS profiles](guide_profiles)." |
       | "`~/.docker/config.json`" | "Registry credentials, read and written Docker-style so an existing login works. `DOCKER_CONFIG` names a different directory. Credential helpers named there are invoked." |
   }

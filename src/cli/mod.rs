@@ -1,6 +1,7 @@
 //! CLI surface (PRD §12). The same binary also hosts the supervisor and lab
 //! daemons via hidden subcommands, re-exec'd from the CLI as needed.
 
+mod accept;
 pub mod app;
 mod broken_pipe;
 pub mod console;

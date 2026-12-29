@@ -5,6 +5,7 @@ pub mod appshare;
 #[cfg(any(test, fuzzing))]
 mod archive_fuzz;
 pub mod cli;
+mod client_files;
 mod clientd;
 pub mod config;
 pub mod dev;

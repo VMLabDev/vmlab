@@ -567,3 +567,17 @@ link.mkdir(parents=True, exist_ok=True)
     0x85, 0, 250, 0x8D, 255, 5, 0, 200, 9, 0, 0x89, 0, 13, 255, 0x8D, 255]))
 (link / "hello").write_bytes(
     bytes([3]) + struct.pack("<HHB", 1, 1, 6) + b"0.61.0" + bytes(range(16)))
+
+# client_files: a mode byte, then a message or a script. Mode 0 is a request
+# (the number, the kind 6 "open", a path, how and the rights), mode 1 an answer
+# (a link), and mode 2 requests against a file server: each a kind, a handle, an
+# offset, and a path as a byte (its two highest bits count the names) and the
+# names (`src/client_files/fuzzing.rs`).
+files = root / "client_files" / "corpus"
+files.mkdir(parents=True, exist_ok=True)
+(files / "open").write_bytes(
+    bytes([0]) + struct.pack("<QBH", 7, 6, 6) + b"/lab/a" + bytes([0b1011]) + struct.pack("<H", 0o644))
+(files / "link").write_bytes(bytes([1]) + struct.pack("<QBH", 7, 5, 3) + b"src")
+(files / "script").write_bytes(bytes([
+    2, 4, 0, 0b1011, 0x84, 0, 9, 8, 1, 0, 7, 1, 0, 18, 0, 0, 0x44, 1, 0x44, 9,
+    15, 0, 0, 0x84, 1, 11, 0x44, 9, 2, 0, 0, 0x04, 12, 0, 0, 0x84, 2, 8]))

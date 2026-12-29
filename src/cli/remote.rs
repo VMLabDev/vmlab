@@ -10,7 +10,7 @@ use tokio::sync::mpsc;
 
 use super::lab::LabCmd;
 use super::tty_attach::{RawTerminal, read_input};
-use super::{Cli, Command, SnapshotCmd, VmCmd, lab};
+use super::{Cli, Command, SnapshotCmd, VmCmd, accept, lab};
 use crate::clientd::{self, Want};
 use crate::config::validate::is_dns_label;
 use crate::remote_command::{self, Event, Here, Lost, Request, Shown, Size, Terminal};
@@ -38,6 +38,9 @@ pub(crate) struct Rule {
     /// on this machine: the input can belong to a loop of the shell.
     pub input: bool,
     pub lab: LabOf,
+    /// It can need files of the client. So the client serves those of the lab
+    /// around the folder first (F9).
+    pub files: bool,
 }
 
 /// How a command names its lab.
@@ -66,6 +69,7 @@ fn shows(name: &'static str, lab: LabOf) -> Place {
         goes_on: false,
         input: false,
         lab,
+        files: false,
     })
 }
 
@@ -77,6 +81,18 @@ fn changes(name: &'static str, lab: LabOf) -> Place {
         goes_on: true,
         input: false,
         lab,
+        files: false,
+    })
+}
+
+/// One that starts machines, which use the files that the lab file names.
+fn starts(name: &'static str, lab: LabOf) -> Place {
+    Place::Server(Rule {
+        name,
+        goes_on: true,
+        input: false,
+        lab,
+        files: true,
     })
 }
 
@@ -91,6 +107,7 @@ pub(crate) fn place(command: &Command) -> Place {
             goes_on: false,
             input: true,
             lab: lab_of(Some(vm)),
+            files: false,
         }),
         Command::Logs { target, .. } => shows(
             "logs",
@@ -108,7 +125,7 @@ pub(crate) fn place(command: &Command) -> Place {
             VmCmd::Start { record, .. } if !record.record.is_empty() => {
                 Place::NotYet("vm start --record")
             }
-            VmCmd::Start { vm, .. } => changes("vm start", lab_of(Some(vm))),
+            VmCmd::Start { vm, .. } => starts("vm start", lab_of(Some(vm))),
             VmCmd::Stop { vm, .. } => changes("vm stop", lab_of(Some(vm))),
             VmCmd::Balloon { .. } => Place::NotYet("vm balloon"),
             VmCmd::Ip { .. } => Place::NotYet("vm ip"),
@@ -248,10 +265,20 @@ pub(super) fn run(cli: &Cli) -> Result<Option<ExitCode>> {
         LabOf::Either => lab::current_lab().ok().map(|(name, _)| name),
         LabOf::Words => None,
     };
+    let files = match rule.lab {
+        LabOf::Folder if rule.files => {
+            let folder = crate::paths::find_lab_root(&std::env::current_dir()?)?;
+            Some(accept::list_of(&folder)?)
+        }
+        _ => None,
+    };
     let terminal = terminal(rule.input);
     let keys = terminal.is_some_and(|terminal| terminal.keys);
     let request = Request::new(remote_command::own_words()?, lab, rule.input, terminal)?;
     let end = lab::rt()?.block_on(async {
+        if let Some(files) = files {
+            clientd::serve_files(&server, files).await?;
+        }
         let mut stream = clientd::call(&server, Want::Command).await?;
         // The terminal of the server does the rest from here on.
         let raw = keys.then(RawTerminal::new).transpose()?;
@@ -406,6 +433,18 @@ mod tests {
                 panic!("{words:?} has no way to the server");
             };
             assert_eq!(rule.lab, lab, "{words:?}");
+        }
+    }
+
+    #[test]
+    fn f9_a_command_that_starts_a_machine_brings_the_files_first() {
+        let files = |words: &[&str]| match place(&command(words)) {
+            Place::Server(rule) => rule.files,
+            _ => panic!("{words:?} has no way to the server"),
+        };
+        assert!(files(&["vm", "start", "a"]));
+        for words in [&["status"][..], &["exec", "a", "--", "id"], &["down"]] {
+            assert!(!files(words), "{words:?}");
         }
     }
 
