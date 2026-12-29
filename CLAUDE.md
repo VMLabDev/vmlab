@@ -149,6 +149,10 @@ push, export and release.
 file of the fields that the SEP gives for a session
 (`vmlab_hv_proto::sep_session`); it stays beside the disk as `sep-session`,
 no error or log quotes it, and vmlab ships none.
+The host driver's compiled shaders are in `shaders/<gpu>[-<NVIDIA version>]` of
+the data directory, and vmlab-hv fills them in the background from
+`shader-list`, the programs that guests needed there (card #3698, `agx/shader_list.rs`,
+`agx/vulkan_fill.rs`); neither leaves the machine.
 `audio = true` on such a VM is a USB sound device behind the hub of the
 keyboard and the tablet (card #3429, `AudioDevice::Usb`), playback only.
 **riscv64 VMs run on vmlab-hv's emulator** (§22.7, phase 3b C11): the
