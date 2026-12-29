@@ -1,12 +1,16 @@
 //! Schema and disk imports for lab, template definition, host and profile files.
 
 use std::io;
-use std::path::Path;
-use std::sync::Arc;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
 use anyhow::{Result, anyhow, ensure};
 use rustix::fs::{Mode, OFlags, ResolveFlags, open, openat2};
 use wcl_lang::{Document, Environment, FileLoader, Registry, ast::Item, parse_for_edit};
+
+/// The files that a document has imported so far. One can come late, when a
+/// value that needs it is read.
+pub(crate) type Imported = Arc<Mutex<Vec<PathBuf>>>;
 
 pub(crate) fn open_schema(
     source: &str,
@@ -14,6 +18,17 @@ pub(crate) fn open_schema(
     base: Option<&Path>,
     schema: &'static str,
     text: &'static str,
+) -> Result<Document> {
+    open_schema_and_note(source, name, base, schema, text, Imported::default())
+}
+
+pub(crate) fn open_schema_and_note(
+    source: &str,
+    name: &str,
+    base: Option<&Path>,
+    schema: &'static str,
+    text: &'static str,
+    imported: Imported,
 ) -> Result<Document> {
     let parse_error = |e| anyhow!("parse error in {name}: {e}");
     // Check the entry file before following any imports. A dependency's
@@ -34,12 +49,12 @@ pub(crate) fn open_schema(
         name,
         base.map(Path::to_path_buf),
         &Environment::new(),
-        registry.loader(scoped_loader(base)),
+        registry.loader(scoped_loader(base, imported)),
     )
     .map_err(parse_error)
 }
 
-fn scoped_loader(base: Option<&Path>) -> FileLoader {
+fn scoped_loader(base: Option<&Path>, imported: Imported) -> FileLoader {
     // In-memory sources can have a fictional base. Only disk imports need
     // a real directory. Pin it for the lifetime of all imports, even lazy ones.
     let root = base.and_then(|dir| {
@@ -65,6 +80,9 @@ fn scoped_loader(base: Option<&Path>) -> FileLoader {
         if !file.metadata()?.is_file() {
             return Err(io::Error::other("WCL imports require a regular file"));
         }
-        io::read_to_string(file)
+        let text = io::read_to_string(file)?;
+        let mut imported = imported.lock().unwrap_or_else(|e| e.into_inner());
+        imported.push(path.to_owned());
+        Ok(text)
     })
 }

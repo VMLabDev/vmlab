@@ -1,0 +1,188 @@
+//! The lists of the labs that use one server, for as long as they run (F9).
+//!
+//! They are on the disk before the server gets anything of them, so that a new
+//! client program serves the same paths to a lab that still runs.
+
+use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::os::unix::fs::MetadataExt as _;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use anyhow::{Context as _, Result, bail, ensure};
+use serde::{Deserialize, Serialize};
+use tokio::sync::watch;
+
+use super::accepted::Accepted;
+use super::list::{List, own_folders};
+use super::tree::Tree;
+use crate::known_servers::Servers;
+
+const FILE: &str = "served.json";
+
+/// What is on the disk.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Labs {
+    /// The newest stamp. None comes twice.
+    last: u64,
+    pub labs: BTreeMap<PathBuf, Lab>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(super) struct Lab {
+    /// Another one for each new list.
+    pub stamp: u64,
+    pub list: List,
+}
+
+/// The present lists, and what they say together.
+#[derive(Debug, Default)]
+pub(super) struct View {
+    pub labs: Labs,
+    pub tree: Tree,
+    /// Device and number of the hidden folders, to know them by another path
+    /// too, such as a second mount of the same disk.
+    pub hidden: HashSet<(u64, u64)>,
+}
+
+impl View {
+    fn new(labs: Labs) -> Self {
+        let tree = Tree::new(labs.labs.values().map(|lab| &lab.list));
+        let id = |folder: &PathBuf| {
+            let found = std::fs::symlink_metadata(folder).ok()?;
+            Some((found.dev(), found.ino()))
+        };
+        let hidden = tree.hidden.iter().filter_map(id).collect();
+        Self { labs, tree, hidden }
+    }
+}
+
+pub(crate) struct Served {
+    servers: Servers,
+    file: PathBuf,
+    present: watch::Sender<Arc<View>>,
+}
+
+impl Served {
+    /// The labs that used the server `name` when the last client program ended.
+    pub fn open(servers: &Servers, name: &str) -> Result<Self> {
+        let file = servers.folder().join(name).join(FILE);
+        let mut labs = match std::fs::read(&file) {
+            Ok(text) => serde_json::from_slice::<Labs>(&text)
+                .with_context(|| format!("reading {}", file.display()))?,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Labs::default(),
+            Err(error) => {
+                return Err(error).with_context(|| format!("reading {}", file.display()));
+            }
+        };
+        if !labs.labs.is_empty() {
+            let accepted = Accepted::load(servers)?;
+            let own = own_folders()?;
+            for lab in labs.labs.values_mut() {
+                check(&mut lab.list, &accepted, &own);
+            }
+        }
+        Ok(Self {
+            servers: servers.clone(),
+            file,
+            present: watch::Sender::new(Arc::new(View::new(labs))),
+        })
+    }
+
+    pub(super) fn view(&self) -> Arc<View> {
+        self.present.borrow().clone()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.present.borrow().labs.labs.is_empty()
+    }
+
+    /// Waits until some lab needs files, or until none does.
+    pub async fn wait(&self, is_needed: bool) {
+        let mut present = self.present.subscribe();
+        let is_so = |view: &Arc<View>| view.labs.labs.is_empty() != is_needed;
+        let _ = present.wait_for(is_so).await;
+    }
+
+    /// Changes the lists: first on the disk, then for the server.
+    fn change<T>(&self, change: impl FnOnce(&mut Labs) -> Result<T>) -> Result<T> {
+        let mut result = None;
+        self.present.send_if_modified(|view| {
+            let mut labs = view.labs.clone();
+            let done = change(&mut labs).and_then(|value| {
+                // Of a server that was forgotten just now nothing may come back.
+                let is_there = self.file.parent().is_some_and(Path::is_dir);
+                ensure!(is_there, "this machine is not paired with the server any more");
+                crate::durable_json::save(&self.file, &labs)?;
+                Ok(value)
+            });
+            let is_done = done.is_ok();
+            if is_done {
+                *view = Arc::new(View::new(labs));
+            }
+            result = Some(done);
+            is_done
+        });
+        result.expect("it was called")
+    }
+
+    /// Serves this lab. A path that the user has not accepted stops it, so no
+    /// caller can leave the question out.
+    pub fn allow(&self, mut list: List) -> Result<()> {
+        let accepted = Accepted::load(&self.servers)?;
+        if let Some((path, _)) = accepted.open(&list).first() {
+            bail!(
+                "{} is outside of the lab folder and not accepted",
+                path.display()
+            );
+        }
+        let own = own_folders()?;
+        self.change(|labs| {
+            // The lab can still run, with what it was started with (F9).
+            if let Some(old) = labs.labs.remove(&list.lab) {
+                keep(&mut list, old.list);
+            }
+            check(&mut list, &accepted, &own);
+            labs.last += 1;
+            let stamp = labs.last;
+            labs.labs.insert(list.lab.clone(), Lab { stamp, list });
+            Ok(())
+        })
+    }
+
+    /// The lab is down. Nothing happens when `stamp` is the one of an older list.
+    pub(super) fn release(&self, lab: &Path, stamp: u64) -> Result<()> {
+        let is_present =
+            |labs: &Labs| labs.labs.get(lab).is_some_and(|lab| lab.stamp == stamp);
+        if !is_present(&self.view().labs) {
+            return Ok(());
+        }
+        self.change(|labs| {
+            if is_present(labs) {
+                labs.labs.remove(lab);
+            }
+            Ok(())
+        })
+    }
+}
+
+/// Adds the entries of an older list of the same lab.
+fn keep(list: &mut List, old: List) {
+    for (path, allowed) in old.paths {
+        let entry = list.paths.entry(path).or_insert_with(|| allowed.clone());
+        if entry.right < allowed.right {
+            *entry = allowed;
+        }
+    }
+    for (link, target) in old.links {
+        list.links.entry(link).or_insert(target);
+    }
+    list.hidden.extend(old.hidden);
+}
+
+/// Takes out what the user has not accepted, or not any more.
+fn check(list: &mut List, accepted: &Accepted, own: &BTreeSet<PathBuf>) {
+    let open: Vec<PathBuf> = accepted.open(list).into_iter().map(|(p, _)| p.clone()).collect();
+    list.paths.retain(|path, _| !open.contains(path));
+    list.hidden.extend(own.iter().cloned());
+}

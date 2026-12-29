@@ -5,8 +5,9 @@
 //! One runs for each user of a client. It holds one connection to each server
 //! that is in use, and connects again by itself after a cut. The first command
 //! that needs a server starts it, and it ends 60 s after nothing needs it. The
-//! commands reach it over a socket in the runtime directory. For now it carries
-//! commands. The files and ports of the client come later.
+//! commands reach it over a socket in the runtime directory. It carries commands
+//! and serves the files of the labs ([`crate::client_files`]). The ports of the
+//! client come later.
 
 use std::collections::HashMap;
 use std::io;
@@ -29,6 +30,9 @@ use vmlab_link::key::random;
 use vmlab_link::limits::HANDSHAKE_TIME;
 use vmlab_link::mux::{ByeCode, ChannelError, End, Kind, OpenError};
 
+use crate::client_files::list::List;
+use crate::client_files::served::Served;
+use crate::client_files::server;
 use crate::known_servers::{Known, NoConnection, Servers};
 use crate::proto::server::SocketGuard;
 use crate::version::BUILD;
@@ -69,15 +73,23 @@ const START: Duration = Duration::from_secs(5);
 const STARTS: Duration = Duration::from_secs(20);
 const MOST_STARTS: usize = 6;
 
+/// The pause after a channel for files that has ended while the connection is up.
+const FILES_AGAIN: Duration = Duration::from_secs(1);
+
 /// What the way through `wslg.exe` does not keep of the environment, and this
 /// program needs.
-const ENVIRONMENT: [&str; 5] = [
+const ENVIRONMENT: [&str; 6] = [
     "HOME",
     "XDG_RUNTIME_DIR",
     "XDG_CONFIG_HOME",
+    "XDG_DATA_HOME",
     "XDG_STATE_HOME",
     "RUST_LOG",
 ];
+
+/// Beside them the umask, in octal digits: files that the server makes get the
+/// rights that a command of this user would give them (F15).
+const UMASK: &str = "umask";
 
 // ---- The local socket ----------------------------------------------------
 
@@ -98,6 +110,11 @@ enum Ask {
         name: String,
         want: Want,
     },
+    /// Serve the files of a lab to this server.
+    Files {
+        name: String,
+        list: Box<List>,
+    },
 }
 
 /// What a command needs a server for.
@@ -117,6 +134,8 @@ enum Reply {
         /// The build of the vmlab on the server.
         build: String,
     },
+    /// The list is on the disk and in use.
+    Serving,
     Down {
         /// In a few words, for a list.
         short: String,
@@ -167,6 +186,32 @@ pub(crate) async fn call(server: &str, want: Want) -> Result<UnixStream> {
     Ok(stream)
 }
 
+/// Serves the files of a lab to this server, from now until the lab is down
+/// there. It does not need the server to be there.
+pub(crate) async fn serve_files(server: &str, list: List) -> Result<()> {
+    Servers::open()?.load(server)?;
+    serve_files_at(&socket_path(), server, list, start_program).await
+}
+
+async fn serve_files_at(
+    path: &Path,
+    server: &str,
+    list: List,
+    start: impl AsyncFn(usize) -> Result<Child>,
+) -> Result<()> {
+    let ask = Ask::Files {
+        name: server.to_owned(),
+        list: Box::new(list),
+    };
+    let mut stream = reach_program(path, start).await?;
+    send(&mut stream, &ask).await?;
+    match receive(&mut stream).await? {
+        Some(Reply::Serving) => Ok(()),
+        Some(Reply::Down { short, text }) => bail!(Down { short, text }),
+        Some(Reply::Up { .. }) | None => bail!("the client program of vmlab has ended"),
+    }
+}
+
 /// The build of the vmlab on the server, when it is there.
 pub(crate) async fn state(server: &str) -> Result<String> {
     let path = socket_path();
@@ -205,6 +250,7 @@ async fn call_at(
     match reply {
         Reply::Up { build } => Ok((stream, build)),
         Reply::Down { short, text } => bail!(Down { short, text }),
+        Reply::Serving => bail!("the client program of vmlab has given another answer"),
     }
 }
 
@@ -352,10 +398,11 @@ async fn wsl_command(exe: &Path, distribution: &str) -> Option<Command> {
     let found = timeout(LOCAL, found).await.ok()?.ok()?;
     let wslg = PathBuf::from(String::from_utf8(found.stdout).ok()?.trim_end());
     let user = nix::unistd::User::from_uid(nix::unistd::geteuid()).ok()??;
-    let variables: HashMap<_, _> = ENVIRONMENT
+    let mut variables: HashMap<_, _> = ENVIRONMENT
         .into_iter()
         .filter_map(|name| Some((name, std::env::var(name).ok()?)))
         .collect();
+    variables.extend(own_umask().map(|umask| (UMASK, umask)));
     if !wslg.is_file() {
         return None;
     }
@@ -364,6 +411,13 @@ async fn wsl_command(exe: &Path, distribution: &str) -> Option<Command> {
     let mut command = Command::new("/init");
     command.arg(wslg).args(words);
     Some(command)
+}
+
+/// As the kernel writes it. To ask in the usual way would change it.
+fn own_umask() -> Option<String> {
+    let status = std::fs::read_to_string("/proc/self/status").ok()?;
+    let umask = status.lines().find_map(|line| line.strip_prefix("Umask:"));
+    umask.map(|umask| umask.trim().to_owned())
 }
 
 /// What follows the path of `wslg.exe`. The words pass through a command line of
@@ -406,11 +460,23 @@ pub fn run(environment: Option<String>) -> Result<()> {
         return Err(start_again(&environment)?).context("starting vmlab again");
     }
     crate::supervisor::start_session();
+    raise_file_limit();
     let runtime = tokio::runtime::Runtime::new().context("creating tokio runtime")?;
     runtime.block_on(async {
         let program = Program::new(Servers::open()?)?;
         serve(&socket_path(), program).await
     })
+}
+
+/// A server can have many files open here, and the usual limit is 1,024.
+fn raise_file_limit() {
+    use rustix::process::{Resource, getrlimit, setrlimit};
+
+    let mut limit = getrlimit(Resource::Nofile);
+    limit.current = limit.maximum;
+    if let Err(error) = setrlimit(Resource::Nofile, limit) {
+        warn!("cannot raise the limit of open files: {error}");
+    }
 }
 
 /// Puts the environment in place. A process cannot change its own one safely, so
@@ -421,6 +487,10 @@ fn start_again(environment: &str) -> Result<io::Error> {
 
     let text = hex::decode(environment).context("the environment is no hexadecimal text")?;
     let variables: HashMap<String, String> = serde_json::from_slice(&text)?;
+    if let Some(umask) = variables.get(UMASK) {
+        let umask = u32::from_str_radix(umask, 8).context("the umask is no octal number")?;
+        rustix::process::umask(rustix::fs::Mode::from_raw_mode(umask & 0o777));
+    }
     let known = |(name, _): &(String, String)| ENVIRONMENT.contains(&name.as_str());
     let mut command = std::process::Command::new(crate::paths::self_exe()?);
     command.arg("__clientd");
@@ -504,6 +574,17 @@ async fn caller(mut stream: UnixStream, program: &Arc<Program>) -> Result<Option
     let (name, want) = match receive(&mut stream).await? {
         None => return Ok(None),
         Some(Ask::Leave) => return Ok(Some(stream)),
+        Some(Ask::Files { name, list }) => {
+            let reply = match program.serve_files(&name, *list).await {
+                Ok(()) => Reply::Serving,
+                Err(why) => Reply::Down {
+                    short: why.short().to_owned(),
+                    text: why.message(&name),
+                },
+            };
+            send(&mut stream, &reply).await?;
+            return Ok(None);
+        }
         Some(Ask::Server { name, want }) => (name, want),
     };
     let opened = program.open(&name, want).await;
@@ -632,6 +713,17 @@ impl Program {
         }
     }
 
+    /// Serves the files of a lab to this server.
+    async fn serve_files(&self, name: &str, list: List) -> Result<(), NoConnection> {
+        let (link, _need) = self.need(name)?;
+        let served = link.served.clone();
+        // It writes to the disk.
+        let done = tokio::task::spawn_blocking(move || served.allow(list)).await;
+        done.map_err(anyhow::Error::from)
+            .flatten()
+            .map_err(|error| NoConnection::Failed(format!("{error:#}")))
+    }
+
     /// The link to this server, and what keeps it. A link of an older pairing
     /// with this name ends: it could lead to another account.
     fn need(&self, name: &str) -> Result<(Arc<Link>, Need), NoConnection> {
@@ -644,8 +736,11 @@ impl Program {
             }
             links.remove(name).into_iter().for_each(|old| self.end(old));
         }
-        let known = known.map_err(|error| NoConnection::Failed(format!("{error:#}")))?;
-        let link = Arc::new(Link::new(name, known));
+        let failed = |error| NoConnection::Failed(format!("{error:#}"));
+        let known = known.map_err(failed)?;
+        // A list that cannot be read stops this, and is never taken as empty (K3).
+        let served = Served::open(&self.servers, name).map_err(failed)?;
+        let link = Arc::new(Link::new(name, known, served));
         let need = link.needs.add();
         tokio::spawn(link.clone().run(self.session));
         links.insert(name.to_owned(), link.clone());
@@ -720,6 +815,8 @@ struct Link {
     name: String,
     /// The pairing that this link was made from.
     known: Known,
+    /// The labs that use files of this machine there.
+    served: Arc<Served>,
     needs: Arc<Needs>,
     now: watch::Sender<Now>,
     /// Commands that wait for a try: the number of the one that has to end.
@@ -728,10 +825,11 @@ struct Link {
 }
 
 impl Link {
-    fn new(name: &str, known: Known) -> Self {
+    fn new(name: &str, known: Known, served: Served) -> Self {
         Self {
             name: name.to_owned(),
             known,
+            served: Arc::new(served),
             needs: Arc::new(Needs::new()),
             now: watch::Sender::new(Now {
                 state: State::New,
@@ -809,6 +907,9 @@ impl Link {
             let mut lost = Instant::now();
             // Pauses since the last connection that were not quick.
             let mut pauses = 0;
+            // While a lab there uses files of this machine, the connection is
+            // needed, also when it is lost just now.
+            let mut lab = None;
             loop {
                 let is_wanted = {
                     let mut wanted = false;
@@ -826,7 +927,10 @@ impl Link {
                     Ok(up) => {
                         info!(server = self.name, build = up.build, "connected");
                         self.set(State::Up(up.clone()));
-                        let end = up.connection.ended().await;
+                        let end = tokio::select! {
+                            end = up.connection.ended() => end,
+                            never = self.serve(&up.connection, &mut lab) => match never {},
+                        };
                         info!(server = self.name, "disconnected: {end}");
                         (lost, pauses) = (Instant::now(), 0);
                         lost_by(&end)
@@ -834,6 +938,9 @@ impl Link {
                     Err(why) => why,
                 };
                 let is_final = why.is_final();
+                if is_final || self.served.is_empty() {
+                    lab = None;
+                }
                 if !matches!(&*self.now.borrow(), Now { state: State::Down(old), .. }
                     if old.short() == why.short())
                 {
@@ -863,6 +970,49 @@ impl Link {
         let state = self.now.borrow().state.clone();
         if let State::Up(up) = state {
             up.connection.close(ByeCode::Ended).await;
+        }
+    }
+
+    /// Serves files on this connection as long as a lab needs them. `lab` keeps
+    /// the connection from the time on when the server has taken the channel.
+    async fn serve(
+        &self,
+        connection: &Connection,
+        lab: &mut Option<Need>,
+    ) -> std::convert::Infallible {
+        loop {
+            self.served.wait(true).await;
+            match connection.open(Kind::Files, b"").await {
+                Ok(channel) => {
+                    *lab = Some(self.needs.add());
+                    let ended = tokio::select! {
+                        ended = server::serve(channel, self.served.clone()) => ended,
+                        never = self.keep_lab(lab) => match never {},
+                    };
+                    if let Err(error) = ended {
+                        info!(server = self.name, "the channel for files has ended: {error:#}");
+                    }
+                    sleep(FILES_AGAIN).await;
+                }
+                // Such as a server that cannot do it yet. Only another build
+                // there helps, and that comes with another connection.
+                Err(error) => {
+                    info!(server = self.name, "the server takes no files: {error}");
+                    *lab = None;
+                    std::future::pending::<()>().await;
+                }
+            }
+        }
+    }
+
+    /// Lets go of the connection while no lab uses files. The channel stays, for
+    /// the next lab.
+    async fn keep_lab(&self, lab: &mut Option<Need>) -> std::convert::Infallible {
+        loop {
+            self.served.wait(false).await;
+            *lab = None;
+            self.served.wait(true).await;
+            *lab = Some(self.needs.add());
         }
     }
 
