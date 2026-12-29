@@ -402,7 +402,7 @@ pub fn server_key<S>(stream: &ClientStream<S>) -> Option<PublicKey> {
 /// The server's half.
 #[derive(Clone)]
 pub struct Server {
-    config: Arc<ServerConfig>,
+    pub(crate) config: Arc<ServerConfig>,
 }
 
 /// A client that proved a key which [`ClientKeys`] admits, and said what it

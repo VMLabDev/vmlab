@@ -1105,6 +1105,14 @@ mod tests {
         // Removed: the connection is cut, and nothing tries again.
         let removed = server.call(ALICE).await.remove("alice's laptop").await;
         assert!(removed.unwrap().connected);
+        // The client learns of the cut a moment after the server has made it.
+        let link = here.link();
+        let mut now = link.now.subscribe();
+        let cut = now.wait_for(|now| !matches!(now.state, State::Up(_)));
+        timeout(Duration::from_secs(10), cut)
+            .await
+            .unwrap()
+            .unwrap();
         let down = here.down().await;
         assert!(down.contains("does not know this machine"), "{down}");
         let tries = here.link().now.borrow().started;

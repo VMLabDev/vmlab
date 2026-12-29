@@ -119,7 +119,8 @@ runs. The rules WS1 to WS7 of [t3-wsl.md](t3-wsl.md) hold for it.
 | What we need | Raw public keys, a check of our own for the other side's key, TLS 1.3 only: all in 0.23 |
 
 - **C8.** `Cargo.toml` names `rustls` 0.23.49 or later. The card that adds it looks
-  into the RustSec database again, and so does the security review.
+  into the RustSec database again, and so does the security review. The one of S0 did it on
+  2026-12-29 ([s0-review.md](s0-review.md)).
 - **C9.** `reqwest` turns on more features of `rustls` than server mode needs, TLS 1.2
   among them, and Cargo joins the features of one build. So the code states the version,
   the suites and the key exchange itself and takes no default.
@@ -522,6 +523,11 @@ attacker.
 - **K5.** The service takes the client from the list, writes the list, and then cuts
   the live connection of this client, all under the one lock that also admits
   connections. So a connection that is just coming up is either cut or refused.
+  When the list cannot be written, for example because the disk is full, the client is cut
+  and refused all the same, and `remove` reports an error that says what is missing: the
+  service tries the write again each minute, and a restart before it works brings the
+  client back. The same holds for `disallow`. The review of S0 changed this: with "write
+  first" alone, who fills the disk could not be removed.
 - **K6.** It tells the link daemon that the client is removed. The link daemon ends the
   commands of this client that end with the connection (W6), makes its folders answer
   with an error at once and not after the usual time, and removes its mount as soon as
@@ -805,7 +811,8 @@ The server needs systemd, `/dev/fuse` and `fusermount3` (package `fuse3`), and
 
 - **B1.** `vmlab` is installed into the home of a user, and a system service must not run
   a program that a user can change. So `server install` copies `vmlab-port` to
-  `/usr/local/libexec`, owned by root, and refuses a target that others can write to. An
+  `/usr/local/libexec`, owned by root, and refuses a target that others can write to, also
+  when the copy is there already. An
   update of vmlab does not update this copy. `server status` says when it is another one than
   the one beside `vmlab`, and `server install` run again replaces it. That run keeps the
   port and the address of the unit, and does nothing when all is in place. vmlab replaces
@@ -814,16 +821,25 @@ The server needs systemd, `/dev/fuse` and `fusermount3` (package `fuse3`), and
 - **B2.** The system unit has: `StateDirectory` (0700) and `RuntimeDirectory` (0755),
   `NoNewPrivileges`, an empty set of capabilities, `ProtectSystem=strict`, `ProtectHome`,
   `PrivateTmp`, `PrivateDevices`, `RestrictAddressFamilies` for IPv4, IPv6 and unix, the
-  system calls of `@system-service`, `MemoryMax=256M`, and `LimitNOFILE=65536`. That limit
+  system calls of `@system-service` without those of `@privileged` and `@resources`, and
+  only the native ones, `ProtectProc=invisible`, all other `Protect...` and `Restrict...`
+  options that the service does not need, `MemoryDenyWriteExecute`, `LimitCORE=0` because a
+  memory dump has the key and the traffic of all users, `MemoryMax=256M`, and
+  `LimitNOFILE=65536`. That limit
   is higher than the service needs for its own files: the kernel also counts the
   descriptors that link daemons have not taken yet, for all accounts together.
+  `uninstall` runs as root and names the allowed accounts from the list of the service. It
+  follows no link there and reads only a plain file of a limited size (H10).
 - **B3.** The user unit of the link daemon must have none of these. `NoNewPrivileges`
   breaks the setuid bit of `fusermount3`, and options with a file system of their own hide
   the mount from the supervisor and the lab daemons.
   Both units of a user have the `PATH` and the folders of vmlab from the shell that ran
   `pair` (`XDG_CONFIG_HOME`, `XDG_DATA_HOME`, `XDG_STATE_HOME`, `VMLAB_WORK_DIR`), because
   a unit does not get them. A later `pair` from a shell with other values does not change
-  them, because a new start of the link daemon ends the work of all clients.
+  them, because a new start of the link daemon ends the work of all clients. To change
+  them, the user runs `vmlab server uninstall` and then `pair` again.
+  The units go where the systemd of the account looks. When `XDG_CONFIG_HOME` is set only
+  in the shell, that is `~/.config/systemd/user`.
 - **B4.** The supervisor keeps its way to start. `vmlab daemon start` puts it into its
   own scope (PRD §3.1), so a stop of the unit does not stop labs. Commands that the link
   daemon starts do the same when they have to start a supervisor.
@@ -919,7 +935,8 @@ an unknown key, a removed key while connected and after it, the key of another a
 copied pairing command, a wrong server, a flood of open and half-open connections, broken
 frames, a second account at the local socket of the server, and one at the socket of the
 client program. H7 to H9 are checked again when S1 to S4
-have added files, ports, console, clipboard and microphone.
+have added files, ports, console, clipboard and microphone. The result is in
+[s0-review.md](s0-review.md).
 
 ## 13. Open points
 
