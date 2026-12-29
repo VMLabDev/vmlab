@@ -1249,6 +1249,68 @@ fn a_half_source_with_a_clamp_is_0_to_1() {
     }
 }
 
+/// `ins` with its flag `name` set.
+fn set_flag(ins: &mut vmlab_hv_agx::isa::Instr, name: &str) {
+    let flag = ins.mods.iter_mut().find(|(n, _)| *n == name);
+    flag.unwrap_or_else(|| panic!("no flag {name}")).1 = 1;
+}
+
+/// G2830 (card #3680): an `ffma` with its flag `pow` gives the third source the
+/// sign and the special values of the power of the first two. The numbers are
+/// those that a real M1 gives (`pow_*` of `hv/scripts/macos-m1-bits`).
+#[test]
+fn an_ffma_with_its_pow_flag_ends_a_power() {
+    let t = changed("ffma", 32, Op::Ffma, |i| set_flag(i, "pow"));
+    let of = |x: f32, y: f32, z: f32| {
+        f32::from_bits(run(&t, [x, y, z, 0.0].map(f32::to_bits), 0, 0).unwrap()[0])
+    };
+    let (inf, nan, small) = (f32::INFINITY, f32::NAN, f32::from_bits(1000));
+    let z = 5.0;
+    for (x, y, want) in [
+        // One.
+        (1.0, nan, 1.0),
+        (1.0, 7.0, 1.0),
+        (nan, 0.0, 1.0),
+        (3.0, -0.0, 1.0),
+        (-3.0, small, 1.0),
+        (-1.0, inf, 1.0),
+        (-1.0, -inf, 1.0),
+        // The first source.
+        (3.0, 1.0, 3.0),
+        (-3.0, 1.0, -3.0),
+        (inf, 1.0, inf),
+        // The third with the sign of an odd power.
+        (-3.0, 3.0, -z),
+        (-3.0, -5.0, -z),
+        (-0.0, 3.0, -z),
+        (-inf, 3.0, -z),
+        (-small, 3.0, -z),
+        (-3.0, 2.0, z),
+        (-3.0, -4.0, z),
+        (-3.0, 16_777_216.0, z),
+        (3.0, 3.0, z),
+        // No power.
+        (-3.0, 0.5, nan),
+        (-3.0, -2.5, nan),
+        // The third.
+        (-0.0, 0.5, z),
+        (-small, 0.5, z),
+        (-inf, 0.5, z),
+        (-3.0, inf, z),
+        (3.0, 0.5, z),
+        (nan, 1.0, z),
+        (nan, 3.0, z),
+        (-3.0, nan, z),
+    ] {
+        let got = of(x, y, z);
+        assert!(
+            got == want || got.is_nan() && want.is_nan(),
+            "{x} to the {y}: {got}, not {want}"
+        );
+    }
+    assert_eq!(of(3.0, 2.0, small).to_bits(), 0, "a denormal result");
+}
+
 /// GZ31w (R3): a float operation of 32 bits flushes a denormal result to
 /// the zero of its sign, as the AGX does, and Mesa's `fmax` (an `fcmpsel`
 /// and then an `fadd` of -0.0, `agx_nir_lower_fminmax.c`) relies on it:

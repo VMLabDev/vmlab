@@ -804,6 +804,7 @@ impl Tx<'_> {
             {
                 self.half_fma(src[0], src[1], src[2])
             }
+            Op::Ffma if ins.modifier("pow") == Some(1) => self.power(src[0], src[1], src[2]),
             Op::Ffma | Op::Hfma => self.ext(num::GLSL_FMA, &[src[0], src[1], src[2]]),
             Op::Floor => self.ext(num::GLSL_FLOOR, &[src[0]]),
             Op::Ceil => self.ext(num::GLSL_CEIL, &[src[0]]),
@@ -865,6 +866,80 @@ impl Tx<'_> {
             r
         };
         self.write_float(&d, r, sat).ok_or_else(|| "dest".into())
+    }
+
+    /// G2830 (card #3680): the last step of `pow(x, y)`, where `z` is
+    /// `exp2(y * log2(|x|))`. The Metal compiler ends each `pow` of two
+    /// variables with an `ffma` whose bit 52 is set. That instruction does not
+    /// add: it gives `z` the sign and the special values of a power. Measured
+    /// on a real M1 with `pow_*` of `hv/scripts/macos-m1-bits`, over all
+    /// combinations of 16 values of `x`, 24 of `y` and 6 of `z`:
+    ///
+    /// - 1 for an `x` of 1, a `y` of 0 (a denormal is 0) and -1 to an
+    ///   infinite power, whatever the other source is
+    /// - `x` for a `y` of 1
+    /// - for an `x` with its sign set, `-z` where `y` is an odd whole number,
+    ///   and a NaN where `y` is finite and not whole and `x` is finite and not 0
+    /// - else `z`, also where `x` or `y` is a NaN.
+    fn power(&mut self, x: Id, y: Id, z: Id) -> Id {
+        let (u, b, f) = (u32_type(), Type::Bool, Type::Float);
+        let [x_bits, y_bits] = [x, y].map(|v| self.m.emit(op::BITCAST, &u, &[v]));
+        let magnitude = self.m.constant_u32(0x7fff_ffff);
+        let [x_size, y_size] =
+            [x_bits, y_bits].map(|v| self.m.emit(op::BITWISE_AND, &u, &[v, magnitude]));
+        let [one, half, nan] = [1.0, 0.5, f32::NAN].map(|v| self.m.constant_f32(v));
+        let [one_bits, minus_one, least, infinite, sign] = [
+            0x3f80_0000,
+            0xbf80_0000,
+            0x0080_0000,
+            0x7f80_0000,
+            0x8000_0000,
+        ]
+        .map(|v| self.m.constant_u32(v));
+        let mut is = |opcode: u16, p: Id, q: Id| self.m.emit(opcode, &b, &[p, q]);
+
+        let x_is_one = is(op::I_EQUAL, x_bits, one_bits);
+        let y_is_zero = is(op::U_LESS_THAN, y_size, least);
+        let x_is_minus_one = is(op::I_EQUAL, x_bits, minus_one);
+        let y_is_infinite = is(op::I_EQUAL, y_size, infinite);
+        let root = is(op::LOGICAL_AND, x_is_minus_one, y_is_infinite);
+        let gives_one = is(op::LOGICAL_OR, x_is_one, y_is_zero);
+        let gives_one = is(op::LOGICAL_OR, gives_one, root);
+
+        let x_is_nan = is(op::U_GREATER_THAN, x_size, infinite);
+        let y_is_one = is(op::I_EQUAL, y_bits, one_bits);
+        let x_is_negative = is(op::U_GREATER_THAN_EQUAL, x_bits, sign);
+        let x_is_small = is(op::U_LESS_THAN, x_size, least);
+        let x_is_finite = is(op::U_LESS_THAN, x_size, infinite);
+        let y_is_finite = is(op::U_LESS_THAN, y_size, infinite);
+
+        let whole = self.ext(num::GLSL_FLOOR, &[y]);
+        let halved = self.m.emit(op::F_MUL, &f, &[y, half]);
+        let whole_half = self.ext(num::GLSL_FLOOR, &[halved]);
+        let y_is_whole = self.m.emit(op::F_ORD_EQUAL, &b, &[whole, y]);
+        let y_is_even = self.m.emit(op::F_ORD_EQUAL, &b, &[whole_half, halved]);
+
+        let not_even = self.m.emit(op::LOGICAL_NOT, &b, &[y_is_even]);
+        let odd = self.m.emit(op::LOGICAL_AND, &b, &[y_is_whole, not_even]);
+        let part = self.m.emit(op::LOGICAL_NOT, &b, &[y_is_whole]);
+        let part = self.m.emit(op::LOGICAL_AND, &b, &[part, y_is_finite]);
+        let x_not_small = self.m.emit(op::LOGICAL_NOT, &b, &[x_is_small]);
+        let plain = self
+            .m
+            .emit(op::LOGICAL_AND, &b, &[x_not_small, x_is_finite]);
+        let no_power = self.m.emit(op::LOGICAL_AND, &b, &[part, plain]);
+
+        let minus_z = self.m.emit(op::F_NEGATE, &f, &[z]);
+        let signed = self.m.emit(op::SELECT, &f, &[odd, minus_z, z]);
+        let signed = self.m.emit(op::SELECT, &f, &[no_power, nan, signed]);
+        let x_is_number = self.m.emit(op::LOGICAL_NOT, &b, &[x_is_nan]);
+        let turns = self
+            .m
+            .emit(op::LOGICAL_AND, &b, &[x_is_negative, x_is_number]);
+        let r = self.m.emit(op::SELECT, &f, &[turns, signed, z]);
+        let is_x = self.m.emit(op::LOGICAL_AND, &b, &[y_is_one, x_is_number]);
+        let r = self.m.emit(op::SELECT, &f, &[is_x, x, r]);
+        self.m.emit(op::SELECT, &f, &[gives_one, one, r])
     }
 
     /// GZ31w (R3): `f` with a denormal as the zero of its sign. The AGX's

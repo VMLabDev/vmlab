@@ -1632,9 +1632,9 @@ static TABLE: LazyLock<Vec<Spec>> = LazyLock::new(|| {
     t.extend([
         Spec::new(Op::Ffma, "ffma", (6, 8))
             .exact("0:5", "111010")
-            // G32 of YC10 (TR, Q9 = O1): bit 52 of the 8-byte form, in the
-            // fragment shaders of the window server's draws.
-            .unread("52")
+            // G2830 (card #3680): bit 52 of the 8-byte form makes it the last
+            // step of `pow` (`Tx::power`). It was taken unread before (G32).
+            .flag("pow", "52")
             .dest(Dalu, DEST1)
             .src(Float, FSRC1)
             .src(Float, FSRC2)
@@ -2886,17 +2886,16 @@ mod tests {
     }
 
     #[test]
-    fn bit_52_of_ffma_is_taken_unread() {
-        // G32 (card #2918, GPU YC12, Q9 = O1), mark TR: seen in the
-        // fragment shaders of the window server's draws in the YC10 run
-        // r3. The word is Mesa's, of the corpus: `ffma r4, u11, r1, r8`,
-        // with that bit set. Bit 53 stays refused.
-        taken_unread(
-            "3a91962124500200",
-            "3a91962124501200",
-            "3a91962124502200",
-            53,
-        );
+    fn bit_52_of_ffma_is_its_pow_flag() {
+        // G2830 (card #3680). The word is Mesa's, of the corpus: `ffma r4,
+        // u11, r1, r8`, with that bit set. Bit 53 stays refused.
+        let plain = decode_one(&hex("3a91962124500200"), 0).unwrap();
+        let power = decode_one(&hex("3a91962124501200"), 0).unwrap();
+        assert_eq!((&plain.dests, &plain.srcs), (&power.dests, &power.srcs));
+        assert_eq!(plain.modifier("pow"), Some(0));
+        assert_eq!(power.modifier("pow"), Some(1));
+        let e = decode_one(&hex("3a91962124502200"), 0).unwrap_err();
+        assert!(matches!(e, DecodeError::UnknownBit { bit: 53, .. }), "{e}");
     }
 
     /// Mesa's `imgwblk r0l, ts0, r0, 0, 2d, u8norm` of the corpus with
