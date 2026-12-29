@@ -2,9 +2,9 @@
 //!
 //! The translator writes each instruction of the guest by itself: it loads the
 //! halves of its registers, joins them, computes, takes the result apart and
-//! stores the halves. The host's compiler folds that, but the driver of an RTX
-//! 5090 takes about 21 us for each word of a long module, folded or not. So the
-//! function is shortened before the host sees it:
+//! stores the halves. The host's compiler folds most of that by itself, so the
+//! pass takes a third of the words of a long module but only 2 to 3 % of the work
+//! of the driver (`card-3687.md`). The function is shortened like this:
 //!
 //! - a load of a `Private` variable whose value is known becomes that value, also
 //!   where every way into the block brings the same one;
@@ -18,8 +18,8 @@
 //!   block that only the one ahead of it goes to is one with that.
 //!
 //! No other operation is moved, changed or left out: those on memory, images,
-//! atomics, derivatives and barriers stay as they are, in their order. A function with an operation that [`ids`] does not know is
-//! left as it is.
+//! atomics, derivatives and barriers stay as they are, in their order. A function
+//! with an operation that [`ids`] does not know is left as it is.
 
 use crate::spirv::{Id, inst, num, op};
 use std::collections::{HashMap, HashSet};
