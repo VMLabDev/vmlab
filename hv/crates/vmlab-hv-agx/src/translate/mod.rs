@@ -53,6 +53,7 @@
 //! (GD8).
 
 mod alu;
+mod arms;
 mod bindless;
 mod block;
 mod by_register;

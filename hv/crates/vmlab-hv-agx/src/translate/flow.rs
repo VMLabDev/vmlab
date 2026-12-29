@@ -57,6 +57,9 @@ pub(super) enum Node<'p> {
     /// runs where the thread is active, or with `quad` one of its quad
     /// ([`super::skip`]).
     Skip { body: Vec<Node<'p>>, quad: bool },
+    /// Code of whole `if`s, for a thread that is active ahead of it
+    /// ([`super::arms`]).
+    Active(super::arms::Active<'p>),
 }
 
 /// Whether an instruction changes the flow of control or the counter.
@@ -294,6 +297,11 @@ pub(super) fn steps(body: &[Node]) -> u64 {
             Node::Flow(_) => 1,
             Node::Loop(_) => 0,
             Node::Skip { body, .. } => steps(body),
+            Node::Active(a) => {
+                let mut n = 0;
+                super::arms::instructions(&a.acts, &mut |i| n += weight(i));
+                n
+            }
             Node::Shared(s) => {
                 let before: u64 = s.before.iter().map(|b| steps(b)).sum();
                 before + steps(&s.body) * s.before.len() as u64
@@ -310,7 +318,7 @@ fn holds_exchange(nodes: &[Node]) -> bool {
         Node::Run(run) => run
             .iter()
             .any(|i| i.op == Op::Barrier || subgroup::is_exchange(i)),
-        Node::Flow(_) => false,
+        Node::Flow(_) | Node::Active(_) => false,
         Node::Loop(body) | Node::Skip { body, .. } => holds_exchange(body),
         Node::Shared(s) => holds_exchange(&s.body) || s.before.iter().any(|b| holds_exchange(b)),
     })
@@ -350,6 +358,14 @@ impl Tx<'_> {
         let nodes = if self.skip {
             let names = self.names_calls || self.call_check;
             let marks = |i: &Instr| i.modifier(crate::calls::MARK).is_some();
+            // A sparse sample writes the residency code to a register that its
+            // operands do not name.
+            let sparse = |i: &Instr| i.modifier("sparse").is_some_and(|s| s != 0);
+            let nodes = super::arms::Arms {
+                quad: &needs_derivative,
+                flat: &|i| marks(i) || sparse(i),
+            }
+            .part(nodes);
             skip::Skips {
                 quad: &|i| needs_derivative(i) || (names && marks(i)),
                 quads: self.bindings.quads,
@@ -387,6 +403,7 @@ impl Tx<'_> {
             match node {
                 Node::Shared(s) => self.shared(s, part)?,
                 Node::Skip { body, quad } => self.skip(body, *quad, part)?,
+                Node::Active(code) => self.active_code(code, part)?,
                 Node::Run(run) => {
                     // An instruction that needs its quad takes it here,
                     // outside the selection, and runs under the flag with
@@ -585,7 +602,7 @@ impl Tx<'_> {
     }
 
     /// The condition of an `if`, `else` or `while`.
-    fn condition(&mut self, ins: &Instr) -> Result<Id, String> {
+    pub(super) fn condition(&mut self, ins: &Instr) -> Result<Id, String> {
         let cond = ins.modifier("cond").unwrap_or(0);
         match ins.op {
             Op::IfIcmp | Op::ElseIcmp | Op::WhileIcmp => {
