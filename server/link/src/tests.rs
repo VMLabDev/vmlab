@@ -283,6 +283,48 @@ async fn a_client_without_a_key_is_refused() {
     assert!(far.contains("incompatible"), "{far}");
 }
 
+/// The public key of `shown`, and the private one of `own`.
+fn liar(shown: &KeyPair, own: &KeyPair) -> Arc<rustls::sign::CertifiedKey> {
+    let shown = CertificateDer::from(shown.public().to_der().to_vec());
+    let own = own.tls().key.clone();
+    Arc::new(rustls::sign::CertifiedKey::new(vec![shown], own))
+}
+
+#[tokio::test]
+async fn a_public_key_without_its_private_one_is_worth_nothing() {
+    let (known, attacker) = (new_key(), new_key());
+    let liar = liar(&known, &attacker);
+    // A client that shows the key of a paired one.
+    let mut config = foreign_client(&[&rustls::version::TLS13], true);
+    let resolver = rustls::client::AlwaysResolvesClientRawPublicKeys::new(liar.clone());
+    config.client_auth_cert_resolver = Arc::new(resolver);
+    let (near, far) = foreign(config).await;
+    assert!(near.contains("DecryptError"), "{near}");
+    assert!(far.contains("BadSignature"), "{far}");
+
+    // A machine that shows the key of the server, which everybody can see.
+    let config = ServerConfig::builder_with_provider(Arc::new(aws_lc_rs::default_provider()))
+        .with_protocol_versions(&[&rustls::version::TLS13])
+        .unwrap()
+        .with_no_client_auth()
+        .with_cert_resolver(Arc::new(AlwaysResolvesServerRawPublicKeys::new(liar)));
+    let config = Arc::new(config);
+    for expected in [
+        ServerKey::Key(known.public()),
+        ServerKey::Fingerprint(known.public().fingerprint()),
+    ] {
+        let (near, far) = sockets().await;
+        let client = Client::new(&new_key(), expected);
+        let (near, far) = tokio::join!(
+            client.connect(near, Purpose::Pair, b"the code"),
+            TlsAcceptor::from(config.clone()).accept(far)
+        );
+        let error = near.err().expect("it has not proved the key").to_string();
+        assert!(error.contains("BadSignature"), "{error}");
+        assert!(far.is_err(), "the client went on");
+    }
+}
+
 #[tokio::test]
 async fn a_client_that_speaks_only_of_certificates_is_refused() {
     let (near, far) = foreign(foreign_client(&[&rustls::version::TLS13], false)).await;
