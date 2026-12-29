@@ -118,7 +118,7 @@ impl World {
         let list = of_lab_in(
             &root.join("lab"),
             &root.join("home"),
-            [root.join("lab/config")].into(),
+            &[root.join("lab/config")],
         )
         .unwrap();
         Self::with(folder, list)

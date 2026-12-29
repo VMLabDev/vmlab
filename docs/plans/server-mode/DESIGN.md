@@ -649,8 +649,12 @@ absolute path or an absolute link would leave the mount, and so would enough `..
   the disks of all labs are in it. Else the
   server could read the keys of section 5 or write its own entry into `paths.json`. They are
   known by device and inode too, so another path to them, such as a second mount or another
-  spelling on a Windows drive, does not help. A lab file that names a path in one of them is
-  an error at the command.
+  spelling on a Windows drive, does not help. When one of them is a link, as a `.vmlab` that
+  leads to another disk, the folder that it leads to is hidden too. The links on the way to
+  them cannot be changed over the connection: else the server could turn a linked `~/.config`
+  to a folder of its own, with its own `paths.json`. vmlab does not look for links deeper
+  inside of these folders. A lab file that names a path in one of them is an error at the
+  command.
 - **F9.** The list is made again when the user runs a command for this lab on this
   client, and not when the lab file changes. A running lab keeps the entries that it was
   started with until it is down. The client cannot see when that is. So the list is in

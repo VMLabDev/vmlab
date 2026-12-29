@@ -40,6 +40,9 @@ pub(crate) struct List {
     pub missing: BTreeSet<PathBuf>,
     /// Never served, whatever allows it: the folders of vmlab itself.
     pub hidden: BTreeSet<PathBuf>,
+    /// The links on the way to the hidden folders. The server cannot change them,
+    /// or vmlab would look for its folders at another place.
+    pub held: BTreeSet<PathBuf>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -55,6 +58,16 @@ impl List {
         let is_outside = |(path, _): &(&PathBuf, &Allowed)| !path.starts_with(&self.lab);
         self.paths.iter().filter(is_outside)
     }
+
+    /// Never serves this folder of vmlab, whatever links lead to it.
+    pub fn hide(&mut self, folder: &Path) -> Result<()> {
+        let found = resolve(&std::path::absolute(folder)?)
+            .with_context(|| format!("looking for {}", folder.display()))?;
+        self.held
+            .extend(found.links.into_iter().map(|(link, _)| link));
+        self.hidden.insert(found.real);
+        Ok(())
+    }
 }
 
 /// The list of the lab in this folder, for the user who runs this.
@@ -64,44 +77,33 @@ pub(crate) fn of_lab(root: &Path) -> Result<List> {
 }
 
 /// `work` is the folder for the working data of all labs, when there is one. All
-/// of it is hidden, because the other labs have their disks there too. Without
-/// one the data is in the `.vmlab` of the lab, which [`of_file`] hides.
+/// of it is hidden, because the other labs have their disks there too.
 pub(super) fn of_lab_with_work(root: &Path, home: &Path, work: Option<&Path>) -> Result<List> {
-    let mut hidden = own_folders()?;
-    hidden.extend(work.map(real).transpose()?);
-    of_lab_in(root, home, hidden)
+    let mut own = own_folders();
+    own.extend(work.map(Path::to_owned));
+    own.push(crate::paths::lab_local_dir_in(work, root));
+    of_lab_in(root, home, &own)
 }
 
 /// The same with this home folder and these folders of vmlab.
-pub(super) fn of_lab_in(root: &Path, home: &Path, hidden: BTreeSet<PathBuf>) -> Result<List> {
+pub(super) fn of_lab_in(root: &Path, home: &Path, own: &[PathBuf]) -> Result<List> {
     let (file, imports) = crate::config::load_lab_root_with_imports(root)?;
-    of_file(&file, &imports, home, hidden)
+    of_file(&file, &imports, home, own)
 }
 
 /// The folders of vmlab on this machine. They have the keys, the accepted paths
-/// and the sockets.
-pub(crate) fn own_folders() -> Result<BTreeSet<PathBuf>> {
-    [
+/// and the sockets. Any of them can be a link.
+pub(super) fn own_folders() -> Vec<PathBuf> {
+    vec![
         crate::paths::config_dir(),
+        crate::paths::config_dir().join("servers"),
         crate::paths::data_dir(),
         crate::paths::state_dir(),
         crate::paths::runtime_dir(),
     ]
-    .iter()
-    .map(|folder| real(folder))
-    .collect()
 }
 
-fn real(path: &Path) -> Result<PathBuf> {
-    Ok(resolve(&std::path::absolute(path)?)?.real)
-}
-
-fn of_file(
-    file: &LabFile,
-    imports: &[PathBuf],
-    home: &Path,
-    hidden: BTreeSet<PathBuf>,
-) -> Result<List> {
+fn of_file(file: &LabFile, imports: &[PathBuf], home: &Path, own: &[PathBuf]) -> Result<List> {
     let root = resolve(&std::path::absolute(&file.root)?)?.real;
     let mut maker = Maker {
         root: &file.root,
@@ -112,10 +114,17 @@ fn of_file(
             paths: BTreeMap::new(),
             links: BTreeMap::new(),
             missing: BTreeSet::new(),
-            hidden,
+            hidden: BTreeSet::new(),
+            held: BTreeSet::new(),
         },
     };
-    maker.list.hidden.insert(root.join(crate::paths::LAB_DIR));
+    for folder in own {
+        maker.list.hide(folder)?;
+    }
+    // It can be a link to another disk. Then neither of the two is served.
+    let local = root.join(crate::paths::LAB_DIR);
+    maker.list.hide(&local)?;
+    maker.list.hidden.insert(local);
     maker.add(&root, Right::Write, "the lab folder")?;
     for import in imports {
         maker.add(import, Right::Read, "import")?;

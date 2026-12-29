@@ -26,6 +26,7 @@ pub(super) struct Tree {
     links: BTreeMap<PathBuf, PathBuf>,
     missing: BTreeSet<PathBuf>,
     pub hidden: BTreeSet<PathBuf>,
+    held: BTreeSet<PathBuf>,
     way: HashSet<PathBuf>,
     /// For each folder with a path of its own below it, the names that lead
     /// there. The path can have a right of its own or be hidden.
@@ -43,6 +44,7 @@ impl Tree {
             tree.links.extend(list.links.clone());
             tree.missing.extend(list.missing.iter().cloned());
             tree.hidden.extend(list.hidden.iter().cloned());
+            tree.held.extend(list.held.iter().cloned());
         }
         let ways = tree.paths.keys().chain(tree.links.keys());
         let ways: Vec<PathBuf> = ways.chain(&tree.missing).cloned().collect();
@@ -50,7 +52,7 @@ impl Tree {
             tree.way
                 .extend(path.ancestors().skip(1).map(Path::to_owned));
         }
-        for path in ways.iter().chain(&tree.hidden) {
+        for path in ways.iter().chain(&tree.hidden).chain(&tree.held) {
             for path in path.ancestors() {
                 if let (Some(folder), Some(name)) = (path.parent(), path.file_name()) {
                     let names = tree.names.entry(folder.to_owned()).or_default();
@@ -94,5 +96,6 @@ impl Tree {
             || self.paths.contains_key(path)
             || self.missing.contains(path)
             || self.hidden.contains(path)
+            || self.held.contains(path)
     }
 }

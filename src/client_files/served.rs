@@ -3,7 +3,7 @@
 //! They are on the disk before the server gets anything of them, so that a new
 //! client program serves the same paths to a lab that still runs.
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, HashSet};
 use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -77,9 +77,9 @@ impl Served {
         };
         if !labs.labs.is_empty() {
             let accepted = Accepted::load(servers)?;
-            let own = own_folders()?;
+            let own = own_folders();
             for lab in labs.labs.values_mut() {
-                check(&mut lab.list, &accepted, &own);
+                check(&mut lab.list, &accepted, &own)?;
             }
         }
         Ok(Self {
@@ -139,13 +139,13 @@ impl Served {
                 path.display()
             );
         }
-        let own = own_folders()?;
+        let own = own_folders();
         self.change(|labs| {
             // The lab can still run, with what it was started with (F9).
             if let Some(old) = labs.labs.remove(&list.lab) {
                 keep(&mut list, old.list);
             }
-            check(&mut list, &accepted, &own);
+            check(&mut list, &accepted, &own)?;
             labs.last += 1;
             let stamp = labs.last;
             labs.labs.insert(list.lab.clone(), Lab { stamp, list });
@@ -180,15 +180,16 @@ fn keep(list: &mut List, old: List) {
         list.links.entry(link).or_insert(target);
     }
     list.hidden.extend(old.hidden);
+    list.held.extend(old.held);
 }
 
 /// Takes out what the user has not accepted, or not any more.
-fn check(list: &mut List, accepted: &Accepted, own: &BTreeSet<PathBuf>) {
+fn check(list: &mut List, accepted: &Accepted, own: &[PathBuf]) -> Result<()> {
     let open: Vec<PathBuf> = accepted
         .open(list)
         .into_iter()
         .map(|(p, _)| p.clone())
         .collect();
     list.paths.retain(|path, _| !open.contains(path));
-    list.hidden.extend(own.iter().cloned());
+    own.iter().try_for_each(|folder| list.hide(folder))
 }

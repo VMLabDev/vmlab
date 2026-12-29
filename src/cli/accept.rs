@@ -188,6 +188,7 @@ mod tests {
             links: BTreeMap::new(),
             missing: BTreeSet::new(),
             hidden: BTreeSet::new(),
+            held: BTreeSet::new(),
         }
     }
 

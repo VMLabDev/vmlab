@@ -259,7 +259,7 @@ pub fn work_base() -> Option<PathBuf> {
 
 /// The override-aware core of [`lab_local_dir`], split out so it can be tested
 /// without mutating process-global environment.
-fn lab_local_dir_in(base: Option<&Path>, lab_root: &Path) -> PathBuf {
+pub(crate) fn lab_local_dir_in(base: Option<&Path>, lab_root: &Path) -> PathBuf {
     match base {
         // A single relocated base may hold several labs, so namespace each by
         // its root: `<basename>-<hash>` keeps it human-recognisable while the

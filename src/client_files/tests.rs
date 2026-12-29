@@ -177,11 +177,7 @@ fn write(folder: &Path, path: &str, content: &str) {
 /// The list of a lab file in `lab`, with the paths below this folder.
 fn list_of(root: &Path, lab: &str) -> anyhow::Result<List> {
     write(root, "lab/vmlab.wcl", &format!("import <vmlab.wcl>\n{lab}"));
-    of_lab_in(
-        &root.join("lab"),
-        &root.join("home"),
-        [root.join("own")].into(),
-    )
+    of_lab_in(&root.join("lab"), &root.join("home"), &[root.join("own")])
 }
 
 fn rights(root: &Path, list: &List) -> Vec<(String, Right)> {
@@ -350,6 +346,115 @@ fn f8_the_working_data_of_the_other_labs_is_hidden_too() {
         }
     }
     assert_eq!(text(&root, "data/work/other-0123/disk.qcow2"), SECRET);
+}
+
+/// Nothing of this folder can be read or changed.
+fn is_hidden(world: &World, path: &str) {
+    for path in [path.to_owned(), format!("{path}/secret")] {
+        for request in [
+            Request::Look(Target::Path(world.path(&path))),
+            Request::List(world.path(&path)),
+            Request::Fetch {
+                path: world.path(&path),
+                most: 100,
+            },
+        ]
+        .into_iter()
+        .chain(world.changes_of(&path))
+        {
+            let text = format!("{request:?}");
+            assert_eq!(world.ask(request), error(Errno::ACCESS), "{text}");
+        }
+    }
+    let content = fs::read_to_string(world.path(path).join("secret"));
+    assert_eq!(content.unwrap(), SECRET);
+}
+
+#[test]
+fn f8_the_folder_that_a_linked_vmlab_folder_leads_to_is_hidden() {
+    // On another disk, through a second link, and in the lab folder itself.
+    for (target, real) in [
+        ("../data/disks", "data/disks"),
+        ("../short", "data/disks"),
+        ("disks", "lab/disks"),
+    ] {
+        let (folder, root) = folder();
+        write(&root, &format!("{real}/secret"), SECRET);
+        write(&root, "data/plain", "plain");
+        write(&root, "lab/src/a.txt", "hello");
+        symlink("data/disks", root.join("short")).unwrap();
+        symlink(target, root.join("lab/.vmlab")).unwrap();
+        for host in [target, ".vmlab", &format!("{target}/secret")] {
+            let share = LAB_WITH(&format!(r#"share {{ host = "{host}" guest = "/a" }}"#));
+            let error = list_of(&root, &share).unwrap_err().to_string();
+            assert!(
+                error.contains("a folder of vmlab itself"),
+                "{host}: {error}"
+            );
+        }
+        let share = LAB_WITH(r#"share { host = "../data" guest = "/a" }"#);
+        let list = list_of(&root, &share).unwrap();
+        let world = World::with(folder, list);
+        is_hidden(&world, real);
+        assert_eq!(world.names("data"), ["plain"]);
+        assert_eq!(world.names("lab"), ["config", "src", "vmlab.wcl"]);
+        for request in world.changes_of("lab/.vmlab") {
+            let text = format!("{request:?}");
+            assert_eq!(world.ask(request), error(Errno::ACCESS), "{text}");
+        }
+        assert_eq!(
+            fs::read_link(root.join("lab/.vmlab")).unwrap(),
+            Path::new(target)
+        );
+    }
+}
+
+#[test]
+fn f8_a_link_on_the_way_to_a_folder_of_vmlab_stays() {
+    // The lab folder is the home folder, and its `.config` is a link.
+    let (folder, root) = folder();
+    write(&root, "lab/dots/config/vmlab/secret", SECRET);
+    write(&root, "lab/src/a.txt", "hello");
+    write(
+        &root,
+        "lab/vmlab.wcl",
+        &format!("import <vmlab.wcl>\n{}", LAB_WITH("")),
+    );
+    symlink("dots/config", root.join("lab/.config")).unwrap();
+    let list = of_lab_in(
+        &root.join("lab"),
+        &root.join("lab"),
+        &[root.join("lab/.config/vmlab")],
+    )
+    .unwrap();
+    let world = World::with(folder, list);
+    is_hidden(&world, "lab/dots/config/vmlab");
+    let link = world.path("lab/.config");
+    let other = world.path("lab/other");
+    let make = Request::MakeLink {
+        path: other.clone(),
+        target: "src".into(),
+    };
+    assert!(matches!(world.ask(make), Answer::Attributes(_)));
+    let rename = |from: &Path, to: &Path, replace| Request::Rename {
+        from: from.into(),
+        to: to.into(),
+        replace,
+    };
+    for request in [
+        Request::Remove(link.clone()),
+        rename(&link, &world.path("lab/new"), Replace::No),
+        rename(&other, &link, Replace::Yes),
+        rename(&other, &link, Replace::Exchange),
+        rename(&world.path("lab/dots"), &world.path("lab/new"), Replace::No),
+    ] {
+        let text = format!("{request:?}");
+        assert_eq!(world.ask(request), error(Errno::ACCESS), "{text}");
+    }
+    // It can still be read, and another link can be removed.
+    let read = world.ask(Request::ReadLink(link));
+    assert_eq!(read, Answer::Link("dots/config".into()));
+    assert_eq!(world.ask(Request::Remove(other)), Answer::Done);
 }
 
 #[test]
