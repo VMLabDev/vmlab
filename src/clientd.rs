@@ -1261,7 +1261,10 @@ mod tests {
     async fn an_interrupt_reaches_the_command_also_when_it_takes_no_input() {
         let server = server();
         let folder = tempfile::tempdir().unwrap();
-        let text = "trap 'echo cancelled; exit 5' INT; echo ready > \"$0-ready\"
+        // A shell cannot trap a signal that it was started without, as the tests
+        // are when they run in the background.
+        let text = "[ \"$1\" = again ] || exec env --default-signal=INT \"$0\" again
+            trap 'echo cancelled; exit 5' INT; echo ready > \"$0-ready\"
             while :; do sleep 0.05; done";
         let program = script(folder.path(), text);
         server.link_daemon_with(ALICE, &program).await;
