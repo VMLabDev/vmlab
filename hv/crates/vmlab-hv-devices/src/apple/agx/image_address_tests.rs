@@ -456,10 +456,7 @@ fn three_halves(name: &str, dimension: Dimension, word: &str, half: &str, local:
     let hex = p["code"].as_str().unwrap();
     let imgw = format!("f111d08001{word}");
     assert_eq!(hex.matches(&imgw).count(), 1);
-    let halves = hex.replace(
-        &imgw,
-        &format!("722010047222110472241204f111d08001{half}"),
-    );
+    let halves = hex.replace(&imgw, &format!("722010047222110472241204f111d08001{half}"));
     let image = WrittenImage {
         dimension,
         channels: 0x28,
