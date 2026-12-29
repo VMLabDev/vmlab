@@ -293,6 +293,22 @@ fn apple_dcp_interface_is_a_secret_of_the_private_wire() {
     }
 }
 
+/// Card #3694: where the data for a session is, off the wire when unset, is
+/// no part of the machine that a snapshot holds.
+#[test]
+fn the_files_of_the_sep_are_no_part_of_a_snapshot() {
+    let mut machine = sample_machine();
+    let json = serde_json::to_value(&machine).unwrap();
+    assert!(json.get("apple_sep_session").is_none());
+    let digest = machine.snapshot_digest();
+    machine.apple_sep_state = Some("sep-state".into());
+    machine.apple_sep_session = Some("sep-session".into());
+    let json = serde_json::to_value(&machine).unwrap();
+    let parsed: MachineDescription = serde_json::from_value(json).unwrap();
+    assert_eq!(parsed, machine);
+    assert_eq!(machine.snapshot_digest(), digest);
+}
+
 /// The gate of that port on its USB 2.0 PHY (phase macos-m1 MC6q, card
 /// #2840): off the wire when false.
 #[test]
@@ -390,6 +406,7 @@ fn sample_machine() -> MachineDescription {
         apple_pmp_clpc_name: None,
         apple_dcp_interface: None,
         apple_sep_state: None,
+        apple_sep_session: None,
         serial_log_port: Default::default(),
         hyperv: vec![],
         display: None,

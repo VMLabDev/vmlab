@@ -277,6 +277,7 @@ use vmlab_hv_proto::machine::{
     Accel, AppleBoard, Arch, AudioDevice, Boot, ComPort, DiskBus, DisplayDevice, GpuMode, Machine,
     MachineDescription, Nic, NicAttachment, NicModel, PciAddress, RenderDevice,
 };
+use vmlab_hv_proto::sep_session::SepSession;
 use vmlab_hv_tcg_aarch64::State;
 use vmlab_hv_tcg_aarch64::exec::{Sharing, sharing_from_environment};
 use vmlab_hv_tcg_aarch64::timer::Clock;
@@ -4911,8 +4912,15 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
     }));
     // The user's key bags (card #3678).
     if let Some(path) = &desc.apple_sep_state {
-        let key_bags = KeyBags::open(path.clone())
+        let mut key_bags = KeyBags::open(path.clone())
             .map_err(|error| invalid(format!("apple_sep_state {}: {error}", path.display())))?;
+        if let Some(path) = &desc.apple_sep_session {
+            // The error names the line and the rule, and no word of the file.
+            let session = SepSession::read(path).map_err(|error| {
+                invalid(format!("apple_sep_session {}: {error}", path.display()))
+            })?;
+            key_bags.give_session_data(session);
+        }
         sep.set_key_bags(key_bags);
     }
     let sep = Arc::new(Mutex::new(sep));
