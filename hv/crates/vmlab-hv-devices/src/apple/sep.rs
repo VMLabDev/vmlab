@@ -894,8 +894,8 @@ pub fn credential_answer_in_order(counts: &mut [u8; 7], kind: u8) -> Option<u8> 
 
 /// The error word of the credential manager's answer to a request that the
 /// model does not know (card #3712): it says that the request failed, and
-/// has no output. Any word but 0 is an error to macOS 27.3.1, and which one
-/// a real SEP gives is not known (mark D).
+/// has no output. This word ends the wait of macOS 27.3.1 (boot c3712v1).
+/// Which word a real SEP gives is not known (mark D).
 pub const SCRD_FAILED: u32 = u32::MAX;
 
 /// The type with which the boot policy answers `kind` (MC12h T11, item
@@ -1152,8 +1152,7 @@ impl Sep {
 
     /// Answer a request of the credential manager that the model does not
     /// know with [`SCRD_FAILED`], for macOS 27 (card #3712). Without an
-    /// answer the guest waits 5 s for each one, with the service held, and
-    /// takes it as failed then. macOS 13.5 keeps the silence it had.
+    /// answer the guest waits 5 s for each one and takes it as failed then. macOS 13.5 keeps the silence it had.
     pub fn fail_unknown_credentials(&mut self) {
         self.unknown_credentials_fail = true;
     }
