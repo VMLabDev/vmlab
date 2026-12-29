@@ -165,6 +165,7 @@ impl Note {
 }
 
 /// An entry, translated for this device.
+#[expect(clippy::large_enum_variant, reason = "one at a time is in memory")]
 enum Made {
     Draw {
         vs: Shader,

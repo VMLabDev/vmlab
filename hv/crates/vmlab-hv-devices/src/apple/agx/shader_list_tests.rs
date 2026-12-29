@@ -51,7 +51,7 @@ fn list() -> (tempfile::TempDir, List) {
 fn an_entry_gives_its_module_again() {
     let (dir, list) = list();
     let path = list.write(&entry(1)).unwrap();
-    assert_eq!(list.paths(), [path.clone()]);
+    assert_eq!(list.paths(), std::slice::from_ref(&path));
     let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
     assert_eq!(
         (mode(&path), mode(&dir.path().join("a/list"))),
@@ -148,7 +148,7 @@ fn a_damaged_file_is_thrown_away() {
         assert_eq!(list.read(&path), None);
         assert!(!path.exists());
     }
-    assert_eq!(list.paths(), [whole.clone()]);
+    assert_eq!(list.paths(), std::slice::from_ref(&whole));
     assert_eq!(list.read(&whole), Some(entry(0)));
 }
 

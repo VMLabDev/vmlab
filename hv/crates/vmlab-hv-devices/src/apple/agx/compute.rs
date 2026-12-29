@@ -413,6 +413,9 @@ pub struct KernelCache {
     counts: KernelCounts,
 }
 
+/// A translation, the module that resumes its threads, and what it was made of.
+type Kept = (Translation, Option<Arc<Resuming>>, Arc<Recipe>);
+
 impl KernelCache {
     /// The program that `list` names at the job's USC base: the one decoded
     /// before at the same addresses when the same bytes are there, else
@@ -483,7 +486,7 @@ impl KernelCache {
         code: CodeAddress,
         program: &Arc<Prepared>,
         bindings: &Bindings,
-    ) -> Result<(Translation, Option<Arc<Resuming>>, Arc<Recipe>), translate::TranslateError> {
+    ) -> Result<Kept, translate::TranslateError> {
         let same = |c: &CachedKernel| {
             let Recipe {
                 program: of,

@@ -261,6 +261,7 @@ pub struct DrawState {
 /// A pipeline that a guest needed.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[expect(clippy::large_enum_variant, reason = "one at a time is in memory")]
 pub enum Entry {
     Draw {
         vertex: Guest,
