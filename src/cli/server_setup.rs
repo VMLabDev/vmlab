@@ -721,9 +721,9 @@ fn user_unit_folder() -> PathBuf {
 /// `XDG_CONFIG_HOME` may be set in the shell alone. Then systemd, which looks in
 /// the folders `looked`, does not know the folder that the shell names.
 fn pick_unit_folder(of_shell: PathBuf, usual: PathBuf, looked: &str) -> PathBuf {
-    let is_known = of_shell.to_str().is_some_and(|folder| {
-        format!(" {} ", looked.trim()).contains(&format!(" {folder} "))
-    });
+    let is_known = of_shell
+        .to_str()
+        .is_some_and(|folder| format!(" {} ", looked.trim()).contains(&format!(" {folder} ")));
     if is_known { of_shell } else { usual }
 }
 
@@ -967,11 +967,18 @@ mod tests {
     #[test]
     fn units_go_where_systemd_looks_for_them() {
         let pick = |looked: &str| {
-            let folder = pick_unit_folder("/x/systemd/user".into(), "/h/systemd/user".into(), looked);
+            let folder =
+                pick_unit_folder("/x/systemd/user".into(), "/h/systemd/user".into(), looked);
             folder.to_str().unwrap().to_owned()
         };
-        assert_eq!(pick("/etc/systemd/user /x/systemd/user\n"), "/x/systemd/user");
-        assert_eq!(pick("/etc/systemd/user /h/systemd/user\n"), "/h/systemd/user");
+        assert_eq!(
+            pick("/etc/systemd/user /x/systemd/user\n"),
+            "/x/systemd/user"
+        );
+        assert_eq!(
+            pick("/etc/systemd/user /h/systemd/user\n"),
+            "/h/systemd/user"
+        );
         assert_eq!(pick("/x/systemd/user.control"), "/h/systemd/user");
         assert_eq!(pick(""), "/h/systemd/user");
     }
