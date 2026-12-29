@@ -514,6 +514,75 @@ fn a_slow_job_of_27_3_1_is_stopped_and_the_next_one_runs() {
     assert_eq!(ran(), [pipe::COMPUTE, pipe::FRAGMENT]);
 }
 
+/// Stop G1410 (card #3673): a render of 27.3.1 that goes on after the driver's
+/// request is stopped [`HALT_RENDER_NS`] later. It gives the error event, and the
+/// count answers the request with no stop in stages. A render that ends before
+/// that limit is not stopped.
+#[test]
+fn a_halt_request_of_27_3_1_stops_a_render_that_goes_on() {
+    /// The render runs until it is stopped, or until the test lets it end.
+    #[derive(Clone, Default)]
+    struct Render(Arc<Mutex<(Stop, bool, u32)>>);
+    impl Renderer for Render {
+        fn run(&mut self, _: &Job, _: &mut UserVm) -> Result<(), RenderError> {
+            self.0.lock().unwrap().2 += 1;
+            loop {
+                let (stop, ends, _) = self.0.lock().unwrap().clone();
+                if stop.load(Ordering::SeqCst) {
+                    return Err(RenderError::Stopped("the test's".into()));
+                }
+                if ends {
+                    return Ok(());
+                }
+                std::thread::sleep(Duration::from_micros(100));
+            }
+        }
+        fn stop_by(&mut self, stop: Stop) {
+            self.0.lock().unwrap().0 = stop;
+        }
+    }
+    const REQUEST: u64 = 5_000_000_000;
+    for ends in [false, true] {
+        let renderer = Render::default();
+        let (mut asc, scene, _) = gpu_with_render();
+        let now = Arc::new(AtomicU64::new(0));
+        let clock = now.clone();
+        let firmware = asc.agx_function().unwrap();
+        firmware.hardware().renderer = Box::new(renderer.clone());
+        firmware.hand_stop();
+        firmware.set_call_clock(Arc::new(move || clock.load(Ordering::SeqCst)));
+        let gpu = Arc::new(parking_lot::Mutex::new(asc));
+        Asc::render_on_a_thread(&gpu).unwrap();
+        let (slot, value) = (fuzzing::VTX_SLOT, fuzzing::VTX_VALUE);
+        kick(&scene, pipe::VERTEX, fuzzing::VTX_INFO, slot);
+        send(&mut gpu.lock(), EP_DOORBELL, PIPE_DOORBELL);
+        eventually("the render runs", || renderer.0.lock().unwrap().2 == 1);
+        now.store(REQUEST, Ordering::SeqCst);
+        send(&mut gpu.lock(), EP_DOORBELL, 0x86 << MSG_SHIFT | 6);
+        now.store(REQUEST + HALT_RENDER_NS - 1, Ordering::SeqCst);
+        gpu.lock().poll_firmware();
+        assert_eq!(halts(&scene), (0, 0, 0), "within the limit");
+        if ends {
+            renderer.0.lock().unwrap().1 = true;
+            eventually("the request has its answer", || halts(&scene) == (7, 0, 0));
+            assert_eq!(scene.kread32(stamps(slot).0), value);
+            continue;
+        }
+        now.store(REQUEST + HALT_RENDER_NS, Ordering::SeqCst);
+        gpu.lock().poll_firmware();
+        eventually("the request has its answer", || halts(&scene) == (7, 0, 0));
+        assert_eq!(event_words(&scene, 0), [7, 1, pipe::VERTEX, slot, value]);
+        recover(
+            &mut gpu.lock(),
+            &scene,
+            pipe::VERTEX,
+            fuzzing::VTX_INFO,
+            value,
+        );
+        assert_eq!(scene.kread32(stamps(slot).0), value);
+    }
+}
+
 type Gpu = Arc<parking_lot::Mutex<Asc>>;
 
 const LONG: Duration = Duration::from_secs(10);

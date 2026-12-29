@@ -56,15 +56,14 @@
 //!   ([`Engine::resume`]). Then the faulted job retires: its stamps get
 //!   their values and its slot fires, which completes it with the error
 //!   the driver gave it. Its queue moves on, and so do the others.
-//! - The driver **asks for a halt** while a job runs too long for it (card
-//!   #3220). It waits only a short time (`HALT_ENTER_TIMEOUT` of `gpu.rs`),
-//!   so the renderer stops a compute job ([`Stop`]), which gives
-//!   `ChannelError` as a refused one, and the firmware halts. The driver's
-//!   `RecoverChannel` wakes the firmware and takes the job off its queue.
-//!   Mark TR: no source says what Apple's firmware answers. Apple's driver
-//!   of 13.5 does not resume a halt with no event, and panics at a `Timeout`.
-//!   A render is not stopped: the halt waits for it and for the jobs behind
-//!   it.
+//! - The driver **asks for a halt** while a job runs too long for it, 5 s after
+//!   its start (cards #3220 and #3673). Each request has a number, and the
+//!   driver waits for the count of the halts that is one more. The firmware
+//!   stops the job ([`Stop`]), which gives `ChannelError` as a refused one,
+//!   counts, and runs on. The driver's `RecoverChannel` takes the job off its
+//!   queue. Mark TR: no source says what Apple's firmware answers. Apple's
+//!   driver of 13.5 has the number 0 each time, panics when the count goes past
+//!   1, and at a `Timeout` (stop G1410).
 //! - A job that the model **refuses** gives `ChannelError` (`Aborted`)
 //!   with its slot and value. Its queue waits until the driver's
 //!   `RecoverChannel` names it ([`Engine::recover_channel`]): then the job
@@ -540,8 +539,8 @@ pub struct QueueState {
     /// The `Timeout` events sent, which the next one counts.
     #[serde(default)]
     pub timeouts: u32,
-    /// The firmware halted because the driver asked it to (card #2860),
-    /// and waits for the driver's `resume`. No job is halted.
+    /// The firmware of 27.3.1 stopped because the driver asked it to (card
+    /// #2860), and waits for the driver's word. No job is halted.
     #[serde(default)]
     pub requested_halt: bool,
     /// The streams of the vertex jobs whose fragment jobs have not run, the
@@ -1384,7 +1383,7 @@ impl Engine<'_> {
                 self.put_back(state, flight, built);
                 return;
             }
-            Err(waits @ RenderError::Builds(_)) => Err(RenderError::Late(format!(
+            Err(waits @ RenderError::Builds(_)) => Err(RenderError::Stopped(format!(
                 "{waits}, for longer than the driver waits (G2675)"
             ))),
             result => result,
@@ -2276,31 +2275,27 @@ impl Engine<'_> {
         None
     }
 
-    /// The driver asks the firmware to halt (card #2860, GPU YC4c): the
-    /// halt flags of `FwStatus` as for a fault, with no event and no job.
-    /// Asahi's `recover` names the three causes of a halt, a timeout, a
-    /// fault and a request. Each request counts in `halt_count`, also one
-    /// that finds the firmware halted. The firmware goes on at the
-    /// driver's `resume`, or at its next kick of a pipe or of the firmware
-    /// ([`Engine::wake`]): Apple's driver of 13.5 asks for a halt 5 s
-    /// after its last work, clears neither flag, and kicks the next job
-    /// (run h7, mark TR). The driver of 27.3.1 does not go on before the count
-    /// has moved (card #3581, TR). No job is in the air here (card #3220).
+    /// The driver asks the firmware to halt (card #2860, GPU YC4c). Its request
+    /// has a `number`, and it does not go on before the count of the halts is
+    /// one more (card #3581 for 27.3.1, card #3673 for 13.5, TR). No job is in
+    /// the air here.
     ///
-    /// `flew`: a job was in the air at the request, and is over now. Where a
-    /// stop has stages, the driver then needs none: the firmware counts the
-    /// request and runs on, and a stopped job has its error event. After a
-    /// stop the driver of 27.3.1 empties the rings of all queues, and after
-    /// this it recovers the one queue alone (runs c3581a6 and c3581a7, TR).
-    /// Its request has a `number`, which moves with each stop, and it waits for
-    /// the count that is one more.
+    /// `flew`: a job was in the air at the request, and is over now. Then the
+    /// firmware counts the request and runs on, and a stopped job has its error
+    /// event: the driver recovers the one queue alone (runs c3581a6 and
+    /// c3581a7, TR). With no job in the air 27.3.1 gets a stop in stages, after
+    /// which its driver empties the rings of all queues. The driver of 13.5 has
+    /// no such answer: it ends no halt by itself while work waits in its queues
+    /// (run c3220b5, TR), so its firmware runs on there too.
     pub fn halt_on_request(&mut self, state: &mut QueueState, number: u64, flew: bool) {
         if state.halt.is_some() {
             self.said
                 .push("the driver asks for a halt: the firmware is halted on a job already".into());
             return;
         }
-        if flew && !state.requested_halt && self.table.halt_words.stage.is_some() {
+        if self.table.halt_words.stage.is_none() || flew && !state.requested_halt {
+            // A snapshot of an older version can have a halt of 13.5.
+            state.requested_halt = false;
             match self.count_halt(Some(number)) {
                 Ok(()) => self.said.push(
                     "the job of the driver's halt request is over: the firmware runs on".into(),
@@ -2311,8 +2306,7 @@ impl Engine<'_> {
         }
         let again = state.requested_halt;
         self.stop(state);
-        let number = self.table.halt_words.stage.map(|_| number);
-        if let Err(f) = self.tell_halt(self.table.halt_words.requested, number) {
+        if let Err(f) = self.tell_halt(self.table.halt_words.requested, Some(number)) {
             self.note(format!("the firmware status does not map: {f}"));
             return;
         }
@@ -2321,24 +2315,6 @@ impl Engine<'_> {
             self.said
                 .push("the firmware halts at the driver's request".into());
         }
-    }
-
-    /// A kick of a pipe or of the firmware, or a `RecoverChannel`, while the
-    /// firmware is halted at the driver's request: it clears `halted` and goes on, so the kicked
-    /// work runs (card #2860, mark TR). A halt on a job waits for
-    /// `resume` as before.
-    pub fn wake(&mut self, state: &mut QueueState) {
-        // A stop in stages ends by the driver's word alone.
-        if !state.requested_halt || state.halt.is_some() || self.table.halt_words.stage.is_some() {
-            return;
-        }
-        let word = self.fw_status + self.table.halt_words.requested;
-        if let Err(f) = self.vm.write_u32(word, 0) {
-            self.note(format!("the firmware status does not map: {f}"));
-        }
-        state.requested_halt = false;
-        self.said
-            .push("a kick wakes the firmware from the driver's halt".into());
     }
 
     /// The firmware is halted and the driver set `resume`: the fault
