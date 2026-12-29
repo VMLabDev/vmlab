@@ -183,6 +183,11 @@ opt-level = 1
 [profile.test.package.vmlab-hv-tcg]
 opt-level = 1
 
+# The optimizer removed a loop that is there for its page faults only (card
+# #3695), and a test without optimization passed. Its tests see it here.
+[profile.test.package.vmlab-hv-tcg-jit]
+opt-level = 1
+
 # Cross-crate ThinLTO for the release profile (card #1216): the hot paths of
 # the TCG CPUs cross the crates of the hypervisor (the executor, the JIT, the
 # guest bus), and inlining across them is measured in the 3e design.

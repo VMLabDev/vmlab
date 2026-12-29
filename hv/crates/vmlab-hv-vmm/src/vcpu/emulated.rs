@@ -820,6 +820,10 @@ impl EmulatedVcpu {
             self.id,
             unknown.join("; ")
         );
+        // The end of a panic is such an instruction (card #3695).
+        if let Some(track) = self.track {
+            track.ask();
+        }
     }
 
     /// Run one instruction for the debug port, or take the interrupt that
@@ -956,6 +960,8 @@ impl EmulatedVcpu {
 impl VcpuBackend for EmulatedVcpu {
     fn run(&mut self, running: bool) -> Exit {
         track::attach(self.track);
+        // What it allocates is on huge pages, when the machine has a pool.
+        vmlab_hv_tcg_aarch64::small::stay_here();
         // No exit of this backend leaves an access open.
         if !running {
             return Exit::Again;
