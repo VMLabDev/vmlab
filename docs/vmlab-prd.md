@@ -4107,7 +4107,12 @@ m1n1, U-Boot and Linux.
   loader filter of `vulkan` (`VK_LOADER_DRIVERS_SELECT` from the driver, or
   the host GPU's `vulkan_icd`) and not the PCI-filter layer. The host's
   driver keeps the shaders that it compiled in vmlab's own `shaders` folder
-  of the data directory, up to 4 GB (G2714). Without a `gpu
+  of the data directory, in a subfolder for each GPU model and NVIDIA driver
+  version, up to 4 GB each (G2714). `shader-list` beside it has the large
+  programs that the guests needed, in the guest's form, at most 256 MB: a
+  start fills the driver's cache from it in the background (card #3698).
+  Both stay on the machine: a template, an export and a release have neither.
+  Without a `gpu
   {}` the machine has no GPU, as before. The picture reaches the screen
   when the guest copies it into the boot framebuffer, so `vmlab
   screenshot` shows it. Online snapshots are refused, as for every
