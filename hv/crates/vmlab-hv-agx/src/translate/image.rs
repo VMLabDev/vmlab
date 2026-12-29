@@ -72,6 +72,18 @@ use super::{Class, Image, TEXTURE_BINDING, Tx, class_type, descriptor_set, vec4}
 use crate::isa::{Instr, Kind, Operand};
 use crate::spirv::{Id, Type, num, op, u32_type};
 
+/// The refusal of a coordinate, with the form it has and the image's shape.
+pub(super) fn not_32_bit(coord: &Operand, s: Shape) -> String {
+    format!(
+        "coordinates not in 32-bit registers: {:?} of {} bits, {} component(s){}{}",
+        coord.kind,
+        coord.size,
+        s.comps,
+        if s.arrayed { " and a layer" } else { "" },
+        if s.ms { " and a sample" } else { "" }
+    )
+}
+
 impl Tx<'_> {
     /// The class of the image whose PBE descriptor is at `slot`.
     pub(super) fn image_class(&self, slot: u32) -> Result<Class, String> {
@@ -151,7 +163,7 @@ impl Tx<'_> {
     /// the layer from the low 16 bits of the element after them.
     fn image_place(&mut self, coord: &Operand, s: Shape) -> Result<Vec<Id>, String> {
         if coord.kind != Kind::Reg || coord.size != 32 {
-            return Err("coordinates not in 32-bit registers".into());
+            return Err(not_32_bit(coord, s));
         }
         let mut parts = Vec::new();
         for i in 0..s.comps {
