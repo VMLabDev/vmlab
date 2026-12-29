@@ -1,7 +1,7 @@
 # Server mode S0: the encrypted connection, measured
 
 The FUSE test ([t1-fuse.md](t1-fuse.md)) ran without encryption. This is what the
-connection of [DESIGN.md](DESIGN.md) section 2 costs with it. The code is `src/link/`.
+connection of [DESIGN.md](DESIGN.md) section 2 costs with it. The code is `server/link/`.
 
 ## Verdict
 
@@ -14,6 +14,10 @@ connection of [DESIGN.md](DESIGN.md) section 2 costs with it. The code is `src/l
   when the connection is idle. TLS changes neither. The rest is data that the socket has
   already and that nothing can overtake (C19).
 
+- **The way through the port service costs little.** One stream still fills 1 Gbit/s and
+  reaches about 3 GB/s without a limit. At 1 Gbit/s a small message beside a stream to the
+  client takes 4.0 ms in place of 2.6 ms.
+
 ## How it was measured
 
 Client and server were two processes on one computer with 32 threads. Other work ran there
@@ -25,12 +29,12 @@ the median of three rounds.
   long as a wire of 1 Gbit/s with 0.25 ms in each direction would.
 - "TCP alone" has no frames: it is what the test itself costs. "Frames" is the whole
   connection without encryption.
-- The port service is not part of it. Part 3 of S0 measures the way through it.
+- The port service is not part of the first tables. The last section has the way through it.
 - Processor time is that of the whole process, in and out of the kernel, with the program
   that makes or takes the data.
 
-Again: `cargo test --release --lib link::measure::connection -- --ignored --nocapture`. It
-takes one minute.
+Again: `cargo test --release -p vmlab-port --test measure -- --ignored --exact connection
+--nocapture`. It takes one and a half minutes, and measures the port service too.
 
 ## One large stream
 
@@ -62,3 +66,37 @@ One byte there and back on an interactive channel, in ms: the median and the tim
 
 The longest of all with TLS at 1 Gbit/s beside a stream was 4.5 ms. TCP alone has no value
 beside a stream, because it would need a second connection for the small message.
+
+## Through the port service
+
+Here the client talks to the port service, which ends TLS and passes the bytes to a link
+daemon in a third process. It was measured later than the tables above, with 2 s for each
+transfer, so it has its own column for TLS without the service. Each value is the median of
+three rounds, and about 20 threads of other work ran on the computer.
+
+Speed in MB/s, then the processor time of client, server and port service in seconds for
+each GB.
+
+| | Frames and TLS | Through the port service |
+|---|---|---|
+| No limit, to the server | 3159, 0.24 and 0.24 | 2759, 0.27, 0.14 and 0.30 |
+| No limit, to the client | 3207, 0.27 and 0.21 | 3024, 0.29, 0.18 and 0.22 |
+| 1 Gbit/s, to the server | 125, 0.40 and 0.48 | 125, 0.44, 0.36 and 0.76 |
+| 1 Gbit/s, to the client | 125, 0.76 and 0.40 | 124, 0.72, 0.32 and 0.40 |
+
+At 1 Gbit/s the service uses about 10 % of one thread. In one round without a limit the
+stream to the client reached only 804 MB/s. The other two had more than 3 GB/s.
+
+The delay of a small message in ms: the median and the time that 99 % stay below.
+
+| | Frames and TLS | Through the port service |
+|---|---|---|
+| No limit, idle | 0.10, 0.47 | 0.16, 0.60 |
+| No limit, beside a stream to the server | 0.17, 2.03 | 0.50, 3.10 |
+| No limit, beside a stream to the client | 0.25, 1.90 | 0.55, 2.20 |
+| 1 Gbit/s, idle | 0.67, 1.22 | 0.68, 0.90 |
+| 1 Gbit/s, beside a stream to the server | 2.13, 3.29 | 2.16, 3.29 |
+| 1 Gbit/s, beside a stream to the client | 2.63, 3.52 | 3.97, 4.93 |
+
+Beside a stream to the client the message also waits behind what the socket pair and the
+service hold (C19). The longest of all at 1 Gbit/s was 5.2 ms.

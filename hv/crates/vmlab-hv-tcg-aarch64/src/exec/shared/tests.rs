@@ -43,7 +43,11 @@ struct Ram {
     /// The write of `strike` has only its first half (`Common::put_bytes`).
     half: bool,
     device: Arc<Device>,
+    /// Once, when the word at the address is read.
+    at_read: Option<(u64, AtRead)>,
 }
+
+type AtRead = Box<dyn FnOnce() + Send>;
 
 /// The RAM of a machine as one of its CPUs reaches it. It names the pages
 /// whose code a write ended.
@@ -65,6 +69,7 @@ impl Common {
                 strike: None,
                 half: false,
                 device: Arc::default(),
+                at_read: None,
             })),
             own: 0,
         }
@@ -119,6 +124,10 @@ impl Common {
 
 impl Memory for Common {
     fn read(&mut self, address: u64, bytes: &mut [u8]) -> vmlab_hv_tcg::Result<()> {
+        let at_read = lock(&self.ram).at_read.take_if(|(at, _)| *at == address);
+        if let Some((_, run)) = at_read {
+            run();
+        }
         let strike = {
             let mut ram = lock(&self.ram);
             ram.flat.read(address, bytes)?;
@@ -332,10 +341,11 @@ fn cpus_that_want_one_block_compile_it_once() {
     assert_eq!(machine.records() as u64, published);
 }
 
-/// W2: a CPU that waits for the claim of another takes its mail, so that the
-/// one that holds the claim can wait for that. After the claim it goes on.
+/// W2: a CPU that waits for the claim of another is not waited for, so that
+/// the one that holds the claim can wait for the others. After the claim it
+/// goes on, and has its mail.
 #[test]
-fn a_cpu_that_waits_for_a_claim_takes_its_mail() {
+fn a_cpu_that_waits_for_a_claim_is_not_waited_for() {
     let machine = Machine::new(2, &chain(2));
     let mut holder = machine.cpu(0);
     holder.join_machine();
@@ -355,19 +365,21 @@ fn a_cpu_that_waits_for_a_claim_takes_its_mail() {
             (cpu.state.x(0), cpu.jit_counts())
         });
         let place = &machine.store.cpus[1];
-        until("the waiter runs", || place.is_busy());
+        until("the waiter waits out of its loop", || {
+            place.is_busy() && !machine.shootdown.is_running(1)
+        });
         for _ in 0..100 {
             machine.shootdown.post(0, Invalidation::CodePage(BASE));
-            until("the waiter takes its mail", || {
-                !machine.shootdown.outstanding(0)
-            });
+            assert!(!machine.shootdown.outstanding(0));
         }
+        assert!(machine.shootdown.has_mail(1));
         assert!(!waiter.is_finished());
         assert_eq!(machine.records(), 0);
         // W3: the claim is given back, and the waiter compiles the block.
         drop(claim);
         let (sum, counts) = waiter.join().unwrap();
         assert_eq!(sum, 2);
+        assert!(!machine.shootdown.has_mail(1));
         assert_eq!(counts.shared.published, 3);
         assert_eq!(counts.shared.claims.count, 1, "{counts:?}");
         assert!(counts.shared.claims.ns > 0);
@@ -837,6 +849,12 @@ fn mapped(machine: &Machine, id: usize) -> Cpu<Common> {
             .unwrap();
     }
     let mut cpu = machine.cpu(id);
+    turn_mmu_on(&mut cpu);
+    cpu
+}
+
+/// Translate through the tables at `ROOT`: 39 bits of address in pages of 4K.
+fn turn_mmu_on(cpu: &mut Cpu<Common>) {
     let regs = &mut cpu.state.system.regs;
     regs[reg::VBAR_EL1] = BASE + 0x1000;
     regs[reg::TTBR0_EL1] = ROOT;
@@ -845,7 +863,6 @@ fn mapped(machine: &Machine, id: usize) -> Cpu<Common> {
     regs[reg::MAIR_EL1] = 0xff;
     regs[reg::SCTLR_EL1] |= sctlr::M;
     cpu.state.refresh();
-    cpu
 }
 
 /// I6: one block runs at two virtual addresses. A `TLBI` of one CPU leaves
@@ -1667,4 +1684,201 @@ fn the_switch_turns_the_links_of_a_shared_store_off_and_the_result_stays() {
         cpus
     });
     assert_eq!(results[0], results[1]);
+}
+
+/// How a CPU of the tests below runs its code.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Runs {
+    Interpreter,
+    OwnBlocks,
+    SharedBlocks,
+}
+
+/// A page that is mapped to `BEFORE`, and by the descriptor in x3 to `AFTER`.
+const VIEW: u64 = 3 << 30;
+const BEFORE: u64 = BASE + 0x3_6000;
+const AFTER: u64 = BASE + 0x3_7000;
+const LDR_X4_X1: u32 = 0xf940_0024;
+const LDR_X5_X1: u32 = 0xf940_0025;
+const STR_X3_X0: u32 = 0xf900_0003;
+const STR_W8_X6: u32 = 0xb900_00c8;
+
+/// CPU 0 of a machine of three, with `first` and `second` as its program. It
+/// ran `first`, which loads through `VIEW` and then moves `VIEW` to `AFTER`
+/// with no `TLBI`: its TLB still leads to `BEFORE`. Its PC is at `second`.
+/// `BEFORE` and `AFTER` hold `words`.
+fn with_an_old_translation(
+    how: Runs,
+    second: &[u32],
+    words: [[u32; 2]; 2],
+) -> (Machine, Cpu<Common>) {
+    const PAGE: u64 = 3 | 1 << 10;
+    let mut program = vec![LDR_X4_X1, STR_X3_X0, HVC];
+    program.extend(second);
+    let machine = Machine::new(3, &program);
+    let mut memory = machine.memory.handle();
+    let (level2, level3) = (ROOT + 0x1000, ROOT + 0x2000);
+    for (at, descriptor) in [
+        (ROOT + 8, BASE | 1 | 1 << 10),
+        (ROOT + 3 * 8, level2 | 3),
+        (level2, level3 | 3),
+        (level3, BEFORE | PAGE),
+    ] {
+        memory.write(at, &descriptor.to_le_bytes()).unwrap();
+    }
+    machine.memory.put(BEFORE, &words[0]);
+    machine.memory.put(AFTER, &words[1]);
+    let state = State::reset(BASE);
+    let mut cpu = match how {
+        Runs::SharedBlocks => machine.cpu_of(0, state),
+        _ => machine.private_cpu(0, state),
+    };
+    if how == Runs::Interpreter {
+        cpu.set_jit(false).unwrap();
+    }
+    turn_mmu_on(&mut cpu);
+    for (register, value) in [
+        (0, level3),
+        (1, VIEW),
+        (3, AFTER | PAGE),
+        (6, FUNCTION),
+        // Another page, for a `TLBI` that says nothing of `VIEW`.
+        (9, DATA >> 12),
+    ] {
+        cpu.state.set_x(register, value);
+    }
+    call(&mut cpu, BASE);
+    cpu.state.set_pc(BASE + 3 * 4);
+    (machine, cpu)
+}
+
+/// The `TLBI` of `VIEW`, as another CPU posts it.
+const OF_VIEW: Invalidation = Invalidation::Page {
+    argument: VIEW >> 12,
+    asid: None,
+    regime: crate::mmu::Regime::El10,
+};
+
+/// Run `cpu`, the CPU 0 of `machine`, to its next `HVC`. It posts and waits
+/// for CPU 1, which is in a block and takes no mail yet. Meanwhile CPU 2
+/// invalidates `VIEW`: it has nobody to wait for but CPU 1, and CPU 0 has not
+/// taken the mail. Then CPU 1 takes its own.
+fn invalidate_while_it_waits(machine: &Machine, cpu: &mut Cpu<Common>, name: &str) {
+    let shootdown = &machine.shootdown;
+    // The code pages of `first`.
+    shootdown.take(1);
+    shootdown.set_running(1, true);
+    let (left, untaken) = std::thread::scope(|scope| {
+        let others = scope.spawn(|| {
+            let soon = |done: &dyn Fn() -> bool| {
+                let started = Instant::now();
+                while !done() && started.elapsed() < Duration::from_secs(5) {
+                    std::thread::yield_now();
+                }
+                done()
+            };
+            let left = soon(&|| shootdown.has_mail(1) && !shootdown.is_running(0));
+            shootdown.post(2, OF_VIEW);
+            let untaken = shootdown.has_mail(0) && !shootdown.is_running(0);
+            // In all cases, so that CPU 0 comes to its end.
+            shootdown.set_running(1, false);
+            (left, untaken)
+        });
+        let stop = cpu.run(1 << 20);
+        assert!(matches!(stop, Stop::Hypercall { .. }), "{name}: {stop:?}");
+        others.join().unwrap()
+    });
+    assert!(left, "{name}: the CPU holds the others up while it waits");
+    assert!(untaken, "{name}: the mail came while the CPU waited");
+}
+
+/// Card #3672: no CPU waits for one that waits itself, for a `TLBI` or for a
+/// store into code, and that one takes the invalidation of its wait before it
+/// loads again.
+#[test]
+fn a_cpu_that_waits_for_the_others_is_not_waited_for_and_takes_its_mail_after() {
+    for how in [Runs::Interpreter, Runs::OwnBlocks, Runs::SharedBlocks] {
+        // `TLBI VAE1IS, x9`, and a store into code of another CPU.
+        for post in [asm::sys(0x0419, 9), STR_W8_X6] {
+            let name = format!("{how:?}, {post:#x}");
+            let words = [[1, 0], [2, 0]];
+            let (machine, mut cpu) = with_an_old_translation(how, &[post, LDR_X5_X1, HVC], words);
+            assert_eq!(cpu.state.x(4), 1, "{name}");
+            assert!(machine.memory.handle().watch_code(FUNCTION).is_some());
+            invalidate_while_it_waits(&machine, &mut cpu, &name);
+            assert_eq!(cpu.state.x(5), 2, "{name}: a load through what is gone");
+        }
+    }
+}
+
+/// Card #3672: a CPU that translates a block tells the others of its page and
+/// waits for them. When its own fetch address is invalidated meanwhile, it
+/// runs nothing of the page that it came from.
+#[test]
+fn a_block_whose_address_is_invalidated_while_its_cpu_waits_does_not_run() {
+    for how in [Runs::Interpreter, Runs::OwnBlocks, Runs::SharedBlocks] {
+        let name = format!("{how:?}");
+        let words = [1, 2].map(|value| [asm::movz(5, value, 0), asm::RET]);
+        let (machine, mut cpu) = with_an_old_translation(how, &[asm::blr(1), HVC], words);
+        invalidate_while_it_waits(&machine, &mut cpu, &name);
+        assert_eq!(cpu.state.x(5), 2, "{name}: code of the page before");
+    }
+}
+
+/// Card #3672: no CPU waits for one that translates a block. When the fetch
+/// address of the block is invalidated meanwhile, nothing of it runs.
+#[test]
+fn a_cpu_that_translates_is_not_waited_for_and_runs_no_block_of_an_address_that_went() {
+    for how in [Runs::Interpreter, Runs::OwnBlocks, Runs::SharedBlocks] {
+        let words = [1, 2].map(|value| [asm::movz(5, value, 0), asm::RET]);
+        let (machine, mut cpu) = with_an_old_translation(how, &[asm::blr(1), HVC], words);
+        let held_up = Arc::new(Mutex::new(None));
+        let (shootdown, held) = (machine.shootdown.clone(), held_up.clone());
+        // CPU 2 posts when CPU 0 reads the first word of the block.
+        let post = move || {
+            shootdown.post(2, OF_VIEW);
+            *lock(&held) = Some(shootdown.outstanding(2));
+        };
+        lock(&machine.memory.ram).at_read = Some((BEFORE, Box::new(post)));
+        assert!(matches!(cpu.run(1 << 20), Stop::Hypercall { .. }));
+        assert_eq!(*lock(&held_up), Some(false), "{how:?}: CPU 2 waits");
+        assert_eq!(cpu.state.x(5), 2, "{how:?}: code of the page before");
+    }
+}
+
+/// Card #3672: a CPU that translates a block is not waited for when another
+/// one writes into code that it has in its jump cache. The new block does not
+/// go through that entry.
+#[test]
+fn a_cpu_that_translates_while_code_changes_runs_none_of_the_old_code_after() {
+    const FRESH: u64 = BASE + 0x2000;
+    for how in [Runs::Interpreter, Runs::OwnBlocks, Runs::SharedBlocks] {
+        let machine = with_function();
+        machine.memory.put(FRESH, &[asm::blr(2), HVC]);
+        let state = State::reset(BASE);
+        let mut cpu = match how {
+            Runs::SharedBlocks => machine.cpu_of(0, state),
+            _ => machine.private_cpu(0, state),
+        };
+        cpu.set_chaining(true).unwrap();
+        if how == Runs::Interpreter {
+            cpu.set_jit(false).unwrap();
+        }
+        cpu.state.set_x(2, FUNCTION);
+        cpu.state.set_x(4, DATA);
+        for _ in 0..3 {
+            call(&mut cpu, BASE);
+            assert_eq!(cpu.state.x(1), 1, "{how:?}");
+        }
+        assert_eq!(cpu.jit_counts().jump_hits > 0, how != Runs::Interpreter);
+        let (memory, shootdown) = (machine.memory.handle(), machine.shootdown.clone());
+        let write = move || {
+            memory.put(FUNCTION, &[asm::movz(1, 2, 0)]);
+            shootdown.post_code(1);
+            assert!(!shootdown.outstanding(1), "CPU 1 waits");
+        };
+        lock(&machine.memory.ram).at_read = Some((FRESH, Box::new(write)));
+        call(&mut cpu, FRESH);
+        assert_eq!(cpu.state.x(1), 2, "{how:?}: the code of before");
+    }
 }

@@ -1,0 +1,39 @@
+[package]
+name = "vmlab-link"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+description = "The encrypted connection of vmlab's server mode (unfinished)"
+
+# The port service links this crate alone (P4 of docs/plans/server-mode/DESIGN.md),
+# so it takes no other crate of vmlab, and each new dependency is one more for a
+# program that sees the traffic of all users.
+[dependencies]
+base64 = "0.23"
+nix = { version = "0.31", features = ["fs", "user"] }
+# The socket between the port service and the accounts: packets that carry a
+# descriptor, and the kernel's word on who the caller is, without unsafe code.
+rustix = { version = "1.1.4", features = ["net"] }
+# reqwest turns on TLS 1.2 in the same build of vmlab, so the code names the
+# version, the cipher suites and the key exchange itself (C9).
+rustls = { version = "0.23.49", default-features = false, features = ["std", "aws_lc_rs"] }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = "0.11"
+socket2 = { version = "0.6", features = ["all"] }
+tempfile = "3"
+thiserror = { workspace = true }
+tokio = { version = "1", features = ["io-util", "macros", "net", "rt", "sync", "time"] }
+tokio-rustls = { version = "0.26.6", default-features = false, features = ["aws_lc_rs"] }
+
+[dev-dependencies]
+futures = "0.3"
+# A peer that speaks only TLS 1.2.
+rustls = { version = "0.23.49", default-features = false, features = ["std", "aws_lc_rs", "tls12"] }
+tokio = { version = "1", features = ["rt-multi-thread", "test-util"] }
+
+[lints.rust]
+unsafe_code = "forbid"
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(fuzzing)'] }

@@ -733,6 +733,7 @@ pub fn shaders(data: &[u8]) -> bool {
                 samples: 1 + u32::from(data.first().copied().unwrap_or(0) & 3),
                 varyings: Vec::new(),
                 tile_place: None,
+                tile_before: Vec::new(),
                 uvs_point_size: Some(4),
                 uvs_layer: None,
                 uvs_clip: None,

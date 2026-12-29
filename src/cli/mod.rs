@@ -14,6 +14,7 @@ mod lab_move;
 pub mod machine;
 pub mod port;
 pub mod record;
+pub mod server;
 pub(crate) mod text;
 pub mod tty_attach;
 pub mod usb;
@@ -312,6 +313,11 @@ pub enum Command {
     },
     /// Show which network fast-path tier is active (and why others are not)
     Fastpath,
+    /// Unfinished, not in a release: labs on a server (PRD §23)
+    Server {
+        #[command(subcommand)]
+        cmd: server::ServerCmd,
+    },
     /// Supervisor control (normally automatic)
     #[command(hide = true)]
     Daemon {
@@ -342,6 +348,9 @@ pub enum Command {
         #[arg(long)]
         root: std::path::PathBuf,
     },
+    /// Internal: run the link daemon of server mode in the foreground
+    #[command(name = "__linkd", hide = true)]
+    Linkd,
 }
 
 /// The dev-machine verbs (PRD §19.7).
@@ -788,6 +797,7 @@ pub(crate) fn run_parsed(cli: Cli) -> ExitCode {
         cli.command,
         Command::Supervisord
             | Command::Labd { .. }
+            | Command::Linkd
             | Command::Vncbridge { .. }
             | Command::Appsession(_)
     );
@@ -968,6 +978,7 @@ pub(crate) fn run_parsed(cli: Cli) -> ExitCode {
             output,
         } => lab::cmd_logs(target, follow, lines, output),
         Command::Fastpath => daemon::cmd_fastpath(),
+        Command::Server { cmd } => server::cmd_server(cmd),
         Command::Daemon { cmd } => daemon::cmd_daemon(cmd),
         Command::Supervisord => {
             init_daemon_tracing();
@@ -976,6 +987,10 @@ pub(crate) fn run_parsed(cli: Cli) -> ExitCode {
         Command::Labd { lab, root } => {
             init_daemon_tracing();
             crate::labd::run(lab, root)
+        }
+        Command::Linkd => {
+            init_daemon_tracing();
+            crate::linkd::run()
         }
     };
     match result {
