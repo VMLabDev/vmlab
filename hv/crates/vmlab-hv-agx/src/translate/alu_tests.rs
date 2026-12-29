@@ -208,7 +208,11 @@ fn halves_computed_as_halves_clamp_their_sources() {
                     for native in [false, true] {
                         let u = [u32::from(a) | 0xb400 << 16];
                         let ran = run_with(over_zeros(ins.clone()), &u, native);
-                        assert_eq!(ran.out[0], u32::from(want), "{op:?} {a:#x} {k} {n} {native}");
+                        assert_eq!(
+                            ran.out[0],
+                            u32::from(want),
+                            "{op:?} {a:#x} {k} {n} {native}"
+                        );
                     }
                 }
             }
