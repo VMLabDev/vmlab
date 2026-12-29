@@ -258,7 +258,7 @@ without a change of the rest.
 
 Only a computer with a graphics card can answer these questions:
 
-- **Q1.** Does `dzn` run, and how fast is the viewer with it?
+- **Q1.** Does `dzn` run, how fast does it draw, and does the viewer work with it?
 - **Q2.** Does Wayland stay up when WSLg draws with the graphics card?
 - **Q3.** Does a decoder of the graphics card appear?
 - **Q4.** Does the keyboard behave as in the guest?
@@ -269,24 +269,31 @@ the output of each command.
 ```sh
 sudo apt install -y vulkan-tools vainfo mesa-va-drivers wayland-utils
 vulkaninfo --summary | grep -E 'deviceName|driverName'
+sudo add-apt-repository -y ppa:kisak/kisak-mesa && sudo apt upgrade -y
+vulkaninfo --summary | grep -E 'deviceName|driverName'
 LIBVA_DRIVER_NAME=d3d12 vainfo --display drm --device /dev/dri/renderD128
 wayland-info | grep shortcuts_inhibit
 time vkcube-wayland --c 600 --present_mode 1 --width 1920 --height 1080
 time vkcube --c 600 --present_mode 1 --width 1920 --height 1080
 vmlab console win
 env -u WAYLAND_DISPLAY vmlab console win
-sudo add-apt-repository -y ppa:kisak/kisak-mesa && sudo apt upgrade -y
-vulkaninfo --summary | grep -E 'deviceName|driverName'
 ```
 
-- Commands 2 and 10 answer Q1: a line with the name of the graphics card is `dzn`, and
-  `llvmpipe` is software. 600 divided by the seconds of commands 5 and 6 is the number of
-  pictures per second. The guest had 75 with Wayland and 44 with X11.
-- Commands 7 and 8 answer Q2 and Q4: play a video in the VM for two minutes, drag a
-  window, press Alt+Tab and the Windows key, and look if the window stays open.
-- Command 3 answers Q3. No line in command 4 means that the grab cannot work (L3).
-- Command 9 changes Mesa to a package source of a third party. `sudo ppa-purge
-  ppa:kisak/kisak-mesa` from the package `ppa-purge` takes it back.
+- Command 2 shows the drivers that Ubuntu ships. Command 3 changes Mesa to a package
+  source of a third party that has `dzn`, and all commands after it use this Mesa.
+  `sudo ppa-purge ppa:kisak/kisak-mesa` from the package `ppa-purge` takes it back.
+- Commands 4 and 7 to 10 answer Q1. In command 4, a line with the name of the graphics
+  card is `dzn`, and `llvmpipe` is software. Commands 7 and 8 print the device that they
+  use. When it is `llvmpipe`, their numbers and the viewer say nothing about `dzn`.
+- 600 divided by the seconds of command 7 or 8 is the number of pictures per second. The
+  guest had 75 with Wayland and 44 with X11, in software. `vkcube` draws only a simple
+  cube, so its number is an upper guide for the viewer and not the speed of the viewer.
+- Commands 9 (Wayland) and 10 (X11) answer Q2 and Q4, and show if the viewer works with
+  `dzn`: play a video in the VM for two minutes, drag a window, press Alt+Tab and the
+  Windows key. Note if the video is smooth, if the window stays open, and the error when
+  it does not.
+- Command 5 answers Q3. No line in command 6 means that the grab cannot work (L3).
 
-The result can change part 4 of the recommendation, from "when Vulkan has only a
-software driver" to "always in WSL". It does not change the parts 1 to 3.
+If `dzn` is missing, slow or makes the viewer end, part 4 of the recommendation changes
+from "when Vulkan has only a software driver" to "always in WSL". The parts 1 to 3 do
+not change.
