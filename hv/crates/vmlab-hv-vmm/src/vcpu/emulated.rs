@@ -960,6 +960,8 @@ impl EmulatedVcpu {
 impl VcpuBackend for EmulatedVcpu {
     fn run(&mut self, running: bool) -> Exit {
         track::attach(self.track);
+        // What it allocates is on huge pages, when the machine has a pool.
+        vmlab_hv_tcg_aarch64::small::stay_here();
         // No exit of this backend leaves an access open.
         if !running {
             return Exit::Again;

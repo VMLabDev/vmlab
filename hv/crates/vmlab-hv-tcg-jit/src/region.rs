@@ -67,7 +67,7 @@ const FEWEST_PARTS: usize = 4;
 /// The size of a huge page of the host, and what a view that can hold one is
 /// aligned to: the kernel uses a huge page only where the address and the
 /// place in the file agree modulo its size.
-const HUGE_PAGE: usize = 2 << 20;
+pub(crate) const HUGE_PAGE: usize = 2 << 20;
 
 /// Map the first `len` bytes of `fd` at an address that the kernel picks. A
 /// view of a huge page or more is aligned to one, and asks for huge pages
@@ -232,22 +232,33 @@ unsafe impl Send for WarmView {}
 
 impl WarmView {
     /// Make the pages of the bytes `start` to `end`.
-    ///
-    /// An `asm!`, because an atomic of Rust that changes nothing is no write
-    /// for the compiler: a release build had nothing left of this loop (card
-    /// #3695).
     fn touch(&self, start: usize, end: usize) {
-        for at in (start..end.min(self.mapping.len)).step_by(4096) {
-            // SAFETY: the byte is inside the view. A CPU can write the same
-            // byte through its own view: a locked OR of 0 changes nothing and
-            // loses no store of another CPU.
-            unsafe {
-                std::arch::asm!(
-                    "lock or byte ptr [{at}], 0",
-                    at = in(reg) self.at.add(at),
-                    options(nostack),
-                );
-            }
+        let end = end.min(self.mapping.len);
+        if start < end {
+            // SAFETY: inside the view, which stays mapped as long as `self`.
+            unsafe { touch(self.at.add(start), end - start) };
+        }
+    }
+}
+
+/// Make the pages of the `len` bytes at `at`, and change nothing in them.
+///
+/// An `asm!`, because an atomic of Rust that changes nothing is no write for
+/// the compiler: a release build had nothing left of such a loop (card #3695).
+///
+/// # Safety
+/// The bytes are mapped to be written, and no reference of Rust says that
+/// nobody else writes them.
+pub(crate) unsafe fn touch(at: *mut u8, len: usize) {
+    for page in (0..len).step_by(4096) {
+        // SAFETY: the caller's promise. A locked OR of 0 loses no store of
+        // another CPU.
+        unsafe {
+            std::arch::asm!(
+                "lock or byte ptr [{at}], 0",
+                at = in(reg) at.add(page),
+                options(nostack),
+            );
         }
     }
 }

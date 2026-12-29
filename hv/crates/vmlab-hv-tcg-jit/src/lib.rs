@@ -14,6 +14,7 @@
 //!   helpers (H12), and the thunk through which every other effect runs.
 //! - `tlb`: the layout of the fast TLB and its fill and flush (H7).
 //! - `perf`: the perf map (H13e), which names each block for `perf`.
+//! - `small`: the heap of the threads that run vCPUs, on huge pages.
 //! - `seat`: the context of a CPU at a fixed address, which another thread
 //!   kicks through its budget (H10c).
 //! - The trampoline here (H4): `enter` saves the registers that the System V
@@ -66,6 +67,7 @@ mod links;
 pub mod perf;
 pub mod region;
 pub mod seat;
+pub mod small;
 pub mod tlb;
 
 use asm::{Asm, R12, R13, R14, R15, RBP, RBX, RCX, RDI, RDX, RSI, RSP, Rm};

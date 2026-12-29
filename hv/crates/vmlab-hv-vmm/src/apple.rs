@@ -5669,6 +5669,10 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
         }
     }
 
+    // What the CPUs read and write all the time is on huge pages, which the
+    // host does not move under them (card #3695).
+    vmlab_hv_tcg_aarch64::small::start();
+    let _here = vmlab_hv_tcg_aarch64::small::use_here();
     let host: Arc<dyn VcpuHost> = shared.clone();
     let bus = GuestBus::with_roms(ram.mem.clone(), host, cpus, &[]).map_err(VmmError::Other)?;
     if let Some(slot) = gpu_watch {

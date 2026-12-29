@@ -16,6 +16,11 @@ use vmlab_hv_vmm::{VmHandle, builder, control, diagnostics, vm::ExitReason};
 
 use crate::devices::DeviceSet;
 
+/// The threads of emulated vCPUs get their memory on huge pages, when the
+/// machine asks for that (card #3695). It is the system's allocator without.
+#[global_allocator]
+static HEAP: vmlab_hv_vmm::VcpuHeap = vmlab_hv_vmm::VcpuHeap;
+
 const USAGE: &str = "usage: vmlab-hv --machine <machine.json> --control <control.sock> [--paused] [--trace <spec>]\n       vmlab-hv --probe\n       vmlab-hv --probe-gpu-ram <render node>";
 
 enum Invocation {
