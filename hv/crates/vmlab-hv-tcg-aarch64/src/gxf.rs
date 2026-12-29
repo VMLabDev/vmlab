@@ -12,9 +12,9 @@
 //!   fixed function (`mmu::walk`), and the TLB drops its entries when the
 //!   registers or the enable bit change (`mmu::Controls::sprr`). It keeps
 //!   entries of their own for the guarded state and for the normal one
-//!   (`mmu::Mmu::sync`, card #2916). The bits that the tables on the way take
-//!   away go into the index as they take away the bits of the leaf. WXN
-//!   does not act while SPRR is on.
+//!   (`mmu::Mmu::sync`, card #2916). The bits of the tables on the way do
+//!   not go into the index ("The tables" below). WXN does not act while
+//!   SPRR is on.
 //! - **GXF.** Two lateral levels, GL1 beside EL1 and GL2 beside EL2, with
 //!   the same translation tables and the rights of SPRR's guarded half.
 //!   `genter` enters the guarded level of the current level at its entry
@@ -121,6 +121,22 @@
 //!   writes the mask first; whether the chip locks the masks no open text
 //!   says, and the 13.5 kernel writes the second one from EL2, not
 //!   guarded, after it set the lock bits.
+//! - **The tables.** The index is made of the four bits of the leaf alone:
+//!   PXNTable, UXNTable and APTable of the tables on the way change nothing.
+//!   macOS 27.3.1 shows it for PXNTable (phase macos-m1, card #3688, stop
+//!   G1561, mark TR). It maps one region of 1599 pages through a table with
+//!   that bit, and the other pages that it gives to its guarded EL0 through
+//!   tables without it. A page given to the guarded EL0 has the index 4,
+//!   which that EL0 reads and writes. This model had the bit of the table
+//!   in the index before, so a page of the region had the index 5, which
+//!   opens nothing, and the first write of the page ended the guest: in six
+//!   boots of about 200, since the guest seldom gives a page of the region.
+//!   For UXNTable the published pmap shows it (`osfmk/arm/pmap/pmap.c`,
+//!   `osfmk/arm64/arm_vm_init.c`): the kernel's memory lies under tables
+//!   with both bits, and there single leaves change between a page that the
+//!   kernel writes and one that only the protected layer writes, which are
+//!   the indexes 3 and 1 in the kernel of 13.5 (mark TR). For the two bits
+//!   of APTable it is ours (D), by the same rule.
 //! - **The return while guarded.** An `ERET` that runs at a guarded level
 //!   returns to ELR of the guarded bank with the PSTATE of its SPSR, and
 //!   the level stays guarded: ASPSR is not read. The kernel of macOS 13.5
