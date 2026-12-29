@@ -148,7 +148,7 @@ An instance renames the lab, not its file: a fixed `host_port` (§9.8, §18) —
 | `~/.local/state/vmlab/` | Daemon state, per-lab and per-VM logs (JSON lines), event history. |
 | `$XDG_RUNTIME_DIR/vmlab/` | `vmlabd.sock` (supervisor) and `labs/<lab>/` directories holding each lab daemon's control socket and per-VM QMP/agent/NIC/VNC sockets. |
 | `/var/lib/vmlab-port/`, `/run/vmlab-port/` | *Unfinished (§23), server only:* the key of the server and the list of paired clients (0700), and the socket for the accounts. |
-| `~/.config/vmlab/servers/` | *Unfinished (§23), client only:* for each server its address, its public key and the client's private key, and which lab folder uses which server. |
+| `~/.config/vmlab/servers/` | *Unfinished (§23), client only:* for each server its address, its public key and the client's private key, which lab folder uses which server, the accepted paths outside of a lab folder, and the paths that running labs use. |
 | `~/.local/state/vmlab/clients/<number>/root/`, `~/.local/share/vmlab/clients/<number>/labs/` | *Unfinished (§23), server only:* the FUSE mount of a client's folders, and the state directories of the labs that run from it. |
 
 `install.sh` requires cosign v2.6.1 and a release key signature over
@@ -4427,8 +4427,10 @@ server setting everything works as in the sections before.
 - The client serves only the lab folder, what the lab file names, and for the
   time of one command the paths in its arguments. It makes this list itself, and
   the server cannot make it longer. A path outside of the lab folder that the
-  lab file names is served only after the user has accepted it once. The client
-  enforces read-only.
+  lab file names is served only after the user has accepted it once, on a terminal or by
+  its name with `vmlab server accept`. The client enforces read-only. vmlab's own
+  folders on the client are never served.
+- A running lab keeps the paths that it was started with until it is down.
 - The link daemon mounts these folders with FUSE, without root rights and for
   its own account only.
 - Two clients of one user can both control a lab. Its files come from the client

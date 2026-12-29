@@ -108,6 +108,38 @@ page cmd_server {
     your folder.
   DOC
 
+  h2 "Paths outside of the lab folder"
+
+  p <<DOC
+    A server will read the files of a lab from your machine. The part of the
+    server is not built yet, but your machine already checks what it would
+    serve: the lab folder, and what the lab file names. vmlab's own folders,
+    such as `.vmlab` and `~/.config/vmlab`, are never served, and a lab file
+    that names a path in them is refused.
+  DOC
+
+  p <<DOC
+    A path outside of the lab folder needs your yes, because the lab file can
+    change without you. `vm start` with a server shows each new path with its
+    right and asks. It asks again when the lab file wants to write where it only
+    read before. Without a terminal it stops and names the paths. Then accept
+    them by name:
+  DOC
+
+  code sh {
+    source = <<SH
+      vmlab server accept
+      vmlab server accept /srv/iso/win.iso
+      vmlab server accept --write /srv/shared
+    SH
+  }
+
+  p <<DOC
+    A yes holds for this lab folder and all servers. To take it back, delete the
+    path from `~/.config/vmlab/servers/paths.json`. A lab that is not down keeps
+    its paths until the program in the background starts again.
+  DOC
+
   p <<DOC
     When the connection is lost, running machines go on. A command that only
     shows something ends: `status`, `shell`, `logs`, `lab list`, `lab info` and
@@ -142,6 +174,7 @@ page cmd_server {
       | "`add <address> --key <fingerprint> --code <code>`" | "On your own machine: the printed command. It checks the key of the server before it sends the code. `--name` sets the name of this machine at the server, and `--as` the name of the server here." |
       | "`list`" | "On your own machine: the servers that it is paired with, and whether they are there." |
       | "`use <server>`" | "Choose the server for the lab in this folder. `--local` takes it back." |
+      | "`accept [<path>...]`" | "Accept that a server uses the paths outside of the lab folder that the lab file here names. It asks for each one. With paths it asks nothing and accepts only these. `--write` accepts too that the server changes them." |
       | "`forget <server>`" | "Delete the key and the entry of a server on this machine. Labs that still use it are named, and their commands fail until you choose again." |
       | "`clients`" | "On the server: list the paired clients of your account. Root sees those of all accounts." |
       | "`remove <client>`" | "On the server: remove a client of your account by its name or number. Root can remove any client. Its connection is cut at once, and running machines go on." |

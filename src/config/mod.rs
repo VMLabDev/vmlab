@@ -12,7 +12,7 @@ pub mod rate;
 pub(crate) mod sources;
 pub mod validate;
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use miette::{Diagnostic, NamedSource};
 use thiserror::Error;
@@ -82,11 +82,23 @@ pub struct ConfigErrors {
 }
 
 fn open(source: &str, name: &str, base_dir: Option<&Path>) -> Result<Document, ConfigErrors> {
-    open_schema(source, name, base_dir, "vmlab.wcl", SCHEMA_WCL).map_err(|e| ConfigErrors {
-        name: name.to_string(),
-        src: NamedSource::new(name, blank_source(source)),
-        issues: vec![Issue::new(e.to_string())],
-    })
+    open_and_note(source, name, base_dir, imports::Imported::default())
+}
+
+fn open_and_note(
+    source: &str,
+    name: &str,
+    base_dir: Option<&Path>,
+    imported: imports::Imported,
+) -> Result<Document, ConfigErrors> {
+    let schema = "vmlab.wcl";
+    imports::open_schema_and_note(source, name, base_dir, schema, SCHEMA_WCL, imported).map_err(
+        |e| ConfigErrors {
+            name: name.to_string(),
+            src: NamedSource::new(name, blank_source(source)),
+            issues: vec![Issue::new(e.to_string())],
+        },
+    )
 }
 
 /// The text a diagnostic about `source` renders its excerpts from: `source`
@@ -317,25 +329,49 @@ pub(crate) fn supersede(issues: &mut IssueList, moved: IssueList) {
 /// Parse + schema-check + extract a lab file. Semantic validation (§5.1) is
 /// a separate pass — see [`validate`].
 pub fn load_lab_source(source: &str, name: &str, root: &Path) -> Result<LabFile, ConfigErrors> {
-    let doc = open(source, name, Some(root))?;
-    let mut issues = schema_issues(&doc);
-    supersede(&mut issues, extract::moved_fields(&doc));
-    let lab = extract::extract_lab_file(&doc, root, &mut issues);
+    lab_of(&open(source, name, Some(root))?, name, root)
+}
+
+fn lab_of(doc: &Document, name: &str, root: &Path) -> Result<LabFile, ConfigErrors> {
+    let mut issues = schema_issues(doc);
+    supersede(&mut issues, extract::moved_fields(doc));
+    let lab = extract::extract_lab_file(doc, root, &mut issues);
     match lab {
         Some(lab) if issues.is_empty() => Ok(lab),
-        _ => Err(config_errors(name, &doc, issues)),
+        _ => Err(config_errors(name, doc, issues)),
     }
 }
 
 /// Load the lab file from a lab root directory.
 pub fn load_lab_root(root: &Path) -> Result<LabFile, ConfigErrors> {
+    let (source, name) = read_lab_root(root)?;
+    load_lab_source(&source, &name, root)
+}
+
+/// [`load_lab_root`], and the files that the lab file imports.
+pub(crate) fn load_lab_root_with_imports(
+    root: &Path,
+) -> Result<(LabFile, Vec<PathBuf>), ConfigErrors> {
+    let (source, name) = read_lab_root(root)?;
+    let imported = imports::Imported::default();
+    let doc = open_and_note(&source, &name, Some(root), imported.clone())?;
+    let lab = lab_of(&doc, &name, root)?;
+    let imported = std::mem::take(&mut *imported.lock().unwrap_or_else(|e| e.into_inner()));
+    Ok((lab, imported))
+}
+
+/// The text of the lab file and its name for messages.
+fn read_lab_root(root: &Path) -> Result<(String, String), ConfigErrors> {
     let path = root.join(crate::paths::LAB_FILE);
-    let source = std::fs::read_to_string(&path).map_err(|e| ConfigErrors {
-        name: path.display().to_string(),
-        src: NamedSource::new(path.display().to_string(), String::new()),
-        issues: vec![Issue::new(format!("cannot read {}: {e}", path.display()))],
-    })?;
-    load_lab_source(&source, &path.display().to_string(), root)
+    let name = path.display().to_string();
+    match std::fs::read_to_string(&path) {
+        Ok(source) => Ok((source, name)),
+        Err(e) => Err(ConfigErrors {
+            src: NamedSource::new(&name, String::new()),
+            issues: vec![Issue::new(format!("cannot read {name}: {e}"))],
+            name,
+        }),
+    }
 }
 
 /// A fingerprint of what a lab file *says*, for telling whether a lab daemon
