@@ -236,7 +236,7 @@ impl WarmView {
         let end = end.min(self.mapping.len);
         if start < end {
             // SAFETY: inside the view, which stays mapped as long as `self`.
-            unsafe { touch(self.at.add(start), end - start) };
+            unsafe { make_pages(self.at.add(start), end - start, PATIENCE) };
         }
     }
 }
@@ -254,6 +254,38 @@ impl WarmView {
 pub unsafe fn keep(at: *mut u8, len: usize) -> bool {
     // SAFETY: the call changes no content.
     unsafe { libc::mlock2(at.cast(), len, libc::MLOCK_ONFAULT) == 0 }
+}
+
+/// How long [`make_pages`] may ask the host again.
+pub(crate) const PATIENCE: std::time::Duration = std::time::Duration::from_millis(100);
+
+/// [`touch`], and huge pages also where the host has no free one at this
+/// moment (card #3695).
+///
+/// A page fault that finds no free block of 2 MiB takes small pages and says
+/// nothing. `MADV_COLLAPSE` moves them into a huge page, or says that there is
+/// none. The host makes free blocks all the time, so this asks again for as
+/// long as `patience`. What is not huge then stays small. A thread that must
+/// not stand calls this for bytes that it needs later, or not at all.
+///
+/// # Safety
+/// As for [`touch`].
+pub(crate) unsafe fn make_pages(at: *mut u8, len: usize, patience: std::time::Duration) {
+    // SAFETY: the caller's promise.
+    unsafe { touch(at, len) };
+    let end = std::time::Instant::now() + patience;
+    // SAFETY: the bytes are mapped. The call keeps their content. A range that
+    // is on huge pages already gets a yes.
+    while unsafe { libc::madvise(at.cast(), len, libc::MADV_COLLAPSE) } != 0 {
+        // Another refusal than "no free block" stays: a kernel without the
+        // call, or a host whose settings forbid huge pages.
+        let refusal = std::io::Error::last_os_error().raw_os_error();
+        let again = matches!(refusal, Some(libc::ENOMEM | libc::EAGAIN));
+        if !again || std::time::Instant::now() >= end {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
 }
 
 /// Make the pages of the `len` bytes at `at`, and change nothing in them.

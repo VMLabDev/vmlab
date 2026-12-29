@@ -25,7 +25,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, MutexGuard, OnceLock};
 use std::thread::Thread;
 
-use crate::region::{HUGE_PAGE, keep, touch};
+use crate::region::{HUGE_PAGE, PATIENCE, keep, make_pages};
 
 /// The addresses of the pool.
 const SPAN: usize = 16 << 30;
@@ -224,7 +224,7 @@ pub unsafe fn make_huge(at: *mut u8, len: usize) {
             let at = at.add(skip);
             libc::madvise(at.cast(), len, libc::MADV_HUGEPAGE);
             keep(at, len);
-            touch(at, len);
+            make_pages(at, len, PATIENCE);
         }
     }
 }
@@ -278,7 +278,7 @@ impl Pool {
             }
             // SAFETY: inside the mapping, which stays, and no one has the
             // bytes from `made` on.
-            unsafe { touch((self.start as *mut u8).add(made), HUGE_PAGE) };
+            unsafe { make_pages((self.start as *mut u8).add(made), HUGE_PAGE, PATIENCE) };
             self.made.store(made + HUGE_PAGE, Ordering::Release);
         }
     }
@@ -459,17 +459,8 @@ mod tests {
         }
     }
 
-    /// What this file is for. A host with little free memory gives fewer huge
-    /// pages than all.
-    #[test]
-    fn the_pool_is_on_huge_pages() {
-        let mode = std::fs::read_to_string("/sys/kernel/mm/transparent_hugepage/enabled");
-        if mode.map_or(true, |mode| mode.contains("[never]")) {
-            eprintln!("SKIP: a host without huge pages");
-            return;
-        }
-        let pool = Pool::map(16 << 20).expect("16 MiB of addresses");
-        pool.touch_ahead();
+    /// The KiB of the mapping at `at` that are on huge pages.
+    fn huge_kib(at: usize) -> usize {
         let maps = std::fs::read_to_string("/proc/self/smaps").expect("the maps of the process");
         let mut inside = false;
         let huge = maps.lines().find_map(|line| {
@@ -477,11 +468,57 @@ mod tests {
             let first = words.next()?;
             if let Some((from, to)) = first.split_once('-') {
                 let hex = |text| usize::from_str_radix(text, 16).unwrap();
-                inside = (hex(from)..hex(to)).contains(&pool.start);
+                inside = (hex(from)..hex(to)).contains(&at);
             }
-            (inside && first == "AnonHugePages:").then(|| words.next()?.parse::<usize>().ok())?
+            (inside && first == "AnonHugePages:").then(|| words.next()?.parse().ok())?
         });
-        assert!(huge.unwrap() >= HUGE_PAGE >> 10, "{huge:?} KiB on huge pages");
+        huge.expect("a mapping")
+    }
+
+    /// Whether the host gives a program a huge page at all.
+    fn host_has_huge_pages() -> bool {
+        let mode = std::fs::read_to_string("/sys/kernel/mm/transparent_hugepage/enabled");
+        let has = mode.is_ok_and(|mode| !mode.contains("[never]"));
+        if !has {
+            eprintln!("SKIP: a host without huge pages");
+        }
+        has
+    }
+
+    /// What this file is for. A host with little free memory gives fewer huge
+    /// pages than all.
+    #[test]
+    fn the_pool_is_on_huge_pages() {
+        if !host_has_huge_pages() {
+            return;
+        }
+        let pool = Pool::map(16 << 20).expect("16 MiB of addresses");
+        pool.touch_ahead();
+        let huge = huge_kib(pool.start);
+        eprintln!("{huge} KiB of 16384 on huge pages");
+        assert!(huge >= HUGE_PAGE >> 10, "{huge} KiB on huge pages");
+    }
+
+    /// Card #3695: a page fault on a host with no free huge page gives small
+    /// pages. Here the bytes have small pages, as after such a fault.
+    #[test]
+    fn small_pages_of_a_full_host_become_huge_ones() {
+        if !host_has_huge_pages() {
+            return;
+        }
+        let pool = Pool::map(4 * HUGE_PAGE).expect("8 MiB of addresses");
+        let at = pool.start as *mut u8;
+        // SAFETY: the bytes are of this test alone.
+        unsafe {
+            libc::madvise(at.cast(), pool.len, libc::MADV_NOHUGEPAGE);
+            at.write_bytes(7, pool.len);
+            libc::madvise(at.cast(), pool.len, libc::MADV_HUGEPAGE);
+            assert_eq!(huge_kib(pool.start), 0);
+            // Far more than a vCPU's thread waits: a full host needs a while.
+            make_pages(at, pool.len, std::time::Duration::from_secs(20));
+            assert!(std::slice::from_raw_parts(at, pool.len).iter().all(|byte| *byte == 7));
+        }
+        assert!(huge_kib(pool.start) >= HUGE_PAGE >> 10);
     }
 
     /// Card #3695: the host swapped the records out, and their huge pages came

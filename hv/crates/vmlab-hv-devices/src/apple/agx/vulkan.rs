@@ -4980,7 +4980,23 @@ pub(super) fn make_huge(region: &crate::GuestRegion) {
         // swap them out, for which it takes them out of the mapping. An account
         // whose limit is lower gets a refusal, and the tries go on.
         libc::mlock2(at, size, libc::MLOCK_ONFAULT);
-        libc::madvise(at, size, libc::MADV_POPULATE_WRITE)
+        let made = libc::madvise(at, size, libc::MADV_POPULATE_WRITE);
+        // A fault that found no free block of 2 MiB took small pages. This
+        // call moves them into huge ones, and is refused while there is no
+        // free block. The guest does not run yet, so there is time to ask
+        // again.
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        while made == 0
+            && libc::madvise(at, size, libc::MADV_COLLAPSE) != 0
+            && matches!(
+                std::io::Error::last_os_error().raw_os_error(),
+                Some(libc::ENOMEM | libc::EAGAIN)
+            )
+            && std::time::Instant::now() < end
+        {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        made
     };
     if made != 0 {
         // The udmabuf makes the pages, or says why it cannot.
