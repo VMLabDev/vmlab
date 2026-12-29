@@ -263,13 +263,16 @@ Only a computer with a graphics card can answer these questions:
 - **Q3.** Does a decoder of the graphics card appear?
 - **Q4.** Does the keyboard behave as in the guest?
 
+**This check is meant for S4, when the new viewer exists. It adds a package source of a
+third party (`ppa:kisak/kisak-mesa`) to the Ubuntu in WSL.**
+
 In Ubuntu 24.04 in WSL, with vmlab installed and a lab with a VM `win` that runs. Note
 the output of each command.
 
 ```sh
 sudo apt install -y vulkan-tools vainfo mesa-va-drivers wayland-utils
 vulkaninfo --summary | grep -E 'deviceName|driverName'
-sudo add-apt-repository -y ppa:kisak/kisak-mesa && sudo apt upgrade -y
+sudo add-apt-repository -y ppa:kisak/kisak-mesa && sudo apt install -y --only-upgrade mesa-vulkan-drivers mesa-va-drivers
 vulkaninfo --summary | grep -E 'deviceName|driverName'
 LIBVA_DRIVER_NAME=d3d12 vainfo --display drm --device /dev/dri/renderD128
 wayland-info | grep shortcuts_inhibit
@@ -279,8 +282,9 @@ vmlab console win
 env -u WAYLAND_DISPLAY vmlab console win
 ```
 
-- Command 2 shows the drivers that Ubuntu ships. Command 3 changes Mesa to a package
-  source of a third party that has `dzn`, and all commands after it use this Mesa.
+- Command 2 shows the drivers that Ubuntu ships. Command 3 takes Mesa's drivers for
+  Vulkan and VA-API, and the libraries that they need, from the added package source,
+  which has `dzn`. It updates no other package. All commands after it use this Mesa.
   `sudo ppa-purge ppa:kisak/kisak-mesa` from the package `ppa-purge` takes it back.
 - Commands 4 and 7 to 10 answer Q1. In command 4, a line with the name of the graphics
   card is `dzn`, and `llvmpipe` is software. Commands 7 and 8 print the device that they
