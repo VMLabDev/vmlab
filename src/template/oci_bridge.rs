@@ -18,7 +18,7 @@ pub async fn push(
     chunk_size: u64,
     arch: &str,
     source: Option<&str>,
-    moving_tag: Option<&str>,
+    moving_tag: Option<crate::oci::client::MovingTag>,
     upload_limit: Option<u64>,
 ) -> Result<crate::oci::client::PushReport> {
     let registry = crate::oci::Registry::with_upload_limit(

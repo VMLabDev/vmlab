@@ -1409,15 +1409,24 @@ impl Handler<SupRequest> for SupervisorHandler {
                 target,
                 source,
                 prerelease,
+                allow_arch_removal,
                 lab,
                 upload_limit,
             } => {
+                let moving_tag = crate::oci::client::MovingTag {
+                    name: if prerelease {
+                        "latest-prerelease"
+                    } else {
+                        "latest"
+                    },
+                    allow_arch_removal,
+                };
                 store::push(
                     sup.clone(),
                     reference,
                     target,
                     source,
-                    prerelease,
+                    moving_tag,
                     lab,
                     upload_limit,
                 )

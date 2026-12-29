@@ -159,6 +159,9 @@ pub enum TemplateCmd {
         /// `latest`.
         #[arg(long)]
         prerelease: bool,
+        /// Allow the moving tag to drop architectures absent from this version.
+        #[arg(long)]
+        allow_arch_removal: bool,
         /// Speed limit of this push, a rate per second such as `50Mbit` or
         /// `6MiB` (a bare number is bits). Default: the host's
         /// `oci_upload_limit`, else no limit.
@@ -279,8 +282,20 @@ pub fn cmd_template(cmd: TemplateCmd) -> Result<()> {
                 target,
                 source,
                 prerelease,
+                allow_arch_removal,
                 limit,
-            } => push(&sup, reference, target, source, prerelease, limit).await,
+            } => {
+                push(
+                    &sup,
+                    reference,
+                    target,
+                    source,
+                    prerelease,
+                    allow_arch_removal,
+                    limit,
+                )
+                .await
+            }
             TemplateCmd::Pull {
                 target,
                 arch,
@@ -607,6 +622,7 @@ async fn push(
     target: Option<String>,
     source: Option<String>,
     prerelease: bool,
+    allow_arch_removal: bool,
     upload_limit: Option<u64>,
 ) -> Result<()> {
     // The git origin of the directory the user is standing in — a fact only
@@ -624,6 +640,7 @@ async fn push(
             target,
             source,
             prerelease,
+            allow_arch_removal,
             lab: lab.clone(),
             upload_limit,
         },
@@ -644,10 +661,7 @@ async fn push(
         .source
         .map(|s| format!(", source {s}"))
         .unwrap_or_default();
-    println!(
-        "pushed {pushed} to {} (moved {}{src_note})",
-        started.target, started.moving_tag,
-    );
+    println!("pushed {pushed} to {}{src_note}", started.target);
     Ok(())
 }
 

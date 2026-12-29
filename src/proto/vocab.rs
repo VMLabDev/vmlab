@@ -1340,6 +1340,8 @@ vocabulary! {
             #[serde(default)] source: Option<String>,
             /// Move `latest-prerelease` rather than `latest`.
             #[serde(default)] prerelease: bool,
+            /// Allow this push to drop architectures from the moving tag.
+            #[serde(default)] allow_arch_removal: bool,
             /// Lab to file the operation under, so a console watching that lab
             /// sees it. Empty files it under the store itself.
             #[serde(default)] lab: String,
@@ -1774,6 +1776,7 @@ mod tests {
                 target: None,
                 source: None,
                 prerelease: false,
+                allow_arch_removal: false,
                 lab: String::new(),
                 upload_limit: None,
             }
