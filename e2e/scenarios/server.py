@@ -89,6 +89,10 @@ def install(m: Machines) -> None:
     again = m.server("vmlab server install --yes").text
     want("in place already" in again, f"a second installation does something: {again}")
     want(m.server("systemctl show -p MainPID vmlab-port").out == before, "it started the service again")
+    m.server("systemctl disable vmlab-port")
+    m.server("vmlab server install --yes")
+    want(m.server("systemctl is-enabled vmlab-port", check=False).out.strip() == "enabled",
+         "a second installation does not turn the start with the machine on again")
     want("--address" in m.server("cat /etc/systemd/system/vmlab-port.service").out, "the address is lost")
     account = m.server("ps -o user= -C vmlab-port; stat -c '%U %a' /usr/local/libexec/vmlab-port").out.split()
     want(account == ["vmlab-p+", "root", "755"] or account == ["vmlab-port", "root", "755"],
@@ -111,6 +115,14 @@ def pair(m: Machines, account: str, user: str) -> None:
 def status(m: Machines) -> None:
     pair(m, "alice", "dana")
     pair(m, "bob", "eve")
+    # Another shell has another PATH, which must not end the work of the clients.
+    link = "XDG_RUNTIME_DIR=/run/user/$(id -u) systemctl --user show -p MainPID vmlab-link"
+    before = m.server(link, "alice").out
+    m.server("rm -f ~/pair; PATH=$PATH:/opt/other setsid vmlab server pair > ~/pair 2>&1 < /dev/null &", "alice")
+    m.h.wait_until(lambda: "vmlab server add" in m.server("cat /home/alice/pair", check=False).out,
+                   timeout=60, what="a second pairing of alice")
+    want(m.server(link, "alice").out == before, "a pairing from another shell starts the link daemon again")
+    m.server("vmlab server pair --cancel", "alice")
     m.server("cd ~/web && vmlab up", "alice")
     m.client("server use alice")
     want("vmlab.wcl" in m.sh(CLIENT, "ls -A ~/web", "dana").out.split(), "the folder of the lab is not there")
