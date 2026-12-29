@@ -1168,11 +1168,15 @@ fn run_parsed(
     let mut memory: HashMap<u32, Val> = HashMap::new();
     // The Private and Output variables nothing has stored to yet: SPIR-V
     // leaves their value undefined, so a load of one is the translator's
-    // mistake, which a driver would not report.
+    // mistake, which a driver would not report. Not so for an array, the
+    // register file: a guarded write takes the register it leaves alone, which
+    // the program itself may never have written.
     let mut unwritten: HashSet<u32> = vars
         .iter()
-        .filter(|(id, (sc, _))| {
-            matches!(*sc, num::SC_PRIVATE | num::SC_OUTPUT) && !inits.contains_key(id)
+        .filter(|(id, (sc, pointee))| {
+            matches!(*sc, num::SC_PRIVATE | num::SC_OUTPUT)
+                && !inits.contains_key(id)
+                && !matches!(types.get(pointee), Some(Ty::Array(..)))
         })
         .map(|(id, _)| *id)
         .collect();

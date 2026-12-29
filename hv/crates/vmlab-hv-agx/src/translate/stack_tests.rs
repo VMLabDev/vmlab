@@ -185,7 +185,11 @@ fn a_normalised_stack_format_converts_each_component() {
                 assert_eq!(glsl(&words, num::GLSL_ROUND_EVEN), n, "{case}");
                 assert_eq!(glsl(&words, num::GLSL_UNPACK_HALF_2X16), halves, "{case}");
                 let load = stack_op(true, 2, wide, Ix::Imm(4), format, mask, 0);
-                let words = translate_code(&[&adjust(16), &load, &STOP], Stage::Kernel).unwrap();
+                // What is loaded is used, as it is: else its conversion goes.
+                let raw = if wide { 2 } else { 1 };
+                let keep = stack_op(false, 2, wide, Ix::Imm(4), raw, mask, 0);
+                let code: [&[u8]; 4] = [&adjust(16), &load, &keep, &STOP];
+                let words = translate_code(&code, Stage::Kernel).unwrap();
                 assert_eq!(count(&words, op::F_DIV), n, "{case}");
                 assert_eq!(glsl(&words, num::GLSL_PACK_HALF_2X16), halves, "{case}");
             }
@@ -205,8 +209,10 @@ fn a_colour_goes_through_the_stack_as_one_word_of_srgb() {
         line(&store)
     );
     let load = stack_op(true, 2, false, Ix::Imm(4), 10, 0xf, 0);
-    let words =
-        translate_code(&[&adjust(16), &store, &load, &STOP], Stage::Kernel).expect("it translates");
+    // What is loaded is used, as it is: else its conversion goes.
+    let keep = stack_op(false, 2, false, Ix::Imm(4), 1, 0xf, 0);
+    let code: [&[u8]; 5] = [&adjust(16), &store, &load, &keep, &STOP];
+    let words = translate_code(&code, Stage::Kernel).expect("it translates");
     // One word goes in and out: two halves each way.
     let glsl = |which: u32| {
         let mut i = 5;

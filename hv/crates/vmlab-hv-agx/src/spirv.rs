@@ -2,6 +2,7 @@
 //! translator emits, written from the SPIR-V specification (GW5). Types and
 //! constants are made once and shared.
 
+use crate::shorten::{Known, shorten};
 use std::collections::{HashMap, HashSet};
 
 /// A result id.
@@ -173,6 +174,7 @@ pub mod num {
     pub const SC_INPUT: u32 = 1;
     pub const SC_UNIFORM: u32 = 2;
     pub const SC_OUTPUT: u32 = 3;
+    pub const SC_PUSH_CONSTANT: u32 = 9;
     pub const SC_PRIVATE: u32 = 6;
     pub const DEC_BLOCK: u32 = 2;
     pub const DEC_ARRAY_STRIDE: u32 = 6;
@@ -295,7 +297,7 @@ pub fn u16_type() -> Type {
     }
 }
 
-fn inst(out: &mut Vec<u32>, opcode: u16, operands: &[u32]) {
+pub(crate) fn inst(out: &mut Vec<u32>, opcode: u16, operands: &[u32]) {
     out.push(((operands.len() as u32 + 1) << 16) | u32::from(opcode));
     out.extend_from_slice(operands);
 }
@@ -325,6 +327,9 @@ pub struct Module {
     globals: Vec<u32>,
     /// The start of the function body, ahead of `body`.
     first: Vec<u32>,
+    /// The `Private` variables, and those that a draw or dispatch only reads.
+    private: HashSet<Id>,
+    constant: HashSet<Id>,
     /// The pointers in `first`, by their variable and index.
     places: HashMap<(Id, Id), Id>,
     body: Vec<u32>,
@@ -340,6 +345,17 @@ pub struct Module {
     /// The type of the 32-bit unsigned integers, and the ids of that type.
     u32_type: Id,
     u32s: HashSet<Id>,
+}
+
+/// Each instruction of `words`, a part of a module that the translator wrote.
+pub(crate) fn split(mut words: &[u32]) -> Vec<&[u32]> {
+    let mut out = Vec::new();
+    while let Some(first) = words.first() {
+        let (ins, rest) = words.split_at((first >> 16) as usize);
+        out.push(ins);
+        words = rest;
+    }
+    out
 }
 
 /// Each instruction of `words`, a module, checked to lie inside it; `None`
@@ -804,13 +820,24 @@ impl Module {
     pub fn variable(&mut self, storage: u32, t: &Type) -> Id {
         let ptr = self.ty(&Type::Pointer(storage, Box::new(t.clone())));
         let id = self.id();
+        self.named(id, storage);
         inst(&mut self.globals, op::VARIABLE, &[ptr, id, storage]);
         id
+    }
+
+    /// Keep the class of the variable `id` for [`shorten`].
+    fn named(&mut self, id: Id, storage: u32) {
+        match storage {
+            num::SC_PRIVATE => self.private.insert(id),
+            num::SC_PUSH_CONSTANT => self.constant.insert(id),
+            _ => false,
+        };
     }
 
     /// [`Module::variable`] with an `id` that code before it names already.
     pub fn variable_as(&mut self, id: Id, storage: u32, t: &Type) {
         let ptr = self.ty(&Type::Pointer(storage, Box::new(t.clone())));
+        self.named(id, storage);
         inst(&mut self.globals, op::VARIABLE, &[ptr, id, storage]);
     }
 
@@ -820,6 +847,7 @@ impl Module {
     pub fn variable_init(&mut self, storage: u32, t: &Type, init: Id) -> Id {
         let ptr = self.ty(&Type::Pointer(storage, Box::new(t.clone())));
         let id = self.id();
+        self.named(id, storage);
         inst(&mut self.globals, op::VARIABLE, &[ptr, id, storage, init]);
         id
     }
@@ -897,11 +925,26 @@ impl Module {
             operands.extend_from_slice(m);
             inst(&mut self.modes, op::EXECUTION_MODE, &operands);
         }
+        let of = |t: &Type| self.types.get(t).copied().unwrap_or(0);
+        let numbers = self.constants.iter().map(|(n, id)| (*id, *n));
+        let known = Known {
+            private: &self.private,
+            constant: &self.constant,
+            places: &self.places,
+            u16_type: of(&u16_type()),
+            u32_type: of(&u32_type()),
+            half_type: of(&Type::Half),
+            float_type: of(&Type::Float),
+            numbers: numbers.collect(),
+            bools: self.bools.map(|id| id.unwrap_or(0)),
+        };
+        let mut code = std::mem::take(&mut self.first);
+        code.append(&mut self.body);
+        let code = shorten(code, &mut self.annotations, &known);
         let mut function = Vec::new();
         inst(&mut function, op::FUNCTION, &[void, main, 0, fn_ty]);
         inst(&mut function, op::LABEL, &[label]);
-        function.extend(std::mem::take(&mut self.first));
-        function.extend(std::mem::take(&mut self.body));
+        function.extend(code);
         inst(&mut function, op::RETURN, &[]);
         inst(&mut function, op::FUNCTION_END, &[]);
 
@@ -959,10 +1002,13 @@ mod tests {
         m.capability(num::CAP_SHADER);
         m.capability(num::CAP_SIGNED_ZERO_INF_NAN_PRESERVE);
         m.extension("SPV_KHR_float_controls");
-        let var = m.variable(num::SC_PRIVATE, &Type::Float);
+        let var = m.variable(num::SC_INPUT, &Type::Float);
         let x = m.emit(op::LOAD, &Type::Float, &[var]);
         let y = m.emit(op::LOAD, &Type::Float, &[var]);
         body(&mut m, x, y);
+        // What the body made last is used, so it stays.
+        let out = m.variable(num::SC_OUTPUT, &Type::Float);
+        m.emit_void(op::STORE, &[out, out - 2]);
         m.finish(
             num::MODEL_GL_COMPUTE,
             &[],
