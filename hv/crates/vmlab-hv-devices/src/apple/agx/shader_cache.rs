@@ -11,7 +11,7 @@
 //! [`MAX_CODE`](super::background::MAX_CODE)) is read again at every job.
 
 use std::collections::VecDeque;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use vmlab_hv_agx::isa::Instr;
 use vmlab_hv_agx::program::Program;
@@ -35,6 +35,11 @@ pub const MAX_KEPT_STORES: usize = 16;
 /// desktop has more than 60 of them: with 128 MiB one in six was translated
 /// again (G2674, card #3645).
 pub const MAX_KEPT_BYTES: usize = 768 << 20;
+/// The most host memory that the translations take that are made ahead of the
+/// jobs, and from how many words of its module on one is kept: the translator
+/// makes a shorter one in about 4 ms (card #3729).
+pub const MAX_AHEAD_BYTES: usize = 384 << 20;
+pub const AHEAD_FROM_WORDS: usize = 16 << 10;
 /// What a decoded instruction takes on the host with its lists, about.
 const INSTR_BYTES: usize = 512;
 
@@ -157,6 +162,89 @@ pub struct Shared {
     pub recipe: Option<Arc<Recipe>>,
 }
 
+/// What a translation read of the bindings that change from pass to pass.
+fn read_of(interface: &Interface, bindings: &Bindings) -> Read {
+    Read {
+        tile_place: interface.reads_tile_place.then_some(bindings.tile_place),
+        zs_tests: interface.reads_zs_tests.then_some(bindings.zs_tests),
+    }
+}
+
+/// Translations that no job asked for yet (card #3729): the threads that fill
+/// the cache of the host's driver translate the shaders that guests needed
+/// before, and the first job with a long one took about 125 ms to do it again,
+/// with the guest waiting.
+///
+/// A job takes one only for a program, a stage and bindings that are equal to
+/// its own, as it takes one of [`ShaderCache`]. The translator made it here from
+/// these, so it is what the job would make.
+pub struct Ahead {
+    kept: Mutex<Vec<Translated<Shared>>>,
+    from: usize,
+}
+
+impl Default for Ahead {
+    fn default() -> Self {
+        Self::of_words(AHEAD_FROM_WORDS)
+    }
+}
+
+impl Ahead {
+    /// For modules of `from` words or more, [`AHEAD_FROM_WORDS`] but for a test.
+    pub fn of_words(from: usize) -> Self {
+        Self {
+            kept: Mutex::default(),
+            from,
+        }
+    }
+
+    /// Keep the translation of `program`, unless it is short, there already or
+    /// there is no room.
+    pub fn put(&self, program: &Arc<Prepared>, stage: Stage, bindings: &Bindings, made: &Shared) {
+        if made.spirv.len() < self.from {
+            return;
+        }
+        let rest = without_read(bindings);
+        let bytes = |p: &Prepared, words: &[u32]| program_bytes(p) + words.len() * 4;
+        let mut kept = self.kept.lock().unwrap_or_else(PoisonError::into_inner);
+        let had: usize = kept.iter().map(|t| bytes(&t.program, &t.made.spirv)).sum();
+        if had + bytes(program, &made.spirv) > MAX_AHEAD_BYTES
+            || kept.iter().any(|t| t.is(program, stage, bindings, &rest))
+        {
+            return;
+        }
+        kept.push(Translated {
+            program: program.clone(),
+            stage,
+            bindings: rest,
+            read: read_of(&made.interface, bindings),
+            made: made.clone(),
+        });
+    }
+
+    /// The translation of the same, which is then a job's.
+    fn take(
+        &self,
+        program: &Arc<Prepared>,
+        stage: Stage,
+        bindings: &Bindings,
+        rest: &Bindings,
+    ) -> Option<Shared> {
+        let mut kept = self.kept.lock().unwrap_or_else(PoisonError::into_inner);
+        let at = kept
+            .iter()
+            .position(|t| t.is(program, stage, bindings, rest))?;
+        Some(kept.swap_remove(at).made)
+    }
+
+    /// How many wait, and the bytes of their modules.
+    pub fn len(&self) -> (usize, usize) {
+        let kept = self.kept.lock().unwrap_or_else(PoisonError::into_inner);
+        let words: usize = kept.iter().map(|t| t.made.spirv.len()).sum();
+        (kept.len(), words * 4)
+    }
+}
+
 /// What the translation of an end-of-tile program gives, also a refusal: the
 /// generic one of Apple's driver is refused at each job and run instead.
 pub type StoreMade = Arc<Result<Translation, TranslateError>>;
@@ -170,6 +258,8 @@ pub struct Counts {
     /// Shaders translated, and translations taken from the cache.
     pub translated: u64,
     pub translations: u64,
+    /// Of those translated, the ones that were made ahead ([`Ahead`]).
+    pub ahead: u64,
     /// End-of-tile programs translated or refused, and those taken from the
     /// cache.
     pub stores_made: u64,
@@ -182,6 +272,8 @@ pub struct ShaderCache {
     programs: Kept<Decoded>,
     translations: Kept<Translated<Shared>>,
     stores: Kept<Translated<StoreMade>>,
+    /// What the threads of the shader list made ahead.
+    pub ahead: Arc<Ahead>,
     /// The host's device converts halves itself
     /// ([`Bindings::native_halves`]): false until the device is open.
     pub native_halves: bool,
@@ -313,24 +405,37 @@ impl ShaderCache {
             self.counts.translations += 1;
             return Ok(t.made.clone());
         }
-        let made = translate::translate(program, stage, bindings)?;
-        let made = Shared {
-            spirv: Arc::new(made.spirv),
-            interface: Arc::new(made.interface),
-            recipe: program.origin().map(|_| {
-                Arc::new(Recipe {
-                    program: program.clone(),
-                    stage,
-                    bindings: bindings.clone(),
-                })
-            }),
+        let recipe = program.origin().map(|_| {
+            Arc::new(Recipe {
+                program: program.clone(),
+                stage,
+                bindings: bindings.clone(),
+            })
+        });
+        let made = match self.ahead.take(program, stage, bindings, &rest) {
+            Some(ahead) => {
+                self.counts.ahead += 1;
+                Shared { recipe, ..ahead }
+            }
+            None => {
+                let started = std::time::Instant::now();
+                let made = translate::translate(program, stage, bindings)?;
+                if made.spirv.len() >= AHEAD_FROM_WORDS {
+                    log::debug!(
+                        "apple/agx: a job translated a {stage:?} shader of {} words in {} ms",
+                        made.spirv.len(),
+                        started.elapsed().as_millis()
+                    );
+                }
+                Shared {
+                    spirv: Arc::new(made.spirv),
+                    interface: Arc::new(made.interface),
+                    recipe,
+                }
+            }
         };
         self.counts.translated += 1;
-        let i = &made.interface;
-        let read = Read {
-            tile_place: i.reads_tile_place.then_some(bindings.tile_place),
-            zs_tests: i.reads_zs_tests.then_some(bindings.zs_tests),
-        };
+        let read = read_of(&made.interface, bindings);
         self.translations.keep(
             MAX_KEPT,
             kept_bytes(program) + made.spirv.len() * 4,

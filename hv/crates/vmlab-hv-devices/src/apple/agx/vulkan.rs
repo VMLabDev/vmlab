@@ -608,6 +608,7 @@ impl VulkanRenderer {
     #[cfg(test)]
     pub(super) fn lists_all(mut self) -> Self {
         self.list_from = 0;
+        self.shaders.ahead = Arc::new(shader_cache::Ahead::of_words(0));
         self
     }
 
@@ -1146,7 +1147,7 @@ impl VulkanRenderer {
                     self.shaders.native_half_fma = gpu.features.native_half_fma;
                     self.shaders.quads = gpu.features.quad_swaps;
                     if let Some(dir) = &self.list {
-                        gpu.fill_from(dir, self.list_from);
+                        gpu.fill_from(dir, self.list_from, self.shaders.ahead.clone());
                     }
                     self.gpu = Some(gpu);
                 }
