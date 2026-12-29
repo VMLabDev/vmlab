@@ -489,18 +489,29 @@ SRC
       | "`<REFERENCE>`" | "Local template `<arch>/<name>[@<version>]`." |
       | "`[TARGET]`" | "Registry repository, for example `ghcr.io/owner/name`. Default: the template's own `registry` field." |
       | "`--source <SOURCE>`" | "Source repository URL to link the package to. Default: the git `origin` remote of the current directory, when it normalises to a web URL." |
-      | "`--prerelease`" | "Publish as a pre-release: move the `latest-prerelease` tag instead of `latest`." |
+      | "`--prerelease`" | "Use `latest-prerelease` instead of `latest`." |
+      | "`--allow-arch-removal`" | "Allow the moving tag to drop all architectures missing from this version." |
       | "`--limit <RATE>`" | "Speed limit of this push, a rate per second such as `50Mbit` or `6MiB` (also written `50Mbit/s`, `6MiB/s`); a bare number is bits per second. Default: the host's `oci_upload_limit`, else no limit." |
       | "`-h`, `--help`" | "Print help." |
   }
 
   p <<DOC
-    `push` uploads one store version to a registry as an OCI artefact,
-    chunked, and moves a floating tag onto it: `latest` by default and
-    `latest-prerelease` with `--prerelease`. The version tag is always
-    written. The command follows the push's log the way `build` does and
-    prints `pushed <arch>/<name>@<version> to <target> (moved <tag>)` at the
-    end, with the source link when one was sent. Ctrl-C stops the push.
+    `push` uploads one architecture as a chunked OCI artefact and updates
+    the version tag. The first push creates `latest` (or `latest-prerelease`
+    with `--prerelease`). Later pushes move that tag only when the version
+    includes every architecture already on it. Otherwise the log names the
+    missing architectures and the moving tag and pins that follow it stay
+    on the previous version. You can still pull the new version by its
+    exact tag. Ctrl-C stops the push.
+  DOC
+
+  p <<DOC
+    For a release with several architectures, use the same
+    `vmlab template build --version <version>` for each build. The automatic
+    counter can advance between builds. Push each architecture in turn.
+    The push that completes the set moves the tag. To retire an architecture,
+    push all the architectures you want to keep under a new version and
+    pass `--allow-arch-removal` on the last push.
   DOC
 
   p <<DOC

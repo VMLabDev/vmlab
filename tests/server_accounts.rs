@@ -98,7 +98,12 @@ fn run_server(user: &str, words: &[&str]) -> Output {
 
 /// Opens a pairing, and gives the command that it prints after `vmlab server`.
 fn open_pairing(user: &str) -> (Running, BufReader<ChildStdout>, Vec<String>) {
-    let mut waiting = command(user, vmlab(), &["server", "pair"]);
+    open_pairing_with(user, &[])
+}
+
+fn open_pairing_with(user: &str, more: &[&str]) -> (Running, BufReader<ChildStdout>, Vec<String>) {
+    let words = [&["server", "pair"], more].concat();
+    let mut waiting = command(user, vmlab(), &words);
     let mut waiting = Running(waiting.stdout(Stdio::piped()).spawn().unwrap());
     let mut lines = BufReader::new(waiting.0.stdout.take().unwrap());
     loop {
@@ -232,6 +237,8 @@ fn pair_and_remove() {
         "{shown}"
     );
 
+    commands(&laptop);
+
     // A client that is connected is cut off at once.
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let connection = runtime.block_on(connect(key, &pair)).unwrap();
@@ -286,6 +293,267 @@ fn pair_and_remove() {
     }
     let output = run_server("root", &["remove", "phone"]);
     assert!(output.status.success(), "{}", text(&output));
+}
+
+/// `vmlab` in the folder of the lab, on the server or at the client.
+type Vmlab<'a> = &'a dyn Fn(&[&str]) -> Output;
+
+/// Exit code, output and errors.
+fn all(output: &Output) -> (Option<i32>, String, String) {
+    let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
+    (
+        output.status.code(),
+        text(&output.stdout),
+        text(&output.stderr),
+    )
+}
+
+/// The same command on the server and through the connection. A lab without
+/// machines runs here, as nothing in this container can start one. The scenario
+/// `server_commands` of the e2e suite has machines.
+fn commands(laptop: Vmlab) {
+    let folder = Path::new("/home/alice/web");
+    std::fs::create_dir(folder).unwrap();
+    let write = |machines: &str| {
+        let lan = "segment \"lan\" { subnet = \"10.5.0.0/24\" }";
+        let lab = format!("import <vmlab.wcl>\nlab \"web\" {{\n{lan}\n{machines}\n}}\n");
+        std::fs::write(folder.join("vmlab.wcl"), lab).unwrap();
+    };
+    write("");
+    must("chown", &["-R", "alice", "/home/alice/web"]);
+    let alice = |words: &[&str]| {
+        let mut command = command("alice", vmlab(), words);
+        command.current_dir(folder).output().unwrap()
+    };
+    let up = || {
+        let output = alice(&["up"]);
+        assert!(output.status.success(), "{}", text(&output));
+    };
+    up();
+    // A machine that ran before: the lab file has it, and its log is there.
+    write("container \"box\" { image = \"alpine\" profile = \"container\" }");
+    let logs = Path::new("/home/alice/.local/state/vmlab/labs/web/containers/box");
+    std::fs::create_dir_all(logs).unwrap();
+    let lines: String = (0..500).map(|n| format!("line {n}\n")).collect();
+    std::fs::write(logs.join("console.log"), lines).unwrap();
+    must("chown", &["-R", "alice", "/home/alice/.local"]);
+
+    let same = |words: &[&str]| {
+        let (there, here) = (all(&alice(words)), all(&laptop(words)));
+        assert_eq!(here, there, "{words:?}");
+        here
+    };
+    for words in [
+        &["status"][..],
+        &["status", "-v"],
+        &["status", "--json"],
+        &["lab", "list"],
+        &["lab", "list", "--json"],
+        &["lab", "info", "web"],
+        &["lab", "info", "web", "-v"],
+        &["logs"],
+        &["logs", "web"],
+        &["logs", "box"],
+        &["logs", "web/box", "-n", "7"],
+        &["logs", "-o", "jsonl"],
+    ] {
+        let (code, output, _) = same(words);
+        assert_eq!(code, Some(0), "{words:?}");
+        assert!(!output.is_empty(), "{words:?}");
+    }
+    // What fails there or has nothing to do says so here, in the same words.
+    for words in [
+        &["exec", "box", "--", "id"][..],
+        &["exec", "web/box", "--", "id"],
+        &["exec", "other/box", "--", "id"],
+        &["shell", "box"],
+        &["snapshot", "list", "box"],
+        &["snapshot", "create", "one", "--vm", "box"],
+        &["snapshot", "restore", "one", "--vm", "box"],
+        &["snapshot", "delete", "box", "one"],
+        &["vm", "stop", "box"],
+        &["down", "box"],
+        // There is no network.
+        &["pull"],
+        &["pull", "box"],
+        &["pull", "other"],
+        &["logs", "other"],
+        &["logs", "web/other"],
+        &["lab", "info", "other"],
+        &["lab", "stop", "other"],
+        &["lab", "destroy", "other"],
+        &["lab", "info"],
+        &["logs", "-n", "many"],
+    ] {
+        let (_, output, errors) = same(words);
+        assert!(!output.is_empty() || !errors.is_empty(), "{words:?}");
+    }
+
+    // In a terminal it has the colours and the lines of one.
+    let in_terminal = |user: &str, folder: &str, words: &str| {
+        let line = format!("stty cols 91 rows 33; {} {words}", vmlab().display());
+        let mut command = command(user, Path::new("script"), &["-qec", &line, "/dev/null"]);
+        all(&command.current_dir(folder).output().unwrap())
+    };
+    for words in ["logs -n 3", "status", "lab info other"] {
+        let there = in_terminal("alice", "/home/alice/web", words);
+        let here = in_terminal("laptop", "/home/laptop/lab", words);
+        assert_eq!(here, there, "{words}");
+        assert_eq!(
+            here.1.contains("\u{1b}["),
+            words.starts_with("logs"),
+            "{here:?}"
+        );
+    }
+
+    // No word of a client becomes a command of a shell on the server.
+    let evil = "$(touch /tmp/evil); `touch /tmp/evil`; touch /tmp/evil | touch /tmp/evil";
+    for words in [
+        &["exec", "box", "--", evil][..],
+        &["exec", "box", "--", "sh", "-c", evil],
+        &["exec", "box", "--user", evil, "--password", evil],
+        &["snapshot", "create", evil],
+        &["snapshot", "delete", "box", evil],
+        &["logs", "-n", evil],
+    ] {
+        same(words);
+    }
+    // One that is a path does not get to the place where it would be used.
+    for words in [
+        &["logs", evil][..],
+        &["logs", "../../../../../etc"],
+        &["lab", "info", evil],
+        &["down", evil],
+    ] {
+        let (code, _, errors) = all(&laptop(words));
+        assert_eq!(code, Some(1), "{words:?}");
+        assert!(errors.contains("no name of a lab"), "{errors}");
+    }
+    assert!(!Path::new("/tmp/evil").exists());
+
+    write("");
+    // What changes something, each time from the same state.
+    for words in [
+        &["down"][..],
+        &["destroy"],
+        &["lab", "stop", "web"],
+        &["lab", "stop", "web", "--force"],
+        &["lab", "destroy", "web"],
+    ] {
+        let there = all(&alice(words));
+        up();
+        assert_eq!(all(&laptop(words)), there, "{words:?}");
+        assert_eq!(there.0, Some(0), "{words:?}: {there:?}");
+        let (_, output, _) = same(&["status"]);
+        assert!(output.contains("not running"), "{words:?}: {output}");
+        up();
+    }
+}
+
+/// Starts a command of the client that ends only when somebody ends it, and
+/// waits for its first line.
+fn follow(folder: &str) -> (Running, BufReader<ChildStdout>) {
+    let mut logs = command("laptop", vmlab(), &["logs", "-f"]);
+    logs.current_dir(folder);
+    logs.stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut logs = Running(logs.spawn().unwrap());
+    let mut lines = BufReader::new(logs.0.stdout.take().unwrap());
+    let mut line = String::new();
+    assert!(lines.read_line(&mut line).unwrap() > 0, "no line came");
+    (logs, lines)
+}
+
+/// The end of the command: its exit code and its errors.
+fn end_of(mut running: Running) -> (Option<i32>, String) {
+    wait_for("the end of the command", || {
+        running.0.try_wait().unwrap().is_some()
+    });
+    let mut errors = String::new();
+    let from = running.0.stderr.as_mut().unwrap();
+    from.read_to_string(&mut errors).unwrap();
+    (running.0.wait().unwrap().code(), errors)
+}
+
+/// Ctrl-C, a connection that is cut, and a new key of the server.
+fn cut_and_new_key(service: Running) -> Running {
+    const FOLDER: &str = "/home/laptop/lab";
+    let laptop = |words: &[&str]| {
+        let mut command = command("laptop", vmlab(), words);
+        command.current_dir(FOLDER).output().unwrap()
+    };
+    let pair = |more: &[&str]| {
+        let (_waiting, _lines, words) = open_pairing_with("alice", more);
+        let mut words: Vec<&str> = words.iter().map(String::as_str).collect();
+        words.insert(0, "server");
+        words.extend(["--name", "laptop"]);
+        if more.is_empty() {
+            words.extend(["--as", "lab"]);
+        }
+        let output = laptop(&words);
+        assert!(output.status.success(), "{}", text(&output));
+    };
+    let is_running = || {
+        let output = laptop(&["status"]);
+        let shown = text(&output);
+        assert!(output.status.success(), "{shown}");
+        assert!(shown.contains("SEGMENT"), "{shown}");
+    };
+    let programs = || {
+        let words = ["-u", "alice", "-f", "__command"];
+        let output = Command::new("pgrep").args(words).output().unwrap();
+        output.stdout.len()
+    };
+    pair(&[]);
+    assert!(laptop(&["server", "use", "lab"]).status.success());
+    is_running();
+
+    let (logs, _lines) = follow(FOLDER);
+    assert_ne!(programs(), 0);
+    must("kill", &["-INT", &logs.0.id().to_string()]);
+    assert_eq!(end_of(logs).0, Some(130));
+    wait_for("the end of the command on the server", || programs() == 0);
+
+    let (logs, _lines) = follow(FOLDER);
+    drop(service);
+    let (code, errors) = end_of(logs);
+    assert_eq!(code, Some(1), "{errors}");
+    assert!(errors.contains("was lost"), "{errors}");
+    assert!(errors.contains("Running machines go on"), "{errors}");
+    wait_for("the end of the command on the server", || programs() == 0);
+    let service = start_service();
+    wait_for("the connection", || laptop(&["status"]).status.success());
+    is_running();
+
+    // Only root changes the key, and it ends each connection.
+    let output = run_server("alice", &["new-key", "--yes"]);
+    assert!(!output.status.success());
+    assert!(
+        text(&output).contains("Run it as root"),
+        "{}",
+        text(&output)
+    );
+    let output = run_server("root", &["new-key"]);
+    assert!(!output.status.success(), "it did not wait for a yes");
+    is_running();
+    let (logs, _lines) = follow(FOLDER);
+    let output = run_server("root", &["new-key", "--yes"]);
+    assert!(output.status.success(), "{}", text(&output));
+    let (_, errors) = end_of(logs);
+    assert!(errors.contains("was lost"), "{errors}");
+    let output = laptop(&["status"]);
+    assert!(!output.status.success());
+    let shown = text(&output);
+    assert!(shown.contains("another key"), "{shown}");
+    assert!(shown.contains("pair --replace <client>"), "{shown}");
+
+    // The folder still uses the server, and finds its lab there.
+    pair(&["--replace", "laptop"]);
+    is_running();
+    let output = laptop(&["down"]);
+    assert!(output.status.success(), "{}", text(&output));
+    let output = run_server("alice", &["remove", "laptop"]);
+    assert!(output.status.success(), "{}", text(&output));
+    service
 }
 
 /// What the client with this key gets: the answer to `status`, or why not.
@@ -384,6 +652,7 @@ fn accounts_are_who_the_kernel_says() {
     let bob = link_daemon("bob");
 
     pair_and_remove();
+    let service = cut_and_new_key(service);
 
     // Clients that the list has when the service starts.
     let keys = tempfile::tempdir().unwrap();

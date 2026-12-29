@@ -102,7 +102,7 @@ fn user_units(words: &[&str]) -> Result<String> {
 }
 
 /// Asks on the terminal. Without one, only `--yes` answers.
-fn confirm(question: &str) -> Result<bool> {
+pub(super) fn confirm(question: &str) -> Result<bool> {
     ensure!(
         std::io::stdin().is_terminal(),
         "nobody can answer here. Run it on a terminal, or add --yes"
@@ -235,8 +235,24 @@ ProtectSystem=strict
 ProtectHome=yes
 PrivateTmp=yes
 PrivateDevices=yes
+ProtectProc=invisible
+ProtectClock=yes
+ProtectControlGroups=yes
+ProtectHostname=yes
+ProtectKernelLogs=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
 RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
 SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+SystemCallErrorNumber=EPERM
+LimitCORE=0
 MemoryMax=256M
 LimitNOFILE=65536
 
@@ -345,7 +361,7 @@ pub(super) async fn install(asked: Choice, yes: bool) -> Result<()> {
     if !has_account {
         steps.push(Step::Account);
     }
-    if !is_installed(&program)? {
+    if !is_installed(Path::new(PROGRAM), 0, &program)? {
         steps.push(Step::Program);
     }
     if old.as_deref() != Some(&unit) {
@@ -431,14 +447,15 @@ impl Step {
     }
 }
 
-/// Whether the installed copy is this program, and safe.
-fn is_installed(program: &[u8]) -> Result<bool> {
-    let path = Path::new(PROGRAM);
+/// Whether the installed copy at `path` is this program, and safe.
+fn is_installed(path: &Path, owner: u32, program: &[u8]) -> Result<bool> {
     let Ok(meta) = std::fs::symlink_metadata(path) else {
         return Ok(false);
     };
-    ensure!(!meta.is_dir(), "{PROGRAM} is a folder");
-    let is_safe = meta.is_file() && meta.uid() == 0 && meta.mode() & 0o7777 == 0o755;
+    ensure!(!meta.is_dir(), "{} is a folder", path.display());
+    // Who can write into the folder can put another program there (B1).
+    check_place(path.parent().context("it has a folder")?, owner)?;
+    let is_safe = meta.is_file() && meta.uid() == owner && meta.mode() & 0o7777 == 0o755;
     Ok(is_safe && std::fs::read(path).is_ok_and(|installed| installed == program))
 }
 
@@ -556,10 +573,34 @@ pub(super) fn uninstall(yes: bool, all: bool) -> Result<()> {
     Ok(())
 }
 
+/// More than the list of the port service has.
+const LIST_LIMIT: u64 = 8 * 1024 * 1024;
+
+/// Reads a file that the port service owns, as root. The service may be broken
+/// (H10), so root follows no link there, waits for no pipe and reads no more than
+/// `most`.
+fn read_of_service(path: &Path, most: u64) -> Option<Vec<u8>> {
+    use std::io::Read as _;
+    use std::os::unix::fs::OpenOptionsExt as _;
+
+    let flags = nix::fcntl::OFlag::O_NOFOLLOW | nix::fcntl::OFlag::O_NONBLOCK;
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(flags.bits())
+        .open(path)
+        .ok()?;
+    if !file.metadata().ok()?.is_file() {
+        return None;
+    }
+    let mut content = Vec::new();
+    file.take(most + 1).read_to_end(&mut content).ok()?;
+    (content.len() as u64 <= most).then_some(content)
+}
+
 /// The accounts in the list of the port service, to name them only.
 fn allowed_accounts() -> Vec<String> {
     let names = || -> Option<Vec<String>> {
-        let text = std::fs::read(Path::new(STATE).join("clients.json")).ok()?;
+        let text = read_of_service(&Path::new(STATE).join("clients.json"), LIST_LIMIT)?;
         let list: serde_json::Value = serde_json::from_slice(&text).ok()?;
         let names = list.get("accounts")?.as_array()?.iter();
         Some(
@@ -664,8 +705,26 @@ WantedBy=default.target
     Ok([(LINK_UNIT, link), (DAEMON_UNIT, daemon)])
 }
 
+/// Where the systemd of the account looks for its units.
 fn user_unit_folder() -> PathBuf {
-    crate::paths::config_dir().with_file_name("systemd/user")
+    let of_shell = crate::paths::config_dir().with_file_name("systemd/user");
+    let home = std::env::var_os("HOME").filter(|home| !home.is_empty());
+    let Some(home) = home else { return of_shell };
+    let usual = Path::new(&home).join(".config/systemd/user");
+    if of_shell == usual {
+        return usual;
+    }
+    let looked = user_units(&["show", "--property=UnitPath", "--value"]).unwrap_or_default();
+    pick_unit_folder(of_shell, usual, &looked)
+}
+
+/// `XDG_CONFIG_HOME` may be set in the shell alone. Then systemd, which looks in
+/// the folders `looked`, does not know the folder that the shell names.
+fn pick_unit_folder(of_shell: PathBuf, usual: PathBuf, looked: &str) -> PathBuf {
+    let is_known = of_shell
+        .to_str()
+        .is_some_and(|folder| format!(" {} ", looked.trim()).contains(&format!(" {folder} ")));
+    if is_known { of_shell } else { usual }
 }
 
 /// Whether two units differ in more than the environment. The shell of each
@@ -856,6 +915,72 @@ mod tests {
         let place = folder.path().join("libexec");
         assert!(check_place(&place, own).is_err());
         assert!(place.is_dir());
+        // The same for a copy that is there already, also when it is the same
+        // program.
+        let path = place.join("vmlab-port");
+        assert!(!is_installed(&path, own, b"program").unwrap());
+        super::place(&path, b"program", 0o755).unwrap();
+        let error = is_installed(&path, own, b"program").unwrap_err();
+        assert!(error.to_string().contains("others than root"), "{error}");
+    }
+
+    #[test]
+    fn the_port_service_has_few_rights() {
+        let unit = port_unit(&Choice::default()).unwrap();
+        // What a program that broke the service must not get back (B2, H10).
+        for line in [
+            "User=vmlab-port",
+            "NoNewPrivileges=yes",
+            "CapabilityBoundingSet=",
+            "ProtectSystem=strict",
+            "ProtectHome=yes",
+            "ProtectProc=invisible",
+            "RestrictNamespaces=yes",
+            "MemoryDenyWriteExecute=yes",
+            // Without it the filter says nothing about the calls of 32-bit
+            // programs.
+            "SystemCallArchitectures=native",
+            "SystemCallFilter=@system-service",
+            // The key and the traffic of all users would be in it.
+            "LimitCORE=0",
+        ] {
+            assert!(unit.lines().any(|found| found == line), "{line}: {unit}");
+        }
+    }
+
+    #[test]
+    fn root_reads_only_a_plain_file_of_the_service() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("clients.json");
+        assert_eq!(read_of_service(&path, 4), None);
+        std::fs::write(&path, "1234").unwrap();
+        assert_eq!(read_of_service(&path, 4).as_deref(), Some(&b"1234"[..]));
+        assert_eq!(read_of_service(&path, 3), None);
+        let link = folder.path().join("link");
+        std::os::unix::fs::symlink(&path, &link).unwrap();
+        assert_eq!(read_of_service(&link, 4), None);
+        let pipe = folder.path().join("pipe");
+        nix::unistd::mkfifo(&pipe, nix::sys::stat::Mode::S_IRUSR).unwrap();
+        assert_eq!(read_of_service(&pipe, 4), None);
+    }
+
+    #[test]
+    fn units_go_where_systemd_looks_for_them() {
+        let pick = |looked: &str| {
+            let folder =
+                pick_unit_folder("/x/systemd/user".into(), "/h/systemd/user".into(), looked);
+            folder.to_str().unwrap().to_owned()
+        };
+        assert_eq!(
+            pick("/etc/systemd/user /x/systemd/user\n"),
+            "/x/systemd/user"
+        );
+        assert_eq!(
+            pick("/etc/systemd/user /h/systemd/user\n"),
+            "/h/systemd/user"
+        );
+        assert_eq!(pick("/x/systemd/user.control"), "/h/systemd/user");
+        assert_eq!(pick(""), "/h/systemd/user");
     }
 
     #[test]

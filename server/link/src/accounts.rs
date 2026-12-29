@@ -122,6 +122,8 @@ pub enum FromService {
         uid: u32,
         clients: usize,
     },
+    /// The server has a new key. No client can connect until it has paired again.
+    NewKey { key: Fingerprint, clients: usize },
     /// A pairing is open.
     Pairing(Offer),
     /// The end of the caller's pairing: this client has paired.
@@ -244,6 +246,8 @@ pub enum Want {
     Allow { user: String },
     /// Root: to take that back, with all clients of the account (K9).
     Disallow { user: String },
+    /// Root: to give the server a new key.
+    NewKey,
     /// To open a pairing for the caller's account. With `replace` the new key
     /// is for this client (A9), else for a new one.
     Pair {
@@ -560,6 +564,15 @@ impl Caller {
                 uid,
                 clients,
             } => Ok((account, uid, clients)),
+            _ => Err(unexpected()),
+        }
+    }
+
+    /// Gives the server a new key, as root. Gives its fingerprint and how many
+    /// clients have to pair again.
+    pub async fn new_key(self) -> Result<(Fingerprint, usize), Unavailable> {
+        match self.ask(Want::NewKey).await? {
+            FromService::NewKey { key, clients } => Ok((key, clients)),
             _ => Err(unexpected()),
         }
     }

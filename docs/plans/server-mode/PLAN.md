@@ -11,7 +11,7 @@ This is the agreed plan, shortened to what a developer needs. The points under
 choose another way. Names of commands and times are proposals of the plan, and
 [DESIGN.md](DESIGN.md) sets them. [t1-fuse.md](t1-fuse.md) has the measurements that
 the file way rests on, and [s0-connection.md](s0-connection.md) those of the encrypted
-connection.
+connection. [s0-review.md](s0-review.md) is the security review of S0.
 
 ## Decisions
 

@@ -129,6 +129,8 @@ code was merged. A server that takes a channel and lets go of it at once sends
 `RESET` without `ACCEPT`, which the client took for a broken rule. A client that
 gave up an open before it was sent put its opens out of order. A channel that
 ended with the connection did not give its window back. `scripts/fuzz-seeds.py` writes one seed for each way.
+The security review of the connection (#3615) ran it for 65 minutes in three
+processes: 7.3 million inputs, 2,074 edges, no finding.
 
 ## 2. The list
 
@@ -228,7 +230,7 @@ external crate.
 |---|---|---|---|
 | P89 | greeting, answer byte, hello, both messages of the pairing, frames and the channel state machine | `server/link/src/hello.rs` `Hello::parse`, `server/link/src/pairing.rs` `PairingMessage::parse` and `PairingAnswer::parse`, `server/link/src/frame.rs` `Decoder::next_frame`, `server/link/src/mux.rs` `Mux::handle` | **yes, T40** |
 | P90 | the packets between the port service and the accounts of the server: JSON of at most 4 KiB | `server/link/src/accounts.rs` `decode` into `Request` and `FromService` | no (serde derives only; the caller is a local account that an administrator allowed, or the service) |
-| P91 | the messages of a `command` channel: the request of a paired client, and the answers of a server to the client | `src/remote_command.rs` `serve` (JSON into `Request`, then `Request::check`) and `Answer::decode` | no (serde derives and one byte for the kind; the frames of P89 limit the length) |
+| P91 | the messages of a `command` channel: the request of a paired client, and the answers of a server to the client | `src/remote_command.rs` `serve` (JSON into `Request`, then `Request::check`), `Sent::decode`, `Answer::decode`, and `Shown`, which lets only colours of the output through to a terminal | no (serde derives and one byte for the kind; the frames of P89 limit the length; unit tests cut the output at every byte) |
 
 ### 2.5 vmlab: what a registry, a template or an image supplies
 

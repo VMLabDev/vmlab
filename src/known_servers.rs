@@ -360,7 +360,8 @@ impl Servers {
         if wanted.is_none()
             && let Some(name) = self.same(entry)?
         {
-            // The key first. An old entry fits to it too, but for the address.
+            // The key first. An old entry fits to it too, unless the server has
+            // got a new key or address, and then a new pairing repairs it.
             let old = self.folder.join(&name);
             for file in [KEY, ENTRY] {
                 std::fs::rename(new.path().join(file), old.join(file))
@@ -388,17 +389,19 @@ impl Servers {
         )
     }
 
-    /// The name of the entry for the same account of the same server.
+    /// The name of the entry for the same account of the same server. A server
+    /// with a new key is known by its address: with its old key nothing works
+    /// there any more.
     fn same(&self, entry: &Entry) -> Result<Option<String>> {
         if entry.account.is_none() {
             return Ok(None);
         }
         for name in self.names()? {
             // One that cannot be read is none that may be replaced.
-            if self
-                .entry(&name)
-                .is_ok_and(|old| old.key == entry.key && old.account == entry.account)
-            {
+            if self.entry(&name).is_ok_and(|old| {
+                old.account == entry.account
+                    && (old.key == entry.key || old.address == entry.address)
+            }) {
                 return Ok(Some(name));
             }
         }
@@ -533,8 +536,9 @@ impl NoConnection {
             ),
             NoConnection::WrongKey => format!(
                 "At the address of the server \"{server}\" answers a machine with another key. \
-                 Either the server was set up again, and then pair it again, or another machine \
-                 has its address."
+                 Either the server has got a new key, and then pair it again: `vmlab server \
+                 pair --replace <client>` on the server keeps the labs of this machine, and \
+                 `vmlab server clients` there shows its name. Or another machine has its address."
             ),
             NoConnection::KeyUsedTwice => format!(
                 "Two machines use the same key for the server \"{server}\", perhaps because one is \
@@ -746,6 +750,39 @@ mod tests {
         assert_eq!(key(&names[0]), of_alice);
         assert_ne!(key(&names[1]), of_bob);
         assert_eq!(here.names().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn after_a_new_key_of_the_server_the_entry_and_the_labs_stay() {
+        let (server, here) = (server(), here());
+        server.link_daemon(ALICE).await;
+        let (offer, _waiting) = open(&server, ALICE).await;
+        here.servers
+            .pair(command(&offer, Some("home")))
+            .await
+            .unwrap();
+        let lab = here.folder.path().canonicalize().unwrap().join("lab");
+        std::fs::create_dir(&lab).unwrap();
+        std::fs::write(lab.join(crate::paths::LAB_FILE), "").unwrap();
+        here.servers.choose(&lab, Some("home")).unwrap();
+
+        let (key, _) = server.call(0).await.new_key().await.unwrap();
+        // Without a new pairing it says what to do, and sends nothing.
+        let known = here.servers.load("home").unwrap();
+        let error = known.connect([1; 16]).await.err().unwrap();
+        assert!(matches!(error, NoConnection::WrongKey), "{error:?}");
+        assert!(error.message("home").contains("pair --replace"));
+
+        let caller = server.call(ALICE).await;
+        let (offer, waiting) = caller.pair(Some("laptop")).await.unwrap();
+        assert_eq!(offer.key, key);
+        let paired = here.servers.pair(command(&offer, None)).await.unwrap();
+        assert_eq!((&*paired.server, paired.renewed), ("home", true));
+        assert!(paired.first.is_ok(), "{:?}", paired.first);
+        assert!(waiting.end().await.unwrap().is_ok());
+        let chosen = chosen_in(&here.servers.folder, &lab).unwrap();
+        assert_eq!(chosen.as_deref(), Some("home"));
+        assert_eq!(here.names().len(), 2, "{:?}", here.names());
     }
 
     #[tokio::test]
