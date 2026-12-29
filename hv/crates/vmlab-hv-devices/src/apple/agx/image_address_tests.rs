@@ -434,16 +434,34 @@ fn a_store_by_address_takes_a_coordinate_in_16_bit_registers() {
 /// texel where the one of 32-bit registers does.
 #[test]
 fn a_store_into_a_3d_image_takes_three_coordinates_in_16_bit_registers() {
+    three_halves("store_3d_rgba8", Dimension::D3, "4d", "cd", [4, 4, 2]);
+}
+
+/// G2573 (card #3633), mark TR: so has a 2D array image its x, y and layer.
+/// The program is Mesa's `store_2d_array_rgba8`, changed in the same way.
+#[test]
+fn a_store_into_a_2d_array_takes_its_layer_in_a_16_bit_register() {
+    let array = Dimension::D2Array;
+    three_halves("store_2d_array_rgba8", array, "4b", "cb", [8, 8, 1]);
+}
+
+/// Runs the store `name` into an image of `dimension` with its coordinate in
+/// 32-bit registers and in halves: `word` and `half` are the last bytes of its
+/// `imgw` in the two forms, `local` the size of its groups.
+fn three_halves(name: &str, dimension: Dimension, word: &str, half: &str, local: [u32; 3]) {
     let p = corpus("img.jsonl")
         .into_iter()
-        .find(|p| p["name"] == "store_3d_rgba8")
+        .find(|p| p["name"] == name)
         .unwrap();
     let hex = p["code"].as_str().unwrap();
-    let imgw = "f111d080014d";
-    assert_eq!(hex.matches(imgw).count(), 1);
-    let halves = hex.replace(imgw, "722010047222110472241204f111d08001cd");
+    let imgw = format!("f111d08001{word}");
+    assert_eq!(hex.matches(&imgw).count(), 1);
+    let halves = hex.replace(
+        &imgw,
+        &format!("722010047222110472241204f111d08001{half}"),
+    );
     let image = WrittenImage {
-        dimension: Dimension::D3,
+        dimension,
         channels: 0x28,
         kind: 0,
         swizzle: [0, 1, 2, 3],
@@ -455,7 +473,7 @@ fn a_store_into_a_3d_image_takes_three_coordinates_in_16_bit_registers() {
             height: 8,
             layers: 4,
             mipmapped: false,
-            mipmapped_z: true,
+            mipmapped_z: dimension == Dimension::D3,
             ..layouts(4).remove(2).1
         },
     };
@@ -467,14 +485,14 @@ fn a_store_into_a_3d_image_takes_three_coordinates_in_16_bit_registers() {
         let program = vmlab_hv_agx::program::from_parts(&code, None).unwrap();
         let address = image.address_image(1, [0, 1, 2, 3]).unwrap();
         let bindings = Bindings {
-            local_size: [4, 4, 2],
+            local_size: local,
             address_images: vec![address],
             ..Bindings::default()
         };
         let t = translate(&program, Stage::Kernel, &bindings).unwrap();
         let grid = Grid {
-            groups: [4, 2, 2],
-            local: [4, 4, 2],
+            groups: [16 / local[0], 8 / local[1], 4 / local[2]],
+            local,
             limit: None,
         };
         let tree = Miptree::new(image.shape).unwrap();

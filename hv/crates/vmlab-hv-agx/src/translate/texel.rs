@@ -1456,13 +1456,13 @@ impl Tx<'_> {
     ) -> Result<(Id, Id), String> {
         // G102 (card #2957): the pair of a 2D image can be of 16-bit
         // registers, as applegpu gives the size bit of the coordinate. The
-        // forms with a layer or a sample stay refused: no source read says
-        // where their 16-bit form holds the two. G2061 (card #3484), mark TR:
+        // forms with a sample stay refused: no source read says where their
+        // 16-bit form holds it. G2061 (card #3484), mark TR:
         // a 3D image has its three in the halves one after the other. A kernel
         // of 27.3.1 reads a 2D image at `r9l`, writes `r10l`, the half after
-        // the pair, and reads a 3D image at `r9l`.
-        let plain = !s.arrayed && !s.ms;
-        if coord.kind != Kind::Reg || !(coord.size == 32 || coord.size == 16 && plain) {
+        // the pair, and reads a 3D image at `r9l`. G2573 (card #3633), mark
+        // TR: so has a 2D array its x, y and layer.
+        if coord.kind != Kind::Reg || !(coord.size == 32 || coord.size == 16 && !s.ms) {
             return Err(super::image::not_32_bit(coord, s));
         }
         let l = img.layout;
