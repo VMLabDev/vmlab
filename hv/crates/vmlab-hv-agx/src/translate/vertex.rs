@@ -155,6 +155,8 @@ pub(super) struct VertexState {
     marked: Option<Id>,
     /// The words of the last [`Tx::read_span`], each a `Private` variable.
     span: Vec<Id>,
+    /// The loads of the run that are read together (card #3687).
+    pub(super) groups: super::loads::Groups,
 }
 
 impl Tx<'_> {
@@ -609,7 +611,7 @@ impl Tx<'_> {
         if self.stage == Stage::Compute {
             return Err("load in a compute program: its dispatch has no address table".into());
         }
-        let (dest, base, index) = (ins.dests[0], ins.srcs[0], ins.srcs[1]);
+        let (dest, base) = (ins.dests[0], ins.srcs[0]);
         let format = enum_name(crate::isa::FORMAT, ins.modifier("format").unwrap_or(0));
         // GZ28r, GZ31c: a packed format (the two packed floats and
         // rgb10a2) is one 32-bit element whose channels convert to floats,
@@ -639,8 +641,66 @@ impl Tx<'_> {
         if !matches!(base.kind, Kind::Reg | Kind::Uniform) || base.size != 64 {
             return Err("the base is not a 64-bit register or uniform pair".into());
         }
+        let mask = ins.modifier("mask").unwrap_or(0);
+        let first = u64::from(mask.trailing_zeros());
+        // The words of the components from the first of the mask to its last,
+        // and the place of the first byte in them. Every component of a packed
+        // format is a channel of one element.
+        let (span, skipped) = match self.grouped(ins)? {
+            Some(read) => read,
+            None => {
+                let element = self.load_element(ins, size)?;
+                let from = (base.kind == Kind::Uniform, base.value);
+                let span = match &packed {
+                    Some(_) => vec![self.read_element(element, 4, Some(from))],
+                    None if mask != 0 => {
+                        let w = u64_type();
+                        let k = self.m.constant_u64(first * size);
+                        let start = self.m.emit(op::I_ADD, &w, &[element, k]);
+                        let bytes = (u64::from(32 - mask.leading_zeros()) - first) * size;
+                        match bytes {
+                            ..=4 => vec![self.read_element(start, bytes, Some(from))],
+                            _ => self.read_span(start, bytes.div_ceil(4) as u32, from),
+                        }
+                    }
+                    None => Vec::new(),
+                };
+                (span, 0)
+            }
+        };
+        let decoded = packed.as_ref().map(|f| self.decode_texel(f, &span[..1]));
+        let mut n: u16 = 0;
+        for c in 0..4u64 {
+            if mask & (1 << c) == 0 {
+                continue;
+            }
+            let v = match decoded {
+                Some(d) if dest.size == 16 => {
+                    let f = self.m.emit(op::BITCAST, &Type::Float, &[d[c as usize]]);
+                    self.half(f)
+                }
+                Some(d) => d[c as usize],
+                None => {
+                    let raw = self.span_bytes(&span, skipped + (c - first) * size, size);
+                    match &norm {
+                        Some(f) => self.norm_to_register(f, raw, dest.size),
+                        None => raw,
+                    }
+                }
+            };
+            self.write(&dest, n, v).ok_or("dest")?;
+            n += 1;
+        }
+        if n != u16::from(dest.count) {
+            return Err("the mask and the registers differ".into());
+        }
+        Ok(())
+    }
+
+    /// The GPU address of the element that the load `ins` names, of `size` bytes.
+    fn load_element(&mut self, ins: &Instr, size: u64) -> Result<Id, String> {
+        let (base, index) = (ins.srcs[0], ins.srcs[1]);
         let w = u64_type();
-        let from = (base.kind == Kind::Uniform, base.value);
         let base = self.read_wide(&base).ok_or("base")?;
         let index = match index.kind {
             Kind::Imm => self.m.constant_u64(index.value as u64),
@@ -658,56 +718,10 @@ impl Tx<'_> {
         let shift = u64::from(ins.modifier("shift").unwrap_or(0));
         let scale = self.m.constant_u64(size << shift);
         let offset = self.m.emit(op::I_MUL, &w, &[index, scale]);
-        let element = self.m.emit(op::I_ADD, &w, &[base, offset]);
-        let mask = ins.modifier("mask").unwrap_or(0);
-        // Every component of a packed format is a channel of one element.
-        let decoded = match &packed {
-            Some(f) => {
-                let word = self.read_bytes(element, 4);
-                Some(self.decode_texel(f, &[word]))
-            }
-            None => None,
-        };
-        // The components from the first of the mask to its last, as one span.
-        let first = u64::from(mask.trailing_zeros());
-        let span = match decoded {
-            None if mask != 0 => {
-                let k = self.m.constant_u64(first * size);
-                let start = self.m.emit(op::I_ADD, &w, &[element, k]);
-                let count = u64::from(32 - mask.leading_zeros()) - first;
-                self.read_span(start, (count * size).div_ceil(4) as u32, from)
-            }
-            _ => Vec::new(),
-        };
-        let mut n: u16 = 0;
-        for c in 0..4u64 {
-            if mask & (1 << c) == 0 {
-                continue;
-            }
-            let v = match decoded {
-                Some(d) if dest.size == 16 => {
-                    let f = self.m.emit(op::BITCAST, &Type::Float, &[d[c as usize]]);
-                    self.half(f)
-                }
-                Some(d) => d[c as usize],
-                None => {
-                    let raw = self.span_bytes(&span, (c - first) * size, size);
-                    match &norm {
-                        Some(f) => self.norm_to_register(f, raw, dest.size),
-                        None => raw,
-                    }
-                }
-            };
-            self.write(&dest, n, v).ok_or("dest")?;
-            n += 1;
-        }
-        if n != u16::from(dest.count) {
-            return Err("the mask and the registers differ".into());
-        }
-        Ok(())
+        Ok(self.m.emit(op::I_ADD, &w, &[base, offset]))
     }
 
-    /// `count` words, at most four, of guest memory from the GPU address
+    /// `count` words, two to four, of guest memory from the GPU address
     /// `start`, which need not be a multiple of four, each 0 where nothing
     /// maps (card #3221).
     ///
@@ -732,12 +746,10 @@ impl Tx<'_> {
         let aligned = self.m.emit(op::BITWISE_AND, &w, &[start, not3]);
         let in_page = self.m.constant_u32(PAGE as u32 - 4);
         let offset = self.m.emit(op::BITWISE_AND, &u, &[start_low, in_page]);
-        let mut whole = self.m.emit(op::I_EQUAL, &b, &[low, zero]);
-        if count > 1 {
-            let last = self.m.constant_u32(PAGE as u32 - 4 * count);
-            let same = self.m.emit(op::U_LESS_THAN_EQUAL, &b, &[offset, last]);
-            whole = self.m.emit(op::LOGICAL_AND, &b, &[whole, same]);
-        }
+        let whole = self.m.emit(op::I_EQUAL, &b, &[low, zero]);
+        let last = self.m.constant_u32(PAGE as u32 - 4 * count);
+        let same = self.m.emit(op::U_LESS_THAN_EQUAL, &b, &[offset, last]);
+        let whole = self.m.emit(op::LOGICAL_AND, &b, &[whole, same]);
         let at = self.base_address(aligned, base);
         let one = self.m.id();
         let each = self.m.id();
@@ -746,16 +758,10 @@ impl Tx<'_> {
         self.m
             .emit_void(op::BRANCH_CONDITIONAL, &[whole, one, each]);
         self.m.label(one);
-        let t = match count {
-            1 => u.clone(),
-            n => Type::Vector(Box::new(u.clone()), n),
-        };
+        let t = Type::Vector(Box::new(u.clone()), count);
         let read = self.guest_load(at.0, &t);
         for (n, var) in out.iter().enumerate() {
-            let v = match count {
-                1 => read,
-                _ => self.m.emit(op::COMPOSITE_EXTRACT, &u, &[read, n as u32]),
-            };
+            let v = self.m.emit(op::COMPOSITE_EXTRACT, &u, &[read, n as u32]);
             self.m.emit_void(op::STORE, &[*var, v]);
         }
         self.m.emit_void(op::BRANCH, &[merge]);
@@ -829,7 +835,7 @@ impl Tx<'_> {
 
     /// The four bytes from byte `low`, 0 to 3 in 32 bits, of the words `w0`
     /// and `w1`.
-    fn funnel(&mut self, low: Id, w0: Id, w1: Id) -> Id {
+    pub(super) fn funnel(&mut self, low: Id, w0: Id, w1: Id) -> Id {
         let u = u32_type();
         let eight = self.m.constant_u32(8);
         let sh = self.m.emit(op::I_MUL, &u, &[low, eight]);
@@ -846,27 +852,65 @@ impl Tx<'_> {
         self.m.emit(op::BITWISE_OR, &u, &[a, b])
     }
 
-    /// `size` bytes of guest memory at the GPU address `va`, zero-extended
-    /// to 32 bits.
+    /// `size` bytes, at most four, of guest memory at the GPU address `va`,
+    /// zero-extended to 32 bits.
     pub(super) fn read_bytes(&mut self, va: Id, size: u64) -> Id {
+        let v = self.read_element(va, size, None);
+        if size == 4 {
+            return v;
+        }
+        let m = self.m.constant_u32(((1u64 << (8 * size)) - 1) as u32);
+        self.m.emit(op::BITWISE_AND, &u32_type(), &[v, m])
+    }
+
+    /// The word whose low `size` bytes, at most four, are those from the GPU
+    /// address `va` on, 0 where nothing maps; what its other bytes are is not
+    /// defined. `base` is the base of the load, for the page that is kept of it.
+    ///
+    /// The word that holds the first byte holds all of them at each address but
+    /// a few: a half is in two words only at the last byte of one. So one word
+    /// is read, and the next one where it is needed (card #3687).
+    fn read_element(&mut self, va: Id, size: u64, base: Option<(bool, i64)>) -> Id {
         let w = u64_type();
         let u = u32_type();
         let not3 = self.m.constant_u64(!3);
-        let four = self.m.constant_u64(4);
         let aligned = self.m.emit(op::BITWISE_AND, &w, &[va, not3]);
-        let next = self.m.emit(op::I_ADD, &w, &[aligned, four]);
-        let w0 = self.device_word(aligned);
-        let w1 = self.device_word(next);
+        let (at, _) = match base {
+            Some(base) => self.base_address(aligned, base),
+            None => self.device_address(aligned),
+        };
+        let word = self.guest_load(at, &u);
         let three = self.m.constant_u32(3);
         let low = self.m.emit(op::U_CONVERT, &u, &[va]);
         let low = self.m.emit(op::BITWISE_AND, &u, &[low, three]);
-        let v = self.funnel(low, w0, w1);
-        if size == 4 {
-            v
-        } else {
-            let m = self.m.constant_u32(((1u64 << (8 * size)) - 1) as u32);
-            self.m.emit(op::BITWISE_AND, &u, &[v, m])
+        let shift = self.m.emit(op::SHIFT_LEFT_LOGICAL, &u, &[low, three]);
+        let first = self.m.emit(op::SHIFT_RIGHT_LOGICAL, &u, &[word, shift]);
+        if size == 1 {
+            return first;
         }
+        let out = match self.vs.span.first() {
+            Some(var) => *var,
+            None => {
+                let var = self.m.variable(num::SC_PRIVATE, &u);
+                self.vs.span.push(var);
+                var
+            }
+        };
+        self.m.emit_void(op::STORE, &[out, first]);
+        let last = self.m.constant_u32(4 - size as u32);
+        let over = self.m.emit(op::U_GREATER_THAN, &Type::Bool, &[low, last]);
+        self.where_true(over, |tx| {
+            let four = tx.m.constant_u64(4);
+            let next = tx.m.emit(op::I_ADD, &w, &[aligned, four]);
+            let next = tx.device_word(next);
+            // `low` is not 0 here, so the shift is below 32.
+            let thirty_two = tx.m.constant_u32(32);
+            let back = tx.m.emit(op::I_SUB, &u, &[thirty_two, shift]);
+            let high = tx.m.emit(op::SHIFT_LEFT_LOGICAL, &u, &[next, back]);
+            let all = tx.m.emit(op::BITWISE_OR, &u, &[first, high]);
+            tx.m.emit_void(op::STORE, &[out, all]);
+        });
+        self.m.emit(op::LOAD, &u, &[out])
     }
 
     /// The push constants of the address table.
@@ -943,7 +987,7 @@ impl Tx<'_> {
     }
 
     /// A load of `t`, words of guest memory, at the device address `at`.
-    fn guest_load(&mut self, at: Id, t: &Type) -> Id {
+    pub(super) fn guest_load(&mut self, at: Id, t: &Type) -> Id {
         if self.stage == Stage::Kernel || self.volatile_loads {
             let ptr_ty = Type::Pointer(SC_PHYSICAL_STORAGE_BUFFER, Box::new(t.clone()));
             let ptr = self.m.emit(OP_CONVERT_U_TO_PTR, &ptr_ty, &[at]);
@@ -997,7 +1041,7 @@ impl Tx<'_> {
     /// page of each base, also outside a loop: the loads from one base are mostly
     /// members of one structure, and the two reads of the table, one after the
     /// other, take the thread as long as the load itself (G1611, card #3598).
-    fn base_address(&mut self, va: Id, base: (bool, i64)) -> (Id, Id) {
+    pub(super) fn base_address(&mut self, va: Id, base: (bool, i64)) -> (Id, Id) {
         if self.stage != Stage::Fragment {
             return self.device_address(va);
         }

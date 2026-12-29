@@ -64,6 +64,7 @@ mod image;
 mod kernel;
 mod lines;
 mod live;
+mod loads;
 mod memory;
 mod order;
 mod own_pixel;
@@ -1902,6 +1903,7 @@ impl<'a> Tx<'a> {
         if self.exec.is_some() {
             return self.structured(code, part);
         }
+        self.group_loads(code.iter());
         for ins in code {
             // GD25: the order of a SIMD group (GZ17d).
             if self.order.before(part == "preamble", ins) {

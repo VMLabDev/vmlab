@@ -392,6 +392,7 @@ impl Tx<'_> {
                     // outside the selection, and runs under the flag with
                     // what it took. The flag is the same for every piece
                     // of the run, so what one piece knows the next does.
+                    self.group_loads(run.iter().copied());
                     let mut piece: Vec<&Instr> = Vec::new();
                     for ins in run {
                         // GD25: a barrier for the order of a SIMD group,
