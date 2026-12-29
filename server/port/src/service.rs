@@ -166,7 +166,7 @@ impl State {
                 "removed: account {}, client {} \"{}\"",
                 printable(&client.account),
                 client.number,
-                printable(&client.name)
+                in_quotes(&client.name)
             );
             // The link daemon of an account that is not allowed any more has
             // lost its place already. One that takes nothing loses it here: it
@@ -876,6 +876,12 @@ fn socket_pair() -> io::Result<(UnixStream, std::os::unix::net::UnixStream)> {
     Ok((UnixStream::from_std(near)?, far))
 }
 
+/// The name of a client between quotes. A quote in it must not look like the end
+/// of the name, with a false address behind it.
+fn in_quotes(name: &str) -> String {
+    printable(name).replace('\\', r"\\").replace('"', "\\\"")
+}
+
 /// A client in the log.
 struct Who<'a>(&'a Client, &'a str, SocketAddr);
 
@@ -887,7 +893,7 @@ impl std::fmt::Display for Who<'_> {
             "account {}, client {} \"{}\", from {}",
             printable(account),
             client.number,
-            printable(&client.name),
+            in_quotes(&client.name),
             address.ip().to_canonical()
         )
     }

@@ -103,7 +103,8 @@ async fn each_refusal_of_a_client_has_one_line_for_its_address() {
     };
     let client = Paired {
         number: ClientNumber([7; 16]),
-        name: "laptop".into(),
+        // A name that looks like the end of the line.
+        name: r#"laptop", from 192.0.2.1"#.into(),
         account: account.uid,
         key: pair.public(),
     };
@@ -132,12 +133,12 @@ async fn each_refusal_of_a_client_has_one_line_for_its_address() {
     assert!(purpose.contains("does not know"), "{purpose}");
     for line in [daemon, purpose] {
         let who = format!(
-            "account {}, client {} \"laptop\"",
+            r#"account {}, client {} "laptop\", from 192.0.2.1", from 127.0.0.1"#,
             user.name,
             "07".repeat(16)
         );
         assert!(
-            line.starts_with("refused: ") && line.contains(&who),
+            line.starts_with("refused: ") && line.ends_with(&who),
             "{line}"
         );
     }
