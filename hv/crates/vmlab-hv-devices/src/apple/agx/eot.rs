@@ -131,7 +131,7 @@ pub fn after_preamble(
 }
 
 /// How a run of a dispatch gives back a `load` whose values it knows.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Loads {
     /// As `ldimm`s of the values: a background program, whose translation
     /// reads no guest memory by address.

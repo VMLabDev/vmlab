@@ -17,7 +17,7 @@ use super::{UVS_LIMIT, uvs_place};
 /// two, the first in its low half. Each kind of interpolation starts on a new
 /// word (G1241, card #3207), so an odd count of a kind leaves the high half of
 /// its last word empty.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub struct Halves {
     /// The UVS index of the first word that holds them.
     pub first: u32,
@@ -54,8 +54,26 @@ const NONE: u8 = u8::MAX;
 
 /// The words of a draw whose kinds share a location, at places of their own:
 /// element `4 * location + component` is the UVS index of the word there.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[serde(try_from = "Vec<u8>", into = "Vec<u8>")]
 pub struct Places([u8; UVS_LIMIT as usize]);
+
+impl From<Places> for Vec<u8> {
+    fn from(places: Places) -> Self {
+        places.0.to_vec()
+    }
+}
+
+impl TryFrom<Vec<u8>> for Places {
+    type Error = String;
+
+    fn try_from(places: Vec<u8>) -> Result<Self, String> {
+        let places = places.try_into();
+        places
+            .map(Places)
+            .map_err(|p: Vec<u8>| format!("{} places of words, not {UVS_LIMIT}", p.len()))
+    }
+}
 
 impl Places {
     /// The places of a draw whose fragment program has the bindings

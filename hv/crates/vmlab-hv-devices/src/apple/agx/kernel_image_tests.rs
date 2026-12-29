@@ -299,6 +299,31 @@ fn the_open_makes_the_first_submission() {
     assert!(first > 0 && again > 0);
 }
 
+/// Card #3698: a kernel with a texture and an image is in the list of pipelines,
+/// and another device builds it from there: the job then needs no other one.
+#[test]
+fn the_list_gives_the_pipeline_of_a_kernel_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let list = super::shader_list::List::open(dir.path()).unwrap();
+    let mut before = Vec::new();
+    for filled in [0, 1] {
+        let (mut memory, job) = sampling(64);
+        let mut renderer = VulkanRenderer::new(memory.scene.memory.clone(), node())
+            .with_list(Some(dir.path().into()))
+            .lists_all();
+        if open(&mut renderer).is_none() {
+            return;
+        }
+        assert_eq!(renderer.wait_for_fill(), filled);
+        parts_of(&mut memory, &job, &mut renderer);
+        drop(renderer);
+        let paths = list.paths();
+        assert_eq!(paths.len(), 1);
+        assert!(filled == 0 || paths == before);
+        before = paths;
+    }
+}
+
 #[test]
 #[ignore = "a measurement, not a check"]
 fn time_of_the_first_submission() {

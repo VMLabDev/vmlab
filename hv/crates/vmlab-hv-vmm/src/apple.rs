@@ -5448,7 +5448,8 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
             // import itself: the renderer keeps the device it opens here.
             // The software device is the tests', which open it only for a
             // job.
-            let mut renderer = VulkanRenderer::new(ram.device_mem.clone(), node.clone());
+            let mut renderer = VulkanRenderer::new(ram.device_mem.clone(), node.clone())
+                .with_list(std::env::var_os(agx::shader_list::LIST_ENV).map(Into::into));
             if matches!(desc.boot, Boot::AppleKernelCollection { .. })
                 && matches!(node, RenderNode::Render(_))
             {

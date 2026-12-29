@@ -1978,7 +1978,7 @@ impl VmInstance {
             let keep = self.hold_gpu_awake(&render).await;
             *self.keepawake.lock_recover() = keep;
             if let Some(dir) = &render.shader_cache {
-                std::fs::create_dir_all(dir)
+                qemu::hostgpu::make_shader_cache(dir)
                     .with_context(|| format!("making the shader cache {}", dir.display()))?;
             }
             if let Some(dir) = &render.vk_layer {
