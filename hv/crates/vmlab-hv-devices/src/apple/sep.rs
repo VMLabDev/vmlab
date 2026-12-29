@@ -154,7 +154,9 @@
 //!   that file, and for a guest whose head checksum is not the one that the
 //!   model can make, which 13.5 is, each of these commands has the answer of
 //!   [`key_store_status`]. No bag is in a snapshot: a restored guest finds
-//!   none loaded, and its user logs in again.
+//!   none loaded, and its user logs in again. What the SEP gives for the
+//!   state of a session (0x19) comes from a file of the user (card #3694,
+//!   [`vmlab_hv_proto::sep_session`]), and without it that request fails.
 //! - **The buffers of the key store (TR, card #3037; card #3044).** The four
 //!   set-up requests of the endpoint give its input and its output buffer, and
 //!   the model reads each request there ([`Sep::set_memory`], `key_store.rs`).
@@ -1194,8 +1196,16 @@ impl Sep {
             key_bags::Fail::Status(status) => status,
             key_bags::Fail::Bad(bad) => {
                 if self.refused.insert((command, bad)) {
+                    let why = match bad {
+                        key_store::Bad::NoSessionData => {
+                            "the machine has no data for the state of a session, which the \
+                             setting `sep_session` of the VM or of its template gives"
+                                .into()
+                        }
+                        bad => format!("{bad:?}"),
+                    };
                     log::warn!(
-                        "{}: the key store command {command:#x} with {size} bytes fails: {bad:?}",
+                        "{}: the key store command {command:#x} with {size} bytes fails: {why}",
                         self.id
                     );
                 }
