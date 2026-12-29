@@ -4111,6 +4111,8 @@ m1n1, U-Boot and Linux.
   version, up to 4 GB each (G2714). `shader-list` beside it has the large
   programs that the guests needed, in the guest's form, at most 256 MB: a
   start fills the driver's cache from it in the background (card #3698).
+  A program comes into the list after the driver has built it, and one on
+  which a VM died while it filled the cache is thrown away at the next start.
   Both stay on the machine: a template, an export and a release have neither.
   Without a `gpu
   {}` the machine has no GPU, as before. The picture reaches the screen
