@@ -71,6 +71,12 @@ pub struct UploadCount {
     pub reused: usize,
 }
 
+#[derive(Debug, Clone, Copy)]
+pub struct MovingTag {
+    pub name: &'static str,
+    pub allow_arch_removal: bool,
+}
+
 /// What a push uploaded: the base's chunks, then each variant's (§6.6). A
 /// variant's base chunks are never counted — the base's own push already
 /// put them there.
@@ -78,6 +84,7 @@ pub struct UploadCount {
 pub struct PushReport {
     pub base: UploadCount,
     pub variants: Vec<(String, UploadCount)>,
+    pub alias_note: Option<String>,
 }
 
 impl PushReport {
@@ -95,6 +102,7 @@ impl PushReport {
                     .iter()
                     .map(|(name, c)| line(&format!("variant {name}"), c)),
             )
+            .chain(self.alias_note.iter().cloned())
             .collect()
     }
 }
@@ -476,7 +484,7 @@ impl Registry {
         arch: &str,
         work_dir: &Path,
         source: Option<&str>,
-        moving_tag: Option<&str>,
+        moving_tag: Option<MovingTag>,
     ) -> Result<PushReport> {
         let repo = self.reference.repository.clone();
         // The variants the store serves: a block whose overlay is missing
@@ -580,7 +588,7 @@ impl Registry {
                     .insert(annotations::IMAGE_SOURCE.to_string(), src.to_string());
             }
             let tag = variant_tag(&self.reference.tag, &v.name);
-            let digest = self
+            let (digest, _) = self
                 .put_arch_manifest(&repo, arch, &manifest, &tag, None, source)
                 .await
                 .with_context(|| format!("pushing variant `{}`", v.name))?;
@@ -617,19 +625,18 @@ impl Registry {
                 .get_or_insert_with(BTreeMap::new)
                 .insert(annotations::IMAGE_SOURCE.to_string(), src.to_string());
         }
-        // 5. Merge into the tag's index, and re-point a moving alias
-        // (`latest` / `latest-prerelease`) at the same merged index — no blob
-        // re-upload (PRD §6.4). Each arch push leaves the alias on the latest
-        // complete index.
-        self.put_arch_manifest(
-            &repo,
-            arch,
-            &manifest,
-            &self.reference.tag,
-            moving_tag,
-            source,
-        )
-        .await?;
+        // 5. Publish the version and promote it when complete (PRD §6.4).
+        let (_, note) = self
+            .put_arch_manifest(
+                &repo,
+                arch,
+                &manifest,
+                &self.reference.tag,
+                moving_tag,
+                source,
+            )
+            .await?;
+        report.alias_note = note;
 
         tracing::info!(
             reference = %self.reference.canonical(),
@@ -712,17 +719,16 @@ impl Registry {
 
     /// PUT a per-arch manifest by its digest (so an index can reference it
     /// stably), merge it into `tag`'s index — creating it if absent, promoting
-    /// a plain manifest tag into one — and point `moving_tag` at the same
-    /// index. Returns the manifest's digest.
+    /// a plain manifest tag into one. Return its digest and the alias outcome.
     async fn put_arch_manifest(
         &self,
         repo: &str,
         arch: &str,
         manifest: &Manifest,
         tag: &str,
-        moving_tag: Option<&str>,
+        moving_tag: Option<MovingTag>,
         source: Option<&str>,
-    ) -> Result<String> {
+    ) -> Result<(String, Option<String>)> {
         let manifest_bytes = serde_json::to_vec(manifest)?;
         let manifest_digest = digest_of(&manifest_bytes);
         self.transport
@@ -738,10 +744,10 @@ impl Registry {
         // Read the alias first. A publisher that advances it after this
         // snapshot must invalidate our alias write too.
         let _guard = lock_publication(&self.reference.host, repo).await;
-        let alias = moving_tag.filter(|alias| *alias != tag);
+        let alias = moving_tag.filter(|alias| alias.name != tag);
         for _ in 0..MAX_RETRIES {
             let previous_alias = match alias {
-                Some(name) => self.transport.get_manifest(repo, name).await?,
+                Some(alias) => self.transport.get_manifest(repo, alias.name).await?,
                 None => None,
             };
             let previous = self.transport.get_manifest(repo, tag).await?;
@@ -767,14 +773,40 @@ impl Registry {
             {
                 continue;
             }
-            if let Some(name) = alias
-                && !self
-                    .publish_index(repo, name, previous_alias.as_ref(), &index_bytes)
-                    .await?
+            let Some(alias) = alias else {
+                return Ok((manifest_digest, None));
+            };
+            let name = alias.name;
+            // A pin reads one version from the first entry. Never fill gaps
+            // with manifests from another version. Recheck on every retry.
+            if !alias.allow_arch_removal {
+                let old = self
+                    .existing_index(repo, name, previous_alias.as_ref())
+                    .await?;
+                let mut missing = Vec::new();
+                for entry in &old.manifests {
+                    let platform = entry.platform.as_ref().with_context(|| {
+                        format!("cannot determine architecture in {repo}:{name}")
+                    })?;
+                    if index.manifest_for_arch(&platform.architecture).is_none() {
+                        missing.push(platform.architecture.as_str());
+                    }
+                }
+                if !missing.is_empty() {
+                    let note = format!(
+                        "kept {name} unchanged because {tag} lacks architectures {}",
+                        missing.join(", ")
+                    );
+                    return Ok((manifest_digest, Some(note)));
+                }
+            }
+            if !self
+                .publish_index(repo, name, previous_alias.as_ref(), &index_bytes)
+                .await?
             {
                 continue;
             }
-            return Ok(manifest_digest);
+            return Ok((manifest_digest, Some(format!("moved {name} to {tag}"))));
         }
         bail!("concurrent update publishing {repo}:{tag} after {MAX_RETRIES} attempts")
     }
@@ -3432,14 +3464,23 @@ mod tests {
         Registry::with_transport(Reference::parse(reference).unwrap(), Box::new(Shared(fake)))
     }
 
+    const LATEST: MovingTag = MovingTag {
+        name: "latest",
+        allow_arch_removal: false,
+    };
+    const PRERELEASE: MovingTag = MovingTag {
+        name: "latest-prerelease",
+        allow_arch_removal: false,
+    };
+
     /// Push a tiny `arch` build of `name@version` to `repo`, moving `alias`.
     async fn push_version(
         fake: &std::sync::Arc<FakeRegistry>,
         repo: &str,
         arch: &str,
         version: &str,
-        alias: Option<&str>,
-    ) {
+        alias: Option<MovingTag>,
+    ) -> PushReport {
         let work = tempfile::tempdir().unwrap();
         let tdir = work.path().join("tmpl");
         let mut m = meta(arch);
@@ -3448,17 +3489,58 @@ mod tests {
         registry_with_fake(&format!("{repo}:{version}"), fake.clone())
             .push(&tdir, 1024, arch, &work.path().join("push"), None, alias)
             .await
-            .unwrap();
+            .unwrap()
     }
 
     #[tokio::test]
     async fn partial_push_keeps_latest_for_x86_64() {
         let fake = std::sync::Arc::new(FakeRegistry::default());
         let repo = "registry.test/owner/alpine";
-        push_version(&fake, repo, "x86_64", "3.1", Some("latest")).await;
-        push_version(&fake, repo, "aarch64", "3.2", Some("latest")).await;
+        push_version(&fake, repo, "x86_64", "3.1", Some(LATEST)).await;
+        let report = push_version(&fake, repo, "aarch64", "3.2", Some(LATEST)).await;
         let manifest = arch_manifest(&fake, "latest").await;
         assert_eq!(config_json(&fake, &manifest).await["version"], "3.1");
+        let log = report.lines().join("\n");
+        assert!(log.contains("kept latest unchanged"));
+        assert!(log.contains("x86_64"));
+        let pin = registry_with_fake("registry.test/owner/alpine:3", fake.clone());
+        assert_eq!(pin.pull_tag().await, "3.1");
+        assert_eq!(pin.tag_version("3.2").await.unwrap().1, ["aarch64"]);
+
+        push_version(&fake, repo, "x86_64", "3.2", Some(LATEST)).await;
+        let (version, arches) = pin.tag_version("latest").await.unwrap();
+        assert_eq!(version, "3.2");
+        assert_eq!(arches, ["aarch64", "x86_64"]);
+        assert_eq!(pin.pull_tag().await, "3.2");
+    }
+
+    #[tokio::test]
+    async fn moving_tags_require_explicit_arch_removal() {
+        for alias in [LATEST, PRERELEASE] {
+            let fake = std::sync::Arc::new(FakeRegistry::default());
+            let repo = "registry.test/owner/alpine";
+            let reg = registry_with_fake(repo, fake.clone());
+            for version in ["1", "2"] {
+                push_version(&fake, repo, "x86_64", version, Some(alias)).await;
+                let (current, arches) = reg.tag_version(alias.name).await.unwrap();
+                assert_eq!(current, version);
+                assert_eq!(arches, ["x86_64"]);
+            }
+            push_version(&fake, repo, "aarch64", "2", Some(alias)).await;
+            push_version(&fake, repo, "x86_64", "3", Some(alias)).await;
+            let (current, arches) = reg.tag_version(alias.name).await.unwrap();
+            assert_eq!(current, "2");
+            assert_eq!(arches, ["x86_64", "aarch64"]);
+
+            let removal = MovingTag {
+                allow_arch_removal: true,
+                ..alias
+            };
+            push_version(&fake, repo, "x86_64", "3", Some(removal)).await;
+            let (current, arches) = reg.tag_version(alias.name).await.unwrap();
+            assert_eq!(current, "3");
+            assert_eq!(arches, ["x86_64"]);
+        }
     }
 
     /// The ubuntu-24.04 shape: date-scheme tags from a retired per-arch
@@ -3467,20 +3549,13 @@ mod tests {
         let fake = std::sync::Arc::new(FakeRegistry::default());
         let repo = "ghcr.io/owner/ubuntu";
         for v in ["24.04.20260518", "24.04.20260519", "24.04.20260520"] {
-            push_version(&fake, repo, "aarch64", v, Some("latest")).await;
+            push_version(&fake, repo, "aarch64", v, Some(LATEST)).await;
         }
-        push_version(&fake, repo, "riscv64", "24.04.20260520", Some("latest")).await;
+        push_version(&fake, repo, "riscv64", "24.04.20260520", Some(LATEST)).await;
         for arch in ["x86_64", "aarch64", "riscv64"] {
-            push_version(&fake, repo, arch, "24.04.4.2", Some("latest")).await;
+            push_version(&fake, repo, arch, "24.04.4.2", Some(LATEST)).await;
         }
-        push_version(
-            &fake,
-            repo,
-            "x86_64",
-            "24.04.4.3",
-            Some("latest-prerelease"),
-        )
-        .await;
+        push_version(&fake, repo, "x86_64", "24.04.4.3", Some(PRERELEASE)).await;
         fake
     }
 
@@ -3585,7 +3660,7 @@ mod tests {
             "x86_64",
             &work.path().join("push"),
             Some("https://github.com/owner/repo"),
-            Some("latest"),
+            Some(LATEST),
         )
         .await
         .unwrap();
@@ -4348,7 +4423,7 @@ mod tests {
             "x86_64",
             &work.path().join("push"),
             None,
-            Some("latest"),
+            Some(LATEST),
         )
         .await
         .unwrap();
@@ -4536,7 +4611,7 @@ mod tests {
                 "x86_64",
                 &manifest,
                 "1",
-                Some("latest"),
+                Some(LATEST),
                 None,
             )
             .await
@@ -5524,7 +5599,7 @@ mod tests {
                 "x86_64",
                 &work.join("push"),
                 None,
-                Some("latest"),
+                Some(LATEST),
             )
             .await
             .unwrap();
@@ -6274,7 +6349,7 @@ mod tests {
                 "x86_64",
                 &work.join("push-again"),
                 None,
-                Some("latest"),
+                Some(LATEST),
             )
             .await
             .unwrap();
