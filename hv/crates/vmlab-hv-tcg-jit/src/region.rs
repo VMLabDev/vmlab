@@ -321,12 +321,7 @@ impl Drop for WarmView {
 }
 
 impl Warmer {
-    fn start(
-        mapping: &Arc<Mapping>,
-        part_shift: u32,
-        ahead: usize,
-        next: usize,
-    ) -> Option<Self> {
+    fn start(mapping: &Arc<Mapping>, part_shift: u32, ahead: usize, next: usize) -> Option<Self> {
         if 1 << part_shift < HUGE_PAGE {
             return None;
         }

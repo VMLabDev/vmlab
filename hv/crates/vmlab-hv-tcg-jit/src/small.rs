@@ -111,7 +111,9 @@ pub fn reserve() -> usize {
 }
 
 fn reserve_of(meminfo: &str) -> usize {
-    let line = meminfo.lines().find_map(|l| l.strip_prefix("MemAvailable:"));
+    let line = meminfo
+        .lines()
+        .find_map(|l| l.strip_prefix("MemAvailable:"));
     let kib = line.and_then(|l| l.split_ascii_whitespace().next()?.parse::<usize>().ok());
     (kib.unwrap_or(0) / 16 * 1024).min(MOST_RESERVE)
 }
@@ -509,7 +511,10 @@ mod tests {
     /// A host with little memory gives little of it away before the guest runs.
     #[test]
     fn the_reserve_is_a_part_of_what_the_host_has() {
-        assert_eq!(reserve_of("MemFree: 1 kB\nMemAvailable: 16777216 kB\n"), 1 << 30);
+        assert_eq!(
+            reserve_of("MemFree: 1 kB\nMemAvailable: 16777216 kB\n"),
+            1 << 30
+        );
         assert_eq!(reserve_of("MemAvailable: 134217728 kB\n"), 2 << 30);
         assert_eq!(reserve_of("MemFree: 16777216 kB\n"), 0);
         // This process never asked for one.
