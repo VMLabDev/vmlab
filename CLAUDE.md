@@ -346,15 +346,27 @@ Module map under `src/`:
   `labd/vm_agent.rs` is the host-side client; `build-agent.sh` builds the
   per-target binaries (musl, windows-gnu, and apple-darwin through
   cargo-zigbuild and rcodesign).
-- `link/` — the encrypted connection of server mode (§23.1, unfinished, no
-  command uses it yet; `docs/plans/server-mode/DESIGN.md`): the key pair and
+- `linkd.rs` — the link daemon of server mode (§23.2, unfinished, nothing
+  starts it yet), `vmlab __linkd`: registers its account at the port service,
+  takes over the connections of its clients and answers `status` channels.
+  `cli/server.rs` is `vmlab server` (`allow` so far).
+- `server/link/` (crate `vmlab-link`) — the encrypted connection of server
+  mode (§23.1, unfinished; `docs/plans/server-mode/DESIGN.md`): the key pair and
   its file (`key.rs`), TLS 1.3 with raw public keys that each side pins
   (`tls.rs`), the first bytes and the version check (`hello.rs`), the frames
   (`frame.rs`) and the channels with their windows, order, limits and signs of
   life as a state machine without I/O (`mux.rs`), the tokio task over a stream
-  (`conn.rs`) and every number (`limits.rs`). It uses no other module of vmlab,
-  because the port service will link it alone. `measure.rs` is an ignored test
-  that measures speed, delay and processor time.
+  (`conn.rs`), every number (`limits.rs`) and the socket between the port
+  service and the accounts (`accounts.rs`). It uses no other crate of vmlab,
+  because the port service links it alone.
+- `server/port/` (crate `vmlab-port`) — the port service of server mode, a
+  program of its own without root rights: the limits for unknown connections
+  (`gate.rs`), the accounts and clients on disk (`list.rs`), both sockets
+  (`service.rs`) and the copying of the bytes (`relay.rs`).
+  `tests/measure.rs` is an ignored test that measures speed, delay and
+  processor time; `just ci::server-accounts-test` runs it all with real
+  accounts in a throwaway container. `hv-lint` and `hv-test` cover both
+  crates, as members of the workspace.
 - `media/` — folder → ISO/floppy with content-addressed cache.
 - `vision/` — screenshot, template matching, OCR.
 - `hvdisplay.rs` — vmlab-hv's native frame protocol as vmlab consumes it

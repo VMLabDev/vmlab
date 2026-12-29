@@ -4180,7 +4180,6 @@ dependencies = [
  "regex",
  "reqwest",
  "rustix 1.1.5",
- "rustls",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -4191,7 +4190,6 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
- "tokio-rustls",
  "tokio-util",
  "toml",
  "tracing",
@@ -4202,6 +4200,8 @@ dependencies = [
  "vmlab-hv-display",
  "vmlab-hv-firmware",
  "vmlab-hv-proto",
+ "vmlab-link",
+ "vmlab-port",
  "vmlab-tap",
  "wcl_lang",
  "wscript",
@@ -4528,6 +4528,40 @@ dependencies = [
  "vmlab-hv-tests",
  "vmm-sys-util",
  "zerocopy",
+]
+
+[[package]]
+name = "vmlab-link"
+version = "0.1.0"
+dependencies = [
+ "base64",
+ "futures",
+ "nix",
+ "rustix 1.1.5",
+ "rustls",
+ "serde",
+ "serde_json",
+ "sha2 0.11.0",
+ "socket2",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-rustls",
+]
+
+[[package]]
+name = "vmlab-port"
+version = "0.1.0"
+dependencies = [
+ "nix",
+ "rustix 1.1.5",
+ "serde",
+ "serde_json",
+ "socket2",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "vmlab-link",
 ]
 
 [[package]]

@@ -1,0 +1,24 @@
+page cmd_server {
+  title = "vmlab server"
+  chapter_header "vmlab server" {
+    kicker       = "Commands · reference"
+    reading_time = "1 min read"
+    updated      = "2026-12-28"
+    version      = "vmlab 0.52"
+  }
+
+  p <<DOC
+    **Unfinished.** Server mode is not in any release, and this command is of
+    no use yet. With server mode you will type `vmlab` on your own machine
+    while the lab runs on a server. Without it vmlab works as the rest of this
+    manual says.
+  DOC
+
+  code sh { source = "sudo vmlab server allow alice" }
+
+  table {
+    rows:
+      | "Subcommand" | "Meaning" |
+      | "`allow <user>`" | "Allow an account of this machine to use server mode. Only root can do it, and the port service of server mode must run. No other account can be reached from outside." |
+  }
+}

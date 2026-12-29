@@ -250,6 +250,10 @@ meaning yet, so each must be zero.
 
 The later cards add the messages of their kinds to this document.
 
+`status`: the server sends one message, JSON with the `build` of the link daemon, the
+name of the `account` and the name that the server has for the `client`, and ends its
+data. A kind that the link daemon cannot serve yet gets `REFUSE` with the code 2.
+
 ### 2.6 Order and flow control
 
 - **C18.** Three classes. *Control* (all frames except `DATA`) goes first.
@@ -260,8 +264,8 @@ The later cards add the messages of their kinds to this document.
   frames. TCP sockets get `TCP_NODELAY` and a `TCP_NOTSENT_LOWAT` of 128 KiB, the
   socket pair to the port service gets send buffers of 64 KiB, and the port service
   holds at most 64 KiB for each direction. A side hands at most 64 KiB to its socket at
-  once. At 1 Gbit/s this is about 2 ms ([s0-connection.md](s0-connection.md) has 2.7 ms
-  without the port service). On a slow
+  once. At 1 Gbit/s this is about 2 ms ([s0-connection.md](s0-connection.md) has up
+  to 2.7 ms without the port service and 4.0 ms with it). On a slow
   connection it is too much (0.4 s at 5 Mbit/s), and S6 makes the numbers follow the
   measured speed.
 - **C20.** Each direction of each channel has a window. The sender may have only that
@@ -288,7 +292,10 @@ is found by the missing `PONG` (section 9).
 | Connections that are not known yet, in total | 64 | the oldest one of the address with the most is closed |
 | The same, for one address (IPv4) or one /64 (IPv6) | 8 | the new one is closed |
 | New connections of one address | 20 in one second | closed before TLS |
+| New connections in total. It bounds the memory for the counts of the addresses | 1,024 in one second | closed before TLS |
 | Handshake data of a side that is not known | 64 KiB | closed |
+| Time in which a client takes 64 KiB from the service | 30 s | closed |
+| Time for the other direction after one has ended | 3 s | closed |
 | Pairing message | 83 bytes | byte 5, closed |
 | Live connections for one client key | 1 | the new one replaces the old one (W3) |
 | Clients for one account | 32 | byte 7, closed |
@@ -302,8 +309,8 @@ is found by the missing `PONG` (section 9).
 
 - **C22.** The numbers are constants in one place, and each has a test. A full table of
   unknown connections does not touch the ones that are up. The port service must stay
-  below 64 MiB of memory when all limits for unknown connections are used, and its
-  unit has a limit of 256 MiB.
+  below 64 MiB of memory when all limits for unknown connections are used (measured: 14
+  MiB), and its unit has a limit of 256 MiB.
 
 ## 3. From the port service to the right account
 
@@ -322,7 +329,8 @@ client ── TLS ──► port service: key → client → account → registe
   message contains a claim of who somebody is. A user who says to be another one has no
   way to say it.
 - **U2.** The administrator allows each account (`vmlab server allow <user>`). Any other
-  account can register nothing and pair nothing. Without this a system account that was
+  account can register nothing and pair nothing. The service refuses it at once, reads
+  nothing of it and keeps nothing for it, because one user can have many uids. Without this a system account that was
   broken into could make itself a way in from outside. Root can manage, but can neither
   pair nor register.
 - **U3.** The list has the uid and the name of an account. When both do not belong
@@ -340,12 +348,28 @@ client ── TLS ──► port service: key → client → account → registe
 - **U6.** The messages on this socket are JSON in packets (`SOCK_SEQPACKET`) of at most
   4 KiB, with a version of their own, because an account may have another build of vmlab
   than the service. On a mismatch the message says which one to update. One account gets
-  at most 16 connections to it.
+  at most 16 connections to it. The table below has the messages.
 - **U7.** After the answer byte the service copies bytes and does not look into them.
   It reads no frame, no path and no command, so an error in the protocol code hurts the
   account of the client and nobody else.
 - **U8.** The service gives the link daemon the name and the number of the client with
   each connection. The link daemon trusts the service in this.
+
+The messages of version 1. The service speaks first, because the kernel has told it the
+caller already. `welcome` and `refused` keep their form in all versions.
+
+| From | Message | When |
+|---|---|---|
+| Service | `{"welcome":{"lowest":1,"highest":1,"build":"..."}}` | First, to a caller that may ask for something |
+| Service | `{"refused":{"code":"...","text":"..."}}` | Last. The text is for the user. The codes: `not-allowed`, `not-root`, `registered`, `too-many`, `version`, `bad-request`, `failed` |
+| Caller | `{"version":1,"build":"...","want":"register"}` | To be the link daemon of its account, as long as the socket is open |
+| Service | `{"registered":{"account":"alice"}}` | The answer to it |
+| Service | `{"connection":{"client":{"number":"<32 digits>","name":"laptop"}}}` | A client has connected. The packet carries one end of the socket pair |
+| Root | `{"version":1,"build":"...","want":{"allow":{"user":"alice"}}}` | `vmlab server allow` |
+| Service | `{"allowed":{"account":"alice","uid":1000}}` | The answer to it. The list is on disk |
+
+The service does not wait for the link daemon to take a connection. When about 40 wait
+there, more get byte 2 (section 2.2).
 
 **What the service can read: everything.** TLS ends in it, so it sees the traffic of
 all users, and it can act as each client towards each registered account. The plan
@@ -428,7 +452,7 @@ shell. The manual tells users to send it only through a way that they trust.
 | File | Mode | Content |
 |---|---|---|
 | `server.key` | 0600 | The private key of the server, made at the first start |
-| `clients.json` | 0600 | Allowed accounts, and for each client: number, name, account, public key, time of the pairing, time and address of the last connection |
+| `clients.json` | 0600 | Allowed accounts with uid and name, and for each client: number, name, account, public key. Pairing adds its time, and the time and address of the last connection |
 
 **Client**, in `~/.config/vmlab/servers/` (mode 0700):
 
@@ -844,7 +868,7 @@ have added files, ports, console, clipboard and microphone.
 | | Point | Decided by |
 |---|---|---|
 | O1 | Decided: no user unit, on WSL and on normal Linux. The first vmlab command starts the client program, also after a restart of the client ([t3-wsl.md](t3-wsl.md)) | T3 |
-| O2 | The speed of the way through the port service. TLS itself is measured: it fills 1 Gbit/s, and one stream reaches about 3 GB/s without a limit ([s0-connection.md](s0-connection.md)) | S0, part 3 |
+| O2 | Decided: the way through the port service stays as it is. It fills 1 Gbit/s, and one stream reaches about 3 GB/s without a limit ([s0-connection.md](s0-connection.md)) | S0, part 3 |
 | O3 | The form of the requests in `files`, and if small files come with the list of a folder | S1 |
 | O4 | Where results go that vmlab puts below `.vmlab` today, such as pictures without a given path. They must land on the client, and F8 hides its `.vmlab` | S3 |
 | O5 | Labs in linked git worktrees on a frozen lab (PRD §21). They need the main checkout, which is outside of the lab folder. Refused until a card covers them | after S5 |
