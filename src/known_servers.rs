@@ -113,7 +113,8 @@ impl Servers {
 
     /// Pairs this machine, by the order of A2: the key is on disk before the
     /// first connection, and the code goes only to a server that has proved
-    /// the key in the command.
+    /// the key in the command. The entry has its place as soon as the server
+    /// has answered, so an end of this program after that loses nothing.
     pub async fn pair(&self, pairing: Pairing) -> Result<Paired> {
         let Pairing {
             address,
@@ -168,30 +169,58 @@ impl Servers {
             Err(error) => Err(error.to_string()),
         };
 
-        let seen = first_connection(&client, &address).await;
-        let (key, account, own_name) = match answer {
-            Ok((key, answer)) => (key, Some(answer.account), answer.server),
-            Err(error) => match (&seen.first, seen.key) {
-                // The server knows the key, so it has paired it (A4).
-                (First::Up | First::NoLinkDaemon | First::Version(_), Some(key)) => {
-                    let host = &address.host;
-                    let is_ip = host.parse::<std::net::IpAddr>().is_ok();
-                    let name = if is_ip { "" } else { host };
-                    (key, seen.account, name.to_owned())
-                }
-                _ => bail!(
-                    "The pairing did not finish: {error}. If `vmlab server clients` on the server \
-                     shows this machine, remove it there. Then run `vmlab server pair` again."
-                ),
-            },
+        let (key, answer) = match answer {
+            Ok(answer) => answer,
+            Err(error) => {
+                return self
+                    .find_out(new, &client, address, server.as_deref(), &error)
+                    .await;
+            }
         };
         let entry = Entry {
             address,
             key,
-            account,
+            account: Some(answer.account),
         };
         crate::durable_json::save(&new.path().join(ENTRY), &entry)?;
-        let (server, renewed) = self.keep(new, &entry, server.as_deref(), &own_name)?;
+        let (server, renewed) = self.keep(new, &entry, server.as_deref(), &answer.server)?;
+        let seen = first_connection(&client, &entry.address).await;
+        Ok(Paired {
+            server,
+            account: entry.account,
+            renewed,
+            first: seen.first,
+        })
+    }
+
+    /// The answer of the server got lost. A connection tells if it has paired
+    /// the key (A4).
+    async fn find_out(
+        &self,
+        new: tempfile::TempDir,
+        client: &Client,
+        address: ServerAddress,
+        wanted: Option<&str>,
+        error: &str,
+    ) -> Result<Paired> {
+        let seen = first_connection(client, &address).await;
+        let (First::Up | First::NoLinkDaemon | First::Version(_), Some(key)) =
+            (&seen.first, seen.key)
+        else {
+            bail!(
+                "The pairing did not finish: {error}. If `vmlab server clients` on the server \
+                 shows this machine, remove it there. Then run `vmlab server pair` again."
+            )
+        };
+        let is_ip = address.host.parse::<std::net::IpAddr>().is_ok();
+        let own_name = if is_ip { "" } else { &address.host }.to_owned();
+        let entry = Entry {
+            address,
+            key,
+            account: seen.account,
+        };
+        crate::durable_json::save(&new.path().join(ENTRY), &entry)?;
+        let (server, renewed) = self.keep(new, &entry, wanted, &own_name)?;
         Ok(Paired {
             server,
             account: entry.account,
@@ -583,6 +612,41 @@ mod tests {
         assert!(error.contains("the code was not sent"), "{error}");
         assert!(got.try_recv().is_err(), "the server got the first bytes");
         assert!(here.names().is_empty());
+        task.abort();
+    }
+
+    /// Ctrl-C while the first connection waits.
+    #[tokio::test]
+    async fn an_end_during_the_first_connection_keeps_the_pairing() {
+        let here = here();
+        let (reached, mut first) = tokio::sync::mpsc::unbounded_channel();
+        let (pairing, task) = fake(move |n, mut greeted| {
+            let reached = reached.clone();
+            async move {
+                if n > 0 {
+                    let _ = reached.send(());
+                    return std::future::pending().await;
+                }
+                let _ = PairingMessage::read(&mut greeted.stream).await;
+                let answer = PairingAnswer {
+                    number: vmlab_link::accounts::ClientNumber([1; 16]),
+                    account: "alice".into(),
+                    server: "lab".into(),
+                };
+                let bytes = [vec![Answer::Yes.byte()], answer.encode()].concat();
+                greeted.stream.write_all(&bytes).await.unwrap();
+                let _ = greeted.stream.shutdown().await;
+            }
+        })
+        .await;
+        let key = pairing.key;
+        tokio::select! {
+            result = here.servers.pair(pairing) => panic!("{result:?}"),
+            _ = first.recv() => {}
+        }
+        assert_eq!(here.names(), ["lab"]);
+        assert_eq!(here.entry("lab").key.fingerprint(), key);
+        assert!(KeyPair::load(&here.servers.folder.join("lab/key")).is_ok());
         task.abort();
     }
 
