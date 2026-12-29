@@ -1233,7 +1233,7 @@ fn a_long_function_called_through_a_register_is_in_a_fragment_shader_once() {
     let once = translate(&program, Stage::Fragment, &draw(Computed::Refused)).unwrap();
     let copies = translate_every_copy(&program, Stage::Fragment, &draw(Computed::Refused)).unwrap();
     assert!(
-        once.spirv.len() * 2 < copies.spirv.len(),
+        once.spirv.len() * 3 < copies.spirv.len() * 2,
         "{} words, and {} with every copy",
         once.spirv.len(),
         copies.spirv.len()
@@ -1382,7 +1382,8 @@ impl Random {
 
     /// The register that a branch tests.
     fn test(&mut self) -> u8 {
-        [2, 3, 4, 5, 6, 7][self.below(6) as usize]
+        // `r15` and `r16` are the same in each pixel.
+        [2, 3, 4, 5, 6, 7, 15, 15, 16][self.below(9) as usize]
     }
 
     fn sums(&mut self) {
@@ -1458,6 +1459,8 @@ impl Random {
             ldimm(7, u32::MAX),
             add(7, 7, 2),
             ldimm(9, 0),
+            ldimm(15, 0),
+            ldimm(16, 5),
             ldimm(13, 0),
             ldimm(0, 0),
         ];

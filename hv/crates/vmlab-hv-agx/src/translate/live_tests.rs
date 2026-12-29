@@ -238,7 +238,9 @@ impl Thread<'_> {
                     }
                 }
                 Node::Run(_) => {}
-                Node::Shared(_) | Node::Skip { .. } => unreachable!("tree() makes none"),
+                Node::Shared(_) | Node::Skip { .. } | Node::Active(_) => {
+                    unreachable!("tree() makes none")
+                }
                 Node::Flow(i) => {
                     let nest = i.immediate("nest").unwrap();
                     let holds = self.numbers.below(2) == 0;
