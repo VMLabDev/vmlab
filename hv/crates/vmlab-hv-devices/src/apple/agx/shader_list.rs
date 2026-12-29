@@ -25,6 +25,7 @@
 //! programs. What is left of an entry is in the driver's cache, which finds it
 //! by the whole module. The list never leaves the machine.
 
+use std::collections::BTreeMap;
 use std::io::{Read, Write};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
@@ -36,7 +37,8 @@ use vmlab_hv_agx::program::Program;
 use vmlab_hv_agx::translate::{self, Bindings, Stage, Translation};
 
 use super::background::{self, Code};
-use super::prepared::{Origin, Prepared, Taker};
+use super::eot::Loads;
+use super::prepared::{Origin, Prepared, Reached, Taker};
 
 /// The environment variable of vmlab-hv that names the folder of the list.
 /// Without it there is no list.
@@ -139,6 +141,16 @@ impl Slots {
     }
 }
 
+/// [`Reached`], for the file.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Run {
+    /// By the number of the half.
+    uniforms: Vec<(u16, u16)>,
+    loads: Loads,
+    reads: Vec<(u64, Hex)>,
+}
+
 /// A program of the guest with what its translation takes.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -152,6 +164,7 @@ pub struct Guest {
     shader: u32,
     chosen: Vec<u32>,
     taker: Option<Taker>,
+    reached: Option<Run>,
     stage: Stage,
     bindings: Bindings,
     pub slots: Slots,
@@ -159,13 +172,14 @@ pub struct Guest {
 
 impl Guest {
     /// What gives the translation of `recipe` again; `None` for a program that
-    /// was not decoded from bytes alone (`background::reached_case`).
+    /// has no bytes.
     pub fn of(recipe: &Recipe, slots: Slots) -> Option<Guest> {
         let Origin {
             code,
             shader,
             chosen,
             taker,
+            reached,
         } = recipe.program.origin()?;
         let hex = |b: &Vec<u8>| Hex(b.clone());
         Some(Guest {
@@ -175,6 +189,18 @@ impl Guest {
             shader: *shader,
             chosen: chosen.clone(),
             taker: *taker,
+            reached: reached.as_ref().map(|r| Run {
+                // In one order, so that one run has one name.
+                uniforms: r
+                    .uniforms
+                    .iter()
+                    .map(|(at, value)| (*at, *value))
+                    .collect::<BTreeMap<_, _>>()
+                    .into_iter()
+                    .collect(),
+                loads: r.loads,
+                reads: r.reads.iter().map(|(at, b)| (*at, hex(b))).collect(),
+            }),
             stage: recipe.stage,
             bindings: recipe.bindings.clone(),
             slots,
@@ -201,7 +227,19 @@ impl Guest {
                 .map(|(at, b)| (*at, b.0.clone()))
                 .collect(),
         };
-        let program: Program = background::decode(&code, self.shader, &self.chosen)?;
+        let most = match self.reached {
+            Some(_) => background::MAX_RUN_CODE,
+            None => background::MAX_CODE,
+        };
+        let mut program: Program = background::decode(&code, self.shader, &self.chosen, most)?;
+        if let Some(run) = &self.reached {
+            let reached = Reached {
+                uniforms: run.uniforms.iter().copied().collect(),
+                loads: run.loads,
+                reads: run.reads.iter().map(|(at, b)| (*at, b.0.clone())).collect(),
+            };
+            program = reached.case(&program)?;
+        }
         let program = Arc::new(Prepared::from(program));
         let program = match self.taker {
             Some(taker) => program.taken_by(taker),

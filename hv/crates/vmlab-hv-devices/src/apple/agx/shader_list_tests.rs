@@ -17,12 +17,13 @@ fn code(value: u8) -> Code {
 
 fn recipe(value: u8) -> Recipe {
     let code = code(value);
-    let program: Program = background::decode(&code, 0x100, &[]).unwrap();
+    let program: Program = background::decode(&code, 0x100, &[], background::MAX_CODE).unwrap();
     let origin = Origin {
         code: Arc::new(code),
         shader: 0x100,
         chosen: Vec::new(),
         taker: None,
+        reached: None,
     };
     Recipe {
         program: Arc::new(Prepared::decoded(program, origin)),

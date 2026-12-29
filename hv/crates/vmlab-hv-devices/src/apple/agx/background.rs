@@ -32,7 +32,7 @@ use vmlab_hv_agx::program::{Program, ProgramError, RunDecoder};
 use vmlab_hv_agx::translate::{self, Bindings, Class, Stage};
 
 use super::eot;
-use super::prepared::{Prepared, Taker};
+use super::prepared::{Origin, Prepared, Reached, Taker};
 use super::queue::Fragment;
 use super::shader_cache::ShaderCache;
 use super::target::{self, Format, Target, TileStore, Tilebuffer, UscList};
@@ -600,11 +600,12 @@ fn program_code_max(
 
 /// The program of `code` again, as [`program_code`] gave it with the main part at
 /// `shader` and the functions `chosen` (card #3698). The bytes can be from a file:
-/// they are decoded, and bounded, as those of a guest.
-pub fn decode(code: &Code, shader: u32, chosen: &[u32]) -> Result<Program, String> {
+/// they are decoded, and bounded, as those of a guest: a part has at most `most`
+/// bytes.
+pub fn decode(code: &Code, shader: u32, chosen: &[u32], most: usize) -> Result<Program, String> {
     let part = |mut decoder: RunDecoder, bytes: &[u8], part: &'static str| {
-        if bytes.len() > MAX_CODE {
-            return Err(format!("the {part} is past {MAX_CODE:#x} bytes"));
+        if bytes.len() > most {
+            return Err(format!("the {part} is past {most:#x} bytes"));
         }
         decoder.decode(bytes, part).map_err(|e| e.to_string())
     };
@@ -712,15 +713,18 @@ fn ends_short(e: &ProgramError) -> bool {
 fn reached_case(
     users: &mut UserVm,
     slot: u32,
-    long: &Program,
+    long: &Prepared,
     list: &UscList,
     what: &str,
     short: String,
     loads: eot::Loads,
-) -> Result<Program, String> {
+) -> Result<Arc<Prepared>, String> {
     let halves = uniform_halves(users, slot, list)?;
+    let mut reads = Vec::new();
     let (case, run) = eot::dispatch(long, &halves, loads, &mut |va: u64, buf: &mut [u8]| {
-        users.read(slot, va, buf).map_err(|f| f.to_string())
+        let read = users.read(slot, va, buf).map_err(|f| f.to_string());
+        reads.push((va, read.is_ok().then(|| buf.to_vec()).unwrap_or_default()));
+        read
     })
     .map_err(|why| format!("{short}; run as a dispatch: {why}"))?;
     let count = |ops: &[Op]| case.main.iter().filter(|i| ops.contains(&i.op)).count();
@@ -752,7 +756,18 @@ fn reached_case(
                 .map_or_else(String::new, |u| format!(" (from {u}, both ways)"))
         ));
     }
-    Ok(case)
+    let origin = long.origin().cloned().map(|origin| Origin {
+        reached: Some(Arc::new(Reached {
+            uniforms: halves,
+            loads,
+            reads,
+        })),
+        ..origin
+    });
+    Ok(Arc::new(match origin {
+        Some(origin) => Prepared::decoded(case, origin),
+        None => Prepared::from(case),
+    }))
 }
 
 /// [`program`], from `cache` when it holds one of the same bytes (card
@@ -817,9 +832,9 @@ pub fn program_or_case(
         case: false,
         chosen,
     };
-    let case = |case: Program, chosen: Vec<u32>| Taken {
+    let case = |case: Arc<Prepared>, chosen: Vec<u32>| Taken {
         case: true,
-        ..whole(Arc::new(Prepared::from(case)), chosen)
+        ..whole(case, chosen)
     };
     let kept = cache.program(users, slot, base, list, chosen);
     let chosen = chosen.unwrap_or_default().to_vec();

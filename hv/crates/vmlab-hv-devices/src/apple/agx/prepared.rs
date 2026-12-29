@@ -8,6 +8,7 @@
 //! one is kept with the program. What follows from the guest's memory (the
 //! descriptors' bytes, the uniforms) is not here: each job reads it.
 
+use std::collections::HashMap;
 use std::ops::Deref;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
@@ -16,6 +17,7 @@ use vmlab_hv_agx::isa::Kind;
 use vmlab_hv_agx::program::Program;
 use vmlab_hv_agx::translate::{self, Dependence, Descriptor, HeapImage, TranslateError};
 
+use super::eot::{self, Loads};
 use super::{background, compute, draw};
 
 type Fact<T, E = TranslateError> = OnceLock<Result<T, E>>;
@@ -81,6 +83,45 @@ pub struct Origin {
     pub shader: u32,
     pub chosen: Vec<u32>,
     pub taker: Option<Taker>,
+    /// For the case that a job reaches of a long program: what the run of the
+    /// program took from the job.
+    pub reached: Option<Arc<Reached>>,
+}
+
+/// What `eot::dispatch` took from a job, in the order in which it read.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Reached {
+    pub uniforms: HashMap<u16, u16>,
+    pub loads: Loads,
+    /// No bytes: nothing was mapped there.
+    pub reads: Vec<(u64, Vec<u8>)>,
+}
+
+impl Reached {
+    /// The case of `long` again.
+    pub fn case(&self, long: &Program) -> Result<Program, String> {
+        let (mut reads, mut same) = (self.reads.iter(), true);
+        let case = eot::dispatch(
+            long,
+            &self.uniforms,
+            self.loads,
+            &mut |va, buf| match reads.next() {
+                Some((at, bytes)) if *at == va && bytes.len() == buf.len() => {
+                    buf.copy_from_slice(bytes);
+                    Ok(())
+                }
+                Some((at, bytes)) if *at == va && bytes.is_empty() => Err("not mapped".into()),
+                _ => {
+                    same = false;
+                    Err("another read".into())
+                }
+            },
+        );
+        if !same || reads.next().is_some() {
+            return Err("the run does not read what is given with it".into());
+        }
+        case.map(|(case, _)| case)
+    }
 }
 
 /// A program, and the answers about it that were asked for so far.

@@ -455,6 +455,7 @@ impl KernelCache {
             shader: list.shader.unwrap_or(0),
             chosen: chosen.to_vec(),
             taker: None,
+            reached: None,
         };
         let program = Arc::new(Prepared::decoded(program, origin));
         if self.programs.len() >= MAX_CACHED_KERNELS {

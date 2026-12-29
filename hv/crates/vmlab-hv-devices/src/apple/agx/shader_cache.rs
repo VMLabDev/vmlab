@@ -264,8 +264,7 @@ impl ShaderCache {
         let copies = if long { 1 } else { 2 };
         let bytes = copies * program_bytes(&program) + code.host_bytes();
         let code = Arc::new(code);
-        // What is run as a dispatch is another program at each uniform.
-        let program = Arc::new(match shader.filter(|_| !long) {
+        let program = Arc::new(match shader {
             Some(shader) => Prepared::decoded(
                 program,
                 Origin {
@@ -273,6 +272,7 @@ impl ShaderCache {
                     shader,
                     chosen: chosen.to_vec(),
                     taker: None,
+                    reached: None,
                 },
             ),
             None => Prepared::from(program),
