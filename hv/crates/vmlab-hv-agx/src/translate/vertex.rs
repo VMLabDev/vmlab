@@ -182,6 +182,7 @@ impl Tx<'_> {
                 lu: false,
                 abs: false,
                 neg: false,
+                sat: false,
                 sx: false,
             };
             self.write(&d, 0, v).expect("a register");

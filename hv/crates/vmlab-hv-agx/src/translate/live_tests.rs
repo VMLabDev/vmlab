@@ -17,6 +17,7 @@ fn reg(half: i64) -> Operand {
         lu: false,
         abs: false,
         neg: false,
+        sat: false,
         sx: false,
     }
 }

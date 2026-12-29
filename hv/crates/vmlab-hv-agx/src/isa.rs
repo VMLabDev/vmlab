@@ -98,6 +98,8 @@ pub struct Operand {
     pub abs: bool,
     /// The negation of a float source.
     pub neg: bool,
+    /// The clamp to 0 to 1 of a half source, after `abs` and `neg` (G2831).
+    pub sat: bool,
     /// The sign extension of an integer source of `iadd` and `imadd`.
     pub sx: bool,
 }
@@ -113,6 +115,7 @@ impl Operand {
         lu: false,
         abs: false,
         neg: false,
+        sat: false,
         sx: false,
     };
 
@@ -214,6 +217,9 @@ impl Operand {
         if self.neg {
             out.push_str(".neg");
         }
+        if self.sat {
+            out.push_str(".sat");
+        }
         if self.sx {
             out.push_str(".sx");
         }
@@ -255,7 +261,13 @@ enum Enc {
     Coord,
     Lod,
     Zs,
-    Exreg16,
+    /// The tile offset of an `imgwblk` in bytes. G2833 (card #3680): with bit
+    /// 67 of the instruction a 16-bit register holds it, with bit 68 the first
+    /// of three does, before the place and the size of what is written (G2401).
+    /// With neither or both the field is the offset. Measured on a real M1 with
+    /// `blk_*` of `hv/scripts/macos-m1-bits`. Both bits were taken unread
+    /// before (G46), and the field was always read as a register.
+    TileOffset,
     Pbesource,
     Uvs,
     Dalu64,
@@ -339,7 +351,7 @@ impl Enc {
             Enc::Coord => "coord",
             Enc::Lod => "lod",
             Enc::Zs => "zs",
-            Enc::Exreg16 => "exreg16",
+            Enc::TileOffset => "tile_offset",
             Enc::Pbesource => "pbesource",
             Enc::Uvs => "uvs",
             Enc::Dalu64 => "dalu64",
@@ -494,7 +506,10 @@ impl Enc {
                     }
                 }
             }
-            Enc::Exreg16 => Operand::new(Kind::Reg, bits(v, 0, 7)),
+            Enc::TileOffset => match bits(v, 8, 9) {
+                0b01 | 0b10 => Operand::new(Kind::Reg, bits(v, 0, 7)),
+                _ => Operand::new(Kind::Imm, bits(v, 0, 7)),
+            },
             Enc::Pbesource => Operand::new(Kind::Reg, bits(v, 0, 7))
                 .size(size32(bit(v, 8)))
                 .count(4),
@@ -569,7 +584,7 @@ impl Enc {
                 op
             }
             Enc::Half | Enc::HalfWide => {
-                let low = bits(v, 0, 5) | bits(v, 11, 12) << 6;
+                let low = bits(v, 0, 5) | bits(v, 12, 13) << 6;
                 let mut op = if bits(v, 6, 10) == 0 {
                     Operand::new(Kind::Fimm, low)
                 } else if bit(v, 8) == 1 {
@@ -586,6 +601,7 @@ impl Enc {
                 };
                 op.abs = bit(v, 9) != 0;
                 op.neg = bit(v, 10) != 0;
+                op.sat = bit(v, 11) != 0;
                 op
             }
             Enc::Exreg32 => Operand::new(Kind::Reg, bits(v, 0, 7) << 1).size(32),
@@ -1359,10 +1375,26 @@ impl Spec {
     /// A bit that no public source names, seen set in programs of Apple's
     /// driver at offsets other than the first (macos-m1 GPU YC8, Q4 of the
     /// operator, O1). The decoder takes it anywhere and does not read it.
-    /// Mark TR (HM4): a guess one trace supports.
+    /// Mark TR (HM4): a guess one trace supports. Where a comment names a
+    /// program of `hv/scripts/macos-m1-bits`, a real M1 computes the same with
+    /// the bit set and clear in it (card #3680).
     fn unread(mut self, spec: &str) -> Spec {
         self.unread |= self.field(spec).mask();
         self
+    }
+
+    /// The bit that ends the helper pixels: the pixels of a quad outside the
+    /// triangle take no part in what follows the instruction. The Metal
+    /// compiler sets it on the first instruction behind the last derivative,
+    /// sample or load of the tile. Measured on a real M1 (card #3680) with
+    /// `help_*` and `before_*` of `hv/scripts/macos-m1-bits`: set or clear, the
+    /// result of the instruction and each pixel are the same. Only set in front
+    /// of a derivative or a sample, where the compiler does not set it, it
+    /// changes that one at the edge of the triangle, and by the same pixels in
+    /// each instruction. So the decoder does not read it: Vulkan ends its helper
+    /// invocations by itself.
+    fn helpers_end(self, spec: &str) -> Spec {
+        self.unread(spec)
     }
 
     /// A bit that a public source names as part of a field which acts only
@@ -1475,9 +1507,17 @@ const FSRC1: &str = "16:27 -6:-5";
 const FSRC2: &str = "28:39 -8:-7";
 const FSRC3: &str = "40:51 -10:-9";
 /// The half sources (`hsrc1` to `hsrc3` of AGX2).
-const HSRC1: &str = "16:26 -6:-5";
-const HSRC2: &str = "28:38 -8:-7";
-const HSRC3: &str = "40:50 -10:-9";
+///
+/// G2831 (card #3680): their last bit (27, 39 and 51) clamps the source to 0
+/// to 1, after `abs` and `neg`. Mesa's table and the applegpu documentation
+/// end the source one bit earlier. Measured on a real M1 with the programs
+/// `half`, `satsrc` and `clamp_*` of `hv/scripts/macos-m1-bits`: the compiler
+/// sets the bit for `saturate` of a source, and all 65,536 halves are clamped
+/// so, a NaN to 0. The bits were taken unread before (G34, G47 to G49, G373,
+/// G374 and G442).
+const HSRC1: &str = "16:27 -6:-5";
+const HSRC2: &str = "28:39 -8:-7";
+const HSRC3: &str = "40:51 -10:-9";
 
 static TABLE: LazyLock<Vec<Spec>> = LazyLock::new(|| {
     use Enc::*;
@@ -1488,8 +1528,8 @@ static TABLE: LazyLock<Vec<Spec>> = LazyLock::new(|| {
             .imm("imm", "16:31")
             // G518 (card #3046, TR, Q9 = O1): bit 46 of the 6-byte form, as
             // that of `mov` is (G39), in our own fragment shaders that write
-            // a constant channel.
-            .unread("46")
+            // a constant channel. `help_ldimm16`.
+            .helpers_end("46")
             .done(),
         Spec::new(Op::Ldimm32, "ldimm", (6, 8))
             .exact("0:6 8", "11100010")
@@ -1498,15 +1538,16 @@ static TABLE: LazyLock<Vec<Spec>> = LazyLock::new(|| {
             // G20 (GPU YC5) and G2397 (card #3580): the applegpu
             // documentation names bit 62 of the 8-byte form `kill`, "Kill
             // helper invocations". Mesa's table does not have it. A draw
-            // takes it off, as that of the derivatives (G370).
+            // takes it off, as that of the derivatives (G370): it is the bit of
+            // `Spec::helpers_end`.
             .flag("kill", "62")
             .done(),
         Spec::new(Op::Mfsr, "mov", (4, 4))
             .exact("0:6 15", "01110010")
             // G463 (card #3027, TR, Q9 = O1): bit 30, the one after the
             // destination as bit 46 of `mov` is, in a fragment program of our
-            // own that reads a texture at its own pixel.
-            .unread("30")
+            // own that reads a texture at its own pixel. `help_place`.
+            .helpers_end("30")
             .dest(Dalu, DEST1)
             .enumerated("sr", SR, "16:21 26:27")
             .done(),
@@ -1578,9 +1619,9 @@ static TABLE: LazyLock<Vec<Spec>> = LazyLock::new(|| {
             // G980 (card #3153, TR, Q9 = O1): bit 62 of `shr`, the one after
             // the destination as bit 46 of `mov` is (G39), on the first
             // instruction that is no wait after a load of the pixel, in
-            // fragment shaders of our own with four samples.
+            // fragment shaders of our own with four samples. `help_shr`.
             if op == Op::Shr {
-                spec.unread("62")
+                spec.helpers_end("62")
             } else {
                 spec
             }
@@ -1617,9 +1658,9 @@ static TABLE: LazyLock<Vec<Spec>> = LazyLock::new(|| {
     t.extend([
         Spec::new(Op::Ffma, "ffma", (6, 8))
             .exact("0:5", "111010")
-            // G32 of YC10 (TR, Q9 = O1): bit 52 of the 8-byte form, in the
-            // fragment shaders of the window server's draws.
-            .unread("52")
+            // G2830 (card #3680): bit 52 of the 8-byte form makes it the last
+            // step of `pow` (`Tx::power`). It was taken unread before (G32).
+            .flag("pow", "52")
             .dest(Dalu, DEST1)
             .src(Float, FSRC1)
             .src(Float, FSRC2)
@@ -1628,18 +1669,11 @@ static TABLE: LazyLock<Vec<Spec>> = LazyLock::new(|| {
             .done(),
         Spec::new(Op::Hfma, "hfma", (6, 8))
             .exact("0:5", "110110")
-            // G34 of YC10 (TR, Q9 = O1): bit 51 of the 8-byte form, in the
-            // fragment shaders of the window server's draws. G47 (card
-            // #2928, TR, Q9 = O1): bit 39, the one after the second
-            // source as bit 51 is the one after the third, in the long
-            // fragment shader of G40. Mesa's table and the applegpu
-            // documentation both end the source at bit 38. G49 (card #2928,
-            // TR, Q9 = O1): bit 27, the one after the first source, which
-            // both end at bit 26, in the same shader. G2613 (card #3638, TR,
-            // Q9 = O1): bit 62, the one after the destination as bit 46 is
-            // in the 6-byte forms of `hadd` and `hmul` (G465), in a fragment
-            // shader of the desktop of 27.3.1.
-            .unread("27 39 51 62")
+            // G2613 (card #3638, TR, Q9 = O1): bit 62, the one after the
+            // destination as bit 46 is in the 6-byte forms of `hadd` and
+            // `hmul` (G465), in a fragment shader of the desktop of 27.3.1.
+            // `help_hfma`.
+            .helpers_end("62")
             .dest(Dhalf, DEST1)
             // G2050 (card #3484), mark TR: bit 23, the size bit of a
             // uniform in the 32-bit float sources, where the first source
@@ -1659,14 +1693,19 @@ static TABLE: LazyLock<Vec<Spec>> = LazyLock::new(|| {
     ]);
     for (op, name, opcode) in [(Op::Fadd, "fadd", "101010"), (Op::Fmul, "fmul", "011010")] {
         let spec = Spec::new(op, name, (4, 6));
-        // G30 of YC10 (TR, Q9 = O1): bit 47 of the 6-byte `fmul`, in the
-        // fragment shaders of the window server's draws.
         // G364 (card #3002, TR, Q9 = O1): bit 46 of `fadd`, the one after
         // the destination, in the fragment shaders of the setup. Mesa's
         // table and the applegpu documentation both end it at bit 45.
         // G1979 (card #3444, TR, Q9 = O1): bit 46 of `fmul` as well, in a
-        // fragment shader of the setup of 27.3.1.
-        let spec = spec.unread(if op == Op::Fmul { "46 47" } else { "46" });
+        // fragment shader of the setup of 27.3.1. `help_fadd`, `help_dvd`.
+        let spec = spec.helpers_end("46");
+        // G2832 (card #3680): bit 47 of `fmul` makes it the second step of a
+        // division of halves (`Tx::quotient`). It was taken unread before
+        // (G30).
+        let spec = match op {
+            Op::Fmul => spec.flag("quotient", "47"),
+            _ => spec,
+        };
         t.push(
             spec.exact("0:5", opcode)
                 .dest(Dalu, DEST1)
@@ -1678,20 +1717,11 @@ static TABLE: LazyLock<Vec<Spec>> = LazyLock::new(|| {
     }
     for (op, name, opcode) in [(Op::Hadd, "hadd", "100110"), (Op::Hmul, "hmul", "010110")] {
         let spec = Spec::new(op, name, (4, 6));
-        // G48 of YC14 (card #2928, TR, Q9 = O1): bit 27 of `hmul`, the one
-        // after the first source, in the long fragment shader of G40.
-        // Mesa's table and the applegpu documentation both end the source
-        // at bit 26. G373 (card #3002, TR, Q9 = O1): bit 39 of `hadd`, the
-        // one after the second source, in the fragment shaders of the
-        // setup, as G47 has it for `hfma`. G374 (the same): that of `hmul`.
-        // G442 (card #3018, TR, Q9 = O1): bit 27 of `hadd`, in the fragment
-        // shaders of the desktop, as G48 has it for `hmul`.
-        let spec = spec.unread("27 39");
         t.push(
             // G465 (card #3027, TR, Q9 = O1): bit 46 of both, the one after
             // the destination as in `fadd` (G364), in fragment programs of
-            // our own that read the tile.
-            spec.unread("46")
+            // our own that read the tile. `help_hadd`, `help_hmul`.
+            spec.helpers_end("46")
                 .exact("0:5", opcode)
                 .dest(Dhalf, DEST1)
                 .src(Half, HSRC1)
@@ -1716,9 +1746,9 @@ static TABLE: LazyLock<Vec<Spec>> = LazyLock::new(|| {
         // G16 of YC5 and G39 of YC10 (TR): bit 46 of a `mov`, on the first
         // instruction of the background program Apple's driver made for
         // our clear, then on other instructions of the window server's
-        // programs (Q9 = O1).
+        // programs (Q9 = O1). `help_mov`.
         let spec = if op == Op::Mov {
-            spec.unread("46")
+            spec.helpers_end("46")
         } else {
             spec
         };
@@ -1748,9 +1778,10 @@ static TABLE: LazyLock<Vec<Spec>> = LazyLock::new(|| {
         // G2063 (card #3484, TR, Q9 = O1): bit 46 of `and`, the one after the
         // destination as bit 46 of `mov` is, in a fragment program of the
         // window server of 27.3.1. G2397 (card #3580, TR, Q9 = O1): the same
-        // bit of `andn1`, in a fragment program of its setup.
+        // bit of `andn1`, in a fragment program of its setup. `help_and`,
+        // `help_andn`.
         let spec = if matches!(op, Op::And | Op::Andn1) {
-            spec.unread("46")
+            spec.helpers_end("46")
         } else {
             spec
         };
@@ -1807,7 +1838,8 @@ static TABLE: LazyLock<Vec<Spec>> = LazyLock::new(|| {
             .flag("sat", "6");
         // G370 (card #3002): the applegpu documentation names bit 46 of the
         // derivatives `kill`, "Kill helper invocations". Mesa's table does
-        // not have it.
+        // not have it. It is the bit of `Spec::helpers_end`
+        // (`help_derivative`).
         let spec = if matches!(op, Op::Dfdx | Op::Dfdy) {
             spec.flag("kill", "46")
         } else if matches!(op, Op::Rcp | Op::Floor) {
@@ -1815,8 +1847,8 @@ static TABLE: LazyLock<Vec<Spec>> = LazyLock::new(|| {
             // after the destination as bit 46 of `mov` is, in a fragment
             // program of the setup of 27.3.1. G1614 (card #3262, TR,
             // Q9 = O1): the same bit of `floor`, in a fragment program of
-            // the login window of 27.3.1.
-            spec.unread("46")
+            // the login window of 27.3.1. `help_dvd`, `help_floor`.
+            spec.helpers_end("46")
         } else {
             spec
         };
@@ -1917,8 +1949,8 @@ static TABLE: LazyLock<Vec<Spec>> = LazyLock::new(|| {
             // G50 of YC14 (card #2928, TR, Q9 = O1): bit 78 of the 10-byte
             // form, the one after the high bits of the destination, in the
             // long fragment shader of G40. Mesa's table and the applegpu
-            // documentation both end the destination at bit 77.
-            .unread("78")
+            // documentation both end the destination at bit 77. `help_icsel`.
+            .helpers_end("78")
             .dest(Dalu, DEST1)
             .src(Alu, SRC1)
             .src(Alu, SRC2)
@@ -1931,8 +1963,8 @@ static TABLE: LazyLock<Vec<Spec>> = LazyLock::new(|| {
             // G360 (card #3002, TR, Q9 = O1): bit 78 of the 10-byte form,
             // as G50 has it for `icsel`, in the fragment shaders of the
             // first window. Mesa's table and the applegpu documentation
-            // both end the destination at bit 77.
-            .unread("78")
+            // both end the destination at bit 77. `help_fcsel`.
+            .helpers_end("78")
             .dest(Dalu, DEST1)
             .src(Float, FSRC1)
             .src(Float, FSRC2)
@@ -1995,6 +2027,11 @@ static TABLE: LazyLock<Vec<Spec>> = LazyLock::new(|| {
         // G375 (card #3002, TR, Q9 = O1): bit 46 of `smpf`, which Mesa's
         // table holds at 1 with no name and the applegpu documentation
         // lists in a field `q3`, is clear in fragment shaders of the setup.
+        // Measured with `smpf_*` of `hv/scripts/macos-m1-bits` (card #3680):
+        // none of the three changes a texel. The Metal compiler sets bit 30 at
+        // the last use of the register of the level and bit 86 at the last use
+        // of that of the offset, and clears bit 46 where a register comes
+        // straight from an `iter`.
         let spec = if op == Op::Smpf {
             spec.unread("30 46").unread_without("23", "86")
         } else {
@@ -2028,21 +2065,12 @@ static TABLE: LazyLock<Vec<Spec>> = LazyLock::new(|| {
     t.push(
         Spec::new(Op::Imgwblk, "imgwblk", (6, 10))
             .exact("0:7", "10110001")
-            // G46 (TR): bit 68, set in a kernel where bit 67 is clear.
-            // Mesa and applegpu have it in a run of zeros with no name.
-            // G2401 (card #3597, TR): with it the two halves behind the tile
-            // offset hold a size (`translate/block.rs`).
             .zero("69:77")
-            .unread("68")
-            // G46 (TR): bit 67, which Mesa writes 1 under the comment
-            // "Unknown bits" and applegpu lists as `q2`, is clear in a
-            // kernel of the window server.
             .exact("43 46", "11")
-            .unread("67")
             // Only the 10-byte form, as before: neither Mesa's compiler nor
             // a run wrote the 6-byte one.
             .exact("15", "1")
-            .src(Exreg16, "9:14 56:57")
+            .src(TileOffset, "9:14 56:57 67:68")
             .src(Heap, "48:52 39")
             .src(Texture, "32:37 62:63 38:39")
             .src(Coord, "16:21 58:59 22 47")
@@ -2195,8 +2223,10 @@ static TABLE: LazyLock<Vec<Spec>> = LazyLock::new(|| {
             // (`elide`, no change of the result) and not for `ldcf`.
             // G365 (card #3002, TR, Q9 = O1): bit 52, in those of the
             // setup. The tables name it for `iter` too (`kill`, of the
-            // helper invocations alone), and not for `ldcf`.
-            .unread("46 52")
+            // helper invocations alone), and not for `ldcf`. They are the same
+            // two bits: `elide_flat` and `elide_product`, and `help_*`.
+            .unread("46")
+            .helpers_end("52")
             .dest(Dldcf, "8:14 56:57 30:31")
             .src(Cf, "16:21 58:59 23")
             .src(Itersample, "32:39 48:49")
@@ -2212,6 +2242,9 @@ static TABLE: LazyLock<Vec<Spec>> = LazyLock::new(|| {
             // with no name, is clear in the loader of a word list of 13.5
             // (`usc_list` of the device). The handles it loads are those of the
             // argument buffer, so the bit changes nothing that shows.
+            // `load_*` (card #3680): a load gives the same with each of the two
+            // set and clear. The compiler clears bit 26 where the index comes
+            // straight from an `ldcf` or an `ld_tile`.
             .unread("26 46")
             .dest(Memory, "10:15 40:41 49 52:55")
             .src(Membase, "16:19 36:39 27")
@@ -2302,7 +2335,7 @@ static TABLE: LazyLock<Vec<Spec>> = LazyLock::new(|| {
             .exact("0:6", "0101001")
             // G467 (card #3027, TR, Q9 = O1): bit 47, after the mask and
             // before the index, in a kernel of our own with threadgroup
-            // memory.
+            // memory. `group_*` (card #3680): the same words with the bit clear.
             .unread("47")
             // G1002 (card #3180): bit 35 is set where the index is a
             // register, and the index is zero-extended. G1120: bits 40 to 42
@@ -2395,8 +2428,8 @@ static TABLE: LazyLock<Vec<Spec>> = LazyLock::new(|| {
             .zero("15 27")
             // G466 (card #3027, TR, Q9 = O1): bit 46, the one after the
             // destination, in a fragment program of our own that swaps in
-            // the quad.
-            .unread("46")
+            // the quad. `help_shuf`.
+            .helpers_end("46")
             .dest(Dalu, DEST1)
             .src(Alu, SRC1)
             .src(Alu, SRC2)
@@ -2544,6 +2577,15 @@ fn spec(op: Op) -> &'static Spec {
         .iter()
         .find(|s| s.op == op)
         .expect("every op has a row")
+}
+
+/// The bits of `ins` that are set and that no part of the table reads: those
+/// it takes unread. For the example `bits`.
+pub fn unread_bits(ins: &Instr) -> Vec<u32> {
+    let mut raw = [0u8; 16];
+    raw[..ins.bytes.len()].copy_from_slice(&ins.bytes);
+    let left = u128::from_le_bytes(raw) & !spec(ins.op).known();
+    (0..128).filter(|b| left >> b & 1 == 1).collect()
 }
 
 /// Decode the instruction at `offset` of `code`.
@@ -2873,46 +2915,31 @@ mod tests {
     }
 
     #[test]
-    fn bits_46_and_47_of_fmul_are_taken_unread() {
-        // G30 (card #2918, GPU YC12, Q9 = O1), mark TR: seen in the
-        // fragment shaders of the window server's draws in the YC10 run
-        // r3. The word is Mesa's, of the corpus: `fmul r6, ^r3, 0.25`,
-        // with that bit set. G1979 (card #3444, the rule of Q9 = O1), mark TR:
-        // bit 46, seen in a fragment shader of the setup in the run c3444j1.
-        for word in ["1a99c6020180", "1a99c6020140"] {
-            assert_eq!(line(word), line("1a99c6020100"));
-        }
+    fn bit_46_of_fmul_is_taken_unread_and_bit_47_is_its_quotient_flag() {
+        // The word is Mesa's, of the corpus: `fmul r6, ^r3, 0.25`, with that
+        // bit set. G1979 (card #3444, the rule of Q9 = O1), mark TR: bit 46,
+        // seen in a fragment shader of the setup in the run c3444j1.
+        assert_eq!(line("1a99c6020140"), line("1a99c6020100"));
+        // G2832 (card #3680).
+        let flag = |word| decode_one(&hex(word), 0).unwrap().modifier("quotient");
+        assert_eq!(flag("1a99c6020100"), Some(0));
+        assert_eq!(flag("1a99c6020180"), Some(1));
         // `fadd`, in which no run showed the bit, does not take it.
         let e = decode_one(&hex("aa854802a980"), 0).unwrap_err();
         assert!(matches!(e, DecodeError::UnknownBit { bit: 47, .. }), "{e}");
     }
 
     #[test]
-    fn bit_52_of_ffma_is_taken_unread() {
-        // G32 (card #2918, GPU YC12, Q9 = O1), mark TR: seen in the
-        // fragment shaders of the window server's draws in the YC10 run
-        // r3. The word is Mesa's, of the corpus: `ffma r4, u11, r1, r8`,
-        // with that bit set. Bit 53 stays refused.
-        taken_unread(
-            "3a91962124500200",
-            "3a91962124501200",
-            "3a91962124502200",
-            53,
-        );
-    }
-
-    #[test]
-    fn bit_51_of_hfma_is_taken_unread() {
-        // G34 (card #2918, GPU YC12, Q9 = O1), mark TR: seen in the
-        // fragment shaders of the window server's draws in the YC10 run
-        // q1. The word is Mesa's, of the corpus: `hfma r0l, ^r0l, 0.25,
-        // -3.0`, with that bit set. Bit 52 stays refused.
-        taken_unread(
-            "3680c0000108c000",
-            "3680c0000108c800",
-            "3680c0000108d000",
-            52,
-        );
+    fn bit_52_of_ffma_is_its_pow_flag() {
+        // G2830 (card #3680). The word is Mesa's, of the corpus: `ffma r4,
+        // u11, r1, r8`, with that bit set. Bit 53 stays refused.
+        let plain = decode_one(&hex("3a91962124500200"), 0).unwrap();
+        let power = decode_one(&hex("3a91962124501200"), 0).unwrap();
+        assert_eq!((&plain.dests, &plain.srcs), (&power.dests, &power.srcs));
+        assert_eq!(plain.modifier("pow"), Some(0));
+        assert_eq!(power.modifier("pow"), Some(1));
+        let e = decode_one(&hex("3a91962124502200"), 0).unwrap_err();
+        assert!(matches!(e, DecodeError::UnknownBit { bit: 53, .. }), "{e}");
     }
 
     /// Mesa's `imgwblk r0l, ts0, r0, 0, 2d, u8norm` of the corpus with
@@ -2924,68 +2951,32 @@ mod tests {
         code
     }
 
-    /// `code` decodes to the fields of Mesa's `imgwblk`.
-    fn is_mesas_imgwblk(code: &[u8]) {
-        let (a, b) = (
-            decode_one(code, 0).unwrap(),
-            decode_one(&imgwblk(0x0a), 0).unwrap(),
-        );
-        assert_eq!((a.op, a.len()), (Op::Imgwblk, 10));
-        assert_eq!(
-            (&a.dests, &a.srcs, &a.imms, &a.mods),
-            (&b.dests, &b.srcs, &b.imms, &b.mods)
-        );
-    }
-
     #[test]
-    fn bit_67_of_imgwblk_is_taken_unread() {
-        // G46 (card #2932, Q9 = O1), mark TR: clear in a kernel of the
-        // boot c2932p2, where Mesa always writes it 1. The word is Mesa's
-        // with that bit cleared. The 6-byte form (bit 15 clear) stays out
-        // of the table.
-        is_mesas_imgwblk(&imgwblk(0x02));
+    fn bits_67_and_68_of_imgwblk_say_what_its_tile_offset_is() {
+        // G2833 (card #3680). The word is Mesa's, which writes bit 67.
+        let offset = |byte| {
+            let i = decode_one(&imgwblk(byte), 0).unwrap();
+            let rest = decode_one(&imgwblk(0x0a), 0).unwrap();
+            assert_eq!((&i.dests, &i.srcs[1..]), (&rest.dests, &rest.srcs[1..]));
+            assert_eq!((&i.imms, &i.mods), (&rest.imms, &rest.mods));
+            (i.srcs[0].kind, i.srcs[0].value)
+        };
+        assert_eq!(offset(0x0a), (Kind::Reg, 0));
+        assert_eq!(offset(0x12), (Kind::Reg, 0));
+        assert_eq!(offset(0x02), (Kind::Imm, 0));
+        assert_eq!(offset(0x1a), (Kind::Imm, 0));
+        // The offset 8 is the field of the register `r4l`.
+        let mut eight = imgwblk(0x02);
+        eight[1] |= 8 << 1;
+        let i = decode_one(&eight, 0).unwrap();
+        assert_eq!((i.srcs[0].kind, i.srcs[0].value), (Kind::Imm, 8));
+        // Bit 69 and the 6-byte form stay out of the table.
         let mut short = imgwblk(0x0a);
         short[1] &= 0x7f;
-        let e = decode_one(&short, 0).unwrap_err();
-        assert!(matches!(e, DecodeError::Unknown { .. }), "{e}");
-    }
-
-    #[test]
-    fn bit_68_of_imgwblk_is_taken_unread() {
-        // G46 (card #2932, Q9 = O1), mark TR: set in a kernel of the boot
-        // c2932p2, where bit 67 is clear. The word is Mesa's with bit 68
-        // set, beside bit 67 and without it. Bit 69 stays refused.
-        is_mesas_imgwblk(&imgwblk(0x1a));
-        is_mesas_imgwblk(&imgwblk(0x12));
-        let e = decode_one(&imgwblk(0x2a), 0).unwrap_err();
-        assert!(matches!(e, DecodeError::Unknown { .. }), "{e}");
-    }
-
-    #[test]
-    fn bit_39_of_hfma_is_taken_unread() {
-        // G47 (card #2928, GPU YC14, the rule of Q9 = O1), mark TR: seen in
-        // a long fragment shader of the window server's draws in the YC14
-        // run c2928p2. The word is Mesa's, of the corpus: `hfma r0l, ^r0l,
-        // 0.25, -3.0`, with that bit set. Bit 52 stays refused.
-        taken_unread(
-            "3680c0000108c000",
-            "3680c0008108c000",
-            "3680c0000108d000",
-            52,
-        );
-    }
-
-    #[test]
-    fn bit_27_of_hfma_is_taken_unread() {
-        // G49 (card #2928, GPU YC14, the rule of Q9 = O1), mark TR: seen in
-        // the same shader as G47, in the YC14 run c2928p6. The word is
-        // Mesa's, the one above, with that bit set. Bit 52 stays refused.
-        taken_unread(
-            "3680c0000108c000",
-            "3680c0080108c000",
-            "3680c0000108d000",
-            52,
-        );
+        for code in [imgwblk(0x2a), short] {
+            let e = decode_one(&code, 0).unwrap_err();
+            assert!(matches!(e, DecodeError::Unknown { .. }), "{e}");
+        }
     }
 
     #[test]
@@ -3139,37 +3130,28 @@ mod tests {
     }
 
     #[test]
-    fn bit_27_of_hmul_is_taken_unread() {
-        // G48 (card #2928, GPU YC14, the rule of Q9 = O1), mark TR: seen in
-        // the same shader as G47, in the YC14 run c2928p5. The word is
-        // Mesa's, of the corpus: `hmul $r0l, ^r1l, ^r2l`, with that bit
-        // set. Bit 47 stays refused.
-        taken_unread("9680c2400c00", "9680c2480c00", "9680c2400c80", 47);
-    }
-
-    #[test]
-    fn bit_39_of_hmul_is_taken_unread() {
-        // G374 (card #3002, GPU YC26, the rule of Q9 = O1), mark TR: seen
-        // in the fragment shaders of the setup in the runs c3002e1 and
-        // c3002e3. The word is that of G48, with that bit set.
-        taken_unread("9680c2400c00", "9680c2408c00", "9680c2400c80", 47);
-    }
-
-    #[test]
-    fn bit_39_of_hadd_is_taken_unread() {
-        // G373 (card #3002, GPU YC26, the rule of Q9 = O1), mark TR: seen
-        // in the fragment shaders of the setup in the run c3002e3. The
-        // word is Mesa's, of the corpus: `hadd r4l, ^r2l, ^r0l`, with that
-        // bit set. Bit 47 stays refused.
-        taken_unread("2690c4000c00", "2690c4008c00", "2690c4000c80", 47);
-    }
-
-    #[test]
-    fn bit_27_of_hadd_is_taken_unread() {
-        // G442 (card #3018, GPU YC27, the rule of Q9 = O1), mark TR: seen
-        // in the fragment shaders of the desktop in the run c3018b2. The
-        // word is that of G373, with that bit set.
-        taken_unread("2690c4000c00", "2690c4080c00", "2690c4000c80", 47);
+    fn the_last_bit_of_a_half_source_is_its_clamp() {
+        // G2831 (card #3680). The words are Mesa's, of the corpus. A real
+        // M1 clamps the source whose bit is set.
+        for (plain, bits) in [
+            ("3680c0000108c000", &[27, 39, 51][..]),
+            ("9680c2400c00", &[27, 39]),
+            ("2690c4000c00", &[27, 39]),
+        ] {
+            let sat = |code: &[u8]| -> Vec<bool> {
+                let i = decode_one(code, 0).unwrap();
+                i.srcs.iter().map(|s| s.sat).collect()
+            };
+            assert!(sat(&hex(plain)).iter().all(|s| !s), "{plain}");
+            for (source, bit) in bits.iter().enumerate() {
+                let mut code = hex(plain);
+                code[bit / 8] |= 1 << (bit % 8);
+                let want: Vec<bool> = (0..bits.len()).map(|n| n == source).collect();
+                assert_eq!(sat(&code), want, "{plain} with bit {bit}");
+                let i = decode_one(&code, 0).unwrap();
+                assert!(i.disasm(0).contains(".sat"), "{}", i.disasm(0));
+            }
+        }
     }
 
     #[test]
