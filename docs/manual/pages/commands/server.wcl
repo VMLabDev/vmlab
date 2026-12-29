@@ -111,6 +111,15 @@ page cmd_server {
       | "`remove <client>`" | "On the server: remove a client of your account by its name or number. Root can remove any client. Its connection is cut at once, and running machines go on." |
   }
 
+  p <<DOC
+    The first `pair` writes two units for your account. They keep the `PATH` and
+    the folders of vmlab (`XDG_CONFIG_HOME`, `XDG_DATA_HOME`, `XDG_STATE_HOME`
+    and `VMLAB_WORK_DIR`) of the shell that ran it. To change them, run
+    `vmlab server uninstall` in your account on the server and then
+    `vmlab server pair` from a shell with the new values. You can stop the
+    `pair` with Ctrl+C: the units are there, and paired machines stay paired.
+  DOC
+
   h2 "When the server is not there"
 
   table {

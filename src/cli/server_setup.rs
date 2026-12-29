@@ -705,8 +705,26 @@ WantedBy=default.target
     Ok([(LINK_UNIT, link), (DAEMON_UNIT, daemon)])
 }
 
+/// Where the systemd of the account looks for its units.
 fn user_unit_folder() -> PathBuf {
-    crate::paths::config_dir().with_file_name("systemd/user")
+    let of_shell = crate::paths::config_dir().with_file_name("systemd/user");
+    let home = std::env::var_os("HOME").filter(|home| !home.is_empty());
+    let Some(home) = home else { return of_shell };
+    let usual = Path::new(&home).join(".config/systemd/user");
+    if of_shell == usual {
+        return usual;
+    }
+    let looked = user_units(&["show", "--property=UnitPath", "--value"]).unwrap_or_default();
+    pick_unit_folder(of_shell, usual, &looked)
+}
+
+/// `XDG_CONFIG_HOME` may be set in the shell alone. Then systemd, which looks in
+/// the folders `looked`, does not know the folder that the shell names.
+fn pick_unit_folder(of_shell: PathBuf, usual: PathBuf, looked: &str) -> PathBuf {
+    let is_known = of_shell.to_str().is_some_and(|folder| {
+        format!(" {} ", looked.trim()).contains(&format!(" {folder} "))
+    });
+    if is_known { of_shell } else { usual }
 }
 
 /// Whether two units differ in more than the environment. The shell of each
@@ -944,6 +962,18 @@ mod tests {
         let pipe = folder.path().join("pipe");
         nix::unistd::mkfifo(&pipe, nix::sys::stat::Mode::S_IRUSR).unwrap();
         assert_eq!(read_of_service(&pipe, 4), None);
+    }
+
+    #[test]
+    fn units_go_where_systemd_looks_for_them() {
+        let pick = |looked: &str| {
+            let folder = pick_unit_folder("/x/systemd/user".into(), "/h/systemd/user".into(), looked);
+            folder.to_str().unwrap().to_owned()
+        };
+        assert_eq!(pick("/etc/systemd/user /x/systemd/user\n"), "/x/systemd/user");
+        assert_eq!(pick("/etc/systemd/user /h/systemd/user\n"), "/h/systemd/user");
+        assert_eq!(pick("/x/systemd/user.control"), "/h/systemd/user");
+        assert_eq!(pick(""), "/h/systemd/user");
     }
 
     #[test]

@@ -835,7 +835,10 @@ The server needs systemd, `/dev/fuse` and `fusermount3` (package `fuse3`), and
   Both units of a user have the `PATH` and the folders of vmlab from the shell that ran
   `pair` (`XDG_CONFIG_HOME`, `XDG_DATA_HOME`, `XDG_STATE_HOME`, `VMLAB_WORK_DIR`), because
   a unit does not get them. A later `pair` from a shell with other values does not change
-  them, because a new start of the link daemon ends the work of all clients.
+  them, because a new start of the link daemon ends the work of all clients. To change
+  them, the user runs `vmlab server uninstall` and then `pair` again.
+  The units go where the systemd of the account looks. When `XDG_CONFIG_HOME` is set only
+  in the shell, that is `~/.config/systemd/user`.
 - **B4.** The supervisor keeps its way to start. `vmlab daemon start` puts it into its
   own scope (PRD §3.1), so a stop of the unit does not stop labs. Commands that the link
   daemon starts do the same when they have to start a supervisor.
