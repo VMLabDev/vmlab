@@ -852,7 +852,8 @@ _Avoid_: agent (that is in a guest), lab daemon
 
 **Client program**:
 The background program on the client that holds the connection to a server and
-serves files and ports to it.
+serves files and ports to it. The first command that needs a server starts it,
+and it ends 60 s after nothing needs it.
 
 ### Networking and storage transports
 

@@ -87,10 +87,11 @@ release directory `target/release-local/v<version>/` (or `--out DIR`):
 | --- | --- |
 | `vmlab-<version>-linux-x86_64` | the CLI |
 | `vmlab-fastpath-<version>-linux-x86_64` | the fast-path helper |
+| `vmlab-port-<version>-linux-x86_64` | the port service of server mode (unfinished) |
 | `vmlab-guest-<version>.tar.gz`, `.sha256` | the strict guest bundle |
 | `vmlab-hv-<version>-linux-x86_64.tar.gz`, `.sha256` | the hypervisor bundle |
 | `provenance.json` | SLSA v1 statement. The builder id names the host and the commit (`.../scripts/release-local.sh@<commit>#host=helios`). `startedOn` records UTC just before the image build. |
-| `SHA256SUMS` | the four assets and `provenance.json` |
+| `SHA256SUMS` | the five assets and `provenance.json` |
 | `SHA256SUMS.key.bundle` | only with `--signing key`: the signature of `SHA256SUMS`, made by cosign in the container |
 
 The command ends with a check: every asset is there and not empty,
@@ -143,6 +144,7 @@ It checks the directory again and then runs exactly this, and nothing else
 gh release create v<version> --repo VMLabDev/vmlab --target <commit> \
   --title v<version> --generate-notes [--prerelease] \
   vmlab-<version>-linux-x86_64 vmlab-fastpath-<version>-linux-x86_64 \
+  vmlab-port-<version>-linux-x86_64 \
   vmlab-guest-<version>.tar.gz vmlab-guest-<version>.tar.gz.sha256 \
   vmlab-hv-<version>-linux-x86_64.tar.gz vmlab-hv-<version>-linux-x86_64.tar.gz.sha256 \
   SHA256SUMS provenance.json [SHA256SUMS.key.bundle]

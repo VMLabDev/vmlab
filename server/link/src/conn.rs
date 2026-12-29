@@ -63,6 +63,54 @@ impl Shared {
     }
 }
 
+/// Sends one message: its length as `u32` and its bytes. A half of a channel
+/// and a local socket can carry messages too.
+pub async fn send_message(
+    stream: &mut (impl AsyncWrite + Unpin),
+    message: &[u8],
+) -> io::Result<()> {
+    if message.len() > limits::MESSAGE {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "the message is too long",
+        ));
+    }
+    stream
+        .write_all(&(message.len() as u32).to_le_bytes())
+        .await?;
+    stream.write_all(message).await
+}
+
+/// Reads one message. `None` when the other side has ended its data. A message
+/// over [`limits::MESSAGE`] or one that is cut off is
+/// [`io::ErrorKind::InvalidData`].
+pub async fn read_message(stream: &mut (impl AsyncRead + Unpin)) -> io::Result<Option<Vec<u8>>> {
+    let broken = |why| io::Error::new(io::ErrorKind::InvalidData, why);
+    let mut head = [0; 4];
+    let mut have = 0;
+    while have < head.len() {
+        match stream.read(&mut head[have..]).await? {
+            0 if have == 0 => return Ok(None),
+            0 => return Err(broken("the message was cut off")),
+            count => have += count,
+        }
+    }
+    let len = u32::from_le_bytes(head);
+    if len as usize > limits::MESSAGE {
+        return Err(broken("the message is too long"));
+    }
+    // Grows with what really comes, not with what was announced.
+    let mut message = Vec::new();
+    stream
+        .take(u64::from(len))
+        .read_to_end(&mut message)
+        .await?;
+    if message.len() < len as usize {
+        return Err(broken("the message was cut off"));
+    }
+    Ok(Some(message))
+}
+
 /// One end of a connection. When it is dropped, the connection ends in order.
 pub struct Connection {
     shared: Arc<Shared>,
@@ -220,48 +268,23 @@ impl Channel {
         self.id = 0;
     }
 
-    /// Sends one message: its length as `u32` and its bytes.
+    /// [`send_message`] on this channel.
     pub async fn send_message(&mut self, message: &[u8]) -> io::Result<()> {
-        if message.len() > limits::MESSAGE {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "the message is too long",
-            ));
-        }
-        self.write_all(&(message.len() as u32).to_le_bytes())
-            .await?;
-        self.write_all(message).await
+        send_message(self, message).await
     }
 
-    /// Reads one message. `None` when the other side has ended its data. A
-    /// message over [`limits::MESSAGE`] or one that is cut off ends the channel.
+    /// [`read_message`] on this channel. A message that is broken ends the
+    /// channel.
     ///
     /// A message is held outside of the window. A caller that reads on many
     /// channels at once must limit how many of them it reads together.
     pub async fn read_message(&mut self) -> io::Result<Option<Vec<u8>>> {
-        let mut head = [0; 4];
-        let mut have = 0;
-        while have < head.len() {
-            match self.read(&mut head[have..]).await? {
-                0 if have == 0 => return Ok(None),
-                0 => return Err(self.bad_message()),
-                count => have += count,
-            }
-        }
-        let len = u32::from_le_bytes(head);
-        if len as usize > limits::MESSAGE {
-            return Err(self.bad_message());
-        }
-        // Grows with what really comes, not with what was announced.
-        let mut message = Vec::new();
-        (&mut *self)
-            .take(u64::from(len))
-            .read_to_end(&mut message)
-            .await?;
-        if message.len() < len as usize {
-            return Err(self.bad_message());
-        }
-        Ok(Some(message))
+        read_message(self)
+            .await
+            .map_err(|error| match error.kind() {
+                io::ErrorKind::InvalidData => self.bad_message(),
+                _ => error,
+            })
     }
 
     fn bad_message(&self) -> io::Error {

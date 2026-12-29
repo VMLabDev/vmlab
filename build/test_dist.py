@@ -45,6 +45,13 @@ path = "src/fastpath.rs"
 lockdep = { path = "lockdep" }
 
 [workspace]
+members = ["port"]
+"""
+
+PORT_TOML = """[package]
+name = "vmlab-port"
+version = "0.0.1"
+edition = "2021"
 """
 
 LOCKDEP_TOML = """[package]
@@ -80,6 +87,8 @@ class DistLockedTest(unittest.TestCase):
             "Cargo.toml": CARGO_TOML,
             "src/main.rs": "fn main() { lockdep::f(); }\n",
             "src/fastpath.rs": "fn main() { lockdep::f(); }\n",
+            "port/Cargo.toml": PORT_TOML,
+            "port/src/main.rs": 'fn main() { println!("{:?}", option_env!("VMLAB_PORT_BUILD")); }\n',
             "lockdep/Cargo.toml": LOCKDEP_TOML,
             "lockdep/src/lib.rs": "pub fn f() {}\n",
             ".gitignore": "target/\n",
@@ -121,8 +130,10 @@ class DistLockedTest(unittest.TestCase):
         before = self.tracked()
         done = self.dist("9.9.9")
         self.assertEqual(done.returncode, 0, done.stderr)
-        for name in ("vmlab", "vmlab-fastpath"):
+        for name in ("vmlab", "vmlab-fastpath", "vmlab-port"):
             self.assertTrue((self.root / f"target/dist/{name}-9.9.9-linux-x86_64").is_file())
+        port = self.must(str(self.root / "target/dist/vmlab-port-9.9.9-linux-x86_64"))
+        self.assertIn("9.9.9", port.stdout)
         self.assertEqual(self.tracked(), before, "the stamp was not put back")
 
     def test_a_stamped_build_refuses_a_lock_that_misses_a_package(self):
