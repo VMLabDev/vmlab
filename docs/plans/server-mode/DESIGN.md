@@ -827,6 +827,8 @@ The server needs systemd, `/dev/fuse` and `fusermount3` (package `fuse3`), and
   `LimitNOFILE=65536`. That limit
   is higher than the service needs for its own files: the kernel also counts the
   descriptors that link daemons have not taken yet, for all accounts together.
+  `uninstall` runs as root and names the allowed accounts from the list of the service. It
+  follows no link there and reads only a plain file of a limited size (H10).
 - **B3.** The user unit of the link daemon must have none of these. `NoNewPrivileges`
   breaks the setuid bit of `fusermount3`, and options with a file system of their own hide
   the mount from the supervisor and the lab daemons.

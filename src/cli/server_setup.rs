@@ -573,10 +573,34 @@ pub(super) fn uninstall(yes: bool, all: bool) -> Result<()> {
     Ok(())
 }
 
+/// More than the list of the port service has.
+const LIST_LIMIT: u64 = 8 * 1024 * 1024;
+
+/// Reads a file that the port service owns, as root. The service may be broken
+/// (H10), so root follows no link there, waits for no pipe and reads no more than
+/// `most`.
+fn read_of_service(path: &Path, most: u64) -> Option<Vec<u8>> {
+    use std::io::Read as _;
+    use std::os::unix::fs::OpenOptionsExt as _;
+
+    let flags = nix::fcntl::OFlag::O_NOFOLLOW | nix::fcntl::OFlag::O_NONBLOCK;
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(flags.bits())
+        .open(path)
+        .ok()?;
+    if !file.metadata().ok()?.is_file() {
+        return None;
+    }
+    let mut content = Vec::new();
+    file.take(most + 1).read_to_end(&mut content).ok()?;
+    (content.len() as u64 <= most).then_some(content)
+}
+
 /// The accounts in the list of the port service, to name them only.
 fn allowed_accounts() -> Vec<String> {
     let names = || -> Option<Vec<String>> {
-        let text = std::fs::read(Path::new(STATE).join("clients.json")).ok()?;
+        let text = read_of_service(&Path::new(STATE).join("clients.json"), LIST_LIMIT)?;
         let list: serde_json::Value = serde_json::from_slice(&text).ok()?;
         let names = list.get("accounts")?.as_array()?.iter();
         Some(
@@ -904,6 +928,22 @@ mod tests {
         ] {
             assert!(unit.lines().any(|found| found == line), "{line}: {unit}");
         }
+    }
+
+    #[test]
+    fn root_reads_only_a_plain_file_of_the_service() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("clients.json");
+        assert_eq!(read_of_service(&path, 4), None);
+        std::fs::write(&path, "1234").unwrap();
+        assert_eq!(read_of_service(&path, 4).as_deref(), Some(&b"1234"[..]));
+        assert_eq!(read_of_service(&path, 3), None);
+        let link = folder.path().join("link");
+        std::os::unix::fs::symlink(&path, &link).unwrap();
+        assert_eq!(read_of_service(&link, 4), None);
+        let pipe = folder.path().join("pipe");
+        nix::unistd::mkfifo(&pipe, nix::sys::stat::Mode::S_IRUSR).unwrap();
+        assert_eq!(read_of_service(&pipe, 4), None);
     }
 
     #[test]
