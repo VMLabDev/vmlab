@@ -236,19 +236,20 @@ impl Tx<'_> {
         })
     }
 
+    /// The float `f` clamped to 0 to 1, as `sat` does it: a NaN becomes 0.
+    pub(super) fn clamped(&mut self, f: Id) -> Id {
+        let zero = self.m.constant_f32(0.0);
+        let one = self.m.constant_f32(1.0);
+        let above = self.m.emit(op::F_ORD_GREATER_THAN, &Type::Bool, &[f, zero]);
+        let below = self.m.emit(op::F_ORD_LESS_THAN, &Type::Bool, &[f, one]);
+        let low = self.m.emit(op::SELECT, &Type::Float, &[below, f, one]);
+        self.m.emit(op::SELECT, &Type::Float, &[above, low, zero])
+    }
+
     /// Write a float result: clamped to [0, 1] by `sat`, a half into a
     /// 16-bit destination.
     fn write_float(&mut self, d: &Operand, f: Id, sat: bool) -> Option<()> {
-        let f = if sat {
-            let zero = self.m.constant_f32(0.0);
-            let one = self.m.constant_f32(1.0);
-            let above = self.m.emit(op::F_ORD_GREATER_THAN, &Type::Bool, &[f, zero]);
-            let below = self.m.emit(op::F_ORD_LESS_THAN, &Type::Bool, &[f, one]);
-            let low = self.m.emit(op::SELECT, &Type::Float, &[below, f, one]);
-            self.m.emit(op::SELECT, &Type::Float, &[above, low, zero])
-        } else {
-            f
-        };
+        let f = if sat { self.clamped(f) } else { f };
         let bits = if d.size == 16 {
             self.float_to_half(f)
         } else {

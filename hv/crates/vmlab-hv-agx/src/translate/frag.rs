@@ -54,7 +54,7 @@
 
 use std::collections::HashMap;
 
-use super::{Class, Stage, TranslateError, Tx, class_type, outside, vec4};
+use super::{Class, Stage, TranslateError, Tx, class_type, live, outside, subgroup, vec4};
 use crate::isa::{Instr, Kind, Op, Operand};
 use crate::spirv::{Id, Type, num, op, u32_type};
 
@@ -518,6 +518,11 @@ impl Tx<'_> {
                 *v = self.m.emit(op::F_DIV, &Type::Float, &[*v, q]);
             }
         }
+        // G2758 (card #3656): the bound of a gradient's table, which a
+        // program of 27.3.1 reads at the position it iterates.
+        if ins.modifier("sat") == Some(1) {
+            values = values.into_iter().map(|v| self.clamped(v)).collect();
+        }
         self.write_floats(&d, &values)
     }
 
@@ -692,6 +697,7 @@ impl Tx<'_> {
     /// Load the colour output of every render target that `code` reads
     /// with `ld_tile` from its input attachment, at the start.
     pub(super) fn tile_prologue(&mut self, code: &[Instr]) -> Result<(), TranslateError> {
+        let compares = !self.bindings.tile_before.is_empty() && compares_tile(code);
         for ins in code.iter().filter(|i| i.op == Op::LdTile) {
             if self.placed(ins) {
                 continue;
@@ -715,7 +721,8 @@ impl Tx<'_> {
                 .find(|s| s.op == Op::StTile && s.immediate("offset") == Some(u64::from(offset)))
                 .map(|s| self.store_class(s.modifier("format").unwrap_or(0), rt))
                 .unwrap_or_else(|| self.load_class(ins.modifier("format").unwrap_or(0), rt));
-            self.load_tile(rt, class)
+            let before = compares && self.bindings.tile_before.contains(&rt);
+            self.load_tile(rt, class, before)
                 .map_err(|w| outside(ins, "main", w))?;
         }
         Ok(())
@@ -723,8 +730,9 @@ impl Tx<'_> {
 
     /// Load the colour output of render target `rt`, of `class`, from the
     /// render target's input attachment, so that the output holds the
-    /// whole tile and all of it goes back.
-    fn load_tile(&mut self, rt: u32, class: Class) -> Result<(), String> {
+    /// whole tile and all of it goes back. With `before`, a helper invocation
+    /// has what the target held before the draw ([`Self::unless_helper`]).
+    fn load_tile(&mut self, rt: u32, class: Class, before: bool) -> Result<(), String> {
         let out = self.output(rt, class)?;
         let ms = self.bindings.samples > 1;
         self.m.capability(num::CAP_INPUT_ATTACHMENT);
@@ -763,6 +771,10 @@ impl Tx<'_> {
             )
         } else {
             self.m.emit(op::IMAGE_READ, &vec4(class), &[image, origin])
+        };
+        let value = match before {
+            true => self.unless_helper(rt, class, value)?,
+            false => value,
         };
         self.m.emit_void(op::STORE, &[out, value]);
         // The output holds the whole tile now, so all of it goes back.
@@ -1002,6 +1014,20 @@ impl Tx<'_> {
         }
         let v2 = Type::Vector(Box::new(int), 2);
         let xy = self.m.emit(op::COMPOSITE_CONSTRUCT, &v2, &at);
+        let (var, ty) = self.tile_copy(rt, class)?;
+        let image = self.m.emit(op::LOAD, &ty, &[var]);
+        let level = self.m.constant_u32(0);
+        let texel = self.m.emit(
+            op::IMAGE_FETCH,
+            &vec4(class),
+            &[image, xy, num::IMAGE_OPERANDS_LOD, level],
+        );
+        self.loaded_texel(ins, texel, class)
+    }
+
+    /// G86: the copy of render target `rt` that the renderer makes before the
+    /// draw, declared at its first use, and its type.
+    fn tile_copy(&mut self, rt: u32, class: Class) -> Result<(Id, Type), String> {
         let ty = Type::Image {
             sampled_type: Box::new(class_type(class)),
             dim: num::DIM_2D,
@@ -1033,14 +1059,49 @@ impl Tx<'_> {
                 var
             }
         };
+        Ok((var, ty))
+    }
+
+    /// G2755 (card #3656), mark TR: `own`, the texel of render target `rt` that
+    /// the attachment gave, and in a helper invocation the one that the target
+    /// held before the draw.
+    ///
+    /// A helper invocation lies outside its primitive. Where two triangles of a
+    /// draw make a rectangle, the one of the second lies in the first, which
+    /// has stored its pixel already. A `dfdx` of the tile then takes the
+    /// difference of a new value and an old one: a line along the seam, which
+    /// the icons of macOS 27.3.1 had.
+    fn unless_helper(&mut self, rt: u32, class: Class, own: Id) -> Result<Id, String> {
+        let (var, ty) = self.tile_copy(rt, class)?;
+        self.m.capability(num::CAP_IMAGE_QUERY);
         let image = self.m.emit(op::LOAD, &ty, &[var]);
         let level = self.m.constant_u32(0);
-        let texel = self.m.emit(
+        let pair = Type::Vector(Box::new(u32_type()), 2);
+        let size = self
+            .m
+            .emit(op::IMAGE_QUERY_SIZE_LOD, &pair, &[image, level]);
+        let mut at = [0; 2];
+        for c in 0..2 {
+            // A quad can lie across the last column or row.
+            let one = self.m.constant_u32(1);
+            let n = self.m.emit(op::COMPOSITE_EXTRACT, &u32_type(), &[size, c]);
+            let last = self.m.emit(op::I_SUB, &u32_type(), &[n, one]);
+            let pixel = self.pixel(c);
+            let inside = self.m.emit(op::U_LESS_THAN, &Type::Bool, &[pixel, last]);
+            at[c as usize] = self.m.emit(op::SELECT, &u32_type(), &[inside, pixel, last]);
+        }
+        let xy = self.m.emit(op::COMPOSITE_CONSTRUCT, &pair, &at);
+        let before = self.m.emit(
             op::IMAGE_FETCH,
             &vec4(class),
             &[image, xy, num::IMAGE_OPERANDS_LOD, level],
         );
-        self.loaded_texel(ins, texel, class)
+        let helper = self.helper();
+        let four = Type::Vector(Box::new(Type::Bool), 4);
+        let helper = self.m.emit(op::COMPOSITE_CONSTRUCT, &four, &[helper; 4]);
+        Ok(self
+            .m
+            .emit(op::SELECT, &vec4(class), &[helper, before, own]))
     }
 
     /// The smaller of `v` and the constant `most`, unsigned.
@@ -1140,7 +1201,7 @@ impl Tx<'_> {
             if (class != Class::Float && self.partial_store(code, offset, rt))
                 || some_samples_store(code, offset, self.bindings.samples)
             {
-                self.load_tile(rt, class)
+                self.load_tile(rt, class, false)
                     .map_err(|w| outside(ins, "main", w))?;
                 continue;
             }
@@ -1684,6 +1745,35 @@ impl Tx<'_> {
         self.run_tests(hit);
         Ok(())
     }
+}
+
+/// G2755: whether `code` takes the difference of a tile value between the
+/// pixels of a quad, with `dfdx`, `dfdy` or the swap of a quad: one of them
+/// reads a register that an `ld_tile` at the own pixel gave, or that was
+/// computed from one. It says yes too for a value that only one side of a branch
+/// has.
+fn compares_tile(code: &[Instr]) -> bool {
+    let mut held = live::Halves::default();
+    // What a pass of a loop leaves, the next one reads.
+    let loops = code.iter().any(|i| i.op == Op::JmpAny);
+    for _ in 0..1 + usize::from(loops) {
+        let mut open = 0;
+        for ins in code {
+            open = crate::program::selections(open, ins);
+            let from_tile = live::reads(ins).meets(held);
+            let compares =
+                matches!(ins.op, Op::Dfdx | Op::Dfdy) || subgroup::quad_swap_lane(ins).is_some();
+            if from_tile && compares {
+                return true;
+            }
+            if from_tile || ins.op == Op::LdTile {
+                held = held.or(live::writes(ins));
+            } else if open == 0 {
+                held = held.without(live::writes(ins));
+            }
+        }
+    }
+    false
 }
 
 /// GZ34c: whether the `st_tile`s of the target at tile offset `offset`

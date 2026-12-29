@@ -676,6 +676,7 @@ fn bindings() -> Bindings {
     Bindings {
         planes: false,
         tile_place: None,
+        tile_before: Vec::new(),
         textures: vec![],
         tile: vec![(0, 0)],
         samples: 1,
