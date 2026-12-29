@@ -1181,6 +1181,12 @@ impl VulkanRenderer {
         self.gpu.as_mut().unwrap().features.own_memory = own;
     }
 
+    /// Whose memory the word of the last draws' barriers was in (G3021).
+    #[cfg(test)]
+    pub(super) fn barrier_word(&self) -> Option<Reads> {
+        self.gpu.as_ref().unwrap().barrier_word
+    }
+
     /// The sets of probes that the device copied for the CPU so far.
     #[cfg(test)]
     pub(super) fn copied_sets(&self) -> usize {
@@ -4298,6 +4304,9 @@ pub struct Gpu {
     /// G2676: the sets of probes that were copied for the CPU.
     #[cfg(test)]
     copied_sets: usize,
+    /// G3021: whose memory the word of the last draws' barriers was in.
+    #[cfg(test)]
+    barrier_word: Option<Reads>,
     /// GZ32i: the time of the last render's submission, for a test that
     /// prints it.
     #[cfg(test)]
@@ -5397,6 +5406,8 @@ impl Gpu {
                 save_always: false,
                 #[cfg(test)]
                 copied_sets: 0,
+                #[cfg(test)]
+                barrier_word: None,
                 #[cfg(test)]
                 last_render: None,
                 #[cfg(test)]
@@ -7488,9 +7499,17 @@ impl Gpu {
                     let stores = bg.is_some_and(|b| b.push) || plan.is_some_and(|p| p.stores());
                     let made = self
                         .table(users, slot, |_| true, kernels::MAX_COPY_PAGES, stores)
-                        .and_then(|mut t| match self.host_buffer(16) {
+                        // G3021: the barrier of a fragment shader is an atomic
+                        // operation on this word, for each pixel of each draw. A
+                        // card with a memory of its own has it there: over the
+                        // bus that took 10 to 15 ns for each pixel.
+                        .and_then(|mut t| match self.shader_buffer(16) {
                             Ok(zero) => {
                                 std::ptr::write_bytes(zero.map, 0, 16);
+                                #[cfg(test)]
+                                {
+                                    self.barrier_word = Some(zero.reads);
+                                }
                                 t.zero = Some(zero);
                                 Ok(t)
                             }

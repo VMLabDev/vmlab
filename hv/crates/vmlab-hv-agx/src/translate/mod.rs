@@ -53,6 +53,7 @@
 //! (GD8).
 
 mod alu;
+mod arms;
 mod bindless;
 mod block;
 mod by_register;
@@ -64,6 +65,7 @@ mod image;
 mod kernel;
 mod lines;
 mod live;
+mod loads;
 mod memory;
 mod order;
 mod own_pixel;
@@ -125,8 +127,8 @@ pub use residency::{
 pub use sample::{SAMPLER_BINDING, SECOND_SAMPLER_BINDING, Sampler};
 pub use subgroup::exchange_bytes;
 pub use texel::{
-    AddressImage, Channel, ChannelKind, Encoding, SWIZZLE_ONE, SWIZZLE_ZERO, TexelFormat,
-    TexelLayout, TexelTiling,
+    AddressImage, Channel, ChannelKind, Encoding, IMAGE_WORDS, SWIZZLE_ONE, SWIZZLE_ZERO,
+    TexelFormat, TexelLayout, TexelTiling,
 };
 pub use vertex::{
     INSTANCE_ID_HALF, KEPT_PAGES, MAX_VIEWPORTS, PAGE, PUSH_BYTES, PUSH_TABLE, PUSH_ZERO,
@@ -424,6 +426,12 @@ pub struct Bindings {
     /// slot must be one. GZ16e: so is the image of an `imgw` whose PBE
     /// descriptor is from the heap, at the slot `heap_images` gives it.
     pub address_images: Vec<AddressImage>,
+    /// The place and the size of each of those images are words of the uniform
+    /// buffer ([`Interface::image_words`]), and their layouts here are
+    /// [forms](TexelLayout::form). As constants they made a module for each
+    /// image, and the host's driver takes 1 to 2 s to build a long kernel, which
+    /// its cache then never had (G3020, card #3707).
+    pub image_words: bool,
     /// How a texture at an offset the thread computes is taken (rungs 2
     /// and 3 of GD18, GZ24): refused, the probe form, or the real draw
     /// with its table.
@@ -598,6 +606,8 @@ pub struct Imageblock {
     /// The width and height of the block, at least those of the group (G2401,
     /// card #3597).
     pub size: [u32; 2],
+    /// The width and height of each image that the kernel writes, by its slot.
+    /// With [`Bindings::image_words`] those of an image by address are not read.
     pub extents: Vec<(u32, [u32; 2])>,
     /// G2059 (card #3484), mark TR: the slots of the levels after 0 of an
     /// image whose `imgwblk` names a level, level 1 first. Each has its
@@ -762,6 +772,9 @@ pub struct Interface {
     /// G2710 (card #3652): not constants, as the host takes seconds to build a
     /// long module, and the guest draws with one at many sizes.
     pub target_words: Option<u32>,
+    /// The first of the [`IMAGE_WORDS`] words of each of
+    /// [`Bindings::address_images`], after those: [`TexelLayout::words`].
+    pub image_words: Option<u32>,
     /// The word of the uniform buffer, after those, with the [mask of the
     /// quads](PROBE_QUADS), or of [the blocks](PROBE_BLOCKS), that the probe form
     /// of a fragment shader runs.
@@ -960,7 +973,12 @@ fn translate_as(
     };
     let placed = stage == Stage::Fragment && program.main.iter().any(frag::names_a_place);
     let probe = stage == Stage::Fragment && bindings.computed == Computed::Probe;
+    let images = match bindings.image_words {
+        true => bindings.address_images.len() as u32,
+        false => 0,
+    };
     let own = OwnWords {
+        images,
         called,
         offsets: offsets.len() as u32,
         placed,
@@ -1058,6 +1076,7 @@ fn translate_as(
         // instructions compute from `r0l`.
         t.exec = Some(t.m.variable(num::SC_PRIVATE, &Type::Bool));
     }
+    t.note_keys(&program.main);
     t.leave_out_quads();
     if stage == Stage::Fragment {
         // Slice 4's work at the start of the module, ahead of any control
@@ -1118,6 +1137,7 @@ fn translate_as(
         t.vertex_prologue();
     }
     t.part(&program.main, "main")?;
+    t.put_noted_keys();
     if stage == Stage::Vertex {
         t.position_form();
     }
@@ -1297,6 +1317,8 @@ struct Tx<'a> {
     /// G2210: a fragment shader of a draw checks the functions that it calls
     /// through a register ([`Interface::checks_calls`]).
     call_check: bool,
+    /// The keys that a thread stores at its end (card #3687).
+    noted: computed::Noted,
     /// The functions that such a shader was made with, in the order of
     /// [`Interface::call_words`].
     called: Vec<u32>,
@@ -1396,6 +1418,8 @@ struct OwnWords {
     /// [`Interface::target_words`], and [`Interface::probe_word`].
     placed: bool,
     probe: bool,
+    /// The images that have [`Interface::image_words`].
+    images: u32,
 }
 
 impl<'a> Tx<'a> {
@@ -1411,6 +1435,7 @@ impl<'a> Tx<'a> {
             offsets,
             placed,
             probe,
+            images,
         } = own;
         let mut m = Module::new();
         m.capability(num::CAP_SHADER);
@@ -1439,7 +1464,8 @@ impl<'a> Tx<'a> {
         let first_call = first_block + sparse.len() as u32 * residency::RESIDENCY_WORDS;
         let first_offset = first_call + called.next_multiple_of(4);
         let target = first_offset + offsets.next_multiple_of(4);
-        let quads = target + 4 * u32::from(placed);
+        let places = target + 4 * u32::from(placed);
+        let quads = places + images * IMAGE_WORDS;
         let words = Type::Block(Box::new(Type::Array(
             Box::new(uvec4),
             quads / 4 + u32::from(probe),
@@ -1496,6 +1522,7 @@ impl<'a> Tx<'a> {
             point_check: false,
             texture_check: false,
             call_check: false,
+            noted: computed::Noted::default(),
             called: Vec::new(),
             load_offsets: Vec::new(),
             names_calls: false,
@@ -1513,6 +1540,7 @@ impl<'a> Tx<'a> {
                 call_words: (called != 0).then_some((first_call, called)),
                 load_words: (offsets != 0).then_some((first_offset, offsets)),
                 target_words: placed.then_some(target),
+                image_words: (images != 0).then_some(places),
                 probe_word: probe.then_some(quads),
                 ..Interface::default()
             },
@@ -1543,11 +1571,8 @@ impl<'a> Tx<'a> {
     fn half_ptr(&mut self, reg: bool, half: u16) -> Id {
         let file = if reg { self.regs } else { self.unis };
         let index = self.m.constant_u32(u32::from(half));
-        self.m.emit(
-            op::ACCESS_CHAIN,
-            &Type::Pointer(num::SC_PRIVATE, Box::new(u16_type())),
-            &[file, index],
-        )
+        let t = Type::Pointer(num::SC_PRIVATE, Box::new(u16_type()));
+        self.m.place(&t, file, index)
     }
 
     fn load_half(&mut self, reg: bool, half: u16) -> Id {
@@ -1907,6 +1932,7 @@ impl<'a> Tx<'a> {
         if self.exec.is_some() {
             return self.structured(code, part);
         }
+        self.group_loads(code.iter());
         for ins in code {
             // GD25: the order of a SIMD group (GZ17d).
             if self.order.before(part == "preamble", ins) {
@@ -2319,19 +2345,41 @@ impl<'a> Tx<'a> {
 
     fn csel(&mut self, ins: &Instr) -> Result<(), String> {
         let cond = ins.modifier("condition").unwrap_or(0);
-        let c = if ins.op == Op::Fcsel {
+        let c = if ins.op != Op::Fcsel {
+            self.icmp(cond, &ins.srcs[0], &ins.srcs[1])?
+        } else if let Some([a, b]) = self.half_sources([&ins.srcs[0], &ins.srcs[1]]) {
+            self.fcmp(cond, a, b)?
+        } else {
             let a = self.read_float(&ins.srcs[0]).ok_or("first source")?;
             let b = self.read_float(&ins.srcs[1]).ok_or("second source")?;
             self.fcmp(cond, a, b)?
-        } else {
-            self.icmp(cond, &ins.srcs[0], &ins.srcs[1])?
         };
         let d = ins.dests[0];
+        if let Some((x, y)) = self.chosen_halves(&d, &ins.srcs[2], &ins.srcs[3]) {
+            let r = self.m.emit(op::SELECT, &u16_type(), &[c, x, y]);
+            self.store_half(d.kind == Kind::Reg, d.value as u16, r);
+            return Ok(());
+        }
         let x = self.read(&ins.srcs[2], 0, false).ok_or("third source")?;
         let y = self.read(&ins.srcs[3], 0, false).ok_or("fourth source")?;
         let r = self.m.emit(op::SELECT, &u32_type(), &[c, x, y]);
         self.write(&d, 0, r).ok_or("dest")?;
         Ok(())
+    }
+
+    /// The two values that a select puts into a 16-bit destination, as 16
+    /// bits: a half register needs no widening and no narrowing (G1613). None
+    /// where the destination or a source has another size.
+    fn chosen_halves(&mut self, d: &Operand, x: &Operand, y: &Operand) -> Option<(Id, Id)> {
+        let half = |o: &Operand| o.size == 16 && matches!(o.kind, Kind::Reg | Kind::Uniform);
+        if !half(d) || ![x, y].iter().all(|o| half(o) || o.kind == Kind::Imm) {
+            return None;
+        }
+        let [x, y] = [x, y].map(|o| match o.kind {
+            Kind::Imm => self.m.constant_u16(o.value as u16),
+            _ => self.load_half(o.kind == Kind::Reg, o.value as u16),
+        });
+        Some((x, y))
     }
 
     fn st_tile(&mut self, ins: &Instr) -> Result<(), String> {

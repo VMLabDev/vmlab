@@ -13,7 +13,9 @@ use vm_memory::{Bytes, GuestAddress, GuestMemoryBackend, GuestMemoryRegion};
 
 use super::cdm_tests::Stream;
 use super::fuzzing;
-use super::kept::{Counts, Kept, KeptTargets, MAX_KEPT_TARGETS, PageLog, Reader};
+use super::kept::{
+    Counts, Kept, KeptTargets, MAX_KEPT_TARGETS, PageLog, Reader, Span, apart, bands,
+};
 use super::queue::Renderer;
 use super::render_tests::{
     OUT_VA, compute_job, compute_scene, memfd_memory, node, open, out_phys, put_stream,
@@ -21,7 +23,7 @@ use super::render_tests::{
 use super::target::{self, Format, Layout, Target};
 use super::uat::{PAGE, UserVm};
 use super::vulkan::{Program, STAYS_FROM_BYTES, VulkanRenderer, stays_on_device};
-use super::write_back_tests::{SLOT, TTBS, VA, guest, phys, read, write};
+use super::write_back_tests::{SLOT, TTBS, VA, guest, measured, phys, read, write};
 use crate::{GuestMemory, PageWatch, WATCH_PAGE};
 
 type OnArm = Box<dyn Fn() + Send>;
@@ -867,5 +869,76 @@ fn the_texels_between_the_first_and_the_last_changed_one_are_stored() {
                 counts.written
             );
         }
+    }
+}
+
+/// G3022: a target of many changed texels is stored in bands, each on a thread.
+/// Guest memory, the host form and the rounded rows are those of the same rows
+/// stored a few at a time, which one thread does, in each layout.
+#[test]
+fn a_store_in_bands_leaves_what_one_thread_leaves() {
+    let noise = |seed: u32, len: usize| -> Vec<u8> {
+        let of = |n: u32| (n ^ seed).wrapping_mul(0x9e37_79b1).rotate_left(13);
+        (0..len as u32).map(|n| (of(n / 3) >> 8) as u8).collect()
+    };
+    for (what, target) in measured() {
+        let whole = 0..target.width as usize;
+        let rows = target.height as usize;
+        let mut left = Vec::new();
+        for at_once in [rows, 64] {
+            let (memory, mut users) = guest();
+            write(&memory, &noise(1, 24 << 20));
+            let watch = Watch::on(&memory);
+            let mut counts = Counts::default();
+            let mut kept =
+                Kept::load(&mut users, SLOT, &*watch, &target, false, &mut counts).unwrap();
+            // The first store of a compressed target is of every row.
+            let mut drawn = noise(2, kept.packed().len());
+            kept.store(&mut users, SLOT, &mut drawn, None, &mut counts)
+                .unwrap();
+            let mut drawn = noise(3, kept.packed().len());
+            let mut rounded = Vec::new();
+            let all: Vec<Span> = (0..rows).map(|n| (n, whole.clone())).collect();
+            for some in all.chunks(at_once) {
+                let some = Some(some.to_vec());
+                let stored = kept
+                    .store(&mut users, SLOT, &mut drawn, some, &mut counts)
+                    .unwrap();
+                rounded.extend(stored.rounded);
+            }
+            assert!(drawn == kept.packed(), "{what}: the job sees what is kept");
+            let again = Kept::load(&mut users, SLOT, &*watch, &target, false, &mut counts).unwrap();
+            assert!(again.packed() == kept.packed(), "{what}: a load gives it");
+            left.push((read(&memory, 24 << 20), drawn, rounded));
+        }
+        assert!(left[0] == left[1], "{what}: the bands leave other bytes");
+    }
+}
+
+/// G3022: no byte of guest memory is in two bands, and a target of the size of
+/// a wallpaper has as many bands as threads.
+#[test]
+fn the_bands_of_a_store_share_no_byte() {
+    let tiled = tiled(Format::Rgba16Float, 4096, 2560);
+    let strip = Layout::Linear { stride: 4096 * 8 };
+    let linear = Target::plain(0, Format::Rgba16Float, strip, 4096, 2560, VA);
+    for target in [tiled, linear] {
+        let rows = target.rows();
+        let spans: Vec<Span> = (0..2560).map(|n| (n, 0..4096)).collect();
+        let cuts = bands(&spans, apart(&[(&target, &rows)], &spans), 8);
+        assert_eq!(cuts.len(), 8, "{:?}", target.layout);
+        let mut end = 0;
+        let mut next = 0;
+        for cut in cuts {
+            assert_eq!(cut.start, next);
+            next = cut.end;
+            let of = spans[cut].iter().map(|(n, at)| rows.guest(*n, at.clone()));
+            let (from, to) = of.fold((usize::MAX, 0), |(a, b), r| (a.min(r.start), b.max(r.end)));
+            assert!(from >= end, "{:?}", target.layout);
+            end = to;
+        }
+        assert_eq!(next, spans.len());
+        // A small change is one band.
+        assert_eq!(bands(&spans[..32], |_| true, 8).len(), 1);
     }
 }

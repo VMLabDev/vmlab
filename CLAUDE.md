@@ -350,11 +350,21 @@ Module map under `src/`:
   `labd/vm_agent.rs` is the host-side client; `build-agent.sh` builds the
   per-target binaries (musl, windows-gnu, and apple-darwin through
   cargo-zigbuild and rcodesign).
-- `linkd.rs` — the link daemon of server mode (§23.2, unfinished, nothing
-  starts it yet), `vmlab __linkd`: registers its account at the port service,
-  takes over the connections of its clients and answers `status` channels.
-  `cli/server.rs` is `vmlab server` (`allow`, `disallow`,
-  `pair`, `clients`, `remove`, `add`).
+- `linkd.rs` — the link daemon of server mode (§23.2, unfinished),
+  `vmlab __linkd`: registers its account at the port service, takes over the
+  connections of its clients, answers `status` channels and runs the commands
+  of `command` channels.
+  `cli/server.rs` is `vmlab server`; `cli/server_setup.rs` its `install` and
+  `uninstall` (section 10), the units of each account and the server half of
+  `status`.
+- `clientd.rs` — the client program of server mode (P5 of the design,
+  unfinished), `vmlab __clientd`: one for each user, started by the first
+  command that needs a server, with one connection to each server that comes
+  back by itself (W2). The CLI reaches it at `client.sock`.
+- `remote_command.rs` — a vmlab command over a `command` channel (section 8.2
+  of the design), both ends. `cli/remote.rs` decides which server a command
+  runs on and has the table of the commands that may (X1, X2); so far only
+  `status`.
 - `known_servers.rs` — the client's side of a pairing (§23.3, unfinished): the
   folder of each server below `~/.config/vmlab/servers` with the private key
   for it, `vmlab server add` up to the first connection.
@@ -515,7 +525,7 @@ throughout the code and commit messages.
   QEMU runs no machine (§22.8), so `--hypervisor qemu` has nothing left to
   run.
 - `just release::local` builds one version on the build host (helios) into a
-  release directory — the four assets, `SHA256SUMS`, `provenance.json` and the
+  release directory — the five assets, `SHA256SUMS`, `provenance.json` and the
   signature of `scripts/release-sign.sh` — and `just release::publish` uploads
   it with `gh release create`. GitHub Actions builds and publishes no version
   (`docs/agents/release-gate.md`). cosign runs in the `vmlab-build` image

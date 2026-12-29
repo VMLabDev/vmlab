@@ -8972,6 +8972,30 @@ fn the_set_of_a_probe_is_in_the_memory_of_a_card_that_has_its_own() {
     }
 }
 
+/// G3021 (card #3707): the barrier of a fragment shader is an atomic operation
+/// on one word, for each pixel. A card with a memory of its own has the word
+/// there and not behind the bus, any other device in the host's. The picture is
+/// the same.
+#[test]
+fn the_word_of_a_draws_barrier_is_in_the_memory_of_a_card_that_has_its_own() {
+    use super::vulkan::Reads;
+    for (own, reads) in [(true, Reads::Shaders), (false, Reads::Device)] {
+        let scene = pick_scene("pick", 0);
+        let at = GuestAddress(more_phys(PICK_CODE));
+        scene.memory.write_slice(&chained_pick(0), at).unwrap();
+        let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+        if open(&mut renderer).is_none() {
+            return;
+        }
+        renderer.own_memory(own);
+        let notes = run_job(&scene, &mut renderer);
+        assert!(notes.is_empty(), "{own}: {notes:?}");
+        assert_eq!(renderer.barrier_word(), Some(reads));
+        let (count, wrong) = pick_wrong(&scene, |x, y| pick_texel(pick_element(x, y, 0)));
+        assert_eq!(count, 0, "{own}: {count} pixels wrong: {wrong:#?}");
+    }
+}
+
 /// `pick`'s main part with `links` more samples behind its first: each of the
 /// element that six bits of the red of the texel before name.
 /// `shr r10, r12, 17`, `and r10, r10, 63`, `shl r11, r10, 6`,
@@ -14243,13 +14267,17 @@ fn a_module_has_the_preserve_mode_only_on_a_host_with_the_feature() {
         m.capability(num::CAP_SHADER);
         m.capability(num::CAP_SIGNED_ZERO_INF_NAN_PRESERVE);
         m.extension("SPV_KHR_float_controls");
-        let var = m.variable(num::SC_PRIVATE, &Type::Float);
+        let var = m.variable(num::SC_INPUT, &Type::Float);
         let x = m.emit(op::LOAD, &Type::Float, &[var]);
         let two = m.constant_f32(2.0);
-        m.emit(op::F_MUL, &Type::Float, &[x, two]);
+        let mut last = m.emit(op::F_MUL, &Type::Float, &[x, two]);
         if nan_check {
-            m.emit(op::IS_NAN, &Type::Bool, &[x]);
+            let nan = m.emit(op::IS_NAN, &Type::Bool, &[x]);
+            last = m.emit(op::SELECT, &Type::Float, &[nan, two, last]);
         }
+        // A result that nothing uses is not in the finished module (card #3687).
+        let out = m.variable(num::SC_OUTPUT, &Type::Float);
+        m.emit_void(op::STORE, &[out, last]);
         m.finish(
             num::MODEL_GL_COMPUTE,
             &[],

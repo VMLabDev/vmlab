@@ -59,6 +59,7 @@ SCENARIOS = [
     "apps",
     "apps_windows",
     "shares_windows",
+    "server",
     "peers",
     "admin",
     "fastpath",
@@ -133,7 +134,7 @@ def main() -> int:
     try:
         if (h.hypervisor != "qemu" and "template" not in runnable
                 and any(n not in ("legacy", "macos", "raspi", "asahi", "container_workdir", "apps_windows",
-                                "shares_windows") for n in runnable)):
+                                "shares_windows", "server") for n in runnable)):
             # Build the e2e template for scenarios that need it without
             # reporting on it.
             h.scenario = "base"

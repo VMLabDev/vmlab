@@ -1046,6 +1046,10 @@ fn parse(words: &[u32]) -> Result<Parsed<'_>, ExecError> {
                         width: *width,
                     },
                     Some(Ty::Float) => Val::Float(f32::from_bits(w[2])),
+                    Some(Ty::Half) => Val::Int {
+                        bits: u64::from(w[2]) & mask(16),
+                        width: 16,
+                    },
                     _ => return Err(ExecError("constant of an unknown type".into())),
                 };
                 values.insert(w[1], v);
@@ -1164,11 +1168,15 @@ fn run_parsed(
     let mut memory: HashMap<u32, Val> = HashMap::new();
     // The Private and Output variables nothing has stored to yet: SPIR-V
     // leaves their value undefined, so a load of one is the translator's
-    // mistake, which a driver would not report.
+    // mistake, which a driver would not report. Not so for an array, the
+    // register file: a guarded write takes the register it leaves alone, which
+    // the program itself may never have written.
     let mut unwritten: HashSet<u32> = vars
         .iter()
-        .filter(|(id, (sc, _))| {
-            matches!(*sc, num::SC_PRIVATE | num::SC_OUTPUT) && !inits.contains_key(id)
+        .filter(|(id, (sc, pointee))| {
+            matches!(*sc, num::SC_PRIVATE | num::SC_OUTPUT)
+                && !inits.contains_key(id)
+                && !matches!(types.get(pointee), Some(Ty::Array(..)))
         })
         .map(|(id, _)| *id)
         .collect();
@@ -1416,6 +1424,11 @@ fn run_parsed(
             v => Err(ExecError(format!("{v:?} is not a float"))),
         }
     };
+    // A float or a half, which a comparison takes as it is.
+    let compared = |v: &Val| match v {
+        Val::Int { bits, width: 16 } => Ok(f16_to_f32(*bits as u16)),
+        v => float(v),
+    };
     let boolean = |v: &Val| -> Result<bool, ExecError> {
         match v {
             Val::Bool(b) => Ok(*b),
@@ -1584,7 +1597,7 @@ fn run_parsed(
                 })
             }
             op::LOGICAL_NOT => Val::Bool(!boolean(&get(&values, w[2])?)?),
-            op::IS_NAN => Val::Bool(float(&get(&values, w[2])?)?.is_nan()),
+            op::IS_NAN => Val::Bool(compared(&get(&values, w[2])?)?.is_nan()),
             op::IS_INF => Val::Bool(float(&get(&values, w[2])?)?.is_infinite()),
             op::F_NEGATE => Val::Float(-float(&get(&values, w[2])?)?),
             // GZ31w: `SPV_KHR_fma`'s fused multiply-add.
@@ -1605,14 +1618,26 @@ fn run_parsed(
                 Val::Float(a.mul_add(b, c))
             }
             op::F_ADD | op::F_SUB | op::F_MUL | op::F_DIV => {
-                let a = float(&get(&values, w[2])?)?;
-                let b = float(&get(&values, w[3])?)?;
-                Val::Float(match ins.opcode {
+                let half = matches!(types.get(&w[0]), Some(Ty::Half));
+                let [a, b] = [w[2], w[3]].map(|id| {
+                    let v = get(&values, id)?;
+                    if half { compared(&v) } else { float(&v) }
+                });
+                let (a, b) = (a?, b?);
+                let r = match ins.opcode {
                     op::F_ADD => a + b,
                     op::F_SUB => a - b,
                     op::F_MUL => a * b,
                     _ => a / b,
-                })
+                };
+                // The nearest half of the float is that of the exact value.
+                match half {
+                    true => Val::Int {
+                        bits: u64::from(f32_to_f16(r)),
+                        width: 16,
+                    },
+                    false => Val::Float(r),
+                }
             }
             op::F_ORD_EQUAL
             | op::F_ORD_NOT_EQUAL
@@ -1620,8 +1645,8 @@ fn run_parsed(
             | op::F_ORD_GREATER_THAN
             | op::F_ORD_LESS_THAN_EQUAL
             | op::F_ORD_GREATER_THAN_EQUAL => {
-                let a = float(&get(&values, w[2])?)?;
-                let b = float(&get(&values, w[3])?)?;
+                let a = compared(&get(&values, w[2])?)?;
+                let b = compared(&get(&values, w[3])?)?;
                 Val::Bool(match ins.opcode {
                     op::F_ORD_EQUAL => a == b,
                     // Ordered: false where either is NaN.

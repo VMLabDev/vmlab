@@ -25,6 +25,12 @@ page cmd_status {
       | "`-h`, `--help`" | "Print help." |
   }
 
+  p <<DOC
+    With a server of the unfinished [server mode](cmd_server), chosen with
+    `vmlab server use` or `--server <name>`, it prints the same for the lab of
+    this name on the server.
+  DOC
+
   h2 "What it prints"
 
   p <<DOC
