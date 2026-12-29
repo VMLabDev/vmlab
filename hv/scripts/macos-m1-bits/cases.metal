@@ -53,6 +53,13 @@ kernel void FN(device ushort *o [[buffer(1)]], uint i [[thread_position_in_grid]
 // case clamp_abs_rule k
 kernel void FN(device ushort *o [[buffer(1)]], uint i [[thread_position_in_grid]]) { ushort u=i&0x7fff; o[i]=u>0x7c00?0:u>0x3c00?0x3c00:u; }
 
+// case clamp_uniform k hadd:27~clamp_uniform_rule hadd:39~clamp_uniform_rule
+// A source out of a uniform register.
+kernel void FN(device const half *a [[buffer(0)]], device half *o [[buffer(1)]], uint i [[thread_position_in_grid]]) { half u=as_type<ushort>(a[4])==0x1234?2.0h:3.5h,x=a[i]; o[i]=x+u; }
+
+// case clamp_uniform_rule k
+kernel void FN(device const half *a [[buffer(0)]], device half *o [[buffer(1)]], uint i [[thread_position_in_grid]]) { half u=as_type<ushort>(a[4])==0x1234?2.0h:3.5h,x=a[i]; o[i]=x+saturate(u); }
+
 // case pow_float k ffma:52
 // The compiler sets the bit here and in the next.
 kernel void FN(device const float *a [[buffer(0)]], device float *o [[buffer(1)]], uint i [[thread_position_in_grid]]) { float x=a[i],y=a[(i*7+1)&65535]; o[i]=pow(x,y); }

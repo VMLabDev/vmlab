@@ -27,7 +27,7 @@ need two folders.
 
 | Cases | What a run shows |
 |---|---|
-| `half`, `satsrc`, `satmods`, `clamp_*` | the last bit of a half source clamps it to 0 to 1 (G2831). `clamp_*` with bit 39 equal their rule on all 65,536 halves |
+| `half`, `satsrc`, `satmods`, `clamp_*` | the last bit of a half source clamps it to 0 to 1 (G2831). `clamp_*` with bit 39 (`clamp_uniform`: 27) equal their rule on all 65,536 halves |
 | `pow_*` | bit 52 of `ffma` ends a power (G2830). `pow_table` equals `pow_rule` on 2,304 combinations of special values |
 | `div_half`, `tie` | bit 47 of `fmul` rounds a quotient of halves (G2832). `tie` equals `tie_rule`. `div_half` meets no such product and is 0 |
 | `blk_*` | bits 67 and 68 of `imgwblk` say what its tile offset is (G2833) |
