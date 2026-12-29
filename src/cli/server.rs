@@ -199,7 +199,8 @@ async fn allow(user: &str) -> Result<()> {
         "The account {} (uid {uid}) may use server mode.",
         shown(&account)
     );
-    server_setup::start_without_login(&account);
+    // The name that the administrator typed, and none that the service says (H10).
+    server_setup::start_without_login(user);
     Ok(())
 }
 

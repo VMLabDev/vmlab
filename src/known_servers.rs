@@ -75,7 +75,17 @@ pub(crate) type First = Result<(), NoConnection>;
 pub(crate) struct Known {
     pub address: ServerAddress,
     pub account: Option<String>,
+    pub pairing: PairingId,
     client: Client,
+}
+
+/// What makes a pairing this one: the address, the key of the server and the key
+/// of this machine. The name of a server can go to another pairing.
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct PairingId {
+    address: ServerAddress,
+    server: PublicKey,
+    own: PublicKey,
 }
 
 impl Known {
@@ -148,7 +158,13 @@ impl Servers {
     pub fn load(&self, name: &str) -> Result<Known> {
         let entry = self.entry(name)?;
         let pair = KeyPair::load(&self.folder.join(name).join(KEY))?;
+        let pairing = PairingId {
+            address: entry.address.clone(),
+            server: entry.key,
+            own: pair.public(),
+        };
         Ok(Known {
+            pairing,
             address: entry.address,
             account: entry.account,
             client: Client::new(&pair, ServerKey::Key(entry.key)),

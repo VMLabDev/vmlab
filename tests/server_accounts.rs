@@ -256,6 +256,34 @@ fn pair_and_remove() {
     assert!(text(&output).contains("not paired"), "{}", text(&output));
     let output = laptop(&["server", "use", "--local"]);
     assert!(output.status.success(), "{}", text(&output));
+
+    // A name that was paired again leads to the new account at once, also while
+    // the client program still has the connection to the old one.
+    for account in ["alice", "bob"] {
+        let (_waiting, _lines, words) = open_pairing(account);
+        let words: Vec<&str> = words.iter().map(String::as_str).collect();
+        let words = [
+            &["server"],
+            &words[..],
+            &["--name", "laptop", "--as", "lab"],
+        ]
+        .concat();
+        let output = laptop(&words);
+        assert!(output.status.success(), "{}", text(&output));
+        let output = laptop(&["--server", "lab", "status"]);
+        assert!(output.status.success(), "{}", text(&output));
+        let shown = text(&run_server(account, &["clients"]));
+        assert!(shown.contains(", up"), "{account}: {shown}");
+        let output = laptop(&["server", "forget", "lab"]);
+        assert!(output.status.success(), "{}", text(&output));
+    }
+    wait_for("the end of the forgotten connections", || {
+        !text(&run_server("root", &["clients"])).contains(", up")
+    });
+    for account in ["alice", "bob"] {
+        let output = run_server(account, &["remove", "laptop"]);
+        assert!(output.status.success(), "{}", text(&output));
+    }
     let output = run_server("root", &["remove", "phone"]);
     assert!(output.status.success(), "{}", text(&output));
 }

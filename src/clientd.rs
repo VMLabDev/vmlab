@@ -29,7 +29,7 @@ use vmlab_link::key::random;
 use vmlab_link::limits::HANDSHAKE_TIME;
 use vmlab_link::mux::{ByeCode, ChannelError, End, Kind, OpenError};
 
-use crate::known_servers::{NoConnection, Servers};
+use crate::known_servers::{Known, NoConnection, Servers};
 use crate::proto::server::SocketGuard;
 use crate::version::BUILD;
 
@@ -600,10 +600,18 @@ impl Program {
         name: &str,
         want: Want,
     ) -> Result<(Need, String, Option<Channel>), NoConnection> {
-        let (link, need) = self.need(name);
         let mut tries = 1;
         loop {
-            let up = link.up().await?;
+            // Again for each try, because the pairing can be another one now.
+            let (link, need) = self.need(name)?;
+            let up = match link.up().await {
+                Ok(up) => up,
+                Err(_) if link.is_over() && tries < OPENS => {
+                    tries += 1;
+                    continue;
+                }
+                Err(why) => return Err(why),
+            };
             let build = up.build.clone();
             if want == Want::State {
                 return Ok((need, build, None));
@@ -624,26 +632,33 @@ impl Program {
         }
     }
 
-    /// The link to this server, and what keeps it.
-    fn need(&self, name: &str) -> (Arc<Link>, Need) {
-        {
-            let mut links = lock(&self.links);
-            let link = links.entry(name.to_owned()).or_insert_with(|| {
-                let link = Arc::new(Link::new(name));
-                let work = link.clone().run(self.servers.clone(), self.session);
-                tokio::spawn(work);
-                link
-            });
-            (link.clone(), link.needs.add())
+    /// The link to this server, and what keeps it. A link of an older pairing
+    /// with this name ends: it could lead to another account.
+    fn need(&self, name: &str) -> Result<(Arc<Link>, Need), NoConnection> {
+        // The entry is read under the lock, so an old one never replaces a new one.
+        let mut links = lock(&self.links);
+        let known = self.servers.load(name);
+        if let Some(link) = links.get(name) {
+            if link.fits(&known) {
+                return Ok((link.clone(), link.needs.add()));
+            }
+            links.remove(name).into_iter().for_each(|old| self.end(old));
         }
+        let known = known.map_err(|error| NoConnection::Failed(format!("{error:#}")))?;
+        let link = Arc::new(Link::new(name, known));
+        let need = link.needs.add();
+        tokio::spawn(link.clone().run(self.session));
+        links.insert(name.to_owned(), link.clone());
+        Ok((link, need))
     }
 
-    /// Ends the connections that nothing needs. `true` when nothing is left.
+    /// Ends the connections that nothing needs, and those whose pairing is not
+    /// here any more. `true` when nothing is left.
     fn tidy(&self) -> bool {
         let mut links = lock(&self.links);
         // `need` counts under the same lock, so none of them is taken now.
-        links.retain(|_, link| {
-            let over = link.needs.are_over();
+        links.retain(|name, link| {
+            let over = link.needs.are_over() || !link.fits(&self.servers.load(name));
             if over {
                 self.end(link.clone());
             }
@@ -703,6 +718,8 @@ struct Now {
 /// One server: it holds the connection, and connects again after a loss.
 struct Link {
     name: String,
+    /// The pairing that this link was made from.
+    known: Known,
     needs: Arc<Needs>,
     now: watch::Sender<Now>,
     /// Commands that wait for a try: the number of the one that has to end.
@@ -711,9 +728,10 @@ struct Link {
 }
 
 impl Link {
-    fn new(name: &str) -> Self {
+    fn new(name: &str, known: Known) -> Self {
         Self {
             name: name.to_owned(),
+            known,
             needs: Arc::new(Needs::new()),
             now: watch::Sender::new(Now {
                 state: State::New,
@@ -724,6 +742,20 @@ impl Link {
             wanted: watch::Sender::new(1),
             over: watch::Sender::new(false),
         }
+    }
+
+    /// Whether the entry on disk is still the one of this link.
+    fn fits(&self, present: &Result<Known>) -> bool {
+        matches!(present, Ok(known) if known.pairing == self.known.pairing)
+    }
+
+    fn is_over(&self) -> bool {
+        *self.over.borrow()
+    }
+
+    /// Waits for the end of this link.
+    async fn given_up(&self) {
+        let _ = self.over.subscribe().wait_for(|over| *over).await;
     }
 
     /// The connection. When there is none, this waits for the end of a try that
@@ -743,11 +775,19 @@ impl Link {
             self.wanted
                 .send_modify(|number| *number = wanted.max(*number));
         }
-        let now = now.wait_for(|now| is_up(now) || now.ended >= wanted).await;
-        match now.map(|now| now.state.clone()) {
-            Ok(State::Up(up)) => Ok(up),
-            Ok(State::Down(why)) => Err(why),
-            Ok(State::New) | Err(_) => Err(NoConnection::Failed("it was given up".into())),
+        let state = async {
+            let now = now.wait_for(|now| is_up(now) || now.ended >= wanted).await;
+            now.map(|now| now.state.clone())
+        };
+        let state = tokio::select! {
+            biased;
+            () = self.given_up() => None,
+            state = state => state.ok(),
+        };
+        match state {
+            Some(State::Up(up)) => Ok(up),
+            Some(State::Down(why)) => Err(why),
+            Some(State::New) | None => Err(NoConnection::Failed("it was given up".into())),
         }
     }
 
@@ -755,11 +795,15 @@ impl Link {
     async fn left(&self, up: &Arc<Up>) {
         let is_other =
             |now: &Now| !matches!(&now.state, State::Up(present) if Arc::ptr_eq(present, up));
-        let _ = self.now.subscribe().wait_for(is_other).await;
+        let mut now = self.now.subscribe();
+        tokio::select! {
+            _ = now.wait_for(is_other) => {}
+            () = self.given_up() => {}
+        }
     }
 
-    /// Runs until nothing needs the server.
-    async fn run(self: Arc<Self>, servers: Servers, session: [u8; 16]) {
+    /// Runs until the link is given up.
+    async fn run(self: Arc<Self>, session: [u8; 16]) {
         let mut over = self.over.subscribe();
         let work = async {
             let mut lost = Instant::now();
@@ -778,7 +822,7 @@ impl Link {
                     true => QUICK_TRY,
                     false => FULL_TRY,
                 };
-                let why = match self.attempt(&servers, session, limit).await {
+                let why = match self.attempt(session, limit).await {
                     Ok(up) => {
                         info!(server = self.name, build = up.build, "connected");
                         self.set(State::Up(up.clone()));
@@ -822,17 +866,8 @@ impl Link {
         }
     }
 
-    /// Reads the entry each time, because the user can pair again.
-    async fn attempt(
-        &self,
-        servers: &Servers,
-        session: [u8; 16],
-        limit: Duration,
-    ) -> Result<Arc<Up>, NoConnection> {
-        let known = servers
-            .load(&self.name)
-            .map_err(|error| NoConnection::Failed(format!("{error:#}")))?;
-        match timeout(limit, known.connect(session)).await {
+    async fn attempt(&self, session: [u8; 16], limit: Duration) -> Result<Arc<Up>, NoConnection> {
+        match timeout(limit, self.known.connect(session)).await {
             Ok(result) => result.map(|(connection, server)| {
                 Arc::new(Up {
                     connection,
@@ -881,7 +916,7 @@ mod tests {
     use tokio::task::{JoinHandle, JoinSet};
 
     use super::*;
-    use crate::linkd::tests::{ALICE, Server, server};
+    use crate::linkd::tests::{ALICE, BOB, Server, server};
     use crate::remote_command::{self, Exit, Lost, Request};
 
     /// A network that can be cut.
@@ -930,15 +965,19 @@ mod tests {
         task: JoinHandle<Result<()>>,
     }
 
+    /// Pairs the name `lab` with this account.
+    fn pair_with(server: &Server, account: &str, folder: &Path, address: SocketAddr) {
+        let entry = folder.join("config/servers/lab");
+        std::fs::create_dir(&entry).unwrap();
+        std::fs::copy(server.key_file(account), entry.join("key")).unwrap();
+        std::fs::write(entry.join("server.json"), server.entry(account, address)).unwrap();
+    }
+
     async fn here(server: &Server) -> Here {
         let folder = tempfile::tempdir().unwrap();
         let wire = Wire::new(server.address()).await;
         let servers = Servers::at(folder.path().join("config/servers")).unwrap();
-        let entry = folder.path().join("config/servers/lab");
-        std::fs::create_dir(&entry).unwrap();
-        let text = server.entry("alice", wire.address);
-        std::fs::copy(server.key_file("alice"), entry.join("key")).unwrap();
-        std::fs::write(entry.join("server.json"), text).unwrap();
+        pair_with(server, "alice", folder.path(), wire.address);
         let program = Program::new(servers).unwrap();
         let path = folder.path().join("run/client.sock");
         let task = tokio::spawn({
@@ -1072,7 +1111,7 @@ mod tests {
         sleep(3 * QUICK_PAUSE).await;
         assert_eq!(here.link().now.borrow().started, tries);
 
-        let error = Program::need(&here.program, "other").0.up().await;
+        let error = here.program.need("other").map(|_| ());
         let error = error.err().unwrap().message("other");
         assert!(
             error.contains("not paired with a server \"other\""),
@@ -1106,6 +1145,53 @@ mod tests {
         };
         // Where `SIGHUP` is ignored for this test, `SIGKILL` comes after 10 s.
         timeout(Duration::from_secs(20), ended).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_name_that_was_paired_again_leads_to_the_new_account() {
+        let server = server();
+        let folders = [ALICE, BOB].map(|account| (account, tempfile::tempdir().unwrap()));
+        for (account, folder) in &folders {
+            let program = script(folder.path(), &format!("echo {account}"));
+            server.link_daemon_with(*account, &program).await;
+        }
+        let here = here(&server).await;
+        let (_, output, _) = here.status("-v").await.unwrap();
+        assert_eq!(output, format!("{ALICE}\n"));
+        let State::Up(old) = here.link().now.borrow().state.clone() else {
+            panic!("it was connected");
+        };
+        here.program.servers.forget("lab").unwrap();
+        pair_with(&server, "bob", here.folder.path(), here.wire.address);
+        // At once, and with several commands at the same time.
+        let both = async { tokio::join!(here.status("-v"), here.status("-v")) };
+        let (one, other) = timeout(Duration::from_secs(20), both).await.unwrap();
+        for result in [one, other] {
+            assert_eq!(result.unwrap().1, format!("{BOB}\n"));
+        }
+        let end = timeout(Duration::from_secs(10), old.connection.ended()).await;
+        assert_eq!(end.unwrap(), End::Here);
+    }
+
+    #[tokio::test]
+    async fn a_forgotten_server_is_left_without_a_new_command() {
+        let server = server();
+        server.link_daemon(ALICE).await;
+        let here = here(&server).await;
+        // A command that still runs does not keep the connection.
+        let _stream = here.call(Want::Command).await.unwrap();
+        let link = here.link();
+        let State::Up(up) = link.now.borrow().state.clone() else {
+            panic!("it was connected");
+        };
+        here.program.servers.forget("lab").unwrap();
+        let end = timeout(Duration::from_secs(10), up.connection.ended()).await;
+        assert_eq!(end.unwrap(), End::Here);
+        // Nobody waits for a link that was given up.
+        let waits = async { tokio::join!(link.up(), link.left(&up)) };
+        let (result, ()) = timeout(Duration::from_secs(5), waits).await.unwrap();
+        assert!(result.is_err());
+        assert!(here.down().await.contains("not paired"));
     }
 
     #[tokio::test]

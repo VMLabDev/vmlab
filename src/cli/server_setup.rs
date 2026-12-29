@@ -307,8 +307,11 @@ fn shipped() -> Result<(PathBuf, Vec<u8>)> {
     Ok((path, program))
 }
 
-fn is_active(unit: &str) -> bool {
-    system("systemctl", &["is-active", "--quiet", unit]).is_ok()
+/// Whether it runs now and starts with the machine.
+fn is_started(unit: &str) -> bool {
+    ["is-active", "is-enabled"]
+        .iter()
+        .all(|question| system("systemctl", &[question, "--quiet", unit]).is_ok())
 }
 
 pub(super) async fn install(asked: Choice, yes: bool) -> Result<()> {
@@ -348,7 +351,7 @@ pub(super) async fn install(asked: Choice, yes: bool) -> Result<()> {
     if old.as_deref() != Some(&unit) {
         steps.push(Step::Unit(unit));
     }
-    if !steps.is_empty() || !is_active(PORT_UNIT) {
+    if !steps.is_empty() || !is_started(PORT_UNIT) {
         steps.push(Step::Start);
     }
     if steps.is_empty() {
@@ -579,7 +582,7 @@ pub(super) fn start_without_login(account: &str) {
         return;
     }
     let result = match has_systemd() {
-        true => system("loginctl", &["enable-linger", account]).map(|_| ()),
+        true => system("loginctl", &["enable-linger", "--", account]).map(|_| ()),
         false => Err(anyhow::anyhow!("systemd does not run here")),
     };
     match result {
@@ -665,6 +668,19 @@ fn user_unit_folder() -> PathBuf {
     crate::paths::config_dir().with_file_name("systemd/user")
 }
 
+/// Whether two units differ in more than the environment. The shell of each
+/// `pair` can have another `PATH`, and a restart of the link daemon ends what
+/// the clients do (W8).
+fn is_other_unit(old: &str, new: &str) -> bool {
+    let rest = |unit: &str| -> Vec<String> {
+        let lines = unit
+            .lines()
+            .filter(|line| !line.starts_with("Environment="));
+        lines.map(str::to_owned).collect()
+    };
+    rest(old) != rest(new)
+}
+
 /// Writes and starts the units of this account. It does nothing when they are
 /// in place and run.
 fn start_user_units() -> Result<()> {
@@ -676,7 +692,7 @@ fn start_user_units() -> Result<()> {
     let mut changed = false;
     for (name, text) in &units {
         let path = folder.join(name);
-        if own_unit(&path)?.as_ref() != Some(text) {
+        if own_unit(&path)?.is_none_or(|old| is_other_unit(&old, text)) {
             crate::durable_json::ensure_directory(&folder)?;
             place(&path, text.as_bytes(), 0o644)?;
             println!("Written: {}", path.display());
@@ -854,6 +870,11 @@ mod tests {
             let line = r#"Environment="PATH=/a b:/$c:/100%%:/q\"\\""#;
             assert!(unit.lines().any(|found| found == line), "{unit}");
         }
+        // The shell of a later `pair` changes nothing, another vmlab does.
+        let [(_, other_path), _] = user_unit_texts("/home/a b/$x/vmlab", |_| None).unwrap();
+        assert!(link != other_path && !is_other_unit(&link, &other_path));
+        let [(_, other_vmlab), _] = user_unit_texts("/b/vmlab", variable).unwrap();
+        assert!(is_other_unit(&link, &other_vmlab));
         assert!(user_unit_texts("/a\nExecStartPre=/b", |_| None).is_err());
         // The rules of the port service would break this one (B3).
         assert!(!link.contains("NoNewPrivileges") && !link.contains("Protect"));

@@ -63,7 +63,11 @@ daemons together.
   its own. The command names the server and what it wants, a connection or a channel of the
   kind `command`. It gets the build of the server, or the reason why the server is not
   there. After that the socket is the channel, byte for byte, and its end is the end of the
-  channel. The log is `~/.local/state/vmlab/clientd.log`.
+  channel. A connection belongs to one pairing (address, key of the server and own key) and
+  not to the name of the server. When the entry on disk is another one or is gone, the
+  client program ends the connection, and a command gets one from the new entry. So a name
+  that was paired again never leads to the old account. The log is
+  `~/.local/state/vmlab/clientd.log`.
 
 **Who starts whom**
 
@@ -818,7 +822,8 @@ The server needs systemd, `/dev/fuse` and `fusermount3` (package `fuse3`), and
   the mount from the supervisor and the lab daemons.
   Both units of a user have the `PATH` and the folders of vmlab from the shell that ran
   `pair` (`XDG_CONFIG_HOME`, `XDG_DATA_HOME`, `XDG_STATE_HOME`, `VMLAB_WORK_DIR`), because
-  a unit does not get them.
+  a unit does not get them. A later `pair` from a shell with other values does not change
+  them, because a new start of the link daemon ends the work of all clients.
 - **B4.** The supervisor keeps its way to start. `vmlab daemon start` puts it into its
   own scope (PRD §3.1), so a stop of the unit does not stop labs. Commands that the link
   daemon starts do the same when they have to start a supervisor.
