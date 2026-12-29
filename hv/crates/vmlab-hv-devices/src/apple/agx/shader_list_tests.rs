@@ -182,6 +182,25 @@ fn an_entry_with_too_many_descriptors_is_refused() {
             textures: vec![3, 3],
             ..Slots::default()
         },
+        Slots {
+            images: vec![3],
+            textures: vec![3],
+            ..Slots::default()
+        },
+        Slots {
+            textures: vec![130],
+            samplers: vec![130],
+            ..Slots::default()
+        },
+        Slots {
+            textures: vec![UNIFORM_BINDING],
+            ..Slots::default()
+        },
+        Slots {
+            samplers: vec![HEAP_BINDING],
+            heap: 2,
+            ..Slots::default()
+        },
     ] {
         let guest = Guest::of(&recipe(1), slots).unwrap();
         assert!(guest.translate(HostHalves::default()).is_err());

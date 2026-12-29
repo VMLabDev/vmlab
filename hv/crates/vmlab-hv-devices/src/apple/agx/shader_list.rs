@@ -43,7 +43,10 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use vmlab_hv_agx::program::Program;
-use vmlab_hv_agx::translate::{self, Bindings, Stage, Translation};
+use vmlab_hv_agx::translate::{
+    self, Bindings, HEAP_BINDING, SAMPLER_TABLE_BINDING, Stage, TABLE_BINDING, Translation,
+    UNIFORM_BINDING,
+};
 
 use super::background::{self, Code};
 use super::eot::Loads;
@@ -141,14 +144,25 @@ impl Slots {
         {
             return Err(format!("more than {MAX_DESCRIPTORS} descriptors"));
         }
-        for list in lists {
-            let mut sorted = list.clone();
-            sorted.sort_unstable();
-            if sorted.windows(2).any(|w| w[0] == w[1]) {
-                return Err("a binding named twice".into());
-            }
+        // The bindings that every layout may have beside the ones named here.
+        self.check_beside(&[
+            UNIFORM_BINDING,
+            HEAP_BINDING,
+            TABLE_BINDING,
+            SAMPLER_TABLE_BINDING,
+        ])
+    }
+
+    /// Refuse a binding that is named twice, or that is one of `others`: a layout
+    /// must not have two of one number.
+    pub fn check_beside(&self, others: &[u32]) -> Result<(), String> {
+        let named = self.images.iter().chain(&self.textures);
+        let mut all: Vec<u32> = named.chain(&self.samplers).chain(others).copied().collect();
+        all.sort_unstable();
+        match all.windows(2).any(|w| w[0] == w[1]) {
+            true => Err("a binding named twice".into()),
+            false => Ok(()),
         }
-        Ok(())
     }
 }
 

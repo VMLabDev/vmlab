@@ -34,7 +34,8 @@ use std::time::Instant;
 use ash::vk;
 use sha2::{Digest, Sha256};
 use vmlab_hv_agx::translate::{
-    HEAP_BINDING, SAMPLER_TABLE_BINDING, TABLE_BINDING, UNIFORM_BINDING,
+    DEPTH_INPUT_BINDING, HEAP_BINDING, INPUT_ATTACHMENT_BINDING, SAMPLER_TABLE_BINDING,
+    STENCIL_INPUT_BINDING, TABLE_BINDING, TILE_COPY_BINDING, UNIFORM_BINDING,
 };
 
 use super::super::draw::{self, PolygonMode, Shader, Topology};
@@ -249,6 +250,7 @@ impl Host {
                     fragment.map_or_else(Slots::default, |f| f.slots),
                     vertex.slots,
                 ];
+                slots[0].check_beside(&input_bindings(&fs))?;
                 let heap = slots.iter().any(|s| s.heap != 0);
                 if !self.takes(&vs, &fs, &state) || heap && !self.maker.features.dynamic_indexing {
                     return Err(Refused::Device);
@@ -470,6 +472,21 @@ impl Host {
 /// Whether `s` stores, as the renderer's checks take it.
 fn stores(s: &Shader) -> bool {
     s.stores || s.writes_memory || s.steps || s.computed_push || s.texture_check
+}
+
+/// The bindings of what the fragment shader `fs` reads of its render pass.
+fn input_bindings(fs: &Shader) -> Vec<u32> {
+    let inputs = fs
+        .attachments
+        .iter()
+        .map(|rt| INPUT_ATTACHMENT_BINDING + rt);
+    let copies = fs.tile_copies.iter().map(|rt| TILE_COPY_BINDING + rt);
+    let tests = [
+        (fs.depth_input, DEPTH_INPUT_BINDING),
+        (fs.stencil_input, STENCIL_INPUT_BINDING),
+    ];
+    let tests = tests.into_iter().filter_map(|(on, at)| on.then_some(at));
+    inputs.chain(copies).chain(tests).collect()
 }
 
 /// The numbers of an entry that go to the driver as they are.
