@@ -613,6 +613,47 @@ async fn a_change_that_cannot_be_written_does_not_hold() {
     }
 }
 
+#[tokio::test]
+async fn what_is_taken_away_is_gone_also_when_the_disk_is_full() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    // Root can write into each folder.
+    if nix::unistd::geteuid().is_root() {
+        return;
+    }
+    let server = Server::start();
+    let alice = server.daemon(ALICE).await;
+    let bob = server.daemon(BOB).await;
+    let (mut client, _far) = server.up("alice", &alice).await;
+    let (mut other, _far) = server.up("bob", &bob).await;
+    let of_alice = server.call(ALICE).await.unwrap();
+    let root = server.call(0).await.unwrap();
+    let mode = |mode| {
+        let mode = std::fs::Permissions::from_mode(mode);
+        std::fs::set_permissions(server.folder.path(), mode).unwrap();
+    };
+    mode(0o500);
+    let removed = of_alice.remove("alice's laptop").await;
+    let disallowed = root.disallow("bob").await;
+    mode(0o700);
+    // Nobody is told that it is done (K3), and the way in is closed (K5).
+    for text in [removed.unwrap_err(), disallowed.unwrap_err()].map(|e| e.to_string()) {
+        assert!(text.contains("not on disk"), "{text}");
+    }
+    is_closed(&mut client).await;
+    is_closed(&mut other).await;
+    for name in ["alice", "bob"] {
+        let again = server.connect(name, Purpose::Connect, [0, 1]).await;
+        assert!(matches!(again, Err(TlsError::NotKnown)), "{name}");
+    }
+    assert_eq!(server.list().clients.len(), 2);
+    // The next list that can be written has it.
+    let root = server.call(0).await.unwrap();
+    root.allow("mallory").await.unwrap();
+    let list = server.list();
+    assert_eq!((list.clients.len(), list.accounts.len()), (0, 2));
+}
+
 // ---- Pairing -------------------------------------------------------------
 
 impl Server {

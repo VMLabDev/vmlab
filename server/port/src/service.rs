@@ -166,7 +166,7 @@ impl State {
                 "removed: account {}, client {} \"{}\"",
                 printable(&client.account),
                 client.number,
-                printable(&client.name)
+                in_quotes(&client.name)
             );
             // The link daemon of an account that is not allowed any more has
             // lost its place already. One that takes nothing loses it here: it
@@ -811,6 +811,27 @@ impl Shared {
         Ok(())
     }
 
+    /// The same for a list that takes a right away. It holds at once, also when
+    /// the disk does not take it: else a client that fills the disk could not be
+    /// removed (K5). Then the write is tried again each minute. The caller has
+    /// the lock `change`.
+    async fn take_away(self: &Arc<Self>, list: List) -> Result<(), FromService> {
+        let Err(error) = self.commit(list.clone()).await else {
+            return Ok(());
+        };
+        {
+            let mut state = lock(&self.state);
+            state.adopt(list);
+            state.unsaved = true;
+        }
+        log!("cannot write the list, so what was removed is back after a restart: {error}");
+        let text = format!(
+            "It has no access any more, but this is not on disk: {error}. The port service tries \
+             it again each minute. If it is started again before that works, the access is back"
+        );
+        Err(refusal(Refusal::Failed, text))
+    }
+
     /// The times of the last connections do not go to disk with each
     /// connection, else a client could keep the disk busy.
     async fn save_times(self: &Arc<Self>) {
@@ -829,7 +850,7 @@ impl Shared {
             Ok(Err(error)) => error.to_string(),
             Err(error) => error.to_string(),
         };
-        log!("cannot write the times of the last connections: {error}");
+        log!("cannot write the list of clients: {error}");
         lock(&self.state).unsaved = true;
     }
 
@@ -876,6 +897,12 @@ fn socket_pair() -> io::Result<(UnixStream, std::os::unix::net::UnixStream)> {
     Ok((UnixStream::from_std(near)?, far))
 }
 
+/// The name of a client between quotes. A quote in it must not look like the end
+/// of the name, with a false address behind it.
+fn in_quotes(name: &str) -> String {
+    printable(name).replace('\\', r"\\").replace('"', "\\\"")
+}
+
 /// A client in the log.
 struct Who<'a>(&'a Client, &'a str, SocketAddr);
 
@@ -887,7 +914,7 @@ impl std::fmt::Display for Who<'_> {
             "account {}, client {} \"{}\", from {}",
             printable(account),
             client.number,
-            printable(&client.name),
+            in_quotes(&client.name),
             address.ip().to_canonical()
         )
     }
@@ -1290,8 +1317,7 @@ impl Shared {
         };
         let clients = list.clients_of(Some(account.uid)).count();
         list.disallow(account.uid);
-        let done = self.commit(list).await;
-        done.map_err(|error| refusal(Refusal::Failed, error))?;
+        self.take_away(list).await?;
         log!(
             "disallowed: account {}, uid {}",
             printable(&account.name),
@@ -1317,8 +1343,7 @@ impl Shared {
             (List::clone(&state.list), state.info(client))
         };
         list.remove(client.number);
-        let done = self.commit(list).await;
-        done.map_err(|error| refusal(Refusal::Failed, error))?;
+        self.take_away(list).await?;
         Ok(FromService::Removed(Box::new(client)))
     }
 }
