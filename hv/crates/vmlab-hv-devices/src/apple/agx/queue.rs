@@ -2317,6 +2317,22 @@ impl Engine<'_> {
         }
     }
 
+    /// The driver's request for a halt has no answer yet, and the count says so.
+    /// The number of the request stays when the driver recovered one queue
+    /// alone (card #3673, TR), so the count can hold the answer of the request
+    /// before. That would tell the driver that the firmware is done with a job
+    /// that still runs and writes. So the count goes back to the number.
+    pub fn halt_is_open(&mut self, state: &QueueState, number: u64) {
+        let count = self.fw_status + self.table.halt_words.count;
+        let answer = number.wrapping_add(1);
+        if state.halt.is_none()
+            && self.vm.read_u64(count) == Ok(answer)
+            && let Err(f) = self.vm.write_u64(count, number)
+        {
+            self.note(format!("the firmware status does not map: {f}"));
+        }
+    }
+
     /// The firmware is halted and the driver set `resume`: the fault
     /// information goes, the halted job retires, and the queues run
     /// again. `true` when it resumed.

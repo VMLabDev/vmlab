@@ -639,7 +639,8 @@ impl Firmware {
         let computes = !builds && in_air.is_some_and(|f| f.pipe() == queue::pipe::COMPUTE);
         self.halting = Some(number);
         self.asked = (self.call_clock)();
-        let mut ring = false;
+        let mut ring =
+            self.with_engine(|engine, state, _| engine.halt_is_open(&state.queues, number));
         for stop in [false, true] {
             if !computes || self.flight.is_none() {
                 break;

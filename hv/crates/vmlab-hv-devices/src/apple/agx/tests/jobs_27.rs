@@ -526,12 +526,13 @@ fn a_halt_request_of_27_3_1_stops_a_render_that_goes_on() {
     impl Renderer for Render {
         fn run(&mut self, _: &Job, _: &mut UserVm) -> Result<(), RenderError> {
             self.0.lock().unwrap().2 += 1;
+            let start = std::time::Instant::now();
             loop {
                 let (stop, ends, _) = self.0.lock().unwrap().clone();
                 if stop.load(Ordering::SeqCst) {
                     return Err(RenderError::Stopped("the test's".into()));
                 }
-                if ends {
+                if ends || start.elapsed() > thread::NOBODY_STOPS {
                     return Ok(());
                 }
                 std::thread::sleep(Duration::from_micros(100));

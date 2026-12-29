@@ -396,6 +396,10 @@ fn destroy_context_waits_for_the_job_inside_the_write() {
     );
 }
 
+/// A job of a test that nobody stops ends after this time, so that the test
+/// fails and does not hang.
+pub(super) const NOBODY_STOPS: Duration = Duration::from_secs(20);
+
 /// A renderer whose first job runs until it is stopped, and then ends with the
 /// error that `ends` makes.
 #[derive(Clone)]
@@ -413,10 +417,11 @@ impl Renderer for Endless {
             ran.len() == 1
         };
         let stop = self.stop.lock().unwrap().clone();
-        while first && !stop.load(Ordering::SeqCst) {
+        let start = Instant::now();
+        while first && !stop.load(Ordering::SeqCst) && start.elapsed() < NOBODY_STOPS {
             std::thread::sleep(Duration::from_micros(100));
         }
-        match first {
+        match first && stop.load(Ordering::SeqCst) {
             true => Err((self.ends)("the test's".into())),
             false => Ok(()),
         }
@@ -465,9 +470,7 @@ impl Slow {
         scene.kwrite32(fuzzing::BARRIER + WAIT_VALUE, scene.kread32(free));
         let which = scene.kick(pipe::FRAGMENT, fuzzing::FRAG_INFO, 2, fuzzing::FRAG_SLOT);
         doorbell(&mut gpu.lock(), which);
-        eventually("the job runs", || {
-            renderer.ran.lock().unwrap().len() == 1
-        });
+        eventually("the job runs", || renderer.ran.lock().unwrap().len() == 1);
         let slow = Self {
             gpu,
             scene,
@@ -476,6 +479,9 @@ impl Slow {
             pipe,
         };
         slow.at(5 * SECOND);
+        // The answer of a request before this one, which had the same number.
+        let count = fuzzing::FW_STATUS + fw_status::HALT_COUNT;
+        slow.scene.kwrite64(count, 1);
         send(&mut slow.gpu.lock(), EP_DOORBELL, MSG_HALT << MSG_SHIFT);
         slow
     }
@@ -553,6 +559,7 @@ fn a_halt_stops_a_render_that_goes_on_and_recover_channel_retires_it() {
     let slow = Slow::new(pipe::VERTEX, RenderError::Stopped);
     slow.at(5 * SECOND + HALT_RENDER_NS - 1);
     std::thread::sleep(A_WHILE);
+    // The request has no answer yet, although the one before it had.
     assert_eq!((slow.halts(), slow.ran().len()), ((0, 0), 1));
     slow.at(5 * SECOND + HALT_RENDER_NS);
     slow.recovers();
