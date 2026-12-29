@@ -82,6 +82,8 @@ fn exports_only_the_committed_freeze_point() -> Result<()> {
     fs::create_dir(vm.join("tpm-state"))?;
     for name in [
         "tsc-hz",
+        "sep-state",
+        "sep-session",
         "log",
         "tpm-state/empty",
         "OVMF_VARS.fd",
@@ -144,7 +146,9 @@ fn exports_only_the_committed_freeze_point() -> Result<()> {
     ] {
         assert!(files.contains_key(name));
     }
-    assert!(!files.contains_key("vm/tsc-hz") && !files.contains_key("vm/log"));
+    for left_out in ["tsc-hz", "sep-state", "sep-session", "log"] {
+        assert!(!files.contains_key(&format!("vm/{left_out}")), "{left_out}");
+    }
     let state: MachineState = serde_json::from_slice(&files["vm/state.json"])?;
     assert_eq!(state.snapshots.len(), 1);
     assert_eq!(state.snapshots["base"].freeze_point, Some(1));

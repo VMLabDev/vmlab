@@ -5666,6 +5666,82 @@ async fn a_macos_m1_vm_takes_apples_values_from_the_host_config() {
     }
 }
 
+/// Card #3694: a macOS 27.3.1 VM gets the fields for the state of a session
+/// that came with its template, or those of its own `sep_session`, which stay
+/// with its disk. A bad file stops the start, by its line and with no word of
+/// it, and so does the setting on a macOS that does not ask for the fields.
+#[tokio::test]
+async fn a_macos_vm_takes_the_fields_for_a_session_from_its_template_or_its_own_file() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let dirs = Dirs::new();
+    let set = crate::template::macos::BootSet::of_version(&dirs.root, "27.3.1");
+    let own = dirs.root.join("own.txt");
+    let instance = |setting: bool, set: &crate::template::macos::BootSet| {
+        let setting = match setting {
+            true => format!("sep_session = \"{}\"", own.display()),
+            false => String::new(),
+        };
+        let decl = format!(
+            r#"vm "mac" {{ template = "scratch" arch = "aarch64" profile = "macos-m1" board = "j274" disk = 10GiB {setting} }}"#
+        );
+        let (vm, _hv) = vm(&dirs, &decl, Script::healthy());
+        let parts = vm.template();
+        vm.set_template(TemplateParts {
+            resolved: parts.resolved.clone(),
+            backing: None,
+            disk_size: parts.disk_size,
+            first_boot: None,
+            agent_version: parts.agent_version.clone(),
+            logins: Vec::new(),
+            variant: None,
+            template_vars: None,
+            template_m1n1: None,
+            template_macos: Some(set.clone()),
+            template_boot_logo: None,
+        });
+        vm
+    };
+    let start = |vm: Arc<VmInstance>| async move {
+        let (cbs, _observed) = callbacks();
+        start_vm(&vm, cbs).await?;
+        vm.stop(true).await
+    };
+    let kept = |vm: &VmInstance| std::fs::read_to_string(vm.dirs.sep_session()).ok();
+
+    // The clone of a template that has none, and then of one that has them.
+    let vm = instance(false, &set);
+    std::fs::remove_file(vm.dirs.primary_disk()).unwrap();
+    vm.ensure_disks().await.unwrap();
+    assert_eq!(kept(&vm), None);
+    std::fs::write(set.sep_session(), "from-template locked\n").unwrap();
+    std::fs::remove_file(vm.dirs.primary_disk()).unwrap();
+    vm.ensure_disks().await.unwrap();
+    start(vm.clone()).await.unwrap();
+    assert_eq!(kept(&vm).as_deref(), Some("from-template locked\n"));
+
+    std::fs::write(&own, "own locked\n").unwrap();
+    let vm = instance(true, &set);
+    start(vm.clone()).await.unwrap();
+    assert_eq!(kept(&vm).as_deref(), Some("own locked\n"));
+    let mode = std::fs::metadata(vm.dirs.sep_session())
+        .unwrap()
+        .permissions()
+        .mode();
+    assert_eq!(mode & 0o777, 0o600);
+    // They go with the disk from then on.
+    let vm = instance(false, &set);
+    start(vm.clone()).await.unwrap();
+    assert_eq!(kept(&vm).as_deref(), Some("own locked\n"));
+
+    std::fs::write(&own, "own locked\nsesame never\n").unwrap();
+    let why = format!("{:#}", start(instance(true, &set)).await.unwrap_err());
+    assert!(why.contains("line 2: a source is one of"), "{why}");
+    assert!(!why.contains("sesame") && !why.contains("never"), "{why}");
+    let old = crate::template::macos::BootSet::of_version(&dirs.root, "13.5");
+    let why = format!("{:#}", start(instance(true, &old)).await.unwrap_err());
+    assert!(why.contains("remove it"), "{why}");
+}
+
 /// Card #3272: a host GPU that cannot import the machine's RAM stops macOS
 /// before anything is launched, by the reason, and a Linux guest is warned
 /// once per start, in the output of the start and not in the log alone.

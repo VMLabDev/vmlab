@@ -366,8 +366,8 @@ impl Setup<'_> {
             .await
             .context("making the overlay of the boot")?;
         // The key bags on the disk open under the state of the boot that made
-        // it (card #3678).
-        self.boot_set.copy_sep_state(&vm.dirs.sep_state())?;
+        // it (card #3678). What the SEP gives for a session comes with it.
+        self.boot_set.copy_sep_files(&vm.dirs.sep_state())?;
         // vmlab-hv answers the flushes of this disk before the host has
         // synced it, so that a slow disk of the host does not bring S40, and
         // the sync comes after the boot (TB7). The file is open from before

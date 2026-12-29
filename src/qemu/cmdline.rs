@@ -37,6 +37,9 @@ pub struct VmPaths {
     /// Where vmlab-hv keeps the key bags' state of a macOS that has them
     /// (card #3678): `sep-state` beside the disk.
     pub apple_sep_state: Option<PathBuf>,
+    /// The user's fields for the state of a session (card #3694), when the
+    /// machine has them: `sep-session` beside the disk.
+    pub apple_sep_session: Option<PathBuf>,
     /// vmlab-agent channel (`vmlab.agent.0`): interactive terminals,
     /// streaming exec, file transfer, metrics — see `guest/agent-proto`.
     pub agent_sock: PathBuf,

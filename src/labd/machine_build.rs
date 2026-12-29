@@ -73,6 +73,9 @@ pub(super) fn rooted_vm_config(vm_cfg: &Vm, root: &Path) -> Vm {
     if let Some(m1n1) = &cfg.m1n1 {
         cfg.m1n1 = Some(root.join(m1n1));
     }
+    if let Some(session) = &cfg.sep_session {
+        cfg.sep_session = Some(root.join(session));
+    }
     if let Some(logo) = &cfg.boot_logo {
         cfg.boot_logo = Some(root.join(logo));
     }

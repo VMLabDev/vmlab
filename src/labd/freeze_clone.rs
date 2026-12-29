@@ -341,7 +341,7 @@ pub struct MachineClone {
     /// everything else is in place.
     pub overlays: Vec<Overlay>,
     /// `OVMF_VARS.fd`, `OVMF_VARS.boot`, `tpm-state/`, `clone-source`, `firstboot.done`,
-    /// `tsc-hz` and `sep-state`, when the frozen machine has them.
+    /// `tsc-hz`, `sep-state` and `sep-session`, when the frozen machine has them.
     pub copies: Vec<FileCopy>,
     /// `freeze-generation` beside the disks.
     pub generation_file: PathBuf,
@@ -533,6 +533,7 @@ fn machine_source(
             "firstboot.done",
             "tsc-hz",
             freeze::plan::SEP_STATE,
+            freeze::plan::SEP_SESSION,
         ],
         Kind::Container => &[],
     };
@@ -862,6 +863,7 @@ mod tests {
                     "firstboot.done",
                     "tsc-hz",
                     "sep-state",
+                    "sep-session",
                 ],
                 Some("x86_64/win2022"),
                 record(1),
@@ -897,7 +899,8 @@ mod tests {
                 "clone-source",
                 "firstboot.done",
                 "tsc-hz",
-                "sep-state"
+                "sep-state",
+                "sep-session"
             ]
         );
         assert!(c.copies.iter().all(|c| c.from.starts_with(gen1("dc01"))));

@@ -468,6 +468,20 @@ pub fn validate(file: &LabFile, ctx: &dyn ValidationContext) -> IssueList {
         for why in macos {
             issues.push(Issue::at(vm.span, why));
         }
+        if let Some(path) = &vm.sep_session
+            && let Err(why) = sep_session_check(
+                &format!("vm \"{}\"", vm.name),
+                path,
+                &file.root,
+                crate::config::model::is_macos_m1(
+                    vm.board.or(layer.meta().and_then(|m| m.board)),
+                    effective_profile_name(vm, layer.meta()).as_deref(),
+                ),
+                layer.meta().map(|m| m.version.as_str()),
+            )
+        {
+            issues.push(Issue::at(vm.span, why));
+        }
         if vm.boot_logo.is_some() && vm.board.is_some() {
             issues.push(Issue::at(
                 vm.span,
@@ -952,6 +966,9 @@ pub fn validate(file: &LabFile, ctx: &dyn ValidationContext) -> IssueList {
             issues.push(Issue::at(t.span, why));
         }
         if let Some(why) = template_m1n1_refusal(t) {
+            issues.push(Issue::at(t.span, why));
+        }
+        if let Some(why) = template_sep_session_refusal(t, &file.root) {
             issues.push(Issue::at(t.span, why));
         }
         if t.boot_logo.is_some() && t.board.is_some() {
@@ -2588,7 +2605,48 @@ pub(crate) fn macos_template_refusals(t: &TemplateDef, root: &Path) -> Vec<Strin
     let board = t.board.map(|b| board_template_refusals(t, b, root));
     let mut why = board.unwrap_or_default();
     why.extend(macos_template_issues(t));
+    why.extend(template_sep_session_refusal(t, root));
     why
+}
+
+/// Check the `sep_session` of `who`, a VM or a template (card #3694): it is a
+/// setting of macOS on the Apple M1 machine alone, of a release that asks for
+/// it, and its file is a good one. `version` is that of the template, when it
+/// is known. The error names the line and the rule, and no word of the file.
+fn sep_session_check(
+    who: &str,
+    path: &Path,
+    root: &Path,
+    macos: bool,
+    version: Option<&str>,
+) -> Result<(), String> {
+    use crate::template::macos::Version;
+    let named = format!("{who}: sep_session = \"{}\"", path.display());
+    if !macos {
+        return Err(format!(
+            "{named} is a setting of macOS on the Apple M1 machine only — remove it, or set \
+             board = \"j274\" and the profile `macos-m1`"
+        ));
+    }
+    if let Some(release) = version.and_then(Version::built)
+        && !release.has_key_bags()
+    {
+        return Err(format!(
+            "{named} — macOS {} does not ask for this data: remove the setting",
+            release.name()
+        ));
+    }
+    match vmlab_hv_proto::sep_session::SepSession::read(&root.join(path)) {
+        Ok(_) => Ok(()),
+        Err(error) => Err(format!("{named}: {error}")),
+    }
+}
+
+/// What is wrong with the `sep_session` of a template.
+fn template_sep_session_refusal(t: &TemplateDef, root: &Path) -> Option<String> {
+    let macos = crate::config::model::is_macos_m1(t.board, t.profile.as_deref());
+    let who = format!("template \"{}\"", t.name);
+    sep_session_check(&who, t.sep_session.as_ref()?, root, macos, Some(&t.version)).err()
 }
 
 /// The names that macOS has for itself: its accounts without the leading
@@ -7174,6 +7232,78 @@ lab "l" { vm "other" { template = "x86_64/t"
             m1n1.display()
         );
         assert_eq!(errs(64, false, &linux), [] as [String; 0]);
+    }
+
+    /// Card #3694: `sep_session` on a VM and on a template. The file is read
+    /// with the lab, and its error names the block, the file, the line and the
+    /// rule, with no word of it. It may lie outside the folder of the lab.
+    /// Another machine and a macOS that does not ask for it refuse it.
+    #[test]
+    fn a_sep_session_is_checked_with_the_lab_and_never_quoted() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("lab");
+        std::fs::create_dir(&root).unwrap();
+        std::fs::write(root.join("restore.ipsw"), b"").unwrap();
+        let session = dir.path().join("session.txt");
+        let vm = |machine: &str| format!(r#"lab "l" {{ vm "mac" {{ {machine} }} }}"#);
+        let mac =
+            r#"template = "aarch64/macos" arch = "aarch64" board = "j274" profile = "macos-m1""#;
+        let template = |version: &str| {
+            format!(
+                r#"template "macos" {{ version = "{version}" arch = "aarch64" board = "j274" profile = "macos-m1"
+                  source "image" {{ path = "restore.ipsw" }} sep_session = "../session.txt" }} lab "l" {{ }}"#
+            )
+        };
+        let errs = |body: &str| -> Vec<String> {
+            let mut file = lab(&format!("import <vmlab.wcl>\n{body}"));
+            file.root = root.clone();
+            let issues = validate(&file, &HvHost::kvm()).into_iter();
+            issues.map(|issue| issue.message).collect()
+        };
+        let own = format!(r#"sep_session = "{}""#, session.display());
+        let on_vm = vm(&format!("{mac} {own}"));
+        let on_template = template("27.3.1");
+
+        std::fs::write(&session, "# made up\nshut locked\n").unwrap();
+        for body in [&on_vm, &on_template] {
+            assert_eq!(errs(body), [] as [String; 0]);
+        }
+        let es = errs(&template("13.5"));
+        assert!(
+            es.len() == 1 && es[0].contains("macOS 13.5 does not ask"),
+            "{es:#?}"
+        );
+        let es = errs(&vm(&format!(r#"template = "x86_64/t" {own}"#)));
+        assert!(
+            es.len() == 1 && es[0].contains("macOS on the Apple M1 machine only"),
+            "{es:#?}"
+        );
+
+        for (text, says) in [
+            (
+                Some("shut locked\nsesame maybe"),
+                "session.txt\": line 2: a source is one of",
+            ),
+            (
+                Some("sesame zero"),
+                "session.txt\": one field of the file has the source",
+            ),
+            (None, "session.txt\": No such file"),
+        ] {
+            let _ = std::fs::remove_file(&session);
+            if let Some(text) = text {
+                std::fs::write(&session, text).unwrap();
+            }
+            for (body, who) in [(&on_vm, "vm \"mac\""), (&on_template, "template \"macos\"")] {
+                let es = errs(body);
+                assert_eq!(es.len(), 1, "{es:#?}");
+                assert!(es[0].starts_with(who) && es[0].contains(says), "{es:#?}");
+                assert!(
+                    !es[0].contains("sesame") && !es[0].contains("maybe"),
+                    "{es:#?}"
+                );
+            }
+        }
     }
 
     /// Phase macos-m1, A1, A2, A7, C2: a template on the `macos-m1` profile
