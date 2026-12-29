@@ -5,6 +5,7 @@ pub mod appshare;
 #[cfg(any(test, fuzzing))]
 mod archive_fuzz;
 pub mod cli;
+mod clientd;
 pub mod config;
 pub mod dev;
 mod durable_json;
@@ -36,6 +37,7 @@ pub mod profiles;
 pub mod proto;
 mod qemu;
 pub mod record;
+mod remote_command;
 /// The lab status projection every surface renders (ADR-0004): produced by the
 /// lab daemon, consumed unchanged by the CLI table.
 pub mod status;

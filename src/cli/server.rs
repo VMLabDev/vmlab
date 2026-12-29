@@ -10,13 +10,49 @@ use vmlab_link::accounts::{Caller, ClientInfo, FOLDER, PairingEnd};
 use vmlab_link::pairing::ServerAddress;
 
 use super::lab::rt;
+use super::server_setup::{self, Choice};
 use super::text;
-use crate::known_servers::{First, Pairing, Servers, own_name};
+use crate::clientd::{self, Down};
+use crate::known_servers::{Pairing, Servers, own_name};
 use crate::version::BUILD;
 
 /// Server mode (PRD §23).
 #[derive(Subcommand)]
 pub enum ServerCmd {
+    /// Unfinished: turn server mode on for this machine, and start it with the
+    /// machine (root only)
+    ///
+    /// Prints each file, account and unit before it makes them, and asks. Run
+    /// again, it only does what is missing or old, and keeps the port and the
+    /// address. It changes no firewall: the port must be opened by hand.
+    Install {
+        /// The address that a pairing gives to the clients: a name or an IP
+        /// address [default: the one with the default route]
+        #[arg(long, value_name = "HOST[:PORT]")]
+        address: Option<String>,
+        /// The TCP port [default: 8655]
+        #[arg(long, value_parser = clap::value_parser!(u16).range(1024..))]
+        port: Option<u16>,
+        /// Do not ask
+        #[arg(long, short)]
+        yes: bool,
+    },
+    /// Unfinished: take back what `install` made (root), or stop the daemon of
+    /// your account (every other user)
+    ///
+    /// Running machines go on. As root it asks before it deletes the key of the
+    /// server and the list of clients; with `--yes` they stay.
+    Uninstall {
+        /// Delete the key of the server and the list of clients too
+        #[arg(long)]
+        all: bool,
+        /// Do not ask
+        #[arg(long, short)]
+        yes: bool,
+    },
+    /// Unfinished: show whether this machine is a server, and the servers that it
+    /// knows
+    Status,
     /// Unfinished: allow an account of this machine to use server mode (root
     /// only)
     ///
@@ -81,12 +117,45 @@ pub enum ServerCmd {
         #[arg(long = "as", value_name = "SERVER")]
         server: Option<String>,
     },
+    /// Unfinished: list the servers that this machine is paired with, and
+    /// whether they are there
+    List,
+    /// Unfinished: choose the server for the lab in this folder
+    ///
+    /// The choice is kept in your own settings and not in `vmlab.wcl`. A command
+    /// can name another server with `--server`, and `--server=` is this machine.
+    Use {
+        /// The name of the server, from `vmlab server list`
+        #[arg(required_unless_present = "local")]
+        server: Option<String>,
+        /// Run this lab on this machine again
+        #[arg(long, conflicts_with = "server")]
+        local: bool,
+    },
+    /// Unfinished: delete the key and the entry of a server on this machine
+    ///
+    /// The server still lists this machine until `vmlab server remove` there.
+    Forget {
+        /// The name of the server, from `vmlab server list`
+        server: String,
+    },
 }
 
 pub fn cmd_server(cmd: ServerCmd) -> Result<()> {
     eprintln!("Server mode is unfinished and not in any release.");
     rt()?.block_on(async {
         match cmd {
+            ServerCmd::Install { address, port, yes } => {
+                server_setup::install(Choice { port, address }, yes).await
+            }
+            ServerCmd::Uninstall { all, yes } => server_setup::uninstall(yes, all),
+            ServerCmd::Status => status().await,
+            ServerCmd::List => {
+                print!("{}", server_table(&known().await?));
+                Ok(())
+            }
+            ServerCmd::Use { server, .. } => choose(server.as_deref()),
+            ServerCmd::Forget { server } => forget(&server),
             ServerCmd::Allow { user } => allow(&user).await,
             ServerCmd::Disallow { user } => disallow(&user).await,
             ServerCmd::Pair { cancel: true, .. } => cancel().await,
@@ -130,6 +199,7 @@ async fn allow(user: &str) -> Result<()> {
         "The account {} (uid {uid}) may use server mode.",
         shown(&account)
     );
+    server_setup::start_without_login(&account);
     Ok(())
 }
 
@@ -140,6 +210,7 @@ async fn disallow(user: &str) -> Result<()> {
          {clients}.",
         shown(&account)
     );
+    server_setup::say_that_it_lingers(&account);
     Ok(())
 }
 
@@ -150,6 +221,8 @@ async fn pair(replace: Option<&str>) -> Result<()> {
             "The older pairing of this account has ended. Its command does not work any more."
         );
     }
+    // After the service has said that this account may use server mode.
+    server_setup::start_for_user();
     println!(
         "Run this on your own machine within {} minutes. It works once.\n\n  \
          vmlab server add {} --key {} --code {}\n\n\
@@ -242,6 +315,116 @@ fn table(clients: &[ClientInfo], accounts: bool) -> String {
     out
 }
 
+/// A server that this machine knows, for the list: name, address, account and
+/// state.
+type Row = [String; 4];
+
+/// Asks for all servers at the same time.
+async fn known() -> Result<Vec<Row>> {
+    let servers = Servers::open()?;
+    let mut rows = Vec::new();
+    let mut asked = tokio::task::JoinSet::new();
+    for (place, name) in servers.names()?.into_iter().enumerate() {
+        let (address, account) = match servers.load(&name) {
+            Ok(known) => (known.address.to_string(), known.account),
+            Err(error) => {
+                let state = text::report(&format!("{error:#}")).into_owned();
+                rows.push([name, "-".into(), "-".into(), state]);
+                continue;
+            }
+        };
+        let account = account.as_deref().map_or("-".into(), shown).into_owned();
+        rows.push([name.clone(), address, account, String::new()]);
+        asked.spawn(async move { (place, clientd::state(&name).await) });
+    }
+    while let Some(answer) = asked.join_next().await {
+        let (place, state) = answer?;
+        rows[place][3] = match state {
+            Ok(build) => format!("up, vmlab {}", shown(&build)),
+            Err(error) => match error.downcast_ref::<Down>() {
+                Some(down) => down.short.clone(),
+                None => text::report(&format!("{error:#}")).into_owned(),
+            },
+        };
+    }
+    Ok(rows)
+}
+
+fn server_table(servers: &[Row]) -> String {
+    if servers.is_empty() {
+        return "This machine is paired with no server.\n".to_owned();
+    }
+    let head = ["NAME", "ADDRESS", "ACCOUNT", "STATE"].map(String::from);
+    let width = |column: usize| {
+        let cells = servers.iter().chain([&head]);
+        let widths = cells.map(|row| row[column].chars().count());
+        widths.max().unwrap_or(0)
+    };
+    let widths = [0, 1, 2].map(width);
+    let mut out = String::new();
+    for [name, address, account, state] in [&head].into_iter().chain(servers) {
+        let _ = writeln!(
+            out,
+            "{name:<0$} {address:<1$} {account:<2$} {state}",
+            widths[0], widths[1], widths[2]
+        );
+    }
+    out
+}
+
+async fn status() -> Result<()> {
+    println!("This machine as a server");
+    for (part, state) in server_setup::state().await {
+        println!("  {part}: {}", text::report(&state));
+    }
+    println!("\nThis machine as a client");
+    for line in server_table(&known().await?).lines() {
+        println!("  {line}");
+    }
+    if let Some(server) = crate::known_servers::chosen_here()? {
+        println!("  The lab in this folder uses \"{}\".", shown(&server));
+    }
+    Ok(())
+}
+
+/// Chooses the server for the lab around the present folder, or this machine.
+fn choose(server: Option<&str>) -> Result<()> {
+    let folder = std::env::current_dir().context("finding the present folder")?;
+    let lab = crate::paths::find_lab_root(&folder)?;
+    let before = Servers::open()?.choose(&lab, server)?;
+    let lab = lab.display();
+    match (server, before) {
+        (Some(server), _) => println!(
+            "The lab in {lab} uses the server \"{server}\" now. Of its commands only `vmlab \
+             status` works with a server yet."
+        ),
+        (None, Some(before)) => println!(
+            "The lab in {lab} runs on this machine again, and not on \"{}\".",
+            shown(&before)
+        ),
+        (None, None) => println!("The lab in {lab} runs on this machine already."),
+    }
+    Ok(())
+}
+
+fn forget(server: &str) -> Result<()> {
+    let labs = Servers::open()?.forget(server)?;
+    println!(
+        "The key for the server \"{server}\" is deleted. The server still lists this machine: \
+         remove it there with `vmlab server remove`."
+    );
+    if !labs.is_empty() {
+        println!(
+            "These labs still use it, and their commands fail until you choose again with `vmlab \
+             server use` in their folder:"
+        );
+        for lab in labs {
+            println!("  {}", lab.display());
+        }
+    }
+    Ok(())
+}
+
 async fn remove(client: &str) -> Result<()> {
     let client = service().await?.remove(client).await?;
     println!(
@@ -271,21 +454,9 @@ async fn add(pairing: Pairing) -> Result<()> {
              the server still shows the old one, remove it there."
         );
     }
-    match paired.first {
-        First::Up => {}
-        First::NoLinkDaemon => {
-            eprintln!(
-                "The daemon of your account does not run on the server, so nothing works yet."
-            );
-        }
-        First::Version(mismatch) => eprintln!("{}", mismatch.message(&paired.server)),
-        First::NotKnown => eprintln!("The server has removed this machine again."),
-        First::Failed(error) => {
-            eprintln!(
-                "The first connection after the pairing failed: {}",
-                shown(&error)
-            );
-        }
+    if let Err(why) = paired.first {
+        let why = why.message(&paired.server);
+        eprintln!("Nothing works yet. {}", text::report(&why));
     }
     Ok(())
 }
@@ -295,6 +466,20 @@ mod tests {
     use vmlab_link::accounts::{ClientNumber, LastConnection};
 
     use super::*;
+
+    #[test]
+    fn the_list_of_servers_has_its_columns() {
+        let row = |words: [&str; 4]| words.map(String::from);
+        let rows = [
+            row(["lab", "192.0.2.7:8655", "alice", "up, vmlab 1.0"]),
+            row(["far-away", "a:1", "-", "not reachable"]),
+        ];
+        let table = server_table(&rows);
+        let lines: Vec<&str> = table.lines().collect();
+        assert_eq!(lines[0], "NAME     ADDRESS        ACCOUNT STATE");
+        assert_eq!(lines[2], "far-away a:1            -       not reachable");
+        assert!(server_table(&[]).contains("no server"));
+    }
 
     #[test]
     fn the_list_of_clients_shows_accounts_to_root_and_no_control_characters() {

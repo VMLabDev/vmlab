@@ -185,6 +185,49 @@ fn pair_and_remove() {
     wait_for_status(key, &pair, "alice");
     assert_eq!(status(key, &pair).unwrap()["client"], "laptop");
 
+    // The same client through its own commands, two of them at the same time.
+    let lab = Path::new("/home/laptop/lab");
+    std::fs::create_dir(lab).unwrap();
+    std::fs::write(lab.join("vmlab.wcl"), "import <vmlab.wcl>\nlab \"web\" {}\n").unwrap();
+    must("chown", &["-R", "laptop", "/home/laptop/lab"]);
+    let laptop = |words: &[&str]| {
+        let mut command = command("laptop", vmlab(), words);
+        command.current_dir(lab);
+        command.output().unwrap()
+    };
+    std::thread::scope(|scope| {
+        let status = || laptop(&["--server", "lab", "status"]);
+        for output in [scope.spawn(status), scope.spawn(status)] {
+            let output = output.join().unwrap();
+            assert!(output.status.success(), "{}", text(&output));
+            let shown = String::from_utf8_lossy(&output.stdout);
+            assert_eq!(shown, "lab \"web\": not running\n");
+        }
+    });
+    let output = laptop(&["server", "use", "lab"]);
+    assert!(output.status.success(), "{}", text(&output));
+    let output = laptop(&["status", "--json"]);
+    let shown: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(shown["running"], false);
+    // A command that has no way to the server yet does not run here instead.
+    let output = laptop(&["up"]);
+    assert!(!output.status.success());
+    let shown = text(&output);
+    assert!(
+        shown.contains("`up` does not work with a server yet"),
+        "{shown}"
+    );
+    let output = laptop(&["server", "status"]);
+    let shown = text(&output);
+    assert!(
+        shown.contains("alice") && shown.contains("up, vmlab"),
+        "{shown}"
+    );
+    assert!(
+        shown.contains("The lab in this folder uses \"lab\""),
+        "{shown}"
+    );
+
     // A client that is connected is cut off at once.
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let connection = runtime.block_on(connect(key, &pair)).unwrap();
@@ -195,6 +238,20 @@ fn pair_and_remove() {
     runtime.block_on(connection.ended());
     assert!(start.elapsed() < Duration::from_secs(5), "it took too long");
     assert_eq!(status(key, &pair), Err("not known".into()));
+    let output = laptop(&["status"]);
+    assert!(!output.status.success());
+    let shown = text(&output);
+    assert!(shown.contains("does not know this machine"), "{shown}");
+    let output = laptop(&["server", "forget", "lab"]);
+    assert!(
+        text(&output).contains("/home/laptop/lab"),
+        "{}",
+        text(&output)
+    );
+    let output = laptop(&["status"]);
+    assert!(text(&output).contains("not paired"), "{}", text(&output));
+    let output = laptop(&["server", "use", "--local"]);
+    assert!(output.status.success(), "{}", text(&output));
     let output = run_server("root", &["remove", "phone"]);
     assert!(output.status.success(), "{}", text(&output));
 }

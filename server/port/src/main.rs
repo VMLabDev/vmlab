@@ -9,10 +9,17 @@ use vmlab_link::pairing::ServerAddress;
 use vmlab_port::limits;
 use vmlab_port::service::{Listen, Options, Service, StartError, System};
 
+/// The version of the release, which `build/dist.sh` gives, else of the crate.
+const BUILD: &str = match option_env!("VMLAB_PORT_BUILD") {
+    Some(build) => build,
+    None => env!("CARGO_PKG_VERSION"),
+};
+
 const HELP: &str = "\
 vmlab-port: the port service of vmlab's server mode
 
-UNFINISHED. Server mode is not in any release, and nothing starts this program.
+UNFINISHED. Server mode is not in any release. `vmlab server install` sets this
+program up as a service.
 
 It owns the network port of a server and passes each connection to the account
 that the key of the client belongs to. It runs in an account of its own, never
@@ -49,7 +56,7 @@ fn main() -> ExitCode {
 /// `None` when there was only something to print.
 fn read(mut words: impl Iterator<Item = std::ffi::OsString>) -> Result<Option<Options>, String> {
     let mut options = Options {
-        build: env!("CARGO_PKG_VERSION").into(),
+        build: BUILD.into(),
         listen: Listen::Port(limits::PORT),
         address: None,
         state: "/var/lib/vmlab-port".into(),

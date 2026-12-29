@@ -14,12 +14,16 @@ mod lab_move;
 pub mod machine;
 pub mod port;
 pub mod record;
+mod remote;
 pub mod server;
+mod server_setup;
 pub(crate) mod text;
 pub mod tty_attach;
 pub mod usb;
 pub mod validate;
 pub mod worktree;
+
+pub(crate) use remote::{Place, place};
 
 use anyhow::Result;
 use clap::{Parser, Subcommand, ValueEnum};
@@ -75,8 +79,24 @@ pub struct Cli {
     /// name; an empty ID runs the lab under its declared name.
     #[arg(long, global = true, value_name = "ID")]
     instance: Option<String>,
+    /// Unfinished: run the command on this server, by its name in `vmlab server
+    /// list`. Default: `$VMLAB_SERVER`, else the choice of `vmlab server use`
+    /// for this lab; an empty NAME runs it on this machine.
+    #[arg(long = "server", id = "on_server", global = true, value_name = "NAME")]
+    on_server: Option<String>,
     #[command(subcommand)]
     command: Command,
+}
+
+impl Cli {
+    pub(crate) fn command(&self) -> &Command {
+        &self.command
+    }
+
+    /// The value of `--server`.
+    pub(crate) fn server(&self) -> Option<&str> {
+        self.on_server.as_deref()
+    }
 }
 
 #[derive(Subcommand)]
@@ -125,6 +145,9 @@ pub enum Command {
         /// Print the lab daemon's status projection as JSON
         #[arg(long)]
         json: bool,
+        /// Internal: a lab by its name, for a client of server mode
+        #[arg(long, hide = true)]
+        lab: Option<String>,
     },
     /// Validate the lab file with no side effects
     Validate,
@@ -351,6 +374,13 @@ pub enum Command {
     /// Internal: run the link daemon of server mode in the foreground
     #[command(name = "__linkd", hide = true)]
     Linkd,
+    /// Internal: run the client program of server mode in the foreground
+    #[command(name = "__clientd", hide = true)]
+    Clientd {
+        /// The environment, when the way it is started does not keep it
+        #[arg(long)]
+        environment: Option<String>,
+    },
 }
 
 /// The dev-machine verbs (PRD §19.7).
@@ -798,11 +828,23 @@ pub(crate) fn run_parsed(cli: Cli) -> ExitCode {
         Command::Supervisord
             | Command::Labd { .. }
             | Command::Linkd
+            | Command::Clientd { .. }
             | Command::Vncbridge { .. }
             | Command::Appsession(_)
     );
     if person_facing {
         broken_pipe::install();
+    }
+    if person_facing {
+        match remote::run(&cli) {
+            Ok(None) => {}
+            Ok(Some(code)) => return code,
+            Err(err) if broken_pipe::is_closed_stdout(&err) => broken_pipe::exit_as_sigpipe(),
+            Err(err) => {
+                eprintln!("{}", text::report(&format!("{err:?}")));
+                return ExitCode::FAILURE;
+            }
+        }
     }
     let result = match cli.command {
         Command::Up { vms, wait, record } => {
@@ -813,7 +855,7 @@ pub(crate) fn run_parsed(cli: Cli) -> ExitCode {
         Command::Destroy {
             discard_guest_changes,
         } => lab::cmd_destroy(discard_guest_changes),
-        Command::Status { verbose, json } => lab::cmd_status(verbose, json),
+        Command::Status { verbose, json, lab } => lab::cmd_status(verbose, json, lab),
         Command::Validate => validate::cmd_validate().map(|_| ()),
         Command::Doctor => return doctor::run(),
         Command::Vm { cmd } => match cmd {
@@ -991,6 +1033,10 @@ pub(crate) fn run_parsed(cli: Cli) -> ExitCode {
         Command::Linkd => {
             init_daemon_tracing();
             crate::linkd::run()
+        }
+        Command::Clientd { environment } => {
+            init_daemon_tracing();
+            crate::clientd::run(environment)
         }
     };
     match result {

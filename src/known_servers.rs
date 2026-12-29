@@ -4,6 +4,7 @@
 //! Each server has a folder below `~/.config/vmlab/servers` with the private
 //! key of this machine for it and what this machine knows about it.
 
+use std::collections::BTreeMap;
 use std::os::unix::fs::{DirBuilderExt as _, MetadataExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -21,11 +22,15 @@ use vmlab_link::mux::{ByeCode, Kind, Side};
 use vmlab_link::pairing::{Code, PairingAnswer, PairingMessage, ServerAddress, is_client_name};
 use vmlab_link::tls::{self, Client, ServerKey, TlsError};
 
-use crate::linkd::Status;
+use crate::linkd::{Status, UNIT as LINK_UNIT};
 use crate::version::BUILD;
 
+const SERVERS: &str = "servers";
 const KEY: &str = "key";
 const ENTRY: &str = "server.json";
+
+/// Which lab folder uses which server.
+const LABS: &str = "labs.json";
 
 /// Time for the whole first connection after a pairing.
 const CHECK_TIME: Duration = Duration::from_secs(30);
@@ -64,29 +69,44 @@ pub(crate) struct Paired {
 }
 
 /// How the first connection after the pairing went (A4).
-#[derive(Debug)]
-pub(crate) enum First {
-    Up,
-    /// The link daemon of the account does not run.
-    NoLinkDaemon,
-    Version(Mismatch),
-    /// The key is not known at the server.
-    NotKnown,
-    Failed(String),
+pub(crate) type First = Result<(), NoConnection>;
+
+/// A server that this machine is paired with, ready to connect to it.
+pub(crate) struct Known {
+    pub address: ServerAddress,
+    pub account: Option<String>,
+    client: Client,
+}
+
+impl Known {
+    /// Connects. `session` tells the server if this is the same program as
+    /// before (W3).
+    pub async fn connect(&self, session: [u8; 16]) -> Result<(Connection, Hello), NoConnection> {
+        connect(&self.client, &self.address, session, &mut Shown::default()).await
+    }
+}
+
+/// The servers that lab folders use, in `labs.json` (X1).
+#[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Labs {
+    #[serde(default)]
+    labs: BTreeMap<PathBuf, String>,
 }
 
 /// The folder of all servers.
+#[derive(Clone)]
 pub(crate) struct Servers {
     folder: PathBuf,
 }
 
 impl Servers {
     pub fn open() -> Result<Self> {
-        Self::at(crate::paths::config_dir().join("servers"))
+        Self::at(crate::paths::config_dir().join(SERVERS))
     }
 
     /// Makes the folder. Refuses one that another account owns or can open.
-    fn at(folder: PathBuf) -> Result<Self> {
+    pub fn at(folder: PathBuf) -> Result<Self> {
         if let Some(parent) = folder.parent() {
             crate::durable_json::ensure_directory(parent)?;
         }
@@ -109,6 +129,85 @@ impl Servers {
             folder.display()
         );
         Ok(Self { folder })
+    }
+
+    fn entry(&self, name: &str) -> Result<Entry> {
+        // The name comes from the user or from a file, and becomes a path.
+        if folder_name(name) != name || !self.folder.join(name).is_dir() {
+            bail!(
+                "This machine is not paired with a server \"{name}\". `vmlab server list` shows \
+                 the servers that it knows. To pair it, run `vmlab server pair` on the server."
+            );
+        }
+        let path = self.folder.join(name).join(ENTRY);
+        let text = std::fs::read(&path).with_context(|| format!("reading {}", path.display()))?;
+        serde_json::from_slice(&text).with_context(|| format!("reading {}", path.display()))
+    }
+
+    /// What is needed to connect to this server.
+    pub fn load(&self, name: &str) -> Result<Known> {
+        let entry = self.entry(name)?;
+        let pair = KeyPair::load(&self.folder.join(name).join(KEY))?;
+        Ok(Known {
+            address: entry.address,
+            account: entry.account,
+            client: Client::new(&pair, ServerKey::Key(entry.key)),
+        })
+    }
+
+    /// The names of all servers here, in order.
+    pub fn names(&self) -> Result<Vec<String>> {
+        let folder = std::fs::read_dir(&self.folder)
+            .with_context(|| format!("reading {}", self.folder.display()))?;
+        let mut names = Vec::new();
+        for found in folder {
+            // Other files here have a dot in their name.
+            if let Ok(name) = found?.file_name().into_string()
+                && folder_name(&name) == name
+            {
+                names.push(name);
+            }
+        }
+        names.sort();
+        Ok(names)
+    }
+
+    /// Deletes the key and the entry of a server. Gives the lab folders that
+    /// still use it: they must not run on this machine without a word.
+    pub fn forget(&self, name: &str) -> Result<Vec<PathBuf>> {
+        let folder = self.folder.join(name);
+        ensure!(
+            folder_name(name) == name && folder.is_dir(),
+            "this machine is not paired with a server \"{name}\""
+        );
+        std::fs::remove_dir_all(&folder)
+            .with_context(|| format!("deleting {}", folder.display()))?;
+        let labs = read_labs(&self.folder)?.labs.into_iter();
+        Ok(labs
+            .filter(|(_, server)| server == name)
+            .map(|(lab, _)| lab)
+            .collect())
+    }
+
+    /// Chooses the server for the lab in this folder, or none. Gives the one
+    /// from before.
+    pub fn choose(&self, lab: &Path, server: Option<&str>) -> Result<Option<String>> {
+        if let Some(server) = server {
+            self.entry(server)?;
+        }
+        // Two commands at once must not lose the choice of one of them.
+        let lock = std::fs::File::open(&self.folder)
+            .with_context(|| format!("opening {}", self.folder.display()))?;
+        let _lock = nix::fcntl::Flock::lock(lock, nix::fcntl::FlockArg::LockExclusive)
+            .map_err(|(_, error)| error)
+            .with_context(|| format!("locking {}", self.folder.display()))?;
+        let mut labs = read_labs(&self.folder)?;
+        let before = match server {
+            Some(server) => labs.labs.insert(lab.to_owned(), server.to_owned()),
+            None => labs.labs.remove(lab),
+        };
+        crate::durable_json::save(&self.folder.join(LABS), &labs)?;
+        Ok(before)
     }
 
     /// Pairs this machine, by the order of A2: the key is on disk before the
@@ -204,8 +303,8 @@ impl Servers {
         error: &str,
     ) -> Result<Paired> {
         let seen = first_connection(client, &address).await;
-        let (First::Up | First::NoLinkDaemon | First::Version(_), Some(key)) =
-            (&seen.first, seen.key)
+        let (Ok(()) | Err(NoConnection::NoLinkDaemon | NoConnection::Version(_)), Some(key)) =
+            (&seen.first, seen.shown.key)
         else {
             bail!(
                 "The pairing did not finish: {error}. If `vmlab server clients` on the server \
@@ -278,26 +377,45 @@ impl Servers {
         if entry.account.is_none() {
             return Ok(None);
         }
-        let folder = std::fs::read_dir(&self.folder)
-            .with_context(|| format!("reading {}", self.folder.display()))?;
-        for found in folder {
-            let found = found?;
-            let Ok(name) = found.file_name().into_string() else {
-                continue;
-            };
-            if folder_name(&name) != name {
-                continue;
-            }
+        for name in self.names()? {
             // One that cannot be read is none that may be replaced.
-            let old = std::fs::read(found.path().join(ENTRY))
-                .ok()
-                .and_then(|text| serde_json::from_slice::<Entry>(&text).ok());
-            if old.is_some_and(|old| old.key == entry.key && old.account == entry.account) {
+            if self
+                .entry(&name)
+                .is_ok_and(|old| old.key == entry.key && old.account == entry.account)
+            {
                 return Ok(Some(name));
             }
         }
         Ok(None)
     }
+}
+
+fn read_labs(folder: &Path) -> Result<Labs> {
+    let path = folder.join(LABS);
+    match std::fs::read(&path) {
+        Ok(text) => {
+            serde_json::from_slice(&text).with_context(|| format!("reading {}", path.display()))
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Labs::default()),
+        Err(error) => Err(error).with_context(|| format!("reading {}", path.display())),
+    }
+}
+
+/// The server that was chosen for the lab around the present folder. This is the one
+/// look that vmlab takes at the files of server mode when nobody uses it (B6).
+pub(crate) fn chosen_here() -> Result<Option<String>> {
+    let folder = std::env::current_dir().unwrap_or_default();
+    chosen_in(&crate::paths::config_dir().join(SERVERS), &folder)
+}
+
+fn chosen_in(servers: &Path, folder: &Path) -> Result<Option<String>> {
+    let mut labs = read_labs(servers)?.labs;
+    if labs.is_empty() {
+        return Ok(None);
+    }
+    // Without a lab around there is nothing to choose for.
+    let root = crate::paths::find_lab_root(folder).ok();
+    Ok(root.and_then(|root| labs.remove(&root)))
 }
 
 /// The name of this machine for a server, as far as it fits.
@@ -338,56 +456,165 @@ async fn reach(address: &ServerAddress) -> Result<TcpStream> {
     Ok(stream)
 }
 
+/// Why there is no connection to a server.
+#[derive(Debug, Clone)]
+pub(crate) enum NoConnection {
+    /// Nothing answers at the address.
+    Unreachable(String),
+    /// The link daemon of the account does not run.
+    NoLinkDaemon,
+    /// The key is not known at the server (C10).
+    NotKnown,
+    WrongKey,
+    /// Two machines have the same key and replace each other (W3).
+    KeyUsedTwice,
+    Version(Mismatch),
+    /// The port service is of another version.
+    Service(&'static str),
+    Failed(String),
+}
+
+impl NoConnection {
+    /// Waiting does not help (W2).
+    pub fn is_final(&self) -> bool {
+        matches!(
+            self,
+            NoConnection::NotKnown
+                | NoConnection::KeyUsedTwice
+                | NoConnection::Version(_)
+                | NoConnection::Service(_)
+        )
+    }
+
+    /// In a few words, for a list of servers.
+    pub fn short(&self) -> &'static str {
+        match self {
+            NoConnection::Unreachable(_) => "not reachable",
+            NoConnection::NoLinkDaemon => "the daemon of your account does not run there",
+            NoConnection::NotKnown => "does not know this machine",
+            NoConnection::WrongKey => "another key than the one that is known here",
+            NoConnection::KeyUsedTwice => "two machines use the same key",
+            NoConnection::Version(_) | NoConnection::Service(_) => "another version of vmlab",
+            NoConnection::Failed(_) => "the connection failed",
+        }
+    }
+
+    /// What the user reads. `server` is the name of the server here.
+    pub fn message(&self, server: &str) -> String {
+        match self {
+            NoConnection::Unreachable(why) => format!(
+                "The server \"{server}\" is not reachable: {why}. Look if it runs, if its port \
+                 service runs, and if its firewall lets this machine in."
+            ),
+            NoConnection::NoLinkDaemon => format!(
+                "The daemon of your account does not run on the server \"{server}\". Start it \
+                 there, in your account: systemctl --user start {LINK_UNIT}"
+            ),
+            NoConnection::NotKnown => format!(
+                "The server \"{server}\" does not know this machine. It was removed there, or \
+                 the server was set up again. Pair it again: run `vmlab server pair` on the \
+                 server."
+            ),
+            NoConnection::WrongKey => format!(
+                "At the address of the server \"{server}\" answers a machine with another key. \
+                 Either the server was set up again, and then pair it again, or another machine \
+                 has its address."
+            ),
+            NoConnection::KeyUsedTwice => format!(
+                "Two machines use the same key for the server \"{server}\", perhaps because one is \
+                 a copy of the other. Pair one of them again: run `vmlab server pair` on the \
+                 server."
+            ),
+            NoConnection::Version(mismatch) => mismatch.message(server),
+            NoConnection::Service(text) => (*text).to_owned(),
+            NoConnection::Failed(why) => {
+                format!("The connection to the server \"{server}\" failed: {why}")
+            }
+        }
+    }
+}
+
+/// What the server has shown, also when no connection came up.
+#[derive(Default)]
+struct Shown {
+    key: Option<PublicKey>,
+}
+
+async fn connect(
+    client: &Client,
+    address: &ServerAddress,
+    session: [u8; 16],
+    shown: &mut Shown,
+) -> Result<(Connection, Hello), NoConnection> {
+    let stream = reach(address)
+        .await
+        .map_err(|error| NoConnection::Unreachable(format!("{:#}", error.root_cause())))?;
+    let (mut stream, answer) = match client.connect(stream, Purpose::Connect, b"").await {
+        Ok(connected) => connected,
+        Err(TlsError::NotKnown) => return Err(NoConnection::NotKnown),
+        Err(TlsError::WrongServerKey) => return Err(NoConnection::WrongKey),
+        Err(error) => return Err(NoConnection::Failed(error.to_string())),
+    };
+    shown.key = tls::server_key(&stream);
+    match answer {
+        Answer::Yes => {}
+        Answer::NoLinkDaemon => return Err(NoConnection::NoLinkDaemon),
+        Answer::UnknownKey => return Err(NoConnection::NotKnown),
+        Answer::UnknownPurpose | Answer::Other(_) => {
+            return Err(NoConnection::Service(answer.refusal().unwrap_or_default()));
+        }
+        other => {
+            let why = other.refusal().unwrap_or_default();
+            return Err(NoConnection::Failed(why.to_owned()));
+        }
+    }
+    let own = Hello::new(BUILD, Some(session));
+    match hello::exchange(&mut stream, Side::Client, &own).await {
+        Ok((_, server)) => Ok((Connection::start(stream, Side::Client), server)),
+        Err(HelloError::Version(mismatch)) => Err(NoConnection::Version(mismatch)),
+        Err(error) => Err(NoConnection::Failed(error.to_string())),
+    }
+}
+
 struct Seen {
     first: First,
-    /// What the server has shown, when it was reached.
-    key: Option<PublicKey>,
+    shown: Shown,
     account: Option<String>,
 }
 
 /// Connects once after a pairing, so that a version that does not fit shows at
 /// once, and to find out if a pairing whose answer got lost is good (A4).
 async fn first_connection(client: &Client, address: &ServerAddress) -> Seen {
-    let mut seen = Seen {
-        first: First::Failed(String::new()),
-        key: None,
-        account: None,
+    let (mut shown, mut account) = (Shown::default(), None);
+    let check = async {
+        let session = random().map_err(|error| NoConnection::Failed(error.to_string()))?;
+        let (connection, _) = connect(client, address, session, &mut shown).await?;
+        account = Some(ask_status(&connection).await?.account);
+        connection.close(ByeCode::Ended).await;
+        Ok(())
     };
-    let result = timeout(CHECK_TIME, connect_once(client, address, &mut seen)).await;
-    seen.first = match result {
-        Ok(Ok(first)) => first,
-        Ok(Err(error)) => First::Failed(format!("{error:#}")),
-        Err(_) => First::Failed("the server did not answer in time".into()),
+    let first = match timeout(CHECK_TIME, check).await {
+        Ok(first) => first,
+        Err(_) => Err(NoConnection::Failed(
+            "the server did not answer in time".into(),
+        )),
     };
-    seen
+    Seen {
+        first,
+        shown,
+        account,
+    }
 }
 
-async fn connect_once(client: &Client, address: &ServerAddress, seen: &mut Seen) -> Result<First> {
-    let stream = reach(address).await?;
-    let (mut stream, answer) = match client.connect(stream, Purpose::Connect, b"").await {
-        Err(TlsError::NotKnown) => return Ok(First::NotKnown),
-        result => result?,
+async fn ask_status(connection: &Connection) -> Result<Status, NoConnection> {
+    let ask = async {
+        let mut channel = connection.open(Kind::Status, b"").await?;
+        channel.shutdown().await?;
+        let text = channel.read_message().await?.context("no status came")?;
+        anyhow::Ok(serde_json::from_slice(&text)?)
     };
-    seen.key = tls::server_key(&stream);
-    match answer {
-        Answer::Yes => {}
-        Answer::NoLinkDaemon => return Ok(First::NoLinkDaemon),
-        Answer::UnknownKey => return Ok(First::NotKnown),
-        other => bail!(other.refusal().unwrap_or_default()),
-    }
-    let own = Hello::new(BUILD, Some(random()?));
-    match hello::exchange(&mut stream, Side::Client, &own).await {
-        Err(HelloError::Version(mismatch)) => return Ok(First::Version(mismatch)),
-        result => result?,
-    };
-    let connection = Connection::start(stream, Side::Client);
-    let mut channel = connection.open(Kind::Status, b"").await?;
-    channel.shutdown().await?;
-    let text = channel.read_message().await?.context("no status came")?;
-    let status: Status = serde_json::from_slice(&text)?;
-    seen.account = Some(status.account);
-    connection.close(ByeCode::Ended).await;
-    Ok(First::Up)
+    ask.await
+        .map_err(|error| NoConnection::Failed(format!("{error:#}")))
 }
 
 #[cfg(test)]
@@ -450,7 +677,7 @@ mod tests {
         let paired = here.servers.pair(pairing).await.unwrap();
         assert_eq!((&*paired.server, paired.renewed), ("lab", false));
         assert_eq!(paired.account.as_deref(), Some("alice"));
-        assert!(matches!(paired.first, First::Up), "{:?}", paired.first);
+        assert!(paired.first.is_ok(), "{:?}", paired.first);
         assert_eq!(waiting.end().await.unwrap().unwrap().name, "laptop");
 
         assert_eq!(here.names(), ["lab"]);
@@ -471,7 +698,7 @@ mod tests {
         let pair = KeyPair::load(&here.servers.folder.join("lab/key")).unwrap();
         let client = Client::new(&pair, ServerKey::Key(entry.key));
         let seen = first_connection(&client, &entry.address).await;
-        assert!(matches!(seen.first, First::Up), "{:?}", seen.first);
+        assert!(seen.first.is_ok(), "{:?}", seen.first);
         assert_eq!(seen.account.as_deref(), Some("alice"));
 
         // The name is taken now, and nothing is sent to find that out.
@@ -488,7 +715,7 @@ mod tests {
             let (offer, _waiting) = open(&server, uid).await;
             let paired = here.servers.pair(command(&offer, None)).await.unwrap();
             // Their link daemons do not run.
-            assert!(matches!(paired.first, First::NoLinkDaemon));
+            assert!(matches!(paired.first, Err(NoConnection::NoLinkDaemon)));
             assert!(!paired.renewed);
             names.push(paired.server);
         }
@@ -679,6 +906,45 @@ mod tests {
             }
             task.abort();
         }
+    }
+
+    #[tokio::test]
+    async fn a_lab_folder_keeps_its_server_until_it_is_taken_back() {
+        let (server, here) = (server(), here());
+        let (offer, _waiting) = open(&server, ALICE).await;
+        here.servers
+            .pair(command(&offer, Some("home")))
+            .await
+            .unwrap();
+        let servers = &here.servers;
+        let lab = here.folder.path().canonicalize().unwrap().join("lab");
+        std::fs::create_dir_all(lab.join("scripts")).unwrap();
+        let chosen = |folder: &Path| chosen_in(&servers.folder, folder).unwrap();
+        // Without a choice no lab is looked for.
+        assert_eq!(chosen(Path::new("/does/not/exist")), None);
+
+        let error = servers.choose(&lab, Some("other")).unwrap_err().to_string();
+        assert!(
+            error.contains("not paired with a server \"other\""),
+            "{error}"
+        );
+        assert!(servers.choose(&lab, Some("../home")).is_err());
+        assert_eq!(servers.choose(&lab, Some("home")).unwrap(), None);
+        std::fs::write(lab.join(crate::paths::LAB_FILE), "").unwrap();
+        assert_eq!(chosen(&lab.join("scripts")).as_deref(), Some("home"));
+        assert_eq!(chosen(here.folder.path()), None);
+        assert_eq!(servers.names().unwrap(), ["home"]);
+
+        // A lab whose server is gone does not run here instead.
+        assert_eq!(servers.forget("home").unwrap(), [lab.as_path()]);
+        assert!(servers.names().unwrap().is_empty());
+        assert_eq!(chosen(&lab).as_deref(), Some("home"));
+        let error = servers.load("home").err().unwrap().to_string();
+        assert!(error.contains("not paired"), "{error}");
+        assert!(servers.forget("../servers").is_err());
+        let before = servers.choose(&lab, None).unwrap();
+        assert_eq!(before.as_deref(), Some("home"));
+        assert_eq!(chosen(&lab), None);
     }
 
     #[test]
