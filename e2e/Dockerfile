@@ -92,7 +92,8 @@ FROM debian:trixie-slim
 # No `ovmf` or `qemu-efi-aarch64`: vmlab boots the UEFI firmware it ships
 # under /usr/share/vmlab/guest/firmware, and the suite proves it needs nothing
 # else. sway runs headless (no GPU, pixman) as the Wayland host the apps
-# scenario's app.waypipe shares into, through waypipe.
+# scenario's app.waypipe shares into, through waypipe. The server scenario
+# puts `fusermount3` of fuse3 into its guest.
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
       qemu-system-x86 qemu-system-arm qemu-system-modules-opengl \
@@ -105,7 +106,7 @@ RUN apt-get update \
       mesa-vulkan-drivers libxkbcommon0 libxkbcommon-x11-0 libwayland-client0 \
       libx11-6 libxcursor1 libxrandr2 libxi6 libxfixes3 libxtst6 \
       xdotool xclip \
-      sway waypipe bubblewrap \
+      sway waypipe bubblewrap fuse3 \
  && rm -rf /var/lib/apt/lists/*
 # Ubuntu 24.04's virtiofsd 1.10.0, which predates --migration-mode and
 # --readonly, for the old-virtiofsd snapshot check. Pinned by digest.

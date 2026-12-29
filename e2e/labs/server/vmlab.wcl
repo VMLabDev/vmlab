@@ -1,13 +1,9 @@
 import <vmlab.wcl>
 
 // Server mode (PRD §23): one machine with two accounts that clients reach
-// through the port service, and a client machine. NAT is for `fuse3`, which
-// the template does not have.
+// through the port service, and a client machine.
 lab "e2e-server" {
-  segment "lan" {
-    subnet = "10.79.0.0/24"
-    nat    = true
-  }
+  segment "lan" { subnet = "10.79.0.0/24" }
 
   vm "server" {
     template = "x86_64/debian-13@13.20261001.1"

@@ -25,9 +25,9 @@ class Machines:
         self.h, self.lab = h, lab
 
     def sh(self, machine: str, script: str, user: str | None = None, check: bool = True, timeout: float = 120):
-        login = ["--user", user] if user else []
-        return self.h.vmlab("exec", *login, machine, "--", "sh", "-c", script,
-                            cwd=self.lab, check=check, timeout=timeout)
+        # A login session of the account, as `ssh` or a console would open it.
+        words = ["runuser", "-l", user, "-c", script] if user else ["sh", "-c", script]
+        return self.h.vmlab("exec", machine, "--", *words, cwd=self.lab, check=check, timeout=timeout)
 
     def server(self, script: str, user: str | None = None, **kw):
         return self.sh(SERVER, script, user, **kw)
@@ -49,6 +49,12 @@ def want(condition: bool, text: str) -> None:
 
 
 def prepare(m: Machines) -> None:
+    # The network setup in the template is for the MAC address of its build only.
+    network = "[Match]\\nName=en*\\n[Network]\\nDHCP=yes\\n"
+    for machine, address in ((SERVER, "10.79.0.10"), (CLIENT, "10.79.0.20")):
+        m.sh(machine, f"printf '{network}' > /etc/systemd/network/10-lab.network && networkctl reload")
+        m.h.wait_until(lambda: address in m.sh(machine, "ip -4 -o address").out, timeout=60,
+                       what=f"the address of {machine}")
     for machine in (SERVER, CLIENT):
         for program in ("vmlab", "vmlab-port"):
             path = shutil.which(program)
@@ -64,9 +70,17 @@ def prepare(m: Machines) -> None:
 def install(m: Machines) -> None:
     refused = m.server("vmlab server install --yes", check=False)
     want(refused.code != 0 and "fuse3" in refused.text, f"it does not name fuse3: {refused.text}")
-    m.server("apt-get update -q && DEBIAN_FRONTEND=noninteractive apt-get install -yq fuse3", timeout=300)
+    # What the package has, without a download.
+    m.h.vmlab("cp", "/usr/bin/fusermount3", f"{SERVER}:/usr/bin/fusermount3", cwd=m.lab)
+    m.server("chown root:root /usr/bin/fusermount3 && chmod 4755 /usr/bin/fusermount3")
     refused = m.server("vmlab server install --yes", "alice", check=False)
     want(refused.code != 0 and "root" in refused.text, f"alice may install: {refused.text}")
+    # Nobody can answer, and then somebody says no.
+    for script in ("vmlab server install", "echo n | script -qec 'vmlab server install' /dev/null"):
+        asked = m.server(script, check=False)
+        want("/etc/systemd/system/vmlab-port.service" in asked.out, f"it does not say what it will do: {asked.text}")
+        left = m.server("ls /usr/local/libexec/vmlab-port; getent passwd vmlab-port", check=False).out
+        want(not left.strip(), f"it did something without a yes: {left}")
     first = m.server(f"vmlab server install --yes --address {ADDRESS}").text
     for part in ("/usr/local/libexec/vmlab-port", "/etc/systemd/system/vmlab-port.service",
                  "account vmlab-port", "TCP port 8655", "changes no firewall"):
