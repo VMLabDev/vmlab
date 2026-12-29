@@ -23,7 +23,7 @@ use std::time::{Duration, Instant};
 use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _};
 use tokio::net::{TcpListener, TcpStream};
 
-use vmlab_link::accounts::{Caller, ClientNumber, SOCKET, dial};
+use vmlab_link::accounts::{Caller, ClientNumber, Event, SOCKET, dial};
 use vmlab_link::conn::{Channel, Connection};
 use vmlab_link::hello::{Answer, Purpose};
 use vmlab_link::key::{KeyPair, PublicKey};
@@ -165,7 +165,10 @@ async fn link_daemon(folder: &std::path::Path) {
     let caller = Caller::greet(packets, "").await.unwrap();
     let place = caller.register().await.unwrap();
     println!("\naddress 0.0.0.0:0");
-    while let Some((_, stream)) = place.next().await.unwrap() {
+    while let Some(event) = place.next().await.unwrap() {
+        let Event::Connection(_, stream) = event else {
+            continue;
+        };
         stream.set_nonblocking(true).unwrap();
         let stream = tokio::net::UnixStream::from_std(stream).unwrap();
         tokio::spawn(channels(Connection::start(stream, Side::Server)));
@@ -218,6 +221,7 @@ async fn port(folder: &std::path::Path) {
     let options = Options {
         build: String::new(),
         listen: Listen::Address("127.0.0.1:0".parse().unwrap()),
+        address: None,
         state: folder.into(),
         run: folder.into(),
     };

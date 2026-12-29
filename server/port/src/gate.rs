@@ -2,7 +2,8 @@
 //! I/O and with the time as a value.
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
-use std::net::{IpAddr, Ipv4Addr};
+use std::fmt;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::time::Instant;
 
 use crate::limits;
@@ -23,6 +24,20 @@ impl From<IpAddr> for Source {
             IpAddr::V6(address) => {
                 let [net @ .., _, _, _, _, _, _, _, _] = address.octets();
                 Source::V6(net)
+            }
+        }
+    }
+}
+
+/// In the log. An IPv6 net is shown as one.
+impl fmt::Display for Source {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Source::V4(address) => address.fmt(f),
+            Source::V6(net) => {
+                let mut address = [0; 16];
+                address[..8].copy_from_slice(net);
+                write!(f, "{}/64", Ipv6Addr::from(address))
             }
         }
     }
@@ -133,6 +148,8 @@ mod tests {
         assert_ne!(source("192.0.2.1"), source("192.0.2.2"));
         assert_eq!(source("2001:db8:0:1::1"), source("2001:db8:0:1:ffff::9"));
         assert_ne!(source("2001:db8:0:1::1"), source("2001:db8:0:2::1"));
+        assert_eq!(source("::ffff:192.0.2.1").to_string(), "192.0.2.1");
+        assert_eq!(source("2001:db8:0:1::9").to_string(), "2001:db8:0:1::/64");
     }
 
     #[test]
