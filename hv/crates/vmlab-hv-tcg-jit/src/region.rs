@@ -241,6 +241,21 @@ impl WarmView {
     }
 }
 
+/// Keep the pages of a mapping in memory from their first touch on, and say
+/// whether the host does.
+///
+/// A huge page that the host swaps out comes back as small ones, which it
+/// moves again (card #3695). An account whose limit of locked memory
+/// (`RLIMIT_MEMLOCK`) is under `len` gets a refusal, and the pages stay like
+/// those of any program.
+///
+/// # Safety
+/// The mapping of the caller has the `len` bytes at `at`.
+pub unsafe fn keep(at: *mut u8, len: usize) -> bool {
+    // SAFETY: the call changes no content.
+    unsafe { libc::mlock2(at.cast(), len, libc::MLOCK_ONFAULT) == 0 }
+}
+
 /// Make the pages of the `len` bytes at `at`, and change nothing in them.
 ///
 /// An `asm!`, because an atomic of Rust that changes nothing is no write for
@@ -280,6 +295,8 @@ impl Warmer {
             at: map_view(mapping.fd, mapping.len, protection, true).ok()?,
             mapping: mapping.clone(),
         };
+        // SAFETY: the view is mapped with this length.
+        unsafe { keep(view.at, mapping.len) };
         let parts = mapping.len.div_ceil(1 << part_shift);
         view.touch(0, ahead << part_shift);
         let made = Arc::new(AtomicUsize::new(ahead.min(parts)));

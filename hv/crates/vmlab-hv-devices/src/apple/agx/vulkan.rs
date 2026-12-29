@@ -4976,6 +4976,10 @@ pub(super) fn make_huge(region: &crate::GuestRegion) {
     let made = unsafe {
         // A host without huge pages refuses it: the pages are small then.
         libc::madvise(at, size, libc::MADV_HUGEPAGE);
+        // The udmabuf holds the pages anyway. Locked, the host does not try to
+        // swap them out, for which it takes them out of the mapping. An account
+        // whose limit is lower gets a refusal, and the tries go on.
+        libc::mlock2(at, size, libc::MLOCK_ONFAULT);
         libc::madvise(at, size, libc::MADV_POPULATE_WRITE)
     };
     if made != 0 {

@@ -25,7 +25,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, MutexGuard, OnceLock};
 use std::thread::Thread;
 
-use crate::region::{HUGE_PAGE, touch};
+use crate::region::{HUGE_PAGE, keep, touch};
 
 /// The addresses of the pool.
 const SPAN: usize = 16 << 30;
@@ -223,6 +223,7 @@ pub unsafe fn make_huge(at: *mut u8, len: usize) {
         unsafe {
             let at = at.add(skip);
             libc::madvise(at.cast(), len, libc::MADV_HUGEPAGE);
+            keep(at, len);
             touch(at, len);
         }
     }
@@ -248,6 +249,7 @@ impl Pool {
             }
             libc::madvise(at, len + HUGE_PAGE, libc::MADV_HUGEPAGE);
             libc::madvise(at, len + HUGE_PAGE, libc::MADV_DONTDUMP);
+            keep(at.cast(), len + HUGE_PAGE);
             at
         };
         Some(Self {
