@@ -792,6 +792,43 @@ fn a_reset_and_a_restore_drop_the_caches_of_the_renderer() {
     assert_eq!(*resets.0.lock().unwrap(), before + 2);
 }
 
+/// Card #3695 (G2370): the guest switches the power of the GPU off with a
+/// write of a vCPU, and the renderer needs long to free what it keeps. The
+/// vCPU goes on at once, and the renderer is empty before the next job.
+#[test]
+fn the_power_goes_off_without_a_wait_for_the_renderer_to_forget() {
+    struct Forgets(Sender<&'static str>, Receiver<()>);
+    impl Renderer for Forgets {
+        fn run(&mut self, _: &Job, _: &mut UserVm) -> Result<(), RenderError> {
+            self.0.send("job").unwrap();
+            Ok(())
+        }
+        fn reset(&mut self) {
+            // As long as the test wants. On the thread of the vCPU nobody
+            // would say when, so the wait has an end.
+            let _ = self.1.recv_timeout(Duration::from_secs(2));
+            self.0.send("empty").unwrap();
+        }
+    }
+    let (say, said) = channel();
+    let (go, wait) = channel();
+    let (gpu, scene) = gpu_on(Box::new(Forgets(say, wait)), true);
+    let kept = gpu.lock().agx_function().unwrap().state().clone();
+    gpu.lock().agx_function().unwrap().power_off();
+    assert!(said.try_recv().is_err(), "the vCPU emptied the renderer");
+    {
+        let mut asc = gpu.lock();
+        let firmware = asc.agx_function().unwrap();
+        firmware.power_on();
+        firmware.resume(kept);
+        let kick = scene.kick(pipe::VERTEX, fuzzing::VTX_INFO, 2, fuzzing::VTX_SLOT);
+        doorbell(&mut asc, kick);
+    }
+    go.send(()).unwrap();
+    let next = || said.recv_timeout(Duration::from_secs(10)).unwrap();
+    assert_eq!([next(), next()], ["empty", "job"]);
+}
+
 /// While a job runs the guest queues more renders, and those of two queues of
 /// one context can come to their fragment jobs in another order than to their
 /// vertex jobs. Each fragment job gets the stream of the vertex job whose

@@ -612,7 +612,11 @@ impl EngineParts {
     pub(super) fn new(memory: &GuestMemory, renderer: Box<dyn queue::Renderer>) -> Self {
         let users = UserVm::new(memory.clone(), TTBS);
         Self {
-            hardware: Some(Hardware { renderer, users }),
+            hardware: Some(Hardware {
+                renderer,
+                users,
+                lost: false,
+            }),
             flight: None,
             next: None,
             ran: 0,
