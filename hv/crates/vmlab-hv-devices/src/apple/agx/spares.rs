@@ -13,11 +13,11 @@
 
 /// The most bytes of the buffers that wait for a job, and the largest of them
 /// (GR8). A larger one is made and freed as before.
-pub const MAX_SPARE_BUFFER_BYTES: u64 = 64 << 20;
-pub const MAX_SPARE_BUFFER: u64 = 4 << 20;
+pub const MAX_SPARE_BUFFER_BYTES: u64 = 256 << 20;
+pub const MAX_SPARE_BUFFER: u64 = 32 << 20;
 /// The same for the images, in the memory of the device.
-pub const MAX_SPARE_IMAGE_BYTES: u64 = 64 << 20;
-pub const MAX_SPARE_IMAGE: u64 = 8 << 20;
+pub const MAX_SPARE_IMAGE_BYTES: u64 = 256 << 20;
+pub const MAX_SPARE_IMAGE: u64 = 32 << 20;
 /// The most bytes that the address tables between the jobs take, with what
 /// they are compared with, and the most of them: one for each context.
 pub const MAX_KEPT_TABLE_BYTES: u64 = 64 << 20;
@@ -27,12 +27,17 @@ pub const MAX_SPARES: usize = 256;
 
 /// The smallest buffer: a page of the host.
 const SMALLEST: u64 = 4096;
+/// The largest whose size is a power of two. All of a buffer is filled with
+/// zeros when it is taken, so a larger one is at most a fourth larger than what
+/// was asked.
+const LARGE: u64 = 1 << 20;
 
-/// The size of the buffer that serves a request of `size` bytes, a power of
-/// two so that jobs of about one size share it, `None` for one that is not
-/// kept.
+/// The size of the buffer that serves a request of `size` bytes, one of a few
+/// so that jobs of about one size share it, `None` for one that is not kept.
 pub fn buffer_size(size: u64) -> Option<u64> {
-    (size <= MAX_SPARE_BUFFER).then(|| size.max(SMALLEST).next_power_of_two())
+    let power = size.max(SMALLEST).checked_next_power_of_two()?;
+    let step = if power <= LARGE { power } else { power / 8 };
+    (size <= MAX_SPARE_BUFFER).then(|| size.max(SMALLEST).next_multiple_of(step))
 }
 
 /// What waits for a later job, the longest first, within a limit of bytes and

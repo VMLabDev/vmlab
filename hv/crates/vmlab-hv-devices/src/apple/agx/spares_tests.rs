@@ -38,6 +38,19 @@ fn what_waits_for_a_job_stays_within_its_limits() {
 
     assert_eq!(buffer_size(16), Some(4096));
     assert_eq!(buffer_size(4097), Some(8192));
+    assert_eq!(buffer_size((1 << 20) - 1), Some(1 << 20));
+    // A picture of 840 by 840 texels of 8 bytes, in steps of a megabyte.
+    assert_eq!(buffer_size(840 * 840 * 8), Some(6 << 20));
+    for size in [
+        (1 << 20) + 1,
+        3_000_000,
+        1920 * 1080 * 8,
+        MAX_SPARE_BUFFER - 1,
+    ] {
+        let taken = buffer_size(size).unwrap();
+        assert!(taken >= size && taken <= size + size / 4, "{size}: {taken}");
+        assert_eq!(buffer_size(taken), Some(taken), "it is kept again");
+    }
     assert_eq!(buffer_size(MAX_SPARE_BUFFER), Some(MAX_SPARE_BUFFER));
     assert_eq!(buffer_size(MAX_SPARE_BUFFER + 1), None);
 }
