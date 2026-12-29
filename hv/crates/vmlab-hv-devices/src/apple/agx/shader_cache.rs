@@ -43,6 +43,11 @@ fn program_bytes(p: &Program) -> usize {
     (p.main.len() + p.preamble.as_ref().map_or(0, count)) * INSTR_BYTES
 }
 
+/// A program with what it was decoded from, which goes only with it.
+fn kept_bytes(p: &Prepared) -> usize {
+    program_bytes(p) + p.origin().map_or(0, Origin::host_bytes)
+}
+
 /// Items with their sizes, the one used last at the back; past a bound the
 /// front goes.
 struct Kept<T> {
@@ -328,7 +333,7 @@ impl ShaderCache {
         };
         self.translations.keep(
             MAX_KEPT,
-            program_bytes(program) + made.spirv.len() * 4,
+            kept_bytes(program) + made.spirv.len() * 4,
             Translated {
                 program: program.clone(),
                 stage,
@@ -355,7 +360,7 @@ impl ShaderCache {
         let words = made.as_ref().as_ref().map_or(0, |t| t.spirv.len());
         self.stores.keep(
             MAX_KEPT_STORES,
-            program_bytes(program) + words * 4,
+            kept_bytes(program) + words * 4,
             Translated {
                 program: program.clone(),
                 stage,

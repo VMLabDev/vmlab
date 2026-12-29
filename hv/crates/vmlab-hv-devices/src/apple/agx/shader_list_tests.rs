@@ -85,6 +85,22 @@ fn a_program_without_its_bytes_is_not_listed() {
     assert!(Guest::of(&recipe, Slots::default()).is_none());
 }
 
+/// What a translation keeps of the guest beside its program is counted: the code,
+/// and for a case of a long program what the run read.
+#[test]
+fn the_bytes_of_the_guest_are_counted() {
+    let recipe = recipe(1);
+    let mut origin = recipe.program.origin().unwrap().clone();
+    let code = origin.host_bytes();
+    assert_eq!(code, origin.code.main.len());
+    origin.reached = Some(Arc::new(Reached {
+        uniforms: [(1, 2)].into(),
+        loads: Loads::Values,
+        reads: vec![(0, vec![0; 100])],
+    }));
+    assert!(origin.host_bytes() >= code + 104);
+}
+
 /// Programs that differ in one byte, and one program with two states, are
 /// entries of their own. The same one is written once.
 #[test]

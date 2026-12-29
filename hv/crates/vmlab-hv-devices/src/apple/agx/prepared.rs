@@ -88,6 +88,17 @@ pub struct Origin {
     pub reached: Option<Arc<Reached>>,
 }
 
+impl Origin {
+    /// What it takes on the host, about.
+    pub fn host_bytes(&self) -> usize {
+        let run = self.reached.as_ref().map_or(0, |run| {
+            let reads = run.reads.iter().map(|(_, b)| size_of_val(b) + b.len());
+            4 * run.uniforms.len() + reads.sum::<usize>()
+        });
+        self.code.host_bytes() + run
+    }
+}
+
 /// What `eot::dispatch` took from a job, in the order in which it read.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Reached {
