@@ -257,7 +257,7 @@ meaning yet, so each must be zero.
 | `changes` | 4 | interactive | S1 | Change messages of the client (D1) |
 | `vnc` | 5 | interactive | S1 | One VNC connection to a machine |
 | `forward` | 6 | bulk | S3 | One connection to a port forward |
-| `picture`, `input`, `sound` | | set by S4 | S4 | The console of S4 |
+| `picture`, `input`, `sound` | | interactive | S4 | The console of S4: V1 to V12 of [t2-console.md](t2-console.md) |
 
 The later cards add the messages of their kinds to this document.
 
@@ -1008,4 +1008,4 @@ have added files, ports, console, clipboard and microphone. The result is in
 | O3 | The form of the requests in `files`, and if small files come with the list of a folder | S1 |
 | O4 | Where results go that vmlab puts below `.vmlab` today, such as pictures without a given path. They must land on the client, and F8 hides its `.vmlab` | S3 |
 | O5 | Labs in linked git worktrees on a frozen lab (PRD §21). They need the main checkout, which is outside of the lab folder. Refused until a card covers them | after S5 |
-| O6 | Codec, clipboard, sound and microphone, and what the user of the client has to allow | S4 |
+| O6 | Decided for the picture: changed blocks without loss as the base, and VP9 in 4:4:4 for an area that changes all the time. Proposed for the rest: the clipboard only when the user asked for it, sound without a codec, the microphone off until the user turns it on ([t2-console.md](t2-console.md), V1 to V12). S4 confirms the proposals | T2, S4 |

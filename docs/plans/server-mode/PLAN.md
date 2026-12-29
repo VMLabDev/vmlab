@@ -114,6 +114,9 @@ Three short tests come before the steps that depend on them:
 - **T1**, before everything else: a FUSE mount of a client folder. Done. It works with
   limits ([t1-fuse.md](t1-fuse.md)).
 - **T2**, before S4: the native viewer in WSL, and the video compression of a server.
+  Done. The viewer runs in WSL, but it must be able to draw without Vulkan. Changed
+  blocks without loss are enough for desktop work at home, and only video needs a codec
+  ([t2-console.md](t2-console.md)).
 - **T3**, before S1: does WSL keep the background program running when no window is
   open? Done. Only when a Windows program holds it, and vmlab can start it that way
   ([t3-wsl.md](t3-wsl.md)).
