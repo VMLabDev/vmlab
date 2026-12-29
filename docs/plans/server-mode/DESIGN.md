@@ -252,7 +252,7 @@ meaning yet, so each must be zero.
 | Kind | | Class | Step | Content |
 |---|---|---|---|---|
 | `status` | 1 | interactive | S0 | The state of the link daemon, for messages |
-| `command` | 2 | interactive | S0 for `status`, S1 for the rest | One vmlab command: section 8 |
+| `command` | 2 | interactive | S0 and S1 | One vmlab command: section 8 |
 | `files` | 3 | bulk | S1 | Requests of the server for files of the client: section 6 |
 | `changes` | 4 | interactive | S1 | Change messages of the client (D1) |
 | `vnc` | 5 | interactive | S1 | One VNC connection to a machine |
@@ -266,12 +266,28 @@ name of the `account` and the name that the server has for the `client`, and end
 data. A kind that the link daemon cannot serve yet gets `REFUSE` with the code 2.
 
 `command`: the client sends one message, JSON with the `words` of the command, the present
-`folder`, the name of the `lab` and the allowed `variables`. The answers of the server are
-messages with one byte for their kind before the content: 1 for output, 2 for errors, and 3
-for the end, JSON with the exit code or the signal. Nothing follows the end. When the
-client goes away before it, W6 holds. Input, a terminal and signals come with S1. A command
-that is refused ends with a text for errors and an exit code, as one that fails. A
-connection has at most 64 commands at a time, because each one is a process.
+`folder`, the name of the `lab`, the allowed `variables`, if `input` follows, and the
+`terminal`: which of input, output and errors it is, if each key goes to the server as it is
+pressed (`keys`), and its `size`. After that both sides send messages with one byte for their
+kind before the content:
+
+| From | Kind | Content |
+|---|---|---|
+| Client | 1 input | Bytes |
+| Client | 2 end of the input | Nothing |
+| Client | 3 size | JSON with `columns` and `rows` |
+| Client | 4 Ctrl-C | Nothing |
+| Server | 1 output, 2 errors | Bytes |
+| Server | 3 end | JSON with the exit code or the signal. Nothing follows it |
+| Server | 4 started | Nothing. The command runs, and what it changes may happen from here on |
+| Server | 5 taken | How many bytes of input the command has taken, 4 bytes, the lowest first |
+
+The client has at most 64 KiB of input on the way that is not taken. So input that nobody
+reads fills neither the memory of the server nor the channel, and Ctrl-C gets through. A
+client that sends more has broken a rule and counts as gone. When the client goes away
+before the end, W6 holds. A command that is refused ends with a text for errors and an exit
+code, as one that fails. A connection has at most 64 commands at a time, because each one is
+a process.
 
 ### 2.6 Order and flow control
 
@@ -398,6 +414,8 @@ caller already. `welcome` and `refused` keep their form in all versions.
 | Service | `{"listed":{"number":"...","name":"laptop","account":"alice","connected":true,"paired":1798000000,"last":{"time":1798000000,"address":"192.0.2.7"}}}`, then `"end"` | One packet for each client, because all of them do not fit into one |
 | Caller, root | `{"remove":{"client":"laptop"}}` as `want` | A name or a number. For a client of another account the answer is that there is none |
 | Service | `{"removed":{...}}` with the same content as `listed` | To the caller, and to the link daemon of the account (K6) |
+| Root | `"new-key"` as `want` | `vmlab server new-key` |
+| Service | `{"new-key":{"key":"sha256:...","clients":2}}` | The answer to it: the new key is on disk and in use, and how many clients have to pair again |
 
 The service does not wait for the link daemon to take a connection. When about 40 wait
 there, more get byte 2 (section 2.2).
@@ -517,6 +535,15 @@ shell. The manual tells users to send it only through a way that they trust.
 has to pair again, with `--replace` to keep its labs. There is no silent change, because
 a client that takes a new key of the server by itself would also take the one of an
 attacker.
+
+The new key is on disk before the service uses it. Then the service cuts all connections and
+ends all open pairings, whose commands name the old key. A connection that comes up at this
+moment under the old key gets byte 2 and tries again. The clients stay in the list, so that
+`--replace` finds them. A client sees another key at the address, stops, and says that either
+the server has a new key and how to pair again, or that another machine has the address. It
+never takes the new key by itself. After `pair --replace` the entry of the server keeps its
+name on the client, because it has the same account and the same address, and so the labs
+keep their server.
 
 **Removal of a client.** `vmlab server remove <client>`:
 
@@ -709,8 +736,9 @@ absolute path or an absolute link would leave the mount, and so would enough `..
    window, and the allowed variables.
 3. The link daemon reads the list with the parser of its own build, and looks up the
    command in its table of rules (X2).
-4. It starts its own `vmlab` program with this list, with the folder of the client in
-   the mount as the current one. With a terminal it gives it a pseudo-terminal.
+4. It starts its own `vmlab` program and gives it this list on a pipe, with the folder of
+   the client in the mount as the current one. With a terminal it gives it a
+   pseudo-terminal.
 5. Input, output, errors, window size, signals and the exit code go over the channel.
 
 - **X2.** The table is one `match` over all commands of the CLI, without a default
@@ -726,10 +754,35 @@ absolute path or an absolute link would leave the mount, and so would enough `..
 - **X5.** The host config, the guest profiles, the templates and the logins for
   registries are those of the account on the server.
 
-**In S0** the server has no files of the client. So the client finds the name of the lab,
-with its instance, in its own `vmlab.wcl`, and the link daemon runs `vmlab status --lab
-<name>` in the account. `--lab` is hidden: with a folder of the client in the mount it is
-not needed. A name that is no DNS label is refused.
+- **X6.** The words are not in the arguments of the program on the server, because each
+  account there can read the process list, and `exec --password` has a password in them. The
+  link daemon starts `vmlab __command` and writes one line of JSON to its standard input:
+  the words, the lab, and the path of the pseudo-terminal. The input of the command follows
+  that line. On the client the words are in the process list, as with a local command.
+- **X7.** A name of a lab or of a machine in the words has to be made of DNS labels, with at
+  most one `/`. Names become parts of paths, and the link daemon refuses any other word at
+  these places.
+- **X8.** `shell` reads the keys of the client: the terminal of the client passes each one
+  on, and the pseudo-terminal does what a terminal does, also with Ctrl-C. The other
+  commands leave the standard input of the client alone, because no command of S1 reads it
+  and it can belong to a loop of the shell. For them the terminal of the client does its
+  work, and the pseudo-terminal changes nothing. Ctrl-C goes over as message 4 and becomes
+  `SIGINT` for the command.
+- **X9.** Output for a terminal of the client passes a filter that lets only colours and
+  styles through, and shows other control characters as text, as PRD §12 says for output
+  (H8). `shell` is the exception, because the programs in the guest have to steer the
+  terminal, as they do today.
+
+These commands work with a server so far: `status`, `down`, `destroy`, `pull`, `exec`,
+`shell`, `logs`, `vm start` without `--record`, `vm stop`, all of `snapshot`, and `lab list`,
+`info`, `stop` and `destroy`.
+
+**Until the server has the files of the client** it cannot find the lab by the folder. So
+the client reads the name of the lab, with its instance, in its own `vmlab.wcl` and sends it,
+and the command on the server takes the lab of this name that runs in the account. A name
+that is no DNS label is refused. Two things differ from a local command until then: a lab
+that does not run is not found, where a local command would start its daemon, and the lab
+file is the one on the server.
 
 **Why this is no general shell.** The client sends a list of arguments and never a
 command line. The link daemon starts one fixed program, its own `vmlab`, without a shell
@@ -771,7 +824,8 @@ paired and hostile.
 | Files open in the server | stay open | go on, also after a new start of the client program when inode and creation time are the same (D5) | stay open until the program closes them |
 | Writes that were not confirmed | wait | are sent again | are dropped, and `close` and `fsync` report the error (D4) |
 | The mount | stays | stays | goes when no lab and no command uses it for 60 s |
-| `exec`, `shell`, `logs`, console and other commands that only show something | end on both sides | the user starts them again | |
+| `exec` | the command ends on both sides. Its program goes on in the guest until it ends or `--timeout` is over | the user looks in the guest before running it again | |
+| `shell`, `logs`, console and other commands that only show something | end on both sides | the user starts them again | |
 | `up`, `down`, `destroy`, snapshots, pulls, template builds | go on at the server, the command on the client ends | `vmlab status` and `vmlab logs` show the result | `up` stops at the first file that it cannot read, with the name of the client and of the file |
 | Port forwards on the client | the port stays open, its connections end | new connections work | |
 | Console of S4 | the viewer says that it waits | shows the picture again | |
@@ -783,8 +837,15 @@ paired and hostile.
   local disk that fails. The server never sends it again later.
 - **W6.** Each command in the table of X2 is one of two kinds: it ends with the
   connection, or it runs to its end. The first kind gets `SIGHUP`, and `SIGKILL` after
-  10 s. The message on the client says which one it was: "Connection lost. `up` goes on
-  at the server. See it with `vmlab status`."
+  10 s. The message on the client says which one it was: "The connection to the server
+  "home" was lost. `down` goes on there. See it with `vmlab --server home status`." When the
+  server had not said yet that the command runs, the message says that it may run. These
+  only show something: `status`, `shell`, `logs`, `lab list`, `lab info` and
+  `snapshot list`. `exec` ends with the connection too, but its program goes on in the
+  guest until it ends or `--timeout` is over, because the lab daemon does not end it when
+  the caller goes away. Ctrl-C does the same, also without a server. So the message of
+  `exec` says that the program may go on, and to look before running it again. The others of
+  S1 change something and run to their end.
 - **W7.** The link daemon answers waiting calls of killed programs itself (D6), so
   `kill -9` works during the loss.
 - **W8.** After a restart of the link daemon the mount is new. Programs that had files

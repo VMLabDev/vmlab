@@ -913,6 +913,7 @@ mod tests {
     use std::net::SocketAddr;
 
     use tokio::net::{TcpListener, TcpStream};
+    use tokio::sync::mpsc;
     use tokio::task::{JoinHandle, JoinSet};
 
     use super::*;
@@ -1007,10 +1008,18 @@ mod tests {
 
         /// `vmlab status` with this option.
         async fn status(&self, option: &str) -> Result<(Exit, String, String)> {
+            self.command(&request(&["status", option]), nothing()).await
+        }
+
+        async fn command(
+            &self,
+            request: &Request,
+            here: remote_command::Here,
+        ) -> Result<(Exit, String, String)> {
             let (mut stream, _) = self.call(Want::Command).await?;
-            let request = Request::new(vec!["status".into(), option.into()], Some("demo".into()))?;
             let (mut output, mut errors) = (Vec::new(), Vec::new());
-            let exit = remote_command::run(&mut stream, &request, &mut output, &mut errors).await?;
+            let end = remote_command::run(&mut stream, request, here, &mut output, &mut errors);
+            let exit = timeout(Duration::from_secs(60), end).await??;
             let text = |bytes| String::from_utf8(bytes).unwrap();
             Ok((exit, text(output), text(errors)))
         }
@@ -1024,6 +1033,38 @@ mod tests {
         fn link(&self) -> Arc<Link> {
             lock(&self.program.links)["lab"].clone()
         }
+    }
+
+    fn request(words: &[&str]) -> Request {
+        let words = words.iter().map(|word| (*word).to_owned()).collect();
+        Request::new(words, Some("demo".into()), false, None).unwrap()
+    }
+
+    /// Nobody types anything.
+    fn nothing() -> remote_command::Here {
+        remote_command::Here {
+            input: None,
+            events: mpsc::channel(1).1,
+        }
+    }
+
+    /// An input that has these pieces and then ends.
+    fn typed(pieces: &[&[u8]]) -> mpsc::Receiver<io::Result<Vec<u8>>> {
+        let (send, input) = mpsc::channel(pieces.len() + 1);
+        for piece in pieces.iter().copied().chain([&b""[..]]) {
+            send.try_send(Ok(piece.to_vec())).unwrap();
+        }
+        input
+    }
+
+    async fn wait_for(what: &str, mut ready: impl FnMut() -> bool) {
+        let wait = async {
+            while !ready() {
+                sleep(Duration::from_millis(20)).await;
+            }
+        };
+        let came = timeout(Duration::from_secs(20), wait).await;
+        assert!(came.is_ok(), "{what} did not come");
     }
 
     /// A program that stands for the `vmlab` of the server.
@@ -1045,7 +1086,8 @@ mod tests {
         let server = server();
         let folder = tempfile::tempdir().unwrap();
         // Each one waits for the other, so they really run together.
-        let text = "echo \"$@\"; echo no >&2; touch \"$0$3\"
+        let text = "read -r line; echo \"$1 $line\"; echo no >&2
+            case $line in *--json*) touch \"$0--json\";; *) touch \"$0-v\";; esac
             while ! [ -e \"$0-v\" ] || ! [ -e \"$0--json\" ]; do sleep 0.01; done; exit 3";
         let program = script(folder.path(), text);
         server.link_daemon_with(ALICE, &program).await;
@@ -1055,7 +1097,8 @@ mod tests {
         for (result, option) in [(one, "-v"), (other, "--json")] {
             let (exit, output, errors) = result.unwrap();
             assert_eq!(exit, Exit::Code(3));
-            assert_eq!(output, format!("--server= status {option} --lab=demo\n"));
+            let words = format!("{{\"words\":[\"status\",\"{option}\"],\"lab\":\"demo\"");
+            assert_eq!(output, format!("__command {words},\"terminal\":null}}\n"));
             assert_eq!(errors, "no\n");
         }
         assert_eq!(here.link().now.borrow().started, 1);
@@ -1077,7 +1120,8 @@ mod tests {
             here.wire.task.abort();
         };
         let (result, ()) = tokio::join!(running, cut);
-        assert!(result.unwrap_err().is::<Lost>());
+        let lost = result.unwrap_err();
+        assert!(lost.downcast::<Lost>().unwrap().started);
         here.wire.cut().await;
         let down = here.down().await;
         assert!(down.contains("\"lab\" is not reachable"), "{down}");
@@ -1135,10 +1179,11 @@ mod tests {
         server.link_daemon_with(ALICE, &program).await;
         let here = here(&server).await;
         let (mut stream, _) = here.call(Want::Command).await.unwrap();
-        let request = Request::new(vec!["status".into()], Some("demo".into())).unwrap();
-        let request = serde_json::to_vec(&request).unwrap();
+        let request = serde_json::to_vec(&request(&["status"])).unwrap();
         send_message(&mut stream, &request).await.unwrap();
-        // A kind, the number of the process and the end of the line.
+        // First that it has started. Then a kind, the number of the process and
+        // the end of the line.
+        read_message(&mut stream).await.unwrap().unwrap();
         let message = read_message(&mut stream).await.unwrap().unwrap();
         let pid: u32 = String::from_utf8_lossy(&message[1..])
             .trim()
@@ -1153,6 +1198,246 @@ mod tests {
         };
         // Where `SIGHUP` is ignored for this test, `SIGKILL` comes after 10 s.
         timeout(Duration::from_secs(20), ended).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn input_from_a_pipe_reaches_the_command_and_all_comes_back() {
+        let server = server();
+        let folder = tempfile::tempdir().unwrap();
+        let program = script(folder.path(), "read -r line; cat; echo done >&2; exit 7");
+        server.link_daemon_with(ALICE, &program).await;
+        let here = here(&server).await;
+        // Far more than what may be on its way.
+        let piece = "0123456789abcde\n".repeat(4096);
+        let request = Request {
+            input: true,
+            ..request(&["status"])
+        };
+        let there = remote_command::Here {
+            input: Some(typed(&[piece.as_bytes(); 16])),
+            ..nothing()
+        };
+        let (exit, output, errors) = here.command(&request, there).await.unwrap();
+        assert_eq!(exit, Exit::Code(7));
+        assert!(output == piece.repeat(16), "{} bytes", output.len());
+        assert_eq!(errors, "done\n");
+        // Without input the command finds an end and does not wait.
+        let (exit, output, _) = here.status("-v").await.unwrap();
+        assert_eq!((exit, &*output), (Exit::Code(7), ""));
+    }
+
+    #[tokio::test]
+    async fn no_word_is_in_the_list_of_processes_or_goes_to_a_shell() {
+        let server = server();
+        let folder = tempfile::tempdir().unwrap();
+        let text = "read -r line; tr '\\0' ' ' < /proc/$$/cmdline; echo; env; echo \"$line\" >&2";
+        let program = script(folder.path(), text);
+        server.link_daemon_with(ALICE, &program).await;
+        let here = here(&server).await;
+        let evil = "; touch $(pwd)/x `id` \n&& 'a\" | *";
+        let words = [
+            "exec",
+            "a",
+            "--user",
+            "u",
+            "--password",
+            "hunter2",
+            "--",
+            "echo",
+            evil,
+        ];
+        let (_, output, errors) = here.command(&request(&words), nothing()).await.unwrap();
+        assert!(output.contains("vmlab __command"), "{output}");
+        assert!(
+            !output.contains("hunter2") && !output.contains("touch"),
+            "{output}"
+        );
+        // They came as they were typed.
+        let handed: serde_json::Value = serde_json::from_str(&errors).unwrap();
+        assert_eq!(handed["words"], serde_json::json!(words));
+    }
+
+    #[tokio::test]
+    async fn an_interrupt_reaches_the_command_also_when_it_takes_no_input() {
+        let server = server();
+        let folder = tempfile::tempdir().unwrap();
+        // A shell cannot trap a signal that it was started without, as the tests
+        // are when they run in the background.
+        let text = "[ \"$1\" = again ] || exec env --default-signal=INT \"$0\" again
+            trap 'echo cancelled; exit 5' INT; echo ready > \"$0-ready\"
+            while :; do sleep 0.05; done";
+        let program = script(folder.path(), text);
+        server.link_daemon_with(ALICE, &program).await;
+        let here = here(&server).await;
+        let request = Request {
+            input: true,
+            ..request(&["pull"])
+        };
+        let (events, received) = mpsc::channel(1);
+        let there = remote_command::Here {
+            // It never gets through.
+            input: Some(typed(&[&[b'x'; 60_000][..]; 8])),
+            events: received,
+        };
+        let interrupt = async {
+            let ready = folder.path().join("vmlab-ready");
+            wait_for("the command", || ready.exists()).await;
+            events.send(remote_command::Event::Interrupt).await.unwrap();
+        };
+        let (result, ()) = tokio::join!(here.command(&request, there), interrupt);
+        let (exit, output, _) = result.unwrap();
+        assert_eq!((exit, &*output), (Exit::Code(5), "cancelled\n"));
+    }
+
+    /// What the real program does with the terminal that it gets, in words of
+    /// the shell.
+    const TAKE_TERMINAL: &str = "read -r line
+        path=$(printf %s \"$line\" | sed 's/.*\"path\":\"\\([^\"]*\\)\".*/\\1/')
+        exec < \"$path\" > \"$path\"";
+
+    #[tokio::test]
+    async fn a_terminal_has_its_size_and_leaves_the_text_alone() {
+        let server = server();
+        let folder = tempfile::tempdir().unwrap();
+        let text = format!(
+            "{TAKE_TERMINAL}
+            [ -t 1 ] && echo tty; stty size; echo apart >&2; read -r typed; echo \"$typed\"
+            while [ \"$(stty size)\" = '43 132' ]; do sleep 0.02; done; stty size; read -r end || echo end"
+        );
+        let program = script(folder.path(), &text);
+        server.link_daemon_with(ALICE, &program).await;
+        let here = here(&server).await;
+        let size = |columns, rows| remote_command::Size { columns, rows };
+        let request = Request {
+            input: true,
+            terminal: Some(remote_command::Terminal {
+                input: true,
+                output: true,
+                size: size(132, 43),
+                ..Default::default()
+            }),
+            ..request(&["status"])
+        };
+        let (events, received) = mpsc::channel(1);
+        events
+            .send(remote_command::Event::Size(size(80, 24)))
+            .await
+            .unwrap();
+        let there = remote_command::Here {
+            input: Some(typed(&[b"hello\n"])),
+            events: received,
+        };
+        let (exit, output, errors) = here.command(&request, there).await.unwrap();
+        assert_eq!(exit, Exit::Code(0));
+        // The new size can come before the first question for it. No echo of what
+        // was typed, and no other ends of lines.
+        let output = output.replacen("43 132", "24 80", 1);
+        assert_eq!(output, "tty\n24 80\nhello\n24 80\nend\n");
+        assert_eq!(errors, "apart\n");
+    }
+
+    #[tokio::test]
+    async fn a_shell_and_a_large_transfer_do_not_hold_each_other_up() {
+        let server = server();
+        let folder = tempfile::tempdir().unwrap();
+        let text = format!(
+            "{TAKE_TERMINAL}
+            case $line in *shell*) stty -echo; echo ready; exec cat;; *) exec yes;; esac"
+        );
+        let program = script(folder.path(), &text);
+        server.link_daemon_with(ALICE, &program).await;
+        let here = here(&server).await;
+        let terminal = remote_command::Terminal {
+            input: true,
+            output: true,
+            errors: true,
+            ..Default::default()
+        };
+        let start = async |words: &[&str]| {
+            let (mut stream, _) = here.call(Want::Command).await.unwrap();
+            let request = Request {
+                input: true,
+                terminal: Some(terminal),
+                ..request(words)
+            };
+            let request = serde_json::to_vec(&request).unwrap();
+            send_message(&mut stream, &request).await.unwrap();
+            // It has started.
+            read_message(&mut stream).await.unwrap().unwrap();
+            stream
+        };
+        // One that nobody reads, and one that is read all the time.
+        let _stuck = start(&["logs", "stuck"]).await;
+        let mut large = start(&["logs", "large"]).await;
+        let mut shell = start(&["shell", "a"]).await;
+        let mut bytes = 0;
+        let transfer = async {
+            loop {
+                bytes += read_message(&mut large).await.unwrap().unwrap().len();
+            }
+        };
+        let keys = async {
+            let ready = read_message(&mut shell).await.unwrap().unwrap();
+            assert_eq!(ready[1..6], *b"ready");
+            let mut slowest = Duration::ZERO;
+            for _ in 0..50 {
+                let pressed = Instant::now();
+                send_message(&mut shell, b"\x01x\n").await.unwrap();
+                let mut echo = 0;
+                while echo < 2 {
+                    let answer = read_message(&mut shell).await.unwrap().unwrap();
+                    // 1 is output. The other ones say that the input was taken.
+                    echo += if answer[0] == 1 { answer.len() - 1 } else { 0 };
+                }
+                slowest = slowest.max(pressed.elapsed());
+            }
+            slowest
+        };
+        let slowest = tokio::select! {
+            () = transfer => unreachable!("it never ends"),
+            slowest = timeout(Duration::from_secs(60), keys) => slowest.unwrap(),
+        };
+        assert!(slowest < Duration::from_secs(5), "{slowest:?}");
+        assert!(bytes > 1024 * 1024, "only {bytes} bytes came beside it");
+    }
+
+    #[tokio::test]
+    async fn after_a_cut_a_change_goes_on_and_the_rest_ends() {
+        let server = server();
+        let folder = tempfile::tempdir().unwrap();
+        // Each one writes more than the way to the client holds.
+        let text = "read -r line; case $line in *down*) n=down;; *) n=logs;; esac
+            echo $$ > \"$0-$n\"; while ! [ -e \"$0-cut\" ]; do sleep 0.02; done
+            head -c 1000000 /dev/zero; sleep 0.5; echo end; mv \"$0-$n\" \"$0-$n-done\"; sleep 0.2";
+        let program = script(folder.path(), text);
+        server.link_daemon_with(ALICE, &program).await;
+        let mut here = here(&server).await;
+        let (down, logs) = (request(&["down"]), request(&["logs"]));
+        let file = |name: &str| folder.path().join(format!("vmlab-{name}"));
+        let cut = async {
+            wait_for("both", || file("down").exists() && file("logs").exists()).await;
+            here.wire.task.abort();
+        };
+        let (one, other, ()) = tokio::join!(
+            here.command(&down, nothing()),
+            here.command(&logs, nothing()),
+            cut
+        );
+        for result in [one, other] {
+            let lost = result.unwrap_err().downcast::<Lost>().unwrap();
+            assert!(lost.started);
+        }
+        here.wire.cut().await;
+        // The server has seen it too, and `logs` is gone.
+        let pid = std::fs::read_to_string(file("logs")).unwrap();
+        let pid: u32 = pid.trim().parse().unwrap();
+        wait_for("the end of logs", || {
+            !crate::supervisor::process_running(pid)
+        })
+        .await;
+        std::fs::write(file("cut"), "").unwrap();
+        wait_for("the end of down", || file("down-done").exists()).await;
+        assert!(!file("logs-done").exists());
     }
 
     #[tokio::test]

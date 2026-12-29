@@ -120,5 +120,5 @@ N1 to N9 of the design stay as they are. The review adds these:
 | R1 | The limits for unknown connections count for each address. Machines behind one address, and all accounts of one client machine, share them | A connection that is up is not touched, and a paired client tries again by itself. Else see N7 |
 | R2 | A paired client that connects again and again writes a line into the log each time | It is trusted like its account (N5). The journal has its own limit for its size |
 | R3 | A removal that could not be written is lost when the port service starts again before the write works | The command and the log say so. To stop the service instead would cut the other accounts |
-| R4 | The words of a command are in the process list of the server while it runs, as with a local command | Today only `status` runs. S1 has to look at it before it lets commands with a password through |
+| R4 | The words of a command are in the process list of the server while it runs, as with a local command | Solved in S1: the program on the server gets the words on a pipe (X6 of the design) |
 | R5 | A pairing whose answer is lost can leave a client in the list whose key nobody has | The client says so and names the command that removes it |

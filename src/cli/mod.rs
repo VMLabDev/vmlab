@@ -23,7 +23,7 @@ pub mod usb;
 pub mod validate;
 pub mod worktree;
 
-pub(crate) use remote::{Place, place};
+pub(crate) use remote::{LabOf, Place, bad_reference, place};
 
 use anyhow::Result;
 use clap::{Parser, Subcommand, ValueEnum};
@@ -145,9 +145,6 @@ pub enum Command {
         /// Print the lab daemon's status projection as JSON
         #[arg(long)]
         json: bool,
-        /// Internal: a lab by its name, for a client of server mode
-        #[arg(long, hide = true)]
-        lab: Option<String>,
     },
     /// Validate the lab file with no side effects
     Validate,
@@ -374,6 +371,10 @@ pub enum Command {
     /// Internal: run the link daemon of server mode in the foreground
     #[command(name = "__linkd", hide = true)]
     Linkd,
+    /// Internal: a command of a client of server mode, which the link daemon
+    /// hands over on the standard input
+    #[command(name = "__command", hide = true)]
+    HandedOver,
     /// Internal: run the client program of server mode in the foreground
     #[command(name = "__clientd", hide = true)]
     Clientd {
@@ -821,6 +822,22 @@ pub(crate) fn run_parsed(cli: Cli) -> ExitCode {
     if let Some(instance) = cli.instance.clone() {
         crate::instance::set_flag(instance);
     }
+    if matches!(cli.command, Command::HandedOver) {
+        broken_pipe::install();
+        return match crate::remote_command::take_over() {
+            // This is the server already, so nobody looks for another one.
+            Ok(cli) => {
+                if let Some(instance) = cli.instance.clone() {
+                    crate::instance::set_flag(instance);
+                }
+                run_here(cli, true)
+            }
+            Err(err) => {
+                eprintln!("{}", text::report(&format!("{err:?}")));
+                ExitCode::FAILURE
+            }
+        };
+    }
     // The daemons the binary hosts keep std's panic: a daemon whose stdout
     // has gone must not die of it.
     let person_facing = !matches!(
@@ -846,6 +863,11 @@ pub(crate) fn run_parsed(cli: Cli) -> ExitCode {
             }
         }
     }
+    run_here(cli, person_facing)
+}
+
+/// Runs the command on this machine.
+fn run_here(cli: Cli, person_facing: bool) -> ExitCode {
     let result = match cli.command {
         Command::Up { vms, wait, record } => {
             record.requests().and_then(|r| lab::cmd_up(vms, wait, r))
@@ -855,7 +877,7 @@ pub(crate) fn run_parsed(cli: Cli) -> ExitCode {
         Command::Destroy {
             discard_guest_changes,
         } => lab::cmd_destroy(discard_guest_changes),
-        Command::Status { verbose, json, lab } => lab::cmd_status(verbose, json, lab),
+        Command::Status { verbose, json } => lab::cmd_status(verbose, json),
         Command::Validate => validate::cmd_validate().map(|_| ()),
         Command::Doctor => return doctor::run(),
         Command::Vm { cmd } => match cmd {
@@ -1034,6 +1056,8 @@ pub(crate) fn run_parsed(cli: Cli) -> ExitCode {
             init_daemon_tracing();
             crate::linkd::run()
         }
+        // `run_parsed` has put the command itself in its place.
+        Command::HandedOver => Err(anyhow::anyhow!("a command cannot hand itself over")),
         Command::Clientd { environment } => {
             init_daemon_tracing();
             crate::clientd::run(environment)
