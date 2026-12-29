@@ -454,11 +454,7 @@ mod tests {
         assert!(start.contains("--server home lab info web`"), "{start}");
         let early = message(&["lab", "stop", "web"], false);
         assert!(early.contains("It may run there"), "{early}");
-        for words in [
-            &["status"][..],
-            &["logs", "-f"],
-            &["shell", "a"],
-        ] {
+        for words in [&["status"][..], &["logs", "-f"], &["shell", "a"]] {
             let text = message(words, true);
             assert!(text.contains("has ended with it"), "{text}");
             assert!(text.contains("Running machines go on"), "{text}");
