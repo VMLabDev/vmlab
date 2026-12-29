@@ -1979,6 +1979,7 @@ fn the_late_writes_of_a_render_are_its_queue_pointers_and_its_event() {
     let mut hardware = Some(Hardware {
         renderer: Box::new(Stores),
         users,
+        lost: false,
     });
     let (mut flight, mut next, mut ran) = (None, None, 0);
     let clock = || 7u64;

@@ -511,6 +511,7 @@ impl Firmware {
             hardware: Some(Hardware {
                 users: UserVm::new(memory, regions.ttbs),
                 renderer: Box::new(NullRenderer::default()),
+                lost: false,
             }),
             thread: None,
             flight: None,
@@ -938,7 +939,15 @@ impl Firmware {
             self.id
         );
         self.cpu_stopped();
-        self.hardware().renderer.reset();
+        // To free all that the renderer keeps takes long, and this is a write
+        // of a vCPU into the power manager, whose lock the other vCPUs wait
+        // for: 738 ms, and the guest ended with a spinlock timeout (G2370,
+        // card #3695). The render thread frees it before it runs a job again.
+        if self.thread.is_some() {
+            self.hardware().lost = true;
+        } else {
+            self.hardware().renderer.reset();
+        }
     }
 
     /// The power domain `ps_gfx` is on again: the firmware waits for the
@@ -1368,6 +1377,7 @@ impl Firmware {
         self.fault.store(0, Ordering::SeqCst);
         let hardware = self.hardware();
         hardware.users.clear();
+        hardware.lost = false;
         hardware.renderer.reset();
     }
 
@@ -1392,6 +1402,7 @@ impl Firmware {
         self.control_waits = self.takes_messages_late();
         let hardware = self.hardware();
         hardware.users.clear();
+        hardware.lost = false;
         hardware.renderer.reset();
     }
 }

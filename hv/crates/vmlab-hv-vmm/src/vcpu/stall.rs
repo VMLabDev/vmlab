@@ -15,8 +15,12 @@
 //! line of the log at `info`. A vCPU that waits because the guest asked for
 //! it, that is off, or whose machine does not run is no gap.
 //!
-//! The last `KEEP_NS` are written when the watchdog resets the machine, which
-//! is what a guest does that panicked, and when the machine ends.
+//! The last `KEEP_NS` are written when a vCPU comes to an instruction that no
+//! CPU has, which is how a panic of the guest ends (`Track::ask`), when the
+//! watchdog resets the machine, and when the machine ends.
+//!
+//! The watcher notes its own gaps too. When it slept for the same time as the
+//! vCPUs, the whole process stood, and not one thread.
 
 use std::collections::VecDeque;
 use std::fs::File;
@@ -26,7 +30,7 @@ use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 
 use parking_lot::Mutex;
-use vmlab_hv_tcg_aarch64::track::{Track, What};
+use vmlab_hv_tcg_aarch64::track::{Slow, Track, What};
 
 /// The time between two looks.
 const EVERY: Duration = Duration::from_millis(10);
@@ -35,6 +39,9 @@ const KEEP_NS: u64 = 4_000_000_000;
 /// The window of a gap, and the most that a vCPU runs in one.
 const GAP_NS: u64 = 50_000_000;
 const RAN_NS: u64 = 10_000_000;
+/// The reports that vCPUs can ask for, and the longest device pages of one.
+const ASKED: u64 = 8;
+const SLOW: usize = 12;
 /// The samples of a report are put together for this long.
 const PART_NS: u64 = 50_000_000;
 
@@ -171,11 +178,34 @@ fn faults_and_kernel(text: &str) -> Option<(u64, u64)> {
     Some((faults, ticks * TICK_NS))
 }
 
+/// Which mapping of `maps` holds the code address in a `syscall`, and where in
+/// it. The last word of that file is the address, for a thread that sleeps.
+fn code_place(syscall: &str, maps: &str) -> Option<String> {
+    let hex = |text: &str| u64::from_str_radix(text.trim_start_matches("0x"), 16).ok();
+    let mut words = syscall.split_ascii_whitespace();
+    let at = hex(words
+        .nth(2)
+        .and(syscall.split_ascii_whitespace().next_back())?)?;
+    maps.lines().find_map(|line| {
+        let mut words = line.split_ascii_whitespace();
+        let (from, to) = words.next()?.split_once('-')?;
+        let (from, to) = (hex(from)?, hex(to)?);
+        let file = hex(words.nth(1)?)?;
+        let name = words.nth(2).unwrap_or("memory without a name");
+        let name = name.rsplit('/').next().unwrap_or(name);
+        (from..to)
+            .contains(&at)
+            .then(|| format!("{name} at {:#x}", at - from + file))
+    })
+}
+
 /// The files of one thread in `/proc`.
 struct Files {
     schedstat: File,
     stat: File,
     wchan: File,
+    /// Not on a host that does not have it.
+    syscall: Option<File>,
 }
 
 impl Files {
@@ -185,6 +215,7 @@ impl Files {
             schedstat: open("schedstat")?,
             stat: open("stat")?,
             wchan: open("wchan")?,
+            syscall: open("syscall").ok(),
         })
     }
 
@@ -249,6 +280,19 @@ impl Seen {
                 sample.place = Files::read(&files.wchan, |name| {
                     Some(name.to_owned()).filter(|name| name != "0")
                 });
+                // A lock of ours and a nap say enough by themselves. For a
+                // page fault the code says whether the guest's access or this
+                // program waits for the page.
+                if let Some(place) = &mut sample.place
+                    && !place.starts_with("futex")
+                    && !place.starts_with("hrtimer")
+                    && let Some(syscall) = &files.syscall
+                    && let Some(code) = Files::read(syscall, |text| {
+                        code_place(text, &std::fs::read_to_string("/proc/self/maps").ok()?)
+                    })
+                {
+                    *place += &format!(" called by {code}");
+                }
             }
         }
         self.samples.push_back(sample);
@@ -293,6 +337,58 @@ impl Seen {
     }
 }
 
+/// A time in which the watcher itself did not look.
+#[derive(Clone, Copy, Debug)]
+struct Blind {
+    from: u64,
+    long: u64,
+    /// The part in which its thread was ready and had no host CPU.
+    ready: u64,
+}
+
+/// What the watcher knows of itself.
+#[derive(Default)]
+struct Own {
+    stat: Option<File>,
+    /// The time and the waits for a host CPU at the last look.
+    last: Option<(u64, u64)>,
+    blind: VecDeque<Blind>,
+}
+
+impl Own {
+    /// Note a look at `at`, and say how long there was none before it when
+    /// that was a gap.
+    fn look(&mut self, at: u64) -> Option<Blind> {
+        if self.stat.is_none() {
+            self.stat = File::open("/proc/thread-self/schedstat").ok();
+        }
+        let ready = self
+            .stat
+            .as_ref()
+            .and_then(|file| Files::read(file, schedstat))
+            .map_or(0, |(_, ready)| ready);
+        let (last, before) = self.last.replace((at, ready)).unwrap_or((at, ready));
+        let long = at.saturating_sub(last);
+        if long < GAP_NS {
+            return None;
+        }
+        let blind = Blind {
+            from: last,
+            long,
+            ready: ready.saturating_sub(before),
+        };
+        while self
+            .blind
+            .front()
+            .is_some_and(|old| at.saturating_sub(old.from) > KEEP_NS)
+        {
+            self.blind.pop_front();
+        }
+        self.blind.push_back(blind);
+        Some(blind)
+    }
+}
+
 /// The watcher of one machine. Its thread ends when the last owner goes.
 pub struct Stall {
     tracks: Vec<&'static Track>,
@@ -300,6 +396,8 @@ pub struct Stall {
     /// The system counter of the guest, which its panic names.
     counter: Box<dyn Fn() -> u64 + Send + Sync>,
     gaps: AtomicU64,
+    own: Mutex<Own>,
+    asked: AtomicU64,
 }
 
 impl Stall {
@@ -322,6 +420,8 @@ impl Stall {
             tracks,
             counter: Box::new(counter),
             gaps: AtomicU64::new(0),
+            own: Mutex::default(),
+            asked: AtomicU64::new(0),
         });
         let watched = Arc::downgrade(&stall);
         let thread = std::thread::Builder::new()
@@ -353,6 +453,15 @@ impl Stall {
     }
 
     fn look(&self) {
+        if let Some(track) = self.tracks.first()
+            && let Some(blind) = self.own.lock().look(track.now())
+        {
+            log::info!(
+                "the watcher of the vCPUs did not look for {:.0} ms, {:.0} ms of it without a host CPU",
+                blind.long as f64 / 1e6,
+                blind.ready as f64 / 1e6
+            );
+        }
         let mut gaps = Vec::new();
         for (id, seen) in self.seen.lock().iter_mut().enumerate() {
             seen.look();
@@ -368,6 +477,11 @@ impl Stall {
                 gap.line(),
                 what.name()
             );
+        }
+        // Each vCPU has its own flag, and all of them are read.
+        let asked = self.tracks.iter().filter(|t| t.take_asked()).count();
+        if asked > 0 && self.asked.fetch_add(1, Ordering::Relaxed) < ASKED {
+            self.report(log::Level::Warn);
         }
     }
 
@@ -408,6 +522,38 @@ impl Stall {
                     );
                 }
             }
+        }
+        if let Some(track) = self.tracks.first() {
+            let now = track.now();
+            for blind in &self.own.lock().blind {
+                log::log!(
+                    level,
+                    "the watcher of the vCPUs: {:.0} ms ago, it did not look for {:.0} ms, {:.0} ms of it without a host CPU",
+                    now.saturating_sub(blind.from) as f64 / 1e6,
+                    blind.long as f64 / 1e6,
+                    blind.ready as f64 / 1e6
+                );
+            }
+        }
+        let mut slow: Vec<Slow> = Vec::new();
+        for one in self.tracks.iter().flat_map(|track| track.slow()) {
+            match slow.iter_mut().find(|s| s.page == one.page) {
+                Some(s) => {
+                    s.count += one.count;
+                    s.longest = s.longest.max(one.longest);
+                }
+                None => slow.push(one),
+            }
+        }
+        slow.sort_by_key(|s| std::cmp::Reverse(s.longest));
+        for one in slow.iter().take(SLOW) {
+            log::log!(
+                level,
+                "device accesses of 2 ms or more at {:#x}: {}, the longest {:.1} ms",
+                one.page,
+                one.count,
+                one.longest as f64 / 1e6
+            );
         }
         log::log!(
             level,
@@ -472,6 +618,49 @@ mod tests {
         assert!(stall.gaps.load(Ordering::Relaxed) > 0);
         let stays = track.long(0);
         assert_eq!((stays[0].what, stays[0].detail), (What::Device, 0x2000));
+    }
+
+    #[test]
+    fn the_watcher_notes_that_it_did_not_look() {
+        let mut own = Own::default();
+        assert!(own.look(1_000).is_none());
+        assert!(own.look(1_000 + GAP_NS - 1).is_none());
+        let blind = own.look(1_000 + 3 * GAP_NS).unwrap();
+        assert_eq!(blind.long, 2 * GAP_NS + 1);
+        assert_eq!(own.blind.len(), 1);
+        // A later one drops what is older than a report goes back.
+        own.look(2 * KEEP_NS).unwrap();
+        assert_eq!(own.blind.len(), 1);
+    }
+
+    #[test]
+    fn a_vcpu_that_comes_to_no_instruction_gets_a_report_and_eight_are_the_most() {
+        let stall = Stall::start(1, || 0);
+        for _ in 0..ASKED + 3 {
+            stall.track(0).ask();
+            stall.look();
+        }
+        assert!(!stall.track(0).take_asked());
+        assert!(stall.asked.load(Ordering::Relaxed) >= ASKED);
+    }
+
+    #[test]
+    fn the_code_that_sleeps_is_named_by_its_mapping() {
+        let maps = "1000-3000 r-xp 00000400 00:01 7   /usr/bin/a tool\n\
+                    5000-6000 r-xs 00000000 00:01 8 /memfd:vmlab-hv-jit (deleted)\n\
+                    7000-8000 rwxp 00000000 00:00 0 \n";
+        let place = |text| code_place(text, maps);
+        assert_eq!(place("-1 0x7ffd 0x1010\n").unwrap(), "a at 0x410");
+        assert_eq!(
+            place("202 0x1 0x2 0x3 0x4 0x5 0x6 0x7ffd 0x5020\n").unwrap(),
+            "memfd:vmlab-hv-jit at 0x20"
+        );
+        assert_eq!(
+            place("-1 0x7ffd 0x7000").unwrap(),
+            "memory without a name at 0x0"
+        );
+        assert_eq!(place("-1 0x7ffd 0x9000"), None);
+        assert_eq!(place("running\n"), None);
     }
 
     #[test]
