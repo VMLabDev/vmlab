@@ -3201,6 +3201,19 @@ fn gpu_release(boot: &Boot) -> Option<&str> {
     }
 }
 
+/// Whether the SEP's credential manager says that a request it does not know
+/// failed, and does not stay silent (card #3712): on a boot with the monitors,
+/// which only macOS 27 has. 13.5 sends such requests too and keeps what it had.
+fn unknown_credentials_fail(boot: &Boot) -> bool {
+    matches!(
+        boot,
+        Boot::AppleKernelCollection {
+            monitors: Some(_),
+            ..
+        }
+    )
+}
+
 /// The files of a macOS boot set (phase macos-m1, L2, V1).
 #[derive(Clone, Copy)]
 struct BootSet<'a> {
@@ -4910,6 +4923,9 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
     sep.set_irqs(std::array::from_fn(|n| {
         Aic::irq_line(&aic, map::SEP_IRQ + n)
     }));
+    if unknown_credentials_fail(&desc.boot) {
+        sep.fail_unknown_credentials();
+    }
     // The user's key bags (card #3678).
     if let Some(path) = &desc.apple_sep_state {
         let mut key_bags = KeyBags::open(path.clone())

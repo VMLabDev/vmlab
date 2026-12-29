@@ -971,6 +971,42 @@ fn the_credential_manager_answers_in_the_order_of_the_trace() {
     assert_eq!(sep.boot().scrd_counts, [3, 5, 9, 1, 5, 2, 1]);
 }
 
+/// Card #3712: macOS 27.3.1 sends the credential manager requests of the
+/// types 0x24, 0x28 and 0x25 (counted in boot c3712b1), which no text names.
+/// Each gets one answer with its tag, no output and an error word, so that
+/// the guest does not wait 5 s for it. The known ones answer as before, and
+/// without the setting, for macOS 13.5, the model stays silent.
+#[test]
+fn an_unknown_request_of_the_credential_manager_fails_at_once_for_macos_27() {
+    const UNKNOWN: [u8; 3] = [0x24, 0x28, 0x25];
+    let mut sep = Sep::new("apple/sep");
+    boot(&mut sep);
+    assert_eq!(
+        on_endpoint(&mut sep, SCRD_ENDPOINT, &UNKNOWN),
+        [vec![], vec![], vec![]]
+    );
+    assert_eq!(sep.last_unanswered().map(|m| m.kind), Some(0x25));
+
+    let mut sep = Sep::new("apple/sep");
+    sep.fail_unknown_credentials();
+    boot(&mut sep);
+    for kind in UNKNOWN {
+        assert_eq!(
+            exchange(&mut sep, message(SCRD_ENDPOINT, 0x4, kind, 0, 0)),
+            [message(SCRD_ENDPOINT, 0x4, 0, 0, SCRD_FAILED)],
+            "{kind:#x}"
+        );
+    }
+    assert_ne!(SCRD_FAILED, 0);
+    assert_eq!(sep.last_unanswered(), None);
+    assert_eq!(
+        on_endpoint(&mut sep, SCRD_ENDPOINT, &[0x08, 0x09]),
+        [vec![(0x00, 0x20)], vec![(0x01, 0x21)]]
+    );
+    // Another endpoint's unknown request has no answer still.
+    assert_eq!(on_endpoint(&mut sep, PNON_ENDPOINT, &[0x21]), [vec![]]);
+}
+
 /// Card #2907: the key store (MC12h T9, items 16 and 20) in its own
 /// layout: the command in the second byte, answered with bit 7 set; the
 /// sequence in the third, kept; the status in the fourth. The trace's
