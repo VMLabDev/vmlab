@@ -4910,6 +4910,17 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
     sep.set_irqs(std::array::from_fn(|n| {
         Aic::irq_line(&aic, map::SEP_IRQ + n)
     }));
+    // The monitors are of macOS 27 only. Its start has no time for requests
+    // without an answer (card #3712).
+    if matches!(
+        desc.boot,
+        Boot::AppleKernelCollection {
+            monitors: Some(_),
+            ..
+        }
+    ) {
+        sep.fail_unknown_credentials();
+    }
     // The user's key bags (card #3678).
     if let Some(path) = &desc.apple_sep_state {
         let mut key_bags = KeyBags::open(path.clone())

@@ -892,6 +892,12 @@ pub fn credential_answer_in_order(counts: &mut [u8; 7], kind: u8) -> Option<u8> 
         .or(credential_answer(kind))
 }
 
+/// The error word of the credential manager's answer to a request that the
+/// model does not know (card #3712): it says that the request failed, and
+/// has no output. Any word but 0 is an error to macOS 27.3.1, and which one
+/// a real SEP gives is not known (mark D).
+pub const SCRD_FAILED: u32 = u32::MAX;
+
 /// The type with which the boot policy answers `kind` (MC12h T11, item
 /// 18), the same way.
 pub fn boot_policy_answer(kind: u8) -> Option<u8> {
@@ -1090,6 +1096,11 @@ pub struct Sep {
     /// The key store's requests that were not read: each command and reason
     /// is logged once.
     refused: BTreeSet<(u8, key_store::Bad)>,
+    /// The credential manager says that a request that it does not know
+    /// failed ([`Self::fail_unknown_credentials`]).
+    unknown_credentials_fail: bool,
+    /// The types of such requests: each is logged once.
+    unknown_credentials: BTreeSet<u8>,
     /// The key bags. `None`: the key store keeps no keys.
     key_bags: Option<key_bags::KeyBags>,
     /// The guest's memory as the SEP's DART maps it.
@@ -1113,6 +1124,8 @@ impl Sep {
             last_unanswered: None,
             unknown_commands: BTreeSet::new(),
             refused: BTreeSet::new(),
+            unknown_credentials_fail: false,
+            unknown_credentials: BTreeSet::new(),
             key_bags: None,
             memory: None,
             power: None,
@@ -1135,6 +1148,14 @@ impl Sep {
     /// are. Without it the key store answers without output.
     pub fn set_memory(&mut self, read: key_store::Read, write: key_store::Write) {
         self.memory = Some((read, write));
+    }
+
+    /// Answer a request of the credential manager that the model does not
+    /// know with [`SCRD_FAILED`], for macOS 27 (card #3712). Without an
+    /// answer the guest waits 5 s for each one, with the service held, and
+    /// takes it as failed then. macOS 13.5 keeps the silence it had.
+    pub fn fail_unknown_credentials(&mut self) {
+        self.unknown_credentials_fail = true;
     }
 
     /// Give the key store its key bags. A guest whose head checksum our rule
@@ -1292,7 +1313,26 @@ impl Sep {
             let what = describe(message);
             let before = self.boot.stage;
             let asleep = self.boot.asleep;
-            let Some(mut replies) = answer(&mut self.boot, message) else {
+            let failed = (self.unknown_credentials_fail
+                && endpoint == SCRD_ENDPOINT
+                && before == Stage::System)
+                .then(|| {
+                    vec![SepMessage {
+                        kind: 0,
+                        param: 0,
+                        data: SCRD_FAILED,
+                        ..message
+                    }]
+                });
+            let known = answer(&mut self.boot, message);
+            if known.is_none() && failed.is_some() && self.unknown_credentials.insert(kind) {
+                log::warn!(
+                    "{}: the credential manager does not know the request of the type {kind:#x}: \
+                     it fails",
+                    self.id
+                );
+            }
+            let Some(mut replies) = known.or(failed) else {
                 self.unanswered += 1;
                 self.last_unanswered = Some(message);
                 log::info!(
