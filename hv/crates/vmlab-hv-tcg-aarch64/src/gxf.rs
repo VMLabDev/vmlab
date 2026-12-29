@@ -131,7 +131,12 @@
 //!   in the index before, so a page of the region had the index 5, which
 //!   opens nothing, and the first write of the page ended the guest: in six
 //!   boots of about 200, since the guest seldom gives a page of the region.
-//!   For the three other bits it is ours (D), by the same rule.
+//!   For UXNTable the published pmap shows it (`osfmk/arm/pmap/pmap.c`,
+//!   `osfmk/arm64/arm_vm_init.c`): the kernel's memory lies under tables
+//!   with both bits, and there single leaves change between a page that the
+//!   kernel writes and one that only the protected layer writes, which are
+//!   the indexes 3 and 1 in the kernel of 13.5 (mark TR). For the two bits
+//!   of APTable it is ours (D), by the same rule.
 //! - **The return while guarded.** An `ERET` that runs at a guarded level
 //!   returns to ELR of the guarded bank with the PSTATE of its SPSR, and
 //!   the level stays guarded: ASPSR is not read. The kernel of macOS 13.5
