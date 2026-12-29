@@ -706,7 +706,7 @@ impl KeyBags {
             _ => return Err(Bad::NotBuilt.into()),
         }
         let mut body = self.bag(handle)?.state().to_le_bytes().to_vec();
-        // No event.
+        // The value of the event is not known: 0 (`card-3678.md`).
         body.extend([0; 8]);
         Ok(body)
     }
@@ -723,7 +723,7 @@ impl KeyBags {
             return Err(Bad::NotBuilt.into());
         }
         self.unlock(session, secret)?;
-        // No event, and no time until one.
+        // The value of the event is not known: 0 (`card-3678.md`).
         Ok(vec![0; 16])
     }
 
@@ -739,7 +739,8 @@ impl KeyBags {
         let mut fields = Fields::new(request);
         fields.long()?;
         let (session, secret) = (fields.handle()?, fields.part()?);
-        // The real SEP says "failed" here where no bag is loaded.
+        // The trace of a real SEP has this status at each login (`card-3037.md`,
+        // section 3). That the reason is the missing bag is inferred.
         self.bag(session).map_err(|_| Fail::Status(FAILED))?;
         self.try_secret(session, secret)?;
         Ok(vec![0; 8])
