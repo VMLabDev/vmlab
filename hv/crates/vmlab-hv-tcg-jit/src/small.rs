@@ -101,13 +101,33 @@ pub fn make_reserves() {
 
 /// The bytes that the pool and the region of the code each make huge pages for
 /// before the guest runs: a sixteenth of what the host has available, and 2
-/// GiB at most. 0 without [`make_reserves`] or without a pool.
+/// GiB at most. 0 without [`make_reserves`] or without a pool, and in a control
+/// group with a memory limit: there the reserve can take the memory that the
+/// RAM of the guest needs, or that of another machine in the group.
 pub fn reserve() -> usize {
     if !RESERVE.load(Ordering::Relaxed) || !started() {
         return 0;
     }
+    let group = std::fs::read_to_string("/proc/self/cgroup").unwrap_or_default();
+    if is_limited(std::path::Path::new("/sys/fs/cgroup"), &group) {
+        return 0;
+    }
     let text = std::fs::read_to_string("/proc/meminfo").unwrap_or_default();
     reserve_of(&text)
+}
+
+/// Whether the control group that `group`, the text of `/proc/self/cgroup`,
+/// names below `root`, or one above it, has a memory limit (version 2).
+fn is_limited(root: &std::path::Path, group: &str) -> bool {
+    let Some(path) = group.lines().find_map(|line| line.strip_prefix("0::/")) else {
+        return false;
+    };
+    let own = root.join(path);
+    own.ancestors()
+        .take_while(|dir| dir.starts_with(root))
+        .flat_map(|dir| ["memory.max", "memory.high"].map(|file| dir.join(file)))
+        .filter_map(|file| std::fs::read_to_string(file).ok())
+        .any(|limit| limit.trim() != "max")
 }
 
 fn reserve_of(meminfo: &str) -> usize {
@@ -519,6 +539,27 @@ mod tests {
         assert_eq!(reserve_of("MemFree: 16777216 kB\n"), 0);
         // This process never asked for one.
         assert_eq!(reserve(), 0);
+    }
+
+    /// The merge check has a limit of 24 GB. Two machines with a reserve each
+    /// reached it, and their tests took 14 times as long.
+    #[test]
+    fn a_group_with_a_memory_limit_is_seen_also_from_below() {
+        let root = std::env::temp_dir().join(format!("vmlab-group-{}", std::process::id()));
+        let own = root.join("user/job/part");
+        std::fs::create_dir_all(&own).unwrap();
+        let put = |dir: &str, text: &str| {
+            std::fs::write(root.join(dir).join("memory.max"), text).unwrap();
+        };
+        put("user/job/part", "max\n");
+        put("user/job", "max\n");
+        let group = "1:name=other:/x\n0::/user/job/part\n";
+        let before = is_limited(&root, group);
+        put("user/job", "25769803776\n");
+        let after = is_limited(&root, group);
+        let beside = is_limited(&root, "0::/user\n");
+        std::fs::remove_dir_all(&root).unwrap();
+        assert_eq!((before, after, beside), (false, true, false));
     }
 
     /// The KiB of the mapping at `at` that are on huge pages.
