@@ -598,6 +598,37 @@ fn program_code_max(
     ))
 }
 
+/// The program of `code` again, as [`program_code`] gave it with the main part at
+/// `shader` and the functions `chosen` (card #3698). The bytes can be from a file:
+/// they are decoded, and bounded, as those of a guest.
+pub fn decode(code: &Code, shader: u32, chosen: &[u32]) -> Result<Program, String> {
+    let part = |mut decoder: RunDecoder, bytes: &[u8], part: &'static str| {
+        if bytes.len() > MAX_CODE {
+            return Err(format!("the {part} is past {MAX_CODE:#x} bytes"));
+        }
+        decoder.decode(bytes, part).map_err(|e| e.to_string())
+    };
+    let main = part(RunDecoder::default(), &code.main, "main")?;
+    let preamble = code.preamble.as_ref();
+    let preamble = preamble
+        .map(|b| part(RunDecoder::default(), b, "preamble"))
+        .transpose()?;
+    let bytes: usize = code.functions.iter().map(|(_, b)| b.len()).sum();
+    if code.functions.len() > calls::MAX_FUNCTIONS || bytes > calls::MAX_PLACED_BYTES {
+        return Err("too many functions".into());
+    }
+    let mut functions = calls::Functions::new();
+    for (place, bytes) in &code.functions {
+        let at = i64::from(shader).checked_add(*place);
+        let at = at.and_then(|at| u32::try_from(at).ok());
+        let at = at.ok_or("a function outside the program's 4 GiB")?;
+        functions.insert(at, part(RunDecoder::function(), bytes, "function")?);
+    }
+    let chosen = by_code(shader, chosen, &code.functions);
+    let main = calls::place(main, shader, &functions, &chosen).map_err(|e| e.to_string())?;
+    Ok(Program { preamble, main })
+}
+
 /// The functions `chosen` in the order of their code, which is in `code` by its
 /// place from `shader` (G2678). The guest puts them at other addresses in each
 /// boot, and in the order of those the same functions would give another module,
@@ -738,7 +769,7 @@ pub(super) fn cached_program(
         return Ok(program);
     }
     let (program, code) = program_code(users, slot, base, list, what, &[])?;
-    Ok(cache.keep(program, code, false))
+    Ok(cache.keep_chosen(program, code, false, &[], list.shader))
 }
 
 /// A program for a job, as [`program_or_case`] gives it.

@@ -341,6 +341,52 @@ fn a_render_waits_for_the_pipelines_that_are_built_beside_it() {
     assert!(got == want, "the picture");
 }
 
+/// Card #3698: the list has what a render needed. A new device builds all of it
+/// before a job comes, and the render then needs nothing that is not in the list:
+/// the programs are decoded and translated to the same modules again. The picture
+/// is that of a render without a list. An entry that another render left in the
+/// list makes no other picture.
+#[test]
+fn the_list_gives_the_pipelines_of_a_render_again() {
+    let main = main(BASE, EACH as u32);
+    let (code, at) = program(&four(), &main);
+    let dir = tempfile::tempdir().unwrap();
+    let list = super::shader_list::List::open(dir.path()).unwrap();
+    let render = |listed: bool| {
+        let scene = scene_of(&code, at, 4);
+        let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+        if listed {
+            renderer = renderer.with_list(Some(dir.path().into())).lists_all();
+        }
+        open(&mut renderer)?;
+        let filled = listed.then(|| renderer.wait_for_fill());
+        assert!(run_job_to(&scene, &mut renderer, true).is_empty());
+        // The threads write what they were told of before the device goes.
+        drop(renderer);
+        let picture = read(&scene, LINEAR, (STRIDE * SIDE) as usize);
+        let mut paths = list.paths();
+        paths.sort();
+        Some((picture, filled, paths))
+    };
+    let Some((want, ..)) = render(false) else {
+        return;
+    };
+    let (first, filled, listed) = render(true).unwrap();
+    assert!(first == want && filled == Some(0));
+    assert!(listed.len() >= 2, "of the probe and of the draw");
+    let (second, filled, after) = render(true).unwrap();
+    assert!(second == want);
+    assert_eq!(filled, Some(listed.len()));
+    assert_eq!(after, listed);
+
+    // A damaged entry goes, and the render writes it again.
+    std::fs::write(&listed[0], "vmlab agx pipeline 1\n{}").unwrap();
+    let (third, filled, after) = render(true).unwrap();
+    assert!(third == want);
+    assert_eq!(filled, Some(listed.len() - 1));
+    assert_eq!(after, listed);
+}
+
 /// N1 of card #3598: a function that samples at the offset in `r13` is called
 /// two times by each pixel, for a texture of floats and for one of integers.
 /// Its sample has one name for both calls, which no table holds: so the job

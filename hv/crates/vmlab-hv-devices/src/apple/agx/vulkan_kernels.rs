@@ -103,6 +103,7 @@ use super::super::draw::TextureUse;
 use super::super::image::WrittenImage;
 use super::super::miptree::{Band, Bands, Miptree};
 use super::super::sampling;
+use super::super::shader_list::Slots;
 use super::super::spent::Spent;
 use super::super::texture::Dimension;
 use super::super::uat::{self, UserVm};
@@ -784,7 +785,9 @@ impl<'a> Dispatches<'a> {
         // SAFETY: the function's contract.
         unsafe { self.make_room(users, 1)? };
         let started = Instant::now();
-        let layout = KernelLayout::of(dispatch);
+        let layout = slots_of(dispatch);
+        self.gpu
+            .note_kernel(&dispatch.recipe, &dispatch.spirv, layout.clone());
         // SAFETY: the function's contract.
         let k = unsafe { self.gpu.kernel_pipeline(&dispatch.spirv, &layout)? };
         slow_build(dispatch, started.elapsed());
@@ -814,10 +817,7 @@ impl<'a> Dispatches<'a> {
         }
         let started = Instant::now();
         // SAFETY: the function's contract.
-        let k = unsafe {
-            self.gpu
-                .kernel_pipeline(spirv, &KernelLayout::of(dispatch))?
-        };
+        let k = unsafe { self.gpu.kernel_pipeline(spirv, &slots_of(dispatch))? };
         slow_build(dispatch, started.elapsed());
         self.gpu.resuming.insert(spirv.to_vec(), k);
         Ok(k)
@@ -2278,6 +2278,8 @@ impl compute::Dispatcher for Dispatches<'_> {
         );
         for (n, k, took) in built {
             slow_build(new[n], took);
+            self.gpu
+                .note_kernel(&new[n].recipe, &new[n].spirv, slots_of(new[n]));
             self.gpu.kernels.insert(new[n].spirv.clone(), k);
         }
         Ok(())
@@ -2381,16 +2383,16 @@ impl compute::Dispatcher for Dispatches<'_> {
 /// this may go to another thread: Vulkan lets threads create objects of one
 /// device at the same time.
 #[derive(Clone, Copy)]
-struct Builder<'a> {
-    device: &'a ash::Device,
-    fused_fma: bool,
-    float_preserve: bool,
-    stage_samplers: u32,
+pub(super) struct Builder<'a> {
+    pub(super) device: &'a ash::Device,
+    pub(super) fused_fma: bool,
+    pub(super) float_preserve: bool,
+    pub(super) stage_samplers: u32,
 }
 
 impl Builder<'_> {
     /// [`Gpu::kernel_pipeline`].
-    unsafe fn build(&self, spirv: &[u32], layout: &KernelLayout) -> VkResult<KernelPipeline> {
+    pub(super) unsafe fn build(&self, spirv: &[u32], layout: &Slots) -> VkResult<KernelPipeline> {
         let samplers = layout.samplers.len();
         super::super::draw::check_sampler_count("kernel", samplers, self.stage_samplers)?;
         let host = host_module(spirv, self.fused_fma, self.float_preserve)?;
@@ -2502,7 +2504,7 @@ impl Builder<'_> {
         }
     }
 
-    unsafe fn destroy(&self, k: &KernelPipeline) {
+    pub(super) unsafe fn destroy(&self, k: &KernelPipeline) {
         // SAFETY: the function's contract: handles of this device, or null,
         // that no pending command uses.
         unsafe {
@@ -2528,7 +2530,7 @@ impl Builder<'_> {
                 };
                 let started = Instant::now();
                 // SAFETY: the function's contract.
-                match unsafe { self.build(&d.spirv, &KernelLayout::of(d)) } {
+                match unsafe { self.build(&d.spirv, &slots_of(d)) } {
                     Ok(k) => built.push((n, k, started.elapsed())),
                     // The launch builds it again, and gives the refusal.
                     Err(e) => log::debug!("apple/agx: a kernel is not built ahead: {e}"),
@@ -2550,40 +2552,27 @@ impl Builder<'_> {
     }
 }
 
-/// The bindings of a kernel's set beside its uniform buffer: its storage
-/// images (GZ16), its sampled images and samplers, and the size of the
-/// array of the sampler heap, 0 for none (#1843).
-struct KernelLayout {
-    images: Vec<u32>,
-    textures: Vec<u32>,
-    samplers: Vec<u32>,
-    heap: u32,
-    /// GZ28v: the sizes of the arrays of a table of computed textures and
-    /// samplers, 0 for none.
-    table_images: u32,
-    table_samplers: u32,
-}
-
-impl KernelLayout {
-    /// The bindings of `dispatch`'s kernel.
-    fn of(dispatch: &Dispatch) -> KernelLayout {
-        let sampled = &dispatch.sampled;
-        let slot = |u: &ImageUse| TEXTURE_BINDING + u.slot;
-        let (table_images, table_samplers) = match &dispatch.computed {
-            KernelComputed::Table { parts, .. } => (
-                parts.textures.len() as u32 + parts.blank.map_or(0, |(_, n)| n),
-                parts.samplers.len() as u32,
-            ),
-            _ => (0, 0),
-        };
-        KernelLayout {
-            images: dispatch.images.iter().map(slot).collect(),
-            textures: sampled.textures.iter().map(|t| t.binding).collect(),
-            samplers: sampled.samplers.iter().map(|s| s.binding).collect(),
-            heap: sampled.heap.len() as u32,
-            table_images,
-            table_samplers,
-        }
+/// The bindings of the set of `dispatch`'s kernel beside its uniform buffer: its
+/// storage images (GZ16), its sampled images and samplers, the size of the array
+/// of the sampler heap, 0 for none (#1843), and those of the arrays of a table of
+/// computed textures and samplers (GZ28v).
+fn slots_of(dispatch: &Dispatch) -> Slots {
+    let sampled = &dispatch.sampled;
+    let slot = |u: &ImageUse| TEXTURE_BINDING + u.slot;
+    let (table_images, table_samplers) = match &dispatch.computed {
+        KernelComputed::Table { parts, .. } => (
+            parts.textures.len() as u32 + parts.blank.map_or(0, |(_, n)| n),
+            parts.samplers.len() as u32,
+        ),
+        _ => (0, 0),
+    };
+    Slots {
+        images: dispatch.images.iter().map(slot).collect(),
+        textures: sampled.textures.iter().map(|t| t.binding).collect(),
+        samplers: sampled.samplers.iter().map(|s| s.binding).collect(),
+        heap: sampled.heap.len() as u32,
+        table_images,
+        table_samplers,
     }
 }
 
@@ -2797,11 +2786,7 @@ impl Gpu {
 
     /// A compute pipeline of the translated kernel `spirv`, with the layout
     /// of a kernel.
-    unsafe fn kernel_pipeline(
-        &self,
-        spirv: &[u32],
-        layout: &KernelLayout,
-    ) -> VkResult<KernelPipeline> {
+    unsafe fn kernel_pipeline(&self, spirv: &[u32], layout: &Slots) -> VkResult<KernelPipeline> {
         // SAFETY: the function's contract.
         unsafe { self.builder().build(spirv, layout) }
     }
@@ -2818,14 +2803,7 @@ impl Gpu {
     /// The time to build a kernel of `spirv` that binds no image, for a test.
     #[cfg(test)]
     pub(super) fn time_of_build(&self, spirv: &[u32]) -> VkResult<Duration> {
-        let layout = KernelLayout {
-            images: vec![],
-            textures: vec![],
-            samplers: vec![],
-            heap: 0,
-            table_images: 0,
-            table_samplers: 0,
-        };
+        let layout = Slots::default();
         let started = Instant::now();
         // SAFETY: handles of this live device; no command uses the pipeline.
         unsafe {
