@@ -909,24 +909,24 @@ impl Tx<'_> {
         let b = Type::Bool;
         let keys = self.computed_word(false);
         let entries = table_entries(images + samplers);
-        let eight = self.m.constant_u32(8);
-        let key_at = |t: &mut Self, i: Id| {
-            let off = t.m.emit(op::I_MUL, &u, &[i, eight]);
-            let off = t.m.emit(op::U_CONVERT, &w, &[off]);
-            let at = t.m.emit(op::I_ADD, &w, &[keys, off]);
-            t.device_load(at, &w, 8)
-        };
-        let mut pos = self.m.constant_u32(0);
+        // The search goes by the address of the entry, so that a step is one
+        // addition of a constant: a shader has the search at each sample of a
+        // computed texture (card #3687).
+        let mut at = keys;
         let mut half = entries / 2;
         while half > 0 {
-            let k = self.m.constant_u32(half);
-            let cand = self.m.emit(op::I_ADD, &u, &[pos, k]);
-            let v = key_at(self, cand);
+            let k = self.m.constant_u64(u64::from(8 * half));
+            let cand = self.m.emit(op::I_ADD, &w, &[at, k]);
+            let v = self.device_load(cand, &w, 8);
             let take = self.m.emit(op::U_LESS_THAN_EQUAL, &b, &[v, key]);
-            pos = self.m.emit(op::SELECT, &u, &[take, cand, pos]);
+            at = self.m.emit(op::SELECT, &w, &[take, cand, at]);
             half /= 2;
         }
-        let v = key_at(self, pos);
+        let v = self.device_load(at, &w, 8);
+        let bytes = self.m.emit(op::I_SUB, &w, &[at, keys]);
+        let bytes = self.m.emit(op::U_CONVERT, &u, &[bytes]);
+        let three = self.m.constant_u32(3);
+        let pos = self.m.emit(op::SHIFT_RIGHT_LOGICAL, &u, &[bytes, three]);
         let hit = self.m.emit(op::I_EQUAL, &b, &[v, key]);
         // The element among its kind; outside its kind, element 0, and no
         // hit. A padding entry holds no element.
