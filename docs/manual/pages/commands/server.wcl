@@ -10,9 +10,8 @@ page cmd_server {
   p <<DOC
     **Unfinished.** Server mode is not in any release. With server mode you
     will type `vmlab` on your own machine while the lab runs on a server. So
-    far only [vmlab status](cmd_status) works over a server, and only for a lab
-    that was started there. Without server mode vmlab works as the rest of this
-    manual says.
+    far some commands work over a server, and only for a lab that was started
+    there. Without server mode vmlab works as the rest of this manual says.
   DOC
 
   p <<DOC
@@ -92,6 +91,35 @@ page cmd_server {
     `~/.local/state/vmlab/clientd.log`.
   DOC
 
+  h2 "Commands that work with a server"
+
+  p <<DOC
+    `status`, `down`, `destroy`, `pull`, `exec`, `shell`, `logs`, `vm start`
+    without `--record`, `vm stop`, all of `snapshot`, and `lab list`,
+    `lab info`, `lab stop` and `lab destroy`. Output, errors, colours and the
+    exit code are those of the command on the server, and Ctrl+C reaches it.
+    `up` does not work yet, so start the lab on the server.
+  DOC
+
+  p <<DOC
+    In a lab folder a command means the lab of that name on the server. Else
+    name the lab, as in `vmlab --server lab exec web/box -- id`. The lab must
+    run there. The commands read the lab file on the server and not the one in
+    your folder.
+  DOC
+
+  p <<DOC
+    When the connection is lost, running machines go on. A command that only
+    shows something ends: `status`, `exec`, `shell`, `logs`, `lab list`,
+    `lab info` and `snapshot list`. The others go on at the server, and the
+    message says how to see the result.
+  DOC
+
+  callout "Passwords" {
+    kind = :note
+    body = "The server does not show the words of your command in its process list. Your own machine does, as with each command that you type, also for `exec --password`."
+  }
+
   h2 "Subcommands"
 
   table {
@@ -102,6 +130,7 @@ page cmd_server {
       | "`status`" | "Show whether this machine is a server and what is missing there, and the servers that it knows." |
       | "`allow <user>`" | "Allow an account of this machine to use server mode. Only root can do it, and the port service must run. The account then starts without a login. No other account can be reached from outside." |
       | "`disallow <user>`" | "Take that back, and remove all clients of the account. Only root can do it. Their connections are cut at once, and running machines go on." |
+      | "`new-key`" | "As root: give the server a new key, for example when somebody may have read the old one. It asks first, and `--yes` asks nothing. All connections end, and each client has to pair again. `vmlab server pair --replace <client>` in the account of the client keeps its labs. Running machines go on." |
       | "`pair`" | "On the server: print the command that pairs another machine with your account, and wait for it. It works once and for 10 minutes. `--replace <client>` gives a client that is in the list a new key, and `--cancel` ends the open pairing." |
       | "`add <address> --key <fingerprint> --code <code>`" | "On your own machine: the printed command. It checks the key of the server before it sends the code. `--name` sets the name of this machine at the server, and `--as` the name of the server here." |
       | "`list`" | "On your own machine: the servers that it is paired with, and whether they are there." |
@@ -129,7 +158,9 @@ page cmd_server {
       | "The server is not reachable" | "Look if the machine runs, if `systemctl status vmlab-port` is active there, and if the firewall lets you in." |
       | "This machine is not paired with a server" | "`vmlab server list` shows the known names. Run `vmlab server pair` on the server to pair." |
       | "The server does not know this machine" | "It was removed there, or the server was set up again. Pair it again." |
+      | "A machine with another key answers at the address of the server" | "Ask the administrator of the server if it has a new key. If so, run `vmlab server clients` there for the name of your machine and `vmlab server pair --replace <client>`, and the printed command here. If not, another machine has the address of the server, so do not pair." |
       | "The daemon of your account does not run" | "Start it on the server, in your account: `systemctl --user start vmlab-link.service`." |
+      | "The connection to the server was lost" | "Read in the message if the command goes on at the server. vmlab connects again by itself." |
       | "The two versions cannot talk to each other" | "Update the side that the message names." |
   }
 }

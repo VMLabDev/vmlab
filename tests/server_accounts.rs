@@ -485,8 +485,9 @@ fn cut_and_new_key(service: Running) -> Running {
         let (_waiting, _lines, words) = open_pairing_with("alice", more);
         let mut words: Vec<&str> = words.iter().map(String::as_str).collect();
         words.insert(0, "server");
+        words.extend(["--name", "laptop"]);
         if more.is_empty() {
-            words.extend(["--name", "laptop", "--as", "lab"]);
+            words.extend(["--as", "lab"]);
         }
         let output = laptop(&words);
         assert!(output.status.success(), "{}", text(&output));
