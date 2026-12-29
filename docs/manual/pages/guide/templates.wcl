@@ -447,6 +447,53 @@ template "macos" {
 SRC
   }
 
+  h3 "What the security chip gives for a session"
+
+  p <<DOC
+    macOS 27.3.1 asks the security chip of the machine for the state of the
+    user's session, and the widgets of the desktop stay empty without an
+    answer. The answer has fields with names that vmlab does not know. vmlab
+    ships no such data. A user who has it supplies it in a file and names the
+    file in `sep_session`, on the template or on a VM. The names below are
+    invented.
+  DOC
+
+  code text { source = <<'SRC'
+# one field on each line, in the order of the answer: a name and a source
+example-first   zero
+example-second  locked
+example-third   state
+example-fourth  zero-bytes
+SRC
+  }
+
+  table {
+    rows:
+      | "Source" | "Value" |
+      | "`zero`" | "The number 0." |
+      | "`locked`" | "1 while the user's keys are locked, else 0. The machine computes it, and one field must have it." |
+      | "`state`" | "The state bits of the user's keys, which the machine computes too." |
+      | "`zero-bytes`" | "16 bytes of zero." |
+  }
+
+  p <<DOC
+    The file has no values, so it cannot set what `locked` says. It has at
+    most 4096 bytes and 32 fields. A name has 1 to 32 characters out of
+    `A-Z a-z 0-9 _ -` and is there once. Empty lines and lines that begin
+    with `#` are left out.
+  DOC
+
+  p <<DOC
+    vmlab checks the file when it reads the lab. An error names the line and
+    the rule, and nothing of the file is in an error or a log. The template
+    keeps the fields beside its disk in the file `sep-session`, which only its
+    owner can read, and its clones, their offline snapshots and their worktree
+    labs have them too. A `sep_session` on a VM takes the place of the
+    template's. Without one macOS runs as before, and the log of the machine
+    has one line that names the setting. macOS 13.5 does not ask for this
+    data, and vmlab refuses the setting there.
+  DOC
+
   p <<DOC
     The account is an administrator. `user` is 1 to 31 characters: a
     lower-case letter, then lower-case letters, digits, `_` or `-`.

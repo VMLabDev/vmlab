@@ -145,6 +145,10 @@ first-boot work and the account, then the first login, each boot on an
 overlay that a failed try throws away,
 and the record's mark `apple-derived` (`store::APPLE_DERIVED_FILE`) bars
 push, export and release.
+`sep_session` on such a VM or template of 27.3.1 (card #3694) is the user's
+file of the fields that the SEP gives for a session
+(`vmlab_hv_proto::sep_session`); it stays beside the disk as `sep-session`,
+no error or log quotes it, and vmlab ships none.
 `audio = true` on such a VM is a USB sound device behind the hub of the
 keyboard and the tablet (card #3429, `AudioDevice::Usb`), playback only.
 **riscv64 VMs run on vmlab-hv's emulator** (§22.7, phase 3b C11): the

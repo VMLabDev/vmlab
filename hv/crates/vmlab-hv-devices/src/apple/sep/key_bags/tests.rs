@@ -321,17 +321,20 @@ fn a_form_that_is_not_built_fails() {
     assert_eq!(run(&mut bags, SESSION_STATE, ask), not_built);
     let ask = body().handle(handle).word(2).long(0).part(SECRET);
     assert_eq!(run(&mut bags, UNLOCK, ask), not_built);
-    let ask = body().handle(handle).word(0);
-    assert_eq!(run(&mut bags, EXTENDED_STATE, ask), not_built);
-    let ask = body().handle(SESSION).word(0);
-    assert_eq!(
-        run(&mut bags, EXTENDED_STATE, ask),
-        Err(Fail::Status(NO_SESSION))
-    );
     // A session above 0 would take the place of a handle.
     let set = body().handle(handle).handle(handle + 1).part(&[]);
     assert_eq!(run(&mut bags, SET_SESSION, set), not_built);
-    for command in [MAKE, SAVE, LOAD, UNLOAD, NAME, SET_SESSION, UNLOCK, CHECK] {
+    for command in [
+        MAKE,
+        SAVE,
+        LOAD,
+        UNLOAD,
+        NAME,
+        SET_SESSION,
+        UNLOCK,
+        EXTENDED_STATE,
+        CHECK,
+    ] {
         assert_eq!(
             bags.run(command, &request(9, &[0; 64])),
             Some(not_built.clone())
@@ -343,6 +346,113 @@ fn a_form_that_is_not_built_fails() {
         assert_eq!(bags.run(command, &request(0, &[0; 64])), None);
     }
     assert_eq!(bags.is_unlocked(handle), Some(false));
+}
+
+/// The fields of an answer to [`EXTENDED_STATE`]: each name, the tag of its
+/// value and the value.
+fn extended(bags: &mut KeyBags, session: i32) -> Result<Vec<(String, u8, Vec<u8>)>, Fail> {
+    /// The first element of `bytes`, and what is behind it.
+    fn element(bytes: &[u8]) -> (u8, &[u8], &[u8]) {
+        let (head, size) = match bytes[1] {
+            0x81 => (3, usize::from(bytes[2])),
+            0x82 => (4, usize::from(bytes[2]) << 8 | usize::from(bytes[3])),
+            short => (2, usize::from(short)),
+        };
+        // The short form is used where it can be.
+        assert!(head == 2 && size < 0x80 || size >= [0x80, 0x100][head - 3]);
+        let (content, rest) = bytes[head..].split_at(size);
+        (bytes[0], content, rest)
+    }
+    let ask = body().handle(session).word(0);
+    let answer = run(bags, EXTENDED_STATE, ask)?;
+    let (size, der) = answer.split_first_chunk::<4>().unwrap();
+    let size = u32::from_le_bytes(*size) as usize;
+    assert_eq!(der.len(), size.next_multiple_of(4));
+    let (tag, mut set, rest) = element(&der[..size]);
+    assert_eq!((tag, rest.len()), (DER_SET, 0));
+    let mut fields = Vec::new();
+    while !set.is_empty() {
+        let (tag, field, others) = element(set);
+        assert_eq!(tag, DER_SEQUENCE);
+        let (tag, name, value) = element(field);
+        assert_eq!(tag, DER_TEXT);
+        let (tag, value, rest) = element(value);
+        assert!(rest.is_empty());
+        let name = String::from_utf8(name.to_vec()).unwrap();
+        fields.push((name, tag, value.to_vec()));
+        set = others;
+    }
+    Ok(fields)
+}
+
+/// Card #3694: the state of a session has the fields of the user's file, in
+/// their order, and what the model knows of the bag: locked before the
+/// password and after a wrong one, unlocked after the right one, and locked
+/// again after a restart. The names are made up.
+#[test]
+fn the_state_of_a_session_has_the_fields_of_the_users_file() {
+    let mut bags = KeyBags::in_memory();
+    let handle = make(&mut bags, SECRET);
+    let block = save(&mut bags, handle);
+    set_session(&mut bags, handle);
+    // Without the file the request fails, for a session that is there.
+    let no_data = Err(Fail::Bad(Bad::NoSessionData));
+    let no_session = Err(Fail::Status(NO_SESSION));
+    assert_eq!(extended(&mut bags, SESSION), no_data);
+    assert_eq!(extended(&mut bags, SESSION + 1), no_session);
+
+    let file = b"first zero\nis-shut locked\nflags state\nlast zero-bytes";
+    bags.give_session_data(SepSession::parse(file).unwrap());
+    let fields = |locked, state| {
+        Ok(vec![
+            ("first".to_string(), DER_NUMBER, vec![0]),
+            ("is-shut".to_string(), DER_NUMBER, vec![locked]),
+            ("flags".to_string(), DER_NUMBER, vec![state]),
+            ("last".to_string(), DER_BYTES, vec![0; 16]),
+        ])
+    };
+    let shut = fields(1, LOCKED as u8);
+    assert_eq!(extended(&mut bags, SESSION), shut);
+    assert_eq!(unlock(&mut bags, SESSION, DO_UNLOCK, b"wrong"), WRONG);
+    assert_eq!(extended(&mut bags, SESSION), shut);
+    assert_eq!(unlock(&mut bags, SESSION, DO_UNLOCK, SECRET), Ok(()));
+    let open = fields(0, UNLOCKED_SINCE_BOOT as u8);
+    assert_eq!(extended(&mut bags, SESSION), open);
+
+    // The data is of the machine and outlives a restart, the bag does not.
+    bags.unload_all();
+    assert_eq!(extended(&mut bags, SESSION), no_session);
+    let handle = load(&mut bags, &block).unwrap();
+    assert_eq!(extended(&mut bags, handle), shut);
+
+    // The longest file that is taken.
+    let long: String = (10..42)
+        .map(|n| {
+            format!(
+                "{}{n} {}\n",
+                "n".repeat(30),
+                if n == 10 { "locked" } else { "zero-bytes" }
+            )
+        })
+        .collect();
+    bags.give_session_data(SepSession::parse(long.as_bytes()).unwrap());
+    assert_eq!(extended(&mut bags, handle).unwrap().len(), 32);
+}
+
+/// A number has the fewest bytes that keep its sign bit 0.
+#[test]
+fn a_number_of_an_answer_is_as_short_as_it_can_be() {
+    for (number, bytes) in [
+        (0, &[0][..]),
+        (0x7f, &[0x7f]),
+        (0x80, &[0, 0x80]),
+        (0x7fff, &[0x7f, 0xff]),
+        (0x8000, &[0, 0x80, 0]),
+        (u32::MAX, &[0, 0xff, 0xff, 0xff, 0xff]),
+    ] {
+        let element = [&[DER_NUMBER, bytes.len() as u8], bytes].concat();
+        assert_eq!(der_number(number), element, "{number:#x}");
+    }
 }
 
 /// A guest does not fill the host's memory with handles.
@@ -385,4 +495,26 @@ fn the_fuzz_body_of_the_key_bags_holds_on_seeded_requests() {
         }
         super::super::fuzzing::key_bags(&input);
     }
+}
+
+/// The body of the fuzz target for the user's file, over changed files.
+#[test]
+fn the_fuzz_body_of_the_session_file_holds_on_seeded_files() {
+    let file = b"# made up\nalpha zero\nbeta locked\ngamma state\ndelta zero-bytes\n";
+    let mut mutator = crate::apple::agx::fuzzing::Mutator::new(0x3694);
+    let mut taken = 0;
+    for _ in 0..3_000 {
+        let mut input = file.to_vec();
+        for _ in 0..mutator.step() % 4 {
+            let step = mutator.step();
+            let at = (step >> 8) as usize % input.len();
+            match step % 3 {
+                0 => input[at] = (step >> 40) as u8,
+                1 => drop(input.remove(at)),
+                _ => input.insert(at, input[(step >> 24) as usize % input.len()]),
+            }
+        }
+        taken += u32::from(super::super::fuzzing::session_file(&input));
+    }
+    assert!((100..3_000).contains(&taken), "{taken}");
 }

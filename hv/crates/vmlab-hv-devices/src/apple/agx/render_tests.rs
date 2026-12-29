@@ -13,10 +13,10 @@
 //! failure.
 
 use std::fs::File;
-use std::os::fd::FromRawFd;
+use std::os::fd::{AsRawFd, FromRawFd};
 use std::sync::{Arc, Mutex};
 
-use vm_memory::{Bytes, FileOffset, GuestAddress};
+use vm_memory::{Bytes, FileOffset, GuestAddress, GuestMemoryBackend, GuestMemoryRegion};
 
 use super::background;
 use super::fuzzing::{self, Scene};
@@ -887,6 +887,78 @@ fn a_low_udmabuf_limit_refuses_only_a_device_that_takes_no_host_pointer() {
             assert!(why.contains(&command), "{why}");
         }
     }
+}
+
+/// The line `key` of what the host says of the mapping of the RAM.
+fn mapping_line(memory: &GuestMemory, key: &str) -> String {
+    let at = memory.iter().next().unwrap().as_ptr() as u64;
+    let mut inside = false;
+    for line in std::fs::read_to_string("/proc/self/smaps").unwrap().lines() {
+        let first = line.split_ascii_whitespace().next().unwrap_or_default();
+        if let Some((from, to)) = first.split_once('-') {
+            let hex = |text| u64::from_str_radix(text, 16).unwrap();
+            inside = (hex(from)..hex(to)).contains(&at);
+        } else if inside && first == key {
+            return line[key.len()..].into();
+        }
+    }
+    panic!("no {key} of a mapping at {at:#x}");
+}
+
+/// The KiB of the RAM that this process has as huge pages.
+fn huge_kib(memory: &GuestMemory) -> u64 {
+    let line = mapping_line(memory, "ShmemPmdMapped:");
+    line.trim().trim_end_matches(" kB").parse().unwrap()
+}
+
+/// Card #3695: the host tried to swap the pinned RAM out, and took its pages
+/// out of the mapping for that.
+#[test]
+fn the_host_does_not_swap_the_ram_of_a_udmabuf_out() {
+    let memory = memfd_memory();
+    let mut limit = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: the argument is a live struct of the right type.
+    unsafe { libc::getrlimit(libc::RLIMIT_MEMLOCK, &mut limit) };
+    if limit.rlim_cur < 1 << 30 {
+        eprintln!("SKIP: the limit of locked memory is {}", limit.rlim_cur);
+        return;
+    }
+    assert!(!mapping_line(&memory, "VmFlags:").contains(" lo"));
+    vulkan::make_huge(memory.iter().next().unwrap());
+    assert!(mapping_line(&memory, "VmFlags:").contains(" lo"));
+}
+
+/// Card #3695 (G2370): the RAM that a udmabuf pins is on huge pages, which
+/// the host does not move under a vCPU. With the udmabuf first there is not
+/// one. A host with little free memory gives fewer than all, so one is
+/// enough.
+#[test]
+fn the_ram_of_a_udmabuf_is_on_huge_pages() {
+    let huge = std::fs::read_to_string("/sys/kernel/mm/transparent_hugepage/shmem_enabled")
+        .is_ok_and(|text| !text.contains("[never]") && !text.contains("[deny]"));
+    if !huge || File::open(vmlab_hv_proto::udmabuf::DEVICE).is_err() {
+        eprintln!("SKIP: no huge pages for a memfd, or no udmabuf");
+        return;
+    }
+    let made = |ahead: bool| {
+        let memory = memfd_memory();
+        let region = memory.iter().next().unwrap();
+        if ahead {
+            vulkan::make_huge(region);
+        }
+        let file = region.file_offset().unwrap();
+        let _pins = vulkan::udmabuf(file.file().as_raw_fd(), file.start(), region.len()).unwrap();
+        // The mapping takes the pages that are there.
+        vulkan::make_huge(region);
+        huge_kib(&memory)
+    };
+    assert_eq!(made(false), 0, "the udmabuf made huge pages by itself");
+    let kib = made(true);
+    eprintln!("{kib} KiB of {} on huge pages", fuzzing::RAM_BYTES >> 10);
+    assert!(kib >= 2048, "{kib} KiB on huge pages");
 }
 
 /// Card #3272: the probe of `vmlab-hv --probe-gpu-ram` gives the answer that
@@ -14171,13 +14243,17 @@ fn a_module_has_the_preserve_mode_only_on_a_host_with_the_feature() {
         m.capability(num::CAP_SHADER);
         m.capability(num::CAP_SIGNED_ZERO_INF_NAN_PRESERVE);
         m.extension("SPV_KHR_float_controls");
-        let var = m.variable(num::SC_PRIVATE, &Type::Float);
+        let var = m.variable(num::SC_INPUT, &Type::Float);
         let x = m.emit(op::LOAD, &Type::Float, &[var]);
         let two = m.constant_f32(2.0);
-        m.emit(op::F_MUL, &Type::Float, &[x, two]);
+        let mut last = m.emit(op::F_MUL, &Type::Float, &[x, two]);
         if nan_check {
-            m.emit(op::IS_NAN, &Type::Bool, &[x]);
+            let nan = m.emit(op::IS_NAN, &Type::Bool, &[x]);
+            last = m.emit(op::SELECT, &Type::Float, &[nan, two, last]);
         }
+        // A result that nothing uses is not in the finished module (card #3687).
+        let out = m.variable(num::SC_OUTPUT, &Type::Float);
+        m.emit_void(op::STORE, &[out, last]);
         m.finish(
             num::MODEL_GL_COMPUTE,
             &[],

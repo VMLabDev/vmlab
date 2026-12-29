@@ -1835,13 +1835,25 @@ fn the_key_bags_answer_a_27_3_1_guest_through_its_buffers() {
     }
     let not_built = [(0x08, key_store::Bad::NotBuilt)];
     assert!(sep.refused().iter().eq(&not_built));
+    // Card #3694: no data for the state of a session that is there, and then
+    // the data of a made-up file: a set of one field, whose bag is locked.
+    let ask = [&[0; 8][..], &1u32.to_le_bytes(), &[0; 4]].concat();
+    let refused = key_bag(&mut sep, &memory, key_bags::EXTENDED_STATE, &ask);
+    assert_eq!(refused, (SKS_FAILED, vec![]));
+    let no_data = (key_bags::EXTENDED_STATE, key_store::Bad::NoSessionData);
+    assert!(sep.refused().contains(&no_data));
+    let data = vmlab_hv_proto::sep_session::SepSession::parse(b"shut locked").unwrap();
+    sep.key_bags.as_mut().unwrap().give_session_data(data);
+    let set = b"\x0d\0\0\0\x31\x0b\x30\x09\x0c\x04shut\x02\x01\x01\0\0\0".to_vec();
+    let answer = key_bag(&mut sep, &memory, key_bags::EXTENDED_STATE, &ask);
+    assert_eq!(answer, (0, set));
 
     // A 13.5 guest: the checksum of its head is not the one of the rule.
     memory.lock().unwrap()[0x04] ^= 1;
     for (command, status) in [(0x01, 0xff), (0x04, 0xfd), (0x18, 0xff), (0x21, 0xff)] {
         assert_eq!(key_store(&mut sep, command, 124), (status, 0));
     }
-    assert_eq!(sep.refused().len(), 1);
+    assert_eq!(sep.refused().len(), 2);
 
     let state = sep.save_state().unwrap();
     sep.restore_state(&state).unwrap();

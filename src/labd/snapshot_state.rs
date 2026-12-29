@@ -29,6 +29,7 @@ const VARS: &str = "vars";
 const VARS_BOOT: &str = "vars-boot";
 const TPM: &str = "tpm";
 const SEP: &str = "sep";
+const SEP_SESSION: &str = "sep-session";
 
 /// One VM's firmware state and where its offline snapshots keep theirs.
 #[derive(Debug, Clone)]
@@ -41,8 +42,10 @@ pub(super) struct FirmwareState {
     vars_boot: PathBuf,
     /// The VM's TPM state, a directory.
     tpm: PathBuf,
-    /// The key bags' state ([`crate::freeze::plan::SEP_STATE`]), a file.
-    sep: PathBuf,
+    /// The files of the SEP, each with its name in a snapshot: the key bags'
+    /// state ([`crate::freeze::plan::SEP_STATE`]) and what the SEP gives for
+    /// a session ([`crate::freeze::plan::SEP_SESSION`]).
+    sep: [(&'static str, PathBuf); 2],
 }
 
 /// A restore's copies, made but not yet in place.
@@ -51,7 +54,8 @@ pub(super) struct StagedRestore {
     vars: Option<PathBuf>,
     vars_boot: Option<PathBuf>,
     tpm: Option<PathBuf>,
-    sep: Option<PathBuf>,
+    /// In the order of [`FirmwareState::sep`].
+    sep: [Option<PathBuf>; 2],
 }
 
 impl FirmwareState {
@@ -61,13 +65,14 @@ impl FirmwareState {
         vars_boot: PathBuf,
         tpm: PathBuf,
         sep: PathBuf,
+        sep_session: PathBuf,
     ) -> Self {
         Self {
             root,
             vars,
             vars_boot,
             tpm,
-            sep,
+            sep: [(SEP, sep), (SEP_SESSION, sep_session)],
         }
     }
 
@@ -108,9 +113,11 @@ impl FirmwareState {
                 copy_tree(&self.tpm, &staged.join(TPM))
                     .with_context(|| format!("copying {}", self.tpm.display()))?;
             }
-            if self.sep.is_file() {
-                std::fs::copy(&self.sep, staged.join(SEP))
-                    .with_context(|| format!("copying {}", self.sep.display()))?;
+            for (name, file) in &self.sep {
+                if file.is_file() {
+                    std::fs::copy(file, staged.join(name))
+                        .with_context(|| format!("copying {}", file.display()))?;
+                }
             }
             Ok(())
         };
@@ -148,7 +155,7 @@ impl FirmwareState {
             vars: None,
             vars_boot: None,
             tpm: None,
-            sep: None,
+            sep: [None, None],
         };
         let copy = |staged: &mut StagedRestore| -> Result<()> {
             let saved = entry.join(VARS);
@@ -174,13 +181,15 @@ impl FirmwareState {
                 staged.tpm = Some(to.clone());
                 copy_tree(&saved, &to).with_context(|| format!("copying {}", saved.display()))?;
             }
-            let saved = entry.join(SEP);
-            if saved.is_file() {
-                let to = sibling(&self.sep, "restore");
-                remove_tree(&to)?;
-                staged.sep = Some(to.clone());
-                std::fs::copy(&saved, &to)
-                    .with_context(|| format!("copying {}", saved.display()))?;
+            for ((name, file), staged) in self.sep.iter().zip(&mut staged.sep) {
+                let saved = entry.join(name);
+                if saved.is_file() {
+                    let to = sibling(file, "restore");
+                    remove_tree(&to)?;
+                    *staged = Some(to.clone());
+                    std::fs::copy(&saved, &to)
+                        .with_context(|| format!("copying {}", saved.display()))?;
+                }
             }
             Ok(())
         };
@@ -211,10 +220,12 @@ impl FirmwareState {
                 .with_context(|| format!("replacing {}", self.vars_boot.display()))?,
             None => remove_tree(&self.vars_boot)?,
         }
-        match &staged.sep {
-            Some(from) => std::fs::rename(from, &self.sep)
-                .with_context(|| format!("replacing {}", self.sep.display()))?,
-            None => remove_tree(&self.sep)?,
+        for ((_, file), staged) in self.sep.iter().zip(&staged.sep) {
+            match staged {
+                Some(from) => std::fs::rename(from, file)
+                    .with_context(|| format!("replacing {}", file.display()))?,
+                None => remove_tree(file)?,
+            }
         }
         // A directory cannot be renamed over one that has files in it, so
         // the old one steps aside first.
@@ -242,8 +253,9 @@ impl FirmwareState {
     }
 
     pub(super) fn discard_restore(&self, staged: StagedRestore) {
-        for path in [staged.vars, staged.vars_boot, staged.tpm, staged.sep]
+        for path in [staged.vars, staged.vars_boot, staged.tpm]
             .into_iter()
+            .chain(staged.sep)
             .flatten()
         {
             if let Err(error) = remove_tree(&path) {
@@ -360,6 +372,7 @@ mod tests {
         vars_boot: PathBuf,
         tpm: PathBuf,
         sep: PathBuf,
+        sep_session: PathBuf,
     }
 
     fn vm() -> Vm {
@@ -368,6 +381,7 @@ mod tests {
         let vars_boot = tmp.path().join(crate::labd::vars_boot::FILE);
         let tpm = tmp.path().join("tpm-state");
         let sep = tmp.path().join(crate::freeze::plan::SEP_STATE);
+        let sep_session = tmp.path().join(crate::freeze::plan::SEP_SESSION);
         Vm {
             state: FirmwareState::new(
                 tmp.path().join("snapshot-state"),
@@ -375,12 +389,14 @@ mod tests {
                 vars_boot.clone(),
                 tpm.clone(),
                 sep.clone(),
+                sep_session.clone(),
             ),
             _tmp: tmp,
             vars,
             vars_boot,
             tpm,
             sep,
+            sep_session,
         }
     }
 
@@ -449,23 +465,31 @@ mod tests {
 
     /// Card #3678: the root key of the key bags goes back with the disk that
     /// has them, still readable by its owner only, and a disk from before the
-    /// first start gets none.
+    /// first start gets none. Card #3694: so do the fields for a session.
     #[test]
-    fn a_restore_brings_back_the_state_of_the_key_bags() {
+    fn a_restore_brings_back_the_files_of_the_sep() {
         use std::os::unix::fs::PermissionsExt as _;
         let vm = vm();
+        let files = [&vm.sep, &vm.sep_session];
         capture(&vm, "pristine");
-        std::fs::write(&vm.sep, b"then").unwrap();
-        std::fs::set_permissions(&vm.sep, std::fs::Permissions::from_mode(0o600)).unwrap();
+        for file in files {
+            std::fs::write(file, format!("then {}", file.display())).unwrap();
+            std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o600)).unwrap();
+        }
         capture(&vm, "s");
-        std::fs::write(&vm.sep, b"now").unwrap();
+        for file in files {
+            std::fs::write(file, b"now").unwrap();
+        }
         assert!(restore(&vm, "s"));
-        assert_eq!(std::fs::read(&vm.sep).unwrap(), b"then");
-        let mode = std::fs::metadata(&vm.sep).unwrap().permissions().mode();
-        assert_eq!(mode & 0o777, 0o600);
-        assert!(!sibling(&vm.sep, "restore").exists());
+        for file in files {
+            let then = format!("then {}", file.display());
+            assert_eq!(std::fs::read_to_string(file).unwrap(), then);
+            let mode = std::fs::metadata(file).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600);
+            assert!(!sibling(file, "restore").exists());
+        }
         assert!(restore(&vm, "pristine"));
-        assert!(!vm.sep.exists());
+        assert!(!vm.sep.exists() && !vm.sep_session.exists());
     }
 
     /// A VM captured before its first start has neither. Restoring that

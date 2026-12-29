@@ -798,7 +798,7 @@ still access lab state while deletion waits on the hypervisor or disks.
 
 Both **online** and **offline** snapshots are required:
 
-- **Offline** (VM powered off): disk state, and with it the two things a powered-off VM keeps outside its disks — the UEFI variable store and the TPM's permanent state (and, for macOS 27 on the Apple M1 machine, the state of the user's key bags) — so a restore gives back boot entries, enrolled keys and sealed secrets that match the disk. No RAM or device state. An offline snapshot taken before vmlab kept these holds disk state only, and restoring it leaves both as they are.
+- **Offline** (VM powered off): disk state, and with it the two things a powered-off VM keeps outside its disks — the UEFI variable store and the TPM's permanent state (and, for macOS 27 on the Apple M1 machine, the state of the user's key bags and the fields of `sep_session`) — so a restore gives back boot entries, enrolled keys and sealed secrets that match the disk. No RAM or device state. An offline snapshot taken before vmlab kept these holds disk state only, and restoring it leaves both as they are.
 - **Online** (VM running): disk + RAM + device state, taken without stopping the guest beyond the unavoidable pause.
   If a virtio queue worker stops or fails to acknowledge the snapshot barrier, vmlab-hv reports a device error on save or restore.
   Online restore rejects negotiated virtio-pci features the device no longer offers and malformed queue records for virtio block, sound, console and in-process filesystem devices.
@@ -3108,7 +3108,7 @@ container's `scratch.qcow2`), the freeze:
 
 The main lab therefore keeps the exact state it had, and the frozen file's
 current state is `<snapshot>`. The freeze also copies each machine's
-`OVMF_VARS.fd`, `tpm-state`, key bags' state (`sep-state`, macOS 27) and pinned TSC frequency (`tsc-hz`, §5.2), the
+`OVMF_VARS.fd`, `tpm-state`, key bags' state (`sep-state`, macOS 27), `sep-session` and pinned TSC frequency (`tsc-hz`, §5.2), the
 lab's named volumes, and each machine's record from `.vmlab/state.json` into `.vmlab/freeze/<n>/`. It then writes
 `.vmlab/worktree.json`, naming generation `<n>` and `<snapshot>`. A freeze is
 all or nothing: a failure on any disk leaves every machine as it was.
@@ -3138,7 +3138,7 @@ Building a machine from the freeze:
 
 - creates an overlay in the worktree's own `.vmlab/vms/<machine>/` for each
   frozen disk, backed by the frozen file by absolute path;
-- copies the machine's `OVMF_VARS.fd`, `tpm-state`, `sep-state`, `tsc-hz`, and state record: its
+- copies the machine's `OVMF_VARS.fd`, `tpm-state`, `sep-state`, `sep-session`, `tsc-hz`, and state record: its
   **MACs** unchanged, its first-boot marker, a container's image pin, and the
   record of `<snapshot>`;
 - copies the lab's named volumes on first build, with `cp --reflink=auto`;
@@ -4251,6 +4251,19 @@ m1n1, U-Boot and Linux.
   password the build could not make or type, a `provision`, a `playbook` or
   a `nic` without a `login`, a `variant`, a layered source, and a `version`
   that names no release. The build applies the same rules as validation.
+  **`sep_session = "<path>"`** on such a VM or template of 27.3.1 (card
+  #3694) names a file of the user with the fields that the SEP gives for the
+  state of a session: on each line a name and one of the sources `zero`,
+  `locked`, `state` and `zero-bytes`. vmlab ships no such data. The file has
+  no value, and one field must be `locked`, which vmlab-hv computes, so the
+  file sets no value for it. Validation checks the file, by the size, the
+  count, the names and the sources, and its error names the line and the rule
+  and never the content. The path may lead out of the template folder, as
+  that of the restore image. The fields are kept with mode 600 in
+  `sep-session` beside the disk, and go with it into the template, its clones,
+  offline snapshots and freezes, and never into an archive. A VM's own file
+  takes the place of its template's. Without one that request fails, and one
+  line in the log of vmlab-hv names the setting.
   **With one `login` and `gpu { mode = "agx" }` the build boots macOS**
   (`template/macos_setup.rs`, card #3275). Before it composes the disk it
   asks the host for a GPU that can draw the login window, for the space and,

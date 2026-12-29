@@ -416,9 +416,15 @@ impl SharedCode {
         // full region are used at most.
         let count = (code.capacity() / 2048).next_power_of_two().max(16);
         let most_entries = count * SLOTS / 2;
+        let mut table = buckets(count)?;
+        if jit::small::started() {
+            let bytes = size_of_val(&*table);
+            // SAFETY: the table is of this function alone.
+            unsafe { jit::small::make_huge(table.as_mut_ptr().cast(), bytes) };
+        }
         Ok(Arc::new(Self {
             memory,
-            table: UnsafeCell::new(buckets(count)?),
+            table: UnsafeCell::new(table),
             cpus: (0..cpus).map(|_| Place::default()).collect(),
             signals: Signals {
                 generation: AtomicU64::new(1),

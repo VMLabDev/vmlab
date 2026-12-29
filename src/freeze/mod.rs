@@ -20,6 +20,7 @@
 //! .vmlab/freeze/<n>/<machine>/tpm-state/
 //! .vmlab/freeze/<n>/<machine>/tsc-hz         a pinned TSC frequency, copied
 //! .vmlab/freeze/<n>/<machine>/sep-state      the key bags' state of a macOS 27, copied
+//! .vmlab/freeze/<n>/<machine>/sep-session    what its SEP gives for a session, copied
 //! .vmlab/freeze/<n>/<machine>/state.json     the machine's state record
 //! .vmlab/freeze/<n>/volumes/<name>/          the lab's named volumes
 //! ```

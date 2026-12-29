@@ -45,6 +45,7 @@ use aes_gcm::aead::{AeadInPlace as _, OsRng};
 use aes_gcm::{Aes256Gcm, KeyInit as _, Nonce, Tag};
 use hmac::{Hmac, Mac as _};
 use sha2::{Digest as _, Sha256};
+use vmlab_hv_proto::sep_session::{SepSession, Source};
 use zeroize::{Zeroize as _, Zeroizing};
 
 use super::key_store::{BODY, Bad, Request};
@@ -479,6 +480,8 @@ pub struct KeyBags {
     handles: BTreeMap<i32, u32>,
     /// The number of the last bag, and of its first handle.
     last: u32,
+    /// What [`EXTENDED_STATE`] gives, from the user's file (card #3694).
+    session_data: Option<SepSession>,
 }
 
 impl KeyBags {
@@ -518,7 +521,13 @@ impl KeyBags {
             bags: BTreeMap::new(),
             handles: BTreeMap::new(),
             last: 0,
+            session_data: None,
         }
+    }
+
+    /// Answer [`EXTENDED_STATE`] with the fields of `data`.
+    pub fn give_session_data(&mut self, data: SepSession) {
+        self.session_data = Some(data);
     }
 
     /// Forget every bag that is loaded, as a restart does.
@@ -727,12 +736,27 @@ impl KeyBags {
         Ok(vec![0; 16])
     }
 
-    /// The model has no answer for a session that is there: not "not there".
+    /// The fields that the user's file names, with values of the model alone:
+    /// a locked bag is never called unlocked. Without the file a session that
+    /// is there has no answer, and not the one of a session that is not.
     fn extended_state(&mut self, request: &Request) -> Result<Vec<u8>, Fail> {
         let mut fields = Fields::new(request);
         fields.long()?;
-        self.bag(fields.handle()?)?;
-        Err(Bad::NotBuilt.into())
+        let bag = self.bag(fields.handle()?)?;
+        let (locked, state) = (u32::from(bag.keys.is_none()), bag.state());
+        let data = self.session_data.as_ref().ok_or(Bad::NoSessionData)?;
+        let mut set = Vec::new();
+        for (name, source) in data.fields() {
+            let value = match source {
+                Source::Zero => der_number(0),
+                Source::Locked => der_number(locked),
+                Source::State => der_number(state),
+                Source::ZeroBytes => der(DER_BYTES, &[0; 16]),
+            };
+            let field = [der(DER_TEXT, name.as_bytes()), value].concat();
+            set.extend(der(DER_SEQUENCE, &field));
+        }
+        Ok(part(&der(DER_SET, &set)))
     }
 
     fn check(&mut self, request: &Request) -> Result<Vec<u8>, Fail> {
@@ -751,6 +775,32 @@ impl KeyBags {
 fn note(command: u8, what: u32, secret: &[u8]) {
     let given = if secret.is_empty() { "no" } else { "a" };
     log::debug!("apple/sep: the key store command {command:#x}: form {what:#x}, {given} password");
+}
+
+/// The tags of DER (ITU-T X.690) that an answer has.
+const DER_NUMBER: u8 = 0x02;
+const DER_BYTES: u8 = 0x04;
+const DER_TEXT: u8 = 0x0c;
+const DER_SEQUENCE: u8 = 0x30;
+const DER_SET: u8 = 0x31;
+
+/// An element of DER. The limits of the user's file keep it below 64 KiB.
+fn der(tag: u8, content: &[u8]) -> Vec<u8> {
+    let size = (content.len() as u16).to_be_bytes();
+    let mut element = match content.len() {
+        0..0x80 => vec![tag, size[1]],
+        0x80..0x100 => vec![tag, 0x81, size[1]],
+        _ => vec![tag, 0x82, size[0], size[1]],
+    };
+    element.extend(content);
+    element
+}
+
+/// A number, in as few bytes as it needs with a sign bit of 0.
+fn der_number(number: u32) -> Vec<u8> {
+    let bytes = u64::from(number).to_be_bytes();
+    let size = (u32::BITS - number.leading_zeros()) as usize / 8 + 1;
+    der(DER_NUMBER, &bytes[bytes.len() - size..])
 }
 
 /// A part: its size, then its bytes, padded to 4.

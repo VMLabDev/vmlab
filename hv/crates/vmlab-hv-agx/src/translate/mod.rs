@@ -53,6 +53,7 @@
 //! (GD8).
 
 mod alu;
+mod arms;
 mod bindless;
 mod block;
 mod by_register;
@@ -64,6 +65,7 @@ mod image;
 mod kernel;
 mod lines;
 mod live;
+mod loads;
 mod memory;
 mod order;
 mod own_pixel;
@@ -1058,6 +1060,7 @@ fn translate_as(
         // instructions compute from `r0l`.
         t.exec = Some(t.m.variable(num::SC_PRIVATE, &Type::Bool));
     }
+    t.note_keys(&program.main);
     t.leave_out_quads();
     if stage == Stage::Fragment {
         // Slice 4's work at the start of the module, ahead of any control
@@ -1118,6 +1121,7 @@ fn translate_as(
         t.vertex_prologue();
     }
     t.part(&program.main, "main")?;
+    t.put_noted_keys();
     if stage == Stage::Vertex {
         t.position_form();
     }
@@ -1297,6 +1301,8 @@ struct Tx<'a> {
     /// G2210: a fragment shader of a draw checks the functions that it calls
     /// through a register ([`Interface::checks_calls`]).
     call_check: bool,
+    /// The keys that a thread stores at its end (card #3687).
+    noted: computed::Noted,
     /// The functions that such a shader was made with, in the order of
     /// [`Interface::call_words`].
     called: Vec<u32>,
@@ -1496,6 +1502,7 @@ impl<'a> Tx<'a> {
             point_check: false,
             texture_check: false,
             call_check: false,
+            noted: computed::Noted::default(),
             called: Vec::new(),
             load_offsets: Vec::new(),
             names_calls: false,
@@ -1543,11 +1550,8 @@ impl<'a> Tx<'a> {
     fn half_ptr(&mut self, reg: bool, half: u16) -> Id {
         let file = if reg { self.regs } else { self.unis };
         let index = self.m.constant_u32(u32::from(half));
-        self.m.emit(
-            op::ACCESS_CHAIN,
-            &Type::Pointer(num::SC_PRIVATE, Box::new(u16_type())),
-            &[file, index],
-        )
+        let t = Type::Pointer(num::SC_PRIVATE, Box::new(u16_type()));
+        self.m.place(&t, file, index)
     }
 
     fn load_half(&mut self, reg: bool, half: u16) -> Id {
@@ -1907,6 +1911,7 @@ impl<'a> Tx<'a> {
         if self.exec.is_some() {
             return self.structured(code, part);
         }
+        self.group_loads(code.iter());
         for ins in code {
             // GD25: the order of a SIMD group (GZ17d).
             if self.order.before(part == "preamble", ins) {
@@ -2319,19 +2324,41 @@ impl<'a> Tx<'a> {
 
     fn csel(&mut self, ins: &Instr) -> Result<(), String> {
         let cond = ins.modifier("condition").unwrap_or(0);
-        let c = if ins.op == Op::Fcsel {
+        let c = if ins.op != Op::Fcsel {
+            self.icmp(cond, &ins.srcs[0], &ins.srcs[1])?
+        } else if let Some([a, b]) = self.half_sources([&ins.srcs[0], &ins.srcs[1]]) {
+            self.fcmp(cond, a, b)?
+        } else {
             let a = self.read_float(&ins.srcs[0]).ok_or("first source")?;
             let b = self.read_float(&ins.srcs[1]).ok_or("second source")?;
             self.fcmp(cond, a, b)?
-        } else {
-            self.icmp(cond, &ins.srcs[0], &ins.srcs[1])?
         };
         let d = ins.dests[0];
+        if let Some((x, y)) = self.chosen_halves(&d, &ins.srcs[2], &ins.srcs[3]) {
+            let r = self.m.emit(op::SELECT, &u16_type(), &[c, x, y]);
+            self.store_half(d.kind == Kind::Reg, d.value as u16, r);
+            return Ok(());
+        }
         let x = self.read(&ins.srcs[2], 0, false).ok_or("third source")?;
         let y = self.read(&ins.srcs[3], 0, false).ok_or("fourth source")?;
         let r = self.m.emit(op::SELECT, &u32_type(), &[c, x, y]);
         self.write(&d, 0, r).ok_or("dest")?;
         Ok(())
+    }
+
+    /// The two values that a select puts into a 16-bit destination, as 16
+    /// bits: a half register needs no widening and no narrowing (G1613). None
+    /// where the destination or a source has another size.
+    fn chosen_halves(&mut self, d: &Operand, x: &Operand, y: &Operand) -> Option<(Id, Id)> {
+        let half = |o: &Operand| o.size == 16 && matches!(o.kind, Kind::Reg | Kind::Uniform);
+        if !half(d) || ![x, y].iter().all(|o| half(o) || o.kind == Kind::Imm) {
+            return None;
+        }
+        let [x, y] = [x, y].map(|o| match o.kind {
+            Kind::Imm => self.m.constant_u16(o.value as u16),
+            _ => self.load_half(o.kind == Kind::Reg, o.value as u16),
+        });
+        Some((x, y))
     }
 
     fn st_tile(&mut self, ins: &Instr) -> Result<(), String> {

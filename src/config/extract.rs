@@ -609,6 +609,7 @@ fn extract_vm(b: &Block, issues: &mut IssueList) -> Option<Vm> {
     let accel = r.keyword("accel", ACCELS).unspan();
     let board = r.keyword("board", BOARDS).unspan();
     let m1n1 = r.path("m1n1").unspan();
+    let sep_session = r.path("sep_session").unspan();
     let boot_logo = r.path("boot_logo").unspan();
     let firmware = r.keyword("firmware", FIRMWARES).unspan();
     let firmware_network_stack = r.bool("firmware_network_stack").unspan().unwrap_or(false);
@@ -713,6 +714,7 @@ fn extract_vm(b: &Block, issues: &mut IssueList) -> Option<Vm> {
         accel,
         board,
         m1n1,
+        sep_session,
         boot_logo,
         root_ramdisk,
         firmware,
@@ -1061,6 +1063,7 @@ fn extract_template(b: &Block, issues: &mut IssueList) -> Option<TemplateDef> {
     let secure_boot_keys = r.keyword("secure_boot_keys", SECURE_BOOT_KEYS).unspan();
     let secure_boot_vars = r.path("secure_boot_vars").unspan();
     let m1n1 = r.path("m1n1").unspan();
+    let sep_session = r.path("sep_session").unspan();
     let boot_logo = r.path("boot_logo").unspan();
     let nested = r.bool("nested").unspan().unwrap_or(false);
     let gui = r.bool("gui").unspan().unwrap_or(false);
@@ -1095,6 +1098,7 @@ fn extract_template(b: &Block, issues: &mut IssueList) -> Option<TemplateDef> {
         secure_boot_keys,
         secure_boot_vars,
         m1n1,
+        sep_session,
         boot_logo,
         nested,
         gui,

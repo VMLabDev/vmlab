@@ -527,6 +527,10 @@ pub struct Vm {
     /// `board = "j274"` machine loads (phase asahi B3, card Z15), relative
     /// to the lab root; required there and refused on every other machine.
     pub m1n1: Option<PathBuf>,
+    /// The user's file with the fields that the SEP of a macOS 27.3.1 gives
+    /// for the state of a session (card #3694), relative to the lab root;
+    /// None = the template's, else none.
+    pub sep_session: Option<PathBuf>,
     /// The image shown at boot in place of vmlab's logo, relative to the
     /// lab root (card #2887); None = the template's stored one, else
     /// vmlab's. Converted on the host at each start
@@ -1423,6 +1427,10 @@ pub struct TemplateDef {
     /// `board = "j274"` build VM (card #1676), sealed beside the disk as
     /// [`crate::template::store::M1N1_FILE`] for the clones.
     pub m1n1: Option<PathBuf>,
+    /// The user's file with the fields that the SEP of a macOS 27.3.1 gives
+    /// for the state of a session (card #3694), sealed beside the disk as
+    /// [`crate::freeze::plan::SEP_SESSION`] for the clones.
+    pub sep_session: Option<PathBuf>,
     /// The boot logo of the build VM (relative to the template root),
     /// converted and sealed beside the disk as
     /// [`crate::template::store::BOOT_LOGO_FILE`] for the clones.

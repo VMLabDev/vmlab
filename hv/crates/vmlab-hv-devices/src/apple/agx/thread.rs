@@ -36,6 +36,9 @@ pub const WAKE_WAIT: Duration = Duration::from_micros(200);
 pub struct Hardware {
     pub renderer: Box<dyn Renderer>,
     pub users: UserVm,
+    /// The GPU lost its state: the thread resets the renderer before its next
+    /// job ([`super::Firmware::power_off`]).
+    pub lost: bool,
 }
 
 /// A job that is done, with the hardware that ran it.
@@ -66,6 +69,9 @@ impl RenderThread {
                 let mut next = taken.recv().ok();
                 while let Some((job, mut hardware)) = next {
                     let from = Spent::now();
+                    if std::mem::take(&mut hardware.lost) {
+                        hardware.renderer.reset();
+                    }
                     let result = hardware.renderer.run_beside(&job, &mut hardware.users);
                     let spent = from.since();
                     let landed = Landed {

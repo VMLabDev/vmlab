@@ -57,6 +57,9 @@ pub(super) enum Node<'p> {
     /// runs where the thread is active, or with `quad` one of its quad
     /// ([`super::skip`]).
     Skip { body: Vec<Node<'p>>, quad: bool },
+    /// Code of whole `if`s, for a thread that is active ahead of it
+    /// ([`super::arms`]).
+    Active(super::arms::Active<'p>),
 }
 
 /// Whether an instruction changes the flow of control or the counter.
@@ -74,6 +77,12 @@ pub(super) fn is_flow(op: Op) -> bool {
             | Op::JmpAny
             | Op::JmpNone
     )
+}
+
+/// Whether an instruction can change what a load reads. The stack of a thread
+/// is no memory that a load finds.
+fn changes_memory(ins: &Instr) -> bool {
+    matches!(ins.op, Op::Store | Op::Atomic | Op::Imgw | Op::Imgwblk)
 }
 
 /// Whether a program has control flow: then every part is structured.
@@ -294,6 +303,11 @@ pub(super) fn steps(body: &[Node]) -> u64 {
             Node::Flow(_) => 1,
             Node::Loop(_) => 0,
             Node::Skip { body, .. } => steps(body),
+            Node::Active(a) => {
+                let mut n = 0;
+                super::arms::instructions(&a.acts, &mut |i| n += weight(i));
+                n
+            }
             Node::Shared(s) => {
                 let before: u64 = s.before.iter().map(|b| steps(b)).sum();
                 before + steps(&s.body) * s.before.len() as u64
@@ -310,7 +324,7 @@ fn holds_exchange(nodes: &[Node]) -> bool {
         Node::Run(run) => run
             .iter()
             .any(|i| i.op == Op::Barrier || subgroup::is_exchange(i)),
-        Node::Flow(_) => false,
+        Node::Flow(_) | Node::Active(_) => false,
         Node::Loop(body) | Node::Skip { body, .. } => holds_exchange(body),
         Node::Shared(s) => holds_exchange(&s.body) || s.before.iter().any(|b| holds_exchange(b)),
     })
@@ -350,6 +364,16 @@ impl Tx<'_> {
         let nodes = if self.skip {
             let names = self.names_calls || self.call_check;
             let marks = |i: &Instr| i.modifier(crate::calls::MARK).is_some();
+            // A sparse sample writes the residency code to a register that its
+            // operands do not name.
+            let sparse = |i: &Instr| i.modifier("sparse").is_some_and(|s| s != 0);
+            let nodes = super::arms::Arms {
+                quad: &needs_derivative,
+                flat: &|i| marks(i) || sparse(i),
+                steady: !code.iter().any(changes_memory),
+                uniform: !code.iter().any(super::arms::sets_uniform),
+            }
+            .part(nodes);
             skip::Skips {
                 quad: &|i| needs_derivative(i) || (names && marks(i)),
                 quads: self.bindings.quads,
@@ -387,11 +411,13 @@ impl Tx<'_> {
             match node {
                 Node::Shared(s) => self.shared(s, part)?,
                 Node::Skip { body, quad } => self.skip(body, *quad, part)?,
+                Node::Active(code) => self.active_code(code, part)?,
                 Node::Run(run) => {
                     // An instruction that needs its quad takes it here,
                     // outside the selection, and runs under the flag with
                     // what it took. The flag is the same for every piece
                     // of the run, so what one piece knows the next does.
+                    self.group_loads(run.iter().copied());
                     let mut piece: Vec<&Instr> = Vec::new();
                     for ins in run {
                         // GD25: a barrier for the order of a SIMD group,
@@ -584,7 +610,7 @@ impl Tx<'_> {
     }
 
     /// The condition of an `if`, `else` or `while`.
-    fn condition(&mut self, ins: &Instr) -> Result<Id, String> {
+    pub(super) fn condition(&mut self, ins: &Instr) -> Result<Id, String> {
         let cond = ins.modifier("cond").unwrap_or(0);
         match ins.op {
             Op::IfIcmp | Op::ElseIcmp | Op::WhileIcmp => {
