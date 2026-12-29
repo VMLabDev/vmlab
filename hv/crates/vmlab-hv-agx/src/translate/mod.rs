@@ -2316,19 +2316,41 @@ impl<'a> Tx<'a> {
 
     fn csel(&mut self, ins: &Instr) -> Result<(), String> {
         let cond = ins.modifier("condition").unwrap_or(0);
-        let c = if ins.op == Op::Fcsel {
+        let c = if ins.op != Op::Fcsel {
+            self.icmp(cond, &ins.srcs[0], &ins.srcs[1])?
+        } else if let Some((a, b)) = self.compared_halves(&ins.srcs[0], &ins.srcs[1]) {
+            self.fcmp(cond, a, b)?
+        } else {
             let a = self.read_float(&ins.srcs[0]).ok_or("first source")?;
             let b = self.read_float(&ins.srcs[1]).ok_or("second source")?;
             self.fcmp(cond, a, b)?
-        } else {
-            self.icmp(cond, &ins.srcs[0], &ins.srcs[1])?
         };
         let d = ins.dests[0];
+        if let Some((x, y)) = self.chosen_halves(&d, &ins.srcs[2], &ins.srcs[3]) {
+            let r = self.m.emit(op::SELECT, &u16_type(), &[c, x, y]);
+            self.store_half(d.kind == Kind::Reg, d.value as u16, r);
+            return Ok(());
+        }
         let x = self.read(&ins.srcs[2], 0, false).ok_or("third source")?;
         let y = self.read(&ins.srcs[3], 0, false).ok_or("fourth source")?;
         let r = self.m.emit(op::SELECT, &u32_type(), &[c, x, y]);
         self.write(&d, 0, r).ok_or("dest")?;
         Ok(())
+    }
+
+    /// The two values that a select puts into a 16-bit destination, as 16
+    /// bits: a half register needs no widening and no narrowing (G1613). None
+    /// where the destination or a source has another size.
+    fn chosen_halves(&mut self, d: &Operand, x: &Operand, y: &Operand) -> Option<(Id, Id)> {
+        let half = |o: &Operand| o.size == 16 && matches!(o.kind, Kind::Reg | Kind::Uniform);
+        if !half(d) || ![x, y].iter().all(|o| half(o) || o.kind == Kind::Imm) {
+            return None;
+        }
+        let [x, y] = [x, y].map(|o| match o.kind {
+            Kind::Imm => self.m.constant_u16(o.value as u16),
+            _ => self.load_half(o.kind == Kind::Reg, o.value as u16),
+        });
+        Some((x, y))
     }
 
     fn st_tile(&mut self, ins: &Instr) -> Result<(), String> {

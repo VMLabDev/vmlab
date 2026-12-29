@@ -33,6 +33,7 @@
 //! used.
 
 use super::*;
+use crate::exec::{f16_to_f32, f32_to_f16};
 use crate::isa::{FCOND, ROUND, minifloat};
 
 pub(super) fn u64_type() -> Type {
@@ -234,6 +235,46 @@ impl Tx<'_> {
         } else {
             f
         })
+    }
+
+    /// Two sources of a comparison as halves (G1613), which the host compares
+    /// as they are, with [`Bindings::native_halves`]. A half and its widened
+    /// float have the same order, so the result is that of the floats. None
+    /// where one is not a half, or both are immediates.
+    pub(super) fn compared_halves(&mut self, a: &Operand, b: &Operand) -> Option<(Id, Id)> {
+        let register = |o: &Operand| o.size == 16 && matches!(o.kind, Kind::Reg | Kind::Uniform);
+        let fits = |o: &Operand| {
+            let v = minifloat(o.value as u8);
+            o.kind == Kind::Fimm && f16_to_f32(f32_to_f16(v)).to_bits() == v.to_bits()
+        };
+        if !self.bindings.native_halves
+            || !(register(a) || register(b))
+            || ![a, b].iter().all(|o| register(o) || fits(o))
+        {
+            return None;
+        }
+        let [a, b] = [a, b].map(|o| {
+            // The bits of `abs` and then `neg`.
+            let (keep, flip) = (
+                if o.abs { 0x7fff } else { 0xffff },
+                if o.neg { 0x8000 } else { 0 },
+            );
+            if o.kind == Kind::Fimm {
+                let bits = f32_to_f16(minifloat(o.value as u8)) & keep ^ flip;
+                return self.m.constant_half(bits);
+            }
+            let mut bits = self.load_half(o.kind == Kind::Reg, o.value as u16);
+            if o.abs {
+                let keep = self.m.constant_u16(keep);
+                bits = self.m.emit(op::BITWISE_AND, &half_bits(), &[bits, keep]);
+            }
+            if o.neg {
+                let flip = self.m.constant_u16(flip);
+                bits = self.m.emit(op::BITWISE_XOR, &half_bits(), &[bits, flip]);
+            }
+            self.m.emit(op::BITCAST, &Type::Half, &[bits])
+        });
+        Some((a, b))
     }
 
     /// Write a float result: clamped to [0, 1] by `sat`, a half into a
@@ -948,3 +989,7 @@ impl Tx<'_> {
         self.m.emit(op::BITCAST, &f, &[r])
     }
 }
+
+#[cfg(test)]
+#[path = "alu_tests.rs"]
+mod tests;

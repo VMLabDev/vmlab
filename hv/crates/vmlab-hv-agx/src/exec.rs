@@ -1046,6 +1046,10 @@ fn parse(words: &[u32]) -> Result<Parsed<'_>, ExecError> {
                         width: *width,
                     },
                     Some(Ty::Float) => Val::Float(f32::from_bits(w[2])),
+                    Some(Ty::Half) => Val::Int {
+                        bits: u64::from(w[2]) & mask(16),
+                        width: 16,
+                    },
                     _ => return Err(ExecError("constant of an unknown type".into())),
                 };
                 values.insert(w[1], v);
@@ -1416,6 +1420,11 @@ fn run_parsed(
             v => Err(ExecError(format!("{v:?} is not a float"))),
         }
     };
+    // A float or a half, which a comparison takes as it is.
+    let compared = |v: &Val| match v {
+        Val::Int { bits, width: 16 } => Ok(f16_to_f32(*bits as u16)),
+        v => float(v),
+    };
     let boolean = |v: &Val| -> Result<bool, ExecError> {
         match v {
             Val::Bool(b) => Ok(*b),
@@ -1584,7 +1593,7 @@ fn run_parsed(
                 })
             }
             op::LOGICAL_NOT => Val::Bool(!boolean(&get(&values, w[2])?)?),
-            op::IS_NAN => Val::Bool(float(&get(&values, w[2])?)?.is_nan()),
+            op::IS_NAN => Val::Bool(compared(&get(&values, w[2])?)?.is_nan()),
             op::IS_INF => Val::Bool(float(&get(&values, w[2])?)?.is_infinite()),
             op::F_NEGATE => Val::Float(-float(&get(&values, w[2])?)?),
             // GZ31w: `SPV_KHR_fma`'s fused multiply-add.
@@ -1620,8 +1629,8 @@ fn run_parsed(
             | op::F_ORD_GREATER_THAN
             | op::F_ORD_LESS_THAN_EQUAL
             | op::F_ORD_GREATER_THAN_EQUAL => {
-                let a = float(&get(&values, w[2])?)?;
-                let b = float(&get(&values, w[3])?)?;
+                let a = compared(&get(&values, w[2])?)?;
+                let b = compared(&get(&values, w[3])?)?;
                 Val::Bool(match ins.opcode {
                     op::F_ORD_EQUAL => a == b,
                     // Ordered: false where either is NaN.

@@ -718,6 +718,11 @@ impl Module {
         self.constant_bits(&u16_type(), u32::from(v))
     }
 
+    /// A half of the bits `bits`.
+    pub fn constant_half(&mut self, bits: u16) -> Id {
+        self.constant_bits(&Type::Half, u32::from(bits))
+    }
+
     pub fn constant_i32(&mut self, v: i32) -> Id {
         self.constant_bits(
             &Type::Int {
