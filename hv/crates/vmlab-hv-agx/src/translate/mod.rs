@@ -1054,6 +1054,7 @@ fn translate_as(
         // instructions compute from `r0l`.
         t.exec = Some(t.m.variable(num::SC_PRIVATE, &Type::Bool));
     }
+    t.note_keys(&program.main);
     t.leave_out_quads();
     if stage == Stage::Fragment {
         // Slice 4's work at the start of the module, ahead of any control
@@ -1114,6 +1115,7 @@ fn translate_as(
         t.vertex_prologue();
     }
     t.part(&program.main, "main")?;
+    t.put_noted_keys();
     if stage == Stage::Vertex {
         t.position_form();
     }
@@ -1293,6 +1295,8 @@ struct Tx<'a> {
     /// G2210: a fragment shader of a draw checks the functions that it calls
     /// through a register ([`Interface::checks_calls`]).
     call_check: bool,
+    /// The keys that a thread stores at its end (card #3687).
+    noted: computed::Noted,
     /// The functions that such a shader was made with, in the order of
     /// [`Interface::call_words`].
     called: Vec<u32>,
@@ -1492,6 +1496,7 @@ impl<'a> Tx<'a> {
             point_check: false,
             texture_check: false,
             call_check: false,
+            noted: computed::Noted::default(),
             called: Vec::new(),
             load_offsets: Vec::new(),
             names_calls: false,

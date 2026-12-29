@@ -60,7 +60,7 @@
 //! nothing copied.
 
 use super::{Stage, Tx, alu::u64_type, descriptor_set};
-use crate::isa::{Instr, Op, Operand};
+use crate::isa::{Instr, Kind, Op, Operand};
 use crate::spirv::{Id, Type, num, op, u32_type};
 
 /// The push words of a module with a computed texture: after the address
@@ -97,6 +97,31 @@ pub const PROBE_LOST: u64 = 4;
 pub const PROBE_SLOTS_AT: u64 = 8;
 pub const PROBE_SLOTS: u64 = 8192;
 pub const PROBE_TRIES: u64 = 8;
+/// The places of a shader that put a key from which on its threads note their
+/// keys ([`Noted`]).
+const NOTED_PLACES: usize = 8;
+/// The most keys that a thread notes.
+const MOST_NOTED: u32 = 256;
+
+/// The keys that a thread puts into the set of the probe's buffer at its end
+/// (card #3687).
+///
+/// The code that puts one key is about 100 words with a loop and an atomic
+/// operation. A long shader of macOS 27.3.1 had it at each of 71 samples,
+/// which was a fourth of the work of the host's compiler (G1613). Its threads
+/// write each key into an array of their own, and one loop at the end puts
+/// them. A thread that ends before that is over its budget of steps, and its
+/// job is refused.
+#[derive(Default)]
+pub(super) struct Noted {
+    /// How often a place at this point of the shader can run in a thread, 0 for
+    /// a shader whose threads note nothing.
+    pub(super) passes: u32,
+    /// The keys that the places so far can put.
+    room: u32,
+    /// The array of the keys and their count.
+    vars: Option<(Id, Id)>,
+}
 pub const PROBE_BYTES: u64 = PROBE_SLOTS_AT + 8 * PROBE_SLOTS;
 /// The key of a padding entry of the table: no descriptor is there.
 pub const EMPTY_KEY: u64 = u64::MAX;
@@ -497,7 +522,7 @@ impl Tx<'_> {
     }
 
     /// What `then` emits, in a block that runs where `cond` holds.
-    fn where_true(&mut self, cond: Id, then: impl FnOnce(&mut Self)) {
+    pub(super) fn where_true(&mut self, cond: Id, then: impl FnOnce(&mut Self)) {
         let yes = self.m.id();
         let merge = self.m.id();
         self.m.emit_void(op::SELECTION_MERGE, &[merge, 0]);
@@ -509,17 +534,15 @@ impl Tx<'_> {
         self.m.label(merge);
     }
 
-    /// Add one to the 32-bit count at byte `at` of the probe's buffer.
-    fn count(&mut self, at: u64) {
+    /// Add `n` to the 32-bit count at byte `at` of the probe's buffer.
+    fn count(&mut self, at: u64, n: Id) {
         let k = self.m.constant_u64(at);
         let address = self.probe_at(k);
         let u = u32_type();
         let ptr = self.host_ptr(address, &u);
         let scope = self.m.constant_u32(SCOPE_DEVICE);
         let relaxed = self.m.constant_u32(0);
-        let one = self.m.constant_u32(1);
-        self.m
-            .emit(OP_ATOMIC_I_ADD, &u, &[ptr, scope, relaxed, one]);
+        self.m.emit(OP_ATOMIC_I_ADD, &u, &[ptr, scope, relaxed, n]);
     }
 
     /// The probe form of a fragment shader ends the threads of the quads that
@@ -567,7 +590,113 @@ impl Tx<'_> {
     /// try of every thread, the probe of one draw over 424 by 424 pixels took up to
     /// 1560 ms for a draw of 0.7 ms (G2511).
     pub(super) fn probe_key(&mut self, key: Id) {
+        if self.takes_note() {
+            return self.note_key(key, None);
+        }
         self.in_grid(|tx| tx.put_key(key));
+    }
+
+    /// Whether the threads of this shader note their keys: a fragment shader
+    /// with many places that put one. See [`Noted`].
+    pub(super) fn note_keys(&mut self, main: &[Instr]) {
+        let puts = match self.bindings.computed {
+            Computed::Probe => true,
+            Computed::Table { .. } => self.bindings.missed_keys,
+            Computed::Refused => false,
+        };
+        if self.stage != Stage::Fragment || !puts {
+            return;
+        }
+        let places = main
+            .iter()
+            .filter(|ins| matches!(ins.op, Op::Smpf | Op::Smpi))
+            .filter(|ins| {
+                let texture = ins.srcs[1];
+                self.found.computed.contains_key(&(false, ins.offset))
+                    || texture.kind == Kind::Ts
+                        && self.found.computed_slot(false, texture.value as u32)
+            })
+            .count();
+        if places >= NOTED_PLACES {
+            self.noted.passes = 1;
+        }
+    }
+
+    /// Whether the key of the place being translated is noted. A place in a loop
+    /// of the program may put more keys than the array holds.
+    fn takes_note(&self) -> bool {
+        let room = self.noted.room.checked_add(self.noted.passes);
+        self.noted.passes > 0 && self.loops == 0 && room.is_some_and(|r| r <= MOST_NOTED)
+    }
+
+    /// Note `key`, to be put at the end of the thread, where `miss` holds. With
+    /// no branch: the key goes to the first free place, which stays free on a
+    /// hit.
+    fn note_key(&mut self, key: Id, miss: Option<Id>) {
+        let (u, w) = (u32_type(), u64_type());
+        let (keys, count) = match self.noted.vars {
+            Some(vars) => vars,
+            None => {
+                let zero = self.m.constant_u32(0);
+                let vars = (self.m.id(), self.m.variable_init(num::SC_PRIVATE, &u, zero));
+                self.noted.vars = Some(vars);
+                vars
+            }
+        };
+        self.noted.room += self.noted.passes;
+        let n = self.m.emit(op::LOAD, &u, &[count]);
+        let t = Type::Pointer(num::SC_PRIVATE, Box::new(w));
+        let place = self.m.emit(op::ACCESS_CHAIN, &t, &[keys, n]);
+        self.m.emit_void(op::STORE, &[place, key]);
+        let mut more = self.m.constant_u32(1);
+        if let Some(miss) = miss {
+            let zero = self.m.constant_u32(0);
+            more = self.m.emit(op::SELECT, &u, &[miss, more, zero]);
+        }
+        let next = self.m.emit(op::I_ADD, &u, &[n, more]);
+        self.m.emit_void(op::STORE, &[count, next]);
+    }
+
+    /// The end of a thread: put the keys that it noted, in their order.
+    pub(super) fn put_noted_keys(&mut self) {
+        let Some((keys, count)) = self.noted.vars else {
+            return;
+        };
+        let (u, w) = (u32_type(), u64_type());
+        let array = Type::Array(Box::new(w.clone()), self.noted.room);
+        self.m.variable_as(keys, num::SC_PRIVATE, &array);
+        let at = self.m.variable(num::SC_PRIVATE, &u);
+        let zero = self.m.constant_u32(0);
+        let one = self.m.constant_u32(1);
+        self.m.emit_void(op::STORE, &[at, zero]);
+        let noted = self.m.emit(op::LOAD, &u, &[count]);
+        if self.bindings.computed != Computed::Probe {
+            // Each noted key of the real form is a miss.
+            let some = self.m.emit(op::I_NOT_EQUAL, &Type::Bool, &[noted, zero]);
+            self.where_true(some, |tx| tx.count(PROBE_MISSES, noted));
+        }
+        let [header, check, body, latch, merge] = [(); 5].map(|()| self.m.id());
+        self.m.emit_void(op::BRANCH, &[header]);
+        self.m.label(header);
+        self.m
+            .emit_void(op::LOOP_MERGE, &[merge, latch, num::LOOP_DONT_UNROLL]);
+        self.m.emit_void(op::BRANCH, &[check]);
+        self.m.label(check);
+        let i = self.m.emit(op::LOAD, &u, &[at]);
+        let more = self.m.emit(op::U_LESS_THAN, &Type::Bool, &[i, noted]);
+        self.m
+            .emit_void(op::BRANCH_CONDITIONAL, &[more, body, merge]);
+        self.m.label(body);
+        let t = Type::Pointer(num::SC_PRIVATE, Box::new(w.clone()));
+        let place = self.m.emit(op::ACCESS_CHAIN, &t, &[keys, i]);
+        let key = self.m.emit(op::LOAD, &w, &[place]);
+        self.put_key(key);
+        self.m.emit_void(op::BRANCH, &[latch]);
+        self.m.label(latch);
+        let next = self.m.emit(op::I_ADD, &u, &[i, one]);
+        self.m.emit_void(op::STORE, &[at, next]);
+        self.m.emit_void(op::BRANCH, &[header]);
+        self.m.label(merge);
     }
 
     fn put_key(&mut self, key: Id) {
@@ -594,38 +723,60 @@ impl Tx<'_> {
         let empty = self.m.constant_u64(0);
         let scope = self.m.constant_u32(SCOPE_DEVICE);
         let relaxed = self.m.constant_u32(0);
-        // Each try is in the selection of the one before it that found no place,
-        // so a thread whose key is there leaves after the read.
-        let mut open = Vec::new();
-        for t in 0..PROBE_TRIES {
-            let kt = self.m.constant_u64(t);
-            let slot = self.m.emit(op::I_ADD, &w, &[h, kt]);
-            let slot = self.m.emit(op::BITWISE_AND, &w, &[slot, mask]);
-            let at = self.m.emit(op::I_MUL, &w, &[slot, eight]);
-            let at = self.m.emit(op::I_ADD, &w, &[at, slots]);
-            let address = self.probe_at(at);
-            let ptr = self.host_ptr(address, &w);
-            let seen = self.m.emit(
-                op::LOAD,
-                &w,
-                &[ptr, super::kernel::MEMORY_ACCESS_VOLATILE_ALIGNED, 8],
-            );
-            let other = self.m.emit(op::I_NOT_EQUAL, &b, &[seen, key]);
-            open.push(self.when(other));
-            let old = self.m.emit(
-                OP_ATOMIC_COMPARE_EXCHANGE,
-                &w,
-                &[ptr, scope, relaxed, relaxed, key, empty],
-            );
-            let full = self.m.emit(op::I_NOT_EQUAL, &b, &[old, empty]);
-            let other = self.m.emit(op::I_NOT_EQUAL, &b, &[old, key]);
-            let next = self.m.emit(op::LOGICAL_AND, &b, &[full, other]);
-            open.push(self.when(next));
-        }
-        self.count(PROBE_LOST);
-        while let Some(end) = open.pop() {
-            self.close(end);
-        }
+        // The tries are a loop, which the host is asked not to unroll: a shader
+        // has this code at each sample of a computed texture, and written out
+        // the tries were a fourth of the work of the host's compiler (card
+        // #3687). A thread whose key is there leaves after the read.
+        let zero = self.m.constant_u64(0);
+        let one = self.m.constant_u64(1);
+        let tries = self.m.constant_u64(PROBE_TRIES);
+        let counter = self.m.variable(num::SC_PRIVATE, &w);
+        self.m.emit_void(op::STORE, &[counter, zero]);
+        let [header, body, store, latch, merge] = [(); 5].map(|()| self.m.id());
+        self.m.emit_void(op::BRANCH, &[header]);
+        self.m.label(header);
+        self.m
+            .emit_void(op::LOOP_MERGE, &[merge, latch, num::LOOP_DONT_UNROLL]);
+        self.m.emit_void(op::BRANCH, &[body]);
+        self.m.label(body);
+        let t = self.m.emit(op::LOAD, &w, &[counter]);
+        let slot = self.m.emit(op::I_ADD, &w, &[h, t]);
+        let slot = self.m.emit(op::BITWISE_AND, &w, &[slot, mask]);
+        let at = self.m.emit(op::I_MUL, &w, &[slot, eight]);
+        let at = self.m.emit(op::I_ADD, &w, &[at, slots]);
+        let address = self.probe_at(at);
+        let ptr = self.host_ptr(address, &w);
+        let seen = self.m.emit(
+            op::LOAD,
+            &w,
+            &[ptr, super::kernel::MEMORY_ACCESS_VOLATILE_ALIGNED, 8],
+        );
+        let there = self.m.emit(op::I_EQUAL, &b, &[seen, key]);
+        self.m
+            .emit_void(op::BRANCH_CONDITIONAL, &[there, merge, store]);
+        self.m.label(store);
+        let old = self.m.emit(
+            OP_ATOMIC_COMPARE_EXCHANGE,
+            &w,
+            &[ptr, scope, relaxed, relaxed, key, empty],
+        );
+        let free = self.m.emit(op::I_EQUAL, &b, &[old, empty]);
+        let there = self.m.emit(op::I_EQUAL, &b, &[old, key]);
+        let put = self.m.emit(op::LOGICAL_OR, &b, &[free, there]);
+        self.m
+            .emit_void(op::BRANCH_CONDITIONAL, &[put, merge, latch]);
+        self.m.label(latch);
+        let next = self.m.emit(op::I_ADD, &w, &[t, one]);
+        self.m.emit_void(op::STORE, &[counter, next]);
+        let more = self.m.emit(op::U_LESS_THAN, &b, &[next, tries]);
+        self.m
+            .emit_void(op::BRANCH_CONDITIONAL, &[more, header, merge]);
+        self.m.label(merge);
+        // Every try found the key of another texture.
+        let t = self.m.emit(op::LOAD, &w, &[counter]);
+        let lost = self.m.emit(op::I_EQUAL, &b, &[t, tries]);
+        let one = self.m.constant_u32(1);
+        self.where_true(lost, |tx| tx.count(PROBE_LOST, one));
     }
 
     /// Card #3483: a mark of a call through a register ([`crate::calls`]).
@@ -812,10 +963,14 @@ impl Tx<'_> {
     /// can put it into the table and draw again.
     pub(super) fn count_miss(&mut self, hit: Id, key: Id) {
         let miss = self.m.emit(op::LOGICAL_NOT, &Type::Bool, &[hit]);
+        if self.takes_note() {
+            return self.note_key(key, Some(miss));
+        }
         let put = self.bindings.missed_keys;
         self.in_grid(|tx| {
             tx.where_true(miss, |tx| {
-                tx.count(PROBE_MISSES);
+                let one = tx.m.constant_u32(1);
+                tx.count(PROBE_MISSES, one);
                 if put {
                     tx.put_key(key);
                 }

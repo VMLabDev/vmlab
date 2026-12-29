@@ -361,6 +361,102 @@ fn the_real_draw_leaves_the_keys_that_missed_in_the_set() {
     assert_eq!(left, tagged(&[SET + 0x40, SET + 0x400], &t));
 }
 
+/// `mov r4, u10`, then `count` samples of `du2` at `r4`, each of its own key by
+/// its place, in a loop of the program with `looped`.
+fn program_of(count: usize, looped: bool) -> Program {
+    let mut s = String::new();
+    if looped {
+        // if r2l, 0, 1, seq: always taken, as r2 is 0 from `ldimm r2, 0`.
+        s += "620900000000";
+    }
+    s += MOV_R4;
+    let start = s.len() / 2;
+    s += &SMPF_MEMORY.repeat(count);
+    if looped {
+        // while r2l, 0, 1, nseq: never again, then the jump back and the pop.
+        s += "528d44000000";
+        let at = s.len() / 2;
+        s += "00c0";
+        s += &hex(&(start as i32 - at as i32).to_le_bytes());
+        s += "520e00000000";
+    }
+    s += STOP;
+    from_parts(&unhex(&s), None).unwrap()
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn unhex(s: &str) -> Vec<u8> {
+    let digits = s.as_bytes().as_chunks::<2>().0;
+    let byte = |d: &[u8; 2]| u8::from_str_radix(std::str::from_utf8(d).unwrap(), 16).unwrap();
+    digits.iter().map(byte).collect()
+}
+
+/// How often `opcode` is in the module `words`.
+fn count(words: &[u32], opcode: u16) -> usize {
+    let all = crate::spirv::instructions(words).unwrap();
+    all.iter().filter(|i| i[0] as u16 == opcode).count()
+}
+
+/// Card #3687 (G1613): the code that puts a key is in a shader of many samples
+/// once, at its end, and every thread still leaves every key.
+#[test]
+fn a_thread_of_many_samples_puts_the_keys_it_noted_at_its_end() {
+    let table = Computed::Table {
+        images: 1,
+        samplers: 0,
+        class: Class::Float,
+    };
+    for (places, looped, puts) in [(2, false, 2), (9, false, 1), (9, true, 9)] {
+        let program = program_of(places, looped);
+        let first = program.main.iter().position(|i| i.op == Op::Smpf).unwrap();
+        let keys = |offset: u64| {
+            let place = |k: usize| program.main[first + k].offset as u64 / 2;
+            let mut keys: Vec<u64> = (0..places)
+                .map(|k| (SET + offset) | place(k) << 40)
+                .collect();
+            keys.sort_unstable();
+            keys
+        };
+        let left = |device: &Device| {
+            let mut left = device.raw_slots();
+            left.sort_unstable();
+            left
+        };
+        // The probe, for two threads of which the second has a key of its own at
+        // each place, and one more thread as the first.
+        let t = translate(&program, Stage::Fragment, &bindings(Computed::Probe)).unwrap();
+        assert_eq!(
+            count(&t.spirv, OP_ATOMIC_COMPARE_EXCHANGE),
+            puts,
+            "{places}"
+        );
+        let device = Device::new(&[]);
+        for offset in [0x40, 0x80, 0x40] {
+            run(&t.spirv, &device, offset);
+        }
+        let mut want = [keys(0x40), keys(0x80)].concat();
+        want.sort_unstable();
+        assert_eq!(left(&device), want);
+        assert_eq!(device.word(PROBE + PROBE_LOST), 0);
+        // The real form with the first key of the first thread in its table.
+        let mut b = bindings(table);
+        b.missed_keys = true;
+        let t = translate(&program, Stage::Fragment, &b).unwrap();
+        assert_eq!(
+            count(&t.spirv, OP_ATOMIC_COMPARE_EXCHANGE),
+            puts,
+            "{places}"
+        );
+        let device = Device::new(&keys(0x40)[..1]);
+        run(&t.spirv, &device, 0x40);
+        assert_eq!(left(&device), keys(0x40)[1..]);
+        assert_eq!(device.word(PROBE + PROBE_MISSES), places as u32 - 1);
+    }
+}
+
 #[test]
 fn a_table_outside_its_limits_is_refused() {
     let computed = Computed::Table {
@@ -529,6 +625,32 @@ fn the_real_draw_samples_the_texture_and_the_sampler_of_their_keys() {
     // sampler (GX16).
     run_class_b(&t.spirv, &device, 192);
     assert_eq!(device.word(PROBE + PROBE_MISSES), 2);
+}
+
+/// Card #3687: samples through a slot that the preamble fills at an offset
+/// which it computes put keys too, so a shader with many of them notes them.
+#[test]
+fn a_thread_of_many_samples_through_a_computed_slot_notes_their_keys() {
+    let pre = bytes(&[PRE_MOV_R4, TS0_R4, IADD_R4_24, SS1_R4, STOP]);
+    let main = bytes(&[&SMPF_TS0_SS1.repeat(NOTED_PLACES), STOP]);
+    let p = from_parts(&main, Some(&pre)).unwrap();
+    let mut table = bindings(Computed::Table {
+        images: 1,
+        samplers: 1,
+        class: Class::Float,
+    });
+    table.missed_keys = true;
+    for b in [bindings(Computed::Probe), table] {
+        let t = translate(&p, Stage::Fragment, &b).unwrap();
+        assert_eq!(count(&t.spirv, OP_ATOMIC_COMPARE_EXCHANGE), 1);
+        let device = Device::new(&[SET, SET | SAMPLER_KEY]);
+        run_class_b(&t.spirv, &device, 64);
+        let mut keys = device.slots();
+        keys.sort_unstable();
+        keys.dedup();
+        assert_eq!(keys, [SET + 64, (SET + 64 + 24) | SAMPLER_KEY]);
+        assert_eq!(device.word(PROBE + PROBE_LOST), 0);
+    }
 }
 
 #[test]

@@ -178,6 +178,8 @@ pub mod num {
     pub const DEC_ARRAY_STRIDE: u32 = 6;
     pub const DEC_BUILTIN: u32 = 11;
     pub const DEC_NO_CONTRACTION: u32 = 42;
+    /// The `DontUnroll` of `OpLoopMerge`.
+    pub const LOOP_DONT_UNROLL: u32 = 2;
     pub const DEC_NO_PERSPECTIVE: u32 = 13;
     pub const DEC_FLAT: u32 = 14;
     pub const DEC_COMPONENT: u32 = 31;
@@ -795,6 +797,12 @@ impl Module {
         let id = self.id();
         inst(&mut self.globals, op::VARIABLE, &[ptr, id, storage]);
         id
+    }
+
+    /// [`Module::variable`] with an `id` that code before it names already.
+    pub fn variable_as(&mut self, id: Id, storage: u32, t: &Type) {
+        let ptr = self.ty(&Type::Pointer(storage, Box::new(t.clone())));
+        inst(&mut self.globals, op::VARIABLE, &[ptr, id, storage]);
     }
 
     /// A global variable of `storage` class holding a `t`, starting at the

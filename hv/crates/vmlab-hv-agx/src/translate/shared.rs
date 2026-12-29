@@ -213,12 +213,15 @@ impl Tx<'_> {
             self.close(end);
         }
         let around = self.copies.clone();
+        let passes = self.noted.passes;
+        self.noted.passes = passes.saturating_mul(s.before.len() as u32);
         for by in &s.copies {
             self.copies.push(*by);
             self.copies.extend(around.iter().map(|a| a + by));
         }
         self.nodes(&s.body, part)?;
         self.copies = around;
+        self.noted.passes = passes;
         self.forget();
         let one = self.m.constant_u32(1);
         let next = self.m.emit(op::I_ADD, &u, &[pass, one]);
