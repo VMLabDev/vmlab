@@ -188,7 +188,11 @@ fn pair_and_remove() {
     // The same client through its own commands, two of them at the same time.
     let lab = Path::new("/home/laptop/lab");
     std::fs::create_dir(lab).unwrap();
-    std::fs::write(lab.join("vmlab.wcl"), "import <vmlab.wcl>\nlab \"web\" {}\n").unwrap();
+    std::fs::write(
+        lab.join("vmlab.wcl"),
+        "import <vmlab.wcl>\nlab \"web\" {}\n",
+    )
+    .unwrap();
     must("chown", &["-R", "laptop", "/home/laptop/lab"]);
     let laptop = |words: &[&str]| {
         let mut command = command("laptop", vmlab(), words);
