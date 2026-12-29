@@ -9,7 +9,8 @@
 //! takes seconds, which the guest then does not wait for.
 //!
 //! - The threads are of low priority ([`NICE`]) and few ([`threads`]), so that
-//!   the virtual CPUs and the builds that a job waits for go first.
+//!   the virtual CPUs and the builds that a job waits for go first. While a job
+//!   waits for a build they start none ([`Pause`]).
 //! - What they build is destroyed at once. Only the driver's cache keeps it, and
 //!   a job never takes a pipeline that was made from the list: what an entry
 //!   holds cannot change a picture.
@@ -24,7 +25,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
-use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError};
 use std::thread::JoinHandle;
 use std::time::Instant;
 
@@ -472,6 +473,7 @@ pub(super) struct Fill {
     stop: Arc<AtomicBool>,
     notes: Option<Sender<Note>>,
     keeper: Option<JoinHandle<()>>,
+    pause: Arc<Pause>,
     /// [`FROM_WORDS`], less in a test.
     from: usize,
     /// How many pipelines of the list were built, once all are, for a test.
@@ -489,6 +491,49 @@ impl Drop for Fill {
     }
 }
 
+/// The builds that jobs wait for now. The filler starts none beside them: on one
+/// GPU four builds of the filler made one of a job take twice its time.
+#[derive(Default)]
+struct Pause {
+    waited: Mutex<usize>,
+    over: Condvar,
+}
+
+impl Pause {
+    /// Return once no job waits for a build, or `stop` is set.
+    fn wait(&self, stop: &AtomicBool) {
+        let mut waited = locked(&self.waited);
+        while *waited != 0 && !stop.load(Ordering::Relaxed) {
+            let again = std::time::Duration::from_millis(100);
+            waited = self
+                .over
+                .wait_timeout(waited, again)
+                .unwrap_or_else(PoisonError::into_inner)
+                .0;
+        }
+    }
+}
+
+/// A build that a job waits for, until it is dropped.
+pub(super) struct Waited(Arc<Pause>);
+
+impl Waited {
+    fn new(pause: &Arc<Pause>) -> Self {
+        *locked(&pause.waited) += 1;
+        Self(pause.clone())
+    }
+}
+
+impl Drop for Waited {
+    fn drop(&mut self) {
+        let mut waited = locked(&self.0.waited);
+        *waited -= 1;
+        if *waited == 0 {
+            self.0.over.notify_all();
+        }
+    }
+}
+
 /// An entry that is to be built.
 struct Task {
     path: PathBuf,
@@ -501,6 +546,7 @@ struct Filling {
     host: Host,
     list: List,
     stop: Arc<AtomicBool>,
+    pause: Arc<Pause>,
     tasks: Vec<Task>,
     next: AtomicUsize,
     /// The pipelines that jobs built themselves by now.
@@ -531,6 +577,7 @@ impl Filling {
             let Some(made) = self.host.read(&self.list, &task.path) else {
                 continue;
             };
+            self.pause.wait(&self.stop);
             let started = Instant::now();
             // SAFETY: the device's drop waits for this thread first.
             let result = unsafe { self.host.build(&made) };
@@ -569,7 +616,7 @@ impl Filling {
 fn keep(
     host: Host,
     list: List,
-    stop: Arc<AtomicBool>,
+    (stop, pause): (Arc<AtomicBool>, Arc<Pause>),
     notes: Receiver<Note>,
     filled: Arc<OnceLock<usize>>,
 ) {
@@ -611,6 +658,7 @@ fn keep(
         host,
         list,
         stop,
+        pause,
         tasks,
         next: AtomicUsize::new(0),
         taken: Mutex::default(),
@@ -689,7 +737,8 @@ impl Gpu {
         };
         let (notes, taken) = channel();
         let (stop, filled) = (Arc::new(AtomicBool::new(false)), Arc::default());
-        let (stopped, counted) = (stop.clone(), Arc::clone(&filled));
+        let pause = Arc::<Pause>::default();
+        let (stopped, counted) = ((stop.clone(), pause.clone()), Arc::clone(&filled));
         let keeper = std::thread::Builder::new()
             .name("agx-list".into())
             .stack_size(BUILD_STACK)
@@ -698,6 +747,7 @@ impl Gpu {
             stop,
             notes: Some(notes),
             keeper: Some(keeper),
+            pause,
             from,
             #[cfg(test)]
             filled,
@@ -713,6 +763,11 @@ impl Gpu {
         {
             let _ = notes.send(note);
         }
+    }
+
+    /// A job waits for a build until this is dropped.
+    pub(super) fn waited(&self) -> Option<Waited> {
+        self.fill.as_ref().map(|fill| Waited::new(&fill.pause))
     }
 
     /// A job builds the pipeline of `build`.
@@ -791,5 +846,37 @@ impl Fill {
             assert!(Instant::now() < until, "the cache is not filled");
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    /// The filler goes on when the last build that a job waits for is over, or
+    /// when the device goes.
+    #[test]
+    fn the_filler_waits_for_the_builds_of_the_jobs() {
+        let (pause, stop) = (Arc::<Pause>::default(), Arc::new(AtomicBool::new(false)));
+        pause.wait(&stop);
+        let builds = [Waited::new(&pause), Waited::new(&pause)];
+        let (done, over) = channel();
+        let filler = {
+            let (pause, stop) = (pause.clone(), stop.clone());
+            std::thread::spawn(move || {
+                pause.wait(&stop);
+                done.send(()).unwrap();
+            })
+        };
+        let [one, two] = builds;
+        drop(one);
+        assert!(over.recv_timeout(Duration::from_millis(250)).is_err());
+        drop(two);
+        over.recv_timeout(Duration::from_secs(30)).unwrap();
+        filler.join().unwrap();
+        let _never_over = Waited::new(&pause);
+        stop.store(true, Ordering::Relaxed);
+        pause.wait(&stop);
     }
 }

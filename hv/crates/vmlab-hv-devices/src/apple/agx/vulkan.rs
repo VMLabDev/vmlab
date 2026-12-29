@@ -12010,7 +12010,9 @@ impl Gpu {
                 let (key, vs, fs) = (b.key.clone(), b.vs.clone(), b.fs.clone());
                 let (topology, ahead, formats) = (b.topology, b.ahead, formats.to_vec());
                 let slots = b.slots.clone();
+                let waited = self.waited();
                 let make = move || {
+                    let _waited = waited;
                     let build = Build {
                         key,
                         vs: &vs,
@@ -12152,7 +12154,10 @@ impl Gpu {
             );
         }
         // SAFETY: the function's contract.
-        let made = unsafe { self.maker().build_draws(&fresh, formats, zs, samples) };
+        let made = unsafe {
+            let _waited = (!fresh.is_empty()).then(|| self.waited());
+            self.maker().build_draws(&fresh, formats, zs, samples)
+        };
         let mut refused = None;
         for (build, (made, took)) in fresh.into_iter().zip(made) {
             if took > kernels::SLOW_BUILD {

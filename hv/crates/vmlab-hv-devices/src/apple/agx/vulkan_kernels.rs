@@ -788,8 +788,10 @@ impl<'a> Dispatches<'a> {
         let layout = slots_of(dispatch);
         self.gpu
             .note_kernel(&dispatch.recipe, &dispatch.spirv, layout.clone());
+        let waited = self.gpu.waited();
         // SAFETY: the function's contract.
         let k = unsafe { self.gpu.kernel_pipeline(&dispatch.spirv, &layout)? };
+        drop(waited);
         slow_build(dispatch, started.elapsed());
         self.gpu.kernels.insert(dispatch.spirv.clone(), k);
         Ok(k)
@@ -2268,6 +2270,7 @@ impl compute::Dispatcher for Dispatches<'_> {
         // SAFETY: see `record`; no thread outlives the call.
         let built = unsafe {
             self.make_room(users, new.len())?;
+            let _waited = self.gpu.waited();
             self.gpu.builder().build_all(&new)
         };
         log::info!(
