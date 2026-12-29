@@ -5559,6 +5559,33 @@ fn the_pmp_clpc_name_of_the_description_reaches_list_b() {
     }
 }
 
+/// Card #3712: only a boot with the monitors, macOS 27, has its unknown
+/// requests of the credential manager answered. A boot of 13.5 and one by
+/// m1n1 do not.
+#[test]
+fn only_a_boot_with_the_monitors_has_unknown_credentials_fail() {
+    use vmlab_hv_proto::machine::AppleMonitors;
+    let dir = tempfile::tempdir().unwrap();
+    assert!(!unknown_credentials_fail(&description(dir.path()).boot));
+    for monitors in [false, true] {
+        let boot = Boot::AppleKernelCollection {
+            kernelcache: "kernelcache".into(),
+            trust_cache: "trustcache".into(),
+            sep_firmware: "sep".into(),
+            device_tree: None,
+            stop_at_unknown: false,
+            root_ramdisk: None,
+            monitors: monitors.then(|| AppleMonitors {
+                sptm: "sptm".into(),
+                txm: "txm".into(),
+            }),
+            release: None,
+            cmdline: String::new(),
+        };
+        assert_eq!(unknown_credentials_fail(&boot), monitors);
+    }
+}
+
 /// Card #3267: the release of the boot set chooses the interface of the display
 /// coprocessors. 13.5 needs no value, 27.3.1 has a display with the value alone,
 /// and an unknown release is refused by its name. The number is a placeholder
