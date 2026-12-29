@@ -286,7 +286,7 @@ impl Pool {
         let made = self.made.load(Ordering::Acquire);
         let taken = self
             .taken
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |taken| {
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |taken| {
                 (taken + bytes <= made).then_some(taken + bytes)
             });
         let left = made - taken.map_or(made, |taken| taken + bytes);
