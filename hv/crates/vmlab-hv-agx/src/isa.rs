@@ -261,7 +261,13 @@ enum Enc {
     Coord,
     Lod,
     Zs,
-    Exreg16,
+    /// The tile offset of an `imgwblk` in bytes. G2833 (card #3680): with bit
+    /// 67 of the instruction a 16-bit register holds it, with bit 68 the first
+    /// of three does, before the place and the size of what is written (G2401).
+    /// With neither or both the field is the offset. Measured on a real M1 with
+    /// `blk_*` of `hv/scripts/macos-m1-bits`. Both bits were taken unread
+    /// before (G46), and the field was always read as a register.
+    TileOffset,
     Pbesource,
     Uvs,
     Dalu64,
@@ -345,7 +351,7 @@ impl Enc {
             Enc::Coord => "coord",
             Enc::Lod => "lod",
             Enc::Zs => "zs",
-            Enc::Exreg16 => "exreg16",
+            Enc::TileOffset => "tile_offset",
             Enc::Pbesource => "pbesource",
             Enc::Uvs => "uvs",
             Enc::Dalu64 => "dalu64",
@@ -500,7 +506,10 @@ impl Enc {
                     }
                 }
             }
-            Enc::Exreg16 => Operand::new(Kind::Reg, bits(v, 0, 7)),
+            Enc::TileOffset => match bits(v, 8, 9) {
+                0b01 | 0b10 => Operand::new(Kind::Reg, bits(v, 0, 7)),
+                _ => Operand::new(Kind::Imm, bits(v, 0, 7)),
+            },
             Enc::Pbesource => Operand::new(Kind::Reg, bits(v, 0, 7))
                 .size(size32(bit(v, 8)))
                 .count(4),
@@ -2031,21 +2040,12 @@ static TABLE: LazyLock<Vec<Spec>> = LazyLock::new(|| {
     t.push(
         Spec::new(Op::Imgwblk, "imgwblk", (6, 10))
             .exact("0:7", "10110001")
-            // G46 (TR): bit 68, set in a kernel where bit 67 is clear.
-            // Mesa and applegpu have it in a run of zeros with no name.
-            // G2401 (card #3597, TR): with it the two halves behind the tile
-            // offset hold a size (`translate/block.rs`).
             .zero("69:77")
-            .unread("68")
-            // G46 (TR): bit 67, which Mesa writes 1 under the comment
-            // "Unknown bits" and applegpu lists as `q2`, is clear in a
-            // kernel of the window server.
             .exact("43 46", "11")
-            .unread("67")
             // Only the 10-byte form, as before: neither Mesa's compiler nor
             // a run wrote the 6-byte one.
             .exact("15", "1")
-            .src(Exreg16, "9:14 56:57")
+            .src(TileOffset, "9:14 56:57 67:68")
             .src(Heap, "48:52 39")
             .src(Texture, "32:37 62:63 38:39")
             .src(Coord, "16:21 58:59 22 47")
@@ -2912,41 +2912,32 @@ mod tests {
         code
     }
 
-    /// `code` decodes to the fields of Mesa's `imgwblk`.
-    fn is_mesas_imgwblk(code: &[u8]) {
-        let (a, b) = (
-            decode_one(code, 0).unwrap(),
-            decode_one(&imgwblk(0x0a), 0).unwrap(),
-        );
-        assert_eq!((a.op, a.len()), (Op::Imgwblk, 10));
-        assert_eq!(
-            (&a.dests, &a.srcs, &a.imms, &a.mods),
-            (&b.dests, &b.srcs, &b.imms, &b.mods)
-        );
-    }
-
     #[test]
-    fn bit_67_of_imgwblk_is_taken_unread() {
-        // G46 (card #2932, Q9 = O1), mark TR: clear in a kernel of the
-        // boot c2932p2, where Mesa always writes it 1. The word is Mesa's
-        // with that bit cleared. The 6-byte form (bit 15 clear) stays out
-        // of the table.
-        is_mesas_imgwblk(&imgwblk(0x02));
+    fn bits_67_and_68_of_imgwblk_say_what_its_tile_offset_is() {
+        // G2833 (card #3680). The word is Mesa's, which writes bit 67.
+        let offset = |byte| {
+            let i = decode_one(&imgwblk(byte), 0).unwrap();
+            let rest = decode_one(&imgwblk(0x0a), 0).unwrap();
+            assert_eq!((&i.dests, &i.srcs[1..]), (&rest.dests, &rest.srcs[1..]));
+            assert_eq!((&i.imms, &i.mods), (&rest.imms, &rest.mods));
+            (i.srcs[0].kind, i.srcs[0].value)
+        };
+        assert_eq!(offset(0x0a), (Kind::Reg, 0));
+        assert_eq!(offset(0x12), (Kind::Reg, 0));
+        assert_eq!(offset(0x02), (Kind::Imm, 0));
+        assert_eq!(offset(0x1a), (Kind::Imm, 0));
+        // The offset 8 is the field of the register `r4l`.
+        let mut eight = imgwblk(0x02);
+        eight[1] |= 8 << 1;
+        let i = decode_one(&eight, 0).unwrap();
+        assert_eq!((i.srcs[0].kind, i.srcs[0].value), (Kind::Imm, 8));
+        // Bit 69 and the 6-byte form stay out of the table.
         let mut short = imgwblk(0x0a);
         short[1] &= 0x7f;
-        let e = decode_one(&short, 0).unwrap_err();
-        assert!(matches!(e, DecodeError::Unknown { .. }), "{e}");
-    }
-
-    #[test]
-    fn bit_68_of_imgwblk_is_taken_unread() {
-        // G46 (card #2932, Q9 = O1), mark TR: set in a kernel of the boot
-        // c2932p2, where bit 67 is clear. The word is Mesa's with bit 68
-        // set, beside bit 67 and without it. Bit 69 stays refused.
-        is_mesas_imgwblk(&imgwblk(0x1a));
-        is_mesas_imgwblk(&imgwblk(0x12));
-        let e = decode_one(&imgwblk(0x2a), 0).unwrap_err();
-        assert!(matches!(e, DecodeError::Unknown { .. }), "{e}");
+        for code in [imgwblk(0x2a), short] {
+            let e = decode_one(&code, 0).unwrap_err();
+            assert!(matches!(e, DecodeError::Unknown { .. }), "{e}");
+        }
     }
 
     #[test]

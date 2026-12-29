@@ -1491,12 +1491,12 @@ pub fn tile_stores(
                 Op::Imgwblk => {
                     let (offset, texture) = (ins.srcs[0], ins.srcs[2]);
                     let at = ins.offset;
-                    if offset.kind != Kind::Reg {
-                        return Err(format!(
-                            "the imgwblk at +{at:#x}: a tile offset not in a register"
-                        ));
-                    }
-                    let Some(&value) = known.get(&(offset.value as u16)) else {
+                    // G2833 (card #3680): the instruction can hold the offset.
+                    let value = match offset.kind {
+                        Kind::Imm => Some(offset.value as u16),
+                        _ => known.get(&(offset.value as u16)).copied(),
+                    };
+                    let Some(value) = value else {
                         if !in_preamble && preamble_set.contains(&(offset.value as u16)) {
                             return Err(format!(
                                 "the imgwblk at +{at:#x} of the main program: a tile offset register set only in the preamble, whose registers the main program does not keep"

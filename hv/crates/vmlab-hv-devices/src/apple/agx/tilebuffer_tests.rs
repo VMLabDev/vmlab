@@ -82,6 +82,17 @@ fn the_stores_of_an_end_of_tile_program_are_its_offsets_and_formats() {
     );
     let stores = background::tile_stores(&program(&code), &none()).unwrap();
     assert_eq!(stores, [store(0, 0, "i32"), store(8, 1, "srgba8")]);
+    // G2833 (card #3680): with bit 67 clear the field of the register is the
+    // offset, here 8, in both readings of the program.
+    let held = program(&format!(
+        "{}8800",
+        imgwblk(1, 0x05).replacen("b180", "b190", 1)
+    ));
+    let want = [store(8, 1, "srgba8")];
+    assert_eq!(background::tile_stores(&held, &none()).unwrap(), want);
+    let mut nothing = |_: u64, _: &mut [u8]| panic!("no read");
+    let run = super::eot::run(&held, &none(), &mut nothing).unwrap();
+    assert_eq!(run.stores, want);
     // An offset that is no constant loaded before the store.
     let why = background::tile_stores(&program(&format!("{}8800", imgwblk(0, 0x09))), &none())
         .unwrap_err();
