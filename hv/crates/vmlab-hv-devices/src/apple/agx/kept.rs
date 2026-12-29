@@ -859,6 +859,14 @@ impl<B> KeptTargets<B> {
         }
     }
 
+    /// Whether a page of the guest physical `ranges` is one of a kept target:
+    /// what the model drew itself, not what the guest's CPU made.
+    pub fn holds(&self, ranges: &[(u64, u64)]) -> bool {
+        texcache::pieces(ranges)
+            .iter()
+            .any(|(at, _)| self.pages.contains_key(&(at / WATCH_PAGE * WATCH_PAGE)))
+    }
+
     /// A shader stored to guest memory by address, which no watch sees.
     pub fn suspect(&mut self) {
         for (kept, ..) in &mut self.list {

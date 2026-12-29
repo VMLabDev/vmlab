@@ -1940,6 +1940,9 @@ impl VulkanRenderer {
         let watch = log.of(Reader::Textures);
         let mut bytes = 0u64;
         let before = self.cache.counts();
+        // The bytes of the host forms made whole or in part, and of those the
+        // ones whose texture is a target that the model drew (card #3729).
+        let (mut made, mut drawn) = (0, 0);
         for shader in &plan.shaders {
             let mut uses = Vec::with_capacity(shader.textures.len() + shader.table.len());
             for t in shader.textures.iter().chain(&shader.table) {
@@ -2005,9 +2008,18 @@ impl VulkanRenderer {
                     },
                     ranges: &ranges,
                 };
+                let had = self.cache.counts();
                 let found = self.cache.lookup(&watch, cache_key, &ranges, &mut source);
                 let found = found.map_err(what)?;
                 bytes += found.host.len() as u64;
+                let now = self.cache.counts();
+                if (now.conversions, now.patched) != (had.conversions, had.patched) {
+                    made += found.host.len() as u64;
+                    let gpu = self.gpu.as_ref();
+                    if gpu.is_some_and(|g| g.kept_targets.holds(&ranges)) {
+                        drawn += found.host.len() as u64;
+                    }
+                }
                 if bytes > sampling::MAX_JOB_TEXTURE_BYTES {
                     return Err(format!(
                         "textures of more than {} bytes in one job",
@@ -2050,13 +2062,18 @@ impl VulkanRenderer {
             out.of_table.push(table);
         }
         let after = self.cache.counts();
-        if after.written > before.written {
-            log::info!(
-                "apple/agx: the guest wrote the pages of {} cached texture(s): converted again ({} kept, {} conversions, {} hits so far)",
+        if (after.written, after.conversions) != (before.written, before.conversions) {
+            log::debug!(
+                "apple/agx: the textures of a job: {} have a page that was written since, {} are as they were, {} got some rows again, {} were made again, {} are at other pages, {} conversions in all, {} KiB made, {} KiB of them drawn by this GPU; {} kept",
                 after.written - before.written,
-                self.cache.len(),
-                after.conversions,
-                after.hits
+                after.hits - before.hits,
+                after.patched - before.patched,
+                after.rewritten - before.rewritten,
+                after.moved - before.moved,
+                after.conversions - before.conversions,
+                made / 1024,
+                drawn / 1024,
+                self.cache.len()
             );
         }
         Ok(out)

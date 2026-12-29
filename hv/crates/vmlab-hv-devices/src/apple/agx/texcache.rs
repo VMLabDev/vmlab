@@ -64,6 +64,9 @@ pub struct Counts {
     pub conversions: u64,
     /// Lookups that made only the rows on the changed pages again.
     pub patched: u64,
+    /// Lookups that converted an image again whose bytes changed, as its rows
+    /// cannot be made alone.
+    pub rewritten: u64,
     /// Images dropped, or with a page that got stale, because the guest wrote
     /// one of their pages.
     pub written: u64,
@@ -215,6 +218,7 @@ impl TextureCache {
             } else if let Some(found) = self.up_to_date(watch, &key, source)? {
                 return Ok(found);
             } else {
+                self.counts.rewritten += 1;
                 self.remove(&key);
             }
         }
