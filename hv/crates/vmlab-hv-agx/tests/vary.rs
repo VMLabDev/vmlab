@@ -129,6 +129,7 @@ fn bindings(p: &Value) -> Bindings {
     Bindings {
         planes: false,
         tile_place: None,
+        tile_before: Vec::new(),
         textures: Vec::new(),
         tile: vec![(num(p, "tib_offset") as u32, 0)],
         samples: num(p, "samples") as u32,

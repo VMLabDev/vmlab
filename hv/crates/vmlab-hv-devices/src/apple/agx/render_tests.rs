@@ -4351,10 +4351,22 @@ fn a_triangle_reads_the_word_of_the_point_size_as_a_varying() {
 /// With `grid`, the pair is the place of the tile, `threadgroup_in_grid_x`
 /// and `_y` (G100).
 fn tile_place_scene(utile_config: u32, grid: bool, x1: bool, y1: bool, store: u8) -> Scene {
-    use super::tilebuffer_tests::{GENERIC_TABLE, generic_eot};
     // The first corner, the next on x and the last on y: the whole target.
     let corners = [[-1.0, -1.0], [1.0, -1.0], [-1.0, 1.0]];
     let scene = rectangles_scene(&corners, false, 7, 3);
+    tile_place_scene_of(scene, utile_config, grid, x1, y1, store)
+}
+
+/// [`tile_place_scene`] with the draw of `scene`.
+fn tile_place_scene_of(
+    scene: Scene,
+    utile_config: u32,
+    grid: bool,
+    x1: bool,
+    y1: bool,
+    store: u8,
+) -> Scene {
+    use super::tilebuffer_tests::{GENERIC_TABLE, generic_eot};
     let bytes = |parts: &[&str]| -> Vec<u8> {
         let hex = parts.concat();
         (0..hex.len())
@@ -4496,6 +4508,37 @@ fn a_shuffle_swaps_the_pixels_of_its_quad() {
             [b, g, r, a]
         });
     }
+}
+
+/// G2755 (card #3656), mark TR: a shader that takes the difference of the tile
+/// between the pixels of a quad and stores into the same target, drawn as two
+/// triangles that make a rectangle. Each pixel gets the pattern of its
+/// neighbour as it was before the draw, also along the seam, where the
+/// neighbour is a helper invocation inside the other triangle.
+#[test]
+fn a_difference_of_the_tile_has_no_seam_between_two_triangles() {
+    let (a, b, c, d) = ([-1.0, -1.0], [1.0, -1.0], [-1.0, 1.0], [1.0, 1.0]);
+    let whole = [0, 0, WIDTH.into(), HEIGHT.into()];
+    let scene = triangle_scene_with(&[a, b, d, a, d, c], false, whole, true, None, None, None);
+    let scene = tile_place_scene_of(scene, 2 << 12 | 1 << 14, false, false, false, 0);
+    // `pixwait`, `ld_tile r4l_r4h_r5l_r5h` at the own pixel, the swap in x of
+    // the two registers, `st_tile` at tile offset 0, and `stop`.
+    write(
+        &scene,
+        FS_CODE,
+        &[
+            0x48, 0x0c, 0x00, 0x00, 0x49, 0x10, 0x00, 0x04, 0xf8, 0xfc, 0x00, 0x03, 0xef, 0x11,
+            0x48, 0x12, 0x40, 0x00, 0xef, 0x15, 0x4a, 0x12, 0x40, 0x00, 0x09, 0x10, 0x00, 0x04,
+            0xf0, 0xfc, 0x00, 0x03, 0x88, 0x00,
+        ],
+    );
+    let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+    if open(&mut renderer).is_none() {
+        return;
+    }
+    let notes = run_job(&scene, &mut renderer);
+    assert!(notes.is_empty(), "{notes:?}");
+    check_targets_of(&scene, &[0], |x, y, _| place_pattern(x ^ 1, y));
 }
 
 /// G100 (card #2957), mark TR: `threadgroup_in_grid_x` and `_y` in a
@@ -9264,6 +9307,45 @@ fn a_target_that_is_not_stored_is_behind_the_six_bytes_of_an_extended_range_one(
             number(want).to_le_bytes(),
             "({x}, {y})"
         );
+    }
+}
+
+/// G2757 (card #3656): the same behind a target of four halves, of which the
+/// second draw stores the colour alone: the wide extended range format and
+/// plain half floats.
+#[test]
+fn a_target_that_is_not_stored_is_behind_the_colour_of_four_halves() {
+    // The red of the first draw where it drew, and zeros where it did not. The
+    // extended range format holds them blue first, in the upper ten bits of
+    // each 16.
+    let xr = (
+        values::XR,
+        [2, 1, 0, 3],
+        [384 << 6, 384 << 6, 894 << 6],
+        384 << 6,
+    );
+    let float = (values::FLOAT, RGBA, [0x3c00, 0, 0], 0);
+    for (kind, order, drawn, zero) in [xr, float] {
+        let scene = layer_scene_at(
+            0x63,
+            &["480c0000", "49100063f8fc0003", "0910000370fc0003", "8800"],
+        );
+        half_float_target(&scene);
+        let layout = Layout::Linear { stride: WIDTH * 8 };
+        let channels = values::R16G16B16A16;
+        let pbe = target::encode_pbe(channels, kind, order, WIDTH, HEIGHT, LINEAR, layout);
+        write(&scene, PBE0, &pbe);
+        let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+        if open(&mut renderer).is_none() {
+            return;
+        }
+        let notes = run_job(&scene, &mut renderer);
+        assert!(notes.is_empty(), "{kind}: {notes:?}");
+        for ((x, y), want) in [((10, 10), drawn), ((90, 60), [zero; 3])] {
+            let at = LINEAR + u64::from((y * WIDTH + x) * 8);
+            let want: Vec<u8> = want.iter().flat_map(|c: &u16| c.to_le_bytes()).collect();
+            assert_eq!(read(&scene, at, 6), want, "{kind}: ({x}, {y})");
+        }
     }
 }
 

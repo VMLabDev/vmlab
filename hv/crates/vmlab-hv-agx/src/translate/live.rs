@@ -41,11 +41,15 @@ impl Halves {
         self.or(other) == self
     }
 
-    fn or(self, other: Self) -> Self {
+    pub(super) fn meets(self, other: Self) -> bool {
+        self.without(other) != self
+    }
+
+    pub(super) fn or(self, other: Self) -> Self {
         Self(std::array::from_fn(|i| self.0[i] | other.0[i]))
     }
 
-    fn without(self, other: Self) -> Self {
+    pub(super) fn without(self, other: Self) -> Self {
         Self(std::array::from_fn(|i| self.0[i] & !other.0[i]))
     }
 

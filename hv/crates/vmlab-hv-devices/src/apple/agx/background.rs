@@ -352,9 +352,11 @@ impl Contents {
             |a: &TileAccess, at: u32, bytes: u32| a.offset < at + bytes && at < a.offset + a.bytes;
         for a in accesses.iter().filter(|a| a.reads) {
             let stored = tile.offsets.iter().find(|(at, rt)| {
-                targets
-                    .iter()
-                    .any(|t| t.index == *rt && meet(a, *at, t.format.tile_bytes()))
+                targets.iter().any(|t| {
+                    let apart = (a.offset.checked_sub(*at))
+                        .is_some_and(|from| !t.format.holds(from, a.bytes));
+                    t.index == *rt && meet(a, *at, t.format.tile_bytes()) && !apart
+                })
             });
             if let Some((at, rt)) = stored {
                 return Err(format!(
@@ -1058,6 +1060,7 @@ pub fn background(
         samples: tile.samples,
         varyings: Vec::new(),
         tile_place: None,
+        tile_before: Vec::new(),
         uvs_point_size: None,
         uvs_layer: None,
         uvs_clip: None,
@@ -1258,6 +1261,7 @@ pub fn end_of_tile(
         samples: tile.samples,
         varyings: Vec::new(),
         tile_place: None,
+        tile_before: Vec::new(),
         uvs_point_size: None,
         uvs_layer: None,
         uvs_clip: None,

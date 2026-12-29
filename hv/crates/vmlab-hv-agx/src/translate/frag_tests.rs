@@ -283,6 +283,37 @@ fn an_iterator_projects_by_a_varying_of_the_program() {
     assert!(e.why.contains("neither 1/w nor a smooth varying"), "{e}");
 }
 
+/// G2758 (card #3656): an iterator with its clamp gives 1 for a value above 1,
+/// 0 for one below 0, and any other as it is. The words are those of the test
+/// above, and an `iter` of cf0, with the bit of the clamp.
+#[test]
+fn an_iterator_with_a_clamp_gives_0_to_1() {
+    const PLAIN: &str = "2181000000000000";
+    let clamp = |word: &str| format!("{}0400", &word[..12]);
+    let perspective = |cf_base, slot, count| CfBinding {
+        perspective: true,
+        ..linear(cf_base, slot, count)
+    };
+    let mut b = bindings(vec![
+        perspective(0, VAR0, 4),
+        perspective(4, VAR0 + 1, 1),
+        CfBinding {
+            offset: 3,
+            ..linear(5, SLOT_POS, 1)
+        },
+    ]);
+    for (word, projected) in [(PLAIN, false), ("6181000500000000", true)] {
+        b.varyings[0].perspective = projected;
+        assert!(run(&b, &[word, STORE], 0, 9, 4).iter().all(|v| *v > 1.0));
+        assert_eq!(run(&b, &[&clamp(word), STORE], 0, 9, 4), [1.0; 4]);
+    }
+    // Quotients under 1.
+    let by_cf4 = "6181000400000000";
+    let plain = run(&b, &[by_cf4, STORE], 0, 9, 4);
+    assert!(plain.iter().all(|v| (0.0..1.0).contains(v)), "{plain:?}");
+    assert_eq!(run(&b, &[&clamp(by_cf4), STORE], 0, 9, 4), plain);
+}
+
 /// G464 (card #3027): 16-bit varyings are inputs after the words of the UVS,
 /// and not past it, where a register reads 0.
 #[test]
@@ -1464,6 +1495,28 @@ fn a_store_into_a_packed_unorm_target_is_held_to_zero_to_one() {
     ] {
         assert_eq!(run_with(&b, &main, &words, 0, 0), want);
     }
+}
+
+/// G2755 (card #3656): only a program that takes the difference of a tile value
+/// inside its quad reads the copy of the target from before the draw, and only
+/// where the renderer can make one.
+#[test]
+fn a_difference_of_the_tile_reads_the_target_from_before_the_draw() {
+    const LOAD: &str = "49100004f8fc0003";
+    const SWAP: &str = "ef1148124000";
+    const STORE: &str = "09100004f0fc0003";
+    let copies = |main: &[&str], tile_before: &[u32]| {
+        let program = from_parts(&hex(&[&["480c0000"], main, &["8800"]].concat()), None).unwrap();
+        let mut b = bindings(Vec::new());
+        b.tile_before = tile_before.to_vec();
+        let t = translate(&program, Stage::Fragment, &b).unwrap();
+        t.interface.tile_copies.len()
+    };
+    assert_eq!(copies(&[LOAD, SWAP, STORE], &[0]), 1);
+    assert_eq!(copies(&[LOAD, SWAP, STORE], &[1]), 0);
+    assert_eq!(copies(&[LOAD, SWAP, STORE], &[]), 0);
+    assert_eq!(copies(&[LOAD, STORE], &[0]), 0);
+    assert_eq!(copies(&[SWAP, LOAD, STORE], &[0]), 0);
 }
 
 /// Stop G283 (card #2997): a raw `i16` load at a place of the tile of a
