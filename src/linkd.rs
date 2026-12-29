@@ -1,29 +1,50 @@
 //! The link daemon of server mode, `vmlab __linkd` (PRD §23.2,
-//! `docs/plans/server-mode/DESIGN.md`). Unfinished: nothing starts it yet.
+//! `docs/plans/server-mode/DESIGN.md`). Unfinished, and in no release.
 //!
 //! One runs in each account of the server that may use server mode. It
 //! registers at the port service, which hands it the connections of the clients
 //! of this account, and speaks the protocol of the connection with them. For now
-//! it answers only channels of the kind `status`.
+//! it answers channels of the kind `status` and runs the commands that
+//! [`crate::cli::place`] allows.
 //!
 //! It is no part of the supervisor, and it must do no file operation below the
 //! mount that it will serve (P1, P2).
 
+use std::collections::HashMap;
 use std::os::unix::net::UnixStream;
-use std::path::Path;
-use std::sync::Arc;
-use std::time::Duration;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result};
 use serde::{Deserialize, Serialize};
 use tokio::io::AsyncWriteExt as _;
+use tokio::sync::Semaphore;
 use tracing::{info, warn};
-use vmlab_link::accounts::{Caller, ClientName, Event, FOLDER, Registration, Unavailable};
+use vmlab_link::accounts::{
+    Caller, ClientName, ClientNumber, Event, FOLDER, Registration, Unavailable,
+};
 use vmlab_link::conn::{Channel, Connection};
 use vmlab_link::hello::{self, Hello};
-use vmlab_link::mux::{Kind, RefuseCode, Side};
+use vmlab_link::mux::{ByeCode, Kind, RefuseCode, Side};
 
+use crate::remote_command;
 use crate::version::BUILD;
+
+/// The unit of the user that runs it (section 10).
+pub(crate) const UNIT: &str = "vmlab-link.service";
+
+/// Commands of one connection at a time. Each one is a process.
+const COMMANDS: usize = 64;
+
+/// W3: two programs with one key replace each other. After this many returns of
+/// a program that had been replaced, with less than this time between two
+/// connections, the new connection ends.
+const RETURNS: usize = 3;
+const RETURNS_WITHIN: Duration = Duration::from_secs(60);
+
+/// Programs of one client that are remembered.
+const SESSIONS: usize = 8;
 
 /// The waits between two tries to register: doubled from the first to the last.
 const FIRST_WAIT: Duration = Duration::from_millis(500);
@@ -44,12 +65,69 @@ pub(crate) struct Status {
 pub fn run() -> Result<()> {
     tokio::runtime::Runtime::new()
         .context("creating tokio runtime")?
-        .block_on(stay_registered(Path::new(FOLDER)))
+        .block_on(async {
+            let program = crate::paths::vmlab_exe().context("finding vmlab")?;
+            stay_registered(Path::new(FOLDER), Arc::new(Work::new(program))).await
+        })
+}
+
+/// What all connections share.
+struct Work {
+    /// The `vmlab` that commands run (P3).
+    program: PathBuf,
+    sessions: Mutex<HashMap<ClientNumber, Sessions>>,
+}
+
+impl Work {
+    fn new(program: PathBuf) -> Self {
+        Self {
+            program,
+            sessions: Mutex::default(),
+        }
+    }
+
+    /// `false` when the key of this client is used by two programs (W3).
+    fn admit(&self, client: ClientNumber, session: Option<[u8; 16]>) -> bool {
+        let mut sessions = self.sessions.lock().unwrap_or_else(PoisonError::into_inner);
+        let sessions = sessions.entry(client).or_default();
+        session.is_none_or(|session| sessions.admit(session, Instant::now()))
+    }
+}
+
+/// The programs that had a connection with the key of one client. One program
+/// has the same session number for as long as it runs, and a user has only one.
+/// So a number that comes back after another one means that there are two.
+#[derive(Default)]
+struct Sessions {
+    /// The present one last.
+    seen: Vec<[u8; 16]>,
+    returns: usize,
+    last: Option<Instant>,
+}
+
+impl Sessions {
+    fn admit(&mut self, session: [u8; 16], now: Instant) -> bool {
+        let last = self.last.replace(now);
+        if last.is_none_or(|last| now.duration_since(last) > RETURNS_WITHIN) {
+            (self.seen, self.returns) = (Vec::new(), 0);
+        }
+        if self.seen.last() == Some(&session) {
+            return true;
+        }
+        if let Some(place) = self.seen.iter().position(|seen| *seen == session) {
+            self.seen.remove(place);
+            self.returns += 1;
+        } else if self.seen.len() == SESSIONS {
+            self.seen.remove(0);
+        }
+        self.seen.push(session);
+        self.returns < RETURNS
+    }
 }
 
 /// Registers, and does it again when the port service was started again (W10).
 /// The connections that are up do not depend on the registration.
-async fn stay_registered(folder: &Path) -> Result<()> {
+async fn stay_registered(folder: &Path, work: Arc<Work>) -> Result<()> {
     let mut wait = FIRST_WAIT;
     let mut told = false;
     loop {
@@ -58,7 +136,7 @@ async fn stay_registered(folder: &Path) -> Result<()> {
             Ok(registration) => {
                 info!(account = %registration.account, "registered at the port service");
                 (wait, told) = (FIRST_WAIT, false);
-                serve(&registration).await;
+                serve(&registration, &work).await;
             }
             Err(error) if error.may_pass() => {
                 // Said once, and not again with each try.
@@ -78,12 +156,12 @@ fn final_error(error: Unavailable) -> anyhow::Error {
 }
 
 /// Takes the connections of clients until the port service goes away.
-async fn serve(registration: &Registration) {
+async fn serve(registration: &Registration, work: &Arc<Work>) {
     let account: Arc<str> = registration.account.as_str().into();
     loop {
         match registration.next().await {
             Ok(Some(Event::Connection(client, stream))) => {
-                tokio::spawn(connection(client, stream, account.clone()));
+                tokio::spawn(connection(client, stream, account.clone(), work.clone()));
             }
             // Its connection ends by itself, because the service has cut it.
             Ok(Some(Event::Removed(ClientName { number, name }))) => {
@@ -96,7 +174,7 @@ async fn serve(registration: &Registration) {
 }
 
 /// One client, from the hello to the end.
-async fn connection(client: ClientName, stream: UnixStream, account: Arc<str>) {
+async fn connection(client: ClientName, stream: UnixStream, account: Arc<str>, work: Arc<Work>) {
     let ClientName { number, name } = &client;
     let ready = async {
         stream.set_nonblocking(true)?;
@@ -111,6 +189,12 @@ async fn connection(client: ClientName, stream: UnixStream, account: Arc<str>) {
     };
     info!(client = %number, name, build = other.build, "connected");
     let connection = Connection::start(stream, Side::Server);
+    if !work.admit(*number, other.session) {
+        warn!(client = %number, name, "two programs use the key of this client in turn");
+        connection.close(ByeCode::KeyUsedTwice).await;
+        return;
+    }
+    let places = Arc::new(Semaphore::new(COMMANDS));
     while let Some(incoming) = connection.next().await {
         match incoming.kind() {
             Kind::Status => {
@@ -121,7 +205,18 @@ async fn connection(client: ClientName, stream: UnixStream, account: Arc<str>) {
                 };
                 tokio::spawn(answer_status(incoming.accept(), status));
             }
-            Kind::Command | Kind::Files | Kind::Changes | Kind::Vnc | Kind::Forward => {
+            Kind::Command => {
+                let Ok(place) = places.clone().try_acquire_owned() else {
+                    incoming.refuse(RefuseCode::TooMany, "too many commands run at once");
+                    continue;
+                };
+                let (channel, work) = (incoming.accept(), work.clone());
+                tokio::spawn(async move {
+                    remote_command::serve(channel, &work.program).await;
+                    drop(place);
+                });
+            }
+            Kind::Files | Kind::Changes | Kind::Vnc | Kind::Forward => {
                 incoming.refuse(
                     RefuseCode::UnknownKind,
                     "the vmlab on the server cannot do this yet",
@@ -145,16 +240,14 @@ async fn answer_status(mut channel: Channel, status: Status) {
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use std::collections::HashMap;
     use std::net::SocketAddr;
     use std::os::fd::BorrowedFd;
-    use std::sync::Mutex;
 
     use tokio::net::TcpStream;
-    use vmlab_link::accounts::{ClientNumber, SOCKET, dial};
+    use vmlab_link::accounts::{SOCKET, dial};
     use vmlab_link::hello::{Answer, Purpose};
     use vmlab_link::key::KeyPair;
-    use vmlab_link::mux::{ByeCode, OpenError};
+    use vmlab_link::mux::{End, OpenError};
     use vmlab_link::tls::{Client, ServerKey};
     use vmlab_port::list::{Account, Client as Paired, List};
     use vmlab_port::service::{Accounts, Listen, Options, Service};
@@ -247,9 +340,42 @@ pub(crate) mod tests {
             Caller::greet(packets, BUILD).await.unwrap()
         }
 
+        /// Its commands run `/bin/false`.
         pub(crate) async fn link_daemon(&self, uid: u32) {
+            self.link_daemon_with(uid, Path::new("/bin/false")).await;
+        }
+
+        /// It ends when the value is aborted, and its connections do not.
+        pub(crate) async fn link_daemon_with(
+            &self,
+            uid: u32,
+            program: &Path,
+        ) -> tokio::task::JoinHandle<()> {
             let registration = self.call(uid).await.register().await.unwrap();
-            tokio::spawn(async move { serve(&registration).await });
+            let work = Arc::new(Work::new(program.into()));
+            tokio::spawn(async move { serve(&registration, &work).await })
+        }
+
+        pub(crate) fn address(&self) -> SocketAddr {
+            self.address
+        }
+
+        /// An entry for the client of `alice` or `bob`, that connects to
+        /// `address`.
+        pub(crate) fn entry(&self, name: &str, address: SocketAddr) -> String {
+            let ServerKey::Key(key) = self.key else {
+                unreachable!("the test knows it");
+            };
+            let entry = serde_json::json!({
+                "address": address.to_string(),
+                "key": key,
+                "account": name,
+            });
+            entry.to_string()
+        }
+
+        pub(crate) fn key_file(&self, name: &str) -> PathBuf {
+            self.folder.path().join(name)
         }
 
         async fn connect(&self, name: &str, own: &Hello) -> Result<Connection, hello::HelloError> {
@@ -286,7 +412,7 @@ pub(crate) mod tests {
             assert_eq!(status(&connection).await, expected);
             // What it cannot do yet does not end the connection.
             for kind in Kind::ALL {
-                if kind != Kind::Status {
+                if !matches!(kind, Kind::Status | Kind::Command) {
                     let refused = connection.open(kind, b"").await.err().unwrap();
                     assert!(matches!(refused, OpenError::Refused { .. }), "{refused}");
                 }
@@ -313,15 +439,58 @@ pub(crate) mod tests {
         assert_eq!(mismatch.server_build, BUILD);
     }
 
+    #[test]
+    fn a_program_that_comes_back_after_another_one_shows_a_copied_key() {
+        let start = Instant::now();
+        let after = |seconds| start + Duration::from_secs(seconds);
+        let (a, b) = ([1; 16], [2; 16]);
+        // One program that loses its connection again and again.
+        let mut one = Sessions::default();
+        assert!((0..50).all(|n| one.admit(a, after(n))));
+        // A client program that was started again, many times.
+        let mut new = Sessions::default();
+        assert!((0..50).all(|n| new.admit([n as u8; 16], after(n))));
+        assert!(new.seen.len() <= SESSIONS);
+        // Two that replace each other.
+        let mut two = Sessions::default();
+        let admitted: Vec<_> = [a, b, a, b, a]
+            .into_iter()
+            .map(|session| two.admit(session, start))
+            .collect();
+        assert_eq!(admitted, [true, true, true, true, false]);
+        // The other one has stopped, and later this is forgotten.
+        assert!(!two.admit(b, after(1)));
+        assert!(two.admit(b, after(2)));
+        assert!(two.admit(a, after(100)));
+    }
+
+    #[tokio::test]
+    async fn a_copied_client_gets_the_reason() {
+        let server = server();
+        server.link_daemon(ALICE).await;
+        let mut ends = Vec::new();
+        for n in 0..5 {
+            let own = Hello::new("0.9", Some([n % 2; 16]));
+            let connection = server.connect("alice", &own).await.unwrap();
+            if n < 4 {
+                status(&connection).await;
+            }
+            ends.push(connection);
+        }
+        let last = ends.pop().unwrap().ended().await;
+        assert_eq!(last, End::Bye(ByeCode::KeyUsedTwice));
+    }
+
     #[tokio::test]
     async fn without_a_port_service_it_waits_and_a_wrong_one_ends_it() {
         let folder = tempfile::tempdir().unwrap();
+        let work = || Arc::new(Work::new("/bin/false".into()));
         let wait = Duration::from_millis(200);
-        let waits = tokio::time::timeout(wait, stay_registered(folder.path())).await;
+        let waits = tokio::time::timeout(wait, stay_registered(folder.path(), work())).await;
         assert!(waits.is_err());
         // A socket of the own account is not that of the service (U5).
         let _socket = vmlab_link::accounts::Listener::bind(folder.path()).unwrap();
-        let error = stay_registered(folder.path()).await.unwrap_err();
+        let error = stay_registered(folder.path(), work()).await.unwrap_err();
         assert!(
             format!("{error:#}").contains("cannot be trusted"),
             "{error:#}"

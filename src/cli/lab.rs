@@ -650,10 +650,23 @@ async fn refuse_destroy_under_freeze(root: &std::path::Path) -> Result<()> {
 /// `vmlab status`. A lab name registered from another directory is that
 /// directory's lab, not this one's, so it is the same conflict every other
 /// lab-scoped verb answers (ADR-0011, issue #148) rather than its status.
-pub fn cmd_status(verbose: bool, json: bool) -> Result<()> {
+///
+/// `lab` is the name of a lab whose file is on the client of a server (§23), so
+/// this directory says nothing about it.
+pub fn cmd_status(verbose: bool, json: bool, lab: Option<String>) -> Result<()> {
     rt()?.block_on(async {
-        let (name, root) = current_lab()?;
-        let Some(client) = daemon::try_own_lab_daemon(&name, &root).await? else {
+        let (name, client) = match lab {
+            Some(name) => {
+                let client = daemon::try_lab_daemon(&name).await?;
+                (name, client)
+            }
+            None => {
+                let (name, root) = current_lab()?;
+                let client = daemon::try_own_lab_daemon(&name, &root).await?;
+                (name, client)
+            }
+        };
+        let Some(client) = client else {
             if json {
                 return super::print_json(&not_running_status(&name));
             }

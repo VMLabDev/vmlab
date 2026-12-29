@@ -128,6 +128,14 @@ shares, one on a folder and one on a drive letter. As SYSTEM it reads a file
 of the host through each. It copies the template from
 `VMLAB_E2E_LEGACY_STORE` as the legacy scenario does, and fails without it.
 
+The `server` scenario boots two clones of `x86_64/debian-13@13.20261001.1`,
+because a server of server mode (PRD §23, unfinished) needs systemd: a server
+with two accounts and a client machine. It installs the port service, compares
+`vmlab status` over the server with the one on the server, restarts the server
+and asks again with nobody logged in, reads the message for each reason that a
+server is not there, and takes the installation back. It copies the template
+from `VMLAB_E2E_LEGACY_STORE` as the legacy scenario does, and fails without it.
+
 The `macos` scenario boots `x86_64/macos-tahoe` on the run's hypervisor
 (`vm.macos`): `validate`, the hypervisor `status -v` names, agent readiness,
 `sw_vers` over `exec`, a PNG screenshot and `vm stop`. It needs the Apple SMC

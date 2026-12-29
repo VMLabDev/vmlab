@@ -4438,7 +4438,15 @@ All unfinished. On the server, by the administrator: `vmlab server install`,
 `uninstall`, `allow <user>`, `disallow <user>`, `new-key`. On the server, by a
 user: `pair`, `clients`, `remove <client>`. On the client: `add`, `list`,
 `use <server>`, `accept`, `forget <server>`. On both: `status`. The server of a command is
-the first match of `--server`, `VMLAB_SERVER` and the choice for the lab folder.
+the first match of `--server`, `VMLAB_SERVER` and the choice for the lab folder. The
+choice is in the user's own settings (`~/.config/vmlab/servers/labs.json`) and never in
+`vmlab.wcl`. A command that cannot run on a server yet is refused, and never runs on the
+client without a word.
+
+`install` sets the port service up as a system service that starts with the machine, once,
+after it has named each file, account and unit, and changes no firewall. `uninstall` takes
+it back, and run by a user it takes back the units of that account. `allow` lets an
+account start without a login, and the first `pair` writes and starts its user units.
 
 ### 23.7 Non-goals
 
