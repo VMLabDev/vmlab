@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use vmlab_link::accounts;
+use vmlab_link::pairing::ServerAddress;
 use vmlab_port::limits;
 use vmlab_port::service::{Listen, Options, Service, StartError, System};
 
@@ -20,6 +21,8 @@ as root.
 Options:
   --port <number>      The port, on all addresses [default: 8655]
   --listen <address>   One address and port in place of --port
+  --address <host[:port]>  The address that a pairing gives to the client
+                       [default: the one with the default route]
   --state <folder>     Key and list of clients [default: /var/lib/vmlab-port]
   --run <folder>       The socket for the accounts [default: /run/vmlab-port]
   --help, --version
@@ -48,6 +51,7 @@ fn read(mut words: impl Iterator<Item = std::ffi::OsString>) -> Result<Option<Op
     let mut options = Options {
         build: env!("CARGO_PKG_VERSION").into(),
         listen: Listen::Port(limits::PORT),
+        address: None,
         state: "/var/lib/vmlab-port".into(),
         run: accounts::FOLDER.into(),
     };
@@ -75,6 +79,11 @@ fn read(mut words: impl Iterator<Item = std::ffi::OsString>) -> Result<Option<Op
                 let address: Result<SocketAddr, _> = text(value()?)?.parse();
                 let address = address.map_err(|_| "--listen needs an address and a port")?;
                 options.listen = Listen::Address(address);
+            }
+            "--address" => {
+                let address = text(value()?)?;
+                ServerAddress::read(&address, limits::PORT).map_err(|e| e.to_string())?;
+                options.address = Some(address);
             }
             "--state" => options.state = PathBuf::from(value()?),
             "--run" => options.run = PathBuf::from(value()?),
@@ -126,11 +135,14 @@ mod tests {
             options.listen,
             Listen::Address("127.0.0.1:0".parse().unwrap())
         );
+        let options = words("--address lab.example").unwrap().unwrap();
+        assert_eq!(options.address.as_deref(), Some("lab.example"));
         for bad in [
             "--port",
             "--port 0",
             "--port 70000",
             "--listen 1",
+            "--address a;b",
             "-x",
             "a",
         ] {

@@ -155,7 +155,7 @@ server-accounts-test image='archlinux:latest': require-cargo
 	tests=$({{host_target_env}}cargo test -p vmlab --test server_accounts --no-run --message-format=json | python3 -c 'import json, sys; print([m["executable"] for m in map(json.loads, sys.stdin) if m.get("executable") and m["target"]["name"] == "server_accounts"][-1])')
 	[ -n "$tests" ] && [ -x "$tests" ] || exit 1
 	target={{ if _target_root == '' { quote(justfile_directory() / 'target') } else { quote(_target_root / 'host') } }}
-	docker run --rm --network none --init -v "$target:$target:ro" -e VMLAB_PORT_BIN="$target/debug/vmlab-port" {{quote(image)}} "$tests" --ignored --nocapture
+	docker run --rm --network none --sysctl net.ipv6.bindv6only=1 --init -v "$target:$target:ro" -e VMLAB_PORT_BIN="$target/debug/vmlab-port" {{quote(image)}} "$tests" --ignored --nocapture
 
 # Format check, lint and test one guest-side crate
 [group('ci')]

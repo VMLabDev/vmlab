@@ -4,6 +4,9 @@
 
 use std::time::Duration;
 
+/// The port of a server, when its administrator has not chosen another (C1).
+pub const PORT: u16 = 8655;
+
 /// The data of one frame. With its header a frame fills one TLS record.
 pub const FRAME_DATA: usize = 16_376;
 
@@ -66,3 +69,12 @@ pub const HANDSHAKE_DATA: usize = 64 * 1024;
 
 /// The content of a hello.
 pub const HELLO: usize = 512;
+
+/// The name of a client in the pairing message.
+pub const CLIENT_NAME: usize = 64;
+
+/// The pairing message with its length: a code and a name.
+pub const PAIRING_MESSAGE: usize = 2 + 16 + 1 + CLIENT_NAME;
+
+/// The pairing answer with its length: a number and two texts.
+pub const PAIRING_ANSWER: usize = 2 + 16 + 2 * (1 + 255);

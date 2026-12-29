@@ -5,9 +5,10 @@
 //! It makes accounts and needs root, so it runs only in a container that is
 //! thrown away: `just ci::server-accounts-test`.
 
+use std::io::{BufRead as _, BufReader, Read as _};
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Output, Stdio};
+use std::process::{Child, ChildStdout, Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
 use tokio::io::AsyncWriteExt as _;
@@ -36,6 +37,7 @@ impl Drop for Running {
 fn command(user: &str, program: &Path, words: &[&str]) -> Command {
     let mut command = Command::new("setpriv");
     command.args(["--reuid", user, "--regid", user, "--init-groups"]);
+    command.env("HOME", format!("/home/{user}"));
     command.arg(program).args(words);
     command.stdin(Stdio::null());
     command
@@ -66,7 +68,9 @@ fn allow(caller: &str, user: &str) -> Output {
 }
 
 fn start_service() -> Running {
-    let service = command("vmlab-port", &port_program(), &[]).spawn().unwrap();
+    let service = command("vmlab-port", &port_program(), &["--address", "127.0.0.1"])
+        .spawn()
+        .unwrap();
     wait_for("the port service", || {
         std::net::TcpStream::connect(ADDRESS).is_ok()
             && Path::new(RUN).join("accounts.sock").exists()
@@ -86,29 +90,142 @@ fn wait_for(what: &str, mut ready: impl FnMut() -> bool) {
     }
 }
 
+/// `vmlab server` with these words, as this user.
+fn run_server(user: &str, words: &[&str]) -> Output {
+    let words = [&["server"], words].concat();
+    command(user, vmlab(), &words).output().unwrap()
+}
+
+/// Opens a pairing, and gives the command that it prints after `vmlab server`.
+fn open_pairing(user: &str) -> (Running, BufReader<ChildStdout>, Vec<String>) {
+    let mut waiting = command(user, vmlab(), &["server", "pair"]);
+    let mut waiting = Running(waiting.stdout(Stdio::piped()).spawn().unwrap());
+    let mut lines = BufReader::new(waiting.0.stdout.take().unwrap());
+    loop {
+        let mut line = String::new();
+        assert!(lines.read_line(&mut line).unwrap() > 0, "no command came");
+        if let Some(words) = line.trim().strip_prefix("vmlab server ") {
+            let words = words.split(' ').map(str::to_owned).collect();
+            return (waiting, lines, words);
+        }
+    }
+}
+
+/// The whole way of a client: pair, connect, be listed, be removed. `laptop`
+/// and `phone` are accounts that stand for other machines.
+fn pair_and_remove() {
+    let run = |user: &str, words: &[String]| {
+        let words: Vec<&str> = words.iter().map(String::as_str).collect();
+        run_server(user, &words)
+    };
+    let (_waiting, mut lines, mut words) = open_pairing("alice");
+    assert_eq!(words[..2], ["add", "127.0.0.1:8655"]);
+    words.extend(["--name", "laptop", "--as", "lab"].map(String::from));
+    let output = run("laptop", &words);
+    assert!(output.status.success(), "{}", text(&output));
+    let shown = text(&output);
+    assert!(
+        shown.contains("Paired with the server \"lab\" as the account alice"),
+        "{shown}"
+    );
+    let mut rest = String::new();
+    lines.read_to_string(&mut rest).unwrap();
+    assert!(rest.contains("Paired: \"laptop\""), "{rest}");
+    // One use only.
+    let output = run("phone", &words);
+    assert!(!output.status.success());
+    let shown = text(&output);
+    assert!(shown.contains("wrong, too old or used"), "{shown}");
+    assert!(!shown.contains(&words[5]), "the code is in the output");
+    let (_waiting, _lines, words) = open_pairing("bob");
+    let output = run(
+        "phone",
+        &[words, vec!["--name".into(), "phone".into()]].concat(),
+    );
+    assert!(output.status.success(), "{}", text(&output));
+
+    // Each one sees its own clients, and root sees all.
+    for (user, seen) in [
+        ("alice", [true, false]),
+        ("bob", [false, true]),
+        ("root", [true, true]),
+    ] {
+        let shown = text(&run_server(user, &["clients"]));
+        let found = ["laptop", "phone"].map(|name| shown.contains(name));
+        assert_eq!(found, seen, "{user}: {shown}");
+    }
+    let output = run_server("mallory", &["clients"]);
+    assert!(text(&output).contains("may not use"), "{}", text(&output));
+
+    // Bob cannot touch the client of alice, and she can.
+    let output = run_server("bob", &["remove", "laptop"]);
+    assert!(!output.status.success());
+    let shown = text(&output);
+    assert!(shown.contains("has no client \"laptop\""), "{shown}");
+    let output = run_server("alice", &["disallow", "bob"]);
+    assert!(
+        text(&output).contains("Run it as root"),
+        "{}",
+        text(&output)
+    );
+
+    // The files of the client hold what it needs, and only it can read them.
+    let folder = Path::new("/home/laptop/.config/vmlab/servers");
+    let entry = std::fs::read(folder.join("lab/server.json")).unwrap();
+    let entry: serde_json::Value = serde_json::from_slice(&entry).unwrap();
+    assert_eq!(entry["account"], "alice");
+    let key: PublicKey = entry["key"].as_str().unwrap().parse().unwrap();
+    must(
+        "cp",
+        &["/home/laptop/.config/vmlab/servers/lab/key", "/root/key"],
+    );
+    must("chown", &["root", "/root/key"]);
+    let pair = KeyPair::load(Path::new("/root/key")).unwrap();
+    // Her link daemon may still be starting.
+    wait_for_status(key, &pair, "alice");
+    assert_eq!(status(key, &pair).unwrap()["client"], "laptop");
+
+    // A client that is connected is cut off at once.
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let connection = runtime.block_on(connect(key, &pair)).unwrap();
+    let start = Instant::now();
+    let output = run_server("alice", &["remove", "laptop"]);
+    assert!(output.status.success(), "{}", text(&output));
+    assert!(text(&output).contains("was cut"), "{}", text(&output));
+    runtime.block_on(connection.ended());
+    assert!(start.elapsed() < Duration::from_secs(5), "it took too long");
+    assert_eq!(status(key, &pair), Err("not known".into()));
+    let output = run_server("root", &["remove", "phone"]);
+    assert!(output.status.success(), "{}", text(&output));
+}
+
 /// What the client with this key gets: the answer to `status`, or why not.
 fn status(server: PublicKey, pair: &KeyPair) -> Result<serde_json::Value, String> {
     let runtime = tokio::runtime::Runtime::new().unwrap();
     runtime.block_on(async {
-        let tcp = TcpStream::connect(ADDRESS).await.unwrap();
-        let client = Client::new(pair, ServerKey::Key(server));
-        let (mut stream, answer) = match client.connect(tcp, Purpose::Connect, b"").await {
-            Err(TlsError::NotKnown) => return Err("not known".into()),
-            result => result.unwrap(),
-        };
-        if answer != Answer::Yes {
-            return Err(format!("{answer:?}"));
-        }
-        let own = Hello::new("test", Some([1; 16]));
-        hello::exchange(&mut stream, Side::Client, &own)
-            .await
-            .unwrap();
-        let connection = Connection::start(stream, Side::Client);
+        let connection = connect(server, pair).await?;
         let mut channel = connection.open(Kind::Status, b"").await.unwrap();
         channel.shutdown().await.unwrap();
         let text = channel.read_message().await.unwrap().unwrap();
         Ok(serde_json::from_slice(&text).unwrap())
     })
+}
+
+async fn connect(server: PublicKey, pair: &KeyPair) -> Result<Connection, String> {
+    let tcp = TcpStream::connect(ADDRESS).await.unwrap();
+    let client = Client::new(pair, ServerKey::Key(server));
+    let (mut stream, answer) = match client.connect(tcp, Purpose::Connect, b"").await {
+        Err(TlsError::NotKnown) => return Err("not known".into()),
+        result => result.unwrap(),
+    };
+    if answer != Answer::Yes {
+        return Err(format!("{answer:?}"));
+    }
+    let own = Hello::new("test", Some([1; 16]));
+    hello::exchange(&mut stream, Side::Client, &own)
+        .await
+        .unwrap();
+    Ok(Connection::start(stream, Side::Client))
 }
 
 fn wait_for_status(server: PublicKey, pair: &KeyPair, account: &str) {
@@ -135,7 +252,7 @@ fn accounts_are_who_the_kernel_says() {
         Path::new("/.dockerenv").exists(),
         "only in a container that is thrown away"
     );
-    for user in ["vmlab-port", "alice", "bob", "mallory"] {
+    for user in ["vmlab-port", "alice", "bob", "mallory", "laptop", "phone"] {
         must("useradd", &["-m", user]);
     }
     own(STATE, 0o700);
@@ -177,7 +294,9 @@ fn accounts_are_who_the_kernel_says() {
     let mut alice = link_daemon("alice");
     let bob = link_daemon("bob");
 
-    // The clients: pairing does not exist yet, so the list is written by hand.
+    pair_and_remove();
+
+    // Clients that the list has when the service starts.
     let keys = tempfile::tempdir().unwrap();
     let key = |name: &str| KeyPair::load_or_create(&keys.path().join(name)).unwrap();
     let [of_alice, of_bob, stranger] = ["alice", "bob", "stranger"].map(key);
@@ -229,5 +348,10 @@ fn accounts_are_who_the_kernel_says() {
     let _carol = link_daemon("carol");
     assert_eq!(status(server, &of_alice), Err("not known".into()));
     assert_eq!(status(server, &of_bob).unwrap()["account"], "bob");
+
+    // The administrator takes the right of bob back.
+    let output = run_server("root", &["disallow", "bob"]);
+    assert!(output.status.success(), "{}", text(&output));
+    assert_eq!(status(server, &of_bob), Err("not known".into()));
     drop(bob);
 }

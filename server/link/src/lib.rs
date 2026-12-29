@@ -1,10 +1,11 @@
 //! The encrypted connection of server mode (`docs/plans/server-mode/DESIGN.md`,
-//! PRD §23.1). Unfinished: no command uses it yet.
+//! PRD §23.1). Unfinished, and in no release.
 //!
 //! - [`key`]: the key pair of a side and its file.
 //! - [`tls`]: TLS 1.3 where each side knows the key of the other one, and the
 //!   first bytes.
 //! - [`hello`]: the forms of the first bytes, and the check of the version.
+//! - [`pairing`]: the code and the messages of a pairing.
 //! - [`frame`], [`mux`]: the frames and channels, without I/O.
 //! - [`conn`]: a running connection.
 //! - [`accounts`]: the socket between the port service and the accounts of the
@@ -34,6 +35,7 @@ pub mod hello;
 pub mod key;
 pub mod limits;
 pub mod mux;
+pub mod pairing;
 mod queue;
 #[cfg(test)]
 mod tests;

@@ -23,6 +23,7 @@ use super::hello::{Answer, GREETING, Hello, Purpose, common_version};
 use super::key::PublicKey;
 use super::limits;
 use super::mux::{ByeCode, End, Kind, Mux, OpenError, RefuseCode, ResetCode, Side};
+use super::pairing::{PairingAnswer, PairingMessage};
 
 /// More steps than this say nothing new and cost time.
 const STEPS: usize = 4000;
@@ -522,6 +523,18 @@ fn first_bytes(data: &[u8]) {
     }
     if let Some(key) = PublicKey::from_der(data) {
         assert_eq!(key.to_der(), data);
+    }
+    if let Some(message) = PairingMessage::parse(data) {
+        let again = message.encode();
+        assert_eq!(&again[2..], data);
+        assert!(again.len() <= limits::PAIRING_MESSAGE);
+    }
+    if let Some(answer) = PairingAnswer::parse(data) {
+        assert!(!answer.account.contains(char::is_control));
+        assert!(!answer.server.contains(char::is_control));
+        let again = answer.encode();
+        assert!(again.len() <= limits::PAIRING_ANSWER);
+        assert!(PairingAnswer::parse(&again[2..]).is_some());
     }
     let own = Hello::new("own", None);
     for from in [Side::Client, Side::Server] {
