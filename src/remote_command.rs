@@ -460,7 +460,7 @@ impl<W: Write> Shown<W> {
             self.escaped(before)?;
             match end {
                 1 => self.escaped(&from[..1])?,
-                end => self.to.write_all(from[..end].as_bytes())?,
+                end => self.to.write_all(&from.as_bytes()[..end])?,
             }
             text = &from[end..];
         }
@@ -468,8 +468,7 @@ impl<W: Write> Shown<W> {
     }
 
     fn escaped(&mut self, text: &str) -> io::Result<()> {
-        self.to
-            .write_all(crate::cli::text::report(text).as_bytes())
+        self.to.write_all(crate::cli::text::report(text).as_bytes())
     }
 }
 
@@ -501,7 +500,9 @@ impl<W: Write> Write for Shown<W> {
         };
         self.rest = all.split_off(whole);
         let text = String::from_utf8_lossy(&all);
-        let open = text.rfind('\u{1b}').filter(|start| is_open(&text[*start..]));
+        let open = text
+            .rfind('\u{1b}')
+            .filter(|start| is_open(&text[*start..]));
         let (text, open) = text.split_at(open.unwrap_or(text.len()));
         self.rest.splice(..0, open.bytes());
         self.show(text)?;
@@ -809,7 +810,14 @@ impl Running {
         let (keep, mut waiting) = mpsc::unbounded_channel();
         let held = AtomicUsize::new(0);
         let feed = async {
-            feed(&mut waiting, input, pty.filter(|_| terminal.input), &held, to).await;
+            feed(
+                &mut waiting,
+                input,
+                pty.filter(|_| terminal.input),
+                &held,
+                to,
+            )
+            .await;
             std::future::pending().await
         };
         let work = async {

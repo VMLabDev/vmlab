@@ -261,8 +261,7 @@ pub(super) fn run(cli: &Cli) -> Result<Option<ExitCode>> {
         };
         let mut output = Shown::new(std::io::stdout(), !keys);
         let mut errors = Shown::new(std::io::stderr(), !keys);
-        let end =
-            remote_command::run(&mut stream, &request, here, &mut output, &mut errors).await;
+        let end = remote_command::run(&mut stream, &request, here, &mut output, &mut errors).await;
         output.finish()?;
         errors.finish()?;
         drop(raw);
@@ -301,9 +300,9 @@ fn lost_message(server: &str, rule: Rule, command: &Command, started: bool) -> S
             "{lost} before the server said that it has started `{name}`. It may run there. Look \
              with `{see}` before you run it again."
         ),
-        (false, _) => format!(
-            "{lost}, and `{name}` has ended with it. Running machines go on. Run it again."
-        ),
+        (false, _) => {
+            format!("{lost}, and `{name}` has ended with it. Running machines go on. Run it again.")
+        }
     }
 }
 
@@ -446,7 +445,11 @@ mod tests {
         assert!(start.contains("--server home lab info web`"), "{start}");
         let early = message(&["lab", "stop", "web"], false);
         assert!(early.contains("It may run there"), "{early}");
-        for words in [&["exec", "a", "--", "id"][..], &["logs", "-f"], &["shell", "a"]] {
+        for words in [
+            &["exec", "a", "--", "id"][..],
+            &["logs", "-f"],
+            &["shell", "a"],
+        ] {
             let text = message(words, true);
             assert!(text.contains("has ended with it"), "{text}");
             assert!(text.contains("Running machines go on"), "{text}");

@@ -903,7 +903,7 @@ async fn a_new_key_for_a_client_keeps_its_number_and_ends_the_old_key() {
 
 #[tokio::test]
 async fn a_new_key_of_the_server_ends_all_and_the_clients_pair_again() {
-    let server = Server::start();
+    let mut server = Server::start();
     let (alice, bob) = (server.daemon(ALICE).await, server.daemon(BOB).await);
     let mut ups = [
         server.up("alice", &alice).await,
@@ -935,10 +935,7 @@ async fn a_new_key_of_the_server_ends_all_and_the_clients_pair_again() {
     assert_eq!(offer.key, key);
     let of_disk = KeyPair::load(&server.folder.path().join("server.key")).unwrap();
     assert_eq!(of_disk.public().fingerprint(), key);
-    let server = Server {
-        key: of_disk.public(),
-        ..server
-    };
+    server.key = of_disk.public();
     let paired = server.use_code("new", &offer.code).await.unwrap().unwrap();
     assert_eq!(paired.number, number(ALICE));
     let (mut near, mut far) = server.up("new", &alice).await;

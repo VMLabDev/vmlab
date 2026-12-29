@@ -1236,11 +1236,22 @@ mod tests {
         let here = here(&server).await;
         let evil = "; touch $(pwd)/x `id` \n&& 'a\" | *";
         let words = [
-            "exec", "a", "--user", "u", "--password", "hunter2", "--", "echo", evil,
+            "exec",
+            "a",
+            "--user",
+            "u",
+            "--password",
+            "hunter2",
+            "--",
+            "echo",
+            evil,
         ];
         let (_, output, errors) = here.command(&request(&words), nothing()).await.unwrap();
         assert!(output.contains("vmlab __command"), "{output}");
-        assert!(!output.contains("hunter2") && !output.contains("touch"), "{output}");
+        assert!(
+            !output.contains("hunter2") && !output.contains("touch"),
+            "{output}"
+        );
         // They came as they were typed.
         let handed: serde_json::Value = serde_json::from_str(&errors).unwrap();
         assert_eq!(handed["words"], serde_json::json!(words));
@@ -1262,7 +1273,7 @@ mod tests {
         let (events, received) = mpsc::channel(1);
         let there = remote_command::Here {
             // It never gets through.
-            input: Some(typed(&[&[b'x'; 60_000]; 8])),
+            input: Some(typed(&[&[b'x'; 60_000][..]; 8])),
             events: received,
         };
         let interrupt = async {
@@ -1417,7 +1428,10 @@ mod tests {
         // The server has seen it too, and `logs` is gone.
         let pid = std::fs::read_to_string(file("logs")).unwrap();
         let pid: u32 = pid.trim().parse().unwrap();
-        wait_for("the end of logs", || !crate::supervisor::process_running(pid)).await;
+        wait_for("the end of logs", || {
+            !crate::supervisor::process_running(pid)
+        })
+        .await;
         std::fs::write(file("cut"), "").unwrap();
         wait_for("the end of down", || file("down-done").exists()).await;
         assert!(!file("logs-done").exists());
