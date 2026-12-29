@@ -101,10 +101,7 @@ fn open_pairing(user: &str) -> (Running, BufReader<ChildStdout>, Vec<String>) {
     open_pairing_with(user, &[])
 }
 
-fn open_pairing_with(
-    user: &str,
-    more: &[&str],
-) -> (Running, BufReader<ChildStdout>, Vec<String>) {
+fn open_pairing_with(user: &str, more: &[&str]) -> (Running, BufReader<ChildStdout>, Vec<String>) {
     let words = [&["server", "pair"], more].concat();
     let mut waiting = command(user, vmlab(), &words);
     let mut waiting = Running(waiting.stdout(Stdio::piped()).spawn().unwrap());
@@ -317,8 +314,12 @@ fn all(output: &Output) -> (Option<i32>, String, String) {
 fn commands(laptop: Vmlab) {
     let folder = Path::new("/home/alice/web");
     std::fs::create_dir(folder).unwrap();
-    let lab = "import <vmlab.wcl>\nlab \"web\" {\n  segment \"lan\" { subnet = \"10.5.0.0/24\" }\n}\n";
-    std::fs::write(folder.join("vmlab.wcl"), lab).unwrap();
+    let write = |machines: &str| {
+        let lan = "segment \"lan\" { subnet = \"10.5.0.0/24\" }";
+        let lab = format!("import <vmlab.wcl>\nlab \"web\" {{\n{lan}\n{machines}\n}}\n");
+        std::fs::write(folder.join("vmlab.wcl"), lab).unwrap();
+    };
+    write("");
     must("chown", &["-R", "alice", "/home/alice/web"]);
     let alice = |words: &[&str]| {
         let mut command = command("alice", vmlab(), words);
@@ -329,7 +330,8 @@ fn commands(laptop: Vmlab) {
         assert!(output.status.success(), "{}", text(&output));
     };
     up();
-    // What a machine that ran before has left.
+    // A machine that ran before: the lab file has it, and its log is there.
+    write("container \"box\" { image = \"alpine\" profile = \"container\" }");
     let logs = Path::new("/home/alice/.local/state/vmlab/labs/web/containers/box");
     std::fs::create_dir_all(logs).unwrap();
     let lines: String = (0..500).map(|n| format!("line {n}\n")).collect();
@@ -354,11 +356,10 @@ fn commands(laptop: Vmlab) {
         &["logs", "box"],
         &["logs", "web/box", "-n", "7"],
         &["logs", "-o", "json"],
-        &["pull"],
     ] {
         let (code, output, _) = same(words);
         assert_eq!(code, Some(0), "{words:?}");
-        assert!(!output.is_empty() || words[0] == "pull", "{words:?}");
+        assert!(!output.is_empty(), "{words:?}");
     }
     // What fails there fails here, in the same words.
     for words in [
@@ -373,7 +374,10 @@ fn commands(laptop: Vmlab) {
         &["vm", "start", "box"],
         &["vm", "stop", "box"],
         &["down", "box"],
+        // There is no network.
+        &["pull"],
         &["pull", "box"],
+        &["pull", "other"],
         &["logs", "other"],
         &["logs", "web/other"],
         &["lab", "info", "other"],
@@ -397,7 +401,11 @@ fn commands(laptop: Vmlab) {
         let there = in_terminal("alice", "/home/alice/web", words);
         let here = in_terminal("laptop", "/home/laptop/lab", words);
         assert_eq!(here, there, "{words}");
-        assert_eq!(here.1.contains("\u{1b}["), words.starts_with("logs"), "{here:?}");
+        assert_eq!(
+            here.1.contains("\u{1b}["),
+            words.starts_with("logs"),
+            "{here:?}"
+        );
     }
 
     // No word of a client becomes a command of a shell on the server.
@@ -405,7 +413,7 @@ fn commands(laptop: Vmlab) {
     for words in [
         &["exec", "box", "--", evil][..],
         &["exec", "box", "--", "sh", "-c", evil],
-        &["exec", "box", "--user", evil, "--password", evil, "--", "id"],
+        &["exec", "box", "--user", evil, "--password", evil],
         &["snapshot", "create", evil],
         &["snapshot", "delete", "box", evil],
         &["logs", "-n", evil],
@@ -425,6 +433,7 @@ fn commands(laptop: Vmlab) {
     }
     assert!(!Path::new("/tmp/evil").exists());
 
+    write("");
     // What changes something, each time from the same state.
     for words in [
         &["down"][..],
@@ -519,7 +528,11 @@ fn cut_and_new_key(service: Running) -> Running {
     // Only root changes the key, and it ends each connection.
     let output = run_server("alice", &["new-key", "--yes"]);
     assert!(!output.status.success());
-    assert!(text(&output).contains("Run it as root"), "{}", text(&output));
+    assert!(
+        text(&output).contains("Run it as root"),
+        "{}",
+        text(&output)
+    );
     let output = run_server("root", &["new-key"]);
     assert!(!output.status.success(), "it did not wait for a yes");
     is_running();

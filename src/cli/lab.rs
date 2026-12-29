@@ -2511,6 +2511,30 @@ fn format_log_line(
 
 /// `vmlab logs [lab/][vm]` — tail or dump JSON-line logs (PRD §8.3). Reads
 /// the state-dir files directly so it works with no daemon running.
+/// The lab of the present folder, at this machine or at the client, and its
+/// directory. A lab of a client that is not registered has none.
+fn lab_around() -> Result<Option<(String, Option<std::path::PathBuf>)>> {
+    Ok(match lab_of_client() {
+        Some(lab) => {
+            let labs = rt()?.block_on(registry_labs())?;
+            let root = root_for(&labs, &lab);
+            Some((lab, root))
+        }
+        None => current_lab().ok().map(|(lab, root)| (lab, Some(root))),
+    })
+}
+
+/// Whether the lab has this machine. Without its file, one that ran has logs.
+fn declares(lab: &str, root: Option<&std::path::Path>, machine: &str) -> Result<bool> {
+    let Some(root) = root else {
+        let base = crate::logs::lab_dir(lab);
+        return Ok(!crate::logs::machine_files(&base, machine).is_empty());
+    };
+    let lab = load_lab_at(root)?.lab;
+    Ok(lab.vms.iter().any(|v| v.name == machine)
+        || lab.containers.iter().any(|c| c.name == machine))
+}
+
 pub fn cmd_logs(
     target: Option<String>,
     follow: bool,
@@ -2522,32 +2546,14 @@ pub fn cmd_logs(
             Some(lab) => (lab, None),
             None => (current_lab()?.0, None),
         },
-        Some(t) => match (split_vm_ref(t)?, lab_of_client()) {
-            ((Some(lab), vm), _) => (lab, Some(vm)),
-            // The lab file is not here, but a machine that ran has logs.
-            ((None, name), Some(lab)) => {
-                match crate::logs::machine_files(&crate::logs::lab_dir(&lab), &name).is_empty() {
-                    true => (name, None),
-                    false => (lab, Some(name)),
-                }
-            }
-            ((None, maybe_vm), None) => {
-                // Bare name: it's a machine (VM or container) in the cwd lab
-                // if that lab declares it, otherwise a lab name.
-                match current_lab() {
-                    Ok((lab_name, root)) => {
-                        let file = load_lab_at(&root)?;
-                        if file.lab.vms.iter().any(|v| v.name == maybe_vm)
-                            || file.lab.containers.iter().any(|c| c.name == maybe_vm)
-                        {
-                            (lab_name, Some(maybe_vm))
-                        } else {
-                            (maybe_vm, None)
-                        }
-                    }
-                    Err(_) => (maybe_vm, None),
-                }
-            }
+        Some(t) => match split_vm_ref(t)? {
+            (Some(lab), vm) => (lab, Some(vm)),
+            // Bare name: it's a machine (VM or container) in the cwd lab if
+            // that lab declares it, otherwise a lab name.
+            (None, name) => match lab_around()? {
+                Some((lab, root)) if declares(&lab, root.as_deref(), &name)? => (lab, Some(name)),
+                _ => (name, None),
+            },
         },
     };
 
