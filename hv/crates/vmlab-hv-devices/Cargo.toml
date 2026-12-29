@@ -11,6 +11,11 @@ thiserror.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
+# The key bags of the Apple M1's SEP (`apple/sep/key_bags.rs`).
+aes-gcm = { version = "0.10", features = ["zeroize"] }
+hmac = "0.12"
+pbkdf2 = { version = "0.12", default-features = false, features = ["hmac"] }
+zeroize = "1"
 pipewire = { version = "=0.10.1", optional = true, features = ["v0_3_50"] }
 libpulse-binding = { version = "2.30.1", optional = true }
 arc-swap = "1"

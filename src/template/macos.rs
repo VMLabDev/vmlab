@@ -171,6 +171,25 @@ impl BootSet {
         BootSet::of_release(dir, Version::built(version).unwrap_or_default())
     }
 
+    /// Whether the kernel of the release puts its key store requests in the
+    /// form that vmlab-hv's key bags read (card #3678): not that of 13.
+    pub fn has_key_bags(&self) -> bool {
+        self.monitors.is_some()
+    }
+
+    /// The key bags' state that belongs to the disk beside this set. There
+    /// when the build of the template booted it.
+    pub fn sep_state(&self) -> PathBuf {
+        self.sep_firmware
+            .with_file_name(crate::freeze::plan::SEP_STATE)
+    }
+
+    /// Put a copy of [`BootSet::sep_state`] at `to`, readable by its owner
+    /// only, or leave nothing there when the set has none.
+    pub fn copy_sep_state(&self, to: &Path) -> Result<()> {
+        copy_private(&self.sep_state(), to)
+    }
+
     /// Copy the files of the set into the staging directory `staging`
     /// under their sealed names, so that the version the store installs
     /// from it carries them beside its disk (F4 of the review of MC14). A
@@ -196,7 +215,7 @@ impl BootSet {
                 )
             })?;
         }
-        Ok(())
+        self.copy_sep_state(&staging.join(crate::freeze::plan::SEP_STATE))
     }
 
     /// The files of the set, in the order of [`BOOT_SET`] and then of
@@ -218,6 +237,29 @@ impl BootSet {
     pub fn missing(&self) -> Vec<&Path> {
         self.files().into_iter().filter(|p| !p.is_file()).collect()
     }
+}
+
+/// Replace the file `to` with a copy of `from` of mode 600, or remove it when
+/// there is no `from`.
+pub(super) fn copy_private(from: &Path, to: &Path) -> Result<()> {
+    let copy = || -> std::io::Result<()> {
+        let mut source = match std::fs::File::open(from) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return match std::fs::remove_file(to) {
+                    Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error),
+                    _ => Ok(()),
+                };
+            }
+            source => source?,
+        };
+        // A temporary file has mode 600 from the start.
+        let mut file = tempfile::NamedTempFile::new_in(to.parent().unwrap_or(Path::new(".")))?;
+        std::io::copy(&mut source, &mut file)?;
+        file.as_file().sync_all()?;
+        file.persist(to).map_err(|error| error.error)?;
+        Ok(())
+    };
+    copy().with_context(|| format!("copying {} to {}", from.display(), to.display()))
 }
 
 /// One part of the disk composer of B6b (the APFS writer, card MC12, the
@@ -3514,6 +3556,24 @@ pub(crate) mod tests {
                 std::fs::read_to_string(f).unwrap(),
                 format!("made-up boot file {i}")
             );
+        }
+
+        // Card #3678: a set without the key bags' state seals none, and a
+        // clone of it gets none, also in place of an old one. With one, the
+        // clone has it for its owner only.
+        use std::os::unix::fs::PermissionsExt as _;
+        assert!(!sealed.sep_state().exists());
+        let clone = work.path().join("clone");
+        std::fs::write(&clone, "old").unwrap();
+        sealed.copy_sep_state(&clone).unwrap();
+        assert!(!clone.exists());
+        std::fs::write(set.sep_state(), "made-up state").unwrap();
+        set.seal_into(&staging).unwrap();
+        sealed.copy_sep_state(&clone).unwrap();
+        assert_eq!(std::fs::read_to_string(&clone).unwrap(), "made-up state");
+        for file in [&clone, &sealed.sep_state()] {
+            let mode = std::fs::metadata(file).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600);
         }
 
         std::fs::remove_file(&set.trust_cache).unwrap();

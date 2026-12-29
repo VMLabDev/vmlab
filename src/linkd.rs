@@ -18,7 +18,7 @@ use anyhow::{Context as _, Result};
 use serde::{Deserialize, Serialize};
 use tokio::io::AsyncWriteExt as _;
 use tracing::{info, warn};
-use vmlab_link::accounts::{Caller, ClientName, FOLDER, Registration, Unavailable};
+use vmlab_link::accounts::{Caller, ClientName, Event, FOLDER, Registration, Unavailable};
 use vmlab_link::conn::{Channel, Connection};
 use vmlab_link::hello::{self, Hello};
 use vmlab_link::mux::{Kind, RefuseCode, Side};
@@ -31,13 +31,13 @@ const LAST_WAIT: Duration = Duration::from_secs(30);
 
 /// What a channel of the kind `status` answers, as one message.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-struct Status {
+pub(crate) struct Status {
     /// The build of the link daemon.
-    build: String,
+    pub(crate) build: String,
     /// The account on the server.
-    account: String,
+    pub(crate) account: String,
     /// The name that the server has for this client.
-    client: String,
+    pub(crate) client: String,
 }
 
 /// Runs in the foreground until the port service refuses this account.
@@ -82,8 +82,12 @@ async fn serve(registration: &Registration) {
     let account: Arc<str> = registration.account.as_str().into();
     loop {
         match registration.next().await {
-            Ok(Some((client, stream))) => {
+            Ok(Some(Event::Connection(client, stream))) => {
                 tokio::spawn(connection(client, stream, account.clone()));
+            }
+            // Its connection ends by itself, because the service has cut it.
+            Ok(Some(Event::Removed(ClientName { number, name }))) => {
+                info!(client = %number, name, "removed");
             }
             Ok(None) => return warn!("the port service has gone"),
             Err(error) => return warn!("lost the port service: {error}"),
@@ -140,7 +144,7 @@ async fn answer_status(mut channel: Channel, status: Status) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::collections::HashMap;
     use std::net::SocketAddr;
     use std::os::fd::BorrowedFd;
@@ -157,8 +161,8 @@ mod tests {
 
     use super::*;
 
-    const ALICE: u32 = 4_000_001;
-    const BOB: u32 = 4_000_002;
+    pub(crate) const ALICE: u32 = 4_000_001;
+    pub(crate) const BOB: u32 = 4_000_002;
 
     /// The caller is who the test says: a test program has one account.
     #[derive(Clone, Default)]
@@ -178,7 +182,7 @@ mod tests {
         }
     }
 
-    struct Server {
+    pub(crate) struct Server {
         folder: tempfile::TempDir,
         machine: Machine,
         address: SocketAddr,
@@ -200,7 +204,7 @@ mod tests {
     }
 
     /// The port service with one client each for alice and bob.
-    fn server() -> Server {
+    pub(crate) fn server() -> Server {
         let folder = private_folder();
         let mut list = List::default();
         for (uid, name) in [(ALICE, "alice"), (BOB, "bob")] {
@@ -219,6 +223,7 @@ mod tests {
         let options = Options {
             build: "0.1".into(),
             listen: Listen::Address("127.0.0.1:0".parse().unwrap()),
+            address: None,
             state: folder.path().into(),
             run: folder.path().into(),
         };
@@ -235,11 +240,15 @@ mod tests {
     }
 
     impl Server {
-        async fn link_daemon(&self, uid: u32) {
+        /// Calls the port service as this account.
+        pub(crate) async fn call(&self, uid: u32) -> Caller {
             *self.machine.0.lock().unwrap() = uid;
             let packets = dial(&self.folder.path().join(SOCKET)).unwrap();
-            let caller = Caller::greet(packets, BUILD).await.unwrap();
-            let registration = caller.register().await.unwrap();
+            Caller::greet(packets, BUILD).await.unwrap()
+        }
+
+        pub(crate) async fn link_daemon(&self, uid: u32) {
+            let registration = self.call(uid).await.register().await.unwrap();
             tokio::spawn(async move { serve(&registration).await });
         }
 

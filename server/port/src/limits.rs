@@ -4,8 +4,13 @@
 
 use std::time::Duration;
 
-/// The port, when the administrator has not chosen another one (C1).
-pub const PORT: u16 = 8655;
+pub use vmlab_link::limits::PORT;
+
+/// Time for the pairing message, after the handshake and the first 9 bytes.
+pub const PAIRING_MESSAGE: Duration = Duration::from_secs(10);
+
+/// Time that a pairing is open (A1).
+pub const PAIRING: Duration = Duration::from_secs(600);
 
 /// Connections that are not known yet, in total.
 pub const UNKNOWN: usize = 64;
@@ -24,6 +29,15 @@ pub const NEW_WITHIN: Duration = Duration::from_secs(1);
 
 /// Connections of one account to the socket for the accounts (U6).
 pub const ACCOUNT_CONNECTIONS: usize = 16;
+
+/// An address gets one line in the log for its refusals in this time.
+pub const REFUSALS_WITHIN: Duration = Duration::from_secs(60);
+
+/// Addresses that have a line of their own. More of them share one.
+pub const REFUSALS: usize = 1024;
+
+/// How often the times of the last connections are written to disk.
+pub const SAVE_TIMES: Duration = Duration::from_secs(60);
 
 /// Clients of one account.
 pub const CLIENTS: usize = 32;

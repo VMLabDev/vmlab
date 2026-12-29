@@ -349,7 +349,11 @@ Module map under `src/`:
 - `linkd.rs` — the link daemon of server mode (§23.2, unfinished, nothing
   starts it yet), `vmlab __linkd`: registers its account at the port service,
   takes over the connections of its clients and answers `status` channels.
-  `cli/server.rs` is `vmlab server` (`allow` so far).
+  `cli/server.rs` is `vmlab server` (`allow`, `disallow`,
+  `pair`, `clients`, `remove`, `add`).
+- `known_servers.rs` — the client's side of a pairing (§23.3, unfinished): the
+  folder of each server below `~/.config/vmlab/servers` with the private key
+  for it, `vmlab server add` up to the first connection.
 - `server/link/` (crate `vmlab-link`) — the encrypted connection of server
   mode (§23.1, unfinished; `docs/plans/server-mode/DESIGN.md`): the key pair and
   its file (`key.rs`), TLS 1.3 with raw public keys that each side pins

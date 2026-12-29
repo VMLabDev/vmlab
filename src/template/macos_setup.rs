@@ -365,6 +365,9 @@ impl Setup<'_> {
         super::qimg::create_linked_clone(from, &disk)
             .await
             .context("making the overlay of the boot")?;
+        // The key bags on the disk open under the state of the boot that made
+        // it (card #3678).
+        self.boot_set.copy_sep_state(&vm.dirs.sep_state())?;
         // vmlab-hv answers the flushes of this disk before the host has
         // synced it, so that a slow disk of the host does not bring S40, and
         // the sync comes after the boot (TB7). The file is open from before
@@ -405,6 +408,8 @@ impl Setup<'_> {
             .context("the disk of the boot did not reach the storage of the host")?;
         std::fs::rename(&disk, made)
             .with_context(|| format!("keeping the disk as {}", made.display()))?;
+        // Of a boot that counts alone, as the disk is; the seal takes it.
+        super::macos::copy_private(&vm.dirs.sep_state(), &self.boot_set.sep_state())?;
         Ok(())
     }
 

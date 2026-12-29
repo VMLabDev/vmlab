@@ -1,13 +1,14 @@
 //! The accounts and clients of the server, in `clients.json` (section 5 of the
 //! design, K2, K3).
 
+use std::collections::BTreeMap;
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read as _, Write as _};
 use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
-use vmlab_link::accounts::ClientNumber;
+use vmlab_link::accounts::{ClientNumber, LastConnection};
 use vmlab_link::key::PublicKey;
 
 use crate::limits;
@@ -52,12 +53,33 @@ pub struct Client {
     pub key: PublicKey,
 }
 
+/// What the list tells about a client to its user. Nothing is decided by it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Times {
+    /// When it was paired, in seconds since 1970.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub paired: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last: Option<LastConnection>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct List {
     version: u32,
     pub accounts: Vec<Account>,
     pub clients: Vec<Client>,
+    #[serde(default)]
+    pub times: BTreeMap<ClientNumber, Times>,
+}
+
+/// Why a text of a user names no client.
+#[derive(Debug, PartialEq, Eq)]
+pub enum NoClient {
+    Unknown,
+    /// More than one has this name.
+    Many(Vec<ClientNumber>),
 }
 
 impl Default for List {
@@ -66,6 +88,7 @@ impl Default for List {
             version: VERSION,
             accounts: Vec::new(),
             clients: Vec::new(),
+            times: BTreeMap::new(),
         }
     }
 }
@@ -87,6 +110,63 @@ impl List {
         self.clients.iter().find(|client| client.key == key)
     }
 
+    pub fn client(&self, number: ClientNumber) -> Option<&Client> {
+        self.clients.iter().find(|client| client.number == number)
+    }
+
+    /// The clients of one account, or all of them.
+    pub fn clients_of(&self, account: Option<u32>) -> impl Iterator<Item = &Client> {
+        let of = move |client: &&Client| account.is_none_or(|uid| client.account == uid);
+        self.clients.iter().filter(of)
+    }
+
+    /// The client that a user names by its number or its name. A client of
+    /// another account is as unknown as one that is not there.
+    pub fn find(&self, text: &str, account: Option<u32>) -> Result<&Client, NoClient> {
+        if let Ok(number) = text.parse()
+            && let Some(client) = self.clients_of(account).find(|c| c.number == number)
+        {
+            return Ok(client);
+        }
+        let named: Vec<_> = self
+            .clients_of(account)
+            .filter(|client| client.name == text)
+            .collect();
+        match named[..] {
+            [] => Err(NoClient::Unknown),
+            [client] => Ok(client),
+            _ => Err(NoClient::Many(named.iter().map(|c| c.number).collect())),
+        }
+    }
+
+    pub fn remove(&mut self, number: ClientNumber) {
+        self.clients.retain(|client| client.number != number);
+        self.forget_times();
+    }
+
+    /// Takes an account out, with its clients (K9).
+    pub fn disallow(&mut self, uid: u32) {
+        self.accounts.retain(|account| account.uid != uid);
+        self.clients.retain(|client| client.account != uid);
+        self.forget_times();
+    }
+
+    fn forget_times(&mut self) {
+        let clients = &self.clients;
+        self.times
+            .retain(|number, _| clients.iter().any(|client| client.number == *number));
+    }
+
+    /// Takes the last connections from the list that this one replaces, which
+    /// may have changed while this one was written.
+    pub fn keep_last_of(&mut self, old: &List) {
+        for (number, times) in &old.times {
+            if self.client(*number).is_some() && times.last.is_some() {
+                self.times.entry(*number).or_default().last = times.last;
+            }
+        }
+    }
+
     /// Allows an account. When its uid or its name was allowed before with
     /// another partner, that was another account: it goes, with its clients
     /// (U3). `false` when the account is in the list already.
@@ -101,6 +181,7 @@ impl List {
             .collect();
         self.clients
             .retain(|client| !gone.contains(&client.account));
+        self.forget_times();
         self.accounts.push(new);
         true
     }
@@ -247,6 +328,64 @@ mod tests {
         assert_eq!(std::fs::metadata(&path).unwrap().mode() & 0o7777, 0o600);
         // No temporary file stays.
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn a_client_is_found_by_its_number_or_its_name_in_its_account() {
+        let mut list = list();
+        let (alice, bob) = (Some(1000), Some(1001));
+        let found = |list: &List, text: &str, account| list.find(text, account).map(|c| c.number);
+        let one = ClientNumber([1; 16]);
+        assert_eq!(found(&list, "client 1", alice), Ok(one));
+        assert_eq!(found(&list, &one.to_string(), alice), Ok(one));
+        // For bob it is not there. The administrator sees all.
+        assert_eq!(found(&list, "client 1", bob), Err(NoClient::Unknown));
+        let number = found(&list, &one.to_string(), bob);
+        assert_eq!(number, Err(NoClient::Unknown));
+        assert_eq!(found(&list, "client 1", None), Ok(one));
+
+        list.clients[2].name = "client 1".into();
+        let three = ClientNumber([3; 16]);
+        let many = NoClient::Many(vec![one, three]);
+        assert_eq!(found(&list, "client 1", alice), Err(many));
+        // The name of one that is the number of another one changes nothing.
+        list.clients[2].name = one.to_string();
+        assert_eq!(found(&list, &one.to_string(), alice), Ok(one));
+    }
+
+    #[test]
+    fn what_is_gone_leaves_no_times() {
+        let times = |paired| Times {
+            paired: Some(paired),
+            last: None,
+        };
+        let mut list = list();
+        for n in 1..=3 {
+            list.times.insert(ClientNumber([n; 16]), times(n.into()));
+        }
+        let mut old = list.clone();
+        list.remove(ClientNumber([1; 16]));
+        assert_eq!((list.clients.len(), list.times.len()), (2, 2));
+        // A connection came while the new list was written.
+        let last = LastConnection {
+            time: 9,
+            address: "192.0.2.1".parse().unwrap(),
+        };
+        for times in old.times.values_mut() {
+            times.last = Some(last);
+        }
+        list.keep_last_of(&old);
+        assert_eq!(list.times.len(), 2);
+        let kept = &list.times[&ClientNumber([2; 16])];
+        assert_eq!((kept.paired, kept.last), (Some(2), Some(last)));
+        list.disallow(1001);
+        assert_eq!(list.accounts, [account(1000, "alice")]);
+        assert_eq!(list.clients, [client(3, 1000)]);
+        assert_eq!(list.times.len(), 1);
+
+        let dir = tempfile::tempdir().unwrap();
+        list.save(dir.path()).unwrap();
+        assert_eq!(List::load(dir.path()).unwrap(), list);
     }
 
     #[test]

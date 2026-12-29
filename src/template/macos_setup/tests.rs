@@ -50,6 +50,8 @@ const NEVER: usize = usize::MAX;
 #[derive(Default)]
 struct State {
     boots: usize,
+    /// What each boot found as the key bags' state, on a macOS that has one.
+    sep: Vec<Option<String>>,
     /// The backing file of the disk of each boot.
     from: Vec<String>,
     nics: Vec<usize>,
@@ -96,6 +98,13 @@ impl fake::Guest for Mac {
         state.from.push(name.into_string().unwrap());
         state.nics.push(paths.nics.len());
         assert!(paths.macos_boot.is_some() && paths.m1n1.is_none());
+        // The SEP of the made-up Mac adds the number of the boot to its state.
+        if let Some(path) = &paths.apple_sep_state {
+            let found = std::fs::read_to_string(path).ok();
+            let kept = format!("{}{}", found.clone().unwrap_or_default(), state.boots);
+            std::fs::write(path, kept).unwrap();
+            state.sep.push(found);
+        }
         assert!(paths.synced_by_build, "TB7, in each boot of a build");
         std::fs::write(&spec.log, format!("{HV_LOG}\n")).unwrap();
         let panic = match self.panics.contains(&state.boots) {
@@ -296,6 +305,8 @@ struct Case {
     vmlab_hv: bool,
     /// The blocks of the template beside the `login`.
     blocks: String,
+    /// The macOS of the template.
+    version: &'static str,
     rig: Rig,
     cancel: CancellationToken,
 }
@@ -308,6 +319,7 @@ impl Default for Case {
             agent: true,
             vmlab_hv: false,
             blocks: String::new(),
+            version: "13.5",
             rig: rig(),
             cancel: CancellationToken::new(),
         }
@@ -354,18 +366,20 @@ impl Build {
         let number = NEXT.fetch_add(1, Ordering::SeqCst);
         let source = format!(
             r#"import <vmlab.wcl>
-            template "mac-{}-{number}" {{ arch = "aarch64" version = "13.5" board = "j274"
+            template "mac-{}-{number}" {{ arch = "aarch64" version = "{}" board = "j274"
               profile = "macos-m1" source "image" {{ path = "restore.ipsw" }}
               login "user" {{ user = "lab" password = "{PASSWORD}" }} {} }}"#,
             std::process::id(),
+            case.version,
             case.blocks
         );
         let def = crate::config::load_template_source(&source, "<test>", &root)
             .unwrap()
             .templates
             .remove(0);
-        let prepare: macos::Prepare = Arc::new(|_, _, work, _| {
-            let boot = BootSet::in_dir(&work.join("boot-set"));
+        let version = case.version;
+        let prepare: macos::Prepare = Arc::new(move |_, _, work, _| {
+            let boot = BootSet::of_version(&work.join("boot-set"), version);
             std::fs::create_dir(work.join("boot-set"))?;
             for file in boot.files() {
                 std::fs::write(file, "made up")?;
@@ -399,7 +413,7 @@ impl Build {
             ..Default::default()
         };
         let run = BuildRun {
-            version: "13.5.0",
+            version: case.version,
             control: &control,
             macos: Some(prepare),
             boots: case.rig,
@@ -473,6 +487,41 @@ async fn each_boot_stands_on_the_disk_of_the_last_good_one() {
         assert_eq!(build.mac.state().nics, nics);
         assert!(build.installed());
     }
+}
+
+/// Card #3678: the key bags' state goes with the disk. Each boot gets the one
+/// of the last good boot, a try that fails leaves nothing of its own, and the
+/// template has the last one, for its owner only. 13.5 has none.
+#[tokio::test]
+async fn the_state_of_the_key_bags_goes_with_the_disk() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let sealed = |build: &Build| {
+        let files = walk(&build.dir.path().join("templates"));
+        let state = files.into_iter().find(|f| f.ends_with("sep-state"));
+        state.map(|f| {
+            let mode = std::fs::metadata(&f).unwrap().permissions().mode() & 0o777;
+            (std::fs::read_to_string(&f).unwrap(), mode)
+        })
+    };
+    let build = Build::of(Case {
+        version: "27.3.1",
+        mac: Mac {
+            panics: vec![2],
+            ..Mac::default()
+        },
+        ..Case::default()
+    })
+    .await;
+    assert_eq!(build.end, Ok(()), "{}", build.log.lock().unwrap());
+    // The second boot panics, and the third is its next try.
+    let found = [None, Some("1".to_string()), Some("1".to_string())];
+    assert_eq!(build.mac.state().sep, found);
+    assert_eq!(sealed(&build), Some(("13".to_string(), 0o600)));
+
+    let build = Build::of(Case::default()).await;
+    assert_eq!(build.end, Ok(()));
+    assert!(build.mac.state().sep.is_empty());
+    assert_eq!(sealed(&build), None);
 }
 
 /// TS4, the table of section 2: whatever ends a boot, its disk is removed
