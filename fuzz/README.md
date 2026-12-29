@@ -34,7 +34,7 @@ Gzip and zstd magic select compressed layers. Zstd also exercises compressed
 template import up to the end of staging. Decoded streams are limited to 2 MiB.
 
 `link` is what the other side of a server mode connection sends
-(`src/link/fuzzing.rs`): a hostile client or server against the channel state
+(`server/link/src/fuzzing.rs`): a hostile client or server against the channel state
 machine, two correct ends with a wire that cuts the bytes anywhere, or the first
 bytes. Its oracle checks the bounds on everything that the other side can make a
 side hold, and that no byte is lost or mixed up between correct ends.
