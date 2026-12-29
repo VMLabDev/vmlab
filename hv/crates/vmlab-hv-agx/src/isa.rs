@@ -1375,10 +1375,26 @@ impl Spec {
     /// A bit that no public source names, seen set in programs of Apple's
     /// driver at offsets other than the first (macos-m1 GPU YC8, Q4 of the
     /// operator, O1). The decoder takes it anywhere and does not read it.
-    /// Mark TR (HM4): a guess one trace supports.
+    /// Mark TR (HM4): a guess one trace supports. Where a comment names a
+    /// program of `hv/scripts/macos-m1-bits`, a real M1 computes the same with
+    /// the bit set and clear in it (card #3680).
     fn unread(mut self, spec: &str) -> Spec {
         self.unread |= self.field(spec).mask();
         self
+    }
+
+    /// The bit that ends the helper pixels: the pixels of a quad outside the
+    /// triangle take no part in what follows the instruction. The Metal
+    /// compiler sets it on the first instruction behind the last derivative,
+    /// sample or load of the tile. Measured on a real M1 (card #3680) with
+    /// `help_*` and `before_*` of `hv/scripts/macos-m1-bits`: set or clear, the
+    /// result of the instruction and each pixel are the same. Only set in front
+    /// of a derivative or a sample, where the compiler does not set it, it
+    /// changes that one at the edge of the triangle, and by the same pixels in
+    /// each instruction. So the decoder does not read it: Vulkan ends its helper
+    /// invocations by itself.
+    fn helpers_end(self, spec: &str) -> Spec {
+        self.unread(spec)
     }
 
     /// A bit that a public source names as part of a field which acts only
@@ -1512,8 +1528,8 @@ static TABLE: LazyLock<Vec<Spec>> = LazyLock::new(|| {
             .imm("imm", "16:31")
             // G518 (card #3046, TR, Q9 = O1): bit 46 of the 6-byte form, as
             // that of `mov` is (G39), in our own fragment shaders that write
-            // a constant channel.
-            .unread("46")
+            // a constant channel. `help_ldimm16`.
+            .helpers_end("46")
             .done(),
         Spec::new(Op::Ldimm32, "ldimm", (6, 8))
             .exact("0:6 8", "11100010")
@@ -1522,15 +1538,16 @@ static TABLE: LazyLock<Vec<Spec>> = LazyLock::new(|| {
             // G20 (GPU YC5) and G2397 (card #3580): the applegpu
             // documentation names bit 62 of the 8-byte form `kill`, "Kill
             // helper invocations". Mesa's table does not have it. A draw
-            // takes it off, as that of the derivatives (G370).
+            // takes it off, as that of the derivatives (G370): it is the bit of
+            // `Spec::helpers_end`.
             .flag("kill", "62")
             .done(),
         Spec::new(Op::Mfsr, "mov", (4, 4))
             .exact("0:6 15", "01110010")
             // G463 (card #3027, TR, Q9 = O1): bit 30, the one after the
             // destination as bit 46 of `mov` is, in a fragment program of our
-            // own that reads a texture at its own pixel.
-            .unread("30")
+            // own that reads a texture at its own pixel. `help_place`.
+            .helpers_end("30")
             .dest(Dalu, DEST1)
             .enumerated("sr", SR, "16:21 26:27")
             .done(),
@@ -1602,9 +1619,9 @@ static TABLE: LazyLock<Vec<Spec>> = LazyLock::new(|| {
             // G980 (card #3153, TR, Q9 = O1): bit 62 of `shr`, the one after
             // the destination as bit 46 of `mov` is (G39), on the first
             // instruction that is no wait after a load of the pixel, in
-            // fragment shaders of our own with four samples.
+            // fragment shaders of our own with four samples. `help_shr`.
             if op == Op::Shr {
-                spec.unread("62")
+                spec.helpers_end("62")
             } else {
                 spec
             }
@@ -1655,7 +1672,8 @@ static TABLE: LazyLock<Vec<Spec>> = LazyLock::new(|| {
             // G2613 (card #3638, TR, Q9 = O1): bit 62, the one after the
             // destination as bit 46 is in the 6-byte forms of `hadd` and
             // `hmul` (G465), in a fragment shader of the desktop of 27.3.1.
-            .unread("62")
+            // `help_hfma`.
+            .helpers_end("62")
             .dest(Dhalf, DEST1)
             // G2050 (card #3484), mark TR: bit 23, the size bit of a
             // uniform in the 32-bit float sources, where the first source
@@ -1679,8 +1697,8 @@ static TABLE: LazyLock<Vec<Spec>> = LazyLock::new(|| {
         // the destination, in the fragment shaders of the setup. Mesa's
         // table and the applegpu documentation both end it at bit 45.
         // G1979 (card #3444, TR, Q9 = O1): bit 46 of `fmul` as well, in a
-        // fragment shader of the setup of 27.3.1.
-        let spec = spec.unread("46");
+        // fragment shader of the setup of 27.3.1. `help_fadd`, `help_dvd`.
+        let spec = spec.helpers_end("46");
         // G2832 (card #3680): bit 47 of `fmul` makes it the second step of a
         // division of halves (`Tx::quotient`). It was taken unread before
         // (G30).
@@ -1702,8 +1720,8 @@ static TABLE: LazyLock<Vec<Spec>> = LazyLock::new(|| {
         t.push(
             // G465 (card #3027, TR, Q9 = O1): bit 46 of both, the one after
             // the destination as in `fadd` (G364), in fragment programs of
-            // our own that read the tile.
-            spec.unread("46")
+            // our own that read the tile. `help_hadd`, `help_hmul`.
+            spec.helpers_end("46")
                 .exact("0:5", opcode)
                 .dest(Dhalf, DEST1)
                 .src(Half, HSRC1)
@@ -1728,9 +1746,9 @@ static TABLE: LazyLock<Vec<Spec>> = LazyLock::new(|| {
         // G16 of YC5 and G39 of YC10 (TR): bit 46 of a `mov`, on the first
         // instruction of the background program Apple's driver made for
         // our clear, then on other instructions of the window server's
-        // programs (Q9 = O1).
+        // programs (Q9 = O1). `help_mov`.
         let spec = if op == Op::Mov {
-            spec.unread("46")
+            spec.helpers_end("46")
         } else {
             spec
         };
@@ -1760,9 +1778,10 @@ static TABLE: LazyLock<Vec<Spec>> = LazyLock::new(|| {
         // G2063 (card #3484, TR, Q9 = O1): bit 46 of `and`, the one after the
         // destination as bit 46 of `mov` is, in a fragment program of the
         // window server of 27.3.1. G2397 (card #3580, TR, Q9 = O1): the same
-        // bit of `andn1`, in a fragment program of its setup.
+        // bit of `andn1`, in a fragment program of its setup. `help_and`,
+        // `help_andn`.
         let spec = if matches!(op, Op::And | Op::Andn1) {
-            spec.unread("46")
+            spec.helpers_end("46")
         } else {
             spec
         };
@@ -1819,7 +1838,8 @@ static TABLE: LazyLock<Vec<Spec>> = LazyLock::new(|| {
             .flag("sat", "6");
         // G370 (card #3002): the applegpu documentation names bit 46 of the
         // derivatives `kill`, "Kill helper invocations". Mesa's table does
-        // not have it.
+        // not have it. It is the bit of `Spec::helpers_end`
+        // (`help_derivative`).
         let spec = if matches!(op, Op::Dfdx | Op::Dfdy) {
             spec.flag("kill", "46")
         } else if matches!(op, Op::Rcp | Op::Floor) {
@@ -1827,8 +1847,8 @@ static TABLE: LazyLock<Vec<Spec>> = LazyLock::new(|| {
             // after the destination as bit 46 of `mov` is, in a fragment
             // program of the setup of 27.3.1. G1614 (card #3262, TR,
             // Q9 = O1): the same bit of `floor`, in a fragment program of
-            // the login window of 27.3.1.
-            spec.unread("46")
+            // the login window of 27.3.1. `help_dvd`, `help_floor`.
+            spec.helpers_end("46")
         } else {
             spec
         };
@@ -1929,8 +1949,8 @@ static TABLE: LazyLock<Vec<Spec>> = LazyLock::new(|| {
             // G50 of YC14 (card #2928, TR, Q9 = O1): bit 78 of the 10-byte
             // form, the one after the high bits of the destination, in the
             // long fragment shader of G40. Mesa's table and the applegpu
-            // documentation both end the destination at bit 77.
-            .unread("78")
+            // documentation both end the destination at bit 77. `help_icsel`.
+            .helpers_end("78")
             .dest(Dalu, DEST1)
             .src(Alu, SRC1)
             .src(Alu, SRC2)
@@ -1943,8 +1963,8 @@ static TABLE: LazyLock<Vec<Spec>> = LazyLock::new(|| {
             // G360 (card #3002, TR, Q9 = O1): bit 78 of the 10-byte form,
             // as G50 has it for `icsel`, in the fragment shaders of the
             // first window. Mesa's table and the applegpu documentation
-            // both end the destination at bit 77.
-            .unread("78")
+            // both end the destination at bit 77. `help_fcsel`.
+            .helpers_end("78")
             .dest(Dalu, DEST1)
             .src(Float, FSRC1)
             .src(Float, FSRC2)
@@ -2007,6 +2027,11 @@ static TABLE: LazyLock<Vec<Spec>> = LazyLock::new(|| {
         // G375 (card #3002, TR, Q9 = O1): bit 46 of `smpf`, which Mesa's
         // table holds at 1 with no name and the applegpu documentation
         // lists in a field `q3`, is clear in fragment shaders of the setup.
+        // Measured with `smpf_*` of `hv/scripts/macos-m1-bits` (card #3680):
+        // none of the three changes a texel. The Metal compiler sets bit 30 at
+        // the last use of the register of the level and bit 86 at the last use
+        // of that of the offset, and clears bit 46 where a register comes
+        // straight from an `iter`.
         let spec = if op == Op::Smpf {
             spec.unread("30 46").unread_without("23", "86")
         } else {
@@ -2198,8 +2223,10 @@ static TABLE: LazyLock<Vec<Spec>> = LazyLock::new(|| {
             // (`elide`, no change of the result) and not for `ldcf`.
             // G365 (card #3002, TR, Q9 = O1): bit 52, in those of the
             // setup. The tables name it for `iter` too (`kill`, of the
-            // helper invocations alone), and not for `ldcf`.
-            .unread("46 52")
+            // helper invocations alone), and not for `ldcf`. They are the same
+            // two bits: `elide_flat` and `elide_product`, and `help_*`.
+            .unread("46")
+            .helpers_end("52")
             .dest(Dldcf, "8:14 56:57 30:31")
             .src(Cf, "16:21 58:59 23")
             .src(Itersample, "32:39 48:49")
@@ -2215,6 +2242,9 @@ static TABLE: LazyLock<Vec<Spec>> = LazyLock::new(|| {
             // with no name, is clear in the loader of a word list of 13.5
             // (`usc_list` of the device). The handles it loads are those of the
             // argument buffer, so the bit changes nothing that shows.
+            // `load_*` (card #3680): a load gives the same with each of the two
+            // set and clear. The compiler clears bit 26 where the index comes
+            // straight from an `ldcf` or an `ld_tile`.
             .unread("26 46")
             .dest(Memory, "10:15 40:41 49 52:55")
             .src(Membase, "16:19 36:39 27")
@@ -2305,7 +2335,7 @@ static TABLE: LazyLock<Vec<Spec>> = LazyLock::new(|| {
             .exact("0:6", "0101001")
             // G467 (card #3027, TR, Q9 = O1): bit 47, after the mask and
             // before the index, in a kernel of our own with threadgroup
-            // memory.
+            // memory. `group_*` (card #3680): the same words with the bit clear.
             .unread("47")
             // G1002 (card #3180): bit 35 is set where the index is a
             // register, and the index is zero-extended. G1120: bits 40 to 42
@@ -2398,8 +2428,8 @@ static TABLE: LazyLock<Vec<Spec>> = LazyLock::new(|| {
             .zero("15 27")
             // G466 (card #3027, TR, Q9 = O1): bit 46, the one after the
             // destination, in a fragment program of our own that swaps in
-            // the quad.
-            .unread("46")
+            // the quad. `help_shuf`.
+            .helpers_end("46")
             .dest(Dalu, DEST1)
             .src(Alu, SRC1)
             .src(Alu, SRC2)
@@ -2547,6 +2577,15 @@ fn spec(op: Op) -> &'static Spec {
         .iter()
         .find(|s| s.op == op)
         .expect("every op has a row")
+}
+
+/// The bits of `ins` that are set and that no part of the table reads: those
+/// it takes unread. For the example `bits`.
+pub fn unread_bits(ins: &Instr) -> Vec<u32> {
+    let mut raw = [0u8; 16];
+    raw[..ins.bytes.len()].copy_from_slice(&ins.bytes);
+    let left = u128::from_le_bytes(raw) & !spec(ins.op).known();
+    (0..128).filter(|b| left >> b & 1 == 1).collect()
 }
 
 /// Decode the instruction at `offset` of `code`.

@@ -471,7 +471,9 @@ fn read_parsed_bytes<T>(
 /// shader are given to this: in any other program the translation still
 /// refuses `kill` (GD8), and so does it on `smpi`. In a draw the flag was
 /// seen in the YC10 run q1. Mesa's packer and the applegpu table both call
-/// it the kill of helper invocations, which write no pixel.
+/// it the kill of helper invocations, which write no pixel. Card #3680: that is
+/// what it is. A real M1 draws the same with and without it (`before_sample` of
+/// `hv/scripts/macos-m1-bits`, and the bit in `Spec::helpers_end` of the table).
 pub fn smpf_kill_unread(program: &mut Program) -> usize {
     let mut n = 0;
     let parts = program.preamble.iter_mut().chain([&mut program.main]);
