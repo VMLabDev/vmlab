@@ -443,3 +443,101 @@ fn constants_are_computed_and_a_mask_of_every_bit_goes() {
         1
     );
 }
+
+/// The branches, selections and labels of the function of `m`.
+fn flow(m: Module) -> Vec<u16> {
+    let words = m.finish(num::MODEL_GL_COMPUTE, &[], &[]);
+    let all = instructions(&words).unwrap();
+    let from = all
+        .iter()
+        .position(|i| i[0] as u16 == op::FUNCTION)
+        .unwrap();
+    let kinds = [
+        op::LABEL,
+        op::BRANCH,
+        op::BRANCH_CONDITIONAL,
+        op::SELECTION_MERGE,
+        op::LOOP_MERGE,
+    ];
+    let code = all[from..].iter().map(|i| i[0] as u16);
+    code.filter(|o| kinds.contains(o)).collect()
+}
+
+/// `store(given)` in a selection on `cond`, and a store behind it.
+fn selected(t: &mut Try, cond: Id) {
+    let (given, out) = (t.given, t.out);
+    let [yes, end] = [(); 2].map(|()| t.m.id());
+    t.m.emit_void(op::SELECTION_MERGE, &[end, 0]);
+    t.m.emit_void(op::BRANCH_CONDITIONAL, &[cond, yes, end]);
+    t.m.label(yes);
+    let x = t.load(given);
+    t.store(out, x);
+    t.m.emit_void(op::BRANCH, &[end]);
+    t.m.label(end);
+    let one = t.m.constant_u32(1);
+    t.store(out, one);
+}
+
+#[test]
+fn a_selection_that_is_always_taken_is_its_code() {
+    let whole = |float: bool| {
+        let mut t = Try::new();
+        let yes = t.m.constant_bool(true);
+        let cond = if float {
+            let zero = t.m.constant_f32(0.0);
+            t.m.emit(op::F_ORD_EQUAL, &Type::Bool, &[zero, zero])
+        } else {
+            yes
+        };
+        selected(&mut t, cond);
+        t
+    };
+    for float in [false, true] {
+        assert_eq!(flow(whole(float).m), [op::LABEL]);
+        // The code of the selection stays, in its order.
+        let stores = whole(float).left(0);
+        assert_eq!(opcodes(&stores), [op::LOAD, op::STORE, op::STORE]);
+    }
+}
+
+#[test]
+fn a_selection_that_is_not_always_taken_stays() {
+    let mut t = Try::new();
+    t.m.constant_bool(true);
+    let no = t.m.constant_bool(false);
+    selected(&mut t, no);
+    let whole = [
+        op::LABEL,
+        op::SELECTION_MERGE,
+        op::BRANCH_CONDITIONAL,
+        op::LABEL,
+        op::BRANCH,
+        op::LABEL,
+    ];
+    assert_eq!(flow(t.m), whole);
+}
+
+#[test]
+fn the_blocks_of_a_loop_stay() {
+    let mut t = Try::new();
+    let yes = t.m.constant_bool(true);
+    let [header, start, latch, merge] = [(); 4].map(|()| t.m.id());
+    t.m.emit_void(op::BRANCH, &[header]);
+    t.m.label(header);
+    t.m.emit_void(op::LOOP_MERGE, &[merge, latch, 0]);
+    t.m.emit_void(op::BRANCH, &[start]);
+    t.m.label(start);
+    selected(&mut t, yes);
+    t.m.emit_void(op::BRANCH, &[latch]);
+    t.m.label(latch);
+    let x = t.load(t.given);
+    let zero = t.m.constant_u32(0);
+    let again = t.m.emit(op::I_EQUAL, &Type::Bool, &[x, zero]);
+    t.m.emit_void(op::BRANCH_CONDITIONAL, &[again, header, merge]);
+    t.m.label(merge);
+    // The first block, the header, the body with its selection, the next pass
+    // and the end.
+    let blocks = flow(t.m);
+    assert_eq!(blocks.iter().filter(|o| **o == op::LABEL).count(), 5);
+    assert!(!blocks.contains(&op::SELECTION_MERGE));
+}

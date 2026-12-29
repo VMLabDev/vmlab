@@ -13,11 +13,12 @@
 //! - a pure operation that the way to it had already, a value taken apart and
 //!   joined again, a conversion there and back, and an operation on a constant that
 //!   changes nothing become the value itself;
-//! - so does the flush of a denormal where the value is never one.
+//! - so does the flush of a denormal where the value is never one;
+//! - a selection whose condition is always true is the code in it alone, and a
+//!   block that only the one ahead of it goes to is one with that.
 //!
 //! No other operation is moved, changed or left out: those on memory, images,
-//! atomics, derivatives and barriers stay as they are, in their order. The control
-//! flow stays too. A function with an operation that [`ids`] does not know is
+//! atomics, derivatives and barriers stay as they are, in their order. A function with an operation that [`ids`] does not know is
 //! left as it is.
 
 use crate::spirv::{Id, inst, num, op};
@@ -655,9 +656,13 @@ impl Function<'_, '_> {
         }
     }
 
-    /// The constant that `ins` makes of constants, all of 32 bits.
+    /// The constant that `ins` makes of constants, all of 32 bits, or of two
+    /// zeros: the guest writes "always" as 0 = 0 of floats.
     fn fold(&mut self, ins: &[u32]) -> Option<Id> {
         let known = self.known;
+        if ins[0] as u16 == op::F_ORD_EQUAL && self.is(ins[3], 0) && self.is(ins[4], 0) {
+            return Some(known.bools[1]).filter(|id| *id != 0);
+        }
         let number = |id: Id| {
             let (t, bits) = self.numbers.get(&id)?;
             (*t == known.u32_type).then_some(*bits)
@@ -723,6 +728,56 @@ impl Function<'_, '_> {
             self.at.push(at);
             at += (self.words[at] >> 16).max(1) as usize;
         }
+    }
+
+    /// Take the selections away whose condition is always true, and join the
+    /// blocks that only follow one another.
+    fn straighten(&mut self) {
+        let always = self.known.bools[1];
+        let mut out = Vec::with_capacity(self.words.len());
+        let mut k = 0;
+        while k < self.at.len() {
+            let ins = self.ins(k);
+            k += 1;
+            if ins[0] as u16 == op::SELECTION_MERGE && k < self.at.len() {
+                let end = self.ins(k);
+                let whole = end[0] as u16 == op::BRANCH_CONDITIONAL && end[3] == ins[1];
+                if whole && always != 0 && end[1] == always {
+                    inst(&mut out, op::BRANCH, &[end[2]]);
+                    k += 1;
+                    continue;
+                }
+            }
+            out.extend_from_slice(ins);
+        }
+        self.set(out);
+        // How often each block is named: by a branch, or twice as the end or the
+        // next pass of a construct, which it has to stay.
+        let mut named: HashMap<Id, usize> = HashMap::new();
+        for k in 0..self.at.len() {
+            let ins = self.ins(k);
+            let (blocks, times): (&[u32], usize) = match ins[0] as u16 {
+                op::BRANCH => (&ins[1..], 1),
+                op::BRANCH_CONDITIONAL => (&ins[2..4], 2),
+                op::SELECTION_MERGE => (&ins[1..2], 2),
+                op::LOOP_MERGE => (&ins[1..3], 2),
+                _ => (&[], 0),
+            };
+            for b in blocks {
+                *named.entry(*b).or_default() += times;
+            }
+        }
+        let mut gone = HashSet::new();
+        for k in 0..self.at.len().saturating_sub(1) {
+            let (ins, next) = (self.ins(k), self.ins(k + 1));
+            let follows = ins[0] as u16 == op::BRANCH && next[0] as u16 == op::LABEL;
+            // The branch behind `OpLoopMerge` ends the header of the loop.
+            let header = k > 0 && self.ins(k - 1)[0] as u16 == op::LOOP_MERGE;
+            if follows && !header && ins[1] == next[1] && named[&next[1]] == 1 {
+                gone.extend([k, k + 1]);
+            }
+        }
+        self.keep(|k, _| !gone.contains(&k));
     }
 
     /// Leave out the stores that nothing reads.
@@ -884,6 +939,7 @@ pub(crate) fn shorten(words: Vec<u32>, known: &Known, adds: Adds) -> Vec<u32> {
     f.track();
     for _ in 0..PASSES {
         f.forward();
+        f.straighten();
         f.drop_stores();
         f.drop_unused();
     }
