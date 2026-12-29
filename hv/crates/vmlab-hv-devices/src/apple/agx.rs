@@ -117,13 +117,11 @@
 //!   the queues go on ([`Firmware::sleeps`], card #3578). At 27.3.1 the vCPU
 //!   does not wait: the acknowledgement of the sleep comes at the end of the
 //!   last job (card #3602).
-//! - **A halt on request** at 13.5: a compute job in the air ends or is stopped
-//!   before its next submission, inside the call, and no other starts. With a
-//!   render in the air every job that is ready ends first
-//!   ([`Firmware::stop_job`], card #3220).
-//! - **A halt on request** at 27.3.1: the end of the job in the air answers it,
-//!   and the call does not wait for a render ([`Firmware::request_halt`], stop
-//!   G2402, card #3602).
+//! - **A halt on request**: the end of the job in the air answers it, and the
+//!   call does not wait for a render. A job that goes on is stopped before its
+//!   next submission: a compute job at once, a render [`HALT_RENDER_NS`] after
+//!   the request ([`Firmware::request_halt`], stops G2402 and G1410, cards
+//!   #3602 and #3673).
 //! - **A pause, a snapshot, a restore, a reset, the end of the VM**: the job in
 //!   the air ends and no other starts ([`Firmware::hold`],
 //!   [`Firmware::settle`]). So a saved state holds no job, and nothing writes
@@ -442,7 +440,7 @@ pub struct Firmware {
     /// The word to the job in the air that it is to end (card #3220).
     stop: Stop,
     /// The number of the driver's halt request that the end of the job in the
-    /// air answers (stop G2402, card #3602), or that of a job which waits for a
+    /// air answers (stops G2402 and G1410), or that of a job which waits for a
     /// pipeline of the host (G2670). `Some` only while one of them is there.
     halting: Option<u64>,
     /// When that request came, by [`Self::call_clock`].
@@ -477,12 +475,19 @@ pub const LONG_CALL_NS: u64 = 1_000_000_000;
 /// (card #3220). A job of a few milliseconds ends by itself in it, so that a
 /// request which meets a new job by chance fails none.
 pub const HALT_GRACE: std::time::Duration = std::time::Duration::from_millis(20);
-/// How long a halt request of 27.3.1 waits for a render that waits for a
-/// pipeline of the host (stop G2675, card #3645). The driver asks when the
-/// render takes longer than 5 s, so with these 5 s the render has the time of
-/// one job. The guest panicked when two pipelines took longer than 18 s and its
-/// request had no answer.
+/// How long a halt request waits for a render that waits for a pipeline of the
+/// host (stop G2675, card #3645). The driver asks when the render takes longer
+/// than 5 s, so with these 5 s the render has the time of one job. The guest
+/// panicked when two pipelines took longer than 18 s and its request had no
+/// answer.
 pub const HALT_BUILDS_NS: u64 = 5_000_000_000;
+/// How long a render that runs may go on after the driver asked for a halt
+/// (stop G1410, card #3673, mark D). It is then stopped before its next
+/// submission. The driver of 13.5 gives up between 6 and 7 s after its request
+/// and the guest panics (TR), so the submission in the air has the 2 s after
+/// which the host's driver ends it. The driver asks 5 s after the start of the
+/// job: a render has 9 s of the 10 s of [`queue::JOB_DEADLINE_NS`].
+pub const HALT_RENDER_NS: u64 = 4_000_000_000;
 
 /// How long the firmware goes on with the jobs that are ready after the AP
 /// told it to sleep (stop G2350, card #3578, mark D). Apple's driver of 27.3.1
@@ -611,16 +616,17 @@ impl Firmware {
         ring
     }
 
-    /// The driver of 27.3.1 asks for a halt with the number `number`. The
-    /// request of a job in the air is answered at the end of that job
-    /// ([`Self::land`]), and the vCPU goes on: a render can take seconds, and
-    /// the guest panics when a CPU stands for half a second with one of its
-    /// locks, or before the lock of this model that another vCPU has (stop
-    /// G2402, card #3602). A compute job gets [`HALT_GRACE`] to end by itself,
-    /// is then told to stop, and mostly ends in the same time again. The jobs
-    /// behind it wait for the answer alone. The answer to a render that
-    /// runs has no upper limit (stop G2511). A render that waits for a build
-    /// has one, [`HALT_BUILDS_NS`] (G2675). `true` as [`Self::settle`].
+    /// The driver asks for a halt with the number `number`. The request of a job
+    /// in the air is answered at the end of that job ([`Self::land`]), and the
+    /// vCPU goes on: a render can take seconds, and the guest panics when a CPU
+    /// stands for half a second with one of its locks, or before the lock of
+    /// this model that another vCPU has (stop G2402, card #3602). A compute job
+    /// gets [`HALT_GRACE`] to end by itself, is then told to stop, and mostly
+    /// ends in the same time again. The jobs behind it wait for the answer
+    /// alone. A render gets [`HALT_RENDER_NS`] ([`Self::stop_late_render`]), and
+    /// one that waits for a build [`HALT_BUILDS_NS`] (G2675). A single
+    /// submission of the host has no limit here (stop G2511). `true` as
+    /// [`Self::settle`].
     fn request_halt(&mut self, number: u64) -> bool {
         // A render that waits for a pipeline of the host is the one that takes
         // the driver too long: the answer comes at its end (G2670).
@@ -634,7 +640,8 @@ impl Firmware {
         let computes = !builds && in_air.is_some_and(|f| f.pipe() == queue::pipe::COMPUTE);
         self.halting = Some(number);
         self.asked = (self.call_clock)();
-        let mut ring = false;
+        let mut ring =
+            self.with_engine(|engine, state, _| engine.halt_is_open(&state.queues, number));
         for stop in [false, true] {
             if !computes || self.flight.is_none() {
                 break;
@@ -648,36 +655,18 @@ impl Firmware {
         ring
     }
 
-    /// The firmware of 13.5 halts at the driver's word (card #3220). The driver
-    /// waits a short time for the halt, so a compute job in the air gets
-    /// [`HALT_GRACE`] to end by itself and is then stopped before its next
-    /// submission. No other starts. `true` as [`Self::settle`].
-    ///
-    /// A render is not stopped (stop G1410, open): macOS 13.5 panicked after a
-    /// stopped fragment job, both with a `ChannelError` for it and when it
-    /// retired. It went on when a job held for 7 s and all ready ones behind it
-    /// ended before the halt, so that stays.
-    fn stop_job(&mut self) -> bool {
-        let computes = |flight: &Flight| flight.pipe() == queue::pipe::COMPUTE;
-        if !self.flight.as_ref().is_some_and(computes) {
-            return self.drain();
+    /// The render that was in the air at the driver's request for a halt goes on
+    /// for too long: it stops before its next submission (stop G1410). A job that
+    /// started after the request is another one.
+    fn stop_late_render(&mut self) {
+        let limit = self.asked.saturating_add(HALT_RENDER_NS);
+        if self.halting.is_some()
+            && self.flight.is_some()
+            && self.flown <= self.asked
+            && (self.call_clock)() >= limit
+        {
+            self.stop.store(true, Ordering::SeqCst);
         }
-        let held = std::mem::replace(&mut self.held, true);
-        let mut ring = false;
-        let mut grace = HALT_GRACE;
-        while self.flight.is_some() {
-            let thread = self.thread.as_ref().expect("a job in the air");
-            let landed = thread.wait_for(grace).unwrap_or_else(|| {
-                self.stop.store(true, Ordering::SeqCst);
-                thread.wait()
-            });
-            self.stop.store(false, Ordering::SeqCst);
-            ring |= self.land(landed);
-            // A second start operation of the same command.
-            grace = std::time::Duration::ZERO;
-        }
-        self.held = held;
-        ring
     }
 
     /// Wait for every job that is ready, as a call does that runs its jobs in
@@ -711,7 +700,7 @@ impl Firmware {
 
     /// The render thread is done with a job: the firmware ends it. `true` as
     /// [`Self::settle`].
-    fn land(&mut self, landed: Landed) -> bool {
+    fn land(&mut self, mut landed: Landed) -> bool {
         self.ended.fetch_add(1, Ordering::Relaxed);
         let took = (self.call_clock)().saturating_sub(self.flown);
         if let Some(line) = long_call_line(took, 1, thread::NAME) {
@@ -720,6 +709,15 @@ impl Firmware {
         }
         // The stop was for this job.
         self.stop.store(false, Ordering::SeqCst);
+        // The driver of 13.5 panics at the event of a job that ran too long, and
+        // recovers from the error of a stopped one (card #3220). It asked for a
+        // halt, so it gets that one.
+        if self.halting.is_some()
+            && let Err(queue::RenderError::Late(why) | queue::RenderError::Lost(why)) =
+                &landed.result
+        {
+            landed.result = Err(queue::RenderError::Stopped(why.clone()));
+        }
         let held = self.held;
         self.held |= self.halting.is_some();
         let mut ring = self.with_engine(|engine, state, _| engine.land(&mut state.queues, landed));
@@ -729,6 +727,7 @@ impl Firmware {
             Some(flight) if self.halting.is_some() && !self.state.queues.builds() => {
                 let computes = flight.pipe() == queue::pipe::COMPUTE;
                 self.stop.store(computes, Ordering::SeqCst);
+                self.stop_late_render();
             }
             Some(_) => {}
             // A job that waits for a pipeline is not over (G2670).
@@ -973,6 +972,7 @@ impl Firmware {
         {
             ring = self.land(landed);
         }
+        self.stop_late_render();
         if self.state.magic_pending {
             let handoff = Handoff::new(self.vm.memory(), self.regions.handoff);
             if handoff.write_magic(self.version().table().magic) {
@@ -1129,17 +1129,7 @@ impl Firmware {
                 self.once("a halt before the init message".into());
             }
             (EP_DOORBELL, kind) if Some(kind) == table.halt => {
-                let number = msg & 0xffff_ffff_ffff;
-                if table.halt_words.stage.is_some() {
-                    ring |= self.request_halt(number);
-                } else {
-                    // The driver finds the halt after its write.
-                    let flew = self.flight.is_some();
-                    ring |= self.stop_job();
-                    ring |= self.with_engine(|engine, state, _| {
-                        engine.halt_on_request(&mut state.queues, number, flew)
-                    })
-                }
+                ring |= self.request_halt(msg & 0xffff_ffff_ffff);
             }
             _ => self.once(format!(
                 "a message {msg:#x} on endpoint {ep:#x}, which the driver does not send"
@@ -1211,14 +1201,12 @@ impl Firmware {
         match which {
             DOORBELL_DEVCTRL => self.device_control(),
             DOORBELL_KICKFW => self.with_engine(|engine, state, init| {
-                engine.wake(&mut state.queues);
                 engine.take_pipe_messages(&init.pipes, &mut state.queues);
                 engine.run(&mut state.queues)
             }),
             // The four sets of pipes, by priority: 0xe is the compute pipe of
             // the last, which the driver of macOS 13.5 rings (card #3220).
             0..=0xf => self.with_engine(|engine, state, init| {
-                engine.wake(&mut state.queues);
                 engine.pipe_doorbell(&init.pipes, &mut state.queues, which);
                 engine.run(&mut state.queues);
             }),
@@ -1334,7 +1322,6 @@ impl Firmware {
                     match read() {
                         Ok((pipe_type, queue, value)) => {
                             ring_ap |= self.with_engine(|engine, state, _| {
-                                engine.wake(&mut state.queues);
                                 engine.recover_channel(&mut state.queues, pipe_type, queue, value);
                                 engine.run(&mut state.queues);
                             });
