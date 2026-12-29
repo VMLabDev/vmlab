@@ -3451,6 +3451,16 @@ mod tests {
             .unwrap();
     }
 
+    #[tokio::test]
+    async fn partial_push_keeps_latest_for_x86_64() {
+        let fake = std::sync::Arc::new(FakeRegistry::default());
+        let repo = "registry.test/owner/alpine";
+        push_version(&fake, repo, "x86_64", "3.1", Some("latest")).await;
+        push_version(&fake, repo, "aarch64", "3.2", Some("latest")).await;
+        let manifest = arch_manifest(&fake, "latest").await;
+        assert_eq!(config_json(&fake, &manifest).await["version"], "3.1");
+    }
+
     /// The ubuntu-24.04 shape: date-scheme tags from a retired per-arch
     /// scheme sorting above the multi-arch `<declared>.<N>` that `latest` names.
     async fn stale_scheme_repo() -> std::sync::Arc<FakeRegistry> {
