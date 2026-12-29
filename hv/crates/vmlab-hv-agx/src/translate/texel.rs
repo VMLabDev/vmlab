@@ -1463,7 +1463,7 @@ impl Tx<'_> {
         // the pair, and reads a 3D image at `r9l`.
         let plain = !s.arrayed && !s.ms;
         if coord.kind != Kind::Reg || !(coord.size == 32 || coord.size == 16 && plain) {
-            return Err("coordinates not in 32-bit registers".into());
+            return Err(super::image::not_32_bit(coord, s));
         }
         let l = img.layout;
         l.check()?;
