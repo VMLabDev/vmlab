@@ -250,7 +250,7 @@ pub struct TableTag {
 }
 
 /// How the translation takes a texture at a computed offset.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Computed {
     /// Refused by name: the renderer has not run the probe.
     #[default]

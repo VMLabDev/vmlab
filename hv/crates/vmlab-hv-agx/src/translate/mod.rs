@@ -189,7 +189,7 @@ pub const TILE_COPY_BINDING: u32 = 112;
 /// tile by thread needs of its render pass. The program is drawn as one
 /// rectangle a tile, reads `thread_in_threadgroup`, the pixel in its tile,
 /// and loads the pixels of the tile that it names.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct TilePlace {
     /// The width and height of a tile in pixels, each a power of two.
     pub tile: (u32, u32),
@@ -211,7 +211,7 @@ pub const PROBE_QUADS: u32 = 7;
 pub const PROBE_BLOCKS: u32 = PROBE_QUADS | 2 << 8;
 
 /// Where a translated program runs.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Stage {
     /// A background program (and a fragment shader later): one invocation
     /// per pixel, or per sample when it writes single samples.
@@ -227,7 +227,7 @@ pub enum Stage {
 }
 
 /// The component type of a texture, a tile or an output.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Class {
     Float,
     Uint,
@@ -239,7 +239,7 @@ pub enum Class {
 /// coordinate times the size to a 32-bit float, and the host does not. A
 /// sample through one of `samplers` of one of `textures` is moved to the
 /// centre of the M1's texel ([`sample`]).
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Nearest {
     /// The sampler state slots whose two filters are nearest, with the wrap
     /// of each axis.
@@ -257,7 +257,7 @@ pub struct Nearest {
 
 /// The samplers of the bicubic filter and the textures that the module can
 /// sample through one ([`cubic`], G2398).
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Cubic {
     /// The sampler state slots whose two filters are bicubic.
     pub samplers: Vec<u32>,
@@ -271,7 +271,7 @@ pub struct Cubic {
 
 /// What a sampler does with a coordinate past the edge, before the M1
 /// rounds it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Fold {
     /// Nothing: the texel is clamped, or is the border.
     Edge,
@@ -285,7 +285,8 @@ pub enum Fold {
 /// the words of GD7 that change the meaning of the code. Two equal
 /// bindings of one program give the same translation, which the device's
 /// cache of translated kernels keys on (GZ19b).
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default, deny_unknown_fields)]
 pub struct Bindings {
     /// The component type of each texture state slot a program samples.
     pub textures: Vec<(u32, Class)>,
@@ -551,7 +552,9 @@ impl Bindings {
 /// program writes. Mesa's `cmdbuf.xml` names neither. PowerVR's
 /// `STATE_PPP_CTRL` (`src/imagination/csbgen/rogue/ppp.xml` of Mesa) names
 /// both, and the fields the two words share are at the same bits.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize,
+)]
 pub struct PositionForm {
     /// Bit 5, `wclampen`: "the W value going into the view port transform
     /// is clamped to the WCLAMP value", the bits of that value, a float
@@ -578,7 +581,9 @@ pub struct PositionForm {
 /// depth and stencil attachments by local read and tests itself; the host
 /// still tests for the attachments. A compare function is Vulkan's
 /// `VkCompareOp` (`Never` 0 to `Always` 7), the hardware's order too.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize,
+)]
 pub struct ZsTests {
     /// The depth test's compare function, `None` where it is off.
     pub depth: Option<u8>,
@@ -591,7 +596,9 @@ pub struct ZsTests {
 
 /// One face's stencil test (GZ33c): `(reference & read_mask) compare
 /// (stencil & read_mask)`.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize,
+)]
 pub struct StencilTest {
     pub compare: u8,
     pub read_mask: u8,
@@ -601,7 +608,7 @@ pub struct StencilTest {
 /// The imageblock of a kernel (GZ18c): the extent of level 0 of the view
 /// of each image its `imgwblk` writes, by the state slot of the PBE
 /// descriptor, in pixels.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Imageblock {
     /// The width and height of the block, at least those of the group (G2401,
     /// card #3597).

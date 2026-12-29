@@ -172,7 +172,8 @@ use super::prepared::Prepared;
 use super::probe_set;
 use super::queue::Fragment;
 use super::sampling::{self, HostImage, HostSampler};
-use super::shader_cache::ShaderCache;
+use super::shader_cache::{ShaderCache, Shared};
+use super::shader_list::{Recipe, Slots};
 use super::target::{self, Target, TextureWord, Tilebuffer, UscList};
 use super::texture::{self, BORDER_SIZE, SAMPLER_SIZE, TEXTURE_SIZE, Texture};
 use super::uat::UserVm;
@@ -218,6 +219,8 @@ pub struct SamplerUse {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Shader {
     pub spirv: Arc<Vec<u32>>,
+    /// What the module was made of, for the list of pipelines (card #3698).
+    pub recipe: Option<Arc<Recipe>>,
     pub uniforms: Vec<u8>,
     /// The textures and samplers the program samples, by binding.
     pub textures: Vec<TextureUse>,
@@ -374,6 +377,7 @@ impl Shader {
     pub fn none() -> Shader {
         Shader {
             spirv: Arc::default(),
+            recipe: None,
             uniforms: vec![0; 16],
             textures: Vec::new(),
             samplers: Vec::new(),
@@ -415,6 +419,62 @@ impl Shader {
             depth_input: false,
             stencil_input: false,
             position: false,
+        }
+    }
+
+    /// What follows from the translation `t` of a program of `stage` with
+    /// `bindings`, and nothing of a draw: no uniforms and no descriptors.
+    pub fn translated(t: &Shared, stage: Stage, bindings: &Bindings) -> Shader {
+        let i = &t.interface;
+        let flat = i.inputs.iter().filter(|x| x.flat);
+        Shader {
+            flat: flat.map(|x| (x.location, x.component)).collect(),
+            planes: i.planes.clone(),
+            push: i.push_bytes != 0,
+            attachments: i.attachments.iter().map(|a| a.slot).collect(),
+            tile_copies: i.tile_copies.iter().map(|c| c.slot).collect(),
+            varyings: match stage {
+                Stage::Vertex => i
+                    .varyings
+                    .iter()
+                    .filter_map(|u| bindings.word_place(*u))
+                    .collect(),
+                _ => i.inputs.iter().map(|x| (x.location, x.component)).collect(),
+            },
+            spirv: t.spirv.clone(),
+            recipe: t.recipe.clone(),
+            computed_push: i.computed,
+            steps: i.counts_steps,
+            point_check: i.checks_point_size,
+            texture_check: i.checks_textures,
+            call_check: i.checks_calls,
+            stores: i.stores,
+            writes_memory: i.writes,
+            probe_word: i.probe_word,
+            layer: i.layer,
+            layer_varying: i.layer_varying,
+            clip_distances: i.clip_distances,
+            sample_offsets: i.sample_offsets,
+            sampler_per_thread: i.sampler_per_thread,
+            quad_swaps: i.quad_swaps,
+            primitive_id: i.primitive_id,
+            stencil_ref: i.writes_stencil,
+            depth_input: i.depth_input,
+            stencil_input: i.stencil_input,
+            position: i.writes_position,
+            ..Shader::none()
+        }
+    }
+
+    /// The descriptors that its set has beside those that its translation says.
+    pub fn slots(&self) -> Slots {
+        Slots {
+            images: Vec::new(),
+            textures: self.textures.iter().map(|t| t.binding).collect(),
+            samplers: self.samplers.iter().map(|s| s.binding).collect(),
+            heap: self.heap.len() as u32,
+            table_images: self.table_images(),
+            table_samplers: self.table_samplers.len() as u32,
         }
     }
 
@@ -479,7 +539,7 @@ pub struct Probed {
 }
 
 /// The host topology of a draw.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum Topology {
     Points,
     Lines,
@@ -522,7 +582,7 @@ pub struct Cull {
 /// the front `Fragment face` word, which Mesa's Vulkan driver writes from
 /// the pipeline's `VkPolygonMode`, whose values it has
 /// (`translate_polygon_mode` of `hk_cmd_draw.c`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum PolygonMode {
     Fill,
     Line,
@@ -942,6 +1002,22 @@ pub enum RenderParts {
     Never(&'static str),
 }
 
+/// [`Plan::push_bytes`] of a draw with the shaders `vs` and `fs`.
+pub fn push_bytes(vs: &Shader, fs: &Shader) -> u32 {
+    let either = |of: fn(&Shader) -> bool| of(vs) || of(fs);
+    if fs.planes.is_some() {
+        translate::PLANES_PUSH_BYTES
+    } else if either(|s| s.steps || s.texture_check) || vs.point_check || fs.call_check {
+        translate::STEPS_PUSH_BYTES
+    } else if either(|s| s.computed_push) {
+        translate::COMPUTED_PUSH_BYTES
+    } else if either(|s| s.push) {
+        translate::PUSH_BYTES
+    } else {
+        0
+    }
+}
+
 /// The draws of a fragment job.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Plan {
@@ -971,21 +1047,7 @@ impl Plan {
     /// (#1889).
     /// The viewport of a draw of planes is behind all of them (G1180).
     pub fn push_bytes(&self, d: &Draw) -> u32 {
-        if self.shaders[d.fs].planes.is_some() {
-            translate::PLANES_PUSH_BYTES
-        } else if self.counts_steps(d)
-            || self.shaders[d.vs].point_check
-            || self.checks_textures(d)
-            || self.checks_calls(d)
-        {
-            translate::STEPS_PUSH_BYTES
-        } else if self.computed(d) {
-            translate::COMPUTED_PUSH_BYTES
-        } else if self.pushes(d) {
-            translate::PUSH_BYTES
-        } else {
-            0
-        }
+        push_bytes(&self.shaders[d.vs], &self.shaders[d.fs])
     }
 
     /// The viewport that the geometry shader of a draw finds its planes in
@@ -3513,13 +3575,9 @@ fn build(
     bindings.cubic = cubic(&samplers, &bound, &found);
     // #1889: a draw's shader counts the steps of its loops.
     bindings.count_steps = true;
-    // G2271: the programs that call through a register are long, and the guest
-    // waits while the host builds them.
-    bindings.native_halves = calls.is_some() && cache.native_halves;
-    bindings.native_half_fma = bindings.native_halves && cache.native_half_fma;
     bindings.call_words = calls.is_some();
     bindings.copies_apart = program.copies_apart();
-    bindings.quads = cache.quads;
+    cache.host().set(&mut bindings);
     bindings.mark_writes = true;
     // GZ26b3: the spilled render targets a fragment program writes as
     // images, by address.
@@ -3678,61 +3736,27 @@ fn build(
         // A probe runs in every quad, unless its plan says another mask.
         uniforms.resize((word as usize + 4) * 4, 0);
     }
-    let varyings = match stage {
-        Stage::Vertex => i
-            .varyings
-            .iter()
-            .filter_map(|u| bindings.word_place(*u))
-            .collect(),
-        _ => i.inputs.iter().map(|x| (x.location, x.component)).collect(),
-    };
-    let flat = i.inputs.iter().filter(|x| x.flat);
     Ok(Shader {
-        flat: flat.map(|x| (x.location, x.component)).collect(),
-        planes: i.planes.clone(),
-        push: i.push_bytes != 0,
-        attachments: i.attachments.iter().map(|a| a.slot).collect(),
-        tile_copies: i.tile_copies.iter().map(|c| c.slot).collect(),
         writes: writes_of(i, targets),
         unstored,
         accesses,
-        varyings,
         flat_last: cf.1,
-        spirv: t.spirv,
         uniforms,
         textures,
         samplers,
         heap,
-        computed_push: i.computed,
-        steps: i.counts_steps,
-        point_check: i.checks_point_size,
-        texture_check: i.checks_textures,
         calls,
-        call_check: i.checks_calls,
-        stores: i.stores,
-        writes_memory: i.writes,
         written: match stage {
             Stage::Vertex => Vec::new(),
             _ => written,
         },
         probe: (computed == Computed::Probe).then_some(source),
-        probe_word: i.probe_word,
         dependence,
         table: table_uses,
         cubic_words,
         table_blank,
         table_samplers,
-        layer: i.layer,
-        layer_varying: i.layer_varying,
-        clip_distances: i.clip_distances,
-        sample_offsets: i.sample_offsets,
-        sampler_per_thread: i.sampler_per_thread,
-        quad_swaps: i.quad_swaps,
-        primitive_id: i.primitive_id,
-        stencil_ref: i.writes_stencil,
-        depth_input: i.depth_input,
-        stencil_input: i.stencil_input,
-        position: i.writes_position,
+        ..Shader::translated(&t, stage, &bindings)
     })
 }
 
