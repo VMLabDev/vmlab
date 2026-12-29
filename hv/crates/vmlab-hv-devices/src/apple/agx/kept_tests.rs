@@ -941,6 +941,6 @@ fn the_bands_of_a_store_share_no_byte() {
         }
         assert_eq!(next, spans.len());
         // A small change is one band.
-        assert_eq!(bands(&spans[..32], |_| true, 8).len(), 1);
+        assert_eq!(bands(&spans[..16], |_| true, 8).len(), 1);
     }
 }

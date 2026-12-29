@@ -587,11 +587,12 @@ impl Kept {
 pub(super) type Form<'a> = (&'a Target, &'a Rows);
 
 /// The texels that a band has at least (G3022): one thread moves them in
-/// about 15 ms, and a job of fewer starts no thread.
-const BAND_TEXELS: usize = 1 << 18;
+/// about 4 ms, and a job of fewer starts no thread. A window of 840 by 840
+/// texels is in eight bands (card #3729).
+const BAND_TEXELS: usize = 1 << 16;
 
-/// The threads that move the texels of one target.
-fn threads() -> usize {
+/// The threads that move the texels of one target or texture.
+pub(super) fn threads() -> usize {
     std::thread::available_parallelism().map_or(1, |n| n.get().min(8))
 }
 
@@ -664,7 +665,7 @@ impl<'a> Rest<'a> {
 
 /// `work` on each of `bands`, the first on this thread and each other on one of
 /// its own. What each gives, in order.
-fn on_threads<B: Send, R: Send>(bands: Vec<B>, work: impl Fn(B) -> R + Sync) -> Vec<R> {
+pub(super) fn on_threads<B: Send, R: Send>(bands: Vec<B>, work: impl Fn(B) -> R + Sync) -> Vec<R> {
     let work = &work;
     std::thread::scope(|s| {
         let mut bands = bands.into_iter();

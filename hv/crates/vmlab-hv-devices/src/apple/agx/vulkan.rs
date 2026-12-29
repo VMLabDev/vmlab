@@ -2314,10 +2314,11 @@ fn convert_texture(
         while !read.is_empty() {
             let len = lens.next().unwrap_or(read.len());
             let (part, rest) = read.split_at(len.min(read.len()));
-            h.push(texcache::hash(part));
+            h.push(part);
             read = rest;
         }
     }
+    let h = texcache::hashes(&h);
     let undefined = tree.resolve_compression(&mut guest, &metadata)?;
     note_undefined_tiles(t.texture.address, undefined);
     let mut host = tree.to_host(&guest);

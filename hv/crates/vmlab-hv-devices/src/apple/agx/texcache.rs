@@ -598,3 +598,14 @@ pub fn hash(bytes: &[u8]) -> u64 {
     }
     h
 }
+
+/// The pieces that a thread hashes at least, 512 KiB of them.
+const THREAD_PIECES: usize = 128;
+
+/// The [`hash`] of each of `pieces`, of many on more than one thread.
+pub fn hashes(pieces: &[&[u8]]) -> Vec<u64> {
+    let threads = (pieces.len() / THREAD_PIECES).clamp(1, super::kept::threads());
+    let share = pieces.len().div_ceil(threads).max(1);
+    let of = |part: &[&[u8]]| part.iter().map(|p| hash(p)).collect::<Vec<u64>>();
+    super::kept::on_threads(pieces.chunks(share).collect(), of).concat()
+}
