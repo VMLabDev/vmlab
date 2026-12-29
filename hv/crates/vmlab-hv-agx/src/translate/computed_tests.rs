@@ -1929,6 +1929,33 @@ fn a_bicubic_sampler_filters_a_texture_of_the_table() {
     assert!(e.why.contains("G2470"), "{e}");
 }
 
+/// Card #3687: the base of a key is a number of the guest, so the key of a
+/// texture can equal an entry of a sampler or of the padding. It takes element 0
+/// then, and none outside the array of the images.
+#[test]
+fn a_texture_key_that_equals_another_entry_stays_inside_the_images() {
+    let table = Computed::Table {
+        images: 2,
+        samplers: 1,
+        class: Class::Float,
+    };
+    let t = translate(&program(), Stage::Fragment, &bindings(table)).unwrap();
+    let mut keys = tagged(&[SET + 0x20, SET + 0x40], &t);
+    keys.push(keys[0] | SAMPLER_KEY);
+    keys.resize(table_entries(3) as usize, EMPTY_KEY);
+    let device = Device::new(&keys);
+    let element = |set: u64, offset: u32| {
+        let asked = run_from(&t.spirv, &device, set, offset).unwrap();
+        assert_eq!(asked.len(), 1);
+        asked[0].image - TABLE_BINDING
+    };
+    assert_eq!(element(SET, 0x40), 1);
+    assert_eq!(device.word(PROBE + PROBE_MISSES), 0);
+    assert_eq!(element(SET | SAMPLER_KEY, 0x20), 0);
+    assert_eq!(element(u64::MAX, 0), 0);
+    assert_eq!(device.word(PROBE + PROBE_MISSES), 2);
+}
+
 /// Review of card #3638: a base of all ones gives the key of the padding, which
 /// finds the last entry of a table with more images than keys (G1613). The
 /// module loads the range of that entry, so the buffer has a word for it.
