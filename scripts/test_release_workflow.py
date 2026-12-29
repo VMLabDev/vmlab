@@ -50,6 +50,7 @@ def release_dir(tmp_path, version):
     dist = tmp_path / 'dist'
     dist.mkdir()
     for name in [f'vmlab-{version}-linux-x86_64', f'vmlab-fastpath-{version}-linux-x86_64',
+                 f'vmlab-port-{version}-linux-x86_64',
                  f'vmlab-guest-{version}.tar.gz', f'vmlab-hv-{version}-linux-x86_64.tar.gz']:
         (dist / name).write_bytes(b'fixture ' + name.encode())
     for name in [f'vmlab-guest-{version}.tar.gz', f'vmlab-hv-{version}-linux-x86_64.tar.gz']:
@@ -544,7 +545,7 @@ IMAGE_B = 'sha256:' + 'b' * 64
 # makes the image A and points the tag at it. With STUB_RETAG set, the first
 # `docker run` moves the tag to the image B: another checkout on the same host
 # ran `just buildbox::image` while the release built. Every `run` logs the
-# image that it names. The run of build/dist.sh leaves the four assets, and the
+# image that it names. The run of build/dist.sh leaves the five assets, and the
 # cosign runs sign and verify by contract, as the stub of test_release_key.py.
 STUB_DOCKER_IMAGES = r"""#!/usr/bin/env python3
 import hashlib, json, os, sys
@@ -586,6 +587,7 @@ elif args[:1] == ['run']:
         cli.write_text(f'#!/bin/sh\necho "vmlab {version}"\n')
         cli.chmod(0o755)
         (dist / f'vmlab-fastpath-{version}-linux-x86_64').write_text('helper\n')
+        (dist / f'vmlab-port-{version}-linux-x86_64').write_text('port service\n')
         for name in (f'vmlab-guest-{version}.tar.gz', f'vmlab-hv-{version}-linux-x86_64.tar.gz'):
             (dist / name).write_text(name)
             (dist / (name + '.sha256')).write_text(f'{digest(dist / name)}  {name}\n')

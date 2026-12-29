@@ -90,6 +90,12 @@ page gs_install {
     stop` before `vmlab fastpath`.
   DOC
 
+  p <<DOC
+    The installer also puts `vmlab-port` beside `vmlab`, the port service of
+    the unfinished [server mode](cmd_server). Nothing starts it unless you
+    install it as a service.
+  DOC
+
   h3 "Install vmlab-hv"
 
   p <<DOC

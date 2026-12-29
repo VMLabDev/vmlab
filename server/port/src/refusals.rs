@@ -1,6 +1,6 @@
-//! The log lines for strangers that are refused. One address gets a line at
-//! most once a minute, with a count, so that nobody can fill the log. Without
-//! I/O and with the time as a value.
+//! The log lines for refusals that somebody can cause again and again. One
+//! address gets a line at most once a minute, with a count, so that nobody can
+//! fill the log. Without I/O and with the time as a value.
 
 use std::collections::HashMap;
 use std::fmt;
@@ -9,12 +9,16 @@ use std::time::Instant;
 use crate::gate::Source;
 use crate::limits;
 
-/// Why a stranger was refused.
+/// Why a connection was refused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Why {
     UnknownKey,
     /// Of a pairing: wrong, too old or used, or the message was broken.
     BadCode,
+    /// The service is older than the client.
+    UnknownPurpose,
+    /// The account of a client that is paired has no link daemon.
+    NoLinkDaemon,
 }
 
 impl fmt::Display for Why {
@@ -22,6 +26,8 @@ impl fmt::Display for Why {
         f.write_str(match self {
             Why::UnknownKey => "the key is not known",
             Why::BadCode => "pairing with a code that is not valid",
+            Why::UnknownPurpose => "it wants something that this service does not know",
+            Why::NoLinkDaemon => "the link daemon of the account does not run",
         })
     }
 }

@@ -310,7 +310,8 @@ impl Kept {
             counted: false,
         };
         let whole = 0..target.width as usize;
-        kept.pack((0..kept.rows()).map(|n| (n, whole.clone())));
+        let rows: Vec<Span> = (0..kept.rows()).map(|n| (n, whole.clone())).collect();
+        kept.pack(&rows);
         if let (false, false, Some(m)) = (kept.plain, overwritten, &kept.meta) {
             let found = target.load_meta(&kept.parts[0].span, &m.bytes, &mut kept.packed)?;
             super::vulkan::note_undefined_target_tiles(target.index, m.address, found.undefined);
@@ -347,22 +348,32 @@ impl Kept {
         n * row + at.start * texel..n * row + at.end * texel
     }
 
-    /// Make the host form of `spans` from the guest's bytes.
-    fn pack(&mut self, spans: impl Iterator<Item = Span>) {
-        let mut read = vec![Vec::new(); self.parts.len()];
-        for span in spans {
-            let to = self.of(&span);
-            let (n, at) = span;
-            for (part, out) in self.parts.iter().zip(&mut read) {
-                part.target
-                    .load_row(&part.rows, n, at.clone(), &part.span, out);
-            }
-            let to = &mut self.packed[to];
-            match &read[..] {
-                [colour, alpha] => self.target.join(colour, alpha, to),
-                _ => to.copy_from_slice(&read[0]),
-            }
-        }
+    /// Make the host form of `spans`, in order, from the guest's bytes.
+    fn pack(&mut self, spans: &[Span]) {
+        let row = self.row();
+        let Kept {
+            target,
+            parts,
+            packed,
+            ..
+        } = self;
+        let forms: Vec<Form> = parts.iter().map(|p| (&p.target, &p.rows)).collect();
+        let guest: Vec<&[u8]> = parts.iter().map(|p| &p.span[..]).collect();
+        // Guest memory is only read, so a band can end at each row.
+        let cuts = bands(spans, |_| true, threads());
+        let mut packed = Rest::new(packed);
+        let bands: Vec<_> = cuts
+            .into_iter()
+            .map(|cut| {
+                let spans = &spans[cut];
+                let first = spans[0].0;
+                (spans, first, packed.take(first * row, last(spans) * row))
+            })
+            .collect();
+        on_threads(bands, |(spans, first, packed)| {
+            let guest: Vec<_> = guest.iter().map(|g| (0, *g)).collect();
+            load_rows(target, &forms, spans, &guest, packed, first, row);
+        });
     }
 
     /// The rows whose bytes in part `part` are among `bytes`.
@@ -451,7 +462,8 @@ impl Kept {
         rows.sort_unstable();
         rows.dedup();
         let whole = 0..self.target.width as usize;
-        self.pack(rows.iter().map(|n| (*n, whole.clone())));
+        let spans: Vec<Span> = rows.iter().map(|n| (*n, whole.clone())).collect();
+        self.pack(&spans);
         let row = self.row();
         Some(merged(
             rows.iter().map(|n| n * row..(n + 1) * row).collect(),
@@ -481,50 +493,62 @@ impl Kept {
                 .filter(|s| !self.plain || drawn[self.of(s)] != self.packed[self.of(s)])
                 .collect()
         });
-        let of: Vec<Range<usize>> = spans.iter().map(|s| self.of(s)).collect();
         let index = self.target.index;
-        let split: Vec<(Vec<u8>, Vec<u8>)> = match self.parts.len() {
-            2 => of
-                .iter()
-                .map(|at| self.target.split(&drawn[at.clone()]))
-                .collect(),
-            _ => Vec::new(),
-        };
-        for (which, part) in self.parts.iter_mut().enumerate() {
-            let touched = spans.iter().map(|(n, at)| part.rows.guest(*n, at.clone()));
-            let touched = merged(touched.collect());
-            let before: Vec<Vec<u8>> = touched
-                .iter()
-                .map(|r| part.span[r.clone()].to_vec())
-                .collect();
-            for (i, (n, at)) in spans.iter().enumerate() {
-                let from = match split.get(i) {
-                    Some((colour, _)) if which == 0 => &colour[..],
-                    Some((_, alpha)) => &alpha[..],
-                    None => &drawn[of[i].clone()],
-                };
-                part.target
-                    .store_row(&part.rows, *n, at.clone(), from, &mut part.span);
-            }
+        let row = self.row();
+        let Kept {
+            target,
+            parts,
+            packed,
+            plain,
+            ..
+        } = self;
+        let (target, all) = (&*target, !*plain);
+        let mut forms: Vec<Form> = Vec::new();
+        let mut guest: Vec<Rest> = Vec::new();
+        for part in parts.iter_mut() {
+            forms.push((&part.target, &part.rows));
+            guest.push(Rest::new(&mut part.span));
+        }
+        // G3022: a new wallpaper changes 10 million texels, and one thread took
+        // 0.6 s to move them.
+        let cuts = bands(&spans, apart(&forms, &spans), threads());
+        let mut packed = Rest::new(packed);
+        let mut drawn = Rest::new(drawn);
+        let bands: Vec<Band> = cuts
+            .into_iter()
+            .map(|cut| {
+                let spans = &spans[cut];
+                let (first, end) = (spans[0].0, last(spans));
+                let guest = guest.iter_mut().zip(&forms).map(|(rest, (_, rows))| {
+                    let from = spans.iter().map(|(n, _)| rows.start(*n)).min();
+                    let to = spans.iter().map(|(n, at)| rows.guest(*n, at.clone()).end);
+                    let from = from.expect("a band has a row");
+                    (from, rest.take(from, to.max().expect("a band has a row")))
+                });
+                Band {
+                    spans,
+                    first,
+                    guest: guest.collect(),
+                    packed: packed.take(first * row, end * row),
+                    drawn: drawn.take(first * row, end * row),
+                }
+            })
+            .collect();
+        let moved = on_threads(bands, |band| band.store(target, &forms, row, all));
+        // The guest's memory and its page tables, on this thread alone.
+        for (which, part) in self.parts.iter().enumerate() {
             let address = part.target.address;
             let mut dropped = 0;
-            for (range, before) in touched.iter().zip(&before) {
-                for (at, len) in changed_pieces(
-                    address + range.start as u64,
-                    before,
-                    &part.span[range.clone()],
-                    !self.plain,
-                ) {
-                    let from = (at - address) as usize;
-                    // Page by page (GZ27b, GD20): a page of a sparse
-                    // attachment that no table maps is dropped.
-                    dropped += users
-                        .write_bound(slot, at, &part.span[from..from + len])
-                        .map_err(|f| {
-                            format!("the write-back of render target {index} at {address:#x}: {f}")
-                        })?;
-                    counts.written += len as u64;
-                }
+            for &(at, len) in moved.iter().flat_map(|m| &m.pieces[which]) {
+                let from = (at - address) as usize;
+                // Page by page (GZ27b, GD20): a page of a sparse
+                // attachment that no table maps is dropped.
+                dropped += users
+                    .write_bound(slot, at, &part.span[from..from + len])
+                    .map_err(|f| {
+                        format!("the write-back of render target {index} at {address:#x}: {f}")
+                    })?;
+                counts.written += len as u64;
             }
             if dropped > 0 {
                 log::debug!(
@@ -547,25 +571,225 @@ impl Kept {
             }
             self.plain = true;
         }
-        self.pack(spans.iter().cloned());
-        // Of a resolve, `drawn` is a copy.
-        let mut rounded = Vec::new();
-        for ((n, _), at) in spans.iter().zip(of) {
-            let (drawn, now) = (&mut drawn[at.clone()], &self.packed[at]);
-            if drawn != now {
-                drawn.copy_from_slice(now);
-                rounded.push(*n);
-            }
-        }
         Ok(Stored {
             changed: spans.into_iter().map(|(n, _)| n).collect(),
-            rounded,
+            rounded: moved.into_iter().flat_map(|m| m.rounded).collect(),
         })
     }
 
     /// The host's bytes behind it, `staging` those of its mapped buffer.
     fn bytes(&self, staging: usize) -> usize {
         self.parts.iter().map(|p| p.span.len()).sum::<usize>() + self.packed.len() + staging
+    }
+}
+
+/// An image of a target and where its rows are.
+pub(super) type Form<'a> = (&'a Target, &'a Rows);
+
+/// The texels that a band has at least (G3022): one thread moves them in
+/// about 15 ms, and a job of fewer starts no thread.
+const BAND_TEXELS: usize = 1 << 18;
+
+/// The threads that move the texels of one target.
+fn threads() -> usize {
+    std::thread::available_parallelism().map_or(1, |n| n.get().min(8))
+}
+
+/// The row after the last of `spans`.
+fn last(spans: &[Span]) -> usize {
+    spans.last().map_or(0, |(n, _)| n + 1)
+}
+
+/// `spans` in at most `most` bands of about as many texels, none of them
+/// empty. A band ends before a span only where `apart` says so.
+pub(super) fn bands(
+    spans: &[Span],
+    apart: impl Fn(usize) -> bool,
+    most: usize,
+) -> Vec<Range<usize>> {
+    let texels: usize = spans.iter().map(|(_, at)| at.len()).sum();
+    let least = texels.div_ceil(most.max(1)).max(BAND_TEXELS);
+    let mut out = Vec::new();
+    let (mut from, mut has) = (0, 0);
+    for (i, (_, at)) in spans.iter().enumerate() {
+        if has >= least && apart(i) {
+            out.push(from..i);
+            (from, has) = (i, 0);
+        }
+        has += at.len();
+    }
+    if from < spans.len() {
+        out.push(from..spans.len());
+    }
+    out
+}
+
+/// Whether in each of `forms` every byte of the spans before one is before
+/// every byte of those from it on. The rows of a tile share its bytes' range.
+pub(super) fn apart(forms: &[Form], spans: &[Span]) -> impl Fn(usize) -> bool {
+    let mut cut = vec![true; spans.len() + 1];
+    for (_, rows) in forms {
+        let mut start = vec![usize::MAX; spans.len() + 1];
+        for (i, (n, _)) in spans.iter().enumerate().rev() {
+            start[i] = start[i + 1].min(rows.start(*n));
+        }
+        let mut end = 0;
+        for (i, (n, at)) in spans.iter().enumerate() {
+            cut[i] &= end <= start[i];
+            end = end.max(rows.guest(*n, at.clone()).end);
+        }
+    }
+    move |i| cut[i]
+}
+
+/// Bytes of which each band takes its own, in order.
+struct Rest<'a> {
+    at: usize,
+    bytes: &'a mut [u8],
+}
+
+impl<'a> Rest<'a> {
+    fn new(bytes: &'a mut [u8]) -> Self {
+        Self { at: 0, bytes }
+    }
+
+    /// The bytes `from..to`, which are behind those taken before.
+    fn take(&mut self, from: usize, to: usize) -> &'a mut [u8] {
+        let bytes = std::mem::take(&mut self.bytes);
+        let (taken, rest) = bytes[from - self.at..].split_at_mut(to - from);
+        (self.at, self.bytes) = (to, rest);
+        taken
+    }
+}
+
+/// `work` on each of `bands`, the first on this thread and each other on one of
+/// its own. What each gives, in order.
+fn on_threads<B: Send, R: Send>(bands: Vec<B>, work: impl Fn(B) -> R + Sync) -> Vec<R> {
+    let work = &work;
+    std::thread::scope(|s| {
+        let mut bands = bands.into_iter();
+        let first = bands.next();
+        let others: Vec<_> = bands.map(|band| s.spawn(move || work(band))).collect();
+        let mut out: Vec<R> = first.map(work).into_iter().collect();
+        for other in others {
+            match other.join() {
+                Ok(made) => out.push(made),
+                Err(why) => std::panic::resume_unwind(why),
+            }
+        }
+        out
+    })
+}
+
+/// Make the host form of `spans` from `guest`, of each of `forms` its bytes and
+/// where they start in its span. `packed` starts with row `first`.
+fn load_rows(
+    target: &Target,
+    forms: &[Form],
+    spans: &[Span],
+    guest: &[(usize, &[u8])],
+    packed: &mut [u8],
+    first: usize,
+    row: usize,
+) {
+    let texel = row / target.width as usize;
+    let mut read = vec![Vec::new(); forms.len()];
+    for (n, at) in spans {
+        for (((form, rows), guest), out) in forms.iter().zip(guest).zip(&mut read) {
+            form.load_row(rows, *n, at.clone(), *guest, out);
+        }
+        let start = (n - first) * row;
+        let to = &mut packed[start + at.start * texel..start + at.end * texel];
+        match &read[..] {
+            [colour, alpha] => target.join(colour, alpha, to),
+            _ => to.copy_from_slice(&read[0]),
+        }
+    }
+}
+
+/// Rows that one thread stores, and their bytes, which no other thread has.
+struct Band<'a> {
+    spans: &'a [Span],
+    /// The row that `packed` and `drawn` start with.
+    first: usize,
+    /// Of each part its bytes, and where they start in its span.
+    guest: Vec<(usize, &'a mut [u8])>,
+    packed: &'a mut [u8],
+    drawn: &'a mut [u8],
+}
+
+/// What a [`Band`] gives: of each part the pieces that go to guest memory, and
+/// the rows that a load gives otherwise than the job drew them.
+struct Moved {
+    pieces: Vec<Vec<(u64, usize)>>,
+    rounded: Vec<usize>,
+}
+
+impl Band<'_> {
+    /// Put `drawn` into the guest's form, and make the host form and `drawn`
+    /// what a load of it gives. With `all` every piece goes to guest memory.
+    fn store(mut self, target: &Target, forms: &[Form], row: usize, all: bool) -> Moved {
+        let texel = row / target.width as usize;
+        let of = |(n, at): &Span| {
+            let start = (n - self.first) * row;
+            start + at.start * texel..start + at.end * texel
+        };
+        let split: Vec<(Vec<u8>, Vec<u8>)> = match forms.len() {
+            2 => self
+                .spans
+                .iter()
+                .map(|s| target.split(&self.drawn[of(s)]))
+                .collect(),
+            _ => Vec::new(),
+        };
+        let mut pieces = Vec::new();
+        for (which, ((form, rows), (start, guest))) in forms.iter().zip(&mut self.guest).enumerate()
+        {
+            let touched = self.spans.iter().map(|(n, at)| {
+                let at = rows.guest(*n, at.clone());
+                at.start - *start..at.end - *start
+            });
+            let touched = merged(touched.collect());
+            let before: Vec<Vec<u8>> = touched.iter().map(|r| guest[r.clone()].to_vec()).collect();
+            for (i, span) in self.spans.iter().enumerate() {
+                let from = match split.get(i) {
+                    Some((colour, _)) if which == 0 => &colour[..],
+                    Some((_, alpha)) => &alpha[..],
+                    None => &self.drawn[of(span)],
+                };
+                form.store_row(rows, span.0, span.1.clone(), from, (*start, &mut **guest));
+            }
+            let address = form.address + *start as u64;
+            let changed = touched.iter().zip(&before).flat_map(|(range, before)| {
+                changed_pieces(
+                    address + range.start as u64,
+                    before,
+                    &guest[range.clone()],
+                    all,
+                )
+            });
+            pieces.push(changed.collect());
+        }
+        let guest: Vec<_> = self.guest.iter().map(|(at, g)| (*at, &**g)).collect();
+        load_rows(
+            target,
+            forms,
+            self.spans,
+            &guest,
+            self.packed,
+            self.first,
+            row,
+        );
+        // Of a resolve, `drawn` is a copy.
+        let mut rounded = Vec::new();
+        for span in self.spans {
+            let (drawn, now) = (&mut self.drawn[of(span)], &self.packed[of(span)]);
+            if drawn != now {
+                drawn.copy_from_slice(now);
+                rounded.push(span.0);
+            }
+        }
+        Moved { pieces, rounded }
     }
 }
 

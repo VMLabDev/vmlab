@@ -458,7 +458,10 @@ async fn client(
             shared.refused_client(&known, address, "it is paired already");
             Answer::PairedAlready
         }
-        Purpose::Other(_) => Answer::UnknownPurpose,
+        Purpose::Other(_) => {
+            shared.refused_known(&known, address, Why::UnknownPurpose);
+            Answer::UnknownPurpose
+        }
     };
     refuse(greeted.stream, answer).await;
 }
@@ -482,7 +485,10 @@ async fn stranger(
             shared.refused(address, Why::UnknownKey);
             Answer::UnknownKey
         }
-        Purpose::Other(_) => Answer::UnknownPurpose,
+        Purpose::Other(_) => {
+            shared.refused(address, Why::UnknownPurpose);
+            Answer::UnknownPurpose
+        }
         Purpose::Pair => {
             let message = timeout(limits::PAIRING_MESSAGE, PairingMessage::read(&mut stream));
             let message = tokio::select! {
@@ -626,12 +632,15 @@ impl Shared {
         if state.list.by_key(key) != Some(client)
             || state.list.account(account.uid) != Some(account)
         {
+            drop(state);
+            self.refused(address, Why::UnknownKey);
             return Err(Answer::UnknownKey);
         }
-        let daemon = state
-            .daemons
-            .get(&account.uid)
-            .ok_or(Answer::NoLinkDaemon)?;
+        let Some(daemon) = state.daemons.get(&account.uid) else {
+            drop(state);
+            self.refused_known(client, address, Why::NoLinkDaemon);
+            return Err(Answer::NoLinkDaemon);
+        };
         if let Err(error) = daemon.packets.try_send(&message, Some(far.as_fd())) {
             log!("refused: {who}: its link daemon does not take it: {error}");
             // It has not taken the ones before, or it is just going away.
@@ -668,12 +677,26 @@ impl Shared {
         })
     }
 
+    /// Counts a refusal, and gives its line when it is time for one.
+    fn count(&self, address: SocketAddr, why: Why) -> Option<Line> {
+        let source = Source::from(address.ip());
+        lock(&self.refusals).note(source, why, Instant::now())
+    }
+
     /// Counts a stranger that is refused, for the log.
     fn refused(&self, address: SocketAddr, why: Why) {
-        let source = Source::from(address.ip());
-        let line: Option<Line> = lock(&self.refusals).note(source, why, Instant::now());
-        if let Some(line) = line {
+        if let Some(line) = self.count(address, why) {
             log!("{line}");
+        }
+    }
+
+    /// The same for a client that is paired. It can come again and again too.
+    fn refused_known(&self, client: &Client, address: SocketAddr, why: Why) {
+        if let Some(line) = self.count(address, why) {
+            let list = lock(&self.state).list.clone();
+            let account = list.account(client.account);
+            let account = account.map_or("", |account| &account.name);
+            log!("{line}: {}", Who(client, account, address));
         }
     }
 

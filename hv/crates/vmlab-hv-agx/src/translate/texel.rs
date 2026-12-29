@@ -171,6 +171,12 @@ pub struct AddressImage {
 }
 
 impl AddressImage {
+    /// The image without its place and its size ([`TexelLayout::form`]).
+    pub fn form(self) -> Self {
+        let layout = self.layout.form();
+        Self { layout, ..self }
+    }
+
     /// The image as a store with `rtz` sees it (G101): its format rounds
     /// toward zero where it can, and is refused where no run showed it.
     pub(super) fn rounded(self, toward_zero: bool) -> Result<Self, String> {
@@ -195,7 +201,58 @@ fn spread(v: u32) -> u64 {
     out
 }
 
+/// The words of one image at [`Interface::image_words`](super::Interface): what
+/// [`TexelLayout::words`] gives.
+pub const IMAGE_WORDS: u32 = 12;
+
 impl TexelLayout {
+    /// What a module with [`Bindings::image_words`](super::Bindings) holds of
+    /// the layout: the kind of its tiling, the bytes of an element and the
+    /// samples. Two images of one form have one module (G3020, card #3707).
+    pub fn form(&self) -> Self {
+        Self {
+            base: 0,
+            layer_stride: 0,
+            width: 0,
+            height: 0,
+            layers: 0,
+            tiling: match self.tiling {
+                TexelTiling::Linear { .. } => TexelTiling::Linear { stride: 0 },
+                TexelTiling::Tiled { .. } => TexelTiling::Tiled {
+                    tile: (1, 1),
+                    across: 0,
+                },
+            },
+            ..*self
+        }
+    }
+
+    /// The rest of the layout, as such a module reads it: the base and the
+    /// layer stride, low word first, the width, the height, the layers, the
+    /// bytes of a row or the tiles of one, and the shifts of a tile's width
+    /// and height.
+    pub fn words(&self) -> Result<[u32; IMAGE_WORDS as usize], String> {
+        self.check()?;
+        let (across, tile) = match self.tiling {
+            TexelTiling::Linear { stride } => (stride, (1, 1)),
+            TexelTiling::Tiled { tile, across } => (across, tile),
+        };
+        Ok([
+            self.base as u32,
+            (self.base >> 32) as u32,
+            self.layer_stride as u32,
+            (self.layer_stride >> 32) as u32,
+            self.width,
+            self.height,
+            self.layers,
+            across,
+            tile.0.trailing_zeros(),
+            tile.1.trailing_zeros(),
+            0,
+            0,
+        ])
+    }
+
     /// The offset of texel (`x`, `y`) of `layer` from [`TexelLayout::base`]:
     /// what the module computes.
     pub fn offset(&self, x: u32, y: u32, layer: u32) -> u64 {
@@ -779,6 +836,21 @@ fn kernel_or_fragment(t: &Tx<'_>) -> Result<(), String> {
         super::Stage::Kernel | super::Stage::Fragment => Ok(()),
         _ => Err("an image by address outside a kernel or a fragment program".into()),
     }
+}
+
+/// The values of a [`TexelLayout`] in a module.
+struct PlaceValues {
+    base: Id,
+    layer_stride: Id,
+    /// The width, the height and the layers.
+    size: [Id; 3],
+    /// The bytes of a row, or the tiles of one.
+    across: Id,
+    /// Of a tile's width and height: the shift and the mask, and the shift of
+    /// both.
+    shifts: [Id; 2],
+    masks: [Id; 2],
+    area: Id,
 }
 
 impl Tx<'_> {
@@ -1461,23 +1533,90 @@ impl Tx<'_> {
         Ok(self.texel_place_at(img, [x, y, layer, sample]))
     }
 
+    /// The first of the words of `img` at
+    /// [`Interface::image_words`](super::Interface), when the module has them.
+    fn words_of(&self, img: &AddressImage) -> Option<u32> {
+        let first = self.iface.image_words?;
+        let mut images = self.bindings.address_images.iter();
+        let n = images.position(|a| a.slot == img.slot)?;
+        Some(first + n as u32 * IMAGE_WORDS)
+    }
+
+    fn image_word(&mut self, word: u32) -> Id {
+        let word = self.u(word);
+        self.ubo_word(word)
+    }
+
+    /// The width and the height of `img`: `known`, or its words.
+    pub(super) fn image_extent(&mut self, img: &AddressImage, known: [u32; 2]) -> [Id; 2] {
+        match self.words_of(img) {
+            Some(first) => [4, 5].map(|n| self.image_word(first + n)),
+            None => known.map(|n| self.u(n)),
+        }
+    }
+
+    /// The place and the size of `img` for [`Self::texel_place_at`]: constants,
+    /// or with [`Bindings::image_words`](super::Bindings) words of the uniform
+    /// buffer.
+    fn place_values(&mut self, img: &AddressImage) -> PlaceValues {
+        let l = img.layout;
+        let Some(first) = self.words_of(img) else {
+            let (across, (tw, th)) = match l.tiling {
+                TexelTiling::Linear { stride } => (stride, (1, 1)),
+                TexelTiling::Tiled { tile, across } => (across, tile),
+            };
+            return PlaceValues {
+                base: self.m.constant_u64(l.base),
+                layer_stride: self.m.constant_u64(l.layer_stride),
+                size: [l.width, l.height, l.layers].map(|n| self.u(n)),
+                across: self.u(across),
+                shifts: [tw, th].map(|n| self.u(n.trailing_zeros())),
+                masks: [tw, th].map(|n| self.u(n - 1)),
+                area: self.u((tw * th).trailing_zeros()),
+            };
+        };
+        let word = |t: &mut Self, n: u32| t.image_word(first + n);
+        let long = |t: &mut Self, n: u32| {
+            let w = u64_type();
+            let [low, high] = [n, n + 1].map(|n| {
+                let v = word(t, n);
+                t.m.emit(op::U_CONVERT, &w, &[v])
+            });
+            let by = t.m.constant_u64(32);
+            let high = t.m.emit(op::SHIFT_LEFT_LOGICAL, &w, &[high, by]);
+            t.m.emit(op::BITWISE_OR, &w, &[low, high])
+        };
+        let shifts = [8, 9].map(|n| word(self, n));
+        let one = self.u(1);
+        let masks = shifts.map(|by| {
+            let side = self.uop(op::SHIFT_LEFT_LOGICAL, one, by);
+            self.uop(op::I_SUB, side, one)
+        });
+        PlaceValues {
+            base: long(self, 0),
+            layer_stride: long(self, 2),
+            size: [4, 5, 6].map(|n| word(self, n)),
+            across: word(self, 7),
+            shifts,
+            masks,
+            area: self.uop(op::I_ADD, shifts[0], shifts[1]),
+        }
+    }
+
     /// The GPU address of the texel of `img` at `x`, `y`, `layer` and
     /// `sample`, and whether it is inside the level: the arithmetic of
     /// [`TexelLayout::sample_offset`] on the module's values.
     fn texel_place_at(&mut self, img: &AddressImage, at: [Id; 4]) -> (Id, Id) {
         let l = img.layout;
+        let place = self.place_values(img);
         let u = u32_type();
         let w = u64_type();
         let b = Type::Bool;
         let [x, y, layer, sample] = at;
+        let [width, height, layers] = place.size;
+        let samples = self.u(l.samples);
         let mut inside = None;
-        for (v, n) in [
-            (x, l.width),
-            (y, l.height),
-            (layer, l.layers),
-            (sample, l.samples),
-        ] {
-            let n = self.u(n);
+        for (v, n) in [(x, width), (y, height), (layer, layers), (sample, samples)] {
             let lt = self.m.emit(op::U_LESS_THAN, &b, &[v, n]);
             inside = Some(match inside {
                 None => lt,
@@ -1494,27 +1633,19 @@ impl Tx<'_> {
         let sample = self.sel(&u, inside, sample, zero);
         let bytes = self.u(l.bytes * l.samples);
         let within = match l.tiling {
-            TexelTiling::Linear { stride } => {
-                let st = self.u(stride);
-                let row = self.uop(op::I_MUL, y, st);
+            TexelTiling::Linear { .. } => {
+                let row = self.uop(op::I_MUL, y, place.across);
                 let col = self.uop(op::I_MUL, x, bytes);
                 self.uop(op::I_ADD, row, col)
             }
-            TexelTiling::Tiled {
-                tile: (tw, th),
-                across,
-            } => {
-                let lw = self.u(tw.trailing_zeros());
-                let lh = self.u(th.trailing_zeros());
+            TexelTiling::Tiled { .. } => {
+                let [lw, lh] = place.shifts;
                 let tx = self.uop(op::SHIFT_RIGHT_LOGICAL, x, lw);
                 let ty = self.uop(op::SHIFT_RIGHT_LOGICAL, y, lh);
-                let ac = self.u(across);
-                let index = self.uop(op::I_MUL, ty, ac);
+                let index = self.uop(op::I_MUL, ty, place.across);
                 let index = self.uop(op::I_ADD, index, tx);
-                let area = self.u((tw * th).trailing_zeros());
-                let index = self.uop(op::SHIFT_LEFT_LOGICAL, index, area);
-                let mw = self.u(tw - 1);
-                let mh = self.u(th - 1);
+                let index = self.uop(op::SHIFT_LEFT_LOGICAL, index, place.area);
+                let [mw, mh] = place.masks;
                 let ix = self.uop(op::BITWISE_AND, x, mw);
                 let iy = self.uop(op::BITWISE_AND, y, mh);
                 let ix = self.spread(ix);
@@ -1531,10 +1662,8 @@ impl Tx<'_> {
         };
         let within = self.m.emit(op::U_CONVERT, &w, &[within]);
         let layer = self.m.emit(op::U_CONVERT, &w, &[layer]);
-        let ls = self.m.constant_u64(l.layer_stride);
-        let layer_off = self.m.emit(op::I_MUL, &w, &[layer, ls]);
-        let base = self.m.constant_u64(l.base);
-        let va = self.m.emit(op::I_ADD, &w, &[base, layer_off]);
+        let layer_off = self.m.emit(op::I_MUL, &w, &[layer, place.layer_stride]);
+        let va = self.m.emit(op::I_ADD, &w, &[place.base, layer_off]);
         let va = self.m.emit(op::I_ADD, &w, &[va, within]);
         (va, inside)
     }

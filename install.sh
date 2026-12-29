@@ -356,6 +356,18 @@ if awk -v name="$helper_asset" '$2 == name {found=1} END {exit !found}' "$verify
   HELPER="$BIN_DIR/vmlab-fastpath"
 fi
 
+# ── Port service of server mode ─────────────────────────────────────────────
+# vmlab-port, unfinished. Nothing starts it: `vmlab server install` copies it
+# to where root owns it. A release without it installs as before.
+port_asset="vmlab-port-${ver}-${suffix}"
+port_tmp=""
+if awk -v name="$port_asset" '$2 == name {found=1} END {exit !found}' "$verify_dir/SHA256SUMS"; then
+  port_tmp="$verify_dir/$port_asset"
+  download_file "$BASE_URL/$tag/$port_asset" "$port_tmp" \
+    || err "download failed: $BASE_URL/$tag/$port_asset"
+  verify_asset "$port_asset" "$port_tmp"
+fi
+
 [ -n "$BIN_DIR" ] && [ "$BIN_DIR" != / ] || err "BIN_DIR is empty or /"
 mkdir -p -- "$BIN_DIR"
 
@@ -505,6 +517,11 @@ bin_stage="$(mktemp -d -- "$BIN_DIR/.vmlab-install.XXXXXX")"
     # Only the owner may execute a helper that holds file capabilities.
     chmod 0700 "$bin_stage/vmlab-fastpath"
   fi
+  if [ -n "$port_tmp" ]; then
+    [ "$port_tmp" != / ] || err "port_tmp is /"
+    cp -- "$port_tmp" "$bin_stage/vmlab-port"
+    chmod 0755 "$bin_stage/vmlab-port"
+  fi
 
   # An interruption between renames may leave no helper (userspace
   # networking still works), but never the previous capable helper.
@@ -521,6 +538,9 @@ bin_stage="$(mktemp -d -- "$BIN_DIR/.vmlab-install.XXXXXX")"
   mv -fT -- "$bin_stage/vmlab" "$BIN_DIR/vmlab"
   if [ -n "$HELPER" ]; then
     mv -fT -- "$bin_stage/vmlab-fastpath" "$HELPER"
+  fi
+  if [ -n "$port_tmp" ]; then
+    mv -fT -- "$bin_stage/vmlab-port" "$BIN_DIR/vmlab-port"
   fi
   printf "done\n" >&3
 ) 3>&1 >&2 | (
