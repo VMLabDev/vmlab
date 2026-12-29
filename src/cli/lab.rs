@@ -42,8 +42,38 @@ pub fn split_vm_ref(vm_ref: &str) -> Result<(Option<String>, String)> {
     }
 }
 
+/// On a server: the name of the lab around the folder of the client (§23). Its
+/// lab file is on the client, so the present folder says nothing about it.
+static LAB_OF_CLIENT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+pub(crate) fn set_lab_of_client(name: String) {
+    let _ = LAB_OF_CLIENT.set(name);
+}
+
+fn lab_of_client() -> Option<String> {
+    LAB_OF_CLIENT.get().cloned()
+}
+
+/// The lab of this command, and its daemon when it runs. A lab name registered
+/// from another directory is that directory's lab, not this one's, so it is a
+/// conflict (ADR-0011).
+async fn own_lab() -> Result<(String, Option<LabClient>)> {
+    if let Some(name) = lab_of_client() {
+        let client = daemon::try_lab_daemon(&name).await?;
+        return Ok((name, client));
+    }
+    let (name, root) = current_lab()?;
+    let client = daemon::try_own_lab_daemon(&name, &root).await?;
+    Ok((name, client))
+}
+
+/// The directory that a lab is registered from.
+async fn registered_root(name: &str) -> Result<std::path::PathBuf> {
+    root_for(&registry_labs().await?, name).ok_or_else(|| anyhow!("lab \"{name}\" is not running"))
+}
+
 pub(super) async fn lab_client_for(lab: Option<String>) -> Result<(String, LabClient)> {
-    match lab {
+    match lab.or_else(lab_of_client) {
         Some(name) => {
             let client = daemon::try_lab_daemon(&name)
                 .await?
@@ -65,7 +95,7 @@ pub(super) async fn lab_client_for(lab: Option<String>) -> Result<(String, LabCl
 /// it does for every other verb; its file is read from the cwd when the cwd
 /// is that lab, else from the root the supervisor registered for it.
 async fn current_lab_client_for(lab: Option<String>, targets: &[String]) -> Result<CurrentDaemon> {
-    let (name, root) = match lab {
+    let (name, root) = match lab.or_else(lab_of_client) {
         None => current_lab()?,
         Some(name) => {
             if daemon::try_lab_daemon(&name).await?.is_none() {
@@ -74,8 +104,7 @@ async fn current_lab_client_for(lab: Option<String>, targets: &[String]) -> Resu
             match current_lab() {
                 Ok((cwd_lab, root)) if cwd_lab == name => (name, root),
                 _ => {
-                    let root = root_for(&registry_labs().await?, &name)
-                        .ok_or_else(|| anyhow!("lab \"{name}\" is not running"))?;
+                    let root = registered_root(&name).await?;
                     (name, root)
                 }
             }
@@ -431,8 +460,17 @@ pub fn cmd_up(
 /// exactly this (issue #38).
 pub fn cmd_pull(vms: Vec<String>) -> Result<()> {
     rt()?.block_on(async {
-        super::validate::validate_current()?;
-        let (name, root) = current_lab()?;
+        let (name, root) = match lab_of_client() {
+            Some(name) => {
+                let root = registered_root(&name).await?;
+                super::validate::validate_at(&root)?;
+                (name, root)
+            }
+            None => {
+                super::validate::validate_current()?;
+                current_lab()?
+            }
+        };
         let daemon = ensure_current_daemon(&name, &root, &vms).await?;
         daemon.say_pending();
         let client = daemon.client;
@@ -511,8 +549,8 @@ fn pulling_machines(status: &LabStatus, targets: &[String]) -> Vec<String> {
 /// leaves the daemon serving the machines still running.
 pub fn cmd_down(vms: Vec<String>, force: bool) -> Result<()> {
     rt()?.block_on(async {
-        let (name, root) = current_lab()?;
-        let Some(client) = daemon::try_own_lab_daemon(&name, &root).await? else {
+        let (name, client) = own_lab().await?;
+        let Some(client) = client else {
             // No daemon — but a daemon that died without stopping its machines
             // leaves QEMU (and swtpm/virtiofsd/smbd) running with the guest
             // disks open, and `down` is exactly where a user asks for that to
@@ -575,6 +613,9 @@ fn refuse_destroy_over_guest_work(lab_local: &std::path::Path, discard: bool) ->
 }
 
 pub fn cmd_destroy(discard: bool) -> Result<()> {
+    if let Some(name) = lab_of_client() {
+        return cmd_lab_destroy(&name, discard);
+    }
     rt()?.block_on(async {
         let (name, root) = current_lab()?;
         if let Some(client) = daemon::try_own_lab_daemon(&name, &root).await? {
@@ -650,22 +691,9 @@ async fn refuse_destroy_under_freeze(root: &std::path::Path) -> Result<()> {
 /// `vmlab status`. A lab name registered from another directory is that
 /// directory's lab, not this one's, so it is the same conflict every other
 /// lab-scoped verb answers (ADR-0011, issue #148) rather than its status.
-///
-/// `lab` is the name of a lab whose file is on the client of a server (§23), so
-/// this directory says nothing about it.
-pub fn cmd_status(verbose: bool, json: bool, lab: Option<String>) -> Result<()> {
+pub fn cmd_status(verbose: bool, json: bool) -> Result<()> {
     rt()?.block_on(async {
-        let (name, client) = match lab {
-            Some(name) => {
-                let client = daemon::try_lab_daemon(&name).await?;
-                (name, client)
-            }
-            None => {
-                let (name, root) = current_lab()?;
-                let client = daemon::try_own_lab_daemon(&name, &root).await?;
-                (name, client)
-            }
-        };
+        let (name, client) = own_lab().await?;
         let Some(client) = client else {
             if json {
                 return super::print_json(&not_running_status(&name));
@@ -2481,6 +2509,30 @@ fn format_log_line(
     .to_string()
 }
 
+/// The lab of the present folder, at this machine or at the client, and its
+/// directory. A lab of a client that is not registered has none.
+fn lab_around() -> Result<Option<(String, Option<std::path::PathBuf>)>> {
+    Ok(match lab_of_client() {
+        Some(lab) => {
+            let labs = rt()?.block_on(registry_labs())?;
+            let root = root_for(&labs, &lab);
+            Some((lab, root))
+        }
+        None => current_lab().ok().map(|(lab, root)| (lab, Some(root))),
+    })
+}
+
+/// Whether the lab has this machine. Without its file, one that ran has logs.
+fn declares(lab: &str, root: Option<&std::path::Path>, machine: &str) -> Result<bool> {
+    let Some(root) = root else {
+        let base = crate::logs::lab_dir(lab);
+        return Ok(!crate::logs::machine_files(&base, machine).is_empty());
+    };
+    let lab = load_lab_at(root)?.lab;
+    Ok(lab.vms.iter().any(|v| v.name == machine)
+        || lab.containers.iter().any(|c| c.name == machine))
+}
+
 /// `vmlab logs [lab/][vm]` — tail or dump JSON-line logs (PRD §8.3). Reads
 /// the state-dir files directly so it works with no daemon running.
 pub fn cmd_logs(
@@ -2490,26 +2542,18 @@ pub fn cmd_logs(
     format: crate::cli::LogFormat,
 ) -> Result<()> {
     let (lab, vm) = match &target {
-        None => (current_lab()?.0, None),
+        None => match lab_of_client() {
+            Some(lab) => (lab, None),
+            None => (current_lab()?.0, None),
+        },
         Some(t) => match split_vm_ref(t)? {
             (Some(lab), vm) => (lab, Some(vm)),
-            (None, maybe_vm) => {
-                // Bare name: it's a machine (VM or container) in the cwd lab
-                // if that lab declares it, otherwise a lab name.
-                match current_lab() {
-                    Ok((lab_name, root)) => {
-                        let file = load_lab_at(&root)?;
-                        if file.lab.vms.iter().any(|v| v.name == maybe_vm)
-                            || file.lab.containers.iter().any(|c| c.name == maybe_vm)
-                        {
-                            (lab_name, Some(maybe_vm))
-                        } else {
-                            (maybe_vm, None)
-                        }
-                    }
-                    Err(_) => (maybe_vm, None),
-                }
-            }
+            // Bare name: it's a machine (VM or container) in the cwd lab if
+            // that lab declares it, otherwise a lab name.
+            (None, name) => match lab_around()? {
+                Some((lab, root)) if declares(&lab, root.as_deref(), &name)? => (lab, Some(name)),
+                _ => (name, None),
+            },
         },
     };
 

@@ -902,6 +902,71 @@ async fn a_new_key_for_a_client_keeps_its_number_and_ends_the_old_key() {
 }
 
 #[tokio::test]
+async fn a_new_key_of_the_server_ends_all_and_the_clients_pair_again() {
+    let mut server = Server::start();
+    let (alice, bob) = (server.daemon(ALICE).await, server.daemon(BOB).await);
+    let mut ups = [
+        server.up("alice", &alice).await,
+        server.up("bob", &bob).await,
+    ];
+    let (_, waiting) = server.pair(BOB, None).await;
+    // Only root, and nothing has changed before.
+    let caller = server.call(ALICE).await.unwrap();
+    assert_eq!(refused(caller.new_key().await), Refusal::NotRoot);
+    for (near, far) in &mut ups {
+        works(near, far).await;
+    }
+
+    let (key, clients) = server.call(0).await.unwrap().new_key().await.unwrap();
+    assert_eq!(clients, 2);
+    assert_ne!(key, server.key.fingerprint());
+    for (near, far) in &mut ups {
+        is_closed(near).await;
+        is_closed(far).await;
+    }
+    // Its command names the old key.
+    assert_eq!(waiting.end().await.unwrap(), Err(PairingEnd::Failed));
+    // A client that knows the old key sends nothing to this server.
+    let error = server.connect("alice", Purpose::Connect, [0, 1]).await;
+    assert!(matches!(error, Err(TlsError::WrongServerKey)));
+
+    // With `--replace` it is the same client as before.
+    let (offer, _waiting) = server.pair(ALICE, Some("alice's laptop")).await;
+    assert_eq!(offer.key, key);
+    let of_disk = KeyPair::load(&server.folder.path().join("server.key")).unwrap();
+    assert_eq!(of_disk.public().fingerprint(), key);
+    server.key = of_disk.public();
+    let paired = server.use_code("new", &offer.code).await.unwrap().unwrap();
+    assert_eq!(paired.number, number(ALICE));
+    let (mut near, mut far) = server.up("new", &alice).await;
+    works(&mut near, &mut far).await;
+}
+
+#[tokio::test]
+async fn a_new_key_that_cannot_be_written_changes_nothing() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    // Root can write into each folder.
+    if nix::unistd::geteuid().is_root() {
+        return;
+    }
+    let server = Server::start();
+    let alice = server.daemon(ALICE).await;
+    let (mut near, mut far) = server.up("alice", &alice).await;
+    let mode = |mode| {
+        let mode = std::fs::Permissions::from_mode(mode);
+        std::fs::set_permissions(server.folder.path(), mode).unwrap();
+    };
+    let caller = server.call(0).await.unwrap();
+    mode(0o500);
+    let result = caller.new_key().await;
+    mode(0o700);
+    assert_eq!(refused(result), Refusal::Failed);
+    works(&mut near, &mut far).await;
+    server.up("alice", &alice).await;
+}
+
+#[tokio::test]
 async fn a_pairing_that_cannot_be_written_does_not_hold() {
     use std::os::unix::fs::PermissionsExt as _;
 

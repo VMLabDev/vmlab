@@ -4395,6 +4395,9 @@ server setting everything works as in the sections before.
   another account. Users do not see each other's labs.
 - Only vmlab commands run, from a list that names each allowed one. It is no
   general shell. `exec`, `shell` and the scripts of a lab run code by design.
+- A command gives the same output, errors and exit code as on the server. Its words,
+  which can have a password, are not in the process list of the server.
+- Output for the user's terminal cannot steer it, except that of `shell`.
 - The port service can read the traffic of all its users. Server mode is meant
   for people who trust each other and the administrator.
 
@@ -4430,7 +4433,9 @@ server setting everything works as in the sections before.
 - An access to a file of the client waits for a short time and then fails. No
   program waits without an end, and no write that was reported as finished is
   lost.
-- A command says when it ends which work goes on at the server.
+- A command that only shows something ends with the connection. One that changes
+  something runs to its end on the server. `exec` ends, but its program goes on in the
+  guest until it ends or `--timeout` is over. The message at the client says which it was.
 
 ### 23.6 Verbs
 
@@ -4441,7 +4446,12 @@ user: `pair`, `clients`, `remove <client>`. On the client: `add`, `list`,
 the first match of `--server`, `VMLAB_SERVER` and the choice for the lab folder. The
 choice is in the user's own settings (`~/.config/vmlab/servers/labs.json`) and never in
 `vmlab.wcl`. A command that cannot run on a server yet is refused, and never runs on the
-client without a word.
+client without a word. So far `status`, `down`, `destroy`, `pull`, `exec`, `shell`,
+`logs`, `vm start`, `vm stop`, `snapshot` and `lab list`, `info`, `stop` and `destroy` can,
+for a lab that was started on the server.
+
+`new-key` gives the server a new key. It ends all connections, and each client has to pair
+again. With `pair --replace <client>` it keeps its labs.
 
 `install` sets the port service up as a system service that starts with the machine, once,
 after it has named each file, account and unit, and changes no firewall. `uninstall` takes

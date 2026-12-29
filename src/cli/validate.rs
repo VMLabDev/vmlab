@@ -348,16 +348,20 @@ pub fn gpu_warnings(
 /// first (PRD §5.1: implicitly every other verb).
 pub fn validate_current() -> Result<crate::config::LabFile> {
     let cwd = std::env::current_dir()?;
-    let root = crate::paths::find_lab_root(&cwd)?;
-    let mut file = config::load_lab_root(&root).map_err(miette_to_anyhow)?;
+    validate_at(&crate::paths::find_lab_root(&cwd)?)
+}
+
+/// The same for the lab in this directory.
+pub(super) fn validate_at(root: &Path) -> Result<crate::config::LabFile> {
+    let mut file = config::load_lab_root(root).map_err(miette_to_anyhow)?;
     // Validation checks the name the file declares; the instance this
     // directory runs as (crate::instance) is applied after it.
-    let issues = config::validate(&file, &HostContext::at(&root)?);
+    let issues = config::validate(&file, &HostContext::at(root)?);
     if issues.is_empty() {
-        crate::instance::apply(&mut file, &root)?;
+        crate::instance::apply(&mut file, root)?;
         return Ok(file);
     }
-    Err(miette_to_anyhow(validation_error(&root, issues)))
+    Err(miette_to_anyhow(validation_error(root, issues)))
 }
 
 /// The issues validation raised about the lab file under `root`, renderable
