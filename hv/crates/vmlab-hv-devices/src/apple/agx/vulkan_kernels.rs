@@ -786,13 +786,13 @@ impl<'a> Dispatches<'a> {
         unsafe { self.make_room(users, 1)? };
         let started = Instant::now();
         let layout = slots_of(dispatch);
-        self.gpu
-            .note_kernel(&dispatch.recipe, &dispatch.spirv, layout.clone());
         let waited = self.gpu.waited();
         // SAFETY: the function's contract.
         let k = unsafe { self.gpu.kernel_pipeline(&dispatch.spirv, &layout)? };
         drop(waited);
         slow_build(dispatch, started.elapsed());
+        self.gpu
+            .kernel_built(&dispatch.recipe, &dispatch.spirv, layout);
         self.gpu.kernels.insert(dispatch.spirv.clone(), k);
         Ok(k)
     }
@@ -2282,7 +2282,7 @@ impl compute::Dispatcher for Dispatches<'_> {
         for (n, k, took) in built {
             slow_build(new[n], took);
             self.gpu
-                .note_kernel(&new[n].recipe, &new[n].spirv, slots_of(new[n]));
+                .kernel_built(&new[n].recipe, &new[n].spirv, slots_of(new[n]));
             self.gpu.kernels.insert(new[n].spirv.clone(), k);
         }
         Ok(())

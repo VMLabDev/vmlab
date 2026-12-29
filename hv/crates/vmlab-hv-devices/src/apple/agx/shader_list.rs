@@ -14,7 +14,14 @@
 //! not have its name any more and is thrown away, two programs that differ in
 //! one bit or only in their state are two entries, and two VMs that write the
 //! same entry at once write the same file. An entry is written beside its name
-//! and renamed, so no reader sees a part of one.
+//! and renamed, so no reader sees a part of one. A job's pipeline gets its entry
+//! after the driver has built it, so one that ends the driver has none.
+//!
+//! **A mark** ([`List::mark`]) is a file beside the entries that says which entry
+//! a VM reads or builds now. The VM holds a lock on it, which goes with the
+//! process. An entry on which a VM died, by a fault of the driver or without
+//! memory, thus has a mark that nobody locks, and the next VM throws both away
+//! ([`List::open`]). Otherwise one such entry would end every VM at its start.
 //!
 //! **Threat and rule.** A guest chooses its programs, so an entry holds what an
 //! untrusted guest wrote, and the VM that reads it may be another one. An entry
@@ -23,9 +30,11 @@
 //! translator made. What was built from an entry is thrown away. No draw and no
 //! kernel ever runs it: a job takes only pipelines that were built from its own
 //! programs. What is left of an entry is in the driver's cache, which finds it
-//! by the whole module. The list never leaves the machine.
+//! by the whole module. An entry on which the driver dies ends one VM and is gone
+//! then. The list never leaves the machine.
 
 use std::collections::BTreeMap;
+use std::fs::File as Opened;
 use std::io::{Read, Write};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
@@ -46,6 +55,8 @@ pub const LIST_ENV: &str = "VMLAB_HV_AGX_SHADER_LIST";
 
 /// The first line of an entry, with the version of its form.
 const MAGIC: &str = "vmlab agx pipeline 1\n";
+/// What the name of a mark starts with, before the name of its entry.
+const MARK: &str = "work-";
 /// The most bytes of an entry: two programs with their functions, in hex.
 pub const MAX_ENTRY_BYTES: u64 = 2 << 20;
 /// The most entries and the most bytes of the list. Past them the entries go
@@ -337,6 +348,11 @@ impl Entry {
     }
 }
 
+/// Whether a file of this name is an entry.
+fn is_entry(name: &str) -> bool {
+    name.len() == 64 && name.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
 fn name_of(bytes: &[u8]) -> String {
     Hex(Sha256::digest(bytes).to_vec()).into()
 }
@@ -345,6 +361,20 @@ fn name_of(bytes: &[u8]) -> String {
 #[derive(Clone, Debug)]
 pub struct List {
     dir: PathBuf,
+}
+
+/// A VM reads or builds an entry until this is dropped.
+#[derive(Debug)]
+pub struct Mark {
+    path: PathBuf,
+    _lock: Opened,
+}
+
+impl Drop for Mark {
+    /// The file goes before its lock: a mark without a lock is of a dead VM.
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
+    }
 }
 
 /// The files of a list, the one that a guest needed last at the end.
@@ -356,11 +386,81 @@ struct File {
 
 impl List {
     /// The list in `dir`, a folder that only the owner reads. It is made when it
-    /// is not there.
+    /// is not there. The entries on which a VM died are thrown away.
     pub fn open(dir: &Path) -> std::io::Result<List> {
         let mut make = std::fs::DirBuilder::new();
         make.recursive(true).mode(0o700).create(dir)?;
-        Ok(List { dir: dir.into() })
+        let list = List { dir: dir.into() };
+        list.drop_marked();
+        Ok(list)
+    }
+
+    /// A path for a file that is not whole yet.
+    fn new_path(&self) -> PathBuf {
+        static COUNT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let n = COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.dir.join(format!("new-{}-{n}", std::process::id()))
+    }
+
+    /// Say that this process reads or builds the entry at `path` now. Without a
+    /// mark it must not.
+    pub fn mark(&self, path: &Path) -> std::io::Result<Mark> {
+        let name = path.file_name().and_then(|n| n.to_str());
+        let name = name.filter(|n| is_entry(n));
+        let name = name.ok_or_else(|| std::io::Error::other("not an entry"))?;
+        let new = self.new_path();
+        let lock = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(&new)?;
+        // The number of the file, which no other one has while this one is
+        // there. It gets the name of a mark with its lock on it.
+        let inode = lock.metadata().map(|meta| meta.ino());
+        let marked = inode.and_then(|inode| {
+            lock.try_lock()?;
+            let path = self.dir.join(format!("{MARK}{name}-{inode}"));
+            std::fs::rename(&new, &path)?;
+            Ok(path)
+        });
+        match marked {
+            Ok(path) => Ok(Mark { path, _lock: lock }),
+            Err(why) => {
+                let _ = std::fs::remove_file(&new);
+                Err(why)
+            }
+        }
+    }
+
+    /// Throw away the entries with a mark that no process holds, and the marks.
+    fn drop_marked(&self) {
+        let Ok(dir) = std::fs::read_dir(&self.dir) else {
+            return;
+        };
+        for file in dir.flatten() {
+            let name = file.file_name();
+            let entry = name.to_str().and_then(|n| n.strip_prefix(MARK));
+            let entry = entry.and_then(|n| n.split_once('-')).map(|(name, _)| name);
+            let Some(entry) = entry.filter(|n| is_entry(n)) else {
+                continue;
+            };
+            let mark = std::fs::OpenOptions::new()
+                .read(true)
+                .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+                .open(file.path());
+            // Another VM holds it, or its VM took it away since the look at the
+            // folder.
+            let Ok(mark) = mark else { continue };
+            if mark.try_lock().is_err() || !mark.metadata().is_ok_and(|m| m.nlink() != 0) {
+                continue;
+            }
+            log::warn!(
+                "apple/agx: an entry of the pipeline list is thrown away: a VM ended while it read or built it"
+            );
+            self.drop_entry(&self.dir.join(entry));
+            let _ = std::fs::remove_file(file.path());
+        }
     }
 
     /// The files that are entries by their names, and nothing else of the
@@ -378,8 +478,7 @@ impl List {
             if !meta.is_file() {
                 continue;
             }
-            let hex = |s: &str| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit());
-            if hex(name) {
+            if is_entry(name) {
                 out.push(File {
                     path,
                     bytes: meta.len(),
@@ -448,9 +547,7 @@ impl List {
         }
         let name = name_of(&bytes);
         let path = self.dir.join(&name);
-        static COUNT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-        let n = COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let new = self.dir.join(format!("new-{}-{n}", std::process::id()));
+        let new = self.new_path();
         let written = std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)

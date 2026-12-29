@@ -237,3 +237,79 @@ fn the_list_is_bounded() {
     list.make_room(9, one - 1);
     left(&[]);
 }
+
+fn files(list: &List) -> Vec<String> {
+    let files = std::fs::read_dir(&list.dir).unwrap();
+    files
+        .map(|f| f.unwrap().file_name().into_string().unwrap())
+        .collect()
+}
+
+/// An entry whose mark a dead VM left is gone at the next start, and its mark
+/// with it. The other entries stay, and so does one that a VM works on now.
+#[test]
+fn an_entry_on_which_a_vm_died_is_thrown_away() {
+    let (_dir, list) = list();
+    let paths = [1, 2, 3].map(|n| list.write(&entry(n)).unwrap());
+    let name = |n: usize| paths[n].file_name().unwrap().to_str().unwrap();
+    // As a process leaves it that was killed: the file, and no lock.
+    std::fs::write(list.dir.join(format!("{MARK}{}-7", name(0))), "").unwrap();
+    let held = [(); 2].map(|()| list.mark(&paths[1]).unwrap());
+    assert_eq!(files(&list).len(), 6);
+    assert_eq!(list.paths().len(), 3, "a mark is no entry");
+
+    let next = List::open(&list.dir).unwrap();
+    let exist = || [0, 1, 2].map(|n| paths[n].exists());
+    assert_eq!(exist(), [false, true, true]);
+    assert_eq!(files(&next).len(), 4, "two entries and the marks of one");
+
+    // The work is over: no mark is left, and the entry stays.
+    drop(held);
+    let next = List::open(&list.dir).unwrap();
+    assert_eq!(exist(), [false, true, true]);
+    assert_eq!(files(&next).len(), 2);
+    // The next guest that needs the first one writes it again.
+    assert_eq!(next.write(&entry(1)).unwrap(), paths[0]);
+}
+
+/// The folder of the list in which [`the_process_that_dies`] marks an entry.
+const DIES_IN: &str = "VMLAB_TEST_SHADER_LIST_DIES_IN";
+
+/// Not a test of its own: the process that a test starts to kill it.
+#[test]
+fn the_process_that_dies() {
+    if let Some(dir) = std::env::var_os(DIES_IN) {
+        let list = List::open(Path::new(&dir)).unwrap();
+        let _mark = list.mark(&list.paths()[0]).unwrap();
+        std::process::abort();
+    }
+}
+
+/// The same with a process that dies while it works on the entry.
+#[test]
+fn the_mark_of_a_process_outlives_it_without_its_lock() {
+    let (_dir, list) = list();
+    let path = list.write(&entry(1)).unwrap();
+    let ended = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", &format!("{}::the_process_that_dies", module())])
+        .env(DIES_IN, &list.dir)
+        .output()
+        .unwrap();
+    assert!(!ended.status.success());
+    assert_eq!((files(&list).len(), path.exists()), (2, true));
+    assert!(List::open(&list.dir).unwrap().paths().is_empty());
+    assert!(files(&list).is_empty());
+}
+
+/// The path of this module, as the test program names its tests.
+fn module() -> &'static str {
+    module_path!().split_once("::").unwrap().1
+}
+
+/// Nothing is marked by a path that is not of an entry.
+#[test]
+fn only_an_entry_is_marked() {
+    let (_dir, list) = list();
+    assert!(list.mark(&list.dir.join("notes")).is_err());
+    assert!(files(&list).is_empty());
+}

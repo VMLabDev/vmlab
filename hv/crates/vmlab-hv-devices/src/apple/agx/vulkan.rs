@@ -12010,6 +12010,7 @@ impl Gpu {
                 let (key, vs, fs) = (b.key.clone(), b.vs.clone(), b.fs.clone());
                 let (topology, ahead, formats) = (b.topology, b.ahead, formats.to_vec());
                 let slots = b.slots.clone();
+                let listing = self.draw_listing(b, &formats, zs, samples);
                 let waited = self.waited();
                 let make = move || {
                     let _waited = waited;
@@ -12023,7 +12024,11 @@ impl Gpu {
                     };
                     // SAFETY: the device outlives the thread: its drop waits
                     // for the builds first.
-                    unsafe { maker.build_draw(&build, &formats, zs, samples) }
+                    let made = unsafe { maker.build_draw(&build, &formats, zs, samples) };
+                    if let (Ok(_), Some(listing)) = (&made, listing) {
+                        listing.built();
+                    }
+                    made
                 };
                 let threads = kernels::BUILD_THREADS;
                 built = self
@@ -12120,9 +12125,6 @@ impl Gpu {
                 });
             }
         }
-        for build in &fresh {
-            self.note_draw(build, formats, zs, samples);
-        }
         if let Some(most) = self.beside {
             if let Some(built) = self.build_beside(&fresh, most, formats, zs, samples) {
                 self.waits = Some(built);
@@ -12175,6 +12177,9 @@ impl Gpu {
             }
             match made {
                 Ok(p) => {
+                    if let Some(listing) = self.draw_listing(&build, formats, zs, samples) {
+                        listing.built();
+                    }
                     self.draws.insert(build.key, p);
                 }
                 // The draw builds it again, and gives the refusal.

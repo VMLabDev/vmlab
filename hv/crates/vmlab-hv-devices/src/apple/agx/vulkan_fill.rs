@@ -17,7 +17,9 @@
 //! - An entry goes the way of a program of the guest: the decoder, the
 //!   translator and the checks of the renderer ([`Host::takes`]). One that they
 //!   refuse is thrown away.
-//! - A pipeline that a job builds, with a shader of [`FROM_WORDS`] or more, is
+//! - An entry has a mark while it is read and built ([`List::mark`]). If the
+//!   driver ends the process on it, the next VM throws it away.
+//! - A pipeline that a job has built, with a shader of [`FROM_WORDS`] or more, is
 //!   written into the list by the same threads.
 
 use std::collections::{HashMap, HashSet};
@@ -37,7 +39,7 @@ use vmlab_hv_agx::translate::{
 
 use super::super::draw::{self, PolygonMode, Shader, Topology};
 use super::super::shader_cache::Shared;
-use super::super::shader_list::{DrawState, Entry, Guest, HostHalves, List, Recipe, Slots};
+use super::super::shader_list::{DrawState, Entry, Guest, HostHalves, List, Mark, Recipe, Slots};
 use super::kernels::{BUILD_STACK, Builder, SLOW_BUILD};
 use super::{Build, ComputeLimits, Gpu, HostRaster, Maker, Parts, VkResult};
 
@@ -111,7 +113,7 @@ fn kernel_key(words: &[u32], slots: &Slots) -> Key {
     hash.finalize().into()
 }
 
-/// A pipeline that a job is about to build, or has built.
+/// A pipeline of a job.
 enum Note {
     Draw {
         /// Of the fragment shader, where there is one, and of the vertex shader.
@@ -162,6 +164,21 @@ impl Note {
             },
             Note::Kernel { recipe, slots, .. } => Entry::Kernel(Guest::of(&recipe, slots)?),
         })
+    }
+}
+
+/// A pipeline of a job, for the list once the driver has built it. Dropped, it
+/// leaves nothing.
+#[must_use]
+pub(super) struct Listing {
+    notes: Sender<Note>,
+    note: Note,
+}
+
+impl Listing {
+    /// The driver has built it.
+    pub(super) fn built(self) {
+        let _ = self.notes.send(self.note);
     }
 }
 
@@ -427,12 +444,19 @@ impl Host {
         }
     }
 
-    /// Read and translate the entry at `path`; one that is refused goes.
-    fn read(&self, list: &List, path: &Path) -> Option<Made> {
+    /// Read and translate the entry at `path`; one that is refused goes. Its mark
+    /// stays until the caller is done with it.
+    fn read(&self, list: &List, path: &Path) -> Option<(Made, Mark)> {
+        let mark = list
+            .mark(path)
+            .inspect_err(|why| {
+                log::debug!("apple/agx: an entry of the pipeline list has no mark: {why}");
+            })
+            .ok()?;
         let entry = list.read(path)?;
         let made = catch_unwind(AssertUnwindSafe(|| self.translate(entry)));
         match made.unwrap_or_else(|_| Err(Refused::Bad("the translator panicked".into()))) {
-            Ok(made) => Some(made),
+            Ok(made) => Some((made, mark)),
             Err(Refused::Device) => None,
             Err(Refused::Bad(why)) => {
                 log::warn!("apple/agx: an entry of the pipeline list is thrown away: {why}");
@@ -574,7 +598,7 @@ impl Filling {
             if locked(&self.taken).contains(&task.key) {
                 continue;
             }
-            let Some(made) = self.host.read(&self.list, &task.path) else {
+            let Some((made, _mark)) = self.host.read(&self.list, &task.path) else {
                 continue;
             };
             self.pause.wait(&self.stop);
@@ -629,7 +653,7 @@ fn keep(
         if stop.load(Ordering::Relaxed) {
             return;
         }
-        let Some(made) = host.read(&list, &path) else {
+        let Some((made, _mark)) = host.read(&list, &path) else {
             continue;
         };
         let words = match &made {
@@ -754,15 +778,14 @@ impl Gpu {
         });
     }
 
-    /// Tell the threads of a pipeline whose longest shader has `words`.
-    fn note(&self, words: usize, note: impl FnOnce() -> Option<Note>) {
-        if let Some(fill) = &self.fill
-            && words >= fill.from
-            && let Some(notes) = &fill.notes
-            && let Some(note) = note()
-        {
-            let _ = notes.send(note);
-        }
+    /// What tells the threads of a pipeline whose longest shader has `words`,
+    /// `None` when it is not for the list.
+    fn listing(&self, words: usize, note: impl FnOnce() -> Option<Note>) -> Option<Listing> {
+        let fill = self.fill.as_ref().filter(|fill| words >= fill.from)?;
+        Some(Listing {
+            notes: fill.notes.clone()?,
+            note: note()?,
+        })
     }
 
     /// A job waits for a build until this is dropped.
@@ -770,20 +793,20 @@ impl Gpu {
         self.fill.as_ref().map(|fill| Waited::new(&fill.pause))
     }
 
-    /// A job builds the pipeline of `build`.
-    pub(super) fn note_draw(
+    /// The pipeline of `build`, which a job needs.
+    pub(super) fn draw_listing(
         &self,
         build: &Build,
         formats: &[vk::Format],
         zs: (vk::Format, vk::Format),
         samples: u32,
-    ) {
+    ) -> Option<Listing> {
         let (vs, fs, k) = (build.vs, build.fs, &build.key);
         let raster = &k.10;
         if raster.lines.is_some() {
-            return;
+            return None;
         }
-        self.note(vs.spirv.len().max(fs.spirv.len()), || {
+        self.listing(vs.spirv.len().max(fs.spirv.len()), || {
             Some(Note::Draw {
                 recipes: (
                     match fs.is_none() {
@@ -819,18 +842,21 @@ impl Gpu {
                     && !fs.is_none()
                     && fs.spirv.len() >= self.part_from,
             })
-        });
+        })
     }
 
-    /// A job built the kernel `words`.
-    pub(super) fn note_kernel(&self, recipe: &Arc<Recipe>, words: &[u32], slots: Slots) {
-        self.note(words.len(), || {
+    /// The driver has built the kernel `words` for a job.
+    pub(super) fn kernel_built(&self, recipe: &Arc<Recipe>, words: &[u32], slots: Slots) {
+        let listing = self.listing(words.len(), || {
             Some(Note::Kernel {
                 recipe: recipe.clone(),
                 words: words.to_vec(),
                 slots,
             })
         });
+        if let Some(listing) = listing {
+            listing.built();
+        }
     }
 }
 
@@ -853,6 +879,8 @@ impl Fill {
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    use vmlab_hv_agx::translate::{Bindings, Stage};
 
     /// The filler goes on when the last build that a job waits for is over, or
     /// when the device goes.
@@ -878,6 +906,36 @@ mod tests {
         let _never_over = Waited::new(&pause);
         stop.store(true, Ordering::Relaxed);
         pause.wait(&stop);
+    }
+
+    /// Only a pipeline that the driver has built comes into the list. One whose
+    /// build failed, or ended its thread, leaves nothing.
+    #[test]
+    fn a_pipeline_is_listed_after_its_build() {
+        let (notes, taken) = channel();
+        let listing = |word| Listing {
+            notes: notes.clone(),
+            note: Note::Kernel {
+                recipe: Arc::new(Recipe {
+                    program: Arc::default(),
+                    stage: Stage::Kernel,
+                    bindings: Bindings::default(),
+                }),
+                words: vec![word],
+                slots: Slots::default(),
+            },
+        };
+        drop(listing(1));
+        let ends = listing(2);
+        let ended = std::thread::spawn(move || {
+            let _ends = ends;
+            panic!("a test ends the thread");
+        });
+        assert!(ended.join().is_err());
+        listing(3).built();
+        drop(notes);
+        let told: Vec<_> = taken.iter().map(|n| n.key()).collect();
+        assert_eq!(told, [kernel_key(&[3], &Slots::default())]);
     }
 
     /// Two modules that differ in one word, wherever it is, and two pipelines
