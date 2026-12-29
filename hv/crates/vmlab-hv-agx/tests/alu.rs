@@ -676,6 +676,7 @@ fn bindings() -> Bindings {
     Bindings {
         planes: false,
         tile_place: None,
+        tile_before: Vec::new(),
         textures: vec![],
         tile: vec![(0, 0)],
         samples: 1,
@@ -1194,6 +1195,151 @@ fn a_half_fma_takes_a_uniform_of_32_bits() {
         let u = [u32::from(b), 0, u32::from(c), a.to_bits()];
         let got = f16_value(run(&second, u, 0, 0).unwrap()[0] as u16);
         assert_eq!(got, f16_value(f16_bits(a * 2.0 + 0.5)), "second, {a}");
+    }
+}
+
+/// The program of the corpus for `name` in `bits` bits, with `change` made to
+/// its instruction `op`.
+fn changed(
+    name: &str,
+    bits: u64,
+    op: Op,
+    change: impl Fn(&mut vmlab_hv_agx::isa::Instr),
+) -> Translation {
+    let p = lines("alu.jsonl")
+        .into_iter()
+        .find(|p| p["name"] == name && num(p, "bits") == bits)
+        .unwrap();
+    let mut program = program_of(&p).unwrap();
+    change(program.main.iter_mut().find(|i| i.op == op).unwrap());
+    translate(&program, Stage::Fragment, &bindings()).unwrap()
+}
+
+/// G2831 (card #3680): `hadd`, `hmul` and `hfma` clamp a source whose `sat` is
+/// set to 0 to 1, after its sign is changed, and take a NaN as 0. A real M1
+/// does so (`clamp_*` of `hv/scripts/macos-m1-bits`).
+#[test]
+fn a_half_source_with_a_clamp_is_0_to_1() {
+    let clamp = |v: f32| if v > 0.0 { v.min(1.0) } else { 0.0 };
+    let values = [0.25f32, -0.5, 3.0, -7.0, 0.0, 1.0, f32::INFINITY, f32::NAN];
+    for neg in [false, true] {
+        let with = |name, op| {
+            changed(name, 16, op, |i| {
+                for s in &mut i.srcs {
+                    (s.neg, s.sat) = (neg, true);
+                }
+            })
+        };
+        let (add, mul, fma) = (
+            with("fadd", Op::Hadd),
+            with("fmul", Op::Hmul),
+            with("ffma", Op::Hfma),
+        );
+        for (a, b, c) in values
+            .iter()
+            .flat_map(|a| values.iter().map(move |b| (*a, *b, 0.75f32)))
+        {
+            let u = [a, b, c, 0.0].map(|v| u32::from(f16_bits(v)));
+            let [a, b, c] = [a, b, c].map(|v| clamp(if neg { -v } else { v }));
+            let of = |t| f16_value(run(t, u, 0, 0).unwrap()[0] as u16);
+            assert_eq!(of(&add), a + b, "{a} + {b}");
+            assert_eq!(of(&mul), a * b, "{a} * {b}");
+            assert_eq!(of(&fma), a * b + c, "{a} * {b} + {c}");
+        }
+    }
+}
+
+/// `ins` with its flag `name` set.
+fn set_flag(ins: &mut vmlab_hv_agx::isa::Instr, name: &str) {
+    let flag = ins.mods.iter_mut().find(|(n, _)| *n == name);
+    flag.unwrap_or_else(|| panic!("no flag {name}")).1 = 1;
+}
+
+/// G2830 (card #3680): an `ffma` with its flag `pow` gives the third source the
+/// sign and the special values of the power of the first two. The numbers are
+/// those that a real M1 gives (`pow_*` of `hv/scripts/macos-m1-bits`).
+#[test]
+fn an_ffma_with_its_pow_flag_ends_a_power() {
+    let t = changed("ffma", 32, Op::Ffma, |i| set_flag(i, "pow"));
+    let of = |x: f32, y: f32, z: f32| {
+        f32::from_bits(run(&t, [x, y, z, 0.0].map(f32::to_bits), 0, 0).unwrap()[0])
+    };
+    let (inf, nan, small) = (f32::INFINITY, f32::NAN, f32::from_bits(1000));
+    let z = 5.0;
+    for (x, y, want) in [
+        // One.
+        (1.0, nan, 1.0),
+        (1.0, 7.0, 1.0),
+        (nan, 0.0, 1.0),
+        (3.0, -0.0, 1.0),
+        (-3.0, small, 1.0),
+        (-1.0, inf, 1.0),
+        (-1.0, -inf, 1.0),
+        // The first source.
+        (3.0, 1.0, 3.0),
+        (-3.0, 1.0, -3.0),
+        (inf, 1.0, inf),
+        // The third with the sign of an odd power.
+        (-3.0, 3.0, -z),
+        (-3.0, -5.0, -z),
+        (-0.0, 3.0, -z),
+        (-inf, 3.0, -z),
+        (-small, 3.0, -z),
+        (-3.0, 2.0, z),
+        (-3.0, -4.0, z),
+        (-3.0, 16_777_216.0, z),
+        (3.0, 3.0, z),
+        // No power.
+        (-3.0, 0.5, nan),
+        (-3.0, -2.5, nan),
+        // The third.
+        (-0.0, 0.5, z),
+        (-small, 0.5, z),
+        (-inf, 0.5, z),
+        (-3.0, inf, z),
+        (3.0, 0.5, z),
+        (nan, 1.0, z),
+        (nan, 3.0, z),
+        (-3.0, nan, z),
+    ] {
+        let got = of(x, y, z);
+        assert!(
+            got == want || got.is_nan() && want.is_nan(),
+            "{x} to the {y}: {got}, not {want}"
+        );
+    }
+    assert_eq!(of(3.0, 2.0, small).to_bits(), 0, "a denormal result");
+}
+
+/// G2832 (card #3680): an `fmul` with its flag `quotient` clears the last bit
+/// of the product before it rounds it to a half, as a real M1 does (`tie` of
+/// `hv/scripts/macos-m1-bits`). A result of 32 bits keeps the bit.
+#[test]
+fn an_fmul_with_its_quotient_flag_rounds_a_half_without_the_last_bit() {
+    let of = |size: u8, flag: bool, a: u32| {
+        let t = changed("fmul", 32, Op::Fmul, |i| {
+            i.dests[0].size = size;
+            if flag {
+                set_flag(i, "quotient");
+            }
+        });
+        run(&t, [a, 1.0f32.to_bits(), 0, 0], 0, 0).unwrap()[0]
+    };
+    // The middle of the halves 0x3c00 and 0x3c01, and that of 0x3c01 and
+    // 0x3c02.
+    let (first, second) = (0x3f80_1000, 0x3f80_3000);
+    for (a, plain, quotient) in [
+        (first - 1, 0x3c00, 0x3c00),
+        (first, 0x3c00, 0x3c00),
+        (first + 1, 0x3c01, 0x3c00),
+        (first + 2, 0x3c01, 0x3c01),
+        (second - 1, 0x3c01, 0x3c01),
+        (second, 0x3c02, 0x3c02),
+        (second + 1, 0x3c02, 0x3c02),
+    ] {
+        assert_eq!(of(16, false, a) & 0xffff, plain, "{a:#x}");
+        assert_eq!(of(16, true, a) & 0xffff, quotient, "{a:#x}, a quotient");
+        assert_eq!(of(32, true, a), a, "{a:#x} in 32 bits");
     }
 }
 

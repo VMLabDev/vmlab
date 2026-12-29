@@ -98,6 +98,34 @@ impl Answer {
             .find(|answer| answer.byte() == byte)
             .unwrap_or(Answer::Other(byte))
     }
+
+    /// What the client tells its user (section 2.2 of the design). `None` for
+    /// "yes".
+    pub fn refusal(self) -> Option<&'static str> {
+        Some(match self {
+            Answer::Yes => return None,
+            Answer::NoLinkDaemon => "The daemon of your account does not run on the server.",
+            Answer::TooMany => "The server has too many connections. Try again later.",
+            Answer::UnknownKey => {
+                "This server does not know this machine. It was removed there, or the server was \
+                 set up again. Pair it again."
+            }
+            Answer::UnknownPurpose => {
+                "The server does not know this request. Update vmlab on the server."
+            }
+            Answer::BadCode => {
+                "The code is wrong, too old or used. Run `vmlab server pair` on the server again."
+            }
+            Answer::PairedAlready => "This key is paired already.",
+            Answer::TooManyClients => {
+                "The account has too many clients. Remove a client on the server first: \
+                 vmlab server remove <client>"
+            }
+            Answer::Other(_) => {
+                "This vmlab does not know the answer of the server. Update vmlab on this machine."
+            }
+        })
+    }
 }
 
 /// What client and link daemon tell each other first.
@@ -330,6 +358,24 @@ mod tests {
             Hello::parse(&hello(2, 1, "").encode()[2..], Side::Server),
             None
         );
+    }
+
+    #[test]
+    fn each_refusal_says_what_to_do() {
+        assert_eq!(Answer::Yes.refusal(), None);
+        for (byte, part) in [
+            (1, "does not run on the server"),
+            (2, "Try again later"),
+            (3, "Pair it again"),
+            (4, "Update vmlab on the server"),
+            (5, "wrong, too old or used"),
+            (6, "paired already"),
+            (7, "Remove a client on the server first"),
+            (8, "Update vmlab on this machine"),
+        ] {
+            let text = Answer::from_byte(byte).refusal().unwrap();
+            assert!(text.contains(part), "{byte}: {text}");
+        }
     }
 
     #[test]

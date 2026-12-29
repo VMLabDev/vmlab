@@ -130,6 +130,7 @@
 //!   guest memory under the save. A reset and a restore drop every cache of
 //!   the renderer.
 
+mod apart;
 pub mod astc;
 pub mod background;
 pub(crate) mod builds;

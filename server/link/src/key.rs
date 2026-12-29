@@ -48,8 +48,22 @@ pub enum KeyError {
     Readable(PathBuf),
     #[error("the key file {} does not hold an Ed25519 key", .0.display())]
     NotAKey(PathBuf),
-    #[error("the system gave no random numbers for a new key")]
-    NoRandom,
+    #[error(transparent)]
+    NoRandom(#[from] NoRandom),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("the system gave no random numbers")]
+pub struct NoRandom;
+
+/// Random bytes that nobody can guess.
+pub fn random<const N: usize>() -> Result<[u8; N], NoRandom> {
+    let mut bytes = [0; N];
+    aws_lc_rs::default_provider()
+        .secure_random
+        .fill(&mut bytes)
+        .map_err(|_| NoRandom)?;
+    Ok(bytes)
 }
 
 /// The public key of a side.
@@ -133,6 +147,19 @@ impl fmt::Debug for Fingerprint {
     }
 }
 
+impl serde::Serialize for Fingerprint {
+    fn serialize<S: serde::Serializer>(&self, out: S) -> Result<S::Ok, S::Error> {
+        out.collect_str(self)
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for Fingerprint {
+    fn deserialize<D: serde::Deserializer<'de>>(from: D) -> Result<Self, D::Error> {
+        let text = <String as serde::Deserialize>::deserialize(from)?;
+        text.parse().map_err(serde::de::Error::custom)
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 #[error("this is not a fingerprint of a key: it has `sha256:` and 43 characters")]
 pub struct NotAFingerprint;
@@ -180,10 +207,7 @@ impl KeyPair {
         };
         let mut der = [0; 48];
         der[..16].copy_from_slice(&PRIVATE_PREFIX);
-        aws_lc_rs::default_provider()
-            .secure_random
-            .fill(&mut der[16..])
-            .map_err(|_| KeyError::NoRandom)?;
+        der[16..].copy_from_slice(&random::<32>()?);
 
         let dir = match path.parent() {
             Some(dir) if !dir.as_os_str().is_empty() => dir,

@@ -3,7 +3,7 @@ page cmd_server {
   chapter_header "vmlab server" {
     kicker       = "Commands · reference"
     reading_time = "1 min read"
-    updated      = "2026-12-28"
+    updated      = "2026-12-29"
     version      = "vmlab 0.52"
   }
 
@@ -14,11 +14,36 @@ page cmd_server {
     manual says.
   DOC
 
-  code sh { source = "sudo vmlab server allow alice" }
+  p <<DOC
+    On the server, an administrator allows the account. Then the user opens a
+    pairing, and runs the printed command on the other machine.
+  DOC
+
+  code sh {
+    source = <<SH
+      sudo vmlab server allow alice
+      vmlab server pair
+    SH
+  }
+
+  p <<DOC
+    The printed command is a secret until it is used or 10 minutes are over.
+    Who reads it before can pair in your place, so send it only through a way
+    that you trust. A paired machine can do what your account can do through
+    vmlab. Its key is a file in `~/.config/vmlab/servers` that is not
+    encrypted: who can read the files of your account there can act as this
+    machine until you remove it. After the loss of a machine, remove it and
+    look through your clients and labs.
+  DOC
 
   table {
     rows:
       | "Subcommand" | "Meaning" |
       | "`allow <user>`" | "Allow an account of this machine to use server mode. Only root can do it, and the port service of server mode must run. No other account can be reached from outside." |
+      | "`disallow <user>`" | "Take that back, and remove all clients of the account. Only root can do it. Their connections are cut at once, and running machines go on." |
+      | "`pair`" | "On the server: print the command that pairs another machine with your account, and wait for it. It works once and for 10 minutes. `--replace <client>` gives a client that is in the list a new key, and `--cancel` ends the open pairing." |
+      | "`add <address> --key <fingerprint> --code <code>`" | "On your own machine: the printed command. It checks the key of the server before it sends the code. `--name` sets the name of this machine at the server, and `--as` the name of the server here." |
+      | "`clients`" | "On the server: list the paired clients of your account. Root sees those of all accounts." |
+      | "`remove <client>`" | "On the server: remove a client of your account by its name or number. Root can remove any client. Its connection is cut at once, and running machines go on." |
   }
 }

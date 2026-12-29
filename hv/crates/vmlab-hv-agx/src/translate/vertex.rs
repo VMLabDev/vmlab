@@ -184,6 +184,7 @@ impl Tx<'_> {
                 lu: false,
                 abs: false,
                 neg: false,
+                sat: false,
                 sx: false,
             };
             self.write(&d, 0, v).expect("a register");
@@ -249,6 +250,10 @@ impl Tx<'_> {
         if position {
             let v4 = Type::Vector(Box::new(Type::Float), 4);
             let v = self.builtin_output(&v4, BUILTIN_POSITION);
+            // G2654 (card #3682): every pipeline with this shader gives a
+            // vertex the same place, to the last bit. The renderer finds the
+            // triangles that overlap with a pipeline of its own.
+            self.m.decorate(v, num::DEC_INVARIANT, &[]);
             let zero = self.m.constant_f32(0.0);
             let z4 = self.m.constant_composite(&v4, &[zero; 4]);
             self.m.emit_void(op::STORE, &[v, z4]);

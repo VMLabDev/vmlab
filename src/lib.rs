@@ -18,6 +18,7 @@ pub mod guest_asset;
 mod hashing;
 mod hvdisplay;
 mod instance;
+mod known_servers;
 pub mod lab_init;
 mod labd;
 mod lifecycle;

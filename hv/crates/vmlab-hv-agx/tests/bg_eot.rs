@@ -347,6 +347,7 @@ fn every_background_and_end_of_tile_program_translates_and_computes_its_meaning(
             let bindings = Bindings {
                 planes: false,
                 tile_place: None,
+                tile_before: Vec::new(),
                 textures: vec![(0, class)],
                 tile: vec![(num(key, "tib_offset") as u32, 0)],
                 samples,
@@ -676,6 +677,7 @@ fn the_result_check_catches_a_program_of_another_format() {
     let bindings = Bindings {
         planes: false,
         tile_place: None,
+        tile_before: Vec::new(),
         textures: vec![(0, Class::Uint)],
         tile: vec![(0, 0)],
         samples: 1,

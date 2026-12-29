@@ -3131,9 +3131,10 @@ fn shader(
 /// taken as `iterproj` without it. Seen in the fragment shaders of the
 /// window server's draws (YC8 runs m4 and m5; YC9 run f1: 2,670 command
 /// streams, each with one such draw). Mesa's table names the flag, its
-/// compiler never sets it, and no public source gives what it does. The
-/// flag is cleared on each `iterproj` of both parts, and the count
-/// returned. [`iter_kill_unread`] does the same for `iter`.
+/// compiler never sets it. Card #3680: it ends the helper pixels, and a real M1
+/// draws the same with and without it (`elide_*` and `before_*` of
+/// `hv/scripts/macos-m1-bits`). The flag is cleared on each `iterproj` of both
+/// parts, and the count returned. [`iter_kill_unread`] does the same for `iter`.
 pub fn iterproj_kill_unread(program: &mut vmlab_hv_agx::program::Program) -> usize {
     let mut n = 0;
     let parts = program.preamble.iter_mut().chain([&mut program.main]);
@@ -3180,8 +3181,9 @@ pub fn iter_kill_unread(program: &mut vmlab_hv_agx::program::Program) -> usize {
 /// Seen in the fragment shaders of the setup's language screen (runs
 /// c3002e1 and c3002e3). The applegpu documentation names the flag "Kill
 /// helper invocations", and Mesa's table does not have it. A helper
-/// invocation writes no pixel, and Vulkan ends it by itself. The flag is
-/// cleared in both parts, and the count returned.
+/// invocation writes no pixel, and Vulkan ends it by itself. A real M1 draws
+/// the same with and without it (card #3680, `help_derivative` of
+/// `hv/scripts/macos-m1-bits`). The flag is cleared in both parts, and the count returned.
 pub fn derivative_kill_unread(program: &mut vmlab_hv_agx::program::Program) -> usize {
     use vmlab_hv_agx::isa::Op;
     let mut n = 0;
@@ -3226,9 +3228,11 @@ pub fn ldimm32_kill_unread(program: &mut vmlab_hv_agx::program::Program) -> usiz
 /// taken as `iterproj` without it, as G25 takes `kill`. Seen in the
 /// fragment shaders of the window server's draws (YC9 run n1: refused by
 /// name 742 times, once G25 was taken). Mesa's table names the flag, its
-/// compiler never sets it, and no public source gives what it does. The
-/// flag is cleared on each `iterproj` of both parts, and the count
-/// returned. G80 (card #2943, question 20 = option 1 of the operator, mark
+/// compiler never sets it. A real M1 draws the same with and without it, in
+/// each kind of interpolation, clamped, with four samples and in front of a
+/// derivative or a discard (card #3680, `elide_*` of
+/// `hv/scripts/macos-m1-bits`). The flag is cleared on each `iterproj` of both
+/// parts, and the count returned. G80 (card #2943, question 20 = option 1 of the operator, mark
 /// TR): so is `iter` with it, which was refused until then.
 pub fn elide_unread(program: &mut vmlab_hv_agx::program::Program) -> usize {
     use vmlab_hv_agx::isa::Op;
@@ -3437,6 +3441,11 @@ fn build(
                 .tile_size
                 .filter(|_| !tile.layered)
                 .map(|tile| translate::TilePlace { tile }),
+            tile_before: targets
+                .iter()
+                .filter(|_| tile.samples == 1 && !tile.layered)
+                .map(|t| t.index)
+                .collect(),
             uvs_varyings: true,
             // GZ26b3: Mesa's epilog stores a 32-bit float target's words.
             float_targets: targets

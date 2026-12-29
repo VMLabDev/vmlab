@@ -145,9 +145,10 @@ impl Tx<'_> {
     }
 
     /// Whether the two halves behind the tile offset of `ins`, an `imgwblk`,
-    /// say what part of the block it writes: bit 68 (G2401).
+    /// say what part of the block it writes: bit 68 without bit 67 (G2401,
+    /// G2833).
     fn names_its_part(ins: &Instr) -> bool {
-        ins.bytes.get(8).is_some_and(|b| (b >> 4) & 1 == 1)
+        ins.bytes.get(8).is_some_and(|b| (b >> 3) & 3 == 0b10)
     }
 
     /// The tile offset that `ins`, an `imgwblk`, names, or `None` where only the
@@ -161,8 +162,9 @@ impl Tx<'_> {
     /// and with it the tile offset below.
     fn block_place(&mut self, ins: &Instr) -> Result<(Option<u32>, [Id; 2]), String> {
         let first = ins.srcs[0];
-        if first.kind != Kind::Reg {
-            return Err("tile offset".into());
+        if first.kind == Kind::Imm {
+            let zero = self.m.constant_u32(0);
+            return Ok((Some(first.value as u32), [zero, zero]));
         }
         let known = self.known.get(&(first.value as u16)).copied();
         if !Self::names_its_part(ins) {

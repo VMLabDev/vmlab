@@ -352,9 +352,11 @@ impl Contents {
             |a: &TileAccess, at: u32, bytes: u32| a.offset < at + bytes && at < a.offset + a.bytes;
         for a in accesses.iter().filter(|a| a.reads) {
             let stored = tile.offsets.iter().find(|(at, rt)| {
-                targets
-                    .iter()
-                    .any(|t| t.index == *rt && meet(a, *at, t.format.tile_bytes()))
+                targets.iter().any(|t| {
+                    let apart = (a.offset.checked_sub(*at))
+                        .is_some_and(|from| !t.format.holds(from, a.bytes));
+                    t.index == *rt && meet(a, *at, t.format.tile_bytes()) && !apart
+                })
             });
             if let Some((at, rt)) = stored {
                 return Err(format!(
@@ -469,7 +471,9 @@ fn read_parsed_bytes<T>(
 /// shader are given to this: in any other program the translation still
 /// refuses `kill` (GD8), and so does it on `smpi`. In a draw the flag was
 /// seen in the YC10 run q1. Mesa's packer and the applegpu table both call
-/// it the kill of helper invocations, which write no pixel.
+/// it the kill of helper invocations, which write no pixel. Card #3680: that is
+/// what it is. A real M1 draws the same with and without it (`before_sample` of
+/// `hv/scripts/macos-m1-bits`, and the bit in `Spec::helpers_end` of the table).
 pub fn smpf_kill_unread(program: &mut Program) -> usize {
     let mut n = 0;
     let parts = program.preamble.iter_mut().chain([&mut program.main]);
@@ -1058,6 +1062,7 @@ pub fn background(
         samples: tile.samples,
         varyings: Vec::new(),
         tile_place: None,
+        tile_before: Vec::new(),
         uvs_point_size: None,
         uvs_layer: None,
         uvs_clip: None,
@@ -1258,6 +1263,7 @@ pub fn end_of_tile(
         samples: tile.samples,
         varyings: Vec::new(),
         tile_place: None,
+        tile_before: Vec::new(),
         uvs_point_size: None,
         uvs_layer: None,
         uvs_clip: None,
@@ -1487,12 +1493,12 @@ pub fn tile_stores(
                 Op::Imgwblk => {
                     let (offset, texture) = (ins.srcs[0], ins.srcs[2]);
                     let at = ins.offset;
-                    if offset.kind != Kind::Reg {
-                        return Err(format!(
-                            "the imgwblk at +{at:#x}: a tile offset not in a register"
-                        ));
-                    }
-                    let Some(&value) = known.get(&(offset.value as u16)) else {
+                    // G2833 (card #3680): the instruction can hold the offset.
+                    let value = match offset.kind {
+                        Kind::Imm => Some(offset.value as u16),
+                        _ => known.get(&(offset.value as u16)).copied(),
+                    };
+                    let Some(value) = value else {
                         if !in_preamble && preamble_set.contains(&(offset.value as u16)) {
                             return Err(format!(
                                 "the imgwblk at +{at:#x} of the main program: a tile offset register set only in the preamble, whose registers the main program does not keep"

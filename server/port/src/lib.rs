@@ -8,6 +8,8 @@
 //!
 //! - [`gate`]: the limits for connections that are not known yet.
 //! - [`list`]: the accounts and clients on disk.
+//! - [`pairings`]: the open pairings.
+//! - `refusals`: the log lines for strangers.
 //! - [`service`]: both sockets, and who gets what.
 //! - `relay`: the bytes of one connection.
 //! - [`limits`]: every number.
@@ -15,6 +17,8 @@
 pub mod gate;
 pub mod limits;
 pub mod list;
+pub mod pairings;
+mod refusals;
 mod relay;
 pub mod service;
 #[cfg(test)]
