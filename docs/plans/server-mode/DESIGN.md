@@ -66,7 +66,9 @@ daemons together.
   channel. A connection belongs to one pairing (address, key of the server and own key) and
   not to the name of the server. When the entry on disk is another one or is gone, the
   client program ends the connection, and a command gets one from the new entry. So a name
-  that was paired again never leads to the old account. The log is
+  that was paired again never leads to the old account. Before a command that needs files,
+  the CLI gives the program the list of the lab for this server (F8), and goes on when the
+  list is on the disk. The log is
   `~/.local/state/vmlab/clientd.log`.
 
 **Who starts whom**
@@ -253,7 +255,7 @@ meaning yet, so each must be zero.
 |---|---|---|---|---|
 | `status` | 1 | interactive | S0 | The state of the link daemon, for messages |
 | `command` | 2 | interactive | S0 and S1 | One vmlab command: section 8 |
-| `files` | 3 | bulk | S1 | Requests of the server for files of the client: section 6 |
+| `files` | 3 | bulk | S1 | Requests of the server for files of the client: section 6.5. The client opens the channel |
 | `changes` | 4 | interactive | S1 | Change messages of the client (D1) |
 | `vnc` | 5 | interactive | S1 | One VNC connection to a machine |
 | `forward` | 6 | bulk | S3 | One connection to a port forward |
@@ -514,6 +516,7 @@ shell. The manual tells users to send it only through a way that they trust.
 |---|---|---|
 | `<server>/key` | 0600 | The private key for this server |
 | `<server>/server.json` | 0600 | Address, public key of the server, name of the account |
+| `<server>/served.json` | 0600 | The labs that use files of this client on this server, each with its list (F9) |
 | `labs.json` | 0600 | Which lab folder uses which server |
 | `paths.json` | 0600 | For each lab folder the paths outside of it that the user accepted, each with its right (F10) |
 
@@ -613,27 +616,48 @@ absolute path or an absolute link would leave the mount, and so would enough `..
 
 - **F8.** The client computes the list itself, from the lab file on its own disk, with
   the same code that reads lab files today. The server can ask for the list, but no
-  message can make it longer.
+  message can make it longer. `up` has to work with this list alone, so it also has the
+  templates that are defined beside the lab, with the files that their builds read.
 
 | Entry | Right |
 |---|---|
 | The folder of the lab file, without its `.vmlab` | read and write |
 | Each file that the lab file names: ISO and floppy images, disk images, scripts, handlers, boot files, logos, imports | read |
 | Folders of playbooks and the sources of media | read |
-| `share` and volumes with a host folder | read, and write unless `readonly` |
+| `share` and volumes with a host folder | read, and write unless `readonly` or `read_only` |
 | The host folder of a workspace (S5) | read and write |
 | Path arguments of one command (`cp`, `script`, a picture, a recording) | as the command needs it, until the command ends |
 
   When entries overlap, the longest path decides. So a read-only share in the lab folder
-  cannot be written over the connection at all, also not by a script.
+  cannot be written over the connection at all, also not by a script. A path that is named
+  two times gets the larger right.
+
+  A right belongs to a place, so nothing that has one of its own may leave its place: a
+  path of the list, a hidden folder and each folder above one cannot be renamed, removed or
+  replaced over the connection. Else a rename of the folder above a read-only share would
+  make the share writable. For the same reason a file that is read-only gets no second name.
+
+  Links on the way to a named path are part of the list with what they say, because the
+  kernel of the server has to follow them. The folders on the way show only the names that
+  lead to a path of the list. A path that is not there is not in the list: below the lab
+  folder it is covered by that, and outside of it the server gets "no such file".
 
   vmlab's own folders on the client are never served, also not when an allowed folder
   holds them, for example when the lab folder is the home folder: the config, state, data
-  and runtime directories of vmlab. Else the server could read the keys of section 5 or
-  write its own entry into `paths.json`.
+  and runtime directories of vmlab, and the folder that `VMLAB_WORK_DIR` names. Else the
+  server could read the keys of section 5 or write its own entry into `paths.json`. They are
+  known by device and inode too, so another path to them, such as a second mount or another
+  spelling on a Windows drive, does not help. A lab file that names a path in one of them is
+  an error at the command.
 - **F9.** The list is made again when the user runs a command for this lab on this
   client, and not when the lab file changes. A running lab keeps the entries that it was
-  started with until it is down.
+  started with until it is down. The client cannot see when that is. So the list is in
+  `served.json` (K3) before the server gets anything of it, a new list of the same lab adds
+  to the old one, and the server says with `release` that the lab is down. Each new list has
+  a new stamp, and a `release` with an older stamp changes nothing: it came from a run
+  before. A list in use keeps the client program and the connection up. A client program
+  that starts again goes on with the lists of the last one. So far `vm start` makes the
+  list, and `up` does it as soon as it works with a server.
 - **F10.** The lab folder can be written from the server, so the server, or a guest with
   a share on it, could write a new path into the lab file and wait for the next `up`. So
   the client serves a path outside of the lab folder only after the user has accepted it.
@@ -649,6 +673,14 @@ absolute path or an absolute link would leave the mount, and so would enough `..
     This lists the open paths of the lab in this folder, asks, and stores them. No option
     of `up` or another command accepts paths, because it would stay in scripts and accept
     each later path too.
+  - `vmlab server accept <path>...` does it without a terminal. It accepts only the paths
+    that it names, so a path that comes into the lab file later still stops the next
+    command. A path that the server may change needs `--write` too. There is no option that
+    accepts all paths, for the reason above.
+  - The client program checks this again when it gets a list and when it starts. To take a
+    yes back, delete the path from `paths.json`.
+  - A path that is not there needs no question, because it is not served (F8). When it is
+    there at a later command, that command asks.
   - Path arguments of a command need no question. The user has just typed them.
 - **F11.** The client enforces the list for each request, and read-only with it. A
   request that is not allowed gets `EACCES`. The server's own view of the list is only
@@ -656,7 +688,11 @@ absolute path or an absolute link would leave the mount, and so would enough `..
 - **F12.** The file server opens each path below an allowed folder without following a
   link (D12). The content of a link is given as it is, and the kernel of the server
   follows it inside of the mount (F5). So a link into another allowed folder works, and
-  one that leaves them all is refused. The message says to name the real path in the lab
+  one that leaves them all is refused. A path of a request that has a link before its last
+  name is refused too, because the kernel of the server has followed all links before it
+  asks. The client opens each folder of a path from the one before it, and works with what
+  it holds open. So a link that is put in the place of a folder during the access leads
+  nowhere. The message says to name the real path in the lab
   file. Inside of a share the usual rules stay: the virtio-fs device does not follow
   links on the server, and Samba follows none that leaves the share. An absolute link in
   a share of a Windows guest therefore does not work, also when its target is in the
@@ -667,8 +703,9 @@ absolute path or an absolute link would leave the mount, and so would enough `..
   the error of the client. It is never an empty folder, a short list or an empty file.
   This holds also when reading a list fails in the middle.
 - **F15.** New files belong to the user of the client and get the rights that a local
-  command would give. The server sees all owners as its own account (D9). Bits for
-  setuid and setgid are not set over the connection.
+  command would give, with the umask of the command that started the client program. The
+  server sees all owners as its own account (D9). Bits for setuid and setgid are not set over
+  the connection. Those that a file has already stay when its rights change.
 
 ### 6.4 Rules from the test
 
@@ -690,6 +727,65 @@ absolute path or an absolute link would leave the mount, and so would enough `..
   second that asks at each `open` (D1), the user gets one warning that names the setting
   of the system, and nothing is wrong, only slower. The same holds for folders that
   report nothing, such as the Windows drive in WSL.
+
+### 6.5 The messages
+
+This decides O3. A `files` channel is opened by the client as soon as a lab has a list. The
+server sends requests, and the client answers.
+
+- **M1.** A message is bytes and not JSON: a number of 8 bytes that the server chooses, one
+  byte for the kind, and the fields. Numbers have their lowest byte first. Names on Linux
+  need not be text, and each access of a program can become a request.
+- **M2.** Each answer has the number of its request. The client works on up to 16 requests
+  at a time and keeps no order between them. Who needs an order waits for the answer.
+- **M3.** The content of a file is no part of a message. It follows the message that has its
+  length, at most 1 MiB. A path has at most 4,096 bytes, and is absolute, without empty
+  parts, `.` and `..`.
+- **M4.** A list of a folder comes with the attributes of each entry, in several answers of
+  about 64 KiB, and `done` ends it. An error in the middle is the answer to the whole
+  request (F14).
+- **M5.** Small files do not come with the list. The client would read files that nobody
+  opens, and the list of a folder with large sources would wait for them. `fetch` gives a
+  whole small file in one round trip, and the server can send many of them without waiting.
+  So the server decides what it reads ahead, because only it sees what its programs do.
+- **M6.** Errors are numbers of Linux. A message that is broken ends the channel and not the
+  connection.
+- **M7.** An open file has a number that is valid on its channel. The client checks the list
+  again for each access to it, so a `release` ends it too. To keep it over a cut (D5) comes
+  with the mount.
+
+| Request | | Fields |
+|---|---|---|
+| `allowed` | 1 | Nothing. The present lists: for each lab its folder, its stamp, the home folder and the paths with their rights |
+| `release` | 2 | Folder and stamp of a lab that is down (F9) |
+| `look` | 3 | Path or open file |
+| `list`, `read link` | 4, 5 | Path |
+| `open` | 6 | Path, how, rights of a new file |
+| `read` | 7 | Open file, offset, length |
+| `write` | 8 | Open file, offset or the end of the file (D8), length. The content follows |
+| `close`, `sync` | 9, 10 | Open file |
+| `sync folder` | 11 | Path |
+| `fetch` | 12 | Path and the largest size that is wanted |
+| `make folder`, `make link`, `add name` | 13, 14, 15 | Path, and rights, target or the present name |
+| `remove`, `remove folder` | 16, 17 | Path |
+| `rename` | 18 | Both paths, and if a present one is replaced, kept or exchanged |
+| `change` | 19 | Path or open file, and size, rights and times |
+| `space` | 20 | Path. The size and the free space of its file system |
+| `seek` | 21 | Open file, offset, data or hole |
+
+| Answer | | Content |
+|---|---|---|
+| `error` | 0 | Number of the error |
+| `done` | 1 | Nothing, or the end of a list |
+| `allowed`, `names` | 2, 4 | A part of a list. More answers follow |
+| `attributes` | 3 | Kind, rights, size, times, device, inode, links |
+| `link` | 5 | What the link says |
+| `opened` | 6 | Number of the open file, and its attributes |
+| `content` | 7 | Length. The content follows |
+| `fetched` | 8 | Attributes, and the length of the content or that the file is larger |
+| `space`, `offset` | 9, 10 | Numbers |
+
+`src/client_files/message.rs` has each field in its order.
 
 ## 7. Two clients and one lab
 
@@ -721,7 +817,7 @@ absolute path or an absolute link would leave the mount, and so would enough `..
 | `server allow`, `disallow` | administrator | `server list` | known servers and their state |
 | `server new-key` | administrator | `server use <name>` | choose for this lab, `--local` takes it back |
 | `server pair` | user | `server forget <name>` | delete the key and the entry here |
-| | | `server accept` | accept outside paths of this lab (F10) |
+| | | `server accept` | accept outside paths of this lab, or only the named ones (F10) |
 | `server clients`, `remove` | user, or administrator for all | | |
 | `server status` | both | | |
 
@@ -1005,7 +1101,7 @@ have added files, ports, console, clipboard and microphone. The result is in
 |---|---|---|
 | O1 | Decided: no user unit, on WSL and on normal Linux. The first vmlab command starts the client program, also after a restart of the client ([t3-wsl.md](t3-wsl.md)) | T3 |
 | O2 | Decided: the way through the port service stays as it is. It fills 1 Gbit/s, and one stream reaches about 3 GB/s without a limit ([s0-connection.md](s0-connection.md)) | S0, part 3 |
-| O3 | The form of the requests in `files`, and if small files come with the list of a folder | S1 |
+| O3 | Decided: messages of bytes, with the content after them. Small files do not come with the list, and `fetch` gets one in one round trip (section 6.5) | S1 |
 | O4 | Where results go that vmlab puts below `.vmlab` today, such as pictures without a given path. They must land on the client, and F8 hides its `.vmlab` | S3 |
 | O5 | Labs in linked git worktrees on a frozen lab (PRD §21). They need the main checkout, which is outside of the lab folder. Refused until a card covers them | after S5 |
 | O6 | Decided for the picture: changed blocks without loss as the base, and VP9 in 4:4:4 for an area that changes all the time. Proposed for the rest: the clipboard only when the user asked for it, sound without a codec, the microphone off until the user turns it on ([t2-console.md](t2-console.md), V1 to V12). S4 confirms the proposals | T2, S4 |

@@ -55,8 +55,9 @@ has a proptest, quickcheck or other randomised test.
 | T38 | `apple_aea` | `fuzz/` | #3259 | an Apple Encrypted Archive, the form of the encrypted images of the macOS 27.3.1 restore image (`vmlab-hv-firmware/src/apple/aea.rs`, through the crate): `fields`, `Aea::open` with the prologue, the root header, the cluster headers and the padding, and reads through stored, LZFSE, LZVN, LZBITMAP and zlib segments; the input a whole archive, patches to a sealed one, or patches to its headers and segments before it is sealed, so that they are authentic |
 | T39 | `apple_wkdm` | `fuzz/` | #3485 | Apple M1 `wkdmd` reads one bitstream (`vmlab-hv-tcg-aarch64/src/wkdm.rs`, compiled by path). Each group starts with four two-bit tags followed by their values. The first fuzz byte modulo three selects how to use the remaining bytes. Mode 0 expands them directly, mode 1 compresses a page and checks the round trip if it fits, and mode 2 patches a compressed test page before expansion. Each patch gives a little-endian 16-bit offset modulo the page size and one replacement byte. |
 | T40 | `link` | `fuzz/` | #3612 | what the other side of a server mode connection sends (`server/link/`, reached through `vmlab::fuzzing`): by the first byte a server or a client (`Decoder`, `Mux::handle`) against forged frames and plain bytes, between the steps of the program at this end (open, accept, refuse, read, write, finish, reset, release, time), two correct ends over a wire that cuts the bytes anywhere, or `Hello::parse`, both messages of the pairing, the greeting, the answer byte and `PublicKey::from_der`; the oracle adds that the bounds on channels, windows, their store and waiting answers hold after each step, that what goes out is correct frames, and for two correct ends that no side finds a broken rule, every byte arrives in order, what was ended is complete and no channel is left over |
+| T41 | `client_files` | `fuzz/` | #3617 | what a server sends on a `files` channel to the file server of a client (`src/client_files/`, reached through `vmlab::fuzzing`): by the first byte `Request::decode`, `Answer::decode`, or a script of requests against a lab on the disk (open, read, write, make, link, rename, remove, change, seek), with paths into the list, beside it, through links and into the folders of vmlab; the oracle adds that a decoded message writes out the same bytes, that no answer has content of a hidden file, and that every read-only, hidden and outside file is unchanged at the end |
 
-`just fuzz <seconds>` runs T1, T2, T3, T5, T6, T7, T8, T9, T10, T11, T12, T13, T14, T15, T16, T17, T18, T19, T20, T22, T23, T24, T25, T26, T27, T28, T29, T30, T31, T32, T33, T34, T35, T36, T37, T38, T39 and T40. The
+`just fuzz <seconds>` runs T1, T2, T3, T5, T6, T7, T8, T9, T10, T11, T12, T13, T14, T15, T16, T17, T18, T19, T20, T22, T23, T24, T25, T26, T27, T28, T29, T30, T31, T32, T33, T34, T35, T36, T37, T38, T39, T40 and T41. The
 bodies of T8, T9, T10, T11, T12, T13, T14, T15, T16, T17, T18 and T38 are `raspi::fuzzing::one`, `apple::fuzzing::one`,
 `agx::fuzzing::one`, `apple::apfs::fuzzing::one`, `agx::fuzzing::shaders`, `agx::vdm_fuzzing::one`, `agx::texture_fuzzing::one`, `agx::cdm_fuzzing::one`, `agx::probe_set_fuzzing::one`, `apple::udif::fuzzing::one`, `apple::apfs::write::decmpfs_fuzzing::one` and `apple::aea::fuzzing::one`, which the tests
 of `vmlab-hv-firmware` (T8, T9, T11, T17, T18, T38) and `vmlab-hv-devices` (T10, T12, T13, T14, T15, T16) also run for a fixed number of iterations over a
@@ -129,6 +130,12 @@ code was merged. A server that takes a channel and lets go of it at once sends
 `RESET` without `ACCEPT`, which the client took for a broken rule. A client that
 gave up an open before it was sent put its opens out of order. A channel that
 ended with the connection did not give its window back. `scripts/fuzz-seeds.py` writes one seed for each way.
+
+T41's body is `client_files::fuzzing::one` (#3617). A test of `vmlab` runs it
+over a seeded mutator too. A script works on a lab in a temporary folder and
+picks its paths from a list of names, because the file server works on the real
+disk and the input must not choose a path there. `scripts/fuzz-seeds.py` writes
+one seed for each way.
 The security review of the connection (#3615) ran it for 65 minutes in three
 processes: 7.3 million inputs, 2,074 edges, no finding.
 
@@ -231,6 +238,7 @@ external crate.
 | P89 | greeting, answer byte, hello, both messages of the pairing, frames and the channel state machine | `server/link/src/hello.rs` `Hello::parse`, `server/link/src/pairing.rs` `PairingMessage::parse` and `PairingAnswer::parse`, `server/link/src/frame.rs` `Decoder::next_frame`, `server/link/src/mux.rs` `Mux::handle` | **yes, T40** |
 | P90 | the packets between the port service and the accounts of the server: JSON of at most 4 KiB | `server/link/src/accounts.rs` `decode` into `Request` and `FromService` | no (serde derives only; the caller is a local account that an administrator allowed, or the service) |
 | P91 | the messages of a `command` channel: the request of a paired client, and the answers of a server to the client | `src/remote_command.rs` `serve` (JSON into `Request`, then `Request::check`), `Sent::decode`, `Answer::decode`, and `Shown`, which lets only colours of the output through to a terminal | no (serde derives and one byte for the kind; the frames of P89 limit the length; unit tests cut the output at every byte) |
+| P92 | the messages of a `files` channel: the requests of a server for files of the client, and the answers | `src/client_files/message.rs` `Request::decode` and `Answer::decode`, `server.rs` `FileServer::answer` | **yes, T41** |
 
 ### 2.5 vmlab: what a registry, a template or an image supplies
 
