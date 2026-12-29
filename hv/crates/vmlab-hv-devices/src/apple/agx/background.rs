@@ -723,7 +723,12 @@ fn reached_case(
     let mut reads = Vec::new();
     let (case, run) = eot::dispatch(long, &halves, loads, &mut |va: u64, buf: &mut [u8]| {
         let read = users.read(slot, va, buf).map_err(|f| f.to_string());
-        reads.push((va, read.is_ok().then(|| buf.to_vec()).unwrap_or_default()));
+        let bytes = if read.is_ok() {
+            buf.to_vec()
+        } else {
+            Vec::new()
+        };
+        reads.push((va, bytes));
         read
     })
     .map_err(|why| format!("{short}; run as a dispatch: {why}"))?;
