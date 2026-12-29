@@ -150,12 +150,7 @@ impl FileServer {
 
     /// Does what the request asks for. `send` gets each answer, and says with
     /// `false` that nobody wants more.
-    pub fn answer(
-        &self,
-        request: Request,
-        content: &[u8],
-        send: &mut dyn FnMut(Reply) -> bool,
-    ) {
+    pub fn answer(&self, request: Request, content: &[u8], send: &mut dyn FnMut(Reply) -> bool) {
         let last = match self.run(request, content, send) {
             Ok(reply) => reply,
             Err(error) => Answer::Error(error.raw_os_error() as u16).into(),
@@ -282,9 +277,7 @@ impl FileServer {
                 old.to_move(&view.tree)?;
                 rustix::fs::unlinkat(&old.folder, &old.name, AtFlags::REMOVEDIR).map(done)?
             }
-            Request::Rename { from, to, replace } => {
-                rename(view, &from, &to, replace).map(done)?
-            }
+            Request::Rename { from, to, replace } => rename(view, &from, &to, replace).map(done)?,
             Request::Change { target, changes } => match target {
                 Target::Path(path) => {
                     let found = existing(view, &path)?;
@@ -308,7 +301,7 @@ impl FileServer {
                 }
             },
             Request::Space(path) => {
-                let space = rustix::fs::fstatvfs(&find(view, &path)?.node()?.0)?;
+                let space = rustix::fs::fstatvfs(&find(view, &path)?.node()?.node.0)?;
                 Answer::Space(Space {
                     block: space.f_frsize,
                     blocks: space.f_blocks,
@@ -415,8 +408,7 @@ const HELD: OFlags = OFlags::PATH.union(OFlags::CLOEXEC);
 /// One name in a folder that is open, without following a link.
 fn step(folder: &OwnedFd, name: &OsStr, flags: OFlags) -> Result<Node> {
     let flags = HELD | OFlags::NOFOLLOW | flags;
-    let resolve =
-        ResolveFlags::BENEATH | ResolveFlags::NO_SYMLINKS | ResolveFlags::NO_MAGICLINKS;
+    let resolve = ResolveFlags::BENEATH | ResolveFlags::NO_SYMLINKS | ResolveFlags::NO_MAGICLINKS;
     let node = rustix::fs::openat2(folder, name, flags, Mode::empty(), resolve)?;
     let about = about(&node)?;
     Ok((node, about))
@@ -476,7 +468,10 @@ fn place(view: &View, folder: &OwnedFd, at: &Path, name: &OsStr, of: &Statx) -> 
 fn find<'a>(view: &'a View, path: &Path) -> Result<Found<'a>> {
     let bytes = path.as_os_str().as_bytes();
     allow(bytes.len() <= PATH, Errno::NAMETOOLONG)?;
-    allow(bytes.first() == Some(&b'/') && !bytes.contains(&0), Errno::INVAL)?;
+    allow(
+        bytes.first() == Some(&b'/') && !bytes.contains(&0),
+        Errno::INVAL,
+    )?;
     // Before anything on the disk is touched.
     let refused = |access| match access {
         Access::Refused => Err(Errno::ACCESS),
@@ -655,7 +650,11 @@ fn attributes_of(of: &Statx) -> Attributes {
         accessed: time(of.stx_atime),
         modified: time(of.stx_mtime),
         changed: time(of.stx_ctime),
-        created: has_created.then(|| time(of.stx_btime)).unwrap_or_default(),
+        created: if has_created {
+            time(of.stx_btime)
+        } else {
+            Time::default()
+        },
     }
 }
 
@@ -798,7 +797,11 @@ fn read(file: &File, offset: u64, length: usize) -> Result<Vec<u8>> {
     let mut content = vec![0; length.min(CONTENT)];
     let mut have = 0;
     while have < content.len() {
-        match rustix::io::pread(file, &mut content[have..], offset.saturating_add(have as u64)) {
+        match rustix::io::pread(
+            file,
+            &mut content[have..],
+            offset.saturating_add(have as u64),
+        ) {
             Ok(0) => break,
             Ok(count) => have += count,
             Err(Errno::INTR) => {}

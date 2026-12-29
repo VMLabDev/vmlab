@@ -50,9 +50,8 @@ impl Accepted {
 
     /// The paths of this list that still need a yes.
     pub fn open<'a>(&self, list: &'a List) -> Vec<(&'a PathBuf, &'a Allowed)> {
-        let open = |(path, allowed): &(&PathBuf, &Allowed)| {
-            !self.has(&list.lab, path, allowed.right)
-        };
+        let open =
+            |(path, allowed): &(&PathBuf, &Allowed)| !self.has(&list.lab, path, allowed.right);
         list.outside().filter(open).collect()
     }
 }

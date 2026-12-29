@@ -437,6 +437,18 @@ mod tests {
     }
 
     #[test]
+    fn f9_a_command_that_starts_a_machine_brings_the_files_first() {
+        let files = |words: &[&str]| match place(&command(words)) {
+            Place::Server(rule) => rule.files,
+            _ => panic!("{words:?} has no way to the server"),
+        };
+        assert!(files(&["vm", "start", "a"]));
+        for words in [&["status"][..], &["exec", "a", "--", "id"], &["down"]] {
+            assert!(!files(words), "{words:?}");
+        }
+    }
+
+    #[test]
     fn a_reference_that_is_a_path_is_found() {
         for words in [
             &["exec", "../a", "--", "id"][..],

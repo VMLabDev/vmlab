@@ -47,7 +47,8 @@ impl Tree {
         let ways = tree.paths.keys().chain(tree.links.keys());
         let ways: Vec<PathBuf> = ways.chain(&tree.missing).cloned().collect();
         for path in &ways {
-            tree.way.extend(path.ancestors().skip(1).map(Path::to_owned));
+            tree.way
+                .extend(path.ancestors().skip(1).map(Path::to_owned));
         }
         for path in ways.iter().chain(&tree.hidden) {
             for path in path.ancestors() {

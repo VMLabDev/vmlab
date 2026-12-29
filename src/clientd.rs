@@ -512,6 +512,7 @@ async fn serve(path: &Path, program: Arc<Program>) -> Result<()> {
     let listener = crate::labd::one_shot::bind_private(path)
         .with_context(|| format!("binding {}", path.display()))?;
     info!(build = BUILD, "started");
+    program.serve_last();
     let left = tokio::select! {
         left = accept(&listener, &program) => Some(left),
         () = keep_house(&program) => None,
@@ -722,6 +723,20 @@ impl Program {
         done.map_err(anyhow::Error::from)
             .flatten()
             .map_err(|error| NoConnection::Failed(format!("{error:#}")))
+    }
+
+    /// Goes on with the labs that the last program served, on each server.
+    fn serve_last(&self) {
+        let names = self.servers.names().unwrap_or_else(|error| {
+            warn!("cannot look for labs that use files: {error:#}");
+            Vec::new()
+        });
+        for name in names {
+            // One that is broken says so to the command that needs it.
+            if Served::open(&self.servers, &name).is_ok_and(|served| !served.is_empty()) {
+                let _ = self.need(&name);
+            }
+        }
     }
 
     /// The link to this server, and what keeps it. A link of an older pairing
@@ -990,7 +1005,10 @@ impl Link {
                         never = self.keep_lab(lab) => match never {},
                     };
                     if let Err(error) = ended {
-                        info!(server = self.name, "the channel for files has ended: {error:#}");
+                        info!(
+                            server = self.name,
+                            "the channel for files has ended: {error:#}"
+                        );
                     }
                     sleep(FILES_AGAIN).await;
                 }
@@ -1067,6 +1085,9 @@ mod tests {
     use tokio::task::{JoinHandle, JoinSet};
 
     use super::*;
+    use crate::client_files::accepted::Accepted;
+    use crate::client_files::fuzzing::World;
+    use crate::client_files::message::{Answer, Request as FileRequest, Target};
     use crate::linkd::tests::{ALICE, BOB, Server, server};
     use crate::remote_command::{self, Exit, Lost, Request};
 
@@ -1681,6 +1702,134 @@ mod tests {
         assert!(!here.socket().exists());
         SocketGuard::acquire(&here.socket()).await.unwrap();
         here.task.await.unwrap().unwrap();
+    }
+
+    impl Here {
+        fn servers(&self) -> Servers {
+            Servers::at(self.folder.path().join("config/servers")).unwrap()
+        }
+
+        /// As a command that starts a machine.
+        async fn serve_files(&self, list: &List) -> Result<()> {
+            let start = async |_| bail!("it was started again");
+            serve_files_at(&self.socket(), "lab", list.clone(), start).await
+        }
+
+        /// The user has said yes to each path.
+        fn accept(&self, list: &List) {
+            for (path, allowed) in list.outside() {
+                Accepted::accept(&self.servers(), &list.lab, path, allowed.right).unwrap();
+            }
+        }
+    }
+
+    /// The answer of the client to the server.
+    async fn ask(channel: &mut Channel, request: FileRequest) -> Answer {
+        let answer = async {
+            channel.send_message(&request.encode(1)).await.unwrap();
+            channel.read_message().await.unwrap().unwrap()
+        };
+        let answer = timeout(Duration::from_secs(20), answer).await.unwrap();
+        Answer::decode(&answer).unwrap().1
+    }
+
+    async fn next(channels: &mut mpsc::UnboundedReceiver<Channel>) -> Channel {
+        let next = timeout(Duration::from_secs(20), channels.recv()).await;
+        next.expect("a channel for files comes").unwrap()
+    }
+
+    #[tokio::test]
+    async fn f9_the_files_of_a_lab_are_there_until_it_is_down() {
+        let server = server();
+        let mut channels = server.file_daemon(ALICE).await;
+        let mut here = here(&server).await;
+        let world = World::new();
+        // The command has asked. The client program does not rely on that.
+        let error = here.serve_files(&world.list).await.unwrap_err();
+        assert!(error.to_string().contains("not accepted"), "{error}");
+        here.accept(&world.list);
+        here.serve_files(&world.list).await.unwrap();
+        let look = |path| FileRequest::Look(Target::Path(world.path(path)));
+        let mut channel = next(&mut channels).await;
+        let found = ask(&mut channel, look("iso/win.iso")).await;
+        assert!(matches!(found, Answer::Attributes(_)), "{found:?}");
+        let refused = ask(&mut channel, look("outside/secret")).await;
+        assert!(matches!(refused, Answer::Error(_)), "{refused:?}");
+
+        // No command runs, and the lab keeps the program and the connection.
+        let link = here.link();
+        wait_for("the end of the command", || {
+            lock(&here.program.callers.0).0 == 0
+        })
+        .await;
+        all_over(&here.program.callers);
+        all_over(&link.needs);
+        sleep(HOUSEKEEPING * 3 / 2).await;
+        assert!(!here.task.is_finished());
+        // After a cut the files come back without a command.
+        here.wire.cut().await;
+        here.wire.mend().await;
+        let mut channel = next(&mut channels).await;
+        let Answer::Allowed { lab, stamp, .. } = ask(&mut channel, FileRequest::Allowed).await
+        else {
+            panic!("it has a list");
+        };
+        let end = channel.read_message().await.unwrap().unwrap();
+        assert_eq!(Answer::decode(&end), Some((1, Answer::Done)));
+        let release = FileRequest::Release { lab, stamp };
+        assert_eq!(ask(&mut channel, release).await, Answer::Done);
+        wait_for("the end of the need", || lock(&link.needs.0).0 == 0).await;
+        // The next lab uses the same channel.
+        here.serve_files(&world.list).await.unwrap();
+        let found = ask(&mut channel, look("iso/win.iso")).await;
+        assert!(matches!(found, Answer::Attributes(_)), "{found:?}");
+        wait_for("the need", || lock(&link.needs.0).0 == 1).await;
+    }
+
+    #[tokio::test]
+    async fn f9_a_new_client_program_serves_what_the_last_one_did() {
+        let server = server();
+        let mut channels = server.file_daemon(ALICE).await;
+        let here = here(&server).await;
+        let world = World::new();
+        here.accept(&world.list);
+        here.serve_files(&world.list).await.unwrap();
+        next(&mut channels).await;
+        here.task.abort();
+        here.program.close().await;
+
+        let program = Program::new(here.servers()).unwrap();
+        program.serve_last();
+        let mut channel = next(&mut channels).await;
+        let look = FileRequest::Look(Target::Path(world.path("iso/win.iso")));
+        let found = ask(&mut channel, look).await;
+        assert!(matches!(found, Answer::Attributes(_)), "{found:?}");
+    }
+
+    #[tokio::test]
+    async fn a_server_that_takes_no_files_still_takes_commands() {
+        let server = server();
+        server.link_daemon(ALICE).await;
+        let here = here(&server).await;
+        let world = World::new();
+        here.accept(&world.list);
+        here.serve_files(&world.list).await.unwrap();
+        here.call(Want::State).await.unwrap();
+        let link = here.link();
+        sleep(FILES_AGAIN / 2).await;
+        wait_for("the end of the need", || lock(&link.needs.0).0 == 0).await;
+        here.call(Want::State).await.unwrap();
+        assert_eq!(link.now.borrow().started, 1);
+    }
+
+    #[test]
+    fn f15_the_umask_of_the_command_is_known() {
+        use std::os::unix::fs::MetadataExt as _;
+
+        let folder = tempfile::tempdir().unwrap();
+        let file = std::fs::File::create(folder.path().join("new")).unwrap();
+        let umask = u32::from_str_radix(&own_umask().unwrap(), 8).unwrap();
+        assert_eq!(file.metadata().unwrap().mode() & 0o777, 0o666 & !umask);
     }
 
     #[test]

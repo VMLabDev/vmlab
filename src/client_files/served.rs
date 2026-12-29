@@ -112,7 +112,10 @@ impl Served {
             let done = change(&mut labs).and_then(|value| {
                 // Of a server that was forgotten just now nothing may come back.
                 let is_there = self.file.parent().is_some_and(Path::is_dir);
-                ensure!(is_there, "this machine is not paired with the server any more");
+                ensure!(
+                    is_there,
+                    "this machine is not paired with the server any more"
+                );
                 crate::durable_json::save(&self.file, &labs)?;
                 Ok(value)
             });
@@ -152,8 +155,7 @@ impl Served {
 
     /// The lab is down. Nothing happens when `stamp` is the one of an older list.
     pub(super) fn release(&self, lab: &Path, stamp: u64) -> Result<()> {
-        let is_present =
-            |labs: &Labs| labs.labs.get(lab).is_some_and(|lab| lab.stamp == stamp);
+        let is_present = |labs: &Labs| labs.labs.get(lab).is_some_and(|lab| lab.stamp == stamp);
         if !is_present(&self.view().labs) {
             return Ok(());
         }
@@ -182,7 +184,11 @@ fn keep(list: &mut List, old: List) {
 
 /// Takes out what the user has not accepted, or not any more.
 fn check(list: &mut List, accepted: &Accepted, own: &BTreeSet<PathBuf>) {
-    let open: Vec<PathBuf> = accepted.open(list).into_iter().map(|(p, _)| p.clone()).collect();
+    let open: Vec<PathBuf> = accepted
+        .open(list)
+        .into_iter()
+        .map(|(p, _)| p.clone())
+        .collect();
     list.paths.retain(|path, _| !open.contains(path));
     list.hidden.extend(own.iter().cloned());
 }

@@ -58,7 +58,10 @@ fn ask(
         };
         let question = format!("May the server {what} {}?", name(path));
         if !answer(&question)? {
-            bail!("Nothing was started, because {} was not accepted.", name(path));
+            bail!(
+                "Nothing was started, because {} was not accepted.",
+                name(path)
+            );
         }
         Accepted::accept(servers, &list.lab, path, allowed.right)?;
     }
@@ -132,7 +135,12 @@ fn table(open: &[(&PathBuf, &Allowed)]) -> String {
             Right::Read => "read ",
             Right::Write => "write",
         };
-        let _ = writeln!(out, "  {right}  {}  ({})", name(path), shown(&allowed.by, &[]));
+        let _ = writeln!(
+            out,
+            "  {right}  {}  ({})",
+            name(path),
+            shown(&allowed.by, &[])
+        );
     }
     out
 }
@@ -206,7 +214,7 @@ mod tests {
         // Another lab has its own answers.
         let other = List {
             lab: "/other".into(),
-            ..reads
+            ..list(&[("/srv/a", Right::Read)])
         };
         assert_eq!(ask(&servers, &other, Some(yes)).unwrap(), 1);
     }
@@ -235,8 +243,13 @@ mod tests {
             ("/srv/b", Right::Read),
             ("/srv/\u{1b}[2J", Right::Read),
         ]);
-        let error = ask(&servers, &list, None::<Nobody>).unwrap_err().to_string();
-        assert!(error.contains("write  /srv/it's $(id)  (vm \"a\": share)"), "{error}");
+        let error = ask(&servers, &list, None::<Nobody>)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("write  /srv/it's $(id)  (vm \"a\": share)"),
+            "{error}"
+        );
         assert!(error.contains("vmlab server accept -- /srv/b\n"), "{error}");
         assert!(!error.contains('\u{1b}'), "{error}");
         let command = error.lines().find(|line| line.contains("--write")).unwrap();

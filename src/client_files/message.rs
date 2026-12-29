@@ -786,6 +786,7 @@ impl Answer {
     }
 
     /// How many bytes follow the message.
+    #[allow(dead_code)] // As `Request::encode`.
     pub fn content(&self) -> usize {
         match self {
             Answer::Content(length) | Answer::Fetched(_, Some(length)) => *length as usize,

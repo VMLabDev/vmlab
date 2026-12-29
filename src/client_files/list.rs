@@ -134,7 +134,12 @@ impl Maker<'_> {
         let path = std::path::absolute(self.root.join(path))?;
         let found = resolve(&path).with_context(|| format!("looking for {}", path.display()))?;
         let list = &mut self.list;
-        for path in found.links.iter().map(|(link, _)| link).chain([&found.real]) {
+        for path in found
+            .links
+            .iter()
+            .map(|(link, _)| link)
+            .chain([&found.real])
+        {
             ensure!(
                 path.to_str().is_some(),
                 "{}: the name of {} is no UTF-8 text, and server mode needs one",
