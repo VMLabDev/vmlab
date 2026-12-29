@@ -879,4 +879,65 @@ mod tests {
         stop.store(true, Ordering::Relaxed);
         pause.wait(&stop);
     }
+
+    /// Two modules that differ in one word, wherever it is, and two pipelines
+    /// that differ in their descriptors or their state alone have keys of their
+    /// own.
+    #[test]
+    fn a_word_or_the_state_makes_another_key() {
+        let state = DrawState {
+            formats: vec![37],
+            depth: 0,
+            stencil: 0,
+            topology: Topology::Rectangles,
+            restart: false,
+            provoking_last: false,
+            probe: false,
+            samples: 1,
+            polygon: PolygonMode::Fill,
+            depth_clip: true,
+            depth_clamp: false,
+            bresenham: false,
+            discard: false,
+            writes: Vec::new(),
+        };
+        let words = vec![7u32; 3000];
+        let slots = [Slots::default(), Slots::default()];
+        let key = |fs: &[u32], vs: &[u32], slots: &[Slots; 2], push, state: &DrawState| {
+            draw_key([fs, vs], slots, push, state, false)
+        };
+        let mut keys = vec![
+            key(&words, &words, &slots, 0, &state),
+            key(&words, &words, &slots, 16, &state),
+            // The same words, cut at another place.
+            key(&words[1..], &[&words[..], &[7]].concat(), &slots, 0, &state),
+            kernel_key(&words, &slots[0]),
+        ];
+        for at in [0, 1023, 1024, 2999] {
+            let mut other = words.clone();
+            other[at] ^= 1;
+            keys.push(key(&other, &words, &slots, 0, &state));
+            keys.push(key(&words, &other, &slots, 0, &state));
+            keys.push(kernel_key(&other, &slots[0]));
+        }
+        let heap = Slots {
+            heap: 1,
+            ..Slots::default()
+        };
+        keys.push(kernel_key(&words, &heap));
+        keys.push(key(&words, &words, &[heap, Slots::default()], 0, &state));
+        for change in [
+            |s: &mut DrawState| s.samples = 4,
+            |s: &mut DrawState| s.probe = true,
+            |s: &mut DrawState| s.formats = vec![44],
+            |s: &mut DrawState| s.writes = vec![(0, 1)],
+            |s: &mut DrawState| s.discard = true,
+        ] {
+            let mut other = state.clone();
+            change(&mut other);
+            keys.push(key(&words, &words, &slots, 0, &other));
+        }
+        let all: HashSet<Key> = keys.iter().copied().collect();
+        assert_eq!(all.len(), keys.len());
+    }
 }
