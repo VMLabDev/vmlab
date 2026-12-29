@@ -206,7 +206,8 @@ impl Plan {
             Source::Record(serde_json::to_vec(&record)?),
         );
         for file in freeze::plan::CARRIED {
-            if file != "tsc-hz"
+            // A key is never exported.
+            if !matches!(file, "tsc-hz" | freeze::plan::SEP_STATE)
                 && let Some(path) = files.get(file)
             {
                 self.carry(format!("{name}/{file}"), path.clone())?;

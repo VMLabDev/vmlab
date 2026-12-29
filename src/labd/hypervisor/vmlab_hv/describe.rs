@@ -227,6 +227,7 @@ pub(crate) fn container(
         apple_usb2_repeater_gate: false,
         apple_pmp_clpc_name: None,
         apple_dcp_interface: None,
+        apple_sep_state: None,
     })
 }
 
@@ -922,6 +923,7 @@ pub(crate) fn vm(
         apple_usb2_repeater_gate: false,
         apple_pmp_clpc_name: None,
         apple_dcp_interface: None,
+        apple_sep_state: None,
     })
 }
 
@@ -1185,6 +1187,7 @@ fn virt(
         apple_usb2_repeater_gate: false,
         apple_pmp_clpc_name: None,
         apple_dcp_interface: None,
+        apple_sep_state: None,
     })
 }
 
@@ -1399,6 +1402,7 @@ fn riscv_virt(
         apple_usb2_repeater_gate: false,
         apple_pmp_clpc_name: None,
         apple_dcp_interface: None,
+        apple_sep_state: None,
     })
 }
 
@@ -1659,6 +1663,7 @@ fn board_machine(
     let apple_pmp_clpc_name = macos.then(|| paths.apple_pmp_clpc_name.clone()).flatten();
     // The value that the display driver of 27.3.1 asks for (card #3267).
     let apple_dcp_interface = macos.then(|| paths.apple_dcp_interface.clone()).flatten();
+    let apple_sep_state = macos.then(|| paths.apple_sep_state.clone()).flatten();
     // Card #3019: with the GPU, Apple's display driver runs, and it needs
     // the two lists of the display coprocessor. Without it the machine is
     // the one it was: the boot framebuffer with the kernel's console.
@@ -1753,6 +1758,7 @@ fn board_machine(
         apple_usb2_repeater_gate: false,
         apple_pmp_clpc_name,
         apple_dcp_interface,
+        apple_sep_state,
     })
 }
 
@@ -2634,6 +2640,8 @@ mod tests {
             apple_pmp_clpc_name: Some(vmlab_hv_proto::machine::ApplePmpName::new("ZZZ")),
             // Card #3267: so does the value of the display firmware.
             apple_dcp_interface: Some(vmlab_hv_proto::machine::AppleDcpInterface::new("12345678")),
+            // Card #3678: and the place of the key bags' state.
+            apple_sep_state: Some("/lab/.vmlab/vms/v/sep-state".into()),
             ..paths.clone()
         };
         assert!(!format!("{named:?}").contains("ZZZ"));
@@ -2644,6 +2652,7 @@ mod tests {
             Some("ZZZ")
         );
         assert_eq!(d.apple_dcp_interface, named.apple_dcp_interface);
+        assert_eq!(d.apple_sep_state, named.apple_sep_state);
         assert!(d.has_secrets());
         assert!(
             !serde_json::to_string(&d.redacted())
