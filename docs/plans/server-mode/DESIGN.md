@@ -820,7 +820,11 @@ The server needs systemd, `/dev/fuse` and `fusermount3` (package `fuse3`), and
 - **B2.** The system unit has: `StateDirectory` (0700) and `RuntimeDirectory` (0755),
   `NoNewPrivileges`, an empty set of capabilities, `ProtectSystem=strict`, `ProtectHome`,
   `PrivateTmp`, `PrivateDevices`, `RestrictAddressFamilies` for IPv4, IPv6 and unix, the
-  system calls of `@system-service`, `MemoryMax=256M`, and `LimitNOFILE=65536`. That limit
+  system calls of `@system-service` without those of `@privileged` and `@resources`, and
+  only the native ones, `ProtectProc=invisible`, all other `Protect...` and `Restrict...`
+  options that the service does not need, `MemoryDenyWriteExecute`, `LimitCORE=0` because a
+  memory dump has the key and the traffic of all users, `MemoryMax=256M`, and
+  `LimitNOFILE=65536`. That limit
   is higher than the service needs for its own files: the kernel also counts the
   descriptors that link daemons have not taken yet, for all accounts together.
 - **B3.** The user unit of the link daemon must have none of these. `NoNewPrivileges`

@@ -235,8 +235,24 @@ ProtectSystem=strict
 ProtectHome=yes
 PrivateTmp=yes
 PrivateDevices=yes
+ProtectProc=invisible
+ProtectClock=yes
+ProtectControlGroups=yes
+ProtectHostname=yes
+ProtectKernelLogs=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
 RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
 SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+SystemCallErrorNumber=EPERM
+LimitCORE=0
 MemoryMax=256M
 LimitNOFILE=65536
 
@@ -864,6 +880,30 @@ mod tests {
         super::place(&path, b"program", 0o755).unwrap();
         let error = is_installed(&path, own, b"program").unwrap_err();
         assert!(error.to_string().contains("others than root"), "{error}");
+    }
+
+    #[test]
+    fn the_port_service_has_few_rights() {
+        let unit = port_unit(&Choice::default()).unwrap();
+        // What a program that broke the service must not get back (B2, H10).
+        for line in [
+            "User=vmlab-port",
+            "NoNewPrivileges=yes",
+            "CapabilityBoundingSet=",
+            "ProtectSystem=strict",
+            "ProtectHome=yes",
+            "ProtectProc=invisible",
+            "RestrictNamespaces=yes",
+            "MemoryDenyWriteExecute=yes",
+            // Without it the filter says nothing about the calls of 32-bit
+            // programs.
+            "SystemCallArchitectures=native",
+            "SystemCallFilter=@system-service",
+            // The key and the traffic of all users would be in it.
+            "LimitCORE=0",
+        ] {
+            assert!(unit.lines().any(|found| found == line), "{line}: {unit}");
+        }
     }
 
     #[test]
