@@ -183,6 +183,7 @@ mod probe_set_tests;
 pub mod queue;
 pub mod sampling;
 pub mod shader_cache;
+pub mod shader_list;
 pub mod spares;
 pub mod sparse;
 #[cfg(test)]

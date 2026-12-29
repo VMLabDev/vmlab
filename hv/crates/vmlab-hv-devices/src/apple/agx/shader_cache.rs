@@ -20,7 +20,8 @@ use vmlab_hv_agx::translate::{
 };
 
 use super::background::{self, Code};
-use super::prepared::Prepared;
+use super::prepared::{Origin, Prepared};
+use super::shader_list::{HostHalves, Recipe};
 use super::target::UscList;
 use super::uat::{self, UserVm};
 
@@ -40,6 +41,11 @@ const INSTR_BYTES: usize = 512;
 fn program_bytes(p: &Program) -> usize {
     let count = |code: &Vec<Instr>| code.len();
     (p.main.len() + p.preamble.as_ref().map_or(0, count)) * INSTR_BYTES
+}
+
+/// A program with what it was decoded from, which goes only with it.
+fn kept_bytes(p: &Prepared) -> usize {
+    program_bytes(p) + p.origin().map_or(0, Origin::host_bytes)
 }
 
 /// Items with their sizes, the one used last at the back; past a bound the
@@ -83,7 +89,7 @@ impl<T> Kept<T> {
 }
 
 struct Decoded {
-    code: Code,
+    code: Arc<Code>,
     /// G2210: the functions that its calls through a register may reach, by
     /// their addresses from the USC base, and where the program was, from
     /// which the places of its functions in `code` count.
@@ -147,6 +153,8 @@ impl<T> Translated<T> {
 pub struct Shared {
     pub spirv: Arc<Vec<u32>>,
     pub interface: Arc<Interface>,
+    /// What it was made of, for the list of pipelines (card #3698).
+    pub recipe: Option<Arc<Recipe>>,
 }
 
 /// What the translation of an end-of-tile program gives, also a refusal: the
@@ -192,6 +200,15 @@ pub struct ShaderCache {
 }
 
 impl ShaderCache {
+    /// What the bindings of a draw's shader take of the device.
+    pub fn host(&self) -> HostHalves {
+        HostHalves {
+            halves: self.native_halves,
+            half_fma: self.native_half_fma,
+            quads: self.quads,
+        }
+    }
+
     /// The program that `list` names at the USC base `base`, when one of
     /// the same bytes is kept, and whether it is past
     /// [`MAX_CODE`](background::MAX_CODE). `chosen`: the functions that its
@@ -251,7 +268,20 @@ impl ShaderCache {
         // the case that a job reaches is taken.
         let copies = if long { 1 } else { 2 };
         let bytes = copies * program_bytes(&program) + code.host_bytes();
-        let program = Arc::new(Prepared::from(program));
+        let code = Arc::new(code);
+        let program = Arc::new(match shader {
+            Some(shader) => Prepared::decoded(
+                program,
+                Origin {
+                    code: code.clone(),
+                    shader,
+                    chosen: chosen.to_vec(),
+                    taker: None,
+                    reached: None,
+                },
+            ),
+            None => Prepared::from(program),
+        });
         self.programs.keep(
             MAX_KEPT,
             bytes,
@@ -287,6 +317,13 @@ impl ShaderCache {
         let made = Shared {
             spirv: Arc::new(made.spirv),
             interface: Arc::new(made.interface),
+            recipe: program.origin().map(|_| {
+                Arc::new(Recipe {
+                    program: program.clone(),
+                    stage,
+                    bindings: bindings.clone(),
+                })
+            }),
         };
         self.counts.translated += 1;
         let i = &made.interface;
@@ -296,7 +333,7 @@ impl ShaderCache {
         };
         self.translations.keep(
             MAX_KEPT,
-            program_bytes(program) + made.spirv.len() * 4,
+            kept_bytes(program) + made.spirv.len() * 4,
             Translated {
                 program: program.clone(),
                 stage,
@@ -323,7 +360,7 @@ impl ShaderCache {
         let words = made.as_ref().as_ref().map_or(0, |t| t.spirv.len());
         self.stores.keep(
             MAX_KEPT_STORES,
-            program_bytes(program) + words * 4,
+            kept_bytes(program) + words * 4,
             Translated {
                 program: program.clone(),
                 stage,

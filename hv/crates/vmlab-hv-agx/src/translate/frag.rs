@@ -83,7 +83,9 @@ pub const SLOT_PRIMITIVE_ID: u32 = u32::MAX - 1;
 /// `PointCoord` undefined outside a point. So a draw that is not of
 /// points reads fixed values, `(0, 0, 0, 1)`, and not the host's
 /// `PointCoord`.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize,
+)]
 pub enum PointCoord {
     /// A draw that is not of points.
     #[default]
@@ -100,7 +102,7 @@ pub enum PointCoord {
 /// One coefficient register binding of a fragment program, as Mesa's
 /// compiler reports it (`agx_cf_binding`): `count` components of `slot`
 /// from component `offset`, in coefficient registers from `cf_base`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct CfBinding {
     pub cf_base: u32,
     pub slot: u32,

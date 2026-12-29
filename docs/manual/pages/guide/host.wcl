@@ -284,9 +284,19 @@ DOC
 
   p <<'DOC'
 The first start of macOS makes the host's driver compile large shaders, for
-which it takes many seconds each. The driver keeps them for the next start in
-`~/.local/share/vmlab/shaders`, which takes at most 4 GB. You can delete the
-folder while no VM runs. The next start is then as slow as the first one.
+which it takes many seconds each, and icons of the Dock can stay blank in that
+start. The driver keeps the shaders for the next start in
+`~/.local/share/vmlab/shaders`, in a folder for each GPU model and each version
+of the NVIDIA driver. Each folder takes at most 4 GB. A start with a new NVIDIA
+driver removes the folders of the older ones.
+DOC
+
+  p <<'DOC'
+`~/.local/share/vmlab/shader-list` holds the large programs that your guests
+gave the GPU, at most 256 MB. After a change of the GPU, the driver or vmlab,
+the next start compiles them again in the background while macOS boots. Both
+folders stay on the machine: no template, export or push has them. You can
+delete them while no VM runs. The next start is then as slow as the first one.
 DOC
 
   h3 "The viewer"

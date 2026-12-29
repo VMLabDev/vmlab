@@ -64,7 +64,7 @@ pub const SWIZZLE_ONE: u8 = 4;
 pub const SWIZZLE_ZERO: u8 = 5;
 
 /// How a channel holds its value.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum ChannelKind {
     Unorm,
     Snorm,
@@ -87,7 +87,7 @@ pub enum ChannelKind {
 
 /// One channel of a texel: its kind, its bits, and its first bit from the
 /// texel's first byte, little-endian.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Channel {
     pub kind: ChannelKind,
     pub bits: u32,
@@ -95,7 +95,7 @@ pub struct Channel {
 }
 
 /// How a texel's channels are packed.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Encoding {
     /// Memory channels 0 to 3, each at its own bits.
     Channels([Option<Channel>; 4]),
@@ -106,7 +106,7 @@ pub enum Encoding {
 }
 
 /// The format of a texel by address.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct TexelFormat {
     /// The bytes of a texel: 1, 2, 4, 8 or 16.
     pub bytes: u32,
@@ -133,7 +133,7 @@ pub struct TexelFormat {
 }
 
 /// The tiling of one level, as `Miptree::offset` reads it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum TexelTiling {
     /// Rows of `stride` bytes.
     Linear { stride: u32 },
@@ -143,7 +143,7 @@ pub enum TexelTiling {
 }
 
 /// Where the texels of one level of an image are.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct TexelLayout {
     /// The GPU address of the level's first layer.
     pub base: u64,
@@ -163,7 +163,7 @@ pub struct TexelLayout {
 }
 
 /// An image a kernel reaches by address through a texture state slot.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct AddressImage {
     pub slot: u32,
     pub format: TexelFormat,
@@ -1456,14 +1456,14 @@ impl Tx<'_> {
     ) -> Result<(Id, Id), String> {
         // G102 (card #2957): the pair of a 2D image can be of 16-bit
         // registers, as applegpu gives the size bit of the coordinate. The
-        // forms with a layer or a sample stay refused: no source read says
-        // where their 16-bit form holds the two. G2061 (card #3484), mark TR:
+        // forms with a sample stay refused: no source read says where their
+        // 16-bit form holds it. G2061 (card #3484), mark TR:
         // a 3D image has its three in the halves one after the other. A kernel
         // of 27.3.1 reads a 2D image at `r9l`, writes `r10l`, the half after
-        // the pair, and reads a 3D image at `r9l`.
-        let plain = !s.arrayed && !s.ms;
-        if coord.kind != Kind::Reg || !(coord.size == 32 || coord.size == 16 && plain) {
-            return Err("coordinates not in 32-bit registers".into());
+        // the pair, and reads a 3D image at `r9l`. G2573 (card #3633), mark
+        // TR: so has a 2D array its x, y and layer.
+        if coord.kind != Kind::Reg || !(coord.size == 32 || coord.size == 16 && !s.ms) {
+            return Err(super::image::not_32_bit(coord, s));
         }
         let l = img.layout;
         l.check()?;

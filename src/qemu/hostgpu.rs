@@ -214,6 +214,95 @@ impl Sysfs {
     }
 }
 
+impl Sysfs {
+    /// The name of the folder in which the host's driver keeps the shaders
+    /// that it compiled for this GPU: its PCI ids, and for NVIDIA's driver
+    /// its version. Two cards of one model share a folder, since the same
+    /// compiled shader runs on both. Mesa names no version in sysfs and needs
+    /// none here: its cache has the build id of the driver in each key.
+    /// `None` when the ids cannot be read.
+    fn shader_cache_name(&self, gpu: &RenderGpu) -> Option<ShaderCacheName> {
+        let word = |p: PathBuf| {
+            let text = std::fs::read_to_string(p).ok()?;
+            let text = text.trim().trim_start_matches("0x").to_string();
+            let plain = |c: char| c.is_ascii_alphanumeric() || c == '.';
+            let named = text.starts_with(|c: char| c.is_ascii_alphanumeric());
+            (named && text.len() <= 40 && text.chars().all(plain)).then_some(text)
+        };
+        let dev = self.devices().join(&gpu.address);
+        let ids = format!(
+            "{}-{}",
+            word(dev.join("vendor"))?,
+            word(dev.join("device"))?
+        );
+        let version = match gpu.driver.as_deref() {
+            Some("nvidia") => word(self.root.join("module/nvidia/version")),
+            _ => None,
+        };
+        Some(ShaderCacheName { ids, version })
+    }
+}
+
+/// What [`Sysfs::shader_cache_name`] reads.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ShaderCacheName {
+    ids: String,
+    version: Option<String>,
+}
+
+impl ShaderCacheName {
+    fn dir(&self) -> String {
+        match &self.version {
+            Some(version) => format!("{}-{version}", self.ids),
+            None => self.ids.clone(),
+        }
+    }
+}
+
+/// Makes the folder of a plan's `shader_cache`, for this user only, and
+/// removes the folders that the same GPU had with other versions of its
+/// driver: no driver can read them any more, and each may have 4 GB. The
+/// version of a loaded kernel module cannot change while a VM renders with
+/// it, so no running VM uses one of them.
+pub fn make_shader_cache(dir: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::DirBuilderExt;
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(dir)?;
+    for old in old_shader_caches(dir) {
+        tracing::info!(
+            "removing the shader cache of an older driver, {}",
+            old.display()
+        );
+        if let Err(e) = std::fs::remove_dir_all(&old) {
+            tracing::warn!("{}: {e}", old.display());
+        }
+    }
+    Ok(())
+}
+
+/// The folders beside `dir` of the same PCI ids and another driver version.
+fn old_shader_caches(dir: &Path) -> Vec<PathBuf> {
+    let parts = |p: &Path| {
+        let name = p.file_name()?.to_str()?;
+        let mut parts = name.splitn(3, '-').map(str::to_string);
+        Some((parts.next()?, parts.next()?, parts.next()?))
+    };
+    let Some((vendor, device, version)) = parts(dir) else {
+        return Vec::new();
+    };
+    let entries = dir.parent().and_then(|p| std::fs::read_dir(p).ok());
+    entries
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+        .map(|e| e.path())
+        .filter(|p| parts(p).is_some_and(|(v, d, n)| v == vendor && d == device && n != version))
+        .collect()
+}
+
 /// `/dev/dri/renderDN` for the first `renderD*` under the device's `drm/`.
 fn render_node(dev: &Path) -> Option<PathBuf> {
     let mut nodes: Vec<String> = std::fs::read_dir(dev.join("drm"))
@@ -327,6 +416,9 @@ pub fn emulator_env(
 /// that was started a few times filled that: then the same shaders are
 /// compiled in each start. NVIDIA's driver cuts a folder back to its limit in
 /// each program that does not set another one, so this one is vmlab's own.
+/// The limit is for the folder, and the driver throws away the oldest shaders
+/// above it, so each GPU and driver version has a folder of its own
+/// ([`Sysfs::shader_cache_name`]).
 fn shader_cache_env(dir: &Path) -> [(String, String); 4] {
     let dir = dir.display().to_string();
     [
@@ -337,6 +429,10 @@ fn shader_cache_env(dir: &Path) -> [(String, String); 4] {
     ]
     .map(|(name, value)| (name.into(), value))
 }
+
+/// vmlab-hv's `agx::shader_list::LIST_ENV`: the folder of the list of the
+/// shaders that `agx` guests needed on this machine.
+const SHADER_LIST_ENV: &str = "VMLAB_HV_AGX_SHADER_LIST";
 
 /// The host GPU a `gpu {}` resolves to on this host (§5.2), before sysfs is
 /// asked about it.
@@ -688,8 +784,14 @@ pub fn render_plan(
         }
         plan.env = emulator_env(vulkan, plan.gpu.as_ref(), icd, plan.vk_layer.as_deref());
         if gpu.mode == GpuMode::Agx {
-            let dir = data.join("shaders");
+            let name = plan.gpu.as_ref().and_then(|g| sysfs.shader_cache_name(g));
+            let shaders = data.join("shaders");
+            let dir = name.map_or_else(|| shaders.join("other"), |n| shaders.join(n.dir()));
             plan.env.set.extend(shader_cache_env(&dir));
+            // Which shaders the guest needs, whatever GPU the host has: from
+            // it vmlab-hv fills the driver's cache in the background.
+            let list = data.join("shader-list").display().to_string();
+            plan.env.set.push((SHADER_LIST_ENV.into(), list));
             plan.shader_cache = Some(dir);
         }
         // The memory rule is the layer's, so it goes only where the layer does.
@@ -1237,7 +1339,8 @@ mod tests {
         assert_eq!(plan.name.as_deref(), Some("AMD1"));
         assert_eq!(plan.gpu.unwrap().address, "0000:72:00.0");
         // G2714: the compiled shaders are in a folder of vmlab, with room.
-        let dir = Path::new(DATA).join("shaders");
+        let dir = Path::new(DATA).join("shaders/other");
+        let list = Path::new(DATA).join("shader-list");
         let at = dir.to_str().unwrap();
         assert_eq!(
             set(&plan.env),
@@ -1247,11 +1350,84 @@ mod tests {
                 ("__GL_SHADER_DISK_CACHE_SIZE", "4294967296"),
                 ("MESA_SHADER_CACHE_DIR", at),
                 ("MESA_SHADER_CACHE_MAX_SIZE", "4G"),
+                ("VMLAB_HV_AGX_SHADER_LIST", list.to_str().unwrap()),
             ]
         );
         assert_eq!(plan.shader_cache, Some(dir));
         assert_eq!((plan.vk_layer, plan.uncached_memory_policy), (None, None));
         assert!(plan.warnings.is_empty(), "{:?}", plan.warnings);
+    }
+
+    /// Gives a fake device its PCI ids.
+    fn fake_ids(root: &Path, address: &str, vendor: &str, device: &str) {
+        let dev = root.join("bus/pci/devices").join(address);
+        std::fs::write(dev.join("vendor"), format!("{vendor}\n")).unwrap();
+        std::fs::write(dev.join("device"), format!("{device}\n")).unwrap();
+    }
+
+    /// Card #3698: another GPU and another version of NVIDIA's driver have
+    /// another folder, and two cards of one model have the same.
+    #[test]
+    fn each_gpu_and_driver_version_has_its_own_shader_cache() {
+        let sys = fake_host();
+        let root = sys.path();
+        fake_ids(root, "0000:01:00.0", "0x10de", "0x2b85");
+        fake_ids(root, "0000:05:00.0", "0x10de", "0x2b85");
+        fake_ids(root, "0000:72:00.0", "0x1002", "0x13c0");
+        std::fs::create_dir_all(root.join("module/nvidia")).unwrap();
+        let version = |v: &str| std::fs::write(root.join("module/nvidia/version"), v).unwrap();
+        let sysfs = Sysfs::new(root);
+        let name = |address: &str| {
+            let gpu = sysfs.resolve(address).unwrap();
+            sysfs.shader_cache_name(&gpu).map(|n| n.dir())
+        };
+        version("615.78.08\n");
+        assert_eq!(name("0000:01:00.0").unwrap(), "10de-2b85-615.78.08");
+        assert_eq!(name("0000:05:00.0"), name("0000:01:00.0"));
+        assert_eq!(name("0000:72:00.0").unwrap(), "1002-13c0");
+        version("620.10\n");
+        assert_eq!(name("0000:01:00.0").unwrap(), "10de-2b85-620.10");
+        // No path out of the folder, and no name without ids.
+        version("../../x\n");
+        assert_eq!(name("0000:01:00.0").unwrap(), "10de-2b85");
+        assert_eq!(name("0000:00:02.0"), None);
+    }
+
+    /// Card #3698: a new driver version removes the folder of the old one and
+    /// nothing else.
+    #[test]
+    fn a_new_driver_version_removes_the_cache_of_the_old_one() {
+        use std::os::unix::fs::PermissionsExt;
+        let data = tempfile::tempdir().unwrap();
+        let shaders = data.path().join("shaders");
+        let all = [
+            "10de-2b85-1.0",
+            "10de-2b85-2.0",
+            "10de-2204-1.0",
+            "1002-13c0",
+            "GLCache",
+        ];
+        for name in all {
+            std::fs::create_dir_all(shaders.join(name).join("x")).unwrap();
+        }
+        let left = || {
+            let entries = std::fs::read_dir(&shaders).unwrap();
+            let mut names: Vec<String> = entries
+                .map(|e| e.unwrap().file_name().into_string().unwrap())
+                .collect();
+            names.sort();
+            names
+        };
+        make_shader_cache(&shaders.join("1002-13c0")).unwrap();
+        assert_eq!(left().len(), all.len());
+        let new = shaders.join("10de-2b85-3.0");
+        make_shader_cache(&new).unwrap();
+        assert_eq!(
+            left(),
+            ["1002-13c0", "10de-2204-1.0", "10de-2b85-3.0", "GLCache"]
+        );
+        let mode = std::fs::metadata(&new).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o700);
     }
 
     /// Card #3019: a host with no render node cannot render the M1's GPU.

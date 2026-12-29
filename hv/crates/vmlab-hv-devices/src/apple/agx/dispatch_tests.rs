@@ -695,6 +695,29 @@ fn the_reached_case_takes_the_values_its_loads_and_texture_register_held() {
         (run.unknown, run.loads_known, run.textures_known),
         (None, 1, 1)
     );
+    // Card #3698: with what the run read it gives the same case, and no other
+    // read is taken for one of these.
+    let mut reads = Vec::new();
+    let mut noted = |va: u64, buf: &mut [u8]| {
+        memory(va, buf)?;
+        reads.push((va, buf.to_vec()));
+        Ok(())
+    };
+    eot::dispatch(&p, &uniforms, Loads::Values, &mut noted).unwrap();
+    assert!(!reads.is_empty());
+    let mut reached = super::prepared::Reached {
+        uniforms: uniforms.clone(),
+        loads: Loads::Values,
+        reads,
+    };
+    assert_eq!(reached.case(&p).unwrap(), case);
+    reached.reads.push((0, vec![0]));
+    assert!(reached.case(&p).is_err());
+    reached.reads.pop();
+    reached.reads[0].0 += 4;
+    assert!(reached.case(&p).is_err());
+    reached.reads.clear();
+    assert!(reached.case(&p).is_err());
     assert!(case.main.iter().all(|i| i.op != Op::Load));
     let imms: Vec<(i64, Option<u64>)> = case.main[1..5]
         .iter()
@@ -1186,4 +1209,52 @@ fn a_draws_reached_case_keeps_the_loads_that_chose_it() {
     let s = case.main.iter().position(|i| i.op == Op::StTile).unwrap();
     assert_eq!(case.main[s - 6].immediate("imm"), Some(u64::from(REACHED)));
     translate(&case, Stage::Fragment, &bindings()).unwrap();
+}
+
+/// Card #3698: the case is made again from the bytes of the long program and
+/// what the run took from the job, which a file of the shader list holds.
+#[test]
+fn the_shader_list_gives_the_case_again() {
+    use super::prepared::Reached;
+    use super::shader_list::{Guest, HostHalves, Recipe, Slots};
+    use vmlab_hv_agx::translate::{Stage, translate};
+    let (mut users, fragment, _, _) = job(&dispatch_code(), Some(REACHED));
+    let words = target::usc_words(fragment.usc_base, fragment.bg_usc);
+    let list = background::usc(&mut users, fuzzing::VM_SLOT, words, "the program").unwrap();
+    let taken = background::program_or_case(
+        &mut users,
+        fuzzing::VM_SLOT,
+        fragment.usc_base,
+        &list,
+        "the program",
+        Loads::Values,
+        None,
+        &mut Default::default(),
+    )
+    .unwrap();
+    assert!(taken.case);
+    let want = translate(&taken.program, Stage::Fragment, &bindings()).unwrap();
+    let recipe = Recipe {
+        program: taken.program,
+        stage: Stage::Fragment,
+        bindings: bindings(),
+    };
+    let guest = Guest::of(&recipe, Slots::default()).unwrap();
+    let file = serde_json::to_vec(&guest).unwrap();
+    let read: Guest = serde_json::from_slice(&file).unwrap();
+    assert_eq!(read, guest);
+    let again = read.translate(HostHalves::default()).unwrap();
+    assert!(again.spirv == want.spirv && again.interface == want.interface);
+
+    let long = decoded();
+    let mut reached = Reached {
+        uniforms: asking(REACHED),
+        loads: Loads::Values,
+        reads: Vec::new(),
+    };
+    let (case, _) = eot::dispatch(&long, &asking(REACHED), Loads::Values, &mut nothing).unwrap();
+    assert_eq!(reached.case(&long).unwrap(), case);
+    // This run reads nothing, so another uniform gives another case.
+    reached.uniforms = asking(3);
+    assert_ne!(reached.case(&long).unwrap(), case);
 }

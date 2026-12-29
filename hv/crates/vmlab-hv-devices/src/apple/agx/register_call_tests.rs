@@ -341,6 +341,80 @@ fn a_render_waits_for_the_pipelines_that_are_built_beside_it() {
     assert!(got == want, "the picture");
 }
 
+/// Card #3698: the list has what a render needed. A new device builds all of it
+/// before a job comes, and the render then needs nothing that is not in the list:
+/// the programs are decoded and translated to the same modules again. The picture
+/// is that of a render without a list. An entry that another render left in the
+/// list makes no other picture.
+#[test]
+fn the_list_gives_the_pipelines_of_a_render_again() {
+    let main = main(BASE, EACH as u32);
+    let (code, at) = program(&four(), &main);
+    let dir = tempfile::tempdir().unwrap();
+    let list = super::shader_list::List::open(dir.path()).unwrap();
+    let render_with = |listed: bool, dir: &std::path::Path, beside: bool| {
+        let scene = scene_of(&code, at, 4);
+        let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+        if listed {
+            renderer = renderer.with_list(Some(dir.into())).lists_all();
+        }
+        if beside {
+            renderer = renderer.builds_beside_from(1);
+        }
+        open(&mut renderer)?;
+        let filled = listed.then(|| renderer.wait_for_fill());
+        assert!(run_job_to(&scene, &mut renderer, true).is_empty());
+        assert!(!beside || renderer.waited >= 2);
+        // The threads write what they were told of before the device goes.
+        drop(renderer);
+        let picture = read(&scene, LINEAR, (STRIDE * SIDE) as usize);
+        let mut paths = list.paths();
+        paths.sort();
+        Some((picture, filled, paths))
+    };
+    let render = |listed: bool| render_with(listed, dir.path(), false);
+    let Some((want, ..)) = render(false) else {
+        return;
+    };
+    let (first, filled, listed) = render(true).unwrap();
+    assert!(first == want && filled == Some(0));
+    assert!(listed.len() >= 2, "of the probe and of the draw");
+    let (second, filled, after) = render(true).unwrap();
+    assert!(second == want);
+    assert_eq!(filled, Some(listed.len()));
+    assert_eq!(after, listed);
+
+    // A damaged entry goes, and the render writes it again.
+    std::fs::write(&listed[0], "vmlab agx pipeline 1\n{}").unwrap();
+    let (third, filled, after) = render(true).unwrap();
+    assert!(third == want);
+    assert_eq!(filled, Some(listed.len() - 1));
+    assert_eq!(after, listed);
+
+    // An entry with the mark of a VM that died on it is not built. The render
+    // builds its pipeline itself, and then it is in the list again.
+    let name = listed[0].file_name().unwrap().to_str().unwrap();
+    let mark = dir.path().join(format!("work-{name}-7"));
+    std::fs::write(&mark, "").unwrap();
+    let (fourth, filled, after) = render(true).unwrap();
+    assert!(fourth == want && !mark.exists());
+    assert_eq!(filled, Some(listed.len() - 1));
+    assert_eq!(after, listed);
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), listed.len());
+
+    // The pipelines that were built beside the job are in the list too.
+    let other = tempfile::tempdir().unwrap();
+    let (fifth, ..) = render_with(true, other.path(), true).unwrap();
+    assert!(fifth == want);
+    let names = |dir: &std::path::Path| {
+        let files = std::fs::read_dir(dir).unwrap();
+        let mut names: Vec<_> = files.map(|f| f.unwrap().file_name()).collect();
+        names.sort();
+        names
+    };
+    assert_eq!(names(other.path()), names(dir.path()));
+}
+
 /// N1 of card #3598: a function that samples at the offset in `r13` is called
 /// two times by each pixel, for a texture of floats and for one of integers.
 /// Its sample has one name for both calls, which no table holds: so the job

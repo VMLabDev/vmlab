@@ -92,9 +92,10 @@ use super::background;
 use super::cdm::{self, Grid, Launch, Size};
 use super::draw::{self, Sampled};
 use super::image::{self, Compressed, WrittenImage};
-use super::prepared::Prepared;
+use super::prepared::{Origin, Prepared};
 use super::queue::Job;
 use super::sampling;
+use super::shader_list::Recipe;
 use super::target::{self, UscList};
 use super::texture::{self, TEXTURE_SIZE};
 use super::uat::{self, UserVm};
@@ -131,6 +132,8 @@ pub struct Dispatch {
     /// Where the launch is in the stream, for the errors.
     pub at: u64,
     pub spirv: Vec<u32>,
+    /// What the module was made of, for the list of pipelines (card #3698).
+    pub recipe: Arc<Recipe>,
     pub uniforms: Vec<u8>,
     pub grid: Grid,
     /// The storage images, at most one for each slot (GZ16).
@@ -378,8 +381,7 @@ pub struct KernelCounts {
 /// One translated kernel: what it was translated from, and the translation.
 #[derive(Debug)]
 struct CachedKernel {
-    program: Arc<Prepared>,
-    bindings: Bindings,
+    recipe: Arc<Recipe>,
     translation: Translation,
     resuming: Option<Arc<Resuming>>,
 }
@@ -389,7 +391,7 @@ struct CachedKernel {
 /// from the USC base, sorted.
 #[derive(Debug)]
 struct CachedProgram {
-    code: background::Code,
+    code: Arc<background::Code>,
     chosen: Vec<u32>,
     program: Arc<Prepared>,
 }
@@ -410,6 +412,9 @@ pub struct KernelCache {
     len: usize,
     counts: KernelCounts,
 }
+
+/// A translation, the module that resumes its threads, and what it was made of.
+type Kept = (Translation, Option<Arc<Resuming>>, Arc<Recipe>);
 
 impl KernelCache {
     /// The program that `list` names at the job's USC base: the one decoded
@@ -444,7 +449,15 @@ impl KernelCache {
         let (program, code) =
             background::program_code(users, job.vm_slot, job.usc_base, list, what, chosen)?;
         self.counts.decoded += 1;
-        let program = Arc::new(Prepared::from(program));
+        let code = Arc::new(code);
+        let origin = Origin {
+            code: code.clone(),
+            shader: list.shader.unwrap_or(0),
+            chosen: chosen.to_vec(),
+            taker: None,
+            reached: None,
+        };
+        let program = Arc::new(Prepared::decoded(program, origin));
         if self.programs.len() >= MAX_CACHED_KERNELS {
             self.programs.clear();
         }
@@ -474,10 +487,14 @@ impl KernelCache {
         code: CodeAddress,
         program: &Arc<Prepared>,
         bindings: &Bindings,
-    ) -> Result<(Translation, Option<Arc<Resuming>>), translate::TranslateError> {
+    ) -> Result<Kept, translate::TranslateError> {
         let same = |c: &CachedKernel| {
-            &c.bindings == bindings
-                && (Arc::ptr_eq(&c.program, program) || **c.program == ***program)
+            let Recipe {
+                program: of,
+                bindings: with,
+                ..
+            } = &*c.recipe;
+            with == bindings && (Arc::ptr_eq(of, program) || ***of == ***program)
         };
         if let Some(c) = self
             .by_code
@@ -485,7 +502,7 @@ impl KernelCache {
             .and_then(|v| v.iter().find(|c| same(c)))
         {
             self.counts.hits += 1;
-            return Ok((c.translation.clone(), c.resuming.clone()));
+            return Ok((c.translation.clone(), c.resuming.clone(), c.recipe.clone()));
         }
         self.counts.misses += 1;
         let t = translate::translate(program, Stage::Kernel, bindings)?;
@@ -495,14 +512,18 @@ impl KernelCache {
             self.by_code.clear();
             self.len = 0;
         }
-        self.by_code.entry(code).or_default().push(CachedKernel {
+        let recipe = Arc::new(Recipe {
             program: Arc::clone(program),
+            stage: Stage::Kernel,
             bindings: bindings.clone(),
+        });
+        self.by_code.entry(code).or_default().push(CachedKernel {
+            recipe: recipe.clone(),
             translation: t.clone(),
             resuming: resuming.clone(),
         });
         self.len += 1;
-        Ok((t, resuming))
+        Ok((t, resuming, recipe))
     }
 
     /// How many translations are kept.
@@ -995,7 +1016,7 @@ fn translate_kernel(
             }
         }
     }
-    let (t, resuming) = cache
+    let (t, resuming, recipe) = cache
         .translate(
             code_address(job.usc_base, &kernel.list),
             &kernel.program,
@@ -1076,6 +1097,7 @@ fn translate_kernel(
     Ok(Dispatch {
         at: kernel.launch.at,
         spirv: t.spirv,
+        recipe,
         uniforms,
         grid: kernel.grid,
         images,

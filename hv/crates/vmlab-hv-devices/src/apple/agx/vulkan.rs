@@ -85,6 +85,7 @@ use super::parts::{Held, Parts};
 use super::queue::{Built, JOB_DEADLINE_NS, Job, RenderError, Renderer, Stop, pipe};
 use super::sampling::{self, HostBorder, HostImage};
 use super::shader_cache::{self, ShaderCache};
+use super::shader_list::Slots;
 use super::spares::{self, Spares};
 use super::sparse;
 use super::target::{self, Format, Target, Tilebuffer};
@@ -476,6 +477,10 @@ pub struct VulkanRenderer {
     /// From how many words of a shader on its pipeline is built beside the jobs
     /// ([`BESIDE_SHADER`]).
     beside: usize,
+    /// The folder of the list of pipelines (card #3698), if there is one.
+    list: Option<std::path::PathBuf>,
+    /// From how many words of a shader on a pipeline is in it.
+    list_from: usize,
     /// How often a job ended because it waits for a pipeline.
     #[cfg(test)]
     pub(super) waited: u32,
@@ -584,9 +589,32 @@ impl VulkanRenderer {
             job_started: std::time::Instant::now(),
             stop: Stop::default(),
             beside: BESIDE_SHADER,
+            list: None,
+            list_from: fill::FROM_WORDS,
             #[cfg(test)]
             waited: 0,
         }
+    }
+
+    /// Keep the list of pipelines in the folder `dir`, and fill the cache of the
+    /// host's driver from it when the device opens (card #3698).
+    pub fn with_list(mut self, dir: Option<std::path::PathBuf>) -> Self {
+        self.list = dir;
+        self
+    }
+
+    /// Have every pipeline in the list, for a test.
+    #[cfg(test)]
+    pub(super) fn lists_all(mut self) -> Self {
+        self.list_from = 0;
+        self
+    }
+
+    /// Wait until the cache is filled from the list, for a test: how many of its
+    /// pipelines were built.
+    #[cfg(test)]
+    pub(super) fn wait_for_fill(&self) -> usize {
+        self.gpu.as_ref().unwrap().fill.as_ref().unwrap().wait()
     }
 
     /// Build the pipeline of each shader of `words` or more beside the jobs
@@ -1110,6 +1138,9 @@ impl VulkanRenderer {
                     self.shaders.native_halves = gpu.features.native_halves;
                     self.shaders.native_half_fma = gpu.features.native_half_fma;
                     self.shaders.quads = gpu.features.quad_swaps;
+                    if let Some(dir) = &self.list {
+                        gpu.fill_from(dir, self.list_from);
+                    }
                     self.gpu = Some(gpu);
                 }
                 Err(why) => {
@@ -2719,6 +2750,8 @@ struct Build<'a> {
     key: DrawKey,
     vs: &'a Shader,
     fs: &'a Shader,
+    /// The descriptors of the fragment and the vertex shader.
+    slots: [Slots; 2],
     topology: Topology,
     ahead: bool,
 }
@@ -4215,6 +4248,9 @@ pub struct Gpu {
     part_from: usize,
     /// What the job that runs waits for, when it ended with [`BUILDS`].
     waits: Option<Built>,
+    /// What fills the cache of the host's driver beside the jobs, and keeps the
+    /// list for it (card #3698); `None` without a list.
+    fill: Option<fill::Fill>,
     /// `vkCmdSetDepthBias2EXT`, where the device has the float
     /// representation of a depth bias (GZ25d).
     depth_bias2: Option<ash::ext::depth_bias_control::Device>,
@@ -5364,6 +5400,7 @@ impl Gpu {
                 parts: Arc::new(Parts::new(MAX_FRAGMENT_PARTS)),
                 part_from: BESIDE_SHADER,
                 waits: None,
+                fill: None,
                 kernels: HashMap::new(),
                 resuming: HashMap::new(),
                 kept_images: kernels::KeptImages::default(),
@@ -11972,17 +12009,26 @@ impl Gpu {
                 let maker = self.maker();
                 let (key, vs, fs) = (b.key.clone(), b.vs.clone(), b.fs.clone());
                 let (topology, ahead, formats) = (b.topology, b.ahead, formats.to_vec());
+                let slots = b.slots.clone();
+                let listing = self.draw_listing(b, &formats, zs, samples);
+                let waited = self.waited();
                 let make = move || {
+                    let _waited = waited;
                     let build = Build {
                         key,
                         vs: &vs,
                         fs: &fs,
+                        slots,
                         topology,
                         ahead,
                     };
                     // SAFETY: the device outlives the thread: its drop waits
                     // for the builds first.
-                    unsafe { maker.build_draw(&build, &formats, zs, samples) }
+                    let made = unsafe { maker.build_draw(&build, &formats, zs, samples) };
+                    if let (Ok(_), Some(listing)) = (&made, listing) {
+                        listing.built();
+                    }
+                    made
                 };
                 let threads = kernels::BUILD_THREADS;
                 built = self
@@ -12073,6 +12119,7 @@ impl Gpu {
                     key,
                     vs: &plan.shaders[draw.vs],
                     fs: &plan.shaders[draw.fs],
+                    slots: [draw.fs, draw.vs].map(|n| plan.shaders[n].slots()),
                     topology: draw.topology,
                     ahead: n >= keys.len(),
                 });
@@ -12109,7 +12156,10 @@ impl Gpu {
             );
         }
         // SAFETY: the function's contract.
-        let made = unsafe { self.maker().build_draws(&fresh, formats, zs, samples) };
+        let made = unsafe {
+            let _waited = (!fresh.is_empty()).then(|| self.waited());
+            self.maker().build_draws(&fresh, formats, zs, samples)
+        };
         let mut refused = None;
         for (build, (made, took)) in fresh.into_iter().zip(made) {
             if took > kernels::SLOW_BUILD {
@@ -12127,6 +12177,9 @@ impl Gpu {
             }
             match made {
                 Ok(p) => {
+                    if let Some(listing) = self.draw_listing(&build, formats, zs, samples) {
+                        listing.built();
+                    }
                     self.draws.insert(build.key, p);
                 }
                 // The draw builds it again, and gives the refusal.
@@ -12150,6 +12203,7 @@ impl Gpu {
                 key: k,
                 vs: &plan.shaders[d.vs],
                 fs: &plan.shaders[d.fs],
+                slots: [d.fs, d.vs].map(|n| plan.shaders[n].slots()),
                 topology: d.topology,
                 ahead: false,
             };
@@ -12177,6 +12231,7 @@ impl Maker {
             self.draw_pipeline(
                 build.vs,
                 build.fs,
+                &build.slots,
                 formats,
                 zs,
                 build.topology,
@@ -12255,6 +12310,7 @@ impl Maker {
         &self,
         vs: &Shader,
         fs: &Shader,
+        slots: &[Slots; 2],
         formats: &[vk::Format],
         zs: (vk::Format, vk::Format),
         topology: Topology,
@@ -12308,11 +12364,11 @@ impl Maker {
                 if !fs.is_none() {
                     p.fs = module(&fs.spirv)?;
                 }
-                for (n, ((set, stage), shader)) in p
+                for (n, ((set, stage), (shader, slots))) in p
                     .sets
                     .iter_mut()
                     .zip([vk::ShaderStageFlags::FRAGMENT, vk::ShaderStageFlags::VERTEX])
-                    .zip([fs, vs])
+                    .zip([fs, vs].into_iter().zip(slots))
                     .enumerate()
                 {
                     let binding = |n: u32, ty: vk::DescriptorType| {
@@ -12327,44 +12383,44 @@ impl Maker {
                         vk::DescriptorType::UNIFORM_BUFFER,
                     )];
                     bindings.extend(
-                        shader
+                        slots
                             .textures
                             .iter()
-                            .map(|t| binding(t.binding, vk::DescriptorType::SAMPLED_IMAGE)),
+                            .map(|t| binding(*t, vk::DescriptorType::SAMPLED_IMAGE)),
                     );
                     bindings.extend(
-                        shader
+                        slots
                             .samplers
                             .iter()
-                            .map(|t| binding(t.binding, vk::DescriptorType::SAMPLER)),
+                            .map(|t| binding(*t, vk::DescriptorType::SAMPLER)),
                     );
-                    if !shader.heap.is_empty() {
+                    if slots.heap != 0 {
                         bindings.push(
                             binding(
                                 vmlab_hv_agx::translate::HEAP_BINDING,
                                 vk::DescriptorType::SAMPLER,
                             )
-                            .descriptor_count(shader.heap.len() as u32),
+                            .descriptor_count(slots.heap),
                         );
                     }
                     // GZ24: the table of computed textures, one array.
-                    if shader.table_images() != 0 {
+                    if slots.table_images != 0 {
                         bindings.push(
                             binding(
                                 vmlab_hv_agx::translate::TABLE_BINDING,
                                 vk::DescriptorType::SAMPLED_IMAGE,
                             )
-                            .descriptor_count(shader.table_images()),
+                            .descriptor_count(slots.table_images),
                         );
                     }
                     // GZ28v: and of computed samplers.
-                    if !shader.table_samplers.is_empty() {
+                    if slots.table_samplers != 0 {
                         bindings.push(
                             binding(
                                 vmlab_hv_agx::translate::SAMPLER_TABLE_BINDING,
                                 vk::DescriptorType::SAMPLER,
                             )
-                            .descriptor_count(shader.table_samplers.len() as u32),
+                            .descriptor_count(slots.table_samplers),
                         );
                     }
                     if stage == vk::ShaderStageFlags::FRAGMENT {
@@ -12403,7 +12459,7 @@ impl Maker {
                     let what = if n == 0 { "fragment" } else { "vertex" };
                     super::draw::check_layout(&shader.spirv, what, n as u32, &layout)?;
                     let limit = self.features.stage_samplers;
-                    super::draw::check_sampler_count(what, shader.samplers.len(), limit)?;
+                    super::draw::check_sampler_count(what, slots.samplers.len(), limit)?;
                     *set = self
                         .device
                         .create_descriptor_set_layout(
@@ -14074,6 +14130,8 @@ impl Gpu {
     }
 }
 
+#[path = "vulkan_fill.rs"]
+mod fill;
 #[path = "vulkan_device.rs"]
 mod host_device;
 #[path = "vulkan_kernels.rs"]
@@ -14095,6 +14153,7 @@ impl Drop for Gpu {
         // every handle is of this device and instance.
         unsafe {
             // The builds use the device.
+            drop(self.fill.take());
             self.take_built(true);
             let _ = self.device.device_wait_idle();
             self.drop_kept_images();
