@@ -407,7 +407,7 @@ mod tests {
     #[test]
     fn eight_threads_use_the_pool_of_the_process() {
         start();
-        let heap = Heap;
+        let heap = &Heap;
         let (give, back) = std::sync::mpsc::channel::<(usize, Layout, u8)>();
         std::thread::scope(|scope| {
             for thread in 0..8u8 {
