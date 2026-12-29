@@ -712,7 +712,8 @@ impl Firmware {
         // recovers from the error of a stopped one (card #3220). It asked for a
         // halt, so it gets that one.
         if self.halting.is_some()
-            && let Err(queue::RenderError::Late(why) | queue::RenderError::Lost(why)) = &landed.result
+            && let Err(queue::RenderError::Late(why) | queue::RenderError::Lost(why)) =
+                &landed.result
         {
             landed.result = Err(queue::RenderError::Stopped(why.clone()));
         }
@@ -1320,7 +1321,7 @@ impl Firmware {
                     match read() {
                         Ok((pipe_type, queue, value)) => {
                             ring_ap |= self.with_engine(|engine, state, _| {
-                                                engine.recover_channel(&mut state.queues, pipe_type, queue, value);
+                                engine.recover_channel(&mut state.queues, pipe_type, queue, value);
                                 engine.run(&mut state.queues);
                             });
                         }
