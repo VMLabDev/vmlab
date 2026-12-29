@@ -355,7 +355,7 @@ fn commands(laptop: Vmlab) {
         &["logs", "web"],
         &["logs", "box"],
         &["logs", "web/box", "-n", "7"],
-        &["logs", "-o", "json"],
+        &["logs", "-o", "jsonl"],
     ] {
         let (code, output, _) = same(words);
         assert_eq!(code, Some(0), "{words:?}");

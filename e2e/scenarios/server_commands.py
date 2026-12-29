@@ -110,7 +110,7 @@ def prepare(a: Accounts) -> None:
 
 def commands(a: Accounts) -> None:
     for words in (["status"], ["lab", "list"], ["lab", "list", "--json"], ["lab", "info", "e2e-server-commands"],
-                  ["pull"], ["pull", "box"], ["logs", "-n", "5", "-o", "json"], ["logs", "box", "-n", "20"],
+                  ["pull"], ["pull", "box"], ["logs", "-n", "5", "-o", "jsonl"], ["logs", "box", "-n", "20"],
                   ["snapshot", "list", "box"]):
         want(a.same(*words).out or words[0] == "pull", f"{words}: no output")
     # Output and errors stay apart, and the exit code is the one of the guest.
@@ -185,6 +185,25 @@ class Terminal:
             raise ScenarioFailed(f"it ended before {pattern}: {self.text!r}")
         self.text = self.text[found.end():]
 
+    def read(self, wait: float = 0) -> int:
+        """Takes what is there, and gives its length."""
+        if not select.select([self.near], [], [], wait)[0]:
+            return 0
+        piece = os.read(self.near, 65536)
+        self.text = (self.text + piece.decode(errors="replace"))[-65536:]
+        return len(piece)
+
+    def has(self, pattern: str) -> bool:
+        self.read()
+        found = re.search(pattern, self.text)
+        if found:
+            self.text = self.text[found.end():]
+        return found is not None
+
+    def kill(self) -> None:
+        with contextlib.suppress(ProcessLookupError):
+            os.kill(self.pid, signal.SIGKILL)
+
     def code(self) -> int:
         with contextlib.suppress(OSError):
             while piece := os.read(self.near, 65536):
@@ -196,6 +215,13 @@ class Terminal:
 
 def shell(a: Accounts) -> None:
     t = Terminal("shell", "box")
+    try:
+        in_shell(a, t)
+    finally:
+        t.kill()
+
+
+def in_shell(a: Accounts, t: Terminal) -> None:
     t.type("stty size\n")
     t.until(r"40 100\r\n")
     t.resize(33, 91)
@@ -209,24 +235,23 @@ def shell(a: Accounts) -> None:
     t.type("\x03")
     t.type("echo af''ter\n")
     t.until(r"after\r\n", timeout=20)
-    # A large output of another command goes beside it.
-    other = subprocess.Popen(as_user("dana", "vmlab", "exec", "box", "--", "sh", "-c", "yes | head -c 200000000"),
-                             cwd="/home/dana/lab", stdout=subprocess.PIPE)
-    os.read(other.stdout.fileno(), 1)
-    worst = 0.0
-    for n in range(20):
-        start = time.monotonic()
-        t.type(f"echo n''{n}\n")
-        t.until(rf"n{n}\r\n", timeout=10)
-        worst = max(worst, time.monotonic() - start)
-        # The other one is not waiting for its reader all the time.
-        for _ in range(8):
-            if select.select([other.stdout], [], [], 0)[0]:
-                os.read(other.stdout.fileno(), 65536)
-    want(other.poll() is None, "the other command has ended too early to say something")
-    other.kill()
-    other.wait()
-    want(worst < 2, f"a line in the shell took {worst:.1f} s beside the other output")
+    # A large output in another shell goes beside it.
+    other = Terminal("shell", "box")
+    try:
+        other.type("yes a-long-line-of-output\n")
+        other.until("(a-long-line-of-output\r\n){1000}")
+        worst, count = 0.0, 0
+        for n in range(20):
+            start = time.monotonic()
+            t.type(f"echo n''{n}\n")
+            while not t.has(rf"n{n}\r\n"):
+                count += other.read(0.01)
+                want(time.monotonic() - start < 10, "the shell waits for the other output")
+            worst = max(worst, time.monotonic() - start)
+        want(count > 1_000_000, f"the other shell wrote only {count} bytes")
+        want(worst < 2, f"a line in the shell took {worst:.1f} s beside the other output")
+    finally:
+        other.kill()
     t.type("exit 5\n")
     want((code := t.code()) == 5, f"the shell ends with {code}: {t.text!r}")
     # Without a terminal it is refused with the same words.
