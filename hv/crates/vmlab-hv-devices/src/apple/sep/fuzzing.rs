@@ -60,12 +60,14 @@ pub fn one(data: &[u8]) -> bool {
 /// The password of the fuzzed key bags.
 const SECRET: &[u8] = b"made up";
 
-/// A request with `body` behind a head that says `version`.
+/// A request with `body`, filled up to whole words as a guest does, behind a
+/// head that says `version`.
 pub fn request(version: u32, body: &[u8]) -> key_store::Request {
     let mut bytes = vec![0; key_store::VERSION];
     bytes.extend(version.to_le_bytes());
     bytes.extend(body);
-    bytes.resize(bytes.len().max(key_store::REQUEST_HEAD + 8), 0);
+    let size = bytes.len().max(key_store::REQUEST_HEAD + 8);
+    bytes.resize(size.next_multiple_of(4), 0);
     let checksum = key_store::digest16(&bytes[0x14..]);
     bytes[0x04..0x14].copy_from_slice(&checksum);
     key_store::Request::parse(0, bytes).expect("a head and more")

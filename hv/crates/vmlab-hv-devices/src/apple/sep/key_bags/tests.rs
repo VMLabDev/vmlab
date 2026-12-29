@@ -374,11 +374,14 @@ fn the_fuzz_body_of_the_key_bags_holds_on_seeded_requests() {
             let step = mutator.step();
             // Mostly a command of the list, a low version, and a body of
             // small words, so that sizes and handles are often good.
-            input.extend([(step % 8) as u8, (step >> 8) as u8 % 3, 64]);
+            // Some bodies end inside a word.
+            let cut = (step >> 40) as u8 % 5;
+            input.extend([(step % 8) as u8, (step >> 8) as u8 % 3, 64 - cut]);
             for word in 0..16 {
                 let low = (step >> word) as u32 % 4;
                 input.extend(if word % 5 == 4 { u32::MAX } else { low }.to_le_bytes());
             }
+            input.truncate(input.len() - usize::from(cut));
         }
         super::super::fuzzing::key_bags(&input);
     }
