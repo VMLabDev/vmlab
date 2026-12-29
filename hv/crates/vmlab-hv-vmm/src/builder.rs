@@ -70,6 +70,11 @@ pub fn validate(desc: &MachineDescription) -> Result<(), VmmError> {
             "apple_sep_state is set, and it is a setting of macOS on an apple machine only".into(),
         ));
     }
+    if desc.apple_sep_session.is_some() && desc.apple_sep_state.is_none() {
+        return Err(VmmError::InvalidMachine(
+            "apple_sep_session is set, and it needs apple_sep_state".into(),
+        ));
+    }
     if desc.apple_typec_host.is_some() && !matches!(desc.machine, Machine::Apple(_)) {
         return Err(VmmError::InvalidMachine(
             "apple_typec_host names a type C port of an apple machine only".into(),
@@ -2485,6 +2490,7 @@ mod tests {
             apple_pmp_clpc_name: None,
             apple_dcp_interface: None,
             apple_sep_state: None,
+            apple_sep_session: None,
             serial_log_port: Default::default(),
             hyperv: vec![],
             display: None,
@@ -2562,6 +2568,11 @@ mod tests {
             let error = validate(&machine).unwrap_err().to_string();
             assert!(error.contains("apple_sep_state is set"), "{error}");
         }
+        // Card #3694: and the data for a session is of no use without it.
+        machine.apple_sep_state = None;
+        machine.apple_sep_session = Some("sep-session".into());
+        let error = validate(&machine).unwrap_err().to_string();
+        assert!(error.contains("needs apple_sep_state"), "{error}");
     }
 
     /// The virtio-balloon of card #2293: microvm places it, q35 and pc

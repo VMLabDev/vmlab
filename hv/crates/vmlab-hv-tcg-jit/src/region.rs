@@ -35,7 +35,7 @@
 
 use std::collections::VecDeque;
 use std::io;
-use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread::JoinHandle;
 
@@ -67,7 +67,7 @@ const FEWEST_PARTS: usize = 4;
 /// The size of a huge page of the host, and what a view that can hold one is
 /// aligned to: the kernel uses a huge page only where the address and the
 /// place in the file agree modulo its size.
-const HUGE_PAGE: usize = 2 << 20;
+pub(crate) const HUGE_PAGE: usize = 2 << 20;
 
 /// Map the first `len` bytes of `fd` at an address that the kernel picks. A
 /// view of a huge page or more is aligned to one, and asks for huge pages
@@ -233,10 +233,82 @@ unsafe impl Send for WarmView {}
 impl WarmView {
     /// Make the pages of the bytes `start` to `end`.
     fn touch(&self, start: usize, end: usize) {
-        for at in (start..end.min(self.mapping.len)).step_by(4096) {
-            // SAFETY: the byte is inside the view. A CPU can write the same
-            // byte through its own view: an atomic or with 0 changes nothing.
-            unsafe { AtomicU8::from_ptr(self.at.add(at)) }.fetch_or(0, Ordering::Relaxed);
+        let end = end.min(self.mapping.len);
+        if start < end {
+            // SAFETY: inside the view, which stays mapped as long as `self`.
+            unsafe { touch(self.at.add(start), end - start) };
+        }
+    }
+}
+
+/// Keep the pages of a mapping in memory from their first touch on, and say
+/// whether the host does.
+///
+/// A huge page that the host swaps out comes back as small ones, which it
+/// moves again (card #3695). An account whose limit of locked memory
+/// (`RLIMIT_MEMLOCK`) is under `len` gets a refusal, and the pages stay like
+/// those of any program.
+///
+/// # Safety
+/// The mapping of the caller has the `len` bytes at `at`.
+pub unsafe fn keep(at: *mut u8, len: usize) -> bool {
+    // SAFETY: the call changes no content.
+    unsafe { libc::mlock2(at.cast(), len, libc::MLOCK_ONFAULT) == 0 }
+}
+
+/// How long [`make_pages`] may ask the host again, before a guest runs.
+pub(crate) const PATIENCE: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// [`touch`], and huge pages also where the host has no free one at this
+/// moment (card #3695).
+///
+/// A page fault that finds no free block of 2 MiB takes small pages and says
+/// nothing. `MADV_COLLAPSE` moves them into a huge page, or says that there is
+/// none. The host makes free blocks all the time, so this asks again for as
+/// long as `patience`. What is not huge then stays small.
+///
+/// Only for a time in which no guest runs: to make a free block the host moves
+/// small pages, also those that a vCPU needs. While a guest runs, a page fault
+/// has to do.
+///
+/// # Safety
+/// As for [`touch`].
+pub(crate) unsafe fn make_pages(at: *mut u8, len: usize, patience: std::time::Duration) {
+    // SAFETY: the caller's promise.
+    unsafe { touch(at, len) };
+    let end = std::time::Instant::now() + patience;
+    // SAFETY: the bytes are mapped. The call keeps their content. A range that
+    // is on huge pages already gets a yes.
+    while unsafe { libc::madvise(at.cast(), len, libc::MADV_COLLAPSE) } != 0 {
+        // Another refusal than "no free block" stays: a kernel without the
+        // call, or a host whose settings forbid huge pages.
+        let refusal = std::io::Error::last_os_error().raw_os_error();
+        let again = matches!(refusal, Some(libc::ENOMEM | libc::EAGAIN));
+        if !again || std::time::Instant::now() >= end {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
+/// Make the pages of the `len` bytes at `at`, and change nothing in them.
+///
+/// An `asm!`, because an atomic of Rust that changes nothing is no write for
+/// the compiler: a release build had nothing left of such a loop (card #3695).
+///
+/// # Safety
+/// The bytes are mapped to be written, and no reference of Rust says that
+/// nobody else writes them.
+pub(crate) unsafe fn touch(at: *mut u8, len: usize) {
+    for page in (0..len).step_by(4096) {
+        // SAFETY: the caller's promise. A locked OR of 0 loses no store of
+        // another CPU.
+        unsafe {
+            std::arch::asm!(
+                "lock or byte ptr [{at}], 0",
+                at = in(reg) at.add(page),
+                options(nostack),
+            );
         }
     }
 }
@@ -249,7 +321,7 @@ impl Drop for WarmView {
 }
 
 impl Warmer {
-    fn start(mapping: &Arc<Mapping>, part_shift: u32, ahead: usize) -> Option<Self> {
+    fn start(mapping: &Arc<Mapping>, part_shift: u32, ahead: usize, next: usize) -> Option<Self> {
         if 1 << part_shift < HUGE_PAGE {
             return None;
         }
@@ -258,8 +330,11 @@ impl Warmer {
             at: map_view(mapping.fd, mapping.len, protection, true).ok()?,
             mapping: mapping.clone(),
         };
+        // SAFETY: the view is mapped with this length.
+        unsafe { keep(view.at, mapping.len) };
         let parts = mapping.len.div_ceil(1 << part_shift);
-        view.touch(0, ahead << part_shift);
+        // SAFETY: inside the view. No guest runs yet.
+        unsafe { make_pages(view.at, mapping.len.min(ahead << part_shift), PATIENCE) };
         let made = Arc::new(AtomicUsize::new(ahead.min(parts)));
         let wanted = Arc::new((Mutex::new((0, false)), Condvar::new()));
         let (asked, count) = (wanted.clone(), made.clone());
@@ -286,7 +361,7 @@ impl Warmer {
         Some(Self {
             wanted,
             made,
-            ahead,
+            ahead: ahead.min(next),
             thread: Some(thread),
         })
     }
@@ -637,7 +712,14 @@ impl Region {
     /// `ahead` parts are made now, and a thread keeps as many ahead of the
     /// CPUs.
     pub fn share(self, ahead: usize) -> Arc<Pool> {
-        let warmer = Warmer::start(&self.mapping, self.part_shift, ahead);
+        self.share_with(ahead, 0)
+    }
+
+    /// [`Self::share`], and the huge pages of the first `reserve` bytes are
+    /// made now too.
+    pub fn share_with(self, ahead: usize, reserve: usize) -> Arc<Pool> {
+        let first = ahead.max(reserve >> self.part_shift);
+        let warmer = Warmer::start(&self.mapping, self.part_shift, first, ahead);
         Arc::new(Pool {
             mapping: self.mapping.clone(),
             floor: self.floor,
@@ -830,7 +912,7 @@ impl Drop for Mapping {
 unsafe impl Send for Region {}
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     /// macos-m1 card #3145, W1: each CPU writes into parts of its own, and
@@ -973,6 +1055,9 @@ mod tests {
         flags.expect("the flags of the view").to_owned()
     }
 
+    /// Built with optimization (`Cargo.toml`): without it this test passed while
+    /// the thread of a release build made nothing (card #3695).
+    ///
     /// macos-m1 card #3655: a CPU that wrote first into a huge page made it,
     /// and stood for as long as the host needed to find one.
     #[test]
@@ -1002,6 +1087,48 @@ mod tests {
             }
             assert_eq!((pool.warm_parts(), given()), (Some(made), made));
         }
+    }
+
+    /// Whether this account may lock what these tests lock. Many hosts allow
+    /// 8 MiB for each account, and there [`keep`] does nothing.
+    pub(crate) fn may_lock() -> bool {
+        let mut limit = libc::rlimit {
+            rlim_cur: 0,
+            rlim_max: 0,
+        };
+        // SAFETY: the argument is a live struct of the right type.
+        let asked = unsafe { libc::getrlimit(libc::RLIMIT_MEMLOCK, &mut limit) };
+        let may = asked == 0 && limit.rlim_cur >= 1 << 30;
+        if !may {
+            eprintln!("SKIP: the limit of locked memory is {}", limit.rlim_cur);
+        }
+        may
+    }
+
+    /// Card #3695: the host swapped the code out, and the huge pages came back
+    /// as small ones. One locked mapping of the file is enough.
+    #[test]
+    fn the_host_does_not_swap_the_code_of_a_shared_pool_out() {
+        if !may_lock() {
+            return;
+        }
+        let region = Region::to_share(8 * PART_BYTES, 8).expect("a memfd region");
+        let pool = region.share(2);
+        // SAFETY: a zeroed `stat` is a valid value, and the descriptor is that
+        // of the pool.
+        let mut stat: libc::stat = unsafe { std::mem::zeroed() };
+        // SAFETY: as above.
+        assert_eq!(unsafe { libc::fstat(pool.mapping.fd, &mut stat) }, 0);
+        let maps = std::fs::read_to_string("/proc/self/smaps").expect("the maps of the process");
+        let mut inside = false;
+        let locked = maps.lines().filter(|line| {
+            let words: Vec<_> = line.split_ascii_whitespace().collect();
+            if words.len() >= 5 && words[0].contains('-') {
+                inside = words[4] == stat.st_ino.to_string();
+            }
+            inside && line.starts_with("VmFlags:") && line.contains(" lo")
+        });
+        assert_eq!(locked.count(), 1);
     }
 
     #[test]

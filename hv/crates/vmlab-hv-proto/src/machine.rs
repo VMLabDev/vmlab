@@ -204,6 +204,12 @@ pub struct MachineDescription {
     /// boot of an `apple` machine takes it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub apple_sep_state: Option<PathBuf>,
+    /// The file with the fields that the SEP model gives for the state of a
+    /// user's session ([`crate::sep_session`], card #3694). The user supplies
+    /// it, and vmlab ships none. Absent, the default: that request of the key
+    /// store fails. It needs [`Self::apple_sep_state`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub apple_sep_session: Option<PathBuf>,
 }
 
 /// The value of [`MachineDescription::apple_dcp_interface`], a hexadecimal
@@ -485,6 +491,7 @@ impl MachineDescription {
         // Where the host keeps the key store's state is none either, and a
         // snapshot holds no key bag.
         desc.apple_sep_state = None;
+        desc.apple_sep_session = None;
         let bytes = serde_json::to_vec(&desc).unwrap_or_default();
         Sha256::digest(&bytes).into()
     }
