@@ -13,10 +13,10 @@
 //! failure.
 
 use std::fs::File;
-use std::os::fd::FromRawFd;
+use std::os::fd::{AsRawFd, FromRawFd};
 use std::sync::{Arc, Mutex};
 
-use vm_memory::{Bytes, FileOffset, GuestAddress};
+use vm_memory::{Bytes, FileOffset, GuestAddress, GuestMemoryBackend, GuestMemoryRegion};
 
 use super::background;
 use super::fuzzing::{self, Scene};
@@ -887,6 +887,54 @@ fn a_low_udmabuf_limit_refuses_only_a_device_that_takes_no_host_pointer() {
             assert!(why.contains(&command), "{why}");
         }
     }
+}
+
+/// The huge pages in the mapping of `memory`, in KiB.
+fn huge_kib(memory: &GuestMemory) -> u64 {
+    let at = memory.iter().next().unwrap().as_ptr() as u64;
+    let mut inside = false;
+    for line in std::fs::read_to_string("/proc/self/smaps").unwrap().lines() {
+        let mut words = line.split_ascii_whitespace();
+        let first = words.next().unwrap_or_default();
+        if let Some((from, to)) = first.split_once('-') {
+            let hex = |text| u64::from_str_radix(text, 16).unwrap();
+            inside = (hex(from)..hex(to)).contains(&at);
+        } else if inside && first == "ShmemPmdMapped:" {
+            return words.next().unwrap().parse().unwrap();
+        }
+    }
+    panic!("no mapping at {at:#x}");
+}
+
+/// Card #3695 (G2370): the RAM that a udmabuf pins is on huge pages, which
+/// the host does not move under a vCPU. With the udmabuf first there is not
+/// one. A host with little free memory gives fewer than all, so one is
+/// enough.
+#[test]
+fn the_ram_of_a_udmabuf_is_on_huge_pages() {
+    let huge = std::fs::read_to_string("/sys/kernel/mm/transparent_hugepage/shmem_enabled")
+        .is_ok_and(|text| !text.contains("[never]") && !text.contains("[deny]"));
+    if !huge || File::open(vmlab_hv_proto::udmabuf::DEVICE).is_err() {
+        eprintln!("SKIP: no huge pages for a memfd, or no udmabuf");
+        return;
+    }
+    let made = |ahead: bool| {
+        let memory = memfd_memory();
+        let region = memory.iter().next().unwrap();
+        if ahead {
+            vulkan::make_huge(region);
+        }
+        let file = region.file_offset().unwrap();
+        let _pins =
+            vulkan::udmabuf(file.file().as_raw_fd(), file.start(), region.len()).unwrap();
+        // The mapping takes the pages that are there.
+        vulkan::make_huge(region);
+        huge_kib(&memory)
+    };
+    assert_eq!(made(false), 0, "the udmabuf made huge pages by itself");
+    let kib = made(true);
+    eprintln!("{kib} KiB of {} on huge pages", fuzzing::RAM_BYTES >> 10);
+    assert!(kib >= 2048, "{kib} KiB on huge pages");
 }
 
 /// Card #3272: the probe of `vmlab-hv --probe-gpu-ram` gives the answer that
