@@ -260,7 +260,7 @@ pub struct PushStarted {
     /// Source repository the package will be linked to, when the caller
     /// supplied or detected one.
     pub source: Option<String>,
-    /// The alias moved on success: `latest`, or `latest-prerelease`.
+    /// The alias considered for promotion: `latest` or `latest-prerelease`.
     pub moving_tag: String,
 }
 
