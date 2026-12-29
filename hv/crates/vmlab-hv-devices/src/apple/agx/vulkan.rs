@@ -6657,16 +6657,35 @@ impl Gpu {
     /// The buffer of an earlier job, filled with zeros, or a new one. On a
     /// refusal what waits for a job is given up, and the host asked again.
     unsafe fn mapped_buffer(&self, size: u64, reads: Reads) -> VkResult<Allocation> {
+        // SAFETY: the function's contract.
+        unsafe { self.taken_or_new(size, reads, 0) }
+    }
+
+    /// A [`Gpu::mapped_buffer`] whose first `size` bytes the caller writes
+    /// before the device or the CPU reads any of them: they are not filled with
+    /// zeros first, which took 2 to 3 ms of a job with large ones (card #3729).
+    unsafe fn overwritten_buffer(&self, size: u64, reads: Reads) -> VkResult<Allocation> {
+        // SAFETY: the function's contract.
+        unsafe { self.taken_or_new(size, reads, size) }
+    }
+
+    /// The buffer of an earlier job, zeros from byte `from` on, or a new one.
+    unsafe fn taken_or_new(&self, size: u64, reads: Reads, from: u64) -> VkResult<Allocation> {
         let spare = spares::buffer_size(size);
         let bytes = spare.unwrap_or(size);
         // SAFETY: the function's contract, and no command uses a buffer that
-        // an earlier job gave back; its mapping holds `bytes`.
+        // an earlier job gave back; its mapping holds `bytes`, and `from` is at
+        // most `size`.
         unsafe {
             if spare.is_some() {
                 let had = self.spare_buffers.borrow_mut().take(&(bytes, reads));
                 if let Some(had) = had {
-                    Costs::count(&self.costs.cleared, bytes, || {
-                        std::ptr::write_bytes(had.map, 0, bytes as usize)
+                    Costs::count(&self.costs.cleared, bytes - from, || {
+                        std::ptr::write_bytes(
+                            had.map.add(from as usize),
+                            0,
+                            (bytes - from) as usize,
+                        )
                     });
                     return Ok(had);
                 }
@@ -7396,12 +7415,15 @@ impl Gpu {
     ///
     /// # Safety
     ///
-    /// The caller frees them ([`Self::free_target`]).
+    /// The caller fills them ([`Staged::fill`]) before a use, and frees them
+    /// ([`Self::free_target`]).
     unsafe fn target_buffers(&self, target: &Target) -> VkResult<TargetBuffers> {
         let rows = target.height as u64 * u64::from(target.view.layers);
         // SAFETY: the function's contract.
         unsafe {
-            let held = self.read_back_buffer(Staged::size(target).max(16) as u64)?;
+            // `Staged::fill` writes all of it; the padding of a target under 16
+            // bytes is not used.
+            let held = self.overwritten_buffer(Staged::size(target).max(16) as u64, Reads::Cpu)?;
             let images = match stays_on_device(target, self.stays_from) {
                 false => None,
                 true => Some(TargetImages {
@@ -11934,7 +11956,8 @@ impl Gpu {
                 fills.push((made, rows, parts));
             }
             if size != 0 {
-                let staging = self.host_buffer(size)?;
+                // The device copies the parts alone, and each is written here.
+                let staging = self.overwritten_buffer(size, Reads::Device)?;
                 for (u, (_, _, parts)) in textures.uploads.iter().zip(&fills) {
                     for (part, at) in parts {
                         std::ptr::copy_nonoverlapping(

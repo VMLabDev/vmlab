@@ -6,7 +6,8 @@
 //! here, and a later job that asks for one of the same key takes it.
 //!
 //! No later job may see what an earlier one left. A buffer is filled with
-//! zeros when it is taken. An image is taken in the undefined layout, as a new
+//! zeros when it is taken, but for the bytes that its job writes itself before
+//! any use (`vulkan::Gpu::overwritten_buffer`). An image is taken in the undefined layout, as a new
 //! one is, and only for a use that writes all of it before it is read
 //! (`vulkan::Gpu::image_of`). An address table is compared with the page
 //! tables of the guest when it is taken.
