@@ -793,7 +793,7 @@ impl Shared {
         let entry = Trampoline::put(&mut region)?;
         // Four parts for each CPU, as they can all fill theirs at the same
         // time while the host is slow to give a huge page.
-        let pool = region.share(4 * cpus.max(1));
+        let pool = region.share_with(4 * cpus.max(1), small::reserve());
         Ok(Self {
             links: Arc::new(SharedLinks::new(pool.parts())),
             pool,

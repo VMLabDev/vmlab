@@ -217,6 +217,7 @@ mod descriptor_limit_tests {
 }
 
 fn main() -> ExitCode {
+    vmlab_hv_vmm::make_reserves();
     if let Err(message) = diagnostics::report::init_logging() {
         // Logging cannot report its own initialization failure through the facade.
         eprintln!(

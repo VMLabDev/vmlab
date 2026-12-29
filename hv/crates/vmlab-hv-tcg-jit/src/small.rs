@@ -21,11 +21,11 @@
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 use std::ptr::NonNull;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Mutex, MutexGuard, OnceLock};
 use std::thread::Thread;
 
-use crate::region::{HUGE_PAGE, PATIENCE, keep, make_pages};
+use crate::region::{HUGE_PAGE, PATIENCE, keep, make_pages, touch};
 
 /// The addresses of the pool.
 const SPAN: usize = 16 << 30;
@@ -86,6 +86,36 @@ thread_local! {
 /// that of the system.
 pub struct Heap;
 
+/// The most that [`reserve`] gives.
+const MOST_RESERVE: usize = 2 << 30;
+static RESERVE: AtomicBool = AtomicBool::new(false);
+
+/// This process runs one guest that needs much memory for its code and the
+/// records of it: [`start`] and the region of the code make huge pages before
+/// the guest runs, as many as [`reserve`] says. A host whose memory is in
+/// small pieces has few huge pages left while a guest runs, and it moves other
+/// memory to make one (card #3695).
+pub fn make_reserves() {
+    RESERVE.store(true, Ordering::Relaxed);
+}
+
+/// The bytes that the pool and the region of the code each make huge pages for
+/// before the guest runs: a sixteenth of what the host has available, and 2
+/// GiB at most. 0 without [`make_reserves`] or without a pool.
+pub fn reserve() -> usize {
+    if !RESERVE.load(Ordering::Relaxed) || !started() {
+        return 0;
+    }
+    let text = std::fs::read_to_string("/proc/meminfo").unwrap_or_default();
+    reserve_of(&text)
+}
+
+fn reserve_of(meminfo: &str) -> usize {
+    let line = meminfo.lines().find_map(|l| l.strip_prefix("MemAvailable:"));
+    let kib = line.and_then(|l| l.split_ascii_whitespace().next()?.parse::<usize>().ok());
+    (kib.unwrap_or(0) / 16 * 1024).min(MOST_RESERVE)
+}
+
 /// Have a pool from now on. A host that refuses it keeps the heap of the
 /// system.
 pub fn start() {
@@ -95,7 +125,7 @@ pub fn start() {
         Pool::map(SPAN)
     });
     if new && let Some(pool) = pool {
-        pool.touch_ahead();
+        pool.make_ahead(AHEAD.max(reserve()));
         let thread = std::thread::Builder::new()
             .name("record-pages".into())
             .spawn(move || {
@@ -267,6 +297,14 @@ impl Pool {
         (self.start..self.start + self.len).contains(&(at as usize))
     }
 
+    /// Make huge pages of the first `len` bytes, before a guest runs.
+    fn make_ahead(&self, len: usize) {
+        let len = len.next_multiple_of(HUGE_PAGE).min(self.len);
+        // SAFETY: as in `touch_ahead`.
+        unsafe { make_pages(self.start as *mut u8, len, PATIENCE) };
+        self.made.store(len, Ordering::Release);
+    }
+
     /// Touch the pages up to `AHEAD` after what is taken. Only one thread
     /// calls this at a time.
     fn touch_ahead(&self) {
@@ -278,7 +316,7 @@ impl Pool {
             }
             // SAFETY: inside the mapping, which stays, and no one has the
             // bytes from `made` on.
-            unsafe { make_pages((self.start as *mut u8).add(made), HUGE_PAGE, PATIENCE) };
+            unsafe { touch((self.start as *mut u8).add(made), HUGE_PAGE) };
             self.made.store(made + HUGE_PAGE, Ordering::Release);
         }
     }
@@ -468,6 +506,16 @@ mod tests {
         }
     }
 
+    /// A host with little memory gives little of it away before the guest runs.
+    #[test]
+    fn the_reserve_is_a_part_of_what_the_host_has() {
+        assert_eq!(reserve_of("MemFree: 1 kB\nMemAvailable: 16777216 kB\n"), 1 << 30);
+        assert_eq!(reserve_of("MemAvailable: 134217728 kB\n"), 2 << 30);
+        assert_eq!(reserve_of("MemFree: 16777216 kB\n"), 0);
+        // This process never asked for one.
+        assert_eq!(reserve(), 0);
+    }
+
     /// The KiB of the mapping at `at` that are on huge pages.
     fn huge_kib(at: usize) -> usize {
         let maps = std::fs::read_to_string("/proc/self/smaps").expect("the maps of the process");
@@ -502,7 +550,7 @@ mod tests {
             return;
         }
         let pool = Pool::map(16 << 20).expect("16 MiB of addresses");
-        pool.touch_ahead();
+        pool.make_ahead(pool.len);
         let huge = huge_kib(pool.start);
         eprintln!("{huge} KiB of 16384 on huge pages");
         assert!(huge >= HUGE_PAGE >> 10, "{huge} KiB on huge pages");
@@ -523,7 +571,7 @@ mod tests {
             at.write_bytes(7, pool.len);
             libc::madvise(at.cast(), pool.len, libc::MADV_HUGEPAGE);
             assert_eq!(huge_kib(pool.start), 0);
-            // Far more than a vCPU's thread waits: a full host needs a while.
+            // A full host needs a while.
             make_pages(at, pool.len, std::time::Duration::from_secs(20));
             assert!(
                 std::slice::from_raw_parts(at, pool.len)

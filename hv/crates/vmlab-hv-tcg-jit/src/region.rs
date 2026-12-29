@@ -236,7 +236,7 @@ impl WarmView {
         let end = end.min(self.mapping.len);
         if start < end {
             // SAFETY: inside the view, which stays mapped as long as `self`.
-            unsafe { make_pages(self.at.add(start), end - start, PATIENCE) };
+            unsafe { touch(self.at.add(start), end - start) };
         }
     }
 }
@@ -256,8 +256,8 @@ pub unsafe fn keep(at: *mut u8, len: usize) -> bool {
     unsafe { libc::mlock2(at.cast(), len, libc::MLOCK_ONFAULT) == 0 }
 }
 
-/// How long [`make_pages`] may ask the host again.
-pub(crate) const PATIENCE: std::time::Duration = std::time::Duration::from_millis(100);
+/// How long [`make_pages`] may ask the host again, before a guest runs.
+pub(crate) const PATIENCE: std::time::Duration = std::time::Duration::from_secs(3);
 
 /// [`touch`], and huge pages also where the host has no free one at this
 /// moment (card #3695).
@@ -265,8 +265,11 @@ pub(crate) const PATIENCE: std::time::Duration = std::time::Duration::from_milli
 /// A page fault that finds no free block of 2 MiB takes small pages and says
 /// nothing. `MADV_COLLAPSE` moves them into a huge page, or says that there is
 /// none. The host makes free blocks all the time, so this asks again for as
-/// long as `patience`. What is not huge then stays small. A thread that must
-/// not stand calls this for bytes that it needs later, or not at all.
+/// long as `patience`. What is not huge then stays small.
+///
+/// Only for a time in which no guest runs: to make a free block the host moves
+/// small pages, also those that a vCPU needs. While a guest runs, a page fault
+/// has to do.
 ///
 /// # Safety
 /// As for [`touch`].
@@ -318,7 +321,12 @@ impl Drop for WarmView {
 }
 
 impl Warmer {
-    fn start(mapping: &Arc<Mapping>, part_shift: u32, ahead: usize) -> Option<Self> {
+    fn start(
+        mapping: &Arc<Mapping>,
+        part_shift: u32,
+        ahead: usize,
+        next: usize,
+    ) -> Option<Self> {
         if 1 << part_shift < HUGE_PAGE {
             return None;
         }
@@ -330,7 +338,8 @@ impl Warmer {
         // SAFETY: the view is mapped with this length.
         unsafe { keep(view.at, mapping.len) };
         let parts = mapping.len.div_ceil(1 << part_shift);
-        view.touch(0, ahead << part_shift);
+        // SAFETY: inside the view. No guest runs yet.
+        unsafe { make_pages(view.at, mapping.len.min(ahead << part_shift), PATIENCE) };
         let made = Arc::new(AtomicUsize::new(ahead.min(parts)));
         let wanted = Arc::new((Mutex::new((0, false)), Condvar::new()));
         let (asked, count) = (wanted.clone(), made.clone());
@@ -357,7 +366,7 @@ impl Warmer {
         Some(Self {
             wanted,
             made,
-            ahead,
+            ahead: ahead.min(next),
             thread: Some(thread),
         })
     }
@@ -708,7 +717,14 @@ impl Region {
     /// `ahead` parts are made now, and a thread keeps as many ahead of the
     /// CPUs.
     pub fn share(self, ahead: usize) -> Arc<Pool> {
-        let warmer = Warmer::start(&self.mapping, self.part_shift, ahead);
+        self.share_with(ahead, 0)
+    }
+
+    /// [`Self::share`], and the huge pages of the first `reserve` bytes are
+    /// made now too.
+    pub fn share_with(self, ahead: usize, reserve: usize) -> Arc<Pool> {
+        let first = ahead.max(reserve >> self.part_shift);
+        let warmer = Warmer::start(&self.mapping, self.part_shift, first, ahead);
         Arc::new(Pool {
             mapping: self.mapping.clone(),
             floor: self.floor,

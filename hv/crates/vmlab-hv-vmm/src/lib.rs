@@ -54,4 +54,4 @@ pub use builder::{build, validate};
 pub use error::{DeviceUnavailable, VmmError};
 pub use factory::{DeviceFactory, NoDevices};
 pub use vm::{ExitReason, Vm, VmHandle};
-pub use vmlab_hv_tcg_aarch64::small::Heap as VcpuHeap;
+pub use vmlab_hv_tcg_aarch64::small::{Heap as VcpuHeap, make_reserves};
