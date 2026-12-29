@@ -4329,7 +4329,27 @@ pub fn sampled(
         })?;
         out.into_iter().map(|s| s.unwrap_or(first)).collect()
     } else {
-        heap(users, slot, heap_va, i.heap_samplers, i, class).map_err(|e| format!("{what}: {e}"))?
+        let mut out = heap(users, slot, heap_va, i.heap_samplers, i, class)
+            .map_err(|e| format!("{what}: {e}"))?;
+        // G3102 (card #3730): a handle below the heap's first names a bound
+        // slot. One that no word binds, or that the host has no sampler for,
+        // takes the heap's first, as an entry of the heap does.
+        let first = out[0];
+        for ss in 0..i.heap_slots {
+            let bound = slot_va(&words.samplers, ss, stride).map(|_| {
+                one(users, ss, None)
+                    .and_then(|h| sampling::check_views(&h, !i.heap_other_views).map(|()| h))
+            });
+            out.push(match bound {
+                Some(Ok(h)) => h,
+                Some(Err(why)) => {
+                    log::debug!("apple/agx: {what}, sampler {ss} of a register: {why} (G3102)");
+                    first
+                }
+                None => first,
+            });
+        }
+        out
     };
     Ok(Sampled {
         textures,

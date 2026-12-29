@@ -7736,7 +7736,9 @@ fn a_kernel_samples_the_texture_and_the_sampler_that_registers_name() {
 /// a sampler of the job's heap, whose coordinates are in texels and which has a
 /// comparison (`Never`) that no sample of the kernel asks for. Each thread gets
 /// its own texel, not the one that the first entry of the heap gives, whose
-/// coordinates are normalised.
+/// coordinates are normalised. The handle 1 is the bound slot 1 and no entry of
+/// the heap (G3102): with the texel sampler there the picture is the same, and
+/// with a sampler of normalised coordinates it is not.
 #[test]
 fn a_kernel_samples_in_texels_through_a_heap_sampler_that_compares() {
     use super::cdm_tests::{BLIT_IMAGES, blit_main_by_register, blit_shape, two_views_job};
@@ -7758,19 +7760,25 @@ fn a_kernel_samples_in_texels_through_a_heap_sampler_that_compares() {
         ])
     };
     let entries = [entry(0, 0), entry(0, 1), entry(1, 1)];
-    for number in [1u8, 2] {
+    let first = HEAP_FIRST_HANDLE as u8;
+    let texels = two_views_sampler(false, false);
+    for (number, bound, own) in [
+        (first + 1, &texels, true),
+        (first + 2, &texels, true),
+        (1, &texels, true),
+        (1, &entries[0], false),
+    ] {
         let scene = Scene::with_memory(memfd_memory());
         let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
         if open(&mut renderer).is_none() {
             return;
         }
-        // The `ldimm r6h, 1` of the sampler, with the handle for its number.
+        // The `ldimm r6h, 1` of the sampler, with the handle.
         let mut main = blit_main_by_register(0);
         let at = main.windows(4).position(|w| w == [0x62, 0x1a, 1, 0]);
-        main[at.unwrap() + 2] = HEAP_FIRST_HANDLE as u8 + number;
-        let bound = two_views_sampler(false, false);
+        main[at.unwrap() + 2] = number;
         let view = (Dimension::D2Array, layers);
-        let mut job = two_views_job(&scene, &main, BLIT_IMAGES, side, view, &bound, 0.5);
+        let mut job = two_views_job(&scene, &main, BLIT_IMAGES, side, view, bound, 0.5);
         job.sampler_heap = fuzzing::UVA + 4 * uat::PAGE + 0x400;
         job.sampler_count = entries.len() as u32;
         let heap = GuestAddress(fuzzing::user_phys(job.sampler_heap));
@@ -7779,7 +7787,7 @@ fn a_kernel_samples_in_texels_through_a_heap_sampler_that_compares() {
         let mut users = UserVm::new(scene.memory.clone(), fuzzing::TTBS);
         users.bind(fuzzing::VM_SLOT).unwrap();
         let done = renderer.run(&job, &mut users);
-        done.unwrap_or_else(|e| panic!("entry {number}: {e}"));
+        done.unwrap_or_else(|e| panic!("handle {number}: {e}"));
         let read = |at| {
             let mut guest = vec![0u8; to.size as usize];
             scene.memory.read_slice(&mut guest, at).unwrap();
@@ -7787,7 +7795,18 @@ fn a_kernel_samples_in_texels_through_a_heap_sampler_that_compares() {
         };
         let (picture, drawn) = (read(src), read(dst));
         assert!(picture.chunks(4).any(|t| *t != picture[..4]));
-        assert_eq!(drawn, picture, "entry {number}");
+        // As normalised ones, the coordinates 0.5, 1.5, 2.5 and so on are the
+        // middle of the picture and places past its end.
+        let texel = |v: usize| match v {
+            _ if own => v,
+            0 => side as usize / 2,
+            _ => side as usize - 1,
+        };
+        for (i, got) in drawn.chunks(4).enumerate() {
+            let (x, y) = (i % side as usize, i / side as usize);
+            let at = 4 * (texel(y) * side as usize + texel(x));
+            assert_eq!(got, &picture[at..at + 4], "handle {number}: thread {i}");
+        }
     }
 }
 
