@@ -30,5 +30,6 @@ pub mod calls;
 pub mod exec;
 pub mod isa;
 pub mod program;
+mod shorten;
 pub mod spirv;
 pub mod translate;

@@ -41,12 +41,17 @@ impl Halves {
         self.or(other) == self
     }
 
+    /// Whether the two have a half in common.
     pub(super) fn meets(self, other: Self) -> bool {
         self.without(other) != self
     }
 
     pub(super) fn or(self, other: Self) -> Self {
         Self(std::array::from_fn(|i| self.0[i] | other.0[i]))
+    }
+
+    pub(super) fn and(self, other: Self) -> Self {
+        Self(std::array::from_fn(|i| self.0[i] & other.0[i]))
     }
 
     pub(super) fn without(self, other: Self) -> Self {
@@ -140,7 +145,7 @@ fn before(nodes: &[Node], first: usize, after: Later, out: &mut [Halves]) -> Lat
                 };
             }
             // A kernel that saves its threads shares no function.
-            Node::Shared(_) | Node::Skip { .. } => unreachable!("see Tx::shares"),
+            Node::Shared(_) | Node::Skip { .. } | Node::Active(_) => unreachable!("see Tx::shares"),
             Node::Loop(body) => {
                 next -= 1 + super::resume::count_loops(body) as usize;
                 loop {

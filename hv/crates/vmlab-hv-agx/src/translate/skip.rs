@@ -116,6 +116,17 @@ impl Skips<'_> {
                     (Node::Loop(body), code)
                 }
                 Node::Skip { body, quad } => (Node::Skip { body, quad }, Code::NONE),
+                Node::Active(a) => {
+                    let mut weight = 0;
+                    super::arms::instructions(&a.acts, &mut |_| weight += 1);
+                    let code = Code {
+                        weight,
+                        quad: !a.quads.is_empty(),
+                        nested: 1 + super::arms::depth(&a.acts),
+                        ..Code::NONE
+                    };
+                    (Node::Active(a), code)
+                }
                 Node::Shared(s) => self.shared(s, looped),
             };
             out.push(node);

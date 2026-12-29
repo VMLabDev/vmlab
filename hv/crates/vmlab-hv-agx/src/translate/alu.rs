@@ -33,6 +33,7 @@
 //! used.
 
 use super::*;
+use crate::exec::{f16_to_f32, f32_to_f16};
 use crate::isa::{FCOND, ROUND, minifloat};
 
 pub(super) fn u64_type() -> Type {
@@ -245,6 +246,98 @@ impl Tx<'_> {
         let below = self.m.emit(op::F_ORD_LESS_THAN, &Type::Bool, &[f, one]);
         let low = self.m.emit(op::SELECT, &Type::Float, &[below, f, one]);
         self.m.emit(op::SELECT, &Type::Float, &[above, low, zero])
+    }
+
+    /// Sources that are all halves, as halves (G1613): with
+    /// [`Bindings::native_halves`] the host computes with them as they are, and
+    /// needs no conversion to a float and back at each one. None where one is
+    /// not a half, or all are immediates.
+    pub(super) fn half_sources<const N: usize>(
+        &mut self,
+        sources: [&Operand; N],
+    ) -> Option<[Id; N]> {
+        let register = |o: &Operand| o.size == 16 && matches!(o.kind, Kind::Reg | Kind::Uniform);
+        let fits = |o: &Operand| {
+            let v = minifloat(o.value as u8);
+            o.kind == Kind::Fimm && f16_to_f32(f32_to_f16(v)).to_bits() == v.to_bits()
+        };
+        if !self.bindings.native_halves
+            || !sources.iter().any(|o| register(o))
+            || !sources.iter().all(|o| register(o) || fits(o))
+        {
+            return None;
+        }
+        Some(sources.map(|o| {
+            // The bits of `abs` and then `neg`, and the clamp (G2831) last.
+            let keep = if o.abs { 0x7fff } else { 0xffff };
+            let flip = if o.neg { 0x8000 } else { 0 };
+            if o.kind == Kind::Fimm {
+                let bits = f32_to_f16(minifloat(o.value as u8)) & keep ^ flip;
+                let one = 0x3c00;
+                return self.m.constant_half(match f16_to_f32(bits) {
+                    _ if !o.sat => bits,
+                    v if v >= 1.0 => one,
+                    v if v > 0.0 => bits,
+                    _ => 0,
+                });
+            }
+            let mut bits = self.load_half(o.kind == Kind::Reg, o.value as u16);
+            if o.abs {
+                let keep = self.m.constant_u16(keep);
+                bits = self.m.emit(op::BITWISE_AND, &half_bits(), &[bits, keep]);
+            }
+            if o.neg {
+                let flip = self.m.constant_u16(flip);
+                bits = self.m.emit(op::BITWISE_XOR, &half_bits(), &[bits, flip]);
+            }
+            let h = self.m.emit(op::BITCAST, &Type::Half, &[bits]);
+            if o.sat { self.clamped_half(h) } else { h }
+        }))
+    }
+
+    /// The half `h` clamped to 0 to 1, as [`Tx::clamped`] does it.
+    fn clamped_half(&mut self, h: Id) -> Id {
+        let [zero, one] = [0, 0x3c00].map(|v| self.m.constant_half(v));
+        let above = self.m.emit(op::F_ORD_GREATER_THAN, &Type::Bool, &[h, zero]);
+        let below = self.m.emit(op::F_ORD_LESS_THAN, &Type::Bool, &[h, one]);
+        let low = self.m.emit(op::SELECT, &Type::Half, &[below, h, one]);
+        self.m.emit(op::SELECT, &Type::Half, &[above, low, zero])
+    }
+
+    /// `hadd`, `hmul` and `hfma` of halves into a half, computed by the host as
+    /// halves: whether `ins` is one. A sum or a product of two halves has the
+    /// same nearest half whether it is rounded to a float in between or not.
+    fn float_of_halves(&mut self, ins: &Instr, sat: bool) -> bool {
+        let d = ins.dests[0];
+        if d.size != 16 || !matches!(d.kind, Kind::Reg | Kind::Uniform) {
+            return false;
+        }
+        let [a, b, c] = [0, 1, 2].map(|n| ins.srcs.get(n));
+        let (opcode, sources) = match (ins.op, a, b, c) {
+            (Op::Hadd, Some(a), Some(b), _) => {
+                (op::F_ADD, self.half_sources([a, b]).map(Vec::from))
+            }
+            (Op::Hmul, Some(a), Some(b), _) => {
+                (op::F_MUL, self.half_sources([a, b]).map(Vec::from))
+            }
+            (Op::Hfma, Some(a), Some(b), Some(c)) if self.bindings.native_half_fma => {
+                (op::FMA_KHR, self.half_sources([a, b, c]).map(Vec::from))
+            }
+            _ => return false,
+        };
+        let Some(sources) = sources else {
+            return false;
+        };
+        let h = Type::Half;
+        let mut r = self.m.emit(opcode, &h, &sources);
+        // Else the host may join it with the operations around it.
+        self.m.decorate(r, num::DEC_NO_CONTRACTION, &[]);
+        if sat {
+            r = self.clamped_half(r);
+        }
+        let bits = self.m.emit(op::BITCAST, &half_bits(), &[r]);
+        self.store_half(d.kind == Kind::Reg, d.value as u16, bits);
+        true
     }
 
     /// Write a float result: clamped to [0, 1] by `sat`, a half into a
@@ -787,6 +880,9 @@ impl Tx<'_> {
         let d = ins.dests[0];
         let sat = ins.modifier("sat") == Some(1);
         let f = Type::Float;
+        if self.float_of_halves(ins, sat) {
+            return Ok(());
+        }
         let mut src = Vec::new();
         for (n, s) in ins.srcs.iter().enumerate() {
             src.push(self.read_float(s).ok_or(format!("source {n}"))?);
@@ -1044,3 +1140,7 @@ impl Tx<'_> {
         self.m.emit(op::BITCAST, &f, &[r])
     }
 }
+
+#[cfg(test)]
+#[path = "alu_tests.rs"]
+mod tests;
