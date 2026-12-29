@@ -116,7 +116,7 @@ pub use memory::DEVICE_SEQUENCE;
 pub use own_pixel::own_pixel;
 pub use places::{Halves, Places};
 pub use planes::{PLANES_PUSH_BYTES, PUSH_VIEWPORT, PlaneStage, Planes, flat_triangles};
-pub use rects::{RectStage, rectangles};
+pub use rects::{JOINT, RectStage, rectangles};
 pub use residency::{
     MAX_RESIDENCY_SLOTS, RESIDENCY_CODES, RESIDENCY_HEADER, RESIDENCY_LEVELS, RESIDENCY_WORDS,
     ResidencyBlock, ResidencyLevel, cube_face, cube_gradient, encode as residency_block,

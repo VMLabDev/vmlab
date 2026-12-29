@@ -6056,6 +6056,23 @@ fn blend_scene_with(
     bias: Option<[f32; 3]>,
     fragment_shader: bool,
 ) -> Scene {
+    let a: Vec<Vertex> = match strip {
+        true => A_STRIP.to_vec(),
+        false => A.iter().flatten().copied().collect(),
+    };
+    let primitive = if strip { 9 } else { 6 };
+    blend_scene_drawn(load, &a, (primitive, 1), bias, fragment_shader)
+}
+
+/// [`blend_scene_with`] with the vertices `a` as draw A, a list (6) or a strip
+/// (9) drawn as so many instances.
+fn blend_scene_drawn(
+    load: bool,
+    a: &[Vertex],
+    (primitive, instances): (u64, u64),
+    bias: Option<[f32; 3]>,
+    fragment_shader: bool,
+) -> Scene {
     use super::vdm_tests::{Stream, header, pack};
     let scene = guest_scene(PBE0, "r8g8b8a8_unorm", "clear");
     let write = |va: u64, bytes: &[u8]| {
@@ -6067,12 +6084,8 @@ fn blend_scene_with(
     let rel = |va: u64| va - fuzzing::UVA;
     let floats = |f: &[f32]| -> Vec<u8> { f.iter().flat_map(|v| v.to_le_bytes()).collect() };
     // The vertex buffer: x, y, r, g, b, a, 24 bytes a vertex.
-    let vertices: Vec<Vertex> = if strip {
-        A_STRIP.iter().chain(&B).copied().collect()
-    } else {
-        A.iter().flatten().chain(&B).copied().collect()
-    };
-    let a_count = if strip { A_STRIP.len() } else { 6 } as u64;
+    let vertices: Vec<Vertex> = a.iter().chain(&B).copied().collect();
+    let a_count = a.len() as u64;
     let bytes: Vec<u8> = vertices
         .iter()
         .flat_map(|(p, c)| floats(&[p[0], p[1], c[0], c[1], c[2], c[3]]))
@@ -6258,7 +6271,7 @@ fn blend_scene_with(
     s.barrier(false)
         .vertex_shader(rel(VS_WORDS), outputs)
         .ppp((RECORDS, record.len() as u64 / 4))
-        .draw(if strip { 9 } else { 6 }, a_count, 0)
+        .draw_instances(primitive, a_count, 0, instances)
         .vertex_shader(rel(VS2_WORDS), outputs)
         .draw(6, 3, a_count)
         .terminate();
@@ -6433,6 +6446,99 @@ fn a_triangle_strip_that_reads_the_tile_blends_a_primitive_at_a_time() {
     let checked = check_blend_of(&scene, 1.0, true);
     assert!(checked > (WIDTH * HEIGHT / 2) as usize, "{checked} pixels");
     eprintln!("GZ11e L9: {checked} pixels match the reference");
+}
+
+/// The two triangles of a square with its corner at `x`, `y` and sides of
+/// `side`, all in clip space, in the colours of the square's number `n`.
+fn blended_square(n: usize, x: f32, y: f32, side: f32) -> [Vertex; 6] {
+    let k = |m: usize| ((n * 5 + m * 3) % 8) as f32 / 7.0;
+    let [a, b, c, d] = [(0.0, 0.0), (side, 0.0), (0.0, side), (side, side)]
+        .map(|(dx, dy)| ([x + dx, y + dy], [k(1), k(2) * (dx / side), k(3), 0.6]));
+    [a, b, c, b, d, c]
+}
+
+/// G2654 (card #3682) on a device: the picture with a barrier only between
+/// triangles that may touch is that with one before each triangle, for
+/// triangles that lie apart, on each other, along a shared edge, at a shared
+/// corner, less than a quad from each other, in several instances, and in a
+/// strip over itself. The groups show that the triangles were not drawn one by
+/// one where they need not be, and were where they must.
+#[test]
+fn triangles_without_a_barrier_between_them_give_the_same_picture() {
+    let squares = |places: &[(f32, f32)], side: f32| -> Vec<Vertex> {
+        let square = |(n, (x, y)): (usize, &(f32, f32))| blended_square(n, *x, *y, side);
+        places.iter().enumerate().flat_map(square).collect()
+    };
+    let grid = |step: f32, side: f32| {
+        let at = |n: usize| (-0.9 + step * (n % 4) as f32, -0.9 + step * (n / 4) as f32);
+        squares(&(0..16).map(at).collect::<Vec<_>>(), side)
+    };
+    let pixel = 2.0 / WIDTH as f32;
+    let apart = grid(0.45, 0.45 - 8.0 * pixel);
+    let folded: Vec<Vertex> = (0..14)
+        .map(|n| {
+            let x = [-0.8, 0.8, 0.0][n % 3] + 0.01 * n as f32;
+            let y = [-0.8, -0.7, 0.8][n % 3];
+            let c = (n % 5) as f32 / 4.0;
+            ([x, y], [c, 1.0 - c, 0.5, 0.5])
+        })
+        .collect();
+    // The vertices of draw A, its primitive, its instances, and its groups
+    // where the scene fixes them.
+    type Scene = (&'static str, Vec<Vertex>, u64, u64, Option<usize>);
+    let scenes: [Scene; 8] = [
+        ("apart", apart.clone(), 6, 1, Some(2)),
+        ("three instances", apart, 6, 3, Some(6)),
+        ("a shared edge", grid(0.4, 0.4), 6, 1, None),
+        (
+            "a shared corner",
+            squares(&[(-0.8, -0.8), (-0.4, -0.4), (0.0, 0.0), (0.4, 0.4)], 0.4),
+            6,
+            1,
+            None,
+        ),
+        ("a pixel between", grid(0.4, 0.4 - pixel), 6, 1, None),
+        ("half on each other", grid(0.2, 0.4), 6, 1, None),
+        (
+            "one place",
+            squares(&[(-0.5, -0.5); 6], 1.0),
+            6,
+            1,
+            Some(12),
+        ),
+        ("a strip over itself", folded, 9, 1, Some(12)),
+    ];
+    for (what, vertices, primitive, instances, groups) in scenes {
+        let run = |few: u32| {
+            let scene = blend_scene_drawn(false, &vertices, (primitive, instances), None, true);
+            let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+            open(&mut renderer)?;
+            renderer.set_few_triangles(few);
+            let notes = run_job(&scene, &mut renderer);
+            assert!(notes.is_empty(), "{what}: {notes:?}");
+            let picture = read(&scene, LINEAR, (STRIDE * HEIGHT) as usize);
+            Some((picture, renderer.last_groups()))
+        };
+        let Some((want, _)) = run(u32::MAX) else {
+            return;
+        };
+        let (got, measured) = run(0).expect("the device opened once");
+        eprintln!("G2654: {what}: groups and triangles {measured:?}");
+        assert!(want == got, "{what}: the picture is another one");
+        let Some(measured) = measured else {
+            continue;
+        };
+        let (made, triangles) = measured.expect("a measured render");
+        // Draw B is one triangle more.
+        let of_a = match primitive {
+            6 => vertices.len() / 3 * instances as usize,
+            _ => vertices.len() - 2,
+        };
+        assert_eq!(triangles, of_a + 1, "{what}");
+        if let Some(groups) = groups {
+            assert_eq!(made, groups + 1, "{what}");
+        }
+    }
 }
 
 /// A depth buffer the job loads: 0.5 everywhere, so draw A (0.25) passes
