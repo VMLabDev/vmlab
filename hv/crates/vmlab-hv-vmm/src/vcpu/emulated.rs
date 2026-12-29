@@ -820,6 +820,10 @@ impl EmulatedVcpu {
             self.id,
             unknown.join("; ")
         );
+        // The end of a panic is such an instruction (card #3695).
+        if let Some(track) = self.track {
+            track.ask();
+        }
     }
 
     /// Run one instruction for the debug port, or take the interrupt that
