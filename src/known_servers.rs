@@ -4,12 +4,13 @@
 //! Each server has a folder below `~/.config/vmlab/servers` with the private
 //! key of this machine for it and what this machine knows about it.
 
-use std::os::unix::fs::{DirBuilderExt as _, MetadataExt as _};
+use std::os::unix::fs::{DirBuilderExt as _, MetadataExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use anyhow::{Context as _, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
+use tokio::io::AsyncWriteExt as _;
 use tokio::net::TcpStream;
 use tokio::time::timeout;
 use vmlab_link::conn::Connection;
@@ -139,6 +140,7 @@ impl Servers {
         // It goes away again when the pairing fails.
         let new = tempfile::Builder::new()
             .prefix(".new-")
+            .permissions(std::fs::Permissions::from_mode(0o700))
             .tempdir_in(&self.folder)
             .with_context(|| format!("creating a folder in {}", self.folder.display()))?;
         let pair = KeyPair::load_or_create(&new.path().join(KEY))?;
@@ -169,7 +171,7 @@ impl Servers {
         let seen = first_connection(&client, &address).await;
         let (key, account, own_name) = match answer {
             Ok((key, answer)) => (key, Some(answer.account), answer.server),
-            Err(error) => match (seen.first, seen.key) {
+            Err(error) => match (&seen.first, seen.key) {
                 // The server knows the key, so it has paired it (A4).
                 (First::Up | First::NoLinkDaemon | First::Version(_), Some(key)) => {
                     let host = &address.host;
@@ -361,9 +363,7 @@ async fn connect_once(client: &Client, address: &ServerAddress, seen: &mut Seen)
 
 #[cfg(test)]
 mod tests {
-    use std::os::unix::fs::PermissionsExt as _;
-
-    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+    use tokio::io::AsyncReadExt as _;
     use tokio::net::TcpListener;
     use vmlab_link::accounts::{Offer, Waiting};
     use vmlab_link::tls::Server as TlsServer;
@@ -510,10 +510,11 @@ mod tests {
 
     /// A server that is not the port service: `serve` gets each connection
     /// after its first bytes.
-    async fn fake<F>(serve: F) -> (Pairing, tokio::task::JoinHandle<()>)
+    async fn fake<F>(
+        serve: impl Fn(usize, tls::Greeted<TcpStream>) -> F + Send + 'static,
+    ) -> (Pairing, tokio::task::JoinHandle<()>)
     where
-        F: AsyncFn(usize, tls::Greeted<TcpStream>) + Send + 'static,
-        for<'a> F::CallRefFuture<'a>: Send,
+        F: Future<Output = ()> + Send + 'static,
     {
         let folder = tempfile::tempdir().unwrap();
         let pair = KeyPair::load_or_create(&folder.path().join(KEY)).unwrap();
@@ -528,10 +529,12 @@ mod tests {
         };
         let tls = TlsServer::new(&pair, std::sync::Arc::new(|_: PublicKey| true));
         let task = tokio::spawn(async move {
-            for n in 0.. {
+            let mut n = 0;
+            loop {
                 let (stream, _) = port.accept().await.unwrap();
                 if let Ok(greeted) = tls.accept(stream).await {
                     serve(n, greeted).await;
+                    n += 1;
                 }
             }
         });
@@ -550,7 +553,7 @@ mod tests {
             (200, "Update vmlab on this machine"),
         ] {
             let here = here();
-            let (pairing, task) = fake(async move |_, mut greeted| {
+            let (pairing, task) = fake(move |_, mut greeted| async move {
                 assert_eq!(greeted.purpose, Purpose::Pair);
                 let message = PairingMessage::read(&mut greeted.stream).await;
                 assert!(message.unwrap().is_some());
@@ -569,7 +572,11 @@ mod tests {
     async fn a_server_with_another_key_gets_no_code() {
         let here = here();
         let (sent, mut got) = tokio::sync::mpsc::unbounded_channel();
-        let (mut pairing, task) = fake(async move |_, _| sent.send(()).unwrap()).await;
+        let (mut pairing, task) = fake(move |_, _| {
+            let _ = sent.send(());
+            std::future::ready(())
+        })
+        .await;
         let other = KeyPair::load_or_create(&here.folder.path().join("other")).unwrap();
         pairing.key = other.public().fingerprint();
         let error = here.servers.pair(pairing).await.unwrap_err().to_string();
@@ -584,7 +591,7 @@ mod tests {
         // The second connection tells if the first one has paired the key.
         for (second, good) in [(Answer::NoLinkDaemon, true), (Answer::UnknownKey, false)] {
             let here = here();
-            let (pairing, task) = fake(async move |n, mut greeted| {
+            let (pairing, task) = fake(move |n, mut greeted| async move {
                 if n == 0 {
                     let _ = PairingMessage::read(&mut greeted.stream).await;
                     return;

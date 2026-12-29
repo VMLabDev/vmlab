@@ -22,8 +22,8 @@ use super::frame::{Decoder, Frame};
 use super::hello::{Answer, GREETING, Hello, Purpose, common_version};
 use super::key::PublicKey;
 use super::limits;
-use super::pairing::{PairingAnswer, PairingMessage};
 use super::mux::{ByeCode, End, Kind, Mux, OpenError, RefuseCode, ResetCode, Side};
+use super::pairing::{PairingAnswer, PairingMessage};
 
 /// More steps than this say nothing new and cost time.
 const STEPS: usize = 4000;

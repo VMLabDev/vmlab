@@ -131,12 +131,12 @@ pub enum FromService {
     /// Whether there was a pairing to end.
     Cancelled { open: bool },
     /// One client of the list. There is a packet for each, and then `end`.
-    Listed(ClientInfo),
+    Listed(Box<ClientInfo>),
     /// The list is complete.
     End,
     /// To the one who asked for it, and to the link daemon of the account (K6):
     /// this client is not paired any more.
-    Removed(ClientInfo),
+    Removed(Box<ClientInfo>),
     /// A client of the account has connected. The packet carries one end of a
     /// socket pair, and all bytes in it are those of the client.
     Connection { client: ClientName },
@@ -594,7 +594,7 @@ impl Caller {
         let mut clients = Vec::new();
         loop {
             match answer {
-                FromService::Listed(client) => clients.push(client),
+                FromService::Listed(client) => clients.push(*client),
                 FromService::End => return Ok(clients),
                 FromService::Refused { code, text } => return Err(refused(code, &text)),
                 _ => return Err(unexpected()),
@@ -607,7 +607,7 @@ impl Caller {
     pub async fn remove(self, client: &str) -> Result<ClientInfo, Unavailable> {
         let client = client.to_owned();
         match self.ask(Want::Remove { client }).await? {
-            FromService::Removed(client) => Ok(client),
+            FromService::Removed(client) => Ok(*client),
             _ => Err(unexpected()),
         }
     }
@@ -869,7 +869,10 @@ mod tests {
                 "a".repeat(26)
             )
         );
-        assert_eq!(serde_json::from_str::<FromService>(&written).unwrap(), offer);
+        assert_eq!(
+            serde_json::from_str::<FromService>(&written).unwrap(),
+            offer
+        );
         assert!(!format!("{offer:?}").contains("aaaa"));
         for (want, form) in [
             (Want::Pair { replace: None }, r#"{"pair":{}}"#),
@@ -1020,5 +1023,9 @@ mod tests {
         let (_service, account) = Packets::pair().unwrap();
         let error = Caller::greet(account, "1").await.unwrap_err();
         assert!(matches!(error, Unavailable::NoAnswer), "{error}");
+        // A link daemon goes on after a fault of the system at the service, and
+        // ends when its account is not allowed.
+        assert!(refused(Refusal::Failed, "").may_pass());
+        assert!(!refused(Refusal::NotAllowed, "").may_pass());
     }
 }

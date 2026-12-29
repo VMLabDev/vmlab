@@ -153,7 +153,7 @@ impl State {
             .clients
             .iter()
             .filter(|client| list.client(client.number).is_none())
-            .map(|client| (client.account, self.info(client)))
+            .map(|client| (client.account, Box::new(self.info(client))))
             .collect();
         self.pairings.adopt(&list);
         self.daemons
@@ -484,10 +484,7 @@ async fn stranger(
         }
         Purpose::Other(_) => Answer::UnknownPurpose,
         Purpose::Pair => {
-            let message = timeout(
-                limits::PAIRING_MESSAGE,
-                PairingMessage::read(&mut stream),
-            );
+            let message = timeout(limits::PAIRING_MESSAGE, PairingMessage::read(&mut stream));
             let message = tokio::select! {
                 biased;
                 _ = &mut closed => return,
@@ -1032,7 +1029,7 @@ async fn serve(
             };
             let send = async {
                 for client in clients {
-                    packets.send(&FromService::Listed(client)).await?;
+                    packets.send(&FromService::Listed(Box::new(client))).await?;
                 }
                 packets.send(&FromService::End).await
             };
@@ -1299,6 +1296,6 @@ impl Shared {
         list.remove(client.number);
         let done = self.commit(list).await;
         done.map_err(|error| refusal(Refusal::Failed, error))?;
-        Ok(FromService::Removed(client))
+        Ok(FromService::Removed(Box::new(client)))
     }
 }

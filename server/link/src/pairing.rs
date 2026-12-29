@@ -106,7 +106,10 @@ pub struct CodeHash([u8; 32]);
 pub fn is_client_name(name: &str) -> bool {
     let steers = |c: char| {
         c.is_control()
-            || matches!(c, '\u{61c}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}')
+            || matches!(
+                c,
+                '\u{61c}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}'
+            )
             || matches!(c, '\u{2066}'..='\u{2069}')
     };
     (1..=limits::CLIENT_NAME).contains(&name.len()) && !name.contains(steers)

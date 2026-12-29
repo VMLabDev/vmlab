@@ -15,7 +15,8 @@ use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::{TcpSocket, TcpStream, UnixStream};
 use tokio::time::timeout;
 use vmlab_link::accounts::{
-    Caller, ClientNumber, Event, FromService, Offer, Packets, PairingEnd, Refusal, Registration, SOCKET, Unavailable, Waiting, dial,
+    Caller, ClientNumber, Event, FromService, Offer, Packets, PairingEnd, Refusal, Registration,
+    SOCKET, Unavailable, Waiting, dial,
 };
 use vmlab_link::hello::{Answer, Purpose};
 use vmlab_link::key::{KeyPair, PublicKey};

@@ -146,7 +146,9 @@ async fn disallow(user: &str) -> Result<()> {
 async fn pair(replace: Option<&str>) -> Result<()> {
     let (offer, waiting) = service().await?.pair(replace).await?;
     if offer.replaced {
-        println!("The older pairing of this account has ended. Its command does not work any more.");
+        println!(
+            "The older pairing of this account has ended. Its command does not work any more."
+        );
     }
     println!(
         "Run this on your own machine within {} minutes. It works once.\n\n  \
@@ -205,7 +207,8 @@ fn table(clients: &[ClientInfo], accounts: bool) -> String {
             |time| time.format("%Y-%m-%d %H:%M").to_string(),
         )
     };
-    let mut rows = vec![["NAME", "ACCOUNT", "NUMBER", "PAIRED", "LAST CONNECTION"].map(String::from)];
+    let mut rows =
+        vec![["NAME", "ACCOUNT", "NUMBER", "PAIRED", "LAST CONNECTION"].map(String::from)];
     rows.extend(clients.iter().map(|client| {
         let last = client.last.map(|last| {
             let state = if client.connected { ", up" } else { "" };
@@ -271,12 +274,17 @@ async fn add(pairing: Pairing) -> Result<()> {
     match paired.first {
         First::Up => {}
         First::NoLinkDaemon => {
-            eprintln!("The daemon of your account does not run on the server, so nothing works yet.");
+            eprintln!(
+                "The daemon of your account does not run on the server, so nothing works yet."
+            );
         }
         First::Version(mismatch) => eprintln!("{}", mismatch.message(&paired.server)),
         First::NotKnown => eprintln!("The server has removed this machine again."),
         First::Failed(error) => {
-            eprintln!("The first connection after the pairing failed: {}", shown(&error));
+            eprintln!(
+                "The first connection after the pairing failed: {}",
+                shown(&error)
+            );
         }
     }
     Ok(())
