@@ -2,7 +2,7 @@
 //! translator emits, written from the SPIR-V specification (GW5). Types and
 //! constants are made once and shared.
 
-use crate::shorten::{Known, shorten};
+use crate::shorten::{Adds, Known, shorten};
 use std::collections::{HashMap, HashSet};
 
 /// A result id.
@@ -926,7 +926,6 @@ impl Module {
             inst(&mut self.modes, op::EXECUTION_MODE, &operands);
         }
         let of = |t: &Type| self.types.get(t).copied().unwrap_or(0);
-        let numbers = self.constants.iter().map(|(n, id)| (*id, *n));
         let known = Known {
             private: &self.private,
             constant: &self.constant,
@@ -935,12 +934,17 @@ impl Module {
             u32_type: of(&u32_type()),
             half_type: of(&Type::Half),
             float_type: of(&Type::Float),
-            numbers: numbers.collect(),
             bools: self.bools.map(|id| id.unwrap_or(0)),
         };
         let mut code = std::mem::take(&mut self.first);
         code.append(&mut self.body);
-        let code = shorten(code, &mut self.annotations, &known);
+        let adds = Adds {
+            annotations: &mut self.annotations,
+            globals: &mut self.globals,
+            bound: &mut self.bound,
+            constants: &mut self.constants,
+        };
+        let code = shorten(code, &known, adds);
         let mut function = Vec::new();
         inst(&mut function, op::FUNCTION, &[void, main, 0, fn_ty]);
         inst(&mut function, op::LABEL, &[label]);

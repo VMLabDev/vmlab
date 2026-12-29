@@ -839,16 +839,14 @@ impl Tx<'_> {
         let u = u32_type();
         let eight = self.m.constant_u32(8);
         let sh = self.m.emit(op::I_MUL, &u, &[low, eight]);
-        let thirty_two = self.m.constant_u32(32);
-        let back = self.m.emit(op::I_SUB, &u, &[thirty_two, sh]);
-        // A shift by 32 is undefined in SPIR-V: at an aligned address the
-        // value is the first word alone.
-        let zero = self.m.constant_u32(0);
-        let is_aligned = self.m.emit(op::I_EQUAL, &Type::Bool, &[sh, zero]);
-        let back = self.m.emit(op::SELECT, &u, &[is_aligned, zero, back]);
+        // A shift by 32 is undefined in SPIR-V, so the second word is shifted
+        // by one and by the rest: at an aligned address nothing of it is left.
+        let most = self.m.constant_u32(31);
+        let back = self.m.emit(op::I_SUB, &u, &[most, sh]);
+        let one = self.m.constant_u32(1);
         let a = self.m.emit(op::SHIFT_RIGHT_LOGICAL, &u, &[w0, sh]);
-        let b = self.m.emit(op::SHIFT_LEFT_LOGICAL, &u, &[w1, back]);
-        let b = self.m.emit(op::SELECT, &u, &[is_aligned, zero, b]);
+        let b = self.m.emit(op::SHIFT_LEFT_LOGICAL, &u, &[w1, one]);
+        let b = self.m.emit(op::SHIFT_LEFT_LOGICAL, &u, &[b, back]);
         self.m.emit(op::BITWISE_OR, &u, &[a, b])
     }
 

@@ -400,3 +400,46 @@ fn the_grain_of_a_float_is_its_last_bit() {
     assert_eq!(grain_of(f32::INFINITY.to_bits()), None);
     assert_eq!(grain_of(f32::NAN.to_bits()), None);
 }
+
+#[test]
+fn constants_are_computed_and_a_mask_of_every_bit_goes() {
+    let mut t = Try::new();
+    let (given, out) = (t.given, t.out);
+    let x = t.load(given);
+    let u = u32_type();
+    let [three, mask, all] = [3, 0x7f, u32::MAX].map(|c| t.m.constant_u32(c));
+    let three = t.m.emit(op::BITWISE_AND, &u, &[three, mask]);
+    let none = t.m.emit(op::NOT, &u, &[all]);
+    let zero = t.m.emit(op::BITWISE_AND, &u, &[x, none]);
+    let v = t.m.emit(op::SHIFT_RIGHT_LOGICAL, &u, &[x, three]);
+    let or = t.m.emit(op::BITWISE_OR, &u, &[v, zero]);
+    // 29 bits: a mask of 29 is the value, and one of 7 is not.
+    let most = t.m.constant_u32(u32::MAX >> 3);
+    let same = t.m.emit(op::BITWISE_AND, &u, &[or, most]);
+    t.store(out, same);
+    let cut = t.m.emit(op::BITWISE_AND, &u, &[or, mask]);
+    t.store(out, cut);
+    // Seven bits pass 16, and 29 do not.
+    for v in [cut, same] {
+        let half = t.m.emit(op::U_CONVERT, &u16_type(), &[v]);
+        let wide = t.m.emit(op::U_CONVERT, &u, &[half]);
+        t.store(out, wide);
+    }
+    // A shift by the width has no value, and is left to the host.
+    let far = t.m.constant_u32(32);
+    let far = t.m.emit(op::SHIFT_LEFT_LOGICAL, &u, &[mask, far]);
+    t.store(out, far);
+    let left = t.left(op::BITWISE_AND);
+    let stored = left.iter().filter(|i| i[0] as u16 == op::STORE);
+    let stored: Vec<Id> = stored.map(|i| i[2]).collect();
+    assert_eq!(stored[..3], [v, cut, cut]);
+    assert!(![v, cut].contains(&stored[3]));
+    assert_eq!(stored[4], far);
+    assert_eq!(
+        opcodes(&left)
+            .iter()
+            .filter(|o| **o == op::BITWISE_AND)
+            .count(),
+        1
+    );
+}

@@ -49,16 +49,19 @@ pub(crate) struct Known<'a> {
     pub u32_type: Id,
     pub half_type: Id,
     pub float_type: Id,
-    /// The constants of at most 32 bits, with their types and bits.
-    pub numbers: HashMap<Id, (Id, u32)>,
     /// The constants false and true; 0 where the module has none.
     pub bools: [Id; 2],
 }
 
-impl Known<'_> {
-    fn is(&self, id: Id, bits: u32) -> bool {
-        self.numbers.get(&id).is_some_and(|n| n.1 == bits)
-    }
+/// What the pass adds to the module, and takes from it.
+pub(crate) struct Adds<'a> {
+    /// The decorations, without those of what is left out.
+    pub annotations: &'a mut Vec<u32>,
+    /// The constants and variables of the module, and the next free id.
+    pub globals: &'a mut Vec<u32>,
+    pub bound: &'a mut Id,
+    /// The constants of at most 32 bits, by type and bits.
+    pub constants: &'a mut HashMap<(Id, u32), Id>,
 }
 
 /// The least `n` for which a finite float of these bits is a multiple of
@@ -155,8 +158,11 @@ fn droppable(o: u16) -> bool {
 
 /// The function of a module while it is shortened: its instructions one after
 /// the other, each at its first word, and the ids that stand for others.
-struct Function<'a> {
+struct Function<'a, 'b> {
     known: &'a Known<'a>,
+    adds: Adds<'b>,
+    /// The constants of at most 32 bits, with their types and bits.
+    numbers: HashMap<Id, (Id, u32)>,
     words: Vec<u32>,
     at: Vec<usize>,
     /// The variables whose loads and stores are all seen, numbered.
@@ -173,7 +179,27 @@ struct Block {
     next: Vec<usize>,
 }
 
-impl Function<'_> {
+impl Function<'_, '_> {
+    fn is(&self, id: Id, bits: u32) -> bool {
+        self.numbers.get(&id).is_some_and(|n| n.1 == bits)
+    }
+
+    fn id(&mut self) -> Id {
+        *self.adds.bound += 1;
+        *self.adds.bound - 1
+    }
+
+    fn constant(&mut self, t: Id, bits: u32) -> Id {
+        if let Some(id) = self.adds.constants.get(&(t, bits)) {
+            return *id;
+        }
+        let id = self.id();
+        inst(self.adds.globals, op::CONSTANT, &[t, id, bits]);
+        self.adds.constants.insert((t, bits), id);
+        self.numbers.insert(id, (t, bits));
+        id
+    }
+
     fn ins(&self, k: usize) -> &[u32] {
         let at = self.at[k];
         &self.words[at..at + (self.words[at] >> 16) as usize]
@@ -348,6 +374,7 @@ impl Function<'_> {
         // result and its block.
         let mut had: HashMap<Vec<u32>, (Id, usize)> = HashMap::new();
         let mut grains = HashMap::new();
+        let mut widths = HashMap::new();
         let mut out = Vec::with_capacity(self.words.len());
         for (b, block) in blocks.iter().enumerate() {
             let mut value = start[b].clone();
@@ -383,7 +410,8 @@ impl Function<'_> {
                     _ => false,
                 };
                 if (pure(o) || constant) && !self.decorated.contains(&ins[2]) {
-                    if let Some(x) = self.identity(&ins, &made, &grains) {
+                    let same = self.identity(&ins, &made, &grains, &widths);
+                    if let Some(x) = same.or_else(|| self.fold(&ins)) {
                         self.same.insert(ins[2], x);
                         continue;
                     }
@@ -400,6 +428,10 @@ impl Function<'_> {
                 if has_result(&ins) {
                     if let Some(grain) = self.grain(&ins, &made, &grains) {
                         grains.insert(ins[2], grain);
+                    }
+                    if ins[1] == self.known.u32_type {
+                        let width = self.width(&ins, &made, &widths);
+                        widths.insert(ins[2], width);
                     }
                     made.insert(ins[2], ins.clone());
                 }
@@ -419,7 +451,7 @@ impl Function<'_> {
         grains: &HashMap<Id, i32>,
     ) -> Option<i32> {
         let known = self.known;
-        let of = |id: Id| match known.numbers.get(&id) {
+        let of = |id: Id| match self.numbers.get(&id) {
             Some((t, bits)) if *t == known.float_type => grain_of(*bits),
             Some((t, _)) if *t == known.half_type => Some(24),
             Some(_) => None,
@@ -460,7 +492,7 @@ impl Function<'_> {
             // 2^m it is at least 2^-(n + m), and a float has 24 bits from its
             // first one. One more for the error of the host.
             op::F_DIV => {
-                let (_, by) = known.numbers.get(&ins[4])?;
+                let (_, by) = self.numbers.get(&ins[4])?;
                 let e = (by >> 23 & 0xff) as i32;
                 ((1..255).contains(&e)).then_some(of(ins[3])? + e - 126 + 25)
             }
@@ -487,12 +519,13 @@ impl Function<'_> {
         ins: &[u32],
         made: &HashMap<Id, Vec<u32>>,
         grains: &HashMap<Id, i32>,
+        widths: &HashMap<Id, u32>,
     ) -> Option<Id> {
         let known = self.known;
         let of = |id: Id, o: u16| made.get(&id).filter(|i| i[0] as u16 == o);
         let typed = |id: Id, t: Id| {
             let has = made.get(&id).map(|i| i[1]);
-            t != 0 && has.or(known.numbers.get(&id).map(|n| n.0)) == Some(t)
+            t != 0 && has.or(self.numbers.get(&id).map(|n| n.0)) == Some(t)
         };
         // A 16-bit id widened, and the operand of a shift by 16.
         let widened = |id: Id| {
@@ -501,7 +534,7 @@ impl Function<'_> {
         };
         let by16 = |id: Id, o: u16| {
             let i = of(id, o)?;
-            (known.is(i[4], 16) && i[1] == known.u32_type).then_some(i[3])
+            (self.is(i[4], 16) && i[1] == known.u32_type).then_some(i[3])
         };
         // The halves of which a 32-bit id is joined.
         let joined = |id: Id| {
@@ -513,13 +546,13 @@ impl Function<'_> {
         };
         // `id` where `ins` leaves it as it is.
         let left = |id: Id, does: bool| (does && typed(id, ins[1])).then_some(id);
-        let zero = |id: Id| known.is(id, 0);
+        let zero = |id: Id| self.is(id, 0);
         let [no, yes] = known.bools;
         // The flush of a denormal (`flush_denormal` of the translator).
         let flush = || {
             let mask = |id: Id, bits: u32| {
                 let i = of(id, op::BITWISE_AND)?;
-                (known.is(i[4], bits) && i[3] == ins[5]).then_some(())
+                (self.is(i[4], bits) && i[3] == ins[5]).then_some(())
             };
             let small = of(ins[3], op::I_EQUAL)?;
             mask(small[3], 0x7f80_0000)?;
@@ -528,8 +561,17 @@ impl Function<'_> {
             let normal = grains.get(&float).is_some_and(|g| *g <= NORMAL);
             left(ins[5], zero(small[4]) && normal)
         };
+        let width = |id: Id| self.width_of(id, widths);
         let o = ins[0] as u16;
         match o {
+            // A mask that has every bit of the value.
+            op::BITWISE_AND if ins[1] == known.u32_type => {
+                let whole = |x: Id, mask: Id| {
+                    let mask = self.numbers.get(&mask)?.1;
+                    left(x, mask.trailing_ones() >= width(x))
+                };
+                return whole(ins[3], ins[4]).or_else(|| whole(ins[4], ins[3]));
+            }
             op::I_ADD | op::BITWISE_OR if zero(ins[3]) => return left(ins[4], true),
             op::I_ADD
             | op::I_SUB
@@ -545,7 +587,8 @@ impl Function<'_> {
             op::LOGICAL_OR if no != 0 && ins[4] == no => return Some(ins[3]),
             op::LOGICAL_AND if yes != 0 && ins[3] == yes => return Some(ins[4]),
             op::LOGICAL_AND if yes != 0 && ins[4] == yes => return Some(ins[3]),
-            op::SELECT if ins[4] == ins[5] => return Some(ins[4]),
+            op::SELECT if ins[4] == ins[5] || yes != 0 && ins[3] == yes => return Some(ins[4]),
+            op::SELECT if no != 0 && ins[3] == no => return Some(ins[5]),
             op::SELECT if ins[1] == known.u32_type => return flush(),
             _ => {}
         }
@@ -555,19 +598,120 @@ impl Function<'_> {
                 let from = of(ins[3], op::BITCAST)?[3];
                 typed(from, ins[1]).then_some(from)
             }
+            op::U_CONVERT if ins[1] == known.u32_type => {
+                let i = of(ins[3], op::U_CONVERT)?;
+                left(i[3], i[1] == known.u16_type && width(i[3]) <= 16)
+            }
             op::U_CONVERT if ins[1] == known.u16_type => widened(ins[3])
                 .or_else(|| Some(joined(ins[3])?.0))
                 .or_else(|| Some(joined(by16(ins[3], op::SHIFT_RIGHT_LOGICAL)?)?.1)),
             // The two halves of one 32-bit id.
             op::BITWISE_OR if ins[1] == known.u32_type => {
                 let low = widened(ins[3])?;
-                let high = widened(by16(ins[4], op::SHIFT_LEFT_LOGICAL)?)?;
+                let high = by16(ins[4], op::SHIFT_LEFT_LOGICAL)?;
                 let whole = of(low, op::U_CONVERT)?[3];
-                let upper = by16(of(high, op::U_CONVERT)?[3], op::SHIFT_RIGHT_LOGICAL)?;
+                // Cut to 16 bits between the shifts or not.
+                let high = match widened(high) {
+                    Some(half) => of(half, op::U_CONVERT)?[3],
+                    None => high,
+                };
+                let upper = by16(high, op::SHIFT_RIGHT_LOGICAL)?;
                 (upper == whole && typed(whole, known.u32_type)).then_some(whole)
             }
             _ => None,
         }
+    }
+
+    /// The most bits that the 32-bit integer `id` has.
+    fn width_of(&self, id: Id, widths: &HashMap<Id, u32>) -> u32 {
+        match self.numbers.get(&id) {
+            Some((_, bits)) => 32 - bits.leading_zeros(),
+            None => widths.get(&id).copied().unwrap_or(32),
+        }
+    }
+
+    /// The most bits that the 32-bit integer has which `ins` makes.
+    fn width(&self, ins: &[u32], made: &HashMap<Id, Vec<u32>>, widths: &HashMap<Id, u32>) -> u32 {
+        let of = |id: Id| self.width_of(id, widths);
+        let by = |id: Id| self.numbers.get(&id).map(|n| n.1);
+        match ins[0] as u16 {
+            op::U_CONVERT => {
+                let from = made.get(&ins[3]).map(|i| i[1]);
+                let half = from.is_some_and(|t| t == self.known.u16_type);
+                if half { 16 } else { 32 }
+            }
+            op::BITWISE_AND => of(ins[3]).min(of(ins[4])),
+            op::BITWISE_OR | op::BITWISE_XOR => of(ins[3]).max(of(ins[4])),
+            op::SHIFT_RIGHT_LOGICAL => match by(ins[4]) {
+                Some(by) if by < 32 => of(ins[3]).saturating_sub(by),
+                _ => of(ins[3]),
+            },
+            op::SHIFT_LEFT_LOGICAL => match by(ins[4]) {
+                Some(by) if by < 32 => (of(ins[3]) + by).min(32),
+                _ => 32,
+            },
+            op::SELECT => of(ins[4]).max(of(ins[5])),
+            _ => 32,
+        }
+    }
+
+    /// The constant that `ins` makes of constants, all of 32 bits.
+    fn fold(&mut self, ins: &[u32]) -> Option<Id> {
+        let known = self.known;
+        let number = |id: Id| {
+            let (t, bits) = self.numbers.get(&id)?;
+            (*t == known.u32_type).then_some(*bits)
+        };
+        let o = ins[0] as u16;
+        if ins.len() == 4 {
+            let a = number(ins[3])?;
+            return match o {
+                op::U_CONVERT if ins[1] == known.u16_type => {
+                    Some(self.constant(ins[1], a & 0xffff))
+                }
+                op::NOT if ins[1] == known.u32_type => Some(self.constant(ins[1], !a)),
+                _ => None,
+            };
+        }
+        if ins.len() != 5 {
+            return None;
+        }
+        let of = [ins[3], ins[4]].map(number);
+        if o == op::BITWISE_AND && ins[1] == known.u32_type && of.contains(&Some(0)) {
+            return Some(self.constant(ins[1], 0));
+        }
+        let [Some(a), Some(b)] = of else {
+            return None;
+        };
+        let is = match o {
+            op::I_EQUAL => Some(a == b),
+            op::I_NOT_EQUAL => Some(a != b),
+            op::U_GREATER_THAN => Some(a > b),
+            op::U_GREATER_THAN_EQUAL => Some(a >= b),
+            op::U_LESS_THAN => Some(a < b),
+            op::U_LESS_THAN_EQUAL => Some(a <= b),
+            _ => None,
+        };
+        if let Some(is) = is {
+            let id = known.bools[usize::from(is)];
+            return (id != 0).then_some(id);
+        }
+        if ins[1] != known.u32_type {
+            return None;
+        }
+        let bits = match o {
+            op::I_ADD => a.wrapping_add(b),
+            op::I_SUB => a.wrapping_sub(b),
+            op::I_MUL => a.wrapping_mul(b),
+            op::BITWISE_AND => a & b,
+            op::BITWISE_OR => a | b,
+            op::BITWISE_XOR => a ^ b,
+            // A shift by 32 or more has no value.
+            op::SHIFT_LEFT_LOGICAL => a.checked_shl(b)?,
+            op::SHIFT_RIGHT_LOGICAL => a.checked_shr(b)?,
+            _ => return None,
+        };
+        Some(self.constant(ins[1], bits))
     }
 
     /// Take the function apart again after a change.
@@ -709,11 +853,13 @@ fn is_above(above: &[usize], a: usize, mut b: usize) -> bool {
     a == b
 }
 
-/// Shorten the function `words`, what is behind its first label, and take the
-/// decorations of what is left out from `annotations`.
-pub(crate) fn shorten(words: Vec<u32>, annotations: &mut Vec<u32>, known: &Known) -> Vec<u32> {
+/// Shorten the function `words`, what is behind its first label.
+pub(crate) fn shorten(words: Vec<u32>, known: &Known, adds: Adds) -> Vec<u32> {
+    let numbers = adds.constants.iter().map(|(n, id)| (*id, *n)).collect();
     let mut f = Function {
         known,
+        adds,
+        numbers,
         words: Vec::new(),
         at: Vec::new(),
         tracked: HashMap::new(),
@@ -724,7 +870,7 @@ pub(crate) fn shorten(words: Vec<u32>, annotations: &mut Vec<u32>, known: &Known
     if !(0..f.at.len()).all(|k| ids(f.ins(k)).is_some()) {
         return f.words;
     }
-    let marks = std::mem::take(annotations);
+    let marks = std::mem::take(f.adds.annotations);
     let marks = crate::spirv::split(&marks);
     f.decorated = marks.iter().map(|m| m[1]).collect();
     let results = |f: &Function| -> HashSet<Id> {
@@ -744,7 +890,7 @@ pub(crate) fn shorten(words: Vec<u32>, annotations: &mut Vec<u32>, known: &Known
     let after = results(&f);
     for m in marks {
         if !before.contains(&m[1]) || after.contains(&m[1]) {
-            inst(annotations, m[0] as u16, &m[1..]);
+            inst(f.adds.annotations, m[0] as u16, &m[1..]);
         }
     }
     f.words

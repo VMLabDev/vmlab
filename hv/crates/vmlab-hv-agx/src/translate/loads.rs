@@ -371,26 +371,31 @@ impl Tx<'_> {
     ) {
         let w = u64_type();
         let u = u32_type();
-        let zero = self.m.constant_u32(0);
         let page = self.m.constant_u64(!(PAGE - 1));
         let end = self.m.constant_u64(4 * out.len() as u64);
         let end = self.m.emit(op::I_ADD, &w, &[aligned, end]);
         let end = self.m.emit(op::BITWISE_AND, &w, &[end, page]);
         // The start of the page of the last word.
         let (second, second_maps) = self.device_address(end);
-        let page = self.m.constant_u32(PAGE as u32);
+        // Where the first word would be if the second page were behind its page,
+        // so that both have the word `k` at `4 * k`.
+        let far = self.m.emit(op::U_CONVERT, &w, &[offset]);
+        let page = self.m.constant_u64(PAGE);
+        let far = self.m.emit(op::I_SUB, &w, &[far, page]);
+        let far = self.m.emit(op::I_ADD, &w, &[second, far]);
+        let zeros = self.push_word(super::vertex::PUSH_ZERO);
         let word = |tx: &mut Self, k: usize| {
-            let by = tx.m.constant_u32(4 * k as u32);
-            let past = tx.m.emit(op::I_ADD, &u, &[offset, by]);
-            let same = tx.m.emit(op::U_LESS_THAN, &Type::Bool, &[past, page]);
-            let in_second = tx.m.emit(op::I_SUB, &u, &[past, page]);
-            let by = tx.m.emit(op::SELECT, &u, &[same, by, in_second]);
-            let there =
-                tx.m.emit(op::SELECT, &Type::Bool, &[same, maps, second_maps]);
-            let by = tx.m.emit(op::SELECT, &u, &[there, by, zero]);
-            let by = tx.m.emit(op::U_CONVERT, &w, &[by]);
-            let base = tx.m.emit(op::SELECT, &w, &[same, at, second]);
+            if k == 0 {
+                return tx.guest_load(at, &u);
+            }
+            let b = Type::Bool;
+            let past = tx.m.constant_u32(PAGE as u32 - 4 * k as u32);
+            let same = tx.m.emit(op::U_LESS_THAN, &b, &[offset, past]);
+            let base = tx.m.emit(op::SELECT, &w, &[same, at, far]);
+            let by = tx.m.constant_u64(4 * k as u64);
             let from = tx.m.emit(op::I_ADD, &w, &[base, by]);
+            let there = tx.m.emit(op::SELECT, &b, &[same, maps, second_maps]);
+            let from = tx.m.emit(op::SELECT, &w, &[there, from, zeros]);
             tx.guest_load(from, &u)
         };
         let mut before = None;
