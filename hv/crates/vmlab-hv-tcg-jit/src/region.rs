@@ -35,7 +35,7 @@
 
 use std::collections::VecDeque;
 use std::io;
-use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread::JoinHandle;
 
@@ -232,11 +232,22 @@ unsafe impl Send for WarmView {}
 
 impl WarmView {
     /// Make the pages of the bytes `start` to `end`.
+    ///
+    /// An `asm!`, because an atomic of Rust that changes nothing is no write
+    /// for the compiler: a release build had nothing left of this loop (card
+    /// #3695).
     fn touch(&self, start: usize, end: usize) {
         for at in (start..end.min(self.mapping.len)).step_by(4096) {
             // SAFETY: the byte is inside the view. A CPU can write the same
-            // byte through its own view: an atomic or with 0 changes nothing.
-            unsafe { AtomicU8::from_ptr(self.at.add(at)) }.fetch_or(0, Ordering::Relaxed);
+            // byte through its own view: a locked OR of 0 changes nothing and
+            // loses no store of another CPU.
+            unsafe {
+                std::arch::asm!(
+                    "lock or byte ptr [{at}], 0",
+                    at = in(reg) self.at.add(at),
+                    options(nostack),
+                );
+            }
         }
     }
 }
@@ -973,6 +984,9 @@ mod tests {
         flags.expect("the flags of the view").to_owned()
     }
 
+    /// Built with optimization (`Cargo.toml`): without it this test passed while
+    /// the thread of a release build made nothing (card #3695).
+    ///
     /// macos-m1 card #3655: a CPU that wrote first into a huge page made it,
     /// and stood for as long as the host needed to find one.
     #[test]
