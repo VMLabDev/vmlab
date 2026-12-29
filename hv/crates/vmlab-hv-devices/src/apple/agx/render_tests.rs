@@ -950,8 +950,7 @@ fn the_ram_of_a_udmabuf_is_on_huge_pages() {
             vulkan::make_huge(region);
         }
         let file = region.file_offset().unwrap();
-        let _pins =
-            vulkan::udmabuf(file.file().as_raw_fd(), file.start(), region.len()).unwrap();
+        let _pins = vulkan::udmabuf(file.file().as_raw_fd(), file.start(), region.len()).unwrap();
         // The mapping takes the pages that are there.
         vulkan::make_huge(region);
         huge_kib(&memory)

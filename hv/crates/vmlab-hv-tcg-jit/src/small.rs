@@ -371,11 +371,13 @@ mod tests {
         assert_eq!(pool.made.load(Ordering::Relaxed), pool.len);
         let mut there = vec![0u8; pool.len / 4096];
         // SAFETY: the range is mapped, and the list has a byte for each page.
-        let asked = unsafe {
-            libc::mincore(pool.start as *mut _, pool.len, there.as_mut_ptr().cast())
-        };
+        let asked =
+            unsafe { libc::mincore(pool.start as *mut _, pool.len, there.as_mut_ptr().cast()) };
         assert_eq!(asked, 0);
-        assert!(there.iter().all(|page| page & 1 == 1), "a page is not there");
+        assert!(
+            there.iter().all(|page| page & 1 == 1),
+            "a page is not there"
+        );
         let mut given = Vec::new();
         while let Some(at) = pool.alloc(layout) {
             assert!(pool.holds(at.as_ptr()) && (at.as_ptr() as usize).is_multiple_of(ALIGN));
@@ -395,7 +397,10 @@ mod tests {
             pool.dealloc(one.as_ptr(), layout);
             pool.dealloc(other.as_ptr(), layout);
         }
-        assert_eq!([pool.alloc(layout), pool.alloc(layout)], [Some(other), Some(one)]);
+        assert_eq!(
+            [pool.alloc(layout), pool.alloc(layout)],
+            [Some(other), Some(one)]
+        );
         assert_eq!(pool.alloc(layout), None);
         // Too large, or aligned too far, for the pool.
         for (size, align) in [(MOST + 1, 8), (64, 128)] {
@@ -417,7 +422,11 @@ mod tests {
                 scope.spawn(move || {
                     let _here = use_here();
                     for n in 0..20_000usize {
-                        let size = if n % 97 == 0 { 300_000 } else { 8 + n * 37 % 9000 };
+                        let size = if n % 97 == 0 {
+                            300_000
+                        } else {
+                            8 + n * 37 % 9000
+                        };
                         let layout = Layout::from_size_align(size, 8).unwrap();
                         // SAFETY: no layout is empty. The item has the bytes
                         // of its layout, and grows by `realloc` before anyone
@@ -516,7 +525,11 @@ mod tests {
             assert_eq!(huge_kib(pool.start), 0);
             // Far more than a vCPU's thread waits: a full host needs a while.
             make_pages(at, pool.len, std::time::Duration::from_secs(20));
-            assert!(std::slice::from_raw_parts(at, pool.len).iter().all(|byte| *byte == 7));
+            assert!(
+                std::slice::from_raw_parts(at, pool.len)
+                    .iter()
+                    .all(|byte| *byte == 7)
+            );
         }
         assert!(huge_kib(pool.start) >= HUGE_PAGE >> 10);
     }

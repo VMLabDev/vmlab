@@ -183,7 +183,9 @@ fn faults_and_kernel(text: &str) -> Option<(u64, u64)> {
 fn code_place(syscall: &str, maps: &str) -> Option<String> {
     let hex = |text: &str| u64::from_str_radix(text.trim_start_matches("0x"), 16).ok();
     let mut words = syscall.split_ascii_whitespace();
-    let at = hex(words.nth(2).and(syscall.split_ascii_whitespace().next_back())?)?;
+    let at = hex(words
+        .nth(2)
+        .and(syscall.split_ascii_whitespace().next_back())?)?;
     maps.lines().find_map(|line| {
         let mut words = line.split_ascii_whitespace();
         let (from, to) = words.next()?.split_once('-')?;
