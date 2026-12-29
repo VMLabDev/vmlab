@@ -11,6 +11,5 @@
 - A machine that shares its compiled code no longer ends, very rarely, with "a
   block lifted again is not the block that was compiled" while its vCPUs start.
 - macOS 27.3.1 no longer ends, in about 3 of 100 boots, with a panic of its
-  trusted execution monitor ("Unhandled synchronous exception taken from
-  GL0"). The emulated Apple M1 took a right away from some pages that the real
-  one leaves.
+  trusted execution monitor. The emulated Apple M1 took a right away from some
+  pages that the real one leaves.
