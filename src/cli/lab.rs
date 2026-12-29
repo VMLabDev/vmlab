@@ -2509,8 +2509,6 @@ fn format_log_line(
     .to_string()
 }
 
-/// `vmlab logs [lab/][vm]` — tail or dump JSON-line logs (PRD §8.3). Reads
-/// the state-dir files directly so it works with no daemon running.
 /// The lab of the present folder, at this machine or at the client, and its
 /// directory. A lab of a client that is not registered has none.
 fn lab_around() -> Result<Option<(String, Option<std::path::PathBuf>)>> {
@@ -2535,6 +2533,8 @@ fn declares(lab: &str, root: Option<&std::path::Path>, machine: &str) -> Result<
         || lab.containers.iter().any(|c| c.name == machine))
 }
 
+/// `vmlab logs [lab/][vm]` — tail or dump JSON-line logs (PRD §8.3). Reads
+/// the state-dir files directly so it works with no daemon running.
 pub fn cmd_logs(
     target: Option<String>,
     follow: bool,

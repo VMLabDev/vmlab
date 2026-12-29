@@ -4434,8 +4434,8 @@ server setting everything works as in the sections before.
   program waits without an end, and no write that was reported as finished is
   lost.
 - A command that only shows something ends with the connection. One that changes
-  something runs to its end on the server. The message at the client says which of
-  the two it was.
+  something runs to its end on the server. `exec` ends, but its program goes on in the
+  guest until it ends or `--timeout` is over. The message at the client says which it was.
 
 ### 23.6 Verbs
 

@@ -294,6 +294,15 @@ fn lost_message(server: &str, rule: Rule, command: &Command, started: bool) -> S
         _ => format!("vmlab --server {server} status"),
     };
     let lost = format!("The connection to the server \"{server}\" was lost");
+    // The lab daemon does not end the program with the command that asked for it,
+    // as after Ctrl-C on one machine.
+    if let Command::Exec { timeout, .. } = command {
+        return format!(
+            "{lost}, and `{name}` has ended without its result. Its program may go on in the \
+             guest until it ends, at most for the {timeout} seconds of `--timeout`. Look there \
+             before you run it again. Running machines go on."
+        );
+    }
     match (goes_on, started) {
         (true, true) => format!("{lost}. `{name}` goes on there. See it with `{see}`."),
         (true, false) => format!(
@@ -446,13 +455,21 @@ mod tests {
         let early = message(&["lab", "stop", "web"], false);
         assert!(early.contains("It may run there"), "{early}");
         for words in [
-            &["exec", "a", "--", "id"][..],
+            &["status"][..],
             &["logs", "-f"],
             &["shell", "a"],
         ] {
             let text = message(words, true);
             assert!(text.contains("has ended with it"), "{text}");
             assert!(text.contains("Running machines go on"), "{text}");
+        }
+        // To run it again at once could make two of its program.
+        for started in [true, false] {
+            let text = message(&["exec", "a", "--timeout", "30", "--", "id"], started);
+            assert!(text.contains("may go on in the guest"), "{text}");
+            assert!(text.contains("the 30 seconds of `--timeout`"), "{text}");
+            assert!(text.contains("before you run it again"), "{text}");
+            assert!(!text.contains("Run it again"), "{text}");
         }
     }
 }

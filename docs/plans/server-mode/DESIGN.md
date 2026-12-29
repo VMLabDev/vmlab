@@ -824,7 +824,8 @@ paired and hostile.
 | Files open in the server | stay open | go on, also after a new start of the client program when inode and creation time are the same (D5) | stay open until the program closes them |
 | Writes that were not confirmed | wait | are sent again | are dropped, and `close` and `fsync` report the error (D4) |
 | The mount | stays | stays | goes when no lab and no command uses it for 60 s |
-| `exec`, `shell`, `logs`, console and other commands that only show something | end on both sides | the user starts them again | |
+| `exec` | the command ends on both sides. Its program goes on in the guest until it ends or `--timeout` is over | the user looks in the guest before running it again | |
+| `shell`, `logs`, console and other commands that only show something | end on both sides | the user starts them again | |
 | `up`, `down`, `destroy`, snapshots, pulls, template builds | go on at the server, the command on the client ends | `vmlab status` and `vmlab logs` show the result | `up` stops at the first file that it cannot read, with the name of the client and of the file |
 | Port forwards on the client | the port stays open, its connections end | new connections work | |
 | Console of S4 | the viewer says that it waits | shows the picture again | |
@@ -839,8 +840,12 @@ paired and hostile.
   10 s. The message on the client says which one it was: "The connection to the server
   "home" was lost. `down` goes on there. See it with `vmlab --server home status`." When the
   server had not said yet that the command runs, the message says that it may run. These
-  only show something: `status`, `exec`, `shell`, `logs`, `lab list`, `lab info` and
-  `snapshot list`. The others of S1 change something and run to their end.
+  only show something: `status`, `shell`, `logs`, `lab list`, `lab info` and
+  `snapshot list`. `exec` ends with the connection too, but its program goes on in the
+  guest until it ends or `--timeout` is over, because the lab daemon does not end it when
+  the caller goes away. Ctrl-C does the same, also without a server. So the message of
+  `exec` says that the program may go on, and to look before running it again. The others of
+  S1 change something and run to their end.
 - **W7.** The link daemon answers waiting calls of killed programs itself (D6), so
   `kill -9` works during the loss.
 - **W8.** After a restart of the link daemon the mount is new. Programs that had files

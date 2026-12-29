@@ -269,31 +269,46 @@ def cut(a: Accounts) -> None:
     def commands_there() -> str:
         return a.h.run(["pgrep", "-u", "alice", "-fa", "__command"], check=False).out
 
-    # Ctrl-C ends the command in the guest too.
+    def in_guest(seconds: int) -> bool:
+        """Whether the `sleep` with this number runs in the guest."""
+        look = f"ps | grep -q '[s]leep {seconds}' && echo yes || echo no"
+        return a.alice("exec", "box", "--", "sh", "-c", look).out == "yes\n"
+
+    # Ctrl-C ends the command and not its program in the guest, here as on the server.
+    local = subprocess.Popen(as_user("alice", "vmlab", "exec", "box", "--", "sleep", "4320"), cwd="/home/alice/lab")
     held = start("exec", "box", "--", "sleep", "4321")
-    running = lambda: a.alice("exec", "box", "--", "sh", "-c", "ps | grep '[s]leep 4321'", check=False).code == 0
-    a.h.wait_until(running, timeout=30, what="the command in the guest")
-    held.send_signal(signal.SIGINT)
-    want(held.wait(timeout=20) != 0, "a command that was interrupted has worked")
+    for process, seconds in ((local, 4320), (held, 4321)):
+        a.h.wait_until(lambda: in_guest(seconds), timeout=30, what="the program in the guest")
+        process.send_signal(signal.SIGINT)
+        want(process.wait(timeout=20) != 0, "a command that was interrupted has worked")
     a.h.wait_until(lambda: not commands_there(), timeout=20, what="the end of the command on the server")
+    want((left := (in_guest(4320), in_guest(4321))) == (True, True), f"after Ctrl-C the programs run: {left}")
 
     a.alice("vm", "start", "blank")
-    held = {"exec": start("exec", "box", "--", "sleep", "300"), "logs": start("logs", "talker", "-f"),
+    held = {"exec": start("exec", "box", "--timeout", "90", "--", "sleep", "4322"), "logs": start("logs", "talker", "-f"),
             # Nothing in this machine hears that it shall stop, so this takes long.
             "vm stop": start("vm", "stop", "blank")}
     t = Terminal("shell", "box")
     t.type("echo re''ady\n")
     t.until(r"ready\r\n")
+    t.type("sleep 4323\n")
+    for seconds in (4322, 4323):
+        a.h.wait_until(lambda: in_guest(seconds), timeout=30, what=f"sleep {seconds} in the guest")
     a.h.wait_until(lambda: len(commands_there().splitlines()) >= 4, timeout=30, what="four commands on the server")
     a.service.kill()
     a.service.wait()
     for name, process in held.items():
         _, errors = process.communicate(timeout=30)
         want(process.returncode == 1 and "was lost" in errors, f"{name}: {process.returncode} {errors}")
-        want(("goes on there" if name == "vm stop" else "Running machines go on") in errors, f"{name}: {errors}")
+        said = {"exec": "may go on in the guest", "logs": "has ended with it", "vm stop": "goes on there"}[name]
+        want(said in errors, f"{name}: {errors}")
     code = t.code()
     want(code == 1 and "was lost" in t.text, f"shell: {code} {t.text!r}")
     a.h.wait_until(lambda: len(commands_there().splitlines()) <= 1, timeout=30, what="the end of what only shows")
+    # What the messages have said is so.
+    want(in_guest(4322), "the program of `exec` does not go on in the guest")
+    a.h.wait_until(lambda: not in_guest(4323), timeout=30, what="the end of the program in the shell")
+    a.h.wait_until(lambda: not in_guest(4322), timeout=120, what="the end of the program of `exec` after `--timeout`")
     a.start_service()
     a.h.wait_until(lambda: a.dana("status", check=False).code == 0, timeout=60, what="the server")
     want("running" in a.state("box"), f"box does not run any more: {a.state('box')}")

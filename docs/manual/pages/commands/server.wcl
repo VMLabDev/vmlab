@@ -110,9 +110,16 @@ page cmd_server {
 
   p <<DOC
     When the connection is lost, running machines go on. A command that only
-    shows something ends: `status`, `exec`, `shell`, `logs`, `lab list`,
-    `lab info` and `snapshot list`. The others go on at the server, and the
-    message says how to see the result.
+    shows something ends: `status`, `shell`, `logs`, `lab list`, `lab info` and
+    `snapshot list`. The others go on at the server, and the message says how to
+    see the result.
+  DOC
+
+  p <<DOC
+    `exec` is different: the command ends and you do not get its result, but its
+    program goes on in the guest until it ends or `--timeout` is over (120
+    seconds unless you set it). Look in the guest before you run it again.
+    Ctrl+C does the same, also without a server.
   DOC
 
   callout "Passwords" {
@@ -160,7 +167,7 @@ page cmd_server {
       | "The server does not know this machine" | "It was removed there, or the server was set up again. Pair it again." |
       | "A machine with another key answers at the address of the server" | "Ask the administrator of the server if it has a new key. If so, run `vmlab server clients` there for the name of your machine and `vmlab server pair --replace <client>`, and the printed command here. If not, another machine has the address of the server, so do not pair." |
       | "The daemon of your account does not run" | "Start it on the server, in your account: `systemctl --user start vmlab-link.service`." |
-      | "The connection to the server was lost" | "Read in the message if the command goes on at the server. vmlab connects again by itself." |
+      | "The connection to the server was lost" | "Read in the message if the command goes on at the server or its program in the guest. vmlab connects again by itself." |
       | "The two versions cannot talk to each other" | "Update the side that the message names." |
   }
 }
