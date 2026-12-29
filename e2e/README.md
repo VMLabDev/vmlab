@@ -136,6 +136,13 @@ and asks again with nobody logged in, reads the message for each reason that a
 server is not there, and takes the installation back. It copies the template
 from `VMLAB_E2E_LEGACY_STORE` as the legacy scenario does, and fails without it.
 
+The `server_commands` scenario runs the port service, an account of the server
+and a client in the suite's own container, with two container machines and a VM
+without a system. It compares output, errors and exit code of each command that
+works with a server, checks `vmlab shell` with a resize beside a large output,
+and cuts the connection: the machines and `vm stop` go on. It needs no
+template.
+
 The `macos` scenario boots `x86_64/macos-tahoe` on the run's hypervisor
 (`vm.macos`): `validate`, the hypervisor `status -v` names, agent readiness,
 `sw_vers` over `exec`, a PNG screenshot and `vm stop`. It needs the Apple SMC

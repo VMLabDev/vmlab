@@ -95,9 +95,10 @@ page guide_registries {
   h3 "Moving tags and prefixes"
 
   p <<DOC
-    Every push also re-points a moving alias. By default that is `latest`;
-    with `--prerelease` it is `latest-prerelease` instead, so a pre-release
-    never displaces the stable pointer. When a lab references a registry
+    A push updates `latest` or, with `--prerelease`, `latest-prerelease`.
+    If the version lacks an architecture already on that alias, the alias
+    stays in place unless you pass `--allow-arch-removal`.
+    When a lab references a registry
     template by a moving alias, or by a build-counter prefix such as
     `26100.1742`, vmlab resolves it against the registry's published tags to
     a concrete version before pulling, and a concrete version already in the

@@ -366,9 +366,10 @@ Module map under `src/`:
   command that needs a server, with one connection to each server that comes
   back by itself (W2). The CLI reaches it at `client.sock`.
 - `remote_command.rs` — a vmlab command over a `command` channel (section 8.2
-  of the design), both ends. `cli/remote.rs` decides which server a command
-  runs on and has the table of the commands that may (X1, X2); so far only
-  `status`.
+  of the design), both ends: the messages, the filter for output on a terminal,
+  and the program on the server, which gets its words on a pipe (`vmlab
+  __command`). `cli/remote.rs` decides which server a command runs on and has
+  the table of the commands that may (X1, X2).
 - `known_servers.rs` — the client's side of a pairing (§23.3, unfinished): the
   folder of each server below `~/.config/vmlab/servers` with the private key
   for it, `vmlab server add` up to the first connection.

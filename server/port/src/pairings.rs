@@ -87,6 +87,13 @@ impl Pairings {
         open
     }
 
+    /// Ends all pairings: what they have given out is not right any more.
+    pub fn stop_all(&mut self, why: PairingEnd) {
+        for (_, pairing) in self.0.drain() {
+            pairing.end(Err(why));
+        }
+    }
+
     /// Takes the pairing with this code away when its time is over. `false`
     /// when it is not here: a client is just using it, or it has ended.
     pub fn expire(&mut self, code: CodeHash, now: Instant) -> bool {

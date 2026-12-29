@@ -1,0 +1,28 @@
+import <vmlab.wcl>
+
+// Server mode (PRD §23): the lab that an account runs on the server, and that a
+// client reaches through the connection.
+lab "e2e-server-commands" {
+  container "box" {
+    image   = "alpine:3.22"
+    profile = "container"
+    mode    = :idle
+  }
+
+  container "talker" {
+    image      = "alpine:3.22"
+    profile    = "container"
+    entrypoint = ["/bin/sh", "-c"]
+    command    = ["while :; do echo tick; sleep 1; done"]
+  }
+
+  // It has no system, so nothing in it hears that it shall stop.
+  vm "blank" {
+    template = "scratch"
+    arch     = "x86_64"
+    profile  = "linux-generic"
+    disk     = 1GiB
+    cpus     = 1
+    memory   = 256MiB
+  }
+}

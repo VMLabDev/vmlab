@@ -681,7 +681,7 @@ Templates are distributable through standard OCI registries (GHCR, Docker Hub, H
   The supervisor serializes index publication per repository. A push conditionally creates or replaces each index and moving alias, rereading and merging on conflict for up to three attempts. Concurrent publication from different supervisors requires a registry that honors HTTP write preconditions.
 - **Addressing.** `vmlab template push/pull ghcr.io/<owner>/<name>:<version>` — registry tag = template version. Pulled templates land in the local store under their arch+name+version like any other; the originating reference is recorded in metadata, and with it the repository (`pulled_from`). The name and version are the publisher's statement, so a registry reference resolves only to a version pulled from its own repository or one built or imported locally, and a pull refuses a slot that holds a version pulled from another repository.
   The explicit registry is a DNS host, IPv4 address or bracketed IPv6 address with an optional port from 1 to 65535. A single-label host other than `localhost` requires a port. Repository segments start and end with ASCII letters or digits and allow interior `.`, `_` and `-`. Tags match `[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}` and default to `latest`. Search skips malformed repository names and tags.
-- **Versions and moving tags.** A build's version is its declared `version` plus a build counter, `<declared>.<N>`; a push writes that version tag and points a moving alias at the same index — `latest`, or `latest-prerelease` for a pre-release. **`latest` is the authority on a repository's newest version**, not tag order: a repository can keep tags from a retired versioning scheme that sort above the current one (`24.04.20260520` above `24.04.4.2`). `vmlab template search` shows the version `latest` names and the arches of the index it points at, falling back to the highest version tag only for a repository with no `latest`.
+- **Versions and moving tags.** A build's version is its declared `version` plus a build counter, `<declared>.<N>`; a push writes that version tag and, when it covers every architecture already on the moving alias or the publisher passes `--allow-arch-removal`, points the alias at the same index — `latest`, or `latest-prerelease` for a pre-release. **`latest` is the authority on a repository's newest version**, not tag order: a repository can keep tags from a retired versioning scheme that sort above the current one (`24.04.20260520` above `24.04.4.2`). `vmlab template search` shows the version `latest` names and the arches of the index it points at, falling back to the highest version tag only for a repository with no `latest`.
 - **Catalog search limits.** After filtering by name and removing duplicates, `template search` resolves at most 128 repositories per namespace. Resolution shares a limit of 1,024 HTTP requests per namespace, including pagination, authentication, retries and redirects. Exceeding either limit fails that namespace and suggests narrowing the query.
 - **Version pins.** A registry reference whose tag is not an alias is a pin, resolved against the published tags before pulling: (1) a pin that `latest`'s version falls under — equal to it, or a dot-component prefix of it — resolves to that version, so `24.04` and `24.04.4` both name what `latest` names, and a newer pre-release under the pin does not displace it; (2) otherwise the highest tag under the pin with as many components as `latest`'s version, so a pin on an older line skips the tags of a scheme `latest` no longer uses; (3) otherwise the highest `<pin>.<N>`, else the exact tag — the whole rule when the repository has no `latest`, and the rule the local store applies offline. A full version tag of either scheme still names itself. Once the registry resolves a tag to a concrete version, only that exact version satisfies the cache lookup. A local sub-build cannot replace it.
 - **Variants (§6.6).** A push of a version with variants pushes the base as above and then **each variant as a manifest of its own**: its layers are the base's chunk layers, in order, followed by the variant overlay's chunk layers, on one running chunk index, each layer annotated with the part it belongs to (`base` or `variant`). Manifest annotations record how many leading layers are the base's and each part's assembled digest, size and chunk count; there is no whole-image digest, because the layers do not assemble into one image. The config blob is the variant's **effective** metadata plus a `variant` object carrying its name, `default`, `description` and the `base_sha256` it was built on. Registries hold blobs by digest, and the base's chunks are already there, so **a variant uploads only its overlay's chunks**; the push reports, per part, how many chunks it uploaded and how many the registry already held. A stale variant is refused before anything is uploaded.
@@ -4400,6 +4400,9 @@ server setting everything works as in the sections before.
   another account. Users do not see each other's labs.
 - Only vmlab commands run, from a list that names each allowed one. It is no
   general shell. `exec`, `shell` and the scripts of a lab run code by design.
+- A command gives the same output, errors and exit code as on the server. Its words,
+  which can have a password, are not in the process list of the server.
+- Output for the user's terminal cannot steer it, except that of `shell`.
 - The port service can read the traffic of all its users. Server mode is meant
   for people who trust each other and the administrator.
 
@@ -4435,7 +4438,9 @@ server setting everything works as in the sections before.
 - An access to a file of the client waits for a short time and then fails. No
   program waits without an end, and no write that was reported as finished is
   lost.
-- A command says when it ends which work goes on at the server.
+- A command that only shows something ends with the connection. One that changes
+  something runs to its end on the server. `exec` ends, but its program goes on in the
+  guest until it ends or `--timeout` is over. The message at the client says which it was.
 
 ### 23.6 Verbs
 
@@ -4446,7 +4451,12 @@ user: `pair`, `clients`, `remove <client>`. On the client: `add`, `list`,
 the first match of `--server`, `VMLAB_SERVER` and the choice for the lab folder. The
 choice is in the user's own settings (`~/.config/vmlab/servers/labs.json`) and never in
 `vmlab.wcl`. A command that cannot run on a server yet is refused, and never runs on the
-client without a word.
+client without a word. So far `status`, `down`, `destroy`, `pull`, `exec`, `shell`,
+`logs`, `vm start`, `vm stop`, `snapshot` and `lab list`, `info`, `stop` and `destroy` can,
+for a lab that was started on the server.
+
+`new-key` gives the server a new key. It ends all connections, and each client has to pair
+again. With `pair --replace <client>` it keeps its labs.
 
 `install` sets the port service up as a system service that starts with the machine, once,
 after it has named each file, account and unit, and changes no firewall. `uninstall` takes

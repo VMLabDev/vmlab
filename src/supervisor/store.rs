@@ -648,7 +648,7 @@ pub async fn push(
     reference: String,
     target: Option<String>,
     source: Option<String>,
-    prerelease: bool,
+    moving_tag: crate::oci::client::MovingTag,
     lab: String,
     upload_limit: Option<u64>,
 ) -> Result<Value, CommandError> {
@@ -671,11 +671,6 @@ pub async fn push(
     let name = resolved.meta.name.clone();
     let version = resolved.meta.version.clone();
     let target = crate::oci::with_version_tag(&repo, &version).map_err(|e| format!("{e:#}"))?;
-    let moving_tag = if prerelease {
-        "latest-prerelease"
-    } else {
-        "latest"
-    };
 
     let guard = sup.template_ops.try_begin(&lab, &arch, &name, "push")?;
     let cancel = guard.cancel_token();
@@ -683,7 +678,7 @@ pub async fn push(
         pushing: StoredVersion::of(&resolved.meta),
         target: target.clone(),
         source: source.clone(),
-        moving_tag: moving_tag.to_string(),
+        moving_tag: moving_tag.name.to_string(),
     })?;
     sup.emit(Event::new(
         "template.op.start",
