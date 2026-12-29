@@ -6,8 +6,10 @@
 
 use std::sync::{Arc, Mutex};
 
+use vmlab_hv_proto::sep_session::{MOST_BYTES, MOST_FIELDS, MOST_NAME, SepSession, Source};
+
 use super::key_bags::{
-    CHECK, KeyBags, LOAD, MAKE, SAVE, SESSION_STATE, SET_SESSION, UNLOCK, version,
+    CHECK, EXTENDED_STATE, KeyBags, LOAD, MAKE, SAVE, SESSION_STATE, SET_SESSION, UNLOCK, version,
 };
 use super::key_store::{self, Bad, Buffer, PAGE, PARTS};
 
@@ -75,9 +77,11 @@ pub fn request(version: u32, body: &[u8]) -> key_store::Request {
 
 /// Run `data` as a sequence of requests of the key bags (card #3678): for
 /// each a command, a version, the size of its body and the body. None may
-/// panic, and none may unlock the bag that stands there with [`SECRET`].
+/// panic, and none may unlock the bag that stands there with [`SECRET`]. The
+/// state of that bag's session says so too (card #3694).
 pub fn key_bags(mut data: &[u8]) {
     let mut bags = KeyBags::in_memory();
+    bags.give_session_data(SepSession::parse(b"shut locked").expect("a good file"));
     let secret = [&(SECRET.len() as u32).to_le_bytes(), SECRET, &[0]].concat();
     let make = [&[0; 16], &secret[..], &[0; 8]].concat();
     let made = bags.run(MAKE, &request(4, &make)).unwrap().unwrap();
@@ -88,7 +92,17 @@ pub fn key_bags(mut data: &[u8]) {
         None => true,
     };
     let known = data.windows(SECRET.len()).any(|bytes| bytes == SECRET);
-    const COMMANDS: [u8; 7] = [LOAD, SAVE, SESSION_STATE, SET_SESSION, UNLOCK, CHECK, MAKE];
+    const COMMANDS: [u8; 8] = [
+        LOAD,
+        SAVE,
+        SESSION_STATE,
+        SET_SESSION,
+        UNLOCK,
+        CHECK,
+        MAKE,
+        EXTENDED_STATE,
+    ];
+    let asked = request(0, &[&[0; 8][..], &1i32.to_le_bytes()].concat());
     for _ in 0..32 {
         let Some(([command, other, size], rest)) = data.split_first_chunk::<3>() else {
             break;
@@ -106,5 +120,29 @@ pub fn key_bags(mut data: &[u8]) {
         };
         let _ = bags.run(command, &request(version, body));
         assert!(known || locked(&mut bags));
+        // The number of the one field is the last byte before the padding.
+        let said = bags.run(EXTENDED_STATE, &asked).unwrap().ok();
+        let said = said.map(|body| body[3 + usize::from(body[0])] == 0);
+        assert_eq!(said, bags.is_unlocked(1));
     }
+}
+
+/// Check `data` as the user's file for the state of a session (card #3694).
+/// A file that is taken keeps the limits, has a locked state, and reads back
+/// the same from its text. `true`: it was taken.
+pub fn session_file(data: &[u8]) -> bool {
+    let Ok(session) = SepSession::parse(data) else {
+        return false;
+    };
+    assert!(data.len() <= MOST_BYTES);
+    assert!((1..=MOST_FIELDS).contains(&session.fields().count()));
+    assert!(
+        session
+            .fields()
+            .all(|(name, _)| (1..=MOST_NAME).contains(&name.len()))
+    );
+    assert!(session.fields().any(|(_, source)| source == Source::Locked));
+    let again = SepSession::parse(session.text().as_bytes());
+    assert_eq!(again.as_ref(), Ok(&session));
+    true
 }

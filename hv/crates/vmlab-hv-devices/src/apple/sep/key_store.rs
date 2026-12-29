@@ -79,6 +79,8 @@ pub enum Bad {
     NotBuilt,
     /// More key bags than the model keeps.
     TooMany,
+    /// The state of a session, for which the user gave no data (card #3694).
+    NoSessionData,
 }
 
 /// The commands whose request has a part at a place that is known: the

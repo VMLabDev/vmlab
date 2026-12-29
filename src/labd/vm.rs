@@ -270,6 +270,11 @@ impl VmDirs {
     pub fn sep_state(&self) -> PathBuf {
         self.local.join(crate::freeze::plan::SEP_STATE)
     }
+    /// What its SEP gives for the state of a session
+    /// ([`crate::freeze::plan::SEP_SESSION`]).
+    pub fn sep_session(&self) -> PathBuf {
+        self.local.join(crate::freeze::plan::SEP_SESSION)
+    }
     /// What each offline snapshot holds beside the disks (§7.3): one
     /// directory per snapshot.
     pub fn snapshot_state(&self) -> PathBuf {
@@ -282,6 +287,7 @@ impl VmDirs {
             self.ovmf_vars_boot(),
             self.tpm_state(),
             self.sep_state(),
+            self.sep_session(),
         )
     }
     /// The TSC frequency a `tsc = "host"` VM was pinned at, at its first KVM
@@ -955,7 +961,7 @@ impl VmInstance {
             let t = self.template();
             // The key bags on the template's disk open under its root key.
             if let Some(set) = &t.template_macos {
-                set.copy_sep_state(&self.dirs.sep_state())?;
+                set.copy_sep_files(&self.dirs.sep_state())?;
             }
             match (&t.backing, t.disk_size) {
                 (Some(backing), _) => {
@@ -1300,6 +1306,23 @@ impl VmInstance {
         } else {
             (None, None)
         };
+        let key_bags = t
+            .template_macos
+            .as_ref()
+            .is_some_and(|set| set.has_key_bags());
+        // The VM's own file takes the place of the one its disk came with
+        // (card #3694), and goes with the disk from then on.
+        if let Some(path) = &self.cfg.sep_session {
+            if !key_bags {
+                bail!(
+                    "vm \"{}\": sep_session is a setting of macOS 27.3.1 on the Apple M1 \
+                     machine only — remove it",
+                    self.cfg.name
+                );
+            }
+            crate::template::macos::keep_sep_session(path, &self.dirs.sep_session())
+                .with_context(|| format!("vm \"{}\"", self.cfg.name))?;
+        }
         Ok(VmPaths {
             apple_smc_osk: if t.resolved.apple_smc {
                 (self.host_config)()?.apple.smc_osk
@@ -1308,11 +1331,9 @@ impl VmInstance {
             },
             apple_pmp_clpc_name,
             apple_dcp_interface,
-            apple_sep_state: t
-                .template_macos
-                .as_ref()
-                .is_some_and(|set| set.has_key_bags())
-                .then(|| self.dirs.sep_state()),
+            apple_sep_state: key_bags.then(|| self.dirs.sep_state()),
+            apple_sep_session: Some(self.dirs.sep_session())
+                .filter(|session| key_bags && session.is_file()),
             agent_sock: self.dirs.agent_sock(),
             vnc_sock: self.dirs.vnc_sock(),
             display_sock: self.dirs.display_sock(),

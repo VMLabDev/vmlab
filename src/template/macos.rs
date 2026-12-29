@@ -174,7 +174,7 @@ impl BootSet {
     /// Whether the kernel of the release puts its key store requests in the
     /// form that vmlab-hv's key bags read (card #3678): not that of 13.
     pub fn has_key_bags(&self) -> bool {
-        self.monitors.is_some()
+        self.release.has_key_bags()
     }
 
     /// The key bags' state that belongs to the disk beside this set. There
@@ -184,10 +184,20 @@ impl BootSet {
             .with_file_name(crate::freeze::plan::SEP_STATE)
     }
 
-    /// Put a copy of [`BootSet::sep_state`] at `to`, readable by its owner
-    /// only, or leave nothing there when the set has none.
-    pub fn copy_sep_state(&self, to: &Path) -> Result<()> {
-        copy_private(&self.sep_state(), to)
+    /// The fields for the state of a session beside [`BootSet::sep_state`]
+    /// (card #3694). There when the template names a `sep_session`.
+    pub fn sep_session(&self) -> PathBuf {
+        self.sep_state()
+            .with_file_name(crate::freeze::plan::SEP_SESSION)
+    }
+
+    /// Put a copy of [`BootSet::sep_state`] at `state` and one of
+    /// [`BootSet::sep_session`] beside it, readable by their owner only, or
+    /// leave nothing there of what the set has not.
+    pub fn copy_sep_files(&self, state: &Path) -> Result<()> {
+        copy_private(&self.sep_state(), state)?;
+        let session = state.with_file_name(crate::freeze::plan::SEP_SESSION);
+        copy_private(&self.sep_session(), &session)
     }
 
     /// Copy the files of the set into the staging directory `staging`
@@ -215,7 +225,7 @@ impl BootSet {
                 )
             })?;
         }
-        self.copy_sep_state(&staging.join(crate::freeze::plan::SEP_STATE))
+        self.copy_sep_files(&staging.join(crate::freeze::plan::SEP_STATE))
     }
 
     /// The files of the set, in the order of [`BOOT_SET`] and then of
@@ -237,6 +247,21 @@ impl BootSet {
     pub fn missing(&self) -> Vec<&Path> {
         self.files().into_iter().filter(|p| !p.is_file()).collect()
     }
+}
+
+/// Check the user's file `from`, a `sep_session` (card #3694), and replace
+/// the file `to`, readable by its owner only, with its fields.
+pub(crate) fn keep_sep_session(from: &Path, to: &Path) -> Result<()> {
+    let keep = || -> std::io::Result<()> {
+        let session = vmlab_hv_proto::sep_session::SepSession::read(from)?;
+        // A temporary file has mode 600 from the start.
+        let mut file = tempfile::NamedTempFile::new_in(to.parent().unwrap_or(Path::new(".")))?;
+        std::io::Write::write_all(&mut file, session.text().as_bytes())?;
+        file.as_file().sync_all()?;
+        file.persist(to).map_err(|error| error.error)?;
+        Ok(())
+    };
+    keep().with_context(|| format!("sep_session {}", from.display()))
 }
 
 /// Replace the file `to` with a copy of `from` of mode 600, or remove it when
@@ -782,6 +807,12 @@ impl Version {
     /// so that its boot set has six files.
     pub fn monitored(self) -> bool {
         matches!(self, Version::V27_3_1)
+    }
+
+    /// Whether the kernel of the release puts its key store requests in the
+    /// form that vmlab-hv's key bags read (card #3678): not that of 13.
+    pub fn has_key_bags(self) -> bool {
+        self.monitored()
     }
 
     /// The volume whose identifier names the volume group on the disk of the
@@ -3565,13 +3596,20 @@ pub(crate) mod tests {
         assert!(!sealed.sep_state().exists());
         let clone = work.path().join("clone");
         std::fs::write(&clone, "old").unwrap();
-        sealed.copy_sep_state(&clone).unwrap();
-        assert!(!clone.exists());
+        let session = work.path().join("sep-session");
+        std::fs::write(&session, "old").unwrap();
+        sealed.copy_sep_files(&clone).unwrap();
+        assert!(!clone.exists() && !session.exists());
         std::fs::write(set.sep_state(), "made-up state").unwrap();
+        // Card #3694: the fields of the user's file go the same way.
+        let user = work.path().join("user.txt");
+        std::fs::write(&user, "# made up\nshut  locked").unwrap();
+        keep_sep_session(&user, &set.sep_session()).unwrap();
         set.seal_into(&staging).unwrap();
-        sealed.copy_sep_state(&clone).unwrap();
+        sealed.copy_sep_files(&clone).unwrap();
         assert_eq!(std::fs::read_to_string(&clone).unwrap(), "made-up state");
-        for file in [&clone, &sealed.sep_state()] {
+        assert_eq!(std::fs::read_to_string(&session).unwrap(), "shut locked\n");
+        for file in [&clone, &session, &sealed.sep_state(), &sealed.sep_session()] {
             let mode = std::fs::metadata(file).unwrap().permissions().mode();
             assert_eq!(mode & 0o777, 0o600);
         }

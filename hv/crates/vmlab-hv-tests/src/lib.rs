@@ -496,6 +496,7 @@ pub fn launch(spec: &MachineSpec, assets: &Assets) -> Guest {
         apple_pmp_clpc_name: None,
         apple_dcp_interface: None,
         apple_sep_state: None,
+        apple_sep_session: None,
         serial_log_port: Default::default(),
         hyperv: vec![],
         display: None,
