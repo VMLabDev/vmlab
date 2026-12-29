@@ -226,6 +226,7 @@ pub(super) fn shader(push: bool, computed: bool) -> Shader {
         writes_memory: false,
         written: Vec::new(),
         probe: None,
+        probe_word: None,
         dependence: vmlab_hv_agx::translate::Dependence::default(),
         table: Vec::new(),
         cubic_words: Vec::new(),
@@ -309,7 +310,7 @@ fn a_draw_with_a_computed_texture_and_a_loop_is_still_a_computed_draw() {
     assert!(!plan.computed(steps) && plan.counts_steps(steps));
     const { assert!(PUSH_PROBE + 8 <= PUSH_DRAW_BUDGET && PUSH_LOOKUP + 8 <= PUSH_DRAW_BUDGET) };
     plan.shaders[1].probe = Some(draw::Source::fragment(0x100));
-    let (probe, at) = plan.probe_plan().expect("a probe");
+    let (probe, at) = plan.probe_plan(0).expect("a probe");
     assert_eq!(at, vec![0]);
     assert_eq!(probe.draws.len(), 1);
 }
@@ -335,11 +336,11 @@ fn the_probes_plan_holds_the_draws_with_a_computed_texture_and_their_push_consta
         vec![0, COMPUTED_PUSH_BYTES, PUSH_BYTES, COMPUTED_PUSH_BYTES]
     );
     // No shader in the probe form: no probe.
-    assert!(plan.probe_plan().is_none());
+    assert!(plan.probe_plan(0).is_none());
     // The probe form, as `build` gives a program with a computed sample.
     plan.shaders[2].probe = Some(draw::Source::fragment(0x100));
     assert_eq!(plan.shaders[2].probe.unwrap().stage(), Stage::Fragment);
-    let (probe, at) = plan.probe_plan().expect("a probe");
+    let (probe, at) = plan.probe_plan(0).expect("a probe");
     assert_eq!(at, vec![1, 3]);
     assert_eq!(probe.draws.len(), 2);
     assert_eq!((probe.draws[0].vs, probe.draws[0].fs), (0, 2));
@@ -950,11 +951,11 @@ fn a_draw_that_searches_functions_is_probed_without_its_depth_test() {
         s.probe = Some(draw::Source::fragment(0x100));
     }
     plan.shaders[2].calls = Some(vec![0x40]);
-    let (probe, at) = plan.probe_plan().expect("a probe");
+    let (probe, at) = plan.probe_plan(0).expect("a probe");
     assert_eq!(at, vec![0, 1]);
     assert!(probe.draws[0].uses_depth());
     assert!(!probe.draws[1].uses_depth());
-    let one = plan.probe_plan_of(&[1]);
+    let one = plan.probe_plan_of(&[1], 0);
     assert_eq!((one.draws.len(), one.draws[0].fs), (1, 2));
     assert!(plan.draws[1].uses_depth());
 }
@@ -973,4 +974,15 @@ fn the_missed_keys_of_a_draw_join_those_of_its_probe() {
     assert_eq!(probed, vec![of(1, &[8]), of(4, &[16, 24])]);
     assert!(!draw::add_missed(&mut probed, &[of(4, &[24])]));
     assert!(!draw::add_missed(&mut probed, &[of(2, &[32])]), "no probe");
+}
+
+/// G2652 (card #3641): the probe of a pass with many pixels takes blocks of quads,
+/// and that of a small one single quads, so that a small draw is not between them.
+#[test]
+fn the_probe_of_a_large_pass_takes_blocks_of_quads() {
+    use super::vulkan::few_quads;
+    use vmlab_hv_agx::translate::{PROBE_BLOCKS, PROBE_QUADS};
+    assert_eq!(few_quads((256, 256)), PROBE_BLOCKS);
+    assert_eq!(few_quads((255, 256)), PROBE_QUADS);
+    assert_eq!(few_quads((u32::MAX, u32::MAX)), PROBE_BLOCKS);
 }

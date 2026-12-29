@@ -307,6 +307,9 @@ pub struct Hooks {
 enum Refused {
     Stop(Stop),
     Exception(Exception),
+    /// The PC has another physical address now, or its translation is of
+    /// before a mail: the CPU looks again.
+    Moved,
 }
 
 /// One access that the CPU made, for a harness that compares them.
@@ -437,6 +440,9 @@ struct Side {
     /// The mailboxes of the machine and the index of this CPU: a copy of
     /// `Cpu::shootdown`, which a store and a translation post to.
     shootdown: Option<(std::sync::Arc<crate::shootdown::Shootdown>, usize)>,
+    /// The mails that can end what the CPU looked up before it took them: a
+    /// translation, or a block and what its jump cache leads to.
+    moved: u64,
     /// `Memory::ended_code` when this CPU last told the others.
     ended_code: u64,
     /// The store that the CPU shares with the others, and the block that it
@@ -627,6 +633,7 @@ impl Side {
             mmu: Mmu::new(state),
             user: false,
             shootdown: None,
+            moved: 0,
             ended_code: 0,
             store: None,
             running: Running(std::ptr::null()),
@@ -691,11 +698,32 @@ impl Side {
             for invalidation in mail.invalidations {
                 self.invalidate(invalidation);
             }
-            self.machine.tlbi.mailed += self.machine.tlbi.total() - before;
+            let mailed = self.machine.tlbi.total() - before;
+            self.machine.tlbi.mailed += mailed;
+            self.moved += u64::from(mailed > 0 || mail.code);
             if mail.code {
                 self.code_written = true;
             }
         }
+    }
+
+    /// The CPU runs no guest code and uses no translation until
+    /// `back_in_loop`, so no other CPU has to wait for it (macos-m1 card
+    /// #3672): it is out of its run loop, as in a device access. Whether it
+    /// was in it.
+    fn leave_loop(&self) -> bool {
+        self.shootdown
+            .as_ref()
+            .is_some_and(|(shootdown, id)| shootdown.leave(*id))
+    }
+
+    /// The CPU goes back to where `leave_loop` found it. It takes the mail of
+    /// that time before it uses a translation or runs a block again.
+    fn back_in_loop(&mut self, was: bool) {
+        if was && let Some((shootdown, id)) = &self.shootdown {
+            shootdown.enter(*id);
+        }
+        self.take_mail();
     }
 
     /// Hand `invalidation` to the other CPUs, or code mail for `None`, and
@@ -721,19 +749,19 @@ impl Side {
         let started = std::time::Instant::now();
         let waited = shootdown.outstanding(id);
         if waited {
+            // None of the others waits for this CPU while it waits itself
+            // (macos-m1 card #3672).
             self.keep_part();
-        }
-        let mut wait = Wait::new();
-        while shootdown.outstanding(id) {
-            // Mail of a CPU that waits on this one is taken here.
-            self.take_mail();
-            if wait.pause() {
-                // A kick that the head of a block overwrote.
-                shootdown.kick_outstanding(id);
+            let was = self.leave_loop();
+            let mut wait = Wait::new();
+            while shootdown.outstanding(id) {
+                if wait.pause() {
+                    // A kick that the head of a block overwrote.
+                    shootdown.kick_outstanding(id);
+                }
             }
-        }
-        if waited {
             self.keep_all();
+            self.back_in_loop(was);
         }
         let ns = started.elapsed().as_nanos() as u64;
         self.machine.wait_ns += ns;
@@ -2061,7 +2089,9 @@ impl Translator {
         let differs = match lifted {
             Ok(_) => block.differs(&self.lifted, &self.numbers),
             Err(Refused::Stop(stop)) => return Err(stop),
-            Err(Refused::Exception(_)) => Some("the lift took an exception".into()),
+            Err(Refused::Exception(_) | Refused::Moved) => {
+                Some("the lift took an exception".into())
+            }
         };
         match differs {
             None => {
@@ -6669,6 +6699,8 @@ pub struct Cpu<M> {
     /// The seat that the mailbox of `shootdown` was given last: `run` gives
     /// it again only when it changed, and takes no lock otherwise (#1217).
     seated: Option<std::sync::Arc<jit::seat::Seat>>,
+    /// The next translation runs inside the run loop (`translate_away`).
+    translate_in_loop: bool,
     /// The speed of the CPU in its run loop, in instructions per 1,024 ticks
     /// of the counter, for the budget of a run of compiled code before the
     /// deadline of its timer (`chain_budget`). 0: not measured yet.
@@ -6830,6 +6862,7 @@ impl<M: Memory> Cpu<M> {
             shootdown: None,
             seat: Default::default(),
             seated: None,
+            translate_in_loop: false,
             rate: 0,
             #[cfg(test)]
             instructions_per_tick: None,
@@ -8225,6 +8258,42 @@ impl<M: Memory> Cpu<M> {
         }
     }
 
+    /// Run `work`, which runs no guest code and uses no translation, with the
+    /// CPU out of its run loop (macos-m1 card #3672). A translation that the
+    /// CPU looked up before can be gone after it.
+    fn out_of_loop<T>(&mut self, work: impl FnOnce(&mut Self) -> T) -> T {
+        let was = self.side.leave_loop();
+        let done = work(self);
+        self.side.back_in_loop(was);
+        done
+    }
+
+    /// Run `work`, which translates the block that runs next, out of the run
+    /// loop. `Moved`: mail came that can end what `work` read, or the way to
+    /// it. The next try then runs inside the loop, where a CPU that posts
+    /// waits until the block ran: else a CPU that stores into the page all the
+    /// time would keep this one from ever running it.
+    fn translate_away<T>(
+        &mut self,
+        work: impl FnOnce(&mut Self) -> Result<T, Refused>,
+    ) -> Result<T, Refused> {
+        if std::mem::take(&mut self.translate_in_loop) {
+            return work(self);
+        }
+        let was = self.side.leave_loop();
+        let done = work(self);
+        let before = self.side.moved;
+        self.side.back_in_loop(was);
+        if self.side.moved != before {
+            self.translate_in_loop = true;
+            if self.side.code_written {
+                self.settle();
+            }
+            return Err(Refused::Moved);
+        }
+        done
+    }
+
     /// Translate the block at the PC of the state, whose code is at the
     /// physical address `phys`: one instruction with `single`, else at most
     /// `BLOCK_INSTRUCTIONS`.
@@ -8249,8 +8318,17 @@ impl<M: Memory> Cpu<M> {
             _ => self.side.holds_code(phys),
         };
         if self.side.shootdown.is_some() && !told {
+            let before = self.side.moved;
             self.side
                 .broadcast(Some(Invalidation::CodePage(phys & !0xfff)));
+            // The mail of that wait, as the head of the loop takes it: what is
+            // read from here on is of after it.
+            if self.side.code_written {
+                self.settle();
+            }
+            if self.side.moved != before && !matches!(self.code_address(), Ok(now) if now == phys) {
+                return Err(Refused::Moved);
+            }
         }
         let stamp = self.memory.code_stamp(phys, self.stamp_len(phys));
         // What the lifter reads beside the words of the code. The model of
@@ -8561,6 +8639,7 @@ impl<M: Memory> Cpu<M> {
         let phys = match self.code_address() {
             Ok(phys) => phys,
             Err(Refused::Stop(stop)) => return Err(stop),
+            Err(Refused::Moved) => return Ok((0, None)),
             Err(Refused::Exception(exception)) => {
                 self.raise(exception, pc);
                 return Ok((0, Some(Halt::Taken)));
@@ -8611,7 +8690,7 @@ impl<M: Memory> Cpu<M> {
         &mut self,
         single: bool,
         budget: u64,
-        pending: Option<Pending>,
+        mut pending: Option<Pending>,
     ) -> Result<(u32, Option<Halt>), Stop> {
         if (self.irq || self.fiq || exception::virtual_pending(&self.state)) && self.asynchronous()
         {
@@ -8622,6 +8701,7 @@ impl<M: Memory> Cpu<M> {
         let phys = match self.code_address() {
             Ok(phys) => phys,
             Err(Refused::Stop(stop)) => return Err(stop),
+            Err(Refused::Moved) => return Ok((0, None)),
             Err(Refused::Exception(exception)) => {
                 self.raise(exception, pc);
                 return Ok((0, Some(Halt::Taken)));
@@ -8651,9 +8731,13 @@ impl<M: Memory> Cpu<M> {
         }
         if !ready {
             let started = std::time::Instant::now();
-            let translated = self.translate(phys, single);
+            let mails = self.side.moved;
+            let translated = self.translate_away(|cpu| cpu.translate(phys, single));
             self.translation_ns += started.elapsed().as_nanos() as u64;
+            // A link of before is not made after a mail (`translate_away`).
+            pending = pending.filter(|_| self.side.moved == mails);
             let compiled = match translated {
+                Err(Refused::Moved) => return self.run_block_unchecked(single, budget, None),
                 Ok(mut compiled) => {
                     let key = (phys, context_key(context) | u64::from(single) << 32);
                     compiled.origin = if stale {
@@ -8727,7 +8811,9 @@ impl<M: Memory> Cpu<M> {
         pending: Option<Pending>,
     ) -> Result<(u32, Option<Halt>), Stop> {
         let pc = self.state.pc();
+        let mails = self.side.moved;
         let next = match self.take_shared(phys) {
+            Err(Refused::Moved) => return Ok((0, None)),
             Ok(Next::Again) => return Ok((0, None)),
             Ok(next) => next,
             Err(Refused::Stop(stop)) => return Err(stop),
@@ -8736,6 +8822,8 @@ impl<M: Memory> Cpu<M> {
                 return Ok((0, Some(Halt::Taken)));
             }
         };
+        // As in `run_block_unchecked`.
+        let pending = pending.filter(|_| self.side.moved == mails);
         // The first instruction can be fetched: now the illegal state.
         if self.state.il {
             self.raise(Exception::IllegalState, pc);
@@ -9831,10 +9919,8 @@ mod tests {
                         // the thunk sees the invalidation (a kick can be
                         // lost, J7a).
                         shootdown.seat(0, &Arc::new(jit::seat::Seat::new()));
+                        // CPU 0 takes it when its wait is over.
                         shootdown.post(1, Invalidation::All);
-                        while shootdown.has_mail(0) {
-                            std::hint::spin_loop();
-                        }
                     }
                     let mail = shootdown.take(1);
                     shootdown.set_running(1, false);

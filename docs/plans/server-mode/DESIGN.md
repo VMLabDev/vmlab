@@ -88,7 +88,8 @@ runs. The rules WS1 to WS7 of [t3-wsl.md](t3-wsl.md) hold for it.
   certificates is refused.
 - **C3.** Each side compares the whole public key of the other side with the stored
   one. During a pairing the client has only the fingerprint, and compares that. The
-  fingerprint is the SHA-256 of the DER `SubjectPublicKeyInfo`, all 256 bits.
+  fingerprint is the SHA-256 of the DER `SubjectPublicKeyInfo`, all 256 bits. Its text
+  is `sha256:` and 43 characters of base64 in the form for URLs, without padding.
 - **C4.** No resumption, no session tickets and no early data, on both sides. A ticket
   would let a removed client come back, and early data can be sent again by an
   attacker.
@@ -104,7 +105,7 @@ runs. The rules WS1 to WS7 of [t3-wsl.md](t3-wsl.md) hold for it.
 | | |
 |---|---|
 | Licence | `rustls`: Apache-2.0, ISC or MIT. `tokio-rustls`: MIT or Apache-2.0. Both fit |
-| Upkeep | `rustls` 0.23.49 is from 2026-12-18, with 374 million downloads in 90 days. Faults are published in the RustSec database |
+| Upkeep | `rustls` 0.23.49 is from 2026-12-11, with 374 million downloads in 90 days. Faults are published in the RustSec database |
 | Size | `Cargo.lock` has both already, because `reqwest` uses them for registries. The cryptography is `aws-lc-rs`, also there already. No new package comes in for TLS |
 | What we need | Raw public keys, a check of our own for the other side's key, TLS 1.3 only: all in 0.23 |
 
@@ -143,6 +144,7 @@ of any age can tell each other what is wrong.
 3. For "connect", client and link daemon send each other a **hello**: a length (`u16`, at
    most 512), the lowest and the highest version that the side speaks (`u16` each), the
    build as text for messages, and from the client a session number of 16 random bytes.
+   Each side sends its own without waiting for the other one, and has 10 s to get it.
 
 The two messages of the pairing. A text is one byte for its length and then UTF-8:
 
@@ -195,16 +197,20 @@ into one TLS record, and a key press waits for at most one frame of another chan
 length u16 | type u8 | flags u8 | channel u32 | data (length bytes)
 ```
 
-| Type | Meaning |
-|---|---|
-| `OPEN` | Open a channel: its kind, the first window of the sender, and the data of the kind |
-| `ACCEPT`, `REFUSE` | The answer. `ACCEPT` has the first window, `REFUSE` a code and a text |
-| `DATA` | Bytes of the channel |
-| `WINDOW` | The receiver allows more bytes |
-| `END` | The sender has no more data. The other direction stays open |
-| `RESET` | The channel ends at once, with a code |
-| `PING`, `PONG` | Sign of life, with 8 bytes that come back |
-| `BYE` | The connection ends in order, with a code: ended, going down, key used twice |
+| Type | | Meaning | Data |
+|---|---|---|---|
+| `OPEN` | 1 | Open a channel | Its kind `u16`, the first window of the sender `u32`, the data of the kind |
+| `ACCEPT` | 2 | The channel is open | The first window `u32` |
+| `REFUSE` | 3 | It is not | A code `u16` (1 too many, 2 unknown kind, 3 not allowed) and a text |
+| `DATA` | 4 | Bytes of the channel | The bytes, at least one |
+| `WINDOW` | 5 | The receiver allows more bytes | How many more `u32` |
+| `END` | 6 | The sender has no more data. The other direction stays open | |
+| `RESET` | 7 | The channel ends at once. What waits in it is dropped | A code `u16` (1 cancelled, 2 bad message) |
+| `PING`, `PONG` | 8, 9 | Sign of life | 8 bytes that come back |
+| `BYE` | 10 | The connection ends in order, and all channels with it | A code `u16` (1 ended, 2 going down, 3 key used twice) |
+
+`PING`, `PONG` and `BYE` have the channel 0, and the channels count from 1. No flag has a
+meaning yet, so each must be zero.
 
 - **C15.** The frames are our own code, in one module without I/O, with a fuzz target.
   The frames of the guest agent (`guest/agent-proto`) are the model, but are not used
@@ -214,24 +220,39 @@ length u16 | type u8 | flags u8 | channel u32 | data (length bytes)
   to the account. S6 may look at it again.
 - **C16.** Only the client opens channels. The server never opens one. What the server
   wants from the client (files, ports) it can ask only on a channel that the client
-  opened for that. A channel number is not used again in one connection.
+  opened for that. A channel number is not used again in one connection. Each `OPEN` has
+  the number after the one before it, so a side can tell a channel that was never opened
+  from a closed one without a list of the closed ones.
 - **C17.** A frame that breaks a rule ends the connection: a length over the limit, an
   unknown type, data for a channel that was never opened, data over the window. Frames
-  for a channel that was just closed are read and dropped.
+  for a channel that was just closed are read and dropped. A `RESET` can be the first
+  answer to an `OPEN`: a program may take a channel and let go of it at once.
+- **C24.** A side answers only the newest `PING`, and a client that opens more than 1,024
+  channels without reading the answers loses the connection. Else a side that sends and
+  never reads could fill the memory of the other one with answers.
+- **C25.** The side that sends `BYE` waits up to 2 s until the other one has closed the
+  connection. A close at once could throw the `BYE` away on its way. The 2 s start with the
+  end and hold for all that is left, also for a write that the other side does not take.
+  After them this side closes the connection. A side that still wants its data to arrive
+  ends its channels first and reads them to the end.
 
 ### 2.5 Kinds of channels
 
-| Kind | Class | Step | Content |
-|---|---|---|---|
-| `status` | interactive | S0 | The state of the link daemon, for messages |
-| `command` | interactive | S0 for `status`, S1 for the rest | One vmlab command: section 8 |
-| `files` | bulk | S1 | Requests of the server for files of the client: section 6 |
-| `changes` | interactive | S1 | Change messages of the client (D1) |
-| `vnc` | interactive | S1 | One VNC connection to a machine |
-| `forward` | bulk | S3 | One connection to a port forward |
-| `picture`, `input`, `sound` | set by S4 | S4 | The console of S4 |
+| Kind | | Class | Step | Content |
+|---|---|---|---|---|
+| `status` | 1 | interactive | S0 | The state of the link daemon, for messages |
+| `command` | 2 | interactive | S0 for `status`, S1 for the rest | One vmlab command: section 8 |
+| `files` | 3 | bulk | S1 | Requests of the server for files of the client: section 6 |
+| `changes` | 4 | interactive | S1 | Change messages of the client (D1) |
+| `vnc` | 5 | interactive | S1 | One VNC connection to a machine |
+| `forward` | 6 | bulk | S3 | One connection to a port forward |
+| `picture`, `input`, `sound` | | set by S4 | S4 | The console of S4 |
 
 The later cards add the messages of their kinds to this document.
+
+`status`: the server sends one message, JSON with the `build` of the link daemon, the
+name of the `account` and the name that the server has for the `client`, and ends its
+data. A kind that the link daemon cannot serve yet gets `REFUSE` with the code 2.
 
 ### 2.6 Order and flow control
 
@@ -242,18 +263,23 @@ The later cards add the messages of their kinds to this document.
 - **C19.** What is written can no longer be overtaken, so little may wait below the
   frames. TCP sockets get `TCP_NODELAY` and a `TCP_NOTSENT_LOWAT` of 128 KiB, the
   socket pair to the port service gets send buffers of 64 KiB, and the port service
-  holds at most 64 KiB for each direction. At 1 Gbit/s this is about 2 ms. On a slow
+  holds at most 64 KiB for each direction. A side hands at most 64 KiB to its socket at
+  once. At 1 Gbit/s this is about 2 ms ([s0-connection.md](s0-connection.md) has up
+  to 2.7 ms without the port service and 4.0 ms with it). On a slow
   connection it is too much (0.4 s at 5 Mbit/s), and S6 makes the numbers follow the
   measured speed.
 - **C20.** Each direction of each channel has a window. The sender may have only that
   many bytes on the way that the receiver has not used yet. A window starts at 64 KiB and
   grows up to 4 MiB while the reader keeps up. For `files` and `forward` it starts at
-  1 MiB, as far as C21 allows.
+  1 MiB, as far as C21 allows. The receiver opens a window again when half of it is used,
+  and doubles it when that took less than 100 ms.
 - **C21.** The first 64 KiB of the window of each channel are always there. All that the
   windows of one connection have above their first 64 KiB comes out of one store of
   32 MiB for each receiver. When the store is empty, a new channel starts with 64 KiB and
   no window grows. A channel gives its part back when it ends. So 1,024 channels have
   64 KiB each at any time, and a receiver never holds more than 64 + 32 = 96 MiB.
+  A whole message that a program has read is outside of this, so a program limits on how
+  many channels it reads messages at a time.
 
 A side that never reads one channel stops only this channel. A side that reads nothing
 is found by the missing `PONG` (section 9).
@@ -266,19 +292,25 @@ is found by the missing `PONG` (section 9).
 | Connections that are not known yet, in total | 64 | the oldest one of the address with the most is closed |
 | The same, for one address (IPv4) or one /64 (IPv6) | 8 | the new one is closed |
 | New connections of one address | 20 in one second | closed before TLS |
+| New connections in total. It bounds the memory for the counts of the addresses | 1,024 in one second | closed before TLS |
 | Handshake data of a side that is not known | 64 KiB | closed |
+| Time in which a client takes 64 KiB from the service | 30 s | closed |
+| Time for the other direction after one has ended | 3 s | closed |
 | Pairing message | 83 bytes | byte 5, closed |
 | Live connections for one client key | 1 | the new one replaces the old one (W3) |
 | Clients for one account | 32 | byte 7, closed |
-| Channels in one connection | 1,024 | `REFUSE` |
+| Channels in one connection. One counts until both directions have ended and the program has let go of it | 1,024 | `REFUSE` |
+| Refusals that the client has not read | 1,024 | closed |
+| Data of the kind in `OPEN` | 1 KiB | closed |
+| Text of a `REFUSE` | 512 bytes | closed |
 | One message in a channel (not the content of files) | 1 MiB | `RESET` |
 | Data in one request for file content | 1 MiB | `RESET` |
 | Requests for files without an answer | 256 | the server waits |
 
 - **C22.** The numbers are constants in one place, and each has a test. A full table of
   unknown connections does not touch the ones that are up. The port service must stay
-  below 64 MiB of memory when all limits for unknown connections are used, and its
-  unit has a limit of 256 MiB.
+  below 64 MiB of memory when all limits for unknown connections are used (measured: 14
+  MiB), and its unit has a limit of 256 MiB.
 
 ## 3. From the port service to the right account
 
@@ -297,7 +329,8 @@ client ── TLS ──► port service: key → client → account → registe
   message contains a claim of who somebody is. A user who says to be another one has no
   way to say it.
 - **U2.** The administrator allows each account (`vmlab server allow <user>`). Any other
-  account can register nothing and pair nothing. Without this a system account that was
+  account can register nothing and pair nothing. The service refuses it at once, reads
+  nothing of it and keeps nothing for it, because one user can have many uids. Without this a system account that was
   broken into could make itself a way in from outside. Root can manage, but can neither
   pair nor register.
 - **U3.** The list has the uid and the name of an account. When both do not belong
@@ -315,12 +348,28 @@ client ── TLS ──► port service: key → client → account → registe
 - **U6.** The messages on this socket are JSON in packets (`SOCK_SEQPACKET`) of at most
   4 KiB, with a version of their own, because an account may have another build of vmlab
   than the service. On a mismatch the message says which one to update. One account gets
-  at most 16 connections to it.
+  at most 16 connections to it. The table below has the messages.
 - **U7.** After the answer byte the service copies bytes and does not look into them.
   It reads no frame, no path and no command, so an error in the protocol code hurts the
   account of the client and nobody else.
 - **U8.** The service gives the link daemon the name and the number of the client with
   each connection. The link daemon trusts the service in this.
+
+The messages of version 1. The service speaks first, because the kernel has told it the
+caller already. `welcome` and `refused` keep their form in all versions.
+
+| From | Message | When |
+|---|---|---|
+| Service | `{"welcome":{"lowest":1,"highest":1,"build":"..."}}` | First, to a caller that may ask for something |
+| Service | `{"refused":{"code":"...","text":"..."}}` | Last. The text is for the user. The codes: `not-allowed`, `not-root`, `registered`, `too-many`, `version`, `bad-request`, `failed` |
+| Caller | `{"version":1,"build":"...","want":"register"}` | To be the link daemon of its account, as long as the socket is open |
+| Service | `{"registered":{"account":"alice"}}` | The answer to it |
+| Service | `{"connection":{"client":{"number":"<32 digits>","name":"laptop"}}}` | A client has connected. The packet carries one end of the socket pair |
+| Root | `{"version":1,"build":"...","want":{"allow":{"user":"alice"}}}` | `vmlab server allow` |
+| Service | `{"allowed":{"account":"alice","uid":1000}}` | The answer to it. The list is on disk |
+
+The service does not wait for the link daemon to take a connection. When about 40 wait
+there, more get byte 2 (section 2.2).
 
 **What the service can read: everything.** TLS ends in it, so it sees the traffic of
 all users, and it can act as each client towards each registered account. The plan
@@ -403,7 +452,7 @@ shell. The manual tells users to send it only through a way that they trust.
 | File | Mode | Content |
 |---|---|---|
 | `server.key` | 0600 | The private key of the server, made at the first start |
-| `clients.json` | 0600 | Allowed accounts, and for each client: number, name, account, public key, time of the pairing, time and address of the last connection |
+| `clients.json` | 0600 | Allowed accounts with uid and name, and for each client: number, name, account, public key. Pairing adds its time, and the time and address of the last connection |
 
 **Client**, in `~/.config/vmlab/servers/` (mode 0700):
 
@@ -646,8 +695,10 @@ paired and hostile.
 
 ## 9. When the connection is lost
 
-- **W1.** A side that received nothing for 2 s sends `PING`. A side that received nothing
-  for 6 s takes the connection as dead and closes it.
+- **W1.** A side that received nothing for 2 s sends `PING`, and again each 2 s. A side that
+  received nothing for 6 s takes the connection as dead and closes it. A side that stood
+  still itself, for example in a suspended machine, asks once more before it does so,
+  because the bytes of the other side may wait in its socket.
 - **W2.** In the first 30 s after the loss a try to connect is given up after 2 s, and the
   next one starts 0.5 s later. So a network that is back within about 17 s is found before
   the 20 s of W4 are over. After that the waits are 2, 4, 8, 16 and then 30 s, each with a
@@ -817,7 +868,7 @@ have added files, ports, console, clipboard and microphone.
 | | Point | Decided by |
 |---|---|---|
 | O1 | Decided: no user unit, on WSL and on normal Linux. The first vmlab command starts the client program, also after a restart of the client ([t3-wsl.md](t3-wsl.md)) | T3 |
-| O2 | The speed of TLS and of the way through the port service. The FUSE test had no encryption | S0, part 2 and 3 |
+| O2 | Decided: the way through the port service stays as it is. It fills 1 Gbit/s, and one stream reaches about 3 GB/s without a limit ([s0-connection.md](s0-connection.md)) | S0, part 3 |
 | O3 | The form of the requests in `files`, and if small files come with the list of a folder | S1 |
 | O4 | Where results go that vmlab puts below `.vmlab` today, such as pictures without a given path. They must land on the client, and F8 hides its `.vmlab` | S3 |
 | O5 | Labs in linked git worktrees on a frozen lab (PRD §21). They need the main checkout, which is outside of the lab folder. Refused until a card covers them | after S5 |

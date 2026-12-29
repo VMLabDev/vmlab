@@ -1031,6 +1031,9 @@ fn translate_kernel(
     if let Some((first, count)) = i.call_words {
         draw::append_calls(&mut uniforms, &kernel.program.main, first, count);
     }
+    if let Some((first, _)) = i.load_words {
+        draw::append_load_offsets(&mut uniforms, &kernel.program.main, first);
+    }
     // The probe leaves out every store, atomic and image write.
     let stores =
         !probe && (writes_by_address || all().any(|ins| matches!(ins.op, Op::Store | Op::Atomic)));

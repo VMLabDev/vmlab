@@ -207,15 +207,10 @@ fn users_address(memory: &GuestMemory, va: u64) -> GuestAddress {
 
 /// G2674 (card #3645): a pass of another size, or a draw with other tests of
 /// depth, takes the translation that is kept when the program reads neither.
-/// One that asks for its place in the tile is translated for each size of it.
+/// One that asks for its place in the tile is translated for each size of a tile.
 #[test]
 fn a_binding_that_the_program_does_not_read_translates_nothing_again() {
-    let place = |width| {
-        Some(TilePlace {
-            tile: (32, 32),
-            target: (width, 64),
-        })
-    };
+    let place = |width| Some(TilePlace { tile: (width, 32) });
     let tests = |compare| {
         Some(ZsTests {
             depth: Some(compare),
@@ -223,10 +218,10 @@ fn a_binding_that_the_program_does_not_read_translates_nothing_again() {
         })
     };
     let all = [
-        (place(64), None),
-        (place(128), None),
+        (place(16), None),
+        (place(32), None),
         (None, tests(1)),
-        (place(64), tests(2)),
+        (place(16), tests(2)),
         (None, None),
     ];
     // `mfsr r0l, thread_in_threadgroup_x; stop`, and `stop` alone.

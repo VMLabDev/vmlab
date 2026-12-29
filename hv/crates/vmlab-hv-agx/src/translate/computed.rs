@@ -522,6 +522,41 @@ impl Tx<'_> {
             .emit(OP_ATOMIC_I_ADD, &u, &[ptr, scope, relaxed, one]);
     }
 
+    /// The probe form of a fragment shader ends the threads of the quads that
+    /// the mask at [`Interface::probe_word`](super::Interface) leaves out
+    /// ([`PROBE_QUADS`](super::PROBE_QUADS), [`PROBE_BLOCKS`](super::PROBE_BLOCKS)).
+    pub(super) fn leave_out_quads(&mut self) {
+        let Some(word) = self.iface.probe_word else {
+            return;
+        };
+        let u = u32_type();
+        let word = self.m.constant_u32(word);
+        let word = self.ubo_word(word);
+        let [eight, bits] = [8, 0xff].map(|k| self.m.constant_u32(k));
+        let mask = self.m.emit(op::BITWISE_AND, &u, &[word, bits]);
+        let one = self.m.constant_u32(1);
+        let shift = self.m.emit(op::SHIFT_RIGHT_LOGICAL, &u, &[word, eight]);
+        let shift = self.m.emit(op::I_ADD, &u, &[shift, one]);
+        let three = self.m.constant_u32(3);
+        let [column, row] = [0, 1].map(|c| {
+            let pixel = self.pixel(c);
+            self.m.emit(op::SHIFT_RIGHT_LOGICAL, &u, &[pixel, shift])
+        });
+        let row = self.m.emit(op::I_MUL, &u, &[row, three]);
+        let quad = self.m.emit(op::I_ADD, &u, &[column, row]);
+        let quad = self.m.emit(op::BITWISE_AND, &u, &[quad, mask]);
+        let zero = self.m.constant_u32(0);
+        let out = self.m.emit(op::I_NOT_EQUAL, &Type::Bool, &[quad, zero]);
+        let then = self.m.id();
+        let merge = self.m.id();
+        self.m.emit_void(op::SELECTION_MERGE, &[merge, 0]);
+        self.m
+            .emit_void(op::BRANCH_CONDITIONAL, &[out, then, merge]);
+        self.m.label(then);
+        self.m.emit_void(op::RETURN, &[]);
+        self.m.label(merge);
+    }
+
     /// The probe: put `key` into the set of the probe's buffer. An invocation
     /// past the global size puts none: its registers are no thread's (O5 of
     /// card #3483).
@@ -616,7 +651,9 @@ impl Tx<'_> {
     }
 
     /// Whether `ins` is the mark of a call for which the probe of a draw also
-    /// puts the functions of the thread's neighbours into the set.
+    /// puts the functions of the thread's neighbours into the set, and for which
+    /// the real form checks them (card #3652): its probe need not have run in
+    /// this quad.
     ///
     /// Stores and atomics of a helper invocation do nothing (Vulkan), and yet it
     /// runs the function that it calls: the gradients of its quad read what
@@ -624,16 +661,17 @@ impl Tx<'_> {
     /// the threads of a quad need not share their passes, and a swap
     /// between them is not defined: there each thread names its own.
     pub(super) fn names_neighbours(&self, ins: &Instr) -> bool {
-        self.names_calls
+        (self.names_calls || self.call_check)
             && self.loops == 0
             && ins.op == Op::CallReg
             && ins.modifier(crate::calls::MARK) == Some(crate::calls::MARK_CALL)
     }
 
     /// The functions that the other three threads of the quad call at the mark
-    /// `ins`, for the set: 0 for a thread that is not active, and else the
-    /// address with bit 0 set. An odd address is no function's, and only its
-    /// own thread names it.
+    /// `ins`, for the set of a probe, or for the status word of a real draw where
+    /// the program was made without one: 0 for a thread that is not active, and
+    /// else the address with bit 0 set. An odd address is no function's, and only
+    /// its own thread names it.
     pub(super) fn neighbour_calls(&mut self, ins: &Instr) -> Result<(), String> {
         let (u, w, b) = (u32_type(), u64_type(), Type::Bool);
         let to = self.read(&ins.srcs[0], 0, false).ok_or("register")?;
@@ -653,13 +691,41 @@ impl Tx<'_> {
             let puts = self.m.emit(op::LOGICAL_AND, &b, &[calls, differs]);
             let end = self.when(puts);
             let address = self.m.emit(op::BITWISE_XOR, &u, &[other, one]);
-            let address = self.m.emit(op::U_CONVERT, &w, &[address]);
-            let bits = self.m.constant_u64(CALL_KEY);
-            let key = self.m.emit(op::BITWISE_OR, &w, &[address, bits]);
-            self.probe_key(key);
+            if self.names_calls {
+                let address = self.m.emit(op::U_CONVERT, &w, &[address]);
+                let bits = self.m.constant_u64(CALL_KEY);
+                let key = self.m.emit(op::BITWISE_OR, &w, &[address, bits]);
+                self.probe_key(key);
+            } else {
+                let made = self.made_with(address);
+                let missed = self.m.emit(op::LOGICAL_NOT, &b, &[made]);
+                self.where_true(missed, |tx| tx.set_call_status(address));
+            }
             self.close(end);
         }
         Ok(())
+    }
+
+    /// Whether the program was made with the function at `address`.
+    fn made_with(&mut self, address: Id) -> Id {
+        let b = Type::Bool;
+        let mut made = self.m.constant_bool(false);
+        for (n, at) in self.called.clone().into_iter().enumerate() {
+            // One that no call reaches.
+            if at == 0 {
+                continue;
+            }
+            let at = match self.iface.call_words {
+                Some((first, _)) => {
+                    let word = self.m.constant_u32(first + n as u32);
+                    self.ubo_word(word)
+                }
+                None => self.m.constant_u32(at),
+            };
+            let this = self.m.emit(op::I_EQUAL, &b, &[address, at]);
+            made = self.m.emit(op::LOGICAL_OR, &b, &[made, this]);
+        }
+        made
     }
 
     /// The push word of the table's keys, or of the probe's buffer: after

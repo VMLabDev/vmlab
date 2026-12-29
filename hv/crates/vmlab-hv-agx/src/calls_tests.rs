@@ -1003,7 +1003,7 @@ fn pixels(
     t: &Translation,
     pixels: impl IntoIterator<Item = (u32, u32)>,
 ) -> (Vec<u32>, u32, Vec<u64>) {
-    pixels_with(t, &[0; 4], pixels)
+    pixels_with(t, &[0; 32], pixels)
 }
 
 /// [`pixels`] with the words of the uniform buffer.
@@ -1127,6 +1127,69 @@ fn one_pixel_of_the_probe_names_the_functions_of_its_quad() {
     assert_eq!(out, picture(|x, y| called(x, y, y * ROW + x)));
 }
 
+/// G2680 (card #3652): with a mask in its uniforms the probe runs in the quads
+/// whose column plus three times their row is a multiple of eight, so in one of
+/// every eight along a row and along a column. The others name nothing.
+#[test]
+fn the_probe_runs_in_the_quads_that_its_mask_leaves() {
+    let text = chooser(call_register(12));
+    let t = fragment(text.choose(&FOUR).unwrap(), Computed::Probe);
+    let mut uniforms = [0; 32];
+    let word = t.interface.probe_word.unwrap() as usize;
+    uniforms[word] = crate::translate::PROBE_BLOCKS;
+    // G2652: the same of blocks of 4 by 4 quads, and a block runs whole.
+    for (column, row, want) in [
+        (0, 0, true),
+        (3, 3, true),
+        (4, 0, false),
+        (0, 4, false),
+        (20, 4, true),
+        (23, 7, true),
+        (24, 7, false),
+        (32, 0, true),
+    ] {
+        let (.., keys) = pixels_with(&t, &uniforms, [(2 * column, 2 * row); 4]);
+        assert_eq!(!keys.is_empty(), want, "quad {column}, {row}");
+    }
+    uniforms[word] = crate::translate::PROBE_QUADS;
+    let runs = |column: u32, row: u32| {
+        let all = [(0, 0), (1, 0), (0, 1), (1, 1)].map(|(x, y)| (2 * column + x, 2 * row + y));
+        let (.., keys) = pixels_with(&t, &uniforms, all);
+        !keys.is_empty()
+    };
+    let grid: Vec<Vec<bool>> = (0..8)
+        .map(|row| (0..8).map(|column| runs(column, row)).collect())
+        .collect();
+    for n in 0..8 {
+        assert_eq!(grid[n].iter().filter(|r| **r).count(), 1, "row {n}");
+        assert_eq!(grid.iter().filter(|r| r[n]).count(), 1, "column {n}");
+        assert!(grid[n][5 * n % 8], "row {n}");
+    }
+    // The form that draws has no such word.
+    let t = fragment(text.choose(&FOUR).unwrap(), Computed::Refused);
+    assert_eq!(t.interface.probe_word, None);
+}
+
+/// Card #3652: a pixel names the unknown function of its neighbour in the quad
+/// too. The neighbour can be a helper invocation, which cannot name its own, and
+/// what it computes goes into the slopes and the levels of the quad.
+#[test]
+fn a_pixel_names_the_unknown_function_of_its_neighbour() {
+    let text = chooser(call_register(12));
+    let without = |name: &str| {
+        let chosen: Vec<&str> = FOUR.into_iter().filter(|f| *f != name).collect();
+        fragment(text.choose(&chosen).unwrap(), Computed::Refused)
+    };
+    // The pixel (0, 0) calls `double` itself.
+    for name in ["slope", "f", "ends"] {
+        let (_, status, _) = pixels(&without(name), [(0, 0)]);
+        assert_eq!(status, text.labels[name] | 1, "{name}");
+    }
+    let all = fragment(text.choose(&FOUR).unwrap(), Computed::Refused);
+    let (_, status, _) = pixels(&all, [(0, 0)]);
+    assert_eq!(status, 0);
+}
+
 /// A pixel that calls a function which the shader was not made with ends, and
 /// its address is in the status buffer. The others are as they were.
 #[test]
@@ -1227,6 +1290,57 @@ fn one_module_serves_the_functions_at_every_address() {
             pixels(&translated(0, false), square())
         );
     }
+}
+
+/// G2712: two programs that differ in the number that a load takes as its index
+/// are one module, and the uniform buffer says the number. The pixels are those
+/// of the module with the number in it. The other numbers of the program, which
+/// go into sums, stay in the module.
+#[test]
+fn one_module_serves_a_load_at_every_offset() {
+    let program = |index: u32| {
+        // `load r8, du0, r8, lsl 2, i32, x`: the word `4 * index` of the page.
+        let load = vec![0x05, 0x41, 0x00, 0x0e, 0x01, 0xc8, 0x12, 0x00];
+        let after = [call_register(12), ldimm(8, index), load, add(4, 8, 4)];
+        let text = chooser(after.concat());
+        let main = text.choose(&FOUR).unwrap();
+        let of_loads: Vec<u32> = load_offsets(&main).iter().map(|(_, n)| *n).collect();
+        assert_eq!(of_loads, [index]);
+        let addresses = call_addresses(&main);
+        let preamble = None;
+        (Program { preamble, main }, addresses)
+    };
+    let mut seen = Vec::new();
+    for computed in [Computed::Refused, Computed::Probe] {
+        let translated = |index: u32, call_words: bool| {
+            let bindings = Bindings {
+                call_words,
+                ..draw(computed)
+            };
+            translate(&program(index).0, Stage::Fragment, &bindings).unwrap()
+        };
+        assert_ne!(translated(1, false).spirv, translated(2, false).spirv);
+        assert_eq!(translated(1, false).interface.load_words, None);
+        let t = translated(1, true);
+        assert_eq!(t.spirv, translated(2, true).spirv);
+        let (calls, count) = t.interface.call_words.unwrap();
+        let (loads, 1) = t.interface.load_words.unwrap() else {
+            panic!("{:?}", t.interface.load_words);
+        };
+        assert!(loads >= calls + count);
+        for index in [1, 2] {
+            // `du0` is the page of memory.
+            let mut uniforms = vec![0; loads as usize + 4];
+            (uniforms[0], uniforms[1]) = (OUT as u32, (OUT >> 32) as u32);
+            uniforms[calls as usize..][..4].copy_from_slice(&program(index).1);
+            uniforms[loads as usize] = index;
+            let got = pixels_with(&t, &uniforms, square());
+            let want = pixels_with(&translated(index, false), &uniforms, square());
+            assert_eq!(got, want, "index {index}");
+            seen.push(got.0);
+        }
+    }
+    assert_ne!(seen[0], seen[1]);
 }
 
 /// A random program of a fragment shader: sums, slopes, branches inside one

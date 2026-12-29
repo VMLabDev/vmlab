@@ -404,6 +404,12 @@ pub fn nat_tcp(data: &[u8]) {
     crate::net::nat::fuzzing::one(data);
 }
 
+/// What the other side of a server mode connection sends (P89): the first
+/// bytes, the frames and the channel state machine (`vmlab_link::fuzzing`).
+pub fn link(data: &[u8]) {
+    vmlab_link::fuzzing::one(data);
+}
+
 /// The recorder core (P51) driven by a script of the events its two sources
 /// and vmlab's own inputs deliver, with the clock between them. Sizes stay
 /// within what the RFB client and `crate::hvdisplay` admit: a screen of

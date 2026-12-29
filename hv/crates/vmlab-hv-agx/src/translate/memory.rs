@@ -62,6 +62,7 @@ const ALL_MEMORY_SEMANTICS: u32 = MEMORY_BARRIER_SEMANTICS | 0x100;
 /// fragment shader's memory barrier (GZ33g).
 const FENCE_SEMANTICS: u32 = 0x8 | 0x40;
 const OP_ATOMIC_EXCHANGE: u16 = 229;
+pub(super) const OP_ATOMIC_I_ADD: u16 = 234;
 const OP_ATOMIC_COMPARE_EXCHANGE: u16 = 230;
 const OP_ATOMIC_AND: u16 = 240;
 const OP_ATOMIC_OR: u16 = 241;
@@ -531,6 +532,16 @@ impl Tx<'_> {
         let scope = self.m.constant_u32(SCOPE_DEVICE);
         let semantics = self.m.constant_u32(ALL_MEMORY_SEMANTICS);
         self.m.emit_void(OP_MEMORY_BARRIER, &[scope, semantics]);
+    }
+
+    /// [`Tx::barrier`], and over images too.
+    pub(super) fn barrier_of_images(&mut self) -> Result<(), String> {
+        self.kernel_only("barrier")?;
+        let scope = self.m.constant_u32(SCOPE_WORKGROUP);
+        let semantics = self.m.constant_u32(ALL_MEMORY_SEMANTICS);
+        self.m
+            .emit_void(OP_CONTROL_BARRIER, &[scope, scope, semantics]);
+        Ok(())
     }
 
     pub(super) fn barrier(&mut self) -> Result<(), String> {

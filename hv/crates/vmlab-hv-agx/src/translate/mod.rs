@@ -191,11 +191,22 @@ pub const TILE_COPY_BINDING: u32 = 112;
 pub struct TilePlace {
     /// The width and height of a tile in pixels, each a power of two.
     pub tile: (u32, u32),
-    /// The width and height of the render targets. A tile at the right or
-    /// bottom edge reaches past them, and what it holds there is in no
-    /// source, so a load there gives the nearest pixel of the target.
-    pub target: (u32, u32),
 }
+
+/// The words of the uniform buffer at [`Interface::target_words`].
+pub const TARGET_WORDS: u32 = 2;
+
+/// G2680 (card #3652): with this mask at [`Interface::probe_word`] the probe form
+/// of a fragment shader runs in one quad of eight, with 0 in each. The quads that
+/// run are those whose column plus three times their row has none of the bits, so
+/// every eight quads of a row and of a column have one, also in a thin line.
+pub const PROBE_QUADS: u32 = 7;
+
+/// G2652 (card #3641): [`PROBE_QUADS`], but of blocks of 4 by 4 quads. The host runs
+/// some 16 quads that are neighbours together, and all of them wait for the one
+/// that runs: with single quads the probe took the time of a probe in every quad.
+/// The bits from the ninth are the shift from a quad to its block.
+pub const PROBE_BLOCKS: u32 = PROBE_QUADS | 2 << 8;
 
 /// Where a translated program runs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -739,6 +750,22 @@ pub struct Interface {
     /// many there are ([`Bindings::call_words`]): the renderer writes the
     /// functions that the program was made with, in their order.
     pub call_words: Option<(u32, u32)>,
+    /// G2712 (card #3652): the first of the words after those, and how many
+    /// there are, that hold the numbers of [`calls::load_offsets`] in their
+    /// order, for a program with [`Bindings::call_words`].
+    pub load_words: Option<(u32, u32)>,
+    /// The first of the [`TARGET_WORDS`] words of the uniform buffer, after
+    /// those, that hold the last column and the last row of the render
+    /// targets, for a program that loads at a place of its tile (G86). A tile
+    /// at the right or bottom edge reaches past them, and what it holds there
+    /// is in no source, so a load there gives the nearest pixel of the target.
+    /// G2710 (card #3652): not constants, as the host takes seconds to build a
+    /// long module, and the guest draws with one at many sizes.
+    pub target_words: Option<u32>,
+    /// The word of the uniform buffer, after those, with the [mask of the
+    /// quads](PROBE_QUADS), or of [the blocks](PROBE_BLOCKS), that the probe form
+    /// of a fragment shader runs.
+    pub probe_word: Option<u32>,
     /// The uniform halves that an image load takes as its level (#1890):
     /// Mesa's compiler can put the level 0 of a load of a storage image in
     /// a uniform half that the word list fills and that the program does
@@ -927,7 +954,20 @@ fn translate_as(
         true => calls::call_words(&program.main),
         false => 0,
     };
-    let mut t = Tx::new(stage, bindings, uniform_halves, &sparse, called);
+    let offsets = match bindings.call_words {
+        true => calls::load_offsets(&program.main),
+        false => Vec::new(),
+    };
+    let placed = stage == Stage::Fragment && program.main.iter().any(frag::names_a_place);
+    let probe = stage == Stage::Fragment && bindings.computed == Computed::Probe;
+    let own = OwnWords {
+        called,
+        offsets: offsets.len() as u32,
+        placed,
+        probe,
+    };
+    let mut t = Tx::new(stage, bindings, uniform_halves, &sparse, own);
+    t.load_offsets = offsets.into_iter().map(|(at, _)| at).collect();
     t.group = subgroup::group(program, stage)?;
     t.stack_words = stack::stack_words(program);
     t.share = share;
@@ -1007,6 +1047,9 @@ fn translate_as(
     let calls = stage == Stage::Fragment && calls::by_register(&program.main);
     t.call_check = bindings.count_steps && calls && bindings.computed != Computed::Probe;
     t.iface.checks_calls = t.call_check;
+    if t.call_check {
+        t.called = calls::call_addresses(&program.main);
+    }
     t.names_calls = calls && bindings.computed == Computed::Probe;
     t.iface.computed |= t.names_calls;
     t.mark_writes = bindings.mark_writes;
@@ -1015,6 +1058,7 @@ fn translate_as(
         // instructions compute from `r0l`.
         t.exec = Some(t.m.variable(num::SC_PRIVATE, &Type::Bool));
     }
+    t.leave_out_quads();
     if stage == Stage::Fragment {
         // Slice 4's work at the start of the module, ahead of any control
         // flow: the coefficients of `ldcf`, the tiles `ld_tile` reads, and
@@ -1253,6 +1297,12 @@ struct Tx<'a> {
     /// G2210: a fragment shader of a draw checks the functions that it calls
     /// through a register ([`Interface::checks_calls`]).
     call_check: bool,
+    /// The functions that such a shader was made with, in the order of
+    /// [`Interface::call_words`].
+    called: Vec<u32>,
+    /// Where the instructions of [`Interface::load_words`] are in the main
+    /// part, in their order.
+    load_offsets: Vec<usize>,
     /// G2210: the probe form of such a shader, which puts the functions that it
     /// calls into the set.
     names_calls: bool,
@@ -1335,14 +1385,33 @@ fn format_class(format: u32) -> Class {
     }
 }
 
+/// What the uniform buffer has after the uniform registers and the residency
+/// blocks.
+#[derive(Default)]
+struct OwnWords {
+    /// How many [`Interface::call_words`] there are.
+    called: u32,
+    /// How many [`Interface::load_words`] there are.
+    offsets: u32,
+    /// [`Interface::target_words`], and [`Interface::probe_word`].
+    placed: bool,
+    probe: bool,
+}
+
 impl<'a> Tx<'a> {
     fn new(
         stage: Stage,
         bindings: &'a Bindings,
         uniform_halves: u32,
         sparse: &[u32],
-        called: u32,
+        own: OwnWords,
     ) -> Tx<'a> {
+        let OwnWords {
+            called,
+            offsets,
+            placed,
+            probe,
+        } = own;
         let mut m = Module::new();
         m.capability(num::CAP_SHADER);
         m.capability(num::CAP_INT16);
@@ -1368,9 +1437,12 @@ impl<'a> Tx<'a> {
             })
             .collect();
         let first_call = first_block + sparse.len() as u32 * residency::RESIDENCY_WORDS;
+        let first_offset = first_call + called.next_multiple_of(4);
+        let target = first_offset + offsets.next_multiple_of(4);
+        let quads = target + 4 * u32::from(placed);
         let words = Type::Block(Box::new(Type::Array(
             Box::new(uvec4),
-            first_call / 4 + called.div_ceil(4),
+            quads / 4 + u32::from(probe),
         )));
         let ubo = m.variable(num::SC_UNIFORM, &words);
         m.decorate(ubo, num::DEC_DESCRIPTOR_SET, &[descriptor_set(stage)]);
@@ -1424,6 +1496,8 @@ impl<'a> Tx<'a> {
             point_check: false,
             texture_check: false,
             call_check: false,
+            called: Vec::new(),
+            load_offsets: Vec::new(),
             names_calls: false,
             chosen_from: 0,
             hoisted: None,
@@ -1437,6 +1511,9 @@ impl<'a> Tx<'a> {
                 uniform_halves,
                 residency: blocks,
                 call_words: (called != 0).then_some((first_call, called)),
+                load_words: (offsets != 0).then_some((first_offset, offsets)),
+                target_words: placed.then_some(target),
+                probe_word: probe.then_some(quads),
                 ..Interface::default()
             },
         };
@@ -1897,7 +1974,14 @@ impl<'a> Tx<'a> {
                 }
                 let d = ins.dests[0];
                 let value = ins.immediate("imm").unwrap_or(0);
-                let c = self.m.constant_u32(value as u32);
+                let n = self.load_offsets.iter().position(|at| *at == ins.offset);
+                let c = match (self.iface.load_words, n) {
+                    (Some((first, _)), Some(n)) if part == "main" => {
+                        let word = self.m.constant_u32(first + n as u32);
+                        self.ubo_word(word)
+                    }
+                    _ => self.m.constant_u32(value as u32),
+                };
                 self.write(&d, 0, c).ok_or_else(|| bad("dest"))?;
                 self.know(&d, value);
             }

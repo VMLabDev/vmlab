@@ -180,6 +180,11 @@ enum Where {
     Sample(Id),
 }
 
+/// Whether `ins` is an `ld_tile` with the bit of a place in the tile (G86).
+pub(super) fn names_a_place(ins: &Instr) -> bool {
+    ins.op == Op::LdTile && ins.immediate("offset").unwrap_or(0) as u32 & TILE_PLACE != 0
+}
+
 impl Tx<'_> {
     fn binding(&self, cf: u32) -> Option<(CfBinding, u32)> {
         self.bindings
@@ -915,8 +920,7 @@ impl Tx<'_> {
     /// [`TILE_PLACE`]). A render pass with a target at that tile offset
     /// means the offset.
     fn placed(&self, ins: &Instr) -> bool {
-        ins.immediate("offset").unwrap_or(0) as u32 & TILE_PLACE != 0
-            && self.render_target(TILE_PLACE).is_none()
+        names_a_place(ins) && self.render_target(TILE_PLACE).is_none()
     }
 
     /// G86: component `c` of the pixel in its tile.
@@ -985,23 +989,27 @@ impl Tx<'_> {
             width: 32,
             signed: true,
         };
+        let last = self
+            .iface
+            .target_words
+            .ok_or("at a place of a target whose size is not known (G2710)")?;
         let mut at = [0; 2];
-        for (c, (tile, target, bit)) in [
-            (place.tile.0, place.target.0, "x1"),
-            (place.tile.1, place.target.1, "y1"),
-        ]
-        .into_iter()
-        .enumerate()
+        for (c, (tile, bit)) in [(place.tile.0, "x1"), (place.tile.1, "y1")]
+            .into_iter()
+            .enumerate()
         {
             let v = self.read(&coord, c as u16, false).ok_or("coordinate")?;
             let one = self.m.constant_u32(ins.modifier(bit).unwrap_or(0));
             let v = self.m.emit(op::I_ADD, &u32_type(), &[v, one]);
-            let v = self.at_most(v, tile - 1);
+            let most = self.m.constant_u32(tile - 1);
+            let v = self.at_most(v, most);
             let pixel = self.pixel(c as u32);
             let high = self.m.constant_u32(!(tile - 1));
             let origin = self.m.emit(op::BITWISE_AND, &u32_type(), &[pixel, high]);
             let v = self.m.emit(op::I_ADD, &u32_type(), &[origin, v]);
-            let v = self.at_most(v, target.max(1) - 1);
+            let word = self.m.constant_u32(last + c as u32);
+            let most = self.ubo_word(word);
+            let v = self.at_most(v, most);
             at[c] = self.m.emit(op::BITCAST, &int, &[v]);
         }
         let v2 = Type::Vector(Box::new(int), 2);
@@ -1097,8 +1105,7 @@ impl Tx<'_> {
     }
 
     /// The smaller of `v` and the constant `most`, unsigned.
-    fn at_most(&mut self, v: Id, most: u32) -> Id {
-        let most = self.m.constant_u32(most);
+    fn at_most(&mut self, v: Id, most: Id) -> Id {
         let under = self.m.emit(op::U_LESS_THAN, &Type::Bool, &[v, most]);
         self.m.emit(op::SELECT, &u32_type(), &[under, v, most])
     }

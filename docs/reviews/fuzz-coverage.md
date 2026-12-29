@@ -54,8 +54,9 @@ has a proptest, quickcheck or other randomised test.
 | T37 | `apple_sep` | `fuzz/` | #3044 | a key store request of the Apple M1's SEP (`vmlab-hv-devices/src/apple/sep/key_store.rs`, compiled by its path): `read` with the size of the message against the guest's buffer, and `Request::parse` with the part of the commands that have one; the oracle adds that no access lies outside the buffer |
 | T38 | `apple_aea` | `fuzz/` | #3259 | an Apple Encrypted Archive, the form of the encrypted images of the macOS 27.3.1 restore image (`vmlab-hv-firmware/src/apple/aea.rs`, through the crate): `fields`, `Aea::open` with the prologue, the root header, the cluster headers and the padding, and reads through stored, LZFSE, LZVN, LZBITMAP and zlib segments; the input a whole archive, patches to a sealed one, or patches to its headers and segments before it is sealed, so that they are authentic |
 | T39 | `apple_wkdm` | `fuzz/` | #3485 | Apple M1 `wkdmd` reads one bitstream (`vmlab-hv-tcg-aarch64/src/wkdm.rs`, compiled by path). Each group starts with four two-bit tags followed by their values. The first fuzz byte modulo three selects how to use the remaining bytes. Mode 0 expands them directly, mode 1 compresses a page and checks the round trip if it fits, and mode 2 patches a compressed test page before expansion. Each patch gives a little-endian 16-bit offset modulo the page size and one replacement byte. |
+| T40 | `link` | `fuzz/` | #3612 | what the other side of a server mode connection sends (`server/link/`, reached through `vmlab::fuzzing`): by the first byte a server or a client (`Decoder`, `Mux::handle`) against forged frames and plain bytes, between the steps of the program at this end (open, accept, refuse, read, write, finish, reset, release, time), two correct ends over a wire that cuts the bytes anywhere, or `Hello::parse`, the greeting, the answer byte and `PublicKey::from_der`; the oracle adds that the bounds on channels, windows, their store and waiting answers hold after each step, that what goes out is correct frames, and for two correct ends that no side finds a broken rule, every byte arrives in order, what was ended is complete and no channel is left over |
 
-`just fuzz <seconds>` runs T1, T2, T3, T5, T6, T7, T8, T9, T10, T11, T12, T13, T14, T15, T16, T17, T18, T19, T20, T22, T23, T24, T25, T26, T27, T28, T29, T30, T31, T32, T33, T34, T35, T36, T37, T38 and T39. The
+`just fuzz <seconds>` runs T1, T2, T3, T5, T6, T7, T8, T9, T10, T11, T12, T13, T14, T15, T16, T17, T18, T19, T20, T22, T23, T24, T25, T26, T27, T28, T29, T30, T31, T32, T33, T34, T35, T36, T37, T38, T39 and T40. The
 bodies of T8, T9, T10, T11, T12, T13, T14, T15, T16, T17, T18 and T38 are `raspi::fuzzing::one`, `apple::fuzzing::one`,
 `agx::fuzzing::one`, `apple::apfs::fuzzing::one`, `agx::fuzzing::shaders`, `agx::vdm_fuzzing::one`, `agx::texture_fuzzing::one`, `agx::cdm_fuzzing::one`, `agx::probe_set_fuzzing::one`, `apple::udif::fuzzing::one`, `apple::apfs::write::decmpfs_fuzzing::one` and `apple::aea::fuzzing::one`, which the tests
 of `vmlab-hv-firmware` (T8, T9, T11, T17, T18, T38) and `vmlab-hv-devices` (T10, T12, T13, T14, T15, T16) also run for a fixed number of iterations over a
@@ -120,6 +121,14 @@ runs over a seeded mutator too. It needs no corpus.
 
 T39's body is `wkdm::fuzzing::one` (#3485), which a test of
 `vmlab-hv-tcg-aarch64` runs over seeded inputs too. It needs no corpus.
+
+T40's body is `vmlab_link::fuzzing::one` (#3612), compiled under
+`cfg(any(test, fuzzing))`. A test of `vmlab-link` runs it over a seeded
+mutator, so the merge bar fuzzes it too. The body found three faults before the
+code was merged. A server that takes a channel and lets go of it at once sends
+`RESET` without `ACCEPT`, which the client took for a broken rule. A client that
+gave up an open before it was sent put its opens out of order. A channel that
+ended with the connection did not give its window back. `scripts/fuzz-seeds.py` writes one seed for each way.
 
 ## 2. The list
 
@@ -209,6 +218,16 @@ Paths without a crate name are under `hv/crates/vmlab-hv-devices/src/`.
 | P51 | recorder core: rectangles and cursor shapes | `src/record/core.rs:251`, `:288`, `:295` | **yes, T22 and T23** |
 | P52 | native frames as vmlab consumes them | `src/hvdisplay.rs:77`, `:326` | no (the message decode is P30) |
 | P53 | QMP replies and events | none: the QMP client is removed (phase 3d C16) | no |
+
+### 2.4a vmlab: what the other side of a server mode connection sends
+
+Unfinished, and in no command yet (PRD §23). The TLS below it is `rustls`, an
+external crate.
+
+| Code | Parser | Entry | Target |
+|---|---|---|---|
+| P89 | greeting, answer byte, hello, frames and the channel state machine | `server/link/src/hello.rs` `Hello::parse`, `server/link/src/frame.rs` `Decoder::next_frame`, `server/link/src/mux.rs` `Mux::handle` | **yes, T40** |
+| P90 | the packets between the port service and the accounts of the server: JSON of at most 4 KiB | `server/link/src/accounts.rs` `decode` into `Request` and `FromService` | no (serde derives only; the caller is a local account that an administrator allowed, or the service) |
 
 ### 2.5 vmlab: what a registry, a template or an image supplies
 

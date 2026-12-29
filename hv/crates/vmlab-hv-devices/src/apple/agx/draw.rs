@@ -303,6 +303,9 @@ pub struct Shader {
     /// The probe form of such a program, and where its real form is read
     /// from once the probe has run.
     pub probe: Option<Source>,
+    /// Where such a fragment shader has the mask of the quads that it runs in
+    /// its uniforms (G2680, `translate::Interface::probe_word`).
+    pub probe_word: Option<u32>,
     /// GD38 (GZ33w): which of its keys at computed offsets depend on a
     /// value the probe makes zero, for the name of a refusal.
     pub dependence: translate::Dependence,
@@ -395,6 +398,7 @@ impl Shader {
             writes_memory: false,
             written: Vec::new(),
             probe: None,
+            probe_word: None,
             dependence: translate::Dependence::default(),
             table: Vec::new(),
             cubic_words: Vec::new(),
@@ -1052,18 +1056,20 @@ impl Plan {
     /// index of each in this plan, or `None` when no draw does. Every
     /// other draw is left out: with colour and depth writes off it would
     /// change nothing the probe reads.
-    pub fn probe_plan(&self) -> Option<(Plan, Vec<usize>)> {
+    ///
+    /// `quads`: the mask of the quads that its fragment shaders run (G2680).
+    pub fn probe_plan(&self, quads: u32) -> Option<(Plan, Vec<usize>)> {
         let at: Vec<usize> = (0..self.draws.len())
             .filter(|n| self.probes(&self.draws[*n]))
             .collect();
-        (!at.is_empty()).then(|| (self.probe_plan_of(&at), at))
+        (!at.is_empty()).then(|| (self.probe_plan_of(&at, quads), at))
     }
 
     /// The probe's plan of the draws `at` alone, each of which runs a probe.
     /// G2210: a draw that calls functions through a register is probed without
     /// its tests of depth and stencil, as the draws that are left out may write
     /// what lets more of its threads pass.
-    pub fn probe_plan_of(&self, at: &[usize]) -> Plan {
+    pub fn probe_plan_of(&self, at: &[usize], quads: u32) -> Plan {
         let draw = |n: &usize| {
             let mut d = self.draws[*n].clone();
             if self.shaders[d.fs].calls.is_some() {
@@ -1076,8 +1082,15 @@ impl Plan {
             }
             d
         };
+        let mut shaders = self.shaders.clone();
+        for s in &mut shaders {
+            if let Some(word) = s.probe_word {
+                let at = word as usize * 4;
+                s.uniforms[at..at + 4].copy_from_slice(&quads.to_le_bytes());
+            }
+        }
         Plan {
-            shaders: self.shaders.clone(),
+            shaders,
             draws: at.iter().map(draw).collect(),
             zs: self.zs,
             occlusion_base: self.occlusion_base,
@@ -1134,7 +1147,7 @@ impl Plan {
     /// target by address (GZ26b4) or reads the depth and stencil
     /// attachment (GZ33c), of a list topology.
     pub fn renders_apart(&self, d: &Draw) -> bool {
-        (self.shaders[d.fs].stores || self.reads_zs_of(d))
+        (self.shaders[d.fs].writes_memory || self.reads_zs_of(d))
             && primitive_vertices(d.topology).is_some()
     }
 
@@ -1222,7 +1235,7 @@ impl Plan {
     /// GZ33c), which sees the depth of the draw's earlier primitives only
     /// in a rendering begun after them.
     pub fn split(&self, d: &Draw) -> bool {
-        self.reads_tile(d) || self.shaders[d.fs].stores || self.reads_zs_of(d)
+        self.reads_tile(d) || self.shaders[d.fs].writes_memory || self.reads_zs_of(d)
     }
 
     /// Whether draw `n` begins a rendering of its own (GZ30a): the draw
@@ -1273,9 +1286,9 @@ impl Plan {
     }
 
     /// How the render of the job runs past its budget of steps (GD30 and
-    /// GD31 of GZ32l, design row GZ31t). `probe` is the pixels of the pass of
-    /// a probe (GZ24), `None` for the render of the job.
-    pub fn render_parts(&self, probe: Option<u64>) -> RenderParts {
+    /// GD31 of GZ32l, design row GZ31t). `pixels` are those of the render, and
+    /// `probe` tells whether it is a probe (GZ24) or the render of the job.
+    pub fn render_parts(&self, pixels: u64, probe: bool) -> RenderParts {
         let fragment_steps = self.draws.iter().any(|d| self.shaders[d.fs].steps);
         if !fragment_steps {
             return RenderParts::Never(
@@ -1296,7 +1309,7 @@ impl Plan {
                 "a fragment program of the render reads other pixels of its tile, which a later part has not drawn yet (G86)",
             );
         }
-        if let Some(pixels) = probe {
+        if probe {
             // G2511: a part adds its keys to the set that the parts before it
             // left, and a probe draws nothing, so it runs in parts too.
             return match pixels > super::cdm::MAX_PROBE_PART_PIXELS {
@@ -1306,7 +1319,12 @@ impl Plan {
                 ),
             };
         }
-        if self.draws.iter().any(|d| self.shaders[d.fs].stores) {
+        // G2650 (card #3641): a memory barrier alone changes nothing, so such a
+        // render can start again. Each part of a long program takes the time of
+        // the whole render however few pixels it has. Over many pixels the parts
+        // cost little beside a whole render that is refused for its steps.
+        let barrier = self.draws.iter().any(|d| self.shaders[d.fs].stores);
+        if self.writes_memory() || barrier && pixels > super::cdm::MAX_BARRIER_PIXELS {
             RenderParts::FromTheStart
         } else {
             RenderParts::AfterRefusal
@@ -3415,12 +3433,10 @@ fn build(
             samples: tile.samples,
             varyings: cf.0.clone(),
             // G86: the tile, for a program that addresses it.
-            tile_place: fragment.tile_size.filter(|_| !tile.layered).map(|size| {
-                translate::TilePlace {
-                    tile: size,
-                    target: (fragment.width, fragment.height),
-                }
-            }),
+            tile_place: fragment
+                .tile_size
+                .filter(|_| !tile.layered)
+                .map(|tile| translate::TilePlace { tile }),
             tile_before: targets
                 .iter()
                 .filter(|_| tile.samples == 1 && !tile.layered)
@@ -3648,6 +3664,16 @@ fn build(
     if let Some((first, count)) = i.call_words {
         append_calls(&mut uniforms, &program.main, first, count);
     }
+    if let Some((first, _)) = i.load_words {
+        append_load_offsets(&mut uniforms, &program.main, first);
+    }
+    if let Some(first) = i.target_words {
+        append_target(&mut uniforms, first, (fragment.width, fragment.height));
+    }
+    if let Some(word) = i.probe_word {
+        // A probe runs in every quad, unless its plan says another mask.
+        uniforms.resize((word as usize + 4) * 4, 0);
+    }
     let varyings = match stage {
         Stage::Vertex => i
             .varyings
@@ -3686,6 +3712,7 @@ fn build(
             _ => written,
         },
         probe: (computed == Computed::Probe).then_some(source),
+        probe_word: i.probe_word,
         dependence,
         table: table_uses,
         cubic_words,
@@ -5022,6 +5049,24 @@ pub fn append_calls(
     let called = calls::call_addresses(main);
     uniforms.extend(called.iter().flat_map(|to| to.to_le_bytes()));
     uniforms.resize((first + count).next_multiple_of(4) as usize * 4, 0);
+}
+
+/// G2712: the numbers that the program `main` only loads its memory at, from
+/// the word `first` of the uniform buffer on (`translate::Interface::load_words`).
+pub fn append_load_offsets(uniforms: &mut Vec<u8>, main: &[vmlab_hv_agx::isa::Instr], first: u32) {
+    uniforms.resize(first as usize * 4, 0);
+    let numbers = calls::load_offsets(main);
+    uniforms.extend(numbers.iter().flat_map(|(_, n)| n.to_le_bytes()));
+    uniforms.resize(uniforms.len().next_multiple_of(16), 0);
+}
+
+/// G2710: the last column and the last row of the render targets of `size`, at
+/// the word `first` of the uniform buffer (`translate::Interface::target_words`).
+fn append_target(uniforms: &mut Vec<u8>, first: u32, size: (u32, u32)) {
+    uniforms.resize(first as usize * 4, 0);
+    for side in [size.0, size.1, 0, 0] {
+        uniforms.extend(side.saturating_sub(1).to_le_bytes());
+    }
 }
 
 /// The binding of the texture of slot `ts`, as the translation declares

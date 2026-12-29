@@ -21,6 +21,7 @@ mod instance;
 pub mod lab_init;
 mod labd;
 mod lifecycle;
+mod linkd;
 pub mod logs;
 mod media;
 mod net;
