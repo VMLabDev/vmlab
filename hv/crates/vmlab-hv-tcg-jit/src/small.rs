@@ -557,7 +557,7 @@ mod tests {
         let pool = Pool::map(16 << 20).expect("16 MiB of addresses");
         pool.make_ahead(pool.len);
         let huge = huge_kib(pool.start);
-        eprintln!("{huge} KiB of 16384 on huge pages");
+        eprintln!("{huge} KiB on huge pages");
         assert!(huge >= HUGE_PAGE >> 10, "{huge} KiB on huge pages");
     }
 

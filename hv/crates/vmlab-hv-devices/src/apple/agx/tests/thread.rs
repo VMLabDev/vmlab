@@ -546,6 +546,7 @@ fn a_waker_that_never_gets_the_lock_holds_up_no_job() {
             end: nothing(),
         }),
         users: UserVm::new(Scene::new().memory.clone(), fuzzing::TTBS),
+        lost: false,
     };
     let job = Job {
         pipe: pipe::VERTEX,
