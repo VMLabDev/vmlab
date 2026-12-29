@@ -173,3 +173,45 @@ fn arithmetic_of_halves_is_that_of_the_written_out_form() {
         }
     }
 }
+
+/// G2831 (card #3680): the clamp of a source, after its signs, is also in the
+/// form that computes with halves.
+#[test]
+fn halves_computed_as_halves_clamp_their_sources() {
+    let hadd = one("2680c4000c00");
+    let clamp = |v: f32| if v > 0.0 { v.min(1.0) } else { 0.0 };
+    let imms: Vec<i64> = [0.5f32, 2.0]
+        .map(|v| (0..256).find(|i| minifloat(*i as u8) == v).unwrap())
+        .to_vec();
+    let more = [0x3555u16, 0x3c01, 0x3bff, 0x4200, 0xc200];
+    for a in HALVES.into_iter().chain(more) {
+        for k in 0..4 {
+            for (n, right) in [uniform(1), float(imms[0]), float(imms[1])]
+                .into_iter()
+                .enumerate()
+            {
+                for op in [Op::Hadd, Op::Hmul] {
+                    let mut ins = hadd.clone();
+                    ins.op = op;
+                    ins.mods = vec![("sat", 0)];
+                    ins.srcs = vec![uniform(0), right];
+                    let (abs, neg) = (k & 1 != 0, k & 2 != 0);
+                    (ins.srcs[0].abs, ins.srcs[0].neg) = (abs, neg);
+                    ins.srcs[0].sat = true;
+                    ins.srcs[1].sat = true;
+                    let v = f16_to_f32(a);
+                    let v = if abs { v.abs() } else { v };
+                    let v = clamp(if neg { -v } else { v });
+                    // The uniform on the right is -0.25, or the immediate.
+                    let w = [0.0, 0.5, 1.0][n];
+                    let want = f32_to_f16(if op == Op::Hadd { v + w } else { v * w });
+                    for native in [false, true] {
+                        let u = [u32::from(a) | 0xb400 << 16];
+                        let ran = run_with(over_zeros(ins.clone()), &u, native);
+                        assert_eq!(ran.out[0], u32::from(want), "{op:?} {a:#x} {k} {n} {native}");
+                    }
+                }
+            }
+        }
+    }
+}

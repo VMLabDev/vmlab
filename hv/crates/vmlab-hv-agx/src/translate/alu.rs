@@ -268,12 +268,18 @@ impl Tx<'_> {
             return None;
         }
         Some(sources.map(|o| {
-            // The bits of `abs` and then `neg`.
+            // The bits of `abs` and then `neg`, and the clamp (G2831) last.
             let keep = if o.abs { 0x7fff } else { 0xffff };
             let flip = if o.neg { 0x8000 } else { 0 };
             if o.kind == Kind::Fimm {
                 let bits = f32_to_f16(minifloat(o.value as u8)) & keep ^ flip;
-                return self.m.constant_half(bits);
+                let one = 0x3c00;
+                return self.m.constant_half(match f16_to_f32(bits) {
+                    _ if !o.sat => bits,
+                    v if v >= 1.0 => one,
+                    v if v > 0.0 => bits,
+                    _ => 0,
+                });
             }
             let mut bits = self.load_half(o.kind == Kind::Reg, o.value as u16);
             if o.abs {
@@ -284,8 +290,18 @@ impl Tx<'_> {
                 let flip = self.m.constant_u16(flip);
                 bits = self.m.emit(op::BITWISE_XOR, &half_bits(), &[bits, flip]);
             }
-            self.m.emit(op::BITCAST, &Type::Half, &[bits])
+            let h = self.m.emit(op::BITCAST, &Type::Half, &[bits]);
+            if o.sat { self.clamped_half(h) } else { h }
         }))
+    }
+
+    /// The half `h` clamped to 0 to 1, as [`Tx::clamped`] does it.
+    fn clamped_half(&mut self, h: Id) -> Id {
+        let [zero, one] = [0, 0x3c00].map(|v| self.m.constant_half(v));
+        let above = self.m.emit(op::F_ORD_GREATER_THAN, &Type::Bool, &[h, zero]);
+        let below = self.m.emit(op::F_ORD_LESS_THAN, &Type::Bool, &[h, one]);
+        let low = self.m.emit(op::SELECT, &Type::Half, &[below, h, one]);
+        self.m.emit(op::SELECT, &Type::Half, &[above, low, zero])
     }
 
     /// `hadd`, `hmul` and `hfma` of halves into a half, computed by the host as
@@ -317,11 +333,7 @@ impl Tx<'_> {
         // Else the host may join it with the operations around it.
         self.m.decorate(r, num::DEC_NO_CONTRACTION, &[]);
         if sat {
-            let [zero, one] = [0, 0x3c00].map(|v| self.m.constant_half(v));
-            let above = self.m.emit(op::F_ORD_GREATER_THAN, &Type::Bool, &[r, zero]);
-            let below = self.m.emit(op::F_ORD_LESS_THAN, &Type::Bool, &[r, one]);
-            let low = self.m.emit(op::SELECT, &h, &[below, r, one]);
-            r = self.m.emit(op::SELECT, &h, &[above, low, zero]);
+            r = self.clamped_half(r);
         }
         let bits = self.m.emit(op::BITCAST, &half_bits(), &[r]);
         self.store_half(d.kind == Kind::Reg, d.value as u16, bits);
