@@ -178,11 +178,32 @@ fn faults_and_kernel(text: &str) -> Option<(u64, u64)> {
     Some((faults, ticks * TICK_NS))
 }
 
+/// Which mapping of `maps` holds the code address in a `syscall`, and where in
+/// it. The last word of that file is the address, for a thread that sleeps.
+fn code_place(syscall: &str, maps: &str) -> Option<String> {
+    let hex = |text: &str| u64::from_str_radix(text.trim_start_matches("0x"), 16).ok();
+    let mut words = syscall.split_ascii_whitespace();
+    let at = hex(words.nth(2).and(syscall.split_ascii_whitespace().next_back())?)?;
+    maps.lines().find_map(|line| {
+        let mut words = line.split_ascii_whitespace();
+        let (from, to) = words.next()?.split_once('-')?;
+        let (from, to) = (hex(from)?, hex(to)?);
+        let file = hex(words.nth(1)?)?;
+        let name = words.nth(2).unwrap_or("memory without a name");
+        let name = name.rsplit('/').next().unwrap_or(name);
+        (from..to)
+            .contains(&at)
+            .then(|| format!("{name} at {:#x}", at - from + file))
+    })
+}
+
 /// The files of one thread in `/proc`.
 struct Files {
     schedstat: File,
     stat: File,
     wchan: File,
+    /// Not on a host that does not have it.
+    syscall: Option<File>,
 }
 
 impl Files {
@@ -192,6 +213,7 @@ impl Files {
             schedstat: open("schedstat")?,
             stat: open("stat")?,
             wchan: open("wchan")?,
+            syscall: open("syscall").ok(),
         })
     }
 
@@ -256,6 +278,19 @@ impl Seen {
                 sample.place = Files::read(&files.wchan, |name| {
                     Some(name.to_owned()).filter(|name| name != "0")
                 });
+                // A lock of ours and a nap say enough by themselves. For a
+                // page fault the code says whether the guest's access or this
+                // program waits for the page.
+                if let Some(place) = &mut sample.place
+                    && !place.starts_with("futex")
+                    && !place.starts_with("hrtimer")
+                    && let Some(syscall) = &files.syscall
+                    && let Some(code) = Files::read(syscall, |text| {
+                        code_place(text, &std::fs::read_to_string("/proc/self/maps").ok()?)
+                    })
+                {
+                    *place += &format!(" called by {code}");
+                }
             }
         }
         self.samples.push_back(sample);
@@ -605,6 +640,25 @@ mod tests {
         }
         assert!(!stall.track(0).take_asked());
         assert!(stall.asked.load(Ordering::Relaxed) >= ASKED);
+    }
+
+    #[test]
+    fn the_code_that_sleeps_is_named_by_its_mapping() {
+        let maps = "1000-3000 r-xp 00000400 00:01 7   /usr/bin/a tool\n\
+                    5000-6000 r-xs 00000000 00:01 8 /memfd:vmlab-hv-jit (deleted)\n\
+                    7000-8000 rwxp 00000000 00:00 0 \n";
+        let place = |text| code_place(text, maps);
+        assert_eq!(place("-1 0x7ffd 0x1010\n").unwrap(), "a at 0x410");
+        assert_eq!(
+            place("202 0x1 0x2 0x3 0x4 0x5 0x6 0x7ffd 0x5020\n").unwrap(),
+            "memfd:vmlab-hv-jit at 0x20"
+        );
+        assert_eq!(
+            place("-1 0x7ffd 0x7000").unwrap(),
+            "memory without a name at 0x0"
+        );
+        assert_eq!(place("-1 0x7ffd 0x9000"), None);
+        assert_eq!(place("running\n"), None);
     }
 
     #[test]
