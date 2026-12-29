@@ -8,6 +8,7 @@
 //! disk. After it no file that the list protects has changed, and no answer had
 //! a byte of one that it hides.
 
+use std::cell::RefCell;
 use std::fs;
 use std::os::unix::fs::{PermissionsExt as _, symlink};
 use std::path::{Path, PathBuf};
@@ -48,40 +49,67 @@ lab "demo" {
 /// iso/win.iso                     accepted, iso/secret beside it not
 /// outside/secret                  not in the list
 /// ```
-pub(super) struct World {
+pub(crate) struct World {
     pub folder: tempfile::TempDir,
     pub root: PathBuf,
     pub list: List,
+    #[cfg_attr(not(test), allow(dead_code))]
     pub servers: Servers,
     pub served: Arc<Served>,
-    pub files: FileServer,
+    pub(super) files: FileServer,
+}
+
+/// The files of a [`World`].
+fn lay_out(root: &Path) {
+    for folder in ["src", "ro", "scripts", ".vmlab", "config/servers/lab"] {
+        fs::create_dir_all(root.join("lab").join(folder)).unwrap();
+    }
+    fs::create_dir_all(root.join("iso")).unwrap();
+    fs::create_dir_all(root.join("outside")).unwrap();
+    for (path, content) in [
+        ("lab/vmlab.wcl", LAB),
+        ("lab/src/a.txt", "hello"),
+        ("lab/ro/fixed", FIXED),
+        ("lab/scripts/setup.ws", FIXED),
+        ("iso/win.iso", FIXED),
+        ("lab/.vmlab/secret", SECRET),
+        ("lab/config/secret", SECRET),
+        ("iso/secret", SECRET),
+        ("outside/secret", SECRET),
+    ] {
+        fs::write(root.join(path), content).unwrap();
+    }
+    symlink("src", root.join("lab/in")).unwrap();
+    symlink("../outside", root.join("lab/out")).unwrap();
 }
 
 impl World {
     pub fn new() -> Self {
         let folder = tempfile::tempdir().unwrap();
-        let root = folder.path().canonicalize().unwrap();
-        for folder in ["src", "ro", "scripts", ".vmlab", "config/servers/lab"] {
-            fs::create_dir_all(root.join("lab").join(folder)).unwrap();
-        }
-        fs::create_dir(root.join("iso")).unwrap();
-        fs::create_dir(root.join("outside")).unwrap();
-        for (path, content) in [
-            ("lab/vmlab.wcl", LAB),
-            ("lab/src/a.txt", "hello"),
-            ("lab/ro/fixed", FIXED),
-            ("lab/scripts/setup.ws", FIXED),
-            ("iso/win.iso", FIXED),
-            ("lab/.vmlab/secret", SECRET),
-            ("lab/config/secret", SECRET),
-            ("iso/secret", SECRET),
-            ("outside/secret", SECRET),
-        ] {
-            fs::write(root.join(path), content).unwrap();
-        }
-        symlink("src", root.join("lab/in")).unwrap();
-        symlink("../outside", root.join("lab/out")).unwrap();
+        lay_out(&folder.path().canonicalize().unwrap());
         Self::over(folder)
+    }
+
+    /// Puts back what a server could change. The list stays, because to make it
+    /// takes most of the time of a run.
+    fn renew(&mut self) {
+        for entry in fs::read_dir(self.path("lab")).unwrap() {
+            let entry = entry.unwrap();
+            // The check has seen that these are as they were.
+            if [".vmlab", "config"]
+                .iter()
+                .any(|kept| entry.file_name() == *kept)
+            {
+                continue;
+            }
+            if entry.file_type().unwrap().is_dir() {
+                fs::remove_dir_all(entry.path()).unwrap();
+            } else {
+                fs::remove_file(entry.path()).unwrap();
+            }
+        }
+        lay_out(&self.root);
+        self.files = FileServer::new(self.served.clone());
     }
 
     /// The lab in the folder `lab`, whose user has accepted all paths.
@@ -114,11 +142,15 @@ impl World {
     }
 
     pub fn path(&self, path: &str) -> PathBuf {
-        self.root.join(path)
+        match path {
+            // Joined, it would end with a slash.
+            "" => self.root.clone(),
+            path => self.root.join(path),
+        }
     }
 
     /// All answers to this request.
-    pub fn all(&self, request: Request, content: &[u8]) -> Vec<Reply> {
+    pub(super) fn all(&self, request: Request, content: &[u8]) -> Vec<Reply> {
         let mut replies = Vec::new();
         self.files.answer(request, content, &mut |reply| {
             replies.push(reply);
@@ -172,8 +204,24 @@ pub fn one(data: &[u8]) {
 }
 
 const NAMES: [&str; 18] = [
-    "src", "ro", "out", "in", "scripts", "setup.ws", ".vmlab", "config", "secret", "new", "a.txt",
-    "fixed", "vmlab.wcl", "RO", "..", ".", "", "deep",
+    "src",
+    "ro",
+    "out",
+    "in",
+    "scripts",
+    "setup.ws",
+    ".vmlab",
+    "config",
+    "secret",
+    "new",
+    "a.txt",
+    "fixed",
+    "vmlab.wcl",
+    "RO",
+    "..",
+    ".",
+    "",
+    "deep",
 ];
 
 struct Script<'a>(&'a [u8]);
@@ -286,8 +334,14 @@ impl Script<'_> {
     }
 }
 
+thread_local! {
+    /// The one of the last script that found nothing.
+    static WORLD: RefCell<Option<World>> = const { RefCell::new(None) };
+}
+
 fn script(data: &[u8]) {
-    let world = World::new();
+    let mut world = WORLD.take().unwrap_or_else(World::new);
+    world.renew();
     let mut script = Script(data);
     for _ in 0..64 {
         if script.0.is_empty() {
@@ -304,6 +358,7 @@ fn script(data: &[u8]) {
     let rights = world.list.paths.values().map(|allowed| allowed.right);
     assert_eq!(rights.filter(|right| *right == Right::Write).count(), 2);
     assert!(Path::new(world.folder.path()).is_dir());
+    WORLD.set(Some(world));
 }
 
 #[test]

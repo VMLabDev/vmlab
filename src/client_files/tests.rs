@@ -75,7 +75,11 @@ impl World {
         for reply in self.all(Request::List(self.path(path)), b"") {
             match reply.answer {
                 Answer::Names(names) => {
-                    all.extend(names.into_iter().map(|(name, _)| name.into_string().unwrap()));
+                    all.extend(
+                        names
+                            .into_iter()
+                            .map(|(name, _)| name.into_string().unwrap()),
+                    );
                 }
                 Answer::Done => {}
                 other => panic!("{path}: {other:?}"),
@@ -198,8 +202,18 @@ fn folder() -> (tempfile::TempDir, PathBuf) {
 fn f8_the_list_has_what_the_lab_file_names_and_nothing_else() {
     let (_folder, root) = folder();
     for path in [
-        "a.iso", "b.img", "logo.png", "vars.fd", "media/x", "disk/x", "book/playbook.wcl",
-        "setup.ws", "event.ws", "first.ws", "base.iso", "unused",
+        "a.iso",
+        "b.img",
+        "logo.png",
+        "vars.fd",
+        "media/x",
+        "disk/x",
+        "book/playbook.wcl",
+        "setup.ws",
+        "event.ws",
+        "first.ws",
+        "base.iso",
+        "unused",
     ] {
         write(&root, &format!("lab/{path}"), "");
     }
@@ -260,9 +274,7 @@ template "t" {{
 }
 
 const LAB_WITH: fn(&str) -> String = |fields| {
-    format!(
-        r#"lab "demo" {{ vm "a" {{ template = "x86_64/a" nic {{ nat = true }} {fields} }} }}"#
-    )
+    format!(r#"lab "demo" {{ vm "a" {{ template = "x86_64/a" nic {{ nat = true }} {fields} }} }}"#)
 };
 
 #[test]
@@ -291,7 +303,10 @@ fn f8_a_folder_of_vmlab_is_no_part_of_a_lab() {
         fs::create_dir_all(root.join("lab/.vmlab")).unwrap();
         let share = LAB_WITH(&format!(r#"share {{ host = "{host}" guest = "/a" }}"#));
         let error = list_of(&root, &share).unwrap_err().to_string();
-        assert!(error.contains("a folder of vmlab itself"), "{host}: {error}");
+        assert!(
+            error.contains("a folder of vmlab itself"),
+            "{host}: {error}"
+        );
     }
 }
 
@@ -457,7 +472,9 @@ fn f8_the_server_can_ask_for_the_list_and_not_change_it() {
     };
     assert_eq!((lab, home), (&world.list.lab, &world.path("home")));
     let expected: Vec<_> = world.list.paths.iter().collect();
-    let expected = expected.into_iter().map(|(path, of)| (path.clone(), of.right));
+    let expected = expected
+        .into_iter()
+        .map(|(path, of)| (path.clone(), of.right));
     assert_eq!(*paths, expected.collect::<Vec<_>>());
 }
 
@@ -466,7 +483,12 @@ fn f8_the_folders_of_vmlab_are_never_served() {
     let world = World::new();
     let hidden = [".vmlab", "config"].map(str::to_owned);
     assert!(!world.names("lab").iter().any(|name| hidden.contains(name)));
-    for path in ["lab/.vmlab", "lab/.vmlab/secret", "lab/config", "lab/config/servers"] {
+    for path in [
+        "lab/.vmlab",
+        "lab/.vmlab/secret",
+        "lab/config",
+        "lab/config/servers",
+    ] {
         for request in [
             Request::Look(Target::Path(world.path(path))),
             Request::List(world.path(path)),
@@ -495,7 +517,12 @@ fn f8_the_folders_of_vmlab_are_never_served() {
 fn f8_f11_the_longest_path_decides_about_writing() {
     let world = World::new();
     let before = fs::metadata(world.path("lab/ro/fixed")).unwrap();
-    for path in ["lab/ro", "lab/ro/fixed", "lab/scripts/setup.ws", "iso/win.iso"] {
+    for path in [
+        "lab/ro",
+        "lab/ro/fixed",
+        "lab/scripts/setup.ws",
+        "iso/win.iso",
+    ] {
         for request in world.changes_of(path) {
             let text = format!("{request:?}");
             let answer = world.ask(request);
@@ -505,7 +532,10 @@ fn f8_f11_the_longest_path_decides_about_writing() {
         }
     }
     let after = fs::metadata(world.path("lab/ro/fixed")).unwrap();
-    assert_eq!((before.ctime(), before.ctime_nsec()), (after.ctime(), after.ctime_nsec()));
+    assert_eq!(
+        (before.ctime(), before.ctime_nsec()),
+        (after.ctime(), after.ctime_nsec())
+    );
     // Reading works, and so does writing beside them.
     world.open("lab/ro/fixed", READ);
     world.open("lab/scripts/new", CREATE);
@@ -563,7 +593,12 @@ fn f11_a_path_outside_of_the_list_is_refused() {
             },
             Request::Space(path.clone()),
         ] {
-            assert_eq!(world.ask(request), error(Errno::ACCESS), "{}", path.display());
+            assert_eq!(
+                world.ask(request),
+                error(Errno::ACCESS),
+                "{}",
+                path.display()
+            );
         }
     }
     // The way to an allowed path shows only what leads there (F1).
@@ -632,7 +667,10 @@ fn f11_a_file_that_was_opened_to_read_cannot_be_written() {
 fn f11_an_open_file_becomes_read_only_when_its_path_does() {
     let world = World::new();
     let handle = world.open("lab/src/a.txt", CHANGE);
-    assert!(matches!(world.write(handle, 0, false, b"H"), Answer::Attributes(_)));
+    assert!(matches!(
+        world.write(handle, 0, false, b"H"),
+        Answer::Attributes(_)
+    ));
     // A new list gives the file itself only the right to read.
     let mut list = world.list.clone();
     let entry = super::list::Allowed {
@@ -724,7 +762,15 @@ fn f12_a_link_that_is_swapped_in_during_the_access_leads_nowhere() {
     let is_over = AtomicBool::new(false);
     let [here, there] = ["lab/swap", "lab/other"].map(|path| world.path(path));
     let (mut plain, mut refused) = (0, 0);
+    /// Ends the other thread also when a check fails.
+    struct End<'a>(&'a AtomicBool);
+    impl Drop for End<'_> {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::Relaxed);
+        }
+    }
     std::thread::scope(|scope| {
+        let _end = End(&is_over);
         scope.spawn(|| {
             let flags = rustix::fs::RenameFlags::EXCHANGE;
             let cwd = rustix::fs::CWD;
@@ -744,8 +790,10 @@ fn f12_a_link_that_is_swapped_in_during_the_access_leads_nowhere() {
                     assert_eq!(reply.content, b"plain");
                     plain += 1;
                 }
+                // It met the link, and looked again while that was there or not.
                 answer => {
-                    assert_eq!(answer, error(Errno::ACCESS));
+                    let is_refused = [Errno::ACCESS, Errno::NOTDIR].map(error).contains(&answer);
+                    assert!(is_refused, "{answer:?}");
                     refused += 1;
                 }
             }
@@ -774,7 +822,6 @@ fn f12_a_link_that_is_swapped_in_during_the_access_leads_nowhere() {
                 }
             }
         }
-        is_over.store(true, Ordering::Relaxed);
     });
     assert!(plain > 0 && refused > 0, "{plain} {refused}");
     assert_eq!(fs::read_dir(world.path("outside")).unwrap().count(), 1);
@@ -789,7 +836,10 @@ fn f13_a_socket_a_pipe_and_a_device_are_shown_and_not_opened() {
     let mode = nix::sys::stat::Mode::from_bits_truncate(0o644);
     nix::unistd::mkfifo(&world.path("lab/pipe"), mode).unwrap();
     let _socket = std::os::unix::net::UnixListener::bind(world.path("lab/socket")).unwrap();
-    for (path, kind) in [("lab/pipe", FileKind::Pipe), ("lab/socket", FileKind::Socket)] {
+    for (path, kind) in [
+        ("lab/pipe", FileKind::Pipe),
+        ("lab/socket", FileKind::Socket),
+    ] {
         assert_eq!(world.look(path).kind, kind);
         for how in [READ, CHANGE, CREATE] {
             let path = world.path(path);
@@ -809,12 +859,20 @@ fn f13_a_socket_a_pipe_and_a_device_are_shown_and_not_opened() {
         assert_eq!(world.change(path, mode), error(Errno::ACCESS));
     }
     let names = world.names("lab");
-    assert!(["pipe", "socket"].iter().all(|name| names.contains(&(*name).to_owned())));
+    assert!(
+        ["pipe", "socket"]
+            .iter()
+            .all(|name| names.contains(&(*name).to_owned()))
+    );
 
     // Devices are there on each system, but only root can make one.
     let (folder, root) = folder();
     let lab = LAB_WITH(r#"floppy = "/dev/zero""#);
-    write(&root, "lab/vmlab.wcl", &format!("import <vmlab.wcl>\n{lab}"));
+    write(
+        &root,
+        "lab/vmlab.wcl",
+        &format!("import <vmlab.wcl>\n{lab}"),
+    );
     let world = World::over(folder);
     let path = PathBuf::from("/dev/zero");
     let look = world.ask(Request::Look(Target::Path(path.clone())));
@@ -822,7 +880,10 @@ fn f13_a_socket_a_pipe_and_a_device_are_shown_and_not_opened() {
         panic!("{look:?}");
     };
     assert_eq!(attributes.kind, FileKind::CharacterDevice);
-    assert_eq!(world.ask(Request::Fetch { path, most: 100 }), error(Errno::ACCESS));
+    assert_eq!(
+        world.ask(Request::Fetch { path, most: 100 }),
+        error(Errno::ACCESS)
+    );
 }
 
 #[test]
@@ -868,7 +929,10 @@ fn f14_a_large_folder_comes_in_parts_and_is_complete() {
     }
     let replies = world.all(Request::List(world.path("lab/many")), b"");
     assert!(replies.len() > 3, "{} parts", replies.len());
-    let longest = replies.iter().map(|reply| reply.answer.encode(1).len()).max();
+    let longest = replies
+        .iter()
+        .map(|reply| reply.answer.encode(1).len())
+        .max();
     assert!(longest.unwrap() < 128 * 1024, "{longest:?}");
     let names = world.names("lab/many");
     assert_eq!(names.len(), 3000);
@@ -895,7 +959,10 @@ fn f15_a_new_file_belongs_to_the_user_and_has_the_usual_rights() {
         how: CREATE,
         mode,
     };
-    assert!(matches!(world.ask(open("lab/new", 0o666)), Answer::Opened(..)));
+    assert!(matches!(
+        world.ask(open("lab/new", 0o666)),
+        Answer::Opened(..)
+    ));
     let new = fs::metadata(world.path("lab/new")).unwrap();
     assert_eq!((new.mode(), new.uid()), (usual.mode(), usual.uid()));
 
@@ -937,7 +1004,10 @@ fn files_are_read_and_written_as_on_a_disk() {
         Answer::Attributes(attributes) => attributes.size,
         other => panic!("{other:?}"),
     };
-    assert_eq!(size(world.write(handle, 1 << 20, false, b"end")), (1 << 20) + 3);
+    assert_eq!(
+        size(world.write(handle, 1 << 20, false, b"end")),
+        (1 << 20) + 3
+    );
     // The place does not count for it (D8).
     assert_eq!(size(world.write(handle, 0, true, b"more")), (1 << 20) + 7);
     let read = |offset, length| {
@@ -981,7 +1051,10 @@ fn files_are_read_and_written_as_on_a_disk() {
         size: None,
         ..changes
     };
-    assert!(matches!(world.change("lab/in", times), Answer::Attributes(_)));
+    assert!(matches!(
+        world.change("lab/in", times),
+        Answer::Attributes(_)
+    ));
     assert_eq!(world.look("lab/in").modified, time);
     assert_ne!(world.look("lab/src").modified, time);
 
@@ -1081,8 +1154,12 @@ async fn requests_and_their_content_go_over_a_channel() {
                 length: CONTENT as u32,
             };
             let message = write.encode(number);
-            vmlab_link::conn::send_message(&mut to, &message).await.unwrap();
-            tokio::io::AsyncWriteExt::write_all(&mut to, &piece(number)).await.unwrap();
+            vmlab_link::conn::send_message(&mut to, &message)
+                .await
+                .unwrap();
+            tokio::io::AsyncWriteExt::write_all(&mut to, &piece(number))
+                .await
+                .unwrap();
         }
     };
     let answers = async {
@@ -1111,7 +1188,9 @@ async fn requests_and_their_content_go_over_a_channel() {
         assert!(content == piece(number));
     }
     // It ends in order.
-    tokio::io::AsyncWriteExt::shutdown(&mut channel).await.unwrap();
+    tokio::io::AsyncWriteExt::shutdown(&mut channel)
+        .await
+        .unwrap();
     assert_eq!(channel.read_message().await.unwrap(), None);
 }
 
@@ -1194,5 +1273,8 @@ async fn who_waits_for_a_lab_learns_of_it() {
     let waits = tokio::spawn(async move { served.wait(false).await });
     let stamp = world.served.view().labs.labs[&world.list.lab].stamp;
     world.served.release(&world.list.lab, stamp).unwrap();
-    tokio::time::timeout(Duration::from_secs(10), waits).await.unwrap().unwrap();
+    tokio::time::timeout(Duration::from_secs(10), waits)
+        .await
+        .unwrap()
+        .unwrap();
 }

@@ -356,6 +356,35 @@ pub(crate) mod tests {
             tokio::spawn(async move { serve(&registration, &work).await })
         }
 
+        /// A link daemon of a later build. It takes the channels for files, and
+        /// the test does what the mount would do.
+        pub(crate) async fn file_daemon(
+            &self,
+            uid: u32,
+        ) -> tokio::sync::mpsc::UnboundedReceiver<Channel> {
+            let registration = self.call(uid).await.register().await.unwrap();
+            let (send, channels) = tokio::sync::mpsc::unbounded_channel();
+            tokio::spawn(async move {
+                while let Ok(Some(Event::Connection(_, stream))) = registration.next().await {
+                    stream.set_nonblocking(true).unwrap();
+                    let mut stream = tokio::net::UnixStream::from_std(stream).unwrap();
+                    let own = Hello::new(BUILD, None);
+                    hello::exchange(&mut stream, Side::Server, &own)
+                        .await
+                        .unwrap();
+                    let connection = Connection::start(stream, Side::Server);
+                    let send = send.clone();
+                    tokio::spawn(async move {
+                        while let Some(incoming) = connection.next().await {
+                            assert_eq!(incoming.kind(), Kind::Files);
+                            let _ = send.send(incoming.accept());
+                        }
+                    });
+                }
+            });
+            channels
+        }
+
         pub(crate) fn address(&self) -> SocketAddr {
             self.address
         }
