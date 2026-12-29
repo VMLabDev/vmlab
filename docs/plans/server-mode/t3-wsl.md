@@ -34,7 +34,9 @@ sign-out of the client, the next vmlab command starts it again. Until then the
 folders and ports of a running lab are away, as after a cut connection.
 
 On normal Linux the scope ends when the last session of the user ends, as the
-supervisor's scope does (PRD §3.1). That matches the sign-out of Windows.
+supervisor's scope does (PRD §3.1). That matches the sign-out of Windows. An account that
+starts without a login (`loginctl enable-linger`) is the exception: its scope outlives the
+sign-out, and the client program ends by itself 60 s after nothing needs it.
 
 A systemd user unit is no answer on WSL: systemd does not keep WSL alive, with or
 without lingering. On normal Linux it would work, but it would run a program that

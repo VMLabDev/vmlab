@@ -56,6 +56,7 @@ page ref_paths {
     rows:
       | "Path" | "Holds" |
       | "`vmlabd.log`" | "The supervisor's log." |
+      | "`clientd.log`" | "The log of the client program of the unfinished server mode." |
       | "`labd-<lab>.log`" | "One lab daemon's log." |
       | "`labs.json`" | "The supervisor's lab registry." |
       | "`labs/<lab>/events.jsonl`" | "The lab's event history, one JSON object per line. See [Events](ref_events)." |
@@ -75,6 +76,7 @@ page ref_paths {
       | "Path" | "Holds" |
       | "`config.wcl`" | "The host configuration file. See [Host configuration file](ref_host)." |
       | "`registries.json`" | "The searchable OCI namespaces `vmlab template registry` manages. See [Distributing templates over registries](guide_registries)." |
+      | "`servers/`" | "The servers of the unfinished server mode: a folder with the key and the address of each one, and `labs.json` with the server that each lab folder uses. See [vmlab server](cmd_server)." |
       | "`profiles/`" | "User overrides of the shipped guest OS profiles. See [Guest OS profiles](guide_profiles)." |
       | "`~/.docker/config.json`" | "Registry credentials, read and written Docker-style so an existing login works. `DOCKER_CONFIG` names a different directory. Credential helpers named there are invoked." |
   }
@@ -84,6 +86,7 @@ page ref_paths {
     rows:
       | "Path" | "Holds" |
       | "`vmlabd.sock`" | "The supervisor's control socket." |
+      | "`client.sock`" | "The client program of the unfinished server mode, while a command needs a server." |
       | "`labs/<lab>/control.sock`" | "One lab daemon's control socket." |
       | "`labs/<lab>/vms/<vm>/`" | "`qmp.sock`, `agent.sock`, `vnc.sock`, `tpm.sock`, one `nic<i>.sock` per NIC, one `vfs<i>.sock` per virtiofs share, and a `term-<id>.sock` per open terminal." |
       | "`labs/<lab>/containers/<name>/`" | "`qmp.sock`, `ctl.sock`, `agent.sock`, `nic<i>.sock`, `vfs<i>.sock` and `term-<id>.sock`." |
@@ -145,6 +148,7 @@ page ref_paths {
       | "`VMLAB_IMAGE_TOOL`" | "Which tool runs every disk-image operation (clones, snapshots, resize, convert, freeze): `vmlab-disk`, the linked default, or `qemu-img` as a fallback. A malformed value is ignored with a warning." |
       | "`VMLAB_FASTPATH`" | "Overrides the host config's `fastpath`: `auto`, `off`, `sockmap` or `afxdp`. A malformed value is ignored with a warning. See [Host configuration and WSL 2](guide_host)." |
       | "`VMLAB_FASTPATH_HELPER`" | "The `vmlab-fastpath` helper a daemon starts for the kernel fast path, before looking beside the `vmlab` binary. The helper, not `vmlab`, holds `CAP_BPF` and `CAP_NET_ADMIN`; see [Installation](gs_install)." |
+      | "`VMLAB_SERVER`" | "The server that commands run on, when `--server` is not given (unfinished server mode). Set but empty means this machine. See [vmlab server](cmd_server)." |
       | "`VMLAB_INSTANCE`" | "The instance this directory's lab runs as, named `<declared>-<instance>`, when `--instance` is not given. Set but empty means none, which also overrides a linked git worktree's name. See [How vmlab runs a lab](guide_architecture)." |
       | "`VMLAB_DEV_MACHINE`" | "Which dev machine `vmlab dev` verbs mean, second on the selection ladder after an explicit argument. See [vmlab dev](cmd_dev)." |
       | "`DOCKER_CONFIG`" | "The directory holding `config.json` with registry credentials." |

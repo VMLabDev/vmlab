@@ -228,6 +228,7 @@ external crate.
 |---|---|---|---|
 | P89 | greeting, answer byte, hello, both messages of the pairing, frames and the channel state machine | `server/link/src/hello.rs` `Hello::parse`, `server/link/src/pairing.rs` `PairingMessage::parse` and `PairingAnswer::parse`, `server/link/src/frame.rs` `Decoder::next_frame`, `server/link/src/mux.rs` `Mux::handle` | **yes, T40** |
 | P90 | the packets between the port service and the accounts of the server: JSON of at most 4 KiB | `server/link/src/accounts.rs` `decode` into `Request` and `FromService` | no (serde derives only; the caller is a local account that an administrator allowed, or the service) |
+| P91 | the messages of a `command` channel: the request of a paired client, and the answers of a server to the client | `src/remote_command.rs` `serve` (JSON into `Request`, then `Request::check`) and `Answer::decode` | no (serde derives and one byte for the kind; the frames of P89 limit the length) |
 
 ### 2.5 vmlab: what a registry, a template or an image supplies
 

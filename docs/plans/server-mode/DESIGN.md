@@ -58,7 +58,12 @@ daemons together.
   also at its place in `/tmp` when `XDG_RUNTIME_DIR` is not set. The client program serves
   only callers whose uid is its own, and the CLI checks the uid of the other end in the
   same way. The kernel names both (`SO_PEERCRED`). The client program opens no other way
-  in for commands.
+  in for commands. Each message on it is JSON with its length before it, and both programs
+  are one build: a client program of another build is asked to leave, and the command starts
+  its own. The command names the server and what it wants, a connection or a channel of the
+  kind `command`. It gets the build of the server, or the reason why the server is not
+  there. After that the socket is the channel, byte for byte, and its end is the end of the
+  channel. The log is `~/.local/state/vmlab/clientd.log`.
 
 **Who starts whom**
 
@@ -254,6 +259,14 @@ The later cards add the messages of their kinds to this document.
 `status`: the server sends one message, JSON with the `build` of the link daemon, the
 name of the `account` and the name that the server has for the `client`, and ends its
 data. A kind that the link daemon cannot serve yet gets `REFUSE` with the code 2.
+
+`command`: the client sends one message, JSON with the `words` of the command, the present
+`folder`, the name of the `lab` and the allowed `variables`. The answers of the server are
+messages with one byte for their kind before the content: 1 for output, 2 for errors, and 3
+for the end, JSON with the exit code or the signal. Nothing follows the end. When the
+client goes away before it, W6 holds. Input, a terminal and signals come with S1. A command
+that is refused ends with a text for errors and an exit code, as one that fails. A
+connection has at most 64 commands at a time, because each one is a process.
 
 ### 2.6 Order and flow control
 
@@ -703,6 +716,11 @@ absolute path or an absolute link would leave the mount, and so would enough `..
 - **X5.** The host config, the guest profiles, the templates and the logins for
   registries are those of the account on the server.
 
+**In S0** the server has no files of the client. So the client finds the name of the lab,
+with its instance, in its own `vmlab.wcl`, and the link daemon runs `vmlab status --lab
+<name>` in the account. `--lab` is hidden: with a folder of the client in the mount it is
+not needed. A name that is no DNS label is refused.
+
 **Why this is no general shell.** The client sends a list of arguments and never a
 command line. The link daemon starts one fixed program, its own `vmlab`, without a shell
 between, and only with commands of the table. No field of the message names a program, a
@@ -731,7 +749,8 @@ paired and hostile.
   before. The same key with a new connection replaces the old connection, which is often
   a dead one that the server has not noticed. When two session numbers replace each other
   again and again, because a machine was copied, the link daemon ends the new connection
-  with `BYE`, "key used twice". The client then says that one of the two has to pair again,
+  with `BYE`, "key used twice". It counts the times that a session number comes back after
+  another one, and does this at the third within 60 s. The client then says that one of the two has to pair again,
   and stops trying.
 
 | What | During the loss | When the client is back | When it does not come back |
@@ -783,8 +802,11 @@ The server needs systemd, `/dev/fuse` and `fusermount3` (package `fuse3`), and
 - **B1.** `vmlab` is installed into the home of a user, and a system service must not run
   a program that a user can change. So `server install` copies `vmlab-port` to
   `/usr/local/libexec`, owned by root, and refuses a target that others can write to. An
-  update of vmlab does not update this copy. `server status` says when it is older, and
-  `server install` run again replaces it.
+  update of vmlab does not update this copy. `server status` says when it is another one than
+  the one beside `vmlab`, and `server install` run again replaces it. That run keeps the
+  port and the address of the unit, and does nothing when all is in place. vmlab replaces
+  only units with its own first line, and uses an account `vmlab-port` only when it made it,
+  which it sees by the comment of the account.
 - **B2.** The system unit has: `StateDirectory` (0700) and `RuntimeDirectory` (0755),
   `NoNewPrivileges`, an empty set of capabilities, `ProtectSystem=strict`, `ProtectHome`,
   `PrivateTmp`, `PrivateDevices`, `RestrictAddressFamilies` for IPv4, IPv6 and unix, the
@@ -794,6 +816,9 @@ The server needs systemd, `/dev/fuse` and `fusermount3` (package `fuse3`), and
 - **B3.** The user unit of the link daemon must have none of these. `NoNewPrivileges`
   breaks the setuid bit of `fusermount3`, and options with a file system of their own hide
   the mount from the supervisor and the lab daemons.
+  Both units of a user have the `PATH` and the folders of vmlab from the shell that ran
+  `pair` (`XDG_CONFIG_HOME`, `XDG_DATA_HOME`, `XDG_STATE_HOME`, `VMLAB_WORK_DIR`), because
+  a unit does not get them.
 - **B4.** The supervisor keeps its way to start. `vmlab daemon start` puts it into its
   own scope (PRD §3.1), so a stop of the unit does not stop labs. Commands that the link
   daemon starts do the same when they have to start a supervisor.
@@ -817,8 +842,12 @@ the user's own home, with the path of the user's own `vmlab`, and starts them.
 
 `vmlab server uninstall`, with the same `sudo`, stops the service, takes away what
 `install` made, and asks before it deletes the key and the list of clients. It names the
-accounts whose start without a login it turned on, and leaves that setting, because others
-may use it.
+accounts of the list that start without a login, and leaves that setting, because others
+may use it. The account `vmlab-port` stays as long as the key and the list do: another
+account could get its uid, and the key with it.
+
+A user who runs `vmlab server uninstall` without root rights stops and deletes the two
+units of the own account. Without this nothing took them back.
 
 ## 11. Without server mode
 
