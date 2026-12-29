@@ -277,6 +277,7 @@ Listed so the list is complete. None has a target.
 | P77 | `.git` files, `worktree.json`, ports record | `src/freeze/mod.rs:74`, `src/instance.rs:100`, `src/freeze/ports.rs:246` | the checkout |
 | P78 | sync ledger, ignore files | `src/labd/workspace/ledger.rs:255`, `ignore.rs:157` | host files; an ignore file can come from the guest by sync |
 | P79 | Xauthority, smbd log | `src/appshare/x11.rs:95`, `src/smb/server.rs:308` | host files |
+| P92 | the pipeline list of an `agx` guest (`shader-list` of the data directory) | `hv/crates/vmlab-hv-devices/src/apple/agx/shader_list.rs` `Entry::parse` | the user's own files, mode 600. They hold programs of the guest, whose decoder and translator T12 covers |
 
 ## 3. The choice of three
 
