@@ -50,7 +50,11 @@ impl Halves {
         Self(std::array::from_fn(|i| self.0[i] | other.0[i]))
     }
 
-    fn without(self, other: Self) -> Self {
+    pub(super) fn and(self, other: Self) -> Self {
+        Self(std::array::from_fn(|i| self.0[i] & other.0[i]))
+    }
+
+    pub(super) fn without(self, other: Self) -> Self {
         Self(std::array::from_fn(|i| self.0[i] & !other.0[i]))
     }
 

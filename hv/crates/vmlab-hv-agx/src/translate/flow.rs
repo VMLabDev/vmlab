@@ -79,6 +79,12 @@ pub(super) fn is_flow(op: Op) -> bool {
     )
 }
 
+/// Whether an instruction can change what a load reads. The stack of a thread
+/// is no memory that a load finds.
+fn changes_memory(ins: &Instr) -> bool {
+    matches!(ins.op, Op::Store | Op::Atomic | Op::Imgw | Op::Imgwblk)
+}
+
 /// Whether a program has control flow: then every part is structured.
 pub(super) fn has_control_flow(program: &Program) -> bool {
     program
@@ -364,6 +370,8 @@ impl Tx<'_> {
             let nodes = super::arms::Arms {
                 quad: &needs_derivative,
                 flat: &|i| marks(i) || sparse(i),
+                steady: !code.iter().any(changes_memory),
+                uniform: !code.iter().any(super::arms::sets_uniform),
             }
             .part(nodes);
             skip::Skips {
