@@ -497,6 +497,14 @@ pub(super) fn uninstall(yes: bool, all: bool) -> Result<()> {
     if has_program {
         println!("  - delete {PROGRAM}");
     }
+    if has_state {
+        let what = format!("the key of this server and the list of clients in {STATE}");
+        match (all, yes) {
+            (true, _) => println!("  - delete {what}. Every client must then pair again"),
+            (false, true) => println!("  - keep {what}"),
+            (false, false) => println!("  - ask whether to delete {what}"),
+        }
+    }
     println!("Labs and running machines stay.");
     if !yes && !confirm("Go on?")? {
         bail!("Nothing was changed.");
