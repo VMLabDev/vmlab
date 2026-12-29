@@ -196,6 +196,14 @@ pub struct MachineDescription {
     /// display. Only the macOS boot of an `apple` machine takes it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub apple_dcp_interface: Option<AppleDcpInterface>,
+    /// The file in which the SEP model of macOS 27.3.1 keeps the root key of
+    /// the user's key bags and what it knows of each bag (phase macos-m1,
+    /// card #3678). vmlab-hv makes it, with mode 600, when it is not there.
+    /// It belongs to the disk: another file refuses the bags on that disk.
+    /// Absent, the default: the key store keeps no key bags. Only the macOS
+    /// boot of an `apple` machine takes it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub apple_sep_state: Option<PathBuf>,
 }
 
 /// The value of [`MachineDescription::apple_dcp_interface`], a hexadecimal
@@ -474,6 +482,9 @@ impl MachineDescription {
         desc.pit_ticks = Default::default();
         // Host page merging changes no guest-visible state.
         desc.ksm = false;
+        // Where the host keeps the key store's state is none either, and a
+        // snapshot holds no key bag.
+        desc.apple_sep_state = None;
         let bytes = serde_json::to_vec(&desc).unwrap_or_default();
         Sha256::digest(&bytes).into()
     }
