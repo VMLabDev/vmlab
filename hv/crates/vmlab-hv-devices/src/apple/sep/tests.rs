@@ -1782,3 +1782,73 @@ fn the_control_endpoint_gives_random_bits() {
     let different: std::collections::BTreeSet<u32> = words.iter().copied().collect();
     assert!(different.len() > 1, "eight words are not all the same");
 }
+
+/// The answer in the output buffer to a request that the key bags take: its
+/// body. The head gives back the request's, with a checksum of its own.
+fn key_bag(sep: &mut Sep, memory: &Memory, command: u8, body: &[u8]) -> (u8, Vec<u8>) {
+    let request = fuzzing::request(key_bags::version(command).unwrap_or(0), body);
+    let bytes = request.bytes();
+    memory.lock().unwrap()[..bytes.len()].copy_from_slice(bytes);
+    let (status, size) = key_store(sep, command, bytes.len() as u32);
+    if size == 0 {
+        return (status, Vec::new());
+    }
+    let answer = memory.lock().unwrap()[0x2000..][..size as usize].to_vec();
+    assert_eq!(answer[..4], bytes[..4]);
+    assert_eq!(answer[0x14..key_store::ANSWER_HEAD], bytes[0x14..0x50]);
+    assert_eq!(answer[0x04..0x14], key_store::digest16(&answer[0x14..]));
+    (status, answer[key_store::BODY..].to_vec())
+}
+
+/// Card #3678: the key bags answer through the guest's buffers, for a request
+/// of the 27.3.1 form alone, and only when the machine keeps their state. A
+/// command that is not built fails and is named once, and a reset or a
+/// restored snapshot leaves no bag loaded.
+#[test]
+fn the_key_bags_answer_a_27_3_1_guest_through_its_buffers() {
+    use key_bags::{KeyBags, MAKE, SAVE};
+    let make = [&[0; 16][..], &4u32.to_le_bytes(), b"made", &[0; 8]].concat();
+    let save = |handle: u32| [&[0; 8][..], &handle.to_le_bytes()].concat();
+    let set_up = |sep: &mut Sep| {
+        let memory = with_memory(sep);
+        boot(sep);
+        set_up_key_store(sep, (INPUT, 4096), (OUTPUT, 4096));
+        memory
+    };
+    // Without a state the model has no bag to make.
+    let mut sep = Sep::new("apple/sep");
+    let memory = set_up(&mut sep);
+    assert_eq!(
+        key_bag(&mut sep, &memory, MAKE, &make),
+        (SKS_FAILED, vec![])
+    );
+
+    sep.set_key_bags(KeyBags::in_memory());
+    let handle = [1, 0, 0, 0, 0, 0, 0, 0].to_vec();
+    assert_eq!(key_bag(&mut sep, &memory, MAKE, &make), (0, handle));
+    let (status, block) = key_bag(&mut sep, &memory, SAVE, &save(1));
+    assert_eq!((status, block.len() > 128), (0, true));
+    assert!(sep.refused().is_empty());
+    for _ in 0..2 {
+        let refused = key_bag(&mut sep, &memory, 0x08, &[0; 32]);
+        assert_eq!(refused, (SKS_FAILED, vec![]));
+    }
+    let not_built = [(0x08, key_store::Bad::NotBuilt)];
+    assert!(sep.refused().iter().eq(&not_built));
+
+    // A 13.5 guest: the checksum of its head is not the one of the rule.
+    memory.lock().unwrap()[0x04] ^= 1;
+    for (command, status) in [(0x01, 0xff), (0x04, 0xfd), (0x18, 0xff), (0x21, 0xff)] {
+        assert_eq!(key_store(&mut sep, command, 124), (status, 0));
+    }
+    assert_eq!(sep.refused().len(), 1);
+
+    let state = sep.save_state().unwrap();
+    sep.restore_state(&state).unwrap();
+    let no_session = (key_bags::NO_SESSION, vec![]);
+    assert_eq!(key_bag(&mut sep, &memory, SAVE, &save(1)), no_session);
+    assert_eq!(key_bag(&mut sep, &memory, MAKE, &make).0, 0);
+    sep.reset().unwrap();
+    let memory = set_up(&mut sep);
+    assert_eq!(key_bag(&mut sep, &memory, SAVE, &save(1)), no_session);
+}

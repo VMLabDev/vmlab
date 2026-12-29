@@ -75,6 +75,10 @@ pub enum Bad {
     Size,
     /// A part of the request ends past the request.
     Part,
+    /// A version or a form of the command that the model does not have.
+    NotBuilt,
+    /// More key bags than the model keeps.
+    TooMany,
 }
 
 /// The commands whose request has a part at a place that is known: the
@@ -82,16 +86,30 @@ pub enum Bad {
 /// and then as many bytes, padded to 4.
 pub const PARTS: [(u8, usize); 3] = [(0x22, 0x68), (0x2a, 0x60), (0x47, 0x90)];
 
-/// A request that was read and checked.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// Where the word with the version of the command is (TR, our own 27.3.1
+/// boots), which chooses the form of the request and of its answer.
+pub const VERSION: usize = 0x54;
+/// Where the fields of the command begin.
+pub const BODY: usize = 0x58;
+
+/// A request that was read and checked. It can hold a password: its bytes are
+/// cleared when it is dropped, and `Debug` does not show them.
+#[derive(Clone, PartialEq, Eq)]
 pub struct Request {
-    bytes: Vec<u8>,
+    bytes: zeroize::Zeroizing<Vec<u8>>,
+}
+
+impl std::fmt::Debug for Request {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Request({} bytes)", self.bytes.len())
+    }
 }
 
 impl Request {
     /// The request of `command` in `bytes`, which has the size that its
     /// message names.
     pub fn parse(command: u8, bytes: Vec<u8>) -> Result<Self, Bad> {
+        let bytes = zeroize::Zeroizing::new(bytes);
         if bytes.len() < REQUEST_HEAD || !bytes.len().is_multiple_of(4) {
             return Err(Bad::Size);
         }
@@ -112,6 +130,12 @@ impl Request {
     /// The whole request.
     pub fn bytes(&self) -> &[u8] {
         &self.bytes
+    }
+
+    /// The version of the command.
+    pub fn version(&self) -> Option<u32> {
+        let word = self.bytes.get(VERSION..BODY)?.try_into().ok()?;
+        Some(u32::from_le_bytes(word))
     }
 
     /// The bytes of the part whose size word is at `offset`.
@@ -136,7 +160,7 @@ impl Request {
     /// Whether our rule makes the head's checksum. It does for a 27.3.1 guest
     /// (TR, our boots), and not for one whose rule differs, a 13.5 one (card
     /// #3044).
-    fn has_known_checksum(&self) -> bool {
+    pub fn has_known_checksum(&self) -> bool {
         digest16(&self.bytes[0x14..])[..] == self.bytes[0x04..0x14]
     }
 }
@@ -204,9 +228,21 @@ pub fn write(buffer: Buffer, answer: &[u8], write: &Write) -> Result<u16, Bad> {
     Ok(size)
 }
 
+/// The answer to `req` with `body` behind the head, which gives back the
+/// fields of the request's head and the version of the command.
+pub fn answer_with(req: &Request, body: &[u8]) -> Vec<u8> {
+    let mut answer = vec![0u8; BODY];
+    answer[..ANSWER_HEAD].copy_from_slice(&req.head()[..ANSWER_HEAD]);
+    answer[VERSION..].copy_from_slice(&req.head()[VERSION..BODY]);
+    answer.extend(body);
+    let checksum = digest16(&answer[0x14..]);
+    answer[0x04..0x14].copy_from_slice(&checksum);
+    answer
+}
+
 /// The first 16 bytes of the SHA-256 of `data`: the head checksum rule a guest
 /// uses, confirmed on the requests our own guest sends (TR, card #3391).
-fn digest16(data: &[u8]) -> [u8; 16] {
+pub fn digest16(data: &[u8]) -> [u8; 16] {
     use sha2::{Digest, Sha256};
     let digest = Sha256::digest(data);
     let mut out = [0u8; 16];

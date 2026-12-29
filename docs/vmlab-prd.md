@@ -798,7 +798,7 @@ still access lab state while deletion waits on the hypervisor or disks.
 
 Both **online** and **offline** snapshots are required:
 
-- **Offline** (VM powered off): disk state, and with it the two things a powered-off VM keeps outside its disks — the UEFI variable store and the TPM's permanent state — so a restore gives back boot entries, enrolled keys and sealed secrets that match the disk. No RAM or device state. An offline snapshot taken before vmlab kept these holds disk state only, and restoring it leaves both as they are.
+- **Offline** (VM powered off): disk state, and with it the two things a powered-off VM keeps outside its disks — the UEFI variable store and the TPM's permanent state (and, for macOS 27 on the Apple M1 machine, the state of the user's key bags) — so a restore gives back boot entries, enrolled keys and sealed secrets that match the disk. No RAM or device state. An offline snapshot taken before vmlab kept these holds disk state only, and restoring it leaves both as they are.
 - **Online** (VM running): disk + RAM + device state, taken without stopping the guest beyond the unavoidable pause.
   If a virtio queue worker stops or fails to acknowledge the snapshot barrier, vmlab-hv reports a device error on save or restore.
   Online restore rejects negotiated virtio-pci features the device no longer offers and malformed queue records for virtio block, sound, console and in-process filesystem devices.
@@ -3108,7 +3108,7 @@ container's `scratch.qcow2`), the freeze:
 
 The main lab therefore keeps the exact state it had, and the frozen file's
 current state is `<snapshot>`. The freeze also copies each machine's
-`OVMF_VARS.fd`, `tpm-state` and pinned TSC frequency (`tsc-hz`, §5.2), the
+`OVMF_VARS.fd`, `tpm-state`, key bags' state (`sep-state`, macOS 27) and pinned TSC frequency (`tsc-hz`, §5.2), the
 lab's named volumes, and each machine's record from `.vmlab/state.json` into `.vmlab/freeze/<n>/`. It then writes
 `.vmlab/worktree.json`, naming generation `<n>` and `<snapshot>`. A freeze is
 all or nothing: a failure on any disk leaves every machine as it was.
@@ -3138,7 +3138,7 @@ Building a machine from the freeze:
 
 - creates an overlay in the worktree's own `.vmlab/vms/<machine>/` for each
   frozen disk, backed by the frozen file by absolute path;
-- copies the machine's `OVMF_VARS.fd`, `tpm-state`, `tsc-hz`, and state record: its
+- copies the machine's `OVMF_VARS.fd`, `tpm-state`, `sep-state`, `tsc-hz`, and state record: its
   **MACs** unchanged, its first-boot marker, a container's image pin, and the
   record of `<snapshot>`;
 - copies the lab's named volumes on first build, with `cp --reflink=auto`;

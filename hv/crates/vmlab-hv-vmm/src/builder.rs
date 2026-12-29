@@ -62,6 +62,14 @@ pub fn validate(desc: &MachineDescription) -> Result<(), VmmError> {
                 .into(),
         ));
     }
+    if desc.apple_sep_state.is_some()
+        && !(matches!(desc.machine, Machine::Apple(_))
+            && matches!(desc.boot, Boot::AppleKernelCollection { .. }))
+    {
+        return Err(VmmError::InvalidMachine(
+            "apple_sep_state is set, and it is a setting of macOS on an apple machine only".into(),
+        ));
+    }
     if desc.apple_typec_host.is_some() && !matches!(desc.machine, Machine::Apple(_)) {
         return Err(VmmError::InvalidMachine(
             "apple_typec_host names a type C port of an apple machine only".into(),
@@ -2476,6 +2484,7 @@ mod tests {
             apple_usb2_repeater_gate: false,
             apple_pmp_clpc_name: None,
             apple_dcp_interface: None,
+            apple_sep_state: None,
             serial_log_port: Default::default(),
             hyperv: vec![],
             display: None,
@@ -2537,6 +2546,21 @@ mod tests {
                 error.contains("apple_dcp_interface is set") && !error.contains("12345678"),
                 "{error}"
             );
+        }
+    }
+
+    /// Card #3678: so is the file of the key bags.
+    #[test]
+    fn the_sep_state_is_refused_off_the_macos_boot_of_an_apple_machine() {
+        let mut machine = desc();
+        machine.apple_sep_state = Some("sep-state.json".into());
+        for board in [
+            Machine::Microvm,
+            Machine::Apple(vmlab_hv_proto::machine::AppleBoard::J274),
+        ] {
+            machine.machine = board;
+            let error = validate(&machine).unwrap_err().to_string();
+            assert!(error.contains("apple_sep_state is set"), "{error}");
         }
     }
 

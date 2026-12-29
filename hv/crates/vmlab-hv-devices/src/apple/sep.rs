@@ -146,7 +146,15 @@
 //!   #3021).** It fails with [`SKS_FAILED`], and one warning names its number
 //!   the first time it comes. The real SEP answered each of the 104 requests
 //!   of MC12h, and without an answer the kernel panics about 100 s later. The
-//!   model keeps no keys, so "failed" is true of it.
+//!   model has not done what was asked, so "failed" is true of it.
+//! - **The key bags of a user (TR and D, card #3678).** A 27.3.1 guest makes
+//!   a bag at the first login of a user and unlocks it at the next ones, and
+//!   the model does that for it, with keys of its own ([`key_bags`]) and a
+//!   state that the machine keeps in a file ([`Sep::set_key_bags`]). Without
+//!   that file, and for a guest whose head checksum is not the one that the
+//!   model can make, which 13.5 is, each of these commands has the answer of
+//!   [`key_store_status`]. No bag is in a snapshot: a restored guest finds
+//!   none loaded, and its user logs in again.
 //! - **The buffers of the key store (TR, card #3037; card #3044).** The four
 //!   set-up requests of the endpoint give its input and its output buffer, and
 //!   the model reads each request there ([`Sep::set_memory`], `key_store.rs`).
@@ -198,6 +206,7 @@
 
 #[cfg(test)]
 mod fuzzing;
+pub mod key_bags;
 pub mod key_store;
 
 use std::collections::{BTreeSet, VecDeque};
@@ -1079,6 +1088,8 @@ pub struct Sep {
     /// The key store's requests that were not read: each command and reason
     /// is logged once.
     refused: BTreeSet<(u8, key_store::Bad)>,
+    /// The key bags. `None`: the key store keeps no keys.
+    key_bags: Option<key_bags::KeyBags>,
     /// The guest's memory as the SEP's DART maps it.
     memory: Option<(key_store::Read, key_store::Write)>,
     /// Told `false` when the SEP goes to sleep and gates its own power
@@ -1100,6 +1111,7 @@ impl Sep {
             last_unanswered: None,
             unknown_commands: BTreeSet::new(),
             refused: BTreeSet::new(),
+            key_bags: None,
             memory: None,
             power: None,
             id: id.into(),
@@ -1123,6 +1135,12 @@ impl Sep {
         self.memory = Some((read, write));
     }
 
+    /// Give the key store its key bags. A guest whose head checksum our rule
+    /// does not make, a 13.5 one, does not get them.
+    pub fn set_key_bags(&mut self, key_bags: key_bags::KeyBags) {
+        self.key_bags = Some(key_bags);
+    }
+
     /// The key store's requests that were not read, with the reason.
     pub fn refused(&self) -> &BTreeSet<(u8, key_store::Bad)> {
         &self.refused
@@ -1141,47 +1159,79 @@ impl Sep {
         let command = message.tag;
         // The size of the request is the high half of the data (card #3021).
         let size = (message.data >> 16) as u16;
-        match key_store::read(buffers.input, command, size, &read) {
-            // 0x4d and 0x2a carry an output; the size rides the reply's data.
-            Ok(req) => match key_store::answer(command, &req) {
-                Some(bytes) => match key_store::write(buffers.output, &bytes, &write) {
-                    Ok(len) => SepMessage {
+        let answer = match key_store::read(buffers.input, command, size, &read) {
+            Ok(request) => self.key_store_answer(command, &request, reply),
+            Err(bad) => Err(key_bags::Fail::Bad(bad)),
+        };
+        if self.key_bags.is_some() {
+            // Numbers only: a request can hold a password.
+            log::debug!(
+                "{}: the key store command {command:#x} with {size} bytes: {:?}",
+                self.id,
+                answer.as_ref().map(|(status, _)| *status)
+            );
+        }
+        let fail = match answer {
+            Ok((status, None)) => {
+                return SepMessage {
+                    param: status,
+                    ..reply
+                };
+            }
+            Ok((status, Some(bytes))) => match key_store::write(buffers.output, &bytes, &write) {
+                Ok(len) => {
+                    return SepMessage {
+                        param: status,
                         data: u32::from(len) << 16,
                         ..reply
-                    },
-                    Err(bad) => {
-                        if self.refused.insert((command, bad)) {
-                            log::warn!(
-                                "{}: the key store answer {command:#x} fails: {bad:?}",
-                                self.id
-                            );
-                        }
-                        SepMessage {
-                            param: SKS_FAILED,
-                            data: 0,
-                            ..reply
-                        }
-                    }
-                },
-                None => SepMessage {
-                    param: key_store::status(command, &req).unwrap_or(reply.param),
-                    ..reply
-                },
+                    };
+                }
+                Err(bad) => key_bags::Fail::Bad(bad),
             },
-            Err(bad) => {
+            Err(fail) => fail,
+        };
+        let status = match fail {
+            key_bags::Fail::Status(status) => status,
+            key_bags::Fail::Bad(bad) => {
                 if self.refused.insert((command, bad)) {
                     log::warn!(
                         "{}: the key store command {command:#x} with {size} bytes fails: {bad:?}",
                         self.id
                     );
                 }
-                SepMessage {
-                    param: SKS_FAILED,
-                    data: 0,
-                    ..reply
-                }
+                SKS_FAILED
+            }
+        };
+        SepMessage {
+            param: status,
+            data: 0,
+            ..reply
+        }
+    }
+
+    /// The status of `command` and its output, if it has one.
+    fn key_store_answer(
+        &mut self,
+        command: u8,
+        request: &key_store::Request,
+        reply: SepMessage,
+    ) -> Result<(u8, Option<Vec<u8>>), key_bags::Fail> {
+        if let Some(bytes) = key_store::answer(command, request) {
+            return Ok((reply.param, Some(bytes)));
+        }
+        if let Some(key_bags) = &mut self.key_bags
+            && request.has_known_checksum()
+        {
+            if let Some(body) = key_bags.run(command, request) {
+                return Ok((0, Some(key_store::answer_with(request, &body?))));
+            }
+            // A command that the model knows and has not built is named too.
+            if key_store_status(command) == Some(SKS_FAILED) {
+                return Err(key_store::Bad::NotBuilt.into());
             }
         }
+        let status = key_store::status(command, request).unwrap_or(reply.param);
+        Ok((status, None))
     }
 
     /// How many messages of the AP got an answer, and how many got none.
@@ -1333,6 +1383,14 @@ impl Sep {
         }
     }
 
+    /// Nothing that is loaded or unlocked outlives a reset. A snapshot has no
+    /// key bag either, so a restored guest logs in again.
+    fn unload_key_bags(&mut self) {
+        if let Some(key_bags) = &mut self.key_bags {
+            key_bags.unload_all();
+        }
+    }
+
     fn unknown(&mut self, offset: u64, write: bool) {
         if self.unknown.insert(offset) {
             log::info!(
@@ -1410,6 +1468,7 @@ impl Resettable for Sep {
         self.mailbox.clear();
         self.boot = Boot::default();
         self.waiting.clear();
+        self.unload_key_bags();
         Ok(())
     }
 }
@@ -1436,6 +1495,7 @@ impl Snapshot for Sep {
         self.boot = state.boot;
         self.waiting = state.waiting;
         self.waiting.truncate(WAITING);
+        self.unload_key_bags();
         Ok(())
     }
 }
