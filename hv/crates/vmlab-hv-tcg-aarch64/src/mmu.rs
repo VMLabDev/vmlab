@@ -620,6 +620,12 @@ fn walk_stage1(
         }
         // AP[2:1] of the descriptor: bit 6 opens EL0, bit 7 takes writes
         // away.
+        let leaf = crate::gxf::index(
+            descriptor & (1 << 7) != 0,
+            descriptor & (1 << 6) != 0,
+            descriptor & (1 << 54) != 0,
+            descriptor & (1 << 53) != 0,
+        );
         let user = descriptor & (1 << 6) != 0 && !no_user;
         let writable = descriptor & (1 << 7) == 0 && !read_only;
         uxn |= descriptor & (1 << 54) != 0;
@@ -644,10 +650,11 @@ fn walk_stage1(
                 guarded: controls.bti && descriptor & (1 << 50) != 0,
             })
         };
-        // SPRR (N21): the four bits are an index into the permission
-        // registers of the regime.
+        // SPRR (N21): the four bits of the leaf are an index into the
+        // permission registers of the regime. What the tables took away
+        // does not change it (card #3688, `gxf`, "The tables").
         if let Some(sprr) = &controls.sprr {
-            return translation(sprr.flags(crate::gxf::index(!writable, user, uxn, pxn)));
+            return translation(sprr.flags(leaf));
         }
         let mut flags = flag::PR;
         if writable {
@@ -2260,8 +2267,8 @@ mod tests {
     /// SPRR (phase asahi N21, card Z18): the four bits of a leaf are the
     /// index of a field of the permission registers, which give the rights
     /// in place of the fixed function, the guarded half for a guarded
-    /// level; WXN does not act, and a table that takes writes away sets
-    /// the bit of AP[2].
+    /// level; WXN does not act, and neither does what a table on the way
+    /// takes away.
     #[test]
     fn with_sprr_the_rights_come_from_the_field_of_the_index_of_the_leaf() {
         use crate::gxf::{EL_RIGHTS, GL_RIGHTS, Sprr};
@@ -2300,16 +2307,57 @@ mod tests {
                     "index {index:04b}, guarded {guarded}"
                 );
             }
-            // APTable read-only on the way: the index of the writable leaf
-            // 0 becomes 8.
-            tables.words.insert(path[3], 0x8000_0000 | TABLE | AF);
+            // No bit of a table changes the index of the leaf (card #3688):
+            // PXNTable, UXNTable and the two of APTable, alone and together.
             let old = tables.words[&path[1]];
-            tables.words.insert(path[1], old | 1 << 62);
-            let flags = tables.walk(&controls, va).unwrap().flags & 0x3f;
-            let privileged = if guarded { GL_RIGHTS[8] } else { EL_RIGHTS[8] };
-            assert_eq!(flags, privileged | EL_RIGHTS[7] << 3);
+            for index in 0..16usize {
+                let bit =
+                    |n: usize, descriptor: u64| if index >> n & 1 != 0 { descriptor } else { 0 };
+                let leaf = bit(3, READ_ONLY) | bit(2, USER) | bit(1, UXN) | bit(0, PXN);
+                tables
+                    .words
+                    .insert(path[3], 0x8000_0000 | TABLE | AF | leaf);
+                tables.words.insert(path[1], old);
+                let plain = tables.walk(&controls, va).unwrap().flags;
+                for taken in 1..16u64 {
+                    tables.words.insert(path[1], old | taken << 59);
+                    assert_eq!(
+                        tables.walk(&controls, va).unwrap().flags,
+                        plain,
+                        "index {index:04b}, table bits {taken:04b}, guarded {guarded}"
+                    );
+                }
+            }
             tables.words.insert(path[1], old);
         }
+    }
+
+    /// The stop G1561 of phase macos-m1 (card #3688): the guarded EL0 clears
+    /// a page that its guarded level gave it, by the index that its register
+    /// opens for writes. The page is mapped through a table with PXNTable,
+    /// as the memory is that the guest maps early, and the write is allowed
+    /// there as it is under a table without the bit.
+    #[test]
+    fn the_guarded_el0_writes_its_page_under_a_table_that_takes_execution_away() {
+        use crate::gxf::Sprr;
+        const PXN_TABLE: u64 = 1 << 59;
+        let mut tables = Tables::new();
+        let roots = [tables.table(), tables.table()];
+        let va = 0x1234_4000u64;
+        // The index 4: AP[1] alone. Only it is read and written guarded.
+        let path = tables.map(roots[0], 14, 47, va, 3, 0x8000_0000 | TABLE | AF | USER);
+        let mut controls = controls(14, 17, roots);
+        controls.sprr = Some(Sprr {
+            privileged: 0,
+            user: 0xc << (4 * 4),
+            guarded: true,
+            user_guarded: true,
+        });
+        let rights = flag::UR | flag::UW;
+        assert_eq!(tables.walk(&controls, va).unwrap().flags & 0x3f, rights);
+        let table = path[path.len() - 2];
+        *tables.words.get_mut(&table).unwrap() |= PXN_TABLE;
+        assert_eq!(tables.walk(&controls, va).unwrap().flags & 0x3f, rights);
     }
 
     #[test]
