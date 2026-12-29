@@ -98,6 +98,8 @@ pub struct Operand {
     pub abs: bool,
     /// The negation of a float source.
     pub neg: bool,
+    /// The clamp to 0 to 1 of a half source, after `abs` and `neg` (G2831).
+    pub sat: bool,
     /// The sign extension of an integer source of `iadd` and `imadd`.
     pub sx: bool,
 }
@@ -113,6 +115,7 @@ impl Operand {
         lu: false,
         abs: false,
         neg: false,
+        sat: false,
         sx: false,
     };
 
@@ -213,6 +216,9 @@ impl Operand {
         }
         if self.neg {
             out.push_str(".neg");
+        }
+        if self.sat {
+            out.push_str(".sat");
         }
         if self.sx {
             out.push_str(".sx");
@@ -569,7 +575,7 @@ impl Enc {
                 op
             }
             Enc::Half | Enc::HalfWide => {
-                let low = bits(v, 0, 5) | bits(v, 11, 12) << 6;
+                let low = bits(v, 0, 5) | bits(v, 12, 13) << 6;
                 let mut op = if bits(v, 6, 10) == 0 {
                     Operand::new(Kind::Fimm, low)
                 } else if bit(v, 8) == 1 {
@@ -586,6 +592,7 @@ impl Enc {
                 };
                 op.abs = bit(v, 9) != 0;
                 op.neg = bit(v, 10) != 0;
+                op.sat = bit(v, 11) != 0;
                 op
             }
             Enc::Exreg32 => Operand::new(Kind::Reg, bits(v, 0, 7) << 1).size(32),
@@ -1475,9 +1482,17 @@ const FSRC1: &str = "16:27 -6:-5";
 const FSRC2: &str = "28:39 -8:-7";
 const FSRC3: &str = "40:51 -10:-9";
 /// The half sources (`hsrc1` to `hsrc3` of AGX2).
-const HSRC1: &str = "16:26 -6:-5";
-const HSRC2: &str = "28:38 -8:-7";
-const HSRC3: &str = "40:50 -10:-9";
+///
+/// G2831 (card #3680): their last bit (27, 39 and 51) clamps the source to 0
+/// to 1, after `abs` and `neg`. Mesa's table and the applegpu documentation
+/// end the source one bit earlier. Measured on a real M1 with the programs
+/// `half`, `satsrc` and `clamp_*` of `hv/scripts/macos-m1-bits`: the compiler
+/// sets the bit for `saturate` of a source, and all 65,536 halves are clamped
+/// so, a NaN to 0. The bits were taken unread before (G34, G47 to G49, G373,
+/// G374 and G442).
+const HSRC1: &str = "16:27 -6:-5";
+const HSRC2: &str = "28:39 -8:-7";
+const HSRC3: &str = "40:51 -10:-9";
 
 static TABLE: LazyLock<Vec<Spec>> = LazyLock::new(|| {
     use Enc::*;
@@ -1628,18 +1643,10 @@ static TABLE: LazyLock<Vec<Spec>> = LazyLock::new(|| {
             .done(),
         Spec::new(Op::Hfma, "hfma", (6, 8))
             .exact("0:5", "110110")
-            // G34 of YC10 (TR, Q9 = O1): bit 51 of the 8-byte form, in the
-            // fragment shaders of the window server's draws. G47 (card
-            // #2928, TR, Q9 = O1): bit 39, the one after the second
-            // source as bit 51 is the one after the third, in the long
-            // fragment shader of G40. Mesa's table and the applegpu
-            // documentation both end the source at bit 38. G49 (card #2928,
-            // TR, Q9 = O1): bit 27, the one after the first source, which
-            // both end at bit 26, in the same shader. G2613 (card #3638, TR,
-            // Q9 = O1): bit 62, the one after the destination as bit 46 is
-            // in the 6-byte forms of `hadd` and `hmul` (G465), in a fragment
-            // shader of the desktop of 27.3.1.
-            .unread("27 39 51 62")
+            // G2613 (card #3638, TR, Q9 = O1): bit 62, the one after the
+            // destination as bit 46 is in the 6-byte forms of `hadd` and
+            // `hmul` (G465), in a fragment shader of the desktop of 27.3.1.
+            .unread("62")
             .dest(Dhalf, DEST1)
             // G2050 (card #3484), mark TR: bit 23, the size bit of a
             // uniform in the 32-bit float sources, where the first source
@@ -1678,15 +1685,6 @@ static TABLE: LazyLock<Vec<Spec>> = LazyLock::new(|| {
     }
     for (op, name, opcode) in [(Op::Hadd, "hadd", "100110"), (Op::Hmul, "hmul", "010110")] {
         let spec = Spec::new(op, name, (4, 6));
-        // G48 of YC14 (card #2928, TR, Q9 = O1): bit 27 of `hmul`, the one
-        // after the first source, in the long fragment shader of G40.
-        // Mesa's table and the applegpu documentation both end the source
-        // at bit 26. G373 (card #3002, TR, Q9 = O1): bit 39 of `hadd`, the
-        // one after the second source, in the fragment shaders of the
-        // setup, as G47 has it for `hfma`. G374 (the same): that of `hmul`.
-        // G442 (card #3018, TR, Q9 = O1): bit 27 of `hadd`, in the fragment
-        // shaders of the desktop, as G48 has it for `hmul`.
-        let spec = spec.unread("27 39");
         t.push(
             // G465 (card #3027, TR, Q9 = O1): bit 46 of both, the one after
             // the destination as in `fadd` (G364), in fragment programs of
@@ -2901,20 +2899,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn bit_51_of_hfma_is_taken_unread() {
-        // G34 (card #2918, GPU YC12, Q9 = O1), mark TR: seen in the
-        // fragment shaders of the window server's draws in the YC10 run
-        // q1. The word is Mesa's, of the corpus: `hfma r0l, ^r0l, 0.25,
-        // -3.0`, with that bit set. Bit 52 stays refused.
-        taken_unread(
-            "3680c0000108c000",
-            "3680c0000108c800",
-            "3680c0000108d000",
-            52,
-        );
-    }
-
     /// Mesa's `imgwblk r0l, ts0, r0, 0, 2d, u8norm` of the corpus with
     /// byte 8 (bits 64 to 71) made `byte`: Mesa writes 0x0a, the high bits
     /// of the format and bit 67.
@@ -2959,33 +2943,6 @@ mod tests {
         is_mesas_imgwblk(&imgwblk(0x12));
         let e = decode_one(&imgwblk(0x2a), 0).unwrap_err();
         assert!(matches!(e, DecodeError::Unknown { .. }), "{e}");
-    }
-
-    #[test]
-    fn bit_39_of_hfma_is_taken_unread() {
-        // G47 (card #2928, GPU YC14, the rule of Q9 = O1), mark TR: seen in
-        // a long fragment shader of the window server's draws in the YC14
-        // run c2928p2. The word is Mesa's, of the corpus: `hfma r0l, ^r0l,
-        // 0.25, -3.0`, with that bit set. Bit 52 stays refused.
-        taken_unread(
-            "3680c0000108c000",
-            "3680c0008108c000",
-            "3680c0000108d000",
-            52,
-        );
-    }
-
-    #[test]
-    fn bit_27_of_hfma_is_taken_unread() {
-        // G49 (card #2928, GPU YC14, the rule of Q9 = O1), mark TR: seen in
-        // the same shader as G47, in the YC14 run c2928p6. The word is
-        // Mesa's, the one above, with that bit set. Bit 52 stays refused.
-        taken_unread(
-            "3680c0000108c000",
-            "3680c0080108c000",
-            "3680c0000108d000",
-            52,
-        );
     }
 
     #[test]
@@ -3139,37 +3096,28 @@ mod tests {
     }
 
     #[test]
-    fn bit_27_of_hmul_is_taken_unread() {
-        // G48 (card #2928, GPU YC14, the rule of Q9 = O1), mark TR: seen in
-        // the same shader as G47, in the YC14 run c2928p5. The word is
-        // Mesa's, of the corpus: `hmul $r0l, ^r1l, ^r2l`, with that bit
-        // set. Bit 47 stays refused.
-        taken_unread("9680c2400c00", "9680c2480c00", "9680c2400c80", 47);
-    }
-
-    #[test]
-    fn bit_39_of_hmul_is_taken_unread() {
-        // G374 (card #3002, GPU YC26, the rule of Q9 = O1), mark TR: seen
-        // in the fragment shaders of the setup in the runs c3002e1 and
-        // c3002e3. The word is that of G48, with that bit set.
-        taken_unread("9680c2400c00", "9680c2408c00", "9680c2400c80", 47);
-    }
-
-    #[test]
-    fn bit_39_of_hadd_is_taken_unread() {
-        // G373 (card #3002, GPU YC26, the rule of Q9 = O1), mark TR: seen
-        // in the fragment shaders of the setup in the run c3002e3. The
-        // word is Mesa's, of the corpus: `hadd r4l, ^r2l, ^r0l`, with that
-        // bit set. Bit 47 stays refused.
-        taken_unread("2690c4000c00", "2690c4008c00", "2690c4000c80", 47);
-    }
-
-    #[test]
-    fn bit_27_of_hadd_is_taken_unread() {
-        // G442 (card #3018, GPU YC27, the rule of Q9 = O1), mark TR: seen
-        // in the fragment shaders of the desktop in the run c3018b2. The
-        // word is that of G373, with that bit set.
-        taken_unread("2690c4000c00", "2690c4080c00", "2690c4000c80", 47);
+    fn the_last_bit_of_a_half_source_is_its_clamp() {
+        // G2831 (card #3680). The words are Mesa's, of the corpus. A real
+        // M1 clamps the source whose bit is set.
+        for (plain, bits) in [
+            ("3680c0000108c000", &[27, 39, 51][..]),
+            ("9680c2400c00", &[27, 39]),
+            ("2690c4000c00", &[27, 39]),
+        ] {
+            let sat = |code: &[u8]| -> Vec<bool> {
+                let i = decode_one(code, 0).unwrap();
+                i.srcs.iter().map(|s| s.sat).collect()
+            };
+            assert!(sat(&hex(plain)).iter().all(|s| !s), "{plain}");
+            for (source, bit) in bits.iter().enumerate() {
+                let mut code = hex(plain);
+                code[bit / 8] |= 1 << (bit % 8);
+                let want: Vec<bool> = (0..bits.len()).map(|n| n == source).collect();
+                assert_eq!(sat(&code), want, "{plain} with bit {bit}");
+                let i = decode_one(&code, 0).unwrap();
+                assert!(i.disasm(0).contains(".sat"), "{}", i.disasm(0));
+            }
+        }
     }
 
     #[test]

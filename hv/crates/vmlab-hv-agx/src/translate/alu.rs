@@ -210,7 +210,7 @@ impl Tx<'_> {
     }
 
     /// A float source as a 32-bit float: a half widened, a minifloat
-    /// immediate, then `abs` and `neg`.
+    /// immediate, then `abs`, `neg` and the clamp (G2831).
     pub(super) fn read_float(&mut self, o: &Operand) -> Option<Id> {
         let f = match o.kind {
             Kind::Fimm => self.m.constant_f32(minifloat(o.value as u8)),
@@ -229,11 +229,12 @@ impl Tx<'_> {
         } else {
             f
         };
-        Some(if o.neg {
+        let f = if o.neg {
             self.m.emit(op::F_NEGATE, &Type::Float, &[f])
         } else {
             f
-        })
+        };
+        Some(if o.sat { self.clamped(f) } else { f })
     }
 
     /// The float `f` clamped to 0 to 1, as `sat` does it: a NaN becomes 0.

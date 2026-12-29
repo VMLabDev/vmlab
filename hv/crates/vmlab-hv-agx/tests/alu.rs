@@ -1198,6 +1198,57 @@ fn a_half_fma_takes_a_uniform_of_32_bits() {
     }
 }
 
+/// The program of the corpus for `name` in `bits` bits, with `change` made to
+/// its instruction `op`.
+fn changed(
+    name: &str,
+    bits: u64,
+    op: Op,
+    change: impl Fn(&mut vmlab_hv_agx::isa::Instr),
+) -> Translation {
+    let p = lines("alu.jsonl")
+        .into_iter()
+        .find(|p| p["name"] == name && num(p, "bits") == bits)
+        .unwrap();
+    let mut program = program_of(&p).unwrap();
+    change(program.main.iter_mut().find(|i| i.op == op).unwrap());
+    translate(&program, Stage::Fragment, &bindings()).unwrap()
+}
+
+/// G2831 (card #3680): `hadd`, `hmul` and `hfma` clamp a source whose `sat` is
+/// set to 0 to 1, after its sign is changed, and take a NaN as 0. A real M1
+/// does so (`clamp_*` of `hv/scripts/macos-m1-bits`).
+#[test]
+fn a_half_source_with_a_clamp_is_0_to_1() {
+    let clamp = |v: f32| if v > 0.0 { v.min(1.0) } else { 0.0 };
+    let values = [0.25f32, -0.5, 3.0, -7.0, 0.0, 1.0, f32::INFINITY, f32::NAN];
+    for neg in [false, true] {
+        let with = |name, op| {
+            changed(name, 16, op, |i| {
+                for s in &mut i.srcs {
+                    (s.neg, s.sat) = (neg, true);
+                }
+            })
+        };
+        let (add, mul, fma) = (
+            with("fadd", Op::Hadd),
+            with("fmul", Op::Hmul),
+            with("ffma", Op::Hfma),
+        );
+        for (a, b, c) in values
+            .iter()
+            .flat_map(|a| values.iter().map(move |b| (*a, *b, 0.75f32)))
+        {
+            let u = [a, b, c, 0.0].map(|v| u32::from(f16_bits(v)));
+            let [a, b, c] = [a, b, c].map(|v| clamp(if neg { -v } else { v }));
+            let of = |t| f16_value(run(t, u, 0, 0).unwrap()[0] as u16);
+            assert_eq!(of(&add), a + b, "{a} + {b}");
+            assert_eq!(of(&mul), a * b, "{a} * {b}");
+            assert_eq!(of(&fma), a * b + c, "{a} * {b} + {c}");
+        }
+    }
+}
+
 /// GZ31w (R3): a float operation of 32 bits flushes a denormal result to
 /// the zero of its sign, as the AGX does, and Mesa's `fmax` (an `fcmpsel`
 /// and then an `fadd` of -0.0, `agx_nir_lower_fminmax.c`) relies on it:
