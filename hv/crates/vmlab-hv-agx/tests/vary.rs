@@ -176,6 +176,7 @@ fn bindings(p: &Value) -> Bindings {
         bound_textures: Vec::new(),
         zs_tests: None,
         mark_writes: false,
+        image_words: false,
         resumes: false,
         uniform_values: Vec::new(),
     }

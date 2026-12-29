@@ -140,10 +140,15 @@ fn run(image: &WrittenImage, by_address: bool, guest: &mut Blit) {
         }),
         ..Bindings::default()
     };
+    // G3020: the place and the size of the image are words of the uniform
+    // buffer, and no part of the module.
+    let mut place = Vec::new();
     if by_address {
-        bindings
-            .address_images
-            .push(image.address_image(2, [0, 1, 2, 3]).unwrap());
+        let a = image.address_image(2, [0, 1, 2, 3]).unwrap();
+        place.extend(a.layout.words().unwrap());
+        bindings.address_images.push(a.form());
+        bindings.image_words = true;
+        bindings.imageblock.as_mut().unwrap().extents = vec![(2, [0; 2])];
     } else {
         bindings.images.push((2, image.class()));
     }
@@ -160,6 +165,10 @@ fn run(image: &WrittenImage, by_address: bool, guest: &mut Blit) {
     uniforms[7] = 0.5f32.to_bits();
     uniforms[8] = 1.0f32.to_bits();
     uniforms[9] = 1.0f32.to_bits();
+    if let Some(first) = t.interface.image_words {
+        uniforms.resize(first as usize, 0);
+        uniforms.extend(place);
+    }
     let grid = Grid {
         groups: [2, 1, 1],
         local: [32, 32, 1],

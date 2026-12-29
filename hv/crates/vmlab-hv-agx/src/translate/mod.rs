@@ -127,8 +127,8 @@ pub use residency::{
 pub use sample::{SAMPLER_BINDING, SECOND_SAMPLER_BINDING, Sampler};
 pub use subgroup::exchange_bytes;
 pub use texel::{
-    AddressImage, Channel, ChannelKind, Encoding, SWIZZLE_ONE, SWIZZLE_ZERO, TexelFormat,
-    TexelLayout, TexelTiling,
+    AddressImage, Channel, ChannelKind, Encoding, IMAGE_WORDS, SWIZZLE_ONE, SWIZZLE_ZERO,
+    TexelFormat, TexelLayout, TexelTiling,
 };
 pub use vertex::{
     INSTANCE_ID_HALF, KEPT_PAGES, MAX_VIEWPORTS, PAGE, PUSH_BYTES, PUSH_TABLE, PUSH_ZERO,
@@ -426,6 +426,12 @@ pub struct Bindings {
     /// slot must be one. GZ16e: so is the image of an `imgw` whose PBE
     /// descriptor is from the heap, at the slot `heap_images` gives it.
     pub address_images: Vec<AddressImage>,
+    /// The place and the size of each of those images are words of the uniform
+    /// buffer ([`Interface::image_words`]), and their layouts here are
+    /// [forms](TexelLayout::form). As constants they made a module for each
+    /// image, and the host's driver takes 1 to 2 s to build a long kernel, which
+    /// its cache then never had (G3020, card #3707).
+    pub image_words: bool,
     /// How a texture at an offset the thread computes is taken (rungs 2
     /// and 3 of GD18, GZ24): refused, the probe form, or the real draw
     /// with its table.
@@ -600,6 +606,8 @@ pub struct Imageblock {
     /// The width and height of the block, at least those of the group (G2401,
     /// card #3597).
     pub size: [u32; 2],
+    /// The width and height of each image that the kernel writes, by its slot.
+    /// With [`Bindings::image_words`] those of an image by address are not read.
     pub extents: Vec<(u32, [u32; 2])>,
     /// G2059 (card #3484), mark TR: the slots of the levels after 0 of an
     /// image whose `imgwblk` names a level, level 1 first. Each has its
@@ -764,6 +772,9 @@ pub struct Interface {
     /// G2710 (card #3652): not constants, as the host takes seconds to build a
     /// long module, and the guest draws with one at many sizes.
     pub target_words: Option<u32>,
+    /// The first of the [`IMAGE_WORDS`] words of each of
+    /// [`Bindings::address_images`], after those: [`TexelLayout::words`].
+    pub image_words: Option<u32>,
     /// The word of the uniform buffer, after those, with the [mask of the
     /// quads](PROBE_QUADS), or of [the blocks](PROBE_BLOCKS), that the probe form
     /// of a fragment shader runs.
@@ -962,7 +973,12 @@ fn translate_as(
     };
     let placed = stage == Stage::Fragment && program.main.iter().any(frag::names_a_place);
     let probe = stage == Stage::Fragment && bindings.computed == Computed::Probe;
+    let images = match bindings.image_words {
+        true => bindings.address_images.len() as u32,
+        false => 0,
+    };
     let own = OwnWords {
+        images,
         called,
         offsets: offsets.len() as u32,
         placed,
@@ -1402,6 +1418,8 @@ struct OwnWords {
     /// [`Interface::target_words`], and [`Interface::probe_word`].
     placed: bool,
     probe: bool,
+    /// The images that have [`Interface::image_words`].
+    images: u32,
 }
 
 impl<'a> Tx<'a> {
@@ -1417,6 +1435,7 @@ impl<'a> Tx<'a> {
             offsets,
             placed,
             probe,
+            images,
         } = own;
         let mut m = Module::new();
         m.capability(num::CAP_SHADER);
@@ -1445,7 +1464,8 @@ impl<'a> Tx<'a> {
         let first_call = first_block + sparse.len() as u32 * residency::RESIDENCY_WORDS;
         let first_offset = first_call + called.next_multiple_of(4);
         let target = first_offset + offsets.next_multiple_of(4);
-        let quads = target + 4 * u32::from(placed);
+        let places = target + 4 * u32::from(placed);
+        let quads = places + images * IMAGE_WORDS;
         let words = Type::Block(Box::new(Type::Array(
             Box::new(uvec4),
             quads / 4 + u32::from(probe),
@@ -1520,6 +1540,7 @@ impl<'a> Tx<'a> {
                 call_words: (called != 0).then_some((first_call, called)),
                 load_words: (offsets != 0).then_some((first_offset, offsets)),
                 target_words: placed.then_some(target),
+                image_words: (images != 0).then_some(places),
                 probe_word: probe.then_some(quads),
                 ..Interface::default()
             },

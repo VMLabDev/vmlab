@@ -739,7 +739,6 @@ impl Tx<'_> {
         step: Id,
     ) -> Result<(), String> {
         let [w, h] = self.block_size();
-        let [width, height] = write.extent;
         let texels = self.m.emit(op::I_MUL, &u32_type(), &[across, down]);
 
         // for (i = from; i < texels; i += step)
@@ -775,8 +774,10 @@ impl Tx<'_> {
         let at = self.m.emit(op::I_ADD, &u, &[row, bx]);
         let x = self.m.emit(op::I_ADD, &u, &[x0, dx]);
         let y = self.m.emit(op::I_ADD, &u, &[y0, dy]);
-        let wi = self.m.constant_u32(width);
-        let hi = self.m.constant_u32(height);
+        let [wi, hi] = match &write.target {
+            Target::Address(img) => self.image_extent(img, write.extent),
+            Target::Storage(..) => write.extent.map(|n| self.m.constant_u32(n)),
+        };
         let in_x = self.m.emit(op::U_LESS_THAN, &b, &[x, wi]);
         let in_y = self.m.emit(op::U_LESS_THAN, &b, &[y, hi]);
         let inside = self.m.emit(op::LOGICAL_AND, &b, &[in_x, in_y]);

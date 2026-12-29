@@ -1107,6 +1107,7 @@ pub fn background(
         // GZ26b3: the images of the spilled render targets it clears, by
         // address, from the table of `hk_usc_upload_spilled_rt_descs`.
         address_images: super::draw::spilled_images(users, slot, &list, &program, what)?,
+        image_words: false,
         computed: Default::default(),
         missed_keys: false,
         table_classes: Vec::new(),
@@ -1288,6 +1289,7 @@ pub fn end_of_tile(
         image_loads: Vec::new(),
         local_bytes: 0,
         address_images: Vec::new(),
+        image_words: false,
         computed: Default::default(),
         missed_keys: false,
         table_classes: Vec::new(),
