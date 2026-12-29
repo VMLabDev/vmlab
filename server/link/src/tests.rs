@@ -303,12 +303,9 @@ async fn a_public_key_without_its_private_one_is_worth_nothing() {
     assert!(far.contains("BadSignature"), "{far}");
 
     // A machine that shows the key of the server, which everybody can see.
-    let config = ServerConfig::builder_with_provider(Arc::new(aws_lc_rs::default_provider()))
-        .with_protocol_versions(&[&rustls::version::TLS13])
-        .unwrap()
-        .with_no_client_auth()
-        .with_cert_resolver(Arc::new(AlwaysResolvesServerRawPublicKeys::new(liar)));
-    let config = Arc::new(config);
+    let mut server = Server::new(&attacker, Arc::new(|_: PublicKey| true));
+    Arc::get_mut(&mut server.config).unwrap().cert_resolver =
+        Arc::new(AlwaysResolvesServerRawPublicKeys::new(liar));
     for expected in [
         ServerKey::Key(known.public()),
         ServerKey::Fingerprint(known.public().fingerprint()),
@@ -317,7 +314,7 @@ async fn a_public_key_without_its_private_one_is_worth_nothing() {
         let client = Client::new(&new_key(), expected);
         let (near, far) = tokio::join!(
             client.connect(near, Purpose::Pair, b"the code"),
-            TlsAcceptor::from(config.clone()).accept(far)
+            server.accept(far)
         );
         let error = near.err().expect("it has not proved the key").to_string();
         assert!(error.contains("BadSignature"), "{error}");
