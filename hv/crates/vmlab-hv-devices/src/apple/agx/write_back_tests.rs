@@ -95,7 +95,7 @@ pub(super) fn read(memory: &GuestMemory, len: usize) -> Vec<u8> {
 }
 
 /// The targets of the measured passes, by what they are.
-fn measured() -> Vec<(&'static str, Target)> {
+pub(super) fn measured() -> Vec<(&'static str, Target)> {
     let tiled =
         |format, width, height| Target::plain(0, format, Layout::GpuTiled, width, height, VA);
     let mut compressed = tiled(Format::Bgra8Unorm, 1920, 1080);

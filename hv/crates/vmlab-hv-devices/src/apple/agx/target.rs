@@ -1323,6 +1323,11 @@ impl Rows {
         start + self.offset(at.start)..start + self.offset(at.end - 1) + self.element
     }
 
+    /// Where row `n` starts: no element of it is before.
+    pub fn start(&self, n: usize) -> usize {
+        self.starts[n]
+    }
+
     /// Where element `at` is from the start of its row. The elements of a row
     /// follow one another in guest memory, in tiles too.
     fn offset(&self, at: usize) -> usize {
@@ -2235,36 +2240,43 @@ impl Target {
         rows
     }
 
-    /// The elements `at` of row `n` of the packed form, into `row`, from the
-    /// image's span: a part of a row of [`Target::load`].
+    /// The elements `at` of row `n` of the packed form, into `row`, from
+    /// `guest`, the image's span from its byte `from` on: a part of a row of
+    /// [`Target::load`].
     pub fn load_row(
         &self,
         rows: &Rows,
         n: usize,
         at: std::ops::Range<usize>,
-        guest: &[u8],
+        (from, guest): (usize, &[u8]),
         row: &mut Vec<u8>,
     ) {
         row.resize(at.len() * rows.element, 0);
         let (start, columns) = rows.part(n, at);
-        miptree::gather_row(rows.element as u32, &guest[start..], columns, row);
+        miptree::gather_row(rows.element as u32, &guest[start - from..], columns, row);
         self.format.to_host(row);
     }
 
-    /// Put `packed`, the elements `at` of row `n` of the packed form, into the
-    /// image's span: a part of a row of [`Target::store`].
+    /// Put `packed`, the elements `at` of row `n` of the packed form, into
+    /// `guest`, the image's span from its byte `from` on: a part of a row of
+    /// [`Target::store`].
     pub fn store_row(
         &self,
         rows: &Rows,
         n: usize,
         at: std::ops::Range<usize>,
         packed: &[u8],
-        guest: &mut [u8],
+        (from, guest): (usize, &mut [u8]),
     ) {
         let mut row = packed.to_vec();
         self.format.to_guest(&mut row);
         let (start, columns) = rows.part(n, at);
-        miptree::scatter_row(rows.element as u32, &row, columns, &mut guest[start..]);
+        miptree::scatter_row(
+            rows.element as u32,
+            &row,
+            columns,
+            &mut guest[start - from..],
+        );
     }
 
     /// The bytes of the metadata of the view's layers of a compressed
