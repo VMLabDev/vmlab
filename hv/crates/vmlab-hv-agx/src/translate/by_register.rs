@@ -45,7 +45,7 @@ pub const MAX_REGISTER_SLOTS: u32 = super::TILE_BINDING - super::TEXTURE_BINDING
 
 /// The kind of the texture that a state slot of a draw holds. Its class is in
 /// [`super::Bindings::textures`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct BoundTexture {
     pub slot: u32,
     /// Its SPIR-V `Dim`, whether it is arrayed, and whether it is

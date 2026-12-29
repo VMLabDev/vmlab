@@ -64,7 +64,7 @@ pub const SWIZZLE_ONE: u8 = 4;
 pub const SWIZZLE_ZERO: u8 = 5;
 
 /// How a channel holds its value.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum ChannelKind {
     Unorm,
     Snorm,
@@ -87,7 +87,7 @@ pub enum ChannelKind {
 
 /// One channel of a texel: its kind, its bits, and its first bit from the
 /// texel's first byte, little-endian.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Channel {
     pub kind: ChannelKind,
     pub bits: u32,
@@ -95,7 +95,7 @@ pub struct Channel {
 }
 
 /// How a texel's channels are packed.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Encoding {
     /// Memory channels 0 to 3, each at its own bits.
     Channels([Option<Channel>; 4]),
@@ -106,7 +106,7 @@ pub enum Encoding {
 }
 
 /// The format of a texel by address.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct TexelFormat {
     /// The bytes of a texel: 1, 2, 4, 8 or 16.
     pub bytes: u32,
@@ -133,7 +133,7 @@ pub struct TexelFormat {
 }
 
 /// The tiling of one level, as `Miptree::offset` reads it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum TexelTiling {
     /// Rows of `stride` bytes.
     Linear { stride: u32 },
@@ -143,7 +143,7 @@ pub enum TexelTiling {
 }
 
 /// Where the texels of one level of an image are.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct TexelLayout {
     /// The GPU address of the level's first layer.
     pub base: u64,
@@ -163,7 +163,7 @@ pub struct TexelLayout {
 }
 
 /// An image a kernel reaches by address through a texture state slot.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct AddressImage {
     pub slot: u32,
     pub format: TexelFormat,
