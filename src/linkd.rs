@@ -369,9 +369,13 @@ pub(crate) mod tests {
                     stream.set_nonblocking(true).unwrap();
                     let mut stream = tokio::net::UnixStream::from_std(stream).unwrap();
                     let own = Hello::new(BUILD, None);
-                    hello::exchange(&mut stream, Side::Server, &own)
+                    // The test can cut it right here, and then comes the next one.
+                    if hello::exchange(&mut stream, Side::Server, &own)
                         .await
-                        .unwrap();
+                        .is_err()
+                    {
+                        continue;
+                    }
                     let connection = Connection::start(stream, Side::Server);
                     let send = send.clone();
                     tokio::spawn(async move {
