@@ -511,7 +511,7 @@ throughout the code and commit messages.
   QEMU runs no machine (§22.8), so `--hypervisor qemu` has nothing left to
   run.
 - `just release::local` builds one version on the build host (helios) into a
-  release directory — the four assets, `SHA256SUMS`, `provenance.json` and the
+  release directory — the five assets, `SHA256SUMS`, `provenance.json` and the
   signature of `scripts/release-sign.sh` — and `just release::publish` uploads
   it with `gh release create`. GitHub Actions builds and publishes no version
   (`docs/agents/release-gate.md`). cosign runs in the `vmlab-build` image

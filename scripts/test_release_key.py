@@ -127,6 +127,7 @@ class Machine:
         dist = self.tmp / f'release-{version}'
         dist.mkdir()
         for name in [f'vmlab-{version}-linux-x86_64', f'vmlab-fastpath-{version}-linux-x86_64',
+                     f'vmlab-port-{version}-linux-x86_64',
                      f'vmlab-guest-{version}.tar.gz', f'vmlab-hv-{version}-linux-x86_64.tar.gz']:
             (dist / name).write_bytes(name.encode())
             if name.endswith('.tar.gz'):

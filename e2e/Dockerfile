@@ -51,6 +51,8 @@ RUN --mount=type=cache,target=/var/cache/vmlab-build/cargo \
     # build never ships another checkout's binary.
     find src guest hv -type f -exec touch {} +; \
     cargo build --release --locked --bin vmlab --bin vmlab-fastpath; \
+    cargo build --release --locked -p vmlab-port; \
+    install -D target/release/vmlab-port /out/vmlab-port; \
     install -D target/release/vmlab /out/vmlab; \
     install -D target/release/vmlab-fastpath /out/vmlab-fastpath; \
     VMLAB_APK_CACHE_DIR=/var/cache/vmlab-apk VMLAB_APK_CHECK_UPSTREAM=0 VMLAB_SKIP_FIRMWARE=1 ./guest/build-asset.sh x86_64; \
@@ -118,6 +120,8 @@ COPY --from=registry /bin/registry /usr/local/bin/registry
 COPY --from=build /out/vmlab /usr/local/bin/vmlab
 # The fast path's privileged helper, found beside vmlab (F21).
 COPY --from=build /out/vmlab-fastpath /usr/local/bin/vmlab-fastpath
+# The port service of server mode, which `vmlab server install` copies.
+COPY --from=build /out/vmlab-port /usr/local/bin/vmlab-port
 COPY --from=build /out/vmlab-hv /usr/local/bin/vmlab-hv
 # Beside vmlab-hv, where `vmlab app run` finds it.
 COPY --from=build /out/vmlab-hv-viewer /usr/local/bin/vmlab-hv-viewer
