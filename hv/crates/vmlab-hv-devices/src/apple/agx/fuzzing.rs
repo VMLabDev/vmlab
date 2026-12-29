@@ -576,7 +576,6 @@ pub fn one(data: &[u8]) -> [u64; 3] {
     engine.halt_on_request(&mut state, 0, true);
     engine.halt_on_request(&mut state, u64::MAX, false);
     engine.resume(&mut state);
-    engine.wake(&mut state);
     for errored in state.errored.clone() {
         engine.recover_channel(
             &mut state,
