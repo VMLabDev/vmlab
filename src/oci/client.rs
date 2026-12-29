@@ -4606,14 +4606,7 @@ mod tests {
             annotations: None,
         };
         registry
-            .put_arch_manifest(
-                "owner/alpine",
-                "x86_64",
-                &manifest,
-                "1",
-                Some(LATEST),
-                None,
-            )
+            .put_arch_manifest("owner/alpine", "x86_64", &manifest, "1", Some(LATEST), None)
             .await
             .unwrap();
         tokio::time::timeout(Duration::from_secs(5), server)
