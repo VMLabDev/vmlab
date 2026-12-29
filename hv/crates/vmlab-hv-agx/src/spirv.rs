@@ -323,6 +323,10 @@ pub struct Module {
     modes: Vec<u32>,
     annotations: Vec<u32>,
     globals: Vec<u32>,
+    /// The start of the function body, ahead of `body`.
+    first: Vec<u32>,
+    /// The pointers in `first`, by their variable and index.
+    places: HashMap<(Id, Id), Id>,
     body: Vec<u32>,
     types: HashMap<Type, Id>,
     constants: HashMap<(Id, u32), Id>,
@@ -836,6 +840,25 @@ impl Module {
         id
     }
 
+    /// The pointer, of the type `t`, to the element of the constant `index` of
+    /// the global array `variable`. It is made one time, at the start of the
+    /// function, so that every block can use it: a long shader names its
+    /// registers 20,000 times (card #3687).
+    pub fn place(&mut self, t: &Type, variable: Id, index: Id) -> Id {
+        if let Some(id) = self.places.get(&(variable, index)) {
+            return *id;
+        }
+        let ty = self.ty(t);
+        let id = self.id();
+        inst(
+            &mut self.first,
+            op::ACCESS_CHAIN,
+            &[ty, id, variable, index],
+        );
+        self.places.insert((variable, index), id);
+        id
+    }
+
     /// A label: the start of a block of the function body.
     pub fn label(&mut self, id: Id) {
         self.block = id;
@@ -877,6 +900,7 @@ impl Module {
         let mut function = Vec::new();
         inst(&mut function, op::FUNCTION, &[void, main, 0, fn_ty]);
         inst(&mut function, op::LABEL, &[label]);
+        function.extend(std::mem::take(&mut self.first));
         function.extend(std::mem::take(&mut self.body));
         inst(&mut function, op::RETURN, &[]);
         inst(&mut function, op::FUNCTION_END, &[]);

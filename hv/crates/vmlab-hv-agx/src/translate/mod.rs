@@ -1545,11 +1545,8 @@ impl<'a> Tx<'a> {
     fn half_ptr(&mut self, reg: bool, half: u16) -> Id {
         let file = if reg { self.regs } else { self.unis };
         let index = self.m.constant_u32(u32::from(half));
-        self.m.emit(
-            op::ACCESS_CHAIN,
-            &Type::Pointer(num::SC_PRIVATE, Box::new(u16_type())),
-            &[file, index],
-        )
+        let t = Type::Pointer(num::SC_PRIVATE, Box::new(u16_type()));
+        self.m.place(&t, file, index)
     }
 
     fn load_half(&mut self, reg: bool, half: u16) -> Id {
