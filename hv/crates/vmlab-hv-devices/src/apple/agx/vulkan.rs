@@ -79,6 +79,7 @@ use vmlab_hv_proto::udmabuf::{self, Udmabuf};
 use super::background::{self, Background};
 use super::builds::Builds;
 use super::compute;
+use super::costs::{Costs, Part};
 use super::draw::{self, Plan, Shader, Topology, ZsPlan};
 use super::kept::{self, Kept, KeptTargets, PageLog, Reader};
 use super::parts::{Held, Parts};
@@ -836,6 +837,12 @@ impl VulkanRenderer {
         if let Some(gpu) = self.gpu.as_mut() {
             gpu.kept_images.record_from = bytes.unwrap_or(usize::MAX);
         }
+    }
+
+    /// What the last pass took (card #3729).
+    #[cfg(test)]
+    pub(super) fn costs(&self) -> &Costs {
+        &self.gpu.as_ref().expect("the device is open").costs
     }
 
     /// The buffers that wait for a job, and how many were taken so far.
@@ -4294,6 +4301,8 @@ pub struct Gpu {
     /// on the device.
     spare_images: RefCell<Spares<SpareImage, (MadeImage, u64)>>,
     lent_images: RefCell<HashMap<vk::Image, (SpareImage, u64)>>,
+    /// What the time of the last pass went into (card #3729).
+    costs: Costs,
     log: Arc<PageLog>,
     limits: ComputeLimits,
     /// `dynamicRenderingLocalRead` is on: a fragment shader may read the
@@ -5424,6 +5433,7 @@ impl Gpu {
                 log: Arc::new(PageLog::new(Arc::new(NoWatch))),
                 limits,
                 local_read,
+                costs: Costs::default(),
                 features,
                 stored: None,
                 write_back_ns: 0,
@@ -6634,13 +6644,15 @@ impl Gpu {
             if spare.is_some() {
                 let had = self.spare_buffers.borrow_mut().take(&(bytes, reads));
                 if let Some(had) = had {
-                    std::ptr::write_bytes(had.map, 0, bytes as usize);
+                    Costs::count(&self.costs.cleared, bytes, || {
+                        std::ptr::write_bytes(had.map, 0, bytes as usize)
+                    });
                     return Ok(had);
                 }
             }
             allocate_or_fall_back(
                 reads,
-                |reads| self.new_buffer(bytes, reads),
+                |reads| Costs::count(&self.costs.made, bytes, || self.new_buffer(bytes, reads)),
                 || self.drop_spares(),
             )
         }
@@ -6790,8 +6802,10 @@ impl Gpu {
         // SAFETY: the function's contract: handles of this live device and
         // structures that ash builds.
         unsafe {
-            self.device.destroy_buffer(allocation.buffer, None);
-            self.device.free_memory(allocation.memory, None);
+            Costs::count(&self.costs.freed, allocation.bytes, || {
+                self.device.destroy_buffer(allocation.buffer, None);
+                self.device.free_memory(allocation.memory, None);
+            });
         }
     }
 
@@ -7203,6 +7217,7 @@ impl Gpu {
         // SAFETY: handles of this live device; every submission of the job is
         // waited for, so the device uses no buffer of the targets.
         unsafe {
+        self.costs.begin();
             let result = self
                 .stage(users, slot, targets, bg, extent, &mut staged)
                 .and_then(|()| {
@@ -7210,6 +7225,7 @@ impl Gpu {
                         users,
                         slot,
                         targets,
+                    self.costs.end_of(Part::Targets);
                         extent,
                         samples,
                         layers,
@@ -7241,6 +7257,7 @@ impl Gpu {
             for (target, s) in targets.iter().zip(staged) {
                 let gone = match &result {
                     Ok(()) => {
+            self.costs.end_of(Part::Store);
                         let bytes = s.bytes(target);
                         self.kept_targets.keep(s.kept, s.buffers, bytes)
                     }
@@ -7257,6 +7274,12 @@ impl Gpu {
         }
     }
 
+            self.costs.end_of(Part::Free);
+            log::debug!(
+                "apple/agx: a {} by part: {}",
+                if probe { "probe pass" } else { "pass" },
+                self.costs
+            );
     /// The targets of a job as guest memory holds them, into `staged`: those
     /// kept from an earlier job, brought up to date, or read whole (card
     /// #3169).
@@ -7598,6 +7621,7 @@ impl Gpu {
             let mut pool = vk::DescriptorPool::null();
             let mut queries = vk::QueryPool::null();
             let mut extra = Vec::new();
+            self.costs.end_of(Part::Table);
             // G448: a probe's draws store nothing.
             let refreshes = match plan {
                 Some(p) if !probe => {
@@ -7966,6 +7990,7 @@ impl Gpu {
                     let buffer = self.read_back_buffer(host.size.max(16) as u64)?;
                     let map = buffer.map;
                     zs_buffer = Some(buffer);
+                self.costs.end_of(Part::Textures);
                     zs_load(users, slot, z, host, map)?;
                 }
                 // G41 (card #2929): the background program's samplers.
@@ -8236,6 +8261,7 @@ impl Gpu {
                 self.free(buffer);
             }
             if pool != vk::DescriptorPool::null() {
+            self.costs.end_of(Part::ReadBack);
                 self.device.destroy_descriptor_pool(pool, None);
             }
             if queries != vk::QueryPool::null() {
@@ -8282,6 +8308,7 @@ impl Gpu {
         }
     }
 
+            self.costs.end_of(Part::Free);
     /// GD21: after the job's command buffer finished, each draw's host
     /// query, in the order of the draws, into the 64-bit slot of the job's
     /// result buffer that it names ([`draw::Occlusion::apply`]).
@@ -8468,6 +8495,7 @@ impl Gpu {
             d.queue_submit(
                 self.queue,
                 &[vk::SubmitInfo::default().command_buffers(&[cb])],
+            self.costs.end_of(Part::Record);
                 self.fence,
             )
             .map_err(vkerr("vkQueueSubmit"))?;
@@ -8476,6 +8504,7 @@ impl Gpu {
             Ok(super::cdm::SubmissionTime {
                 host_ns,
                 device_ns: self.timed(RENDER_TIMESTAMPS)?,
+            self.costs.end_of(Part::Wait);
             })
         }
     }
@@ -9162,6 +9191,7 @@ impl Gpu {
             let pipeline = match (program, bg) {
                 (Program::Test { .. }, _) => Some((self.pipeline(&formats)?, self.layout)),
                 (Program::Guest, Some((bg, uniforms, samplers))) => {
+            self.costs.end_of(Part::Images);
                     let guest = self.guest_pipeline(bg, &formats, layers > 1, samples)?;
                     set = self.descriptors(&guest, uniforms, &textures, images, samplers, *pool)?;
                     Some((guest.pipeline, guest.layout))
@@ -9183,6 +9213,7 @@ impl Gpu {
                     let sets = self
                         .device
                         .allocate_descriptor_sets(
+                self.costs.end_of(Part::Pipelines);
                             &vk::DescriptorSetAllocateInfo::default()
                                 .descriptor_pool(*pool)
                                 .set_layouts(&p.sets),
@@ -9411,6 +9442,7 @@ impl Gpu {
             // and its set: an upload reads the target's one-sample image
             // and writes the raw view, a read-back the other way.
             let mut ms_passes = Vec::with_capacity(ms_sets.len());
+            self.costs.end_of(Part::Descriptors);
             for &(raw_view, wide_view, at, back) in &ms_sets {
                 let target = &targets[at];
                 let raw = raw_format(target.format.host_bytes()).expect("checked above");
@@ -11003,6 +11035,16 @@ impl Gpu {
         let had = self.spare_images.borrow_mut().take(&key);
         let (made, bytes) = match had {
             Some(had) => had,
+        let new = || {
+            let from = std::time::Instant::now();
+            let made = new();
+            let mut calls = self.costs.made.get();
+            calls.n += 1;
+            calls.bytes += made.as_ref().map_or(0, |(_, bytes)| *bytes);
+            calls.time += from.elapsed();
+            self.costs.made.set(calls);
+            made
+        };
             None => match new() {
                 // SAFETY: the function's contract.
                 Err(_) if unsafe { self.drop_spares() } => new()?,
@@ -11207,9 +11249,11 @@ impl Gpu {
     unsafe fn destroy_image_of(&self, (image, view, memory): MadeImage) {
         // SAFETY: handles of this live device that no command uses.
         unsafe {
-            self.device.destroy_image_view(view, None);
-            self.device.destroy_image(image, None);
-            self.device.free_memory(memory, None);
+            Costs::count(&self.costs.freed, 0, || {
+                self.device.destroy_image_view(view, None);
+                self.device.destroy_image(image, None);
+                self.device.free_memory(memory, None);
+            });
         }
     }
 
@@ -11812,6 +11856,7 @@ impl Gpu {
                         let made = self.new_texture(&u.image)?;
                         sampled.push(made);
                         made
+            self.costs.end_of(Part::Buffers);
                     }
                     Some((key, found, version)) => {
                         let had = self.kept_textures.take(&key, &u.image);

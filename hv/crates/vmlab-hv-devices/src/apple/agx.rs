@@ -142,6 +142,7 @@ pub mod cdm_fuzzing;
 pub mod cmdbuf;
 pub mod cmdbuf_table;
 pub mod compute;
+pub mod costs;
 pub mod draw;
 pub mod eot;
 pub mod etc;
