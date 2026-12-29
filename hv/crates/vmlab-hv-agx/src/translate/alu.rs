@@ -793,6 +793,9 @@ impl Tx<'_> {
         }
         let r = match ins.op {
             Op::Fadd | Op::Hadd => self.m.emit(op::F_ADD, &f, &[src[0], src[1]]),
+            Op::Fmul if ins.modifier("quotient") == Some(1) && d.size == 16 => {
+                self.quotient(src[0], src[1])
+            }
             Op::Fmul | Op::Hmul => self.m.emit(op::F_MUL, &f, &[src[0], src[1]]),
             // GZ31p (M5): a half fma of half sources rounds once, to the
             // half (`half_fma`).
@@ -866,6 +869,22 @@ impl Tx<'_> {
             r
         };
         self.write_float(&d, r, sat).ok_or_else(|| "dest".into())
+    }
+
+    /// G2832 (card #3680): the second step of a division of halves, `a` times
+    /// the reciprocal `b`, for a result of 16 bits. The Metal compiler sets bit
+    /// 47 of that `fmul`. The instruction clears the last bit of the 32-bit
+    /// product before it rounds to the half, so a product one step above the
+    /// middle of two halves goes to the even one. Measured on a real M1 with
+    /// `tie` of `hv/scripts/macos-m1-bits`: 3,003 products next to a middle, all
+    /// of them so. A result of 32 bits is the plain product.
+    fn quotient(&mut self, a: Id, b: Id) -> Id {
+        let u = u32_type();
+        let p = self.m.emit(op::F_MUL, &Type::Float, &[a, b]);
+        let bits = self.m.emit(op::BITCAST, &u, &[p]);
+        let kept = self.m.constant_u32(!1);
+        let bits = self.m.emit(op::BITWISE_AND, &u, &[bits, kept]);
+        self.m.emit(op::BITCAST, &Type::Float, &[bits])
     }
 
     /// G2830 (card #3680): the last step of `pow(x, y)`, where `z` is

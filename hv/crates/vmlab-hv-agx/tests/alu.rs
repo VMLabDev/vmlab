@@ -1311,6 +1311,38 @@ fn an_ffma_with_its_pow_flag_ends_a_power() {
     assert_eq!(of(3.0, 2.0, small).to_bits(), 0, "a denormal result");
 }
 
+/// G2832 (card #3680): an `fmul` with its flag `quotient` clears the last bit
+/// of the product before it rounds it to a half, as a real M1 does (`tie` of
+/// `hv/scripts/macos-m1-bits`). A result of 32 bits keeps the bit.
+#[test]
+fn an_fmul_with_its_quotient_flag_rounds_a_half_without_the_last_bit() {
+    let of = |size: u8, flag: bool, a: u32| {
+        let t = changed("fmul", 32, Op::Fmul, |i| {
+            i.dests[0].size = size;
+            if flag {
+                set_flag(i, "quotient");
+            }
+        });
+        run(&t, [a, 1.0f32.to_bits(), 0, 0], 0, 0).unwrap()[0]
+    };
+    // The middle of the halves 0x3c00 and 0x3c01, and that of 0x3c01 and
+    // 0x3c02.
+    let (first, second) = (0x3f80_1000, 0x3f80_3000);
+    for (a, plain, quotient) in [
+        (first - 1, 0x3c00, 0x3c00),
+        (first, 0x3c00, 0x3c00),
+        (first + 1, 0x3c01, 0x3c00),
+        (first + 2, 0x3c01, 0x3c01),
+        (second - 1, 0x3c01, 0x3c01),
+        (second, 0x3c02, 0x3c02),
+        (second + 1, 0x3c02, 0x3c02),
+    ] {
+        assert_eq!(of(16, false, a) & 0xffff, plain, "{a:#x}");
+        assert_eq!(of(16, true, a) & 0xffff, quotient, "{a:#x}, a quotient");
+        assert_eq!(of(32, true, a), a, "{a:#x} in 32 bits");
+    }
+}
+
 /// GZ31w (R3): a float operation of 32 bits flushes a denormal result to
 /// the zero of its sign, as the AGX does, and Mesa's `fmax` (an `fcmpsel`
 /// and then an `fadd` of -0.0, `agx_nir_lower_fminmax.c`) relies on it:

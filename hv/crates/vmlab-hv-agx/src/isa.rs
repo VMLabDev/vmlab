@@ -1666,14 +1666,19 @@ static TABLE: LazyLock<Vec<Spec>> = LazyLock::new(|| {
     ]);
     for (op, name, opcode) in [(Op::Fadd, "fadd", "101010"), (Op::Fmul, "fmul", "011010")] {
         let spec = Spec::new(op, name, (4, 6));
-        // G30 of YC10 (TR, Q9 = O1): bit 47 of the 6-byte `fmul`, in the
-        // fragment shaders of the window server's draws.
         // G364 (card #3002, TR, Q9 = O1): bit 46 of `fadd`, the one after
         // the destination, in the fragment shaders of the setup. Mesa's
         // table and the applegpu documentation both end it at bit 45.
         // G1979 (card #3444, TR, Q9 = O1): bit 46 of `fmul` as well, in a
         // fragment shader of the setup of 27.3.1.
-        let spec = spec.unread(if op == Op::Fmul { "46 47" } else { "46" });
+        let spec = spec.unread("46");
+        // G2832 (card #3680): bit 47 of `fmul` makes it the second step of a
+        // division of halves (`Tx::quotient`). It was taken unread before
+        // (G30).
+        let spec = match op {
+            Op::Fmul => spec.flag("quotient", "47"),
+            _ => spec,
+        };
         t.push(
             spec.exact("0:5", opcode)
                 .dest(Dalu, DEST1)
@@ -2871,15 +2876,15 @@ mod tests {
     }
 
     #[test]
-    fn bits_46_and_47_of_fmul_are_taken_unread() {
-        // G30 (card #2918, GPU YC12, Q9 = O1), mark TR: seen in the
-        // fragment shaders of the window server's draws in the YC10 run
-        // r3. The word is Mesa's, of the corpus: `fmul r6, ^r3, 0.25`,
-        // with that bit set. G1979 (card #3444, the rule of Q9 = O1), mark TR:
-        // bit 46, seen in a fragment shader of the setup in the run c3444j1.
-        for word in ["1a99c6020180", "1a99c6020140"] {
-            assert_eq!(line(word), line("1a99c6020100"));
-        }
+    fn bit_46_of_fmul_is_taken_unread_and_bit_47_is_its_quotient_flag() {
+        // The word is Mesa's, of the corpus: `fmul r6, ^r3, 0.25`, with that
+        // bit set. G1979 (card #3444, the rule of Q9 = O1), mark TR: bit 46,
+        // seen in a fragment shader of the setup in the run c3444j1.
+        assert_eq!(line("1a99c6020140"), line("1a99c6020100"));
+        // G2832 (card #3680).
+        let flag = |word| decode_one(&hex(word), 0).unwrap().modifier("quotient");
+        assert_eq!(flag("1a99c6020100"), Some(0));
+        assert_eq!(flag("1a99c6020180"), Some(1));
         // `fadd`, in which no run showed the bit, does not take it.
         let e = decode_one(&hex("aa854802a980"), 0).unwrap_err();
         assert!(matches!(e, DecodeError::UnknownBit { bit: 47, .. }), "{e}");
