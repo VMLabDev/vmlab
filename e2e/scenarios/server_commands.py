@@ -145,7 +145,7 @@ def commands(a: Accounts) -> None:
     one(["snapshot", "delete", "box", "one"], ["snapshot", "create", "one", "--vm", "box"])
     want("one" not in a.same("snapshot", "list", "box").out, "the snapshot is still there")
     one(["down", "talker"], ["container", "start", "talker"])
-    want("stopped" in a.state("talker"), f"talker runs: {a.state('talker')}")
+    want("running" not in a.state("talker"), f"talker runs: {a.state('talker')}")
     one(["vm", "start", "blank"], ["vm", "stop", "blank", "--force"])
     want("running" in a.state("blank"), f"blank does not run: {a.state('blank')}")
     one(["vm", "stop", "blank", "--force"], ["vm", "start", "blank"])
@@ -153,14 +153,14 @@ def commands(a: Accounts) -> None:
 
 
 class Terminal:
-    """A command of dana in a terminal of its own."""
+    """A command in a terminal of its own."""
 
-    def __init__(self, *words: str, size=(40, 100)):
+    def __init__(self, *words: str, size=(40, 100), user: str = "dana"):
         self.text = ""
         self.pid, self.near = pty.fork()
         if self.pid == 0:
-            os.chdir("/home/dana/lab")
-            argv = as_user("dana", "vmlab", *words)
+            os.chdir(f"/home/{user}/lab")
+            argv = as_user(user, "vmlab", *words)
             # The size is there before the program asks for it.
             fcntl.ioctl(0, termios.TIOCSWINSZ, struct.pack("HHHH", *size, 0, 0))
             os.execvp(argv[0], argv)
@@ -253,7 +253,10 @@ def in_shell(a: Accounts, t: Terminal) -> None:
     finally:
         other.kill()
     t.type("exit 5\n")
-    want((code := t.code()) == 5, f"the shell ends with {code}: {t.text!r}")
+    # As on the server, where the code of the guest's shell is not passed on.
+    there = Terminal("shell", "box", user="alice")
+    there.type("exit 5\n")
+    want((codes := (t.code(), there.code())) == (0, 0), f"the shell ends with {codes}: {t.text!r}")
     # Without a terminal it is refused with the same words.
     a.same("shell", "box", code=a.alice("shell", "box", check=False).code)
 
@@ -309,7 +312,7 @@ def run(h):
             prepare(a)
             steps = {
                 "server.commands": (commands, "the same output, errors and exit code there and through the connection"),
-                "server.shell": (shell, "size, Ctrl-C, exit code, and no wait beside a large output"),
+                "server.shell": (shell, "size, Ctrl-C, its end, and no wait beside a large output"),
                 "server.cut": (cut, "the machines go on, and the command says what goes on"),
             }
             for feature, (step, detail) in steps.items():

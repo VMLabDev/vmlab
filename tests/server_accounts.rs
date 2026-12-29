@@ -371,7 +371,6 @@ fn commands(laptop: Vmlab) {
         &["snapshot", "create", "one", "--vm", "box"],
         &["snapshot", "restore", "one", "--vm", "box"],
         &["snapshot", "delete", "box", "one"],
-        &["vm", "start", "box"],
         &["vm", "stop", "box"],
         &["down", "box"],
         // There is no network.

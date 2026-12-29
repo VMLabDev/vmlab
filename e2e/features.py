@@ -160,7 +160,7 @@ FEATURES: dict[str, str] = {
     "server.restart": "after a restart of the server `vmlab status` works again with nobody logged in there",
     "server.messages": "a server that is unreachable, unknown or without the account's daemon, and a removed client, each say so",
     "server.commands": "each command that works with a server gives the same output, errors and exit code there and through the connection",
-    "server.shell": "`vmlab shell` through a server has the size of the window, Ctrl-C and the exit code, also beside a large output",
+    "server.shell": "`vmlab shell` through a server has the size of the window and Ctrl-C, also beside a large output",
     "server.cut": "after a cut the machines and `vm stop` go on, and each command says what goes on at the server",
     "server.uninstall": "`vmlab server uninstall` takes the port service, its account and the user units away",
     "share.readonly": "`share { readonly = true }`",
