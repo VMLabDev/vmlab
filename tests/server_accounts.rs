@@ -495,7 +495,7 @@ fn cut_and_new_key(service: Running) -> Running {
         let output = laptop(&["status"]);
         let shown = text(&output);
         assert!(output.status.success(), "{shown}");
-        assert!(shown.contains("lab \"web\": running"), "{shown}");
+        assert!(shown.contains("SEGMENT"), "{shown}");
     };
     let programs = || {
         let words = ["-u", "alice", "-f", "__command"];

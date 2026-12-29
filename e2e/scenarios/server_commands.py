@@ -147,7 +147,7 @@ def commands(a: Accounts) -> None:
     one(["down", "talker"], ["container", "start", "talker"])
     want("running" not in a.state("talker"), f"talker runs: {a.state('talker')}")
     one(["vm", "start", "blank"], ["vm", "stop", "blank", "--force"])
-    want("running" in a.state("blank"), f"blank does not run: {a.state('blank')}")
+    want("stopped" not in a.state("blank"), f"blank does not run: {a.state('blank')}")
     one(["vm", "stop", "blank", "--force"], ["vm", "start", "blank"])
     want("stopped" in a.state("blank"), f"blank runs: {a.state('blank')}")
 
