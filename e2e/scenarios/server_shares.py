@@ -248,6 +248,8 @@ def update(a: Accounts) -> str:
     a.dana("vm", "stop", "lin", timeout=300)
     a.dana("vm", "start", "lin", timeout=300)
     a.ready("lin")
+    # The guest mounts its shares after that.
+    a.h.wait_until(lambda: guest(a, "test -d /lab/files", check=False).code == 0, timeout=60, what="the share")
     want(guest(a, "cat /lab/files/deep/new").out == "from the guest\nmore\n", "the share is not back after a restart")
     return f"{files} finished files are right; the guest saw {seen.err.strip() or seen.out!r} after {waited:.0f} s"
 
@@ -294,8 +296,10 @@ def swap(a: Accounts) -> str:
     held = a.h.background(as_user("alice", "vmlab", "exec", "e2e-server-shares/lin", "--timeout", "900", "--",
                                   "sh", "-c", SWAP), cwd="/home/alice")
     worked = refused = 0
+    began = time.monotonic()
     try:
-        for n in range(12):
+        a.h.wait_until(lambda: count(a, "swaps") > 3, timeout=30, what="the first swaps")
+        while time.monotonic() - began < 60:
             for words in (("vm", "start", "disc"), ("up", "reader")):
                 got = a.dana(*words, timeout=300, check=False)
                 worked, refused = (worked + 1, refused) if got.code == 0 else (worked, refused + 1)
