@@ -233,7 +233,8 @@ pub fn write(buffer: Buffer, answer: &[u8], write: &Write) -> Result<u16, Bad> {
 /// The answer to `req` with `body` behind the head, which gives back the
 /// fields of the request's head and the version of the command.
 pub fn answer_with(req: &Request, body: &[u8]) -> Vec<u8> {
-    let mut answer = vec![0u8; BODY];
+    let mut answer = Vec::with_capacity(BODY + body.len());
+    answer.resize(BODY, 0);
     answer[..ANSWER_HEAD].copy_from_slice(&req.head()[..ANSWER_HEAD]);
     answer[VERSION..].copy_from_slice(&req.head()[VERSION..BODY]);
     answer.extend(body);

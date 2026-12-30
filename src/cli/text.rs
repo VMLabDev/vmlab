@@ -33,7 +33,11 @@ pub(super) fn shown<'a>(text: &'a str, keep: &[char]) -> Cow<'a, str> {
 
 /// Human reports, including live script output, retain their layout.
 pub(crate) fn report(text: &str) -> Cow<'_, str> {
-    shown(text, &['\n', '\t'])
+    // On a server, a client reads its own paths.
+    match crate::client_paths::shown(text) {
+        Cow::Borrowed(text) => shown(text, &['\n', '\t']),
+        Cow::Owned(text) => Cow::Owned(shown(&text, &['\n', '\t']).into_owned()),
+    }
 }
 
 /// Preserve redirected data streams independently for each descriptor.

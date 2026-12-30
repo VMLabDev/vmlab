@@ -206,6 +206,8 @@ pub struct VmShared {
     pub(crate) chipset: Mutex<Option<Arc<crate::chipset::Chipset>>>,
     pub(crate) irq_wiring: std::sync::OnceLock<crate::chipset::IrqWiring>,
     pub(crate) vga: Mutex<Option<crate::display::Video>>,
+    /// What the guest plays, for the display server.
+    pub(crate) sound: Mutex<Option<Arc<vmlab_hv_devices::audio::tap::Tap>>>,
     pub(crate) virtual_display: Mutex<Option<Arc<Mutex<vmlab_hv_devices::vdisplay::Device>>>>,
     /// The window device of the apps console (version 2 of the layout).
     pub(crate) window_display: Mutex<Option<Arc<Mutex<vmlab_hv_devices::vdisplay::Device>>>>,
@@ -347,6 +349,7 @@ impl VmShared {
             chipset: Mutex::new(None),
             irq_wiring: std::sync::OnceLock::new(),
             vga: Mutex::new(None),
+            sound: Mutex::new(None),
             virtual_display: Mutex::new(None),
             window_display: Mutex::new(None),
             window_pump: Mutex::new(None),

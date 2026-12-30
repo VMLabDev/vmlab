@@ -252,6 +252,8 @@ pub struct Core {
     dropped: u64,
     /// Native recording waits for guest pixels, excluding host placeholders.
     waiting_for_frame: bool,
+    /// The interval that the first frame of the video shows.
+    first: Option<u64>,
 }
 
 impl Core {
@@ -282,6 +284,7 @@ impl Core {
             queue_limit,
             dropped: 0,
             waiting_for_frame: false,
+            first: None,
         }
     }
 
@@ -298,6 +301,12 @@ impl Core {
     /// Output video length so far, cuts applied.
     pub fn video_duration(&self) -> Duration {
         self.video
+    }
+
+    /// When the video starts, as an offset from the start of the recording.
+    /// `None` while it waits for the guest's first pixels.
+    pub(super) fn origin(&self) -> Option<Duration> {
+        self.first.map(|interval| self.due(interval))
     }
 
     /// The most pictures that wait for the encoder: [`QUEUE_BYTES`] of
@@ -563,6 +572,7 @@ impl Core {
             self.ripples.retain(|r| end < r.start + RIPPLE_DURATION);
             return;
         }
+        self.first.get_or_insert(self.intervals);
         let start = self.interval_start();
         let ripple_live = self
             .ripples

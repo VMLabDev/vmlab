@@ -128,6 +128,9 @@ FEATURES: dict[str, str] = {
     "record.restart": "`vm restart` mid-recording yields one continuous file",
     "record.script": "`vmlab script --record` finalises on a failing script",
     "record.wscript": "`m.record`, `Recording.stop()`, and a handle left open",
+    "record.sound": "a recording has the guest's sound, whole and in step with the picture",
+    "record.sound.off": "`--no-audio` and `--compress-idle` leave the sound out",
+    "record.sound.restart": "the sound is in step after a reboot, a `vm restart` and a restore",
     # -- networking --------------------------------------------------------
     "net.dhcp": "DHCP leases on a segment",
     "net.static-ip": "a static `nic { ip }`",
@@ -159,6 +162,9 @@ FEATURES: dict[str, str] = {
     "server.status": "`vmlab status` against a server gives the server's output, for two commands at once and two accounts",
     "server.restart": "after a restart of the server `vmlab status` works again with nobody logged in there",
     "server.messages": "a server that is unreachable, unknown or without the account's daemon, and a removed client, each say so",
+    "server.up": "`vmlab up` and `validate` run a lab on a server with the files of the client, by F10 and without a state folder there",
+    "server.away": "an `up` that needs a file after the client has gone stops, and names the client and the file",
+    "server.template": "`vmlab template build` on a server builds a template of the client, over links in an import and in its folders",
     "server.commands": "each command that works with a server gives the same output, errors and exit code there and through the connection",
     "server.shell": "`vmlab shell` through a server has the size of the window and Ctrl-C, also beside a large output",
     "server.cut": "after a cut the machines and `vm stop` go on, and each command says what goes on at the server",
@@ -315,7 +321,7 @@ _GROUPS: dict[str, list[str]] = {
         "vm.hw.nested", "vm.scratch", "vm.media.iso", "agent.eventlog", "login.elevated", "console.viewer",
         "net.peer", "net.fastpath.kernel", "share.smb", "share.smb.windows",
         "server.install", "server.status", "server.restart", "server.messages", "server.uninstall",
-        "server.commands", "server.shell", "server.cut",
+        "server.up", "server.template", "server.commands", "server.shell", "server.cut", "server.away",
         "worktree.isolation.status",
         "worktree.isolation.forward", "worktree.isolation.nat", "worktree.isolation.global",
         "worktree.ports.shift", "worktree.ports.stable", "worktree.clone", "worktree.clone.macs",
@@ -326,7 +332,8 @@ _GROUPS: dict[str, list[str]] = {
         "app.console.p2", "app.console.restore", "vm.boot_logo.ovmf", "vm.boot_logo.ovmf.default",
     ],
     "2d": ["vm.hw.gpu"],
-    "2e": ["share.virtiofs", "share.readonly", "share.unmountable", "vm.hw.audio"],
+    "2e": ["share.virtiofs", "share.readonly", "share.unmountable", "vm.hw.audio",
+           "record.sound", "record.sound.off", "record.sound.restart"],
     # macOS is a phase of its own after 2 (PRD §22), delivered with 2f.
     "2f": ["usb.controller", "usb.refusals", "usb.attach", "vm.hw.tsc", "vm.macos"],
     # The legacy PC: floppy controller, SMB1 guests.

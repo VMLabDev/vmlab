@@ -372,6 +372,12 @@ Module map under `src/`:
   path (`tree.rs`), the messages (`message.rs`) and the file server, which walks
   each path itself, follows no link and keeps the open files and answers of a session
   over a cut (`server.rs`). `watch.rs` tells the server about changes.
+- `client_paths.rs` — the paths of a client on its server (§23.4, section 6.2 of the
+  design, unfinished): whose lab a root is, by its text alone, the one resolver that turns
+  a path which a user wrote into the real one in the mount, where the state of such a lab is,
+  the stand-in for a folder with links, and the paths of the client in messages.
+  `config/host_paths.rs` lists each path of the host that a lab file has, for the
+  resolver and for the client's list. A new field with such a path belongs there.
 - `client_mount/` — the files of a client as a FUSE mount on the server (sections 6.5 to
   6.7 of the design, unfinished), made by `linkd`, one for each client: the mounts and the
   removal of those left over (`mod.rs`), numbered requests that go out again after a cut and
@@ -408,14 +414,15 @@ Module map under `src/`:
 - `vision/` — screenshot, template matching, OCR.
 - `hvdisplay.rs` — vmlab-hv's native frame protocol as vmlab consumes it
   (§22, phase 2b): one-shot captures, the input connection and the
-  recorder's `NativeStream`, all on a VM's `display.sock`; `hvdisplay/fake.rs`
+  recorder's `NativeStream` and `SoundStream`, all on a VM's `display.sock`; `hvdisplay/fake.rs`
   is vmlab-hv's own server core behind a test-painted frame source.
 - `record/` — console recording (§11.1): the pure core (`core.rs`: framebuffer
   rectangles, cursor shapes and the inputs vmlab sent in; letterboxed frames
   on a constant clock, the pointer at the last position vmlab sent, click
   ripples, idle cuts and the timeline out), the encoder plan (`encoder.rs`:
   ffmpeg discovery against the host config `ffmpeg` key and the argv for
-  `.mp4`/`.webm` as values), and the executor (`executor.rs`: the RFB read
+  `.mp4`/`.webm` as values), the guest's sound on the clock of the video
+  (`sound.rs`, pure too), and the executor (`executor.rs`: the RFB read
   loop over the VM's VNC socket that reconnects across a `vm restart` or a
   restore, the ffmpeg child and the clock); `labd/record.rs` the lab daemon's
   registry and verbs (one recording per machine, armed in the paused window

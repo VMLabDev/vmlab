@@ -4,6 +4,7 @@
 pub(crate) mod block;
 mod extract;
 pub mod host;
+pub(crate) mod host_paths;
 pub mod hypervisor;
 mod imports;
 pub mod model;
@@ -337,7 +338,11 @@ fn lab_of(doc: &Document, name: &str, root: &Path) -> Result<LabFile, ConfigErro
     supersede(&mut issues, extract::moved_fields(doc));
     let lab = extract::extract_lab_file(doc, root, &mut issues);
     match lab {
-        Some(lab) if issues.is_empty() => Ok(lab),
+        Some(mut lab) if issues.is_empty() => {
+            // Of the lab of a client on its server (§23.4).
+            crate::client_paths::resolve_lab(&mut lab);
+            Ok(lab)
+        }
         _ => Err(config_errors(name, doc, issues)),
     }
 }
@@ -362,7 +367,7 @@ pub(crate) fn load_lab_root_with_imports(
 
 /// The text of the lab file and its name for messages.
 fn read_lab_root(root: &Path) -> Result<(String, String), ConfigErrors> {
-    let path = root.join(crate::paths::LAB_FILE);
+    let path = crate::paths::lab_file(root);
     let name = path.display().to_string();
     match std::fs::read_to_string(&path) {
         Ok(source) => Ok((source, name)),
@@ -452,8 +457,9 @@ pub fn load_template_source(
     let mut issues = schema_issues(&doc);
     // A build VM's `gpu {}` (§6.1) earns the lab's migration words too.
     supersede(&mut issues, extract::moved_fields(&doc));
-    let tf = extract::extract_template_file(&doc, &mut issues);
+    let mut tf = extract::extract_template_file(&doc, &mut issues);
     if issues.is_empty() {
+        crate::client_paths::resolve_templates(root, &mut tf.templates);
         Ok(tf)
     } else {
         Err(config_errors(name, &doc, issues))

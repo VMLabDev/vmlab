@@ -1370,7 +1370,7 @@ fn record(self, path: string, opts: Map[string, string]) -> Result[Recording, st
 | Parameter | Type | Meaning |
 | --- | --- | --- |
 | `path` | string | Output file, `.mp4` (H.264) or `.webm` (VP9) by extension. Empty for the default `.vmlab/recordings/<machine>-<UTC timestamp>.mp4`. A relative path resolves against the lab root, not the script's directory. |
-| `opts` | Map[string, string] | Every value a string (wscript maps are homogeneous): `fps`, `size` (`"1280x720"`), `compress_idle` (seconds, or `"true"` for the 2 s default), `timeline` (`"true"`/`"false"`), `max_duration` (`"90"`, `"90s"`, `"5m"`, `"1h30m"`). `#{}` for the defaults. |
+| `opts` | Map[string, string] | Every value a string (wscript maps are homogeneous): `fps`, `size` (`"1280x720"`), `compress_idle` (seconds, or `"true"` for the 2 s default), `timeline` (`"true"`/`"false"`), `max_duration` (`"90"`, `"90s"`, `"5m"`, `"1h30m"`), `no_audio` (`"true"` leaves out the sound of a VM with `audio = true`). `#{}` for the defaults. |
 
 The same recording `vmlab record start` makes (cli-machine.md), returned as a
 `Recording` handle. The recording belongs to this script's run: `Recording.stop`

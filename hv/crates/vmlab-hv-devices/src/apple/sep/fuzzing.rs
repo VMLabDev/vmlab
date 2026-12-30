@@ -9,7 +9,8 @@ use std::sync::{Arc, Mutex};
 use vmlab_hv_proto::sep_session::{MOST_BYTES, MOST_FIELDS, MOST_NAME, SepSession, Source};
 
 use super::key_bags::{
-    CHECK, EXTENDED_STATE, KeyBags, LOAD, MAKE, SAVE, SESSION_STATE, SET_SESSION, UNLOCK, version,
+    CHECK, EXTENDED_STATE, KeyBags, LOAD, MAKE, SAVE, SESSION_STATE, SET_SESSION, UNLOCK, UNWRAP,
+    WRAP, version,
 };
 use super::key_store::{self, Bad, Buffer, PAGE, PARTS};
 
@@ -77,7 +78,8 @@ pub fn request(version: u32, body: &[u8]) -> key_store::Request {
 
 /// Run `data` as a sequence of requests of the key bags (card #3678): for
 /// each a command, a version, the size of its body and the body. None may
-/// panic, and none may unlock the bag that stands there with [`SECRET`]. The
+/// panic, and none may unlock the bag that stands there with [`SECRET`] or use
+/// a key of a locked bag that needs the password (card #3704). The
 /// state of that bag's session says so too (card #3694).
 pub fn key_bags(mut data: &[u8]) {
     let mut bags = KeyBags::in_memory();
@@ -92,7 +94,7 @@ pub fn key_bags(mut data: &[u8]) {
         None => true,
     };
     let known = data.windows(SECRET.len()).any(|bytes| bytes == SECRET);
-    const COMMANDS: [u8; 8] = [
+    const COMMANDS: [u8; 10] = [
         LOAD,
         SAVE,
         SESSION_STATE,
@@ -101,6 +103,8 @@ pub fn key_bags(mut data: &[u8]) {
         CHECK,
         MAKE,
         EXTENDED_STATE,
+        WRAP,
+        UNWRAP,
     ];
     let asked = request(0, &[&[0; 8][..], &1i32.to_le_bytes()].concat());
     for _ in 0..32 {
@@ -118,7 +122,14 @@ pub fn key_bags(mut data: &[u8]) {
             (0..0xf0, Some(version)) => version,
             _ => u32::from(*other % 8),
         };
-        let _ = bags.run(command, &request(version, body));
+        let keys = matches!(command, WRAP | UNWRAP);
+        let word = |at: usize| Some(i32::from_le_bytes(*body.get(at..)?.first_chunk()?));
+        let shut = keys && word(8).and_then(|handle| bags.is_unlocked(handle)) == Some(false);
+        let done = matches!(bags.run(command, &request(version, body)), Some(Ok(_)));
+        // A locked bag has keys for the two classes that are always there.
+        if shut && done {
+            assert!(matches!(word(12), Some(8 | 11)));
+        }
         assert!(known || locked(&mut bags));
         // The number of the one field is the last byte before the padding.
         let said = bags.run(EXTENDED_STATE, &asked).unwrap().ok();

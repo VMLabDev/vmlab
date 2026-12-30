@@ -84,6 +84,30 @@ class Disk(unittest.TestCase):
         self.assertIn("100.0 GB of memory available", self.go("a", child))
         self.assertEqual(self.copies(), [])
 
+    def test_the_state_of_the_security_chip_goes_with_the_copy(self):
+        # Card #3704: beside the copy, private, and gone with it, in memory and in the work folder.
+        state = self.base.with_suffix(".sep-state")
+        state.write_bytes(b"sealed")
+        state.chmod(0o644)
+        for memory, folder, name in [(100, self.folder, "1-a.0"), (80, self.work, "1-a")]:
+            with self.subTest(name):
+                (self.top / "a.at").unlink(missing_ok=True)
+                (self.top / "a.go").unlink(missing_ok=True)
+                self.memory(memory)
+                child, _ = self.boot("a")
+                copy = folder / f"{name}.sep-state"
+                self.assertEqual((copy.read_bytes(), copy.stat().st_mode & 0o777), (b"sealed", 0o600))
+                copy.write_bytes(b"changed")
+                self.go("a", child)
+                self.assertEqual((copy.exists(), state.read_bytes()), (False, b"sealed"))
+        # A base without one gives the place all the same, and what is made there goes away too.
+        state.unlink()
+        self.memory(100)
+        child = self.start("b", "bash", "-c", 'test ! -e "$SEP_STATE" && echo made > "$SEP_STATE" && echo "$SEP_STATE"')
+        said = child.communicate(timeout=20)[0]
+        self.assertEqual((child.returncode, said.strip()), (0, str(self.folder / "1-b.0.sep-state")))
+        self.assertEqual(list(self.folder.glob("*.sep-state")), [])
+
     def test_too_little_memory_puts_the_copy_into_the_work_folder(self):
         self.memory(89)
         child, disk = self.boot("a")
@@ -152,6 +176,7 @@ class Disk(unittest.TestCase):
         self.assertEqual((child.returncode, self.copies()), (0, []))
 
     def test_the_copy_of_a_killed_run_stays_while_it_is_used_and_goes_after_that(self):
+        self.base.with_suffix(".sep-state").write_bytes(b"sealed")
         killed, disk = self.boot("a")
         killed.kill()
         killed.wait()
@@ -164,6 +189,7 @@ class Disk(unittest.TestCase):
         self.assertTrue(disk.exists())
         child, other = self.boot("c")
         self.assertEqual((disk.exists(), other), (False, self.folder / "1-c.0.img"))
+        self.assertFalse(disk.with_suffix(".sep-state").exists())
         self.assertIn("removed 1-a.0.img, which a killed run left", self.go("c", child))
 
     def test_an_open_copy_without_a_lock_is_not_removed(self):

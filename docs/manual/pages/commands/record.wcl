@@ -49,6 +49,7 @@ page cmd_record {
       | "`--compress-idle[=SECS]`" | "Cut idle stretches longer than `SECS` to half a second. With no figure, 2. The `=` is required when a figure is given." |
       | "`--timeline`" | "Write `<output>.events.json` beside the video, listing every input vmlab sent in video time." |
       | "`--max-duration <DURATION>`" | "Finalise the recording once the video is this long: seconds (`90`), or a figure with `s`, `m`, `h` units, chained (`90s`, `5m`, `1h30m`)." |
+      | "`--no-audio`" | "Leave out the sound of a VM with `audio = true`. Without the flag the recording has it. A VM without a sound card is video only either way." |
       | "`--json`" | "Print the daemon's reply as JSON." |
       | "`-h`, `--help`" | "Print help." |
   }
@@ -58,7 +59,8 @@ page cmd_record {
     `--max-duration` before it contacts a daemon. The daemon then checks, in
     this order: that the machine has a display (a container has none), that
     it is not already recording, that the size and rate are acceptable, and
-    that the host has an `ffmpeg` with the format's encoder. Only then does
+    that the host has an `ffmpeg` with the format's encoder, and with the
+    sound encoder when the recording has sound. Only then does
     it connect to the VM's VNC socket and start ffmpeg. On success it prints
     one line with the options in force, defaults filled in, and emits
     `record.started`:
@@ -76,6 +78,13 @@ page cmd_record {
     triggering the `host.disk_low` watchdog finalises the recording.
     `record.stopped` names the reason.
   DOC
+
+  p <<DOC
+    With `--compress-idle` a recording has no sound. For a VM with
+    `audio = true` a second line says so, unless `--no-audio` is given:
+  DOC
+
+  code text { source = "the recording of `win01` has no sound: idle compression leaves it out" }
 
   h2 "vmlab record stop"
 
@@ -146,8 +155,8 @@ SH
     work. It repeats, once per VM, and a VM named twice is refused. The
     path is required and its extension picks the format as for `-o`; a
     relative path resolves against the shell's working directory. `--fps`,
-    `--size`, `--compress-idle`, `--timeline` and `--max-duration` are
-    accepted as above and apply to every recording the command line names.
+    `--size`, `--compress-idle`, `--timeline`, `--max-duration` and
+    `--no-audio` are accepted as above and apply to every recording the command line names.
   DOC
 
   p <<DOC
@@ -173,7 +182,8 @@ SH
 
   p <<DOC
     The host needs `ffmpeg` built with `libx264` for `.mp4` or `libvpx-vp9`
-    for `.webm`. vmlab runs the `ffmpeg` on `PATH`, or the one the `ffmpeg`
+    for `.webm`. To record sound it needs `aac` for `.mp4` or `libopus` for
+    `.webm` too. vmlab runs the `ffmpeg` on `PATH`, or the one the `ffmpeg`
     key in the [host config](ref_host) names, and reads its `-encoders`
     list. The check runs when a recording starts and at no other time, so
     `vmlab up` without `--record` never looks for ffmpeg. The refusals:
@@ -182,6 +192,7 @@ SH
   code text { source = <<TXT
 recording needs ffmpeg: none found on PATH, and the host config (config.wcl) names none under `ffmpeg`
 recording a .mp4 needs the `libx264` encoder, which /usr/bin/ffmpeg -encoders does not list; install an ffmpeg built with it, or point the host config's `ffmpeg` key at one
+recording the sound of a VM in a .webm needs the `libopus` encoder, which `/usr/bin/ffmpeg -encoders` does not list; install an ffmpeg built with it, point the host config's `ffmpeg` key at one, or record without the sound (`--no-audio`)
 TXT
   }
 

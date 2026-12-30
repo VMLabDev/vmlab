@@ -89,6 +89,10 @@ fn resolve_with(flag: Option<&str>, env: Option<&str>, root: &Path) -> Option<In
 /// A submodule's is a file too, but points under `.git/modules/`. Read
 /// directly so the CLI needs no `git` binary.
 pub fn worktree_name(root: &Path) -> Option<String> {
+    // The client gives the name of its lab (§23.5).
+    if crate::client_paths::Client::of(root).is_some() {
+        return None;
+    }
     for dir in root.ancestors() {
         let dotgit = dir.join(".git");
         if dotgit.is_dir() {

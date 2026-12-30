@@ -65,6 +65,8 @@ pub(super) struct Reply {
     pub order: u64,
     pub answer: Answer,
     pub names: Vec<(OsString, Attributes)>,
+    /// The labs with an allowed list, and its stamp.
+    pub labs: Vec<(PathBuf, u64)>,
     pub content: Vec<u8>,
 }
 
@@ -108,6 +110,7 @@ struct Waiting {
     /// The client may have it.
     is_sent: bool,
     names: Vec<(OsString, Attributes)>,
+    labs: Vec<(PathBuf, u64)>,
     /// `None` when nobody waits, as for a close.
     reply: Option<oneshot::Sender<Result<Reply>>>,
 }
@@ -289,6 +292,7 @@ impl Remote {
             file,
             is_sent: false,
             names: Vec::new(),
+            labs: Vec::new(),
             reply,
         };
         let mut state = self.lock();
@@ -411,6 +415,7 @@ impl Remote {
             state.unsent = state.waiting.keys().copied().collect();
             for waiting in state.waiting.values_mut() {
                 waiting.names.clear();
+                waiting.labs.clear();
             }
         }
         self.wake.notify_one();
@@ -552,11 +557,24 @@ impl Remote {
                 let Some(waiting) = state.waiting.get_mut(&number) else {
                     continue;
                 };
-                if let Answer::Names(names) = &mut reply.answer {
-                    waiting.names.append(names);
-                    continue;
+                match &mut reply.answer {
+                    Answer::Names(names) => {
+                        waiting.names.append(names);
+                        continue;
+                    }
+                    // Its paths are only for a look at them by a person.
+                    Answer::Allowed { lab, stamp, .. } => {
+                        let lab = (std::mem::take(lab), *stamp);
+                        // A long list comes in parts.
+                        if waiting.labs.last() != Some(&lab) {
+                            waiting.labs.push(lab);
+                        }
+                        continue;
+                    }
+                    _ => {}
                 }
                 reply.names = std::mem::take(&mut waiting.names);
+                reply.labs = std::mem::take(&mut waiting.labs);
                 state.waiting.remove(&number)
             };
             self.room.notify_waiters();
@@ -670,6 +688,7 @@ async fn receive(from: &mut (impl AsyncRead + Unpin)) -> Outcome<Option<(u64, Re
         order,
         answer,
         names: Vec::new(),
+        labs: Vec::new(),
         content,
     };
     Ok(Some((number, reply)))

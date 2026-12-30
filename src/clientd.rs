@@ -1121,7 +1121,7 @@ fn pause(lost_for: Duration, count: &mut usize) -> Duration {
 mod tests {
     use std::net::SocketAddr;
 
-    use tokio::net::{TcpListener, TcpSocket, TcpStream};
+    use tokio::net::{TcpListener, TcpStream};
     use tokio::sync::mpsc;
     use tokio::task::{JoinHandle, JoinSet};
 
@@ -1139,64 +1139,66 @@ mod tests {
         address: SocketAddr,
         to: SocketAddr,
         task: JoinHandle<()>,
-        /// It never listens. It keeps the port while the network is cut, or
-        /// another program could get it for a connection of its own.
-        _port: TcpSocket,
-    }
-
-    fn bound(address: SocketAddr) -> TcpSocket {
-        let socket = TcpSocket::new_v4().unwrap();
-        socket.set_reuseaddr(true).unwrap();
-        socket.bind(address).unwrap();
-        socket
+        // A bound SO_REUSEADDR socket alone can share its port with another Wire.
+        listener: Arc<TcpListener>,
     }
 
     impl Wire {
         async fn new(to: SocketAddr) -> Self {
-            let port = bound("127.0.0.1:0".parse().unwrap());
-            let address = port.local_addr().unwrap();
-            let listener = TcpListener::bind(address).await.unwrap();
+            let listener = Arc::new(TcpListener::bind("127.0.0.1:0").await.unwrap());
             Self {
-                address,
+                address: listener.local_addr().unwrap(),
                 to,
-                task: tokio::spawn(carry(listener, to)),
-                _port: port,
+                task: tokio::spawn(carry(listener.clone(), Some(to))),
+                listener,
             }
         }
 
-        /// Ends all connections. Nothing listens until [`Self::mend`].
+        /// End all connections and drop new ones until [`Self::mend`].
         async fn cut(&mut self) {
-            self.task.abort();
-            let _ = (&mut self.task).await;
-            // A program that another test starts has the port too, until its
-            // `exec`.
-            let start = Instant::now();
-            while !matches!(TcpStream::connect(self.address).await,
-                Err(error) if error.kind() == io::ErrorKind::ConnectionRefused)
-            {
-                assert!(
-                    start.elapsed() < Duration::from_secs(10),
-                    "it still listens"
-                );
-                sleep(Duration::from_millis(5)).await;
-            }
+            self.route(None).await;
+            // The listener stays open. Wait until the cut drops a connection.
+            timeout(Duration::from_secs(10), async {
+                let probe = TcpStream::connect(self.address).await.unwrap();
+                assert_eq!(probe.peek(&mut [0]).await.unwrap(), 0);
+            })
+            .await
+            .expect("the cut did not drop the connection");
         }
 
         async fn mend(&mut self) {
-            let port = TcpListener::bind(self.address).await.unwrap();
-            self.task = tokio::spawn(carry(port, self.to));
+            self.route(Some(self.to)).await;
+        }
+
+        async fn route(&mut self, to: Option<SocketAddr>) {
+            self.task.abort();
+            let _ = (&mut self.task).await;
+            self.task = tokio::spawn(carry(self.listener.clone(), to));
         }
     }
 
-    async fn carry(port: TcpListener, to: SocketAddr) {
+    async fn carry(port: Arc<TcpListener>, to: Option<SocketAddr>) {
         let mut connections = JoinSet::new();
         loop {
             let (mut near, _) = port.accept().await.unwrap();
+            let Some(to) = to else { continue };
             connections.spawn(async move {
                 let mut far = TcpStream::connect(to).await.unwrap();
                 let _ = tokio::io::copy_bidirectional(&mut near, &mut far).await;
             });
         }
+    }
+
+    #[tokio::test]
+    async fn a_cut_wire_keeps_its_port() {
+        let server = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut wire = Wire::new(server.local_addr().unwrap()).await;
+        wire.cut().await;
+        assert_eq!(
+            TcpListener::bind(wire.address).await.unwrap_err().kind(),
+            std::io::ErrorKind::AddrInUse
+        );
+        wire.mend().await;
     }
 
     /// A client of alice, whose client program runs.
@@ -1278,7 +1280,8 @@ mod tests {
 
     fn request(words: &[&str]) -> Request {
         let words = words.iter().map(|word| (*word).to_owned()).collect();
-        Request::new(words, Some("demo".into()), false, None).unwrap()
+        let lab = ("demo".to_owned(), PathBuf::from("/home/ann/lab"));
+        Request::new(words, Some(lab), false, None).unwrap()
     }
 
     /// Nobody types anything.
@@ -1339,7 +1342,18 @@ mod tests {
             let (exit, output, errors) = result.unwrap();
             assert_eq!(exit, Exit::Code(3));
             let words = format!("{{\"words\":[\"status\",\"{option}\"],\"lab\":\"demo\"");
-            assert_eq!(output, format!("__command {words},\"terminal\":null}}\n"));
+            assert!(
+                output.starts_with(&format!("__command {words},")),
+                "{output}"
+            );
+            assert!(output.ends_with(",\"terminal\":null}\n"), "{output}");
+            let number = format!("{:02x}", ALICE as u8).repeat(16);
+            let mount = format!("clients/{number}");
+            assert!(
+                output.contains(&format!("{mount}/root/home/ann/lab\"")),
+                "{output}"
+            );
+            assert!(output.contains(&format!("{mount}\",")), "{output}");
             assert_eq!(errors, "no\n");
         }
         assert_eq!(here.link().now.borrow().started, 1);
@@ -1369,7 +1383,11 @@ mod tests {
         assert!(lost.downcast::<Lost>().unwrap().started);
         here.wire.cut().await;
         let down = here.down().await;
-        assert!(down.contains("\"lab\" is not reachable"), "{down}");
+        // The cut drops the connection during the handshake.
+        assert!(
+            down.contains("connection to the server \"lab\" failed"),
+            "{down}"
+        );
 
         // No command asks for it now.
         here.wire.mend().await;
@@ -1516,7 +1534,7 @@ mod tests {
         let here = here(&server).await;
         let request = Request {
             input: true,
-            ..request(&["pull"])
+            ..request(&["down"])
         };
         let (events, received) = mpsc::channel(1);
         let there = remote_command::Here {
@@ -1953,6 +1971,50 @@ mod tests {
         let link = lock(&program.links)["lab"].clone();
         assert_eq!(lock(&link.needs.0).0, 1);
         wait_for("the end of the need", || lock(&link.needs.0).0 == 0).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn f9_the_list_of_a_lab_goes_after_its_last_command() {
+        if !crate::client_mount::can_mount() {
+            return;
+        }
+        let server = server();
+        let folder = tempfile::tempdir().unwrap();
+        let end = folder.path().join("end");
+        // It reads the lab file at the place that it is told.
+        let text = format!(
+            "read -r line; root=${{line#*'\"root\":\"'}}; root=${{root%%'\"'*}}
+            grep '^lab' \"$root/vmlab.wcl\"; case $line in *'\"has_files\":true'*) echo files;; esac
+            while ! [ -e {} ]; do sleep 0.05; done",
+            end.display()
+        );
+        let idle = Duration::from_secs(1);
+        let program = script(folder.path(), &text);
+        server.link_daemon_with_idle(ALICE, &program, idle).await;
+        let here = here(&server).await;
+        let world = World::new();
+        here.accept(&world.list);
+        let link = {
+            here.serve_files(&world.list).await.unwrap();
+            here.link()
+        };
+        let request = Request {
+            root: Some(world.path("lab")),
+            home: world.path("home"),
+            ..request(&["up"])
+        };
+        let up = here.command(&request, nothing());
+        let ends = async {
+            // Far longer than a lab without a command keeps its list.
+            sleep(3 * idle).await;
+            assert!(!link.served.is_empty(), "the list went under a command");
+            std::fs::write(&end, "").unwrap();
+        };
+        let (result, ()) = tokio::join!(up, ends);
+        let (exit, output, errors) = result.unwrap();
+        assert_eq!(exit, Exit::Code(0), "{errors}");
+        assert_eq!(output, "lab \"demo\" {\nfiles\n");
+        wait_for("the end of the list", || link.served.is_empty()).await;
     }
 
     /// The client program, the port service and the link daemon as they are.

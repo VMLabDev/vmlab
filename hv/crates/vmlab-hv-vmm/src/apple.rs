@@ -5117,6 +5117,7 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
     // N18), and a USB network adapter in it when the description has one
     // (N20). Each DART comes before the xHCI among the files, so that a
     // restore has the tables when the controller reads its rings again.
+    let sound = desc.audio.as_ref().map(crate::audio::host);
     let mut adapters = usb_nics(desc);
     let mut usb = Vec::with_capacity(map::DWC3.len());
     let mut typec = Vec::with_capacity(map::DWC3.len());
@@ -5126,7 +5127,7 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
             UsbInput {
                 keyboard: desc.usb_keyboard,
                 tablet: desc.tablet.is_some(),
-                audio: desc.audio.as_ref().map(crate::audio::host),
+                audio: sound.clone().map(|host| host as Arc<dyn HostAudio>),
             }
         } else {
             UsbInput::default()
@@ -5700,6 +5701,8 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
             *shared.xhci.lock() = Some(usb[0].xhci.clone());
         }
     }
+
+    *shared.sound.lock() = sound.map(|host| host.tap());
 
     // What the CPUs read and write all the time is on huge pages, which the
     // host does not move under them (card #3695).
