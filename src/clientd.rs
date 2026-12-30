@@ -1337,14 +1337,18 @@ mod tests {
     async fn a_lost_connection_comes_back_by_itself() {
         let server = server();
         let folder = tempfile::tempdir().unwrap();
+        let runs = folder.path().join("runs");
+        let text = format!("touch {}; sleep 60", runs.display());
         server
-            .link_daemon_with(ALICE, &script(folder.path(), "sleep 60"))
+            .link_daemon_with(ALICE, &script(folder.path(), &text))
             .await;
         let mut here = here(&server).await;
         let (_, build) = here.call(Want::State).await.unwrap();
         assert_eq!(build, BUILD);
         let running = here.status("-v");
         let cut = async {
+            wait_for("the command", || runs.exists()).await;
+            // The word of it reaches the client.
             sleep(Duration::from_millis(300)).await;
             here.wire.task.abort();
         };
