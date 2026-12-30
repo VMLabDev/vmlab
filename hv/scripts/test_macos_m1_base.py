@@ -89,6 +89,7 @@ while True:
         if "/dev/console" in said or "pgrep" in said:
             # The login window takes the second password: the first comes before it is there.
             done = end != "locked" and typed.count("ret") >= 2
+            done = done and not (end == "no desktop" and "pgrep" in said)
             if done: json.dump(typed, open(os.environ["FAKE_KEYS"], "w"))
             send(0, 0, json.dumps({{"event": "exited", "id": m["id"], "code": int(not done)}}).encode()); continue
         if m["argv"][-1] == "lab":
@@ -589,6 +590,32 @@ class Boots(unittest.TestCase):
         self.assertIn("no boot logged the user in", why)
         self.assertEqual(output.count("Return are sent"), BASE.LOGINS)
         self.assertEqual(list((self.root / "work").glob("*warm.*")), [])
+
+    def test_a_display_that_gives_no_picture_costs_one_try(self):
+        # N1 of the review of card #3262: a time limit or a socket that is gone ended the script and left its VM.
+        self.assertIsNone(self.make("off"))
+        self.assertIsNone(self.make_user("off")[0])
+        self.args.tries, self.args.release, self.args.limit = 2, "27.3.1", 90.0
+        for error in [TimeoutError("timed out"), FileNotFoundError("display.sock")]:
+            with self.subTest(error=error), mock.patch.object(BASE, "picture", side_effect=error) as picture, \
+                    mock.patch.object(BASE.shutil, "which", return_value="/usr/bin/tesseract"), \
+                    contextlib.redirect_stderr(io.StringIO()):
+                why, output, _ = self.make_warm("no desktop")
+                self.assertIn("no boot logged the user in", why)
+                self.assertEqual((picture.call_count, output.count("the disk is not kept")), (2, 2))
+                self.assertEqual(list((self.root / "work").glob("*warm.*")), [])
+                shutil.rmtree(self.root / "work/making-warm")
+
+    def test_a_host_without_tesseract_is_refused_before_a_boot(self):
+        # N2 of the same review.
+        self.assertIsNone(self.make("off"))
+        self.assertIsNone(self.make_user("off")[0])
+        self.args.release = "27.3.1"
+        with mock.patch.object(BASE.shutil, "which", return_value=None):
+            why, output, _ = self.make_warm("off")
+        self.assertIn("this host has no tesseract", why)
+        self.assertEqual(output, "")
+        self.assertFalse((self.root / "work/making-warm").exists())
 
     def test_the_scripts_of_the_account_are_shell(self):
         for name, _, script in BASE.ACCOUNT:

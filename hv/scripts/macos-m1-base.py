@@ -57,6 +57,7 @@ import os
 from pathlib import Path
 import plistlib
 import re
+import shutil
 import signal
 import socket
 import struct
@@ -743,8 +744,9 @@ def boot(args, render, disk, run, work, keyboard=False):
             while child.poll() is None and time.monotonic() < end and not panicked():
                 time.sleep(0.2)
         facts["ended"] = since()
-    except (ConnectionError, BrokenPipeError) as error:
-        print(f"the agent's connection ended: {error}", file=sys.stderr)
+    except OSError as error:
+        # The agent's socket or the display's: closed, silent for its time limit, or gone from the folder.
+        print(f"the connection to the machine ended: {type(error).__name__}: {error}", file=sys.stderr)
     except PageError as error:
         print(f"{since()} s: {error}", flush=True)
     finally:
@@ -885,6 +887,8 @@ def warm(args):
         return f"there is no {source} with its {word.name}: run user first"
     if args.render == "none":
         return "a login needs the GPU: name one with --render"
+    if PAGES.get(args.release) and shutil.which("tesseract") is None:
+        return f"the setup of {args.release} has pages that tesseract reads, and this host has no tesseract"
     if made.exists():
         return f"{made} is there already: remove it for a new one"
     try:

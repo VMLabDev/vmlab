@@ -525,6 +525,14 @@ impl Hypervisor for VmlabHv {
     }
 }
 
+/// How long a vmlab-hv that is alive may take to its control socket. It binds
+/// that socket after the slow parts of a start. For macOS on the M1 these were
+/// the renderer of the host GPU (up to 23 s), the list of shaders to fill
+/// (10 s, more with each program that a guest used) and the memory for
+/// compiled code (12 s), 42 s in all (G2531, card #3172). One that ends is
+/// seen at once, whatever this says.
+const CONTROL_WAIT: Duration = Duration::from_secs(180);
+
 /// Wait for the control socket to answer the handshake, failing fast — and
 /// quoting what the hypervisor wrote past `log_from` — if it exits first.
 async fn connect_retry(
@@ -534,7 +542,8 @@ async fn connect_retry(
     log_from: u64,
 ) -> Result<HvControl> {
     let mut last = None;
-    for _ in 0..100 {
+    let until = tokio::time::Instant::now() + CONTROL_WAIT;
+    while tokio::time::Instant::now() < until {
         if !proc.is_running() {
             return Err(crate::qemu::process::exited_during_startup(
                 "vmlab-hv",
@@ -554,8 +563,9 @@ async fn connect_retry(
     proc.kill().await;
     let why = last.map(|e| format!(": {e:#}")).unwrap_or_default();
     bail!(
-        "vmlab-hv control socket {} never came up{why}",
-        sock.display()
+        "vmlab-hv control socket {} did not come up within {} s{why}",
+        sock.display(),
+        CONTROL_WAIT.as_secs()
     )
 }
 
