@@ -45,8 +45,6 @@ pub struct Prepared {
     pub no_audio: bool,
     /// The VM has sound, and it goes into the file.
     pub sound: bool,
-    /// What the user has to know ([`RecordingStatus::note`]).
-    pub note: Option<String>,
 }
 
 struct Live {
@@ -214,15 +212,11 @@ impl LabRuntime {
         let avail = encoder::probe(self.host_cfg.ffmpeg.as_deref()).await;
         let ffmpeg = encoder::check(&avail, settings.format)
             .map_err(|e| anyhow!(CommandError::failed(e)))?;
-        let wanted = has_sound && !options.no_audio;
-        let sound = wanted && settings.compress_idle.is_none();
+        let sound = has_sound && !options.no_audio;
         if sound {
             encoder::check_sound(&avail, settings.format)
                 .map_err(|e| anyhow!(CommandError::failed(e)))?;
         }
-        let note = (wanted && !sound).then(|| {
-            format!("the recording of `{machine}` has no sound: idle compression leaves it out")
-        });
         Ok(Prepared {
             machine: machine.to_string(),
             output,
@@ -231,7 +225,6 @@ impl LabRuntime {
             owner,
             no_audio: options.no_audio,
             sound,
-            note,
         })
     }
 
@@ -258,7 +251,6 @@ impl LabRuntime {
             owner,
             no_audio,
             sound,
-            note,
         } = prepared;
         let display = self.machine(&machine)?.display().ok_or_else(|| {
             CommandError::unsupported(format!("machine `{machine}` has no display"))
@@ -326,7 +318,6 @@ impl LabRuntime {
                 no_audio,
                 ..settings.options()
             },
-            note,
         };
         self.recordings
             .live
@@ -334,11 +325,10 @@ impl LabRuntime {
             .get_mut(&machine)
             .expect("reserved recording")
             .status = Some(status.clone());
-        let mut started = json!({"vm": machine, "path": output, "options": status.options});
-        if let Some(note) = &status.note {
-            started["note"] = json!(note);
-        }
-        self.events.emit("record.started", started);
+        self.events.emit(
+            "record.started",
+            json!({"vm": machine, "path": output, "options": status.options}),
+        );
 
         // A single task joins the encoder and reports the outcome even if
         // a stop races completion or the requesting client disconnects.
@@ -467,13 +457,8 @@ impl LabRuntime {
     }
 
     /// Check every `--record` a start verb carries and hold each until its
-    /// machine boots (D20). All or nothing: one refusal arms none. Returns
-    /// what the user has to know of them.
-    pub async fn record_arm(
-        &self,
-        requests: &[RecordRequest],
-        owner: Option<RunId>,
-    ) -> Result<Vec<String>> {
+    /// machine boots (D20). All or nothing: one refusal arms none.
+    pub async fn record_arm(&self, requests: &[RecordRequest], owner: Option<RunId>) -> Result<()> {
         let mut prepared = Vec::with_capacity(requests.len());
         for r in requests {
             if prepared.iter().any(|p: &Prepared| p.machine == r.machine) {
@@ -493,11 +478,10 @@ impl LabRuntime {
             .pending
             .lock()
             .unwrap_or_else(|e| e.into_inner());
-        let notes = prepared.iter().filter_map(|p| p.note.clone()).collect();
         for p in prepared {
             pending.insert(p.machine.clone(), p);
         }
-        Ok(notes)
+        Ok(())
     }
 
     /// The paused-window hook (D20): a recording armed for `machine` starts

@@ -29,7 +29,8 @@ pub struct RecordOptionFlags {
     /// (default 1920x1080)
     #[arg(long, value_name = "WxH")]
     pub size: Option<Size>,
-    /// Cut idle stretches longer than SECS (default 2) to half a second
+    /// Cut idle stretches longer than SECS (default 2) to half a second; a
+    /// stretch in which the guest plays sound is not idle
     #[arg(
         long,
         value_name = "SECS",
@@ -279,16 +280,12 @@ fn render_secs(secs: f64) -> String {
 }
 
 fn render_started(lab: &str, s: &RecordingStatus) -> String {
-    let mut line = format!(
+    format!(
         "recording {lab}/{} to {} ({})",
         s.machine,
         s.path.display(),
         render_options(&s.options)
-    );
-    if let Some(note) = &s.note {
-        line.push_str(&format!("\n{note}"));
-    }
-    line
+    )
 }
 
 fn render_stopped(lab: &str, s: &RecordStopped) -> String {
@@ -437,7 +434,6 @@ mod tests {
                 max_duration: None,
                 no_audio: false,
             },
-            note: None,
         };
         let out = render_status(std::slice::from_ref(&r));
         assert!(out.contains("vm01"), "{out}");
@@ -450,13 +446,12 @@ mod tests {
             render_started("lab", &r),
             "recording lab/vm01 to /r/demo.mp4 (30 fps, 1920x1080, compress-idle 2s)"
         );
-        let mut noted = r.clone();
-        noted.options.no_audio = true;
-        noted.note = Some("no sound".into());
+        let mut silent = r.clone();
+        silent.options.no_audio = true;
         assert_eq!(
-            render_started("lab", &noted),
+            render_started("lab", &silent),
             "recording lab/vm01 to /r/demo.mp4 \
-             (30 fps, 1920x1080, compress-idle 2s, no audio)\nno sound"
+             (30 fps, 1920x1080, compress-idle 2s, no audio)"
         );
     }
 }

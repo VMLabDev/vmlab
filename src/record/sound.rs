@@ -13,9 +13,14 @@
 //!   faster or slower by some millionths until its times agree again.
 //! - Only when every piece of the next [`LOOKAHEAD`] is late is there a break
 //!   in the guest's stream, and then the track gets silence of that length.
+//!
+//! The track is on the wall clock. [`Splice`] makes that of the file from it,
+//! by the cuts of the video.
 
 use std::collections::VecDeque;
 use std::time::Duration;
+
+use super::core::Span;
 
 /// The rate of the track, which AAC and Opus both take.
 pub const RATE: u32 = 48_000;
@@ -51,6 +56,15 @@ const TAPS: usize = 16;
 /// Steps of the filter's table for each sample.
 const PHASES: usize = 512;
 
+/// From this peak on something is a sound, and what the guest plays below it
+/// is idle: 10 steps of 16 bit, -70 dB of full scale. The dither of a guest's
+/// mixer, and what its resampler leaves of silence, are one to three steps.
+/// The quietest sounds that a person hears at a normal volume are louder.
+const LOUD: f32 = 10.0 / 32768.0;
+/// The most of the track that waits for the end of an idle stretch, one
+/// minute: 12 MB. What is older is silence, should the video show it.
+const MOST_UNDECIDED: usize = 60 * RATE as usize * FRAME_BYTES;
+
 type Frame = [f32; 2];
 
 /// One piece of what the guest plays.
@@ -65,6 +79,17 @@ pub struct Piece {
 }
 
 impl Piece {
+    /// From when to when it is played, as offsets from the start of the
+    /// recording, when a person can hear it.
+    pub fn loud(&self) -> Option<(Duration, Duration)> {
+        if self.rate == 0 || !self.frames.iter().flatten().any(|s| s.abs() >= LOUD) {
+            return None;
+        }
+        let at = Duration::from_nanos(self.at.max(0) as u64);
+        let length = self.frames.len() as u64 * 1_000_000_000 / u64::from(self.rate);
+        Some((at, at + Duration::from_nanos(length)))
+    }
+
     /// Its length in the track.
     fn length(&self) -> usize {
         let frames = self.frames.len() as u64 * u64::from(RATE) / u64::from(self.rate);
@@ -313,6 +338,111 @@ impl SoundTrack {
         }
         out
     }
+}
+
+/// Cuts the track where the video is cut. It has no rounding that adds up:
+/// after `n` frames of the video the sound is as long as they are.
+pub struct Splice {
+    fps: u32,
+    /// The track from the frame `base` on, as S16LE.
+    pcm: VecDeque<u8>,
+    base: u64,
+    /// The spans to come.
+    spans: VecDeque<Span>,
+    /// The next frame of the track that belongs into the file, and how many
+    /// from there on do.
+    next: u64,
+    left: u64,
+    /// The end of the last span begun, and the video's length with it.
+    to: Option<u64>,
+    video: u64,
+}
+
+impl Splice {
+    /// The video starts with the interval `first`.
+    pub fn new(fps: u32, first: u64) -> Self {
+        Self {
+            fps,
+            pcm: VecDeque::new(),
+            base: at_interval(first, fps),
+            spans: VecDeque::new(),
+            next: 0,
+            left: 0,
+            to: None,
+            video: 0,
+        }
+    }
+
+    /// The next of the track, and of what the video shows.
+    pub fn push(&mut self, pcm: &[u8], spans: Vec<Span>) {
+        self.pcm.extend(pcm);
+        self.spans.extend(spans);
+    }
+
+    /// The sound of the file, as far as the track and the spans go.
+    pub fn take(&mut self) -> Vec<u8> {
+        let mut out = Vec::new();
+        while self.left > 0 || self.begin_span() {
+            // What waited too long for its span.
+            let gone = self.base.saturating_sub(self.next).min(self.left);
+            self.give_silence(gone, &mut out);
+            self.drop_to(self.next);
+            let there = (self.pcm.len() / FRAME_BYTES) as u64;
+            if self.left > 0 && there == 0 {
+                break;
+            }
+            let frames = self.left.min(there);
+            out.extend(self.pcm.drain(..frames as usize * FRAME_BYTES));
+            self.base += frames;
+            self.next += frames;
+            self.left -= frames;
+        }
+        let over = self.pcm.len().saturating_sub(MOST_UNDECIDED);
+        self.drop_to(self.base + (over / FRAME_BYTES) as u64);
+        out
+    }
+
+    /// The track has ended: what the video has beyond it is silence.
+    pub fn finish(&mut self) -> Vec<u8> {
+        let mut out = self.take();
+        while self.left > 0 || self.begin_span() {
+            self.give_silence(self.left, &mut out);
+        }
+        out
+    }
+
+    fn give_silence(&mut self, frames: u64, out: &mut Vec<u8>) {
+        out.resize(out.len() + frames as usize * FRAME_BYTES, 0);
+        self.next += frames;
+        self.left -= frames;
+    }
+
+    fn begin_span(&mut self) -> bool {
+        let Some(span) = self.spans.pop_front() else {
+            return false;
+        };
+        if self.to != Some(span.from) {
+            self.next = at_interval(span.from, self.fps);
+        }
+        self.to = Some(span.to);
+        let before = at_interval(self.video, self.fps);
+        self.video += span.to - span.from;
+        self.left = at_interval(self.video, self.fps) - before;
+        true
+    }
+
+    /// Leave out the track before `frame`.
+    fn drop_to(&mut self, frame: u64) {
+        let frames = frame.saturating_sub(self.base);
+        let frames = frames.min((self.pcm.len() / FRAME_BYTES) as u64);
+        self.pcm.drain(..frames as usize * FRAME_BYTES);
+        self.base += frames;
+    }
+}
+
+/// The frame of the track at which `interval` of the video starts.
+fn at_interval(interval: u64, fps: u32) -> u64 {
+    (interval * u64::from(RATE) + u64::from(fps) / 2) / u64::from(fps)
 }
 
 /// A resampler with a windowed sinc filter whose ratio can change at any
