@@ -631,7 +631,11 @@ impl Tree {
 
     fn drop_list(&mut self, folder: u64) {
         // It stays `true`: an open folder can still fill the list again.
-        if self.nodes.get(&folder).is_some_and(|node| node.folder.is_cached) {
+        if self
+            .nodes
+            .get(&folder)
+            .is_some_and(|node| node.folder.is_cached)
+        {
             self.jobs.push(Job::Content(folder));
         }
     }
@@ -1002,7 +1006,10 @@ impl Tree {
 
     /// The files with content that a new start of the client can have taken away,
     /// by the time that it was written.
-    pub fn take_unsynced(&mut self, is_lost: impl Fn(Instant) -> bool) -> Vec<(u64, Option<PathBuf>)> {
+    pub fn take_unsynced(
+        &mut self,
+        is_lost: impl Fn(Instant) -> bool,
+    ) -> Vec<(u64, Option<PathBuf>)> {
         let mut lost = Vec::new();
         for (number, node) in &mut self.nodes {
             if let Some((_, at)) = node.writes.unsynced.take()

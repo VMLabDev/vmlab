@@ -616,12 +616,17 @@ impl Filesystem for Mount {
 
     fn open(&self, request: &Request, node: INodeNo, flags: OpenFlags, _: bool, reply: ReplyOpen) {
         let (files, opens) = (self.files.clone(), self.opens.clone());
-        let work = async move { files.open(node.0, how(flags)).await };
+        let how = how(flags);
+        let work = async move { files.open(node.0, how).await };
         self.run(request, work, move |result| match result {
             Ok((handle, can_keep)) => {
                 let mut flags = FopenFlags::empty();
                 if can_keep {
                     flags |= FopenFlags::FOPEN_KEEP_CACHE;
+                }
+                // Its `close` has no write to wait for, and no error to report.
+                if !how.write {
+                    flags |= FopenFlags::FOPEN_NOFLUSH;
                 }
                 reply.opened(opens.add(Open::File(handle)), flags);
             }

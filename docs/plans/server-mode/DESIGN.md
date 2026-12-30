@@ -858,7 +858,8 @@ it. A message says what is there now, and not what has happened.
 ### 6.7 What the mount does
 
 - **G1.** The mount keeps what it knows for as long as the messages tell of changes. It
-  tells the kernel to drop a name, the attributes or the content when a message says so.
+  tells the kernel to drop a name, the attributes or the content when a message says so. The
+  kernel also keeps the whole list of a watched folder.
 - **G2.** A small file, up to 64 KiB, comes with one request while it is opened. When a
   program opens the files of a folder one after the other, the mount reads the next 32 of
   them before they are asked for. It does that only in a watched folder.
@@ -866,7 +867,8 @@ it. A message says what is there now, and not what has happened.
   `stat` and a read of the same file wait for those of the file.
 - **G4.** An error of a write is reported by each `close` until an `fsync` of the same open
   file has reported it. A `close` alone does not use it up: a program that starts another
-  one closes the file there too, and the first program would never hear of the error.
+  one closes the file there too, and the first program would never hear of the error. The `close`
+  of a file that was opened only to read reports nothing. Its `fsync` does.
 - **G5.** When a name leads to another file than the kernel thinks, `open` ends with
   `ESTALE`, and the kernel looks the name up again and tries one more time. The mount keeps
   the file that the first try has opened for the second one, for 0.3 s. Else a program at the
@@ -875,6 +877,8 @@ it. A message says what is there now, and not what has happened.
   for a file with writes that no `fsync` has confirmed (D5). It leaves out what the client
   had for more than 60 s before its last sign of life: that is on the disk, because Linux
   writes after about 30 s. The time that the new start takes does not count.
+
+The speed of all this over the real connection is in [s1-files.md](s1-files.md).
 
 ## 7. Two clients and one lab
 
