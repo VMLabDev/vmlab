@@ -2810,7 +2810,9 @@ Each is a row for the release in `src/template/macos_setup.rs` and
   choice that does not take its state ends the boot, which is tried again. A
   host without tesseract is refused in P0.
 - **TB19. The updates** are turned off after the desktop is there, by
-  `updates-off.sh`, since the page of the setup leaves the download on.
+  `updates-off.sh`, since the page of the setup leaves the download on. That is
+  the download and each kind of installation. The search stays on: 27.3.1 drops
+  the setting for it, also when its own `softwareupdate --schedule off` made it.
 - **TB20. No blank icon stays on the disk.** The guest keeps the pictures of
   icons, also blank ones that came too late. After the work of the login the
   build looks at the 19 programs in the Dock. In 69 starts of older cards the

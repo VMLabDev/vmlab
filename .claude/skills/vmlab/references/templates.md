@@ -286,7 +286,7 @@ template "macos" {
   boots nothing and the template has no user. `vmlab123!` is the known password
   of our recipes; there is no default.
 - The build of 27.3.1 needs `tesseract` on the host: it reads the pages of the
-  setup and answers them (no network, no analytics, no FileVault, updates off).
+  setup and answers them (no network, no analytics, no FileVault, download of updates off).
   It draws blank icons of the Dock again before it seals.
 - `sep_session = "<path>"` (27.3.1 only, optional) names the user's file for the
   state of a session. Without it the user logs in and the widgets show placeholders.

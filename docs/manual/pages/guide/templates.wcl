@@ -525,8 +525,9 @@ SRC
     The first login of 27.3.1 shows pages of the setup before the desktop.
     The build answers them so that nothing is sent and no account at Apple is
     made: no connection to the internet, no analytics, no FileVault. It turns
-    the search, the download and the installation of updates off, which
-    System Settings shows. It reads the pages with `tesseract`, so the host
+    the download and the installation of updates off, which System Settings
+    shows. macOS 27.3.1 does not let the search for updates be turned off, so
+    a clone with a `nic` that reaches the internet can ask Apple for them. It reads the pages with `tesseract`, so the host
     must have that program for a build of 27.3.1. Some programs of
     27.3.1 work without an end, so the guest never gets quiet and the time
     ends this wait: 15 minutes after the start of the first boot, and 34

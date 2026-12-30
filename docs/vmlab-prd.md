@@ -4284,8 +4284,9 @@ m1n1, U-Boot and Linux.
   build reads the screen with tesseract, which a host of such a build must
   have, brings each choice into the state that it must have and presses the
   button only when the screen shows that state: no network, no analytics, no
-  FileVault, the default look of the windows. It then turns the search, the
-  download and the installation of updates off and reads the settings back.
+  FileVault, the default look of the windows. It then turns the
+  download and the installation of updates off and reads the settings back. The
+  search for updates stays on, since macOS 27.3.1 drops a setting against it.
   Some first-boot work of 27.3.1 does not end by itself, so the build goes on
   after 900 s and names the program that still works. macOS keeps the blank
   picture of an icon that was drawn too late, so the build looks at the Dock
