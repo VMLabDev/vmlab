@@ -129,8 +129,12 @@ FEATURES: dict[str, str] = {
     "record.script": "`vmlab script --record` finalises on a failing script",
     "record.wscript": "`m.record`, `Recording.stop()`, and a handle left open",
     "record.sound": "a recording has the guest's sound, whole and in step with the picture",
-    "record.sound.off": "`--no-audio` and `--compress-idle` leave the sound out",
+    "record.sound.off": "`--no-audio` leaves the sound out",
     "record.sound.restart": "the sound is in step after a reboot, a `vm restart` and a restore",
+    "record.sound.compress-idle": "`--compress-idle` cuts sound and picture at the same places",
+    "record.sound.windows": "a Windows guest's sound is whole and in step, with and without idle cuts",
+    "record.sound.hosts": "the sound is the same on a host with PipeWire, PulseAudio only and neither, at any volume",
+    "record.sound.virtio": "the sound of an aarch64 guest's virtio-snd is whole and in step",
     # -- networking --------------------------------------------------------
     "net.dhcp": "DHCP leases on a segment",
     "net.static-ip": "a static `nic { ip }`",
@@ -333,7 +337,9 @@ _GROUPS: dict[str, list[str]] = {
     ],
     "2d": ["vm.hw.gpu"],
     "2e": ["share.virtiofs", "share.readonly", "share.unmountable", "vm.hw.audio",
-           "record.sound", "record.sound.off", "record.sound.restart"],
+           "record.sound", "record.sound.off", "record.sound.restart",
+           "record.sound.compress-idle", "record.sound.windows", "record.sound.hosts",
+           "record.sound.virtio"],
     # macOS is a phase of its own after 2 (PRD §22), delivered with 2f.
     "2f": ["usb.controller", "usb.refusals", "usb.attach", "vm.hw.tsc", "vm.macos"],
     # The legacy PC: floppy controller, SMB1 guests.

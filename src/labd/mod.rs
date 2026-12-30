@@ -340,13 +340,6 @@ where
     result
 }
 
-/// Tell the client what it has to know of its recordings.
-fn say(notes: &[String], output: &crate::scripting::OutputSink) {
-    for note in notes {
-        output(format!("{note}\n"));
-    }
-}
-
 /// The start a `machine.start` performs once its pull and preflight are done.
 ///
 /// `vm start` refreshes a stale agent as `up` does (§19.4), in the background
@@ -607,13 +600,9 @@ impl LabdHandler {
                 // Recordings ride the boot (D20): checked and armed first, so
                 // a refusal costs nothing, started in each VM's paused
                 // window, and anything left over settled after.
-                let notes = lab.record_arm(&record, None).await?;
+                lab.record_arm(&record, None).await?;
                 let targets: Vec<String> = record.iter().map(|r| r.machine.clone()).collect();
-                let up = streamed(lab, stream, |output| {
-                    say(&notes, &output);
-                    lab.up_with(&machines, wait, output)
-                })
-                .await;
+                let up = streamed(lab, stream, |output| lab.up_with(&machines, wait, output)).await;
                 let settled = lab.record_settle(&targets).await;
                 up?;
                 settled?;
@@ -644,21 +633,16 @@ impl LabdHandler {
                 // the run's own, so the finalise that ends every recording a
                 // run started — success or failure — ends these too.
                 let run = lab.recordings.new_run();
-                let mut notes = Vec::new();
                 for r in &record {
-                    match lab
+                    if let Err(error) = lab
                         .record_start(&r.machine, r.path.as_deref(), &r.options, Some(run))
                         .await
                     {
-                        Ok(status) => notes.extend(status.note),
-                        Err(error) => {
-                            lab.record_finalise_run(run).await;
-                            return Err(error.into());
-                        }
+                        lab.record_finalise_run(run).await;
+                        return Err(error.into());
                     }
                 }
                 let result = streamed(lab, stream, |output| {
-                    say(&notes, &output);
                     crate::scripting::run_script_file(
                         lab.clone(),
                         &path,
@@ -720,10 +704,9 @@ impl LabdHandler {
                 })
                 .await?;
                 lab.preflight_binaries(std::slice::from_ref(&machine))?;
-                let notes = lab.record_arm(&record, None).await?;
+                lab.record_arm(&record, None).await?;
                 let targets: Vec<String> = record.iter().map(|r| r.machine.clone()).collect();
                 let started = streamed(lab, stream, |output| async move {
-                    say(&notes, &output);
                     start_machine_request(lab, &machine, &output).await
                 })
                 .await;
@@ -741,10 +724,9 @@ impl LabdHandler {
                 force,
                 record,
             } => {
-                let notes = lab.record_arm(&record, None).await?;
+                lab.record_arm(&record, None).await?;
                 let targets: Vec<String> = record.iter().map(|r| r.machine.clone()).collect();
                 let restarted = streamed(lab, stream, |output| async move {
-                    say(&notes, &output);
                     lab.restart_machine(&machine, force, &output).await
                 })
                 .await;

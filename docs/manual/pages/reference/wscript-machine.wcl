@@ -1350,8 +1350,7 @@ SRC
     (the error names the live file), when a key in `opts` is unknown or its
     value malformed (the error says which), when the extension, size or rate
     is refused, or when the host has no `ffmpeg` with the encoder the format
-    needs. With `compress_idle` the recording has no sound, and the script's
-    output says so. Emits `record.started`. See [Console recording](guide_recording).
+    needs. Emits `record.started`. See [Console recording](guide_recording).
   DOC
   code wscript { source = <<'SRC'
 fn main(lab: Lab) {

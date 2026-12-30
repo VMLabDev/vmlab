@@ -12,13 +12,16 @@ import json
 import os
 import pathlib
 import subprocess
+import time
 
+from harness import E2E
 from scenarios.legacy import stage_template
 
 TEMPLATE = "x86_64/ubuntu-26.04/26.04.3"
 RATE = 48_000
 # The most that sound and picture may be apart, in seconds.
 APART = 0.080
+TONE = E2E / "labs/record-sound-lab/guest/tone.py"
 
 
 def streams(video: pathlib.Path) -> dict:
@@ -93,6 +96,48 @@ def in_step(h, video: pathlib.Path, count: int) -> list[float]:
     return apart
 
 
+def cuts_in_step(h, video: pathlib.Path, marks: int, tones: list[float]) -> None:
+    """A recording with `--compress-idle=2 --timeline`: each tone is whole and
+    in step, and the still stretches around them are half a second."""
+    in_step(h, video, marks)
+    _, stretches, breaks = heard(video)
+    h.log.write(f"[record_sound] {video.name}: sound {stretches}, breaks {breaks}\n")
+    lengths = [b - a for a, b in stretches]
+    assert len(lengths) == len(tones) and not breaks, f"sound {stretches}, breaks {breaks}"
+    assert all(abs(got - want) < 0.05 for got, want in zip(lengths, tones)), f"{lengths} s of sound, not {tones}"
+    line = json.loads(video.with_name(video.name + ".events.json").read_text())
+    h.log.write(f"[record_sound] {video.name}: {line['duration']:.2f} s of video, cuts {line['cuts']}\n")
+    gone = [cut["wall_end"] - cut["wall_start"] for cut in line["cuts"]]
+    assert max(gone, default=0) > 5, f"no idle stretch was cut: {line['cuts']}"
+    sound = len(decoded(video, "-map", "0:a", "-ac", "1", "-ar", str(RATE), "-f", "s16le")) / 2 / RATE
+    assert abs(sound - line["duration"]) < 0.1, f"{sound:.2f} s of sound for {line['duration']:.2f} s of video"
+
+
+def put_tone(h, lab):
+    # The clone keeps them, but a snapshot restore can take them away.
+    h.vmlab("exec", "snd", "--", "mkdir", "-p", "/opt/tone", cwd=lab)
+    h.vmlab("cp", "/audio_alsa.py", "snd:/opt/tone/alsa.py", cwd=lab)
+    h.vmlab("cp", str(TONE), "snd:/opt/tone/tone.py", cwd=lab)
+
+
+def play(h, lab, seconds, every=5):
+    """The guest plays the tone. The number of marks in it."""
+    out = h.vmlab("exec", "snd", "--timeout", str(seconds + 60), "--", "python3", "/opt/tone/tone.py",
+                  str(seconds), str(every), cwd=lab, timeout=seconds + 90).out
+    assert "breaks=0" in out, f"the guest itself played with breaks: {out}"
+    return len(range(1, seconds, every))
+
+
+def whole(h, video, count, seconds) -> list[float]:
+    """The tone is there once, without a break, and in step."""
+    apart = in_step(h, video, count)
+    _, stretches, breaks = heard(video)
+    assert len(stretches) == 1 and not breaks, f"sound {stretches}, breaks {breaks}"
+    length = stretches[0][1] - stretches[0][0]
+    assert abs(length - seconds) < 0.05, f"{length:.3f} s of sound, not {seconds}"
+    return apart
+
+
 def run(h):
     secs = int(os.environ.get("VMLAB_E2E_SOUND_SECS") or 20)
     stage_template(h, TEMPLATE)
@@ -102,16 +147,10 @@ def run(h):
 
         def ready():
             h.wait_ready(lab, "snd")
-            # The clone keeps them, but a snapshot restore can take them away.
-            h.vmlab("exec", "snd", "--", "mkdir", "-p", "/opt/tone", cwd=lab)
-            h.vmlab("cp", "/audio_alsa.py", "snd:/opt/tone/alsa.py", cwd=lab)
-            h.vmlab("cp", str(lab / "guest/tone.py"), "snd:/opt/tone/tone.py", cwd=lab)
+            put_tone(h, lab)
 
         def tone(seconds, every=5):
-            out = h.vmlab("exec", "snd", "--timeout", str(seconds + 60), "--", "python3", "/opt/tone/tone.py",
-                          str(seconds), str(every), cwd=lab, timeout=seconds + 90).out
-            assert "breaks=0" in out, f"the guest itself played with breaks: {out}"
-            return len(range(1, seconds, every))
+            return play(h, lab, seconds, every)
 
         def record(name, *options):
             return h.vmlab("record", "start", "snd", "-o", str(rec / name), *options, cwd=lab).text
@@ -132,11 +171,7 @@ def run(h):
             info = streams(rec / name)
             assert info["video"]["codec_name"] == video and info["audio"]["codec_name"] == audio, info
             assert info["audio"]["sample_rate"] == str(RATE) and info["audio"]["channels"] == 2, info
-            apart = in_step(h, rec / name, count)
-            _, stretches, breaks = heard(rec / name)
-            assert len(stretches) == 1 and not breaks, f"sound {stretches}, breaks {breaks}"
-            length = stretches[0][1] - stretches[0][0]
-            assert abs(length - seconds) < 0.05, f"{length:.3f} s of sound, not {seconds}"
+            apart = whole(h, rec / name, count, seconds)
             return f"{seconds} s of tone, {apart[0] * 1000:.0f} ms apart at first and {apart[-1] * 1000:.0f} ms at last"
 
         h.check("record.sound", lambda: sound("tone.mp4", secs, "h264", "aac"),
@@ -149,17 +184,26 @@ def run(h):
             tone(2)
             stop()
             assert "audio" not in streams(rec / "off.mp4"), "--no-audio left a sound track"
-            said = record("idle.mp4", "--compress-idle")
-            tone(2)
-            stop()
-            assert "audio" not in streams(rec / "idle.mp4"), "--compress-idle left a sound track"
-            assert "`snd` has no sound: idle compression" in said, said
             return True
 
-        h.check("record.sound.off", without, "`--no-audio` and `--compress-idle` give a video only, and the second says so")
+        h.check("record.sound.off", without, "`--no-audio` gives a video only")
 
-        def restarts():
-            record("restart.mp4")
+        def cuts():
+            record("cuts.mp4", "--compress-idle=2", "--timeline")
+            # One mark, and then a still picture under a tone that goes on.
+            count = tone(6, 10)
+            time.sleep(8)
+            count += tone(6, 10)
+            time.sleep(8)
+            stop()
+            cuts_in_step(h, rec / "cuts.mp4", count, [6, 6])
+            return True
+
+        h.check("record.sound.compress-idle", cuts,
+                "the silence between two tones is cut out of both tracks, a tone over a still picture is not")
+
+        def restarts(name, *options):
+            record(name, *options)
             count = tone(4)
             # In place, by the guest itself.
             boot = h.vmlab("exec", "snd", "--", "cat", "/proc/sys/kernel/random/boot_id", cwd=lab).out
@@ -177,10 +221,12 @@ def run(h):
             ready()
             count += tone(4)
             stop()
-            in_step(h, rec / "restart.mp4", count)
-            _, stretches, breaks = heard(rec / "restart.mp4")
+            in_step(h, rec / name, count)
+            _, stretches, breaks = heard(rec / name)
             assert len(stretches) == 4 and not breaks, f"sound {stretches}, breaks {breaks}"
             return True
 
-        h.check("record.sound.restart", restarts,
+        h.check("record.sound.restart", lambda: restarts("restart.mp4"),
                 "one file through a guest reboot, a `vm restart` and a snapshot restore, in step after each")
+        h.check("record.sound.restart", lambda: restarts("restart-cut.mp4", "--compress-idle=2"),
+                "the same with `--compress-idle`")

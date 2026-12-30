@@ -60,7 +60,9 @@ DOC
   p <<'DOC'
 A recording of a VM with `audio = true` has a sound track with what the guest
 plays: AAC in `.mp4`, Opus in `.webm`, both stereo at 48 kHz. You need no
-option for it, and `--no-audio` leaves it out. A VM without a sound card gives
+option for it, and `--no-audio` leaves it out. It is the same for every sound
+card: the Intel HDA of an x86 VM, the virtio sound card of an aarch64 VM and the
+USB sound device of macOS on the M1. A VM without a sound card gives
 a file with video only. The microphone is never recorded. What you hear and
 what is recorded are separate: the volume of the VM's node, a mute or a host
 with no sound server changes nothing in the file, and a slow `ffmpeg` does not
@@ -76,9 +78,17 @@ the lab daemon's log says how much was lost.
 DOC
 
   p <<'DOC'
-`--compress-idle` cuts the video, and sound does not survive such cuts, so a
-recording with it has no sound track. The command that starts it says so in
-one line.
+Sound and picture are at most 80 ms apart, also after such a gap. On a host with
+too few free processors for the VM a picture can come a little later than that. The
+same holds for a guest that shows its picture late itself: macOS 13.5 on the M1
+does so by about 0.1 seconds, live as in a recording. With `--compress-idle` both are
+cut at the same places.
+DOC
+
+  p <<'DOC'
+A VM that was started by an older vmlab gives no sound for a recording. If it
+has `audio = true`, `vmlab record start` refuses it until you restart the VM or
+give `--no-audio`.
 DOC
 
   h2 "The pointer rule"
@@ -136,9 +146,16 @@ received cover no more than 64x64 pixels in total and vmlab sent no input
 during it. A blinking caret or a clock with seconds does not break an idle
 run, because QEMU reports dirt in 16-pixel cells and such a change stays well
 under the area. A run of idle intervals longer than the threshold, 2 seconds
-unless `--compress-idle=SECS` names another, becomes half a second of video.
+unless `--compress-idle=SECS` names another, is cut to its last half second.
 A click on a static screen is never cut, because the interval it lands in is
 not idle.
+DOC
+
+  p <<'DOC'
+In a recording with sound, an interval in which the guest plays something you
+can hear is not idle either, so music over a still screen stays whole. The
+limit is a peak of -70 dB of full scale. A program that keeps its stream open
+and plays silence stays below it. With `--no-audio` only the screen and the input count.
 DOC
 
   p <<'DOC'
@@ -282,7 +299,7 @@ DOC
 
   list {
     li "No GIF. Convert the MP4 afterwards with ffmpeg."
-    li "No sound with `--compress-idle`, and none of the microphone."
+    li "The microphone is not recorded."
     li "A container has no display, so it cannot be recorded: `unsupported`, with `machine X has no display`."
     li "A person's pointer in a VNC viewer is not tracked; only input vmlab sent moves the drawn pointer or appears in the timeline."
     li "A virtio-gpu guest that hides its cursor still shows the last cursor shape QEMU sent."

@@ -16,11 +16,18 @@
 //! input was sent — pixels whose value actually changed, not the area the
 //! rectangles cover, since a display may repaint far more than it changes
 //! (vmlab-hv's native protocol reports a whole-screen flush for a caret); a run of idle intervals longer than the threshold is cut
-//! to [`IDLE_KEEP`] of output. Because idle frames repeat one picture, the
-//! core holds back nothing but a duration while a run is open and emits the
+//! to its last [`IDLE_KEEP`]. Because idle frames repeat one picture, the
+//! core holds back nothing but that picture while a run is open and emits the
 //! kept frames when it closes, so a caret or a clock never defeats the cut
 //! and a click on a static screen is never cut.
+//!
+//! An interval in which the guest plays a sound is not idle either. The
+//! sound can come a moment after the picture of its time, so
+//! [`Core::sound`] takes intervals back out of an open idle run. What the
+//! video shows of the wall clock is a list of [`Span`]s, by which
+//! [`super::sound::Splice`] cuts the sound at the same places.
 
+use std::collections::VecDeque;
 use std::time::Duration;
 
 use image::{RgbImage, imageops};
@@ -156,6 +163,14 @@ pub struct Cut {
     pub kept: f64,
 }
 
+/// Intervals that follow each other in the video, `from` included and `to`
+/// not.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Span {
+    pub from: u64,
+    pub to: u64,
+}
+
 /// One input in the timeline: when it happened in the output video (through
 /// any cuts), when on the wall clock, and what it was.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -198,6 +213,18 @@ impl CursorShape {
     }
 }
 
+/// What comes without a picture, and waits for its interval: see
+/// [`Core::later`].
+#[derive(Debug, Clone)]
+pub(super) enum Later {
+    Input(InputEvent),
+    Cursor(CursorShape),
+    Pointer { x: i64, y: i64, visible: bool },
+}
+
+/// The most of them that wait.
+const MOST_LATER: usize = 1024;
+
 #[derive(Debug, Clone)]
 struct Ripple {
     /// Source (framebuffer) coordinates.
@@ -235,12 +262,25 @@ pub struct Core {
     /// The guest hid its pointer (vmlab-hv's native protocol).
     pointer_hidden: bool,
     ripples: Vec<Ripple>,
+    /// What waits for its interval, in the order of its times.
+    later: VecDeque<(Duration, Later)>,
     /// Intervals whose end has been processed.
     intervals: u64,
     /// Output video length so far.
     video: Duration,
-    /// The open idle run, if any: wall start and accumulated length.
-    idle: Option<(Duration, Duration)>,
+    /// The first interval of the open idle run, if any.
+    idle: Option<u64>,
+    /// The picture of the open idle run, as its last interval showed it: what
+    /// ends the run is not in it. `None` before its first interval.
+    still: Option<Frame>,
+    /// An event came since `still` was composed.
+    still_stale: bool,
+    /// The guest plays a sound up to this interval, which is not included.
+    sound_until: u64,
+    /// What the video shows, not yet taken.
+    spans: Vec<Span>,
+    /// [`Core::finish`] was called: no further interval is processed.
+    finished: bool,
     cuts: Vec<Cut>,
     timeline: Vec<TimelineEntry>,
     /// The frames due and not yet taken, never more than `queue_limit`
@@ -275,9 +315,15 @@ impl Core {
             pointer: None,
             pointer_hidden: false,
             ripples: Vec::new(),
+            later: VecDeque::new(),
             intervals: 0,
             video: Duration::ZERO,
             idle: None,
+            still: None,
+            still_stale: false,
+            sound_until: 0,
+            spans: Vec::new(),
+            finished: false,
             cuts: Vec::new(),
             timeline: Vec::new(),
             out: Frames::default(),
@@ -303,10 +349,24 @@ impl Core {
         self.video
     }
 
-    /// When the video starts, as an offset from the start of the recording.
-    /// `None` while it waits for the guest's first pixels.
-    pub(super) fn origin(&self) -> Option<Duration> {
-        self.first.map(|interval| self.due(interval))
+    /// The interval that the video starts with, and when that is, as an
+    /// offset from the start of the recording. `None` while it waits for the
+    /// guest's first pixels.
+    pub(super) fn origin(&self) -> Option<(u64, Duration)> {
+        self.first.map(|interval| (interval, self.due(interval)))
+    }
+
+    /// The end of the last interval, as an offset from the start of the
+    /// recording.
+    pub(super) fn end(&self) -> Duration {
+        self.interval_start()
+    }
+
+    /// What the video shows since the last call, up to `now`. An open idle
+    /// run is not in it yet.
+    pub(super) fn take_spans(&mut self, now: Duration) -> Vec<Span> {
+        self.advance(now);
+        std::mem::take(&mut self.spans)
     }
 
     /// The most pictures that wait for the encoder: [`QUEUE_BYTES`] of
@@ -350,7 +410,7 @@ impl Core {
     /// the first event of a recording. The cursor shape is unknown again
     /// (research 05: a new QEMU, or a reboot, may or may not redefine it).
     pub fn connected(&mut self, at: Duration, w: u16, h: u16) {
-        self.advance(at);
+        self.event(at);
         self.cursor = None;
         self.pointer_hidden = false;
         self.resize(w, h);
@@ -358,7 +418,7 @@ impl Core {
 
     /// The connection dropped; the last picture holds until it is back.
     pub fn disconnected(&mut self, at: Duration) {
-        self.advance(at);
+        self.event(at);
         self.cursor = None;
     }
 
@@ -366,9 +426,30 @@ impl Core {
     /// previous picture stays on screen until the first rectangle of the new
     /// one arrives.
     pub fn desktop_size(&mut self, at: Duration, w: u16, h: u16) {
-        self.advance(at);
+        self.event(at);
         self.cursor = None;
         self.resize(w, h);
+    }
+
+    /// Something happens at `at` that says nothing of the pictures before it.
+    /// It waits until its interval is processed, so a picture that was made
+    /// earlier and comes after it still has its own place.
+    pub(super) fn later(&mut self, at: Duration, what: Later) {
+        if self.finished {
+            return;
+        }
+        let place = self.later.partition_point(|(other, _)| *other <= at);
+        self.later.insert(place, (at, what));
+        // The clock stands still while ffmpeg takes no frame.
+        while self.later.len() > MOST_LATER {
+            self.advance(self.later[0].0);
+        }
+    }
+
+    /// Something of the display happens at `at`.
+    fn event(&mut self, at: Duration) {
+        self.advance(at);
+        self.still_stale = true;
     }
 
     fn resize(&mut self, w: u16, h: u16) {
@@ -384,7 +465,7 @@ impl Core {
     /// outside the current size are dropped rather than failing. Only the
     /// pixels whose value it changes count towards the interval's activity.
     pub fn rect(&mut self, at: Duration, x: u16, y: u16, w: u16, h: u16, bgrx: &[u8]) {
-        self.advance(at);
+        self.event(at);
         self.waiting_for_frame = false;
         if w == 0 || h == 0 || bgrx.len() < 4 {
             return;
@@ -429,14 +510,18 @@ impl Core {
     /// A native cursor shape arrived. The native stream sends the shape again
     /// on pointer moves and reports visibility separately.
     pub fn cursor(&mut self, at: Duration, shape: CursorShape) {
-        self.advance(at);
+        self.event(at);
+        self.show_cursor(shape);
+    }
+
+    fn show_cursor(&mut self, shape: CursorShape) {
         self.cursor = Some(shape);
     }
 
     /// An RFB cursor shape arrived. Suppress QEMU's stale re-announcement
     /// after a display reset.
     pub fn rfb_cursor(&mut self, at: Duration, shape: CursorShape) {
-        self.advance(at);
+        self.event(at);
         if self
             .defined
             .as_ref()
@@ -453,7 +538,11 @@ impl Core {
     /// shown — vmlab-hv's native protocol does; RFB never says. A move keeps
     /// the interval active, as an input does, so it reaches the video.
     pub fn pointer_state(&mut self, at: Duration, x: i64, y: i64, visible: bool) {
-        self.advance(at);
+        self.event(at);
+        self.place_pointer(x, y, visible);
+    }
+
+    fn place_pointer(&mut self, x: i64, y: i64, visible: bool) {
         if self.pointer != Some((x, y)) || self.pointer_hidden == visible {
             self.input_in_interval = true;
         }
@@ -463,7 +552,11 @@ impl Core {
 
     /// vmlab sent `event` to the display.
     pub fn input(&mut self, at: Duration, event: InputEvent) {
-        self.advance(at);
+        self.event(at);
+        self.take_input(at, event);
+    }
+
+    fn take_input(&mut self, at: Duration, event: InputEvent) {
         let at = at.max(self.interval_start());
         match &event {
             InputEvent::Move { x, y } => self.pointer = Some((*x, *y)),
@@ -501,7 +594,10 @@ impl Core {
         // Video time of this moment: what has been emitted, plus what the
         // open idle run will contribute when this input closes it, plus the
         // way into the current interval.
-        let pending = self.idle.map(|(_, len)| self.kept(len)).unwrap_or_default();
+        let pending = self
+            .idle
+            .map(|start| self.kept(self.length(start, self.intervals)))
+            .unwrap_or_default();
         let into = if self.waiting_for_frame {
             Duration::ZERO
         } else {
@@ -512,6 +608,33 @@ impl Core {
             wall: at.as_secs_f64(),
             event,
         });
+    }
+
+    /// The guest plays a sound from `from` to `to`. Both may be past: the
+    /// intervals of an open idle run in which it plays are idle no more.
+    pub fn sound(&mut self, from: Duration, to: Duration) {
+        if self.settings.compress_idle.is_none() {
+            return;
+        }
+        let until = self.interval_at(to) + 1;
+        self.sound_until = self.sound_until.max(until);
+        let Some(start) = self.idle else {
+            return;
+        };
+        let from = self.interval_at(from).max(start);
+        let until = until.min(self.intervals);
+        if from >= until {
+            return;
+        }
+        self.close_idle(from);
+        self.show_still(from, until);
+        self.idle = (until < self.intervals).then_some(until);
+    }
+
+    /// The interval that holds `at`.
+    fn interval_at(&self, at: Duration) -> u64 {
+        let intervals = at.as_nanos() * u128::from(self.settings.fps) / 1_000_000_000;
+        u64::try_from(intervals).unwrap_or(u64::MAX - 1)
     }
 
     // --- the clock ------------------------------------------------------
@@ -528,11 +651,14 @@ impl Core {
     /// is a playable video rather than a container with no stream in it.
     pub fn finish(&mut self, now: Duration) -> Frames {
         self.advance(now);
-        self.close_idle();
+        self.close_idle(self.intervals);
         if self.video.is_zero() {
-            self.emit(now, 1);
-            self.video += self.dt;
+            self.first.get_or_insert(self.intervals);
+            let frame = self.compose(now);
+            self.emit(frame, 1);
+            self.keep(self.intervals, self.intervals + 1);
         }
+        self.finished = true;
         std::mem::take(&mut self.out)
     }
 
@@ -544,21 +670,55 @@ impl Core {
         Duration::from_nanos(interval * 1_000_000_000 / u64::from(self.settings.fps))
     }
 
-    /// Queue `count` frames of the picture at wall time `t`. When the queue
+    /// Queue `count` frames that show `frame`. When the queue
     /// is full they show the newest queued picture instead: the video keeps
     /// its length and loses the change, and memory stays bounded.
-    fn emit(&mut self, t: Duration, count: u64) {
-        let frame = self.compose(t);
+    fn emit(&mut self, frame: Frame, count: u64) {
         if !self.out.push(frame, count, self.queue_limit) {
             self.out.hold(count);
             self.dropped += count;
         }
     }
 
-    /// Process intervals whose end is at or before `now`.
+    /// The intervals `from..to` are in the video: its length, and the span.
+    fn keep(&mut self, from: u64, to: u64) {
+        self.video += self.length(from, to);
+        match self.spans.last_mut() {
+            Some(last) if last.to == from => last.to = to,
+            _ => self.spans.push(Span { from, to }),
+        }
+    }
+
+    /// Show the picture of the open idle run in the intervals `from..to`.
+    fn show_still(&mut self, from: u64, to: u64) {
+        if let Some(frame) = self.still.clone() {
+            self.emit(frame, to - from);
+            self.keep(from, to);
+        }
+    }
+
+    /// The length of the intervals `from..to` in the video.
+    fn length(&self, from: u64, to: u64) -> Duration {
+        Duration::from_nanos(self.dt.as_nanos() as u64 * (to - from))
+    }
+
+    /// Process intervals whose end is at or before `now`, each with what
+    /// waited for it.
     fn advance(&mut self, now: Duration) {
-        while self.due(self.intervals + 1) <= now {
+        while !self.finished {
             let end = self.due(self.intervals + 1);
+            while let Some((at, what)) = self.later.pop_front_if(|(at, _)| *at <= now && *at < end)
+            {
+                self.still_stale = true;
+                match what {
+                    Later::Input(event) => self.take_input(at, event),
+                    Later::Cursor(shape) => self.show_cursor(shape),
+                    Later::Pointer { x, y, visible } => self.place_pointer(x, y, visible),
+                }
+            }
+            if end > now {
+                return;
+            }
             self.step(end);
         }
     }
@@ -573,20 +733,25 @@ impl Core {
             return;
         }
         self.first.get_or_insert(self.intervals);
-        let start = self.interval_start();
         let ripple_live = self
             .ripples
             .iter()
             .any(|r| r.start < end && end < r.start + RIPPLE_DURATION);
-        let active = self.dirty_area > IDLE_AREA || self.input_in_interval || ripple_live;
+        let active = self.dirty_area > IDLE_AREA
+            || self.input_in_interval
+            || ripple_live
+            || self.intervals < self.sound_until;
         if self.settings.compress_idle.is_none() || active {
-            self.close_idle();
-            self.emit(end, 1);
-            self.video += self.dt;
+            self.close_idle(self.intervals);
+            let frame = self.compose(end);
+            self.emit(frame, 1);
+            self.keep(self.intervals, self.intervals + 1);
+            self.still = None;
         } else {
-            match &mut self.idle {
-                Some((_, len)) => *len += self.dt,
-                None => self.idle = Some((start, self.dt)),
+            self.idle.get_or_insert(self.intervals);
+            if self.still.is_none() || self.still_stale {
+                self.still = Some(self.compose(end));
+                self.still_stale = false;
             }
         }
         self.ripples.retain(|r| end < r.start + RIPPLE_DURATION);
@@ -603,25 +768,24 @@ impl Core {
         }
     }
 
-    /// Emit the frames an open idle run owes and record the cut if it was
-    /// shortened.
-    fn close_idle(&mut self) {
-        let Some((start, len)) = self.idle.take() else {
+    /// End the open idle run before the interval `end`: emit the frames it
+    /// owes, which are its last ones, and record the cut if it was shortened.
+    fn close_idle(&mut self, end: u64) {
+        let Some(start) = self.idle.take().filter(|start| *start < end) else {
             return;
         };
+        let len = self.length(start, end);
         let kept = self.kept(len);
-        let frames = (kept.as_nanos() / self.dt.as_nanos().max(1)) as usize;
+        let frames = (kept.as_nanos() / self.dt.as_nanos().max(1)) as u64;
         if frames > 0 {
-            // Idle frames show the picture as it stands; no ripple can be
-            // live, since a ripple keeps an interval active.
-            self.emit(start + len, frames as u64);
-            self.video += self.dt * frames as u32;
+            self.show_still(end - frames, end);
         }
         if self.settings.timeline && kept < len {
+            let wall_start = self.due(start);
             self.cuts.push(Cut {
-                wall_start: start.as_secs_f64(),
-                wall_end: (start + len).as_secs_f64(),
-                kept: (self.dt * frames as u32).as_secs_f64(),
+                wall_start: wall_start.as_secs_f64(),
+                wall_end: (wall_start + len).as_secs_f64(),
+                kept: self.length(0, frames).as_secs_f64(),
             });
         }
     }

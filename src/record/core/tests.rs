@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use super::{Core, CursorShape, Frame};
+use super::{Core, CursorShape, Frame, Later, MOST_LATER};
 use crate::record::input::InputEvent;
 use crate::record::{Format, Settings, Size};
 
@@ -52,6 +52,59 @@ fn disabled_timeline_keeps_input_activity_without_event_or_cut_history() {
     assert_eq!(core.video_duration(), secs(1.1));
     assert!(core.timeline().is_empty());
     assert!(core.cuts().is_empty());
+}
+
+/// The pointer moves and vmlab sends an input before a picture arrives that
+/// was made earlier. Each is shown from its own time on.
+#[test]
+fn a_late_picture_keeps_its_place_after_a_pointer_move_and_an_input() {
+    let size = Size::new(16, 16);
+    let mut core = Core::new(settings(10, size, None));
+    core.connected(secs(0.0), 16, 16);
+    let shape = CursorShape {
+        hotspot: (0, 0),
+        width: 1,
+        height: 1,
+        rgba: vec![0, 255, 0, 255],
+    };
+    let (x, y) = (3, 3);
+    core.later(secs(0.55), Later::Input(InputEvent::Text));
+    core.later(
+        secs(0.45),
+        Later::Pointer {
+            x,
+            y,
+            visible: true,
+        },
+    );
+    core.later(secs(0.45), Later::Cursor(shape));
+    core.rect(secs(0.25), 0, 0, 16, 16, &solid(16, 16, RED));
+    let frames = core.tick(secs(1.0));
+    assert_eq!(frames.len(), 10);
+    for (i, frame) in frames.iter().enumerate() {
+        let picture = if i < 2 { BLACK } else { RED };
+        assert_eq!(pixel(frame, size, 9, 9), picture, "frame {i}");
+        let pointer = if i < 4 { picture } else { GREEN };
+        assert_eq!(pixel(frame, size, 3, 3), pointer, "frame {i}");
+    }
+    assert!((core.timeline()[0].at - 0.55).abs() < 0.001);
+}
+
+#[test]
+fn what_waits_for_its_interval_has_a_limit() {
+    let mut core = Core::new(settings(10, Size::new(8, 8), None));
+    core.connected(secs(0.0), 8, 8);
+    for i in 0..3 * MOST_LATER as u64 {
+        core.later(
+            Duration::from_millis(i),
+            Later::Input(InputEvent::Move { x: i as i64, y: 0 }),
+        );
+        assert!(core.later.len() <= MOST_LATER);
+    }
+    core.finish(secs(10.0));
+    assert_eq!(core.pointer, Some((3 * MOST_LATER as i64 - 1, 0)));
+    core.later(secs(11.0), Later::Input(InputEvent::Text));
+    assert!(core.later.is_empty());
 }
 
 #[test]
@@ -910,4 +963,80 @@ fn a_long_idle_run_below_the_threshold_is_not_cloned() {
     assert!(core.cuts().is_empty(), "the run is below the threshold");
     assert_eq!(frames.len(), 17_971, "no output time is lost");
     assert_eq!(core.dropped_frames(), 0, "one picture, nothing to drop");
+}
+
+/// The intervals of all spans, after the core has gone on to `now`.
+fn shown(core: &mut Core, now: f64) -> Vec<(u64, u64)> {
+    let spans = core.take_spans(secs(now));
+    spans.iter().map(|s| (s.from, s.to)).collect()
+}
+
+#[test]
+fn a_stretch_with_sound_is_not_idle() {
+    let size = Size::new(32, 32);
+    let mut core = Core::new(settings(10, size, Some(1.0)));
+    core.connected(Duration::ZERO, 32, 32);
+    // A still picture for 10 s, with sound from 3.0 to 6.0 s that is told as
+    // it plays.
+    for i in 0..30 {
+        let at = 3.0 + f64::from(i) * 0.1;
+        core.tick(secs(at));
+        core.sound(secs(at), secs(at + 0.09));
+    }
+    core.finish(secs(10.0));
+    // The last half second of the first stretch, the sound, and the last
+    // half second of the other.
+    assert_eq!(shown(&mut core, 10.0), [(25, 60), (95, 100)]);
+    assert_eq!(core.video_duration(), secs(4.0));
+    assert_eq!(core.cuts().len(), 2);
+    assert_eq!(
+        (core.cuts()[0].wall_start, core.cuts()[0].wall_end),
+        (0.0, 3.0)
+    );
+    assert_eq!(
+        (core.cuts()[1].wall_start, core.cuts()[1].wall_end),
+        (6.0, 10.0)
+    );
+}
+
+#[test]
+fn a_sound_told_late_is_taken_out_of_the_open_idle_run() {
+    let size = Size::new(32, 32);
+    let mut core = Core::new(settings(10, size, Some(1.0)));
+    core.connected(Duration::ZERO, 32, 32);
+    assert!(core.tick(secs(4.0)).is_empty());
+    // It played from 3.0 to 3.2 s.
+    core.sound(secs(3.0), secs(3.15));
+    assert_eq!(shown(&mut core, 4.0), [(25, 32)]);
+    assert_eq!(core.tick(secs(4.0)).len(), 7);
+    // The stretch after it is idle again, and is cut from its start.
+    core.finish(secs(8.0));
+    assert_eq!(shown(&mut core, 8.0), [(75, 80)]);
+    assert_eq!(core.cuts()[1].wall_start, 3.2);
+}
+
+/// The picture ends the idle run first, and the sound of the same moment
+/// comes after it: what the cut keeps is the end of the run.
+#[test]
+fn the_end_of_an_idle_run_is_what_stays_of_it() {
+    let size = Size::new(128, 128);
+    let mut core = Core::new(settings(10, size, Some(1.0)));
+    core.connected(Duration::ZERO, 128, 128);
+    core.rect(secs(5.01), 0, 0, 128, 128, &solid(128, 128, [255, 0, 0]));
+    let frames = core.tick(secs(5.1));
+    core.sound(secs(4.95), secs(5.05));
+    core.finish(secs(5.5));
+    assert_eq!(shown(&mut core, 9.0), [(45, 55)]);
+    // The new picture is not in the stretch before it.
+    assert!(all(&frames[4], [0; 3]) && all(&frames[5], [255, 0, 0]));
+}
+
+#[test]
+fn sound_changes_nothing_without_compression() {
+    let size = Size::new(32, 32);
+    let mut core = Core::new(settings(10, size, None));
+    core.connected(Duration::ZERO, 32, 32);
+    core.sound(secs(0.5), secs(0.6));
+    assert_eq!(core.finish(secs(1.0)).len(), 10);
+    assert_eq!(shown(&mut core, 5.0), [(0, 10)]);
 }

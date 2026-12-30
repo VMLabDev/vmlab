@@ -186,6 +186,41 @@ fn a_break_of_the_stream_is_silence_of_its_length() {
     }
 }
 
+/// After 1 s the times are 60 ms earlier than the sound before them: the
+/// queue of the sound card got shorter. The track leaves 60 ms out, once, and
+/// the stream is in step again.
+#[test]
+fn a_stream_that_is_early_leaves_sound_out_and_is_in_step() {
+    let mut guest = Guest::new(0, 48_000);
+    let pieces = (0..400)
+        .map(|i| {
+            let early = if i < 200 { 0.0 } else { 0.06 };
+            guest.piece(f64::from(i) * 0.005 - early, 240)
+        })
+        .collect();
+    let mut track = SoundTrack::default();
+    let out = record(&mut track, pieces, 3.0);
+    let sounds = sounds(&out);
+    assert_eq!(sounds.len(), 1, "{sounds:?}");
+    assert!(
+        near(sounds[0].0, 0.0, 0.001) && near(sounds[0].1, 1.94, 0.002),
+        "{sounds:?}"
+    );
+    // Whole but for the one place.
+    assert!(worst_step(&out[100..42_000]) < 0.001);
+    assert!(worst_step(&out[49_000..93_000]) < 0.001);
+    // 30 ms are too few for that: the stream stays whole.
+    let mut guest = Guest::new(0, 48_000);
+    let pieces = (0..400)
+        .map(|i| {
+            let early = if i < 200 { 0.0 } else { 0.03 };
+            guest.piece(f64::from(i) * 0.005 - early, 240)
+        })
+        .collect();
+    let out = record(&mut SoundTrack::default(), pieces, 3.0);
+    assert!(worst_step(&out[100..90_000]) < 0.001);
+}
+
 #[test]
 fn a_change_of_the_rate_goes_on_in_place() {
     let mut guests = [Guest::new(0, 44_100), Guest::new(1, 96_000)];
@@ -307,4 +342,86 @@ fn a_piece_that_comes_too_late_is_lost_and_moves_nothing() {
     assert!(near(track.lost() as f64, 9_600.0, 2.0), "{}", track.lost());
     let sounds = sounds(&out);
     assert!(near(sounds[0].1 + 0.7, 1.0, 0.001), "{sounds:?}");
+}
+
+/// A track whose left samples count up from its start.
+fn counted(from: u64, frames: u64) -> Vec<u8> {
+    (from..from + frames)
+        .flat_map(|n| [(n % 30_000) as i16; 2])
+        .flat_map(i16::to_le_bytes)
+        .collect()
+}
+
+#[test]
+fn a_splice_takes_the_spans_out_of_the_track() {
+    let span = |from, to| Span { from, to };
+    // 10 intervals are a second. The track comes in pieces of 700 frames,
+    // and the spans before and after their sound.
+    let mut splice = Splice::new(10, 0);
+    let mut out = Vec::new();
+    for n in 0..70 {
+        let spans = match n {
+            0 => vec![span(0, 2)],
+            10 => vec![span(2, 3), span(7, 8)],
+            30 => vec![span(8, 9)],
+            _ => vec![],
+        };
+        splice.push(&counted(n * 700, 700), spans);
+        out.extend(splice.take());
+    }
+    let mut expected = counted(0, 14_400);
+    expected.extend(counted(33_600, 9_600));
+    assert_eq!(out, expected);
+    // The video goes on after the end of the track.
+    splice.push(&[], vec![span(9, 11)]);
+    out.extend(splice.finish());
+    assert_eq!(out.len(), 7 * 4_800 * FRAME_BYTES);
+}
+
+#[test]
+fn many_cuts_add_up_no_rounding() {
+    // An interval is 6857.14 frames.
+    let mut splice = Splice::new(7, 0);
+    let mut out = 0;
+    for n in 0..200 {
+        let spans = vec![Span {
+            from: n * 7 + 3,
+            to: n * 7 + 5,
+        }];
+        splice.push(&counted(0, 48_000), spans);
+        out += splice.take().len() / FRAME_BYTES;
+    }
+    assert_eq!(out as u64, at_interval(400, 7));
+}
+
+#[test]
+fn a_long_idle_stretch_costs_no_memory() {
+    let mut splice = Splice::new(10, 0);
+    for n in 0..100 {
+        splice.push(&counted(n * 48_000, 48_000), vec![]);
+        assert!(splice.take().is_empty());
+        assert!(splice.pcm.len() <= MOST_UNDECIDED);
+    }
+    // It ends without a cut: what it held is in its place after silence.
+    splice.push(&[], vec![Span { from: 0, to: 1_000 }]);
+    let out = splice.take();
+    let silence = 40 * 48_000 * FRAME_BYTES;
+    assert!(out[..silence].iter().all(|b| *b == 0));
+    assert_eq!(out[silence..], counted(40 * 48_000, 60 * 48_000));
+}
+
+#[test]
+fn dither_is_no_sound_and_a_quiet_tone_is() {
+    let piece = |peak: f32| Piece {
+        at: 2_000_000_000,
+        stream: 0,
+        rate: 48_000,
+        frames: vec![[0.0, 0.0], [0.0, peak], [-peak / 2.0, 0.0]],
+    };
+    assert_eq!(piece(0.0).loud(), None);
+    assert_eq!(piece(3.0 / 32768.0).loud(), None);
+    // -60 dB of full scale.
+    let (from, to) = piece(0.001).loud().unwrap();
+    assert_eq!(from, secs(2.0));
+    assert_eq!(to - from, Duration::from_nanos(62_500));
 }

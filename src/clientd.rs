@@ -13,6 +13,7 @@ use std::collections::HashMap;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -668,6 +669,8 @@ struct Program {
     /// Links that say goodbye to their server.
     ending: Mutex<Vec<Arc<Link>>>,
     callers: Arc<Needs>,
+    /// Folders that are watched, for all servers together (F16).
+    watches: Arc<AtomicU64>,
 }
 
 impl Program {
@@ -678,6 +681,7 @@ impl Program {
             links: Mutex::default(),
             ending: Mutex::default(),
             callers: Arc::new(Needs::new()),
+            watches: Arc::default(),
         }))
     }
 
@@ -766,7 +770,7 @@ impl Program {
         let known = known.map_err(failed)?;
         // A list that cannot be read stops this, and is never taken as empty (K3).
         let served = Served::open(&self.servers, name).map_err(failed)?;
-        let link = Arc::new(Link::new(name, known, served));
+        let link = Arc::new(Link::new(name, known, served, self.watches.clone()));
         let need = link.needs.add();
         // The server can be away for long, and the labs of the last program still
         // run there. So they need the link before the first connection.
@@ -856,11 +860,11 @@ struct Link {
 }
 
 impl Link {
-    fn new(name: &str, known: Known, served: Served) -> Self {
+    fn new(name: &str, known: Known, served: Served, watches: Arc<AtomicU64>) -> Self {
         let served = Arc::new(served);
         Self {
             name: name.to_owned(),
-            files: Arc::new(FileServer::new(served.clone(), known.wait)),
+            files: Arc::new(FileServer::sharing(served.clone(), known.wait, watches)),
             known,
             served,
             needs: Arc::new(Needs::new()),

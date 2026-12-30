@@ -3,7 +3,8 @@
 //! They are on the disk before the server gets anything of them, so that a new
 //! client program serves the same paths to a lab that still runs.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::ffi::{OsStr, OsString};
 use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -42,18 +43,53 @@ pub(super) struct View {
     pub tree: Tree,
     /// Device and number of the hidden folders, to know them by another path
     /// too, such as a second mount of the same disk.
-    pub hidden: HashSet<(u64, u64)>,
+    pub hidden: HashSet<Id>,
+    /// For the same reason the folders above them and the links on the way, and the
+    /// names in these folders that lead there. A name can be of something that is
+    /// not there yet.
+    above: HashMap<Id, HashSet<OsString>>,
 }
+
+/// Device and number.
+type Id = (u64, u64);
 
 impl View {
     fn new(labs: Labs) -> Self {
         let tree = Tree::new(labs.labs.values().map(|lab| &lab.list));
-        let id = |folder: &PathBuf| {
-            let found = std::fs::symlink_metadata(folder).ok()?;
+        let id = |path: &Path| {
+            let found = std::fs::symlink_metadata(path).ok()?;
             Some((found.dev(), found.ino()))
         };
-        let hidden = tree.hidden.iter().filter_map(id).collect();
-        Self { labs, tree, hidden }
+        let hidden = tree.hidden.iter().filter_map(|path| id(path)).collect();
+        let mut above: HashMap<Id, HashSet<OsString>> = HashMap::new();
+        for path in tree.hidden.iter().chain(&tree.held) {
+            if let Some(id) = id(path) {
+                above.entry(id).or_default();
+            }
+            for path in path.ancestors() {
+                if let (Some(folder), Some(name)) = (path.parent(), path.file_name())
+                    && let Some(id) = id(folder)
+                {
+                    above.entry(id).or_default().insert(name.to_owned());
+                }
+            }
+        }
+        Self {
+            labs,
+            tree,
+            hidden,
+            above,
+        }
+    }
+
+    /// This leads to a folder of vmlab, by whatever path it was found. `node` is
+    /// what has the name now.
+    pub fn is_above_own(&self, folder: Id, name: &OsStr, node: Option<Id>) -> bool {
+        node.is_some_and(|node| self.above.contains_key(&node))
+            || self
+                .above
+                .get(&folder)
+                .is_some_and(|names| names.contains(name))
     }
 }
 
@@ -203,6 +239,16 @@ fn check(list: &mut List, accepted: &Accepted, own: &[PathBuf]) -> Result<()> {
         .into_iter()
         .map(|(p, _)| p.clone())
         .collect();
-    list.paths.retain(|path, _| !open.contains(path));
+    // The folders first, so what is above a path is known by then.
+    for path in open {
+        let taken = list.paths.remove(&path);
+        // Below a folder with a larger right it would get that one.
+        let above = path.ancestors().find_map(|path| list.paths.get(path));
+        if let (Some(taken), Some(above)) = (taken, above)
+            && taken.right < above.right
+        {
+            list.paths.insert(path, taken);
+        }
+    }
     own.iter().try_for_each(|folder| list.hide(folder))
 }
