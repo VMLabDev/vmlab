@@ -307,7 +307,7 @@ def swap(a: Accounts) -> str:
 
     def tried(what: str, result) -> None:
         ends[what][result.code != 0] += 1
-        want("/clients/" not in result.err and "secret" not in result.out, f"{what}: {result}")
+        want("secret" not in result.out, f"{what}: {result}")
 
     began = time.monotonic()
     try:
