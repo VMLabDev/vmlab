@@ -86,7 +86,7 @@ pub(super) fn of_lab_with_work(root: &Path, home: &Path, work: Option<&Path>) ->
 }
 
 /// The same with this home folder and these folders of vmlab.
-pub(super) fn of_lab_in(root: &Path, home: &Path, own: &[PathBuf]) -> Result<List> {
+pub(crate) fn of_lab_in(root: &Path, home: &Path, own: &[PathBuf]) -> Result<List> {
     let (mut file, imports) = crate::config::load_lab_root_with_imports(root)?;
     crate::instance::apply(&mut file, root)?;
     of_file(&file, &imports, home, own)
