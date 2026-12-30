@@ -2008,8 +2008,8 @@ fn a_change_of_the_translation_never_runs_the_block_of_the_page_before() {
     const SECOND: u64 = BASE + 0x3_8000;
     const TWIN: u64 = BASE + 0x3_a000;
     const AT: u64 = BASE + ALIAS;
-    // Normal memory, accessed, for a page of EL1.
-    const PAGE: u64 = 3 | 1 << 10;
+    // Normal memory, accessed, of one ASID.
+    const PAGE: u64 = 3 | 1 << 10 | 1 << 11;
     // tlbi vmalle1is
     let tlbi = asm::sys(0x0418, 31);
     let machine = Machine::new(2, &[STR_W8_X4, ONWARD, asm::blr(2), HVC]);
