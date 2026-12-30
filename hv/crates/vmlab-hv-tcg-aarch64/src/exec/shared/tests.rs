@@ -2006,7 +2006,8 @@ fn a_dropped_part_leaves_the_own_table() {
 fn a_change_of_the_translation_never_runs_the_block_of_the_page_before() {
     const TABLES: u64 = BASE + 0x3_4000;
     const SECOND: u64 = BASE + 0x3_8000;
-    const AT: u64 = 1 << 30 | BASE;
+    const TWIN: u64 = BASE + 0x3_a000;
+    const AT: u64 = BASE + ALIAS;
     // Normal memory, accessed, for a page of EL1.
     const PAGE: u64 = 3 | 1 << 10;
     // tlbi vmalle1is
@@ -2058,8 +2059,8 @@ fn a_change_of_the_translation_never_runs_the_block_of_the_page_before() {
         assert!(near_code(&cpu, FUNCTION).is_some(), "it went for nothing");
     }
     // Back and forth between two address spaces.
-    set(ROOT - 0x2000 + 0x2000, FUNCTION);
-    for (root, asid, result) in [(ROOT, 7, 1), (TABLES, 0, 2), (ROOT, 7, 1)] {
+    set(TWIN, FUNCTION);
+    for (root, asid, result) in [(TWIN, 7, 1), (TABLES, 0, 2), (TWIN, 7, 1)] {
         cpu.state.system.regs[reg::TTBR0_EL1] = root | asid << 48;
         cpu.state.refresh();
         near(&mut cpu, result);
