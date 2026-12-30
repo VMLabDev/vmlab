@@ -7048,8 +7048,9 @@ impl<M: Memory> Cpu<M> {
         self.jit.as_ref().map_or(0, jit::Jit::linked)
     }
 
-    /// Set every linked jump back to its stub and empty the jump cache, and the
-    /// CPU's own table beside it: every block is dropped, or the code under them may have changed.
+    /// Set every linked jump back to its stub and empty the jump cache and the
+    /// CPU's own table beside it: every block is dropped, or the code under
+    /// them may have changed.
     fn unlink_all(&mut self) {
         self.chaining.links.forget();
         if let Some(jit) = &mut self.jit {

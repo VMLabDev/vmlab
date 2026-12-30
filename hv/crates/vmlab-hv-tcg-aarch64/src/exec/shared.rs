@@ -1687,7 +1687,8 @@ impl<M: Memory> Cpu<M> {
     }
 
     /// A page ended whose blocks this CPU can have in its jump cache and its
-    /// own table: the first is emptied, and the second drops the page. `own`: a store of this CPU ended it.
+    /// own table: the first is emptied, and the second drops the page. `own`:
+    /// a store of this CPU ended it.
     pub(super) fn end_shared_page(&mut self, address: u64, own: bool, first: &mut bool) {
         if self.shared.is_none() || !(own || self.side.holds_code(address)) {
             return;
