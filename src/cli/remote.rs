@@ -5,7 +5,7 @@ use std::io::{IsTerminal as _, Write as _};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use anyhow::{Result, bail};
+use anyhow::{Context as _, Result, bail};
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::mpsc;
 
@@ -16,7 +16,7 @@ use crate::client_files::served::Served;
 use crate::clientd::{self, Want};
 use crate::config::validate::is_dns_label;
 use crate::known_servers::Servers;
-use crate::remote_command::{self, Event, Here, Lost, Request, Shown, Size, Terminal};
+use crate::remote_command::{self, Event, Exit, Here, Lost, Request, Shown, Size, Terminal};
 use crate::template::cli::TemplateCmd;
 
 /// Where a command runs when the user has chosen a server (X2).
@@ -126,6 +126,11 @@ pub(crate) fn place(command: &Command) -> Place {
                 Some(_) => LabOf::Either,
             },
         ),
+        // This asks the server if there is a console. [`run`] does the rest.
+        Command::Console {
+            clipboard: Some(_), ..
+        } => Place::NotYet("console --clipboard"),
+        Command::Console { vm, .. } => shows("console", lab_of(Some(vm))),
         Command::Validate => with_files(shows("validate", LabOf::Folder)),
         // The file of a recording belongs on the client.
         Command::Up { record, .. } if !record.record.is_empty() => Place::NotYet("up --record"),
@@ -193,7 +198,6 @@ pub(crate) fn place(command: &Command) -> Place {
         Command::Worktree { .. } => Place::NotYet("worktree"),
         Command::Playbook { .. } => Place::NotYet("playbook"),
         Command::Template { .. } => Place::NotYet("template"),
-        Command::Console { .. } => Place::NotYet("console"),
         Command::Script { .. } => Place::NotYet("script"),
         Command::App { .. } => Place::NotYet("app"),
         Command::Dev { .. } => Place::NotYet("dev"),
@@ -213,7 +217,9 @@ fn references(command: &Command) -> Vec<&str> {
         Command::Up { vms, .. } | Command::Down { vms, .. } | Command::Pull { vms } => {
             vms.iter().map(String::as_str).collect()
         }
-        Command::Exec { vm, .. } | Command::Shell { vm, .. } => vec![vm.as_str()],
+        Command::Exec { vm, .. } | Command::Shell { vm, .. } | Command::Console { vm, .. } => {
+            vec![vm.as_str()]
+        }
         Command::Vm {
             cmd: VmCmd::Start { vm, .. } | VmCmd::Stop { vm, .. },
         } => vec![vm.as_str()],
@@ -292,6 +298,7 @@ pub(super) fn run(cli: &Cli) -> Result<Option<ExitCode>> {
     };
     let terminal = terminal(rule.input);
     let keys = terminal.is_some_and(|terminal| terminal.keys);
+    let name = lab.as_ref().map(|(name, _)| name.clone());
     let request = Request::new(remote_command::own_words()?, lab, rule.input, terminal)?;
     let end = lab::rt()?.block_on(async {
         if let Some(files) = files {
@@ -313,7 +320,14 @@ pub(super) fn run(cli: &Cli) -> Result<Option<ExitCode>> {
         end
     });
     match end {
-        Ok(exit) => Ok(Some(ExitCode::from(exit.code()))),
+        Ok(exit) => {
+            if let (Exit::Code(0), Command::Console { vm, tcp, .. }) = (exit, &cli.command) {
+                let (lab, vm) = lab::split_vm_ref(vm)?;
+                let lab = lab.or(name).context("the command names no lab")?;
+                super::console::open_from_server(&server, &lab, &vm, *tcp)?;
+            }
+            Ok(Some(ExitCode::from(exit.code())))
+        }
         Err(error) => match error.downcast_ref::<Lost>() {
             Some(lost) => {
                 // The terminal can be in the middle of a line of the guest.
@@ -462,6 +476,8 @@ mod tests {
             (&["exec", "a", "--", "id"], LabOf::Folder),
             (&["exec", "web/a", "--", "x/y"], LabOf::Words),
             (&["shell", "web/a"], LabOf::Words),
+            (&["console", "a", "--tcp"], LabOf::Folder),
+            (&["console", "web/a"], LabOf::Words),
             (&["snapshot", "create", "s"], LabOf::Folder),
             (&["snapshot", "restore", "s", "--vm", "web/a"], LabOf::Words),
             (&["snapshot", "list", "a"], LabOf::Folder),
@@ -518,6 +534,7 @@ mod tests {
         for words in [
             &["exec", "../a", "--", "id"][..],
             &["shell", "web/../../a"],
+            &["console", "../../a"],
             &["logs", "../../../etc"],
             &["logs", "web/a/b"],
             &["down", "a", "../b"],

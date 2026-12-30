@@ -48,21 +48,22 @@ def as_user(user: str, *words: str, cwd: str | None = None) -> list[str]:
 class Accounts:
     """`vmlab` in the folder of the lab: on the server, and at the client."""
 
-    def __init__(self, h, lab):
-        self.h, self.lab = h, lab
+    def __init__(self, h, lab, folder: str = LAB):
+        self.h, self.lab, self.folder = h, lab, folder
         self.service = self.link = None
+        self.users: list[str] = []
         self.mount = ""
 
     def alice(self, *words: str, **kw):
         """In the folder of the lab as the server has it: in the mount."""
-        return self.h.run(as_user("alice", "vmlab", *words, cwd=self.mount + LAB), **kw)
+        return self.h.run(as_user("alice", "vmlab", *words, cwd=self.mount + self.folder), **kw)
 
     def named(self, *words: str, **kw):
         """On the server without a file of the client, for when it is away."""
         return self.h.run(as_user("alice", "vmlab", *words), cwd="/home/alice", **kw)
 
-    def dana(self, *words: str, cwd: str = LAB, **kw):
-        return self.h.run(as_user("dana", "vmlab", *words), cwd=cwd, **kw)
+    def dana(self, *words: str, cwd: str | None = None, **kw):
+        return self.h.run(as_user("dana", "vmlab", *words), cwd=cwd or self.folder, **kw)
 
     def same(self, *words: str, code: int = 0):
         there, here = self.alice(*words, check=False), self.dana(*words, check=False)
@@ -79,7 +80,56 @@ class Accounts:
                           and self.h.run(["sh", "-c", "ss -ltn | grep -q :8655"], check=False).code == 0,
                           timeout=20, what="the port service")
 
-    def ready(self, *machines: str) -> None:
+    def stop_service(self) -> None:
+        """Cuts the connection of each client."""
+        self.service.kill()
+        self.service.wait()
+
+    def set_up(self, *users: str) -> None:
+        """The server with the account of alice, and the users of other machines."""
+        for user in ("vmlab-port", "alice", *users):
+            self.h.run(["useradd", "-m", "-s", "/bin/sh", user])
+            self.users.append(user)
+        for path, mode in (("/var/lib/vmlab-port", "700"), ("/run/vmlab-port", "755")):
+            self.h.run(["install", "-d", "-o", "vmlab-port", "-g", "vmlab-port", "-m", mode, path])
+        self.start_service()
+        self.h.vmlab("server", "allow", "alice")
+        self.link = self.h.background(as_user("alice", "vmlab", "__linkd"), cwd="/home/alice")
+
+    def pair(self, user: str, name: str) -> None:
+        """The server is `home` for this user, who is `name` there."""
+        with open("/tmp/pair", "w") as out:
+            waiting = subprocess.Popen(as_user("alice", "vmlab", "server", "pair"), stdout=out, cwd="/home/alice")
+        try:
+            def command():
+                lines = [line.strip() for line in open("/tmp/pair")]
+                return next((line for line in lines if line.startswith("vmlab server add ")), None)
+            words = self.h.wait_until(command, timeout=30, what="the command of `vmlab server pair`").split()[1:]
+            self.h.run(as_user(user, "vmlab", *words, "--as", "home", "--name", name), cwd=f"/home/{user}")
+        finally:
+            waiting.terminate()
+            waiting.wait()
+
+    def tear_down(self) -> None:
+        """All of it goes, because the next scenario makes the same accounts."""
+        for process in (self.link, self.service):
+            if process:
+                process.kill()
+                process.wait()
+        for user in self.users:
+            self.h.run(["pkill", "-KILL", "-u", user], check=False)
+        time.sleep(1)
+        # The link daemon was killed, so its mounts are still there.
+        for line in open("/proc/self/mounts").read().splitlines():
+            if line.split()[2] == "fuse.vmlab-client":
+                self.h.run(["umount", "-l", line.split()[1]])
+        for user in self.users:
+            uid = self.h.run(["id", "-u", user]).out.strip()
+            self.h.run(["userdel", "-r", user])
+            self.h.run(["rm", "-rf", f"/tmp/vmlab-{uid}"])
+        self.h.run(["rm", "-rf", "/var/lib/vmlab-port", "/run/vmlab-port"])
+
+    def ready(self, *machines: str, timeout: float = 180) -> None:
         def is_ready(machine):
             lines = self.dana("status", "-v", check=False).out.splitlines()
             for line, detail in zip(lines, lines[1:]):
@@ -87,7 +137,7 @@ class Accounts:
                     return "ready=yes" in detail
             return False
         for machine in machines:
-            self.h.wait_until(lambda: is_ready(machine), timeout=180, what=f"{machine} to report ready")
+            self.h.wait_until(lambda: is_ready(machine), timeout=timeout, what=f"{machine} to report ready")
 
     def state(self, machine: str) -> str:
         for line in self.dana("status").out.splitlines():
@@ -107,10 +157,7 @@ def change(old: str, new: str) -> None:
 
 def prepare(a: Accounts) -> None:
     h = a.h
-    for user in ("vmlab-port", "alice", "dana"):
-        h.run(["useradd", "-m", "-s", "/bin/sh", user])
-    for path, mode in (("/var/lib/vmlab-port", "700"), ("/run/vmlab-port", "755")):
-        h.run(["install", "-d", "-o", "vmlab-port", "-g", "vmlab-port", "-m", mode, path])
+    a.set_up("dana")
     # Only the client has the lab. A part of it is behind an absolute link, and the ISO
     # image is outside of its folder.
     shutil.copytree(a.lab, LAB)
@@ -121,20 +168,7 @@ def prepare(a: Accounts) -> None:
         iso.write(bytes(1 << 20))
     change("    cpus     = 1\n", f'    cpus     = 1\n    cdrom    = "{ISO}"\n')
     h.run(["chown", "-Rh", "dana:dana", LAB, os.path.dirname(ISO)])
-    a.start_service()
-    h.vmlab("server", "allow", "alice")
-    a.link = h.background(as_user("alice", "vmlab", "__linkd"), cwd="/home/alice")
-    with open("/tmp/pair", "w") as out:
-        waiting = subprocess.Popen(as_user("alice", "vmlab", "server", "pair"), stdout=out, cwd="/home/alice")
-    try:
-        def command():
-            lines = [line.strip() for line in open("/tmp/pair")]
-            return next((line for line in lines if line.startswith("vmlab server add ")), None)
-        words = h.wait_until(command, timeout=30, what="the command of `vmlab server pair`").split()[1:]
-        a.dana(*words, "--as", "home", "--name", "laptop")
-    finally:
-        waiting.terminate()
-        waiting.wait()
+    a.pair("dana", "laptop")
     a.dana("server", "use", "home")
     h.wait_until(lambda: a.dana("status", check=False).code == 0, timeout=30, what="the server")
 
@@ -394,8 +428,7 @@ def cut(a: Accounts) -> None:
     for seconds in (4322, 4323):
         a.h.wait_until(lambda: in_guest(seconds), timeout=30, what=f"sleep {seconds} in the guest")
     a.h.wait_until(lambda: len(commands_there().splitlines()) >= 4, timeout=30, what="four commands on the server")
-    a.service.kill()
-    a.service.wait()
+    a.stop_service()
     for name, process in held.items():
         _, errors = process.communicate(timeout=30)
         want(process.returncode == 1 and "was lost" in errors, f"{name}: {process.returncode} {errors}")
@@ -432,8 +465,7 @@ def away(a: Accounts) -> None:
                             stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     a.h.wait_until(lambda: a.named("exec", f"{NAME}/box", "--", "test", "-e", "/started", check=False).code == 0,
                    timeout=300, what="the script in box")
-    a.service.kill()
-    a.service.wait()
+    a.stop_service()
     _, errors = held.communicate(timeout=30)
     want(held.returncode == 1 and "`up` goes on there" in errors, f"up: {held.returncode} {errors}")
 
@@ -468,7 +500,4 @@ def run(h):
                 h.check(feature, lambda: step(a), detail)
         finally:
             a.dana("destroy", "--discard-guest-changes", check=False)
-            for process in (a.link, a.service):
-                if process:
-                    process.kill()
-                    process.wait()
+            a.tear_down()

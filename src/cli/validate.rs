@@ -384,19 +384,9 @@ fn miette_to_anyhow(e: ConfigErrors) -> anyhow::Error {
     // The lines after the first of a message are commands to copy (card
     // #3272), which a wrapped report cuts in two.
     if e.issues.iter().any(|issue| issue.message.contains('\n')) {
-        return anyhow::anyhow!("{:?}", Unwrapped(e));
+        return anyhow::anyhow!(e.unwrapped_report());
     }
-    anyhow::anyhow!("{:?}", miette::Report::new(e))
-}
-
-/// The report of the errors with no line wrapped.
-struct Unwrapped(ConfigErrors);
-
-impl std::fmt::Debug for Unwrapped {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let handler = miette::MietteHandlerOpts::new().wrap_lines(false).build();
-        miette::ReportHandler::debug(&handler, &self.0, f)
-    }
+    anyhow::anyhow!(e.report())
 }
 
 #[cfg(test)]

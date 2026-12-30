@@ -390,6 +390,37 @@ async fn a_vms_install_cdrom_is_ejected_through_the_media_capability() {
         .unwrap();
 }
 
+/// A machine on a busy host opens its control socket late (G2531): one that
+/// is alive is waited for past 10 s.
+#[tokio::test(start_paused = true)]
+async fn a_control_socket_that_comes_late_is_waited_for() {
+    let dir = tempfile::tempdir().unwrap();
+    let run = dir.path();
+    let log = run.join("vmlab-hv.log");
+    let bin = fake_binary(run, "exec sleep 30");
+    let proc = Proc::spawn(
+        "late",
+        &bin.display().to_string(),
+        &[],
+        &Default::default(),
+        &log,
+    )
+    .await
+    .unwrap();
+    let proc = crate::labd::hypervisor::host::host_process(proc);
+    let socket = run.join("control.sock");
+    let late = socket.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_secs(90)).await;
+        // The socket is a real one, so real time from here.
+        tokio::time::resume();
+        serve_once_spawned(late.parent().unwrap().to_owned(), late, vec![]);
+    });
+    let connected = connect_retry(&socket, &proc, &log, 0, CONTROL_WAIT).await;
+    proc.kill().await;
+    connected.expect("the late socket is taken");
+}
+
 /// What the binary says on its way out is the error, not a timeout.
 #[tokio::test]
 async fn a_hypervisor_that_exits_during_startup_is_reported() {
@@ -521,4 +552,19 @@ async fn a_secret_handover_stops_when_the_launch_failed() {
         "{error}"
     );
     assert_eq!(std::fs::read(&path).unwrap(), b"redacted");
+}
+
+/// A file of a client answers late while its connection is down. The mount ends
+/// that wait, so vmlab-hv gets the time for it.
+#[test]
+fn a_file_of_a_client_gives_the_start_more_time() {
+    let with = |disk: &str| start_limit(&serde_json::json!({"disks": [{"path": disk}], "cpus": 1}));
+    assert_eq!(with("/home/ann/lab/disc.iso"), CONTROL_WAIT);
+    let state = "/home/ann/.local/state/vmlab/clients/00112233445566778899aabbccddeeff";
+    // The disks of its lab are on the server.
+    assert_eq!(with(&format!("{state}/labs/web/disk.qcow2")), CONTROL_WAIT);
+    assert_eq!(
+        with(&format!("{state}/root/home/bob/lab/disc.iso")),
+        START_LIMIT_WITH_CLIENT
+    );
 }

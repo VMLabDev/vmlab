@@ -142,7 +142,9 @@ restore image and composes the disk with the disk composer of B6b
 UDIF reader (`apple::udif`, MC12-u). With a `login` and that `gpu` on the
 template the build boots macOS (`template/macos_setup.rs`, card #3275): the
 first-boot work and the account, then the first login, each boot on an
-overlay that a failed try throws away,
+overlay that a failed try throws away (for 27.3.1, card #3172, it reads and
+answers the pages of the setup with tesseract and draws blank Dock icons
+again, `macos_setup/screen.rs`),
 and the record's mark `apple-derived` (`store::APPLE_DERIVED_FILE`) bars
 push, export and release.
 `sep_session` on such a VM or template of 27.3.1 (card #3694) is the user's
@@ -357,7 +359,9 @@ Module map under `src/`:
 - `linkd.rs` — the link daemon of server mode (§23.2, unfinished),
   `vmlab __linkd`: registers its account at the port service, takes over the
   connections of its clients, answers `status` channels, runs the commands
-  of `command` channels and mounts the files of `files` channels (`client_mount/`).
+  of `command` channels, mounts the files of `files` channels (`client_mount/`) and
+  carries the VNC socket of a machine over `vnc` channels (`cli/console.rs` is the
+  client's end).
   `cli/server.rs` is `vmlab server`; `cli/server_setup.rs` its `install` and
   `uninstall` (section 10), the units of each account and the server half of
   `status`.

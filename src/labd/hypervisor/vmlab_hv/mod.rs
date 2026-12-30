@@ -466,7 +466,8 @@ impl Hypervisor for VmlabHv {
         let proc = Proc::spawn(&spec.label, &binary, &args, &spec.env, &spec.log).await?;
         let proc: Arc<dyn Process> = super::host::host_process(proc);
         let handing = handover.map(SecretHandover::start);
-        let connected = connect_retry(control_sock, &proc, &spec.log, log_from).await;
+        let limit = start_limit(&serde_json::to_value(&description)?);
+        let connected = connect_retry(control_sock, &proc, &spec.log, log_from, limit).await;
         if let Some(handing) = handing {
             // vmlab-hv reads its description before it binds the control
             // socket, so a connection means the pipe was read.
@@ -525,6 +526,37 @@ impl Hypervisor for VmlabHv {
     }
 }
 
+/// How long a vmlab-hv that is alive may take to its control socket. It binds
+/// that socket after the slow parts of a start. For macOS on the M1 these were
+/// the renderer of the host GPU (up to 23 s), the list of shaders to fill
+/// (10 s, more with each program that a guest used) and the memory for
+/// compiled code (12 s), 42 s in all (G2531, card #3172). One that ends is
+/// seen at once, whatever this says.
+const CONTROL_WAIT: Duration = Duration::from_secs(180);
+
+/// The same with a file of a client (PRD §23.4). While the connection to the
+/// client is down, an access waits, and the mount itself ends the wait with an
+/// error. vmlab-hv then exits and names the file, so this limit is only for a
+/// fault of vmlab-hv.
+const START_LIMIT_WITH_CLIENT: Duration = Duration::from_secs(600);
+
+fn start_limit(description: &serde_json::Value) -> Duration {
+    fn has_client_file(value: &serde_json::Value) -> bool {
+        use serde_json::Value;
+        match value {
+            Value::String(text) => crate::client_paths::Client::of(Path::new(text)).is_some(),
+            Value::Array(values) => values.iter().any(has_client_file),
+            Value::Object(values) => values.values().any(has_client_file),
+            _ => false,
+        }
+    }
+    if has_client_file(description) {
+        START_LIMIT_WITH_CLIENT
+    } else {
+        CONTROL_WAIT
+    }
+}
+
 /// Wait for the control socket to answer the handshake, failing fast — and
 /// quoting what the hypervisor wrote past `log_from` — if it exits first.
 async fn connect_retry(
@@ -532,9 +564,11 @@ async fn connect_retry(
     proc: &Arc<dyn Process>,
     log: &Path,
     log_from: u64,
+    limit: Duration,
 ) -> Result<HvControl> {
     let mut last = None;
-    for _ in 0..100 {
+    let until = tokio::time::Instant::now() + limit;
+    while tokio::time::Instant::now() < until {
         if !proc.is_running() {
             return Err(crate::qemu::process::exited_during_startup(
                 "vmlab-hv",
@@ -554,8 +588,9 @@ async fn connect_retry(
     proc.kill().await;
     let why = last.map(|e| format!(": {e:#}")).unwrap_or_default();
     bail!(
-        "vmlab-hv control socket {} never came up{why}",
-        sock.display()
+        "vmlab-hv control socket {} did not come up within {} s{why}",
+        sock.display(),
+        limit.as_secs()
     )
 }
 

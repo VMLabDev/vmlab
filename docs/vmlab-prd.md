@@ -441,7 +441,7 @@ Each VM block can express:
   - `qemu_binary` — an absolute path. Every VM whose `gpu {}` resolves to that host GPU, in all three modes, runs it instead of `qemu-system-<arch>` from `PATH`. A file named `qemu-system-<a>` whose `<a>` is not the VM's QEMU arch is refused, naming both; a file of any other name is taken as given. A missing or non-executable path is refused, naming the host GPU and the path, by `vmlab validate` for the GPUs a lab uses and again at VM start. Such a VM also gets `-L <dir>`, where `<dir>` is the stock QEMU's data directory — `<prefix>/share/qemu` for the `qemu-system-<arch>` on `PATH`, symlinks followed — when that directory exists, so a minimal build finds the firmware and option ROMs it was not installed beside; QEMU still searches its own data directory after `-L`, so a full build loses nothing. With no stock QEMU on `PATH`, nothing is added. `vmlab status -v` shows `qemu=<path>` after `host_gpu=` for a VM that ran one.
 - `qemu_env` — a record of strings, `{ KEY: "value" }` (WCL has no map type; the keys are identifiers). Applied to the QEMU process's own environment after the inherited Vulkan loader variables are removed and vmlab's derived `VK_LOADER_DRIVERS_SELECT`/`VK_DRIVER_FILES` and PCI-filter variables set, and an explicit host setting beats a derived one: a `qemu_env` key replaces vmlab's value for it. A key that is empty or contains `=` is refused. The `vmlab: env:` line lists every variable vmlab set, `qemu_env` included, with values. `vmlab status -v` shows the same set after `qemu=`, as `env=NAME=value,...` by name, values in full (the host user controls this configuration and a path is the usual value; do not put secrets here because logs and status expose these values, and untrusted guests and templates must not supply host configuration); `vmlab status --json` carries it as the VM's `qemu_env` object. Both are what the VM was started with, recorded at that start, so a host config edited since does not change what a running VM reports; a VM that set nothing shows no `env=` and no `qemu_env`.
 
-  There is no host-wide `qemu_binary` and no one-off CLI override. Template builds never carry a `gpu {}`, so they always run the stock QEMU.
+  There is no host-wide `qemu_binary` and no one-off CLI override. A template build runs on vmlab-hv as well. A template's `gpu {}` (§6.1) picks the host GPU of its build VM by the same rules, and a clone does not inherit it.
 
   **One device per guest: the PCI filter.** Two identical cards (two RTX 5090s) both match the driver filter (`*nvidia*`), and the Vulkan loader cannot filter by PCI address; Mesa's device-select layer could, but breaks Venus. So under `vulkan`, for a picked GPU, the emulator also gets vmlab's own implicit Vulkan layer, `VK_LAYER_VMLAB_pci_filter`: it answers `vkEnumeratePhysicalDevices` and `vkEnumeratePhysicalDeviceGroups` with only the device whose `VK_EXT_pci_bus_info` address is the host GPU's `address`, and passes every other call through. A Venus guest therefore sees exactly the card `egl-headless` scans out from — one device, on every host, identical cards or not; the layer is always on rather than only where two cards collide, because it costs one property query per device at enumeration and the guest then sees the same thing everywhere. A device that cannot report its PCI address is hidden, since it is not the one asked for.
   - The layer is C (`src/qemu/vk_pci_filter.c`) compiled by the crate's build script and embedded in the `vmlab` binary — no separate release artefact. At VM start the lab daemon writes it and its manifest into `<data dir>/vk-layer/<digest>/` (content-addressed, so a written directory never changes), and sets `VK_ADD_IMPLICIT_LAYER_PATH=<that dir>` and `VMLAB_VK_PCI_ADDRESS=<address>` beside the driver filter. The data directory, not the runtime one, because the loader maps the library executable and the runtime directory's `/tmp` fallback can be `noexec`.
@@ -4279,12 +4279,25 @@ m1n1, U-Boot and Linux.
   with a warning, for the memory and for `pmp_clpc_name`. The first boot lets
   the first-boot work of macOS end and makes the declared account as an
   administrator. The second boot logs the account in once and answers the
-  window for the type of the keyboard. Neither has a network. A template with
-  a `provision` or a `playbook` gets a third boot for them, with the `nic`
-  that it declares. Each boot runs on an overlay of the disk of the last good
+  window for the type of the keyboard. Neither has a network. The first login
+  of 27.3.1 shows pages of the setup before the desktop (card #3172). The
+  build reads the screen with tesseract, which a host of such a build must
+  have, brings each choice into the state that it must have and presses the
+  button only when the screen shows that state: no network, no analytics, no
+  FileVault, the default look of the windows. It then turns the
+  download and the installation of updates off and reads the settings back. The
+  search for updates stays on, since macOS 27.3.1 drops a setting against it.
+  Some first-boot work of 27.3.1 does not end by itself, so the build goes on
+  after 900 s and names the program that still works. macOS keeps the blank
+  picture of an icon that was drawn too late, so the build looks at the Dock
+  before the shutdown of that boot, and while a tile has no picture it empties
+  the store of icons and has macOS draw them again, four times at most. When
+  that does not help, the store stays empty and the log has a warning. A
+  template with a `provision` or a `playbook` gets a third boot for them, with
+  the `nic` that it declares. Each boot runs on an overlay of the disk of the last good
   boot and ends with an ordered shutdown. One that panics, ends too early or
-  exceeds its limit of 50 minutes is thrown away and tried again, three tries
-  for each boot; a failed step of the user ends the build. The limit of the
+  exceeds its limit of 50 minutes, or a machine that does not start, is thrown
+  away and tried again, three tries for each boot; a failed step of the user ends the build. The limit of the
   third boot ends when the agent answers. A panic shows as a reset of the
   guest that vmlab did not ask for and that no script waited for with
   `wait_rebooted`; under the steps of the user it is one more try too. A clone starts at
@@ -4294,9 +4307,7 @@ m1n1, U-Boot and Linux.
   the build syncs the disk after the boot, and a failed sync ends the build.
   No setting asks for that, and no VM of a lab gets it. A clone inherits no
   `gpu {}`, and a VM without one on a template with a `login` gets a
-  warning. macOS 27.3.1 does
-  not reach its login window on this machine yet: the kernel mounts its
-  disk and stops at the key store of the SEP (`reports/card-3260.md`). A test that needs the restore image skips,
+  warning. A test that needs the restore image skips,
   naming the manifest path, when it is absent (F3).
 - **The network of a macOS machine (phase macos-m1, card #3277).** The one
   `nic` of a `macos-m1` machine is the Mac mini's own wired port, vmlab-hv's
@@ -4407,6 +4418,9 @@ server setting everything works as in the sections before.
 - A command gives the same output, errors and exit code as on the server. Its words,
   which can have a password, are not in the process list of the server.
 - Output for the user's terminal cannot steer it, except that of `shell`.
+- `vmlab console` shows a machine of the server in a VNC viewer of the client (§11). The
+  picture goes through the one connection. The bridge with its password is on the
+  loopback address of the client, and the server opens no port for it.
 - The port service can read the traffic of all its users. Server mode is meant
   for people who trust each other and the administrator.
 
@@ -4472,8 +4486,8 @@ the first match of `--server`, `VMLAB_SERVER` and the choice for the lab folder.
 choice is in the user's own settings (`~/.config/vmlab/servers/labs.json`) and never in
 `vmlab.wcl`. A command that cannot run on a server yet is refused, and never runs on the
 client without a word. So far `up`, `validate`, `status`, `down`, `destroy`, `pull`,
-`exec`, `shell`, `logs`, `vm start`, `vm stop`, `snapshot`, `template build` and `lab list`,
-`info`, `stop` and `destroy` can.
+`exec`, `shell`, `logs`, `console`, `vm start`, `vm stop`, `snapshot`, `template build` and
+`lab list`, `info`, `stop` and `destroy` can.
 
 `new-key` gives the server a new key. It ends all connections, and each client has to pair
 again. With `pair --replace <client>` it keeps its labs.

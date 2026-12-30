@@ -2590,7 +2590,8 @@ model (MQ9). The Mac `m1` is not at 13.5 and its USB link does not work
 
 ## The finished template: one build that ends with a user who can log in (card #3171)
 
-Written 2026-12-26. This section is a design. It builds nothing. Card #3172
+Written 2026-12-26 as a design, and built since: cards #3274 and #3275, and
+#3172 for the steps of 27.3.1 ("What 27.3.1 needs beyond 13.5" below). Card #3172
 builds it, card #3264 builds the field of TB12 and the public script, and
 card #3173 makes the folder in vmlab-templates.
 
@@ -2789,6 +2790,46 @@ guest there, which is text of Apple's kernel (C2).
   its first boot and its first login. B3 has the `nic` that the template
   declares, and none when it declares none.
 
+### What 27.3.1 needs beyond 13.5 (card #3172)
+
+Each is a row for the release in `src/template/macos_setup.rs` and
+`macos_setup/screen.rs`. 13.5 keeps the steps of the table.
+
+- **TB17. The first-boot work ends at 900 s of the boot.** One of its programs
+  works without an end (G1612). The log names it, and the account is made
+  after that time. After the first login another one, `PerfPowerServices`,
+  uses 0.3 to 0.6 CPUs without an end, so that wait too ends at its limit,
+  2040 s of the boot. No other rule was found in the samples of two first
+  logins (`reports/card-3172.md`, section 5): the total use also stays flat
+  while the guest is busy.
+- **TB18. The pages of the setup.** The first login shows seven pages and
+  questions before the desktop. The build reads the screen with vmlab's OCR
+  each 4 s, by tesseract, and knows a page by a text on it. It brings each
+  choice into its state, looks at the picture for that state, and presses the
+  button after that. A press is repeated after 60 s while the page is there. A
+  choice that does not take its state ends the boot, which is tried again. A
+  host without tesseract is refused in P0.
+- **TB19. The updates** are turned off after the desktop is there, by
+  `updates-off.sh`, since the page of the setup leaves the download on. That is
+  the download and each kind of installation. The search stays on: 27.3.1 drops
+  the setting for it, also when its own `softwareupdate --schedule off` made it.
+- **TB20. No blank icon stays on the disk.** The guest keeps the pictures of
+  icons, also blank ones that came too late. After the work of the login the
+  build looks at the 19 programs in the Dock. In 69 starts of older cards the
+  middle of a tile without a picture had one colour in 0.94 of its pixels, and
+  one with its picture in 0.76 at most, so the limit is 0.9. A first login shows
+  one program used last in a section of its own, which moves the Dock by 51 px,
+  so the build finds the layout by the gaps between the tiles. With a blank tile
+  the build empties the store and has the Dock ask again, four times at most.
+  When one is left the store stays empty and the log warns: a clone then draws
+  its own icons. macOS protects some of the folders. A shared store that does
+  not get empty is a second warning and costs no boot.
+- **TB21. A machine that does not start** within the time limits of `up`
+  (G2531) is one more try, as a panic is. A vmlab-hv that is alive has 180 s to
+  its control socket, not 10 s. It binds the socket after the renderer of the
+  host GPU is open, the list of shaders is read and the memory for compiled
+  code is there, which took 18 and 42 s in two starts on helios.
+
 ### 3. The user
 
 - **TB9. The template names the user with the `login` block of PRD §19.2**,
@@ -2819,9 +2860,10 @@ guest there, which is text of Apple's kernel (C2).
 | What | How much | What the build does without it |
 |---|---|---|
 | a GPU | a render node with Vulkan 1.3 | refuses by name before it composes (TB10) |
+| tesseract | for 27.3.1 with a user only | refuses before it composes (TB18) |
 | memory | 8 GiB for the guest. The process had 16.0 GiB at the desktop (measured, `reports/card-3125.md`) | below 20 GiB available: one warning, since a slow guest is what brings S30 |
 | disk | 60 GB free in the work folder (*est.*: the disk of 27.3.1 has 20 GB, the overlays and the sealed copy the rest) | refuses with the free and the needed size. When the store is on another file system, 30 GB there |
-| time | 13.5 on helios: 356 s to compose, then 2,300 to 2,450 s in three boots (measured, `base-m1-v3` and `base-m1-v4`), then the seal. About one hour (*est.*). 27.3.1: 331 s to compose, the rest not known | nothing |
+| time | 13.5 on helios: 356 s to compose, then 2,300 to 2,450 s in three boots (measured, `base-m1-v3` and `base-m1-v4`), then the seal. About one hour (*est.*). 27.3.1: 280 to 415 s to compose, then two boots, of 936 to 943 s and of about 2100 s when its wait ends at the limit, then 129 s to seal (measured, `reports/card-3172.md`). About one hour | nothing |
 | `smc_osk` | not needed. It is for the Intel machine | nothing |
 | `pmp_clpc_name` | may stay empty | one warning, then the build goes on (TB11) |
 | the image keys | for 27.3.1 only, section 8 | refuses |
@@ -2996,12 +3038,12 @@ host {
 
 | Code | Open point | Card | What changes here |
 |---|---|---|---|
-| TU1 | 27.3.1 mounts its root and its data volume, and stops at the key store of the SEP: its driver panics without an answer that has a right digest, and how the digest is made is not known (G1512, `reports/card-3260.md`) | a card of its own, after a decision of the operator | nothing, but no build of 27.3.1 before it |
-| TU2 | the display coprocessor of 27.3.1 (G1462) and the login window | #3267, #3260 | the times of B2.1 |
-| TU3 | the GPU driver of 27.3.1 | #3261 | without it there is no first login |
-| TU4 | the steps for the account and the first login on 27.3.1: the form of the hash that `dsimport` takes, the flags of the setup assistant, other windows after the login, the keys of B2.3, the process list of B1.2 | #3262 | each difference is a row for the release in the module, and 13.5 keeps its own |
-| TU5 | the account in the same boot as the settling. Answered for 13.5: it works, at the first try (`reports/card-3275.md`) | #3172 | two boots or three |
-| TU6 | the time, the memory and the disk space of a build of 27.3.1 | #3262, #3172 | the numbers of section 4 |
+| TU1 | Answered: 27.3.1 gets past the key store of the SEP (`reports/card-3262.md`). Without that it stopped at its key store (G1512, `reports/card-3260.md`) | done | nothing, but no build of 27.3.1 before it |
+| TU2 | Answered: the login window of 27.3.1 is on the screen (`reports/card-3262.md`) | #3267, #3260 | the times of B2.1 |
+| TU3 | Answered: the GPU driver of 27.3.1 runs, and the first login needs it (`reports/card-3262.md`) | #3261 | without it there is no first login |
+| TU4 | Answered: the account is made as on 13.5. The first login has seven pages of the setup, updates to turn off and icons to look at, and its window for the keyboard takes the same keys. The rows are TB17 to TB20 | #3262, #3172 | each difference is a row for the release in the module, and 13.5 keeps its own |
+| TU5 | Answered for both releases: the account in the same boot as the settling works, at the first try (`reports/card-3275.md`, `reports/card-3172.md`) | #3172 | two boots or three |
+| TU6 | Answered: the numbers are in section 4 and in `reports/card-3172.md` | #3262, #3172 | the numbers of section 4 |
 | TU7 | 27.3.1 without `pmp_clpc_name` | #3262, #3172 | the warning of TB11 |
 | TU8 | G1003, a panic while a program animates. Its cause is not known. B1 and B2 start no such program | a card of its own | the new try is the only answer |
 | TU9 | if a clone of 27.3.1 asks for the third cryptex, which the disk does not have (#3259) | #3260 | the composer, and perhaps a third name in `image_key` |

@@ -30,14 +30,25 @@ pub(crate) struct Mac {
     silent: Vec<&'static str>,
     /// The loads that the samples show first, one for each pair of them.
     loads: Vec<f64>,
-    /// macOS works without an end after the login.
-    restless: bool,
+    /// The boots, from 1, in which macOS works without an end.
+    restless: Vec<usize>,
     /// The passwords that come before the login window can take one.
     logins_lost: usize,
     /// The looks at the window for the type of the keyboard before it comes.
     window_late: usize,
     /// The rounds of keys that this window does not take.
     rounds_lost: usize,
+    /// The pages of the setup that this macOS shows before its desktop, by
+    /// the text on each, and the choices of them that are on.
+    pages: Vec<&'static str>,
+    on: Mutex<Vec<(u32, u32)>>,
+    /// This choice stays as it is.
+    stuck: bool,
+    /// The clicks that are lost.
+    clicks_lost: usize,
+    /// The blank places of the Dock, by how often its icons were made
+    /// again; the last stays. `None` is a screen without a Dock.
+    blank: Vec<Option<Vec<u32>>>,
 }
 
 /// From the end of the agent to the reset of a guest that panicked, and from
@@ -65,6 +76,11 @@ struct State {
     /// The keys of each boot, those pressed together with a `+`.
     keys: Vec<Vec<String>>,
     window_looks: usize,
+    clicks: Vec<(u32, u32)>,
+    /// The pages that are answered.
+    answered: usize,
+    /// The arguments of the script for the icons.
+    icons: Vec<String>,
     /// How often a step had the guest reset itself.
     resets: usize,
 }
@@ -143,12 +159,61 @@ impl fake::Guest for Mac {
         let mut state = self.state();
         state.keys.last_mut().unwrap().push(keys.join("+"));
     }
+
+    fn click(&self, at: (u32, u32)) {
+        let mut state = self.state();
+        state.clicks.push(at);
+        if state.clicks.len() <= self.clicks_lost {
+            return;
+        }
+        let Some(page) = self.page(&state) else {
+            return;
+        };
+        if at == page.button {
+            state.answered += 1;
+        } else if !self.stuck {
+            let mut on = self.on.lock().unwrap();
+            match on.iter().position(|o| *o == at) {
+                Some(place) => drop(on.remove(place)),
+                None => on.push(at),
+            }
+        }
+    }
+
+    /// The number of the page of the setup is in the first pixel, from 1.
+    /// The words of the test read it there.
+    fn screen(&self) -> Option<image::RgbImage> {
+        let state = self.state();
+        if self.page(&state).is_some() {
+            let mut image = image::RgbImage::new(1920, 1080);
+            image.put_pixel(0, 0, image::Rgb([state.answered as u8 + 1; 3]));
+            for (x, y) in self.on.lock().unwrap().iter() {
+                for (x, y) in (y - 9..y + 9).flat_map(|y| (x - 9..x + 9).map(move |x| (x, y))) {
+                    image.put_pixel(x, y, image::Rgb([0, 100, 250]));
+                }
+            }
+            return Some(image);
+        }
+        let again = state.icons.iter().filter(|word| *word == "again").count();
+        let blank = self.blank.get(again).or(self.blank.last());
+        Some(match blank {
+            None => screen::tests::dock(&[], 1),
+            Some(Some(blank)) => screen::tests::dock(blank, 1),
+            Some(None) => image::RgbImage::new(1920, 1080),
+        })
+    }
 }
 
 /// What the tools of the guest print, which no message may repeat.
 const PRINTED: &str = "a line of a tool";
 
 impl Mac {
+    /// The page of the setup that is on the screen.
+    fn page(&self, state: &State) -> Option<&'static screen::Page> {
+        let text = self.pages.get(state.answered)?;
+        screen::page(screen::pages(Version::V27_3_1), text)
+    }
+
     fn script(&self, argv: &[String], stdin: &[u8]) -> Option<(i32, String)> {
         let [_, _, text, _, arguments @ ..] = argv else {
             panic!("a script of the build");
@@ -162,6 +227,8 @@ impl Mac {
             guest::KEYBOARD_RUNS,
             guest::KEYBOARD_FRONT,
             guest::KEYBOARD_DONE,
+            guest::UPDATES_OFF,
+            guest::ICONS_EMPTY,
         ];
         let mut all = all.iter().chain(&guest::ACCOUNT);
         let script = all.find(|s| s.text == text).expect("a known script");
@@ -183,7 +250,12 @@ impl Mac {
         let through = window && state.typed(&WINDOW) > self.rounds_lost;
         let not = |shown: bool| Some((i32::from(!shown), PRINTED.to_string()));
         let output = match script.name {
-            "login" | "desktop" => return not(logged_in),
+            "login" => return not(logged_in),
+            "desktop" => return not(logged_in && self.page(&state).is_none()),
+            "icons" => {
+                state.icons.push(arguments[0].clone());
+                PRINTED.into()
+            }
             "keyboard window" => {
                 state.window_looks += 1;
                 return not(window && !through);
@@ -192,7 +264,7 @@ impl Mac {
             "sample" => {
                 state.samples += 1;
                 let n = state.samples;
-                let restless = self.restless && state.boots == 2;
+                let restless = self.restless.contains(&state.boots);
                 let load = |n| {
                     if restless {
                         1.0
@@ -232,6 +304,14 @@ fn times() -> Times {
         window_page: Duration::ZERO,
         kept: Duration::from_secs(19),
         reset: Duration::from_secs(10),
+        first_work: Duration::from_secs(1),
+        page_look: Duration::from_millis(5),
+        page_choice: Duration::from_millis(60),
+        page_again: Duration::from_millis(150),
+        click: Duration::ZERO,
+        dock_look: Duration::ZERO,
+        dock: Duration::from_millis(500),
+        icons: Duration::ZERO,
     }
 }
 
@@ -240,6 +320,7 @@ pub(crate) fn rig() -> Rig {
         times: times(),
         free: Arc::new(|_| None),
         sync: Arc::new(|_| Ok(())),
+        words: Arc::new(|_| Box::pin(async { Ok(String::new()) })),
     }
 }
 
@@ -401,6 +482,17 @@ impl Build {
         });
         let lab = build_lab_name(&def.arch, &def.name);
         let sockets = crate::paths::lab_runtime_dir_in(&crate::paths::runtime_dir(), &lab);
+        let pages = case.mac.pages.clone();
+        let mut boots = case.rig;
+        if !pages.is_empty() {
+            boots.words = Arc::new(move |image| {
+                // Its number is in the first pixel, see `Mac::screen`.
+                let number = usize::from(image.get_pixel(0, 0)[0]).checked_sub(1);
+                let text = number.and_then(|n| pages.get(n)).unwrap_or(&"");
+                let text = text.to_string();
+                Box::pin(async move { Ok(text) })
+            });
+        }
         let mac = Arc::new(case.mac);
         let (hv, _selected) = select_with(&mac, case.runs, case.agent, case.vmlab_hv);
         let store = TemplateStore::new(dir.path().join("templates"));
@@ -421,7 +513,7 @@ impl Build {
             version: case.version,
             control: &control,
             macos: Some(prepare),
-            boots: case.rig,
+            boots,
         };
         let end = run_build(&def, &root, &work, &store, &profiles, &log, run).await;
         let _ = std::fs::remove_dir_all(sockets);
@@ -694,6 +786,33 @@ async fn a_boot_that_does_not_end_well_gets_three_tries() {
     }
 }
 
+/// Stop G2531: a machine that misses a time limit of its start, on a busy
+/// host, gets a new try as well.
+#[tokio::test]
+async fn a_start_that_fails_is_one_more_try() {
+    let fails = Run {
+        start_fails: Some("no control socket in time".into()),
+        ..Run::forever()
+    };
+    let build = Build::of(Case {
+        runs: vec![fails.clone(), Run::forever()],
+        ..Case::default()
+    })
+    .await;
+    assert_eq!(build.end, Ok(()), "{}", build.log.lock().unwrap());
+    assert!(build.installed());
+
+    let build = Build::of(Case {
+        runs: vec![fails],
+        ..Case::default()
+    })
+    .await;
+    let error = build.end.clone().unwrap_err();
+    let cause = "the build VM did not start: ";
+    assert_eq!(error.matches(cause).count(), TRIES, "{error}");
+    assert!(build.left().is_empty() && !build.installed());
+}
+
 /// TS4: a good boot after a bad one counts, and the tries of the next boot
 /// start again.
 #[tokio::test]
@@ -901,9 +1020,14 @@ fn a_panic_is_found_across_two_looks_and_after_a_cut() {
 /// TS5: the steps of the first boot in their order, and each of the account
 /// with the hash of the record and the password on its standard input. The
 /// samples decide when the work is over: a busy one starts the count again.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn the_first_boot_settles_and_makes_the_account() {
+    // Tokio advances to the next watchdog tick while the fake agent's
+    // socket is idle. Keep that tick shorter than the sample interval.
+    let mut rig = rig();
+    rig.times.look = Duration::from_millis(1);
     let build = Build::of(Case {
+        rig,
         mac: Mac {
             loads: vec![1.0, 0.1, 0.1, 0.1, 0.25, 0.2, 0.24, 0.0, 0.1],
             silent: vec!["sample", "home"],
@@ -987,7 +1111,7 @@ impl Build {
 /// is not the user's, and the window for the type of the keyboard gets its
 /// keys until macOS has an answer. A password can have a character that
 /// needs Shift.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn the_first_login_types_the_password_and_answers_the_keyboard_window() {
     let cases = [
         // The second password opens the window, and the first round is lost.
@@ -1016,7 +1140,7 @@ async fn the_first_login_types_the_password_and_answers_the_keyboard_window() {
 
 /// TS6: a login that never comes, and a window that never comes or never
 /// goes, make a try that does not count. The password is typed five times.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_login_without_its_window_does_not_count() {
     let lost = |logins_lost, window_late, rounds_lost| Mac {
         logins_lost,
@@ -1047,11 +1171,11 @@ async fn a_login_without_its_window_does_not_count() {
 
 /// TS6: the work after the login may go on until the boot has to end, and
 /// the log says so. The disk is good.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn the_work_after_the_login_may_go_on() {
     let build = Build::of(Case {
         mac: Mac {
-            restless: true,
+            restless: vec![2],
             ..Mac::default()
         },
         ..Case::default()
@@ -1059,7 +1183,149 @@ async fn the_work_after_the_login_may_go_on() {
     .await;
     assert_eq!(build.end, Ok(()));
     let log = build.log.lock().unwrap().clone();
-    assert!(log.contains("macOS still works after the login"), "{log}");
+    assert!(
+        log.contains("macOS still works (\"one\" uses 1 CPUs)"),
+        "{log}"
+    );
+    assert!(build.installed());
+}
+
+/// A build of 27.3.1 with this guest.
+async fn build_27(mac: Mac, mut times: Times) -> Build {
+    // With Tokio time paused, rendering a frame costs no simulated time.
+    // Allow four looks per round, including when the Dock never appears.
+    times.dock_look = times.dock / 4;
+    let rig = Rig { times, ..rig() };
+    Build::of(Case {
+        version: "27.3.1",
+        mac,
+        rig,
+        ..Case::default()
+    })
+    .await
+}
+
+/// TU4: the setup of 27.3.1 shows pages before the desktop. Each gets its
+/// answer, with the button pressed only when each choice is as it must be,
+/// again when the press was lost, and the updates are turned off after them.
+#[tokio::test(start_paused = true)]
+async fn the_pages_of_the_setup_are_answered_before_the_desktop() {
+    let shown = [
+        "does not connect to the internet",
+        "Analytics",
+        "FileVault",
+        "FileVault?",
+        "Only Download Automatically",
+        "Liquid Glass",
+    ];
+    let mac = |clicks_lost, stuck| Mac {
+        pages: shown.to_vec(),
+        // One box of the page about the analytics is on, and one is off.
+        on: Mutex::new(vec![(744, 524)]),
+        clicks_lost,
+        stuck,
+        ..Mac::default()
+    };
+    let answers = [
+        (744, 473),
+        (1276, 797),
+        (744, 524),
+        (1276, 797),
+        (1136, 797),
+        (1018, 603),
+        (682, 803),
+        (1276, 797),
+    ];
+    for lost in [0, 2] {
+        let build = build_27(mac(lost, false), times()).await;
+        assert_eq!(build.end, Ok(()), "{}", build.log.lock().unwrap());
+        let state = build.mac.state();
+        // A click on a choice that was lost comes again.
+        assert_eq!(state.clicks[lost..], answers);
+        assert_eq!(state.clicks[..lost], vec![answers[0]; lost]);
+        assert_eq!(state.ran.iter().filter(|s| **s == "no updates").count(), 1);
+        assert_eq!(*build.mac.on.lock().unwrap(), [(744, 473)]);
+    }
+
+    // The button is not pressed over a choice that stays wrong.
+    let build = build_27(mac(0, true), times()).await;
+    let error = build.end.clone().unwrap_err();
+    let cause = "a choice on the page \"network\" of the setup does not take its state";
+    assert_eq!(error.matches(cause).count(), TRIES, "{error}");
+    assert!(build.mac.state().clicks.iter().all(|c| *c == answers[0]));
+    assert!(!build.installed());
+}
+
+/// G1612: the first-boot work of 27.3.1 has a longest time, and the log
+/// names the program that still works.
+#[tokio::test(start_paused = true)]
+async fn the_first_work_of_27_3_1_may_go_on() {
+    let mac = Mac {
+        restless: vec![1],
+        ..Mac::default()
+    };
+    let build = build_27(mac, times()).await;
+    assert_eq!(build.end, Ok(()));
+    let log = build.log.lock().unwrap().clone();
+    assert!(
+        log.contains("macOS still works (\"one\" uses 1 CPUs)"),
+        "{log}"
+    );
+    assert_eq!(build.hv.starts(), 2);
+}
+
+/// A tile of the Dock without a picture has the icons made again. When it
+/// does not help, the store of icons stays empty and the log has a warning.
+#[tokio::test(start_paused = true)]
+async fn blank_icons_are_drawn_again_and_never_kept() {
+    let (blank, full) = (|| Some(vec![1, 10]), || Some(vec![]));
+    let never = [vec!["again"; ICON_ROUNDS], vec!["leave"]].concat();
+    let cases = [
+        (vec![full()], vec![]),
+        (vec![blank(), blank(), full()], vec!["again", "again"]),
+        (vec![blank()], never.clone()),
+        (vec![None], never),
+    ];
+    for (blank, icons) in cases {
+        let mac = Mac {
+            blank: blank.clone(),
+            ..Mac::default()
+        };
+        // Time for each round.
+        let times = Times {
+            kept: Duration::from_secs(5),
+            ..times()
+        };
+        let build = build_27(mac, times).await;
+        assert_eq!(build.end, Ok(()), "{}", build.log.lock().unwrap());
+        assert_eq!(build.mac.state().icons, icons);
+        let log = build.log.lock().unwrap().clone();
+        let warned = log.contains("the template has no finished icons");
+        assert_eq!(warned, icons.contains(&"leave"), "{log}");
+        let named = log.contains("2 of 19 programs in the Dock have no picture, by their");
+        assert_eq!(named, blank.contains(&Some(vec![1, 10])), "{log}");
+        assert!(build.installed());
+    }
+}
+
+/// macOS protects some folders with icons. A store that does not get empty is
+/// a warning, and the login of a user who waited for it is kept.
+#[tokio::test(start_paused = true)]
+async fn icons_that_stay_do_not_throw_a_boot_away() {
+    let mac = Mac {
+        blank: vec![Some(vec![10])],
+        fails: Some("icons"),
+        ..Mac::default()
+    };
+    let times = Times {
+        kept: Duration::from_secs(5),
+        ..times()
+    };
+    let build = build_27(mac, times).await;
+    let log = build.log.lock().unwrap().clone();
+    assert_eq!(build.end, Ok(()), "{log}");
+    assert!(log.contains("the store of icons in the guest is not empty (the step ended with 3)"));
+    assert_eq!(build.mac.state().boots, 2);
     assert!(build.installed());
 }
 
