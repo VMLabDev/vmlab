@@ -51,6 +51,7 @@ class Accounts:
     def __init__(self, h, lab, folder: str = LAB):
         self.h, self.lab, self.folder = h, lab, folder
         self.service = self.link = None
+        self.users: list[str] = []
         self.mount = ""
 
     def alice(self, *words: str, **kw):
@@ -88,6 +89,7 @@ class Accounts:
         """The server with the account of alice, and the users of other machines."""
         for user in ("vmlab-port", "alice", *users):
             self.h.run(["useradd", "-m", "-s", "/bin/sh", user])
+            self.users.append(user)
         for path, mode in (("/var/lib/vmlab-port", "700"), ("/run/vmlab-port", "755")):
             self.h.run(["install", "-d", "-o", "vmlab-port", "-g", "vmlab-port", "-m", mode, path])
         self.start_service()
@@ -109,10 +111,23 @@ class Accounts:
             waiting.wait()
 
     def tear_down(self) -> None:
+        """All of it goes, because the next scenario makes the same accounts."""
         for process in (self.link, self.service):
             if process:
                 process.kill()
                 process.wait()
+        for user in self.users:
+            self.h.run(["pkill", "-KILL", "-u", user], check=False)
+        time.sleep(1)
+        # The link daemon was killed, so its mounts are still there.
+        for line in open("/proc/self/mounts").read().splitlines():
+            if line.split()[2] == "fuse.vmlab-client":
+                self.h.run(["umount", "-l", line.split()[1]])
+        for user in self.users:
+            uid = self.h.run(["id", "-u", user]).out.strip()
+            self.h.run(["userdel", "-r", user])
+            self.h.run(["rm", "-rf", f"/tmp/vmlab-{uid}"])
+        self.h.run(["rm", "-rf", "/var/lib/vmlab-port", "/run/vmlab-port"])
 
     def ready(self, *machines: str, timeout: float = 180) -> None:
         def is_ready(machine):
