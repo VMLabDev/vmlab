@@ -558,6 +558,11 @@ impl Files {
         Ok(())
     }
 
+    /// `true` when the kernel can keep the list of this folder.
+    pub fn open_folder(&self, folder: u64) -> bool {
+        self.tree().open_folder(folder)
+    }
+
     /// The names of a folder, in order.
     pub async fn list(self: &Arc<Self>, folder: u64) -> Result<Vec<(OsString, u64, FileKind)>> {
         for _ in 0..TRIES {

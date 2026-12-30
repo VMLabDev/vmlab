@@ -929,6 +929,57 @@ async fn d1_a_change_at_the_client_during_a_read_never_mixes_with_later_reads() 
     .await;
 }
 
+/// The kernel keeps the list of a folder, also while other programs read it.
+#[tokio::test(flavor = "multi_thread")]
+async fn d1_a_kept_list_follows_the_changes() {
+    let Some(mut both) = Both::new().await else {
+        return;
+    };
+    let (folder, own) = (both.path("lab/src"), both.world.path("lab/src"));
+    let names = |folder: &Path| {
+        let name = |entry: std::io::Result<fs::DirEntry>| entry.unwrap().file_name();
+        let mut names: Vec<_> = fs::read_dir(folder).unwrap().map(name).collect();
+        names.sort();
+        names
+    };
+    let work = move || {
+        let is_over = AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            for _ in 0..3 {
+                scope.spawn(|| {
+                    while !is_over.load(Ordering::SeqCst) {
+                        names(&folder);
+                    }
+                });
+            }
+            for round in 0..60 {
+                let file = own.join(format!("n{}", round % 7));
+                match round % 3 {
+                    0 => fs::write(&file, "x").unwrap(),
+                    1 => fs::rename(own.join(format!("n{}", (round - 1) % 7)), &file).unwrap(),
+                    // One by a program of the server.
+                    _ => fs::remove_file(folder.join(format!("n{}", (round - 1) % 7))).unwrap(),
+                }
+                until("the list", || names(&folder) == names(&own));
+                // An answer that is on its way now must not put the old one back.
+                std::thread::sleep(Duration::from_millis(30));
+                assert_eq!(names(&folder), names(&own), "{round}");
+            }
+            is_over.store(true, Ordering::SeqCst);
+        });
+        (folder, own)
+    };
+    let (folder, own) = in_thread(work).await;
+    // Nobody tells of this one.
+    both.cut().await;
+    fs::write(own.join("in the cut"), "x").unwrap();
+    both.connect().await;
+    in_thread(move || {
+        until("the list after the cut", || names(&folder) == names(&own));
+    })
+    .await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn d1_after_a_cut_the_changes_in_between_are_seen() {
     let Some(mut both) = Both::new().await else {

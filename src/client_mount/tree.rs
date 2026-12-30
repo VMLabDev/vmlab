@@ -73,6 +73,8 @@ struct Folder {
     unwatched: u64,
     /// A list was asked for, so that the client watches it.
     is_asked: bool,
+    /// The kernel can have the whole list.
+    is_cached: bool,
     /// The file that was opened last, to see that somebody reads them in turn.
     opened: Option<OsString>,
 }
@@ -556,8 +558,12 @@ impl Tree {
             let node = self.nodes.get_mut(&new).expect("it was there");
             node.names.push(place);
         }
-        if is_shown && !is_own {
-            self.jobs.push(Job::Name(parent, name.to_owned()));
+        if !is_own {
+            if is_shown {
+                self.jobs.push(Job::Name(parent, name.to_owned()));
+            }
+            // After an own change the kernel drops its list by itself.
+            self.drop_list(parent);
         }
         if before != To::Unknown {
             self.outdate(parent, order);
@@ -604,6 +610,29 @@ impl Tree {
             if std::mem::take(&mut binding.is_shown) {
                 self.jobs.push(Job::Name(parent, name.to_owned()));
             }
+            self.drop_list(parent);
+        }
+    }
+
+    /// A program opens this folder. `true` when the kernel can keep its list and
+    /// use the one that it has.
+    pub fn open_folder(&mut self, folder: u64) -> bool {
+        let is_watched = self.is_watched(folder);
+        let Some(node) = self.nodes.get_mut(&folder) else {
+            return false;
+        };
+        let of = &mut node.folder;
+        let is_known = is_watched
+            && of.listed.is_some()
+            && of.names.values().all(|binding| binding.to != To::Unknown);
+        of.is_cached |= is_known;
+        is_known
+    }
+
+    fn drop_list(&mut self, folder: u64) {
+        // It stays `true`: an open folder can still fill the list again.
+        if self.nodes.get(&folder).is_some_and(|node| node.folder.is_cached) {
+            self.jobs.push(Job::Content(folder));
         }
     }
 
@@ -707,6 +736,7 @@ impl Tree {
             }
         }
         prune(&mut node.folder);
+        self.drop_list(number);
         below.push(number);
         for number in below {
             self.doubt(number);

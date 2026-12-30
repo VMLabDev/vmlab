@@ -770,11 +770,12 @@ impl Filesystem for Mount {
         );
     }
 
-    fn opendir(&self, _: &Request, _: INodeNo, _: OpenFlags, reply: ReplyOpen) {
-        reply.opened(
-            self.opens.add(Open::Folder(Arc::default())),
-            FopenFlags::empty(),
-        );
+    fn opendir(&self, _: &Request, node: INodeNo, _: OpenFlags, reply: ReplyOpen) {
+        let flags = match self.files.open_folder(node.0) {
+            true => FopenFlags::FOPEN_CACHE_DIR | FopenFlags::FOPEN_KEEP_CACHE,
+            false => FopenFlags::empty(),
+        };
+        reply.opened(self.opens.add(Open::Folder(Arc::default())), flags);
     }
 
     fn readdir(
