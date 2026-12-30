@@ -255,7 +255,7 @@ def second(a: Accounts) -> None:
     a.h.run(["touch", "/home/eve/lab/disc.iso"])
     a.h.run(["chown", "-R", "eve:eve", "/home/eve/lab"])
     taken = eve("up", cwd="/home/eve/lab", check=False)
-    want(taken.code == 1 and f"laptop:{LAB}" in taken.err and "/clients/" not in taken.err, f"the taken name: {taken}")
+    want(taken.code == 5 and f"laptop:{LAB}" in taken.err and "/clients/" not in taken.err, f"the taken name: {taken}")
     began = time.monotonic()
     eve("vm", "stop", f"{NAME}/lin", timeout=300)
     want("stopped" in eve("lab", "info", NAME).out, "lin runs after its stop")
