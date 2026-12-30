@@ -2104,3 +2104,46 @@ fn an_emptied_store_and_a_new_class_empty_the_own_table() {
     assert!(near_code(&cpus[1], FUNCTION).is_some());
     assert_ne!(near_code(&cpus[1], FUNCTION), old);
 }
+
+/// The next block is in a page that the TLB does not hold, 500 times: the
+/// thunk walks the tables for it, and the run goes on without a return to the
+/// loop (macos-m1 card #3783).
+#[test]
+fn a_block_in_a_page_without_an_entry_of_the_tlb_is_served_without_the_loop() {
+    // tlbi vmalle1 ; blr x2 ; sub x9, x9, #1 ; cbnz x9, -3 ; hvc
+    let turn = [asm::sys(0x0438, 31), asm::blr(2), 0xd100_0529];
+    let machine = Machine::new(1, &turn);
+    machine
+        .memory
+        .put(BASE + 12, &[asm::cbnz(9, -3) | 1 << 31, HVC]);
+    machine.memory.put(FUNCTION, &[asm::add(1, 1, 1), asm::RET]);
+    let mut cpu = mapped(&machine, 0);
+    cpu.state.set_x(2, FUNCTION + ALIAS);
+    cpu.state.set_x(9, 500);
+    call(&mut cpu, BASE);
+    assert_eq!((cpu.state.x(1), cpu.state.x(9)), (500, 0));
+    let counts = cpu.jit_counts();
+    assert!(counts.compiled_runs < 50, "{} runs", counts.compiled_runs);
+}
+
+/// A call of an address without a translation: the thunk finds none, and the
+/// loop takes the instruction abort at that address, once.
+#[test]
+fn a_call_of_an_address_without_a_translation_faults_there() {
+    const NOWHERE: u64 = 8 << 30;
+    let machine = Machine::new(1, &[asm::blr(2), HVC]);
+    machine.memory.put(BASE + 0x1200, &[HVC]);
+    machine.memory.put(FUNCTION, &[asm::RET]);
+    let mut cpu = mapped(&machine, 0);
+    cpu.state.set_x(2, FUNCTION);
+    call(&mut cpu, BASE);
+    call(&mut cpu, BASE);
+    assert_eq!(cpu.exceptions, 0);
+    cpu.state.set_x(2, NOWHERE);
+    call(&mut cpu, BASE);
+    let regs = &cpu.state.system.regs;
+    assert_eq!(cpu.exceptions, 1);
+    assert_eq!(regs[reg::FAR_EL1], NOWHERE);
+    assert_eq!(regs[reg::ELR_EL1], NOWHERE);
+    assert_eq!(cpu.state.x(30), BASE + 4);
+}

@@ -4187,8 +4187,7 @@ unsafe fn serve_next<M: Memory>(
     if pc & 3 != 0 || !mmu::canonical(pc) {
         return 0;
     }
-    let need = mmu::needed(Kind::Execute, user);
-    let Some((phys, span)) = env.side.mmu.hit_fetch(pc, need) else {
+    let Some((phys, span)) = fetch(env, pc, user) else {
         return 0;
     };
     // SAFETY: the caller's promise.
@@ -4257,10 +4256,32 @@ fn fetch_span(mmu: &Mmu, pc: u64) -> u8 {
     mmu.entry(pc).map_or(jit::SPAN_UNKNOWN, |entry| entry.span)
 }
 
+/// The physical address of the instruction at `pc`, canonical and a multiple of
+/// 4, and log2 of the size of its mapping: from the TLB, or from a walk that
+/// fills it, as the thunk of a load makes one (macos-m1 card #3783). `None`: it
+/// cannot be fetched. Nothing changed then, and the loop takes the fault.
+#[inline(always)]
+fn fetch<M: Memory>(env: &mut Env<M>, pc: u64, user: bool) -> Option<(u64, u8)> {
+    let need = mmu::needed(Kind::Execute, user);
+    let hit = env.side.mmu.hit_fetch(pc, need);
+    if hit.is_some() || env.replay.is_some() {
+        return hit;
+    }
+    fetch_walk(env, pc, user)
+}
+
+#[cold]
+#[inline(never)]
+fn fetch_walk<M: Memory>(env: &mut Env<M>, pc: u64, user: bool) -> Option<(u64, u8)> {
+    let mmu = &mut env.side.mmu;
+    mmu.translate(env.memory, pc, Kind::Execute, user).ok()?;
+    mmu.hit_fetch(pc, mmu::needed(Kind::Execute, user))
+}
+
 /// Serve a miss of the jump cache from the thunk (`jit::JUMP`, card J10):
 /// the code of the block at the PC of the state, when the loop would run
-/// that block's code next without a step of its own. That is: the TLB
-/// holds the page of the PC for an instruction fetch, the block is in its
+/// that block's code next without a step of its own. That is: the PC has a
+/// translation for an instruction fetch (`fetch`), the block is in its
 /// entry of the cache for the same context as the block that left, it was
 /// seen in this epoch, its code is current, and K3 has no check of it left.
 /// Nothing moved since the run started: no store into translated code, no
@@ -4290,8 +4311,7 @@ unsafe fn serve_jump<M: Memory>(env: &mut Env<M>, left: u64) -> u64 {
     if key != left || pc & 3 != 0 || !mmu::canonical(pc) {
         return 0;
     }
-    let need = mmu::needed(Kind::Execute, context.el == 0);
-    let Some((phys, span)) = env.side.mmu.hit_fetch(pc, need) else {
+    let Some((phys, span)) = fetch(env, pc, context.el == 0) else {
         return 0;
     };
     // SAFETY: the caller's promise.
