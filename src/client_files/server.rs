@@ -1107,7 +1107,7 @@ fn rename(view: &View, from: &Path, to: &Path, replace: Replace) -> Result<()> {
     let from = existing(view, from)?;
     from.to_move(view)?;
     let to = find(view, to)?;
-    to.to_move(&view.tree)?;
+    to.to_move(view)?;
     if to.node.is_none() {
         to.is_no_other_spelling(&view.tree)?;
     }
