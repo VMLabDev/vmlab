@@ -9050,6 +9050,52 @@ fn the_set_of_a_probe_is_in_the_memory_of_a_card_that_has_its_own() {
     }
 }
 
+/// G3080 (card #3729): the sets and the keys of a pass of many draws are in a
+/// buffer each. With buffers for each draw the pass had more than what waits
+/// for a job, and the second frame of the same draws made most of them again.
+#[test]
+fn a_pass_of_many_probed_draws_makes_no_buffer_again() {
+    const LONG_STREAM: u64 = TILED + 0xc000;
+    let more = |va: u64| GuestAddress(more_phys(va));
+    for own in [false, true] {
+        let scene = pick_scene("pick", 0);
+        let stream = read(&scene, STREAM, 0x100);
+        let draw = super::vdm_tests::Stream::new().draw(6, 3, 0).words.clone();
+        let at = stream
+            .windows(draw.len())
+            .position(|w| *w == draw[..])
+            .expect("the first draw");
+        let (before, rest) = stream.split_at(at);
+        let (both, after) = rest.split_at(2 * draw.len());
+        let long = [before, &both.repeat(MANY / 2), after].concat();
+        scene.memory.write_slice(&long, more(LONG_STREAM)).unwrap();
+        let params = fuzzing::RUN_VERTEX + layout::vertex::JOB_PARAMS1;
+        scene.kwrite64(params + layout::vertex::VDM_CTRL_STREAM_BASE, LONG_STREAM);
+        let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+        if open(&mut renderer).is_none() {
+            return;
+        }
+        renderer.own_memory(own);
+        let start = GuestAddress(fuzzing::RAM);
+        let mut driver = vec![0u8; super::kept_texture_tests::DRIVER];
+        scene.memory.read_slice(&mut driver, start).unwrap();
+        for frame in 0..3 {
+            scene.memory.write_slice(&driver, start).unwrap();
+            pick_buffer(&scene, frame);
+            let notes = run_job(&scene, &mut renderer);
+            assert!(notes.is_empty(), "{own}, frame {frame}: {notes:?}");
+            assert_eq!(renderer.timing().unwrap().draws, MANY);
+            let (count, wrong) = pick_wrong(&scene, |x, y| pick_texel(pick_element(x, y, frame)));
+            assert_eq!(count, 0, "{own}, frame {frame}: {count} wrong: {wrong:#?}");
+            let made = renderer.costs().made.get();
+            assert!(frame == 0 || made.n == 0, "{own}, frame {frame}: {made:?}");
+        }
+    }
+}
+
+/// The draws of that pass.
+const MANY: usize = 140;
+
 /// G3021 (card #3707): the barrier of a fragment shader is an atomic operation
 /// on one word, for each pixel. A card with a memory of its own has the word
 /// there and not behind the bus, any other device in the host's. The picture is

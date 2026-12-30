@@ -5,6 +5,7 @@
 use std::time::{Duration, Instant};
 
 use super::miptree::{Element, Miptree, Shape, Tiling, page_tile};
+use super::texcache;
 use super::uat::{self, UserVm};
 use super::write_back_tests::{SLOT, VA, guest};
 use super::xr;
@@ -333,4 +334,38 @@ fn the_join_by_tables_is_the_join_by_floats() {
         .chain((0..1024).map(|n| n as u8))
         .collect();
     assert!(super::sampling::join_xr_planes(&planes) == join_by_floats(&planes));
+}
+
+/// Card #3729: an image made on several threads is the one that one thread
+/// makes, and the hashes of its pieces are those of each piece.
+#[test]
+fn an_image_made_on_several_threads_is_the_same() {
+    for (tiling, bytes, width, height, layers, mipmapped) in [
+        (Tiling::Gpu, 8, 840, 841, 1, false),
+        (Tiling::Twiddled, 4, 1000, 333, 1, true),
+        (Tiling::Gpu, 4, 300, 70, 5, true),
+        (Tiling::Linear, 4, 1023, 401, 1, false),
+        (Tiling::Gpu, 1, 3, 2, 1, false),
+    ] {
+        let shape = Shape {
+            layers,
+            mipmapped,
+            ..plain(tiling, bytes, width, height)
+        };
+        let tree = Miptree::new(shape).unwrap();
+        let guest = pattern(tree.size as usize);
+        let one = tree.to_host_on(&guest, 1);
+        for threads in [2, 3, 8, 64] {
+            assert!(
+                tree.to_host_on(&guest, threads) == one,
+                "{shape:?}: {threads} threads"
+            );
+        }
+        assert!(tree.to_host(&guest) == one, "{shape:?}");
+    }
+    let bytes = pattern(4 << 20);
+    let pieces: Vec<&[u8]> = bytes.chunks(4096).chain([&bytes[..7]]).collect();
+    let each: Vec<u64> = pieces.iter().map(|p| texcache::hash(p)).collect();
+    assert_eq!(texcache::hashes(&pieces), each);
+    assert_eq!(texcache::hashes(&[]), [0u64; 0]);
 }

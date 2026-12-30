@@ -242,6 +242,15 @@ impl Guest {
 
     /// Decode and translate the program again, for a device that has `host`.
     pub fn translate(&self, host: HostHalves) -> Result<Translation, String> {
+        self.translate_program(host).map(|(_, _, made)| made)
+    }
+
+    /// [`Guest::translate`], with the program and the bindings that it was made
+    /// of.
+    pub fn translate_program(
+        &self,
+        host: HostHalves,
+    ) -> Result<(Arc<Prepared>, Bindings, Translation), String> {
         self.slots.check()?;
         let code = Code {
             main: self.main.0.clone(),
@@ -274,7 +283,9 @@ impl Guest {
         if self.stage != Stage::Kernel {
             host.set(&mut bindings);
         }
-        translate::translate(&program, self.stage, &bindings).map_err(|e| e.to_string())
+        let made =
+            translate::translate(&program, self.stage, &bindings).map_err(|e| e.to_string())?;
+        Ok((program, bindings, made))
     }
 }
 
