@@ -14,7 +14,8 @@
 //!
 //! A recording with sound has two more ([`SoundTasks`]): one hears what the
 //! guest plays, on a connection of its own, and one writes the track of
-//! [`super::sound`] to a second pipe of ffmpeg. ffmpeg takes both pipes at
+//! [`super::sound`] to a second pipe of ffmpeg. With idle compression a third
+//! tells the core when there is sound. ffmpeg takes both pipes at
 //! the pace of the later one, so neither task may wait for the frames.
 
 use std::path::PathBuf;
@@ -24,7 +25,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, anyhow};
 use tokio::io::AsyncWriteExt;
 use tokio::net::unix::pipe;
-use tokio::sync::{Mutex, mpsc, oneshot, watch};
+use tokio::sync::{Mutex, Notify, mpsc, oneshot, watch};
 use tokio::task::JoinSet;
 use vmlab_hv_display::{Message, SoundEncoding};
 
@@ -185,7 +186,7 @@ impl Recorder {
                 stream,
                 pipe,
                 core.clone(),
-                spec.settings.fps,
+                &spec.settings,
                 started,
                 started_ns,
             )
@@ -400,18 +401,23 @@ impl SoundTasks {
         stream: SoundStream,
         pipe: pipe::Sender,
         core: SharedCore,
-        fps: u32,
+        settings: &Settings,
         started: Instant,
         started_ns: i64,
     ) -> Self {
+        let fps = settings.fps;
         let track = Arc::new(std::sync::Mutex::new(SoundTrack::default()));
-        let (tell, over) = oneshot::channel();
+        let (end, over) = oneshot::channel();
         let mut tasks = JoinSet::new();
+        let loud = settings.compress_idle.map(|_| Arc::new(Loud::default()));
+        if let Some(loud) = loud.clone() {
+            tasks.spawn(tell(loud, core.clone()));
+        }
         tasks.spawn(hear(
             socket,
             stream,
             track.clone(),
-            core.clone(),
+            loud,
             started,
             started_ns,
         ));
@@ -431,7 +437,7 @@ impl SoundTasks {
         });
         Self {
             _tasks: tasks,
-            over: Some(tell),
+            over: Some(end),
         }
     }
 
@@ -444,29 +450,58 @@ impl SoundTasks {
     }
 }
 
+/// When the guest was to be heard, on its way from [`hear`] to [`tell`].
+#[derive(Default)]
+struct Loud {
+    range: std::sync::Mutex<Option<(Duration, Duration)>>,
+    more: Notify,
+}
+
+impl Loud {
+    fn add(&self, (from, to): (Duration, Duration)) {
+        let mut range = self.range.lock_recover();
+        let (a, b) = range.unwrap_or((from, to));
+        *range = Some((a.min(from), b.max(to)));
+        self.more.notify_one();
+    }
+}
+
+/// Tell the core that the guest is to be heard: the picture of that time is
+/// not idle. This does not wait for ffmpeg, as [`write_sound`] does, and
+/// [`hear`] does not wait for this: a guest can play thousands of pieces in a
+/// second, and the core takes a while for each frame.
+async fn tell(loud: Arc<Loud>, core: SharedCore) {
+    loop {
+        loud.more.notified().await;
+        let range = loud.range.lock_recover().take();
+        if let Some((from, to)) = range {
+            core.apply(move |c| c.sound(from, to)).await;
+        }
+    }
+}
+
 /// Put every piece that the guest plays into the track, and connect again
-/// when a `vm restart` or a restore replaces the hypervisor. The core learns
-/// at once when the guest is to be heard, also while ffmpeg is slow: the
-/// picture of that time is not idle.
+/// when a `vm restart` or a restore replaces the hypervisor. `loud` is there
+/// when the core wants to know of sound.
 async fn hear(
     socket: PathBuf,
     mut stream: SoundStream,
     track: Arc<std::sync::Mutex<SoundTrack>>,
-    core: SharedCore,
+    loud: Option<Arc<Loud>>,
     started: Instant,
     started_ns: i64,
 ) {
-    let compress = core.0.lock().await.settings().compress_idle.is_some();
     loop {
         while let Some(message) = stream.next().await {
             if let Some(piece) = piece_of(message, started_ns)
                 && (piece.at - started.elapsed().as_nanos() as i64).abs() < SOUND_NEAR
             {
-                let loud = piece.loud().filter(|_| compress);
-                track.lock_recover().play(piece);
-                if let Some((from, to)) = loud {
-                    core.apply(move |c| c.sound(from, to)).await;
+                if let Some(loud) = &loud
+                    && let Some(range) = piece.loud()
+                {
+                    loud.add(range);
                 }
+                track.lock_recover().play(piece);
             }
         }
         stream = loop {

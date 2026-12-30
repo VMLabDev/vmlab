@@ -23,6 +23,7 @@ async fn ffmpeg(format: Format) -> Option<PathBuf> {
 
 /// A guest of 128x64 whose screen is white, and that plays its tone, for the
 /// first half second of every `period`. The tone goes on in the same phase.
+/// It comes in pieces of `piece` samples: those of a Windows guest are tiny.
 struct Guest {
     display: Arc<FakeDisplay>,
     stop: Arc<std::sync::atomic::AtomicBool>,
@@ -31,10 +32,10 @@ struct Guest {
 
 impl Guest {
     fn start() -> Self {
-        Self::start_every(Duration::from_secs(1))
+        Self::start_every(Duration::from_secs(1), 480)
     }
 
-    fn start_every(period: Duration) -> Self {
+    fn start_every(period: Duration, piece: usize) -> Self {
         let period = period.as_millis() as u32 / 10;
         let display = Arc::new(fake::spawn(128, 64));
         let sound: Arc<FakeSound> = display.sound();
@@ -63,10 +64,15 @@ impl Guest {
                     screen.show(128, 64, vec![value; 128 * 64 * 4], vec![full]);
                 }
                 if on {
-                    sound.play((0..480).map(|n| {
-                        let t = f64::from(i * 480 + n) / 48_000.0;
-                        (16_000.0 * (std::f64::consts::TAU * TONE * t).sin()) as i16
-                    }));
+                    let tone: Vec<i16> = (0..480)
+                        .map(|n| {
+                            let t = f64::from(i * 480 + n) / 48_000.0;
+                            (16_000.0 * (std::f64::consts::TAU * TONE * t).sin()) as i16
+                        })
+                        .collect();
+                    for piece in tone.chunks(piece) {
+                        sound.play(piece.iter().copied());
+                    }
                 }
             }
         });
@@ -261,7 +267,7 @@ async fn an_idle_cut_takes_the_same_out_of_sound_and_picture() {
     };
     let dir = tempfile::tempdir().unwrap();
     let output = dir.path().join("cut.mp4");
-    let guest = Guest::start_every(Duration::from_millis(2500));
+    let guest = Guest::start_every(Duration::from_millis(2500), 4);
     let mut spec = spec(&guest, &output, ffmpeg);
     spec.settings.compress_idle = Some(Duration::from_secs(1));
     let rec = Recorder::start_with_sound(spec).await.unwrap();
@@ -284,6 +290,52 @@ async fn an_idle_cut_takes_the_same_out_of_sound_and_picture() {
         (length - done.duration.as_secs_f64()).abs() < 0.1,
         "{length} {done:?}"
     );
+}
+
+/// The core is busy with a frame. What the guest plays meanwhile is in the
+/// track, and the core hears of it as soon as it can.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_busy_core_costs_no_sound() {
+    let display = fake::spawn(32, 16);
+    let sound = display.sound();
+    let options = RecordOptions {
+        compress_idle: Some(0.1),
+        ..Default::default()
+    };
+    let settings = Settings::resolve("x.mp4".as_ref(), &options).unwrap();
+    let core = SharedCore(Arc::new(Mutex::new(Core::new(settings))));
+    let started = Instant::now();
+    let track = Arc::new(std::sync::Mutex::new(SoundTrack::default()));
+    let loud = Arc::new(Loud::default());
+    let stream = SoundStream::connect(&display.path).await.unwrap().unwrap();
+    let mut tasks = JoinSet::new();
+    tasks.spawn(tell(loud.clone(), core.clone()));
+    tasks.spawn(hear(
+        display.path.clone(),
+        stream,
+        track.clone(),
+        Some(loud),
+        started,
+        monotonic_ns(),
+    ));
+    let busy = core.0.clone().lock_owned().await;
+    // More pieces than wait in the connection: 200 ms, 12 in each.
+    for i in 0..200 {
+        for _ in 0..12 {
+            sound.play([9_000; 4].into_iter());
+        }
+        let due = started + Duration::from_millis(i);
+        tokio::time::sleep_until(due.into()).await;
+    }
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let mut heard = 0;
+    while heard < 9_000 && Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        let pcm = track.lock_recover().take(started.elapsed());
+        heard += pcm.as_chunks::<4>().0.iter().filter(|f| f[1] != 0).count();
+    }
+    drop(busy);
+    assert!(heard >= 9_000, "{heard}");
 }
 
 /// A `vm restart`: both connections go and come back, and the sound after it
