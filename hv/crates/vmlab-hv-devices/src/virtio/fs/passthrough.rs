@@ -3144,6 +3144,84 @@ mod tests {
     }
 
     #[test]
+    fn append_and_shared_page_write_match_local_file() {
+        let (dir, fs) = scratch();
+        fs.init(FsOptions::all()).unwrap();
+        let path = dir.path().join("hello.txt");
+        let local = dir.path().join("local");
+        let initial = [b'a'; 8192];
+        std::fs::write(&path, initial).unwrap();
+        std::fs::write(&local, initial).unwrap();
+
+        let mut appender = File::options().append(true).open(&local).unwrap();
+        let mapped = File::options().read(true).write(true).open(&local).unwrap();
+        // SAFETY: the file covers the mapping and stays open and untruncated.
+        let addr = unsafe {
+            libc::mmap(
+                std::ptr::null_mut(),
+                initial.len(),
+                libc::PROT_READ | libc::PROT_WRITE,
+                libc::MAP_SHARED,
+                mapped.as_raw_fd(),
+                0,
+            )
+        };
+        assert_ne!(addr, libc::MAP_FAILED);
+        appender.write_all(b"tail").unwrap();
+        // SAFETY: byte 4096 is in the writable mapping, unused after munmap.
+        unsafe {
+            addr.cast::<u8>().add(4096).write(b'b');
+            assert_eq!(libc::munmap(addr, initial.len()), 0);
+        }
+
+        let ino = lookup(&fs, b"hello.txt").unwrap().inode;
+        let flags = (libc::O_WRONLY | libc::O_APPEND) as u32;
+        let append = fs.open(&ctx(), ino, flags, 0).unwrap().0.unwrap();
+        let mapping = fs
+            .open(&ctx(), ino, libc::O_RDWR as u32, 0)
+            .unwrap()
+            .0
+            .unwrap();
+        let mut page = Vec::new();
+        fs.read(
+            &ctx(),
+            ino,
+            mapping,
+            &mut SinkWriter(&mut page),
+            4096,
+            4096,
+            None,
+            0,
+        )
+        .unwrap();
+        assert_eq!(page.len(), 4096);
+        page[0] = b'b';
+        // FUSE may send the dirty page through the other writable handle.
+        let writes = [(b"tail".as_slice(), 8192, false), (&page[..], 4096, true)];
+        for (data, offset, delayed) in writes {
+            let n = fs
+                .write(
+                    &ctx(),
+                    ino,
+                    append,
+                    &mut SliceReader(data),
+                    data.len() as u32,
+                    offset,
+                    None,
+                    delayed,
+                    flags,
+                    0,
+                )
+                .unwrap();
+            assert_eq!(n, data.len());
+        }
+        let actual = std::fs::read(path).unwrap();
+        let expected = std::fs::read(local).unwrap();
+        assert_eq!(actual.len(), expected.len());
+        assert_eq!(actual, expected);
+    }
+
+    #[test]
     fn append_uses_host_eof_instead_of_stale_guest_offset() {
         let (dir, fs) = scratch();
         fs.init(FsOptions::all()).unwrap();
