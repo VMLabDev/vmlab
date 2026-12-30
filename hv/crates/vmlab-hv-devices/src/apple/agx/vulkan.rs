@@ -6835,7 +6835,7 @@ impl Gpu {
         let images = self.spare_images.borrow_mut().clear();
         for made in &images {
             // SAFETY: as above.
-            unsafe { self.destroy_image_of(made.0) };
+            unsafe { self.destroy_image_of(made.0, made.1) };
         }
         !buffers.is_empty() || !images.is_empty()
     }
@@ -11218,11 +11218,11 @@ impl Gpu {
                 let mut spares = self.spare_images.borrow_mut();
                 spares.keep(key, (made, bytes), bytes)
             }
-            _ => vec![(made, 0)],
+            _ => vec![(made, lent.map_or(0, |(_, bytes)| bytes))],
         };
-        for (made, _) in gone {
+        for (made, bytes) in gone {
             // SAFETY: the function's contract.
-            unsafe { self.destroy_image_of(made) };
+            unsafe { self.destroy_image_of(made, bytes) };
         }
     }
 
@@ -11289,10 +11289,11 @@ impl Gpu {
         }
     }
 
-    unsafe fn destroy_image_of(&self, (image, view, memory): MadeImage) {
+    /// `bytes`: what its memory takes.
+    unsafe fn destroy_image_of(&self, (image, view, memory): MadeImage, bytes: u64) {
         // SAFETY: handles of this live device that no command uses.
         unsafe {
-            Costs::count(&self.costs.freed, 0, || {
+            Costs::count(&self.costs.freed, bytes, || {
                 self.device.destroy_image_view(view, None);
                 self.device.destroy_image(image, None);
                 self.device.free_memory(memory, None);

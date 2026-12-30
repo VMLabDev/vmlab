@@ -4,7 +4,7 @@ use std::os::unix::fs::PermissionsExt;
 
 use vmlab_hv_agx::program::Program;
 
-use super::super::shader_cache::{Ahead, ShaderCache, Shared};
+use super::super::shader_cache::{Ahead, MAX_AHEAD_BYTES, ShaderCache, Shared};
 use super::*;
 
 /// `ldimm r0l, value; stop`.
@@ -117,6 +117,29 @@ fn a_job_takes_a_translation_made_ahead_of_its_own_program_alone() {
     let ahead = Ahead::default();
     put(&ahead, 1);
     assert_eq!(ahead.len(), (0, 0));
+
+    // The bytes that a program was decoded from count in the limit too.
+    let ahead = Ahead::of_words(0);
+    let made = Shared {
+        spirv: made.spirv,
+        interface: made.interface,
+        recipe: None,
+    };
+    for (bytes, kept) in [(MAX_AHEAD_BYTES, 0), (6, 1)] {
+        let Recipe {
+            program,
+            stage,
+            bindings,
+        } = recipe(1);
+        let mut origin = program.origin().unwrap().clone();
+        origin.code = Arc::new(Code {
+            main: vec![0; bytes],
+            ..Code::default()
+        });
+        let program = Prepared::decoded(Program::clone(&program), origin);
+        ahead.put(&Arc::new(program), stage, &bindings, &made);
+        assert_eq!(ahead.len().0, kept, "{bytes} bytes");
+    }
 }
 
 /// A program that was not decoded from bytes alone has no entry.

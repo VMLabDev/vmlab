@@ -205,7 +205,7 @@ impl Ahead {
             return;
         }
         let rest = without_read(bindings);
-        let bytes = |p: &Prepared, words: &[u32]| program_bytes(p) + words.len() * 4;
+        let bytes = |p: &Prepared, words: &[u32]| kept_bytes(p) + words.len() * 4;
         let mut kept = self.kept.lock().unwrap_or_else(PoisonError::into_inner);
         let had: usize = kept.iter().map(|t| bytes(&t.program, &t.made.spirv)).sum();
         if had + bytes(program, &made.spirv) > MAX_AHEAD_BYTES
