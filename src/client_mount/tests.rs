@@ -518,6 +518,7 @@ impl Programs {
             };
             let accounts = HashMap::from([(user.clone(), password.to_owned())]);
             SmbServer::spawn(config, accounts)
+                .inspect_err(|error| eprintln!("smbd: {error:#}"))
                 .ok()
                 .map(|smbd| (port, smbd))
         };
@@ -526,7 +527,7 @@ impl Programs {
         Self {
             port: port.unwrap_or_default(),
             account: format!("{user}%{password}"),
-            smbd: smbd,
+            smbd,
         }
     }
 
@@ -752,6 +753,19 @@ impl Twice {
         assert_eq!(results[0], results[1], "{what}");
     }
 
+    /// The kernel follows no link in the mount (F6). So a call that would do it
+    /// here is an error there, and the local folder is left alone too.
+    fn ends_at_link(&self, name: &str, with_last: bool) -> bool {
+        let is_link = |name: &str| self.there.join(name).is_symlink();
+        let parent = name.split_once('/').map(|(parent, _)| parent);
+        if !(parent.is_some_and(is_link) || with_last && is_link(name)) {
+            return false;
+        }
+        let error = fs::metadata(self.here.join(name)).unwrap_err();
+        assert_eq!(code(&error), nix::libc::ELOOP, "{name}");
+        true
+    }
+
     fn step(&mut self, random: &mut rand::rngs::StdRng) {
         let name = NAMES[random.random_range(0..NAMES.len())];
         let other = NAMES[random.random_range(0..NAMES.len())];
@@ -762,6 +776,14 @@ impl Twice {
         let which = random.random_range(0..self.open.len().max(1));
         let call = random.random_range(0..22);
         let what = format!("{call}: {name} {other} {size} {place} {which}");
+        // These calls work on the link itself, and 16 to 20 on open files.
+        let with_last = !matches!(call, 5..=11 | 14);
+        let has_other = matches!(call, 8..=10);
+        if !matches!(call, 16..=20)
+            && (self.ends_at_link(name, with_last) || has_other && self.ends_at_link(other, false))
+        {
+            return;
+        }
         match call {
             0 | 1 => self.same(&what, |root| fs::write(root.join(name), &content)),
             2 | 3 => self.same(&what, |root| fs::read(root.join(name))),

@@ -388,14 +388,16 @@ fn shown_to<'a>(client: &Client, text: &'a str) -> Cow<'a, str> {
     Cow::Owned(out)
 }
 
+/// What glibc and musl call `EIO`. A tool that vmlab starts can have either.
+const IO_ERRORS: [&str; 2] = ["Input/output error", "I/O error"];
+
 /// Says that the client of the lab with this root is away, when that is why
 /// something could not be read. `None` for any other error.
 pub(crate) fn away(root: &Path, error: &str) -> Option<String> {
     let client = Client::of(root)?;
-    // As the system names it, and also the tools that vmlab starts.
-    let io = nix::errno::Errno::EIO.desc();
+    let is_lost = IO_ERRORS.iter().any(|text| error.contains(text));
     let mount = format!("{}/", client.mount().display());
-    let start = error.find(&mount).filter(|_| error.contains(io))?;
+    let start = error.find(&mount).filter(|_| is_lost)?;
     let file = &error[start + mount.len() - 1..];
     let end = [": ", "`", "'", "\"", "\n"]
         .iter()
@@ -576,10 +578,7 @@ mod tests {
         let other = Client::new(state.path().join(CLIENTS).join("f".repeat(DIGITS)));
         assert_eq!(shown_to(&other, &format!("at {mount}/x")), "at laptop:/x");
         for same in ["no path", "/home/ann/lab", &format!("{mount}s/x")] {
-            assert!(
-                matches!(shown_to(&client, same), Cow::Borrowed(_)),
-                "{same}"
-            );
+            assert_eq!(shown_to(&client, same), same);
         }
     }
 
@@ -601,6 +600,8 @@ mod tests {
             text.contains(" /home/ann/lab/scripts/my setup.ws was"),
             "{text}"
         );
+        let of_musl = format!("{}: I/O error", file.display());
+        assert!(away(&root, &of_musl).is_some());
         let gone = std::io::Error::from_raw_os_error(nix::libc::ENOENT);
         assert_eq!(away(&root, &format!("{}: {gone}", file.display())), None);
         assert_eq!(away(&root, &format!("/dev/sda: {io}")), None);
