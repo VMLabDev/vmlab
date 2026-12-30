@@ -2105,6 +2105,25 @@ fn an_emptied_store_and_a_new_class_empty_the_own_table() {
     assert_ne!(near_code(&cpus[1], FUNCTION), old);
 }
 
+/// The guest switches a CPU on again (`Cpu::start`) after a write into code
+/// that the CPU had. The store that the CPUs share stays, and the CPU no longer
+/// knows which pages it holds code of, so no ended page would drop an entry of
+/// its own table: the start empties it.
+#[test]
+fn a_started_cpu_has_an_empty_own_table() {
+    let machine = with_function();
+    let mut cpu = caller(&machine, 0);
+    call_through_the_own_table(&mut cpu);
+    machine.memory.put(FUNCTION, &[asm::movz(1, 2, 0)]);
+    let state = cpu.state.clone();
+    cpu.start(state);
+    assert_eq!(cpu.jit_counts().shared.emptied, 0, "the store stays");
+    for _ in 0..3 {
+        call(&mut cpu, BASE);
+        assert_eq!(cpu.state.x(1), 2, "old code");
+    }
+}
+
 /// The next block is in a page that the TLB does not hold, 500 times: the
 /// thunk walks the tables for it, and the run goes on without a return to the
 /// loop (macos-m1 card #3783).
