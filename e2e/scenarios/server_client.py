@@ -260,6 +260,10 @@ def second(a: Accounts) -> None:
     eve("vm", "stop", f"{NAME}/lin", timeout=300)
     want("stopped" in eve("lab", "info", NAME).out, "lin runs after its stop")
     want(time.monotonic() - began < 120, "the stop waited for the first client")
+    # A start needs the lab file, and says whose it is.
+    away = eve("vm", "start", f"{NAME}/lin", check=False)
+    want(away.code == 1 and '"laptop" are out of reach' in away.err and f"{LAB}/vmlab.wcl" in away.err
+         and "/clients/" not in away.err, f"a start without the first client: {away}")
     # The first client is back, and sees what the second one did.
     want("stopped" in a.state("lin"), f"lin: {a.state('lin')}")
     a.dana("vm", "start", "lin", timeout=300)
