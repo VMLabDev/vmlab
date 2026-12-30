@@ -454,12 +454,12 @@ impl FileServer {
             }
             Request::Remove(path) => {
                 let old = existing(view, &path)?;
-                old.to_move(&view.tree)?;
+                old.to_move(view)?;
                 rustix::fs::unlinkat(&old.folder, &old.name, AtFlags::empty()).map(done)?
             }
             Request::RemoveFolder(path) => {
                 let old = existing(view, &path)?;
-                old.to_move(&view.tree)?;
+                old.to_move(view)?;
                 rustix::fs::unlinkat(&old.folder, &old.name, AtFlags::REMOVEDIR).map(done)?
             }
             Request::Rename { from, to, replace } => rename(view, &from, &to, replace).map(done)?,
@@ -734,7 +734,7 @@ fn existing<'a>(view: &'a View, path: &Path) -> Result<Found<'a, Node>> {
 /// A link there would lead that path to another place.
 fn place_for_other<'a>(view: &'a View, path: &Path) -> Result<Found<'a>> {
     let found = place_for_new(view, path)?;
-    allow(!view.tree.is_fixed(&found.path), Errno::ACCESS)?;
+    found.to_move(view)?;
     Ok(found)
 }
 
@@ -744,6 +744,12 @@ fn place_for_new<'a>(view: &'a View, path: &Path) -> Result<Found<'a>> {
     found.to_write()?;
     allow(found.node.is_none(), Errno::EXIST)?;
     found.is_no_other_spelling(&view.tree)?;
+    // By another path not even a folder: what comes below it could not be told
+    // from any other.
+    allow(
+        view.tree.is_fixed(&found.path) || !found.is_above_own(view)?,
+        Errno::ACCESS,
+    )?;
     Ok(found)
 }
 
@@ -760,9 +766,20 @@ impl<'a, N> Found<'a, N> {
     }
 
     /// To take it away from its name, or to put something else there.
-    fn to_move(&self, tree: &Tree) -> Result<()> {
+    fn to_move(&self, view: &View) -> Result<()> {
         self.to_write()?;
-        allow(!tree.is_fixed(&self.path), Errno::ACCESS)
+        let is_fixed = view.tree.is_fixed(&self.path) || self.is_above_own(view)?;
+        allow(!is_fixed, Errno::ACCESS)
+    }
+
+    /// Also by another path than the list has, such as a second mount.
+    fn is_above_own(&self, view: &View) -> Result<bool> {
+        let folder = id(&about(&self.folder)?);
+        let node = match about_name(&self.folder, &self.name) {
+            Err(Errno::NOENT) => None,
+            node => Some(id(&node?)),
+        };
+        Ok(view.is_above_own(folder, &self.name, node))
     }
 
     /// A new entry must not become a listed one that is not there yet, on a file
@@ -1004,7 +1021,7 @@ fn open(view: &View, path: &Path, how: How, mode: u16) -> Result<(PathBuf, File)
             return Ok((found.path, file));
         }
         allow(how.create, Errno::NOENT)?;
-        found.to_move(&view.tree)?;
+        found.to_move(view)?;
         found.is_no_other_spelling(&view.tree)?;
         let new = OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC;
         match rustix::fs::openat(&found.folder, &found.name, flags | new, new_mode(mode)) {
@@ -1082,7 +1099,7 @@ fn fetch(view: &View, path: &Path, most: usize) -> Result<Reply> {
 
 fn rename(view: &View, from: &Path, to: &Path, replace: Replace) -> Result<()> {
     let from = existing(view, from)?;
-    from.to_move(&view.tree)?;
+    from.to_move(view)?;
     let to = find(view, to)?;
     to.to_move(&view.tree)?;
     if to.node.is_none() {

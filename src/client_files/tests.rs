@@ -800,6 +800,61 @@ fn f11_only_a_folder_can_come_above_a_protected_path() {
     }
 }
 
+/// The disk of the home folder can have a second mount, and the lab lies in that.
+#[test]
+fn f8_another_path_to_the_folders_above_vmlabs_own_ones_changes_nothing() {
+    let world = World::new();
+    write(&world.root, "lab/home/.config/vmlab/secret", SECRET);
+    write(&world.root, "lab/home/dots/state", "");
+    symlink("dots", world.path("lab/home/.local")).unwrap();
+    // The test cannot mount. The list has the names behind a link as they are,
+    // which leads to the same folders by another path too.
+    symlink("lab", world.path("first")).unwrap();
+    fs::create_dir(world.path("lab/free")).unwrap();
+    let mut list = world.list.clone();
+    for path in ["first/home/.config/vmlab", "first/home/.new/share/vmlab"] {
+        list.hidden.insert(world.path(path));
+    }
+    list.held.insert(world.path("first/home/.local"));
+    world.serve(list);
+    is_hidden(&world, "lab/home/.config/vmlab");
+    let rename = |from: &str, to: &str, replace| Request::Rename {
+        from: world.path(from),
+        to: world.path(to),
+        replace,
+    };
+    let link = |path: &str| Request::MakeLink {
+        path: world.path(path),
+        target: "src".into(),
+    };
+    for request in [
+        rename("lab/home/.config", "lab/home/old", Replace::No),
+        rename("lab/home", "lab/old", Replace::No),
+        rename("lab/free", "lab/home/.config", Replace::Exchange),
+        rename("lab/home/.local", "lab/home/old", Replace::No),
+        rename("lab/free", "lab/home/.new", Replace::No),
+        Request::Remove(world.path("lab/home/.local")),
+        link("lab/home/.new"),
+        // Else the next step would be a link in it.
+        Request::MakeFolder {
+            path: world.path("lab/home/.new"),
+            mode: 0o755,
+        },
+    ] {
+        let text = format!("{request:?}");
+        assert_eq!(world.ask(request), error(Errno::ACCESS), "{text}");
+    }
+    // What is beside them can be changed.
+    assert_eq!(
+        world.ask(rename("lab/home/dots", "lab/home/plain", Replace::No)),
+        Answer::Done
+    );
+    assert!(matches!(
+        world.ask(link("lab/home/other")),
+        Answer::Attributes(_)
+    ));
+}
+
 #[test]
 fn f11_a_path_outside_of_the_list_is_refused() {
     let world = World::new();
