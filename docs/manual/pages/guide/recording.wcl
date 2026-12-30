@@ -79,8 +79,10 @@ DOC
 
   p <<'DOC'
 Sound and picture are at most 80 ms apart, also after such a gap. On a host with
-too few free processors for the VM a picture can come a little later than that. With
-`--compress-idle` both are cut at the same places.
+too few free processors for the VM a picture can come a little later than that. The
+same holds for a guest that shows its picture late itself: macOS 13.5 on the M1
+does so by about 0.1 seconds, live as in a recording. With `--compress-idle` both are
+cut at the same places.
 DOC
 
   p <<'DOC'
