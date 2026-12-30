@@ -1,0 +1,22 @@
+import <vmlab.wcl>
+
+// Server mode (PRD §23): a client starts a Linux and a Windows machine on the
+// server. The scenario makes `disc.iso` in this folder.
+lab "e2e-server-client" {
+  segment "lan" { subnet = "10.81.0.0/24" }
+
+  vm "lin" {
+    template = "x86_64/debian-13@13.20261001.1"
+    cpus     = 1
+    memory   = 1GiB
+    cdrom    = "disc.iso"
+    nic { segment = "lan" }
+  }
+
+  vm "win" {
+    template = "x86_64/windows-server-2025@26100.1742.9"
+    cpus     = 4
+    memory   = 4GiB
+    nic { segment = "lan" }
+  }
+}

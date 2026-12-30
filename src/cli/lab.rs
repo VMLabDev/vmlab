@@ -122,7 +122,9 @@ pub(super) async fn lab_client_for(lab: Option<String>) -> Result<(String, LabCl
 ///
 /// A `lab/machine` reference names a lab that must already be running, as
 /// it does for every other verb; its file is read from the cwd when the cwd
-/// is that lab, else from the root the supervisor registered for it.
+/// is that lab, else from the root the supervisor registered for it. A client of
+/// a server always means the lab that runs (F18): it can have a copy of the lab
+/// folder of another client.
 async fn current_lab_client_for(lab: Option<String>, targets: &[String]) -> Result<CurrentDaemon> {
     let (name, root) = match lab {
         None => current_lab()?,
@@ -130,8 +132,9 @@ async fn current_lab_client_for(lab: Option<String>, targets: &[String]) -> Resu
             if daemon::try_lab_daemon(&name).await?.is_none() {
                 bail!("lab \"{name}\" is not running");
             }
-            match current_lab() {
-                Ok((cwd_lab, root)) if cwd_lab == name => (name, root),
+            let here = lab_of_client().is_none().then(current_lab);
+            match here {
+                Some(Ok((cwd_lab, root))) if cwd_lab == name => (name, root),
                 _ => {
                     let root = registered_root(&name).await?;
                     (name, root)

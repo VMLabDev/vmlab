@@ -1,0 +1,181 @@
+page guide_server_mode {
+  title = "Labs on a server (unfinished)"
+  chapter_header "Labs on a server" {
+    kicker       = "The guide · how-to"
+    reading_time = "5 min read"
+    updated      = "2026-12-31"
+    version      = "vmlab vnext"
+  }
+
+  callout "Unfinished" {
+    kind = :warning
+    body = "Server mode is not in any release. Commands, files and messages can still change. This page says what works now and what does not."
+  }
+
+  p <<DOC
+    With server mode you type `vmlab` on your own machine, the **client**, and
+    the machines run on another one, the **server**. The lab file and the files
+    that it names stay on the client. The disks, the templates and the state of
+    the lab are on the server. The client is Linux, or Windows through WSL 2.
+    The server is Linux with systemd.
+  DOC
+
+  h2 "What this covers"
+
+  list {
+    li "setting up a server and pairing a client,"
+    li "running a lab from the client,"
+    li "opening a console,"
+    li "what a lost connection does,"
+    li "using a lab from a second client,"
+    li "what is different in WSL,"
+    li "what does not work yet."
+  }
+
+  h2 "Set up the server and pair"
+
+  p <<DOC
+    On the server, an administrator installs the port service, allows your
+    account, and opens TCP port 8655 in the firewall for the network of the
+    clients. Then you open a pairing in your own account there:
+  DOC
+
+  code sh { source = <<'SRC'
+sudo "$(command -v vmlab)" server install
+sudo "$(command -v vmlab)" server allow alice
+vmlab server pair
+SRC
+  }
+
+  p <<DOC
+    `pair` prints one command. Run it on the client within 10 minutes. It works
+    once. [vmlab server](cmd_server) explains each step, the keys, and what a
+    paired client may do.
+  DOC
+
+  h2 "Run a lab"
+
+  p <<DOC
+    Choose the server for the lab folder once. After that each command in this
+    folder runs there. Pull or build the templates first: the server has a store
+    of its own.
+  DOC
+
+  code sh { source = <<'SRC'
+cd ~/labs/web
+vmlab server use lab
+vmlab validate
+vmlab up
+vmlab status
+vmlab exec web -- uname -a
+vmlab shell web
+vmlab snapshot create clean
+SRC
+  }
+
+  p <<DOC
+    A path outside of the lab folder needs your yes once. The command that needs
+    it asks.
+  DOC
+
+  h2 "Open a console"
+
+  p <<DOC
+    `vmlab console web` looks for `remote-viewer`, `gvncviewer` and
+    `vncviewer` on the client, or takes the `viewer` of your
+    [host configuration](guide_host). Without one, or with `--tcp`, it prints an
+    address on `127.0.0.1` and a password for any VNC viewer. Only this address
+    on your own machine is open. The server opens no port for it.
+  DOC
+
+  p <<DOC
+    The picture is sent without compression. That is fine for an installation or
+    a login, and slow for video.
+  DOC
+
+  h2 "When the connection is lost"
+
+  p <<DOC
+    Machines go on, and the client connects again by itself. `up`, `down`,
+    `destroy`, `vm start`, `vm stop` and snapshots run to their end on the
+    server. The command on the client ends, and its message says how to see the
+    result. The program of an `exec` goes on in the guest, but you do not get its
+    result. `shell`, `logs` and the picture of a console end. Start them again. An
+    address that `console --tcp` printed stays valid.
+  DOC
+
+  p <<DOC
+    A machine that reads a file of the client, such as an ISO image, waits up to
+    20 seconds and then gets an error. It can read again when the client is back.
+    So keep the client connected during an installation from an ISO image.
+  DOC
+
+  h2 "Use a lab from a second client"
+
+  p <<DOC
+    Pair the other machine with the same account. It sees the lab by its name,
+    also when the first client is switched off:
+  DOC
+
+  code sh { source = <<'SRC'
+vmlab --server lab lab list
+vmlab --server lab lab info web
+vmlab --server lab exec web/box -- uptime
+vmlab --server lab console web/box
+vmlab --server lab lab stop web
+SRC
+  }
+
+  p <<DOC
+    The files of the lab still come from the client that started it. So a start
+    of a machine needs this client to be connected, and `up` in a
+    copy of the lab folder on the second client is refused with a message that
+    names the first one. Stop and destroy the lab before you move it to another
+    client.
+  DOC
+
+  h2 "Windows clients"
+
+  p <<DOC
+    Install vmlab in WSL 2 and use it there. Closing the last window of WSL does
+    not end the connection: vmlab keeps WSL running for as long as a lab uses
+    files of this machine, or a command runs.
+  DOC
+
+  p <<DOC
+    Keep labs in the file system of WSL, such as `~/labs`, and not on a Windows
+    drive such as `/mnt/c`. A Windows drive works, but it is much slower and
+    reports no changes, so the server asks for each file again after one
+    second. In a test, 2,000 small files there took longer to read than 20,000
+    in WSL.
+  DOC
+
+  p <<DOC
+    A viewer in WSL opens its window on the Windows desktop. A VNC viewer for
+    Windows can use the address that `vmlab console --tcp` prints.
+  DOC
+
+  h2 "What works and what does not yet"
+
+  table {
+    rows:
+      | "Part" | "State" |
+      | "`up`, `down`, `destroy`, `validate`, `pull`, `status`, `logs`" | "Work, without `--record`." |
+      | "`exec`, `shell`" | "Work." |
+      | "`vm start`, `vm stop`, snapshots" | "Work." |
+      | "`console`" | "Works with a VNC viewer. Not yet: the native viewer, the clipboard and sound." |
+      | "`template build`" | "Works for a template in the `vmlab.wcl` of the lab, without `--file`." |
+      | "`lab list`, `lab info`, `lab stop`, `lab destroy`" | "Work." |
+      | "Shared folders, and volumes with a folder of the host" | "Not yet. `up` and `validate` refuse such a lab." |
+      | "Dev machines and shared apps" | "Not yet." |
+      | "Port forwards on the client" | "Not yet. A forwarded port opens on the server." |
+      | "`cp`, screenshots, recordings, `script`" | "Not yet." |
+      | "Worktree labs on a frozen lab" | "Not yet." |
+      | "USB devices of the client" | "Not planned. Devices that are plugged into the server work." |
+  }
+
+  p <<DOC
+    A command that does not work with a server yet says so, and does not run on
+    the client instead.
+  DOC
+}

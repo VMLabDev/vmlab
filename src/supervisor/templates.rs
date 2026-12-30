@@ -287,7 +287,7 @@ pub(super) fn load_defs(root: &Path, file: Option<&Path>) -> Result<Vec<Template
     let source = std::fs::read_to_string(&path)
         .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
     let tf = crate::config::load_template_source(&source, &path.display().to_string(), root)
-        .map_err(|e| format!("{:?}", miette::Report::new(e)))?;
+        .map_err(|e| e.report())?;
     Ok(tf.templates)
 }
 

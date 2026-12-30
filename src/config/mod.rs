@@ -82,6 +82,35 @@ pub struct ConfigErrors {
     pub issues: Vec<Issue>,
 }
 
+impl ConfigErrors {
+    /// All of them for a person, each with its place in the file.
+    pub(crate) fn report(self) -> String {
+        let file = Path::new(&self.name);
+        if crate::client_paths::Client::of(file).is_none() {
+            return format!("{:?}", miette::Report::new(self));
+        }
+        // When the client is away, the report has nothing to add to that.
+        let mut messages = self.issues.iter().map(|issue| issue.message.as_str());
+        let away = messages.find_map(|text| crate::client_paths::away(file, text));
+        // A wrapped report would cut the paths, and the client gets them in its
+        // own form (§23.4).
+        away.unwrap_or_else(|| self.unwrapped_report())
+    }
+
+    /// The report with no line wrapped.
+    pub(crate) fn unwrapped_report(self) -> String {
+        struct Unwrapped(ConfigErrors);
+
+        impl std::fmt::Debug for Unwrapped {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                let handler = miette::MietteHandlerOpts::new().wrap_lines(false).build();
+                miette::ReportHandler::debug(&handler, &self.0, f)
+            }
+        }
+        format!("{:?}", Unwrapped(self))
+    }
+}
+
 fn open(source: &str, name: &str, base_dir: Option<&Path>) -> Result<Document, ConfigErrors> {
     open_and_note(source, name, base_dir, imports::Imported::default())
 }
@@ -527,6 +556,23 @@ lab "ad-lab" {
   on "host.disk_low" { run = "scripts/alert.ws" }
 }
 "#;
+
+    /// The lab file is in the mount of a client that is away (§23.4).
+    #[test]
+    fn a_lab_file_out_of_reach_names_the_client_and_its_path() {
+        let file = "/state/clients/00112233445566778899aabbccddeeff/root/home/ann/web/vmlab.wcl";
+        let read = |error: &str| {
+            let issue = Issue::new(format!("cannot read {file}: {error}"));
+            let error = diagnostic("", file, Path::new("/"), vec![issue]);
+            error.report()
+        };
+        let shown = read("Input/output error (os error 5)");
+        assert!(shown.contains("are out of reach"), "{shown}");
+        assert!(shown.contains(" /home/ann/web/vmlab.wcl "), "{shown}");
+        assert!(!shown.contains("/state/"), "{shown}");
+        let shown = read("Permission denied (os error 13)");
+        assert!(shown.contains("Permission denied"), "{shown}");
+    }
 
     #[test]
     fn virtual_display_fields_extract_and_default_off() {
