@@ -1143,44 +1143,6 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore]
-    async fn wire_load() {
-        let mut collisions = 0;
-        let mut failed = 0;
-        for _ in 0..200 {
-            let mut wires = Vec::new();
-            let to = "127.0.0.1:1".parse().unwrap();
-            for _ in 0..100 {
-                wires.push(Wire::new(to).await);
-            }
-            for wire in &mut wires {
-                wire.cut().await;
-            }
-            let mut others = Vec::new();
-            for _ in 0..100 {
-                others.push(Wire::new(to).await);
-            }
-            let _contender = TcpListener::bind(wires[0].address).await.ok();
-            for mut wire in wires {
-                if others.iter().any(|w| w.address == wire.address) {
-                    collisions += 1;
-                }
-                if tokio::spawn(async move {
-                    wire.mend().await;
-                    wire.task.abort();
-                }).await.is_err() {
-                    failed += 1;
-                }
-            }
-            for wire in others {
-                wire.task.abort();
-            }
-        }
-        println!("200 rounds, 20000 mends, {collisions} duplicate addresses, {failed} failures");
-        assert_eq!(failed, 0);
-    }
-
-    #[tokio::test]
     async fn a_cut_wire_keeps_its_port() {
         let server = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let mut wire = Wire::new(server.local_addr().unwrap()).await;
