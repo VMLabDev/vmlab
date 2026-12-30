@@ -41,6 +41,12 @@ use crate::vnc::{StreamEvent, VncClient};
 /// How often a dropped connection is retried.
 const RECONNECT_EVERY: Duration = Duration::from_millis(250);
 
+/// How far the video ends before the present. A host under load needs a while
+/// for a picture, which vmlab-hv gives with the time it was made. It has its
+/// place in the video as long as the core has not gone past that. Less than
+/// what the sound waits for, and more than a picture takes on a busy host.
+const PICTURE_WAIT: Duration = Duration::from_millis(150);
+
 /// How often the sound goes to ffmpeg.
 const SOUND_EVERY: Duration = Duration::from_millis(20);
 /// A piece of sound whose time is further from the present is not placed.
@@ -97,6 +103,16 @@ impl Stream {
         match self {
             Self::Vnc(c) => c.next_update().await,
             Self::Native(c) => c.next_update().await,
+        }
+    }
+
+    /// When the last update was made, as an offset from the start of the
+    /// recording: RFB does not say, so that is now.
+    fn time(&self, clock: Clock) -> Duration {
+        let now = clock.now();
+        match self {
+            Self::Vnc(_) => now,
+            Self::Native(c) => c.time_ns().map_or(now, |ns| clock.at(ns).min(now)),
         }
     }
 }
@@ -170,8 +186,8 @@ impl Recorder {
             (Encoder::spawn(&plan, &spec.output)?, None)
         };
 
-        let started = Instant::now();
-        let started_ns = monotonic_ns();
+        let clock = Clock::start();
+        let started = clock.started;
         let mut initial = Core::new(spec.settings.clone());
         if matches!(spec.source, StreamSource::Native(_)) {
             initial.wait_for_frame();
@@ -187,11 +203,10 @@ impl Recorder {
                 pipe,
                 core.clone(),
                 &spec.settings,
-                started,
-                started_ns,
+                clock,
             )
         });
-        let task = tokio::spawn(run(spec, client, encoder, sound, core, started, stopped));
+        let task = tokio::spawn(run(spec, client, encoder, sound, core, clock, stopped));
         Ok(Self {
             stop,
             task,
@@ -239,9 +254,10 @@ async fn run(
     mut encoder: Encoder,
     mut sound: Option<SoundTasks>,
     core: SharedCore,
-    started: Instant,
+    clock: Clock,
     mut stopped: watch::Receiver<bool>,
 ) -> Result<Finished> {
+    let started = clock.started;
     let RecorderSpec {
         source,
         output,
@@ -250,13 +266,7 @@ async fn run(
         ..
     } = spec;
     let reader_stop = stopped.clone();
-    let reader = tokio::spawn(read_loop(
-        source,
-        client,
-        core.clone(),
-        started,
-        reader_stop,
-    ));
+    let reader = tokio::spawn(read_loop(source, client, core.clone(), clock, reader_stop));
     let feed = tokio::spawn(input_loop(inputs, core.clone(), started));
 
     let dt = Duration::from_nanos(1_000_000_000 / u64::from(settings.fps));
@@ -264,6 +274,7 @@ async fn run(
     ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let mut ended_by = None;
     let mut encoder_exited = false;
+    let mut long_enough = false;
     let write = loop {
         tokio::select! {
             biased;
@@ -276,13 +287,14 @@ async fn run(
             }
             _ = ticks.tick() => {}
         }
-        let frames = core.apply(move |c| c.tick(started.elapsed())).await;
+        let frames = core.apply(move |c| c.tick(clock.due())).await;
         if let Err(e) = write_frames(&mut encoder, &frames).await {
             break Err(e);
         }
         if let Some(max) = settings.max_duration {
             let video = core.0.lock().await.video_duration();
             if video >= max {
+                long_enough = true;
                 ended_by = Some(format!(
                     "reached the maximum duration of {:.1} s",
                     max.as_secs_f64()
@@ -301,7 +313,11 @@ async fn run(
     let (frames, duration, timeline, dropped) = core
         .apply(move |c| {
             let frames = if flush {
-                c.finish(started.elapsed())
+                c.finish(if long_enough {
+                    clock.due()
+                } else {
+                    clock.now()
+                })
             } else {
                 Frames::default()
             };
@@ -381,7 +397,41 @@ async fn run(
     })
 }
 
-/// The host's monotonic clock, by which vmlab-hv says when a sound is played.
+/// The clock of a recording, which starts at zero.
+#[derive(Clone, Copy)]
+struct Clock {
+    started: Instant,
+    /// The start on the host's monotonic clock, by which vmlab-hv says when a
+    /// picture is made and a sound is played.
+    started_ns: i64,
+}
+
+impl Clock {
+    fn start() -> Self {
+        Self {
+            started: Instant::now(),
+            started_ns: monotonic_ns(),
+        }
+    }
+
+    fn now(self) -> Duration {
+        self.started.elapsed()
+    }
+
+    /// Up to where the video is due.
+    fn due(self) -> Duration {
+        self.now().saturating_sub(PICTURE_WAIT)
+    }
+
+    /// A time of the host's monotonic clock, or zero when it is before the
+    /// start.
+    fn at(self, monotonic_ns: u64) -> Duration {
+        let ns = i128::from(monotonic_ns) - i128::from(self.started_ns);
+        Duration::from_nanos(u64::try_from(ns.max(0)).unwrap_or(u64::MAX))
+    }
+}
+
+/// The host's monotonic clock.
 fn monotonic_ns() -> i64 {
     let now = rustix::time::clock_gettime(rustix::time::ClockId::Monotonic);
     now.tv_sec * 1_000_000_000 + now.tv_nsec
@@ -402,8 +452,7 @@ impl SoundTasks {
         pipe: pipe::Sender,
         core: SharedCore,
         settings: &Settings,
-        started: Instant,
-        started_ns: i64,
+        clock: Clock,
     ) -> Self {
         let fps = settings.fps;
         let track = Arc::new(std::sync::Mutex::new(SoundTrack::default()));
@@ -413,16 +462,9 @@ impl SoundTasks {
         if let Some(loud) = loud.clone() {
             tasks.spawn(tell(loud, core.clone()));
         }
-        tasks.spawn(hear(
-            socket,
-            stream,
-            track.clone(),
-            loud,
-            started,
-            started_ns,
-        ));
+        tasks.spawn(hear(socket, stream, track.clone(), loud, clock));
         tasks.spawn(async move {
-            if let Err(e) = write_sound(&track, pipe, &core, fps, started, over).await {
+            if let Err(e) = write_sound(&track, pipe, &core, fps, clock, over).await {
                 // ffmpeg has gone. The frames find that out too, and why.
                 tracing::debug!("recorder: writing the sound to ffmpeg: {e}");
             }
@@ -488,13 +530,12 @@ async fn hear(
     mut stream: SoundStream,
     track: Arc<std::sync::Mutex<SoundTrack>>,
     loud: Option<Arc<Loud>>,
-    started: Instant,
-    started_ns: i64,
+    clock: Clock,
 ) {
     loop {
         while let Some(message) = stream.next().await {
-            if let Some(piece) = piece_of(message, started_ns)
-                && (piece.at - started.elapsed().as_nanos() as i64).abs() < SOUND_NEAR
+            if let Some(piece) = piece_of(message, clock.started_ns)
+                && (piece.at - clock.now().as_nanos() as i64).abs() < SOUND_NEAR
             {
                 if let Some(loud) = &loud
                     && let Some(range) = piece.loud()
@@ -575,7 +616,7 @@ async fn write_sound(
     mut pipe: pipe::Sender,
     core: &SharedCore,
     fps: u32,
-    started: Instant,
+    clock: Clock,
     mut over: oneshot::Receiver<()>,
 ) -> std::io::Result<()> {
     let mut ticks = tokio::time::interval(SOUND_EVERY);
@@ -600,11 +641,11 @@ async fn write_sound(
             file = begin(core.0.lock().await.origin());
         }
         let Some(file) = &mut file else {
-            track.lock_recover().forget(started.elapsed());
+            track.lock_recover().forget(clock.now());
             continue;
         };
-        let spans = core.apply(move |c| c.take_spans(started.elapsed())).await;
-        file.push(&track.lock_recover().take(started.elapsed()), spans);
+        let spans = core.apply(move |c| c.take_spans(clock.due())).await;
+        file.push(&track.lock_recover().take(clock.now()), spans);
         pipe.write_all(&file.take()).await?;
     }
     // What was played at the end is still on its way here.
@@ -677,7 +718,7 @@ async fn read_loop(
     source: StreamSource,
     mut client: Stream,
     core: SharedCore,
-    started: Instant,
+    clock: Clock,
     mut stopped: watch::Receiver<bool>,
 ) {
     loop {
@@ -689,7 +730,7 @@ async fn read_loop(
             };
             match next {
                 Ok(events) => {
-                    let at = started.elapsed();
+                    let at = client.time(clock);
                     let native = matches!(client, Stream::Native(_));
                     core.apply(move |c| apply_update(c, at, events, native))
                         .await;
@@ -700,7 +741,7 @@ async fn read_loop(
                 }
             }
         }
-        core.apply(move |c| c.disconnected(started.elapsed())).await;
+        core.apply(move |c| c.disconnected(clock.now())).await;
         // Retry until the socket is back (a restart's new hypervisor) or we
         // stop.
         loop {
@@ -710,8 +751,7 @@ async fn read_loop(
             }
             if let Ok(c) = Stream::connect(&source).await {
                 let (w, h) = c.size();
-                core.apply(move |c| c.connected(started.elapsed(), w, h))
-                    .await;
+                core.apply(move |c| c.connected(clock.now(), w, h)).await;
                 client = c;
                 break;
             }

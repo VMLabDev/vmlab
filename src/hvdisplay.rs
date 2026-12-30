@@ -459,7 +459,10 @@ impl InputConn {
 /// The recorder's stream: every frame's damage, the cursor and resizes, as
 /// the events the RFB stream yields (`crate::vnc::StreamEvent`).
 pub struct NativeStream {
-    events: tokio::sync::mpsc::Receiver<io::Result<Vec<StreamEvent>>>,
+    events: tokio::sync::mpsc::Receiver<io::Result<Batch>>,
+    /// When the frame of the last batch was made, on the host's monotonic
+    /// clock.
+    time_ns: Option<u64>,
     /// A second handle on the socket, shut down on drop so the reader thread
     /// blocked in a receive ends with it.
     shutdown: UnixStream,
@@ -491,6 +494,7 @@ impl NativeStream {
             .context("spawning the vmlab-hv frame reader")?;
         Ok(Self {
             events,
+            time_ns: None,
             shutdown,
             width,
             height,
@@ -500,10 +504,20 @@ impl NativeStream {
     /// The next batch of events; an error once the connection has gone.
     pub async fn next_update(&mut self) -> Result<Vec<StreamEvent>> {
         match self.events.recv().await {
-            Some(Ok(events)) => Ok(events),
+            Some(Ok(batch)) => {
+                self.time_ns = batch.time_ns;
+                Ok(batch.events)
+            }
             Some(Err(e)) => Err(anyhow!(e).context("vmlab-hv frame stream")),
             None => bail!("vmlab-hv frame stream closed"),
         }
+    }
+
+    /// When the frame of the last [`Self::next_update`] was made, in
+    /// nanoseconds of the host's monotonic clock. `None` when it was no
+    /// frame.
+    pub fn time_ns(&self) -> Option<u64> {
+        self.time_ns
     }
 }
 
@@ -593,16 +607,27 @@ fn clamp16(v: u32) -> u16 {
     v.min(u32::from(u16::MAX)) as u16
 }
 
+/// The events of one packet.
+struct Batch {
+    time_ns: Option<u64>,
+    events: Vec<StreamEvent>,
+}
+
 /// The reader thread: decode until the connection or the receiver goes.
 fn read_frames(
     client: Client,
     mut surface: Surface,
-    tx: tokio::sync::mpsc::Sender<io::Result<Vec<StreamEvent>>>,
+    tx: tokio::sync::mpsc::Sender<io::Result<Batch>>,
 ) {
     loop {
-        let batch = client
-            .receive()
-            .and_then(|packet| decode(&client, &mut surface, packet));
+        let batch = client.receive().and_then(|packet| {
+            let time_ns = match &packet.message {
+                Message::FrameReady { timestamp_ns, .. } => Some(*timestamp_ns),
+                _ => None,
+            };
+            let events = decode(&client, &mut surface, packet)?;
+            Ok(Batch { time_ns, events })
+        });
         let failed = batch.is_err();
         if tx.blocking_send(batch).is_err() || failed {
             return;

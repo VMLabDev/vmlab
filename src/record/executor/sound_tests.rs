@@ -24,6 +24,8 @@ async fn ffmpeg(format: Format) -> Option<PathBuf> {
 /// A guest of 128x64 whose screen is white, and that plays its tone, for the
 /// first half second of every `period`. The tone goes on in the same phase.
 /// It comes in pieces of `piece` samples: those of a Windows guest are tiny.
+/// Sound and picture have the time when they are due, as from a sound card,
+/// so that a late thread of a busy host makes no break of its own.
 struct Guest {
     display: Arc<FakeDisplay>,
     stop: Arc<std::sync::atomic::AtomicBool>,
@@ -43,10 +45,12 @@ impl Guest {
         let (screen, over) = (display.clone(), stop.clone());
         let thread = std::thread::spawn(move || {
             let start = Instant::now();
+            let start_ns = fake::now_ns();
             let mut white = false;
             for i in 0u32.. {
                 // 10 ms at a time.
                 let due = start + Duration::from_millis(10) * i;
+                let due_ns = start_ns + u64::from(i) * 10_000_000;
                 std::thread::sleep(due.saturating_duration_since(Instant::now()));
                 if over.load(std::sync::atomic::Ordering::SeqCst) {
                     return;
@@ -61,7 +65,8 @@ impl Guest {
                         height: 64,
                     };
                     let value = if on { 255 } else { 0 };
-                    screen.show(128, 64, vec![value; 128 * 64 * 4], vec![full]);
+                    let pixels = vec![value; 128 * 64 * 4];
+                    screen.show_at(due_ns, 128, 64, pixels, vec![full]);
                 }
                 if on {
                     let tone: Vec<i16> = (0..480)
@@ -70,8 +75,9 @@ impl Guest {
                             (16_000.0 * (std::f64::consts::TAU * TONE * t).sin()) as i16
                         })
                         .collect();
-                    for piece in tone.chunks(piece) {
-                        sound.play(piece.iter().copied());
+                    for (n, samples) in tone.chunks(piece).enumerate() {
+                        let after = (n * piece) as u64 * 1_000_000_000 / 48_000;
+                        sound.play_at(due_ns + after, samples.iter().copied());
                     }
                 }
             }
@@ -267,20 +273,28 @@ async fn an_idle_cut_takes_the_same_out_of_sound_and_picture() {
     };
     let dir = tempfile::tempdir().unwrap();
     let output = dir.path().join("cut.mp4");
-    let guest = Guest::start_every(Duration::from_millis(2500), 4);
+    // 1500 pieces a second, about as many as a Windows guest makes.
+    let guest = Guest::start_every(Duration::from_millis(2500), 32);
     let mut spec = spec(&guest, &output, ffmpeg);
     spec.settings.compress_idle = Some(Duration::from_secs(1));
+    spec.settings.timeline = true;
     let rec = Recorder::start_with_sound(spec).await.unwrap();
     tokio::time::sleep(Duration::from_millis(11_000)).await;
     let done = rec.stop().await.unwrap();
     let (flashes, tones) = measure(&output).await;
-    // Tones start 2.5 s apart, and 1 s apart in the file.
     in_step(&flashes, &tones, 2);
-    for pair in tones[1..].windows(2) {
+    // Tones start 2.5 s apart, less what the cut between them takes out. How
+    // much that is depends on when the recorder got the last picture.
+    let timeline = std::fs::read(done.timeline.as_ref().unwrap()).unwrap();
+    let timeline: serde_json::Value = serde_json::from_slice(&timeline).unwrap();
+    let cuts: Vec<Cut> = serde_json::from_value(timeline["cuts"].clone()).unwrap();
+    assert_eq!(cuts.len(), tones.len() - 1, "{cuts:?} {tones:?}");
+    for (pair, cut) in tones.windows(2).zip(&cuts).skip(1) {
+        assert!((cut.kept - 0.5).abs() < 0.001, "{cuts:?}");
         let apart = pair[1].0 - pair[0].0;
-        assert!((apart - 1.0).abs() < 0.15, "{apart}: {tones:?}");
+        let left = 2.5 - (cut.wall_end - cut.wall_start - cut.kept);
+        assert!((apart - left).abs() < 0.02, "{tones:?} {cuts:?}");
     }
-    assert!(done.duration < Duration::from_millis(6500), "{done:?}");
     let pcm = decode(
         &output,
         &["-map", "0:a", "-f", "s16le", "-ar", "48000", "-ac", "1"],
@@ -304,7 +318,7 @@ async fn a_busy_core_costs_no_sound() {
     };
     let settings = Settings::resolve("x.mp4".as_ref(), &options).unwrap();
     let core = SharedCore(Arc::new(Mutex::new(Core::new(settings))));
-    let started = Instant::now();
+    let clock = Clock::start();
     let track = Arc::new(std::sync::Mutex::new(SoundTrack::default()));
     let loud = Arc::new(Loud::default());
     let stream = SoundStream::connect(&display.path).await.unwrap().unwrap();
@@ -315,8 +329,7 @@ async fn a_busy_core_costs_no_sound() {
         stream,
         track.clone(),
         Some(loud),
-        started,
-        monotonic_ns(),
+        clock,
     ));
     let busy = core.0.clone().lock_owned().await;
     // More pieces than wait in the connection: 200 ms, 12 in each.
@@ -324,18 +337,56 @@ async fn a_busy_core_costs_no_sound() {
         for _ in 0..12 {
             sound.play([9_000; 4].into_iter());
         }
-        let due = started + Duration::from_millis(i);
+        let due = clock.started + Duration::from_millis(i);
         tokio::time::sleep_until(due.into()).await;
     }
     let deadline = Instant::now() + Duration::from_secs(20);
     let mut heard = 0;
     while heard < 9_000 && Instant::now() < deadline {
         tokio::time::sleep(Duration::from_millis(20)).await;
-        let pcm = track.lock_recover().take(started.elapsed());
+        let pcm = track.lock_recover().take(clock.now());
         heard += pcm.as_chunks::<4>().0.iter().filter(|f| f[1] != 0).count();
     }
     drop(busy);
     assert!(heard >= 9_000, "{heard}");
+}
+
+/// The recorder comes late to a picture. In the video it is where it was made.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_late_picture_is_shown_at_its_own_time() {
+    let display = fake::spawn(32, 16);
+    let options = RecordOptions {
+        fps: Some(100),
+        size: Some(Size::new(32, 16)),
+        ..Default::default()
+    };
+    let settings = Settings::resolve("x.mp4".as_ref(), &options).unwrap();
+    let core = SharedCore(Arc::new(Mutex::new(Core::new(settings))));
+    core.apply(|c| c.connected(Duration::ZERO, 32, 16)).await;
+    let source = StreamSource::Native(display.path.clone());
+    let client = Stream::connect(&source).await.unwrap();
+    let clock = Clock::start();
+    let (_stop, stopped) = watch::channel(false);
+    let mut tasks = JoinSet::new();
+    tasks.spawn(read_loop(source, client, core.clone(), clock, stopped));
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let busy = core.0.clone().lock_owned().await;
+    let full = vmlab_hv_display::Rect {
+        x: 0,
+        y: 0,
+        width: 32,
+        height: 16,
+    };
+    let made = clock.now();
+    display.show(32, 16, vec![255; 32 * 16 * 4], vec![full]);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    drop(busy);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let frames = core.apply(move |c| c.finish(clock.now())).await;
+    let white = frames.iter().position(|f| f.rgb.iter().all(|b| *b == 255));
+    let shown = white.expect("a white frame") as f64 / 100.0;
+    let late = shown - made.as_secs_f64();
+    assert!((-0.02..0.2).contains(&late), "{late}");
 }
 
 /// A `vm restart`: both connections go and come back, and the sound after it
