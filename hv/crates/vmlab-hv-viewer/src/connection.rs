@@ -1,5 +1,6 @@
 //! Reconnect display transport, including replacement processes at the same socket.
 
+use std::collections::BTreeMap;
 use std::io;
 use std::net::Shutdown;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
@@ -128,16 +129,44 @@ impl X11Queue {
         !std::mem::replace(&mut self.awake, true)
     }
 
-    /// Process one snapshot per about_to_wait. Only the last frame needs
-    /// presenting. All other packets stay in wire order.
-    pub fn dispatch(queue: &Mutex<Self>, mut handle: impl FnMut(Event, bool)) -> bool {
+    /// Take one snapshot per about_to_wait. Keep wire order but present
+    /// only the last frame of each window. A resize can replace a window's
+    /// surface within this batch, before the core sees its configuration.
+    pub fn batch(
+        queue: &Mutex<Self>,
+        app: Option<&crate::app::AppCore>,
+    ) -> impl Iterator<Item = (Event, bool)> + use<> {
         let batch = std::mem::take(&mut queue.lock().unwrap().pending);
-        let newest = batch.iter().rposition(|event| {
-            matches!(event, Event::Packet(_, packet, _) if matches!(packet.message, Message::FrameReady { .. }))
-        });
-        for (index, event) in batch.into_iter().enumerate() {
-            handle(event, Some(index) == newest);
+        let mut configured = BTreeMap::new();
+        let mut newest = BTreeMap::new();
+        for (index, event) in batch.iter().enumerate() {
+            let Event::Packet(generation, packet, _) = event else {
+                continue;
+            };
+            match packet.message {
+                Message::WindowConfigure {
+                    surface_id, window, ..
+                } => {
+                    configured.insert((*generation, surface_id), window);
+                }
+                Message::FrameReady { surface_id, .. } => {
+                    let window = configured
+                        .get(&(*generation, surface_id))
+                        .copied()
+                        .or_else(|| app?.owner(surface_id));
+                    newest.insert((*generation, window), index);
+                }
+                _ => {}
+            }
         }
+        let mut present = vec![false; batch.len()];
+        for index in newest.into_values() {
+            present[index] = true;
+        }
+        batch.into_iter().zip(present)
+    }
+
+    pub fn finish(queue: &Mutex<Self>) -> bool {
         // A packet that raced the draw either gets a new turn here or
         // finds awake cleared under the same lock and sends its own wake.
         let mut queue = queue.lock().unwrap();
@@ -471,6 +500,136 @@ mod tests {
     use std::time::Instant;
     use vmlab_hv_display::{Capabilities, receive, send};
 
+    fn picture(surface_id: u64, buffer: u32, seq: u64) -> Packet {
+        Packet {
+            message: Message::FrameReady {
+                surface_id,
+                buffer,
+                seq,
+                flags: Default::default(),
+                timestamp_ns: 0,
+                damage: vec![],
+            },
+            fds: vec![],
+        }
+    }
+
+    #[test]
+    fn x11_keeps_the_last_picture_of_each_window_across_resize() {
+        use crate::app::{AppCore, AppWindow, Received};
+
+        let (client, server) = initial();
+        let mut core = AppCore::new(client).unwrap();
+        for id in [11, 22] {
+            core.windows.insert(id, AppWindow::new(id, String::new(), 1, 1));
+        }
+        let configure = |window, surface_id, width| {
+            let file = tempfile::tempfile().unwrap();
+            file.set_len(u64::from(width) * 4).unwrap();
+            Packet {
+                message: Message::WindowConfigure {
+                    window,
+                    surface_id,
+                    width,
+                    height: 1,
+                    drm_fourcc: vmlab_hv_display::protocol::XRGB8888,
+                    stride: width * 4,
+                    modifier: 0,
+                    kind: vmlab_hv_display::SurfaceKind::Shm,
+                    buffers: 1,
+                },
+                fds: vec![file.into()],
+            }
+        };
+        core.receive(configure(11, 1, 1)).unwrap();
+        let queue = Mutex::new(X11Queue::default());
+        let credit = Credit::default();
+        let (_stop, cancelled) = mpsc::channel();
+        for (i, packet) in [
+            picture(1, 0, 1),
+            configure(22, 2, 1),
+            picture(2, 0, 2),
+            configure(11, 3, 2),
+            picture(3, 0, 3),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let ticket = credit.take(&cancelled).unwrap();
+            let wake = queue.lock().unwrap().push(Event::Packet(1, packet, ticket));
+            assert_eq!(wake, i == 0);
+        }
+        let mut drawn = vec![];
+        for (event, present) in X11Queue::batch(&queue, Some(&core)) {
+            let Event::Packet(_, packet, _) = event else {
+                panic!()
+            };
+            if let Received::Frame(id, frame) = core.receive_for_display(packet, present).unwrap() {
+                drawn.push((id, frame.seq));
+                core.release(&frame).unwrap();
+            }
+        }
+        assert!(!X11Queue::finish(&queue));
+        assert_eq!(drawn, [(22, 2), (11, 3)]);
+        assert_eq!(core.windows[&11].width, 2);
+        for seq in 1..=3 {
+            assert_eq!(
+                receive(&server).unwrap().message,
+                Message::Release {
+                    surface_id: seq,
+                    buffer: 0,
+                    seq,
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn skipped_console_frame_is_checked_released_and_refreshed_in_full() {
+        use std::os::unix::fs::FileExt;
+
+        let (client, server) = initial();
+        let mut core = crate::Core::new(client, "ctrl+alt").unwrap();
+        let file = tempfile::tempfile().unwrap();
+        file.set_len(8).unwrap();
+        core.receive(Packet {
+            message: Message::SurfaceConfigure {
+                surface_id: 1,
+                width: 2,
+                height: 1,
+                drm_fourcc: vmlab_hv_display::protocol::XRGB8888,
+                stride: 8,
+                modifier: 0,
+                kind: vmlab_hv_display::SurfaceKind::Shm,
+                buffers: 1,
+            },
+            fds: vec![file.try_clone().unwrap().into()],
+        })
+        .unwrap();
+        let first = core.receive(picture(1, 0, 1)).unwrap().unwrap();
+        core.release(&first).unwrap();
+        receive(&server).unwrap();
+        for bad in [picture(2, 0, 2), picture(1, 1, 2)] {
+            assert_eq!(
+                core.receive_for_display(bad, false).unwrap_err().kind(),
+                io::ErrorKind::InvalidData
+            );
+        }
+        file.write_all_at(&[7; 8], 0).unwrap();
+        core.receive_for_display(picture(1, 0, 2), false).unwrap();
+        assert_eq!(
+            receive(&server).unwrap().message,
+            Message::Release {
+                surface_id: 1,
+                buffer: 0,
+                seq: 2,
+            }
+        );
+        let next = core.receive(picture(1, 0, 3)).unwrap().unwrap();
+        assert_eq!(next.damage, first.damage);
+        assert_eq!(core.surfaces[&1].pixels, [7; 8]);
+    }
+
     #[test]
     fn x11_yields_to_input_and_presents_the_last_frame() {
         let queue = Mutex::new(X11Queue::default());
@@ -504,7 +663,7 @@ mod tests {
             if std::mem::take(&mut input_pending) {
                 handled_after = Some(drawn.len());
             }
-            let again = X11Queue::dispatch(&queue, |event, present| {
+            for (event, present) in X11Queue::batch(&queue, None) {
                 let Event::Packet(_, packet, _) = event else {
                     panic!()
                 };
@@ -530,8 +689,8 @@ mod tests {
                     Message::CursorState { .. } => cursor = true,
                     _ => {}
                 }
-            });
-            if !again {
+            }
+            if !X11Queue::finish(&queue) {
                 break;
             }
         }

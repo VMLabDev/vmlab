@@ -191,30 +191,11 @@ impl App {
     }
 
     fn display(&mut self, packet: Packet, present: bool) -> Result<()> {
-        if !present
-            && let Message::FrameReady {
-                surface_id,
-                buffer,
-                seq,
-                ..
-            } = packet.message
-        {
-            let core = self.core.as_mut().context("display not connected")?;
-            let surface = core
-                .surfaces
-                .get_mut(&surface_id)
-                .context("missing surface")?;
-            // The reader already waited for the fences. The next buffer
-            // must refresh pixels outside its own damage rectangles too.
-            surface.initialized = false;
-            core.client.release(surface_id, buffer, seq)?;
-            return Ok(());
-        }
         let frame = self
             .core
             .as_mut()
             .context("display not connected")?
-            .receive(packet)?;
+            .receive_for_display(packet, present)?;
         self.update_cursor();
         let core = self.core.as_ref().context("display not connected")?;
         if let (Some(window), Some(renderer)) = (&self.window, &mut self.renderer) {
@@ -550,9 +531,10 @@ impl ApplicationHandler<Option<Event>> for App {
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         if self.ready {
-            self.ready = X11Queue::dispatch(&self.queue.clone(), |event, present| {
+            for (event, present) in X11Queue::batch(&self.queue, None) {
                 self.handle(event_loop, event, present);
-            });
+            }
+            self.ready = X11Queue::finish(&self.queue);
         }
         if let Some(core) = &mut self.core {
             let result = core.tick(Instant::now()).map_err(Into::into);
