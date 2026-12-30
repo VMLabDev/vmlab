@@ -2823,9 +2823,10 @@ Each is a row for the release in `src/template/macos_setup.rs` and
   its own icons. macOS protects some of the folders. A shared store that does
   not get empty is a second warning and costs no boot.
 - **TB21. A machine that does not start** within the time limits of `up`
-  (G2531) is one more try, as a panic is. A vmlab-hv that is alive has 60 s to
-  its control socket, not 10 s: after the composer had written 40 GB, two
-  starts in a row took longer than 10 s.
+  (G2531) is one more try, as a panic is. A vmlab-hv that is alive has 180 s to
+  its control socket, not 10 s. It binds the socket after the renderer of the
+  host GPU is open, the list of shaders is read and the memory for compiled
+  code is there, which took 18 and 42 s in two starts on helios.
 
 ### 3. The user
 
