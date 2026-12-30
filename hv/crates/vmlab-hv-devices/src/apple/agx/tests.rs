@@ -2534,7 +2534,7 @@ fn a_snapshot_keeps_the_halt_and_the_fault_information() {
 
 /// Card #3747: a version before card #3673 halted the firmware of 13.5 at the
 /// driver's request, until the driver's next kick. A snapshot that it saved in
-/// such a halt runs its jobs after the restore, also those that waited.
+/// such a halt runs its jobs after the restore.
 #[test]
 fn a_snapshot_of_an_older_version_in_a_requested_halt_runs_its_jobs() {
     let (mut asc, scene, _) = gpu_with_job();
