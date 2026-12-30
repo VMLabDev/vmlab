@@ -5,7 +5,7 @@ use std::fs;
 use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _, symlink};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
 use rustix::io::Errno;
@@ -1615,6 +1615,31 @@ async fn f16_nothing_is_told_of_a_folder_that_has_left_the_lab() {
         panic!("the change is told");
     };
     assert_eq!(name, "new");
+}
+
+/// Of the room for watches the program takes one half, however many servers there are.
+#[test]
+fn f16_all_servers_together_watch_only_so_many_folders() {
+    let world = World::new();
+    let taken = Arc::new(AtomicU64::new(0));
+    let clock = AtomicU64::new(0);
+    let folder = |path: &str| std::os::fd::OwnedFd::from(fs::File::open(world.path(path)).unwrap());
+    let [one, two] = [(); 2].map(|()| {
+        let watcher = watch::Watcher::new(taken.clone());
+        watcher.set_most(2);
+        watcher.begin();
+        watcher
+    });
+    let is_watched = |watcher: &watch::Watcher, path: &str| {
+        watcher.watch(&world.path(path), &folder(path), &clock).0 != 0
+    };
+    assert!(is_watched(&one, "lab/src"));
+    assert!(is_watched(&two, "lab/ro"));
+    assert!(!is_watched(&one, "lab/scripts"));
+    assert!(!is_watched(&two, "lab/scripts"));
+    // One that lets go of its folders makes room for the other.
+    one.end();
+    assert!(is_watched(&two, "lab/scripts"));
 }
 
 #[tokio::test]

@@ -198,7 +198,13 @@ pub(crate) struct FileServer {
 
 impl FileServer {
     /// `wait` is how long the server waits for this machine when it is away (W4).
+    #[cfg(any(test, fuzzing))]
     pub fn new(served: Arc<Served>, wait: Duration) -> Self {
+        Self::sharing(served, wait, Arc::default())
+    }
+
+    /// `watches` counts the watched folders of all servers of this program (F16).
+    pub fn sharing(served: Arc<Served>, wait: Duration, watches: Arc<AtomicU64>) -> Self {
         // The other half is for all else that this program does.
         let limit = rustix::process::getrlimit(rustix::process::Resource::Nofile);
         let most = limit.current.unwrap_or(1 << 16) / 2;
@@ -213,7 +219,7 @@ impl FileServer {
             locks: [const { Mutex::new(()) }; LOCKS],
             order: RwLock::new(()),
             clock: AtomicU64::new(clock.map_or(1, |clock| clock.as_nanos() as u64)),
-            watcher: Watcher::new(),
+            watcher: Watcher::new(watches),
             boot: boot(),
             wait,
         }

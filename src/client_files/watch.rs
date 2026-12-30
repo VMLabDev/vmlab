@@ -80,23 +80,36 @@ struct State {
     /// There was no room for a folder, and this is for the user.
     warning: Option<String>,
     has_warned: bool,
+    /// The part of [`Watcher::taken`] that is of these folders.
+    counted: u64,
 }
 
 pub(crate) struct Watcher {
     state: Mutex<State>,
-    /// The watches that this program takes at most.
+    /// The watches that this program takes at most, for all servers together.
     most: AtomicU64,
+    taken: Arc<AtomicU64>,
 }
 
 impl Watcher {
-    pub fn new() -> Self {
+    /// `taken` counts the watches of all watchers that share it.
+    pub fn new(taken: Arc<AtomicU64>) -> Self {
         // The other half is for the other programs of the user.
         let limit = std::fs::read_to_string("/proc/sys/fs/inotify/max_user_watches");
         let limit = limit.ok().and_then(|text| text.trim().parse().ok());
         Self {
             state: Mutex::default(),
             most: AtomicU64::new(limit.unwrap_or(8192) / 2),
+            taken,
         }
+    }
+
+    /// After each change of the folders.
+    fn count(&self, state: &mut State) {
+        let now = state.folders.len() as u64;
+        let before = std::mem::replace(&mut state.counted, now);
+        self.taken.fetch_add(now, Ordering::SeqCst);
+        self.taken.fetch_sub(before, Ordering::SeqCst);
     }
 
     #[cfg(test)]
@@ -135,7 +148,7 @@ impl Watcher {
         if system.is_ok_and(|system| SILENT.contains(&system)) {
             return false;
         }
-        let count = state.folders.len() as u64;
+        let count = self.taken.load(Ordering::SeqCst);
         let added = match count < self.most.load(Ordering::SeqCst) {
             true => inotify.add_watch(own_path(folder).as_str(), WHAT),
             false => Err(Errno::ENOSPC),
@@ -150,13 +163,14 @@ impl Watcher {
                 if !watched.paths.iter().any(|known| known == path) {
                     watched.paths.push(path.to_owned());
                 }
+                self.count(state);
                 true
             }
             Err(Errno::ENOSPC | Errno::ENOMEM) => {
                 if !std::mem::replace(&mut state.has_warned, true) {
                     let text = format!(
-                        "vmlab watches {count} folders of this machine for the server, and there \
-                         is no room for more. The labs work, but each access to a file in the \
+                        "vmlab watches {count} folders of this machine for servers, and there is \
+                         no room for more. The labs work, but each access to a file in the \
                          other folders is slower. To give it more room, raise the setting \
                          fs.inotify.max_user_watches of this system"
                     );
@@ -170,9 +184,10 @@ impl Watcher {
     }
 
     /// A new era, in which no folder is watched yet.
-    fn begin(&self) -> (u64, Option<Arc<Inotify>>) {
+    pub(super) fn begin(&self) -> (u64, Option<Arc<Inotify>>) {
         let mut state = self.lock();
         state.folders.clear();
+        self.count(&mut state);
         let made = Inotify::init(InitFlags::IN_NONBLOCK | InitFlags::IN_CLOEXEC);
         state.inotify = match made {
             Ok(inotify) => Some(Arc::new(inotify)),
@@ -189,10 +204,11 @@ impl Watcher {
         (state.era, state.inotify.clone())
     }
 
-    fn end(&self) {
+    pub(super) fn end(&self) {
         let mut state = self.lock();
         state.inotify = None;
         state.folders.clear();
+        self.count(&mut state);
     }
 
     /// The paths of a folder that moved are wrong now, and those of all below it.
@@ -209,6 +225,7 @@ impl Watcher {
         };
         let gone = state.folders.extract_if(|_, watched| is_below(watched));
         let gone: Vec<_> = gone.collect();
+        self.count(&mut state);
         let mut notes = Vec::new();
         for (watch, Watched { device, inode, .. }) in gone {
             if let Some(inotify) = &state.inotify {
@@ -341,7 +358,9 @@ fn notes(files: &FileServer, events: Vec<InotifyEvent>) -> Option<Vec<Note>> {
             notes.extend(files.watcher.moved(event.wd, files));
         }
         if event.mask.contains(AddWatchFlags::IN_IGNORED) {
-            files.watcher.lock().folders.remove(&event.wd);
+            let mut state = files.watcher.lock();
+            state.folders.remove(&event.wd);
+            files.watcher.count(&mut state);
         }
     }
     let view = files.served.view();
