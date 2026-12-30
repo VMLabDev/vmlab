@@ -1139,7 +1139,7 @@ impl FileSystem for PassthroughFs {
                     return Ok(());
                 }
                 let path = dir_path.join(OsStr::from_bytes(&entry.name));
-                let ino = session.listed_inode(path, dir_dev.map(|dev| (dev, entry.ino)));
+                let ino = session.listed_inode(path, dir_dev, entry);
                 match add_entry(DirEntry {
                     ino,
                     offset: entry.cookie,
@@ -1501,14 +1501,18 @@ impl Session {
         ino
     }
 
-    /// Reserve only a number until the guest looks up the name. `host` is
-    /// the host file the directory lists there: another link of a file the
-    /// guest knows has that file's number.
-    fn listed_inode(&mut self, path: PathBuf, host: Option<(u64, u64)>) -> u64 {
-        if let Some(&ino) = host.and_then(|host| self.by_host.get(&host)) {
-            return ino;
-        }
-        if let Some(&ino) = self.by_path.get(&path) {
+    /// Use LOOKUP's identity check, reserving only a number for a new file.
+    fn listed_inode(&mut self, path: PathBuf, dev: Option<u64>, entry: &HostDirent) -> u64 {
+        let kind = match entry.d_type {
+            libc::DT_UNKNOWN => None,
+            libc::DT_REG => Some(FileKind::File),
+            libc::DT_DIR => Some(FileKind::Dir),
+            libc::DT_LNK => Some(FileKind::Symlink),
+            _ => Some(FileKind::Other),
+        };
+        if let Some(dev) = dev
+            && let Some(ino) = self.known_inode(&path, kind, (dev, entry.ino))
+        {
             return ino;
         }
         if let Some(&ino) = self.listed[0].get(&path) {
@@ -1530,9 +1534,9 @@ impl Session {
     /// its links. A name the host gave to another file has no inode yet: the
     /// old one stays with the file the guest opened. Directories go by path
     /// alone, because the paths recorded below them do.
-    fn known_inode(&self, path: &Path, kind: FileKind, host: (u64, u64)) -> Option<u64> {
+    fn known_inode(&self, path: &Path, kind: Option<FileKind>, host: (u64, u64)) -> Option<u64> {
         let at_path = self.by_path.get(path).copied();
-        if kind == FileKind::File
+        if matches!(kind, None | Some(FileKind::File))
             && let Some(&ino) = self.by_host.get(&host)
             && (at_path == Some(ino) || self.still_has(ino, host))
         {
@@ -1544,8 +1548,9 @@ impl Session {
             (None, Some(idle)) => (idle.kind, idle.host),
             (None, None) => return None,
         };
-        (old_kind == kind && (kind == FileKind::Dir || old_host.is_none_or(|old| old == host)))
-            .then_some(ino)
+        (kind.is_none_or(|k| k == old_kind)
+            && (old_kind == FileKind::Dir || old_host.is_none_or(|old| old == host)))
+        .then_some(ino)
     }
 
     /// Whether the inode `ino` of `by_host` is still the host file `host`.
@@ -1582,7 +1587,7 @@ impl Session {
         st: &stat64,
     ) -> io::Result<Entry> {
         let host = host_of(st);
-        let ino = match self.known_inode(&path, kind, host) {
+        let ino = match self.known_inode(&path, Some(kind), host) {
             Some(ino) if self.idle.contains_key(&ino) => {
                 // An idle inode gets the descriptors of this lookup.
                 let idle = self.idle.remove(&ino).expect("checked above");
@@ -3510,6 +3515,28 @@ mod tests {
             assert_eq!(fs.inner.lock().inodes[ino].lookups, 1);
         }
         assert_eq!(list(), listed);
+    }
+
+    #[test]
+    fn readdir_and_lookup_agree_after_host_replacement() {
+        let (dir, fs) = scratch();
+        let old = lookup(&fs, b"hello.txt").unwrap().inode;
+        let new = dir.path().join("new");
+        std::fs::write(&new, b"replacement").unwrap();
+        std::fs::rename(new, dir.path().join("hello.txt")).unwrap();
+
+        let handle = fs.opendir(&ctx(), ROOT_ID, 0).unwrap().0.unwrap();
+        let mut listed = None;
+        fs.readdir(&ctx(), ROOT_ID, handle, 4096, 0, &mut |d| {
+            if d.name == b"hello.txt" {
+                listed = Some(d.ino);
+            }
+            Ok(d.name.len() + 24)
+        })
+        .unwrap();
+        let ino = listed.unwrap();
+        assert_ne!(ino, old);
+        assert_eq!(lookup(&fs, b"hello.txt").unwrap().inode, ino);
     }
 
     #[test]
