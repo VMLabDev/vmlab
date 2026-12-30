@@ -1,0 +1,18 @@
+import <vmlab.wcl>
+
+// Recording with sound (§11.1) from a Windows guest on the Intel HDA. The tone
+// program paints the screen, so it needs the desktop that autologon gives.
+lab "e2e-record-sound-windows" {
+  vm "win" {
+    template = "x86_64/windows-11@26100.1742.11#standard"
+    cpus     = 4
+    memory   = 6GiB
+    audio    = true
+    login "dev" {
+      user      = "dev"
+      password  = "E2e-console-1!"
+      autologon = true
+    }
+    provision "scripts/account.ws" { }
+  }
+}

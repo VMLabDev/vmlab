@@ -500,9 +500,6 @@ impl MachineHandle {
                     .await
             })
             .map_err(estr)?;
-        if let Some(note) = started.note {
-            (self.output)(format!("{note}\n"));
-        }
         Ok(record::RecordingHandle {
             machine: started.machine,
             path: started.path.display().to_string(),
