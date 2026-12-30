@@ -1103,6 +1103,9 @@ fn init_daemon_tracing() {
     tracing_subscriber::fmt()
         .with_env_filter(EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()))
         .with_target(false)
+        // It would tell of a line that it cannot write with `eprintln!`, and that
+        // panics when nobody reads the errors either. The task would end with it.
+        .log_internal_errors(false)
         .init();
 }
 

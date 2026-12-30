@@ -84,7 +84,7 @@ daemons together.
 The client program is needed while a command runs, and while a lab on a server uses
 folders or ports of this client. On normal Linux it starts in a scope of its own, as the
 supervisor does. In WSL it starts through `wslg.exe`, so that WSL does not stop while it
-runs. The rules WS1 to WS7 of [t3-wsl.md](t3-wsl.md) hold for it.
+runs. The rules WS1 to WS8 of [t3-wsl.md](t3-wsl.md) hold for it.
 
 ## 2. The connection
 

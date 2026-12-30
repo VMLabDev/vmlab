@@ -93,6 +93,9 @@ const ENVIRONMENT: [&str; 6] = [
 /// rights that a command of this user would give them (F15).
 const UMASK: &str = "umask";
 
+/// Goes with them too: the file for the log.
+const LOG: &str = "log";
+
 // ---- The local socket ----------------------------------------------------
 
 /// The first message of the program. It keeps its form in all versions, and so
@@ -325,16 +328,20 @@ fn log_path() -> PathBuf {
     crate::paths::state_dir().join("clientd.log")
 }
 
+fn open_log(path: &Path) -> Result<std::fs::File> {
+    std::fs::File::options()
+        .create(true)
+        .append(true)
+        .open(path)
+        .with_context(|| format!("opening {}", path.display()))
+}
+
 /// Starts the program so that it outlives this command, its terminal and its
 /// session. `before` is how many tries there were.
 async fn start_program(before: usize) -> Result<Child> {
     let exe = crate::paths::vmlab_exe()?;
     crate::paths::ensure_dir(&crate::paths::state_dir())?;
-    let log = std::fs::File::options()
-        .create(true)
-        .append(true)
-        .open(log_path())
-        .with_context(|| format!("opening {}", log_path().display()))?;
+    let log = open_log(&log_path())?;
     let mut ways = Vec::new();
     if let Some(distribution) = wsl_distribution() {
         match wsl_command(&exe, &distribution).await {
@@ -415,6 +422,7 @@ async fn wsl_command(exe: &Path, distribution: &str) -> Option<Command> {
         .filter_map(|name| Some((name, std::env::var(name).ok()?)))
         .collect();
     variables.extend(own_umask().map(|umask| (UMASK, umask)));
+    variables.insert(LOG, log_path().to_str()?.to_owned());
     if !wslg.is_file() {
         return None;
     }
@@ -506,6 +514,12 @@ fn start_again(environment: &str) -> Result<io::Error> {
     let known = |(name, _): &(String, String)| ENVIRONMENT.contains(&name.as_str());
     let mut command = std::process::Command::new(crate::paths::self_exe()?);
     command.arg("__clientd");
+    if let Some(log) = variables.get(LOG) {
+        // What comes from `wslg.exe` is a pipe to the command that started this.
+        // It breaks when the terminal of that command is closed.
+        let log = open_log(Path::new(log))?;
+        command.stdout(log.try_clone()?).stderr(log);
+    }
     command.envs(variables.into_iter().filter(known));
     Ok(command.exec())
 }
