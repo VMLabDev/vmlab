@@ -192,7 +192,7 @@ def uninstall(m: Machines) -> None:
     left = m.server("ls ~/.config/systemd/user/vmlab-*.service 2>/dev/null; pgrep -u alice -f __linkd",
                     "alice", check=False).out
     want(not left.strip(), f"something of alice is left: {left}")
-    want("web" in m.server("vmlab lab list", "alice").out, "vmlab does not work there any more")
+    want("web" in m.server("cd ~/web && vmlab status", "alice").out, "vmlab does not work there any more")
 
 
 def run(h):
