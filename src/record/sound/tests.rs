@@ -308,3 +308,85 @@ fn a_piece_that_comes_too_late_is_lost_and_moves_nothing() {
     let sounds = sounds(&out);
     assert!(near(sounds[0].1 + 0.7, 1.0, 0.001), "{sounds:?}");
 }
+
+/// A track whose left samples count up from its start.
+fn counted(from: u64, frames: u64) -> Vec<u8> {
+    (from..from + frames)
+        .flat_map(|n| [(n % 30_000) as i16; 2])
+        .flat_map(i16::to_le_bytes)
+        .collect()
+}
+
+#[test]
+fn a_splice_takes_the_spans_out_of_the_track() {
+    let span = |from, to| Span { from, to };
+    // 10 intervals are a second. The track comes in pieces of 700 frames,
+    // and the spans before and after their sound.
+    let mut splice = Splice::new(10, 0);
+    let mut out = Vec::new();
+    for n in 0..70 {
+        let spans = match n {
+            0 => vec![span(0, 2)],
+            10 => vec![span(2, 3), span(7, 8)],
+            30 => vec![span(8, 9)],
+            _ => vec![],
+        };
+        splice.push(&counted(n * 700, 700), spans);
+        out.extend(splice.take());
+    }
+    let mut expected = counted(0, 14_400);
+    expected.extend(counted(33_600, 9_600));
+    assert_eq!(out, expected);
+    // The video goes on after the end of the track.
+    splice.push(&[], vec![span(9, 11)]);
+    out.extend(splice.finish());
+    assert_eq!(out.len(), 7 * 4_800 * FRAME_BYTES);
+}
+
+#[test]
+fn many_cuts_add_up_no_rounding() {
+    // An interval is 6857.14 frames.
+    let mut splice = Splice::new(7, 0);
+    let mut out = 0;
+    for n in 0..200 {
+        let spans = vec![Span {
+            from: n * 7 + 3,
+            to: n * 7 + 5,
+        }];
+        splice.push(&counted(0, 48_000), spans);
+        out += splice.take().len() / FRAME_BYTES;
+    }
+    assert_eq!(out as u64, at_interval(400, 7));
+}
+
+#[test]
+fn a_long_idle_stretch_costs_no_memory() {
+    let mut splice = Splice::new(10, 0);
+    for n in 0..100 {
+        splice.push(&counted(n * 48_000, 48_000), vec![]);
+        assert!(splice.take().is_empty());
+        assert!(splice.pcm.len() <= MOST_UNDECIDED);
+    }
+    // It ends without a cut: what it held is in its place after silence.
+    splice.push(&[], vec![Span { from: 0, to: 1_000 }]);
+    let out = splice.take();
+    let silence = 40 * 48_000 * FRAME_BYTES;
+    assert!(out[..silence].iter().all(|b| *b == 0));
+    assert_eq!(out[silence..], counted(40 * 48_000, 60 * 48_000));
+}
+
+#[test]
+fn dither_is_no_sound_and_a_quiet_tone_is() {
+    let piece = |peak: f32| Piece {
+        at: 2_000_000_000,
+        stream: 0,
+        rate: 48_000,
+        frames: vec![[0.0, 0.0], [0.0, peak], [-peak / 2.0, 0.0]],
+    };
+    assert_eq!(piece(0.0).loud(), None);
+    assert_eq!(piece(3.0 / 32768.0).loud(), None);
+    // -60 dB of full scale.
+    let (from, to) = piece(0.001).loud().unwrap();
+    assert_eq!(from, secs(2.0));
+    assert_eq!(to - from, Duration::from_nanos(62_500));
+}

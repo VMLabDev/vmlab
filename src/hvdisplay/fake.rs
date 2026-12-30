@@ -28,6 +28,13 @@ struct Painted {
     height: u32,
     pixels: Arc<Vec<u8>>,
     damage: Vec<Rect>,
+    timestamp_ns: u64,
+}
+
+/// The host's monotonic clock.
+pub(crate) fn now_ns() -> u64 {
+    let now = rustix::time::clock_gettime(rustix::time::ClockId::Monotonic);
+    now.tv_sec as u64 * 1_000_000_000 + now.tv_nsec as u64
 }
 
 struct Source(Mutex<Painted>);
@@ -43,7 +50,7 @@ impl FrameSource for Source {
             stride: p.width * 4,
             drm_fourcc: XRGB8888,
             modifier: 0,
-            timestamp_ns: 0,
+            timestamp_ns: p.timestamp_ns,
             damage: p.damage.clone(),
             pixels: Pixels::Shm(p.pixels.clone()),
         })
@@ -89,9 +96,13 @@ impl SoundTaker for Listener {
 impl FakeSound {
     /// Play S16LE stereo at 48 kHz from now on.
     pub(crate) fn play(&self, samples: impl Iterator<Item = i16>) {
-        let now = rustix::time::clock_gettime(rustix::time::ClockId::Monotonic);
+        self.play_at(now_ns(), samples);
+    }
+
+    /// Play them from this time of [`now_ns`] on.
+    pub(crate) fn play_at(&self, time_ns: u64, samples: impl Iterator<Item = i16>) {
         self.0.lock().unwrap().push(Message::Sound {
-            time_ns: now.tv_sec as u64 * 1_000_000_000 + now.tv_nsec as u64,
+            time_ns,
             stream: 0,
             rate: 48_000,
             channels: 2,
@@ -143,6 +154,7 @@ pub(crate) fn spawn(width: u32, height: u32) -> FakeDisplay {
             width,
             height,
         }],
+        timestamp_ns: now_ns(),
     })));
     let inputs: Arc<Mutex<Vec<Message>>> = Arc::default();
     let server = DisplayServer::new(source.clone(), Arc::new(Sink(inputs.clone()))).unwrap();
@@ -179,6 +191,18 @@ impl FakeDisplay {
     /// Paint `pixels` (`B G R x`, `width`x`height`) with `damage` and
     /// publish it; a new size reconfigures every client.
     pub(crate) fn show(&self, width: u32, height: u32, pixels: Vec<u8>, damage: Vec<Rect>) {
+        self.show_at(now_ns(), width, height, pixels, damage);
+    }
+
+    /// The same, made at this time of [`now_ns`].
+    pub(crate) fn show_at(
+        &self,
+        timestamp_ns: u64,
+        width: u32,
+        height: u32,
+        pixels: Vec<u8>,
+        damage: Vec<Rect>,
+    ) {
         {
             let mut p = self.source.0.lock().unwrap();
             if (p.width, p.height) != (width, height) {
@@ -191,6 +215,7 @@ impl FakeDisplay {
                 height,
                 pixels: Arc::new(pixels),
                 damage,
+                timestamp_ns,
             };
         }
         self.server.publish().unwrap();
@@ -211,6 +236,7 @@ impl FakeDisplay {
         {
             let mut p = self.source.0.lock().unwrap();
             p.flags = FrameFlags(FrameFlags::PLACEHOLDER);
+            p.timestamp_ns = now_ns();
             p.pixels = Arc::new([42, 42, 42, 0].repeat((p.width * p.height) as usize));
             p.damage = vec![Rect {
                 x: 0,

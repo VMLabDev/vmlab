@@ -285,10 +285,6 @@ pub struct RecordingStatus {
     pub elapsed_secs: f64,
     /// The options in force, defaults filled in.
     pub options: RecordOptions,
-    /// What the user has to know of the recording: why it has no sound,
-    /// though the VM has.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub note: Option<String>,
 }
 
 // The status projection is `Eq` (ADR-0004) and these ride in it. Their only
