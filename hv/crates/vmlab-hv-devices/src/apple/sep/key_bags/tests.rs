@@ -474,6 +474,45 @@ fn the_number_of_handles_has_a_limit() {
     assert!(load(&mut bags, &block).is_ok());
 }
 
+/// Card #3704: a machine makes bags without an end. The one that was not used
+/// for the longest time makes room, and never one that is loaded.
+#[test]
+fn an_old_bag_makes_room_for_a_new_one_when_the_file_is_full() {
+    let mut bags = KeyBags::in_memory();
+    let saved = |bags: &mut KeyBags, keep: bool| {
+        let handle = make(bags, SECRET);
+        let block = save(bags, handle);
+        if !keep {
+            unload(bags, handle).unwrap();
+        }
+        (handle, block)
+    };
+    let (loaded, loaded_block) = saved(&mut bags, true);
+    let (used, used_block) = saved(&mut bags, true);
+    let (_, old_block) = saved(&mut bags, false);
+    for _ in 3..MOST_BAGS {
+        saved(&mut bags, false);
+    }
+    // The second bag was unlocked last, and no handle names it any more.
+    unlock(&mut bags, used, DO_UNLOCK, SECRET).unwrap();
+    unload(&mut bags, used).unwrap();
+    for _ in 0..MOST_BAGS - 2 {
+        assert!(
+            load(&mut bags, &used_block)
+                .map(|again| unload(&mut bags, again))
+                .is_ok()
+        );
+        saved(&mut bags, false);
+        assert_eq!(bags.state.bags.len(), MOST_BAGS);
+    }
+    assert_eq!(load(&mut bags, &old_block), REFUSED);
+    // One more, and the second bag is the oldest one.
+    saved(&mut bags, false);
+    assert_eq!(load(&mut bags, &used_block), REFUSED);
+    assert_eq!(unlock(&mut bags, loaded, DO_UNLOCK, SECRET), Ok(()));
+    assert!(load(&mut bags, &loaded_block).is_ok());
+}
+
 /// The body of the fuzz target over a seeded mutator.
 #[test]
 fn the_fuzz_body_of_the_key_bags_holds_on_seeded_requests() {

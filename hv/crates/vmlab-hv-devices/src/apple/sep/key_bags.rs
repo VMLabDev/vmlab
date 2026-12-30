@@ -22,7 +22,9 @@
 //! bag that opens.
 //!
 //! **Rules.** Nothing is unlocked by default, and nothing that is loaded or
-//! unlocked outlives a reset. A wrong password is counted before it is tried.
+//! unlocked outlives a reset. A wrong password is counted before it is tried,
+//! and the count is on its way into the file then: a host that loses its power
+//! in that moment can lose it.
 //! A request is answered on the thread of the virtual CPU that sends it, and
 //! the guest's spinlocks give up after 125 ms (stop G2370). So no request
 //! waits for the host's disk: a thread of its own writes the file
@@ -94,8 +96,8 @@ const DO_ASK: u32 = u32::MAX;
 /// in our boots as 30 ms for 100 000. Who guesses passwords without the guest
 /// needs the state file with the root key first.
 pub const ROUNDS: u32 = 20_000;
-/// The most handles and sessions at one time, and the most bags of a machine:
-/// a guest cannot fill the host's memory or disk.
+/// The most handles and sessions at one time, and the most bags that the file
+/// of a machine keeps: a guest cannot fill the host's memory or disk.
 pub const MOST_HANDLES: usize = 64;
 pub const MOST_BAGS: usize = 256;
 
@@ -142,6 +144,7 @@ struct Record {
 struct State {
     version: u32,
     root_key: [u8; 32],
+    /// The bag that was made or unlocked last is the last one.
     bags: Vec<Record>,
 }
 
@@ -174,6 +177,14 @@ impl State {
 
     fn record(&mut self, name: &[u8; 16]) -> Option<&mut Record> {
         self.bags.iter_mut().find(|bag| bag.name == *name)
+    }
+
+    /// Note that the bag `name` was unlocked: no wrong password since then.
+    fn unlocked(&mut self, name: &[u8; 16]) {
+        if let Some(at) = self.bags.iter().position(|bag| bag.name == *name) {
+            self.bags[at].wrong = 0;
+            self.bags[at..].rotate_left(1);
+        }
     }
 
     fn load(path: &Path) -> std::io::Result<Self> {
@@ -588,9 +599,7 @@ impl KeyBags {
         let keys = block
             .open(&self.state, secret)
             .ok_or(Fail::Status(WRONG_SECRET))?;
-        if let Some(record) = self.state.record(&name) {
-            record.wrong = 0;
-        }
+        self.state.unlocked(&name);
         self.keep()?;
         Ok(keys)
     }
@@ -630,11 +639,20 @@ impl KeyBags {
         // that the model can take or refuse.
         let _ = (fields.long()?, fields.word()?, fields.word()?);
         let secret = fields.part()?;
-        if self.state.bags.len() >= MOST_BAGS || self.handles.len() >= MOST_HANDLES {
+        if self.handles.len() >= MOST_HANDLES {
             return Err(Bad::TooMany.into());
         }
         let name = random();
         let block = Block::seal(&self.state, name, 1, self.rounds, secret);
+        // The guest never says that it threw a bag away. So the one that was
+        // not made or unlocked for the longest time makes room, but none that
+        // is loaded. There is always one: fewer are loaded than are kept.
+        let old = self.state.bags.iter().position(|record| {
+            let mut loaded = self.bags.values();
+            !loaded.any(|bag| bag.block.name() == record.name)
+        });
+        let old = old.filter(|_| self.state.bags.len() >= MOST_BAGS);
+        let old = old.map(|at| (at, self.state.bags.remove(at)));
         self.state.bags.push(Record {
             name,
             generation: 1,
@@ -642,6 +660,9 @@ impl KeyBags {
         });
         if let Err(fail) = self.keep() {
             self.state.bags.pop();
+            if let Some((at, record)) = old {
+                self.state.bags.insert(at, record);
+            }
             return Err(fail);
         }
         let mut body = self.add(block)?.to_le_bytes().to_vec();
