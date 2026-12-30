@@ -64,6 +64,9 @@ pub struct Counts {
     pub conversions: u64,
     /// Lookups that made only the rows on the changed pages again.
     pub patched: u64,
+    /// Lookups that converted an image again whose bytes changed, as its rows
+    /// cannot be made alone.
+    pub rewritten: u64,
     /// Images dropped, or with a page that got stale, because the guest wrote
     /// one of their pages.
     pub written: u64,
@@ -215,6 +218,7 @@ impl TextureCache {
             } else if let Some(found) = self.up_to_date(watch, &key, source)? {
                 return Ok(found);
             } else {
+                self.counts.rewritten += 1;
                 self.remove(&key);
             }
         }
@@ -593,4 +597,15 @@ pub fn hash(bytes: &[u8]) -> u64 {
         h = (h ^ u64::from(*b)).wrapping_mul(0x0100_0000_01b3);
     }
     h
+}
+
+/// The pieces that a thread hashes at least, 512 KiB of them.
+const THREAD_PIECES: usize = 128;
+
+/// The [`hash`] of each of `pieces`, of many on more than one thread.
+pub fn hashes(pieces: &[&[u8]]) -> Vec<u64> {
+    let threads = (pieces.len() / THREAD_PIECES).clamp(1, super::kept::threads());
+    let share = pieces.len().div_ceil(threads).max(1);
+    let of = |part: &[&[u8]]| part.iter().map(|p| hash(p)).collect::<Vec<u64>>();
+    super::kept::on_threads(pieces.chunks(share).collect(), of).concat()
 }

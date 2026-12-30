@@ -522,7 +522,8 @@ fn a_texture_that_cannot_be_patched_is_converted_whole() {
     guest.write(0x4000, 0xff);
     let second = guest.check(&mut cache, key(1));
     assert_eq!(second.rows_since(first.version.unwrap()), None);
-    assert_eq!(cache.counts().conversions, 2);
+    let counts = cache.counts();
+    assert_eq!((counts.conversions, counts.rewritten), (2, 1));
     // A reset drops all, and gives no version a second time.
     guest.bytes[0x4000] = 0;
     cache.clear();

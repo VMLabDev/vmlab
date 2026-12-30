@@ -1121,7 +1121,7 @@ fn pause(lost_for: Duration, count: &mut usize) -> Duration {
 mod tests {
     use std::net::SocketAddr;
 
-    use tokio::net::{TcpListener, TcpSocket, TcpStream};
+    use tokio::net::{TcpListener, TcpStream};
     use tokio::sync::mpsc;
     use tokio::task::{JoinHandle, JoinSet};
 
@@ -1139,64 +1139,66 @@ mod tests {
         address: SocketAddr,
         to: SocketAddr,
         task: JoinHandle<()>,
-        /// It never listens. It keeps the port while the network is cut, or
-        /// another program could get it for a connection of its own.
-        _port: TcpSocket,
-    }
-
-    fn bound(address: SocketAddr) -> TcpSocket {
-        let socket = TcpSocket::new_v4().unwrap();
-        socket.set_reuseaddr(true).unwrap();
-        socket.bind(address).unwrap();
-        socket
+        // A bound SO_REUSEADDR socket alone can share its port with another Wire.
+        listener: Arc<TcpListener>,
     }
 
     impl Wire {
         async fn new(to: SocketAddr) -> Self {
-            let port = bound("127.0.0.1:0".parse().unwrap());
-            let address = port.local_addr().unwrap();
-            let listener = TcpListener::bind(address).await.unwrap();
+            let listener = Arc::new(TcpListener::bind("127.0.0.1:0").await.unwrap());
             Self {
-                address,
+                address: listener.local_addr().unwrap(),
                 to,
-                task: tokio::spawn(carry(listener, to)),
-                _port: port,
+                task: tokio::spawn(carry(listener.clone(), Some(to))),
+                listener,
             }
         }
 
-        /// Ends all connections. Nothing listens until [`Self::mend`].
+        /// End all connections and drop new ones until [`Self::mend`].
         async fn cut(&mut self) {
-            self.task.abort();
-            let _ = (&mut self.task).await;
-            // A program that another test starts has the port too, until its
-            // `exec`.
-            let start = Instant::now();
-            while !matches!(TcpStream::connect(self.address).await,
-                Err(error) if error.kind() == io::ErrorKind::ConnectionRefused)
-            {
-                assert!(
-                    start.elapsed() < Duration::from_secs(10),
-                    "it still listens"
-                );
-                sleep(Duration::from_millis(5)).await;
-            }
+            self.route(None).await;
+            // The listener stays open. Wait until the cut drops a connection.
+            timeout(Duration::from_secs(10), async {
+                let probe = TcpStream::connect(self.address).await.unwrap();
+                assert_eq!(probe.peek(&mut [0]).await.unwrap(), 0);
+            })
+            .await
+            .expect("the cut did not drop the connection");
         }
 
         async fn mend(&mut self) {
-            let port = TcpListener::bind(self.address).await.unwrap();
-            self.task = tokio::spawn(carry(port, self.to));
+            self.route(Some(self.to)).await;
+        }
+
+        async fn route(&mut self, to: Option<SocketAddr>) {
+            self.task.abort();
+            let _ = (&mut self.task).await;
+            self.task = tokio::spawn(carry(self.listener.clone(), to));
         }
     }
 
-    async fn carry(port: TcpListener, to: SocketAddr) {
+    async fn carry(port: Arc<TcpListener>, to: Option<SocketAddr>) {
         let mut connections = JoinSet::new();
         loop {
             let (mut near, _) = port.accept().await.unwrap();
+            let Some(to) = to else { continue };
             connections.spawn(async move {
                 let mut far = TcpStream::connect(to).await.unwrap();
                 let _ = tokio::io::copy_bidirectional(&mut near, &mut far).await;
             });
         }
+    }
+
+    #[tokio::test]
+    async fn a_cut_wire_keeps_its_port() {
+        let server = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut wire = Wire::new(server.local_addr().unwrap()).await;
+        wire.cut().await;
+        assert_eq!(
+            TcpListener::bind(wire.address).await.unwrap_err().kind(),
+            std::io::ErrorKind::AddrInUse
+        );
+        wire.mend().await;
     }
 
     /// A client of alice, whose client program runs.
@@ -1381,7 +1383,11 @@ mod tests {
         assert!(lost.downcast::<Lost>().unwrap().started);
         here.wire.cut().await;
         let down = here.down().await;
-        assert!(down.contains("\"lab\" is not reachable"), "{down}");
+        // The cut drops the connection during the handshake.
+        assert!(
+            down.contains("connection to the server \"lab\" failed"),
+            "{down}"
+        );
 
         // No command asks for it now.
         here.wire.mend().await;

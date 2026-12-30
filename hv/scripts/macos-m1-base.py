@@ -30,6 +30,9 @@ goes through the window that asks for the type of the USB keyboard, so that no l
 With --release 27.3.1 it first answers the pages that the setup shows before the desktop, each so that nothing is sent
 and no account is made, and turns the automatic updates off. It reads the pages with the program tesseract.
 
+Beside each disk X.img is X.sep-state, mode 600: what the security chip of the machine keeps for the disk, with a key.
+`use` copies it too. A machine that boots the disk without it cannot read what the guest sealed (card #3704).
+
 DIR gets base.img and base.json (seconds and counts only). The set is the composer's boot-set folder
 (VMLAB_MACOS_COMPOSE_WORK, src/template/macos.rs), and the disk is its macos-disk.img.
 
@@ -276,7 +279,14 @@ def machine(boot_set, disk, run, render, keyboard=False, release=FIRST):
         "ports": [{"transport": "com2", "name": "vmlab.agent.0", "socket": run + "/agent.sock"}],
         "serial_log": run + "/serial.log", "display": display,
         "dcp_callbacks": DCP_CALLBACKS, "apple_dcp_endpoints": DCP_ENDPOINTS, **inputs,
+        "apple_sep_state": str(sep_state(disk)),
     }
+
+
+def sep_state(disk):
+    """The file beside `disk` with what the security chip keeps for it, which vmlab-hv makes when it is not there. A
+    disk without it loses what the guest has sealed with its key bags (card #3704)."""
+    return Path(disk).with_suffix(".sep-state")
 
 
 def private_name(path):
@@ -760,6 +770,30 @@ def copy(source, target):
     os.chmod(target, 0o600)
 
 
+def copy_disk(source, disk):
+    """Copy `source` with its state of the security chip, if it has one, in the place of an older `disk`."""
+    remove_disk(disk)
+    copy(source, disk)
+    if sep_state(source).exists():
+        # The file has a key: it is private from the start.
+        with open(os.open(sep_state(disk), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), "wb") as state:
+            state.write(sep_state(source).read_bytes())
+
+
+def keep_disk(disk, target):
+    """Make `disk` with its state the finished disk `target`. The disk comes last: a run that is cut off leaves none."""
+    os.chmod(disk, 0o400)
+    sep_state(target).unlink(missing_ok=True)
+    if sep_state(disk).exists():
+        sep_state(disk).rename(sep_state(target))
+    disk.rename(target)
+
+
+def remove_disk(disk):
+    disk.unlink(missing_ok=True)
+    sep_state(disk).unlink(missing_ok=True)
+
+
 @contextlib.contextmanager
 def lock(path):
     """Hold the lock file `path`, if one is named."""
@@ -777,9 +811,8 @@ def keep_trying(args, render, source, disk, run, stem, work, keyboard=False):
     for number in range(1, args.tries + 1):
         log = run / f"{stem}-{number}"
         log.mkdir()
-        disk.unlink(missing_ok=True)
         with lock(args.lock if render != "none" else None):
-            copy(source, disk)
+            copy_disk(source, disk)
             fact, why = boot(args, render, disk, log, work(log), keyboard)
         if not why:
             return {"render": render, **fact}
@@ -788,7 +821,7 @@ def keep_trying(args, render, source, disk, run, stem, work, keyboard=False):
 
 
 def make(args):
-    if why := folder_refusal(args.work, ["base.img", "making.img", "base.json", "making/"]):
+    if why := folder_refusal(args.work, ["base.img", "making.img", "base.json", "making/", "base.sep-state", "making.sep-state"]):
         return why
     os.umask(0o077)
     work = args.work.resolve()
@@ -806,17 +839,16 @@ def make(args):
         if fact is None:
             return "no boot made a base"
         (work / "base.json").write_text(json.dumps(fact) + "\n")
-        os.chmod(disk, 0o400)
-        disk.rename(base)
+        keep_disk(disk, base)
     finally:
-        disk.unlink(missing_ok=True)
+        remove_disk(disk)
     print(f"{base}: {json.dumps(fact)}")
     return None
 
 
 def user(args):
     names = ["user.img", "user.pw", "user.json", "making-user.img", "making-user/"]
-    if why := folder_refusal(args.work, names):
+    if why := folder_refusal(args.work, [*names, "user.sep-state", "making-user.sep-state"]):
         return why
     os.umask(0o077)
     base, made, word, facts, disk, run = (args.work.resolve() / name for name in ["base.img", *names])
@@ -834,10 +866,9 @@ def user(args):
         if fact is None:
             return "no boot made the user"
         facts.write_text(json.dumps(fact) + "\n")
-        os.chmod(disk, 0o400)
-        disk.rename(made)
+        keep_disk(disk, made)
     finally:
-        disk.unlink(missing_ok=True)
+        remove_disk(disk)
         if not made.exists():
             word.unlink(missing_ok=True)
     print(f"{made}: {json.dumps(fact)}, the password is in {word}")
@@ -846,7 +877,7 @@ def user(args):
 
 def warm(args):
     names = ["user-warm.img", "user-warm.json", "making-warm.img", "making-warm/"]
-    if why := folder_refusal(args.work, names):
+    if why := folder_refusal(args.work, [*names, "user-warm.sep-state", "making-warm.sep-state"]):
         return why
     os.umask(0o077)
     source, word, made, facts, disk, run = (args.work.resolve() / name for name in ["user.img", "user.pw", *names])
@@ -870,16 +901,15 @@ def warm(args):
         if fact["keyboard_type"] is not True:
             return "keyboard setup did not finish, so the warm disk was not kept"
         facts.write_text(json.dumps(fact) + "\n")
-        os.chmod(disk, 0o400)
-        disk.rename(made)
+        keep_disk(disk, made)
     finally:
-        disk.unlink(missing_ok=True)
+        remove_disk(disk)
     print(f"{made}: {json.dumps(fact)}")
     return None
 
 
 def use(args):
-    if why := folder_refusal(args.out.parent, [args.out.name]):
+    if why := folder_refusal(args.out.parent, [args.out.name, sep_state(args.out).name]):
         return why
     verb = "warm" if args.warm else "user" if args.user else "make"
     base = args.work / {"make": "base.img", "user": "user.img", "warm": "user-warm.img"}[verb]
@@ -887,7 +917,7 @@ def use(args):
         return f"there is no {base}: run {verb} first"
     if args.out.exists():
         return f"{args.out} is there already"
-    copy(base, args.out)
+    copy_disk(base, args.out)
     return None
 
 

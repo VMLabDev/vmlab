@@ -14,6 +14,10 @@
 //! - What they build is destroyed at once. Only the driver's cache keeps it, and
 //!   a job never takes a pipeline that was made from the list: what an entry
 //!   holds cannot change a picture.
+//! - The translation of a long shader is kept for the first job with a program
+//!   and bindings that are equal to it ([`Ahead`], card #3729). It is made here,
+//!   by the translator, and not read from the entry, so that also this cannot
+//!   change a picture.
 //! - An entry goes the way of a program of the guest: the decoder, the
 //!   translator and the checks of the renderer ([`Host::takes`]). One that they
 //!   refuse is thrown away.
@@ -39,7 +43,7 @@ use vmlab_hv_agx::translate::{
 };
 
 use super::super::draw::{self, PolygonMode, Shader, Topology};
-use super::super::shader_cache::Shared;
+use super::super::shader_cache::{Ahead, Shared};
 use super::super::shader_list::{DrawState, Entry, Guest, HostHalves, List, Mark, Recipe, Slots};
 use super::kernels::{BUILD_STACK, Builder, SLOW_BUILD};
 use super::{Build, ComputeLimits, Gpu, HostRaster, Maker, Parts, VkResult};
@@ -223,14 +227,18 @@ struct Host {
 }
 
 impl Host {
-    fn translate(&self, entry: Entry) -> Result<Made, Refused> {
+    /// With `ahead` its shaders are kept there for the jobs.
+    fn translate(&self, entry: Entry, ahead: Option<&Ahead>) -> Result<Made, Refused> {
         let shader = |guest: &Guest| -> Result<Shader, String> {
-            let made = guest.translate(self.halves)?;
+            let (program, bindings, made) = guest.translate_program(self.halves)?;
             let shared = Shared {
                 spirv: Arc::new(made.spirv),
                 interface: Arc::new(made.interface),
                 recipe: None,
             };
+            if let Some(ahead) = ahead {
+                ahead.put(&program, guest.stage(), &bindings, &shared);
+            }
             Ok(Shader::translated(&shared, guest.stage(), guest.bindings()))
         };
         match entry {
@@ -448,7 +456,7 @@ impl Host {
 
     /// Read and translate the entry at `path`; one that is refused goes. Its mark
     /// stays until the caller is done with it.
-    fn read(&self, list: &List, path: &Path) -> Option<(Made, Mark)> {
+    fn read(&self, list: &List, path: &Path, ahead: Option<&Ahead>) -> Option<(Made, Mark)> {
         let mark = list
             .mark(path)
             .inspect_err(|why| {
@@ -456,7 +464,7 @@ impl Host {
             })
             .ok()?;
         let entry = list.read(path)?;
-        let made = catch_unwind(AssertUnwindSafe(|| self.translate(entry)));
+        let made = catch_unwind(AssertUnwindSafe(|| self.translate(entry, ahead)));
         match made.unwrap_or_else(|_| Err(Refused::Bad("the translator panicked".into()))) {
             Ok(made) => Some((made, mark)),
             Err(Refused::Device) => None,
@@ -615,7 +623,7 @@ impl Filling {
             if locked(&self.taken).contains(&task.key) {
                 continue;
             }
-            let Some((made, _mark)) = self.host.read(&self.list, &task.path) else {
+            let Some((made, _mark)) = self.host.read(&self.list, &task.path, None) else {
                 continue;
             };
             self.pause.wait(&self.stop);
@@ -660,6 +668,7 @@ fn keep(
     (stop, pause): (Arc<AtomicBool>, Arc<Pause>),
     notes: Receiver<Note>,
     filled: Arc<OnceLock<usize>>,
+    ahead: Arc<Ahead>,
 ) {
     // SAFETY: a plain call; 0 is this thread, whose threads take its priority.
     unsafe { libc::setpriority(libc::PRIO_PROCESS, 0, NICE) };
@@ -670,7 +679,7 @@ fn keep(
         if stop.load(Ordering::Relaxed) {
             return;
         }
-        let Some((made, _mark)) = host.read(&list, &path) else {
+        let Some((made, _mark)) = host.read(&list, &path, Some(&ahead)) else {
             continue;
         };
         let words = match &made {
@@ -695,6 +704,12 @@ fn keep(
         tasks.len(),
         started.elapsed().as_millis()
     );
+    let (waiting, bytes) = ahead.len();
+    log::info!(
+        "apple/agx: {waiting} translations of {} MiB wait for the first job with their shader",
+        bytes >> 20
+    );
+    drop(ahead);
     let shared = Arc::new(Filling {
         host,
         list,
@@ -742,8 +757,9 @@ fn keep(
 }
 
 impl Gpu {
-    /// Fill the driver's cache from the list in `dir`, and keep the list.
-    pub(super) fn fill_from(&mut self, dir: &Path, from: usize) {
+    /// Fill the driver's cache from the list in `dir`, and keep the list. The
+    /// long translations go to `ahead`.
+    pub(super) fn fill_from(&mut self, dir: &Path, from: usize, ahead: Arc<Ahead>) {
         let list = match List::open(dir) {
             Ok(list) => list,
             Err(why) => {
@@ -783,7 +799,7 @@ impl Gpu {
         let keeper = std::thread::Builder::new()
             .name("agx-list".into())
             .stack_size(BUILD_STACK)
-            .spawn(move || keep(host, list, stopped, taken, counted));
+            .spawn(move || keep(host, list, stopped, taken, counted, ahead));
         self.fill = keeper.ok().map(|keeper| Fill {
             stop,
             notes: Some(notes),

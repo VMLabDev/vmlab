@@ -113,7 +113,7 @@ pub(super) struct Bench {
 }
 
 /// The bytes at the start of the RAM that hold them.
-const DRIVER: usize = 0x40_0000;
+pub(super) const DRIVER: usize = 0x40_0000;
 
 impl Bench {
     pub(super) fn new() -> Option<Bench> {

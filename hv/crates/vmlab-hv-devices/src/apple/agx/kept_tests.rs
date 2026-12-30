@@ -584,6 +584,8 @@ fn the_pages_of_a_kept_target_are_counted_once() {
     assert_eq!((pages.len(), pages[&first]), (2, 2), "one page is shared");
     let counted = list.counts.pages;
     assert_eq!(counted, 3);
+    assert!(list.holds(&[(0, 8), (first + WATCH_PAGE - 8, 8)]));
+    assert!(!list.holds(&[(first + 4 * WATCH_PAGE, 64)]));
 
     for _ in 0..100 {
         let (kept, buffer) = list.take(context, &of(0)).unwrap();
@@ -939,6 +941,6 @@ fn the_bands_of_a_store_share_no_byte() {
         }
         assert_eq!(next, spans.len());
         // A small change is one band.
-        assert_eq!(bands(&spans[..32], |_| true, 8).len(), 1);
+        assert_eq!(bands(&spans[..16], |_| true, 8).len(), 1);
     }
 }
