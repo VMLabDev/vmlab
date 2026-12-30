@@ -100,7 +100,7 @@ badly. With a share on the lab folder, one guest can be both.
 | Make a link in the share and read through it | The guest follows it in its own tree, and gets a file of its own or none | `server.share`, and `the_guest_gets_what_a_hidden_link_says` in `mount_tests.rs` of the virtio-fs device |
 | Write to a read-only share, also after `mount -o remount,rw` | Refused three times: by the guest, by vmlab-hv and by the client. The last one holds also when the server is hostile | `server.share.readonly` |
 | Name a private file in the lab file | The next command at the client asks the user (F10), and nothing starts | `server.share.swap` |
-| Put a very large file in the place of the lab file | vmlab reads at most 16 MiB of a lab file and of each import, and says so (new) | `a_lab_file_that_is_too_large_is_refused` in `src/config/mod.rs` |
+| Put a very large file in the place of the lab file | vmlab reads at most 16 MiB of a lab file and of each import, and says so | `a_lab_file_that_is_too_large_is_refused` in `src/config/mod.rs` |
 
 One more risk is accepted:
 
