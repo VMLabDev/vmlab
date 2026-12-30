@@ -155,7 +155,8 @@ emulated `aarch64/alpine-3.23@3.23.10`, whose kernel has the driver. Both need `
 The `server` scenario boots two clones of `x86_64/debian-13@13.20261001.1`,
 because a server of server mode (PRD §23, unfinished) needs systemd: a server
 with two accounts and a client machine. It installs the port service, compares
-`vmlab status` over the server with the one on the server, restarts the server
+`vmlab status` over the server with the one on the server, writes another unit while
+a lab runs and without one, restarts the server
 and asks again with nobody logged in, reads the message for each reason that a
 server is not there, and takes the installation back. It copies the template
 from `VMLAB_E2E_LEGACY_STORE` as the legacy scenario does, and fails without it.
@@ -178,6 +179,14 @@ reads both consoles with its own small VNC client (`rfb.py`), types at one, rest
 a snapshot, and then a second client works on the lab by its name while the first
 one is off. It copies the templates from `VMLAB_E2E_LEGACY_STORE` as the legacy
 scenario does, and fails without them.
+
+The `server_shares` scenario gives a Linux guest on the server folders of the client,
+in the same kind of setup, with `x86_64/debian-13@13.20261001.1`. It checks changes in both
+directions, links, a share by SMB and a read-only share, which the client defends against its
+server too. A guest writes files all the time while the connection is cut, the program of vmlab
+is replaced and the link daemon starts again, and each file that it finished must be right at the
+client. Then it swaps a folder for a link to a folder of the server for one minute, and inotify
+must see no program open anything there. It fails without the template.
 
 The `macos` scenario boots `x86_64/macos-tahoe` on the run's hypervisor
 (`vm.macos`): `validate`, the hypervisor `status -v` names, agent readiness,
