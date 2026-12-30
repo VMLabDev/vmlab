@@ -522,8 +522,8 @@ enum Class {
 
 impl Class {
     /// The class of the number `class` in Apple's published
-    /// `SecKeybagSupport.h` and `mockaks.h` of `Security-60420.140.26`: from
-    /// 6 on `ak`, `ck`, `dk`, `aku`, `cku`, `dku` and `akpu`.
+    /// `SecKeybagSupport.h` of `Security-58286.200.222`: from 6 on `ak`,
+    /// `ck`, `dk`, `aku`, `cku`, `dku` and `akpu`.
     fn new(class: u32) -> Option<Self> {
         Some(match class {
             6 | 9 => Self::Unlocked,
