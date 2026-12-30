@@ -2299,8 +2299,6 @@ impl Engine<'_> {
             return;
         }
         if self.table.halt_words.stage.is_none() || flew && !state.requested_halt {
-            // A snapshot of an older version can have a halt of 13.5.
-            state.requested_halt = false;
             match self.count_halt(Some(number)) {
                 Ok(()) => self.said.push(
                     "the job of the driver's halt request is over: the firmware runs on".into(),
@@ -2345,15 +2343,12 @@ impl Engine<'_> {
         if let Some(word) = self.table.halt_words.stage {
             return state.requested_halt && self.next_stage(state, word);
         }
-        if (state.halt.is_none() && !state.requested_halt) || !self.driver_resumes() {
+        let Some(halt) = state.halt else {
+            return self.end_old_halt(state);
+        };
+        if !self.driver_resumes() {
             return false;
         }
-        let Some(halt) = state.halt else {
-            state.requested_halt = false;
-            self.said
-                .push("the firmware resumes after the driver's halt".into());
-            return true;
-        };
         self.fault_info.store(0, Ordering::SeqCst);
         if let Some(n) = halt.pending {
             // The driver clears what it read; an entry it did not read
@@ -2364,11 +2359,27 @@ impl Engine<'_> {
         }
         self.retire_now(halt.retire, halt.retire.value, &mut state.fired);
         state.halt = None;
-        state.requested_halt = false;
         self.said.push(format!(
             "the firmware resumes after {:?}: slot {} retires",
             halt.cause, halt.retire.slot
         ));
+        true
+    }
+
+    /// The firmware of 13.5 halts at no request since card #3673, but a snapshot
+    /// of an older version can hold such a halt. Its driver sets no `resume` for
+    /// it (card #2860, TR), so the firmware runs on by itself and clears
+    /// `halted` (card #3747). `true` when there was one.
+    fn end_old_halt(&mut self, state: &mut QueueState) -> bool {
+        if !std::mem::take(&mut state.requested_halt) {
+            return false;
+        }
+        let halted = self.fw_status + self.table.halt_words.requested;
+        if let Err(f) = self.vm.write_u32(halted, 0) {
+            self.note(format!("the firmware status does not map: {f}"));
+        }
+        self.said
+            .push("the firmware runs on after the requested halt of an older snapshot".into());
         true
     }
 
@@ -2442,7 +2453,7 @@ impl Engine<'_> {
     }
 
     /// Whether the driver set `resume`: the firmware takes it and clears
-    /// `halted`. An interface without that word ends a halt by a wake alone.
+    /// `halted`. An interface without that word has no halt on a job.
     fn driver_resumes(&mut self) -> bool {
         let Some(JobHalt { halted, resume }) = self.table.halt_words.job else {
             return false;
