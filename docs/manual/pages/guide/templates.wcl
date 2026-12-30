@@ -357,10 +357,9 @@ SRC
   h3 "macOS on the Apple M1 machine"
 
   p <<DOC
-    macOS 13.5 boots on the M1 machine, and with a `gpu {}` on the VM it
-    reaches the login window and the desktop. It is slow, and a part of it
-    does not work yet: see below. A template of macOS 27.3.1 builds too, but
-    its clone does not reach the login window yet. A macOS template is a `j274`
+    macOS 13.5 and 27.3.1 boot on the M1 machine, and with a `gpu {}` on the
+    VM they reach the login window and the desktop. They are slow, and a part
+    of them does not work yet: see below. A macOS template is a `j274`
     template on the `macos-m1` profile, built from the user's restore image
     by path. vmlab downloads no Apple file, so a `url` source is refused.
   DOC
@@ -387,8 +386,9 @@ SRC
   DOC
 
   p <<DOC
-    The build needs 45 GB of free space in its work folder, and 30 GB
-    for the template store when that is on another file system. It refuses a
+    The build needs 45 GB of free space in its work folder, 60 GB when it
+    makes a user (see below), and 30 GB for the template store when that is
+    on another file system. It refuses a
     host with less before it writes anything. For 27.3.1 it also needs the
     keys of the two encrypted images in the host configuration
     ([macOS image keys](guide_macos_image_keys)). It asks no server for one.
@@ -425,18 +425,20 @@ SRC
     The template above has no user, and its build boots no VM. A `login` and
     a `gpu { mode = "agx" }`, which belong together, give a finished
     template: the build boots macOS, makes the account and logs it in once,
-    and a clone starts at the login window.
+    and a clone starts at the login window. `vmlab123!` is the known password
+    of our recipes. It is no secret and no default: the `login` block names
+    the password, and you can choose another one.
   DOC
 
   code wcl { source = <<'SRC'
 template "macos" {
   arch    = "aarch64"
-  version = "13.5"
+  version = "27.3.1"
   board   = "j274"
   profile = "macos-m1"
 
   source "image" {
-    path = "hv/apple-assets/macos/13.5/restore.ipsw"
+    path = "hv/apple-assets/macos/27.3.1/restore.ipsw"
   }
   gpu { mode = "agx" }
   login "lab" {
@@ -520,6 +522,27 @@ SRC
   DOC
 
   p <<DOC
+    The first login of 27.3.1 shows pages of the setup before the desktop.
+    The build answers them so that nothing is sent and no account at Apple is
+    made: no connection to the internet, no analytics, no FileVault. It turns
+    the search, the download and the installation of updates off, which
+    System Settings shows. It reads the pages with `tesseract`, so the host
+    must have that program for a build of 27.3.1. A part of the first work of
+    27.3.1 does not end by itself. The build goes on after 15 minutes, and
+    after the login at 34 minutes of that boot, and the log names the program
+    that still works. `vmlab template stop macos` ends a build at any time
+    and leaves nothing in the store.
+  DOC
+
+  p <<DOC
+    macOS draws its icons once and keeps them on the disk, also the blank
+    ones that were drawn too late. The build of 27.3.1 looks at the Dock at
+    the end of the first login. While a program there has no picture, it has
+    macOS draw all icons again, four times at most. When a blank one is left
+    the log has a warning, and the template keeps no finished icons.
+  DOC
+
+  p <<DOC
     The build refuses a host whose GPU cannot draw the login window before
     it composes the disk. It warns about a host with little memory and about
     a host configuration without `pmp_clpc_name`. In the boots of a build
@@ -567,8 +590,8 @@ SRC
     What does not work yet:
   DOC
   list {
-    li "The machine's security coprocessor keeps no keys, so the key store of macOS cannot do its work. A prepared disk whose account was made before the first start logs in and shows the desktop."
-    li "The setup of a fresh system ends at its third screen, where it says that its data protection does not work."
+    li "macOS 13.5 has no key store: the machine's security coprocessor keeps its keys for 27.3.1 only. A disk whose account the build made logs in and shows the desktop."
+    li "The setup of a fresh system without a `login` cannot make an account."
     li "Setting or changing a password does not work properly, and neither does encrypted storage (FileVault, encrypted volumes, the keychain's protected items). `sysadminctl` cannot set a password. A user is made through the agent, as a directory record with a password hash that `dsimport` reads."
     li "The login takes about ten minutes, and the guest is slow after it."
     li "At the login window the wallpaper, the user's picture and name, and the letters typed into the password field are not drawn. The keys arrive all the same."
