@@ -76,6 +76,11 @@ def prepare(a: Accounts) -> None:
     a.dana("up", "lin", timeout=600)
     a.ready("lin")
     a.mount = guest_mount(a)
+    # The network setup in the template is for the MAC address of its build only.
+    guest(a, "printf '[Match]\\nName=en*\\n[Network]\\nDHCP=yes\\n' > /etc/systemd/network/10-lab.network"
+             " && networkctl reload")
+    h.wait_until(lambda: guest(a, "grep -q ' /smb cifs ' /proc/mounts", check=False).code == 0, timeout=120,
+                 interval=2, what="the share by SMB in the guest")
 
 
 def guest_mount(a: Accounts) -> str:
@@ -240,7 +245,8 @@ def update(a: Accounts) -> str:
         a.h.wait_until(lambda: count(a, "failed") > 0, timeout=60, what="the error of a write in the old mount")
     want(seen.out.split()[-1] not in ("0", "137"), f"the guest reads the old mount: {seen}")
     files = check_files(a)
-    a.dana("vm", "restart", "lin", timeout=300)
+    a.dana("vm", "stop", "lin", timeout=300)
+    a.dana("vm", "start", "lin", timeout=300)
     a.ready("lin")
     want(guest(a, "cat /lab/files/deep/new").out == "from the guest\nmore\n", "the share is not back after a restart")
     return f"{files} finished files are right; the guest saw {seen.err.strip() or seen.out!r} after {waited:.0f} s"
