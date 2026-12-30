@@ -134,8 +134,14 @@ guest plays a tone and paints the screen white at marks in it, and the scenario
 measures in the recordings that the tone has no break and that sound and
 picture are at most 80 ms apart. `VMLAB_E2E_SOUND_SECS=310` makes the tone long
 enough to show that after five minutes. The container has no sound server, so
-nothing plays on a real device. It copies the template from
+nothing plays on a real device. It records through a reboot, a `vm restart` and
+a snapshot restore, and with `--compress-idle`. It copies the template from
 `VMLAB_E2E_LEGACY_STORE` as the legacy scenario does, and fails without it.
+
+The `record_sound_windows` scenario measures the same on
+`x86_64/windows-11@26100.1742.11#standard` with the Intel HDA and an autologon
+default login: a tone with marks for 20 s, and two tones with silence between
+them under `--compress-idle`. It fails without the template too.
 
 The `server` scenario boots two clones of `x86_64/debian-13@13.20261001.1`,
 because a server of server mode (PRD §23, unfinished) needs systemd: a server

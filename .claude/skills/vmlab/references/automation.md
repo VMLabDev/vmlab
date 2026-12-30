@@ -306,7 +306,7 @@ A VM stop releases its devices with no `usb.detached` per device; `vm.stopped` s
 
 | Event | Payload fields | When |
 | --- | --- | --- |
-| `record.started` | `vm`, `path`, `options`, and `note` where there is one | A console recording of the VM began (`vmlab record start`, `--record`, or a script's `record`). `options` is the set in force with defaults filled in: `fps`, `size`, and `compress_idle`, `timeline`, `max_duration`, `no_audio` where asked for. `note` says that idle compression left out the sound of the VM. |
+| `record.started` | `vm`, `path`, `options` | A console recording of the VM began (`vmlab record start`, `--record`, or a script's `record`). `options` is the set in force with defaults filled in: `fps`, `size`, and `compress_idle`, `timeline`, `max_duration`, `no_audio` where asked for. |
 | `record.stopped` | `vm`, `path`, `duration_secs`, `reason`; or `vm`, `path`, `error` | The recording was finalised, `duration_secs` of video long. `reason` is `stopped` (a `record stop` or a handle's `stop`), `script run ended`, `machine stopped`, `machine destroyed`, `lab destroyed`, `disk space low`, or what ended it on its own (its maximum duration, an encoder failure). When ffmpeg failed while finalising, `error` carries why instead. |
 
 ### Downloads

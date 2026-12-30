@@ -911,3 +911,79 @@ fn a_long_idle_run_below_the_threshold_is_not_cloned() {
     assert_eq!(frames.len(), 17_971, "no output time is lost");
     assert_eq!(core.dropped_frames(), 0, "one picture, nothing to drop");
 }
+
+/// The intervals of all spans, after the core has gone on to `now`.
+fn shown(core: &mut Core, now: f64) -> Vec<(u64, u64)> {
+    let spans = core.take_spans(secs(now));
+    spans.iter().map(|s| (s.from, s.to)).collect()
+}
+
+#[test]
+fn a_stretch_with_sound_is_not_idle() {
+    let size = Size::new(32, 32);
+    let mut core = Core::new(settings(10, size, Some(1.0)));
+    core.connected(Duration::ZERO, 32, 32);
+    // A still picture for 10 s, with sound from 3.0 to 6.0 s that is told as
+    // it plays.
+    for i in 0..30 {
+        let at = 3.0 + f64::from(i) * 0.1;
+        core.tick(secs(at));
+        core.sound(secs(at), secs(at + 0.09));
+    }
+    core.finish(secs(10.0));
+    // The last half second of the first stretch, the sound, and the last
+    // half second of the other.
+    assert_eq!(shown(&mut core, 10.0), [(25, 60), (95, 100)]);
+    assert_eq!(core.video_duration(), secs(4.0));
+    assert_eq!(core.cuts().len(), 2);
+    assert_eq!(
+        (core.cuts()[0].wall_start, core.cuts()[0].wall_end),
+        (0.0, 3.0)
+    );
+    assert_eq!(
+        (core.cuts()[1].wall_start, core.cuts()[1].wall_end),
+        (6.0, 10.0)
+    );
+}
+
+#[test]
+fn a_sound_told_late_is_taken_out_of_the_open_idle_run() {
+    let size = Size::new(32, 32);
+    let mut core = Core::new(settings(10, size, Some(1.0)));
+    core.connected(Duration::ZERO, 32, 32);
+    assert!(core.tick(secs(4.0)).is_empty());
+    // It played from 3.0 to 3.2 s.
+    core.sound(secs(3.0), secs(3.15));
+    assert_eq!(shown(&mut core, 4.0), [(25, 32)]);
+    assert_eq!(core.tick(secs(4.0)).len(), 7);
+    // The stretch after it is idle again, and is cut from its start.
+    core.finish(secs(8.0));
+    assert_eq!(shown(&mut core, 8.0), [(75, 80)]);
+    assert_eq!(core.cuts()[1].wall_start, 3.2);
+}
+
+/// The picture ends the idle run first, and the sound of the same moment
+/// comes after it: what the cut keeps is the end of the run.
+#[test]
+fn the_end_of_an_idle_run_is_what_stays_of_it() {
+    let size = Size::new(128, 128);
+    let mut core = Core::new(settings(10, size, Some(1.0)));
+    core.connected(Duration::ZERO, 128, 128);
+    core.rect(secs(5.01), 0, 0, 128, 128, &solid(128, 128, [255, 0, 0]));
+    let frames = core.tick(secs(5.1));
+    core.sound(secs(4.95), secs(5.05));
+    core.finish(secs(5.5));
+    assert_eq!(shown(&mut core, 9.0), [(45, 55)]);
+    // The new picture is not in the stretch before it.
+    assert!(all(&frames[4], [0; 3]) && all(&frames[5], [255, 0, 0]));
+}
+
+#[test]
+fn sound_changes_nothing_without_compression() {
+    let size = Size::new(32, 32);
+    let mut core = Core::new(settings(10, size, None));
+    core.connected(Duration::ZERO, 32, 32);
+    core.sound(secs(0.5), secs(0.6));
+    assert_eq!(core.finish(secs(1.0)).len(), 10);
+    assert_eq!(shown(&mut core, 5.0), [(0, 10)]);
+}

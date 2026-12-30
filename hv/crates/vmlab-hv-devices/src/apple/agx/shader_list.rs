@@ -63,8 +63,11 @@ const MARK: &str = "work-";
 /// The most bytes of an entry: two programs with their functions, in hex.
 pub const MAX_ENTRY_BYTES: u64 = 2 << 20;
 /// The most entries and the most bytes of the list. Past them the entries go
-/// that no guest needed for the longest time.
-pub const MAX_ENTRIES: usize = 2048;
+/// that no guest needed for the longest time. The desktop of macOS 27.3.1 with
+/// the Finder and System Settings needs more than 2,048 (G3082, card #3755), of
+/// 37 KiB on average. So the bytes are the limit that a list of such entries
+/// reaches first, and the count bounds one of small files.
+pub const MAX_ENTRIES: usize = 8192;
 pub const MAX_LIST_BYTES: u64 = 256 << 20;
 /// The most descriptors of one kind that an entry may ask for.
 const MAX_DESCRIPTORS: u32 = 1 << 12;

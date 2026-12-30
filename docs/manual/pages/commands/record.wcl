@@ -46,7 +46,7 @@ page cmd_record {
       | "`-o`, `--output <PATH>`" | "Output file; the extension picks the format, `.mp4` (H.264) or `.webm` (VP9). A relative path resolves against the shell's working directory. Default: `.vmlab/recordings/<vm>-<UTC timestamp>.mp4` in the lab." |
       | "`--fps <N>`" | "Frames per second, 1 to 120. Default 30." |
       | "`--size <WxH>`" | "Output frame size, e.g. `1280x720`. Every frame is scaled with its aspect kept and letterboxed into it. Both dimensions even, between 16 and 7680x4320. Default `1920x1080`." |
-      | "`--compress-idle[=SECS]`" | "Cut idle stretches longer than `SECS` to half a second. With no figure, 2. The `=` is required when a figure is given." |
+      | "`--compress-idle[=SECS]`" | "Cut idle stretches longer than `SECS` to half a second, picture and sound. With no figure, 2. The `=` is required when a figure is given." |
       | "`--timeline`" | "Write `<output>.events.json` beside the video, listing every input vmlab sent in video time." |
       | "`--max-duration <DURATION>`" | "Finalise the recording once the video is this long: seconds (`90`), or a figure with `s`, `m`, `h` units, chained (`90s`, `5m`, `1h30m`)." |
       | "`--no-audio`" | "Leave out the sound of a VM with `audio = true`. Without the flag the recording has it. A VM without a sound card is video only either way." |
@@ -72,19 +72,13 @@ page cmd_record {
     An idle stretch is a run of frame intervals in which the framebuffer
     changed by at most 64x64 pixels and vmlab sent no input; a blinking caret
     or a clock does not break it, and a click on a static screen is never
-    cut. Every video has an 8 GiB limit, even without `--max-duration`.
+    cut. In a recording with sound, a stretch in which the guest plays
+    something you can hear is not idle. Every video has an 8 GiB limit, even without `--max-duration`.
     The last packet and trailer can take the file slightly over that limit.
     The timeline file is separate. Reaching the size or duration limit or
     triggering the `host.disk_low` watchdog finalises the recording.
     `record.stopped` names the reason.
   DOC
-
-  p <<DOC
-    With `--compress-idle` a recording has no sound. For a VM with
-    `audio = true` a second line says so, unless `--no-audio` is given:
-  DOC
-
-  code text { source = "the recording of `win01` has no sound: idle compression leaves it out" }
 
   h2 "vmlab record stop"
 

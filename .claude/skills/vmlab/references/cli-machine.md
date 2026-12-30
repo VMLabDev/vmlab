@@ -827,7 +827,7 @@ The lab comes from the working directory (with `--instance`/`VMLAB_INSTANCE`) or
 
 ## vmlab record
 
-Records a VM's console to an MP4 or WebM file (PRD §11.1). The lab daemon owns the recording: it carries on after the command returns, survives guest reboots, `vm restart` and snapshot restores (the last frame is held across the gap and the recorder reconnects to the new QEMU), and is finalised to a playable file on `record stop`, `--max-duration`, `vm stop`, `down`, `destroy`, `vm destroy`, lab daemon exit and the `host.disk_low` watchdog. The recorder reads the VM's VNC socket, so it needs nothing in the guest and works before an agent exists. One recording per machine. Containers have no display and cannot be recorded. No audio, no captions, no GIF (convert the MP4 afterwards). Template build VMs cannot be recorded. The rules for what the video shows (pointer, ripple, idle compression, timeline) are in snapshots-vision.md under "Recording".
+Records a VM's console to an MP4 or WebM file (PRD §11.1). The lab daemon owns the recording: it carries on after the command returns, survives guest reboots, `vm restart` and snapshot restores (the last frame is held across the gap and the recorder reconnects to the new QEMU), and is finalised to a playable file on `record stop`, `--max-duration`, `vm stop`, `down`, `destroy`, `vm destroy`, lab daemon exit and the `host.disk_low` watchdog. The recorder reads the VM's VNC socket, so it needs nothing in the guest and works before an agent exists. One recording per machine. Containers have no display and cannot be recorded. A VM with `audio = true` is recorded with its sound, never with the microphone. No captions, no GIF (convert the MP4 afterwards). Template build VMs cannot be recorded. The rules for what the video shows (pointer, ripple, idle compression, timeline) are in snapshots-vision.md under "Recording".
 
 ```sh
 vmlab record start [-o PATH] [--fps N] [--size WxH] [--compress-idle[=SECS]] [--timeline] [--max-duration D] [--no-audio] [--json] <VM>
@@ -844,7 +844,7 @@ vmlab record status [--json] [VM]
 | `-o`, `--output <PATH>` | Output file; `.mp4` is H.264 (`yuv420p`), `.webm` is VP9. Default `.vmlab/recordings/<vm>-<UTC timestamp>.mp4` in the lab. |
 | `--fps <N>` | Frames per second, 1 to 120. Default 30. |
 | `--size <WxH>` | Output frame size; every frame is scaled with aspect kept and letterboxed into it. Both dimensions even, 16 to 7680x4320. Default `1920x1080`. |
-| `--compress-idle[=SECS]` | Cut idle stretches longer than `SECS` (default 2) to 0.5 s of video. `=` required when a figure is given. |
+| `--compress-idle[=SECS]` | Cut idle stretches longer than `SECS` (default 2) to their last 0.5 s, picture and sound. A stretch in which the guest plays sound is not idle. `=` required when a figure is given. |
 | `--timeline` | Write `<output>.events.json` beside the video. |
 | `--max-duration <D>` | Finalise after this much video: `90`, `90s`, `5m`, `1h30m`. |
 | `--no-audio` | Leave out the sound of a VM with `audio = true`, which the recording has otherwise. |
