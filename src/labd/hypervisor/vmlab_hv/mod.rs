@@ -466,7 +466,8 @@ impl Hypervisor for VmlabHv {
         let proc = Proc::spawn(&spec.label, &binary, &args, &spec.env, &spec.log).await?;
         let proc: Arc<dyn Process> = super::host::host_process(proc);
         let handing = handover.map(SecretHandover::start);
-        let connected = connect_retry(control_sock, &proc, &spec.log, log_from).await;
+        let limit = start_limit(&serde_json::to_value(&description)?);
+        let connected = connect_retry(control_sock, &proc, &spec.log, log_from, limit).await;
         if let Some(handing) = handing {
             // vmlab-hv reads its description before it binds the control
             // socket, so a connection means the pipe was read.
@@ -525,6 +526,32 @@ impl Hypervisor for VmlabHv {
     }
 }
 
+/// How long vmlab-hv may take to open its files and bind its control socket.
+const START_LIMIT: Duration = Duration::from_secs(10);
+
+/// The same with a file of a client (PRD §23.4). While the connection to the
+/// client is down, an access waits, and the mount itself ends the wait with an
+/// error. vmlab-hv then exits and names the file, so this limit is only for a
+/// fault of vmlab-hv.
+const START_LIMIT_WITH_CLIENT: Duration = Duration::from_secs(600);
+
+fn start_limit(description: &serde_json::Value) -> Duration {
+    fn has_client_file(value: &serde_json::Value) -> bool {
+        use serde_json::Value;
+        match value {
+            Value::String(text) => crate::client_paths::Client::of(Path::new(text)).is_some(),
+            Value::Array(values) => values.iter().any(has_client_file),
+            Value::Object(values) => values.values().any(has_client_file),
+            _ => false,
+        }
+    }
+    if has_client_file(description) {
+        START_LIMIT_WITH_CLIENT
+    } else {
+        START_LIMIT
+    }
+}
+
 /// Wait for the control socket to answer the handshake, failing fast — and
 /// quoting what the hypervisor wrote past `log_from` — if it exits first.
 async fn connect_retry(
@@ -532,9 +559,11 @@ async fn connect_retry(
     proc: &Arc<dyn Process>,
     log: &Path,
     log_from: u64,
+    limit: Duration,
 ) -> Result<HvControl> {
     let mut last = None;
-    for _ in 0..100 {
+    let pause = Duration::from_millis(100);
+    for _ in 0..limit.as_millis() / pause.as_millis() {
         if !proc.is_running() {
             return Err(crate::qemu::process::exited_during_startup(
                 "vmlab-hv",
@@ -547,7 +576,7 @@ async fn connect_retry(
             Ok(c) => return Ok(c),
             Err(e) => {
                 last = Some(e);
-                tokio::time::sleep(Duration::from_millis(100)).await;
+                tokio::time::sleep(pause).await;
             }
         }
     }

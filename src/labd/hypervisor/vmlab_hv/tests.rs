@@ -522,3 +522,18 @@ async fn a_secret_handover_stops_when_the_launch_failed() {
     );
     assert_eq!(std::fs::read(&path).unwrap(), b"redacted");
 }
+
+/// A file of a client answers late while its connection is down. The mount ends
+/// that wait, so vmlab-hv gets the time for it.
+#[test]
+fn a_file_of_a_client_gives_the_start_more_time() {
+    let with = |disk: &str| start_limit(&serde_json::json!({"disks": [{"path": disk}], "cpus": 1}));
+    assert_eq!(with("/home/ann/lab/disc.iso"), START_LIMIT);
+    let state = "/home/ann/.local/state/vmlab/clients/00112233445566778899aabbccddeeff";
+    // The disks of its lab are on the server.
+    assert_eq!(with(&format!("{state}/labs/web/disk.qcow2")), START_LIMIT);
+    assert_eq!(
+        with(&format!("{state}/root/home/bob/lab/disc.iso")),
+        START_LIMIT_WITH_CLIENT
+    );
+}
