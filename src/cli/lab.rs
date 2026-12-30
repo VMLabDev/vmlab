@@ -3406,7 +3406,6 @@ mod tests {
             started_at: chrono::Utc::now(),
             elapsed_secs: 42.0,
             options: crate::record::RecordOptions::default(),
-            note: None,
         });
         let out = render_status(
             &lab(vec![

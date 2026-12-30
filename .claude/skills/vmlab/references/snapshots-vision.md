@@ -399,8 +399,10 @@ script; the flags, defaults, refusals and lifecycle are in cli-machine.md
   and a later 1280x1024 desktop land in one frame size. A still screen repeats
   its last picture. The sound of a VM with
   `audio = true` is in the file (AAC in `.mp4`, Opus in `.webm`) unless
-  `--no-audio` is given; `--compress-idle` leaves it out and says so. The
-  microphone is never recorded. No captions.
+  `--no-audio` is given, in step with the picture, also after a reboot, a `vm
+  restart` or a restore. A VM started by an older vmlab refuses `record start`
+  until it is restarted or `--no-audio` is given. The microphone is never
+  recorded. No captions.
 - **The pointer rule.** QEMU never sends pointer position over VNC, so the
   pointer is drawn at the last position vmlab itself sent (`mouse_move`,
   `mouse_click`, `mouse_drag` from a script or `vmlab vm mouse-move`/`click`/
@@ -421,9 +423,11 @@ script; the flags, defaults, refusals and lifecycle are in cli-machine.md
 - **Idle compression** (`--compress-idle[=SECS]`, `compress_idle` in `opts`).
   An interval is idle when its framebuffer changes cover at most 64x64 px (a
   blinking caret or a seconds clock does not count; QEMU reports dirt in
-  16-pixel cells) and vmlab sent no input. An idle run longer than the
-  threshold (default 2 s) becomes 0.5 s of video. A click on a static screen
-  is never cut. Off unless asked for.
+  16-pixel cells), vmlab sent no input, and the guest played no sound at a
+  peak of -70 dB of full scale or more (not checked with `--no-audio`). An idle
+  run longer than the threshold (default 2 s) is cut to its last 0.5 s, picture
+  and sound at the same places. A click on a static screen is never cut. Off
+  unless asked for.
 - **Timeline** (`--timeline`). `<output>.events.json` beside the video:
   `{video, fps, size, duration, events: [...], cuts: [...]}`. Each event has
   `at` (video seconds, after cuts), `wall` (seconds since start) and `kind`:
