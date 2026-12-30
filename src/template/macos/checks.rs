@@ -14,6 +14,7 @@ use vmlab_hv_proto::udmabuf::Udmabuf;
 use crate::config::host::HostConfig;
 use crate::config::model::Gpu;
 use crate::qemu::{gpu_ram, hostgpu};
+use crate::template::macos::Version;
 
 /// A GB, as the sizes of files are given.
 const GB: u64 = 1_000_000_000;
@@ -182,6 +183,22 @@ impl Host {
     }
 }
 
+/// The program that reads the pages of the setup.
+pub const TESSERACT: &str = "tesseract";
+
+/// Refuse a host without `program`, when the first login of `release` shows
+/// pages that the build has to read (N2 of the review of #3262).
+pub fn reads_the_setup(release: Version, program: &str) -> Result<()> {
+    if release != Version::V27_3_1 || crate::qemu::process::binary_on_path(program) {
+        return Ok(());
+    }
+    bail!(
+        "the first login of macOS {} shows pages of its setup, which the build reads with \
+         tesseract, and this host has no tesseract in PATH: install it",
+        release.name()
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -197,6 +214,17 @@ mod tests {
             host_gpu: None,
             span: Default::default(),
         }
+    }
+
+    /// N2 of the review of #3262: without tesseract a build of 27.3.1 ends
+    /// before it composes, and 13.5 needs none.
+    #[test]
+    fn a_host_that_cannot_read_the_setup_is_refused() {
+        let there = |release, program| reads_the_setup(release, program);
+        assert!(there(Version::V27_3_1, "sh").is_ok());
+        assert!(there(Version::V13_5, "no-such-program-3172").is_ok());
+        let why = there(Version::V27_3_1, "no-such-program-3172").unwrap_err();
+        assert!(why.to_string().contains("no tesseract in PATH"), "{why}");
     }
 
     /// A made-up sysfs under `root`, with one render node when `node`.

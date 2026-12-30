@@ -45,6 +45,12 @@ pub(super) const DESKTOP: Script = script!("desktop", "desktop", 60);
 pub(super) const KEYBOARD_RUNS: Script = script!("keyboard-runs", "keyboard window", 60);
 pub(super) const KEYBOARD_FRONT: Script = script!("keyboard-front", "keyboard front", 60);
 pub(super) const KEYBOARD_DONE: Script = script!("keyboard-done", "keyboard type", 60);
+/// Turns the automatic updates of 27.3.1 off, which its setup leaves on in
+/// part.
+pub(super) const UPDATES_OFF: Script = script!("updates-off", "no updates", 120);
+/// Empties the store of finished icons. With the argument `again` the Dock
+/// asks for them anew.
+pub(super) const ICONS_EMPTY: Script = script!("icons-empty", "icons", 120);
 /// The answers of that window (card #3032): Return for its first page, the
 /// key right of the left Shift, the key left of the right Shift, and Return
 /// for the type that macOS found. Each is a text to type.
@@ -186,13 +192,17 @@ impl Sample {
         self.processes.len()
     }
 
-    /// The most CPU that one process name used since `before`, but for
-    /// [`STEADY`]: 1.0 is one whole CPU. Processes of one name count
-    /// together, and the time of one that ended in between is not seen.
-    pub(super) fn busiest_since(&self, before: &Sample) -> f64 {
+    /// What the processes used since `before`, but for [`STEADY`]. Those of
+    /// one name count together, and the time of one that ended in between is
+    /// not seen.
+    pub(super) fn load_since(&self, before: &Sample) -> Load {
         let seconds = self.clock - before.clock;
         if seconds <= 0 {
-            return f64::INFINITY;
+            return Load {
+                name: String::new(),
+                cpus: f64::INFINITY,
+                all: f64::INFINITY,
+            };
         }
         let mut names = HashMap::<&str, f64>::new();
         for (key, cpu) in &self.processes {
@@ -201,9 +211,26 @@ impl Sample {
                 *names.entry(name).or_default() += cpu - before.processes.get(key).unwrap_or(&0.0);
             }
         }
-        let most = names.into_values().fold(0.0, f64::max);
-        (most / seconds as f64 * 100.0).round() / 100.0
+        let cpus = |used: f64| (used / seconds as f64 * 100.0).round() / 100.0;
+        let all = cpus(names.values().sum());
+        let busiest = names.into_iter().max_by(|a, b| a.1.total_cmp(&b.1));
+        let (name, most) = busiest.unwrap_or_default();
+        Load {
+            name: name.to_string(),
+            cpus: cpus(most),
+            all,
+        }
     }
+}
+
+/// The CPU time between two samples: 1.0 is one whole CPU.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct Load {
+    /// The process name that used the most, and how much.
+    pub name: String,
+    pub cpus: f64,
+    /// What all of them used.
+    pub all: f64,
 }
 
 /// The seconds of a TIME of `ps`: `[[days-]hours:]minutes:seconds`.
@@ -247,13 +274,14 @@ mod tests {
             "120\nPID TIME COMM\n1 0:14.00 /a/one\n2 0:09.00 a name\n3 0:02.00 /b/one\n\
              4 0:20.00 /c/WindowServer\n",
         );
-        assert_eq!(after.busiest_since(&before), 0.3);
-        assert_eq!(before.busiest_since(&before), f64::INFINITY);
+        let load = after.load_since(&before);
+        assert_eq!((&load.name[..], load.cpus, load.all), ("one", 0.3, 0.5));
+        assert_eq!(before.load_since(&before).cpus, f64::INFINITY);
         let empty = |clock| Sample {
             clock,
             processes: HashMap::new(),
         };
-        assert_eq!(empty(2).busiest_since(&empty(1)), 0.0);
+        assert_eq!(empty(2).load_since(&empty(1)).cpus, 0.0);
         assert_eq!(after.processes(), 4);
         assert_eq!(Sample::parse("no clock\n"), None);
     }
