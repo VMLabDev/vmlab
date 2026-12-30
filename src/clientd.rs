@@ -1165,6 +1165,7 @@ mod tests {
             for _ in 0..100 {
                 others.push(Wire::new(to).await);
             }
+            let _contender = TcpListener::bind(wires[0].address).await.ok();
             for mut wire in wires {
                 if others.iter().any(|w| w.address == wire.address) {
                     collisions += 1;
