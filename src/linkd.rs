@@ -535,7 +535,8 @@ pub(crate) mod tests {
             program: &Path,
             mounts: Arc<Mounts>,
         ) -> tokio::task::JoinHandle<()> {
-            self.serve_work(uid, Work::new(program.into(), mounts)).await
+            self.serve_work(uid, Work::new(program.into(), mounts))
+                .await
         }
 
         async fn serve_work(&self, uid: u32, work: Work) -> tokio::task::JoinHandle<()> {

@@ -26,10 +26,10 @@ use tokio::runtime::Handle as Runtime;
 use super::files::{Entry, Files, Handle};
 use super::remote::Result;
 use super::tree::Job;
-use crate::client_paths::LINK;
 use crate::client_files::message::{
     Attributes, CONTENT, Changes, FileKind, How, Replace, Time, When,
 };
+use crate::client_paths::LINK;
 
 /// Threads that take requests of the kernel.
 const THREADS: usize = 4;

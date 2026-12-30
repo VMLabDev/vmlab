@@ -245,7 +245,10 @@ async fn f1_the_mount_shows_the_paths_of_the_client() {
         let file = lab.join("src/a.txt");
         assert_eq!(fs::read(&file).unwrap(), b"hello");
         // A link is there as it is, and the kernel does not follow it (F6).
-        assert_eq!(client_paths::read_link(&lab.join("in")).unwrap(), Path::new("src"));
+        assert_eq!(
+            client_paths::read_link(&lab.join("in")).unwrap(),
+            Path::new("src")
+        );
         let error = fs::read(lab.join("in/a.txt")).unwrap_err();
         assert_eq!(code(&error), nix::libc::ELOOP);
         let (here, there) = (fs::metadata(&file).unwrap(), fs::metadata(&own).unwrap());
@@ -307,8 +310,16 @@ async fn each_kind_of_path(has_option: bool) {
     let named = [
         ("vm \"a\": cdrom", absolute.as_str(), "iso/abs.iso"),
         ("vm \"a\": floppy", "./files/../b.img", "lab/b.img"),
-        ("vm \"a\": boot_logo", "round/logo.png", "lab/files/logo.png"),
-        ("vm \"a\": secure_boot_vars", "../iso/vars.fd", "iso/vars.fd"),
+        (
+            "vm \"a\": boot_logo",
+            "round/logo.png",
+            "lab/files/logo.png",
+        ),
+        (
+            "vm \"a\": secure_boot_vars",
+            "../iso/vars.fd",
+            "iso/vars.fd",
+        ),
         ("vm \"a\": media", "far/media", "iso/media"),
         ("vm \"a\": disk", "disk", "lab/disk"),
         ("vm \"a\": share", "~/shared", "home/shared"),
@@ -330,8 +341,21 @@ async fn each_kind_of_path(has_option: bool) {
     // An absolute link and a relative one.
     symlink(root.join("iso"), root.join("lab/far")).unwrap();
     symlink("files", root.join("lab/round")).unwrap();
-    let [cdrom, floppy, logo, vars, media, disk, share, provision, book, volume, event, first, source] =
-        named.map(|(_, written, _)| written);
+    let [
+        cdrom,
+        floppy,
+        logo,
+        vars,
+        media,
+        disk,
+        share,
+        provision,
+        book,
+        volume,
+        event,
+        first,
+        source,
+    ] = named.map(|(_, written, _)| written);
     let text = format!(
         r#"import <vmlab.wcl>
 import "more.wcl"
@@ -381,17 +405,21 @@ template "t" {{
 
     let mount = both.path("");
     let lab = both.path("lab");
+    let mut expected = named
+        .map(|(by, _, real)| (by.to_owned(), mount.join(real)))
+        .to_vec();
     in_thread(move || {
         let mut paths = loaded(&lab);
-        let mut expected: Vec<_> = named
-            .map(|(by, _, real)| (by.to_owned(), mount.join(real)))
-            .into();
         paths.sort();
         expected.sort();
         assert_eq!(paths, expected);
         for (by, path) in paths {
             let real = path.strip_prefix(&mount).unwrap().to_str().unwrap();
-            let file = if path.is_dir() { path.join("file") } else { path.clone() };
+            let file = if path.is_dir() {
+                path.join("file")
+            } else {
+                path.clone()
+            };
             assert_eq!(fs::read_to_string(file).unwrap(), real, "{by}");
         }
         // What a script names, beside it and absolute.
@@ -430,10 +458,12 @@ async fn folder_with_links(both: Both) {
     let own = both.world.path("lab/src");
     let cache = tempfile::tempdir().unwrap();
     in_thread(move || {
-        until("the link", || client_paths::read_link(&src.join("more")).is_ok());
+        until("the link", || {
+            client_paths::read_link(&src.join("more")).is_ok()
+        });
         let image = |folder: &Path| {
             let cache = crate::media::MediaCache::new(cache.path().join("cache"));
-            let kind = crate::media::MediaKind::Floppy;
+            let kind = crate::config::model::MediaKind::Floppy;
             fs::read(cache.ensure(kind, folder, None).unwrap()).unwrap()
         };
         // The content of the link is in it, as for a local folder.
@@ -487,7 +517,9 @@ impl Programs {
                     .collect(),
             };
             let accounts = HashMap::from([(user.clone(), password.to_owned())]);
-            SmbServer::spawn(config, accounts).ok().map(|smbd| (port, smbd))
+            SmbServer::spawn(config, accounts)
+                .ok()
+                .map(|smbd| (port, smbd))
         };
         let smbd = can_serve.then(|| (0..5).find_map(start).expect("smbd starts"));
         let (port, smbd) = smbd.unzip();
@@ -503,7 +535,14 @@ impl Programs {
         self.smbd.as_ref()?;
         let output = Command::new("smbclient")
             .arg(format!("//127.0.0.1/{share}"))
-            .args(["-p", &self.port.to_string(), "-U", &self.account, "-c", command])
+            .args([
+                "-p",
+                &self.port.to_string(),
+                "-U",
+                &self.account,
+                "-c",
+                command,
+            ])
             .output()
             .unwrap();
         let text = [output.stdout, output.stderr].concat();
@@ -513,7 +552,9 @@ impl Programs {
     /// `None` when this machine has no `ffmpeg`.
     fn ffmpeg(&self, from: &Path, to: &Path) -> Option<bool> {
         let output = Command::new("ffmpeg")
-            .args(["-v", "error", "-nostdin", "-y", "-f", "rawvideo", "-pix_fmt", "gray"])
+            .args([
+                "-v", "error", "-nostdin", "-y", "-f", "rawvideo", "-pix_fmt", "gray",
+            ])
             .args(["-s", "8x8", "-i"])
             .arg(from)
             .args(["-f", "rawvideo"])
@@ -579,12 +620,17 @@ async fn late_links(both: Both) {
     let lab = both.path("lab");
     in_thread(move || {
         let images = ["one", "two"].map(|disk| {
-            until("the file", || lab.join("src").join(disk).join("image").exists());
+            until("the file", || {
+                lab.join("src").join(disk).join("image").exists()
+            });
             client_paths::resolve(&lab, &Path::new("src").join(disk).join("image"))
         });
         let programs = Programs::new(
             &state,
-            &[("src", &lab.join("src")), ("one", images[0].parent().unwrap())],
+            &[
+                ("src", &lab.join("src")),
+                ("one", images[0].parent().unwrap()),
+            ],
         );
         let out = state.join("out");
         // vmlab-hv opens its disks with this.
@@ -623,7 +669,10 @@ async fn late_links(both: Both) {
             let _ = fs::remove_file(&out);
             assert_ne!(programs.ffmpeg(image, &out), Some(true));
             // Nor does it write there.
-            assert_ne!(programs.ffmpeg(&client.join("old/image"), image), Some(true));
+            assert_ne!(
+                programs.ffmpeg(&client.join("old/image"), image),
+                Some(true)
+            );
         }
         assert_ne!(
             programs.ffmpeg(&client.join("old/image"), &images[0].with_file_name("new")),
@@ -1223,7 +1272,7 @@ async fn f2_d15_a_mount_of_an_earlier_run_goes_and_its_folder_takes_no_writes() 
     fs::create_dir(&folder).unwrap();
     let runtime = tokio::runtime::Handle::current();
     // Its program does not answer any more, as after a crash.
-    let left = in_thread(move || Client::mount(&own, runtime).unwrap()).await;
+    let left = in_thread(move || Client::mount(&own, runtime, true).unwrap()).await;
     let path = state.path().to_owned();
     let mounts = in_thread(move || Mounts::open(&path)).await;
     assert!(mounts.folder.is_ok());
