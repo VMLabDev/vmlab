@@ -29,6 +29,7 @@ use super::tree::Job;
 use crate::client_files::message::{
     Attributes, CONTENT, Changes, FileKind, How, Replace, Time, When,
 };
+use crate::client_paths::LINK;
 
 /// Threads that take requests of the kernel.
 const THREADS: usize = 4;
@@ -89,6 +90,11 @@ pub(super) struct Mounted {
 }
 
 /// Mounts the files at this folder. It must not run on a thread of the runtime.
+///
+/// No program learns by `readlink` what a link says. The kernel asks the same thing
+/// when it follows a link, each time again, because the mount does not let it keep
+/// the answer (`FUSE_CACHE_SYMLINKS`). So no link leads a program out of the mount
+/// (F6). vmlab reads them with [`LINK`].
 pub(super) fn mount(files: &Arc<Files>, at: &Path, runtime: Runtime) -> io::Result<Mounted> {
     let mut config = Config::default();
     config.mount_options = vec![
@@ -371,11 +377,11 @@ impl Filesystem for Mount {
             InitFlags::FUSE_DO_READDIRPLUS,
             InitFlags::FUSE_READDIRPLUS_AUTO,
             InitFlags::FUSE_PARALLEL_DIROPS,
-            InitFlags::FUSE_CACHE_SYMLINKS,
         ] {
             // One that the kernel does not offer only makes it slower.
             let _ = config.add_capabilities(flag);
         }
+        // Never `FUSE_CACHE_SYMLINKS`: the kernel would follow what it keeps (F6).
         let _ = config.set_max_write(CONTENT as u32);
         let _ = config.set_max_readahead(CONTENT as u32);
         let _ = config.set_max_background(BACKGROUND);
@@ -488,13 +494,8 @@ impl Filesystem for Mount {
         });
     }
 
-    fn readlink(&self, request: &Request, node: INodeNo, reply: ReplyData) {
-        let files = self.files.clone();
-        let work = async move { files.read_link(node.0).await };
-        self.run(request, work, |result| match result {
-            Ok(target) => reply.data(target.as_os_str().as_encoded_bytes()),
-            Err(of) => reply.error(error(of)),
-        });
+    fn readlink(&self, _: &Request, _: INodeNo, reply: ReplyData) {
+        reply.error(Errno::ELOOP);
     }
 
     fn mknod(
@@ -971,8 +972,31 @@ impl Filesystem for Mount {
         reply.error(Errno::ENOSYS);
     }
 
-    fn getxattr(&self, _: &Request, _: INodeNo, _: &OsStr, _: u32, reply: ReplyXattr) {
-        reply.error(Errno::ENOSYS);
+    fn getxattr(
+        &self,
+        request: &Request,
+        node: INodeNo,
+        name: &OsStr,
+        size: u32,
+        reply: ReplyXattr,
+    ) {
+        // Never `ENOSYS`: the kernel would not ask again, also not for this one.
+        if name != LINK {
+            return reply.error(Errno::ENODATA);
+        }
+        let files = self.files.clone();
+        let work = async move { files.read_link(node.0).await };
+        self.run(request, work, move |result| match result {
+            Ok(target) => {
+                let target = target.as_os_str().as_encoded_bytes();
+                match target.len() as u32 {
+                    len if size == 0 => reply.size(len),
+                    len if len > size => reply.error(Errno::ERANGE),
+                    _ => reply.data(target),
+                }
+            }
+            Err(of) => reply.error(error(of)),
+        });
     }
 
     fn listxattr(&self, _: &Request, _: INodeNo, _: u32, reply: ReplyXattr) {

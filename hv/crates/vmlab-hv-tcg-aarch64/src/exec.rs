@@ -9877,8 +9877,13 @@ mod tests {
     /// next run empties the jump cache; without one the run goes on. The
     /// other CPU is a thread that answers the mailbox: it posts
     /// `TLBI VMALLE1IS` while the store waits, with the kick of the post
-    /// sent to another seat, waits until it was taken, and then takes the
-    /// code mail.
+    /// sent to another seat, and then takes the code mail.
+    ///
+    /// Card #3755: it answers only when CPU 0 has left its loop, which is
+    /// when it waits (card #3672). An answer between the post of CPU 0 and
+    /// its first look at the mailbox leaves it nothing to wait for: it takes
+    /// no mail there, and the run goes on. A CPU that posts a `TLBI` in that
+    /// time waits for CPU 0, which this thread does not.
     ///
     /// Card #1580: the translations of the first run post `CodePage` mail
     /// to CPU 1, which does not run then and so is not waited for. That
@@ -9910,9 +9915,12 @@ mod tests {
             let other = std::thread::spawn({
                 let shootdown = shootdown.clone();
                 move || {
-                    while !shootdown.has_mail(1) {
+                    let started = std::time::Instant::now();
+                    let waits = || shootdown.has_mail(1) && !shootdown.is_running(0);
+                    while !waits() && started.elapsed().as_secs() < 30 {
                         std::hint::spin_loop();
                     }
+                    let waited = waits();
                     if tlbi {
                         // The post kicks the seat of the CPU too, and so
                         // ends its run by itself. Without that kick only
@@ -9922,13 +9930,15 @@ mod tests {
                         // CPU 0 takes it when its wait is over.
                         shootdown.post(1, Invalidation::All);
                     }
+                    // In all cases, so that CPU 0 comes to its end.
                     let mail = shootdown.take(1);
                     shootdown.set_running(1, false);
-                    mail
+                    (waited, mail)
                 }
             });
             assert_eq!(cpu.run(2000), Stop::Budget);
-            let mail = other.join().unwrap();
+            let (waited, mail) = other.join().unwrap();
+            assert!(waited, "CPU 0 did not wait for the other CPU");
             assert!(mail.is_some_and(|mail| mail.code), "the code mail");
             assert_eq!(cpu.jit_counts().machine.code_mails, 1);
             cpu.jit_counts().compiled_runs - before

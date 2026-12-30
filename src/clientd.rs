@@ -1280,7 +1280,8 @@ mod tests {
 
     fn request(words: &[&str]) -> Request {
         let words = words.iter().map(|word| (*word).to_owned()).collect();
-        Request::new(words, Some("demo".into()), false, None).unwrap()
+        let lab = ("demo".to_owned(), PathBuf::from("/home/ann/lab"));
+        Request::new(words, Some(lab), false, None).unwrap()
     }
 
     /// Nobody types anything.
@@ -1341,7 +1342,18 @@ mod tests {
             let (exit, output, errors) = result.unwrap();
             assert_eq!(exit, Exit::Code(3));
             let words = format!("{{\"words\":[\"status\",\"{option}\"],\"lab\":\"demo\"");
-            assert_eq!(output, format!("__command {words},\"terminal\":null}}\n"));
+            assert!(
+                output.starts_with(&format!("__command {words},")),
+                "{output}"
+            );
+            assert!(output.ends_with(",\"terminal\":null}\n"), "{output}");
+            let number = format!("{:02x}", ALICE as u8).repeat(16);
+            let mount = format!("clients/{number}");
+            assert!(
+                output.contains(&format!("{mount}/root/home/ann/lab\"")),
+                "{output}"
+            );
+            assert!(output.contains(&format!("{mount}\",")), "{output}");
             assert_eq!(errors, "no\n");
         }
         assert_eq!(here.link().now.borrow().started, 1);
@@ -1522,7 +1534,7 @@ mod tests {
         let here = here(&server).await;
         let request = Request {
             input: true,
-            ..request(&["pull"])
+            ..request(&["down"])
         };
         let (events, received) = mpsc::channel(1);
         let there = remote_command::Here {
@@ -1959,6 +1971,50 @@ mod tests {
         let link = lock(&program.links)["lab"].clone();
         assert_eq!(lock(&link.needs.0).0, 1);
         wait_for("the end of the need", || lock(&link.needs.0).0 == 0).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn f9_the_list_of_a_lab_goes_after_its_last_command() {
+        if !crate::client_mount::can_mount() {
+            return;
+        }
+        let server = server();
+        let folder = tempfile::tempdir().unwrap();
+        let end = folder.path().join("end");
+        // It reads the lab file at the place that it is told.
+        let text = format!(
+            "read -r line; root=${{line#*'\"root\":\"'}}; root=${{root%%'\"'*}}
+            grep '^lab' \"$root/vmlab.wcl\"; case $line in *'\"has_files\":true'*) echo files;; esac
+            while ! [ -e {} ]; do sleep 0.05; done",
+            end.display()
+        );
+        let idle = Duration::from_secs(1);
+        let program = script(folder.path(), &text);
+        server.link_daemon_with_idle(ALICE, &program, idle).await;
+        let here = here(&server).await;
+        let world = World::new();
+        here.accept(&world.list);
+        let link = {
+            here.serve_files(&world.list).await.unwrap();
+            here.link()
+        };
+        let request = Request {
+            root: Some(world.path("lab")),
+            home: world.path("home"),
+            ..request(&["up"])
+        };
+        let up = here.command(&request, nothing());
+        let ends = async {
+            // Far longer than a lab without a command keeps its list.
+            sleep(3 * idle).await;
+            assert!(!link.served.is_empty(), "the list went under a command");
+            std::fs::write(&end, "").unwrap();
+        };
+        let (result, ()) = tokio::join!(up, ends);
+        let (exit, output, errors) = result.unwrap();
+        assert_eq!(exit, Exit::Code(0), "{errors}");
+        assert_eq!(output, "lab \"demo\" {\nfiles\n");
+        wait_for("the end of the list", || link.served.is_empty()).await;
     }
 
     /// The client program, the port service and the link daemon as they are.

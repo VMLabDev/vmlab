@@ -1376,7 +1376,8 @@ impl AgentHandle {
     /// so what the guest sees is an explicit `mkdir` per directory and a
     /// pipelined stream of writes — no per-file channel setup.
     pub async fn push_tree(&self, src: &Path, guest_dest: &str) -> Result<(usize, u64)> {
-        let entries = walk_tree_for_push(src, guest_dest)?;
+        let src = crate::client_paths::followed(src)?;
+        let entries = walk_tree_for_push(src.path(), guest_dest)?;
         let ops = self
             .open_fileops(None)
             .await

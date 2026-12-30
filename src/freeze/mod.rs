@@ -155,6 +155,11 @@ enum Checkout {
 }
 
 fn checkout(root: &Path) -> Option<Checkout> {
+    // The client has refused a worktree of a frozen lab (§23.4), and its files
+    // may be out of reach now.
+    if crate::client_paths::Client::of(root).is_some() {
+        return None;
+    }
     for dir in root.ancestors() {
         let dotgit = dir.join(".git");
         if dotgit.is_dir() {

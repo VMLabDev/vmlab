@@ -36,12 +36,10 @@ use tracing::{info, warn};
 use vmlab_link::accounts::ClientNumber;
 use vmlab_link::conn::Channel;
 
+use crate::client_files::message::Request;
+use crate::client_paths::{self, CLIENTS};
 use files::Files;
 use fuse::Mounted;
-
-/// In the state folder, with a folder for each client.
-const CLIENTS: &str = "clients";
-const ROOT: &str = "root";
 
 /// What the kernel calls these mounts.
 const KIND: &str = "fuse.vmlab-client";
@@ -76,6 +74,14 @@ impl Mounts {
         }
     }
 
+    /// The folder of this client. It needs no mount, and looks at none.
+    pub fn place(&self, number: ClientNumber) -> Result<client_paths::Client> {
+        match &self.folder {
+            Ok((folder, _)) => Ok(client_paths::Client::new(folder.join(number.to_string()))),
+            Err(error) => bail!("{error}"),
+        }
+    }
+
     /// The mount of this client. It is made when it is not there, and stays until
     /// the client is removed or this program ends: a lab can use it at any time.
     pub async fn client(&self, number: ClientNumber) -> Result<Arc<Client>> {
@@ -99,6 +105,12 @@ impl Mounts {
         Ok(client)
     }
 
+    /// The mount of this client, when it has one.
+    pub async fn present(&self, number: ClientNumber) -> Option<Arc<Client>> {
+        let clients = self.clients.lock().await;
+        clients.get(&number).filter(|it| !it.is_over()).cloned()
+    }
+
     /// The client was removed. Its files give errors at once, and the mount goes
     /// when no program uses it any more.
     pub async fn remove(&self, number: ClientNumber) {
@@ -119,7 +131,7 @@ impl Mounts {
 
 impl Client {
     fn mount(own: &Path, runtime: tokio::runtime::Handle) -> Result<Self> {
-        let root = own.join(ROOT);
+        let root = client_paths::Client::new(own.to_owned()).mount();
         private_folder(own)?;
         private_folder(&root)?;
         take_away(&root)?;
@@ -172,6 +184,19 @@ impl Client {
         true
     }
 
+    /// The labs that the client serves files for, and the stamp of each list.
+    pub async fn labs(&self) -> Result<Vec<(PathBuf, u64)>> {
+        let reply = self.files.remote.ask(Request::Allowed).await?;
+        Ok(reply.labs)
+    }
+
+    /// Tells the client that this lab is down (F9).
+    pub async fn release(&self, lab: PathBuf, stamp: u64) -> Result<()> {
+        let request = Request::Release { lab, stamp };
+        self.files.remote.ask(request).await?;
+        Ok(())
+    }
+
     /// Asks the client for files over this channel, until it ends.
     pub async fn serve_files(&self, channel: Channel) {
         self.files.remote.serve(channel).await;
@@ -221,8 +246,8 @@ fn prepare(folder: &Path) -> Result<(PathBuf, Flock<File>)> {
     Ok((folder, lock))
 }
 
-/// The mounts of this kind below this folder, from the list of the kernel. To
-/// look at a dead one itself would only give an error.
+/// The mounts of this kind below this folder, from the list of the kernel. To look
+/// at a dead one itself would only give an error.
 fn mounts_in(folder: &Path) -> Result<Vec<PathBuf>> {
     let list = std::fs::read("/proc/self/mountinfo").context("reading the list of mounts")?;
     let lines = list.split(|byte| *byte == b'\n');

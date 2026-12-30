@@ -9,7 +9,7 @@ use crate::proto::CommandError;
 
 /// Resolve a lab root before it enters the registry's pure name decision.
 pub fn canonical_root(root: &Path) -> Result<PathBuf, CommandError> {
-    root.canonicalize().map_err(|error| {
+    crate::paths::canonical_root(root).map_err(|error| {
         CommandError::failed(format!(
             "cannot resolve lab root {}: {error}",
             root.display()
