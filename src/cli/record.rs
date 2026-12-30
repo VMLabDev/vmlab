@@ -44,6 +44,10 @@ pub struct RecordOptionFlags {
     /// Finalise the recording after this long (e.g. 90s, 5m, 1h30m)
     #[arg(long, value_name = "DURATION")]
     pub max_duration: Option<String>,
+    /// Leave out the sound of a VM with `audio = true`, which the recording
+    /// has otherwise
+    #[arg(long)]
+    pub no_audio: bool,
 }
 
 impl RecordOptionFlags {
@@ -59,6 +63,7 @@ impl RecordOptionFlags {
             compress_idle: self.compress_idle,
             timeline: self.timeline,
             max_duration,
+            no_audio: self.no_audio,
         })
     }
 }
@@ -255,6 +260,9 @@ pub fn render_options(o: &RecordOptions) -> String {
     if let Some(secs) = o.max_duration {
         parts.push(format!("max {}", render_secs(secs)));
     }
+    if o.no_audio {
+        parts.push("no audio".to_string());
+    }
     parts.join(", ")
 }
 
@@ -271,12 +279,16 @@ fn render_secs(secs: f64) -> String {
 }
 
 fn render_started(lab: &str, s: &RecordingStatus) -> String {
-    format!(
+    let mut line = format!(
         "recording {lab}/{} to {} ({})",
         s.machine,
         s.path.display(),
         render_options(&s.options)
-    )
+    );
+    if let Some(note) = &s.note {
+        line.push_str(&format!("\n{note}"));
+    }
+    line
 }
 
 fn render_stopped(lab: &str, s: &RecordStopped) -> String {
@@ -380,6 +392,7 @@ mod tests {
                 compress_idle: Some(2.0),
                 timeline: true,
                 max_duration: Some("5m".into()),
+                no_audio: true,
             },
         };
         let reqs = flags.requests().unwrap();
@@ -389,6 +402,7 @@ mod tests {
         assert_eq!(reqs[0].options.fps, Some(24));
         assert_eq!(reqs[0].options.max_duration, Some(300.0));
         assert!(reqs[0].options.timeline);
+        assert!(reqs[0].options.no_audio);
 
         let gif = RecordFlags {
             record: vec![parse_record_target("a=demo.gif").unwrap()],
@@ -421,7 +435,9 @@ mod tests {
                 compress_idle: Some(2.0),
                 timeline: false,
                 max_duration: None,
+                no_audio: false,
             },
+            note: None,
         };
         let out = render_status(std::slice::from_ref(&r));
         assert!(out.contains("vm01"), "{out}");
@@ -433,6 +449,14 @@ mod tests {
         assert_eq!(
             render_started("lab", &r),
             "recording lab/vm01 to /r/demo.mp4 (30 fps, 1920x1080, compress-idle 2s)"
+        );
+        let mut noted = r.clone();
+        noted.options.no_audio = true;
+        noted.note = Some("no sound".into());
+        assert_eq!(
+            render_started("lab", &noted),
+            "recording lab/vm01 to /r/demo.mp4 \
+             (30 fps, 1920x1080, compress-idle 2s, no audio)\nno sound"
         );
     }
 }

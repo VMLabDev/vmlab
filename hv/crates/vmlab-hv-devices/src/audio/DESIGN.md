@@ -81,6 +81,38 @@ sleep. Playback writes are limited to the server's writable space. Capture
 handles both data and holes, then discards the server fragment. Work per
 iteration is bounded. Neither backend waits on the server in the device path.
 
+## The tap: a way out for what the guest plays
+
+`TapHost` (`tap.rs`) wraps the host backend of the machine, whichever it is,
+the null host included. Its playback sinks copy each period that the device
+writes into the `Tap` and then hand it to the backend. Capture streams pass
+through untouched, so the microphone cannot reach a taker. Volume, mute and the
+lack of a sound server change nothing in what a taker hears.
+
+The tap is a ring of 1024 records of at most 4096 bytes with one writer and any
+number of takers. Each `Taker` has its own place in it. The device side takes
+no lock, allocates nothing and waits for nobody. It writes over the oldest
+record, and a sequence number in each record tells a taker that a record was
+overwritten or torn while it read it. Such a taker goes on in the middle of the
+ring and counts what it lost. Without a taker the device copies nothing, and
+the ring is allocated for the first one.
+
+A record carries its stream number, the format and the CLOCK_MONOTONIC time at
+which its first frame is played: the time of the write plus what the sink has
+queued (`PlaybackSink::queued_bytes`). The graph latency behind the ring is not
+in it. The time of a single record jitters by the scheduling of the device, so
+a taker that needs an even clock takes the PCM of a stream as one run and uses
+the times only to correct it. `src/record/sound.rs` of vmlab does that.
+
+To take the sound in another process, open a connection of your own to the
+machine's `display.sock` with only the `audio` capability and read `Sound`
+messages (`vmlab-hv-display/PROTOCOL.md`, kind 19). The console recorder does
+this (`SoundStream` in vmlab's `src/hvdisplay.rs`). A second taker, such as one
+that sends the sound to another machine, opens another connection: takers do
+not see each other, and a slow one costs only itself. Inside vmlab-hv,
+`TapHost::tap().taker()` is the same thing without the socket. Nothing in the
+devices, the machine description or the control protocol has to change for one.
+
 ## PipeWire 0.10.1 requirements
 
 The dependency is pinned to `=0.10.1`, behind the `pipewire` Cargo feature.

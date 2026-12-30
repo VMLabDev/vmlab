@@ -75,6 +75,11 @@ pub trait DisplayHost: Send + Sync + 'static {
     fn stream_source(&self) -> StreamSource {
         StreamSource::Vnc(self.vnc_sock())
     }
+    /// Whether that stream has the sound of the guest too: a VM with
+    /// `audio = true` (§11.1).
+    fn has_sound(&self) -> bool {
+        false
+    }
     /// Whether input goes over QMP or VNC — a resolved hardware fact, not a
     /// preference (the profile's `input_transport`).
     fn input_transport(&self) -> InputTransport;
@@ -116,6 +121,11 @@ impl Display {
     /// Where a console recorder streams this machine's frames from.
     pub fn stream_source(&self) -> StreamSource {
         self.host.stream_source()
+    }
+
+    /// Whether the machine has a sound card that a recording can hear.
+    pub fn has_sound(&self) -> bool {
+        self.host.has_sound()
     }
 
     /// The feed a recorder attaches to for every input this display sends.

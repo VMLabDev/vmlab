@@ -128,6 +128,15 @@ shares, one on a folder and one on a drive letter. As SYSTEM it reads a file
 of the host through each. It copies the template from
 `VMLAB_E2E_LEGACY_STORE` as the legacy scenario does, and fails without it.
 
+The `record_sound` scenario boots `x86_64/ubuntu-26.04@26.04.3` with
+`audio = true`, because the kernel of the Alpine image has no sound driver. The
+guest plays a tone and paints the screen white at marks in it, and the scenario
+measures in the recordings that the tone has no break and that sound and
+picture are at most 80 ms apart. `VMLAB_E2E_SOUND_SECS=310` makes the tone long
+enough to show that after five minutes. The container has no sound server, so
+nothing plays on a real device. It copies the template from
+`VMLAB_E2E_LEGACY_STORE` as the legacy scenario does, and fails without it.
+
 The `server` scenario boots two clones of `x86_64/debian-13@13.20261001.1`,
 because a server of server mode (PRD §23, unfinished) needs systemd: a server
 with two accounts and a client machine. It installs the port service, compares

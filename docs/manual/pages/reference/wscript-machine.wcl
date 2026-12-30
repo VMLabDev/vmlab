@@ -1337,7 +1337,7 @@ SRC
     rows:
       | "Parameter" | "Type" | "Meaning" |
       | "`path`" | "string" | "The output file; `.mp4` (H.264) or `.webm` (VP9) by extension. Empty for the default, `.vmlab/recordings/<machine>-<UTC timestamp>.mp4`. A relative path resolves against the lab root, not the script's directory." |
-      | "`opts`" | "Map[string, string]" | "Recording options, every value a string: `fps`, `size` (`\"1280x720\"`), `compress_idle` (seconds, or `\"true\"` for the 2 second default), `timeline` (`\"true\"` or `\"false\"`), `max_duration` (`\"90\"`, `\"90s\"`, `\"5m\"`, `\"1h30m\"`). Pass `#{}` for the defaults." |
+      | "`opts`" | "Map[string, string]" | "Recording options, every value a string: `fps`, `size` (`\"1280x720\"`), `compress_idle` (seconds, or `\"true\"` for the 2 second default), `timeline` (`\"true\"` or `\"false\"`), `max_duration` (`\"90\"`, `\"90s\"`, `\"5m\"`, `\"1h30m\"`), `no_audio` (`\"true\"` leaves out the sound of a VM with `audio = true`). Pass `#{}` for the defaults." |
   }
   p <<DOC
     Starts the same recording [vmlab record start](cmd_record) does and
@@ -1350,7 +1350,8 @@ SRC
     (the error names the live file), when a key in `opts` is unknown or its
     value malformed (the error says which), when the extension, size or rate
     is refused, or when the host has no `ffmpeg` with the encoder the format
-    needs. Emits `record.started`. See [Console recording](guide_recording).
+    needs. With `compress_idle` the recording has no sound, and the script's
+    output says so. Emits `record.started`. See [Console recording](guide_recording).
   DOC
   code wscript { source = <<'SRC'
 fn main(lab: Lab) {

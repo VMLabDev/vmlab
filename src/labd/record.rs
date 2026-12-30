@@ -42,6 +42,11 @@ pub struct Prepared {
     pub settings: Settings,
     pub ffmpeg: PathBuf,
     pub owner: Option<RunId>,
+    pub no_audio: bool,
+    /// The VM has sound, and it goes into the file.
+    pub sound: bool,
+    /// What the user has to know ([`RecordingStatus::note`]).
+    pub note: Option<String>,
 }
 
 struct Live {
@@ -161,7 +166,8 @@ impl LabRuntime {
     /// that it has a display (a container refuses, `unsupported`), that it is
     /// not already recording (`conflict`, naming the live file), that the
     /// path, size and rate are acceptable (`invalid_argument`), and that an
-    /// ffmpeg with the format's encoder is on this host (`failed`).
+    /// ffmpeg with the format's encoder, and with that for the sound of a VM
+    /// that has it, is on this host (`failed`).
     pub async fn record_prepare(
         &self,
         machine: &str,
@@ -170,11 +176,12 @@ impl LabRuntime {
         owner: Option<RunId>,
     ) -> Result<Prepared> {
         let m = self.machine(machine)?;
-        if m.display().is_none() {
+        let Some(display) = m.display() else {
             return Err(
                 CommandError::unsupported(format!("machine `{machine}` has no display")).into(),
             );
-        }
+        };
+        let has_sound = display.has_sound();
         if let Some(live) = self.recordings.is_live(machine) {
             return Err(CommandError::conflict(format!(
                 "machine `{machine}` is already recording to {}; stop it first (`vmlab record stop {machine}`)",
@@ -207,12 +214,24 @@ impl LabRuntime {
         let avail = encoder::probe(self.host_cfg.ffmpeg.as_deref()).await;
         let ffmpeg = encoder::check(&avail, settings.format)
             .map_err(|e| anyhow!(CommandError::failed(e)))?;
+        let wanted = has_sound && !options.no_audio;
+        let sound = wanted && settings.compress_idle.is_none();
+        if sound {
+            encoder::check_sound(&avail, settings.format)
+                .map_err(|e| anyhow!(CommandError::failed(e)))?;
+        }
+        let note = (wanted && !sound).then(|| {
+            format!("the recording of `{machine}` has no sound: idle compression leaves it out")
+        });
         Ok(Prepared {
             machine: machine.to_string(),
             output,
             settings,
             ffmpeg,
             owner,
+            no_audio: options.no_audio,
+            sound,
+            note,
         })
     }
 
@@ -237,6 +256,9 @@ impl LabRuntime {
             settings,
             ffmpeg,
             owner,
+            no_audio,
+            sound,
+            note,
         } = prepared;
         let display = self.machine(&machine)?.display().ok_or_else(|| {
             CommandError::unsupported(format!("machine `{machine}` has no display"))
@@ -275,6 +297,13 @@ impl LabRuntime {
             ffmpeg,
             inputs: slot.tap.attach(),
         };
+        let start = async {
+            if sound {
+                Recorder::start_with_sound(spec).await
+            } else {
+                Recorder::start(spec).await
+            }
+        };
         let mut recorder = tokio::select! {
             biased;
             _ = &mut requested => {
@@ -282,7 +311,7 @@ impl LabRuntime {
                     "starting the recording of `{machine}` was cancelled"
                 )).into());
             }
-            started = Recorder::start(spec) => started.map_err(|e| {
+            started = start => started.map_err(|e| {
                 anyhow!(CommandError::failed(format!(
                     "starting the recording of `{machine}`: {e:#}"
                 )))
@@ -293,7 +322,11 @@ impl LabRuntime {
             path: output.clone(),
             started_at: chrono::Utc::now(),
             elapsed_secs: 0.0,
-            options: settings.options(),
+            options: RecordOptions {
+                no_audio,
+                ..settings.options()
+            },
+            note,
         };
         self.recordings
             .live
@@ -301,10 +334,11 @@ impl LabRuntime {
             .get_mut(&machine)
             .expect("reserved recording")
             .status = Some(status.clone());
-        self.events.emit(
-            "record.started",
-            json!({"vm": machine, "path": output, "options": status.options}),
-        );
+        let mut started = json!({"vm": machine, "path": output, "options": status.options});
+        if let Some(note) = &status.note {
+            started["note"] = json!(note);
+        }
+        self.events.emit("record.started", started);
 
         // A single task joins the encoder and reports the outcome even if
         // a stop races completion or the requesting client disconnects.
@@ -433,8 +467,13 @@ impl LabRuntime {
     }
 
     /// Check every `--record` a start verb carries and hold each until its
-    /// machine boots (D20). All or nothing: one refusal arms none.
-    pub async fn record_arm(&self, requests: &[RecordRequest], owner: Option<RunId>) -> Result<()> {
+    /// machine boots (D20). All or nothing: one refusal arms none. Returns
+    /// what the user has to know of them.
+    pub async fn record_arm(
+        &self,
+        requests: &[RecordRequest],
+        owner: Option<RunId>,
+    ) -> Result<Vec<String>> {
         let mut prepared = Vec::with_capacity(requests.len());
         for r in requests {
             if prepared.iter().any(|p: &Prepared| p.machine == r.machine) {
@@ -454,10 +493,11 @@ impl LabRuntime {
             .pending
             .lock()
             .unwrap_or_else(|e| e.into_inner());
+        let notes = prepared.iter().filter_map(|p| p.note.clone()).collect();
         for p in prepared {
             pending.insert(p.machine.clone(), p);
         }
-        Ok(())
+        Ok(notes)
     }
 
     /// The paused-window hook (D20): a recording armed for `machine` starts

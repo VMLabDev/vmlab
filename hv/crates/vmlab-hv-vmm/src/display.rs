@@ -865,6 +865,9 @@ pub(crate) fn serve(shared: &Arc<VmShared>, native: &Path, rfb: &Path) -> Result
         )
         .map_err(|e| VmmError::Other(format!("creating display server: {e}")))?,
     );
+    if let Some(sound) = shared.sound.lock().clone() {
+        server.set_sound(sound);
+    }
     if let Some(source) = virtual_source {
         let _ = source.server.set(Arc::downgrade(&server));
     }

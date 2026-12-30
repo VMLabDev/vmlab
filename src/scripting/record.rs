@@ -41,8 +41,8 @@ impl RecordingHandle {
 
 /// The `opts` map's spellings, the same as the CLI flags': `fps`, `size`
 /// (`WxH`), `compress_idle` (seconds, or `true` for the default threshold),
-/// `timeline` (`true`/`false`) and `max_duration` (`90`, `90s`, `5m`,
-/// `1h30m`). wscript maps are homogeneous, so every value is a string.
+/// `timeline` and `no_audio` (`true`/`false`) and `max_duration` (`90`,
+/// `90s`, `5m`, `1h30m`). wscript maps are homogeneous, so every value is a string.
 pub fn parse_opts(opts: &HashMap<String, String>) -> Result<RecordOptions, String> {
     let mut out = RecordOptions::default();
     for (key, value) in opts {
@@ -64,13 +64,8 @@ pub fn parse_opts(opts: &HashMap<String, String>) -> Result<RecordOptions, Strin
                     )
                 })?,
             }),
-            "timeline" => {
-                out.timeline = match value {
-                    "true" | "yes" | "on" => true,
-                    "false" | "no" | "off" => false,
-                    v => return Err(format!("record opts: timeline `{v}` is not true or false")),
-                }
-            }
+            "timeline" => out.timeline = switch(key, value)?,
+            "no_audio" => out.no_audio = switch(key, value)?,
             "max_duration" => {
                 out.max_duration = Some(
                     crate::record::parse_duration(value)
@@ -80,12 +75,20 @@ pub fn parse_opts(opts: &HashMap<String, String>) -> Result<RecordOptions, Strin
             other => {
                 return Err(format!(
                     "record opts: unknown key `{other}`; the keys are fps, size, compress_idle, \
-                     timeline and max_duration"
+                     timeline, max_duration and no_audio"
                 ));
             }
         }
     }
     Ok(out)
+}
+
+fn switch(key: &str, value: &str) -> Result<bool, String> {
+    match value {
+        "true" | "yes" | "on" => Ok(true),
+        "false" | "no" | "off" => Ok(false),
+        v => Err(format!("record opts: {key} `{v}` is not true or false")),
+    }
 }
 
 #[cfg(test)]
@@ -114,6 +117,10 @@ mod tests {
         assert_eq!(o.compress_idle, Some(2.0));
         assert!(o.timeline);
         assert_eq!(o.max_duration, Some(300.0));
+        assert!(!o.no_audio);
+        assert!(parse_opts(&map(&[("no_audio", "true")])).unwrap().no_audio);
+        let refused = parse_opts(&map(&[("no_audio", "5")])).unwrap_err();
+        assert!(refused.contains("no_audio"), "{refused}");
         assert_eq!(
             parse_opts(&map(&[("compress_idle", "true")]))
                 .unwrap()
