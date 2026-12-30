@@ -111,7 +111,8 @@ page cmd_server {
     Each path in the lab file and in a script means your machine: ISO files,
     disk images, scripts, `~` and absolute paths. The server reads the files when
     it needs them. Templates, the disks and the state of the lab are on the
-    server, so `template build` and `pull` fill the store there.
+    server, so `template build` and `pull` fill the store there. The template must
+    be in the `vmlab.wcl` of a lab.
   DOC
 
   p <<DOC

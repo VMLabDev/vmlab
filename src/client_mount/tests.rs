@@ -433,6 +433,153 @@ template "t" {{
     .await;
 }
 
+/// A client with these files and links, and its lab in `lab`.
+async fn with_files(files: &[(&str, &str)], links: &[(&str, &str)]) -> Both {
+    let folder = tempfile::tempdir().unwrap();
+    let root = folder.path().canonicalize().unwrap();
+    for (file, text) in files {
+        let file = root.join(file);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(file, text.replace("ROOT", root.to_str().unwrap())).unwrap();
+    }
+    for (link, target) in links {
+        symlink(
+            target.replace("ROOT", root.to_str().unwrap()),
+            root.join(link),
+        )
+        .unwrap();
+    }
+    let own = [root.join("lab/config")];
+    let list = list::of_lab_in(&root.join("lab"), &root.join("home"), &own);
+    Both::over(World::with(folder, list.unwrap()), WAIT, true).await
+}
+
+/// Puts another link in the place of this one, and waits until the server has it.
+async fn change_link(both: &Both, link: &str, target: &str) {
+    let own = both.world.path(link);
+    fs::remove_file(&own).unwrap();
+    symlink(target, &own).unwrap();
+    let (link, target) = (both.path(link), PathBuf::from(target));
+    in_thread(move || {
+        until("the link", || {
+            client_paths::read_link(&link).is_ok_and(|now| now == target)
+        });
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn f7_an_import_can_lead_over_links() {
+    if !can_mount() {
+        return;
+    }
+    let machine = |name: &str| format!("vm \"{name}\" {{ template = \"x86_64/{name}\" }}\n");
+    let text = "import <vmlab.wcl>\nimport \"one.wcl\" import \"parts/two.wcl\"\nimport \"ROOT/lab/three.wcl\"\n\
+                // é\nlab \"demo\" { import \"machines.wcl\" }\n";
+    let template = |name: &str| {
+        format!("template \"{name}\" {{ arch = \"x86_64\" version = \"1\" source \"scratch\" {{ }} }}\n")
+    };
+    let both = with_files(
+        &[
+            ("lab/vmlab.wcl", text),
+            // Beside the real file, and not beside the link.
+            (
+                "lab/parts/one.wcl",
+                &format!("import \"deep.wcl\"\n{}", template("one")),
+            ),
+            ("lab/parts/more/a \"deep\".wcl", &template("deep")),
+            ("lab/parts/two.wcl", &template("two")),
+            ("lab/three.wcl", &template("three")),
+            ("lab/parts/machines.wcl", &machine("inside")),
+            ("other/out.wcl", &template("out")),
+        ],
+        &[
+            ("lab/one.wcl", "parts/one.wcl"),
+            ("lab/parts/deep.wcl", "ROOT/lab/parts/more/a \"deep\".wcl"),
+            ("lab/machines.wcl", "parts/machines.wcl"),
+        ],
+    )
+    .await;
+    let (lab, own) = (both.path("lab"), both.world.path("lab"));
+    let names = |lab: &Path| {
+        let file = crate::config::load_lab_root(lab).map_err(|error| format!("{error:?}"));
+        file.map(|file| {
+            let machines = file.lab.vms.iter().map(|vm| vm.name.clone());
+            let templates = file.templates.iter().map(|it| it.name.clone());
+            machines.chain(templates).collect::<Vec<_>>()
+        })
+    };
+    let there = lab.clone();
+    in_thread(move || {
+        let found = names(&there).unwrap();
+        assert_eq!(found, names(&own).unwrap());
+        assert_eq!(found.len(), 5, "{found:?}");
+    })
+    .await;
+    // One that leads out of the lab is refused, as for a local lab.
+    change_link(&both, "lab/one.wcl", "../other/out.wcl").await;
+    in_thread(move || {
+        let error = names(&lab).unwrap_err();
+        assert!(error.contains("outside WCL import root"), "{error}");
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn f7_the_files_of_a_template_can_be_links_in_its_folder() {
+    if !can_mount() {
+        return;
+    }
+    let text = r#"import <vmlab.wcl>
+lab "demo" { }
+template "t" {
+  arch = "x86_64"
+  version = "1"
+  first_boot = "first.ws"
+  source "scratch" { }
+  disk "d" { from = "far" }
+  media { kind = "iso" from = "media" }
+  playbook "media/sub" { play = "p" }
+}
+"#;
+    let both = with_files(
+        &[
+            ("lab/vmlab.wcl", text),
+            ("lab/parts/first.ws", ""),
+            ("lab/parts/data/file", "data"),
+            ("lab/media/own", "own"),
+            ("other/file", "other"),
+        ],
+        &[
+            ("lab/first.ws", "parts/first.ws"),
+            ("lab/far", "ROOT/lab/parts/data"),
+            ("lab/media/file", "../parts/data/file"),
+            ("lab/media/sub", "../parts/data"),
+            // Round, which is no fault for a check.
+            ("lab/parts/data/up", ".."),
+        ],
+    )
+    .await;
+    let lab = both.path("lab");
+    let check = || {
+        let (lab, runtime) = (lab.clone(), tokio::runtime::Handle::current());
+        in_thread(move || {
+            let file = crate::config::load_lab_root(&lab).unwrap();
+            let check = crate::template::build::assets::check(&file.templates[0], &lab, true, &[]);
+            runtime
+                .block_on(check)
+                .map_err(|error| format!("{error:#}"))
+        })
+    };
+    check().await.unwrap();
+    change_link(&both, "lab/media/file", "../../other/file").await;
+    let error = check().await.unwrap_err();
+    assert!(
+        error.contains("lab/media/file resolves outside the template root"),
+        "{error}"
+    );
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn f5_a_folder_with_links_becomes_an_image() {
     let Some(both) = Both::new().await else {

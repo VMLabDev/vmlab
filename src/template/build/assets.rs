@@ -6,9 +6,11 @@ use std::path::{Component, Path, PathBuf};
 
 use anyhow::{Context, Result, ensure};
 
+use crate::client_paths::canonicalize;
+
 use super::{ArtefactSource, BuildSpec, TemplateDef, TemplateSource, TemplateVariantDef};
 
-pub(super) async fn check(
+pub(crate) async fn check(
     def: &TemplateDef,
     root: &Path,
     build_base: bool,
@@ -55,7 +57,7 @@ pub(super) async fn check(
         check_steps(root, BuildSpec::variant(def, v, None), &mut folders)?;
     }
     if !folders.is_empty() {
-        let root = root.canonicalize()?;
+        let root = canonicalize(root)?;
         tokio::task::spawn_blocking(move || check_folders(&root, folders)).await??;
     }
     Ok(())
@@ -92,11 +94,10 @@ fn resolve(root: &Path, field: &str, path: &Path) -> Result<PathBuf> {
         path.display()
     );
     let full = root.join(path);
-    let target = full
-        .canonicalize()
+    let target = canonicalize(&full)
         .with_context(|| format!("resolving {field} {}", full.display()))?;
     ensure!(
-        target.starts_with(root.canonicalize()?),
+        target.starts_with(canonicalize(root)?),
         "{field} {} resolves outside the template root",
         path.display()
     );
@@ -118,8 +119,7 @@ fn check_folders(root: &Path, mut folders: Vec<PathBuf>) -> Result<()> {
             let kind = entry.file_type()?;
             if kind.is_symlink() {
                 let path = entry.path();
-                let target = path
-                    .canonicalize()
+                let target = canonicalize(&path)
                     .with_context(|| format!("resolving {}", path.display()))?;
                 ensure!(
                     target.starts_with(root),

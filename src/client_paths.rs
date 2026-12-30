@@ -208,6 +208,16 @@ pub(crate) fn resolve_for(client: Option<&Client>, base: &Path, path: &Path) -> 
     }
 }
 
+/// The real path of this absolute one, also in the mount of a client, where the
+/// system cannot tell it. There it is no error when nothing is at the path.
+pub(crate) fn canonicalize(path: &Path) -> std::io::Result<PathBuf> {
+    let client = Client::of(path);
+    match client.and_then(|client| Some(client.resolve(&client.at_client(path)?))) {
+        Some(real) => Ok(real),
+        None => path.canonicalize(),
+    }
+}
+
 /// Makes the host paths of a lab file mean the client, when its root is in a
 /// mount. Those of any other lab file stay as they are.
 pub(crate) fn resolve_lab(file: &mut LabFile) {

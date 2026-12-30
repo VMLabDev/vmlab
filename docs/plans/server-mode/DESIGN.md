@@ -648,8 +648,10 @@ absolute path or an absolute link would leave the mount, and so would enough `..
     No content is copied for that.
   - A disk image can name another file as its base in its own header. A template is
     built from a copy of the image on the server, and only when this copy names no base.
-  - An `import` of a lab file through an absolute link is an error, because the reader of
-    WCL takes such a path for one outside of the lab. A relative link works.
+  - The reader of WCL resolves the path of an `import` itself, with `readlink`. So vmlab
+    puts the real path into the text of the lab file before WCL reads it, for each import that
+    leads over a link or is absolute. The rule stays that an import is below the lab folder.
+  - The check that the files of a template are below its folder uses the resolver too.
 - **F7.** The resolver runs one time, when the lab file is loaded, and changes the paths in
   the typed model. So all code after it works as for a local lab, and each path is a value
   before a machine starts (ADR-0003). `src/config/host_paths.rs` lists each field with a path
@@ -729,7 +731,9 @@ absolute path or an absolute link would leave the mount, and so would enough `..
     takes the folder from `served.json`, which has the name of each lab. For a lab that
     another client has started it makes none, and this client needs none.
   - **When the server releases:** the link daemon asks for the list each 15 s. A lab that has
-    had no daemon and no command of this client for 60 s is down. A command counts from the
+    had no daemon and no command of this client for 60 s is down. One whose daemon has
+    crashed is not: its machines can still run and use the files. The client serves them until
+    a command such as `up` or `down` has ended this state. A command counts from the
     moment when the link daemon has read its request. A `down` ends the daemon of the lab,
     and `up` starts it again.
 - **F10.** The lab folder can be written from the server, so the server, or a guest with
@@ -760,17 +764,15 @@ absolute path or an absolute link would leave the mount, and so would enough `..
   request that is not allowed gets `EACCES`. The server's own view of the list is only
   for good messages.
 - **F12.** The file server opens each path below an allowed folder without following a
-  link (D12). The content of a link is given as it is, and the kernel of the server
-  follows it inside of the mount (F5). So a link into another allowed folder works, and
-  one that leaves them all is refused. A path of a request that has a link before its last
-  name is refused too, because the kernel of the server has followed all links before it
-  asks. The client opens each folder of a path from the one before it, and works with what
+  link (D12). The content of a link is given as it is, and the resolver of vmlab on the
+  server follows it inside of the mount (F5). The kernel there follows none (F6). So a link
+  into another allowed folder works, and one that leaves them all is refused. A path of a
+  request that has a link before its last name is refused too, because the server asks only
+  for paths without one. The client opens each folder of a path from the one before it, and works with what
   it holds open. So a link that is put in the place of a folder during the access leads
   nowhere. The message says to name the real path in the lab
-  file. Inside of a share the usual rules stay: the virtio-fs device does not follow
-  links on the server, and Samba follows none that leaves the share. An absolute link in
-  a share of a Windows guest therefore does not work, also when its target is in the
-  share.
+  file. Inside of a share a link does not work for a guest at all, also when its target is
+  in the share, until S2 has solved that (F6).
 - **F13.** Only normal files, folders and links are served. A socket, a pipe or a device
   is shown, but cannot be opened.
 - **F14.** A folder or file that the client cannot read is an error at the server, with

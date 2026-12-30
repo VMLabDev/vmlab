@@ -29,7 +29,7 @@ use crate::labd::vm::VmInstance;
 use crate::qemu::resolve::KeyStore;
 use crate::scripting::OutputSink;
 
-mod assets;
+pub(crate) mod assets;
 
 /// Stop the build VM and reject disks from guests cut off by the stop ladder.
 pub(crate) async fn shutdown_for_seal(vm: &VmInstance) -> Result<()> {
