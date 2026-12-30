@@ -708,7 +708,9 @@ absolute path or an absolute link would leave the mount, and so would enough `..
   the disks of all labs are in it. Else the
   server could read the keys of section 5 or write its own entry into `paths.json`. They are
   known by device and inode too, so another path to them, such as a second mount or another
-  spelling on a Windows drive, does not help. When one of them is a link, as a `.vmlab` that
+  spelling on a Windows drive, does not help. The same holds for the folders above them and
+  the links on the way: by another path they cannot be renamed, removed or replaced either,
+  and where one of them is not there yet, not even a folder can be made. When one of them is a link, as a `.vmlab` that
   leads to another disk, the folder that it leads to is hidden too. The links on the way to
   them cannot be changed over the connection: else the server could turn a linked `~/.config`
   to a folder of its own, with its own `paths.json`. vmlab does not look for links deeper
@@ -756,7 +758,11 @@ absolute path or an absolute link would leave the mount, and so would enough `..
     command. A path that the server may change needs `--write` too. There is no option that
     accepts all paths, for the reason above.
   - The client program checks this again when it gets a list and when it starts. To take a
-    yes back, delete the path from `paths.json`.
+    yes back, delete the path from `paths.json`. This makes no right larger: a path that is
+    read-only and lies in an accepted folder with the right to write stays read-only for as
+    long as the lab runs.
+  - A yes for a folder holds for all that is in it. When the lab file does not name a
+    read-only path in it any more, that path has the right of the folder.
   - A path that is not there needs no question, because it is not served (F8). When it is
     there at a later command, that command asks.
   - Path arguments of a command need no question. The user has just typed them.
@@ -803,8 +809,8 @@ absolute path or an absolute link would leave the mount, and so would enough `..
   second that asks at each `open` (D1), the user gets one warning that names the setting
   of the system, and nothing is wrong, only slower. The same holds for folders that
   report nothing, such as the Windows drive in WSL.
-  - The client program takes at most half of `fs.inotify.max_user_watches`, so that the other
-    programs of the user still get some.
+  - The client program takes at most half of `fs.inotify.max_user_watches`, for all servers
+    together, so that the other programs of the user still get some.
   - Folders that report nothing are known by the kind of their file system: 9p, NFS, SMB,
     FUSE, virtio-fs and the like.
   - The warning comes with the next command for this server, and the log of the client
@@ -826,7 +832,9 @@ server sends requests, and the client answers.
   byte for the kind, and the fields. Numbers have their lowest byte first. Names on Linux
   need not be text, and each access of a program can become a request.
 - **M2.** Each answer has the number of its request. The client works on up to 16 requests
-  at a time and keeps no order between them. Who needs an order waits for the answer.
+  at a time and keeps no order between them. Who needs an order waits for the answer. A
+  request counts until its answer is out. So a server that takes no answers gets no more work
+  done, and they do not fill the memory of the client.
 - **M3.** The content of a file is no part of a message. It follows the message that has its
   length, at most 1 MiB. A path has at most 4,096 bytes, and is absolute, without empty
   parts, `.` and `..`.
@@ -912,7 +920,9 @@ it. A message says what is there now, and not what has happened.
 - **N3.** A folder that was moved is not watched any more, and none below it, because their
   paths are wrong now. The server lists them again. When the moved folder itself was not
   watched, the client cannot say so, and the server drops what it knows of the folders below
-  it as soon as it sees the new name.
+  it as soon as it sees the new name. The client finds it out with the next change in one of
+  them: it says nothing of this change and lets go of the folder. So the server does not
+  learn what happens in a folder that has left the lab.
 - **N4.** A file that is written all the time gives one message in 5 ms.
 - **N5.** While there is no `changes` channel, what the server knows holds for one second,
   and each `open` asks (D1). The second counts from the question. An answer that took longer

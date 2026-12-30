@@ -5,7 +5,7 @@ use std::fs;
 use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _, symlink};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
 use rustix::io::Errno;
@@ -21,6 +21,7 @@ use super::message::{
 };
 use super::served::Served;
 use super::server::{self, FileServer};
+use super::tree::Access;
 use super::watch;
 
 const READ: How = How {
@@ -606,6 +607,33 @@ fn f10_nothing_is_served_that_is_not_accepted_on_the_disk() {
 }
 
 #[test]
+fn f10_a_yes_that_is_taken_back_makes_no_right_larger() {
+    let world = World::new();
+    write(&world.root, "outside/ro/fixed", "fixed");
+    let mut list = world.list.clone();
+    for (path, right) in [("outside", Right::Write), ("outside/ro", Right::Read)] {
+        let by = String::new();
+        list.paths
+            .insert(world.path(path), super::list::Allowed { right, by });
+    }
+    world.serve(list.clone());
+    let file = world.servers.folder().join("paths.json");
+    let mut accepted: serde_json::Value =
+        serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    let lab = accepted["labs"][list.lab.to_str().unwrap()]
+        .as_object_mut()
+        .unwrap();
+    lab.remove(world.path("outside/ro").to_str().unwrap())
+        .unwrap();
+    fs::write(&file, accepted.to_string()).unwrap();
+    let again = Served::open(&world.servers, "lab").unwrap();
+    let view = again.view();
+    let access = |path: &str| view.tree.access(&world.path(path)) == Access::Allowed(Right::Write);
+    assert!(access("outside/secret"));
+    assert!(!access("outside/ro/fixed"));
+}
+
+#[test]
 fn f9_a_server_that_was_forgotten_does_not_come_back() {
     let world = World::new();
     let entry = world.servers.folder().join("lab");
@@ -770,6 +798,61 @@ fn f11_only_a_folder_can_come_above_a_protected_path() {
             "{answer:?}"
         );
     }
+}
+
+/// The disk of the home folder can have a second mount, and the lab lies in that.
+#[test]
+fn f8_another_path_to_the_folders_above_vmlabs_own_ones_changes_nothing() {
+    let world = World::new();
+    write(&world.root, "lab/home/.config/vmlab/secret", SECRET);
+    write(&world.root, "lab/home/dots/state", "");
+    symlink("dots", world.path("lab/home/.local")).unwrap();
+    // The test cannot mount. The list has the names behind a link as they are,
+    // which leads to the same folders by another path too.
+    symlink("lab", world.path("first")).unwrap();
+    fs::create_dir(world.path("lab/free")).unwrap();
+    let mut list = world.list.clone();
+    for path in ["first/home/.config/vmlab", "first/home/.new/share/vmlab"] {
+        list.hidden.insert(world.path(path));
+    }
+    list.held.insert(world.path("first/home/.local"));
+    world.serve(list);
+    is_hidden(&world, "lab/home/.config/vmlab");
+    let rename = |from: &str, to: &str, replace| Request::Rename {
+        from: world.path(from),
+        to: world.path(to),
+        replace,
+    };
+    let link = |path: &str| Request::MakeLink {
+        path: world.path(path),
+        target: "src".into(),
+    };
+    for request in [
+        rename("lab/home/.config", "lab/home/old", Replace::No),
+        rename("lab/home", "lab/old", Replace::No),
+        rename("lab/free", "lab/home/.config", Replace::Exchange),
+        rename("lab/home/.local", "lab/home/old", Replace::No),
+        rename("lab/free", "lab/home/.new", Replace::No),
+        Request::Remove(world.path("lab/home/.local")),
+        link("lab/home/.new"),
+        // Else the next step would be a link in it.
+        Request::MakeFolder {
+            path: world.path("lab/home/.new"),
+            mode: 0o755,
+        },
+    ] {
+        let text = format!("{request:?}");
+        assert_eq!(world.ask(request), error(Errno::ACCESS), "{text}");
+    }
+    // What is beside them can be changed.
+    assert_eq!(
+        world.ask(rename("lab/home/dots", "lab/home/plain", Replace::No)),
+        Answer::Done
+    );
+    assert!(matches!(
+        world.ask(link("lab/home/other")),
+        Answer::Attributes(_)
+    ));
 }
 
 #[test]
@@ -1499,6 +1582,67 @@ async fn d5_a_change_that_is_asked_for_twice_runs_once() {
 }
 
 #[tokio::test]
+async fn f16_nothing_is_told_of_a_folder_that_has_left_the_lab() {
+    let world = World::new();
+    fs::create_dir(world.path("lab/src/deep")).unwrap();
+    let files = Arc::new(FileServer::new(world.served.clone(), WAIT));
+    let (near, far) = tokio::io::duplex(1 << 20);
+    let client = Connection::start(near, Side::Client);
+    let server = Connection::start(far, Side::Server);
+    let taken = async { server.next().await.unwrap().accept() };
+    let (channel, mut notes) = tokio::join!(client.open(Kind::Changes, b""), taken);
+    tokio::spawn(watch::serve(channel.unwrap(), files.clone()));
+    let mut next = async || {
+        let message = tokio::time::timeout(Duration::from_secs(20), notes.read_message()).await;
+        Note::decode(&message.unwrap().unwrap().unwrap()).unwrap()
+    };
+    assert!(matches!(next().await, Note::Era(_)));
+    // The folder above it is not watched, so nobody says that it moves.
+    let list = |path| files.answer(Request::List(world.path(path)), b"", &mut |_| true);
+    list("lab/src/deep");
+    list("lab/scripts");
+    let device = fs::metadata(world.path("lab/src/deep")).unwrap();
+    fs::rename(world.path("lab/src"), world.path("outside/src")).unwrap();
+    fs::write(world.path("outside/src/deep/private"), "x").unwrap();
+    let Note::Unwatched { inode, .. } = next().await else {
+        panic!("the folder is let go of");
+    };
+    assert_eq!(inode, device.ino());
+    fs::write(world.path("outside/src/deep/other"), "x").unwrap();
+    // The next word is about the lab.
+    fs::write(world.path("lab/scripts/new"), "x").unwrap();
+    let Note::Changed { name, .. } = next().await else {
+        panic!("the change is told");
+    };
+    assert_eq!(name, "new");
+}
+
+/// Of the room for watches the program takes one half, however many servers there are.
+#[test]
+fn f16_all_servers_together_watch_only_so_many_folders() {
+    let world = World::new();
+    let taken = Arc::new(AtomicU64::new(0));
+    let clock = AtomicU64::new(0);
+    let folder = |path: &str| std::os::fd::OwnedFd::from(fs::File::open(world.path(path)).unwrap());
+    let [one, two] = [(); 2].map(|()| {
+        let watcher = watch::Watcher::new(taken.clone());
+        watcher.set_most(2);
+        watcher.begin();
+        watcher
+    });
+    let is_watched = |watcher: &watch::Watcher, path: &str| {
+        watcher.watch(&world.path(path), &folder(path), &clock).0 != 0
+    };
+    assert!(is_watched(&one, "lab/src"));
+    assert!(is_watched(&two, "lab/ro"));
+    assert!(!is_watched(&one, "lab/scripts"));
+    assert!(!is_watched(&two, "lab/scripts"));
+    // One that lets go of its folders makes room for the other.
+    one.end();
+    assert!(is_watched(&two, "lab/scripts"));
+}
+
+#[tokio::test]
 async fn f16_after_a_gap_nothing_is_watched_and_the_server_hears_of_it() {
     let world = World::new();
     let files = Arc::new(FileServer::new(world.served.clone(), WAIT));
@@ -1566,6 +1710,48 @@ async fn f16_after_a_gap_nothing_is_watched_and_the_server_hears_of_it() {
         }
     };
     assert_eq!(after, before + 1);
+}
+
+#[tokio::test]
+async fn m2_a_server_that_takes_no_answers_gets_no_more_work_done() {
+    let world = World::new();
+    let large = fs::File::create(world.path("lab/src/large")).unwrap();
+    large.set_len(CONTENT as u64).unwrap();
+    let (_client, _server, mut channel) = connected(&world).await;
+    begin(&mut channel, 1).await;
+    let open = Request::Open {
+        path: world.path("lab/src/large"),
+        how: READ,
+        mode: 0,
+    };
+    send(&mut channel, 1, open, b"").await;
+    let (1, Answer::Opened(handle, _), _) = receive(&mut channel).await else {
+        panic!("the file opens");
+    };
+    const READS: u64 = 200;
+    for number in 0..READS {
+        let read = Request::Read {
+            handle,
+            offset: 0,
+            length: CONTENT as u32,
+        };
+        send(&mut channel, 2 + number, read, b"").await;
+    }
+    let made = world.path("lab/src/made");
+    let make = Request::MakeFolder {
+        path: made.clone(),
+        mode: 0o755,
+    };
+    send(&mut channel, 2 + READS, make, b"").await;
+    // Else all answers would wait in the memory of the client.
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert!(!made.exists());
+    // Nothing is lost for a server that takes them later.
+    for _ in 0..=READS {
+        let next = tokio::time::timeout(Duration::from_secs(20), receive(&mut channel));
+        assert!(!matches!(next.await.unwrap().1, Answer::Error(_)));
+    }
+    assert!(made.exists());
 }
 
 #[tokio::test]
