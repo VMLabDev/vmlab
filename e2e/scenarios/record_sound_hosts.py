@@ -160,8 +160,7 @@ def record_on(h, lab, server):
             h.vmlab("up", cwd=lab, timeout=600)
             h.wait_ready(lab, "snd")
             put_tone(h, lab)
-            log = next((lab / ".vmlab").rglob("vmlab-hv.log"), None)
-            said = log.read_text(errors="replace") if log else ""
+            said = h.vmlab("logs", "snd", cwd=lab).text
             assert ("null backend" in said) == (server.says == "null"), f"the sound backend on this host: {said[-600:]}"
             video, live = lab / f"{name}.mp4", RESULTS / f"record-sound-{name}.wav"
             h.vmlab("record", "start", "snd", "-o", str(video), cwd=lab)
