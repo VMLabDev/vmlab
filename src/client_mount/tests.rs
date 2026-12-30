@@ -498,8 +498,9 @@ impl Programs {
         };
         let can_serve = has("smbd") && has("smbclient");
         let start = |_| {
-            let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-            let port = port.local_addr().unwrap().port();
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let port = listener.local_addr().unwrap().port();
+            drop(listener);
             let config = config::SmbConfig {
                 listen_port: port,
                 run_dir: crate::paths::smb_runtime_dir_in(state, state),
@@ -774,7 +775,13 @@ impl Twice {
         let byte: u8 = random.random_range(1..=255);
         let content = vec![byte; size];
         let which = random.random_range(0..self.open.len().max(1));
-        let call = random.random_range(0..22);
+        let call = match random.random_range(0..22) {
+            // The client gives a link no second name (F8).
+            10 if self.there.join(name).is_symlink() => 21,
+            15 if self.open.len() >= 8 => 21,
+            16..=20 if self.open.is_empty() => 21,
+            call => call,
+        };
         let what = format!("{call}: {name} {other} {size} {place} {which}");
         // These calls work on the link itself, and 16 to 20 on open files.
         let with_last = !matches!(call, 5..=11 | 14);
@@ -796,8 +803,7 @@ impl Twice {
             6 => self.same(&what, |root| fs::create_dir(root.join(name))),
             7 => self.same(&what, |root| fs::remove_dir(root.join(name))),
             8 | 9 => self.same(&what, |root| fs::rename(root.join(name), root.join(other))),
-            // The client gives a link no second name (F8).
-            10 if !self.there.join(name).is_symlink() => {
+            10 => {
                 self.same(&what, |root| {
                     fs::hard_link(root.join(name), root.join(other))
                 });
@@ -821,7 +827,7 @@ impl Twice {
                 let size = if is_folder { 0 } else { of.len() };
                 Ok((of.mode(), size, is_folder || of.nlink() > 0))
             }),
-            15 if self.open.len() < 8 => {
+            15 => {
                 let open = |root: &Path| {
                     OpenOptions::new()
                         .read(true)
@@ -834,12 +840,12 @@ impl Twice {
                     self.open.push((here, there));
                 }
             }
-            16 | 17 if !self.open.is_empty() => {
+            16 | 17 => {
                 let (here, there) = &self.open[which];
                 here.write_all_at(&content, place).unwrap();
                 there.write_all_at(&content, place).unwrap();
             }
-            18 | 19 if !self.open.is_empty() => {
+            18 | 19 => {
                 let (here, there) = &self.open[which];
                 let read = |mut file: &File| {
                     let mut all = Vec::new();
@@ -849,7 +855,7 @@ impl Twice {
                 };
                 assert!(read(here) == read(there), "{what}");
             }
-            20 if !self.open.is_empty() => {
+            20 => {
                 let (here, there) = self.open.swap_remove(which);
                 here.sync_all().unwrap();
                 there.sync_all().unwrap();

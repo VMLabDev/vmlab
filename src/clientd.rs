@@ -1528,7 +1528,7 @@ mod tests {
         let here = here(&server).await;
         let request = Request {
             input: true,
-            ..request(&["pull"])
+            ..request(&["down"])
         };
         let (events, received) = mpsc::channel(1);
         let there = remote_command::Here {
