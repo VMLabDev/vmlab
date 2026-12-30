@@ -12,7 +12,8 @@ choose another way. Names of commands and times are proposals of the plan, and
 [DESIGN.md](DESIGN.md) sets them. [t1-fuse.md](t1-fuse.md) has the measurements that
 the file way rests on, and [s0-connection.md](s0-connection.md) those of the encrypted
 connection. [s1-files.md](s1-files.md) has both together, as they are now.
-[s0-review.md](s0-review.md) is the security review of S0.
+[s0-review.md](s0-review.md) is the security review of S0, and
+[s1-review.md](s1-review.md) that of the files of the client.
 
 ## Decisions
 

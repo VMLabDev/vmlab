@@ -26,7 +26,7 @@ pub(super) struct Tree {
     links: BTreeMap<PathBuf, PathBuf>,
     missing: BTreeSet<PathBuf>,
     pub hidden: BTreeSet<PathBuf>,
-    held: BTreeSet<PathBuf>,
+    pub held: BTreeSet<PathBuf>,
     way: HashSet<PathBuf>,
     /// For each folder with a path of its own below it, the names that lead
     /// there. The path can have a right of its own or be hidden.

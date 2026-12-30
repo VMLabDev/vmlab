@@ -805,6 +805,71 @@ async fn f6_a_link_that_comes_after_the_check_leads_no_program_to_the_server() {
     .await;
 }
 
+/// The same, where the link comes and goes all the time while programs of the server
+/// open the path, so that it comes at each moment of a walk too.
+#[tokio::test(flavor = "multi_thread")]
+async fn f6_a_link_that_comes_and_goes_leads_no_program_to_the_server() {
+    let Some(both) = Both::new().await else {
+        return;
+    };
+    let folder = tempfile::tempdir().unwrap();
+    let server = folder.path().canonicalize().unwrap().join("server");
+    fs::create_dir(&server).unwrap();
+    fs::write(server.join("image"), vec![b's'; 4096]).unwrap();
+    let client = both.world.path("lab/src");
+    fs::create_dir(client.join("one")).unwrap();
+    fs::write(client.join("one/image"), vec![b'c'; 4096]).unwrap();
+    symlink(&server, client.join("other")).unwrap();
+    let place = both.path("lab/src/one");
+    in_thread(move || {
+        let stop = AtomicBool::new(false);
+        let (mut own, mut refused, mut made) = (0, 0, 0);
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                let cwd = rustix::fs::CWD;
+                let [one, other] = ["one", "other"].map(|name| client.join(name));
+                while !stop.load(Ordering::Relaxed) {
+                    let flags = rustix::fs::RenameFlags::EXCHANGE;
+                    rustix::fs::renameat_with(cwd, &one, cwd, &other, flags).unwrap();
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+            });
+            let end = Instant::now() + Duration::from_secs(20);
+            for round in 0.. {
+                if own >= 100 && refused >= 100 && made > 0 || Instant::now() > end {
+                    break;
+                }
+                let image = place.join("image");
+                let mut disk = [0; 512];
+                let read = [
+                    fs::read(&image).ok(),
+                    vmlab_disk::open(&image, vmlab_disk::Format::Raw, false)
+                        .and_then(|mut opened| opened.read_at(0, &mut disk))
+                        .ok()
+                        .map(|_| disk.to_vec()),
+                ];
+                for content in read {
+                    match content {
+                        Some(content) => {
+                            assert!(content.iter().all(|byte| *byte == b'c'));
+                            own += 1;
+                        }
+                        None => refused += 1,
+                    }
+                }
+                made += usize::from(fs::write(place.join(format!("new-{round}")), "x").is_ok());
+                let _ = fs::create_dir(place.join(format!("folder-{round}")));
+                let _ = fs::rename(&image, &image);
+            }
+            stop.store(true, Ordering::Relaxed);
+        });
+        assert!(own > 0 && refused > 0 && made > 0, "{own} {refused} {made}");
+        assert_eq!(fs::read_dir(&server).unwrap().count(), 1);
+        assert_eq!(fs::read(server.join("image")).unwrap(), vec![b's'; 4096]);
+    })
+    .await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn f9_the_server_names_the_labs_and_releases_one() {
     let Some(both) = Both::new().await else {
