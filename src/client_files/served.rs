@@ -203,6 +203,16 @@ fn check(list: &mut List, accepted: &Accepted, own: &[PathBuf]) -> Result<()> {
         .into_iter()
         .map(|(p, _)| p.clone())
         .collect();
-    list.paths.retain(|path, _| !open.contains(path));
+    // The folders first, so what is above a path is known by then.
+    for path in open {
+        let taken = list.paths.remove(&path);
+        // Below a folder with a larger right it would get that one.
+        let above = path.ancestors().find_map(|path| list.paths.get(path));
+        if let (Some(taken), Some(above)) = (taken, above)
+            && taken.right < above.right
+        {
+            list.paths.insert(path, taken);
+        }
+    }
     own.iter().try_for_each(|folder| list.hide(folder))
 }

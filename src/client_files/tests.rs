@@ -21,6 +21,7 @@ use super::message::{
 };
 use super::served::Served;
 use super::server::{self, FileServer};
+use super::tree::Access;
 use super::watch;
 
 const READ: How = How {
@@ -603,6 +604,33 @@ fn f10_nothing_is_served_that_is_not_accepted_on_the_disk() {
     assert!(Accepted::load(&world.servers).is_err());
     assert!(Served::open(&world.servers, "lab").is_err());
     assert!(world.served.allow(list).is_err());
+}
+
+#[test]
+fn f10_a_yes_that_is_taken_back_makes_no_right_larger() {
+    let world = World::new();
+    write(&world.root, "outside/ro/fixed", "fixed");
+    let mut list = world.list.clone();
+    for (path, right) in [("outside", Right::Write), ("outside/ro", Right::Read)] {
+        let by = String::new();
+        list.paths
+            .insert(world.path(path), super::list::Allowed { right, by });
+    }
+    world.serve(list.clone());
+    let file = world.servers.folder().join("paths.json");
+    let mut accepted: serde_json::Value =
+        serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    let lab = accepted["labs"][list.lab.to_str().unwrap()]
+        .as_object_mut()
+        .unwrap();
+    lab.remove(world.path("outside/ro").to_str().unwrap())
+        .unwrap();
+    fs::write(&file, accepted.to_string()).unwrap();
+    let again = Served::open(&world.servers, "lab").unwrap();
+    let view = again.view();
+    let access = |path: &str| view.tree.access(&world.path(path)) == Access::Allowed(Right::Write);
+    assert!(access("outside/secret"));
+    assert!(!access("outside/ro/fixed"));
 }
 
 #[test]
