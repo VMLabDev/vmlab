@@ -141,6 +141,21 @@ impl Servers {
         Ok(Self { folder })
     }
 
+    /// The folder itself. Only the own account can open it.
+    pub fn folder(&self) -> &Path {
+        &self.folder
+    }
+
+    /// For a change of a list here: two commands at once must not lose the
+    /// change of one of them.
+    pub fn lock(&self) -> Result<nix::fcntl::Flock<std::fs::File>> {
+        let folder = std::fs::File::open(&self.folder)
+            .with_context(|| format!("opening {}", self.folder.display()))?;
+        nix::fcntl::Flock::lock(folder, nix::fcntl::FlockArg::LockExclusive)
+            .map_err(|(_, error)| error)
+            .with_context(|| format!("locking {}", self.folder.display()))
+    }
+
     fn entry(&self, name: &str) -> Result<Entry> {
         // The name comes from the user or from a file, and becomes a path.
         if folder_name(name) != name || !self.folder.join(name).is_dir() {
@@ -211,12 +226,7 @@ impl Servers {
         if let Some(server) = server {
             self.entry(server)?;
         }
-        // Two commands at once must not lose the choice of one of them.
-        let lock = std::fs::File::open(&self.folder)
-            .with_context(|| format!("opening {}", self.folder.display()))?;
-        let _lock = nix::fcntl::Flock::lock(lock, nix::fcntl::FlockArg::LockExclusive)
-            .map_err(|(_, error)| error)
-            .with_context(|| format!("locking {}", self.folder.display()))?;
+        let _lock = self.lock()?;
         let mut labs = read_labs(&self.folder)?;
         let before = match server {
             Some(server) => labs.labs.insert(lab.to_owned(), server.to_owned()),

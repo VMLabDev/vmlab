@@ -7732,6 +7732,84 @@ fn a_kernel_samples_the_texture_and_the_sampler_that_registers_name() {
     }
 }
 
+/// G3100 (card #3730) on a device: a kernel takes from a register the handle of
+/// a sampler of the job's heap, whose coordinates are in texels and which has a
+/// comparison (`Never`) that no sample of the kernel asks for. Each thread gets
+/// its own texel, not the one that the first entry of the heap gives, whose
+/// coordinates are normalised. The handle 1 is the bound slot 1 and no entry of
+/// the heap (G3102): with the texel sampler there the picture is the same, and
+/// with a sampler of normalised coordinates it is not.
+#[test]
+fn a_kernel_samples_in_texels_through_a_heap_sampler_that_compares() {
+    use super::cdm_tests::{BLIT_IMAGES, blit_main_by_register, blit_shape, two_views_job};
+    use super::cmdbuf::by_name;
+    use super::miptree::Miptree;
+    use super::texture::Dimension;
+    use vmlab_hv_agx::translate::HEAP_FIRST_HANDLE;
+    let (side, layers, _) = TWO_VIEWS;
+    let [src, dst] = BLIT_IMAGES.map(|va| GuestAddress(fuzzing::user_phys(va)));
+    let to = Miptree::new(blit_shape(side, 1)).unwrap();
+    let entry = |linear: u64, texels| {
+        by_name("Sampler").pack(&[
+            ("Maximum anisotropy", 1),
+            ("Magnify", linear),
+            ("Minify", linear),
+            ("Pixel coordinates", texels),
+            ("Compare func", 7),
+            ("Compare enable", 1),
+        ])
+    };
+    let entries = [entry(0, 0), entry(0, 1), entry(1, 1)];
+    let first = HEAP_FIRST_HANDLE as u8;
+    let texels = two_views_sampler(false, false);
+    for (number, bound, own) in [
+        (first + 1, &texels, true),
+        (first + 2, &texels, true),
+        (1, &texels, true),
+        (1, &entries[0], false),
+    ] {
+        let scene = Scene::with_memory(memfd_memory());
+        let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+        if open(&mut renderer).is_none() {
+            return;
+        }
+        // The `ldimm r6h, 1` of the sampler, with the handle.
+        let mut main = blit_main_by_register(0);
+        let at = main.windows(4).position(|w| w == [0x62, 0x1a, 1, 0]);
+        main[at.unwrap() + 2] = number;
+        let view = (Dimension::D2Array, layers);
+        let mut job = two_views_job(&scene, &main, BLIT_IMAGES, side, view, bound, 0.5);
+        job.sampler_heap = fuzzing::UVA + 4 * uat::PAGE + 0x400;
+        job.sampler_count = entries.len() as u32;
+        let heap = GuestAddress(fuzzing::user_phys(job.sampler_heap));
+        scene.memory.write_slice(&entries.concat(), heap).unwrap();
+        scene.memory.write_slice(&two_views_picture(), src).unwrap();
+        let mut users = UserVm::new(scene.memory.clone(), fuzzing::TTBS);
+        users.bind(fuzzing::VM_SLOT).unwrap();
+        let done = renderer.run(&job, &mut users);
+        done.unwrap_or_else(|e| panic!("handle {number}: {e}"));
+        let read = |at| {
+            let mut guest = vec![0u8; to.size as usize];
+            scene.memory.read_slice(&mut guest, at).unwrap();
+            to.to_host(&guest)
+        };
+        let (picture, drawn) = (read(src), read(dst));
+        assert!(picture.chunks(4).any(|t| *t != picture[..4]));
+        // As normalised ones, the coordinates 0.5, 1.5, 2.5 and so on are the
+        // middle of the picture and places past its end.
+        let texel = |v: usize| match v {
+            _ if own => v,
+            0 => side as usize / 2,
+            _ => side as usize - 1,
+        };
+        for (i, got) in drawn.chunks(4).enumerate() {
+            let (x, y) = (i % side as usize, i / side as usize);
+            let at = 4 * (texel(y) * side as usize + texel(x));
+            assert_eq!(got, &picture[at..at + 4], "handle {number}: thread {i}");
+        }
+    }
+}
+
 /// G2274 (card #3580) on a device: a fragment shader samples a 2D view and an
 /// array or a 3D one through one sampler slot of coordinates in texels, over a
 /// target that is larger than the picture. The program is [`lod_main`]'s with

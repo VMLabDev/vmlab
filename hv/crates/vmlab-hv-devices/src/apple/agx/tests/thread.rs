@@ -346,11 +346,11 @@ fn a_page_moves_during_a_job(flush: bool) {
     assert_eq!(*seen.lock().unwrap(), [(old, old), (new, new)]);
 }
 
-/// `DestroyContext` of the job's context and a halt that the driver asks for
-/// come after the job, inside the write, where the driver finds them done. A
-/// cache flush and a `DestroyContext` of another context do not wait.
+/// `DestroyContext` of the job's context comes after the job, inside the write,
+/// where the driver finds it done. A cache flush and a `DestroyContext` of
+/// another context do not wait.
 #[test]
-fn destroy_context_and_a_halt_wait_for_the_job_inside_the_write() {
+fn destroy_context_waits_for_the_job_inside_the_write() {
     const CONTEXT: u64 = KVA + 0xe_0000;
     let destroy = |t: &Beside, ctx: u8, context: u64| {
         put_device_control_with(
@@ -394,105 +394,187 @@ fn destroy_context_and_a_halt_wait_for_the_job_inside_the_write() {
             assert_eq!(t.vertex_stamp(), fuzzing::VTX_VALUE);
         },
     );
+}
 
-    let halted = |t: &Beside| {
+/// A job of a test that nobody stops ends after this time, so that the test
+/// fails and does not hang.
+pub(super) const NOBODY_STOPS: Duration = Duration::from_secs(20);
+
+/// A renderer whose first job runs until it is stopped, and then ends with the
+/// error that `ends` makes.
+#[derive(Clone)]
+struct Endless {
+    ran: Arc<Mutex<Vec<u32>>>,
+    stop: Arc<Mutex<Stop>>,
+    ends: fn(String) -> RenderError,
+}
+
+impl Renderer for Endless {
+    fn run(&mut self, job: &Job, _: &mut UserVm) -> Result<(), RenderError> {
+        let first = {
+            let mut ran = self.ran.lock().unwrap();
+            ran.push(job.pipe);
+            ran.len() == 1
+        };
+        let stop = self.stop.lock().unwrap().clone();
+        let start = Instant::now();
+        while first && !stop.load(Ordering::SeqCst) && start.elapsed() < NOBODY_STOPS {
+            std::thread::sleep(Duration::from_micros(100));
+        }
+        match first && stop.load(Ordering::SeqCst) {
+            true => Err((self.ends)("the test's".into())),
+            false => Ok(()),
+        }
+    }
+    fn stop_by(&mut self, stop: Stop) {
+        *self.stop.lock().unwrap() = stop;
+    }
+}
+
+/// The first job is on `pipe` and never ends, a fragment job waits behind it,
+/// and the driver of 13.5 asked for a halt 5 s after the start. `at` moves the
+/// clock on.
+struct Slow {
+    gpu: Gpu,
+    scene: Scene,
+    renderer: Endless,
+    now: Arc<std::sync::atomic::AtomicU64>,
+    pipe: u32,
+}
+
+const SECOND: u64 = 1_000_000_000;
+
+impl Slow {
+    fn new(pipe: u32, ends: fn(String) -> RenderError) -> Self {
+        let renderer = Endless {
+            ran: Arc::default(),
+            stop: Arc::default(),
+            ends,
+        };
+        let (gpu, scene) = gpu_on(Box::new(renderer.clone()), true);
+        let now = Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let clock = now.clone();
+        let firmware = Arc::new(move || clock.load(Ordering::SeqCst));
+        gpu.lock().agx_function().unwrap().set_call_clock(firmware);
+        let mut wptr = 2;
+        if pipe == pipe::COMPUTE {
+            scene.compute_for_vertex();
+            wptr = 1;
+        }
+        let which = scene.kick(pipe, fuzzing::VTX_INFO, wptr, fuzzing::VTX_SLOT);
+        doorbell(&mut gpu.lock(), which);
+        // The fragment job waits for no stamp of the first job.
+        use crate::apple::agx::queue::layout::barrier::{WAIT_STAMP, WAIT_VALUE};
+        let free = fuzzing::STAMPS + 4 * u64::from(fuzzing::FRAG_SLOT);
+        scene.kwrite64(fuzzing::BARRIER + WAIT_STAMP, free);
+        scene.kwrite32(fuzzing::BARRIER + WAIT_VALUE, scene.kread32(free));
+        let which = scene.kick(pipe::FRAGMENT, fuzzing::FRAG_INFO, 2, fuzzing::FRAG_SLOT);
+        doorbell(&mut gpu.lock(), which);
+        eventually("the job runs", || renderer.ran.lock().unwrap().len() == 1);
+        let slow = Self {
+            gpu,
+            scene,
+            renderer,
+            now,
+            pipe,
+        };
+        slow.at(5 * SECOND);
+        // The answer of a request before this one, which had the same number.
+        let count = fuzzing::FW_STATUS + fw_status::HALT_COUNT;
+        slow.scene.kwrite64(count, 1);
+        send(&mut slow.gpu.lock(), EP_DOORBELL, MSG_HALT << MSG_SHIFT);
+        slow
+    }
+
+    fn at(&self, now: u64) {
+        self.now.store(now, Ordering::SeqCst);
+        self.gpu.lock().poll_firmware();
+    }
+
+    fn ran(&self) -> Vec<u32> {
+        self.renderer.ran.lock().unwrap().clone()
+    }
+
+    /// The count of the halts, and the word of a halt.
+    fn halts(&self) -> (u64, u32) {
         (
-            t.scene.kread64(fuzzing::FW_STATUS + fw_status::HALT_COUNT),
-            t.scene.kread32(fuzzing::FW_STATUS + fw_status::HALTED),
+            self.scene
+                .kread64(fuzzing::FW_STATUS + fw_status::HALT_COUNT),
+            self.scene.kread32(fuzzing::FW_STATUS + fw_status::HALTED),
         )
-    };
-    let t = flies();
-    t.waits_for_the_job(
-        |asc| send(asc, EP_DOORBELL, MSG_HALT << MSG_SHIFT),
-        |t| {
-            assert_eq!(halted(t), (1, 1));
-            assert_eq!(t.vertex_stamp(), fuzzing::VTX_VALUE);
-        },
-    );
+    }
+
+    fn stamp(&self) -> u32 {
+        stamp(&self.scene, fuzzing::STAMPS, fuzzing::VTX_SLOT)
+    }
+
+    /// The request has its answer, the first event is the error of the job, and
+    /// `RecoverChannel` takes it off its queue.
+    fn recovers(&self) {
+        eventually("the request has its answer", || self.halts() == (1, 0));
+        let at = fuzzing::ring_messages(fuzzing::EVENT);
+        let words = [0, 1, 2, 3, 4].map(|n| self.scene.kread32(at + 4 * n));
+        let (slot, value) = (fuzzing::VTX_SLOT, fuzzing::VTX_VALUE);
+        let error = [event_msg::CHANNEL_ERROR, event_msg::ABORTED];
+        assert_eq!(words, [error[0], error[1], self.pipe, slot, value]);
+        assert_eq!(pending(&self.scene, 0), (0, 0));
+        assert_eq!(self.stamp(), NOT_YET);
+        eventually("the other queues run on", || self.ran().len() == 2);
+        let queue = fuzzing::VTX_INFO.to_le_bytes();
+        put_device_control_with(
+            &self.scene.memory,
+            device_control::RECOVER_CHANNEL,
+            &[
+                (
+                    device_control_fields::RECOVER_PIPE,
+                    &self.pipe.to_le_bytes(),
+                ),
+                (device_control_fields::RECOVER_QUEUE, &queue),
+                (device_control_fields::RECOVER_VALUE, &value.to_le_bytes()),
+            ],
+        );
+        doorbell(&mut self.gpu.lock(), DOORBELL_DEVCTRL);
+        eventually("every queue is empty", || idle(&self.gpu));
+        assert_eq!(self.ran(), [self.pipe, pipe::FRAGMENT]);
+        assert_eq!(self.stamp(), value);
+        let fragment = stamp(&self.scene, fuzzing::STAMPS, fuzzing::FRAG_SLOT);
+        assert_eq!(fragment, fuzzing::FRAG_VALUE);
+        assert_eq!(self.halts(), (1, 0));
+    }
 }
 
 /// Card #3220, stop G1301: the driver asks for a halt while a compute job runs
-/// too long, and gives the firmware a short time for it (`HALT_ENTER_TIMEOUT`
-/// of Asahi's `gpu.rs`, 100 ms). The job ends before its next submission, the
-/// firmware halts with a `ChannelError` for the job, and no other job starts.
-/// The driver's `RecoverChannel` ends the halt: the job retires and the next one
-/// runs.
+/// too long. The job ends at once, before its next submission, with a
+/// `ChannelError`. The driver's `RecoverChannel` retires it.
 #[test]
-fn a_halt_stops_the_compute_job_that_runs_and_the_next_one_runs_after_recover_channel() {
-    /// The first job runs until it is stopped.
-    #[derive(Clone, Default)]
-    struct Endless(Arc<Mutex<(Stop, Vec<u32>)>>);
-    impl Renderer for Endless {
-        fn run(&mut self, job: &Job, _: &mut UserVm) -> Result<(), RenderError> {
-            let (stop, first) = {
-                let mut this = self.0.lock().unwrap();
-                this.1.push(job.pipe);
-                (this.0.clone(), this.1.len() == 1)
-            };
-            if !first {
-                return Ok(());
-            }
-            while !stop.load(Ordering::SeqCst) {
-                std::thread::sleep(Duration::from_micros(100));
-            }
-            Err(RenderError::Stopped("the test's".into()))
-        }
-        fn stop_by(&mut self, stop: Stop) {
-            self.0.lock().unwrap().0 = stop;
-        }
-    }
-    let renderer = Endless::default();
-    let ran = || renderer.0.lock().unwrap().1.clone();
-    let (gpu, scene) = gpu_on(Box::new(renderer.clone()), true);
-    scene.compute_for_vertex();
-    let which = scene.kick(pipe::COMPUTE, fuzzing::VTX_INFO, 1, fuzzing::VTX_SLOT);
-    doorbell(&mut gpu.lock(), which);
-    let which = scene.kick(pipe::FRAGMENT, fuzzing::FRAG_INFO, 2, fuzzing::FRAG_SLOT);
-    doorbell(&mut gpu.lock(), which);
-    eventually("the job runs", || ran() == [pipe::COMPUTE]);
-    send(&mut gpu.lock(), EP_DOORBELL, MSG_HALT << MSG_SHIFT);
-    let flags = || {
-        (
-            scene.kread64(fuzzing::FW_STATUS + fw_status::HALT_COUNT),
-            scene.kread32(fuzzing::FW_STATUS + fw_status::HALTED),
-        )
-    };
-    assert_eq!(flags(), (1, 1));
-    let at = fuzzing::ring_messages(fuzzing::EVENT);
-    let words = [0, 1, 2, 3, 4].map(|n| scene.kread32(at + 4 * n));
-    let (slot, value) = (fuzzing::VTX_SLOT, fuzzing::VTX_VALUE);
-    let error = [event_msg::CHANNEL_ERROR, event_msg::ABORTED];
-    assert_eq!(words, [error[0], error[1], pipe::COMPUTE, slot, value]);
-    assert_eq!(pending(&scene, 0), (0, 0));
-    let compute_stamp = || stamp(&scene, fuzzing::STAMPS, fuzzing::VTX_SLOT);
-    assert_eq!(compute_stamp(), NOT_YET);
-    gpu.lock().poll_firmware();
-    assert_eq!(ran(), [pipe::COMPUTE], "a job runs in the halt");
+fn a_halt_stops_the_compute_job_that_runs_and_recover_channel_retires_it() {
+    Slow::new(pipe::COMPUTE, RenderError::Stopped).recovers();
+}
 
-    put_device_control_with(
-        &scene.memory,
-        device_control::RECOVER_CHANNEL,
-        &[
-            (
-                device_control_fields::RECOVER_PIPE,
-                &pipe::COMPUTE.to_le_bytes(),
-            ),
-            (
-                device_control_fields::RECOVER_QUEUE,
-                &fuzzing::VTX_INFO.to_le_bytes(),
-            ),
-            (device_control_fields::RECOVER_VALUE, &value.to_le_bytes()),
-        ],
-    );
-    doorbell(&mut gpu.lock(), DOORBELL_DEVCTRL);
-    eventually("the next job runs", || idle(&gpu));
-    assert_eq!(ran(), [pipe::COMPUTE, pipe::FRAGMENT]);
-    assert_eq!(compute_stamp(), fuzzing::VTX_VALUE);
-    assert_eq!(
-        stamp(&scene, fuzzing::STAMPS, fuzzing::FRAG_SLOT),
-        fuzzing::FRAG_VALUE
-    );
-    assert_eq!(flags(), (1, 0));
+/// Stop G1410 (card #3673): a render gets [`HALT_RENDER_NS`] after the request,
+/// and the vCPU does not wait for it. Then it is stopped as a compute job is.
+/// macOS 13.5 panicked when the answer came with the end of a render of 12 s.
+#[test]
+fn a_halt_stops_a_render_that_goes_on_and_recover_channel_retires_it() {
+    let slow = Slow::new(pipe::VERTEX, RenderError::Stopped);
+    slow.at(5 * SECOND + HALT_RENDER_NS - 1);
+    std::thread::sleep(A_WHILE);
+    // The request has no answer yet, although the one before it had.
+    assert_eq!((slow.halts(), slow.ran().len()), ((0, 0), 1));
+    slow.at(5 * SECOND + HALT_RENDER_NS);
+    slow.recovers();
+}
+
+/// Card #3673: after the driver's request a job past its deadline, and one whose
+/// device the host lost, end as a stopped one. The driver of 13.5 panics at the
+/// `Timeout` event (run c3220a3, TR).
+#[test]
+fn a_job_that_is_late_after_the_drivers_request_gives_no_timeout() {
+    for ends in [RenderError::Late, RenderError::Lost] {
+        let slow = Slow::new(pipe::VERTEX, ends);
+        slow.at(5 * SECOND + HALT_RENDER_NS);
+        slow.recovers();
+    }
 }
 
 /// A call that waits for all ready jobs starts the next one itself, while it

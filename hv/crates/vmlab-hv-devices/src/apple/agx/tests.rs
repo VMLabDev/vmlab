@@ -1562,81 +1562,35 @@ fn a_timestamp_operation_with_no_user_timestamp_pointers_writes_the_kernels_alon
     assert_eq!(scene.kread64(fuzzing::USER_TIMESTAMPS + 8), 0);
 }
 
-/// Card #2860 (GPU YC4c): Apple's driver of 13.5 sends message 0x85 on
-/// endpoint 0x21 (m1n1's `HaltMsg`) 5 s after its last work, and again
-/// every 5 s while it is idle; without the halt flags it starts a recovery
-/// (run g7), with them it waits, clears neither flag and kicks its next
-/// job (run h7, mark TR). The firmware halts as for a fault, with no event
-/// and no job: each request counts in `halt_count` and `halted` is set.
-/// A look runs nothing; the driver's `resume` (Asahi's `recover`, which
-/// names a request among the causes of a halt) or its next kick of a pipe
-/// lets the jobs run and clears `halted`. The messages are made up (P3).
+/// Card #3673 (stop G1410, mark TR): the driver of 13.5 asks for a halt with the
+/// number 0 each time, and waits for the count of the halts that is one more. A
+/// second request leaves the count there: the guest panicked when it went to 2.
+/// With no job in the air the firmware runs on, with no word of a halt.
 #[test]
-fn a_halt_the_driver_asks_for_lasts_until_its_resume_or_its_next_kick() {
-    use queue_info::*;
-    let halt = MSG_HALT << MSG_SHIFT;
-    let halted = |scene: &Scene| {
+fn a_halt_request_of_13_5_counts_its_number_and_one_each_time() {
+    let (mut asc, scene, seen) = gpu_with_job();
+    let halted = || {
         (
             scene.kread64(fuzzing::FW_STATUS + fw_status::HALT_COUNT),
             scene.kread32(fuzzing::FW_STATUS + fw_status::HALTED),
         )
     };
-
-    // Woken by the next kick.
-    let (mut asc, scene, seen) = gpu_with_job();
-    send(&mut asc, EP_DOORBELL, halt);
-    assert_eq!(poll(&mut asc), vec![]);
-    assert_eq!(halted(&scene), (1, 1));
-    send(&mut asc, EP_DOORBELL, halt);
-    assert_eq!(halted(&scene), (2, 1));
-    assert_eq!(look(&mut asc), vec![]);
-    assert!(asc.agx_function().unwrap().state().queues.requested_halt);
-    doorbell(
-        &mut asc,
-        scene.kick(pipe::FRAGMENT, fuzzing::FRAG_INFO, 2, fuzzing::FRAG_SLOT),
-    );
-    assert_eq!(halted(&scene), (2, 0));
-    doorbell(
-        &mut asc,
-        scene.kick(pipe::VERTEX, fuzzing::VTX_INFO, 2, fuzzing::VTX_SLOT),
-    );
-    assert_eq!(poll(&mut asc), vec![RX_DOORBELL]);
-    assert_eq!(seen.0.lock().unwrap().len(), 2);
-    assert_eq!(
-        event(&scene, 0),
-        (
-            event_msg::FLAG,
-            [1 << fuzzing::VTX_SLOT | 1 << fuzzing::FRAG_SLOT, 0, 0, 0]
-        )
-    );
-    assert!(!asc.agx_function().unwrap().state().queues.requested_halt);
-
-    // Ended by the driver's resume, with no kick.
-    let (mut asc, scene, _) = gpu_with_job();
-    send(&mut asc, EP_DOORBELL, halt);
-    assert_eq!(halted(&scene), (1, 1));
-    assert_eq!(look(&mut asc), vec![]);
-    driver_recovers(&scene);
-    assert_eq!(look(&mut asc), vec![]);
-    assert_eq!(scene.kread32(fuzzing::FW_STATUS + fw_status::RESUME), 0);
-    assert_eq!(halted(&scene), (1, 0));
-    let queues = &asc.agx_function().unwrap().state().queues;
-    assert!(!queues.requested_halt && queues.halt.is_none());
-    assert_eq!(scene.kread32(fuzzing::VTX_RING_STATE + GPU_DONEPTR), 0);
+    for _ in 0..2 {
+        send(&mut asc, EP_DOORBELL, MSG_HALT << MSG_SHIFT);
+        assert_eq!(poll(&mut asc), vec![]);
+        assert_eq!(halted(), (1, 0));
+    }
+    scene.kick(pipe::VERTEX, fuzzing::VTX_INFO, 2, fuzzing::VTX_SLOT);
+    assert_eq!(look(&mut asc), vec![RX_DOORBELL]);
+    assert_eq!(seen.0.lock().unwrap().len(), 1, "no kick is needed");
 }
 
 /// Card #3220: the pipes of the last priority have the doorbells 0xc to 0xe.
-/// One of them wakes a firmware that the driver halted, as each other kick,
-/// and its job runs.
 #[test]
-fn a_doorbell_of_the_last_priority_wakes_the_firmware_and_runs_its_job() {
+fn a_doorbell_of_the_last_priority_runs_its_job() {
     let (mut asc, scene, seen) = gpu_with_job();
-    send(&mut asc, EP_DOORBELL, MSG_HALT << MSG_SHIFT);
-    let halted = || scene.kread32(fuzzing::FW_STATUS + fw_status::HALTED);
-    assert_eq!(halted(), 1);
     scene.kick_at(3, pipe::VERTEX, fuzzing::VTX_INFO, 2, fuzzing::VTX_SLOT);
     doorbell(&mut asc, 3 << 2 | u64::from(pipe::VERTEX));
-    assert_eq!(halted(), 0);
     assert_eq!(poll(&mut asc), vec![RX_DOORBELL]);
     assert_eq!(seen.0.lock().unwrap().len(), 1);
 }
