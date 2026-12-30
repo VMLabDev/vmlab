@@ -1506,13 +1506,7 @@ impl<M: Memory> Cpu<M> {
             // SAFETY: a record of the store lives until the next quiet point.
             member.take(unsafe { &*block });
             // SAFETY: as above.
-            if let (Some(code), Some(jit)) = (unsafe { (*block).code }, &self.jit)
-                && jit.current(&code)
-            {
-                member
-                    .near
-                    .keep(jit, phys, context_key(context), code.address);
-            }
+            self.keep_near(unsafe { &*block });
             // The page of a block that the CPU runs (the header, D2 of card
             // #3131).
             self.side.mark_code(phys);
@@ -1616,6 +1610,8 @@ impl<M: Memory> Cpu<M> {
         if self.hand_over_parts() || opened {
             self.make_room();
         }
+        // SAFETY: a record of the store lives until the next quiet point.
+        self.keep_near(unsafe { &*block });
         if let Some(member) = &mut self.shared {
             member.counts.published += 1;
             member.counts.replaced += u64::from(stale);
@@ -1670,6 +1666,17 @@ impl<M: Memory> Cpu<M> {
                 links_put_off: member.put_off.get(),
                 ..member.counts
             })
+    }
+
+    /// The CPU took or compiled `block`, a record of the store: keep where its
+    /// code is in the CPU's own table.
+    fn keep_near(&self, block: &Compiled) {
+        if let (Some(member), Some(jit), Some(code)) = (&self.shared, &self.jit, &block.code)
+            && jit.current(code)
+        {
+            let key = context_key(block.context);
+            member.near.keep(jit, block.phys, key, code.address);
+        }
     }
 
     /// Empty the CPU's own table.
