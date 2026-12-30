@@ -120,13 +120,15 @@ enum Ask {
 }
 
 /// What a command needs a server for.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub(crate) enum Want {
     /// Only to know if it can be reached.
     State,
     /// A channel for one command. All bytes after the answer are its bytes.
     Command,
+    /// The same for the console of this machine, as `lab/machine`.
+    Console(String),
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -710,10 +712,12 @@ impl Program {
                 Err(why) => return Err(why),
             };
             let build = up.build.clone();
-            if want == Want::State {
-                return Ok((link, need, build, None));
-            }
-            match up.connection.open(Kind::Command, b"").await {
+            let (kind, data) = match &want {
+                Want::State => return Ok((link, need, build, None)),
+                Want::Command => (Kind::Command, ""),
+                Want::Console(machine) => (Kind::Vnc, machine.as_str()),
+            };
+            match up.connection.open(kind, data.as_bytes()).await {
                 Ok(channel) => return Ok((link, need, build, Some(channel))),
                 // The connection was dead already, and only now it shows.
                 Err(OpenError::Ended(end) | OpenError::Channel(ChannelError::Ended(end))) => {
@@ -1398,6 +1402,18 @@ mod tests {
         let mut now = here.link().now.subscribe();
         let up = now.wait_for(|now| matches!(now.state, State::Up(_)));
         timeout(Duration::from_secs(20), up).await.unwrap().unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_console_that_the_server_does_not_have_keeps_the_connection() {
+        let server = server();
+        server.link_daemon(ALICE).await;
+        let here = here(&server).await;
+        let refused = here.call(Want::Console("web/a".into())).await;
+        let refused = refused.map(|_| ()).unwrap_err().to_string();
+        assert!(refused.contains("web/a has no console now"), "{refused}");
+        here.call(Want::State).await.unwrap();
+        assert_eq!(here.link().now.borrow().started, 1);
     }
 
     #[tokio::test]

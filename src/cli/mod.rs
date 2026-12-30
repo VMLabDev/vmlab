@@ -869,6 +869,7 @@ pub(crate) fn run_parsed(cli: Cli) -> ExitCode {
 
 /// Runs the command on this machine.
 fn run_here(cli: Cli, person_facing: bool) -> ExitCode {
+    let server = cli.on_server;
     let result = match cli.command {
         Command::Up { vms, wait, record } => {
             record.requests().and_then(|r| lab::cmd_up(vms, wait, r))
@@ -995,7 +996,7 @@ fn run_here(cli: Cli, person_facing: bool) -> ExitCode {
         },
         Command::Template { cmd } => crate::template::cli::cmd_template(cmd),
         Command::Console { vm, tcp, clipboard } => console::cmd_console(&vm, tcp, clipboard),
-        Command::Vncbridge { lab, vm } => console::run_bridge(lab, vm),
+        Command::Vncbridge { lab, vm } => console::run_bridge(server, lab, vm),
         Command::Script { script, record } => {
             record.requests().and_then(|r| lab::cmd_run(&script, r))
         }

@@ -11,13 +11,21 @@
 //! asks its clients for nothing. So each bridge has a password of its own
 //! and asks every TCP peer for it ([`crate::vnc_auth`]) before it connects
 //! that peer to the socket.
+//!
+//! Against a server (PRD §23, unfinished) the same command runs there first and
+//! looks at the lab and the machine. Then the bridge is here, on this machine, and
+//! each viewer gets a channel of the one connection to the server. No port opens
+//! on the server.
 
-use std::path::Path;
+use std::io;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, anyhow, bail};
+use tokio::net::UnixStream;
 
 use super::lab::{current_lab, lab_status, split_vm_ref};
 use crate::cli::daemon;
+use crate::clientd::{self, Want};
 use crate::status::{MachineKind, PowerState};
 use crate::viewer::{self, ConsoleViewer, Transport};
 
@@ -52,6 +60,19 @@ pub fn cmd_console(vm_ref: &str, tcp: bool, clipboard: Option<String>) -> Result
         if machine.state == PowerState::Stopped {
             bail!("machine {lab}/{vm} is stopped — start it first");
         }
+        let sock = crate::paths::machine_runtime_dir(&lab, crate::paths::MachineKind::Vm, &vm)
+            .join("vnc.sock");
+        let has_socket = || match sock.exists() {
+            true => Ok(()),
+            false => Err(anyhow!(
+                "VNC socket for {lab}/{vm} not found ({})",
+                sock.display()
+            )),
+        };
+        if crate::client_paths::is_served() {
+            // The viewer is at the client, which opens the console next.
+            return has_socket();
+        }
         let viewer = match viewer::detect_for(machine.hypervisor, tcp) {
             ConsoleViewer::Native(mut viewer) => {
                 viewer.clipboard = clipboard;
@@ -63,30 +84,12 @@ pub fn cmd_console(vm_ref: &str, tcp: bool, clipboard: Option<String>) -> Result
             ConsoleViewer::Vnc(viewer) => viewer,
         };
 
-        let sock = crate::paths::machine_runtime_dir(&lab, crate::paths::MachineKind::Vm, &vm)
-            .join("vnc.sock");
-        if !sock.exists() {
-            bail!("VNC socket for {lab}/{vm} not found ({})", sock.display());
-        }
-
+        has_socket()?;
         // No viewer (or --tcp forced): bridge and print the address for the
         // user to point any VNC client at (the WSL2 path).
-        if tcp || viewer.is_none() {
-            let password = crate::vnc_auth::new_password();
-            let port = bridge(&sock, password.clone()).await?;
-            // Take SIGINT before the address is printed: a reader that acts
-            // on the address line may interrupt at once, and until the
-            // handler is installed an interrupt kills the process.
-            let mut interrupt =
-                tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())?;
-            println!("VNC for {lab}/{vm} on 127.0.0.1:{port}");
-            println!("password: {password}");
-            println!("connect a VNC viewer there (Ctrl-C to stop the bridge)");
-            interrupt.recv().await;
-            return Ok(());
-        }
-
-        let viewer = viewer.unwrap();
+        let Some(viewer) = viewer.filter(|_| !tcp) else {
+            return hold_bridge(Display::Socket(sock), &lab, &vm).await;
+        };
         match viewer.transport {
             // A host-configured unix-socket viewer dials the socket directly;
             // nothing to hold open.
@@ -95,36 +98,112 @@ pub fn cmd_console(vm_ref: &str, tcp: bool, clipboard: Option<String>) -> Result
             // for the life
             // of the viewer. Run it in a detached helper so the terminal is
             // freed; the helper exits when the viewer window closes.
-            Transport::Tcp => {
-                let password = viewer::spawn_detached_bridge(&lab, &vm)?;
-                println!("opened {lab}/{vm} in a viewer (closes with the window)");
-                println!("if the viewer asks for a password: {password}");
-                Ok(())
-            }
+            Transport::Tcp => open_detached(None, &lab, &vm),
         }
     })
+}
+
+/// The console of a machine that runs on this server, which has said that there
+/// is one. The native viewer needs the memory of the machine, so it cannot show
+/// it yet.
+pub(super) fn open_from_server(server: &str, lab: &str, vm: &str, tcp: bool) -> Result<()> {
+    if !tcp && viewer::detect().is_some() {
+        return open_detached(Some(server), lab, vm);
+    }
+    let display = Display::Server {
+        server: server.to_owned(),
+        machine: format!("{lab}/{vm}"),
+    };
+    tokio::runtime::Runtime::new()?.block_on(hold_bridge(display, lab, vm))
+}
+
+fn open_detached(server: Option<&str>, lab: &str, vm: &str) -> Result<()> {
+    let password = viewer::spawn_detached_bridge(server, lab, vm)?;
+    println!("opened {lab}/{vm} in a viewer (closes with the window)");
+    println!("if the viewer asks for a password: {password}");
+    Ok(())
+}
+
+/// Bridges, prints the address and waits for Ctrl-C.
+async fn hold_bridge(display: Display, lab: &str, vm: &str) -> Result<()> {
+    let password = crate::vnc_auth::new_password();
+    let port = bridge(display, password.clone()).await?;
+    // Take SIGINT before the address is printed: a reader that acts
+    // on the address line may interrupt at once, and until the
+    // handler is installed an interrupt kills the process.
+    let mut interrupt = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())?;
+    println!("VNC for {lab}/{vm} on 127.0.0.1:{port}");
+    println!("password: {password}");
+    println!("connect a VNC viewer there (Ctrl-C to stop the bridge)");
+    interrupt.recv().await;
+    Ok(())
+}
+
+/// Where the bytes of a console come from.
+#[derive(Clone)]
+enum Display {
+    /// The `vnc.sock` of a machine on this host.
+    Socket(PathBuf),
+    /// A machine on a server, as `lab/machine`.
+    Server { server: String, machine: String },
+}
+
+impl Display {
+    /// One RFB session.
+    async fn open(&self) -> io::Result<UnixStream> {
+        match self {
+            Display::Socket(path) => UnixStream::connect(path).await,
+            Display::Server { server, machine } => {
+                clientd::call(server, Want::Console(machine.clone()))
+                    .await
+                    .map_err(io::Error::other)
+            }
+        }
+    }
 }
 
 /// Hold a unix→TCP VNC bridge and the viewer for a backgrounded console
 /// (the hidden `__vncbridge` verb spawned by [`viewer::spawn_detached_bridge`]).
 /// Blocks until the viewer window closes, then exits — tearing the bridge
 /// down. Runs detached, so it never ties up the user's terminal.
-pub fn run_bridge(lab: String, vm: String) -> Result<()> {
+///
+/// `server` is the one that the machine runs on, when it is not this host.
+pub fn run_bridge(server: Option<String>, lab: String, vm: String) -> Result<()> {
     let rt = tokio::runtime::Runtime::new()?;
     rt.block_on(async {
-        let sock = crate::paths::machine_runtime_dir(&lab, crate::paths::MachineKind::Vm, &vm)
-            .join("vnc.sock");
-        if !sock.exists() {
-            bail!("VNC socket for {lab}/{vm} not found ({})", sock.display());
-        }
+        // A viewer that takes a socket gets one of its own for a server.
+        let mut own_socket = None;
+        let (display, sock) = match server.filter(|server| !server.is_empty()) {
+            Some(server) => {
+                let display = Display::Server {
+                    server,
+                    machine: format!("{lab}/{vm}"),
+                };
+                let folder = own_socket.insert(socket_folder()?);
+                let sock = folder.path().join("vnc.sock");
+                (display, sock)
+            }
+            None => {
+                let sock =
+                    crate::paths::machine_runtime_dir(&lab, crate::paths::MachineKind::Vm, &vm)
+                        .join("vnc.sock");
+                if !sock.exists() {
+                    bail!("VNC socket for {lab}/{vm} not found ({})", sock.display());
+                }
+                (Display::Socket(sock.clone()), sock)
+            }
+        };
         let viewer = viewer::detect().ok_or_else(|| anyhow!("no VNC viewer found"))?;
         // `_handoff` is the file the viewer reads the password from. It is
         // removed when the helper ends.
         let (mut child, _handoff) = match viewer.transport {
-            Transport::Unix => (
-                viewer::spawn_child(&viewer, &sock.display().to_string())?,
-                None,
-            ),
+            Transport::Unix => {
+                if own_socket.is_some() {
+                    relay(&sock, display)?;
+                }
+                let child = viewer::spawn_child(&viewer, &sock.display().to_string())?;
+                (child, None)
+            }
             Transport::Tcp => {
                 // The command that started this helper made the password,
                 // so that it could print it. It is in the environment and
@@ -133,7 +212,7 @@ pub fn run_bridge(lab: String, vm: String) -> Result<()> {
                     .ok()
                     .filter(|password| crate::vnc_auth::is_password(password))
                     .unwrap_or_else(crate::vnc_auth::new_password);
-                let port = bridge(&sock, password.clone()).await?;
+                let port = bridge(display, password.clone()).await?;
                 viewer::spawn_bridged(&viewer, port, &password)?
             }
         };
@@ -143,13 +222,41 @@ pub fn run_bridge(lab: String, vm: String) -> Result<()> {
     })
 }
 
-/// Bridge the VM's VNC unix socket to a localhost TCP port. Binds a VNC
+/// A folder that only this account can enter, for the socket of one viewer.
+fn socket_folder() -> Result<tempfile::TempDir> {
+    let runtime = crate::paths::runtime_dir();
+    crate::paths::ensure_private_dir(&runtime)?;
+    tempfile::Builder::new()
+        .prefix("console-")
+        .tempdir_in(&runtime)
+        .context("making a folder for the console")
+}
+
+/// Gives each caller of a new socket at `sock` a session of its own. Only this
+/// account reaches it, so it asks for nothing, as the `vnc.sock` of a machine.
+fn relay(sock: &Path, display: Display) -> Result<()> {
+    let listener = crate::labd::one_shot::bind_private(sock)
+        .with_context(|| format!("binding {}", sock.display()))?;
+    tokio::spawn(async move {
+        while let Ok((mut viewer, _)) = listener.accept().await {
+            let display = display.clone();
+            tokio::spawn(async move {
+                if let Ok(mut server) = display.open().await {
+                    crate::vnc_auth::carry(&mut viewer, &mut server).await;
+                }
+            });
+        }
+    });
+    Ok(())
+}
+
+/// Bridge the VNC display of a VM to a localhost TCP port. Binds a VNC
 /// display port (5900 + N) when one is free so viewers taking `host:N`
 /// work, falling back to any free port for clients that take a raw port.
 ///
 /// Every TCP peer must answer a VNC authentication challenge with
-/// `password` before the bridge connects it to the socket.
-async fn bridge(sock: &Path, password: String) -> Result<u16> {
+/// `password` before the bridge connects it to the display.
+async fn bridge(display: Display, password: String) -> Result<u16> {
     use tokio::net::TcpListener;
     // Prefer a display port so `host:display` viewers connect cleanly.
     let mut listener = None;
@@ -166,35 +273,33 @@ async fn bridge(sock: &Path, password: String) -> Result<u16> {
             .context("binding console TCP bridge")?,
     };
     let port = listener.local_addr()?.port();
-    let sock = sock.to_path_buf();
     tokio::spawn(async move {
         loop {
             let Ok((tcp, _)) = listener.accept().await else {
                 break;
             };
-            let sock = sock.clone();
+            let display = display.clone();
             let password = password.clone();
             tokio::spawn(async move {
-                let _ = serve_viewer(tcp, &sock, &password).await;
+                let _ = serve_viewer(tcp, &display, &password).await;
             });
         }
     });
     Ok(port)
 }
 
-/// One bridged connection: admit the viewer, connect it to `vnc.sock`,
+/// One bridged connection: admit the viewer, connect it to the display,
 /// and copy both ways until either side closes.
 async fn serve_viewer(
     mut tcp: tokio::net::TcpStream,
-    sock: &Path,
+    display: &Display,
     password: &str,
-) -> std::io::Result<()> {
+) -> io::Result<()> {
     use crate::vnc_auth;
-    use tokio::io::AsyncWriteExt;
 
-    // Nothing reaches the socket for a peer without the password.
+    // Nothing reaches the display for a peer without the password.
     let admitted = vnc_auth::challenge_viewer(&mut tcp, password).await?;
-    let mut unix = match open_console(sock).await {
+    let mut unix = match open_console(display).await {
         Ok(unix) => unix,
         Err(e) => {
             vnc_auth::refuse(&mut tcp, &admitted, "the console is not available").await?;
@@ -203,37 +308,25 @@ async fn serve_viewer(
     };
     vnc_auth::admit(&mut tcp, admitted).await?;
 
-    // RFB has no half-open state: when either side closes, the session is
-    // over, and the other side must see a close too. `copy` shuts no
-    // writer down, so waiting for both copies would keep the viewer on a
-    // dead server, and a closed viewer's session in the display server.
-    let (mut tr, mut tw) = tcp.split();
-    let (mut ur, mut uw) = unix.split();
-    tokio::select! {
-        _ = tokio::io::copy(&mut tr, &mut uw) => {}
-        _ = tokio::io::copy(&mut ur, &mut tw) => {}
-    }
-    let _ = tw.shutdown().await;
-    let _ = uw.shutdown().await;
+    vnc_auth::carry(&mut tcp, &mut unix).await;
     Ok(())
 }
 
-/// Connect to `vnc.sock` and take the handshake to where an admitted
+/// Connect to the display and take the handshake to where an admitted
 /// viewer's stands.
-async fn open_console(sock: &Path) -> std::io::Result<tokio::net::UnixStream> {
-    let mut unix = tokio::net::UnixStream::connect(sock).await?;
+async fn open_console(display: &Display) -> io::Result<UnixStream> {
+    let mut unix = display.open().await?;
     crate::vnc_auth::open_server(&mut unix).await?;
     Ok(unix)
 }
 
 #[cfg(test)]
 mod tests {
-    use std::path::PathBuf;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    use tokio::net::{TcpStream, UnixListener, UnixStream};
+    use tokio::net::{TcpStream, UnixListener};
     use tokio::sync::mpsc;
 
     use super::*;
@@ -309,7 +402,7 @@ mod tests {
     #[tokio::test]
     async fn the_console_bridge_does_not_serve_an_unknown_tcp_peer() {
         let vnc = fake_vnc();
-        let port = bridge(&vnc.sock, PASSWORD.into()).await.unwrap();
+        let port = bridge(Display::Socket(vnc.sock.clone()), PASSWORD.into()).await.unwrap();
         let mut tcp = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
         // A peer vmlab did not start has no password to give.
         let result = viewer_handshake(&mut tcp, "").await;
@@ -330,7 +423,7 @@ mod tests {
     #[tokio::test]
     async fn the_bridge_passes_a_server_close_to_the_viewer() {
         let mut vnc = fake_vnc();
-        let port = bridge(&vnc.sock, PASSWORD.into()).await.unwrap();
+        let port = bridge(Display::Socket(vnc.sock.clone()), PASSWORD.into()).await.unwrap();
         let mut tcp = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
         assert_eq!(viewer_handshake(&mut tcp, PASSWORD).await, 0);
         drop(vnc.sessions.recv().await.unwrap());
@@ -343,12 +436,33 @@ mod tests {
     #[tokio::test]
     async fn the_bridge_passes_a_viewer_close_to_the_server() {
         let mut vnc = fake_vnc();
-        let port = bridge(&vnc.sock, PASSWORD.into()).await.unwrap();
+        let port = bridge(Display::Socket(vnc.sock.clone()), PASSWORD.into()).await.unwrap();
         let mut tcp = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
         assert_eq!(viewer_handshake(&mut tcp, PASSWORD).await, 0);
         let mut unix = vnc.sessions.recv().await.unwrap();
         drop(tcp);
         let mut buf = [0u8; 16];
         assert_eq!(unix.read(&mut buf).await.unwrap(), 0);
+    }
+
+    /// A viewer from the host config takes the path of a socket and does the whole
+    /// handshake with the machine.
+    #[tokio::test]
+    async fn a_viewer_that_takes_a_socket_gets_one_for_a_machine_on_a_server() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let mut vnc = fake_vnc();
+        let folder = tempfile::tempdir().unwrap();
+        let sock = folder.path().join("vnc.sock");
+        relay(&sock, Display::Socket(vnc.sock.clone())).unwrap();
+        let mode = std::fs::metadata(&sock).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+        let mut viewer = UnixStream::connect(&sock).await.unwrap();
+        crate::vnc_auth::open_server(&mut viewer).await.unwrap();
+        let mut unix = vnc.sessions.recv().await.unwrap();
+        viewer.write_all(b"\x01").await.unwrap();
+        assert_eq!(unix.read_u8().await.unwrap(), 1);
+        drop(unix);
+        assert_eq!(viewer.read(&mut [0]).await.unwrap(), 0);
     }
 }
