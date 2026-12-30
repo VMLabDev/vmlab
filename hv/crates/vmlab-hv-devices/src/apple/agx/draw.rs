@@ -4353,7 +4353,27 @@ pub fn sampled(
         })?;
         out.into_iter().map(|s| s.unwrap_or(first)).collect()
     } else {
-        heap(users, slot, heap_va, i.heap_samplers, class).map_err(|e| format!("{what}: {e}"))?
+        let mut out = heap(users, slot, heap_va, i.heap_samplers, i, class)
+            .map_err(|e| format!("{what}: {e}"))?;
+        // G3102 (card #3730): a handle below the heap's first names a bound
+        // slot. One that no word binds, or that the host has no sampler for,
+        // takes the heap's first, as an entry of the heap does.
+        let first = out[0];
+        for ss in 0..i.heap_slots {
+            let bound = slot_va(&words.samplers, ss, stride).map(|_| {
+                one(users, ss, None)
+                    .and_then(|h| sampling::check_views(&h, !i.heap_other_views).map(|()| h))
+            });
+            out.push(match bound {
+                Some(Ok(h)) => h,
+                Some(Err(why)) => {
+                    log::debug!("apple/agx: {what}, sampler {ss} of a register: {why} (G3102)");
+                    first
+                }
+                None => first,
+            });
+        }
+        out
     };
     Ok(Sampled {
         textures,
@@ -5136,11 +5156,19 @@ pub fn residency_words(
 /// entry that does not decode is one the driver has not filled: it is
 /// given the first entry's host sampler, and an index that reaches it
 /// samples with that.
+///
+/// G3100 (card #3730): an entry compares for a program of interface `i` as an
+/// element of any other array of samplers does
+/// ([`sampling::sampler_of_program`]), and one of pixel coordinates never
+/// does, because no comparing sample takes it. 27.3.1 gives its entries of
+/// pixel coordinates a comparison too. They were taken for entries that do
+/// not decode, and a sample in texels read past the far corner of its picture.
 pub fn heap(
     users: &mut UserVm,
     slot: u32,
     va: u64,
     count: u32,
+    i: &translate::Interface,
     class: Option<vmlab_hv_agx::translate::Class>,
 ) -> Result<Vec<HostSampler>, String> {
     if count > translate::MAX_HEAP_SAMPLERS {
@@ -5160,6 +5188,11 @@ pub fn heap(
         let key = *entry;
         let made = *cache.entry(key).or_insert_with(|| {
             texture::decode_sampler(entry)
+                .map(|s| sampling::sampler_of_program(s, i, None))
+                .map(|s| texture::Sampler {
+                    compare: s.compare.filter(|_| !s.pixel_coordinates),
+                    ..s
+                })
                 .and_then(|s| sampling::host_sampler(&s, None, class, None))
                 .ok()
         });
