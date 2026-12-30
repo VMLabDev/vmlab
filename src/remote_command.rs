@@ -1095,7 +1095,10 @@ mod tests {
             assert_eq!(checked.root.as_deref(), Some(Path::new("/home/ann/lab")));
         }
         for (words, why) in [
-            (&["up", "--record", "a=/tmp/x.mp4"][..], "`up --record` does not work"),
+            (
+                &["up", "--record", "a=/tmp/x.mp4"][..],
+                "`up --record` does not work",
+            ),
             (&["vm", "restart", "a"], "`vm restart` does not work"),
             (&["lab", "move", "web"], "`lab move` does not work"),
             (

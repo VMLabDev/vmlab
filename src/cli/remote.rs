@@ -345,9 +345,8 @@ fn named_lab(server: &str, command: &Command) -> Option<(String, PathBuf)> {
 fn folder_of(servers: &Servers, server: &str, name: &str) -> Result<Option<PathBuf>> {
     let folder = Served::open(servers, server)?.folder_of(name);
     // The lab file can have another name now, or be gone.
-    Ok(folder.filter(|folder| {
-        crate::instance::load(folder).is_ok_and(|file| file.lab.name == name)
-    }))
+    Ok(folder
+        .filter(|folder| crate::instance::load(folder).is_ok_and(|file| file.lab.name == name)))
 }
 
 /// What the user reads when the connection went away before the end of the

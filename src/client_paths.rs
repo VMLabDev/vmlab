@@ -192,10 +192,7 @@ pub(crate) fn resolve_lab(file: &mut LabFile) {
 }
 
 /// The same for the templates of a definition file.
-pub(crate) fn resolve_templates(
-    root: &Path,
-    templates: &mut [crate::config::model::TemplateDef],
-) {
+pub(crate) fn resolve_templates(root: &Path, templates: &mut [crate::config::model::TemplateDef]) {
     if let Some(client) = Client::of(root) {
         crate::config::host_paths::each_of_templates(templates, &mut |named| {
             resolve_named(&client, root, named);
@@ -206,16 +203,11 @@ pub(crate) fn resolve_templates(
 fn resolve_named(
     client: &Client,
     root: &Path,
-    crate::config::host_paths::Named {
-        path, has_home, ..
-    }: crate::config::host_paths::Named<'_>,
+    crate::config::host_paths::Named { path, has_home, .. }: crate::config::host_paths::Named<'_>,
 ) {
     let home = has_home.then(|| client.about().map(|about| about.home).ok());
-    let written = crate::labd::share_plan::resolve_share_host(
-        root,
-        home.flatten().as_deref(),
-        path,
-    );
+    let written =
+        crate::labd::share_plan::resolve_share_host(root, home.flatten().as_deref(), path);
     let real = resolve_for(Some(client), root, &written);
     // Inside of the lab folder it keeps the short form, which is also the one of
     // a template (§6.1).
@@ -379,7 +371,9 @@ pub(crate) fn away(root: &Path, error: &str) -> Option<String> {
     let mount = format!("{}/", client.mount().display());
     let start = error.find(&mount).filter(|_| error.contains(io))?;
     let file = &error[start + mount.len() - 1..];
-    let end = [": ", "`", "'", "\"", "\n"].iter().filter_map(|end| file.find(end));
+    let end = [": ", "`", "'", "\"", "\n"]
+        .iter()
+        .filter_map(|end| file.find(end));
     let file = &file[..end.min().unwrap_or(file.len())];
     let name = client.name();
     Some(format!(
@@ -487,7 +481,11 @@ mod tests {
             ("me/lab/files", "home/ann/lab/files"),
             ("round/x", "home/ann/lab/round/x"),
         ] {
-            assert_eq!(resolve(&base, Path::new(written)), mount.join(real), "{written}");
+            assert_eq!(
+                resolve(&base, Path::new(written)),
+                mount.join(real),
+                "{written}"
+            );
         }
         // One that is in the mount already, as a script gets it back.
         let there = mount.join("iso/win.iso");
@@ -495,8 +493,14 @@ mod tests {
         // Beside a script of the server a name means the server, and an absolute
         // path the client.
         let own = Path::new("/srv/work");
-        assert_eq!(resolve_for(Some(&client), own, Path::new("a")), own.join("a"));
-        assert_eq!(resolve_for(Some(&client), own, Path::new("/iso")), mount.join("iso"));
+        assert_eq!(
+            resolve_for(Some(&client), own, Path::new("a")),
+            own.join("a")
+        );
+        assert_eq!(
+            resolve_for(Some(&client), own, Path::new("/iso")),
+            mount.join("iso")
+        );
     }
 
     #[test]
@@ -536,7 +540,8 @@ mod tests {
         client.keep(&about).unwrap();
         assert_eq!(client.about().unwrap(), about);
         let mount = client.mount().display().to_string();
-        let text = format!("cannot read {mount}/home/ann/lab/a b.ws: gone, or {mount} is not there");
+        let text =
+            format!("cannot read {mount}/home/ann/lab/a b.ws: gone, or {mount} is not there");
         assert_eq!(
             shown_to(&client, &text),
             "cannot read /home/ann/lab/a b.ws: gone, or / is not there"
@@ -545,7 +550,10 @@ mod tests {
         let other = Client::new(state.path().join(CLIENTS).join("f".repeat(DIGITS)));
         assert_eq!(shown_to(&other, &format!("at {mount}/x")), "at laptop:/x");
         for same in ["no path", "/home/ann/lab", &format!("{mount}s/x")] {
-            assert!(matches!(shown_to(&client, same), Cow::Borrowed(_)), "{same}");
+            assert!(
+                matches!(shown_to(&client, same), Cow::Borrowed(_)),
+                "{same}"
+            );
         }
     }
 
@@ -563,7 +571,10 @@ mod tests {
         let io = std::io::Error::from_raw_os_error(nix::libc::EIO);
         let text = away(&root, &format!("a: reading {}: {io}", file.display())).unwrap();
         assert!(text.contains("\"laptop\""), "{text}");
-        assert!(text.contains(" /home/ann/lab/scripts/my setup.ws was"), "{text}");
+        assert!(
+            text.contains(" /home/ann/lab/scripts/my setup.ws was"),
+            "{text}"
+        );
         let gone = std::io::Error::from_raw_os_error(nix::libc::ENOENT);
         assert_eq!(away(&root, &format!("{}: {gone}", file.display())), None);
         assert_eq!(away(&root, &format!("/dev/sda: {io}")), None);

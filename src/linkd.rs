@@ -341,7 +341,12 @@ async fn release_idle(work: Arc<Work>, number: ClientNumber, idle: Duration) {
                     since.remove(&list);
                     continue;
                 }
-                if since.entry(list.clone()).or_insert_with(Instant::now).elapsed() >= idle {
+                if since
+                    .entry(list.clone())
+                    .or_insert_with(Instant::now)
+                    .elapsed()
+                    >= idle
+                {
                     info!(client = %number, "{} is down", list.0.display());
                     since.remove(&list);
                     client.release(list.0, stamp).await?;

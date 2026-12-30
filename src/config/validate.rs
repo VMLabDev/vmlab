@@ -115,9 +115,8 @@ pub(crate) fn server_refusals(file: &LabFile) -> IssueList {
             MachineCfg::Container(_) => "container",
         };
         let name = machine.name();
-        let text = format!(
-            "{kind} \"{name}\" has {what}, and this does not work with a server yet"
-        );
+        let text =
+            format!("{kind} \"{name}\" has {what}, and this does not work with a server yet");
         issues.push(Issue::at(span, text));
     };
     for machine in file.lab.machines() {
@@ -145,7 +144,10 @@ pub(crate) fn check_server(file: &LabFile) -> anyhow::Result<()> {
     if crate::client_paths::Client::of(&file.root).is_none() {
         return Ok(());
     }
-    let refused: Vec<_> = server_refusals(file).into_iter().map(|it| it.message).collect();
+    let refused: Vec<_> = server_refusals(file)
+        .into_iter()
+        .map(|it| it.message)
+        .collect();
     anyhow::ensure!(refused.is_empty(), "{}", refused.join("\n"));
     Ok(())
 }

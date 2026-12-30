@@ -1340,11 +1340,17 @@ mod tests {
             let (exit, output, errors) = result.unwrap();
             assert_eq!(exit, Exit::Code(3));
             let words = format!("{{\"words\":[\"status\",\"{option}\"],\"lab\":\"demo\"");
-            assert!(output.starts_with(&format!("__command {words},")), "{output}");
+            assert!(
+                output.starts_with(&format!("__command {words},")),
+                "{output}"
+            );
             assert!(output.ends_with(",\"terminal\":null}\n"), "{output}");
             let number = format!("{:02x}", ALICE as u8).repeat(16);
             let mount = format!("clients/{number}");
-            assert!(output.contains(&format!("{mount}/root/home/ann/lab\"")), "{output}");
+            assert!(
+                output.contains(&format!("{mount}/root/home/ann/lab\"")),
+                "{output}"
+            );
             assert!(output.contains(&format!("{mount}\",")), "{output}");
             assert_eq!(errors, "no\n");
         }

@@ -115,11 +115,10 @@ async fn run_async(lab: String, root: PathBuf) -> Result<()> {
         .await
         .with_context(|| format!("lab {lab} already has a daemon"))?;
 
-    let mut config = crate::config::load_lab_root(&root)
-        .map_err(|e| {
-            let text = format!("cannot load lab config: {e}");
-            anyhow::anyhow!(crate::client_paths::away(&root, &text).unwrap_or(text))
-        })?;
+    let mut config = crate::config::load_lab_root(&root).map_err(|e| {
+        let text = format!("cannot load lab config: {e}");
+        anyhow::anyhow!(crate::client_paths::away(&root, &text).unwrap_or(text))
+    })?;
     // The CLI chose the name, an instance of the declared one when this
     // directory runs as one (see crate::instance); everything below keys on it.
     crate::instance::adopt(&mut config, &lab, &root)?;
@@ -570,7 +569,9 @@ impl Handler<LabRequest> for LabdHandler {
             && let Some(text) = crate::client_paths::away(&self.lab.root, &error.message)
         {
             // Nobody may be there to read the answer, and the log keeps it.
-            self.lab.events.emit("client.files_lost", json!({"error": text}));
+            self.lab
+                .events
+                .emit("client.files_lost", json!({"error": text}));
             error.message = text;
         }
         result

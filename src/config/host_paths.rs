@@ -107,7 +107,12 @@ pub(crate) fn each_of_templates(templates: &mut [TemplateDef], visit: &mut Visit
             TemplateSource::Template { .. } | TemplateSource::Scratch { .. } => {}
         }
         sources(&mut template.media, &mut template.extra_disks, &by, visit);
-        steps(&mut template.provisions, &mut template.playbooks, &by, visit);
+        steps(
+            &mut template.provisions,
+            &mut template.playbooks,
+            &by,
+            visit,
+        );
         for variant in &mut template.variants {
             let by = format!("{by}: variant \"{}\"", variant.name);
             fields([(&mut variant.first_boot, "first_boot")], &by, visit);
