@@ -225,7 +225,7 @@ Paths without a crate name are under `hv/crates/vmlab-hv-devices/src/`.
 | P49 | RDP credentials reply | none (RDP RemoteApp was removed in AC12) | no |
 | P50 | RFB server messages (QEMU relays guest pixels, cursor, clipboard) | `src/vnc.rs:89`, `:224`, `:267`, `:425` | **yes, T22** |
 | P51 | recorder core: rectangles and cursor shapes | `src/record/core.rs:251`, `:288`, `:295` | **yes, T22 and T23** |
-| P52 | native frames as vmlab consumes them | `src/hvdisplay.rs:77`, `:326` | no (the message decode is P30) |
+| P52 | native frames and sound as vmlab consumes them | `src/hvdisplay.rs:77`, `:326` | no (the message decode is P30) |
 | P53 | QMP replies and events | none: the QMP client is removed (phase 3d C16) | no |
 
 ### 2.4a vmlab: what the other side of a server mode connection sends

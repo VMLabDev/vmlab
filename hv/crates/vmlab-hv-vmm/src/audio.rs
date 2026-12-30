@@ -13,11 +13,16 @@
 
 use std::sync::Arc;
 
-use vmlab_hv_devices::audio::select_backend;
+use vmlab_hv_devices::audio::{select_backend, tap::TapHost};
 use vmlab_hv_proto::machine::Audio;
 
-/// Pick and open the host backend for one machine's audio device.
-pub fn host(section: &Audio) -> Arc<dyn HostAudio> {
+/// The host backend for one machine's audio device, with the tap that the
+/// display server gives to who records the sound.
+pub fn host(section: &Audio) -> Arc<TapHost> {
+    Arc::new(TapHost::new(backend(section)))
+}
+
+fn backend(section: &Audio) -> Arc<dyn HostAudio> {
     #[cfg(feature = "testing")]
     {
         let playback = std::env::var_os("VMLAB_HV_TEST_AUDIO_PLAYBACK");

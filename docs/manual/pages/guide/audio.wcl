@@ -90,7 +90,9 @@ DOC
   p <<'DOC'
 An online snapshot of an audio VM restores with its sound resuming; at most
 one period glitches as the host stream reopens. [Console recordings](guide_recording)
-carry no audio.
+have what the guest plays, whatever the volume of its node is, and also on a
+host without a sound server. The microphone is never recorded.
+`vmlab record start --no-audio` leaves the sound out.
 
 macOS on the M1 takes no online snapshot, with sound or without. Stop the VM
 and take an offline one, which works with the sound device too.

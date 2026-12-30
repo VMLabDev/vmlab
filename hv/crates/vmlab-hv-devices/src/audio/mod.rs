@@ -9,6 +9,7 @@
 //! and are chosen at machine start by [`select_backend`] in the order the
 //! audio plan fixes: PipeWire when its socket is reachable, else
 //! PulseAudio when `PULSE_SERVER` is set, else null with one warning.
+//! [`tap`] copies what goes into any of them for a recording.
 //!
 //! The contract every backend keeps:
 //!
@@ -27,6 +28,7 @@ pub mod null;
 pub mod recording;
 #[cfg(any(test, feature = "pipewire", feature = "pulse"))]
 pub(crate) mod ring;
+pub mod tap;
 
 #[cfg(feature = "pipewire")]
 pub mod pipewire;
@@ -72,6 +74,12 @@ impl AudioFormat {
     /// Bytes in one frame (all channels of one sample instant).
     pub fn frame_bytes(&self) -> usize {
         self.sample_format.bytes_per_sample() * self.channels as usize
+    }
+
+    /// How long `bytes` of this format play.
+    fn nanoseconds(&self, bytes: usize) -> u64 {
+        let frames = (bytes / self.frame_bytes().max(1)) as u64;
+        frames * 1_000_000_000 / u64::from(self.rate.max(1))
     }
 }
 

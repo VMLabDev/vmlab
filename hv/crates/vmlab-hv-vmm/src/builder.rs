@@ -1754,10 +1754,12 @@ pub fn build(
     } else {
         None
     };
+    let mut sound = None;
     if let Some(section) = &desc.audio {
         // The host backend is picked per machine from the description's
         // node identity; capture opens only when the microphone is on.
         let host = crate::audio::host(section);
+        sound = Some(host.tap());
         match section.device {
             vmlab_hv_proto::machine::AudioDevice::Hda => {
                 let interrupt = wiring(section.pci, 1, false)?;
@@ -1997,6 +1999,7 @@ pub fn build(
         .set(crate::chipset::IrqWiring::new(pirqs, chipset.as_deref()));
     *shared.chipset.lock() = chipset;
     *shared.vga.lock() = vga;
+    *shared.sound.lock() = sound;
     *shared.virtual_display.lock() = virtual_display;
     *shared.window_display.lock() = window_display;
     if let Some(node) = balloon_node {

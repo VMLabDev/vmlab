@@ -2874,6 +2874,10 @@ impl super::display::DisplayHost for VmInstance {
         crate::record::StreamSource::Native(self.dirs.display_sock())
     }
 
+    fn has_sound(&self) -> bool {
+        self.cfg.audio
+    }
+
     fn input_transport(&self) -> crate::profiles::InputTransport {
         self.template().resolved.input_transport
     }

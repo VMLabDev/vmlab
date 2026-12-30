@@ -1,6 +1,6 @@
 # Display protocol version 1
 
-This reference covers all 18 `Message` variants in `src/protocol.rs`, the
+This reference covers all 19 `Message` variants in `src/protocol.rs`, the
 native client, and the server integration API. The phase-2 specification's
 2b section defines the fields and semantics. This crate assigns their widths,
 kind numbers, and byte offsets. `tests/wire.rs` pins every variant against
@@ -46,7 +46,7 @@ intersection of the requested capabilities and those it implements.
 Unknown capability bits are ignored. A version mismatch closes the connection.
 
 Capability bits are frames=1, cursor=2, input=4, dmabuf_ok=8, cpu_copy=16,
-frame_flags=32, stable_buffers=64, windows=128.
+frame_flags=32, stable_buffers=64, windows=128, pointer_pixels=256, audio=512.
 Frames gates surface and frame delivery. Cursor gates shape and state.
 Input gates input acceptance and LED delivery. Dma-buf delivery requires
 frames and dmabuf_ok. CpuCopy requires cpu_copy and a configured surface.
@@ -274,6 +274,26 @@ dimensions. A window that is not live, for example one that ended before the
 message arrived, makes no input and does not close the connection. Buttons,
 Scroll and Key go to whatever the guest has under the pointer and in focus.
 
+### Sound, kind 19
+
+Payload: `time_ns: u64 @0`, `stream: u32 @8`, `rate: u32 @12`,
+`channels: u32 @16`, `encoding: u32 @20`, then the PCM. No fds. Server to
+client. Requires audio.
+
+`audio` is an additive v1 capability for what the guest plays. The server
+grants it only when it is the only capability in the Hello and the machine has
+a sound source, so sound has a connection of its own that no frame delays. In
+every other case the bit is absent from the reply, and a client must check it.
+
+`time_ns` is the CLOCK_MONOTONIC time at which the first frame of the piece is
+played. `stream` is another number for each playback stream that the guest
+opens. Encoding is S16LE=0 or F32LE=1, interleaved. The PCM is a whole number
+of frames. Nothing is sent while nothing plays. The microphone is not in it.
+
+The server never holds up the sound device for a client. A client that reads
+too slowly loses the oldest pieces, and the server logs a warning at most once
+per five seconds.
+
 ## Server and client API
 
 `DisplayServer::new(source: Arc<dyn FrameSource>, sink: Arc<dyn InputSink>)`
@@ -383,6 +403,12 @@ binding, permissions, and worker lifetime. Shutting down the
 stream terminates both connection workers. A socket error cannot block publish.
 Both capture the current source during connection setup before sending pixels.
 Native connections without the frames capability do not capture the source.
+
+`set_sound(Arc<dyn SoundSource>)` gives the server its sound source, once.
+`SoundSource::listen` makes one `SoundTaker` for each connection that asks for
+audio. `SoundTaker::next` gives the next Sound message or None and never
+waits. The server asks it each 5 ms. `SoundTaker::lost` is the number of
+pieces lost since the last call.
 
 The server limits its connections itself. It holds at most `MAX_SESSIONS` (64)
 at once and refuses one more. At most `MAX_HANDSHAKES` (16) of them may be
