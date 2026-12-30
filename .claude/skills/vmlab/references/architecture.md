@@ -418,8 +418,8 @@ workspaces. Every lab-daemon command is called by the CLI except
 connects to and pipes a raw terminal over, which is what `vmlab shell` does.
 `machine.record_start` takes
 `machine`, an optional absolute `path` and an `options` object (`fps`, `size`,
-`compress_idle`, `timeline`, `max_duration`, each optional) and answers with the
-live recording's status; `machine.record_stop` answers with the path and the
+`compress_idle`, `timeline`, `max_duration`, `no_audio`, each optional) and
+answers with the live recording's status; `machine.record_stop` answers with the path and the
 video's length; `machine.record_status` lists live recordings, or one machine's.
 `up`, `run`, `machine.start` and `machine.restart` each take a `record` list of
 `{machine, path?, options}`. A script records through the lab runtime it is

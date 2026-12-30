@@ -33,6 +33,9 @@ pub const MAX_WINDOWS: usize = 64;
 pub const MAX_SUBSCRIPTIONS: usize = 64;
 const ACCEPT_RETRY: Duration = Duration::from_millis(50);
 const WARN_EVERY: Duration = Duration::from_secs(5);
+/// How often a connection with the audio capability looks for new sound. The
+/// sound device must not wake it: that would be a system call on its path.
+const SOUND_POLL: Duration = Duration::from_millis(5);
 
 /// Immutable snapshots or reusable allocations protected by publication leases.
 #[derive(Clone)]
@@ -165,6 +168,19 @@ pub trait FrameSource: Send + Sync + 'static {
     fn frame(&self) -> io::Result<Frame>;
     fn readback(&self, frame: &Frame) -> io::Result<Vec<u8>>;
 }
+/// What the guest plays, for the connections with the audio capability.
+pub trait SoundSource: Send + Sync + 'static {
+    /// Hear everything that the guest plays from now on.
+    fn listen(self: Arc<Self>) -> Box<dyn SoundTaker>;
+}
+/// The place of one connection in the sound. It never holds the guest up:
+/// what it does not take in time it loses.
+pub trait SoundTaker: Send {
+    /// The next [`Message::Sound`], or `None` when it has them all.
+    fn next(&mut self) -> Option<Message>;
+    /// How many messages it has lost since the last call.
+    fn lost(&mut self) -> u64;
+}
 pub trait InputSink: Send + Sync + 'static {
     fn input(&self, message: Message);
 }
@@ -272,6 +288,7 @@ struct Shared {
     state: Mutex<State>,
     changed: Condvar,
     source: Arc<dyn FrameSource>,
+    sound: std::sync::OnceLock<Arc<dyn SoundSource>>,
     cpu_clients: AtomicUsize,
     viewers: AtomicUsize,
     accept_failures: AtomicU64,
@@ -421,6 +438,7 @@ impl DisplayServer {
                 }),
                 changed: Condvar::new(),
                 source,
+                sound: std::sync::OnceLock::new(),
                 cpu_clients: AtomicUsize::new(0),
                 viewers: AtomicUsize::new(0),
                 accept_failures: AtomicU64::new(0),
@@ -429,6 +447,10 @@ impl DisplayServer {
                 held_input: Mutex::new(HeldInput::default()),
             }),
         })
+    }
+    /// Offer the audio capability. The first source stays.
+    pub fn set_sound(&self, source: Arc<dyn SoundSource>) {
+        let _ = self.shared.sound.set(source);
     }
     /// Interrupt all sessions, including unfinished handshakes and blocked writes.
     pub fn shutdown(&self) {
@@ -880,7 +902,15 @@ impl DisplayServer {
             return Err(invalid("expected display v1 Hello"));
         };
         session.established()?;
-        let caps = Capabilities(capabilities.0 & Capabilities::ALL.0);
+        let mut caps = Capabilities(capabilities.0 & Capabilities::ALL.0);
+        // Sound has a connection of its own, so that no frame delays it.
+        let mut sound = None;
+        if caps.0 == Capabilities::AUDIO {
+            sound = self.shared.sound.get().map(|s| s.clone().listen());
+        }
+        if sound.is_none() {
+            caps.0 &= !Capabilities::AUDIO;
+        }
         let _cpu = (caps.has(Capabilities::FRAMES) && !caps.has(Capabilities::DMABUF_OK))
             .then(|| self.cpu_client());
         // Before the capture, so that no change after it is missed.
@@ -918,7 +948,10 @@ impl DisplayServer {
             let _ = reader.shutdown(Shutdown::Both);
             result
         })?;
-        let result = self.native_frames(&stream, caps, &local, &session.stream);
+        let result = match sound {
+            Some(sound) => self.native_sound(&stream, &local, sound),
+            None => self.native_frames(&stream, caps, &local, &session.stream),
+        };
         let _ = stream.shutdown(Shutdown::Both);
         let input = handle
             .join()
@@ -949,6 +982,28 @@ impl DisplayServer {
             }
             result => result,
         }
+    }
+    fn native_sound(
+        &self,
+        stream: &UnixStream,
+        local: &Mutex<ClientState>,
+        mut sound: Box<dyn SoundTaker>,
+    ) -> io::Result<()> {
+        while !local.lock().unwrap().closed && !self.shared.closed.load(Ordering::SeqCst) {
+            while let Some(message) = sound.next() {
+                // Only this thread waits for a slow client.
+                send(stream, &message, &[])?;
+            }
+            let lost = sound.lost();
+            if lost != 0 {
+                self.warn(format_args!(
+                    "display: a client was too slow for the sound of the guest and lost \
+                     {lost} pieces of it"
+                ));
+            }
+            std::thread::sleep(SOUND_POLL);
+        }
+        Ok(())
     }
     fn native_input(
         &self,

@@ -61,7 +61,8 @@ impl MediaCache {
         // so every temporary file seen by collection is abandoned.
         let dir = fs::File::open(&self.cache_dir)?;
         dir.lock().context("locking the media cache")?;
-        let image = self.ensure_with(kind, src_folder, label, |src, out, label| match kind {
+        let folder = crate::client_paths::followed(src_folder)?;
+        let image = self.ensure_with(kind, folder.path(), label, |src, out, label| match kind {
             MediaKind::Iso => build_iso(src, out, label),
             MediaKind::Floppy => build_floppy(src, out, label),
         })?;

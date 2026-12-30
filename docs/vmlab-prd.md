@@ -1305,21 +1305,23 @@ host text on focus gain and sends changes while focused. When receiving,
 it takes the first guest sample after focus or a host write as a baseline
 on a separate pass. Only subsequent changes replace host text.
 
-**Audio.** A VM is silent unless it declares `audio = true`, because most labs are headless automation and a sound card in every guest is noise for nothing. With it, a VM on vmlab-hv (§22) gets an Intel HDA controller at 00:1b.0, which Windows and Linux drive with no guest driver installed, and vmlab-hv plays its PCM straight into the user's audio session from its own process: PipeWire where its socket is under `XDG_RUNTIME_DIR`, else the PulseAudio server `PULSE_SERVER` names (WSLg), which vmlab-hv inherits from the lab daemon. Each such VM is its own node, `vmlab.<lab>.<machine>`, described as `vmlab <lab>/<machine>`, so `wpctl` or pavucontrol sets its volume, mutes it or routes it like any application. `microphone = true` attaches the host's default source as the card's capture stream; without it no capture stream exists. A host with neither server plays into a null sink. macOS on the M1 (profile `macos-m1`) gets a USB sound device in place of the HDA, on the same kind of node, and no microphone (§22.9). A Linux guest moves to virtio-snd once vmlab-hv ships it. QEMU VMs get no sound card, and `audio` or `microphone` on one is a validation error naming vmlab-hv. The console recorder (§11.1) carries no audio either way.
+**Audio.** A VM is silent unless it declares `audio = true`, because most labs are headless automation and a sound card in every guest is noise for nothing. With it, a VM on vmlab-hv (§22) gets an Intel HDA controller at 00:1b.0, which Windows and Linux drive with no guest driver installed, and vmlab-hv plays its PCM straight into the user's audio session from its own process: PipeWire where its socket is under `XDG_RUNTIME_DIR`, else the PulseAudio server `PULSE_SERVER` names (WSLg), which vmlab-hv inherits from the lab daemon. Each such VM is its own node, `vmlab.<lab>.<machine>`, described as `vmlab <lab>/<machine>`, so `wpctl` or pavucontrol sets its volume, mutes it or routes it like any application. `microphone = true` attaches the host's default source as the card's capture stream; without it no capture stream exists. A host with neither server plays into a null sink. macOS on the M1 (profile `macos-m1`) gets a USB sound device in place of the HDA, on the same kind of node, and no microphone (§22.9). A Linux guest moves to virtio-snd once vmlab-hv ships it. QEMU VMs get no sound card, and `audio` or `microphone` on one is a validation error naming vmlab-hv. The console recorder (§11.1) records what the guest plays on vmlab-hv, whatever the host plays it into, the null sink included, and never the microphone.
 
 ### 11.1 Console recording
 
 The lab daemon records a VM's console to a video file. It holds one long-lived, shared RFB connection of its own to the VM's existing VNC socket — beside `vmlab console` and the input transport, never through them — receives incremental framebuffer updates and QEMU's cursor shape, composites the pointer and a ripple at each click vmlab sends, and pipes constant-rate frames to host `ffmpeg`.
 
-**Control.** `vmlab record start <vm> [-o path] [--fps N] [--size WxH] [--compress-idle[=secs]] [--timeline] [--max-duration D]`, `vmlab record stop <vm>` (answers with the finalised path and the video's length) and `vmlab record status [vm]` (path, start time, elapsed time and options of each live recording; `vmlab status` shows the same per machine, in `-v` and `--json` too). `--record <vm>=<path>` (repeatable, with the same option flags applied to every recording named) on `vmlab script` records for exactly the run — finalised when the script returns, success or failure — and on `vmlab up`, `vmlab vm start` and `vmlab vm restart` records from the first frame: QEMU starts paused (`-S`), the recorder attaches, then the VM is continued over QMP. From wscript, `m.record(path, opts)` returns a `Recording` whose `stop()` finalises and returns the path; a recording a script never stops is finalised by the daemon when the run ends.
+**Control.** `vmlab record start <vm> [-o path] [--fps N] [--size WxH] [--compress-idle[=secs]] [--timeline] [--max-duration D] [--no-audio]`, `vmlab record stop <vm>` (answers with the finalised path and the video's length) and `vmlab record status [vm]` (path, start time, elapsed time and options of each live recording; `vmlab status` shows the same per machine, in `-v` and `--json` too). `--record <vm>=<path>` (repeatable, with the same option flags applied to every recording named) on `vmlab script` records for exactly the run — finalised when the script returns, success or failure — and on `vmlab up`, `vmlab vm start` and `vmlab vm restart` records from the first frame: QEMU starts paused (`-S`), the recorder attaches, then the VM is continued over QMP. From wscript, `m.record(path, opts)` returns a `Recording` whose `stop()` finalises and returns the path; a recording a script never stops is finalised by the daemon when the run ends.
 
 **Output.** The path's extension picks the format: `.mp4` (H.264, `yuv420p`) or `.webm` (VP9); anything else, `.gif` included, is refused before recording starts — convert afterwards. The CLI resolves a relative path against the caller's working directory and sends an absolute one; wscript resolves against the lab root; no path means `.vmlab/recordings/<vm>-<timestamp>.mp4`. Constant frame rate, 30 fps by default. One output size per file, 1920x1080 by default; every frame is scaled with its aspect preserved and letterboxed, so a recording that starts at a 640x480 boot screen and ends on a larger desktop is one file at one size.
 
 The recorder passes the output path to ffmpeg unchanged. MP4 uses fragments with a keyframe at least once per second of video. After an abrupt interruption, completed fragments remain playable. Buffered frames and the unfinished fragment may be lost. An interruption before the first fragment completes can leave no playable video.
 
-**Pointer and clicks.** QEMU never puts the pointer position on the wire, so the pointer is drawn at the last absolute position vmlab itself sent through the machine's display — `send_keys`, `type_text`, `mouse_move`, `mouse_click` and `mouse_drag`, from a script or the CLI, are the only input source the recorder knows; a human's input through a VNC viewer is not tracked. The pointer is drawn only once a cursor shape rectangle has arrived (virtio-vga and virtio-gpu, qxl, vmware); std VGA, bochs and cirrus guests paint their own pointer into the framebuffer and send none, so nothing is drawn twice. A `DesktopSize` change, a reconnect or a guest reboot resets the shape to unknown until a new one arrives — and QEMU's re-announcement of the shape it already sent (the same pixels with the hotspot zeroed, which it emits at a virtio-gpu reset and beside every `DesktopSize` through a reboot) does not count as new: it hides the pointer, so none is drawn over the shutdown, firmware, kernel and pre-greeter screens, until the guest defines a shape with its own hotspot; a shape whose own hotspot is (0,0) cannot be told apart and stays hidden until the guest sends a different one. Cursor pixels are blended as the premultiplied alpha the guest uploads to its cursor plane. A ripple is drawn at every click vmlab sends and at both ends of a drag, beneath the pointer, so the pointer is never tinted. Captions, key overlays and titles are a video editor's work; there is no audio.
+**Pointer and clicks.** QEMU never puts the pointer position on the wire, so the pointer is drawn at the last absolute position vmlab itself sent through the machine's display — `send_keys`, `type_text`, `mouse_move`, `mouse_click` and `mouse_drag`, from a script or the CLI, are the only input source the recorder knows; a human's input through a VNC viewer is not tracked. The pointer is drawn only once a cursor shape rectangle has arrived (virtio-vga and virtio-gpu, qxl, vmware); std VGA, bochs and cirrus guests paint their own pointer into the framebuffer and send none, so nothing is drawn twice. A `DesktopSize` change, a reconnect or a guest reboot resets the shape to unknown until a new one arrives — and QEMU's re-announcement of the shape it already sent (the same pixels with the hotspot zeroed, which it emits at a virtio-gpu reset and beside every `DesktopSize` through a reboot) does not count as new: it hides the pointer, so none is drawn over the shutdown, firmware, kernel and pre-greeter screens, until the guest defines a shape with its own hotspot; a shape whose own hotspot is (0,0) cannot be told apart and stays hidden until the guest sends a different one. Cursor pixels are blended as the premultiplied alpha the guest uploads to its cursor plane. A ripple is drawn at every click vmlab sends and at both ends of a drag, beneath the pointer, so the pointer is never tinted. Captions, key overlays and titles are a video editor's work.
 
 During a display resize, the pointer and click ripples use the scale and letterbox offsets of the held picture until the first pixel of the new screen arrives. Overlay pixels outside the output frame are clipped.
+
+**Sound.** A recording of a VM with `audio = true` has a sound track without an option; `--no-audio` (`no_audio: true`) leaves it out. A VM without it records video only. The track holds what the guest plays, never the microphone, at 48 kHz stereo: AAC in `.mp4`, Opus in `.webm`. vmlab-hv copies the PCM out ahead of the host backend, so host volume, mute and the null sink change nothing in it, and gives it to the recorder on `display.sock` with the time at which each piece is played. The copy never waits: a taker that is too slow loses samples, and the log says so, but the sound device and live playback go on. The recorder places the pieces on the clock of the video, puts silence where nothing plays, resamples a changed rate, and holds at most two minutes for a slow ffmpeg before sound is lost. Sound and picture are at most 80 ms apart. A recording with `--compress-idle` has no sound track, and the start says so in one line. The size and duration limits, the MP4 fragments and the finalising below hold for both tracks. A VM that runs under a vmlab-hv without this way out refuses the start, naming `--no-audio`.
 
 **Idle compression.** Off by default. `--compress-idle[=secs]` (`compress_idle` in opts; threshold 2 s by default) cuts a stretch in which no framebuffer change exceeded a small area — a blinking caret or a clock does not count — and vmlab sent no input, once it is longer than the threshold, to half a second of video. A click on a static screen is activity and is never cut.
 
@@ -1327,11 +1329,11 @@ During a display resize, the pointer and click ripples use the scale and letterb
 
 **Timeline.** `--timeline` (`timeline: true`) writes an owner-only `<output>.events.json` beside the video. It lists every input vmlab sent while recording, each stamped in output-video time (through the cuts) and in wall time, plus the cuts themselves. Text events mark the start of typing and omit the typed characters. Key chords remain visible. Without a timeline the recorder keeps no event or cut history.
 
-**ffmpeg.** Found through the host config key `ffmpeg` (a path), else `ffmpeg` on `PATH`, and checked when a recording starts — never at `up` unless `--record` is given — including that the encoder the format needs is built in (`libx264` for MP4, `libvpx-vp9` for WebM). The refusal names both discovery routes and the missing encoder. Everything else in vmlab works without ffmpeg.
+**ffmpeg.** Found through the host config key `ffmpeg` (a path), else `ffmpeg` on `PATH`, and checked when a recording starts — never at `up` unless `--record` is given — including that the encoder the format needs is built in (`libx264` for MP4, `libvpx-vp9` for WebM, and with sound `aac` or `libopus` too). The refusal names both discovery routes and the missing encoder. Everything else in vmlab works without ffmpeg.
 
 **Ownership and lifecycle.** The lab daemon owns every recording, so it outlives the CLI that started it. One recording per machine: a second start is `conflict`, naming the live file. A container has no display: `unsupported`. A bad extension, size, rate or path is `invalid_argument`; a missing ffmpeg or encoder, or a VNC socket that refuses, is `failed`. A guest reboot in the same QEMU needs nothing. `vm restart` and a snapshot restore replace or rewind the VM under the recording, which continues, repeating the last frame while the socket is gone and reconnecting when the new QEMU's appears, so the result is one continuous file. `vm stop`, `down`, `destroy`, `vm destroy` and the lab daemon's own exit finalise the file — ffmpeg's input closed, the trailer written, the process awaited — before anything else goes. Each video has an independent 8 GiB output limit, even without `--max-duration`. The last packet and trailer can take the file slightly over the limit. The timeline sidecar is separate. `--max-duration` finalises at that length of video; the lab's disk watchdog finalises every live recording when it trips. A start reserves its machine while connecting to the display. Other recordings remain available and shutdown cancels pending connections. The daemon emits `record.started` on successful startup and `record.stopped` on completion, including when a limit or encoder failure ends the recording without a status request.
 
-**Out of scope.** GIF output; recording a template build VM (`vmlab template build` has no `--record`); audio; a hidden hardware cursor on a virtio-gpu guest, which never reaches VNC, so the last shape stays drawn.
+**Out of scope.** GIF output; recording a template build VM (`vmlab template build` has no `--record`); the microphone; a hidden hardware cursor on a virtio-gpu guest, which never reaches VNC, so the last shape stays drawn.
 
 ---
 
@@ -4423,7 +4425,11 @@ server setting everything works as in the sections before.
 
 - Nothing is copied to the server beforehand. Each host path in a lab file, a
   script or a command means the client, also `~` and absolute paths. `.vmlab`,
-  templates and the host config are those of the account on the server.
+  templates and the host config are those of the account on the server. The state of
+  a lab is in the data directory of that account, or below its `VMLAB_WORK_DIR`,
+  and never in the files of the client.
+- No program of the server follows a link in the files of a client, so none is led
+  to a file of the server. vmlab follows the links itself, as the client would.
 - The client serves only the lab folder, what the lab file names, and for the
   time of one command the paths in its arguments. It makes this list itself, and
   the server cannot make it longer. A path outside of the lab folder that the
@@ -4431,6 +4437,9 @@ server setting everything works as in the sections before.
   its name with `vmlab server accept`. The client enforces read-only. vmlab's own
   folders on the client are never served.
 - A running lab keeps the paths that it was started with until it is down.
+- Not yet: a shared folder, a volume with a host folder, a `@dev` workspace, and a
+  lab in a linked git worktree on a frozen lab (§21). They are refused before
+  anything starts.
 - The link daemon mounts these folders with FUSE, without root rights and for
   its own account only. The mount stays until the client is removed. A mount left
   over from a crash is taken away before a new one is made.
@@ -4449,7 +4458,8 @@ server setting everything works as in the sections before.
   open files, and no change runs twice. No program waits without an end, and no
   write that was reported as finished is lost without an error at `fsync` or `close`.
 - A command that only shows something ends with the connection. One that changes
-  something runs to its end on the server. `exec` ends, but its program goes on in the
+  something runs to its end on the server. An `up` that still needs a file of the client
+  stops, and says which file of which client. `exec` ends, but its program goes on in the
   guest until it ends or `--timeout` is over. The message at the client says which it was.
 
 ### 23.6 Verbs
@@ -4461,9 +4471,9 @@ user: `pair`, `clients`, `remove <client>`. On the client: `add`, `list`,
 the first match of `--server`, `VMLAB_SERVER` and the choice for the lab folder. The
 choice is in the user's own settings (`~/.config/vmlab/servers/labs.json`) and never in
 `vmlab.wcl`. A command that cannot run on a server yet is refused, and never runs on the
-client without a word. So far `status`, `down`, `destroy`, `pull`, `exec`, `shell`,
-`logs`, `vm start`, `vm stop`, `snapshot` and `lab list`, `info`, `stop` and `destroy` can,
-for a lab that was started on the server.
+client without a word. So far `up`, `validate`, `status`, `down`, `destroy`, `pull`,
+`exec`, `shell`, `logs`, `vm start`, `vm stop`, `snapshot`, `template build` and `lab list`,
+`info`, `stop` and `destroy` can.
 
 `new-key` gives the server a new key. It ends all connections, and each client has to pair
 again. With `pair --replace <client>` it keeps its labs.

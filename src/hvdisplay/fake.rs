@@ -17,6 +17,7 @@ use std::sync::{Arc, Mutex};
 use vmlab_hv_display::protocol::XRGB8888;
 use vmlab_hv_display::{
     Cursor, DisplayServer, Frame, FrameFlags, FrameSource, InputSink, Message, Pixels, Rect,
+    SoundEncoding, SoundSource, SoundTaker,
 };
 
 /// The picture the source currently shows.
@@ -58,6 +59,48 @@ struct Sink(Arc<Mutex<Vec<Message>>>);
 impl InputSink for Sink {
     fn input(&self, message: Message) {
         self.0.lock().unwrap().push(message);
+    }
+}
+
+/// What a guest with a sound card has played.
+#[derive(Default)]
+pub(crate) struct FakeSound(Mutex<Vec<Message>>);
+
+struct Listener(Arc<FakeSound>, usize);
+
+impl SoundSource for FakeSound {
+    fn listen(self: Arc<Self>) -> Box<dyn SoundTaker> {
+        let next = self.0.lock().unwrap().len();
+        Box::new(Listener(self, next))
+    }
+}
+
+impl SoundTaker for Listener {
+    fn next(&mut self) -> Option<Message> {
+        let message = self.0.0.lock().unwrap().get(self.1).cloned()?;
+        self.1 += 1;
+        Some(message)
+    }
+    fn lost(&mut self) -> u64 {
+        0
+    }
+}
+
+impl FakeSound {
+    /// Play S16LE stereo at 48 kHz from now on.
+    pub(crate) fn play(&self, samples: impl Iterator<Item = i16>) {
+        let now = rustix::time::clock_gettime(rustix::time::ClockId::Monotonic);
+        self.0.lock().unwrap().push(Message::Sound {
+            time_ns: now.tv_sec as u64 * 1_000_000_000 + now.tv_nsec as u64,
+            stream: 0,
+            rate: 48_000,
+            channels: 2,
+            encoding: SoundEncoding::S16Le,
+            pcm: samples
+                .flat_map(|s| [s.to_le_bytes(), s.to_le_bytes()])
+                .flatten()
+                .collect(),
+        });
     }
 }
 
@@ -151,6 +194,13 @@ impl FakeDisplay {
             };
         }
         self.server.publish().unwrap();
+    }
+
+    /// Give the machine a sound card.
+    pub(crate) fn sound(&self) -> Arc<FakeSound> {
+        let sound = Arc::<FakeSound>::default();
+        self.server.set_sound(sound.clone());
+        sound
     }
 
     pub(crate) fn cursor(&self, cursor: Cursor) {

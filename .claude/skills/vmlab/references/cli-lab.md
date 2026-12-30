@@ -32,7 +32,7 @@ vmlab up [--record <VM=PATH>]... [VMS]...
 | --- | --- |
 | `[VMS]...` | Machines to bring up. With none given, every VM and container in the lab. |
 | `--record <VM=PATH>` | Record that VM's console to `PATH` from the first frame of its boot; repeatable, one VM each. Checked before anything boots (one refusal arms none); the recording outlives `up`, which prints `recording <vm> to <path>` after its last line. A VM already running is recorded from now. See cli-machine.md (`vmlab record`). |
-| `--fps`, `--size`, `--compress-idle[=SECS]`, `--timeline`, `--max-duration` | Recording options, applied to every `--record`. |
+| `--fps`, `--size`, `--compress-idle[=SECS]`, `--timeline`, `--max-duration`, `--no-audio` | Recording options, applied to every `--record`. |
 | `-h`, `--help` | Print help. |
 
 ### What it does
@@ -1409,7 +1409,7 @@ vmlab script [--record <VM=PATH>]... <SCRIPT>
 | --- | --- |
 | `<SCRIPT>` | Script path, relative to the lab root. |
 | `--record <VM=PATH>` | Record that VM's console to `PATH` for exactly as long as the run lasts; repeatable, one VM each. Started before the script, finalised when it returns, success or failure; the verb prints `recorded <vm> to <path>`. See cli-machine.md (`vmlab record`). |
-| `--fps`, `--size`, `--compress-idle[=SECS]`, `--timeline`, `--max-duration` | Recording options, applied to every `--record`. |
+| `--fps`, `--size`, `--compress-idle[=SECS]`, `--timeline`, `--max-duration`, `--no-audio` | Recording options, applied to every `--record`. |
 | `-h`, `--help` | Print help. |
 
 The path is resolved against the lab root, the directory holding `vmlab.wcl`, not against the

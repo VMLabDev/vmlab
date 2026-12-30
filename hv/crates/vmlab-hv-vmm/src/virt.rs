@@ -1349,11 +1349,14 @@ pub fn assemble(
     // virtio-snd, a modern virtio function (virtio-snd has no transitional
     // identity), paced by the clock of the machine in `Virt::poll`.
     let mut audio = None;
+    let mut sound = None;
     if let Some(section) = &desc.audio {
+        let host = crate::audio::host(section);
+        sound = Some(host.tap());
         let (slot, function, wiring) = place(section.pci, 5)?;
         let (snd, device) = vmlab_hv_devices::virtio::sound::VirtioSnd::new_shared(
             "virtio-snd",
-            crate::audio::host(section),
+            host,
             section.microphone,
         );
         let snd_function = Arc::new(Mutex::new(
@@ -1408,6 +1411,7 @@ pub fn assemble(
     );
     let _ = shared.serial_log.set(serial_log);
     *shared.vga.lock() = video;
+    *shared.sound.lock() = sound;
     *shared.xhci.lock() = xhci;
     shared
         .usb_hotplug

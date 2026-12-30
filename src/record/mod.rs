@@ -8,7 +8,8 @@
 //! runtime — so the supervisor can host it for template builds later.
 //!
 //! Split per ADR-0003: [`core`] is the pure part (timestamped events in,
-//! frames, cuts and a timeline out, no I/O); [`encoder`] turns a format into
+//! frames, cuts and a timeline out, no I/O); [`sound`] is the same for what
+//! the guest plays; [`encoder`] turns a format into
 //! an `ffmpeg` argv and a discovery decision as values; [`Recorder`] is the
 //! executor that owns the display read loop (RFB, or vmlab-hv's native
 //! frame protocol), the ffmpeg child and the clock.
@@ -17,6 +18,7 @@ pub mod core;
 pub mod encoder;
 mod executor;
 pub mod input;
+pub mod sound;
 
 use std::fmt;
 use std::path::Path;
@@ -51,9 +53,9 @@ pub const IDLE_KEEP: Duration = Duration::from_millis(500);
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Format {
-    /// H.264 in MP4, `yuv420p`.
+    /// H.264 in MP4, `yuv420p`, with AAC when there is sound.
     Mp4,
-    /// VP9 in WebM.
+    /// VP9 in WebM, with Opus when there is sound.
     Webm,
 }
 
@@ -85,6 +87,14 @@ impl Format {
         match self {
             Format::Mp4 => "libx264",
             Format::Webm => "libvpx-vp9",
+        }
+    }
+
+    /// The ffmpeg encoder this format needs for the sound of the guest.
+    pub fn sound_encoder(self) -> &'static str {
+        match self {
+            Format::Mp4 => "aac",
+            Format::Webm => "libopus",
         }
     }
 
@@ -179,6 +189,9 @@ pub struct RecordOptions {
     /// Finalise the recording after this many seconds of video (D14).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_duration: Option<f64>,
+    /// Leave out the sound of a VM that has it (`audio = true`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub no_audio: bool,
 }
 
 /// A recording's resolved parameters: the options with defaults applied and
@@ -222,7 +235,9 @@ impl Settings {
         })
     }
 
-    /// The options that resolve to these settings, for status.
+    /// The options that resolve to these settings, for status. `no_audio` is
+    /// not among the settings: whether there is sound is up to the machine
+    /// too.
     pub fn options(&self) -> RecordOptions {
         RecordOptions {
             fps: Some(self.fps),
@@ -230,6 +245,7 @@ impl Settings {
             compress_idle: self.compress_idle.map(|d| d.as_secs_f64()),
             timeline: self.timeline,
             max_duration: self.max_duration.map(|d| d.as_secs_f64()),
+            no_audio: false,
         }
     }
 }
@@ -269,6 +285,10 @@ pub struct RecordingStatus {
     pub elapsed_secs: f64,
     /// The options in force, defaults filled in.
     pub options: RecordOptions,
+    /// What the user has to know of the recording: why it has no sound,
+    /// though the VM has.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
 }
 
 // The status projection is `Eq` (ADR-0004) and these ride in it. Their only

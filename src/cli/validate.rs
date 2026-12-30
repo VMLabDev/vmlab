@@ -22,8 +22,10 @@ pub struct HostContext {
 
 impl HostContext {
     pub fn new() -> Result<Self> {
-        let cwd = std::env::current_dir()?;
-        let root = crate::paths::find_lab_root(&cwd).unwrap_or(cwd);
+        let root = match super::lab::lab_root_here() {
+            Ok(root) => root,
+            Err(_) => std::env::current_dir()?,
+        };
         Self::at(&root)
     }
 
@@ -347,18 +349,20 @@ pub fn gpu_warnings(
 /// Full validation of the cwd's lab; every side-effecting verb runs this
 /// first (PRD §5.1: implicitly every other verb).
 pub fn validate_current() -> Result<crate::config::LabFile> {
-    let cwd = std::env::current_dir()?;
-    validate_at(&crate::paths::find_lab_root(&cwd)?)
+    validate_at(&super::lab::lab_root_here()?)
 }
 
 /// The same for the lab in this directory.
-pub(super) fn validate_at(root: &Path) -> Result<crate::config::LabFile> {
+fn validate_at(root: &Path) -> Result<crate::config::LabFile> {
     let mut file = config::load_lab_root(root).map_err(miette_to_anyhow)?;
     // Validation checks the name the file declares; the instance this
     // directory runs as (crate::instance) is applied after it.
     let issues = config::validate(&file, &HostContext::at(root)?);
     if issues.is_empty() {
-        crate::instance::apply(&mut file, root)?;
+        match super::lab::lab_of_client() {
+            Some(lab) if lab.root == root => crate::instance::adopt(&mut file, &lab.name, root)?,
+            _ => crate::instance::apply(&mut file, root)?,
+        }
         return Ok(file);
     }
     Err(miette_to_anyhow(validation_error(root, issues)))
@@ -367,7 +371,7 @@ pub(super) fn validate_at(root: &Path) -> Result<crate::config::LabFile> {
 /// The issues validation raised about the lab file under `root`, renderable
 /// against that file.
 fn validation_error(root: &Path, issues: config::IssueList) -> ConfigErrors {
-    let path = root.join(crate::paths::LAB_FILE);
+    let path = crate::paths::lab_file(root);
     let name = path.display().to_string();
     let source = std::fs::read_to_string(&path).unwrap_or_default();
     // The excerpts a report prints hold no password and no secret value, and

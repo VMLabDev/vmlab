@@ -414,9 +414,8 @@ async fn follow_op(
 
 /// The lab the shell is standing in, or the empty lab when it is not in one.
 fn lab_here() -> String {
-    std::env::current_dir()
+    crate::cli::lab::lab_root_here()
         .ok()
-        .and_then(|cwd| crate::paths::find_lab_root(&cwd).ok())
         .map(|root| lab_of(&root))
         .unwrap_or_default()
 }
@@ -425,6 +424,9 @@ fn lab_here() -> String {
 /// watching that lab will see it. A file that declares no lab — a bare
 /// template file — belongs to the store, spelled as the empty lab.
 fn lab_of(root: &Path) -> String {
+    if let Some(lab) = crate::cli::lab::lab_of_client() {
+        return lab.name.clone();
+    }
     crate::instance::load(root)
         .map(|f| f.lab.name)
         .unwrap_or_default()
@@ -451,7 +453,7 @@ async fn build(
         // playbooks) once the build ran from its work dir.
         Some(p) if p.is_relative() => cwd.join(p),
         Some(p) => p,
-        None => crate::paths::find_lab_root(&cwd)?.join(crate::paths::LAB_FILE),
+        None => crate::cli::lab::lab_root_here()?.join(crate::paths::LAB_FILE),
     };
     let root = path.parent().unwrap_or(&cwd).to_path_buf();
     let lab = lab_of(&root);

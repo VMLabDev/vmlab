@@ -10,8 +10,8 @@ page cmd_server {
   p <<DOC
     **Unfinished.** Server mode is not in any release. With server mode you
     will type `vmlab` on your own machine while the lab runs on a server. So
-    far some commands work over a server, and only for a lab that was started
-    there. Without server mode vmlab works as the rest of this manual says.
+    far some commands work over a server. Without server mode vmlab works as
+    the rest of this manual says.
   DOC
 
   p <<DOC
@@ -94,25 +94,39 @@ page cmd_server {
   h2 "Commands that work with a server"
 
   p <<DOC
-    `status`, `down`, `destroy`, `pull`, `exec`, `shell`, `logs`, `vm start`
-    without `--record`, `vm stop`, all of `snapshot`, and `lab list`,
-    `lab info`, `lab stop` and `lab destroy`. Output, errors, colours and the
-    exit code are those of the command on the server, and Ctrl+C reaches it.
-    `up` does not work yet, so start the lab on the server.
+    `up` and `vm start` without `--record`, `validate`, `status`, `down`,
+    `destroy`, `pull`, `exec`, `shell`, `logs`, `vm stop`, all of `snapshot`,
+    `template build` without `--file`, and `lab list`, `lab info`, `lab stop`
+    and `lab destroy`. Output, errors, colours and the exit code are those of
+    the command on the server, and Ctrl+C reaches it.
   DOC
 
   p <<DOC
-    In a lab folder a command means the lab of that name on the server. Else
-    name the lab, as in `vmlab --server lab exec web/box -- id`. The lab must
-    run there. The commands read the lab file on the server and not the one in
-    your folder.
+    In a lab folder a command means the lab of this folder, which runs on the
+    server. Else name the lab, as in `vmlab --server lab exec web/box -- id`.
+    Then the lab must run there.
+  DOC
+
+  p <<DOC
+    Each path in the lab file and in a script means your machine: ISO files,
+    disk images, scripts, `~` and absolute paths. The server reads the files when
+    it needs them. Templates, the disks and the state of the lab are on the
+    server, so `template build` and `pull` fill the store there. The template must
+    be in the `vmlab.wcl` of a lab.
+  DOC
+
+  p <<DOC
+    Shared folders, volumes with a folder of the host, `@dev` workspaces and a
+    lab in a linked git worktree on a frozen lab do not work with a server yet.
+    `up` and `validate` say so, and nothing starts. `gui = true` opens no window
+    for a lab on a server.
   DOC
 
   h2 "Paths outside of the lab folder"
 
   p <<DOC
-    A server will read the files of a lab from your machine. It mounts them
-    already, but labs do not use them yet. Your machine checks what it serves:
+    The server reads the files of a lab from your machine, and your machine
+    checks what it serves:
     the lab folder, and what the lab file names. vmlab's own folders, such as
     `.vmlab` and `~/.config/vmlab`, are never served, and a lab file that names a
     path in them is refused.
@@ -120,7 +134,7 @@ page cmd_server {
 
   p <<DOC
     A path outside of the lab folder needs your yes, because the lab file can
-    change without you. `vm start` with a server shows each new path with its
+    change without you. A command that starts something on a server shows each new path with its
     right and asks. It asks again when the lab file wants to write where it only
     read before. Without a terminal it stops and names the paths. Then accept
     them by name:
@@ -136,13 +150,12 @@ page cmd_server {
 
   p <<DOC
     A yes holds for this lab folder and all servers. To take it back, delete the
-    path from `~/.config/vmlab/servers/paths.json`. A lab that is not down keeps
-    its paths until the program in the background starts again.
+    path from `~/.config/vmlab/servers/paths.json`. A lab keeps its paths until
+    it is down, or the program in the background starts again.
   DOC
 
   p <<DOC
-    The server needs `/dev/fuse` and the program `fusermount3` (package `fuse3`)
-    for this. After a cut a program that uses a file of your machine waits up to
+    After a cut a program that uses a file of your machine waits up to
     20 seconds, and then gets an error. To change the time, write
     `"file_wait": <seconds>`, at least 8, into
     `~/.config/vmlab/servers/<server>/server.json`.
@@ -152,7 +165,8 @@ page cmd_server {
     When the connection is lost, running machines go on. A command that only
     shows something ends: `status`, `shell`, `logs`, `lab list`, `lab info` and
     `snapshot list`. The others go on at the server, and the message says how to
-    see the result.
+    see the result. An `up` that still needs a file of your machine stops then.
+    `vmlab logs` shows which file. Run `up` again when you are connected.
   DOC
 
   p <<DOC
