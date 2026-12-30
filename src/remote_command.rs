@@ -1076,6 +1076,7 @@ mod tests {
             (&["pull"], true),
             (&["exec", "a", "--", "rm", "-rf", "$(id)"], false),
             (&["shell", "web/a"], false),
+            (&["console", "web/a"], false),
             (&["logs", "-f", "web"], false),
             (&["vm", "start", "a"], true),
             (&["vm", "stop", "web/a", "--force"], true),
@@ -1106,6 +1107,10 @@ mod tests {
                 "`vm start --record` does not work",
             ),
             (&["cp", "a", "b:/c"], "`cp` does not work"),
+            (
+                &["console", "a", "--clipboard"],
+                "`console --clipboard` does not work",
+            ),
             (&["server", "pair"], "does not run over the connection"),
             (&["server", "clients"], "does not run over the connection"),
             (&["server", "new-key"], "does not run over the connection"),

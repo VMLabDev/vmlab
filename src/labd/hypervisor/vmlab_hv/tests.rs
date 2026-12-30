@@ -416,7 +416,7 @@ async fn a_control_socket_that_comes_late_is_waited_for() {
         tokio::time::resume();
         serve_once_spawned(late.parent().unwrap().to_owned(), late, vec![]);
     });
-    let connected = connect_retry(&socket, &proc, &log, 0).await;
+    let connected = connect_retry(&socket, &proc, &log, 0, CONTROL_WAIT).await;
     proc.kill().await;
     connected.expect("the late socket is taken");
 }
@@ -552,4 +552,19 @@ async fn a_secret_handover_stops_when_the_launch_failed() {
         "{error}"
     );
     assert_eq!(std::fs::read(&path).unwrap(), b"redacted");
+}
+
+/// A file of a client answers late while its connection is down. The mount ends
+/// that wait, so vmlab-hv gets the time for it.
+#[test]
+fn a_file_of_a_client_gives_the_start_more_time() {
+    let with = |disk: &str| start_limit(&serde_json::json!({"disks": [{"path": disk}], "cpus": 1}));
+    assert_eq!(with("/home/ann/lab/disc.iso"), CONTROL_WAIT);
+    let state = "/home/ann/.local/state/vmlab/clients/00112233445566778899aabbccddeeff";
+    // The disks of its lab are on the server.
+    assert_eq!(with(&format!("{state}/labs/web/disk.qcow2")), CONTROL_WAIT);
+    assert_eq!(
+        with(&format!("{state}/root/home/bob/lab/disc.iso")),
+        START_LIMIT_WITH_CLIENT
+    );
 }

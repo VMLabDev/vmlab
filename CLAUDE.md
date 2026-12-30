@@ -359,7 +359,9 @@ Module map under `src/`:
 - `linkd.rs` — the link daemon of server mode (§23.2, unfinished),
   `vmlab __linkd`: registers its account at the port service, takes over the
   connections of its clients, answers `status` channels, runs the commands
-  of `command` channels and mounts the files of `files` channels (`client_mount/`).
+  of `command` channels, mounts the files of `files` channels (`client_mount/`) and
+  carries the VNC socket of a machine over `vnc` channels (`cli/console.rs` is the
+  client's end).
   `cli/server.rs` is `vmlab server`; `cli/server_setup.rs` its `install` and
   `uninstall` (section 10), the units of each account and the server half of
   `status`.

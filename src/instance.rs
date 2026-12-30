@@ -159,8 +159,7 @@ pub fn apply(file: &mut LabFile, root: &Path) -> Result<()> {
 /// Load the lab file at `root` under its effective name: what every CLI verb
 /// that names a lab uses.
 pub fn load(root: &Path) -> Result<LabFile> {
-    let mut file =
-        crate::config::load_lab_root(root).map_err(|e| anyhow!("{:?}", miette::Report::new(e)))?;
+    let mut file = crate::config::load_lab_root(root).map_err(|e| anyhow!(e.report()))?;
     apply(&mut file, root)?;
     Ok(file)
 }

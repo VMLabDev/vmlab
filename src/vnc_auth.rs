@@ -156,6 +156,25 @@ where
     Ok(())
 }
 
+/// Carries the bytes of an RFB session both ways until either side closes. RFB
+/// has no half-open state: when one side closes, the session is over, and the
+/// other side must see a close too. `copy` shuts no writer down, so waiting for
+/// both copies would keep the viewer on a dead server, and a closed viewer's
+/// session in the display server.
+pub async fn carry(
+    viewer: &mut (impl AsyncRead + AsyncWrite + Unpin),
+    server: &mut (impl AsyncRead + AsyncWrite + Unpin),
+) {
+    let (mut from_viewer, mut to_viewer) = tokio::io::split(viewer);
+    let (mut from_server, mut to_server) = tokio::io::split(server);
+    tokio::select! {
+        _ = tokio::io::copy(&mut from_viewer, &mut to_server) => {}
+        _ = tokio::io::copy(&mut from_server, &mut to_viewer) => {}
+    }
+    let _ = to_viewer.shutdown().await;
+    let _ = to_server.shutdown().await;
+}
+
 fn denied(why: &str) -> io::Error {
     io::Error::new(io::ErrorKind::PermissionDenied, why.to_string())
 }

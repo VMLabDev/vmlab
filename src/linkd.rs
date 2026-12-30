@@ -5,8 +5,8 @@
 //! registers at the port service, which hands it the connections of the clients
 //! of this account, and speaks the protocol of the connection with them. For now
 //! it answers channels of the kind `status`, runs the commands that
-//! [`crate::cli::place`] allows, and mounts the files of a client
-//! ([`crate::client_mount`]).
+//! [`crate::cli::place`] allows, mounts the files of a client
+//! ([`crate::client_mount`]), and carries the consoles of machines.
 //!
 //! It is no part of the supervisor, and it must do no file operation below the
 //! mounts that it serves (P1, P2).
@@ -32,6 +32,8 @@ use vmlab_link::mux::{ByeCode, Kind, RefuseCode, Side};
 
 use crate::client_mount::Mounts;
 use crate::client_paths;
+use crate::config::validate::is_dns_label;
+use crate::paths::{MachineKind, machine_runtime_dir_in};
 use crate::remote_command;
 use crate::supervisor::registry::Registry;
 use crate::version::BUILD;
@@ -41,6 +43,9 @@ pub(crate) const UNIT: &str = "vmlab-link.service";
 
 /// Commands of one connection at a time. Each one is a process.
 const COMMANDS: usize = 64;
+
+/// Consoles of one connection at a time. Each one is a connection to a machine.
+const CONSOLES: usize = 32;
 
 /// W3: two programs with one key replace each other. After this many returns of
 /// a program that had been replaced, with less than this time between two
@@ -94,6 +99,8 @@ struct Work {
     in_use: Mutex<HashMap<(ClientNumber, PathBuf), usize>>,
     /// [`IDLE`], and less in tests.
     idle: Duration,
+    /// Where the sockets of the machines are.
+    runtime: PathBuf,
 }
 
 /// The client that a command comes from.
@@ -158,6 +165,7 @@ impl Work {
             sessions: Mutex::default(),
             in_use: Mutex::default(),
             idle: IDLE,
+            runtime: crate::paths::runtime_dir(),
         }
     }
 
@@ -272,6 +280,7 @@ async fn connection(client: ClientName, stream: UnixStream, account: Arc<str>, w
         return;
     }
     let places = Arc::new(Semaphore::new(COMMANDS));
+    let consoles = Arc::new(Semaphore::new(CONSOLES));
     // It ends with this connection.
     let mut house = JoinSet::new();
     house.spawn(release_idle(work.clone(), *number));
@@ -306,7 +315,18 @@ async fn connection(client: ClientName, stream: UnixStream, account: Arc<str>, w
                 // To mount takes a moment, and the commands do not wait for it.
                 tokio::spawn(async move { files(incoming, &work, number).await });
             }
-            Kind::Vnc | Kind::Forward => {
+            Kind::Vnc => {
+                let Ok(place) = consoles.clone().try_acquire_owned() else {
+                    incoming.refuse(RefuseCode::TooMany, "too many consoles are open");
+                    continue;
+                };
+                let work = work.clone();
+                tokio::spawn(async move {
+                    console(incoming, &work.runtime).await;
+                    drop(place);
+                });
+            }
+            Kind::Forward => {
                 incoming.refuse(
                     RefuseCode::UnknownKind,
                     "the vmlab on the server cannot do this yet",
@@ -379,6 +399,31 @@ async fn files(incoming: Incoming, work: &Work, number: ClientNumber) {
         Kind::Files => client.serve_files(incoming.accept()).await,
         _ => client.serve_changes(incoming.accept()).await,
     }
+}
+
+/// The console of a machine of this account: the bytes of its VNC socket, which no
+/// network reaches. The command `console` has looked at the lab and the machine
+/// before. This opens no path but the one of the socket (P2).
+async fn console(incoming: Incoming, runtime: &Path) {
+    // The names become parts of a path.
+    let names = std::str::from_utf8(incoming.data())
+        .ok()
+        .and_then(|name| name.split_once('/'))
+        .filter(|(lab, machine)| is_dns_label(lab) && is_dns_label(machine));
+    let Some((lab, machine)) = names else {
+        return incoming.refuse(RefuseCode::NotAllowed, "this is no name of a machine");
+    };
+    let socket = machine_runtime_dir_in(runtime, lab, MachineKind::Vm, machine).join("vnc.sock");
+    let mut vnc = match tokio::net::UnixStream::connect(&socket).await {
+        Ok(vnc) => vnc,
+        Err(error) => {
+            debug!("no console at {}: {error}", socket.display());
+            let text = format!("{lab}/{machine} has no console now");
+            return incoming.refuse(RefuseCode::NotAllowed, &text);
+        }
+    };
+    let mut channel = incoming.accept();
+    crate::vnc_auth::carry(&mut channel, &mut vnc).await;
 }
 
 async fn answer_status(mut channel: Channel, status: Status) {
@@ -620,6 +665,90 @@ pub(crate) mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn a_console_is_the_socket_of_a_machine_of_the_same_account() {
+        use tokio::io::AsyncReadExt as _;
+
+        let server = server();
+        // Each account has a machine with the same name.
+        let mut listeners = Vec::new();
+        for (uid, name) in [(ALICE, "alice"), (BOB, "bob")] {
+            let runtime = server.folder.path().join(name.to_owned() + "-run");
+            let folder = machine_runtime_dir_in(&runtime, "web", MachineKind::Vm, "a");
+            std::fs::create_dir_all(&folder).unwrap();
+            let socket = tokio::net::UnixListener::bind(folder.join("vnc.sock")).unwrap();
+            listeners.push(socket);
+            let work = Work {
+                runtime,
+                ..Work::new("/bin/false".into(), server.mounts(uid))
+            };
+            server.serve_work(uid, work).await;
+        }
+        let own = Hello::new("0.9", Some([1; 16]));
+        let connection = server.connect("alice", &own).await.unwrap();
+        let (channel, machine) =
+            tokio::join!(connection.open(Kind::Vnc, b"web/a"), listeners[0].accept());
+        let (mut channel, (mut machine, _)) = (channel.unwrap(), machine.unwrap());
+        machine.write_all(b"RFB 003.008\n").await.unwrap();
+        let mut version = [0; 12];
+        channel.read_exact(&mut version).await.unwrap();
+        assert_eq!(&version, b"RFB 003.008\n");
+        channel.write_all(&version).await.unwrap();
+        machine.read_exact(&mut version).await.unwrap();
+        // The machine stops, and the client hears of it.
+        drop(machine);
+        assert_eq!(channel.read(&mut version).await.unwrap_or(0), 0);
+
+        // The client goes away, and the session at the machine ends.
+        let (channel, machine) =
+            tokio::join!(connection.open(Kind::Vnc, b"web/a"), listeners[0].accept());
+        drop(channel.unwrap());
+        let (mut machine, _) = machine.unwrap();
+        assert_eq!(machine.read(&mut version).await.unwrap(), 0);
+
+        for name in [
+            &b"web/b"[..],
+            b"web",
+            b"../web/a",
+            b"web/..",
+            b"web/a/x",
+            b"web/a\0",
+            b"\xff/a",
+            b"",
+        ] {
+            let refused = connection.open(Kind::Vnc, name).await.err().unwrap();
+            assert!(matches!(refused, OpenError::Refused { .. }), "{refused}");
+        }
+        assert_eq!(status(&connection).await.account, "alice");
+    }
+
+    #[tokio::test]
+    async fn one_client_has_only_so_many_consoles() {
+        let server = server();
+        let runtime = server.folder.path().join("run");
+        let folder = machine_runtime_dir_in(&runtime, "web", MachineKind::Vm, "a");
+        std::fs::create_dir_all(&folder).unwrap();
+        let _socket = tokio::net::UnixListener::bind(folder.join("vnc.sock")).unwrap();
+        let work = Work {
+            runtime,
+            ..Work::new("/bin/false".into(), server.mounts(ALICE))
+        };
+        server.serve_work(ALICE, work).await;
+        let own = Hello::new("0.9", Some([1; 16]));
+        let connection = server.connect("alice", &own).await.unwrap();
+        let mut open = Vec::new();
+        for _ in 0..CONSOLES {
+            open.push(connection.open(Kind::Vnc, b"web/a").await.unwrap());
+        }
+        let refused = connection.open(Kind::Vnc, b"web/a").await.err().unwrap();
+        assert!(
+            refused.to_string().contains("too many consoles"),
+            "{refused}"
+        );
+        // Commands have their own places.
+        connection.open(Kind::Command, b"").await.unwrap();
+    }
+
     async fn status(connection: &Connection) -> Status {
         let mut channel = connection.open(Kind::Status, b"").await.unwrap();
         channel.shutdown().await.unwrap();
@@ -644,7 +773,7 @@ pub(crate) mod tests {
             assert_eq!(status(&connection).await, expected);
             // What it cannot do yet does not end the connection.
             for kind in Kind::ALL {
-                if matches!(kind, Kind::Vnc | Kind::Forward) {
+                if kind == Kind::Forward {
                     let refused = connection.open(kind, b"").await.err().unwrap();
                     assert!(matches!(refused, OpenError::Refused { .. }), "{refused}");
                 }

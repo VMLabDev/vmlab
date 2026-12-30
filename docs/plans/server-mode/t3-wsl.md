@@ -181,3 +181,6 @@ No case needs an administrator. The Windows browser uses `http://localhost:<port
   for itself: it opens the port, asks through Windows if its own answer comes back (for
   example with `curl.exe`, started through `/init` too), and reports the port as taken if
   not.
+- WS8: The program opens its log file itself. What it gets as its output is a pipe through
+  `wslg.exe` to the command that started it, and that breaks when the terminal of this
+  command is closed. The program goes on, and a line that it cannot write must not stop it.
