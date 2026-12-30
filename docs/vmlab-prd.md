@@ -4425,7 +4425,11 @@ server setting everything works as in the sections before.
 
 - Nothing is copied to the server beforehand. Each host path in a lab file, a
   script or a command means the client, also `~` and absolute paths. `.vmlab`,
-  templates and the host config are those of the account on the server.
+  templates and the host config are those of the account on the server. The state of
+  a lab is in the data directory of that account, or below its `VMLAB_WORK_DIR`,
+  and never in the files of the client.
+- No program of the server follows a link in the files of a client, so none is led
+  to a file of the server. vmlab follows the links itself, as the client would.
 - The client serves only the lab folder, what the lab file names, and for the
   time of one command the paths in its arguments. It makes this list itself, and
   the server cannot make it longer. A path outside of the lab folder that the
@@ -4433,6 +4437,9 @@ server setting everything works as in the sections before.
   its name with `vmlab server accept`. The client enforces read-only. vmlab's own
   folders on the client are never served.
 - A running lab keeps the paths that it was started with until it is down.
+- Not yet: a shared folder, a volume with a host folder, a `@dev` workspace, and a
+  lab in a linked git worktree on a frozen lab (§21). They are refused before
+  anything starts.
 - The link daemon mounts these folders with FUSE, without root rights and for
   its own account only. The mount stays until the client is removed. A mount left
   over from a crash is taken away before a new one is made.
@@ -4451,7 +4458,8 @@ server setting everything works as in the sections before.
   open files, and no change runs twice. No program waits without an end, and no
   write that was reported as finished is lost without an error at `fsync` or `close`.
 - A command that only shows something ends with the connection. One that changes
-  something runs to its end on the server. `exec` ends, but its program goes on in the
+  something runs to its end on the server. An `up` that still needs a file of the client
+  stops, and says which file of which client. `exec` ends, but its program goes on in the
   guest until it ends or `--timeout` is over. The message at the client says which it was.
 
 ### 23.6 Verbs
@@ -4463,9 +4471,9 @@ user: `pair`, `clients`, `remove <client>`. On the client: `add`, `list`,
 the first match of `--server`, `VMLAB_SERVER` and the choice for the lab folder. The
 choice is in the user's own settings (`~/.config/vmlab/servers/labs.json`) and never in
 `vmlab.wcl`. A command that cannot run on a server yet is refused, and never runs on the
-client without a word. So far `status`, `down`, `destroy`, `pull`, `exec`, `shell`,
-`logs`, `vm start`, `vm stop`, `snapshot` and `lab list`, `info`, `stop` and `destroy` can,
-for a lab that was started on the server.
+client without a word. So far `up`, `validate`, `status`, `down`, `destroy`, `pull`,
+`exec`, `shell`, `logs`, `vm start`, `vm stop`, `snapshot`, `template build` and `lab list`,
+`info`, `stop` and `destroy` can.
 
 `new-key` gives the server a new key. It ends all connections, and each client has to pair
 again. With `pair --replace <client>` it keeps its labs.

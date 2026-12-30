@@ -15,19 +15,35 @@ use crate::status::{LabStatus, MachineDetail, MachineStatus};
 
 /// Resolve the current lab (name + root) from cwd, like git.
 pub fn current_lab() -> Result<(String, std::path::PathBuf)> {
+    if let Some(lab) = lab_of_client() {
+        return Ok((lab.name.clone(), lab.root.clone()));
+    }
     let (file, root) = load_lab_here()?;
     Ok((file.lab.name, root))
 }
 
 pub(super) fn load_lab_here() -> Result<(crate::config::LabFile, std::path::PathBuf)> {
-    let cwd = std::env::current_dir()?;
-    let root = crate::paths::find_lab_root(&cwd)?;
-    let file = load_lab_at(&root)?;
+    let root = lab_root_here()?;
+    let file = crate::instance::load(&root)?;
     Ok((file, root))
 }
 
-fn load_lab_at(root: &std::path::Path) -> Result<crate::config::LabFile> {
-    crate::instance::load(root)
+/// The directory of the lab file for the present folder, also of the client.
+pub(crate) fn lab_root_here() -> Result<std::path::PathBuf> {
+    match lab_of_client() {
+        Some(lab) => Ok(lab.root.clone()),
+        None => crate::paths::find_lab_root(&std::env::current_dir()?),
+    }
+}
+
+/// Loads the lab file of a lab that has this name.
+fn load_lab_as(root: &std::path::Path, name: &str) -> Result<crate::config::LabFile> {
+    let mut file = crate::instance::load(root)?;
+    if crate::client_paths::Client::of(root).is_some() {
+        // The client has found the instance. Nothing here shows it.
+        crate::instance::adopt(&mut file, name, root)?;
+    }
+    Ok(file)
 }
 
 /// Resolve a `[lab/]vm` reference (PRD §9.3): with a slash the lab is
@@ -42,26 +58,33 @@ pub fn split_vm_ref(vm_ref: &str) -> Result<(Option<String>, String)> {
     }
 }
 
-/// On a server: the name of the lab around the folder of the client (§23). Its
-/// lab file is on the client, so the present folder says nothing about it.
-static LAB_OF_CLIENT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-
-pub(crate) fn set_lab_of_client(name: String) {
-    let _ = LAB_OF_CLIENT.set(name);
+/// On a server: the lab that the command of a client is for (§23). Its lab file is
+/// on the client, so the present folder says nothing about it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct LabOfClient {
+    /// With its instance.
+    pub name: String,
+    /// Its folder in the mount of the client.
+    pub root: std::path::PathBuf,
+    /// The client gives its files to this command. Without them nothing may look
+    /// into the folder: that would wait for a client that is away (F20).
+    pub has_files: bool,
 }
 
-fn lab_of_client() -> Option<String> {
-    LAB_OF_CLIENT.get().cloned()
+static LAB_OF_CLIENT: std::sync::OnceLock<LabOfClient> = std::sync::OnceLock::new();
+
+pub(crate) fn set_lab_of_client(lab: LabOfClient) {
+    let _ = LAB_OF_CLIENT.set(lab);
+}
+
+pub(crate) fn lab_of_client() -> Option<&'static LabOfClient> {
+    LAB_OF_CLIENT.get()
 }
 
 /// The lab of this command, and its daemon when it runs. A lab name registered
 /// from another directory is that directory's lab, not this one's, so it is a
 /// conflict (ADR-0011).
 async fn own_lab() -> Result<(String, Option<LabClient>)> {
-    if let Some(name) = lab_of_client() {
-        let client = daemon::try_lab_daemon(&name).await?;
-        return Ok((name, client));
-    }
     let (name, root) = current_lab()?;
     let client = daemon::try_own_lab_daemon(&name, &root).await?;
     Ok((name, client))
@@ -73,11 +96,17 @@ async fn registered_root(name: &str) -> Result<std::path::PathBuf> {
 }
 
 pub(super) async fn lab_client_for(lab: Option<String>) -> Result<(String, LabClient)> {
-    match lab.or_else(lab_of_client) {
+    let not_running = |name: &str| anyhow!("lab \"{name}\" is not running");
+    match lab {
         Some(name) => {
             let client = daemon::try_lab_daemon(&name)
                 .await?
-                .ok_or_else(|| anyhow!("lab \"{name}\" is not running"))?;
+                .ok_or_else(|| not_running(&name))?;
+            Ok((name, client))
+        }
+        None if lab_of_client().is_some_and(|lab| !lab.has_files) => {
+            let (name, client) = own_lab().await?;
+            let client = client.ok_or_else(|| not_running(&name))?;
             Ok((name, client))
         }
         None => {
@@ -95,7 +124,7 @@ pub(super) async fn lab_client_for(lab: Option<String>) -> Result<(String, LabCl
 /// it does for every other verb; its file is read from the cwd when the cwd
 /// is that lab, else from the root the supervisor registered for it.
 async fn current_lab_client_for(lab: Option<String>, targets: &[String]) -> Result<CurrentDaemon> {
-    let (name, root) = match lab.or_else(lab_of_client) {
+    let (name, root) = match lab {
         None => current_lab()?,
         Some(name) => {
             if daemon::try_lab_daemon(&name).await?.is_none() {
@@ -254,7 +283,7 @@ async fn ensure_current_daemon(
     let targeted = |machine: &str| targets.is_empty() || targets.iter().any(|t| t == machine);
     // The daemon was handed the canonical root (the supervisor registers it
     // so), and the digest covers it, so load from the same path.
-    let canonical = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+    let canonical = crate::paths::canonical_root(root).unwrap_or_else(|_| root.to_path_buf());
     // A restart that found another command's successor in place of the
     // daemon it named replaced nothing, so that successor is checked like
     // any daemon found here. Once: a second one means the lab's daemon is
@@ -269,7 +298,7 @@ async fn ensure_current_daemon(
                 reloaded: false,
             });
         };
-        let digest = crate::config::digest(&load_lab_at(&canonical)?);
+        let digest = crate::config::digest(&load_lab_as(&canonical, name)?);
         let status = lab_status(&client).await?;
         match daemon_freshness(name, &status, &digest) {
             DaemonFreshness::Current => {
@@ -426,7 +455,7 @@ pub fn cmd_up(
         // interactive session (the daemon is headless and can't reach the
         // user's display). Closing the viewer only disconnects; the VM
         // keeps running (§11). Done CLI-side so VMs always boot headless.
-        let file = load_lab_at(&root)?;
+        let file = load_lab_as(&root, &name)?;
         let lab_gui = file.lab.gui.unwrap_or(false);
         let gui_vms: Vec<_> = file
             .lab
@@ -434,7 +463,15 @@ pub fn cmd_up(
             .iter()
             .filter(|vm| vm.gui.unwrap_or(lab_gui) && picked(vm))
             .collect();
-        if !gui_vms.is_empty() {
+        if crate::client_paths::is_served() {
+            // A window here would open on the server.
+            for vm in gui_vms {
+                println!(
+                    "{}: `gui` opens no window for a lab on a server yet",
+                    vm.name
+                );
+            }
+        } else if !gui_vms.is_empty() {
             let status = lab_status(&daemon.client).await?;
             for vm in gui_vms {
                 let machine = status
@@ -460,17 +497,8 @@ pub fn cmd_up(
 /// exactly this (issue #38).
 pub fn cmd_pull(vms: Vec<String>) -> Result<()> {
     rt()?.block_on(async {
-        let (name, root) = match lab_of_client() {
-            Some(name) => {
-                let root = registered_root(&name).await?;
-                super::validate::validate_at(&root)?;
-                (name, root)
-            }
-            None => {
-                super::validate::validate_current()?;
-                current_lab()?
-            }
-        };
+        super::validate::validate_current()?;
+        let (name, root) = current_lab()?;
         let daemon = ensure_current_daemon(&name, &root, &vms).await?;
         daemon.say_pending();
         let client = daemon.client;
@@ -613,9 +641,6 @@ fn refuse_destroy_over_guest_work(lab_local: &std::path::Path, discard: bool) ->
 }
 
 pub fn cmd_destroy(discard: bool) -> Result<()> {
-    if let Some(name) = lab_of_client() {
-        return cmd_lab_destroy(&name, discard);
-    }
     rt()?.block_on(async {
         let (name, root) = current_lab()?;
         if let Some(client) = daemon::try_own_lab_daemon(&name, &root).await? {
@@ -1283,6 +1308,9 @@ fn cmd_lab_list(json: bool) -> Result<()> {
                 _ => None,
             };
             lab["state"] = Value::from(listed_state(&registry, status.as_ref()));
+            if let Some(root) = lab["root"].as_str() {
+                lab["root"] = Value::from(crate::client_paths::shown(root));
+            }
         }
         if json {
             return super::print_json(&Value::Array(labs));
@@ -1317,7 +1345,7 @@ fn cmd_lab_info(name: &str, verbose: bool) -> Result<()> {
         match daemon::try_lab_daemon(name).await? {
             Some(client) => {
                 if let Some(root) = entry.and_then(|l| l["root"].as_str()) {
-                    println!("directory: {root}");
+                    println!("directory: {}", crate::client_paths::shown(root));
                 }
                 let status = lab_status(&client).await?;
                 print!("{}", report(&render_status(&status, verbose)));
@@ -1330,7 +1358,7 @@ fn cmd_lab_info(name: &str, verbose: bool) -> Result<()> {
                     println!(
                         "lab \"{name}\" [{}] (not reachable) directory {}",
                         l["state"].as_str().unwrap_or("?"),
-                        l["root"].as_str().unwrap_or("?"),
+                        crate::client_paths::shown(l["root"].as_str().unwrap_or("?")),
                     );
                     Ok(())
                 }
@@ -2509,26 +2537,14 @@ fn format_log_line(
     .to_string()
 }
 
-/// The lab of the present folder, at this machine or at the client, and its
-/// directory. A lab of a client that is not registered has none.
-fn lab_around() -> Result<Option<(String, Option<std::path::PathBuf>)>> {
-    Ok(match lab_of_client() {
-        Some(lab) => {
-            let labs = rt()?.block_on(registry_labs())?;
-            let root = root_for(&labs, &lab);
-            Some((lab, root))
-        }
-        None => current_lab().ok().map(|(lab, root)| (lab, Some(root))),
-    })
-}
-
-/// Whether the lab has this machine. Without its file, one that ran has logs.
-fn declares(lab: &str, root: Option<&std::path::Path>, machine: &str) -> Result<bool> {
-    let Some(root) = root else {
+/// Whether the lab has this machine. The file of a lab of a client can be out of
+/// reach (F20), but a machine that ran has logs.
+fn declares(lab: &str, root: &std::path::Path, machine: &str) -> Result<bool> {
+    if crate::client_paths::Client::of(root).is_some() {
         let base = crate::logs::lab_dir(lab);
         return Ok(!crate::logs::machine_files(&base, machine).is_empty());
-    };
-    let lab = load_lab_at(root)?.lab;
+    }
+    let lab = crate::instance::load(root)?.lab;
     Ok(lab.vms.iter().any(|v| v.name == machine)
         || lab.containers.iter().any(|c| c.name == machine))
 }
@@ -2542,16 +2558,13 @@ pub fn cmd_logs(
     format: crate::cli::LogFormat,
 ) -> Result<()> {
     let (lab, vm) = match &target {
-        None => match lab_of_client() {
-            Some(lab) => (lab, None),
-            None => (current_lab()?.0, None),
-        },
+        None => (current_lab()?.0, None),
         Some(t) => match split_vm_ref(t)? {
             (Some(lab), vm) => (lab, Some(vm)),
             // Bare name: it's a machine (VM or container) in the cwd lab if
             // that lab declares it, otherwise a lab name.
-            (None, name) => match lab_around()? {
-                Some((lab, root)) if declares(&lab, root.as_deref(), &name)? => (lab, Some(name)),
+            (None, name) => match current_lab() {
+                Ok((lab, root)) if declares(&lab, &root, &name)? => (lab, Some(name)),
                 _ => (name, None),
             },
         },

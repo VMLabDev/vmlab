@@ -219,11 +219,11 @@ fn pair_and_remove() {
     let shown: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(shown["running"], false);
     // A command that has no way to the server yet does not run here instead.
-    let output = laptop(&["up"]);
+    let output = laptop(&["vm", "restart", "box"]);
     assert!(!output.status.success());
     let shown = text(&output);
     assert!(
-        shown.contains("`up` does not work with a server yet"),
+        shown.contains("`vm restart` does not work with a server yet"),
         "{shown}"
     );
     let output = laptop(&["server", "status"]);
@@ -298,9 +298,10 @@ fn pair_and_remove() {
 /// `vmlab` in the folder of the lab, on the server or at the client.
 type Vmlab<'a> = &'a dyn Fn(&[&str]) -> Output;
 
-/// Exit code, output and errors.
-fn all(output: &Output) -> (Option<i32>, String, String) {
-    let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
+/// Exit code, output and errors, without the place of the mount in them.
+fn all(output: &Output, mount: &str) -> (Option<i32>, String, String) {
+    // The client reads its own paths.
+    let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).replace(mount, "");
     (
         output.status.code(),
         text(&output.stdout),
@@ -308,35 +309,46 @@ fn all(output: &Output) -> (Option<i32>, String, String) {
     )
 }
 
-/// The same command on the server and through the connection. A lab without
-/// machines runs here, as nothing in this container can start one. The scenario
+/// The same command on the server, in the mount, and through the connection. A lab
+/// without machines runs here, as nothing in this container can start one. The scenario
 /// `server_commands` of the e2e suite has machines.
 fn commands(laptop: Vmlab) {
-    let folder = Path::new("/home/alice/web");
-    std::fs::create_dir(folder).unwrap();
+    let folder = "/home/laptop/lab";
     let write = |machines: &str| {
         let lan = "segment \"lan\" { subnet = \"10.5.0.0/24\" }";
         let lab = format!("import <vmlab.wcl>\nlab \"web\" {{\n{lan}\n{machines}\n}}\n");
-        std::fs::write(folder.join("vmlab.wcl"), lab).unwrap();
+        std::fs::write(Path::new(folder).join("vmlab.wcl"), lab).unwrap();
     };
     write("");
-    must("chown", &["-R", "alice", "/home/alice/web"]);
-    let alice = |words: &[&str]| {
-        let mut command = command("alice", vmlab(), words);
-        command.current_dir(folder).output().unwrap()
-    };
     let up = || {
-        let output = alice(&["up"]);
+        let output = laptop(&["up"]);
         assert!(output.status.success(), "{}", text(&output));
     };
     up();
+    let clients = std::fs::read_dir("/home/alice/.local/state/vmlab/clients").unwrap();
+    let clients = clients.map(|entry| entry.unwrap().path());
+    let clients: Vec<PathBuf> = clients.filter(|path| path.is_dir()).collect();
+    let [client] = &clients[..] else {
+        panic!("{clients:?}");
+    };
+    let mount = client.join("root").display().to_string();
+    // Only her programs may look into the mount.
+    let there = format!("{mount}{folder}");
+    let alice = |words: &[&str]| {
+        let words = [&["-C", &there, vmlab().to_str().unwrap()], words].concat();
+        command("alice", Path::new("env"), &words).output().unwrap()
+    };
+    let all = |output: &Output| all(output, &mount);
     // A machine that ran before: the lab file has it, and its log is there.
     write("container \"box\" { image = \"alpine\" profile = \"container\" }");
     let logs = Path::new("/home/alice/.local/state/vmlab/labs/web/containers/box");
     std::fs::create_dir_all(logs).unwrap();
     let lines: String = (0..500).map(|n| format!("line {n}\n")).collect();
     std::fs::write(logs.join("console.log"), lines).unwrap();
-    must("chown", &["-R", "alice", "/home/alice/.local"]);
+    must(
+        "chown",
+        &["-R", "alice", "/home/alice/.local/state/vmlab/labs"],
+    );
 
     let same = |words: &[&str]| {
         let (there, here) = (all(&alice(words)), all(&laptop(words)));
@@ -392,12 +404,12 @@ fn commands(laptop: Vmlab) {
     // In a terminal it has the colours and the lines of one.
     let in_terminal = |user: &str, folder: &str, words: &str| {
         let line = format!("stty cols 91 rows 33; {} {words}", vmlab().display());
-        let mut command = command(user, Path::new("script"), &["-qec", &line, "/dev/null"]);
-        all(&command.current_dir(folder).output().unwrap())
+        let words = ["-C", folder, "script", "-qec", &line, "/dev/null"];
+        all(&command(user, Path::new("env"), &words).output().unwrap())
     };
     for words in ["logs -n 3", "status", "lab info other"] {
-        let there = in_terminal("alice", "/home/alice/web", words);
-        let here = in_terminal("laptop", "/home/laptop/lab", words);
+        let there = in_terminal("alice", &there, words);
+        let here = in_terminal("laptop", folder, words);
         assert_eq!(here, there, "{words}");
         assert_eq!(
             here.1.contains("\u{1b}["),
@@ -448,6 +460,8 @@ fn commands(laptop: Vmlab) {
         assert!(output.contains("not running"), "{words:?}: {output}");
         up();
     }
+    let output = laptop(&["down"]);
+    assert!(output.status.success(), "{}", text(&output));
 }
 
 /// Starts a command of the client that ends only when somebody ends it, and
@@ -504,7 +518,10 @@ fn cut_and_new_key(service: Running) -> Running {
         output.stdout.len()
     };
     pair(&[]);
-    assert!(laptop(&["server", "use", "lab"]).status.success());
+    for words in [&["server", "use", "lab"][..], &["up"]] {
+        let output = laptop(words);
+        assert!(output.status.success(), "{}", text(&output));
+    }
     is_running();
 
     let (logs, _lines) = follow(FOLDER);

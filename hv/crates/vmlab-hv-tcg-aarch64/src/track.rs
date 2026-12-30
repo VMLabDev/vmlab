@@ -319,9 +319,13 @@ mod tests {
             let _none = enter(What::Cut, 1);
         }
         assert_eq!(track.spent(What::Cut), 0, "no track on this thread yet");
+        // Each clock here starts before the loop's time and stops after it, so
+        // that the loop never has more, however long the host stops the thread.
+        let outside = Instant::now();
         attach(Some(track));
         assert!(track.thread().is_some());
         let guest = enter(What::Guest, 0);
+        let outside = outside.elapsed().as_nanos() as u64;
         {
             let _device = enter(What::Device, 0x1000);
             assert_eq!(track.doing().0, What::Device);
@@ -329,11 +333,13 @@ mod tests {
             std::thread::sleep(Duration::from_millis(3));
         }
         assert_eq!(track.doing().0, What::Guest);
+        // The loop has the time between two reasons, and not that in one. It
+        // begins again inside of the drop.
+        let slept = Instant::now();
         drop(guest);
         assert_eq!(track.doing().0, What::Loop);
-        // The loop has the time between two reasons, and not that in one.
-        let (before, slept) = (track.spent(What::Loop), Instant::now());
-        assert!(before < track.spent(What::Guest));
+        let before = track.spent(What::Loop);
+        assert!(before <= outside, "{before} of {outside}");
         std::thread::sleep(Duration::from_millis(3));
         drop(enter(What::Guest, 0));
         let slept = slept.elapsed().as_nanos() as u64;
