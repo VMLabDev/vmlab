@@ -166,10 +166,13 @@ impl Share {
         }
         let folder = tempfile::tempdir().unwrap();
         let seen = Arc::new(Mutex::new(Seen::default()));
-        let session =
-            fuser::Session::new(Mount(seen.clone()), folder.path(), &fuser::Config::default())
-                .and_then(fuser::Session::spawn)
-                .unwrap();
+        let session = fuser::Session::new(
+            Mount(seen.clone()),
+            folder.path(),
+            &fuser::Config::default(),
+        )
+        .and_then(fuser::Session::spawn)
+        .unwrap();
         Some(Self {
             fs: PassthroughFs::new(folder.path().to_path_buf(), false).unwrap(),
             seen,
