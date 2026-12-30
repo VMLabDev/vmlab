@@ -75,7 +75,7 @@ pub(crate) async fn serve(channel: Channel, files: Arc<FileServer>) -> Outcome<(
     // When this ends early, the channel is dropped, which ends it on both sides.
     loop {
         // First a place, so that no more content is taken than there is room for.
-        let place = files.places.clone().acquire_owned().await?;
+        let place = Arc::new(files.places.clone().acquire_owned().await?);
         while let Some(done) = running.try_join_next() {
             done.context("a request has failed")?;
         }
@@ -96,15 +96,19 @@ pub(crate) async fn serve(channel: Channel, files: Arc<FileServer>) -> Outcome<(
         from.read_exact(&mut content).await?;
         let (send, mut answers) = mpsc::channel::<Reply>(1);
         let files = files.clone();
+        let place_of_work = place.clone();
         let work = tokio::task::spawn_blocking(move || {
             // To the end of the work, also when the channel ends before.
-            let _place = place;
+            let _place = place_of_work;
             files.answer_once(number, request, &content, &mut |reply| {
                 send.blocking_send(reply).is_ok()
             });
         });
         let to = to.clone();
         running.spawn(async move {
+            // Until the answer is out, or the answers for a server that does not
+            // take them would fill the memory.
+            let _place = place;
             while let Some(reply) = answers.recv().await {
                 let mut to = to.lock().await;
                 let sent = async {

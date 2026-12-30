@@ -1569,6 +1569,48 @@ async fn f16_after_a_gap_nothing_is_watched_and_the_server_hears_of_it() {
 }
 
 #[tokio::test]
+async fn m2_a_server_that_takes_no_answers_gets_no_more_work_done() {
+    let world = World::new();
+    let large = fs::File::create(world.path("lab/src/large")).unwrap();
+    large.set_len(CONTENT as u64).unwrap();
+    let (_client, _server, mut channel) = connected(&world).await;
+    begin(&mut channel, 1).await;
+    let open = Request::Open {
+        path: world.path("lab/src/large"),
+        how: READ,
+        mode: 0,
+    };
+    send(&mut channel, 1, open, b"").await;
+    let (1, Answer::Opened(handle, _), _) = receive(&mut channel).await else {
+        panic!("the file opens");
+    };
+    const READS: u64 = 200;
+    for number in 0..READS {
+        let read = Request::Read {
+            handle,
+            offset: 0,
+            length: CONTENT as u32,
+        };
+        send(&mut channel, 2 + number, read, b"").await;
+    }
+    let made = world.path("lab/src/made");
+    let make = Request::MakeFolder {
+        path: made.clone(),
+        mode: 0o755,
+    };
+    send(&mut channel, 2 + READS, make, b"").await;
+    // Else all answers would wait in the memory of the client.
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert!(!made.exists());
+    // Nothing is lost for a server that takes them later.
+    for _ in 0..=READS {
+        let next = tokio::time::timeout(Duration::from_secs(20), receive(&mut channel));
+        assert!(!matches!(next.await.unwrap().1, Answer::Error(_)));
+    }
+    assert!(made.exists());
+}
+
+#[tokio::test]
 async fn a_broken_message_ends_the_channel_and_not_the_connection() {
     let world = World::new();
     let mut large = Request::Read {
