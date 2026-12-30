@@ -381,7 +381,8 @@ fn shown_to<'a>(client: &Client, text: &'a str) -> Cow<'a, str> {
         }
         rest = path;
     }
-    if out.is_empty() {
+    // Then it has found nothing.
+    if rest.len() == text.len() {
         return Cow::Borrowed(text);
     }
     out.push_str(rest);
@@ -576,6 +577,8 @@ mod tests {
             shown_to(&client, &text),
             "cannot read /home/ann/lab/a b.ws: gone, or / is not there"
         );
+        assert_eq!(shown_to(&client, &format!("{mount}/home/x")), "/home/x");
+        assert_eq!(shown_to(&client, &mount), "/");
         // For another client of the same account the name says whose path it is.
         let other = Client::new(state.path().join(CLIENTS).join("f".repeat(DIGITS)));
         assert_eq!(shown_to(&other, &format!("at {mount}/x")), "at laptop:/x");
