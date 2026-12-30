@@ -59,11 +59,11 @@ def prepare(a: Accounts) -> None:
     shutil.move(os.path.expanduser("~/.local/share/vmlab/templates"), STORE)
     h.run(["chown", "-R", "alice:alice", "/home/alice/.local"])
     shutil.copytree(a.lab, LAB)
-    for folder in (f"{LAB}/files/sub", SECRET):
+    for folder in (f"{LAB}/files/sub", f"{LAB}/files/free", SECRET):
         os.makedirs(f"{folder}/kit")
         for name in ("disc.iso", "kit/part", "note.txt"):
             with open(f"{folder}/{name}", "wb") as file:
-                file.write(b"secret" * 100_000 if folder == SECRET else b"public" * 100_000)
+                file.write(b"secret" * 102_400 if folder == SECRET else b"public" * 102_400)
     h.run(["chown", "-R", "alice:alice", SECRET])
     h.run(["chmod", "-R", "go=", SECRET])
     os.makedirs(DOCS)
@@ -277,51 +277,66 @@ class Watch:
         return names
 
 
-# The folder `sub` is a link to a folder of the server for one half of the time.
-SWAP = f"""
-cd /lab/files; : > /root/swaps
-while [ ! -e /root/stop ]; do
-  mv sub real && ln -s {SECRET} sub; sleep 0.0$((n%5+1)); rm sub; mv real sub; sleep 0.0$((n%7+1))
-  n=$((n+1)); echo $n >> /root/swaps
+def swaps(folder: str, stop: str, counter: str) -> str:
+    """A shell script: the folder is a link to one of the server for a part of the time."""
+    return f"""
+: > {counter}
+while [ ! -e {stop} ]; do
+  mv {folder} {folder}.real && ln -s {SECRET} {folder}; sleep 0.0$((n%5+1))
+  rm {folder}; mv {folder}.real {folder}; sleep 0.0$((n%7+1))
+  n=$((n+1)); echo $n >> {counter}
 done
 """
 
 
 def swap(a: Accounts) -> str:
+    """The guest swaps the folder `free`, from which a script and `smbd` read. The folder
+    `sub` has the disc of a machine, which the lab file names. It is a program of the client
+    that swaps it, because the guest cannot."""
     watch = Watch(SECRET)
-    a.h.run(as_user("alice", "cat", f"{SECRET}/note.txt"))
+    a.h.run(as_user("alice", "sha256sum", f"{SECRET}/note.txt"))
     want("note.txt" in watch.seen(), "the watch sees nothing")
+    moved = guest(a, "mv /lab/files/sub /lab/files/other", check=False)
+    want(moved.code != 0, "the guest can move a folder that holds a read-only path")
     guest(a, "rm -f /root/stop")
-    held = a.h.background(as_user("alice", "vmlab", "exec", "e2e-server-shares/lin", "--timeout", "900", "--",
-                                  "sh", "-c", SWAP), cwd="/home/alice")
-    worked = refused = 0
+    here = "/home/dana/stop"
+    held = [a.h.background(as_user("alice", "vmlab", "exec", "e2e-server-shares/lin", "--timeout", "900", "--", "sh",
+                                   "-c", swaps("/lab/files/free", "/root/stop", "/root/swaps")), cwd="/home/alice"),
+            a.h.background(as_user("dana", "sh", "-c", swaps(f"{LAB}/files/sub", here, "/home/dana/swaps")))]
+    ends = {what: [0, 0] for what in ("the disc", "the script", "smbd")}
+
+    def tried(what: str, result) -> None:
+        ends[what][result.code != 0] += 1
+        want("/clients/" not in result.err and "secret" not in result.out, f"{what}: {result}")
+
     began = time.monotonic()
     try:
         a.h.wait_until(lambda: count(a, "swaps") > 3, timeout=30, what="the first swaps")
         while time.monotonic() - began < 60:
-            for words in (("vm", "start", "disc"), ("up", "reader")):
-                got = a.dana(*words, timeout=300, check=False)
-                worked, refused = (worked + 1, refused) if got.code == 0 else (worked, refused + 1)
-                want("/clients/" not in got.err, f"{words}: {got.err}")
-            note = a.named("exec", "e2e-server-shares/reader", "--", "cat", "/note.txt", check=False).out
-            want("secret" not in note, "the provision has read a file of the server")
+            tried("the disc", a.dana("vm", "start", "disc", timeout=300, check=False))
             a.dana("vm", "stop", "disc", "--force", check=False, timeout=120)
-            a.dana("destroy", "reader", check=False, timeout=120)
-            # What the guest itself gets by the link is its own.
-            want("secret" not in guest(a, "head -c 100 /lab/files/sub/note.txt", check=False).out,
+            tried("the script", a.dana("up", "reader", timeout=300, check=False))
+            note = a.named("exec", "e2e-server-shares/reader", "--", "head", "-c", "100", "/note.txt", check=False)
+            want("secret" not in note.out, "the provision has read a file of the server")
+            a.named("container", "destroy", "e2e-server-shares/reader", timeout=120)
+            for _ in range(10):
+                tried("smbd", guest(a, "head -c 100 /smb/free/note.txt", check=False))
+            want("secret" not in guest(a, "head -c 100 /lab/files/free/note.txt", check=False).out,
                  "the guest reads a file of the server")
     finally:
         guest(a, "touch /root/stop")
-        held.wait(timeout=60)
-    swaps = count(a, "swaps")
-    want(swaps > 100, f"only {swaps} swaps")
+        a.h.run(as_user("dana", "touch", here))
+        for process in held:
+            process.wait(timeout=60)
+    number = count(a, "swaps")
+    want(number > 100, f"only {number} swaps")
     want(not (names := watch.seen()), f"a program of the server opened {names}")
-    want(worked and refused, f"{worked} starts worked and {refused} did not, so the race was not met")
-    # The link stays: each start says no, and still nothing is opened.
-    guest(a, f"cd /lab/files && mv sub real && ln -s {SECRET} sub")
-    for words in (("vm", "start", "disc"), ("up", "reader")):
-        want(a.dana(*words, check=False, timeout=300).code != 0, f"{words} works with a link to a folder of the server")
-    guest(a, "cd /lab/files && rm sub && mv real sub")
+    want(all(good and bad for good, bad in ends.values()), f"the race was not met: {ends}")
+    # The link stays: each program gets an error, and still nothing is opened.
+    guest(a, f"cd /lab/files && mv free real && ln -s {SECRET} free")
+    want(guest(a, "cat /smb/free/note.txt", check=False).code != 0, "smbd follows a link to a folder of the server")
+    want(a.dana("up", "reader", check=False, timeout=300).code != 0, "the script follows it")
+    guest(a, "cd /lab/files && rm free && mv real free")
     # The guest can change the lab file too. A path outside of the lab folder is still a question to the user.
     text = read(f"{LAB}/vmlab.wcl")
     guest(a, f"sed -i 's|files/sub/disc.iso|{SECRET}/disc.iso|' /lab/vmlab.wcl")
@@ -332,7 +347,7 @@ def swap(a: Accounts) -> str:
     want("16 MiB" in asked.err, f"a lab file of 100 GiB: {asked}")
     write(f"{LAB}/vmlab.wcl", text)
     want(not (names := watch.seen()), f"a program of the server opened {names}")
-    return f"{swaps} swaps, {worked} starts worked and {refused} were refused"
+    return f"{number} swaps by the guest; worked and refused: {ends}"
 
 
 def run(h):

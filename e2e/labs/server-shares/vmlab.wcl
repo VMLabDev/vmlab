@@ -13,8 +13,7 @@ lab "e2e-server-shares" {
     share { host = "files" guest = "/smb" transport = "smb" }
   }
 
-  // Its start opens a file and a folder of the client by their paths, and its
-  // provision another one. The guest `lin` can change these paths.
+  // Its provision reads a file in a folder that the guest `lin` can change.
   container "reader" {
     image   = "alpine:3.22"
     profile = "container"
@@ -22,6 +21,7 @@ lab "e2e-server-shares" {
     provision "scripts/setup.ws" { }
   }
 
+  // Its start opens a file and a folder of the client by their paths.
   vm "disc" {
     template = "scratch"
     arch     = "x86_64"

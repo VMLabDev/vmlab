@@ -4,7 +4,7 @@ use vmlab
 fn setup(lab: Lab) -> Result[unit, string] {
     let reader = lab.this_vm()?
     reader.wait_ready(300)?
-    reader.copy_to("../files/sub/note.txt", "/note.txt")
+    reader.copy_to("../files/free/note.txt", "/note.txt")
 }
 
 fn main(lab: Lab) {
