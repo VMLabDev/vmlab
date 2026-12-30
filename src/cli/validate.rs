@@ -390,8 +390,7 @@ fn miette_to_anyhow(e: ConfigErrors) -> anyhow::Error {
     // The lines after the first of a message are commands to copy (card
     // #3272), which a wrapped report cuts in two. It would cut the paths too
     // that a client gets in its own form (§23.4).
-    if crate::client_paths::is_served()
-        || e.issues.iter().any(|issue| issue.message.contains('\n'))
+    if crate::client_paths::is_served() || e.issues.iter().any(|issue| issue.message.contains('\n'))
     {
         return anyhow::anyhow!("{:?}", Unwrapped(e));
     }
