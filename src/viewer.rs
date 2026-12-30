@@ -322,10 +322,15 @@ fn bridged_command(
 /// Returns the password the helper's bridge asks every TCP peer for. The
 /// helper hands it to the viewer where it can; the caller prints it for
 /// the viewer that asks the user instead.
-pub fn spawn_detached_bridge(lab: &str, vm: &str) -> Result<String> {
+///
+/// `server` is the one that the machine runs on, when it is not this one.
+pub fn spawn_detached_bridge(server: Option<&str>, lab: &str, vm: &str) -> Result<String> {
     let exe = std::env::current_exe().context("locating vmlab binary")?;
     let exe = exe.to_string_lossy().into_owned();
-    let args = ["__vncbridge", "--lab", lab, "--vm", vm];
+    let mut args = vec!["__vncbridge", "--lab", lab, "--vm", vm];
+    if let Some(server) = server {
+        args.extend(["--server", server]);
+    }
     // `setsid` puts the helper in its own session so closing the terminal
     // doesn't SIGHUP it; fall back to a plain spawn if it isn't installed.
     let mut cmd = if on_path("setsid") {
@@ -364,7 +369,7 @@ pub fn open_for(lab: &str, vm: &str, hypervisor: HypervisorKind) -> Result<()> {
     match viewer {
         Some(v) if v.transport == Transport::Unix => launch(&v, &sock.display().to_string()),
         Some(_) => {
-            let password = spawn_detached_bridge(lab, vm)?;
+            let password = spawn_detached_bridge(None, lab, vm)?;
             println!("gui: opened a viewer for {vm} (if it asks for a password: {password})");
             Ok(())
         }

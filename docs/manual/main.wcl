@@ -31,6 +31,7 @@ import "./pages/guide/usb.wcl"
 import "./pages/guide/audio.wcl"
 import "./pages/guide/snapshots.wcl"
 import "./pages/guide/worktrees.wcl"
+import "./pages/guide/server-mode.wcl"
 import "./pages/guide/scripting.wcl"
 import "./pages/guide/vision.wcl"
 import "./pages/guide/recording.wcl"
@@ -141,6 +142,7 @@ site manual {
       chapter "Guest audio"                          { page = guide_audio }
       chapter "Snapshots"                            { page = guide_snapshots }
       chapter "Worktree labs"                        { page = guide_worktrees }
+      chapter "Labs on a server (unfinished)"        { page = guide_server_mode }
       chapter "Guest automation with wscript"        { page = guide_scripting }
       chapter "Screens, input and vision"            { page = guide_vision }
       chapter "Console recording"                    { page = guide_recording }
