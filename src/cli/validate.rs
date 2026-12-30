@@ -381,30 +381,12 @@ fn validation_error(root: &Path, issues: config::IssueList) -> ConfigErrors {
 }
 
 fn miette_to_anyhow(e: ConfigErrors) -> anyhow::Error {
-    // The lab file of a client that is away. The report has nothing to add.
-    let mut messages = e.issues.iter().map(|issue| issue.message.as_str());
-    let away = |text| crate::client_paths::away(Path::new(&e.name), text);
-    if let Some(text) = messages.find_map(away) {
-        return anyhow::anyhow!(text);
-    }
     // The lines after the first of a message are commands to copy (card
-    // #3272), which a wrapped report cuts in two. It would cut the paths too
-    // that a client gets in its own form (§23.4).
-    if crate::client_paths::is_served() || e.issues.iter().any(|issue| issue.message.contains('\n'))
-    {
-        return anyhow::anyhow!("{:?}", Unwrapped(e));
+    // #3272), which a wrapped report cuts in two.
+    if e.issues.iter().any(|issue| issue.message.contains('\n')) {
+        return anyhow::anyhow!(e.unwrapped_report());
     }
-    anyhow::anyhow!("{:?}", miette::Report::new(e))
-}
-
-/// The report of the errors with no line wrapped.
-struct Unwrapped(ConfigErrors);
-
-impl std::fmt::Debug for Unwrapped {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let handler = miette::MietteHandlerOpts::new().wrap_lines(false).build();
-        miette::ReportHandler::debug(&handler, &self.0, f)
-    }
+    anyhow::anyhow!(e.report())
 }
 
 #[cfg(test)]
@@ -420,23 +402,6 @@ mod tests {
         let shown = miette_to_anyhow(error).to_string();
         assert!(shown.contains(&command), "{shown}");
         assert!(shown.contains("the limit is too low"), "{shown}");
-    }
-
-    /// The lab file is in the mount of a client that is away (§23.4).
-    #[test]
-    fn a_lab_file_out_of_reach_names_the_client_and_its_path() {
-        let file = "/state/clients/00112233445566778899aabbccddeeff/root/home/ann/web/vmlab.wcl";
-        let read = |error: &str| {
-            let issue = config::Issue::new(format!("cannot read {file}: {error}"));
-            let error = config::diagnostic("", file, Path::new("/"), vec![issue]);
-            miette_to_anyhow(error).to_string()
-        };
-        let shown = read("Input/output error (os error 5)");
-        assert!(shown.contains("are out of reach"), "{shown}");
-        assert!(shown.contains(" /home/ann/web/vmlab.wcl "), "{shown}");
-        assert!(!shown.contains("/state/"), "{shown}");
-        let shown = read("Permission denied (os error 13)");
-        assert!(shown.contains("Permission denied"), "{shown}");
     }
 
     /// A host that knows no profile and no template.

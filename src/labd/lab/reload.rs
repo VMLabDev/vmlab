@@ -37,7 +37,7 @@ impl LabRuntime {
     /// changes the network, apply nothing and say what changed.
     pub async fn reload(self: &Arc<Self>) -> Result<ReloadReport, CommandError> {
         let mut file = crate::config::load_lab_root(&self.root)
-            .map_err(|e| CommandError::invalid(format!("{:?}", miette::Report::new(e))))?;
+            .map_err(|e| CommandError::invalid(e.report()))?;
         crate::instance::adopt(&mut file, &self.name, &self.root)
             .map_err(|e| CommandError::invalid(format!("{e:#}")))?;
         crate::config::validate::check_server(&file)
