@@ -445,6 +445,9 @@ pub struct Firmware {
     halting: Option<u64>,
     /// When that request came, by [`Self::call_clock`].
     asked: u64,
+    /// The queues whose job was in the air or waited for a pipeline at that
+    /// request, each until its job is over.
+    awaited: Vec<u64>,
     /// A `DestroyContext` of the driver of 27.3.1 stays in the device control
     /// channel until the jobs of its context are over (card #3602).
     control_waits: bool,
@@ -488,6 +491,11 @@ pub const HALT_BUILDS_NS: u64 = 5_000_000_000;
 /// which the host's driver ends it. The driver asks 5 s after the start of the
 /// job: a render has 9 s of the 10 s of [`queue::JOB_DEADLINE_NS`].
 pub const HALT_RENDER_NS: u64 = 4_000_000_000;
+/// How long a render that waited for a pipeline runs at least when it starts
+/// again near or past [`HALT_RENDER_NS`] (card #3747, mark D). It starts at
+/// [`HALT_BUILDS_NS`] at the latest, so it is told to stop before the driver of
+/// 13.5 gives up. A frame of 46 draws took 0.25 s (TR).
+pub const HALT_RESTART_NS: u64 = 500_000_000;
 
 /// How long the firmware goes on with the jobs that are ready after the AP
 /// told it to sleep (stop G2350, card #3578, mark D). Apple's driver of 27.3.1
@@ -533,6 +541,7 @@ impl Firmware {
             stop: Stop::default(),
             halting: None,
             asked: 0,
+            awaited: Vec::new(),
             control_waits: false,
             falls_asleep: None,
             logged: BTreeSet::new(),
@@ -624,9 +633,11 @@ impl Firmware {
     /// gets [`HALT_GRACE`] to end by itself, is then told to stop, and mostly
     /// ends in the same time again. The jobs behind it wait for the answer
     /// alone. A render gets [`HALT_RENDER_NS`] ([`Self::stop_late_render`]), and
-    /// one that waits for a build [`HALT_BUILDS_NS`] (G2675). A single
-    /// submission of the host has no limit here (stop G2511). `true` as
-    /// [`Self::settle`].
+    /// one that waits for a build [`HALT_BUILDS_NS`] (G2675). When the build is
+    /// there first, that render starts again after the request, and has the
+    /// limit of a render from the request on, not from its new start (card
+    /// #3747). A single submission of the host has no limit here (stop G2511).
+    /// `true` as [`Self::settle`].
     fn request_halt(&mut self, number: u64) -> bool {
         // A render that waits for a pipeline of the host is the one that takes
         // the driver too long: the answer comes at its end (G2670).
@@ -640,6 +651,9 @@ impl Firmware {
         let computes = !builds && in_air.is_some_and(|f| f.pipe() == queue::pipe::COMPUTE);
         self.halting = Some(number);
         self.asked = (self.call_clock)();
+        let in_air = in_air.map(|flight| flight.queue());
+        let waits = self.state.queues.builds.iter().map(|(queue, _)| *queue);
+        self.awaited = in_air.into_iter().chain(waits).collect();
         let mut ring =
             self.with_engine(|engine, state, _| engine.halt_is_open(&state.queues, number));
         for stop in [false, true] {
@@ -655,16 +669,17 @@ impl Firmware {
         ring
     }
 
-    /// The render that was in the air at the driver's request for a halt goes on
-    /// for too long: it stops before its next submission (stop G1410). A job that
-    /// started after the request is another one.
+    /// The render that the driver's request for a halt waits for goes on for too
+    /// long: it stops before its next submission (stop G1410). It can have
+    /// started again after the request, when its pipeline was there (card
+    /// #3747). Any other job that started after the request goes on.
     fn stop_late_render(&mut self) {
+        let Some(flight) = self.flight.as_ref().filter(|_| self.halting.is_some()) else {
+            return;
+        };
         let limit = self.asked.saturating_add(HALT_RENDER_NS);
-        if self.halting.is_some()
-            && self.flight.is_some()
-            && self.flown <= self.asked
-            && (self.call_clock)() >= limit
-        {
+        let limit = limit.max(self.flown.saturating_add(HALT_RESTART_NS));
+        if self.awaited.contains(&flight.queue()) && (self.call_clock)() >= limit {
             self.stop.store(true, Ordering::SeqCst);
         }
     }
@@ -720,8 +735,13 @@ impl Firmware {
         }
         let held = self.held;
         self.held |= self.halting.is_some();
+        let queue = self.flight.as_ref().map(|flight| flight.queue());
         let mut ring = self.with_engine(|engine, state, _| engine.land(&mut state.queues, landed));
         self.held = held;
+        let builds = &self.state.queues.builds;
+        if self.flight.is_none() && !builds.iter().any(|(info, _)| Some(*info) == queue) {
+            self.awaited.retain(|info| Some(*info) != queue);
+        }
         match &self.flight {
             // A second start operation of the same command.
             Some(flight) if self.halting.is_some() && !self.state.queues.builds() => {

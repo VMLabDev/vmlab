@@ -1032,6 +1032,11 @@ impl Flight {
     pub fn pipe(&self) -> u32 {
         self.queue.pipe
     }
+
+    /// The `QueueInfo` of the job's queue.
+    pub fn queue(&self) -> u64 {
+        self.queue.info
+    }
 }
 
 /// The firmware's side of the job path, over the guest's memory.
