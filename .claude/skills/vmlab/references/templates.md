@@ -275,10 +275,13 @@ template "macos" {
 - `version` is exactly `13.5` or `27.3.1`. The restore image is the user's own
   file. Its path may be absolute or a link; a `url` is refused.
 - 27.3.1 has two encrypted images. Their keys are the `image_key` lines in
-  `host { apple { … } }`. The user gets the image and the keys on a Mac with
-  `perl scripts/macos-image-keys.pl 27.3.1`. A build asks Apple for nothing. With
+  `host { apple { … } }`. The user gets the image, the keys, `pmp_clpc_name` and
+  `dcp_interface` on a Mac with `perl scripts/macos-image-keys.pl 27.3.1`. A build asks Apple for nothing. With
   a missing or wrong key it refuses before it writes a disk and names the image
   and the script.
+- `dcp_interface` in the same block: without it 27.3.1 has no display, and a
+  build of 27.3.1 with a `login` refuses before it writes anything. 13.5 needs
+  none.
 - `pmp_clpc_name` in the same block may stay empty. macOS then uses four of its
   eight CPUs, and the build warns.
 - `login` and `gpu { mode = "agx" }` belong together. With both the build boots

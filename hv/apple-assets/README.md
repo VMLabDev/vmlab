@@ -39,8 +39,9 @@ The system image and the OS cryptex in the restore image of 27.3.1 are Apple
 Encrypted Archives. Their keys are in the host configuration of the user
 (`image_key` in `host { apple { … } }`), not in this directory, and a build asks
 no server for one (`src/template/archive_key.rs`). The user gets the image and
-the keys on a Mac with `scripts/macos-image-keys.pl`: the manual has a page
-about it, "macOS image keys". A key falls under rule C2 as an Apple file does.
+the keys on a Mac with `scripts/macos-image-keys.pl`, which also writes
+`pmp_clpc_name` and `dcp_interface`: the manual has a page about it, "macOS
+image keys". A key falls under rule C2 as an Apple file does.
 
 ## Fetching the files
 

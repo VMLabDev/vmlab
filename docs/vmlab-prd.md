@@ -205,7 +205,7 @@ every `macos-m1` VM on the host gets it, and unset the second CPU cluster stays
 idle, which vmlab-hv logs once at boot. A snapshot records only whether it was
 set; a restore takes it from the host config again. `dcp_interface` is a value
 of the display firmware of macOS 27.3.1; it may stay empty, and 27.3.1 then has
-no display. A block
+no display. `scripts/macos-image-keys.pl` writes both values (§22.9). A block
 `image_key "<release>" "<image>" { key = "…" }`, any number of them, holds the
 key of one encrypted image of a macOS restore image (32 bytes in base64; the
 same labels twice are an error, unknown ones are not). Only a macOS template
@@ -4206,7 +4206,11 @@ m1n1, U-Boot and Linux.
   anything, and refuses a missing one by the name of the image and a wrong
   one by its field. `scripts/macos-image-keys.pl`, which the user runs on a
   Mac, gets the restore image and the keys from Apple, one key request for
-  each encrypted image, and writes the file for the host config.
+  each encrypted image, and writes the file for the host config. It also finds
+  `pmp_clpc_name` and, for 27.3.1, `dcp_interface` in the restore image and
+  writes them into that file (card #3794). It writes a value only when exactly
+  one fits. Without the first it warns, and without the second it ends with an
+  error after it has written the rest.
 - **macOS on the M1 (phase macos-m1, card MC14; design A1 to A7).** A
   `board = "j274"` VM or template on the profile `macos-m1` is macOS: it
   boots the macOS boot set its template carries, through vmlab-hv's boot
@@ -4276,7 +4280,9 @@ m1n1, U-Boot and Linux.
   **With one `login` and `gpu { mode = "agx" }` the build boots macOS**
   (`template/macos_setup.rs`, card #3275). Before it composes the disk it
   asks the host for a GPU that can draw the login window, for the space and,
-  with a warning, for the memory and for `pmp_clpc_name`. The first boot lets
+  with a warning, for the memory and for `pmp_clpc_name`. A build of 27.3.1
+  without `dcp_interface` is refused there by the field and the script, since
+  macOS would have no display. The first boot lets
   the first-boot work of macOS end and makes the declared account as an
   administrator. The second boot logs the account in once and answers the
   window for the type of the keyboard. Neither has a network. The first login

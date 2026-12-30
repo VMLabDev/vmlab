@@ -1,12 +1,14 @@
 #!/usr/bin/perl
 # Get what a build of a macOS template needs from Apple, on a real Mac: the
-# restore image of a release, and the keys of its encrypted images as a host
-# configuration of vmlab. The manual describes it on the page "macOS image
-# keys" (docs/manual/pages/guide/macos-image-keys.wcl).
+# restore image of a release, and as a host configuration of vmlab the keys of
+# its encrypted images and two values, pmp_clpc_name and dcp_interface. The
+# manual describes it on the page "macOS image keys"
+# (docs/manual/pages/guide/macos-image-keys.wcl).
 #
-# It uses what macOS brings along (perl with its own modules, curl, openssl),
-# needs no sudo, and changes nothing on the Mac but the image and the one
-# file with the keys. It prints no key, and sends Apple nothing about the Mac.
+# It uses what macOS brings along (perl with its own modules, curl, openssl,
+# compression_tool), needs no sudo, and changes nothing on the Mac but the
+# image and the one file that it writes. It prints no key and no value, and
+# sends Apple nothing about the Mac.
 #
 # Where a key comes from: an encrypted image is an Apple Encrypted Archive.
 # Its start, which is not encrypted, names a key file on a public server of
@@ -15,6 +17,10 @@
 # The script gets the key file with one request, unwraps the key and checks
 # it against the archive. The public descriptions of the format are named in
 # hv/crates/vmlab-hv-firmware/src/apple/aea.rs.
+#
+# Where the two values come from: the files of the restore image for the
+# machine that vmlab builds for. The script finds them there at each run, and
+# takes one only when exactly one fits.
 
 use strict;
 use warnings;
@@ -50,6 +56,8 @@ my @IMAGES = (
     ['Cryptex1,SystemOS', 'os-cryptex'],
     ['Cryptex1,AppOS', 'app-cryptex'],
 );
+# The releases that show nothing without dcp_interface.
+my %NEEDS_INTERFACE = ('27.3.1' => 1);
 
 my $KEY_HOST = 'wkms-public.apple.com';
 my $URL_FIELD = 'com.apple.wkms.fcs-key-url';
@@ -61,6 +69,8 @@ my $MAX_KEY_FILE = 1 << 16;
 my $MAX_DIRECTORY = 1 << 24;
 my $MAX_MANIFEST = 1 << 27;
 my $MAX_FIELDS = 1 << 20;
+# The most bytes of a file of the image that a value is looked for in.
+my $MAX_FILE = 1 << 28;
 # How much one request to the server of the image asks for at least.
 my $CHUNK = 1 << 16;
 # What stays free on the volume beside the image.
@@ -69,12 +79,13 @@ my $SPARE = 1 << 30;
 my $USAGE = <<"END";
 usage: perl macos-image-keys.pl [--keys-only] [--image FILE] [--out FILE] RELEASE
 
-Get the macOS restore image of RELEASE (@{[join ' or ', sort keys %RELEASES]}) and the keys of its
-encrypted images, on a Mac.
+Get the macOS restore image of RELEASE (@{[join ' or ', sort keys %RELEASES]}), the keys of its
+encrypted images and the values that vmlab needs beside them, on a Mac.
 
-  --keys-only   write the keys alone and do not download the image
+  --keys-only   write the keys and the values, and do not download the image
   --image FILE  the restore image (default: macos-RELEASE-restore.ipsw)
-  --out FILE    the file with the keys (default: vmlab-image-keys-RELEASE.wcl)
+  --out FILE    the file with the keys and the values
+                (default: vmlab-image-keys-RELEASE.wcl)
 END
 
 my ($tmp, $made);
@@ -82,7 +93,7 @@ my $read = 0;
 
 $SIG{$_} = sub { exit 130 } for qw(HUP INT TERM);
 END {
-    # A file with the keys that did not get finished.
+    # A file that did not get finished.
     unlink $made if defined $made;
 }
 
@@ -364,23 +375,231 @@ sub text_at {
     return ref $value ? undef : $value;
 }
 
-# The member of the restore image for each of @IMAGES that the board has.
-sub images_of_board {
+# The build identities of the board.
+sub identities {
     my ($xml) = @_;
     $xml =~ m{\A.*?<plist[^>]*>}gcs or fail('the build manifest is no property list');
     my $root = plist_value(\$xml, 0);
     my $identities = ref $root eq 'HASH' ? $root->{BuildIdentities} : undef;
     ref $identities eq 'ARRAY' && @$identities
         or fail("the build manifest has no build identity of $BOARD");
+    return $identities;
+}
+
+# The member of the restore image that the board has for $key, or undef.
+sub path_of {
+    my ($identities, $key) = @_;
+    my %paths = map { $_ => 1 } grep { defined }
+        map { text_at($_, 'Manifest', $key, 'Info', 'Path') } @$identities;
+    keys %paths < 2 or fail("the build manifest names more than one file for $key");
+    return (keys %paths)[0];
+}
+
+# --- the two values ---
+
+# What the Image4 payload $name of the image holds, unpacked.
+sub payload {
+    my ($at, $members, $name) = @_;
+    my $member = $members->{$name} or fail("the restore image has no $name");
+    $member->{size} <= $MAX_FILE or fail("$name is too large");
+    my $bytes = member_start($at, $members, $name, $member->{size});
+    my $form = "$name is not in the form that is read";
+    # A DER value: its tag, where its content starts, and where it ends.
+    my $der = sub {
+        my ($from) = @_;
+        my ($tag, $length) = unpack 'C2', substr $bytes, $from, 2;
+        defined $length or fail($form);
+        $from += 2;
+        if ($length & 0x80) {
+            my $n = $length & 0x7f;
+            $n >= 1 && $n <= 4 && $from + $n <= length $bytes or fail($form);
+            $length = unpack 'N', substr("\0\0\0\0" . substr($bytes, $from, $n), -4);
+            $from += $n;
+        }
+        $from + $length <= length $bytes or fail($form);
+        return ($tag, $from, $from + $length);
+    };
+    my ($tag, $from, $end) = $der->(0);
+    $tag == 0x30 or fail($form);
+    my @parts;
+    while ($from < $end && @parts < 4) {
+        push @parts, [$der->($from)];
+        $from = $parts[-1][2];
+    }
+    @parts == 4 && $parts[3][0] == 4
+        && substr($bytes, $parts[0][1], $parts[0][2] - $parts[0][1]) eq 'IM4P' or fail($form);
+    my $packed = substr $bytes, $parts[3][1], $parts[3][2] - $parts[3][1];
+    return $packed if substr($packed, 0, 3) ne 'bvx';
+    my ($in, $to) = ("$tmp/packed", "$tmp/unpacked");
+    write_new($in, $packed);
+    my (undef, $ok) = output_of('compression_tool', '-decode', '-a', 'lzfse', '-i', $in, '-o', $to);
+    my $whole = $ok && -e $to ? slurp($to) : '';
+    unlink $in, $to;
+    length $whole or fail("$name cannot be unpacked");
+    return $whole;
+}
+
+# The load commands of the Mach-O file at $at of $$file: the kind of each,
+# where it starts, and its size.
+sub load_commands {
+    my ($file, $at) = @_;
+    my $damaged = 'a program file of the restore image is damaged';
+    $at + 32 <= length $$file && substr($$file, $at, 4) eq "\xcf\xfa\xed\xfe" or fail($damaged);
+    my ($count) = unpack 'V', substr $$file, $at + 16, 4;
+    my $pos = $at + 32;
+    my @all;
+    for (1 .. $count) {
+        $pos + 8 <= length $$file or fail($damaged);
+        my ($kind, $size) = unpack 'V2', substr $$file, $pos, 8;
+        $size >= 8 && $pos + $size <= length $$file or fail($damaged);
+        push @all, [$kind, $pos, $size];
+        $pos += $size;
+    }
+    return @all;
+}
+
+# The bytes of each section $want of the Mach-O file at $at of $$file.
+sub sections {
+    my ($file, $at, $want) = @_;
     my @found;
-    for (@IMAGES) {
-        my ($key, $name) = @$_;
-        my %paths = map { $_ => 1 } grep { defined }
-            map { text_at($_, 'Manifest', $key, 'Info', 'Path') } @$identities;
-        keys %paths < 2 or fail("the build manifest names more than one file for $key");
-        push @found, [$name, keys %paths] if %paths;
+    for (load_commands($file, $at)) {
+        my ($kind, $pos, $size) = @$_;
+        next if $kind != 0x19 || $size < 72;
+        my $count = unpack 'V', substr $$file, $pos + 64, 4;
+        72 + 80 * $count <= $size or fail('a program file of the restore image is damaged');
+        for my $i (0 .. $count - 1) {
+            my ($name, $length, $offset) =
+                unpack 'Z16 x24 Q< V', substr $$file, $pos + 72 + 80 * $i, 80;
+            next if $name ne $want;
+            $offset + $length <= length $$file
+                or fail('a program file of the restore image is damaged');
+            push @found, substr $$file, $offset, $length;
+        }
     }
     return @found;
+}
+
+# How far a branch goes, whose distance is the $bits bits of $word from bit
+# $from on.
+sub distance {
+    my ($word, $from, $bits) = @_;
+    my $by = $word >> $from & (1 << $bits) - 1;
+    return $by >> $bits - 1 ? $by - (1 << $bits) : $by;
+}
+
+# The values for dcp_interface in the display firmware $file: the constants
+# of 32 bits that its code passes as the second argument to a function which
+# puts that argument at bit 16 of a message.
+sub interfaces {
+    my ($file) = @_;
+    my %found;
+    for my $text (sections(\$file, 0, '__text')) {
+        my @code = unpack 'V*', $text;
+        my $sends = sub {
+            my ($at) = @_;
+            for my $i ($at .. $at + 15) {
+                return 0 if $i < 0 || $i > $#code;
+                return 1 if ($code[$i] & 0xffffffe0) == 0xd3707c20;
+                # The end of the function.
+                return 0 if ($code[$i] & 0xfe000000) == 0xd6000000;
+            }
+            return 0;
+        };
+        for my $start (0 .. $#code - 1) {
+            next if ($code[$start] & 0xffe0001f) != 0x52800001
+                || ($code[$start + 1] & 0xffe0001f) != 0x72a00001;
+            my $value = ($code[$start] >> 5 & 0xffff) | ($code[$start + 1] >> 5 & 0xffff) << 16;
+            # Each way from there to the next call that still has the value.
+            my @ways = ([$start + 2, 0]);
+            my %seen;
+            while (my $way = shift @ways) {
+                my ($at, $steps) = @$way;
+                next if $at < 0 || $at > $#code || $steps > 64 || $seen{$at}++;
+                my $word = $code[$at];
+                if ($word >> 26 == 0x25) {
+                    $found{$value} = 1 if $sends->($at + distance($word, 0, 26));
+                } elsif ($word >> 26 == 0x05) {
+                    push @ways, [$at + distance($word, 0, 26), $steps + 1];
+                } elsif (($word & 0xff000000) == 0x54000000 || ($word & 0x7e000000) == 0x34000000) {
+                    push @ways, [$at + 1, $steps + 1], [$at + distance($word, 5, 19), $steps + 1];
+                } elsif (($word & 0x7e000000) == 0x36000000) {
+                    push @ways, [$at + 1, $steps + 1], [$at + distance($word, 5, 14), $steps + 1];
+                } elsif (($word & 0xfe000000) != 0xd6000000 && ($word & 0x1f) != 1
+                    && !(($word & 0x3e400000) == 0x28400000 && ($word >> 10 & 0x1f) == 1)) {
+                    push @ways, [$at + 1, $steps + 1];
+                }
+            }
+        }
+    }
+    return map { sprintf '%08x', $_ } keys %found;
+}
+
+# The names of the events of the power manager in the device tree $tree.
+sub events {
+    my ($tree) = @_;
+    my $damaged = 'the device tree of the restore image is damaged';
+    my %names;
+    for (my $at = 0; $at + 8 <= length $tree;) {
+        my ($count) = unpack 'V', substr $tree, $at, 4;
+        $at += 8;
+        my %node;
+        for (1 .. $count) {
+            $at + 36 <= length $tree or fail($damaged);
+            my ($name, $size) = unpack 'Z32 V', substr $tree, $at, 36;
+            $size &= 0x7fffffff;
+            $at + 36 + $size <= length $tree or fail($damaged);
+            $node{$name} = substr $tree, $at + 36, $size;
+            $at += 36 + ($size + 3 & ~3);
+        }
+        next if !defined $node{name} || $node{name} !~ /\Apmgr\0/ || !defined $node{events};
+        $names{substr $_, 1, 3} = 1 for $node{events} =~ /([!-~]{4,})/g;
+    }
+    return \%names;
+}
+
+# The values for pmp_clpc_name in the kernel $kernel: the names of three
+# characters that the performance controller, the power manager and the
+# platform driver all have, and that is an event of the power manager.
+sub pmp_names {
+    my ($kernel, $events) = @_;
+    my %strings;
+    for (load_commands(\$kernel, 0)) {
+        my ($kind, $pos, $size) = @$_;
+        next if $kind != 0x80000035 || $size < 32;
+        my ($offset, $name) = unpack 'x16 Q< V', substr $kernel, $pos, $size;
+        next if $name >= $size;
+        my ($driver) = unpack('Z*', substr $kernel, $pos + $name, $size - $name)
+            =~ /\Acom\.apple\.driver\.(AppleT8103CLPCv3|ApplePMGR|AppleARMPlatform)\z/ or next;
+        push @{$strings{$driver}}, map { split /\0+/ } sections(\$kernel, $offset, '__cstring');
+    }
+    my @own = @{$strings{AppleT8103CLPCv3} || []};
+    my ($manager, $platform) =
+        map { my %all = map { $_ => 1 } @{$strings{$_} || []}; \%all } qw(ApplePMGR AppleARMPlatform);
+    my %found;
+    for my $i (0 .. $#own) {
+        my $name = $own[$i];
+        next if $name !~ /\A[!-~]{3}\z/ || !$manager->{$name} || !$platform->{$name}
+            || !$events->{$name};
+        # A member of a table of short names is a counter, not the name that
+        # is asked for.
+        next if grep { $_ >= 0 && $_ < @own && length $own[$_] <= 4 } $i - 1, $i + 1;
+        $found{$name} = 1;
+    }
+    return keys %found;
+}
+
+# The one value that $find gives for $field, else undef and why.
+sub only {
+    my ($field, $find) = @_;
+    my @values = eval { $find->() };
+    if ($@) {
+        (my $why = $@) =~ s/\Amacos-image-keys: |\n\z//g;
+        return (undef, "$field: not found: $why.");
+    }
+    return $values[0] if @values == 1;
+    return (undef, @values
+        ? "$field: " . @values . ' values fit, and the script does not guess.'
+        : "$field: not found in the restore image.");
 }
 
 # --- the key of an archive ---
@@ -595,31 +814,61 @@ sub main {
     my $manifest = $members->{'BuildManifest.plist'};
     $manifest && $manifest->{size} <= $MAX_MANIFEST
         or fail('the restore image has no build manifest that can be read');
-    my $xml = member_start($at, $members, 'BuildManifest.plist', $manifest->{size});
+    my $identities = identities(
+        member_start($at, $members, 'BuildManifest.plist', $manifest->{size}));
     my @encrypted;
-    for (images_of_board($xml)) {
-        my ($label, $member) = @$_;
+    for (@IMAGES) {
+        my ($key, $label) = @$_;
+        my $member = path_of($identities, $key);
+        defined $member or next;
         my $archive = prologue($at, $members, $member) or next;
         push @encrypted, [$label, $archive];
     }
-    say_line("Read $read of the $release->{size} bytes of the image to find its encrypted images.");
-    if (!@encrypted) {
-        say_line("macOS $name has no encrypted image, so vmlab needs no key. No file was written.");
+
+    my $file_of = sub {
+        my $member = path_of($identities, $_[0]);
+        defined $member or fail("the build manifest names no $_[0]");
+        return payload($at, $members, $member);
+    };
+    my (@fields, @lines, $no_display);
+    my ($pmp, $why) = only('pmp_clpc_name',
+        sub { pmp_names($file_of->('KernelCache'), events($file_of->('DeviceTree'))) });
+    if (defined $pmp) {
+        push @fields, 'pmp_clpc_name';
+        (my $text = $pmp) =~ s/(["\\\$])/\\$1/g;
+        push @lines, "    pmp_clpc_name = \"$text\"\n";
+    } else {
+        warn "macos-image-keys: warning: $why Without it macOS uses four of its eight CPUs.\n";
+    }
+    if ($NEEDS_INTERFACE{$name}) {
+        (my $interface, $why) = only('dcp_interface', sub { interfaces($file_of->('DCP')) });
+        if (defined $interface) {
+            push @fields, 'dcp_interface';
+            push @lines, "    dcp_interface = \"$interface\"\n";
+        } else {
+            $no_display = "$why Without it macOS $name has no display, and vmlab refuses to build "
+                . 'a template with a login';
+        }
+    }
+    say_line("Read $read of the $release->{size} bytes of the image to find what vmlab needs.");
+    say_line("macOS $name has no encrypted image, so vmlab needs no key.") if !@encrypted;
+    if (!@encrypted && !@lines) {
+        say_line('No file was written.');
+        fail($no_display) if defined $no_display;
         return;
     }
 
     # The place for the keys first: no request for a key that cannot be kept.
     sysopen my $file, $out, O_WRONLY | O_CREAT | O_EXCL, 0600 or fail("cannot create $out: $!");
     $made = $out;
-    my @lines;
     for (@encrypted) {
         my ($label, $archive) = @$_;
         my $key = encode_base64(key_of($archive, $label), '');
         push @lines, "    image_key \"$name\" \"$label\" { key = \"$key\" }\n";
     }
     print {$file} <<"END" or fail("cannot write $out: $!");
-// The keys of the encrypted images of macOS $name, for the host
-// configuration of vmlab (~/.config/vmlab/config.wcl). Keep this file private.
+// What vmlab needs of Apple's for macOS $name, for the host configuration of
+// vmlab (~/.config/vmlab/config.wcl). Keep this file private.
 import <vmlab-host.wcl>
 
 host {
@@ -630,8 +879,8 @@ END
     close $file or fail("cannot write $out: $!");
     undef $made;
 
-    my $labels = join ' and ', map { "\"$_->[0]\"" } @encrypted;
-    say_line("Wrote the keys of $labels to $out (mode 600).");
+    my @wrote = (@fields, map { "the key of \"$_->[0]\"" } @encrypted);
+    say_line('Wrote ' . join(' and ', @wrote) . " to $out (mode 600).");
     print <<"END";
 
 On the vmlab host:
@@ -642,10 +891,15 @@ END
     print <<"END";
 - Copy $out there, over a connection that you trust, and remove it from this Mac.
 - Without a ~/.config/vmlab/config.wcl: make the copy that file, with mode 600.
-- With one: add the image_key lines to the block apple {} inside its host {}.
-  A file has one host {} and one apple {}. Add apple {} when it is missing.
+- With one: add the lines inside apple {} of the copy to the block apple {}
+  inside its host {}. A file has one host {} and one apple {}. Add apple {}
+  when it is missing.
+- Your file may have some of them already: @{[join ', ', @fields, @encrypted ? 'image_key' : ()]}.
+  Each field, and each image_key with the same two labels, may be there one
+  time only. Compare the old line with the new one and keep one of them.
 - Run `vmlab validate` in a lab folder: it reads the file.
 END
+    fail($no_display) if defined $no_display;
 }
 
 main();
