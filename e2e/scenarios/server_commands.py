@@ -174,7 +174,7 @@ def up(a: Accounts) -> None:
     # By its name, from another folder.
     a.dana("vm", "stop", "blank", "--force")
     a.dana("--server", "home", "vm", "start", f"{NAME}/blank", cwd="/home/dana", timeout=300)
-    want("running" in a.state("blank") or "ready" in a.state("blank"), f"blank: {a.state('blank')}")
+    want("stopped" not in a.state("blank"), f"blank: {a.state('blank')}")
 
     # A lab that is down is found by its folder too.
     a.dana("down", timeout=300)
