@@ -116,10 +116,14 @@ async fn run_async(lab: String, root: PathBuf) -> Result<()> {
         .with_context(|| format!("lab {lab} already has a daemon"))?;
 
     let mut config = crate::config::load_lab_root(&root)
-        .map_err(|e| anyhow::anyhow!("cannot load lab config: {e}"))?;
+        .map_err(|e| {
+            let text = format!("cannot load lab config: {e}");
+            anyhow::anyhow!(crate::client_paths::away(&root, &text).unwrap_or(text))
+        })?;
     // The CLI chose the name, an instance of the declared one when this
     // directory runs as one (see crate::instance); everything below keys on it.
     crate::instance::adopt(&mut config, &lab, &root)?;
+    crate::config::validate::check_server(&config)?;
 
     // The broadcast channel is shared between the protocol server (which
     // fans events out to subscribers) and the event log.
@@ -544,19 +548,40 @@ async fn run_playbook(
     }))
 }
 
+/// Whether the request reads the files that the lab file names.
+fn uses_files(request: &LabRequest) -> bool {
+    matches!(
+        request,
+        LabRequest::Up { .. }
+            | LabRequest::Pull { .. }
+            | LabRequest::Reload {}
+            | LabRequest::MachineStart { .. }
+            | LabRequest::MachineRestart { .. }
+    )
+}
+
 #[async_trait::async_trait]
 impl Handler<LabRequest> for LabdHandler {
     async fn handle(&self, req: LabRequest, stream: &Streamer) -> Result<Value, CommandError> {
+        let uses_files = uses_files(&req);
+        let mut result = self.answer(req, stream).await;
+        if uses_files
+            && let Err(error) = &mut result
+            && let Some(text) = crate::client_paths::away(&self.lab.root, &error.message)
+        {
+            // Nobody may be there to read the answer, and the log keeps it.
+            self.lab.events.emit("client.files_lost", json!({"error": text}));
+            error.message = text;
+        }
+        result
+    }
+}
+
+impl LabdHandler {
+    async fn answer(&self, req: LabRequest, stream: &Streamer) -> Result<Value, CommandError> {
         let lab = &self.lab;
         // Also cover direct protocol clients and edits since the CLI read status.
-        if matches!(
-            req,
-            LabRequest::Up { .. }
-                | LabRequest::Pull { .. }
-                | LabRequest::Reload {}
-                | LabRequest::MachineStart { .. }
-                | LabRequest::MachineRestart { .. }
-        ) {
+        if uses_files(&req) {
             lab.check_host_inputs()?;
         }
         match req {
@@ -602,7 +627,7 @@ impl Handler<LabRequest> for LabdHandler {
                 // A script stops and starts machines as it goes, and is in
                 // the middle of its work while all of them are stopped.
                 let _working = lab.working(format!("the script {script}"));
-                let path = lab.root.join(script);
+                let path = crate::client_paths::resolve(&lab.root, script.as_ref());
                 // `--record` lasts exactly the run (D8): the recordings are
                 // the run's own, so the finalise that ends every recording a
                 // run started — success or failure — ends these too.

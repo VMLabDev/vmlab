@@ -23,6 +23,7 @@ use std::time::Duration;
 
 use wscript::{Context, Fault, HostError, Module, Script, ScriptType, Type};
 
+use crate::client_paths;
 use crate::labd::display::Display;
 use crate::labd::guest_os::GuestOs;
 use crate::labd::lab::LabRuntime;
@@ -486,12 +487,7 @@ impl MachineHandle {
         let path = if path.is_empty() {
             None
         } else {
-            let p = std::path::Path::new(path);
-            let abs = if p.is_absolute() {
-                p.to_path_buf()
-            } else {
-                self.runtime.root.join(p)
-            };
+            let abs = client_paths::resolve(&self.runtime.root, path.as_ref());
             Some(abs.display().to_string())
         };
         let runtime = self.runtime.clone();
@@ -544,14 +540,13 @@ impl MachineHandle {
             .map_err(estr)
     }
 
-    /// Relative local paths resolve against the running script's directory.
+    /// Relative local paths resolve against the running script's directory. In the
+    /// lab of a client all of them mean the client, also in a build of a template,
+    /// whose own root is on the server.
     fn resolve_ref(&self, path: &str) -> PathBuf {
-        let p = PathBuf::from(path);
-        if p.is_absolute() {
-            p
-        } else {
-            self.ref_base.join(p)
-        }
+        let of = client_paths::Client::of;
+        let client = of(&self.runtime.root).or_else(|| of(&self.ref_base));
+        client_paths::resolve_for(client.as_ref(), &self.ref_base, path.as_ref())
     }
 
     /// This machine's framebuffer, or an error naming the capability.

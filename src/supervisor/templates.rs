@@ -282,7 +282,7 @@ impl Drop for OpGuard {
 pub(super) fn load_defs(root: &Path, file: Option<&Path>) -> Result<Vec<TemplateDef>, String> {
     let path = match file {
         Some(file) => file.to_path_buf(),
-        None => root.join(crate::paths::LAB_FILE),
+        None => crate::paths::lab_file(root),
     };
     let source = std::fs::read_to_string(&path)
         .map_err(|e| format!("cannot read {}: {e}", path.display()))?;

@@ -7,6 +7,8 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, bail};
 use sha2::{Digest, Sha256};
 
+use crate::client_paths::Client;
+
 /// Name of the lab definition file, located by walking up from cwd.
 pub const LAB_FILE: &str = "vmlab.wcl";
 /// Lab-local working directory beside the lab file.
@@ -245,7 +247,13 @@ pub fn find_lab_root(start: &Path) -> Result<PathBuf> {
 /// clones across it is painfully slow (issue #2) — pointing `VMLAB_WORK_DIR`
 /// at a container-native named volume fixes that. The lab file stays editable
 /// on the host. Created on demand by the callers that write into it.
+///
+/// The lab of a client on its server (§23.4) has it in the data directory of the
+/// account, or below `VMLAB_WORK_DIR`, and never in the files of the client.
 pub fn lab_local_dir(lab_root: &Path) -> PathBuf {
+    if let Some(client) = Client::of(lab_root) {
+        return client.lab_dir(&work_base().unwrap_or_else(data_dir), lab_root);
+    }
     lab_local_dir_in(work_base().as_deref(), lab_root)
 }
 
@@ -268,13 +276,32 @@ pub(crate) fn lab_local_dir_in(base: Option<&Path>, lab_root: &Path) -> PathBuf 
             let canon = lab_root
                 .canonicalize()
                 .unwrap_or_else(|_| lab_root.to_path_buf());
-            let name = lab_root
-                .file_name()
-                .and_then(|n| n.to_str())
-                .unwrap_or("lab");
-            base.join(format!("{name}-{}", short_hash(&canon)))
+            base.join(name_and_hash(lab_root, &canon))
         }
         None => lab_root.join(LAB_DIR),
+    }
+}
+
+/// `<basename>-<hash>` for the data of the lab with this root.
+pub(crate) fn name_and_hash(lab_root: &Path, hashed: &Path) -> String {
+    let name = lab_root
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("lab");
+    format!("{name}-{}", short_hash(hashed))
+}
+
+/// The lab file in this root. At a client it can be a link.
+pub(crate) fn lab_file(lab_root: &Path) -> PathBuf {
+    crate::client_paths::resolve(lab_root, Path::new(LAB_FILE))
+}
+
+/// The real path of a lab root. That of the lab of a client is one already, and
+/// a look at it would wait for the client.
+pub(crate) fn canonical_root(lab_root: &Path) -> std::io::Result<PathBuf> {
+    match Client::of(lab_root) {
+        Some(_) => Ok(lab_root.to_path_buf()),
+        None => lab_root.canonicalize(),
     }
 }
 

@@ -102,6 +102,14 @@ impl Served {
         self.present.borrow().labs.labs.is_empty()
     }
 
+    /// The folder of the lab that runs under this name, when there is only one.
+    pub fn folder_of(&self, name: &str) -> Option<PathBuf> {
+        let view = self.present.borrow();
+        let mut labs = view.labs.labs.values().filter(|lab| lab.list.name == name);
+        let folder = labs.next()?.list.lab.clone();
+        labs.next().is_none().then_some(folder)
+    }
+
     /// Waits until some lab needs files, or until none does.
     pub async fn wait(&self, is_needed: bool) {
         let mut present = self.present.subscribe();

@@ -47,11 +47,15 @@ pub(crate) fn can_mount() -> bool {
         let path = std::env::var_os("PATH").unwrap_or_default();
         std::env::split_paths(&path).any(|folder| folder.join(name).is_file())
     };
-    let can = Path::new("/dev/fuse").exists() && in_path("fusermount3");
-    if !can {
+    if !Path::new("/dev/fuse").exists() || !in_path("fusermount3") {
         eprintln!("skipped: this machine has no /dev/fuse or no fusermount3");
+        return false;
     }
-    can
+    if let Err(error) = check_fusermount() {
+        eprintln!("skipped: {error:#}");
+        return false;
+    }
+    true
 }
 
 async fn pass(

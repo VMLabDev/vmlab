@@ -10,10 +10,7 @@ use anyhow::{Context as _, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 
 pub(crate) use super::message::Right;
-use crate::config::LabFile;
-use crate::config::model::{
-    ArtefactSource, DiskBlock, Media, Playbook, Provision, TemplateSource, VolumeSource,
-};
+use crate::config::{LabFile, host_paths};
 use crate::labd::share_plan::resolve_share_host;
 
 /// Links on the way of one path, as in the kernel.
@@ -28,6 +25,9 @@ const PATHS: usize = 4096;
 pub(crate) struct List {
     /// The folder of the lab file.
     pub lab: PathBuf,
+    /// The name that the lab runs under, with its instance.
+    #[serde(default)]
+    pub name: String,
     /// What `~` is.
     pub home: PathBuf,
     pub paths: BTreeMap<PathBuf, Allowed>,
@@ -87,7 +87,8 @@ pub(super) fn of_lab_with_work(root: &Path, home: &Path, work: Option<&Path>) ->
 
 /// The same with this home folder and these folders of vmlab.
 pub(super) fn of_lab_in(root: &Path, home: &Path, own: &[PathBuf]) -> Result<List> {
-    let (file, imports) = crate::config::load_lab_root_with_imports(root)?;
+    let (mut file, imports) = crate::config::load_lab_root_with_imports(root)?;
+    crate::instance::apply(&mut file, root)?;
     of_file(&file, &imports, home, own)
 }
 
@@ -110,6 +111,7 @@ fn of_file(file: &LabFile, imports: &[PathBuf], home: &Path, own: &[PathBuf]) ->
         home,
         list: List {
             lab: root.clone(),
+            name: file.lab.name.clone(),
             home: home.to_owned(),
             paths: BTreeMap::new(),
             links: BTreeMap::new(),
@@ -129,8 +131,7 @@ fn of_file(file: &LabFile, imports: &[PathBuf], home: &Path, own: &[PathBuf]) ->
     for import in imports {
         maker.add(import, Right::Read, "import")?;
     }
-    maker.machines(file)?;
-    maker.templates(file)?;
+    maker.named(file)?;
     ensure!(
         maker.list.paths.len() + maker.list.missing.len() <= PATHS,
         "the lab file names more than {PATHS} paths"
@@ -189,109 +190,24 @@ impl Maker<'_> {
         Ok(())
     }
 
-    fn read(&mut self, path: Option<&PathBuf>, by: &str) -> Result<()> {
-        path.map_or(Ok(()), |path| self.add(path, Right::Read, by))
-    }
-
-    fn steps(&mut self, provisions: &[Provision], playbooks: &[Playbook], by: &str) -> Result<()> {
-        for provision in provisions {
-            self.read(Some(&provision.script), &format!("{by}: provision"))?;
-        }
-        for playbook in playbooks {
-            self.read(Some(&playbook.path), &format!("{by}: playbook"))?;
-        }
-        Ok(())
-    }
-
-    fn sources(&mut self, media: &[Media], disks: &[DiskBlock], by: &str) -> Result<()> {
-        for media in media {
-            self.read(Some(&media.from), &format!("{by}: media"))?;
-        }
-        for disk in disks {
-            self.read(disk.from.as_ref(), &format!("{by}: disk"))?;
-        }
-        Ok(())
-    }
-
-    fn machines(&mut self, file: &LabFile) -> Result<()> {
-        let right = |read_only| match read_only {
-            true => Right::Read,
-            false => Right::Write,
-        };
-        for vm in &file.lab.vms {
-            let by = format!("vm \"{}\"", vm.name);
-            for (path, field) in [
-                (&vm.cdrom, "cdrom"),
-                (&vm.floppy, "floppy"),
-                (&vm.m1n1, "m1n1"),
-                (&vm.sep_session, "sep_session"),
-                (&vm.boot_logo, "boot_logo"),
-                (&vm.secure_boot_vars, "secure_boot_vars"),
-            ] {
-                self.read(path.as_ref(), &format!("{by}: {field}"))?;
+    /// All paths of the lab file, and of the definitions beside the lab: vmlab
+    /// checks their files with each command that reads the lab file.
+    fn named(&mut self, file: &LabFile) -> Result<()> {
+        let mut done = Ok(());
+        host_paths::each(&mut file.clone(), &mut |named| {
+            if done.is_err() {
+                return;
             }
-            self.sources(&vm.media, &vm.extra_disks, &by)?;
-            for share in &vm.shares {
-                let host = resolve_share_host(self.root, Some(self.home), &share.host);
-                self.add(&host, right(share.readonly), &format!("{by}: share"))?;
-            }
-            self.steps(&vm.provisions, &vm.playbooks, &by)?;
-        }
-        for container in &file.lab.containers {
-            let by = format!("container \"{}\"", container.name);
-            for volume in &container.volumes {
-                if let VolumeSource::Host(host) = &volume.source {
-                    self.add(host, right(volume.read_only), &format!("{by}: volume"))?;
-                }
-            }
-            self.steps(&container.provisions, &container.playbooks, &by)?;
-        }
-        for handler in &file.lab.handlers {
-            let by = format!("on \"{}\"", handler.event);
-            self.read(Some(&handler.run), &by)?;
-        }
-        Ok(())
-    }
-
-    /// The definitions beside the lab: vmlab checks their files with each
-    /// command that reads the lab file.
-    fn templates(&mut self, file: &LabFile) -> Result<()> {
-        for template in &file.templates {
-            let by = format!("template \"{}\"", template.name);
-            for (path, field) in [
-                (&template.m1n1, "m1n1"),
-                (&template.sep_session, "sep_session"),
-                (&template.boot_logo, "boot_logo"),
-                (&template.secure_boot_vars, "secure_boot_vars"),
-                (&template.first_boot, "first_boot"),
-            ] {
-                self.read(path.as_ref(), &format!("{by}: {field}"))?;
-            }
-            match &template.source {
-                TemplateSource::Iso(source)
-                | TemplateSource::Qcow2(source)
-                | TemplateSource::Image(source) => {
-                    if let ArtefactSource::Path { path, .. } = source {
-                        self.read(Some(path), &format!("{by}: source"))?;
-                    }
-                }
-                TemplateSource::Template { .. } | TemplateSource::Scratch { .. } => {}
-            }
-            self.sources(&template.media, &template.extra_disks, &by)?;
-            self.steps(&template.provisions, &template.playbooks, &by)?;
-            for variant in &template.variants {
-                let by = format!("{by}: variant \"{}\"", variant.name);
-                self.read(variant.first_boot.as_ref(), &format!("{by}: first_boot"))?;
-                self.sources(&variant.media, &[], &by)?;
-                self.steps(&variant.provisions, &variant.playbooks, &by)?;
-            }
-        }
-        Ok(())
+            let home = named.has_home.then_some(self.home);
+            let path = resolve_share_host(self.root, home, named.path);
+            done = self.add(&path, named.right, &named.by);
+        });
+        done
     }
 }
 
-struct Resolved {
-    real: PathBuf,
+pub(crate) struct Resolved {
+    pub real: PathBuf,
     /// Each link that was followed, by its real path, and what it says.
     links: Vec<(PathBuf, PathBuf)>,
     exists: bool,
@@ -300,6 +216,12 @@ struct Resolved {
 /// Follows an absolute path as the kernel does. The part that is not there is
 /// taken as it is written.
 fn resolve(path: &Path) -> Result<Resolved> {
+    resolve_in(Path::new("/"), path)
+}
+
+/// The same with this folder as `/`: neither an absolute link nor `..` leaves
+/// it. The paths that it gives begin there too.
+pub(crate) fn resolve_in(root: &Path, path: &Path) -> Result<Resolved> {
     enum Part {
         Root,
         Up,
@@ -334,7 +256,8 @@ fn resolve(path: &Path) -> Result<Resolved> {
         };
         let next = found.real.join(name);
         if found.exists {
-            match std::fs::read_link(&next) {
+            let here = root.join(next.strip_prefix("/").unwrap_or(&next));
+            match std::fs::read_link(here) {
                 Ok(target) => {
                     ensure!(found.links.len() < LINKS, "too many links");
                     for part in parts(&target).into_iter().rev() {

@@ -96,6 +96,8 @@ pub(super) fn mount(files: &Arc<Files>, at: &Path, runtime: Runtime) -> io::Resu
         MountOption::Subtype("vmlab-client".into()),
         MountOption::NoSuid,
         MountOption::NoDev,
+        // F6: no program is led to a file of the server.
+        MountOption::CUSTOM(super::NO_LINKS.into()),
     ];
     config.n_threads = Some(THREADS);
     config.clone_fd = true;

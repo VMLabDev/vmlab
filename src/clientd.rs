@@ -1278,7 +1278,8 @@ mod tests {
 
     fn request(words: &[&str]) -> Request {
         let words = words.iter().map(|word| (*word).to_owned()).collect();
-        Request::new(words, Some("demo".into()), false, None).unwrap()
+        let lab = ("demo".to_owned(), PathBuf::from("/home/ann/lab"));
+        Request::new(words, Some(lab), false, None).unwrap()
     }
 
     /// Nobody types anything.
@@ -1339,7 +1340,12 @@ mod tests {
             let (exit, output, errors) = result.unwrap();
             assert_eq!(exit, Exit::Code(3));
             let words = format!("{{\"words\":[\"status\",\"{option}\"],\"lab\":\"demo\"");
-            assert_eq!(output, format!("__command {words},\"terminal\":null}}\n"));
+            assert!(output.starts_with(&format!("__command {words},")), "{output}");
+            assert!(output.ends_with(",\"terminal\":null}\n"), "{output}");
+            let number = format!("{:02x}", ALICE as u8).repeat(16);
+            let mount = format!("clients/{number}");
+            assert!(output.contains(&format!("{mount}/root/home/ann/lab\"")), "{output}");
+            assert!(output.contains(&format!("{mount}\",")), "{output}");
             assert_eq!(errors, "no\n");
         }
         assert_eq!(here.link().now.borrow().started, 1);

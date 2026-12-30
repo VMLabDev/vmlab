@@ -36,15 +36,20 @@ use tracing::{info, warn};
 use vmlab_link::accounts::ClientNumber;
 use vmlab_link::conn::Channel;
 
+use crate::client_files::message::{Answer, Request};
+use crate::client_paths::{self, CLIENTS};
 use files::Files;
 use fuse::Mounted;
 
-/// In the state folder, with a folder for each client.
-const CLIENTS: &str = "clients";
-const ROOT: &str = "root";
-
 /// What the kernel calls these mounts.
 const KIND: &str = "fuse.vmlab-client";
+
+/// The kernel follows no link in such a mount, whatever program asks (F6). To read
+/// what a link says still works.
+const NO_LINKS: &str = "nosymfollow";
+
+/// The first version of `fusermount3` that knows it.
+const FUSERMOUNT: [u32; 3] = [3, 17, 1];
 
 /// The next try to take away a mount that a program still uses.
 const AGAIN: Duration = Duration::from_secs(10);
@@ -76,6 +81,14 @@ impl Mounts {
         }
     }
 
+    /// The folder of this client. It needs no mount, and looks at none.
+    pub fn place(&self, number: ClientNumber) -> Result<client_paths::Client> {
+        match &self.folder {
+            Ok((folder, _)) => Ok(client_paths::Client::new(folder.join(number.to_string()))),
+            Err(error) => bail!("{error}"),
+        }
+    }
+
     /// The mount of this client. It is made when it is not there, and stays until
     /// the client is removed or this program ends: a lab can use it at any time.
     pub async fn client(&self, number: ClientNumber) -> Result<Arc<Client>> {
@@ -99,6 +112,12 @@ impl Mounts {
         Ok(client)
     }
 
+    /// The mount of this client, when it has one.
+    pub async fn present(&self, number: ClientNumber) -> Option<Arc<Client>> {
+        let clients = self.clients.lock().await;
+        clients.get(&number).filter(|it| !it.is_over()).cloned()
+    }
+
     /// The client was removed. Its files give errors at once, and the mount goes
     /// when no program uses it any more.
     pub async fn remove(&self, number: ClientNumber) {
@@ -119,7 +138,7 @@ impl Mounts {
 
 impl Client {
     fn mount(own: &Path, runtime: tokio::runtime::Handle) -> Result<Self> {
-        let root = own.join(ROOT);
+        let root = client_paths::Client::new(own.to_owned()).mount();
         private_folder(own)?;
         private_folder(&root)?;
         take_away(&root)?;
@@ -141,7 +160,18 @@ impl Client {
         }
         let mounted = fuse::mount(&files, &root, runtime);
         rights(0o500)?;
-        let mounted = mounted.with_context(|| format!("mounting {}", root.display()))?;
+        let mounted = match mounted {
+            Ok(mounted) => mounted,
+            Err(error) => {
+                check_fusermount()?;
+                return Err(error).with_context(|| format!("mounting {}", root.display()));
+            }
+        };
+        ensure!(
+            follows_no_links(&root)?,
+            "the mount {} would follow links to files of the server",
+            root.display()
+        );
         Ok(Self {
             files,
             mounted: Mutex::new(Some(mounted)),
@@ -170,6 +200,19 @@ impl Client {
         // It is gone already, so this only ends the threads.
         *mounted = None;
         true
+    }
+
+    /// The labs that the client serves files for, and the stamp of each list.
+    pub async fn labs(&self) -> Result<Vec<(PathBuf, u64)>> {
+        let reply = self.files.remote.ask(Request::Allowed).await?;
+        Ok(reply.labs)
+    }
+
+    /// Tells the client that this lab is down (F9).
+    pub async fn release(&self, lab: PathBuf, stamp: u64) -> Result<()> {
+        let request = Request::Release { lab, stamp };
+        self.files.remote.ask(request).await?;
+        Ok(())
     }
 
     /// Asks the client for files over this channel, until it ends.
@@ -221,18 +264,61 @@ fn prepare(folder: &Path) -> Result<(PathBuf, Flock<File>)> {
     Ok((folder, lock))
 }
 
-/// The mounts of this kind below this folder, from the list of the kernel. To
-/// look at a dead one itself would only give an error.
+/// The mounts of this kind below this folder.
 fn mounts_in(folder: &Path) -> Result<Vec<PathBuf>> {
+    let mounts = mounts()?.into_iter().map(|(path, _)| path);
+    Ok(mounts.filter(|path| path.starts_with(folder)).collect())
+}
+
+/// The mounts of this kind and their options, from the list of the kernel. To
+/// look at a dead one itself would only give an error.
+fn mounts() -> Result<Vec<(PathBuf, Vec<u8>)>> {
     let list = std::fs::read("/proc/self/mountinfo").context("reading the list of mounts")?;
     let lines = list.split(|byte| *byte == b'\n');
     let mounts = lines.filter_map(|line| {
         let mut fields = line.split(|byte| *byte == b' ');
         let path = fields.nth(4)?;
+        let options = fields.next()?;
         let kind = fields.skip_while(|field| *field != b"-").nth(1)?;
-        (kind == KIND.as_bytes()).then(|| plain_path(path))
+        (kind == KIND.as_bytes()).then(|| (plain_path(path), options.to_owned()))
     });
-    Ok(mounts.filter(|path| path.starts_with(folder)).collect())
+    Ok(mounts.collect())
+}
+
+fn follows_no_links(root: &Path) -> Result<bool> {
+    let mounts = mounts()?;
+    // The last one is on top.
+    let own = mounts.iter().rfind(|(path, _)| path == root);
+    Ok(own.is_some_and(|(_, options)| {
+        let mut options = options.split(|byte| *byte == b',');
+        options.any(|option| option == NO_LINKS.as_bytes())
+    }))
+}
+
+/// `fusermount3` has to be there, and know all that a mount needs.
+pub(crate) fn check_fusermount() -> Result<()> {
+    let [major, minor, patch] = FUSERMOUNT;
+    let needs = format!(
+        "server mode needs `fusermount3` {major}.{minor}.{patch} or newer, of the package fuse3"
+    );
+    let output = Command::new("fusermount3").arg("--version").output();
+    let output = output.with_context(|| needs.clone())?;
+    let text = String::from_utf8_lossy(&output.stdout);
+    let version = text.split_whitespace().last().unwrap_or_default();
+    ensure!(
+        version_of(version).is_some_and(|version| version >= FUSERMOUNT),
+        "{needs}, and this one is \"{version}\""
+    );
+    Ok(())
+}
+
+fn version_of(text: &str) -> Option<[u32; 3]> {
+    let mut numbers = text.split('.').map(|part| {
+        let end = part.find(|c: char| !c.is_ascii_digit());
+        part[..end.unwrap_or(part.len())].parse().ok()
+    });
+    let mut next = || numbers.next().unwrap_or(Some(0));
+    Some([next()?, next()?, next()?])
 }
 
 /// The kernel writes a space in a path as `\040`.

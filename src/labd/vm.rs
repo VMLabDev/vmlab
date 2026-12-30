@@ -3894,6 +3894,8 @@ pub(crate) fn validate_snapshot_name(name: &str) -> Result<()> {
 
 /// Build a FAT-formatted qcow2 disk pre-populated from a folder (PRD §5.2).
 async fn fat_disk_from_folder(folder: &Path, dest: &Path, size: Option<u64>) -> Result<()> {
+    let folder = crate::client_paths::followed(folder)?;
+    let folder = folder.path();
     let bytes = fat_disk_size(folder, size)?;
     let tmp = dest.with_extension("raw.tmp");
     let _ = std::fs::remove_file(&tmp);

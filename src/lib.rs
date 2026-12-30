@@ -7,6 +7,7 @@ mod archive_fuzz;
 pub mod cli;
 mod client_files;
 mod client_mount;
+mod client_paths;
 mod clientd;
 pub mod config;
 pub mod dev;

@@ -576,7 +576,9 @@ impl Supervisor {
                 continue;
             }
             if entry.state == LabState::Failed {
-                if !entry.root.join(crate::paths::LAB_FILE).is_file() {
+                // To look at the files of a client could wait for it.
+                let is_of_client = crate::client_paths::Client::of(&entry.root).is_some();
+                if !is_of_client && !entry.root.join(crate::paths::LAB_FILE).is_file() {
                     tracing::info!(
                         "dropping registry entry for {} — {} is gone",
                         entry.name,

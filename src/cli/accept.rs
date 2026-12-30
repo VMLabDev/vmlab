@@ -12,11 +12,25 @@ use super::server_setup::confirm;
 use super::text::shown;
 use crate::client_files::accepted::Accepted;
 use crate::client_files::list::{self, Allowed, List, Right};
+use crate::freeze::Family;
 use crate::known_servers::Servers;
 
 /// The list of the lab in this folder. The user has accepted all of it when this
-/// comes back.
+/// comes back. A lab that cannot run on a server is refused before the question.
 pub(super) fn list_of(lab: &Path) -> Result<List> {
+    if let Some(Family::Worktree { .. }) = Family::of(lab)? {
+        bail!(
+            "This lab is in a linked git worktree, and the lab of its main checkout is frozen. Such \
+             a lab starts from the frozen disks on this machine, so it cannot run on a server. To \
+             run it here, add --server="
+        );
+    }
+    let file = crate::instance::load(lab)?;
+    let refused = crate::config::validate::server_refusals(&file);
+    if !refused.is_empty() {
+        let refused: Vec<_> = refused.into_iter().map(|it| it.message).collect();
+        bail!("Nothing was started.\n{}", refused.join("\n"));
+    }
     let list = list::of_lab(lab)?;
     let servers = Servers::open()?;
     let is_terminal = std::io::stdin().is_terminal() && std::io::stderr().is_terminal();
@@ -183,6 +197,7 @@ mod tests {
         };
         List {
             lab: "/lab".into(),
+            name: "demo".into(),
             home: "/home/ann".into(),
             paths: paths.iter().map(entry).collect(),
             links: BTreeMap::new(),
