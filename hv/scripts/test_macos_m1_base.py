@@ -27,12 +27,13 @@ BASE = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(BASE)
 
 # In the place of vmlab-hv: it answers hello, gives samples whose CPU time stops growing after the third, and at
-# the shutdown does what FAKE_END says. It changes the disk, as a boot does.
+# the shutdown does what FAKE_END says. It changes the disk and the state of the security chip, as a boot does.
 FAKE = """#!{python}
 import json, os, socket, struct, sys, threading, time
 desc = json.load(open(sys.argv[sys.argv.index("--machine") + 1])); end = os.environ["FAKE_END"]
 if os.environ.get("FAKE_NAME"): open(os.environ["FAKE_NAME"], "a").write(desc.get("apple_pmp_clpc_name", "none") + "\\n")
 open(desc["disks"][0]["path"], "ab").write(b"booted")
+open(desc["apple_sep_state"], "ab").write(b"booted")
 if end == "early": open(desc["serial_log"], "w").write("panic(cpu 0"); time.sleep(60)
 s = socket.socket(socket.AF_UNIX); s.bind(desc["ports"][0]["socket"]); s.listen(1)
 typed = []
@@ -318,7 +319,7 @@ class Boots(unittest.TestCase):
         subprocess.run(["git", "init", "-q", self.root], check=True)
         self.args.render = "/dev/dri/renderD9"
         ignore = self.root / ".gitignore"
-        for name in ["base.img", "making.img", "base.json", "making/"]:
+        for name in ["base.img", "making.img", "base.json", "making/", "base.sep-state", "making.sep-state"]:
             with self.subTest(name=name):
                 ignore.write_text(f"/work/*\n!/work/{name}\n")
                 self.assertIn(name, BASE.make(self.args))
@@ -332,6 +333,8 @@ class Boots(unittest.TestCase):
         self.assertIn("custom.img", BASE.use(self.args))
         self.assertFalse(self.args.out.exists())
         ignore.write_text("/work/custom.img\n")
+        self.assertIn("custom.sep-state", BASE.use(self.args))
+        ignore.write_text("/work/custom.*\n")
         self.assertIsNone(BASE.use(self.args))
 
     def test_a_panic_before_the_agent_answers_is_named(self):
@@ -354,6 +357,27 @@ class Boots(unittest.TestCase):
         self.args.out = self.root / "run.img"
         self.assertIsNone(BASE.use(self.args))
         self.assertEqual(self.args.out.read_bytes(), base.read_bytes())
+
+    def test_the_state_of_the_security_chip_goes_with_the_disk(self):
+        # Card #3704: a disk without it loses what the guest sealed. The fake vmlab-hv adds a line in each boot.
+        work, state = self.root / "work", lambda name: (self.root / name).read_bytes()
+        self.assertIsNone(self.make("off"))
+        self.assertIsNone(self.make_user("off")[0])
+        self.assertEqual((state("work/base.sep-state"), state("work/user.sep-state")), (b"booted", b"bootedbooted"))
+        self.args.out, self.args.user = self.root / "run.img", True
+        self.assertIsNone(BASE.use(self.args))
+        self.assertEqual(state("run.sep-state"), b"bootedbooted")
+        for path in [work / "base.sep-state", work / "user.sep-state", self.root / "run.sep-state"]:
+            self.assertEqual(path.stat().st_mode & 0o777, 0o600, path)
+        self.assertEqual(len(list(work.glob("*.sep-state"))), 2)
+        # A disk of an older run has none, and a boot that failed leaves none.
+        self.args.out, self.args.user = self.root / "old.img", False
+        (work / "base.sep-state").unlink()
+        self.assertIsNone(BASE.use(self.args))
+        self.assertFalse((self.root / "old.sep-state").exists())
+        self.args.work = self.root / "failed"
+        self.assertIn("no boot made a base", self.make("panic"))
+        self.assertEqual(list(self.args.work.glob("*.sep-state")), [])
 
     def test_each_boot_has_the_gpu_so_that_the_window_server_leaves_no_problem_report(self):
         # Card #3050: without a GPU the window server aborts again and again, and the disk keeps the reports.
@@ -483,7 +507,7 @@ class Boots(unittest.TestCase):
             why, output, _ = self.make_user(end)
             self.assertIn("no boot made the user", why)
             left = sorted(path.name for path in (self.root / "work").iterdir())
-            self.assertEqual(left, ["base.img", "base.json", "making", "making-user"], end)
+            self.assertEqual(left, ["base.img", "base.json", "base.sep-state", "making", "making-user"], end)
             shutil.rmtree(self.root / "work/making-user")
         self.assertIn("the step check of the account ended with 0", output)
 
