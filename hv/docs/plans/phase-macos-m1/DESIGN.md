@@ -2866,6 +2866,7 @@ Each is a row for the release in `src/template/macos_setup.rs` and
 | time | 13.5 on helios: 356 s to compose, then 2,300 to 2,450 s in three boots (measured, `base-m1-v3` and `base-m1-v4`), then the seal. About one hour (*est.*). 27.3.1: 280 to 415 s to compose, then two boots, of 936 to 943 s and of about 2100 s when its wait ends at the limit, then 129 s to seal (measured, `reports/card-3172.md`). About one hour | nothing |
 | `smc_osk` | not needed. It is for the Intel machine | nothing |
 | `pmp_clpc_name` | may stay empty | one warning, then the build goes on (TB11) |
+| `dcp_interface` | for 27.3.1 with a user only | refuses before it composes: macOS would have no display (card #3794) |
 | the image keys | for 27.3.1 only, section 8 | refuses |
 
 - **TB10. The GPU is asked before the first boot and before the disk.** Two
