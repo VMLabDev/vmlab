@@ -40,7 +40,7 @@ const BACKGROUND: u16 = 64;
 /// How often a request that takes long looks if its program was killed (W7).
 const LOOK: Duration = Duration::from_millis(100);
 
-type Names = Arc<Vec<(std::ffi::OsString, u64, FileKind)>>;
+type Names = Arc<super::tree::Names>;
 
 /// What a file handle of the kernel stands for.
 #[derive(Clone)]

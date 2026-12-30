@@ -33,6 +33,9 @@ const LONG: Duration = Duration::from_secs(24 * 60 * 60);
 /// Names of one folder that are known to be gone. Others are asked for again.
 const GONE: usize = 4096;
 
+/// The names in a folder.
+pub(super) type Names = Vec<(OsString, u64, FileKind)>;
+
 /// What the kernel has to drop.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(super) enum Job {
@@ -336,10 +339,15 @@ impl Tree {
     }
 
     /// The names of a folder, when its whole list is known.
-    pub fn list(&self, folder: u64) -> Option<Vec<(OsString, u64, FileKind)>> {
+    pub fn list(&self, folder: u64) -> Option<Names> {
         let is_watched = self.is_watched(folder);
+        Self::left(is_watched, self.nodes.get(&folder)?.folder.listed)?;
+        self.names(folder)
+    }
+
+    /// The names that were there when the folder was asked for, however long ago.
+    pub fn names(&self, folder: u64) -> Option<Names> {
         let of = &self.nodes.get(&folder)?.folder;
-        Self::left(is_watched, of.listed)?;
         let mut all = Vec::with_capacity(of.names.len());
         for (name, binding) in &of.names {
             match binding.to {
@@ -536,6 +544,11 @@ impl Tree {
             return;
         }
         let place = (parent, name.to_owned());
+        for to in [before, to] {
+            if let To::Node(number) = to {
+                self.moved(number);
+            }
+        }
         if let To::Node(old) = before {
             if let Some(node) = self.nodes.get_mut(&old) {
                 node.names.retain(|of| *of != place);
@@ -567,6 +580,30 @@ impl Tree {
         }
         if before != To::Unknown {
             self.outdate(parent, order);
+        }
+    }
+
+    /// This folder has another path now, and all below it. The client says so for
+    /// each folder that it watches, but not when it does not watch the one that was
+    /// moved. Then its messages about those below have the old path.
+    fn moved(&mut self, number: u64) {
+        if self.is_watched(number) {
+            return;
+        }
+        let mut rest = vec![number];
+        let mut seen = std::collections::HashSet::new();
+        while let Some(number) = rest.pop() {
+            // Folders can be in each other between two messages.
+            let Some(node) = self.nodes.get(&number).filter(|_| seen.insert(number)) else {
+                continue;
+            };
+            rest.extend(node.folder.names.values().filter_map(|of| match of.to {
+                To::Node(below) => Some(below),
+                To::Gone | To::Unknown => None,
+            }));
+            if node.folder.era != 0 {
+                self.forget_folder(number);
+            }
         }
     }
 
@@ -640,7 +677,7 @@ impl Tree {
         }
     }
 
-    /// The whole list of a folder.
+    /// The whole list of a folder. `false` when it is that of another folder.
     pub fn listed(
         &mut self,
         folder: u64,
@@ -649,13 +686,13 @@ impl Tree {
         own: Attributes,
         order: u64,
         asked: Instant,
-    ) {
+    ) -> bool {
         if !self.nodes.contains_key(&folder) {
-            return;
+            return false;
         }
         // It can be another folder by now, with the same path.
         if folder != ROOT && self.learn(own, order, asked) != folder {
-            return;
+            return false;
         }
         let mut found: BTreeMap<OsString, To> = BTreeMap::new();
         for (name, attributes) in names {
@@ -683,6 +720,7 @@ impl Tree {
         if node.order <= order && folder != ROOT {
             node.asked = Some(asked);
         }
+        true
     }
 
     /// A message about a name in the folder with this path.

@@ -134,6 +134,11 @@ impl Client {
         let rights = |mode| below.set_permissions(std::fs::Permissions::from_mode(mode));
         rights(0o700)?;
         let files = Files::new();
+        // A client that never opens its channel for files lets nobody wait for ever.
+        {
+            let _runtime = runtime.enter();
+            files.remote.lost(tokio::time::Instant::now());
+        }
         let mounted = fuse::mount(&files, &root, runtime);
         rights(0o500)?;
         let mounted = mounted.with_context(|| format!("mounting {}", root.display()))?;

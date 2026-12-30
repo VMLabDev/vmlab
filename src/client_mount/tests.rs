@@ -11,6 +11,7 @@ use std::time::Instant;
 
 use rand::{RngExt as _, SeedableRng as _};
 use tokio::task::JoinHandle;
+use tokio::time::sleep;
 use vmlab_link::conn::Connection;
 use vmlab_link::mux::{Kind, Side};
 
@@ -35,6 +36,8 @@ struct Wire {
     copies: Vec<JoinHandle<()>>,
     /// Nothing passes, and nobody is told.
     silent: tokio::sync::watch::Sender<bool>,
+    /// Each piece of what the client says comes so late.
+    late: tokio::sync::watch::Sender<Duration>,
     ends: Vec<Connection>,
     serve: JoinHandle<()>,
 }
@@ -55,12 +58,17 @@ async fn pass(
     mut from: tokio::io::ReadHalf<tokio::io::DuplexStream>,
     mut to: tokio::io::WriteHalf<tokio::io::DuplexStream>,
     mut silent: tokio::sync::watch::Receiver<bool>,
+    late: tokio::sync::watch::Receiver<Duration>,
 ) {
     use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
     let mut buffer = vec![0; 1 << 16];
     while let Ok(count @ 1..) = from.read(&mut buffer).await {
         let _ = silent.wait_for(|silent| !silent).await;
+        let late = *late.borrow();
+        if !late.is_zero() {
+            sleep(late).await;
+        }
         if to.write_all(&buffer[..count]).await.is_err() {
             break;
         }
@@ -98,13 +106,20 @@ impl Both {
     async fn connect(&mut self) {
         assert!(self.wire.is_none());
         let silent = tokio::sync::watch::Sender::new(false);
+        let late = tokio::sync::watch::Sender::new(Duration::ZERO);
+        let in_time = tokio::sync::watch::Sender::new(Duration::ZERO).subscribe();
         let (near, near_wire) = tokio::io::duplex(1 << 18);
         let (far, far_wire) = tokio::io::duplex(1 << 18);
         let (near_from, near_to) = tokio::io::split(near_wire);
         let (far_from, far_to) = tokio::io::split(far_wire);
         let copies = vec![
-            tokio::spawn(pass(near_from, far_to, silent.subscribe())),
-            tokio::spawn(pass(far_from, near_to, silent.subscribe())),
+            tokio::spawn(pass(
+                near_from,
+                far_to,
+                silent.subscribe(),
+                late.subscribe(),
+            )),
+            tokio::spawn(pass(far_from, near_to, silent.subscribe(), in_time)),
         ];
         let client = Connection::start(near, Side::Client);
         let server = Connection::start(far, Side::Server);
@@ -135,6 +150,7 @@ impl Both {
         self.wire = Some(Wire {
             copies,
             silent,
+            late,
             ends: vec![client, server],
             serve,
         });
@@ -1033,6 +1049,91 @@ async fn f16_without_room_for_watches_it_is_only_slower() {
     let warning = both.program.watcher.take_warning().unwrap();
     assert!(warning.contains("fs.inotify.max_user_watches"), "{warning}");
     assert_eq!(both.program.watcher.take_warning(), None);
+}
+
+/// The list is older than a second when it arrives. It is good for the program that
+/// has asked for it, or a slow folder that is not watched could never be read.
+#[tokio::test(flavor = "multi_thread")]
+async fn f16_a_slow_list_of_a_folder_that_is_not_watched_is_read() {
+    let Some(mut both) = Both::new().await else {
+        return;
+    };
+    both.cut().await;
+    both.start_again(WAIT);
+    both.program.watcher.set_most(0);
+    both.connect().await;
+    let (folder, own) = (both.path("lab/src"), both.world.path("lab/src"));
+    for number in 0..300 {
+        fs::write(own.join(format!("n{number}")), "x").unwrap();
+    }
+    let late = &both.wire.as_ref().unwrap().late;
+    late.send_replace(Duration::from_millis(1100));
+    let count = in_thread(move || fs::read_dir(folder).map(|names| names.count()));
+    assert_eq!(count.await.unwrap(), 301);
+}
+
+/// The channel for changes makes the mount, and the one for files never comes.
+#[tokio::test(flavor = "multi_thread")]
+async fn w4_a_client_that_was_never_there_is_not_waited_for_without_an_end() {
+    if !can_mount() {
+        return;
+    }
+    let state = tempfile::tempdir().unwrap();
+    let mounts = Mounts::open(state.path());
+    let mount = mounts.client(ClientNumber([7; 16])).await.unwrap();
+    let path = mount.root().join("lab");
+    let look = in_thread(move || (Instant::now(), fs::symlink_metadata(path)));
+    let look = tokio::time::timeout(Duration::from_secs(20), look).await;
+    let (_, look) = look.expect("it has an end");
+    assert_eq!(code(&look.unwrap_err()), nix::libc::EIO);
+    mount.files.remote.remove();
+    assert!(mount.unmount(true));
+}
+
+/// The client watches `below` and not the folder that it is in. So nobody says that
+/// the messages about it have another path now.
+#[test]
+fn f16_a_watched_folder_is_asked_for_again_when_one_above_it_was_moved() {
+    use crate::client_files::message::{Attributes, FileKind, Now, Time};
+    use tree::{ROOT, To, Tree};
+
+    let folder = |inode| Attributes {
+        kind: FileKind::Folder,
+        mode: 0o755,
+        links: 2,
+        size: 0,
+        blocks: 0,
+        device: 1,
+        inode,
+        accessed: Time::default(),
+        modified: Time::default(),
+        changed: Time::default(),
+        created: Time::default(),
+    };
+    let now = tokio::time::Instant::now();
+    let asked = Some(now);
+    for is_own in [false, true] {
+        let mut tree = Tree::new();
+        tree.forget(5);
+        let above = tree.learn(folder(10), 1, now);
+        tree.bind(ROOT, "above".as_ref(), To::Node(above), 1, asked, false);
+        let below = tree.learn(folder(11), 1, now);
+        tree.bind(above, "below".as_ref(), To::Node(below), 1, asked, false);
+        assert!(tree.listed(below, Vec::new(), 5, folder(11), 2, now));
+        // A program works in it, so nothing of this is dropped.
+        tree.show(above, folder(10), (ROOT, "above".as_ref()));
+        tree.show(below, folder(11), (above, "below".as_ref()));
+        assert!(tree.open_folder(below));
+        let (old, new) = ("above".as_ref(), "moved".as_ref());
+        if is_own {
+            tree.renamed((ROOT, old), (ROOT, new), false, 3);
+        } else {
+            tree.told(3, Path::new("/"), old, Now::Gone);
+            tree.told(4, Path::new("/"), new, Now::There(folder(10)));
+        }
+        assert!(!tree.open_folder(below), "{is_own}");
+        assert_eq!(tree.list(below), None, "{is_own}");
+    }
 }
 
 /// What the kernel lets go of is not kept here either.

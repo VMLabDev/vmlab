@@ -33,7 +33,7 @@ const PLACES: usize = 256;
 const SPAN: u64 = 1 << 15;
 
 /// Until the client has said its own limit (W4).
-const WAIT: Duration = Duration::from_secs(20);
+const WAIT: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 20 });
 
 /// Files that are opened again at a time, by a new client program.
 const REOPENED: usize = 64;
@@ -579,9 +579,9 @@ impl Remote {
 
     // ---- The loss --------------------------------------------------------
 
-    /// The channel has ended. The client has a limited time to come back, from
-    /// its last sign of life on (W4).
-    fn lost(self: &Arc<Self>, heard: Instant) {
+    /// The channel has ended, or there was none yet. The client has a limited time to
+    /// come back, from its last sign of life on (W4).
+    pub fn lost(self: &Arc<Self>, heard: Instant) {
         let (loss, end) = {
             let mut state = self.lock();
             if state.status == Status::Removed {

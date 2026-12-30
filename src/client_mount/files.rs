@@ -19,7 +19,7 @@ use tracing::{info, warn};
 use vmlab_link::conn::{Channel, read_message};
 
 use super::remote::{Owner, Remote, RemoteFile, Reply, Result, Turns, of_client};
-use super::tree::{Job, ROOT, To, Tree};
+use super::tree::{Job, Names, ROOT, To, Tree};
 use crate::client_files::message::{
     Answer, Attributes, CONTENT, Changes, FileKind, How, Note, Replace, Request, Space, Target,
     Version,
@@ -547,15 +547,20 @@ impl Files {
         self.change(|tree| tree.lose_name(node));
     }
 
-    /// Gets the whole list of a folder.
-    async fn fetch_list(self: &Arc<Self>, folder: u64) -> Result<()> {
+    /// Gets the whole list of a folder. A list is good for who has asked for it, even
+    /// when it came so late that nobody else can use it. `None` when the client has
+    /// another folder with this name now, or when a name in it changes right now.
+    async fn fetch_list(self: &Arc<Self>, folder: u64) -> Result<Option<Names>> {
         let asked = Instant::now();
         let reply = self.at_node(folder, Request::List).await?;
         let Answer::Listed(era, own) = reply.answer else {
             return unexpected(reply.answer);
         };
-        self.change(|tree| tree.listed(folder, reply.names, era, own, reply.order, asked));
-        Ok(())
+        Ok(self.change(|tree| {
+            tree.listed(folder, reply.names, era, own, reply.order, asked)
+                .then(|| tree.names(folder))
+                .flatten()
+        }))
     }
 
     /// `true` when the kernel can keep the list of this folder.
@@ -564,12 +569,14 @@ impl Files {
     }
 
     /// The names of a folder, in order.
-    pub async fn list(self: &Arc<Self>, folder: u64) -> Result<Vec<(OsString, u64, FileKind)>> {
+    pub async fn list(self: &Arc<Self>, folder: u64) -> Result<Names> {
         for _ in 0..TRIES {
             if let Some(names) = self.tree().list(folder) {
                 return Ok(names);
             }
-            self.fetch_list(folder).await?;
+            if let Some(names) = self.fetch_list(folder).await? {
+                return Ok(names);
+            }
         }
         Err(Errno::IO)
     }

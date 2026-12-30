@@ -750,6 +750,11 @@ absolute path or an absolute link would leave the mount, and so would enough `..
     program has it too.
   - What is not told: a program at the client that writes through an `mmap` causes a
     message only when it closes the file, or changes it in another way too.
+  - What does not help although it is told: when a program at the client writes a file two
+    times within one tick of the file system's clock, with the same size, and the server
+    reads between the two, the server can keep the first content. Newer kernels have finer
+    times for this. To drop the content at each message would also drop what the server has
+    written itself.
 
 ### 6.5 The messages
 
@@ -844,10 +849,13 @@ it. A message says what is there now, and not what has happened.
   was taken away, and a change of the allowed list. A list with an older era counts as not
   watched.
 - **N3.** A folder that was moved is not watched any more, and none below it, because their
-  paths are wrong now. The server lists them again.
+  paths are wrong now. The server lists them again. When the moved folder itself was not
+  watched, the client cannot say so, and the server drops what it knows of the folders below
+  it as soon as it sees the new name.
 - **N4.** A file that is written all the time gives one message in 5 ms.
 - **N5.** While there is no `changes` channel, what the server knows holds for one second,
-  and each `open` asks (D1).
+  and each `open` asks (D1). The second counts from the question. An answer that took longer
+  is still good for the program that waits for it, but for no later one.
 
 | Message | | Content |
 |---|---|---|
@@ -1019,7 +1027,8 @@ paired and hostile.
 | Port forwards on the client | the port stays open, its connections end | new connections work | |
 | Console of S4 | the viewer says that it waits | shows the picture again | |
 
-- **W4.** The 20 s count from the last byte that came from the client. The FUSE test
+- **W4.** The 20 s count from the last byte that came from the client, or from the mount when
+  the client has never opened its `files` channel. The FUSE test
   tried this limit: the longest wait was 21 s. It is below the 60 s after which Windows by
   default gives up a request to a share. The user can change it for each server, with
   `"file_wait": <seconds>` in its `server.json` (K3) on the client. The least is 8 s, because
