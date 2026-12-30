@@ -1558,6 +1558,9 @@ impl Session {
         let (Some(idle), Some(root)) = (self.idle.get(&ino), self.inodes.get(&ROOT_ID)) else {
             return false;
         };
+        if self.by_path.get(&idle.path) != Some(&ino) {
+            return false;
+        }
         std::iter::once(&idle.path).chain(&idle.links).any(|path| {
             walk(&root.fd, path)
                 .and_then(|(fd, ..)| fstat(fd.as_raw_fd()))
@@ -2638,6 +2641,24 @@ mod tests {
         for ino in inodes {
             FileSystem::forget(fs, &ctx(), ino, 1);
         }
+    }
+
+    #[test]
+    fn idle_inode_cannot_reclaim_a_name_after_unlink() {
+        let (dir, fs) = scratch();
+        let path = dir.path().join("hello.txt");
+        let other = dir.path().join("other");
+        std::fs::hard_link(&path, &other).unwrap();
+        let old = lookup(&fs, b"hello.txt").unwrap().inode;
+        crowd_out(&dir, &fs, "a", SESSION_LIMIT);
+        assert!(fs.inner.lock().idle.contains_key(&old));
+        fs.unlink(&ctx(), ROOT_ID, &name(b"hello.txt")).unwrap();
+
+        // The host restores the same file at the old name without a lookup.
+        std::fs::hard_link(&other, &path).unwrap();
+        let new = lookup(&fs, b"other").unwrap().inode;
+        assert_ne!(new, old);
+        assert_eq!(lookup(&fs, b"hello.txt").unwrap().inode, new);
     }
 
     #[test]
