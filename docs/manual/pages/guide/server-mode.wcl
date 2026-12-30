@@ -143,8 +143,10 @@ SRC
 
   p <<DOC
     Keep labs in the file system of WSL, such as `~/labs`, and not on a Windows
-    drive such as `/mnt/c`. A Windows drive is much slower and reports no
-    changes, so the server asks for each file again after one second.
+    drive such as `/mnt/c`. A Windows drive works, but it is much slower and
+    reports no changes, so the server asks for each file again after one
+    second. In a test, 2,000 small files there took longer to read than 20,000
+    in WSL.
   DOC
 
   p <<DOC
