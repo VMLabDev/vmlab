@@ -505,10 +505,7 @@ impl PassthroughFs {
             }
             let kind = match take(1)?[0] {
                 0 => {
-                    let flags = host_open_flags(
-                        i32::from_le_bytes(take(4)?.try_into().unwrap()),
-                        writeback_cache,
-                    );
+                    let flags = host_open_flags(i32::from_le_bytes(take(4)?.try_into().unwrap()));
                     let len = u32::from_le_bytes(take(4)?.try_into().unwrap()) as usize;
                     let path = PathBuf::from(OsStr::from_bytes(take(len)?));
                     let file = match fresh.inodes.get(&ino) {
@@ -943,7 +940,7 @@ impl FileSystem for PassthroughFs {
         }
         let bytes = checked_name(name)?;
         let writeback = session.writeback_cache;
-        let flags = host_open_flags(args.flags as i32, writeback);
+        let flags = host_open_flags(args.flags as i32);
         // EXCL makes creation atomic. Existing names are vetted with
         // O_PATH|NOFOLLOW and opened through that fd, never by name again.
         // A file this call creates opens for reading whatever its mode is.
@@ -1007,8 +1004,8 @@ impl FileSystem for PassthroughFs {
         size: u32,
         offset: u64,
         _lock_owner: Option<u64>,
-        _delayed_write: bool,
-        _flags: u32,
+        delayed_write: bool,
+        flags: u32,
         _fuse_flags: u32,
     ) -> io::Result<usize> {
         // The open already refuses write flags on a read-only share; this
@@ -1016,6 +1013,23 @@ impl FileSystem for PassthroughFs {
         self.refuse_writes()?;
         let session = self.inner.lock();
         let mut file = session.file_handle(inode, handle)?;
+        // A dirty page has its own offset even on an append handle. With
+        // negotiated writeback the guest owns all offsets, including EOF.
+        if !delayed_write && !session.writeback_cache && flags as i32 & libc::O_APPEND != 0 {
+            if size > super::fuse::server::MAX_BUFFER_SIZE {
+                return Err(io::Error::from_raw_os_error(libc::EINVAL));
+            }
+            let mut data = vec![0; size as usize];
+            r.read_exact(&mut data)?;
+            let iov = libc::iovec {
+                iov_base: data.as_mut_ptr().cast(),
+                iov_len: data.len(),
+            };
+            // SAFETY: the file and the single buffer live through the call.
+            // RWF_APPEND selects EOF atomically with respect to other writers.
+            let n = unsafe { libc::pwritev2(file.as_raw_fd(), &iov, 1, 0, libc::RWF_APPEND) };
+            return usize::try_from(n).map_err(|_| io::Error::last_os_error());
+        }
         r.read_to(&mut file, size as usize, offset)
     }
 
@@ -1125,7 +1139,7 @@ impl FileSystem for PassthroughFs {
                     return Ok(());
                 }
                 let path = dir_path.join(OsStr::from_bytes(&entry.name));
-                let ino = session.listed_inode(path, dir_dev.map(|dev| (dev, entry.ino)));
+                let ino = session.listed_inode(path, dir_dev, entry);
                 match add_entry(DirEntry {
                     ino,
                     offset: entry.cookie,
@@ -1487,14 +1501,18 @@ impl Session {
         ino
     }
 
-    /// Reserve only a number until the guest looks up the name. `host` is
-    /// the host file the directory lists there: another link of a file the
-    /// guest knows has that file's number.
-    fn listed_inode(&mut self, path: PathBuf, host: Option<(u64, u64)>) -> u64 {
-        if let Some(&ino) = host.and_then(|host| self.by_host.get(&host)) {
-            return ino;
-        }
-        if let Some(&ino) = self.by_path.get(&path) {
+    /// Use LOOKUP's identity check, reserving only a number for a new file.
+    fn listed_inode(&mut self, path: PathBuf, dev: Option<u64>, entry: &HostDirent) -> u64 {
+        let kind = match entry.d_type {
+            libc::DT_UNKNOWN => None,
+            libc::DT_REG => Some(FileKind::File),
+            libc::DT_DIR => Some(FileKind::Dir),
+            libc::DT_LNK => Some(FileKind::Symlink),
+            _ => Some(FileKind::Other),
+        };
+        if let Some(dev) = dev
+            && let Some(ino) = self.known_inode(&path, kind, (dev, entry.ino))
+        {
             return ino;
         }
         if let Some(&ino) = self.listed[0].get(&path) {
@@ -1516,9 +1534,9 @@ impl Session {
     /// its links. A name the host gave to another file has no inode yet: the
     /// old one stays with the file the guest opened. Directories go by path
     /// alone, because the paths recorded below them do.
-    fn known_inode(&self, path: &Path, kind: FileKind, host: (u64, u64)) -> Option<u64> {
+    fn known_inode(&self, path: &Path, kind: Option<FileKind>, host: (u64, u64)) -> Option<u64> {
         let at_path = self.by_path.get(path).copied();
-        if kind == FileKind::File
+        if matches!(kind, None | Some(FileKind::File))
             && let Some(&ino) = self.by_host.get(&host)
             && (at_path == Some(ino) || self.still_has(ino, host))
         {
@@ -1530,8 +1548,9 @@ impl Session {
             (None, Some(idle)) => (idle.kind, idle.host),
             (None, None) => return None,
         };
-        (old_kind == kind && (kind == FileKind::Dir || old_host.is_none_or(|old| old == host)))
-            .then_some(ino)
+        (kind.is_none_or(|k| k == old_kind)
+            && (old_kind == FileKind::Dir || old_host.is_none_or(|old| old == host)))
+        .then_some(ino)
     }
 
     /// Whether the inode `ino` of `by_host` is still the host file `host`.
@@ -1544,6 +1563,9 @@ impl Session {
         let (Some(idle), Some(root)) = (self.idle.get(&ino), self.inodes.get(&ROOT_ID)) else {
             return false;
         };
+        if self.by_path.get(&idle.path) != Some(&ino) {
+            return false;
+        }
         std::iter::once(&idle.path).chain(&idle.links).any(|path| {
             walk(&root.fd, path)
                 .and_then(|(fd, ..)| fstat(fd.as_raw_fd()))
@@ -1565,7 +1587,7 @@ impl Session {
         st: &stat64,
     ) -> io::Result<Entry> {
         let host = host_of(st);
-        let ino = match self.known_inode(&path, kind, host) {
+        let ino = match self.known_inode(&path, Some(kind), host) {
             Some(ino) if self.idle.contains_key(&ino) => {
                 // An idle inode gets the descriptors of this lookup.
                 let idle = self.idle.remove(&ino).expect("checked above");
@@ -1725,7 +1747,7 @@ impl Session {
         {
             return Err(io::Error::from_raw_os_error(libc::EROFS));
         }
-        let host_flags = host_open_flags(flags, self.writeback_cache);
+        let host_flags = host_open_flags(flags);
         let file = open_for_guest(&state.fd, host_flags, self.writeback_cache)?;
         if flags & libc::O_TRUNC != 0 {
             file.set_len(0)?;
@@ -1990,16 +2012,11 @@ fn open_path(path: &Path, flags: i32) -> io::Result<OwnedFd> {
     Ok(unsafe { OwnedFd::from_raw_fd(fd) })
 }
 
-fn host_open_flags(mut flags: i32, writeback_cache: bool) -> i32 {
+fn host_open_flags(flags: i32) -> i32 {
     // O_NOATIME depends on host ownership and O_DIRECT requires buffer
     // alignment the FUSE transport does not guarantee.
-    // With writeback, the guest owns the append offset. Linux positional
-    // writes on an O_APPEND descriptor would still append at host EOF.
-    if writeback_cache {
-        flags &= !libc::O_APPEND;
-    }
-    let allowed =
-        libc::O_ACCMODE | libc::O_NONBLOCK | libc::O_APPEND | libc::O_SYNC | libc::O_DSYNC;
+    // Append belongs to the individual FUSE WRITE.
+    let allowed = libc::O_ACCMODE | libc::O_NONBLOCK | libc::O_SYNC | libc::O_DSYNC;
     (flags & allowed) | libc::O_CLOEXEC
 }
 
@@ -2632,6 +2649,24 @@ mod tests {
     }
 
     #[test]
+    fn idle_inode_cannot_reclaim_a_name_after_unlink() {
+        let (dir, fs) = scratch();
+        let path = dir.path().join("hello.txt");
+        let other = dir.path().join("other");
+        std::fs::hard_link(&path, &other).unwrap();
+        let old = lookup(&fs, b"hello.txt").unwrap().inode;
+        crowd_out(&dir, &fs, "a", SESSION_LIMIT);
+        assert!(fs.inner.lock().idle.contains_key(&old));
+        fs.unlink(&ctx(), ROOT_ID, &name(b"hello.txt")).unwrap();
+
+        // The host restores the same file at the old name without a lookup.
+        std::fs::hard_link(&other, &path).unwrap();
+        let new = lookup(&fs, b"other").unwrap().inode;
+        assert_ne!(new, old);
+        assert_eq!(lookup(&fs, b"hello.txt").unwrap().inode, new);
+    }
+
+    #[test]
     fn an_idle_inode_follows_its_file_and_no_other() {
         let (dir, fs) = scratch();
         let hello = lookup(&fs, b"hello.txt").unwrap().inode;
@@ -3144,6 +3179,84 @@ mod tests {
     }
 
     #[test]
+    fn append_and_shared_page_write_match_local_file() {
+        let (dir, fs) = scratch();
+        fs.init(FsOptions::all()).unwrap();
+        let path = dir.path().join("hello.txt");
+        let local = dir.path().join("local");
+        let initial = [b'a'; 8192];
+        std::fs::write(&path, initial).unwrap();
+        std::fs::write(&local, initial).unwrap();
+
+        let mut appender = File::options().append(true).open(&local).unwrap();
+        let mapped = File::options().read(true).write(true).open(&local).unwrap();
+        // SAFETY: the file covers the mapping and stays open and untruncated.
+        let addr = unsafe {
+            libc::mmap(
+                std::ptr::null_mut(),
+                initial.len(),
+                libc::PROT_READ | libc::PROT_WRITE,
+                libc::MAP_SHARED,
+                mapped.as_raw_fd(),
+                0,
+            )
+        };
+        assert_ne!(addr, libc::MAP_FAILED);
+        appender.write_all(b"tail").unwrap();
+        // SAFETY: byte 4096 is in the writable mapping, unused after munmap.
+        unsafe {
+            addr.cast::<u8>().add(4096).write(b'b');
+            assert_eq!(libc::munmap(addr, initial.len()), 0);
+        }
+
+        let ino = lookup(&fs, b"hello.txt").unwrap().inode;
+        let flags = (libc::O_WRONLY | libc::O_APPEND) as u32;
+        let append = fs.open(&ctx(), ino, flags, 0).unwrap().0.unwrap();
+        let mapping = fs
+            .open(&ctx(), ino, libc::O_RDWR as u32, 0)
+            .unwrap()
+            .0
+            .unwrap();
+        let mut page = Vec::new();
+        fs.read(
+            &ctx(),
+            ino,
+            mapping,
+            &mut SinkWriter(&mut page),
+            4096,
+            4096,
+            None,
+            0,
+        )
+        .unwrap();
+        assert_eq!(page.len(), 4096);
+        page[0] = b'b';
+        // FUSE may send the dirty page through the other writable handle.
+        let writes = [(b"tail".as_slice(), 8192, false), (&page[..], 4096, true)];
+        for (data, offset, delayed) in writes {
+            let n = fs
+                .write(
+                    &ctx(),
+                    ino,
+                    append,
+                    &mut SliceReader(data),
+                    data.len() as u32,
+                    offset,
+                    None,
+                    delayed,
+                    flags,
+                    0,
+                )
+                .unwrap();
+            assert_eq!(n, data.len());
+        }
+        let actual = std::fs::read(path).unwrap();
+        let expected = std::fs::read(local).unwrap();
+        assert_eq!(actual.len(), expected.len());
+        assert_eq!(actual, expected);
+    }
+
+    #[test]
     fn append_uses_host_eof_instead_of_stale_guest_offset() {
         let (dir, fs) = scratch();
         fs.init(FsOptions::all()).unwrap();
@@ -3174,7 +3287,7 @@ mod tests {
                 guest_offset,
                 None,
                 false,
-                0,
+                (libc::O_WRONLY | libc::O_APPEND) as u32,
                 0,
             )
             .unwrap();
@@ -3402,6 +3515,28 @@ mod tests {
             assert_eq!(fs.inner.lock().inodes[ino].lookups, 1);
         }
         assert_eq!(list(), listed);
+    }
+
+    #[test]
+    fn readdir_and_lookup_agree_after_host_replacement() {
+        let (dir, fs) = scratch();
+        let old = lookup(&fs, b"hello.txt").unwrap().inode;
+        let new = dir.path().join("new");
+        std::fs::write(&new, b"replacement").unwrap();
+        std::fs::rename(new, dir.path().join("hello.txt")).unwrap();
+
+        let handle = fs.opendir(&ctx(), ROOT_ID, 0).unwrap().0.unwrap();
+        let mut listed = None;
+        fs.readdir(&ctx(), ROOT_ID, handle, 4096, 0, &mut |d| {
+            if d.name == b"hello.txt" {
+                listed = Some(d.ino);
+            }
+            Ok(d.name.len() + 24)
+        })
+        .unwrap();
+        let ino = listed.unwrap();
+        assert_ne!(ino, old);
+        assert_eq!(lookup(&fs, b"hello.txt").unwrap().inode, ino);
     }
 
     #[test]
