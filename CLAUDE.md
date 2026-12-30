@@ -414,14 +414,15 @@ Module map under `src/`:
 - `vision/` — screenshot, template matching, OCR.
 - `hvdisplay.rs` — vmlab-hv's native frame protocol as vmlab consumes it
   (§22, phase 2b): one-shot captures, the input connection and the
-  recorder's `NativeStream`, all on a VM's `display.sock`; `hvdisplay/fake.rs`
+  recorder's `NativeStream` and `SoundStream`, all on a VM's `display.sock`; `hvdisplay/fake.rs`
   is vmlab-hv's own server core behind a test-painted frame source.
 - `record/` — console recording (§11.1): the pure core (`core.rs`: framebuffer
   rectangles, cursor shapes and the inputs vmlab sent in; letterboxed frames
   on a constant clock, the pointer at the last position vmlab sent, click
   ripples, idle cuts and the timeline out), the encoder plan (`encoder.rs`:
   ffmpeg discovery against the host config `ffmpeg` key and the argv for
-  `.mp4`/`.webm` as values), and the executor (`executor.rs`: the RFB read
+  `.mp4`/`.webm` as values), the guest's sound on the clock of the video
+  (`sound.rs`, pure too), and the executor (`executor.rs`: the RFB read
   loop over the VM's VNC socket that reconnects across a `vm restart` or a
   restore, the ffmpeg child and the clock); `labd/record.rs` the lab daemon's
   registry and verbs (one recording per machine, armed in the paused window

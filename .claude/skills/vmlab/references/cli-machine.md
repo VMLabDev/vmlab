@@ -40,7 +40,7 @@ vmlab vm start [--record <VM=PATH>]... <VM>
 | --- | --- |
 | `<VM>` | The VM, as `[lab/]name`. |
 | `--record <VM=PATH>` | Record the VM's console to `PATH` from the first frame of the boot; the recording outlives the verb (`vmlab record` below). |
-| `--fps`, `--size`, `--compress-idle[=SECS]`, `--timeline`, `--max-duration` | Recording options (`vmlab record` below). |
+| `--fps`, `--size`, `--compress-idle[=SECS]`, `--timeline`, `--max-duration`, `--no-audio` | Recording options (`vmlab record` below). |
 | `-h`, `--help` | Print help. |
 
 Starts one VM without running the lab's `up` plan: no dependency waves, no provision scripts, no playbooks. Any deferred download the VM needs runs first with progress on the terminal, then the host binaries are checked, then the VM boots. A VM whose clone does not exist yet gets one created from its template. A VM that is already running is left alone. A `suspended` VM, one whose guest put itself to sleep (ACPI S3), is woken with QMP `system_wakeup` instead: no second QEMU, no agent refresh, and the verb returns once the guest runs again, emitting `vm.woken` with `cause = start`. Otherwise the verb returns once the VM has booted, without waiting for its agent, and prints nothing on success.
@@ -87,7 +87,7 @@ vmlab vm restart [--record <VM=PATH>]... <VM>
 | --- | --- |
 | `<VM>` | The VM, as `[lab/]name`. |
 | `--record <VM=PATH>` | Record the VM's console to `PATH` from the first frame of the new boot. A VM already recording is a `conflict`; its recording follows the restart on its own. |
-| `--fps`, `--size`, `--compress-idle[=SECS]`, `--timeline`, `--max-duration` | Recording options (`vmlab record` below). |
+| `--fps`, `--size`, `--compress-idle[=SECS]`, `--timeline`, `--max-duration`, `--no-audio` | Recording options (`vmlab record` below). |
 | `-h`, `--help` | Print help. |
 
 Stops the VM through the graceful ladder, waits up to 60 seconds for it to settle as stopped, and boots it again. The clone is kept, so the guest comes back with its disk state, and runs its first-boot script only if the clone has not finished one (`vm start` above). Port forwards that target the VM are re-installed by the daemon when it gets a new lease. A VM that does not settle in time fails with `<name> did not stop for restart`. A VM a reload left **pending** (cli-lab.md) is rebuilt from the current lab file between the stop and the start, and the verb prints `<vm>: rebuilt from the new declaration`; this is how a running machine picks up an edit. `container restart` is the same.
@@ -830,7 +830,7 @@ The lab comes from the working directory (with `--instance`/`VMLAB_INSTANCE`) or
 Records a VM's console to an MP4 or WebM file (PRD §11.1). The lab daemon owns the recording: it carries on after the command returns, survives guest reboots, `vm restart` and snapshot restores (the last frame is held across the gap and the recorder reconnects to the new QEMU), and is finalised to a playable file on `record stop`, `--max-duration`, `vm stop`, `down`, `destroy`, `vm destroy`, lab daemon exit and the `host.disk_low` watchdog. The recorder reads the VM's VNC socket, so it needs nothing in the guest and works before an agent exists. One recording per machine. Containers have no display and cannot be recorded. No audio, no captions, no GIF (convert the MP4 afterwards). Template build VMs cannot be recorded. The rules for what the video shows (pointer, ripple, idle compression, timeline) are in snapshots-vision.md under "Recording".
 
 ```sh
-vmlab record start [-o PATH] [--fps N] [--size WxH] [--compress-idle[=SECS]] [--timeline] [--max-duration D] [--json] <VM>
+vmlab record start [-o PATH] [--fps N] [--size WxH] [--compress-idle[=SECS]] [--timeline] [--max-duration D] [--no-audio] [--json] <VM>
 vmlab record stop [--json] <VM>
 vmlab record status [--json] [VM]
 ```
@@ -847,6 +847,7 @@ vmlab record status [--json] [VM]
 | `--compress-idle[=SECS]` | Cut idle stretches longer than `SECS` (default 2) to 0.5 s of video. `=` required when a figure is given. |
 | `--timeline` | Write `<output>.events.json` beside the video. |
 | `--max-duration <D>` | Finalise after this much video: `90`, `90s`, `5m`, `1h30m`. |
+| `--no-audio` | Leave out the sound of a VM with `audio = true`, which the recording has otherwise. |
 | `--json` | Print the daemon's reply as JSON. |
 
 The daemon checks, in order: the machine has a display (`unsupported`, `machine X has no display`); it is not already recording (`conflict`, naming the live file and `vmlab record stop X`); path absolute, size and rate acceptable (`invalid_argument`); an `ffmpeg` with the format's encoder exists (`failed`: `recording needs ffmpeg: none found on PATH, and the host config (config.wcl) names none under `ffmpeg``, or ``recording a .mp4 needs the `libx264` encoder, which <ffmpeg> -encoders does not list; install an ffmpeg built with it, or point the host config's `ffmpeg` key at one``; `.webm` needs `libvpx-vp9`). ffmpeg is the host config `ffmpeg` key (host-profiles.md) else `ffmpeg` on `PATH`, looked for only when a recording starts, never at `up` without `--record`. On success: `recording <lab>/<vm> to <path> (30 fps, 1920x1080[, compress-idle 2s][, timeline][, max 5m00s])` and a `record.started` event.

@@ -26,7 +26,10 @@ impl Capabilities {
     pub const WINDOWS: u32 = 128;
     /// PointerAbs with both dimensions zero uses the published console size.
     pub const POINTER_PIXELS: u32 = 256;
-    pub const ALL: Self = Self(511);
+    /// Version 1 extension: what the guest plays, on a connection that asks
+    /// for nothing else.
+    pub const AUDIO: u32 = 512;
+    pub const ALL: Self = Self(1023);
     pub fn has(self, bit: u32) -> bool {
         self.0 & bit != 0
     }
@@ -46,6 +49,21 @@ impl FrameFlags {
 pub enum SurfaceKind {
     Shm = 0,
     Dmabuf = 1,
+}
+
+/// The encoding of the samples of a [`Message::Sound`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SoundEncoding {
+    S16Le = 0,
+    F32Le = 1,
+}
+impl SoundEncoding {
+    pub fn bytes_per_sample(self) -> usize {
+        match self {
+            Self::S16Le => 2,
+            Self::F32Le => 4,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -151,6 +169,17 @@ pub enum Message {
         window: u64,
         x: u32,
         y: u32,
+    },
+    /// Interleaved PCM that the guest plays.
+    Sound {
+        /// When its first frame is played, on the host's monotonic clock.
+        time_ns: u64,
+        /// Another number for each stream that the guest opens.
+        stream: u32,
+        rate: u32,
+        channels: u32,
+        encoding: SoundEncoding,
+        pcm: Vec<u8>,
     },
 }
 
@@ -346,6 +375,21 @@ impl Message {
                 u32put(&mut p, *y);
                 18
             }
+            Self::Sound {
+                time_ns,
+                stream,
+                rate,
+                channels,
+                encoding,
+                pcm,
+            } => {
+                u64put(&mut p, *time_ns);
+                for v in [*stream, *rate, *channels, *encoding as u32] {
+                    u32put(&mut p, v);
+                }
+                p.extend(pcm);
+                19
+            }
         };
         if p.len() + 8 > MAX_MESSAGE {
             return Err(invalid("message too large"));
@@ -518,6 +562,36 @@ impl Message {
                 x: u32get(&mut p)?,
                 y: u32get(&mut p)?,
             },
+            19 => {
+                let time_ns = u64get(&mut p)?;
+                let stream = u32get(&mut p)?;
+                let rate = u32get(&mut p)?;
+                let channels = u32get(&mut p)?;
+                let encoding = match u32get(&mut p)? {
+                    0 => SoundEncoding::S16Le,
+                    1 => SoundEncoding::F32Le,
+                    _ => return Err(invalid("invalid sound encoding")),
+                };
+                if !(1..=768_000).contains(&rate)
+                    || !(1..=2).contains(&channels)
+                    || p.is_empty()
+                    || !p
+                        .len()
+                        .is_multiple_of(encoding.bytes_per_sample() * channels as usize)
+                {
+                    return Err(invalid("invalid sound"));
+                }
+                let pcm = p.to_vec();
+                p = &[];
+                Self::Sound {
+                    time_ns,
+                    stream,
+                    rate,
+                    channels,
+                    encoding,
+                    pcm,
+                }
+            }
             _ => return Err(invalid("unknown message kind or flags")),
         };
         if !p.is_empty() {

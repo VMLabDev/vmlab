@@ -14,10 +14,10 @@ mod transport;
 pub use client::Client;
 pub use core::{
     Cursor, Desktop, DisplayServer, Frame, FrameSource, HANDSHAKE_TIMEOUT, InputSink,
-    MAX_HANDSHAKES, MAX_SESSIONS, MAX_SUBSCRIPTIONS, MAX_WINDOWS, Pixels,
+    MAX_HANDSHAKES, MAX_SESSIONS, MAX_SUBSCRIPTIONS, MAX_WINDOWS, Pixels, SoundSource, SoundTaker,
 };
 pub use lease::{BufferGuard, BufferLease, REVOKE_AFTER};
-pub use protocol::{Capabilities, FrameFlags, Message, Rect, SurfaceKind};
+pub use protocol::{Capabilities, FrameFlags, Message, Rect, SoundEncoding, SurfaceKind};
 pub use transport::{Packet, receive, send};
 
 use std::io;

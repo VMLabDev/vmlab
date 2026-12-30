@@ -24,7 +24,7 @@ page cmd_up {
       | "`[VMS]...`" | "Machines to bring up. With none given, every VM and container in the lab." |
       | "`--wait`" | "Return only once every machine brought up is ready, so a command run straight after `up` finds its agent answering. See the next section." |
       | "`--record <VM=PATH>`" | "Record that VM's console to `PATH` from the first frame of its boot; repeatable, one VM each. The recording outlives the verb. See [vmlab record](cmd_record)." |
-      | "`--fps`, `--size`, `--compress-idle[=SECS]`, `--timeline`, `--max-duration`" | "Recording options, applied to every `--record`." |
+      | "`--fps`, `--size`, `--compress-idle[=SECS]`, `--timeline`, `--max-duration`, `--no-audio`" | "Recording options, applied to every `--record`." |
       | "`-h`, `--help`" | "Print help." |
   }
 

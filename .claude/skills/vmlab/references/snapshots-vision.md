@@ -397,7 +397,10 @@ script; the flags, defaults, refusals and lifecycle are in cli-machine.md
   scaled with aspect kept and letterboxed into one output size (default
   1920x1080; both dimensions even, 16 to 7680x4320), so a 640x480 boot screen
   and a later 1280x1024 desktop land in one frame size. A still screen repeats
-  its last picture. No audio, no captions.
+  its last picture. The sound of a VM with
+  `audio = true` is in the file (AAC in `.mp4`, Opus in `.webm`) unless
+  `--no-audio` is given; `--compress-idle` leaves it out and says so. The
+  microphone is never recorded. No captions.
 - **The pointer rule.** QEMU never sends pointer position over VNC, so the
   pointer is drawn at the last position vmlab itself sent (`mouse_move`,
   `mouse_click`, `mouse_drag` from a script or `vmlab vm mouse-move`/`click`/
@@ -435,6 +438,6 @@ script; the flags, defaults, refusals and lifecycle are in cli-machine.md
   stop`, `down`, `destroy`, `vm destroy`, lab daemon exit, and the
   `host.disk_low` watchdog. One per machine (`conflict`). Events
   `record.started` and `record.stopped` (automation.md).
-- **Limits.** No GIF (convert the MP4 with ffmpeg afterwards); no audio;
+- **Limits.** No GIF (convert the MP4 with ffmpeg afterwards);
   containers have no display (`unsupported`); a human's pointer through a VNC
   viewer is not tracked; template build VMs cannot be recorded.

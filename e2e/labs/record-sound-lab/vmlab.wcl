@@ -1,0 +1,12 @@
+import <vmlab.wcl>
+
+// Recording with sound (§11.1): an Ubuntu VM with a sound card, because the
+// kernel of the suite's Alpine image has no sound driver.
+lab "e2e-record-sound" {
+  vm "snd" {
+    template = "x86_64/ubuntu-26.04@26.04.3"
+    cpus     = 2
+    memory   = 1GiB
+    audio    = true
+  }
+}

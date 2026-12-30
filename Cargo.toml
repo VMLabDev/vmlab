@@ -36,7 +36,7 @@ default = ["ebpf"]
 # The eBPF network fast path (PRD §9.1's substitutable backend): compiled in
 # by default; an empirical probe at daemon startup decides per-host whether a
 # kernel tier is actually used, falling back to the userspace fabric.
-ebpf = ["dep:aya", "dep:vmlab-tap", "dep:command-fds"]
+ebpf = ["dep:aya", "dep:vmlab-tap"]
 
 [dependencies]
 wcl_lang = { git = "https://github.com/wiltaylor/wcl.git", rev = "ec886d3d297aaaacba050109195d3b464eb5f025" }
@@ -119,14 +119,15 @@ async-trait = "0.1.91"
 # per-socket BPF map key. `fs` is for statfs and the inode-flag ioctls that
 # set NOCOW on a btrfs disk directory (`nocow.rs`). `process` is for the limit of
 # open files (`client_files/server.rs`).
-rustix = { version = "1.1.4", features = ["termios", "net", "fs", "pty", "process", "stdio"] }
+rustix = { version = "1.1.4", features = ["termios", "net", "fs", "pty", "process", "stdio", "time"] }
 # The eBPF loader for the network fast path. Its userspace API is safe, so
 # the crate-level `unsafe_code = "deny"` holds.
 aya = { version = "0.14", optional = true }
 # TAP creation for the afxdp tier (the unsafe ioctls live in that crate).
 vmlab-tap = { path = "tap", optional = true }
-# Passes pre-opened tap fds to QEMU at spawn (dup2 shuffle in pre_exec).
-command-fds = { version = "0.3", optional = true }
+# Passes pre-opened tap fds to the hypervisor and the pipe of the sound to
+# ffmpeg at spawn (dup2 shuffle in pre_exec).
+command-fds = "0.3"
 # ripgrep's own gitignore engine, for the workspace syncer's ignore rules
 # (PRD §19.6). Only `ignore::gitignore` is used — vmlab owns the walk, because
 # the syncer has to descend a directory to learn its rules. Not hand-rolled:

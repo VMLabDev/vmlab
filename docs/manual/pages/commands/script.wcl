@@ -21,7 +21,7 @@ page cmd_script {
       | "Option" | "Meaning" |
       | "`<SCRIPT>`" | "Script path, relative to the lab root." |
       | "`--record <VM=PATH>`" | "Record that VM's console to `PATH` for exactly as long as the run lasts; repeatable, one VM each. The extension picks the format, `.mp4` or `.webm`." |
-      | "`--fps`, `--size`, `--compress-idle[=SECS]`, `--timeline`, `--max-duration`" | "Recording options, applied to every `--record`. See [vmlab record](cmd_record)." |
+      | "`--fps`, `--size`, `--compress-idle[=SECS]`, `--timeline`, `--max-duration`, `--no-audio`" | "Recording options, applied to every `--record`. See [vmlab record](cmd_record)." |
       | "`-h`, `--help`" | "Print help." |
   }
 
