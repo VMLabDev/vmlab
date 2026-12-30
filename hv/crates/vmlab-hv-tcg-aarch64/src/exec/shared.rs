@@ -20,13 +20,17 @@
 //!
 //! **A lookup** takes no lock and writes nothing (F1).
 //!
+//! **The own table.** A vCPU looks in a small table of its own first, after a
+//! miss of its jump cache (`near`, macos-m1 card #3783).
+//!
 //! **What a write into code does.** A record has the watch word that its page
 //! had when its code was read (`Memory::watch_code`). A write makes the word
 //! even, and the word never comes back, so each lookup compares the two and
 //! takes no record of old code: no list of the blocks of a page is needed
 //! here. The next compile of the key takes the slot of the old record. What a
-//! vCPU has beside the table is its jump cache. It empties that when a write
-//! ended a page that it took a block of (`Side::code_set`). For that, a vCPU
+//! vCPU has beside the table is its jump cache and its own table. It empties
+//! the first, and drops the page from the second, when a write ended a page that
+//! it took a block of (`Side::code_set`). For that, a vCPU
 //! marks the page of a block when it **takes** the block, not only when it
 //! compiles one: its own store into the page then also ends the block where
 //! another vCPU's write has made the word even just before and has not named
@@ -86,7 +90,10 @@
 //!
 //! Sources read: none. This file holds no instruction semantics.
 
+mod near;
+
 use super::*;
+use near::Near;
 use std::alloc::Layout;
 use std::cell::{Cell, RefCell, UnsafeCell};
 use std::collections::VecDeque;
@@ -899,6 +906,9 @@ pub struct SharedCounts {
     /// The lookups in the table: of the loop, and of the thunk after a miss
     /// of the jump cache.
     pub lookups: u64,
+    /// The misses of the jump cache that the CPU's own table answered, so that
+    /// there was no lookup (`near`).
+    pub near: u64,
     /// The blocks that this CPU put into the store, and those of them that
     /// took the place of a block of older code.
     pub published: u64,
@@ -964,6 +974,10 @@ pub(super) struct Member {
     open: Option<usize>,
     /// By the code of the block.
     checks: RefCell<FastMap<CodeName, Checked>>,
+    /// Where the code is of the blocks that the CPU took last, and how often
+    /// that was asked for and there.
+    near: Near,
+    near_hits: Cell<u64>,
     lookups: Cell<u64>,
     pub counts: SharedCounts,
     /// The region had no part for a block that went into no table.
@@ -1009,6 +1023,8 @@ impl Member {
             put_off: Cell::new(0),
             open: None,
             checks: RefCell::default(),
+            near: Near::new(),
+            near_hits: Cell::new(0),
             lookups: Cell::new(0),
             counts: SharedCounts::default(),
             full: false,
@@ -1242,7 +1258,9 @@ impl<M: Memory> Cpu<M> {
         };
         if member.class.is_none_or(|(known, _)| known != class) {
             member.class = Some((class, member.store.intern(class)));
-            // The jump cache can hold blocks of the class before.
+            // The jump cache and the own table can hold blocks of the class
+            // before.
+            member.near.clear();
             self.chaining.links.forget();
             if let Some(jit) = &mut self.jit {
                 jit.clear_jumps();
@@ -1298,6 +1316,7 @@ impl<M: Memory> Cpu<M> {
         member.generation = generation;
         member.full = false;
         member.open = None;
+        member.near.clear();
         self.singles = Cache::new();
         if let Some(jit) = &mut self.jit {
             jit.renew();
@@ -1307,7 +1326,8 @@ impl<M: Memory> Cpu<M> {
     /// The CPU is busy and at a quiet point. When parts of the region were
     /// dropped since the last one, its jump cache can lead into them, and the
     /// link that it was about to make can be of a jump in one (L3): both are
-    /// emptied. From here the CPU holds nothing of those parts (D2).
+    /// emptied, and its own table drops their blocks. From here the CPU holds
+    /// nothing of those parts (D2).
     fn pass_shared(&mut self) {
         let Some(member) = &mut self.shared else {
             return;
@@ -1327,6 +1347,7 @@ impl<M: Memory> Cpu<M> {
             }
             if let Some(jit) = &mut self.jit {
                 jit.clear_jumps();
+                member.near.drop_parts(jit);
                 let checks = member.checks.get_mut();
                 checks.retain(|(address, generation), _| {
                     jit.generation_of(*address) == Some(*generation)
@@ -1484,6 +1505,14 @@ impl<M: Memory> Cpu<M> {
             let block = &raw const *block;
             // SAFETY: a record of the store lives until the next quiet point.
             member.take(unsafe { &*block });
+            // SAFETY: as above.
+            if let (Some(code), Some(jit)) = (unsafe { (*block).code }, &self.jit)
+                && jit.current(&code)
+            {
+                member
+                    .near
+                    .keep(jit, phys, context_key(context), code.address);
+            }
             // The page of a block that the CPU runs (the header, D2 of card
             // #3131).
             self.side.mark_code(phys);
@@ -1627,6 +1656,7 @@ impl<M: Memory> Cpu<M> {
             .map_or_else(SharedCounts::default, |member| SharedCounts {
                 on: true,
                 lookups: member.lookups.get(),
+                near: member.near_hits.get(),
                 distinct: member.store.distinct.load(Ordering::Relaxed),
                 emptied: member.store.signals.generation.load(Ordering::Relaxed) - 1,
                 dropped: member.store.drops(),
@@ -1642,8 +1672,15 @@ impl<M: Memory> Cpu<M> {
             })
     }
 
-    /// A page ended whose blocks this CPU can have in its jump cache: that
-    /// is emptied. `own`: a store of this CPU ended it.
+    /// Empty the CPU's own table.
+    pub(super) fn forget_near(&self) {
+        if let Some(member) = &self.shared {
+            member.near.clear();
+        }
+    }
+
+    /// A page ended whose blocks this CPU can have in its jump cache and its
+    /// own table: the first is emptied, and the second drops the page. `own`: a store of this CPU ended it.
     pub(super) fn end_shared_page(&mut self, address: u64, own: bool, first: &mut bool) {
         if self.shared.is_none() || !(own || self.side.holds_code(address)) {
             return;
@@ -1654,10 +1691,28 @@ impl<M: Memory> Cpu<M> {
                 jit.clear_jumps();
             }
         }
+        if let Some(member) = &self.shared {
+            member.near.drop_page(address);
+        }
         // The CPU holds no block of the page any more, and marks it again
         // when it takes one.
         self.side.forget_code(address);
         self.jit_counts.pages_ended += 1;
+    }
+}
+
+/// Parts of the region were dropped while the CPU waited: its own table forgets
+/// their blocks, as its jump cache does (`Env::came_back`).
+///
+/// # Safety
+/// As for `serve_jump`.
+#[cold]
+pub(super) unsafe fn forget_parts(lookup: Option<JumpLookup>, jit: &jit::Jit) {
+    if let Some(lookup) = lookup
+        && !lookup.shared.is_null()
+    {
+        // SAFETY: the caller's promise. Only the cells are touched.
+        unsafe { (*lookup.shared).near.drop_parts(jit) };
     }
 }
 
@@ -1675,6 +1730,14 @@ pub(super) unsafe fn serve_shared<M: Memory>(
 ) -> u64 {
     // SAFETY: the caller's promise. Both are only read, but for their cells.
     let (member, jit) = unsafe { (&*lookup.shared, &*lookup.jit) };
+    // A block that K3 has checks left of is reached through its record.
+    if lookup.check == 0
+        && let Some(code) = member.near.find(jit, phys, key)
+    {
+        member.near_hits.set(member.near_hits.get() + 1);
+        jit.fill_code(pc, key, span, code);
+        return code;
+    }
     let Some(block) = member.current(&*env.memory, phys, context) else {
         return 0;
     };
@@ -1685,6 +1748,7 @@ pub(super) unsafe fn serve_shared<M: Memory>(
     member.take(block);
     env.side.mark_code(phys);
     if jit.fill_shared(pc, key, span, &code) {
+        member.near.keep(jit, phys, key, code.address);
         code.address
     } else {
         0

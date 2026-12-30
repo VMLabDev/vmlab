@@ -3735,6 +3735,7 @@ impl<M> Env<'_, M> {
             // does not hold while it calls.
             unsafe {
                 (*self.jit).clear_jumps_shared();
+                shared::forget_parts(self.lookup, &*self.jit);
                 (*self.jit).tag_context(self.context);
             }
         }
@@ -5278,6 +5279,8 @@ unsafe fn run_chained<M: Memory>(
     if std::mem::take(&mut env.side.parts_gone) {
         jit::serialize();
         jit.clear_jumps_shared();
+        // SAFETY: the caller's promise. No code of the run started.
+        unsafe { shared::forget_parts(env.lookup, jit) };
         env.clears += 1;
     }
     let thunk: jit::Thunk = if env.replay.is_some() {
@@ -7025,13 +7028,14 @@ impl<M: Memory> Cpu<M> {
         self.jit.as_ref().map_or(0, jit::Jit::linked)
     }
 
-    /// Set every linked jump back to its stub and empty the jump cache:
-    /// every block is dropped, or the code under them may have changed.
+    /// Set every linked jump back to its stub and empty the jump cache, and the
+    /// CPU's own table beside it: every block is dropped, or the code under them may have changed.
     fn unlink_all(&mut self) {
         self.chaining.links.forget();
         if let Some(jit) = &mut self.jit {
             jit.unlink_all();
         }
+        self.forget_near();
     }
 
     /// Unlink the blocks that the caches dropped (3e DESIGN.md H5), and free

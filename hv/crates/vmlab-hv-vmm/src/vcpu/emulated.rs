@@ -710,9 +710,10 @@ impl EmulatedVcpu {
         if jit.shared.on {
             let shared = &jit.shared;
             log::info!(
-                "vcpu {}: shared code: {} lookups, {} blocks published, {} of them for code that changed; {} different blocks on all vCPUs, emptied {} times; waits for a claim: {}; {} MiB of records, {} of {} parts free, {} wait for a vCPU, {} dropped; dropped by this one: {}; waits for a free part: {}; {} serializing instructions; links: {} made and {} put off by this one, {} cut with their part, {} serializing calls for all",
+                "vcpu {}: shared code: {} lookups, {} misses of the jump cache answered without one, {} blocks published, {} of them for code that changed; {} different blocks on all vCPUs, emptied {} times; waits for a claim: {}; {} MiB of records, {} of {} parts free, {} wait for a vCPU, {} dropped; dropped by this one: {}; waits for a free part: {}; {} serializing instructions; links: {} made and {} put off by this one, {} cut with their part, {} serializing calls for all",
                 self.id,
                 shared.lookups,
+                shared.near,
                 shared.published,
                 shared.replaced,
                 shared.distinct,
