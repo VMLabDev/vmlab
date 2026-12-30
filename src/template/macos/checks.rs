@@ -14,6 +14,7 @@ use vmlab_hv_proto::udmabuf::Udmabuf;
 use crate::config::host::HostConfig;
 use crate::config::model::Gpu;
 use crate::qemu::{gpu_ram, hostgpu};
+use crate::template::archive_key;
 use crate::template::macos::Version;
 
 /// A GB, as the sizes of files are given.
@@ -199,6 +200,23 @@ pub fn reads_the_setup(release: Version, program: &str) -> Result<()> {
     )
 }
 
+/// Refuse a host configuration without `dcp_interface` for a build of
+/// `release` that boots macOS, when that release has no display without it:
+/// the build logs its user in at the screen (card #3794).
+pub fn has_a_display(release: Version, host: &HostConfig) -> Result<()> {
+    if release != Version::V27_3_1 || host.apple.dcp_interface.is_some() {
+        return Ok(());
+    }
+    bail!(
+        "the build logs its user in at the screen, and macOS {} has no display without \
+         `host.apple.dcp_interface`, which the host configuration does not set. Run {} on a \
+         Mac, and see {}",
+        release.name(),
+        archive_key::SCRIPT,
+        archive_key::MANUAL
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -225,6 +243,23 @@ mod tests {
         assert!(there(Version::V13_5, "no-such-program-3172").is_ok());
         let why = there(Version::V27_3_1, "no-such-program-3172").unwrap_err();
         assert!(why.to_string().contains("no tesseract in PATH"), "{why}");
+    }
+
+    /// Card #3794: without the value a build of 27.3.1 that boots ends
+    /// before it composes, and names the field and the script. 13.5 needs
+    /// none, and no message shows the value.
+    #[test]
+    fn a_boot_of_27_3_1_without_its_display_value_is_refused() {
+        let without = HostConfig::default();
+        let set = r#"import <vmlab-host.wcl> host { apple { dcp_interface = "12345678" } }"#;
+        let with = HostConfig::parse(set, "made-up").unwrap();
+        assert!(has_a_display(Version::V13_5, &without).is_ok());
+        assert!(has_a_display(Version::V27_3_1, &with).is_ok());
+        let why = has_a_display(Version::V27_3_1, &without).unwrap_err();
+        let why = why.to_string();
+        for want in ["no display", "host.apple.dcp_interface", archive_key::SCRIPT] {
+            assert!(why.contains(want), "{want}: {why}");
+        }
     }
 
     /// A made-up sysfs under `root`, with one render node when `node`.
