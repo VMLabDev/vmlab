@@ -246,9 +246,12 @@ fn resolve_named(
         crate::labd::share_plan::resolve_share_host(root, home.flatten().as_deref(), path);
     let real = resolve_for(Some(client), root, &written);
     // Inside of the lab folder it keeps the short form, which is also the one of
-    // a template (§6.1).
+    // a template (§6.1). Not for a folder with the name `~`: that would be read
+    // as the home folder of the account on the server.
     *path = match real.strip_prefix(root) {
-        Ok(inside) if !inside.as_os_str().is_empty() => inside.to_owned(),
+        Ok(inside) if !inside.as_os_str().is_empty() && !inside.starts_with("~") => {
+            inside.to_owned()
+        }
         _ => real,
     };
 }
@@ -542,6 +545,37 @@ mod tests {
             resolve_for(Some(&client), own, Path::new("/iso")),
             mount.join("iso")
         );
+    }
+
+    #[test]
+    fn f5_a_share_is_always_in_the_mount() {
+        let state = tempfile::tempdir().unwrap();
+        let client = client(state.path());
+        let about = About {
+            name: "laptop".into(),
+            home: "/home/ann".into(),
+        };
+        client.keep(&about).unwrap();
+        let root = client.place(Path::new("/home/ann/lab"));
+        std::fs::create_dir_all(root.join("~/x")).unwrap();
+        for (written, real) in [
+            (".", "home/ann/lab"),
+            ("src", "home/ann/lab/src"),
+            ("~/src", "home/ann/src"),
+            // A folder with this name, and not the home folder.
+            ("./~/x", "home/ann/lab/~/x"),
+            ("/data", "data"),
+        ] {
+            let text = format!(
+                "import <vmlab.wcl>\nlab \"demo\" {{ vm \"a\" {{ template = \"x86_64/a\" nic \
+                 {{ nat = true }} share {{ host = \"{written}\" guest = \"/s\" }} }} }}\n"
+            );
+            let file = crate::config::load_lab_source(&text, "<test>", &root).unwrap();
+            let host = &file.lab.vms[0].shares[0].host;
+            let own_home = Some(Path::new("/home/of/server"));
+            let served = crate::labd::share_plan::resolve_share_host(&root, own_home, host);
+            assert_eq!(served, client.mount().join(real), "{written}");
+        }
     }
 
     #[test]

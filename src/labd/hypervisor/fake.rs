@@ -187,6 +187,8 @@ pub trait Guest: Send + Sync {
     fn exec(&self, argv: &[String], stdin: &[u8]) -> Option<(i32, String)>;
     /// Keys pressed together.
     fn keys(&self, _keys: &[&str]) {}
+    /// Where the pointer moved, without a button press.
+    fn moved(&self, _at: (u32, u32)) {}
     /// The first button pressed where the pointer went last.
     fn click(&self, _at: (u32, u32)) {}
     /// The picture of the screen; `None` for a small black one.
@@ -1047,6 +1049,9 @@ impl Input for FakeCapabilities {
 
     async fn pointer_to(&self, x: u32, y: u32) -> Result<()> {
         *self.0.pointer.lock().expect("fake pointer lock") = (x, y);
+        if let Some(Played(guest)) = &self.0.guest {
+            guest.moved((x, y));
+        }
         Ok(())
     }
 

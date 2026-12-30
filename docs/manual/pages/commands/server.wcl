@@ -42,6 +42,13 @@ page cmd_server {
     is missing or old, and keeps the port and the address.
   DOC
 
+  p <<DOC
+    The daemon `vmlab-link` of your account goes on with the old program after
+    an update, because a restart would take the shared folders away from
+    running guests. To finish the update, stop the labs of your clients and
+    run `systemctl --user restart vmlab-link` on the server.
+  DOC
+
   callout "Open the port yourself" {
     kind = :note
     body = "Server mode uses one TCP port, 8655 unless `--port` names another one. vmlab changes no firewall. Open this port in the firewall of the server, and only for the network of the clients."
@@ -125,7 +132,8 @@ page cmd_server {
   DOC
 
   p <<DOC
-    Shared folders, volumes with a folder of the host, `@dev` workspaces and a
+    Shared folders of Windows and macOS guests, volumes with a folder of the
+    host, `@dev` workspaces and a
     lab in a linked git worktree on a frozen lab do not work with a server yet.
     `up` and `validate` say so, and nothing starts. `gui = true` opens no window
     for a lab on a server.

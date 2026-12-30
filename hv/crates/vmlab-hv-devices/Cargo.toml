@@ -42,6 +42,10 @@ vmlab-hv-display = { path = "../vmlab-hv-display" }
 vmlab-hv-agx = { path = "../vmlab-hv-agx" }
 tempfile = "3"
 
+[dev-dependencies]
+# A mount of another program under a share (`virtio/fs/mount_tests.rs`).
+fuser = "=0.23.0"
+
 [build-dependencies]
 pkg-config = "0.3"
 

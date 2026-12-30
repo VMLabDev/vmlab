@@ -120,7 +120,7 @@ fn scoped_loader(base: Option<&Path>, imported: Imported) -> FileLoader {
         if !file.metadata()?.is_file() {
             return Err(io::Error::other("WCL imports require a regular file"));
         }
-        let mut text = io::read_to_string(file)?;
+        let mut text = super::read_text(file)?;
         let folder = path.parent();
         if folder.and_then(Client::of).is_some()
             // What is wrong in it, WCL says itself.
