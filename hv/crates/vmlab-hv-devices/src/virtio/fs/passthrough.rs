@@ -1279,7 +1279,7 @@ impl Session {
                     let st = fstat(fd.as_raw_fd())?;
                     let host = host_of(&st);
                     if kind_of(st.st_mode) == idle.kind && idle.host.is_none_or(|old| old == host) {
-                        found = Some((fd, parent, name, host));
+                        found = Some((fd, parent, name, host, path.clone()));
                         break;
                     }
                 }
@@ -1287,7 +1287,7 @@ impl Session {
                 Err(e) => return Err(e),
             }
         }
-        let (fd, parent, name, host) = found.ok_or_else(stale)?;
+        let (fd, parent, name, host, path) = found.ok_or_else(stale)?;
         // Out of the idle table first: with both tables full, this inode
         // and the one that goes idle for it change places.
         let idle = self.idle.remove(&ino).expect("looked up above");
@@ -1313,6 +1313,7 @@ impl Session {
                 used: self.clock,
             },
         );
+        self.lead_with(ino, &path);
         Ok(())
     }
 
@@ -1386,6 +1387,16 @@ impl Session {
             self.by_path.remove(&links.remove(0));
         }
         links.push(path);
+    }
+
+    /// Make `path`, just seen to lead to the inode `ino`, its first name: the
+    /// one a snapshot records. The host may have removed the others.
+    fn lead_with(&mut self, ino: u64, path: &Path) {
+        if let Some(state) = self.inodes.get_mut(&ino)
+            && let Some(link) = state.links.iter_mut().find(|link| *link == path)
+        {
+            std::mem::swap(link, &mut state.path);
+        }
     }
 
     /// The inode `ino` lost the name `path`, which the caller took out of
@@ -1619,7 +1630,8 @@ impl Session {
         if kind == FileKind::File {
             self.by_host.insert(host, ino);
         }
-        self.add_name(ino, path);
+        self.add_name(ino, path.clone());
+        self.lead_with(ino, &path);
         self.clock += 1;
         let state = self.inodes.get_mut(&ino).expect("just inserted");
         state.used = self.clock;
@@ -2744,8 +2756,7 @@ mod tests {
         assert_ne!(plus[&b"nested.txt"[..]], hello);
         let mut open = create_in();
         open.flags = libc::O_RDONLY as u32;
-        let (entry, ..) =
-            FileSystem::create(&fs, &ctx(), ROOT_ID, &name(b"made"), open).unwrap();
+        let (entry, ..) = FileSystem::create(&fs, &ctx(), ROOT_ID, &name(b"made"), open).unwrap();
         assert_eq!(entry.inode, hello);
     }
 
@@ -2803,10 +2814,18 @@ mod tests {
         // Also through a listing, which reads no name by itself.
         let dir_handle = fs.opendir(&ctx(), ROOT_ID, 0).unwrap().0.unwrap();
         let mut sizes = HashMap::new();
-        FileSystem::readdirplus(&fs, &ctx(), ROOT_ID, dir_handle, 4096, 0, &mut |d, entry| {
-            sizes.insert(d.name.to_vec(), (entry.inode, entry.attr.st_size));
-            Ok(d.name.len() + 152)
-        })
+        FileSystem::readdirplus(
+            &fs,
+            &ctx(),
+            ROOT_ID,
+            dir_handle,
+            4096,
+            0,
+            &mut |d, entry| {
+                sizes.insert(d.name.to_vec(), (entry.inode, entry.attr.st_size));
+                Ok(d.name.len() + 152)
+            },
+        )
         .unwrap();
         assert_eq!(sizes[&b"twin"[..]], (old, 12));
         let (new, size) = sizes[&b"hello.txt"[..]];
