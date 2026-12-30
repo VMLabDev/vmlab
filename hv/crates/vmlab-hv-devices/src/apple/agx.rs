@@ -439,9 +439,8 @@ pub struct Firmware {
     clock_offset: u64,
     /// The word to the job in the air that it is to end (card #3220).
     stop: Stop,
-    /// The number of the driver's halt request that the end of the job in the
-    /// air answers (stops G2402 and G1410), or that of a job which waits for a
-    /// pipeline of the host (G2670). `Some` only while one of them is there.
+    /// The number of the driver's halt request that the end of the last job in
+    /// [`Self::awaited`] answers (stops G2402, G1410 and G2670).
     halting: Option<u64>,
     /// When that request came, by [`Self::call_clock`].
     asked: u64,
@@ -649,11 +648,15 @@ impl Firmware {
         }
         let in_air = self.flight.as_ref();
         let computes = !builds && in_air.is_some_and(|f| f.pipe() == queue::pipe::COMPUTE);
+        // A second request before the answer changes neither the limit nor the
+        // jobs that it is for.
+        if self.halting.is_none() {
+            self.asked = (self.call_clock)();
+            let in_air = in_air.map(|flight| flight.queue());
+            let waits = self.state.queues.builds.iter().map(|(queue, _)| *queue);
+            self.awaited = in_air.into_iter().chain(waits).collect();
+        }
         self.halting = Some(number);
-        self.asked = (self.call_clock)();
-        let in_air = in_air.map(|flight| flight.queue());
-        let waits = self.state.queues.builds.iter().map(|(queue, _)| *queue);
-        self.awaited = in_air.into_iter().chain(waits).collect();
         let mut ring =
             self.with_engine(|engine, state, _| engine.halt_is_open(&state.queues, number));
         for stop in [false, true] {
@@ -750,8 +753,9 @@ impl Firmware {
                 self.stop_late_render();
             }
             Some(_) => {}
-            // A job that waits for a pipeline is not over (G2670).
-            None if self.state.queues.builds() => {}
+            // A job that the request is for is not over: it waits for a pipeline
+            // (G2670), or for the end of this one to start again (card #3747).
+            None if !self.awaited.is_empty() => {}
             None => {
                 if let Some(number) = self.halting.take() {
                     ring |= self.with_engine(|engine, state, _| {
@@ -1026,8 +1030,13 @@ impl Firmware {
             });
         }
         // The job that waited for a pipeline went with its context.
+        if self.flight.is_none() {
+            let queues = &self.state.queues.queues;
+            self.awaited
+                .retain(|info| queues.iter().any(|queue| queue.info == *info));
+        }
         if self.flight.is_none()
-            && !self.state.queues.builds()
+            && self.awaited.is_empty()
             && let Some(number) = self.halting.take()
         {
             ring |= self.with_engine(|engine, state, _| {

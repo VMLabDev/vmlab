@@ -633,6 +633,64 @@ fn a_halt_stops_a_render_that_starts_again_after_the_request() {
     }
 }
 
+/// Card #3747: two renders wait for a pipeline at the request, and both start
+/// again at [`HALT_BUILDS_NS`]. The end of the first one does not answer the
+/// request while the other one is not over. That one would wait on, and the
+/// driver would hear nothing of it. A second request before the answer does not
+/// put the limit off.
+#[test]
+fn a_halt_request_is_answered_when_every_job_that_it_met_is_over() {
+    use super::queue::{Built, layout::barrier};
+    const ASKED: u64 = 5 * SECOND;
+    let t = beside(nothing());
+    let now = Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let clock = now.clone();
+    let clock = Arc::new(move || clock.load(Ordering::SeqCst));
+    t.gpu.lock().agx_function().unwrap().set_call_clock(clock);
+    let flying = || t.gpu.lock().agx_function().unwrap().flying();
+    let halt = || send(&mut t.gpu.lock(), EP_DOORBELL, MSG_HALT << MSG_SHIFT);
+    let count = || {
+        t.scene
+            .kread64(fuzzing::FW_STATUS + fw_status::HALT_COUNT)
+    };
+    let waits = || Err(RenderError::Builds(Built::default()));
+    // The fragment job waits for no stamp of the vertex job.
+    let free = fuzzing::STAMPS + 4 * u64::from(fuzzing::FRAG_SLOT);
+    t.scene
+        .kwrite64(fuzzing::BARRIER + barrier::WAIT_STAMP, free);
+    t.scene.kwrite32(
+        fuzzing::BARRIER + barrier::WAIT_VALUE,
+        t.scene.kread32(free),
+    );
+    t.vertex_flies();
+    t.release.send(waits()).unwrap();
+    eventually("the vertex job is back", || !flying());
+    t.kick(pipe::FRAGMENT, 2);
+    assert_eq!(t.next_job().pipe, pipe::FRAGMENT);
+    t.release.send(waits()).unwrap();
+    eventually("the fragment job is back", || !flying());
+
+    now.store(ASKED, Ordering::SeqCst);
+    halt();
+    now.store(ASKED + HALT_BUILDS_NS - 1, Ordering::SeqCst);
+    halt();
+    assert!(t.no_job(), "before the limit");
+    now.store(ASKED + HALT_BUILDS_NS, Ordering::SeqCst);
+    t.gpu.lock().poll_firmware();
+    let first = t.next_job().pipe;
+    t.end_job();
+    let second = t.next_job().pipe;
+    assert_ne!(first, second);
+    assert_eq!(count(), 0, "the other job is not over");
+    t.release.send(waits()).unwrap();
+    eventually("the request has its answer", || count() == 1);
+    let mut gpu = t.gpu.lock();
+    let queues = &gpu.agx_function().unwrap().state().queues;
+    assert_eq!(queues.errored.len(), 1);
+    assert_eq!(queues.errored[0].pipe, second);
+    assert!(!queues.builds());
+}
+
 /// Card #3673: after the driver's request a job past its deadline, and one whose
 /// device the host lost, end as a stopped one. The driver of 13.5 panics at the
 /// `Timeout` event (run c3220a3, TR).
