@@ -1,0 +1,35 @@
+import <vmlab.wcl>
+
+// Server mode (PRD §23): a Linux guest on the server with folders of the client.
+// The scenario adds a read-only share outside of the lab folder.
+lab "e2e-server-shares" {
+  vm "lin" {
+    template = "x86_64/debian-13@13.20261001.1"
+    cpus     = 2
+    memory   = 1GiB
+    nic { nat = true }
+    share { host = "." guest = "/lab" }
+    share { host = "~/docs" guest = "/docs" readonly = true }
+    share { host = "files" guest = "/smb" transport = "smb" }
+  }
+
+  // Its start opens a file and a folder of the client by their paths, and its
+  // provision another one. The guest `lin` can change these paths.
+  container "reader" {
+    image   = "alpine:3.22"
+    profile = "container"
+    mode    = :idle
+    provision "scripts/setup.ws" { }
+  }
+
+  vm "disc" {
+    template = "scratch"
+    arch     = "x86_64"
+    profile  = "linux-generic"
+    disk     = 1GiB
+    cpus     = 1
+    memory   = 256MiB
+    cdrom    = "files/sub/disc.iso"
+    media { kind = "iso" from = "files/sub/kit" }
+  }
+}

@@ -1767,11 +1767,11 @@ template "base" {
         let file = std::fs::File::create(&path).unwrap();
         file.set_len(super::LARGEST + 1).unwrap();
         let error = super::load_lab_root(root.path()).unwrap_err();
-        assert!(error.to_string().contains("16 MiB"), "{error}");
+        assert!(error.report().contains("16 MiB"), "{error:?}");
         std::fs::write(&path, "import <vmlab.wcl>\nlab \"a\" {}\nimport \"./b.wcl\"\n").unwrap();
         let file = std::fs::File::create(root.path().join("b.wcl")).unwrap();
         file.set_len(super::LARGEST + 1).unwrap();
         let error = super::load_lab_root(root.path()).unwrap_err();
-        assert!(format!("{error:?}").contains("16 MiB"), "{error:?}");
+        assert!(error.report().contains("16 MiB"), "{error:?}");
     }
 }
