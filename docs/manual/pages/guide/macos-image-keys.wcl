@@ -94,6 +94,12 @@ The file may hold the keys of several releases at a time. The fields are in
 [Host configuration](ref_host).
 DOC
 
+  p <<'DOC'
+The build reads the keys from the host configuration only. It needs no
+connection to Apple. With a `login` and a `gpu {}` in the template file the
+build of 27.3.1 also needs the program `tesseract` on the host.
+DOC
+
   h2 "What a build says about the keys"
 
   p <<'DOC'

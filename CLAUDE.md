@@ -142,7 +142,9 @@ restore image and composes the disk with the disk composer of B6b
 UDIF reader (`apple::udif`, MC12-u). With a `login` and that `gpu` on the
 template the build boots macOS (`template/macos_setup.rs`, card #3275): the
 first-boot work and the account, then the first login, each boot on an
-overlay that a failed try throws away,
+overlay that a failed try throws away (for 27.3.1, card #3172, it reads and
+answers the pages of the setup with tesseract and draws blank Dock icons
+again, `macos_setup/screen.rs`),
 and the record's mark `apple-derived` (`store::APPLE_DERIVED_FILE`) bars
 push, export and release.
 `sep_session` on such a VM or template of 27.3.1 (card #3694) is the user's
