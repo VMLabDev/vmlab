@@ -246,9 +246,8 @@ def update(a: Accounts) -> str:
     want(seen.out.split()[-1] not in ("0", "137"), f"the guest reads the old mount: {seen}")
     files = check_files(a)
     a.dana("vm", "stop", "lin", timeout=300)
-    a.dana("vm", "start", "lin", timeout=300)
-    a.ready("lin")
-    # The guest mounts its shares after that.
+    # `up` mounts the shares, and `vm start` does not.
+    a.dana("up", "lin", timeout=300)
     a.h.wait_until(lambda: guest(a, "test -d /lab/files", check=False).code == 0, timeout=60, what="the share")
     want(guest(a, "cat /lab/files/deep/new").out == "from the guest\nmore\n", "the share is not back after a restart")
     return f"{files} finished files are right; the guest saw {seen.err.strip() or seen.out!r} after {waited:.0f} s"
