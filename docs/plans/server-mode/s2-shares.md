@@ -61,8 +61,9 @@ Its guest was not nested.
 - **Reading and `git status`: the virtio-fs device and not the network.** The mount knows the
   folders already, so a look-up costs no round trip. But the guest asks for each file with a
   request of its own, and the device works on one request at a time. A local share has the same
-  limit, as the first two columns show. Several threads in the guest do not help here, other than
-  in the mount itself ([s1-files.md](s1-files.md)).
+  limit, as the first two columns show. For the same reason several threads in the guest should
+  not help as much as they do on the mount itself ([s1-files.md](s1-files.md)). That was not
+  measured.
 
 So sources and documents belong in a share. The output of a build, `node_modules` and the like
 belong on the disk of the guest.
