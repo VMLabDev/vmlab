@@ -167,7 +167,7 @@ pub enum ServerCmd {
 }
 
 pub fn cmd_server(cmd: ServerCmd) -> Result<()> {
-    eprintln!("Server mode is unfinished and not in any release.");
+    eprintln!("Server mode is not finished. Do not use it yet.");
     rt()?.block_on(async {
         match cmd {
             ServerCmd::Install { address, port, yes } => {

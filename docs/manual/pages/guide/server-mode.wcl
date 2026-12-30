@@ -9,7 +9,7 @@ page guide_server_mode {
 
   callout "Unfinished" {
     kind = :warning
-    body = "Server mode is not in any release. Commands, files and messages can still change. This page says what works now and what does not."
+    body = "Server mode is not finished and is off unless you install it. Do not use it yet. Commands, files and messages can still change. This page says what works now and what does not."
   }
 
   p <<DOC

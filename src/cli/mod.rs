@@ -334,7 +334,7 @@ pub enum Command {
     },
     /// Show which network fast-path tier is active (and why others are not)
     Fastpath,
-    /// Unfinished, not in a release: labs on a server (PRD §23)
+    /// Unfinished, do not use yet: labs on a server (PRD §23)
     Server {
         #[command(subcommand)]
         cmd: server::ServerCmd,

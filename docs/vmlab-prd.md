@@ -28,7 +28,7 @@ vmlab runs machines on QEMU/KVM, driven directly over QMP — no libvirt — and
 - **Multi-host scheduling.** vmlab runs VMs on one host. The only cross-host feature is attaching a network segment to a peer daemon (§9.4); placing or migrating VMs across hosts is out of scope.
 - **Multi-tenancy.** vmlab is a lab tool for a single trusted host user, not a multi-tenant service. Guest input and pulled templates are untrusted.
 
-  *Unfinished, not in a release:* server mode (§23) amends this. A server may
+  *Unfinished, off by default:* server mode (§23) amends this. A server may
   have a few users who trust each other, each with their own account and their
   own daemons, and one network port. vmlab keeps their labs apart by the
   accounts of the system. It still has no roles, no shared labs and no limits
@@ -102,7 +102,7 @@ it reaps the child and reports a startup error. For later registry write
 failures it logs the error, keeps tracking daemons in memory and writes the
 full registry on the next change. A restart before then may read stale state.
 
-**Server mode (unfinished, not in a release).** With §23 the CLI may run on
+**Server mode (unfinished, off by default).** With §23 the CLI may run on
 another machine than the daemons. The two tiers stay as they are: a program of
 the user's account on the server starts that server's own `vmlab`, and this CLI
 drives the supervisor and the lab daemons of its own build as described here.
@@ -112,7 +112,7 @@ A port service and one link daemon per account are added in front of them.
 
 All control sockets are unix domain sockets under `$XDG_RUNTIME_DIR/vmlab/`: `vmlabd.sock` for the supervisor, `labs/<lab>/control.sock` per lab daemon (plus per-VM QMP/agent/NIC/VNC sockets in the same lab directory). A lab or machine path component whose longest socket would not fit in `sun_path` is replaced by `_` and 12 hex characters of the name's SHA-256; `_` cannot begin a DNS label, so a hashed component never collides with a name. The CLI↔daemon wire protocol (framing, request/response/event shapes) is an implementation detail but must support request/response commands, a subscribable event stream, and streamed output for long operations (template builds, provision runs). Supervisor↔lab-daemon control uses the same protocol.
 
-*Unfinished, not in a release:* with server mode (§23) these sockets stay local
+*Unfinished, off by default:* with server mode (§23) these sockets stay local
 and private to their user. Clients on other machines do not reach them. They
 reach one TCP port of the port service, whose own local socket
 `/run/vmlab-port/accounts.sock` is the only one that accounts share. The wire
@@ -1376,7 +1376,7 @@ values stay unchanged. Interactive shell and console sessions remain raw.
 | `vmlab template build / status / list / rm / export / import` | Template store; `status` lists running builds and pushes with the build VM's machine reference (§6.1) |
 | `vmlab template push / pull / login` | OCI registry distribution (§6.4) |
 | `vmlab daemon start / stop / status` | Supervisor control (normally automatic); status lists lab daemons and the supervisor's build. Every other verb refuses a supervisor or lab daemon of another build than the CLI's (§3), and `daemon stop` is the fix it names |
-| `vmlab server …` | *Unfinished, not in a release:* server mode. Set up a server, pair a client, choose the server of a lab (§23.6) |
+| `vmlab server …` | *Unfinished, off by default:* server mode. Set up a server, pair a client, choose the server of a lab (§23.6) |
 
 ---
 
@@ -4390,7 +4390,7 @@ m1n1, U-Boot and Linux.
 
 ## 23. Server mode
 
-> **Unfinished.** Nothing of this section is in a release. Server mode stays off
+> **Unfinished.** Parts of this section are in the program. Server mode stays off
 > and is marked as unfinished in the help and the manual until its first
 > release. The plan and the design are in `docs/plans/server-mode/`, and
 > ADR-0023 records the decision. The design has the details and the numbers.

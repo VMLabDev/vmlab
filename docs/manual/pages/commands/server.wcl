@@ -8,11 +8,12 @@ page cmd_server {
   }
 
   p <<DOC
-    **Unfinished.** Server mode is not in any release. With server mode you
-    will type `vmlab` on your own machine while the lab runs on a server. So
-    far some commands work over a server. Without server mode vmlab works as
-    the rest of this manual says. [Labs on a server](guide_server_mode) shows
-    how to use it, and what does not work yet.
+    **Unfinished.** Server mode is off unless you install it. Do not use it
+    yet. With server mode you will type `vmlab` on your own machine while the
+    lab runs on a server. So far some commands work over a server. Without
+    server mode vmlab works as the rest of this manual says.
+    [Labs on a server](guide_server_mode) shows how to use it, and what does
+    not work yet.
   DOC
 
   p <<DOC
