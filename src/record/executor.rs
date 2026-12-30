@@ -480,10 +480,20 @@ fn piece_of(message: Message, started_ns: i64) -> Option<Piece> {
                 .collect()
         }
         SoundEncoding::F32Le => {
-            let samples = pcm.as_chunks::<4>().0.iter().map(|s| f32::from_le_bytes(*s));
+            let samples = pcm
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|s| f32::from_le_bytes(*s));
             // A guest can write anything, and a NaN would stay in the filter.
             samples
-                .map(|s| if s.is_finite() { s.clamp(-1.0, 1.0) } else { 0.0 })
+                .map(|s| {
+                    if s.is_finite() {
+                        s.clamp(-1.0, 1.0)
+                    } else {
+                        0.0
+                    }
+                })
                 .collect()
         }
     };

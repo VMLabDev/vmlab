@@ -14,7 +14,9 @@ async fn ffmpeg(format: Format) -> Option<PathBuf> {
     let avail = probe(None).await;
     let ffmpeg = check(&avail, format).ok()?;
     check_sound(&avail, format).ok()?;
-    let probe = tokio::process::Command::new("ffprobe").arg("-version").output();
+    let probe = tokio::process::Command::new("ffprobe")
+        .arg("-version")
+        .output();
     probe.await.ok()?;
     Some(ffmpeg)
 }
@@ -102,7 +104,11 @@ async fn decode(file: &std::path::Path, args: &[&str]) -> Vec<u8> {
         .output()
         .await
         .unwrap();
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     out.stdout
 }
 
@@ -116,20 +122,29 @@ async fn start_time(file: &std::path::Path, stream: &str) -> f64 {
         .await
         .unwrap();
     let text = String::from_utf8(out.stdout).unwrap();
-    text.trim().parse().unwrap_or_else(|e| panic!("{text}: {e}"))
+    text.trim()
+        .parse()
+        .unwrap_or_else(|e| panic!("{text}: {e}"))
 }
 
 /// When the picture gets white, and the stretches of the tone.
 async fn measure(file: &std::path::Path) -> (Vec<f64>, Vec<(f64, f64)>) {
     let start = start_time(file, "v:0").await;
     let gray = decode(file, &["-map", "0:v", "-f", "rawvideo", "-pix_fmt", "gray"]).await;
-    let white: Vec<bool> = gray.chunks(64 * 32).map(|f| f[16 * 64 + 32] > 128).collect();
+    let white: Vec<bool> = gray
+        .chunks(64 * 32)
+        .map(|f| f[16 * 64 + 32] > 128)
+        .collect();
     let flashes = (1..white.len())
         .filter(|i| white[*i] && !white[i - 1])
         .map(|i| start + i as f64 / f64::from(FPS))
         .collect();
     let start = start_time(file, "a:0").await;
-    let pcm = decode(file, &["-map", "0:a", "-f", "s16le", "-ar", "48000", "-ac", "1"]).await;
+    let pcm = decode(
+        file,
+        &["-map", "0:a", "-f", "s16le", "-ar", "48000", "-ac", "1"],
+    )
+    .await;
     let mut tones: Vec<(usize, usize)> = Vec::new();
     for (i, s) in pcm.as_chunks::<2>().0.iter().enumerate() {
         if i16::from_le_bytes(*s).unsigned_abs() < 3000 {
@@ -142,7 +157,10 @@ async fn measure(file: &std::path::Path) -> (Vec<f64>, Vec<(f64, f64)>) {
         }
     }
     let at = |i: usize| start + i as f64 / 48_000.0;
-    (flashes, tones.iter().map(|(a, b)| (at(*a), at(*b))).collect())
+    (
+        flashes,
+        tones.iter().map(|(a, b)| (at(*a), at(*b))).collect(),
+    )
 }
 
 /// Every tone but the first and the last is whole, and starts with a flash.
@@ -180,9 +198,15 @@ async fn the_tone_is_in_step_with_the_picture_in_both_formats() {
         let (flashes, tones) = measure(&output).await;
         in_step(&flashes, &tones, 2);
         // Both tracks are as long as the video.
-        let pcm = decode(&output, &["-map", "0:a", "-f", "s16le", "-ar", "48000", "-ac", "1"]);
+        let pcm = decode(
+            &output,
+            &["-map", "0:a", "-f", "s16le", "-ar", "48000", "-ac", "1"],
+        );
         let length = pcm.await.len() as f64 / 96_000.0;
-        assert!((length - done.duration.as_secs_f64()).abs() < 0.1, "{length} {done:?}");
+        assert!(
+            (length - done.duration.as_secs_f64()).abs() < 0.1,
+            "{length} {done:?}"
+        );
     }
 }
 
@@ -198,7 +222,10 @@ async fn a_slow_ffmpeg_makes_no_break() {
     };
     let dir = tempfile::tempdir().unwrap();
     let slow = dir.path().join("ffmpeg");
-    let script = format!("#!/bin/sh\nset -eu\nsleep 2\nexec {} \"$@\"\n", ffmpeg.display());
+    let script = format!(
+        "#!/bin/sh\nset -eu\nsleep 2\nexec {} \"$@\"\n",
+        ffmpeg.display()
+    );
     std::fs::write(&slow, script).unwrap();
     std::fs::set_permissions(&slow, std::fs::Permissions::from_mode(0o700)).unwrap();
     let output = dir.path().join("slow.mp4");

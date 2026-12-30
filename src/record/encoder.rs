@@ -111,7 +111,11 @@ pub fn check_sound(avail: &Availability, format: Format) -> Result<(), String> {
          does not list; install an ffmpeg built with it, point the host config's `ffmpeg` key at \
          one, or record without the sound (`--no-audio`)",
         format.extension(),
-        avail.ffmpeg.as_deref().unwrap_or(Path::new("ffmpeg")).display()
+        avail
+            .ffmpeg
+            .as_deref()
+            .unwrap_or(Path::new("ffmpeg"))
+            .display()
     ))
 }
 
@@ -510,7 +514,7 @@ mod tests {
                 args.contains("-f s16le -ar 48000 -ac 2 -i pipe:3 -map 0:v -map 1:a"),
                 "{args}"
             );
-            assert!(args.contains(codec) && !args.contains("-an"), "{args}");
+            assert!(args.contains(codec) && !args.contains(" -an "), "{args}");
             assert!(args.ends_with(&format!("-fs 8589934592 {name}")), "{args}");
         }
     }

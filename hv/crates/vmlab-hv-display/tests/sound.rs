@@ -3,8 +3,8 @@
 mod common;
 
 use common::*;
-use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use std::time::Instant;
 use vmlab_hv_display::{Capabilities as C, Message, SoundEncoding, SoundSource, SoundTaker};
 
@@ -67,7 +67,11 @@ fn number(message: Message) -> u32 {
 fn sound_needs_a_source_and_a_connection_of_its_own() {
     let (server, ..) = server();
     let (silent, worker) = client(&server, C::AUDIO);
-    assert_eq!(silent.capabilities, C(0), "a machine without a sound device");
+    assert_eq!(
+        silent.capabilities,
+        C(0),
+        "a machine without a sound device"
+    );
     drop(silent);
     worker.join().unwrap().unwrap();
 
@@ -105,7 +109,10 @@ fn a_client_that_does_not_read_loses_sound_and_goes_on() {
         guest.written.fetch_add(100, Ordering::SeqCst);
         std::thread::sleep(std::time::Duration::from_millis(2));
     }
-    assert!(start.elapsed().as_secs() < 3, "the send timeout of the test");
+    assert!(
+        start.elapsed().as_secs() < 3,
+        "the send timeout of the test"
+    );
     let mut last = number(client.receive().unwrap().message);
     while last != 19_999 {
         let next = number(client.receive().unwrap().message);

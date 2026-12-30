@@ -525,11 +525,10 @@ impl SoundStream {
     /// of a release that gives no sound away.
     pub async fn connect(path: &Path) -> Result<Option<Self>> {
         let at = path.to_path_buf();
-        let client = tokio::task::spawn_blocking(move || {
-            connect(&at, Capabilities::AUDIO, FIRST_FRAME)
-        })
-        .await
-        .context("vmlab-hv sound connect task")??;
+        let client =
+            tokio::task::spawn_blocking(move || connect(&at, Capabilities::AUDIO, FIRST_FRAME))
+                .await
+                .context("vmlab-hv sound connect task")??;
         if !client.capabilities.has(Capabilities::AUDIO) {
             return Ok(None);
         }

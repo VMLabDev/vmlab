@@ -70,7 +70,7 @@ page cmd_vm {
       | "Option" | "Meaning" |
       | "`<VM>`" | "The VM, as `[lab/]name`." |
       | "`--record <VM=PATH>`" | "Record the VM's console to `PATH` from the first frame of the boot. The recording outlives the verb. See [vmlab record](cmd_record)." |
-      | "`--fps`, `--size`, `--compress-idle[=SECS]`, `--timeline`, `--max-duration`" | "Recording options. See [vmlab record](cmd_record)." |
+      | "`--fps`, `--size`, `--compress-idle[=SECS]`, `--timeline`, `--max-duration`, `--no-audio`" | "Recording options. See [vmlab record](cmd_record)." |
       | "`-h`, `--help`" | "Print help." |
   }
 
@@ -187,7 +187,7 @@ page cmd_vm {
       | "Option" | "Meaning" |
       | "`<VM>`" | "The VM, as `[lab/]name`." |
       | "`--record <VM=PATH>`" | "Record the VM's console to `PATH` from the first frame of the new boot. A VM already recording is a `conflict`; its recording follows the restart on its own. See [vmlab record](cmd_record)." |
-      | "`--fps`, `--size`, `--compress-idle[=SECS]`, `--timeline`, `--max-duration`" | "Recording options. See [vmlab record](cmd_record)." |
+      | "`--fps`, `--size`, `--compress-idle[=SECS]`, `--timeline`, `--max-duration`, `--no-audio`" | "Recording options. See [vmlab record](cmd_record)." |
       | "`-h`, `--help`" | "Print help." |
   }
 

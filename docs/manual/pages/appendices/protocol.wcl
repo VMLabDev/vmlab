@@ -105,8 +105,9 @@ SRC
   p <<DOC
     `machine.record_start` takes `machine`, an optional absolute `path` and
     an `options` object (`fps`, `size`, `compress_idle`, `timeline`,
-    `max_duration`, each optional) and answers with the live recording's
-    status; `machine.record_stop` answers with the path and the video's
+    `max_duration`, `no_audio`, each optional) and answers with the live
+    recording's status, whose `note` says when idle compression left out the
+    sound of the VM; `machine.record_stop` answers with the path and the video's
     length; `machine.record_status` lists every live recording, or one
     machine's. `up`, `run`, `machine.start` and `machine.restart` each take
     a `record` list of `{machine, path?, options}` for the recordings that

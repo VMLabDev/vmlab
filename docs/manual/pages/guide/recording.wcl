@@ -53,7 +53,33 @@ arrived, so a still screen repeats its last picture rather than stalling the
 clock.
 DOC
 
-  p "There is no audio and there are no captions."
+  p "There are no captions."
+
+  h2 "Sound"
+
+  p <<'DOC'
+A recording of a VM with `audio = true` has a sound track with what the guest
+plays: AAC in `.mp4`, Opus in `.webm`, both stereo at 48 kHz. You need no
+option for it, and `--no-audio` leaves it out. A VM without a sound card gives
+a file with video only. The microphone is never recorded. What you hear and
+what is recorded are separate: the volume of the VM's node, a mute or a host
+with no sound server changes nothing in the file, and a slow `ffmpeg` does not
+disturb what you hear.
+DOC
+
+  p <<'DOC'
+Where the guest plays nothing, the track is silent. That holds for a stream
+that stops and starts again, and for the gap of a guest reboot, a
+`vmlab vm restart` or a snapshot restore. When `ffmpeg` is too slow, up to two
+minutes of sound wait for it. What does not fit is silence in the file, and
+the lab daemon's log says how much was lost.
+DOC
+
+  p <<'DOC'
+`--compress-idle` cuts the video, and sound does not survive such cuts, so a
+recording with it has no sound track. The command that starts it says so in
+one line.
+DOC
 
   h2 "The pointer rule"
 
@@ -221,7 +247,8 @@ DOC
 
   p <<'DOC'
 Recording needs `ffmpeg` on the host with the encoder for the format you
-asked for: `libx264` for `.mp4`, `libvpx-vp9` for `.webm`. vmlab looks for
+asked for: `libx264` for `.mp4`, `libvpx-vp9` for `.webm`. A recording with
+sound needs `aac` or `libopus` too. vmlab looks for
 `ffmpeg` on `PATH`, or at the path the `ffmpeg` key in the
 [host config](ref_host) names, and runs `ffmpeg -encoders` to see what it
 can write. The check happens when a recording starts, and nowhere else: a
@@ -255,7 +282,7 @@ DOC
 
   list {
     li "No GIF. Convert the MP4 afterwards with ffmpeg."
-    li "No audio."
+    li "No sound with `--compress-idle`, and none of the microphone."
     li "A container has no display, so it cannot be recorded: `unsupported`, with `machine X has no display`."
     li "A person's pointer in a VNC viewer is not tracked; only input vmlab sent moves the drawn pointer or appears in the timeline."
     li "A virtio-gpu guest that hides its cursor still shows the last cursor shape QEMU sent."

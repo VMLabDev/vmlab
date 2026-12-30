@@ -371,7 +371,12 @@ mod tests {
             .unwrap();
         assert!(matches!(
             taker.next(),
-            Some(Message::Sound { stream: 0, rate: 48_000, channels: 2, .. })
+            Some(Message::Sound {
+                stream: 0,
+                rate: 48_000,
+                channels: 2,
+                ..
+            })
         ));
         let Some(Message::Sound {
             stream: 1,
@@ -428,7 +433,10 @@ mod tests {
 
     #[test]
     fn the_microphone_goes_past_the_tap() {
-        let host = TapHost::new(Arc::new(RecordingHost::with_capture_script(vec![vec![7; 4]])));
+        let host = TapHost::new(Arc::new(RecordingHost::with_capture_script(vec![vec![
+            7;
+            4
+        ]])));
         let mut taker = host.tap().taker();
         let mut heard = [0; 4];
         host.open_capture(FORMAT).unwrap().read_period(&mut heard);

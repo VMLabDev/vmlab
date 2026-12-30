@@ -1,4 +1,4 @@
-use vmlab_hv_display::{Capabilities, Message, Rect, SurfaceKind};
+use vmlab_hv_display::{Capabilities, Message, Rect, SoundEncoding, SurfaceKind};
 
 fn hex(s: &str) -> Vec<u8> {
     s.split_whitespace()

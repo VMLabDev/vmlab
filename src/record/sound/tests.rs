@@ -68,6 +68,7 @@ fn record(track: &mut SoundTrack, pieces: Vec<Piece>, length: f64) -> Vec<f64> {
         }
         out.extend(track.take(secs(now)));
     }
+    pieces.for_each(|piece| track.play(piece));
     loop {
         let more = track.finish(Duration::ZERO, secs(length));
         if more.is_empty() {
@@ -75,7 +76,10 @@ fn record(track: &mut SoundTrack, pieces: Vec<Piece>, length: f64) -> Vec<f64> {
         }
         out.extend(more);
     }
-    assert_eq!(out.len(), (length * 48_000.0).round() as usize * FRAME_BYTES);
+    assert_eq!(
+        out.len(),
+        (length * 48_000.0).round() as usize * FRAME_BYTES
+    );
     left(&out)
 }
 
@@ -139,14 +143,22 @@ fn late_times_and_bursts_make_no_break() {
             // Up to 4 ms late. And a stall of 60 ms, after which the
             // device writes all it owes at once.
             let late = f64::from(i * 7 % 5) * 0.001;
-            let at = if (400..412).contains(&i) { 2.06 } else { time + late };
+            let at = if (400..412).contains(&i) {
+                2.06
+            } else {
+                time + late
+            };
             guest.piece(at, 240)
         })
         .collect();
     let mut track = SoundTrack::default();
     let out = record(&mut track, pieces, 5.0);
     assert_eq!(sounds(&out).len(), 1);
-    assert!(worst_step(&out[100..239_000]) < 0.001, "{}", worst_step(&out));
+    assert!(
+        worst_step(&out[100..239_000]) < 0.001,
+        "{}",
+        worst_step(&out)
+    );
 }
 
 #[test]
@@ -167,7 +179,10 @@ fn a_break_of_the_stream_is_silence_of_its_length() {
     let sounds = sounds(&out);
     assert_eq!(sounds.len(), 3, "{sounds:?}");
     for (sound, at) in sounds.iter().zip([0.0, 0.54, 3.04]) {
-        assert!(near(sound.0, at, 0.002) && near(sound.1, at + 0.5, 0.002), "{sound:?}");
+        assert!(
+            near(sound.0, at, 0.002) && near(sound.1, at + 0.5, 0.002),
+            "{sound:?}"
+        );
     }
 }
 
@@ -189,7 +204,10 @@ fn a_change_of_the_rate_goes_on_in_place() {
         assert!(worst_step(&out[from..to]) < 0.001);
         // The pitch: 440 periods in each second.
         let part = &out[from..to];
-        let ups = part.windows(2).filter(|w| w[0] < 0.0 && w[1] >= 0.0).count();
+        let ups = part
+            .windows(2)
+            .filter(|w| w[0] < 0.0 && w[1] >= 0.0)
+            .count();
         let pitch = ups as f64 * 48_000.0 / part.len() as f64;
         assert!(near(pitch, TONE, 2.0), "{pitch}");
     }
@@ -212,20 +230,20 @@ fn a_sound_card_with_another_clock_stays_in_step() {
                 frames[0] = [0.9; 2];
             }
             track.play(Piece {
-                at: (at * clock * 1e9) as i64,
+                at: ((1.0 + at * clock) * 1e9) as i64,
                 stream: 0,
                 rate: 48_000,
                 frames,
             });
             let from = track.taken;
-            let pcm = track.take(secs(at));
+            let pcm = track.take(secs(1.0 + at));
             if let Some(i) = left(&pcm).iter().position(|s| *s > 0.4) {
                 last.push((from + i as i64) as f64 / 48_000.0);
             }
         }
         assert!(last.len() >= 23, "{}", last.len());
         for (i, at) in last.iter().enumerate() {
-            let expected = i as f64 * 5.0 * clock;
+            let expected = 1.0 + i as f64 * 5.0 * clock;
             assert!(near(*at, expected, 0.008), "{at} for {expected}");
         }
         assert_eq!(track.lost(), 0);
@@ -271,7 +289,10 @@ fn the_track_starts_with_the_video() {
     out.extend(track.finish(secs(4.5), secs(1.0)));
     assert_eq!(out.len(), 48_000 * FRAME_BYTES);
     let sounds = sounds(&left(&out));
-    assert!(near(sounds[0].0, 0.0, 0.001) && near(sounds[0].1, 0.5, 0.001), "{sounds:?}");
+    assert!(
+        near(sounds[0].0, 0.0, 0.001) && near(sounds[0].1, 0.5, 0.001),
+        "{sounds:?}"
+    );
     assert_eq!(track.lost(), 0, "what came before the video is not lost");
 }
 

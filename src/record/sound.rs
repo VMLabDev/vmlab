@@ -382,7 +382,8 @@ impl Resampler {
     /// The last frames, which waited for ones after them.
     fn end(&mut self) -> Vec<Frame> {
         let end = self.history.len() as f64;
-        self.history.resize(self.history.len() + self.half, [0.0; 2]);
+        self.history
+            .resize(self.history.len() + self.half, [0.0; 2]);
         self.run(end)
     }
 
