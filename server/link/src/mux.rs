@@ -972,6 +972,10 @@ impl Mux {
         self.last_ping = None;
     }
 
+    pub fn last_heard(&self) -> Instant {
+        self.last_heard
+    }
+
     /// When [`Self::tick`] has something to do, as far as is known now.
     pub fn deadline(&self) -> Instant {
         let ping = self.last_ping.unwrap_or(self.last_heard) + limits::PING_AFTER;

@@ -4432,16 +4432,22 @@ server setting everything works as in the sections before.
   folders on the client are never served.
 - A running lab keeps the paths that it was started with until it is down.
 - The link daemon mounts these folders with FUSE, without root rights and for
-  its own account only.
+  its own account only. The mount stays until the client is removed. A mount left
+  over from a crash is taken away before a new one is made.
+- The client watches the folders that the server has listed, and tells it at once
+  what changed. After a gap in these messages the server drops all that it knows.
+  A folder that cannot be watched is asked for again after one second, and the
+  user gets one warning when the limit of the system is the reason.
 - Two clients of one user can both control a lab. Its files come from the client
   that started it.
 
 ### 23.5 A lost connection
 
 - Running machines go on, and the client connects again by itself.
-- An access to a file of the client waits for a short time and then fails. No
-  program waits without an end, and no write that was reported as finished is
-  lost.
+- An access to a file of the client waits for 20 s, which the user can change for
+  each server, and then fails. When the client is back in time it goes on, also with
+  open files, and no change runs twice. No program waits without an end, and no
+  write that was reported as finished is lost without an error at `fsync` or `close`.
 - A command that only shows something ends with the connection. One that changes
   something runs to its end on the server. `exec` ends, but its program goes on in the
   guest until it ends or `--timeout` is over. The message at the client says which it was.
