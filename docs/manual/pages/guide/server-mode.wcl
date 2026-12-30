@@ -110,6 +110,39 @@ SRC
     So keep the client connected during an installation from an ISO image.
   DOC
 
+  h2 "Shared folders"
+
+  p <<DOC
+    A `share` of a Linux guest is the folder on your machine. A change that you
+    make is in the guest after about one second, and what a program in the guest
+    has written and closed is on your machine. With `readonly = true` your
+    machine refuses each change itself.
+  DOC
+
+  p <<DOC
+    A large file is as fast as the network. Many small files, one after the
+    other, are much slower than in a local share. So keep the output of a build
+    and the folders of a package manager on the disk of the guest.
+  DOC
+
+  p <<DOC
+    When the connection is lost, a program in the guest waits up to 20 seconds
+    and then gets an input/output error. It works again when the client is
+    back. A file that was closed or synced without an error is complete on your
+    machine.
+  DOC
+
+  p <<DOC
+    When the link daemon on the server starts again, a guest with a shared folder
+    gets "Transport endpoint is not connected". Bring its shares back with
+    `vmlab vm stop <machine>` and then `vmlab up`.
+  DOC
+
+  callout "Do not share the lab folder itself" {
+    kind = :warning
+    body = "A guest with a writable share on the lab folder can change `vmlab.wcl` and your scripts, which run at your next command. Share a folder inside of it."
+  }
+
   h2 "Use a lab from a second client"
 
   p <<DOC
@@ -166,7 +199,8 @@ SRC
       | "`console`" | "Works with a VNC viewer. Not yet: the native viewer, the clipboard and sound." |
       | "`template build`" | "Works for a template in the `vmlab.wcl` of the lab, without `--file`." |
       | "`lab list`, `lab info`, `lab stop`, `lab destroy`" | "Work." |
-      | "Shared folders, and volumes with a folder of the host" | "Not yet. `up` and `validate` refuse such a lab." |
+      | "Shared folders of a Linux guest" | "Work." |
+      | "Shared folders of a Windows or macOS guest, and volumes with a folder of the host" | "Not yet. `up` and `validate` refuse such a lab." |
       | "Dev machines and shared apps" | "Not yet." |
       | "Port forwards on the client" | "Not yet. A forwarded port opens on the server." |
       | "`cp`, screenshots, recordings, `script`" | "Not yet." |

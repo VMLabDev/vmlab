@@ -4451,9 +4451,12 @@ server setting everything works as in the sections before.
   its name with `vmlab server accept`. The client enforces read-only. vmlab's own
   folders on the client are never served.
 - A running lab keeps the paths that it was started with until it is down.
-- Not yet: a shared folder, a volume with a host folder, a `@dev` workspace, and a
-  lab in a linked git worktree on a frozen lab (§21). They are refused before
-  anything starts.
+- A shared folder of a Linux guest is the folder of the client, in both directions. A
+  change of the client is seen in the guest after about one second. The client enforces
+  read-only. A `close` or `fsync` that the guest has seen end well is at the client.
+- Not yet: a shared folder of another guest, a volume with a host folder, a `@dev`
+  workspace, and a lab in a linked git worktree on a frozen lab (§21). They are refused
+  before anything starts.
 - The link daemon mounts these folders with FUSE, without root rights and for
   its own account only. The mount stays until the client is removed. A mount left
   over from a crash is taken away before a new one is made.
