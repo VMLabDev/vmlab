@@ -558,11 +558,12 @@ fn guest_sees_the_host_change_a_file_it_knows() {
     teardown(vm);
 }
 
-/// Times in hundredths of a second, five rounds: 512 MiB written (with the
+/// Times in hundredths of a second, three rounds: 512 MiB written (with the
 /// fsync) and read in blocks of 1 MiB and 4 KiB, a repeat read of what the
 /// guest has cached, and 500 files of 4 KiB written, read and listed.
 const MEASURE: &str = "/bin/busybox mkdir -p /proc\n/bin/busybox mount -t proc proc /proc\n\
-     now() { read -r t _ </proc/uptime; t=${t%.*}${t#*.}; }\n\
+     /bin/busybox mkdir -p /dev\n/bin/busybox mount -t devtmpfs dev /dev\n\
+     now() { read -r t _ </proc/uptime; t=$((${t%.*} * 100 + 1${t#*.} - 100)); }\n\
      timed() { what=$1; shift; now; start=$t; \"$@\" >/dev/null 2>&1; now; \
        echo \"TIME $what $((t - start))\"; }\n\
      cold() { /bin/busybox sync; echo 3 >/proc/sys/vm/drop_caches; }\n\
@@ -570,7 +571,7 @@ const MEASURE: &str = "/bin/busybox mkdir -p /proc\n/bin/busybox mount -t proc p
        echo \"$block\" >/mnt/small/$i; i=$((i + 1)); done; /bin/busybox sync; }\n\
      small_read() { /bin/busybox cat /mnt/small/*; }\n\
      block=$(/bin/busybox head -c 4095 /dev/zero | /bin/busybox tr '\\000' x)\n\
-     for round in 1 2 3 4 5; do\n\
+     for round in 1 2 3; do\n\
        for bs in 1M:512 4k:131072; do\n\
          timed write-${bs%:*} /bin/busybox dd if=/dev/zero of=/mnt/big bs=${bs%:*} \
            count=${bs#*:} conv=fsync\n\
@@ -602,7 +603,7 @@ fn measure_large_and_small_files() {
     let share = dir.path.join("share");
     fs::create_dir(&share).unwrap();
     let (vm, log) = boot(&dir, &share, &format!("{MOUNT_SHARE}{MEASURE}"), 2048);
-    let deadline = Instant::now() + Duration::from_secs(900);
+    let deadline = Instant::now() + Duration::from_secs(200);
     while !fs::read_to_string(&log).unwrap().contains("MEASURED") {
         assert!(Instant::now() < deadline, "the measurement did not end");
         std::thread::sleep(Duration::from_secs(1));
