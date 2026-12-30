@@ -437,8 +437,11 @@ impl Tx<'_> {
     /// The sampler of the job's sampler heap whose handle the 16-bit
     /// register `index` holds (GD19, GZ23): an element of the heap's array,
     /// declared at its first use, the handle less 28 clamped to the array.
-    /// In a job with no heap the register names a bound sampler slot (GZ24)
-    /// and indexes the array of those, clamped, with nothing subtracted.
+    /// A handle below 28 is the sampler state slot of that number, which the
+    /// program's own words bind (G3102): the array has those slots behind the
+    /// heap's entries. In a job with no heap the register names a bound sampler
+    /// slot too (GZ24) and indexes the array of those, clamped, with nothing
+    /// subtracted.
     /// The sample is of a view of `shape`. With it, the number of the element.
     fn heap_sampler(&mut self, index: &Operand, shape: Shape) -> Result<(Id, Id), String> {
         let (n, bound) = super::bindless::heap_size(self.bindings)?;
@@ -446,7 +449,14 @@ impl Tx<'_> {
             return Err("a heap index not in a 16-bit register".into());
         }
         self.iface.heap_other_views |= !shape.plain_2d();
-        let array_t = Type::Array(Box::new(Type::Sampler), n);
+        let slots = if bound {
+            0
+        } else {
+            self.bindings
+                .bound_samplers
+                .min(super::bindless::HEAP_FIRST_HANDLE)
+        };
+        let array_t = Type::Array(Box::new(Type::Sampler), n + slots);
         let var = match self.heap {
             Some(v) => v,
             None => {
@@ -456,13 +466,14 @@ impl Tx<'_> {
                 self.m.decorate(v, num::DEC_BINDING, &[super::HEAP_BINDING]);
                 self.heap = Some(v);
                 self.iface.heap_samplers = n;
+                self.iface.heap_slots = slots;
                 self.iface.heap_bound = bound;
                 v
             }
         };
         let handle = self.read(index, 0, false).ok_or("heap index")?;
-        // The chip numbers the heap's samplers from 28; a handle below
-        // wraps past the array and takes its last entry.
+        // The chip numbers the heap's samplers from 28; a handle below that
+        // names no bound slot wraps past the heap and takes its last entry.
         let first = self.m.constant_u32(if bound {
             0
         } else {
@@ -471,7 +482,13 @@ impl Tx<'_> {
         let i = self.m.emit(op::I_SUB, &u32_type(), &[handle, first]);
         let last = self.m.constant_u32(n - 1);
         let past = self.m.emit(op::U_GREATER_THAN, &Type::Bool, &[i, last]);
-        let i = self.m.emit(op::SELECT, &u32_type(), &[past, last, i]);
+        let mut i = self.m.emit(op::SELECT, &u32_type(), &[past, last, i]);
+        if slots != 0 {
+            let (slots, n) = (self.m.constant_u32(slots), self.m.constant_u32(n));
+            let own = self.m.emit(op::U_LESS_THAN, &Type::Bool, &[handle, slots]);
+            let slot = self.m.emit(op::I_ADD, &u32_type(), &[handle, n]);
+            i = self.m.emit(op::SELECT, &u32_type(), &[own, slot, i]);
+        }
         let ptr_t = Type::Pointer(num::SC_UNIFORM_CONSTANT, Box::new(Type::Sampler));
         let ptr = self.m.emit(op::ACCESS_CHAIN, &ptr_t, &[var, i]);
         let smp = self.m.emit(op::LOAD, &Type::Sampler, &[ptr]);

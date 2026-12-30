@@ -40,8 +40,10 @@
 //! driver, F2 of GZ21) is a handle into the job's **sampler heap** (GF36,
 //! GD19): the module declares an array of [`Bindings::heap_samplers`] host
 //! samplers at [`HEAP_BINDING`] and indexes it with the register less
-//! [`HEAP_FIRST_HANDLE`], clamped to the array (GR8): a handle below the
-//! first takes the last entry. In rung 1 the descriptor, and so the index loaded
+//! [`HEAP_FIRST_HANDLE`], clamped to the array (GR8). A handle below
+//! the first is a bound sampler state slot, whose samplers follow those of the
+//! heap in the array (`Interface::heap_slots`, G3102), and one that names no such
+//! slot takes the heap's last entry. In rung 1 the descriptor, and so the index loaded
 //! from it, is one for the whole draw, so the index is dynamically uniform.
 //! A job that names no heap but whose words bind sampler state slots
 //! ([`Bindings::bound_samplers`], GZ24) has its register samplers index

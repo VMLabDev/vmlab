@@ -183,7 +183,7 @@ fn a_sampler_in_a_register_needs_the_jobs_heap() {
 /// GZ24: in a job with no heap whose words bind sampler slots (Mesa's GL
 /// driver, an array of samplers indexed by a uniform), a sampler in a
 /// register indexes the bound slots, with nothing subtracted; with a heap
-/// it stays the heap's handle.
+/// it is a handle, and the bound slots follow the heap's entries (G3102).
 #[test]
 fn a_sampler_in_a_register_of_a_job_with_no_heap_is_a_bound_slot() {
     let p = program(&[LDIMM_R0, MOV_U10, STOP], &[MOV_R4, SMPF_MEMORY, STOP]);
@@ -199,7 +199,7 @@ fn a_sampler_in_a_register_of_a_job_with_no_heap_is_a_bound_slot() {
         ..bindings(&[MEMORY_SLOT], 8)
     };
     let t = translate(&p, Stage::Fragment, &heap).unwrap();
-    assert_eq!(t.interface.heap_samplers, 8);
+    assert_eq!((t.interface.heap_samplers, t.interface.heap_slots), (8, 9));
     assert!(!t.interface.heap_bound);
 }
 
