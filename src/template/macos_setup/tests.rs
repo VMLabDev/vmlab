@@ -34,6 +34,10 @@ pub(crate) struct Mac {
     restless: Vec<usize>,
     /// The passwords that come before the login window can take one.
     logins_lost: usize,
+    /// Login probes after the first success. The last answer repeats.
+    session: Vec<Option<i32>>,
+    desktop_late: usize,
+    read_errors: usize,
     /// The looks at the window for the type of the keyboard before it comes.
     window_late: usize,
     /// The rounds of keys that this window does not take.
@@ -76,6 +80,10 @@ struct State {
     /// The keys of each boot, those pressed together with a `+`.
     keys: Vec<Vec<String>>,
     window_looks: usize,
+    desktop_looks: usize,
+    probes: Vec<Instant>,
+    moves: Vec<(Instant, (u32, u32))>,
+    pictures: Vec<Instant>,
     clicks: Vec<(u32, u32)>,
     /// The pages that are answered.
     answered: usize,
@@ -110,6 +118,8 @@ impl fake::Guest for Mac {
         state.boots += 1;
         state.samples = 0;
         state.window_looks = 0;
+        state.desktop_looks = 0;
+        state.probes.clear();
         state.keys.push(Vec::new());
         let backing = crate::template::store::qcow2_backing_file(&paths.primary_disk).unwrap();
         let name = Path::new(&backing.unwrap()).file_name().unwrap().to_owned();
@@ -160,6 +170,10 @@ impl fake::Guest for Mac {
         state.keys.last_mut().unwrap().push(keys.join("+"));
     }
 
+    fn moved(&self, at: (u32, u32)) {
+        self.state().moves.push((Instant::now(), at));
+    }
+
     fn click(&self, at: (u32, u32)) {
         let mut state = self.state();
         state.clicks.push(at);
@@ -183,7 +197,8 @@ impl fake::Guest for Mac {
     /// The number of the page of the setup is in the first pixel, from 1.
     /// The words of the test read it there.
     fn screen(&self) -> Option<image::RgbImage> {
-        let state = self.state();
+        let mut state = self.state();
+        state.pictures.push(Instant::now());
         if self.page(&state).is_some() {
             let mut image = image::RgbImage::new(1920, 1080);
             image.put_pixel(0, 0, image::Rgb([state.answered as u8 + 1; 3]));
@@ -250,8 +265,17 @@ impl Mac {
         let through = window && state.typed(&WINDOW) > self.rounds_lost;
         let not = |shown: bool| Some((i32::from(!shown), PRINTED.to_string()));
         let output = match script.name {
+            "login" if state.desktop_looks > 0 && !self.session.is_empty() => {
+                let index = state.probes.len().min(self.session.len() - 1);
+                state.probes.push(Instant::now());
+                return self.session[index].map(|code| (code, PRINTED.into()));
+            }
             "login" => return not(logged_in),
-            "desktop" => return not(logged_in && self.page(&state).is_none()),
+            "desktop" => {
+                state.desktop_looks += 1;
+                let ready = state.desktop_looks > self.desktop_late;
+                return not(logged_in && ready && self.page(&state).is_none());
+            }
             "icons" => {
                 state.icons.push(arguments[0].clone());
                 PRINTED.into()
@@ -484,7 +508,19 @@ impl Build {
         let sockets = crate::paths::lab_runtime_dir_in(&crate::paths::runtime_dir(), &lab);
         let pages = case.mac.pages.clone();
         let mut boots = case.rig;
-        if !pages.is_empty() {
+        if case.mac.read_errors > 0 {
+            let errors = case.mac.read_errors;
+            let reads = AtomicUsize::new(0);
+            boots.words = Arc::new(move |_| {
+                let failed = reads.fetch_add(1, Ordering::Relaxed) < errors;
+                Box::pin(async move {
+                    if failed {
+                        bail!("reader failed");
+                    }
+                    Ok(String::new())
+                })
+            });
+        } else if !pages.is_empty() {
             boots.words = Arc::new(move |image| {
                 // Its number is in the first pixel, see `Mac::screen`.
                 let number = usize::from(image.get_pixel(0, 0)[0]).checked_sub(1);
@@ -1188,6 +1224,85 @@ async fn the_work_after_the_login_may_go_on() {
         "{log}"
     );
     assert!(build.installed());
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_ended_session_costs_a_try_without_another_password() {
+    let mac = Mac {
+        session: vec![Some(1)],
+        desktop_late: NEVER,
+        ..Mac::default()
+    };
+    let mut case = Case { mac, ..Case::default() };
+    case.rig.times.limit = Duration::from_secs(90);
+    case.rig.times.poll = Duration::from_secs(3);
+    let build = Build::of(case).await;
+    let error = build.end.unwrap_err();
+    assert_eq!(error.matches("the login session ended").count(), TRIES);
+    let state = build.mac.state();
+    assert!(state.probes.len() >= 3);
+    let span = *state.probes.last().unwrap() - state.probes[0];
+    assert!((30..60).contains(&span.as_secs()));
+    for keys in &state.keys[1..] {
+        assert_eq!(keys, &LOGIN);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_late_session_answer_costs_no_try() {
+    let mac = Mac {
+        session: vec![Some(1), None, Some(0)],
+        desktop_late: 3,
+        ..Mac::default()
+    };
+    let build = Build::of(Case { mac, ..Case::default() }).await;
+    assert_eq!(build.end, Ok(()));
+    let state = build.mac.state();
+    assert_eq!(state.boots, 2);
+    assert_eq!(state.probes.len(), 4);
+    assert_eq!(state.typed(&LOGIN), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn only_repeated_read_errors_cost_a_try() {
+    for read_errors in [1, NEVER] {
+        let mac = Mac {
+            read_errors,
+            desktop_late: 4,
+            ..Mac::default()
+        };
+        let build = build_27(mac, times()).await;
+        let log = build.log.lock().unwrap();
+        if read_errors == 1 {
+            assert_eq!(build.end, Ok(()));
+            assert_eq!(build.mac.state().boots, 2);
+            assert!(log.contains("reading the pages"));
+        } else {
+            let error = build.end.unwrap_err();
+            assert_eq!(error.matches("reading the pages").count(), TRIES);
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn long_desktop_waits_keep_the_pointer_active() {
+    let mac = Mac {
+        restless: vec![2],
+        window_late: 120,
+        ..Mac::default()
+    };
+    let build = build_27(mac, Times::default()).await;
+    assert_eq!(build.end, Ok(()));
+    let state = build.mac.state();
+    assert!(state.clicks.is_empty());
+    assert!(state.moves.len() >= 4);
+    for pair in state.moves.windows(2) {
+        assert!(pair[1].0 - pair[0].0 < Duration::from_secs(600));
+        assert_ne!(pair[0].1, pair[1].1);
+    }
+    let last = state.moves.last().unwrap().0;
+    assert!(state.pictures[0] - last <= Times::default().dock);
+    assert_eq!(state.pictures.len(), SAME_DOCK);
 }
 
 /// A build of 27.3.1 with this guest.
