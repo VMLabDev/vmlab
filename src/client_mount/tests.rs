@@ -86,15 +86,12 @@ impl Both {
         if !can_mount() {
             return None;
         }
-        Some(Self::over(World::new(), (wait, has_changes), true).await)
+        Some(Self::over(World::new(), wait, has_changes).await)
     }
 
-    /// With `has_option` as `fusermount3` allows it, and else as with an old one.
-    async fn over(world: World, (wait, has_changes): (Duration, bool), has_option: bool) -> Self {
+    async fn over(world: World, wait: Duration, has_changes: bool) -> Self {
         let state = tempfile::tempdir().unwrap();
-        let mut mounts = Mounts::open(state.path());
-        mounts.has_option &= has_option;
-        let mounts = Arc::new(mounts);
+        let mounts = Arc::new(Mounts::open(state.path()));
         let mount = mounts.client(ClientNumber([7; 16])).await.unwrap();
         let mut both = Self {
             program: Arc::new(FileServer::new(world.served.clone(), wait)),
@@ -249,8 +246,13 @@ async fn f1_the_mount_shows_the_paths_of_the_client() {
             client_paths::read_link(&lab.join("in")).unwrap(),
             Path::new("src")
         );
-        let error = fs::read(lab.join("in/a.txt")).unwrap_err();
-        assert_eq!(code(&error), nix::libc::ELOOP);
+        // Also not when it has asked before, and no program learns what it says.
+        for _ in 0..2 {
+            let error = fs::read(lab.join("in/a.txt")).unwrap_err();
+            assert_eq!(code(&error), nix::libc::ELOOP);
+            let error = fs::read_link(lab.join("in")).unwrap_err();
+            assert_eq!(code(&error), nix::libc::ELOOP);
+        }
         let (here, there) = (fs::metadata(&file).unwrap(), fs::metadata(&own).unwrap());
         assert_eq!(here.uid(), rustix::process::geteuid().as_raw());
         assert_eq!((here.mode(), here.mtime()), (there.mode(), there.mtime()));
@@ -289,19 +291,9 @@ fn loaded(lab: &Path) -> Vec<(String, PathBuf)> {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn f7_each_kind_of_path_in_a_lab_file_means_the_client() {
-    if can_mount() {
-        each_kind_of_path(true).await;
+    if !can_mount() {
+        return;
     }
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn f7_each_kind_of_path_means_the_client_with_an_old_fusermount3_too() {
-    if can_mount() {
-        each_kind_of_path(false).await;
-    }
-}
-
-async fn each_kind_of_path(has_option: bool) {
     let folder = tempfile::tempdir().unwrap();
     let root = folder.path().canonicalize().unwrap();
     // What names each one, how the lab file has it, and its real path.
@@ -395,7 +387,7 @@ template "t" {{
         &[root.join("lab/config")],
     );
     let world = World::with(folder, list.unwrap());
-    let both = Both::over(world, (WAIT, true), has_option).await;
+    let both = Both::over(world, WAIT, true).await;
     let client = client_paths::Client::of(both.mount.root()).unwrap();
     let about = client_paths::About {
         name: "laptop".into(),
@@ -443,16 +435,9 @@ template "t" {{
 
 #[tokio::test(flavor = "multi_thread")]
 async fn f5_a_folder_with_links_becomes_an_image() {
-    if !can_mount() {
+    let Some(both) = Both::new().await else {
         return;
-    }
-    for has_option in [true, false] {
-        let both = Both::over(World::new(), (WAIT, true), has_option).await;
-        folder_with_links(both).await;
-    }
-}
-
-async fn folder_with_links(both: Both) {
+    };
     symlink("../ro", both.world.path("lab/src/more")).unwrap();
     let src = both.path("lab/src");
     let own = both.world.path("lab/src");
@@ -576,37 +561,9 @@ impl Programs {
 /// a share can put a link to a file of the server into it.
 #[tokio::test(flavor = "multi_thread")]
 async fn f6_a_link_that_comes_after_the_check_leads_no_program_to_the_server() {
-    if can_mount() {
-        let both = Both::over(World::new(), (WAIT, true), true).await;
-        late_links(both).await;
-    }
-}
-
-/// The same without the option of the mount: vmlab hides what the links say.
-#[tokio::test(flavor = "multi_thread")]
-async fn f6_the_same_holds_with_an_old_fusermount3() {
-    if can_mount() {
-        let both = Both::over(World::new(), (WAIT, true), false).await;
-        assert!(!follows_no_links(both.mount.root()).unwrap());
-        // vmlab has read the link, and the kernel keeps nothing of it.
-        let link = both.path("lab/in");
-        in_thread(move || {
-            assert_eq!(client_paths::read_link(&link).unwrap(), Path::new("src"));
-            for _ in 0..2 {
-                assert_eq!(code(&fs::read_link(&link).unwrap_err()), nix::libc::ELOOP);
-                let error = fs::read(link.join("a.txt")).unwrap_err();
-                assert_eq!(code(&error), nix::libc::ELOOP);
-            }
-            // Beside it all is as usual.
-            let file = link.with_file_name("src").join("a.txt");
-            assert_eq!(fs::read(file).unwrap(), b"hello");
-        })
-        .await;
-        late_links(both).await;
-    }
-}
-
-async fn late_links(both: Both) {
+    let Some(both) = Both::new().await else {
+        return;
+    };
     let folder = tempfile::tempdir().unwrap();
     let state = folder.path().canonicalize().unwrap();
     // The same names and sizes here and there.
@@ -718,19 +675,6 @@ async fn f9_the_server_names_the_labs_and_releases_one() {
     both.mount.release(lab, labs[0].1).await.unwrap();
     assert!(both.world.served.is_empty());
     assert!(both.mount.labs().await.unwrap().is_empty());
-}
-
-#[test]
-fn f6_the_version_of_fusermount3_is_compared_as_numbers() {
-    for (text, version) in [
-        ("3.17.1", [3, 17, 1]),
-        ("3.18.0-rc1", [3, 18, 0]),
-        ("3.9", [3, 9, 0]),
-    ] {
-        assert_eq!(version_of(text), Some(version), "{text}");
-    }
-    assert_eq!(version_of("new"), None);
-    assert!(version_of("3.9.10").unwrap() < FUSERMOUNT);
 }
 
 // ---- Random calls --------------------------------------------------------
@@ -893,8 +837,8 @@ fn compare(here: &Path, there: &Path) {
             compare(&here, &there);
         } else if kind.is_symlink() {
             assert_eq!(
-                fs::read_link(&here).unwrap(),
-                fs::read_link(&there).unwrap()
+                client_paths::read_link(&here).unwrap(),
+                client_paths::read_link(&there).unwrap()
             );
         } else {
             assert!(
@@ -1300,7 +1244,7 @@ async fn f2_d15_a_mount_of_an_earlier_run_goes_and_its_folder_takes_no_writes() 
     fs::create_dir(&folder).unwrap();
     let runtime = tokio::runtime::Handle::current();
     // Its program does not answer any more, as after a crash.
-    let left = in_thread(move || Client::mount(&own, runtime, true).unwrap()).await;
+    let left = in_thread(move || Client::mount(&own, runtime).unwrap()).await;
     let path = state.path().to_owned();
     let mounts = in_thread(move || Mounts::open(&path)).await;
     assert!(mounts.folder.is_ok());

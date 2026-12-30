@@ -81,29 +81,24 @@ struct Mount {
     opens: Arc<Opens>,
     runtime: Runtime,
     is_over: Arc<AtomicBool>,
-    hides_links: Arc<AtomicBool>,
-    has_option: bool,
 }
 
 /// A mount that is there until the kernel or [`super::Mounts`] ends it.
 pub(super) struct Mounted {
     _session: fuser::BackgroundSession,
     is_over: Arc<AtomicBool>,
-    hides_links: Arc<AtomicBool>,
 }
 
 /// Mounts the files at this folder. It must not run on a thread of the runtime.
-/// `has_option`: `fusermount3` knows [`super::NO_LINKS`].
 ///
-/// Until [`Mounted::show_links`] no program learns by `readlink` what a link says.
-/// The kernel asks the same thing when it follows a link, each time again, because
-/// the mount does not let it keep the answer (`FUSE_CACHE_SYMLINKS`). So it follows
-/// none.
+/// No program learns by `readlink` what a link says. The kernel asks the same thing
+/// when it follows a link, each time again, because the mount does not let it keep
+/// the answer (`FUSE_CACHE_SYMLINKS`). So no link leads a program out of the mount
+/// (F6). vmlab reads them with [`LINK`].
 pub(super) fn mount(
     files: &Arc<Files>,
     at: &Path,
     runtime: Runtime,
-    has_option: bool,
 ) -> io::Result<Mounted> {
     let mut config = Config::default();
     config.mount_options = vec![
@@ -112,21 +107,14 @@ pub(super) fn mount(
         MountOption::NoSuid,
         MountOption::NoDev,
     ];
-    if has_option {
-        let option = MountOption::CUSTOM(super::NO_LINKS.into());
-        config.mount_options.push(option);
-    }
     config.n_threads = Some(THREADS);
     config.clone_fd = true;
     let is_over = Arc::new(AtomicBool::new(false));
-    let hides_links = Arc::new(AtomicBool::new(true));
     let mount = Mount {
         files: files.clone(),
         opens: Arc::default(),
         runtime,
         is_over: is_over.clone(),
-        hides_links: hides_links.clone(),
-        has_option,
     };
     let session = Session::new(mount, at, &config)?.spawn()?;
     let notifier = session.notifier();
@@ -135,17 +123,10 @@ pub(super) fn mount(
     Ok(Mounted {
         _session: session,
         is_over,
-        hides_links,
     })
 }
 
 impl Mounted {
-    /// The kernel follows no link in this mount by itself, so each program may read
-    /// what they say.
-    pub fn show_links(&self) {
-        self.hides_links.store(false, Ordering::SeqCst);
-    }
-
     /// The kernel has ended it, for example for another program.
     pub fn is_over(&self) -> bool {
         self.is_over.load(Ordering::SeqCst)
@@ -404,10 +385,7 @@ impl Filesystem for Mount {
             // One that the kernel does not offer only makes it slower.
             let _ = config.add_capabilities(flag);
         }
-        if self.has_option {
-            // Without the option the kernel would follow what it keeps of a link.
-            let _ = config.add_capabilities(InitFlags::FUSE_CACHE_SYMLINKS);
-        }
+        // Never `FUSE_CACHE_SYMLINKS`: the kernel would follow what it keeps (F6).
         let _ = config.set_max_write(CONTENT as u32);
         let _ = config.set_max_readahead(CONTENT as u32);
         let _ = config.set_max_background(BACKGROUND);
@@ -520,16 +498,8 @@ impl Filesystem for Mount {
         });
     }
 
-    fn readlink(&self, request: &Request, node: INodeNo, reply: ReplyData) {
-        if self.hides_links.load(Ordering::SeqCst) {
-            return reply.error(Errno::ELOOP);
-        }
-        let files = self.files.clone();
-        let work = async move { files.read_link(node.0).await };
-        self.run(request, work, |result| match result {
-            Ok(target) => reply.data(target.as_os_str().as_encoded_bytes()),
-            Err(of) => reply.error(error(of)),
-        });
+    fn readlink(&self, _: &Request, _: INodeNo, reply: ReplyData) {
+        reply.error(Errno::ELOOP);
     }
 
     fn mknod(
@@ -1014,10 +984,7 @@ impl Filesystem for Mount {
         size: u32,
         reply: ReplyXattr,
     ) {
-        if !self.hides_links.load(Ordering::SeqCst) {
-            // The kernel asks for none again.
-            return reply.error(Errno::ENOSYS);
-        }
+        // Never `ENOSYS`: the kernel would not ask again, also not for this one.
         if name != LINK {
             return reply.error(Errno::ENODATA);
         }

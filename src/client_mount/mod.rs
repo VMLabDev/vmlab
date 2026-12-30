@@ -44,14 +44,6 @@ use fuse::Mounted;
 /// What the kernel calls these mounts.
 const KIND: &str = "fuse.vmlab-client";
 
-/// The kernel follows no link in such a mount, whatever program asks (F6). To read
-/// what a link says still works. Where this option is missing, the mount itself
-/// hides what links say ([`fuse::mount`]).
-const NO_LINKS: &str = "nosymfollow";
-
-/// The first version of `fusermount3` that knows it.
-const FUSERMOUNT: [u32; 3] = [3, 17, 1];
-
 /// The next try to take away a mount that a program still uses.
 const AGAIN: Duration = Duration::from_secs(10);
 
@@ -60,8 +52,6 @@ pub(crate) struct Mounts {
     /// Its real path. `Err` says why there can be no mounts.
     folder: Result<(PathBuf, Flock<File>), String>,
     clients: tokio::sync::Mutex<HashMap<ClientNumber, Arc<Client>>>,
-    /// `fusermount3` knows [`NO_LINKS`].
-    has_option: bool,
 }
 
 pub(crate) struct Client {
@@ -81,7 +71,6 @@ impl Mounts {
         Self {
             folder,
             clients: tokio::sync::Mutex::default(),
-            has_option: knows_option(),
         }
     }
 
@@ -109,8 +98,7 @@ impl Mounts {
         }
         let own = folder.join(number.to_string());
         let runtime = tokio::runtime::Handle::current();
-        let has_option = self.has_option;
-        let made = tokio::task::spawn_blocking(move || Client::mount(&own, runtime, has_option));
+        let made = tokio::task::spawn_blocking(move || Client::mount(&own, runtime));
         let client = Arc::new(made.await??);
         info!(client = %number, "its files are at {}", client.root.display());
         clients.insert(number, client.clone());
@@ -142,7 +130,7 @@ impl Mounts {
 }
 
 impl Client {
-    fn mount(own: &Path, runtime: tokio::runtime::Handle, has_option: bool) -> Result<Self> {
+    fn mount(own: &Path, runtime: tokio::runtime::Handle) -> Result<Self> {
         let root = client_paths::Client::new(own.to_owned()).mount();
         private_folder(own)?;
         private_folder(&root)?;
@@ -163,13 +151,9 @@ impl Client {
             let _runtime = runtime.enter();
             files.remote.lost(tokio::time::Instant::now());
         }
-        let mounted = fuse::mount(&files, &root, runtime, has_option);
+        let mounted = fuse::mount(&files, &root, runtime);
         rights(0o500)?;
         let mounted = mounted.with_context(|| format!("mounting {}", root.display()))?;
-        // The list of the kernel says it, and not the option that was asked for.
-        if follows_no_links(&root)? {
-            mounted.show_links();
-        }
         Ok(Self {
             files,
             mounted: Mutex::new(Some(mounted)),
@@ -262,54 +246,18 @@ fn prepare(folder: &Path) -> Result<(PathBuf, Flock<File>)> {
     Ok((folder, lock))
 }
 
-/// The mounts of this kind below this folder.
+/// The mounts of this kind below this folder, from the list of the kernel. To look
+/// at a dead one itself would only give an error.
 fn mounts_in(folder: &Path) -> Result<Vec<PathBuf>> {
-    let mounts = mounts()?.into_iter().map(|(path, _)| path);
-    Ok(mounts.filter(|path| path.starts_with(folder)).collect())
-}
-
-/// The mounts of this kind and their options, from the list of the kernel. To
-/// look at a dead one itself would only give an error.
-fn mounts() -> Result<Vec<(PathBuf, Vec<u8>)>> {
     let list = std::fs::read("/proc/self/mountinfo").context("reading the list of mounts")?;
     let lines = list.split(|byte| *byte == b'\n');
     let mounts = lines.filter_map(|line| {
         let mut fields = line.split(|byte| *byte == b' ');
         let path = fields.nth(4)?;
-        let options = fields.next()?;
         let kind = fields.skip_while(|field| *field != b"-").nth(1)?;
-        (kind == KIND.as_bytes()).then(|| (plain_path(path), options.to_owned()))
+        (kind == KIND.as_bytes()).then(|| plain_path(path))
     });
-    Ok(mounts.collect())
-}
-
-fn follows_no_links(root: &Path) -> Result<bool> {
-    let mounts = mounts()?;
-    // The last one is on top.
-    let own = mounts.iter().rfind(|(path, _)| path == root);
-    Ok(own.is_some_and(|(_, options)| {
-        let mut options = options.split(|byte| *byte == b',');
-        options.any(|option| option == NO_LINKS.as_bytes())
-    }))
-}
-
-/// An older `fusermount3` refuses the whole mount because of the option.
-fn knows_option() -> bool {
-    let output = Command::new("fusermount3").arg("--version").output();
-    output.is_ok_and(|output| {
-        let text = String::from_utf8_lossy(&output.stdout);
-        let version = text.split_whitespace().last().and_then(version_of);
-        version.is_some_and(|version| version >= FUSERMOUNT)
-    })
-}
-
-fn version_of(text: &str) -> Option<[u32; 3]> {
-    let mut numbers = text.split('.').map(|part| {
-        let end = part.find(|c: char| !c.is_ascii_digit());
-        part[..end.unwrap_or(part.len())].parse().ok()
-    });
-    let mut next = || numbers.next().unwrap_or(Some(0));
-    Some([next()?, next()?, next()?])
+    Ok(mounts.filter(|path| path.starts_with(folder)).collect())
 }
 
 /// The kernel writes a space in a path as `\040`.

@@ -619,30 +619,29 @@ absolute path or an absolute link would leave the mount, and so would enough `..
   work with F6, because the kernel follows no link in the mount for anybody.
 - **F6.** Programs that need a path as text (vmlab-hv, `smbd`, `ffmpeg`) get the path
   that the resolver found. After that, a guest or another program can put a link in the
-  place of a part of it. So **the mount has the option `nosymfollow`**: below it the kernel
-  follows no link, whatever program asks, and gives the error `ELOOP`. To read what a link
-  says still works, so the resolver, `smbd` and a guest see the links as they are. A link that
-  comes too late can only make a path useless, and never leads to a file of the server.
+  place of a part of it. So **no program of the server learns what a link in the mount
+  says**: the mount answers each `readlink` with the error `ELOOP`. The kernel sends the same
+  request when it follows a link, whatever program asks, and the walk ends with this error. A
+  link that comes too late can only make a path useless, and never leads to a file of the
+  server. The resolver of vmlab asks with an extended attribute, `system.vmlab_link`, which no
+  walk of a path uses.
   - Handing over an open file instead of the path was the other way. It does not fit a
     folder with many files, `smbd` that opens files as a guest asks for them, and a disk that
-    vmlab-hv opens again. And each new program would need it again, while the option holds
-    for all of them.
-  - `fusermount3` knows the option since version 3.17.1, and the kernel since 5.10. Ubuntu
-    24.04 has an older `fusermount3`. **There the mount hides what links say:** it answers each
-    `readlink` with `ELOOP`. The kernel sends the same request when it follows a link, and the
-    walk ends with this error. The resolver of vmlab asks with an extended attribute,
-    `system.vmlab_link`, which no walk of a path uses.
-  - This does not hang on who asks. An answer by the number of the process was looked at
-    too: the kernel gives the right one, but vmlab itself opens files, and then the kernel would
-    follow a late link for vmlab.
+    vmlab-hv opens again. And each new program would need it again, while this holds for all of
+    them.
+  - The mount option `nosymfollow` is not enough. The kernel then follows no link, but
+    `readlink` still works, and some programs resolve a path themselves with it. `smbd` does so
+    with the folder of a share. The option would also need `fusermount3` 3.17.1, which is newer
+    than the one of Ubuntu 24.04. Without it each version works.
+  - An answer by the number of the process that asks is no way either: vmlab itself opens
+    files, and then the kernel would follow a late link for vmlab.
   - The kernel keeps what a link says only when a file system asks for it
-    (`FUSE_CACHE_SYMLINKS`). The mount asks for it with `nosymfollow`, where it only saves time,
-    and never without. Then the kernel sends each `readlink` again, in Linux 5.10 as in 7.0. A
-    test reads a link first and then lets programs run into it.
-  - After each mount the link daemon reads the options from the list of the kernel, and
-    shows links only when `nosymfollow` is there.
-  - The one difference is for programs that follow a link by themselves, as `smbd` does
-    inside of a share: with an old `fusermount3` a link in a share is an error for the guest (S2).
+    (`FUSE_CACHE_SYMLINKS`), and this one never does.
+  - Because the mount has this one attribute, the kernel asks before a write if a file
+    has the attribute `security.capability` (D13). The link daemon answers that itself, without
+    the client.
+  - A link in a share is an error for the guest, also when it leads to a file inside of the
+    share. S2 has to resolve it in `linkd`, or to say so in the manual.
   - Tools that put a folder into an image or into a guest follow the links in it, as for a
     local lab. When a folder of a client has links, they get a stand-in: a folder of the
     server with the same names, in which each file is a link to the real path in the mount.

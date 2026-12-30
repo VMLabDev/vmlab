@@ -162,7 +162,7 @@ pub(crate) fn read_link(path: &Path) -> std::io::Result<PathBuf> {
             target.truncate(count);
             Ok(std::ffi::OsString::from_vec(target).into())
         }
-        // The usual mount hides nothing.
+        // A folder that is no such mount, as in the tests.
         Err(Errno::OPNOTSUPP | Errno::NODATA) => std::fs::read_link(path),
         Err(error) => Err(error.into()),
     }
