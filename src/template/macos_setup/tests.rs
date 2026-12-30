@@ -1020,7 +1020,7 @@ fn a_panic_is_found_across_two_looks_and_after_a_cut() {
 /// TS5: the steps of the first boot in their order, and each of the account
 /// with the hash of the record and the password on its standard input. The
 /// samples decide when the work is over: a busy one starts the count again.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn the_first_boot_settles_and_makes_the_account() {
     let build = Build::of(Case {
         mac: Mac {
@@ -1106,7 +1106,7 @@ impl Build {
 /// is not the user's, and the window for the type of the keyboard gets its
 /// keys until macOS has an answer. A password can have a character that
 /// needs Shift.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn the_first_login_types_the_password_and_answers_the_keyboard_window() {
     let cases = [
         // The second password opens the window, and the first round is lost.
@@ -1135,7 +1135,7 @@ async fn the_first_login_types_the_password_and_answers_the_keyboard_window() {
 
 /// TS6: a login that never comes, and a window that never comes or never
 /// goes, make a try that does not count. The password is typed five times.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_login_without_its_window_does_not_count() {
     let lost = |logins_lost, window_late, rounds_lost| Mac {
         logins_lost,
@@ -1166,7 +1166,7 @@ async fn a_login_without_its_window_does_not_count() {
 
 /// TS6: the work after the login may go on until the boot has to end, and
 /// the log says so. The disk is good.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn the_work_after_the_login_may_go_on() {
     let build = Build::of(Case {
         mac: Mac {
@@ -1186,7 +1186,10 @@ async fn the_work_after_the_login_may_go_on() {
 }
 
 /// A build of 27.3.1 with this guest.
-async fn build_27(mac: Mac, times: Times) -> Build {
+async fn build_27(mac: Mac, mut times: Times) -> Build {
+    // With Tokio time paused, rendering a frame costs no simulated time.
+    // Allow four looks per round, including when the Dock never appears.
+    times.dock_look = times.dock / 4;
     let rig = Rig { times, ..rig() };
     Build::of(Case {
         version: "27.3.1",
@@ -1200,7 +1203,7 @@ async fn build_27(mac: Mac, times: Times) -> Build {
 /// TU4: the setup of 27.3.1 shows pages before the desktop. Each gets its
 /// answer, with the button pressed only when each choice is as it must be,
 /// again when the press was lost, and the updates are turned off after them.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn the_pages_of_the_setup_are_answered_before_the_desktop() {
     let shown = [
         "does not connect to the internet",
@@ -1250,7 +1253,7 @@ async fn the_pages_of_the_setup_are_answered_before_the_desktop() {
 
 /// G1612: the first-boot work of 27.3.1 has a longest time, and the log
 /// names the program that still works.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn the_first_work_of_27_3_1_may_go_on() {
     let mac = Mac {
         restless: vec![1],
@@ -1268,7 +1271,7 @@ async fn the_first_work_of_27_3_1_may_go_on() {
 
 /// A tile of the Dock without a picture has the icons made again. When it
 /// does not help, the store of icons stays empty and the log has a warning.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn blank_icons_are_drawn_again_and_never_kept() {
     let (blank, full) = (|| Some(vec![1, 10]), || Some(vec![]));
     let never = [vec!["again"; ICON_ROUNDS], vec!["leave"]].concat();
@@ -1302,7 +1305,7 @@ async fn blank_icons_are_drawn_again_and_never_kept() {
 
 /// macOS protects some folders with icons. A store that does not get empty is
 /// a warning, and the login of a user who waited for it is kept.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn icons_that_stay_do_not_throw_a_boot_away() {
     let mac = Mac {
         blank: vec![Some(vec![10])],
