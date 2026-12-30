@@ -5,8 +5,10 @@
 # icon anew. macOS keeps some folders from root and makes others again at
 # once, so what counts is the end: no picture from before in the store that
 # all users share.
+# check-shell-paths: no-errexit macOS refuses some folders, and the next try and the look at what is left must still run.
 store=/Library/Caches/com.apple.iconservices.store
 mark=$(mktemp /private/var/tmp/icons.XXXXXX) || exit 1
+[ -n "$mark" ] && [ -f "$mark" ] || exit 1
 sleep 1
 old() { find "$store" -type f ! -newer "$mark" 2>/dev/null | grep -q .; }
 for try in 1 2 3; do
