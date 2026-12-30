@@ -342,6 +342,27 @@ fn the_list_is_bounded() {
     left(&[]);
 }
 
+/// G3082 (card #3755): the list keeps an entry that this start did not need
+/// yet, while a guest adds as many as the desktop of macOS 27.3.1 with the
+/// Finder and System Settings needs. With 2,048 entries, 82 of the 1,751 of the
+/// starts before were gone after one start.
+#[test]
+fn a_desktop_with_its_apps_fits_into_the_list() {
+    const DESKTOP: usize = 2400;
+    let (_dir, list) = list();
+    let first = list.write(&entry(1)).unwrap();
+    let old = std::time::SystemTime::now() - std::time::Duration::from_secs(1000);
+    let file = std::fs::File::options().write(true).open(&first).unwrap();
+    file.set_modified(old).unwrap();
+    // The files of the other programs: only their names and sizes count.
+    for n in 0..DESKTOP {
+        std::fs::write(list.dir.join(name_of(&n.to_le_bytes())), b"").unwrap();
+    }
+    list.write(&entry(2)).unwrap();
+    assert!(first.exists(), "an entry of the start before is gone");
+    assert_eq!(list.paths().len(), DESKTOP + 2);
+}
+
 fn files(list: &List) -> Vec<String> {
     let files = std::fs::read_dir(&list.dir).unwrap();
     files
