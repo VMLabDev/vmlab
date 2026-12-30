@@ -36,7 +36,7 @@ use tracing::{info, warn};
 use vmlab_link::accounts::ClientNumber;
 use vmlab_link::conn::Channel;
 
-use crate::client_files::message::{Answer, Request};
+use crate::client_files::message::Request;
 use crate::client_paths::{self, CLIENTS};
 use files::Files;
 use fuse::Mounted;

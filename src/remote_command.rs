@@ -796,6 +796,7 @@ impl Running {
         let Checked {
             mut handed,
             goes_on,
+            ..
         } = checked;
         let terminal = request.terminal.unwrap_or_default();
         let pty = match request.terminal {
