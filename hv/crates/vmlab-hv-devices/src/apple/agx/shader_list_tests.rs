@@ -344,8 +344,8 @@ fn the_list_is_bounded() {
 
 /// G3082 (card #3755): the list keeps an entry that this start did not need
 /// yet, while a guest adds as many as the desktop of macOS 27.3.1 with the
-/// Finder and System Settings needs. With 2,048 entries, 82 of the 1,751 of the
-/// starts before were gone after one start.
+/// Finder and System Settings needs. With 2,048 entries, 144 of the 1,751
+/// of the starts before were gone after one start.
 #[test]
 fn a_desktop_with_its_apps_fits_into_the_list() {
     const DESKTOP: usize = 2400;
