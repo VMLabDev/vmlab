@@ -441,7 +441,7 @@ Each VM block can express:
   - `qemu_binary` — an absolute path. Every VM whose `gpu {}` resolves to that host GPU, in all three modes, runs it instead of `qemu-system-<arch>` from `PATH`. A file named `qemu-system-<a>` whose `<a>` is not the VM's QEMU arch is refused, naming both; a file of any other name is taken as given. A missing or non-executable path is refused, naming the host GPU and the path, by `vmlab validate` for the GPUs a lab uses and again at VM start. Such a VM also gets `-L <dir>`, where `<dir>` is the stock QEMU's data directory — `<prefix>/share/qemu` for the `qemu-system-<arch>` on `PATH`, symlinks followed — when that directory exists, so a minimal build finds the firmware and option ROMs it was not installed beside; QEMU still searches its own data directory after `-L`, so a full build loses nothing. With no stock QEMU on `PATH`, nothing is added. `vmlab status -v` shows `qemu=<path>` after `host_gpu=` for a VM that ran one.
 - `qemu_env` — a record of strings, `{ KEY: "value" }` (WCL has no map type; the keys are identifiers). Applied to the QEMU process's own environment after the inherited Vulkan loader variables are removed and vmlab's derived `VK_LOADER_DRIVERS_SELECT`/`VK_DRIVER_FILES` and PCI-filter variables set, and an explicit host setting beats a derived one: a `qemu_env` key replaces vmlab's value for it. A key that is empty or contains `=` is refused. The `vmlab: env:` line lists every variable vmlab set, `qemu_env` included, with values. `vmlab status -v` shows the same set after `qemu=`, as `env=NAME=value,...` by name, values in full (the host user controls this configuration and a path is the usual value; do not put secrets here because logs and status expose these values, and untrusted guests and templates must not supply host configuration); `vmlab status --json` carries it as the VM's `qemu_env` object. Both are what the VM was started with, recorded at that start, so a host config edited since does not change what a running VM reports; a VM that set nothing shows no `env=` and no `qemu_env`.
 
-  There is no host-wide `qemu_binary` and no one-off CLI override. Template builds never carry a `gpu {}`, so they always run the stock QEMU.
+  There is no host-wide `qemu_binary` and no one-off CLI override. A template build runs on vmlab-hv as well. A template's `gpu {}` (§6.1) picks the host GPU of its build VM by the same rules, and a clone does not inherit it.
 
   **One device per guest: the PCI filter.** Two identical cards (two RTX 5090s) both match the driver filter (`*nvidia*`), and the Vulkan loader cannot filter by PCI address; Mesa's device-select layer could, but breaks Venus. So under `vulkan`, for a picked GPU, the emulator also gets vmlab's own implicit Vulkan layer, `VK_LAYER_VMLAB_pci_filter`: it answers `vkEnumeratePhysicalDevices` and `vkEnumeratePhysicalDeviceGroups` with only the device whose `VK_EXT_pci_bus_info` address is the host GPU's `address`, and passes every other call through. A Venus guest therefore sees exactly the card `egl-headless` scans out from — one device, on every host, identical cards or not; the layer is always on rather than only where two cards collide, because it costs one property query per device at enumeration and the guest then sees the same thing everywhere. A device that cannot report its PCI address is hidden, since it is not the one asked for.
   - The layer is C (`src/qemu/vk_pci_filter.c`) compiled by the crate's build script and embedded in the `vmlab` binary — no separate release artefact. At VM start the lab daemon writes it and its manifest into `<data dir>/vk-layer/<digest>/` (content-addressed, so a written directory never changes), and sets `VK_ADD_IMPLICIT_LAYER_PATH=<that dir>` and `VMLAB_VK_PCI_ADDRESS=<address>` beside the driver filter. The data directory, not the runtime one, because the loader maps the library executable and the runtime directory's `/tmp` fallback can be `noexec`.
@@ -1305,7 +1305,7 @@ host text on focus gain and sends changes while focused. When receiving,
 it takes the first guest sample after focus or a host write as a baseline
 on a separate pass. Only subsequent changes replace host text.
 
-**Audio.** A VM is silent unless it declares `audio = true`, because most labs are headless automation and a sound card in every guest is noise for nothing. With it, a VM on vmlab-hv (§22) gets an Intel HDA controller at 00:1b.0, which Windows and Linux drive with no guest driver installed, and vmlab-hv plays its PCM straight into the user's audio session from its own process: PipeWire where its socket is under `XDG_RUNTIME_DIR`, else the PulseAudio server `PULSE_SERVER` names (WSLg), which vmlab-hv inherits from the lab daemon. Each such VM is its own node, `vmlab.<lab>.<machine>`, described as `vmlab <lab>/<machine>`, so `wpctl` or pavucontrol sets its volume, mutes it or routes it like any application. `microphone = true` attaches the host's default source as the card's capture stream; without it no capture stream exists. A host with neither server plays into a null sink. macOS on the M1 (profile `macos-m1`) gets a USB sound device in place of the HDA, on the same kind of node, and no microphone (§22.9). A Linux guest moves to virtio-snd once vmlab-hv ships it. QEMU VMs get no sound card, and `audio` or `microphone` on one is a validation error naming vmlab-hv. The console recorder (§11.1) records what the guest plays on vmlab-hv, whatever the host plays it into, the null sink included, and never the microphone.
+**Audio.** A VM is silent unless it declares `audio = true`, because most labs are headless automation and a sound card in every guest is noise for nothing. With it, a VM on vmlab-hv (§22) gets an Intel HDA controller at 00:1b.0, which Windows and Linux drive with no guest driver installed, and vmlab-hv plays its PCM straight into the user's audio session from its own process: PipeWire where its socket is under `XDG_RUNTIME_DIR`, else the PulseAudio server `PULSE_SERVER` names (WSLg), which vmlab-hv inherits from the lab daemon. Each such VM is its own node, `vmlab.<lab>.<machine>`, described as `vmlab <lab>/<machine>`, so `wpctl` or pavucontrol sets its volume, mutes it or routes it like any application. `microphone = true` attaches the host's default source as the card's capture stream; without it no capture stream exists. A host with neither server plays into a null sink. macOS on the M1 (profile `macos-m1`) gets a USB sound device in place of the HDA, on the same kind of node, and no microphone (§22.9). An aarch64 VM gets a virtio-snd (§22.5); a Linux guest on x86 gets the HDA. QEMU VMs get no sound card, and `audio` or `microphone` on one is a validation error naming vmlab-hv. The console recorder (§11.1) records what the guest plays on vmlab-hv, whatever the host plays it into, the null sink included, and never the microphone.
 
 ### 11.1 Console recording
 
@@ -1321,7 +1321,7 @@ The recorder passes the output path to ffmpeg unchanged. MP4 uses fragments with
 
 During a display resize, the pointer and click ripples use the scale and letterbox offsets of the held picture until the first pixel of the new screen arrives. Overlay pixels outside the output frame are clipped.
 
-**Sound.** A recording of a VM with `audio = true` has a sound track without an option; `--no-audio` (`no_audio: true`) leaves it out. A VM without it records video only. The track holds what the guest plays, never the microphone, at 48 kHz stereo: AAC in `.mp4`, Opus in `.webm`. vmlab-hv copies the PCM out ahead of the host backend, so host volume, mute and the null sink change nothing in it, and gives it to the recorder on `display.sock` with the time at which each piece is played. The copy never waits: a taker that is too slow loses samples, and the log says so, but the sound device and live playback go on. The recorder places the pieces on the clock of the video, puts silence where nothing plays, resamples a changed rate, and holds at most two minutes for a slow ffmpeg before sound is lost. A picture has its place by the time vmlab-hv made it, and the video is written 150 ms behind the present, so a picture that reaches the recorder late on a busy host still has its own place. Sound and picture are at most 80 ms apart, also after a break of the guest's stream, a guest reboot, a `vm restart` and a snapshot restore. Idle compression cuts both tracks at the same places. The size and duration limits, the MP4 fragments and the finalising below hold for both tracks. A VM that runs under a vmlab-hv without this way out refuses the start, naming `--no-audio`.
+**Sound.** A recording of a VM with `audio = true` has a sound track without an option; `--no-audio` (`no_audio: true`) leaves it out. A VM without it records video only. The track holds what the guest plays, never the microphone, at 48 kHz stereo: AAC in `.mp4`, Opus in `.webm`. vmlab-hv copies the PCM out ahead of the host backend, so host volume, mute and the null sink change nothing in it, and gives it to the recorder on `display.sock` with the time at which each piece is played. The copy never waits: a taker that is too slow loses samples, and the log says so, but the sound device and live playback go on. The recorder places the pieces on the clock of the video, puts silence where nothing plays, resamples a changed rate, and holds at most two minutes for a slow ffmpeg before sound is lost. A picture has its place by the time vmlab-hv made it, and the video is written 150 ms behind the present, so a picture that reaches the recorder late on a busy host still has its own place, also when a pointer move or an input came before it. Only a new screen size, or a connection that goes or comes back, moves the video on to the present. Sound and picture are at most 80 ms apart, also after a break of the guest's stream, a guest reboot, a `vm restart` and a snapshot restore. That holds while the host has processors free for the VM: with too few, vmlab-hv itself makes a picture later than the sound of its moment, and the file has it as the guest showed it. A guest that shows its own picture later than its sound has that in the file too: macOS 13.5 on the M1 does so by 40 to 120 ms, live as in a recording. All sound cards are recorded in the same way: the HDA, the virtio-snd of an aarch64 VM and the USB sound device of macOS on the M1. Idle compression cuts both tracks at the same places. The size and duration limits, the MP4 fragments and the finalising below hold for both tracks. A VM that runs under a vmlab-hv without this way out refuses the start, naming `--no-audio`.
 
 **Idle compression.** Off by default. `--compress-idle[=secs]` (`compress_idle` in opts; threshold 2 s by default) cuts a stretch in which no framebuffer change exceeded a small area — a blinking caret or a clock does not count — and vmlab sent no input, once it is longer than the threshold, to its last half second. A click on a static screen is activity and is never cut. In a recording with sound, a stretch in which the guest plays something at a peak of -70 dB of full scale or more is not idle either: the dither that a guest's mixer adds to silence stays below that, and what a person hears at a normal volume is above it. The sound is cut at the same places as the picture. A stream that only plays silence does not keep a stretch. With a threshold above one minute, sound below that level that is older than a minute at the end of a stretch may be silence in the file.
 
@@ -4279,12 +4279,25 @@ m1n1, U-Boot and Linux.
   with a warning, for the memory and for `pmp_clpc_name`. The first boot lets
   the first-boot work of macOS end and makes the declared account as an
   administrator. The second boot logs the account in once and answers the
-  window for the type of the keyboard. Neither has a network. A template with
-  a `provision` or a `playbook` gets a third boot for them, with the `nic`
-  that it declares. Each boot runs on an overlay of the disk of the last good
+  window for the type of the keyboard. Neither has a network. The first login
+  of 27.3.1 shows pages of the setup before the desktop (card #3172). The
+  build reads the screen with tesseract, which a host of such a build must
+  have, brings each choice into the state that it must have and presses the
+  button only when the screen shows that state: no network, no analytics, no
+  FileVault, the default look of the windows. It then turns the
+  download and the installation of updates off and reads the settings back. The
+  search for updates stays on, since macOS 27.3.1 drops a setting against it.
+  Some first-boot work of 27.3.1 does not end by itself, so the build goes on
+  after 900 s and names the program that still works. macOS keeps the blank
+  picture of an icon that was drawn too late, so the build looks at the Dock
+  before the shutdown of that boot, and while a tile has no picture it empties
+  the store of icons and has macOS draw them again, four times at most. When
+  that does not help, the store stays empty and the log has a warning. A
+  template with a `provision` or a `playbook` gets a third boot for them, with
+  the `nic` that it declares. Each boot runs on an overlay of the disk of the last good
   boot and ends with an ordered shutdown. One that panics, ends too early or
-  exceeds its limit of 50 minutes is thrown away and tried again, three tries
-  for each boot; a failed step of the user ends the build. The limit of the
+  exceeds its limit of 50 minutes, or a machine that does not start, is thrown
+  away and tried again, three tries for each boot; a failed step of the user ends the build. The limit of the
   third boot ends when the agent answers. A panic shows as a reset of the
   guest that vmlab did not ask for and that no script waited for with
   `wait_rebooted`; under the steps of the user it is one more try too. A clone starts at
@@ -4294,9 +4307,7 @@ m1n1, U-Boot and Linux.
   the build syncs the disk after the boot, and a failed sync ends the build.
   No setting asks for that, and no VM of a lab gets it. A clone inherits no
   `gpu {}`, and a VM without one on a template with a `login` gets a
-  warning. macOS 27.3.1 does
-  not reach its login window on this machine yet: the kernel mounts its
-  disk and stops at the key store of the SEP (`reports/card-3260.md`). A test that needs the restore image skips,
+  warning. A test that needs the restore image skips,
   naming the manifest path, when it is absent (F3).
 - **The network of a macOS machine (phase macos-m1, card #3277).** The one
   `nic` of a `macos-m1` machine is the Mac mini's own wired port, vmlab-hv's
@@ -4321,8 +4332,8 @@ m1n1, U-Boot and Linux.
   host node `vmlab.<lab>.<machine>` of §11. It is off by default, and the
   machine without it is the one it was. A `microphone` is refused, and so
   is `audio` on Linux on this board and on every Raspberry Pi. With no sound
-  server the machine runs and the sound is lost, which vmlab-hv's log says
-  once. macOS 13.5 is tested, and a sound can still have breaks
+  server the machine runs and nobody hears the sound, which vmlab-hv's log says
+  once. A recording (§11.1) has it all the same. macOS 13.5 is tested, and a sound can still have breaks
   (`hv/docs/plans/phase-macos-m1/SOUND.md`, section 10.5).
 - **The display of a macOS machine (phase macos-m1, MS6, card YC9).** The
   description's display is the board's boot framebuffer (`apple-boot-fb`),

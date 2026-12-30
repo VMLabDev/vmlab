@@ -27,6 +27,7 @@
 //! video shows of the wall clock is a list of [`Span`]s, by which
 //! [`super::sound::Splice`] cuts the sound at the same places.
 
+use std::collections::VecDeque;
 use std::time::Duration;
 
 use image::{RgbImage, imageops};
@@ -212,6 +213,18 @@ impl CursorShape {
     }
 }
 
+/// What comes without a picture, and waits for its interval: see
+/// [`Core::later`].
+#[derive(Debug, Clone)]
+pub(super) enum Later {
+    Input(InputEvent),
+    Cursor(CursorShape),
+    Pointer { x: i64, y: i64, visible: bool },
+}
+
+/// The most of them that wait.
+const MOST_LATER: usize = 1024;
+
 #[derive(Debug, Clone)]
 struct Ripple {
     /// Source (framebuffer) coordinates.
@@ -249,6 +262,8 @@ pub struct Core {
     /// The guest hid its pointer (vmlab-hv's native protocol).
     pointer_hidden: bool,
     ripples: Vec<Ripple>,
+    /// What waits for its interval, in the order of its times.
+    later: VecDeque<(Duration, Later)>,
     /// Intervals whose end has been processed.
     intervals: u64,
     /// Output video length so far.
@@ -300,6 +315,7 @@ impl Core {
             pointer: None,
             pointer_hidden: false,
             ripples: Vec::new(),
+            later: VecDeque::new(),
             intervals: 0,
             video: Duration::ZERO,
             idle: None,
@@ -415,6 +431,21 @@ impl Core {
         self.resize(w, h);
     }
 
+    /// Something happens at `at` that says nothing of the pictures before it.
+    /// It waits until its interval is processed, so a picture that was made
+    /// earlier and comes after it still has its own place.
+    pub(super) fn later(&mut self, at: Duration, what: Later) {
+        if self.finished {
+            return;
+        }
+        let place = self.later.partition_point(|(other, _)| *other <= at);
+        self.later.insert(place, (at, what));
+        // The clock stands still while ffmpeg takes no frame.
+        while self.later.len() > MOST_LATER {
+            self.advance(self.later[0].0);
+        }
+    }
+
     /// Something of the display happens at `at`.
     fn event(&mut self, at: Duration) {
         self.advance(at);
@@ -480,6 +511,10 @@ impl Core {
     /// on pointer moves and reports visibility separately.
     pub fn cursor(&mut self, at: Duration, shape: CursorShape) {
         self.event(at);
+        self.show_cursor(shape);
+    }
+
+    fn show_cursor(&mut self, shape: CursorShape) {
         self.cursor = Some(shape);
     }
 
@@ -504,6 +539,10 @@ impl Core {
     /// the interval active, as an input does, so it reaches the video.
     pub fn pointer_state(&mut self, at: Duration, x: i64, y: i64, visible: bool) {
         self.event(at);
+        self.place_pointer(x, y, visible);
+    }
+
+    fn place_pointer(&mut self, x: i64, y: i64, visible: bool) {
         if self.pointer != Some((x, y)) || self.pointer_hidden == visible {
             self.input_in_interval = true;
         }
@@ -514,6 +553,10 @@ impl Core {
     /// vmlab sent `event` to the display.
     pub fn input(&mut self, at: Duration, event: InputEvent) {
         self.event(at);
+        self.take_input(at, event);
+    }
+
+    fn take_input(&mut self, at: Duration, event: InputEvent) {
         let at = at.max(self.interval_start());
         match &event {
             InputEvent::Move { x, y } => self.pointer = Some((*x, *y)),
@@ -659,10 +702,23 @@ impl Core {
         Duration::from_nanos(self.dt.as_nanos() as u64 * (to - from))
     }
 
-    /// Process intervals whose end is at or before `now`.
+    /// Process intervals whose end is at or before `now`, each with what
+    /// waited for it.
     fn advance(&mut self, now: Duration) {
-        while !self.finished && self.due(self.intervals + 1) <= now {
+        while !self.finished {
             let end = self.due(self.intervals + 1);
+            while let Some((at, what)) = self.later.pop_front_if(|(at, _)| *at <= now && *at < end)
+            {
+                self.still_stale = true;
+                match what {
+                    Later::Input(event) => self.take_input(at, event),
+                    Later::Cursor(shape) => self.show_cursor(shape),
+                    Later::Pointer { x, y, visible } => self.place_pointer(x, y, visible),
+                }
+            }
+            if end > now {
+                return;
+            }
             self.step(end);
         }
     }

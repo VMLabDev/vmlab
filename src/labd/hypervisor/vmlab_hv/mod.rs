@@ -526,8 +526,13 @@ impl Hypervisor for VmlabHv {
     }
 }
 
-/// How long vmlab-hv may take to open its files and bind its control socket.
-const START_LIMIT: Duration = Duration::from_secs(10);
+/// How long a vmlab-hv that is alive may take to its control socket. It binds
+/// that socket after the slow parts of a start. For macOS on the M1 these were
+/// the renderer of the host GPU (up to 23 s), the list of shaders to fill
+/// (10 s, more with each program that a guest used) and the memory for
+/// compiled code (12 s), 42 s in all (G2531, card #3172). One that ends is
+/// seen at once, whatever this says.
+const CONTROL_WAIT: Duration = Duration::from_secs(180);
 
 /// The same with a file of a client (PRD §23.4). While the connection to the
 /// client is down, an access waits, and the mount itself ends the wait with an
@@ -548,7 +553,7 @@ fn start_limit(description: &serde_json::Value) -> Duration {
     if has_client_file(description) {
         START_LIMIT_WITH_CLIENT
     } else {
-        START_LIMIT
+        CONTROL_WAIT
     }
 }
 
@@ -562,8 +567,8 @@ async fn connect_retry(
     limit: Duration,
 ) -> Result<HvControl> {
     let mut last = None;
-    let pause = Duration::from_millis(100);
-    for _ in 0..limit.as_millis() / pause.as_millis() {
+    let until = tokio::time::Instant::now() + limit;
+    while tokio::time::Instant::now() < until {
         if !proc.is_running() {
             return Err(crate::qemu::process::exited_during_startup(
                 "vmlab-hv",
@@ -576,15 +581,16 @@ async fn connect_retry(
             Ok(c) => return Ok(c),
             Err(e) => {
                 last = Some(e);
-                tokio::time::sleep(pause).await;
+                tokio::time::sleep(Duration::from_millis(100)).await;
             }
         }
     }
     proc.kill().await;
     let why = last.map(|e| format!(": {e:#}")).unwrap_or_default();
     bail!(
-        "vmlab-hv control socket {} never came up{why}",
-        sock.display()
+        "vmlab-hv control socket {} did not come up within {} s{why}",
+        sock.display(),
+        limit.as_secs()
     )
 }
 

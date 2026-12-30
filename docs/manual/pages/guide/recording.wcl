@@ -60,7 +60,9 @@ DOC
   p <<'DOC'
 A recording of a VM with `audio = true` has a sound track with what the guest
 plays: AAC in `.mp4`, Opus in `.webm`, both stereo at 48 kHz. You need no
-option for it, and `--no-audio` leaves it out. A VM without a sound card gives
+option for it, and `--no-audio` leaves it out. It is the same for every sound
+card: the Intel HDA of an x86 VM, the virtio sound card of an aarch64 VM and the
+USB sound device of macOS on the M1. A VM without a sound card gives
 a file with video only. The microphone is never recorded. What you hear and
 what is recorded are separate: the volume of the VM's node, a mute or a host
 with no sound server changes nothing in the file, and a slow `ffmpeg` does not
@@ -76,8 +78,11 @@ the lab daemon's log says how much was lost.
 DOC
 
   p <<'DOC'
-Sound and picture are at most 80 ms apart, also after such a gap. With
-`--compress-idle` both are cut at the same places.
+Sound and picture are at most 80 ms apart, also after such a gap. On a host with
+too few free processors for the VM a picture can come a little later than that. The
+same holds for a guest that shows its picture late itself: macOS 13.5 on the M1
+does so by about 0.1 seconds, live as in a recording. With `--compress-idle` both are
+cut at the same places.
 DOC
 
   p <<'DOC'

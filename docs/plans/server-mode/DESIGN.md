@@ -1128,8 +1128,9 @@ paired and hostile.
   default gives up a request to a share. The user can change it for each server, with
   `"file_wait": <seconds>` in its `server.json` (K3) on the client. The least is 8 s, because
   a dead connection is found after 6 s.
-  vmlab-hv has 10 s to start. When its machine uses a file of a client, that limit is 10
-  minutes, because the 20 s are longer. When the file stays away, vmlab-hv ends with the
+  vmlab-hv has 180 s to start. When its machine uses a file of a client, that limit is 10
+  minutes, because each access can wait for the 20 s, or for longer when the user set
+  `file_wait` higher. When the file stays away, vmlab-hv ends with the
   error of the mount, and `up` names the file.
 - **W5.** A write that ended with an error may have reached the client or not, as on a
   local disk that fails. The server never sends it again later.

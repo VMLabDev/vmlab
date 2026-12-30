@@ -40,7 +40,8 @@ SRC
 
   p <<'DOC'
 An x86 guest sees an Intel HDA controller, which Windows and Linux drive with the
-drivers they ship; nothing is installed in the guest. `vmlab validate` refuses
+drivers they ship; nothing is installed in the guest. An aarch64 guest gets a
+virtio sound card, which Linux drives. `vmlab validate` refuses
 `audio` or `microphone` on a QEMU VM, naming vmlab-hv, and refuses
 `microphone` without `audio`.
 DOC
@@ -82,7 +83,8 @@ SRC
 With `microphone = true` the card's capture stream records from your default
 source. Without it no capture stream exists for that VM, so nothing in the
 guest can listen. A host with neither PipeWire nor PulseAudio plays into a
-silent sink, and the VM's `vmlab-hv.log` says so once.
+silent sink, and the VM's `vmlab-hv.log` says so once. A recording has the
+sound there too.
 DOC
 
   h2 "Snapshots and recordings"
