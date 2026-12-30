@@ -2861,7 +2861,7 @@ Each is a row for the release in `src/template/macos_setup.rs` and
 | tesseract | for 27.3.1 with a user only | refuses before it composes (TB18) |
 | memory | 8 GiB for the guest. The process had 16.0 GiB at the desktop (measured, `reports/card-3125.md`) | below 20 GiB available: one warning, since a slow guest is what brings S30 |
 | disk | 60 GB free in the work folder (*est.*: the disk of 27.3.1 has 20 GB, the overlays and the sealed copy the rest) | refuses with the free and the needed size. When the store is on another file system, 30 GB there |
-| time | 13.5 on helios: 356 s to compose, then 2,300 to 2,450 s in three boots (measured, `base-m1-v3` and `base-m1-v4`), then the seal. About one hour (*est.*). 27.3.1: 280 to 415 s to compose, then two boots, of 943 s and TIME2 (measured, `reports/card-3172.md`) | nothing |
+| time | 13.5 on helios: 356 s to compose, then 2,300 to 2,450 s in three boots (measured, `base-m1-v3` and `base-m1-v4`), then the seal. About one hour (*est.*). 27.3.1: 280 to 415 s to compose, then two boots, of 936 to 943 s and of about 2100 s when its wait ends at the limit, then 129 s to seal (measured, `reports/card-3172.md`). About one hour | nothing |
 | `smc_osk` | not needed. It is for the Intel machine | nothing |
 | `pmp_clpc_name` | may stay empty | one warning, then the build goes on (TB11) |
 | the image keys | for 27.3.1 only, section 8 | refuses |

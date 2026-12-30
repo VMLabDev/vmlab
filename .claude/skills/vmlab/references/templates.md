@@ -289,7 +289,7 @@ template "macos" {
   setup and answers them (no network, no analytics, no FileVault, updates off).
   It draws blank icons of the Dock again before it seals.
 - `sep_session = "<path>"` (27.3.1 only, optional) names the user's file for the
-  state of a session. Without it the build works and the widgets stay empty.
+  state of a session. Without it the user logs in and the widgets show placeholders.
 - It needs a host GPU with Vulkan 1.3, 60 GB free, and 20 GiB of memory. A boot
   that panics is tried again, three times at most.
 - The result carries the mark `apple-derived`: `template push` and `template
