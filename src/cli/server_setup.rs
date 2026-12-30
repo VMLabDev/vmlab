@@ -763,9 +763,33 @@ fn start_user_units() -> Result<()> {
     }
     user_units(&["enable", LINK_UNIT, DAEMON_UNIT])?;
     user_units(&["start", "--no-block", DAEMON_UNIT])?;
-    let start = if changed { "restart" } else { "start" };
-    user_units(&[start, LINK_UNIT])?;
+    let in_use = if changed {
+        labs_of_clients(&crate::supervisor::registry::Registry::load()?)
+    } else {
+        Vec::new()
+    };
+    if in_use.is_empty() {
+        let start = if changed { "restart" } else { "start" };
+        user_units(&[start, LINK_UNIT])?;
+        return Ok(());
+    }
+    // A restart makes a new mount, and a guest with a shared folder in the old one
+    // gets errors until it is started again (W8).
+    user_units(&["start", LINK_UNIT])?;
+    println!(
+        "The link daemon still runs as before, because labs of clients use it: {}. To restart it, \
+         stop these labs first, and then: systemctl --user restart {LINK_UNIT}",
+        in_use.join(", ")
+    );
     Ok(())
+}
+
+/// The labs of clients that have a daemon on this server.
+fn labs_of_clients(registry: &crate::supervisor::registry::Registry) -> Vec<String> {
+    let labs = registry.labs().iter();
+    labs.filter(|lab| crate::client_paths::Client::of(&lab.root).is_some())
+        .map(|lab| lab.name.clone())
+        .collect()
 }
 
 /// For `vmlab server pair`. A pairing works without the units, so a failure
@@ -962,6 +986,19 @@ mod tests {
         let pipe = folder.path().join("pipe");
         nix::unistd::mkfifo(&pipe, nix::sys::stat::Mode::S_IRUSR).unwrap();
         assert_eq!(read_of_service(&pipe, 4), None);
+    }
+
+    #[test]
+    fn w8_a_lab_of_a_client_keeps_the_link_daemon() {
+        let place = |root: &str| {
+            let labs = serde_json::json!({ "labs": [{
+                "name": "web", "root": root, "pid": 1, "state": "running"
+            }]});
+            labs_of_clients(&serde_json::from_value(labs).unwrap())
+        };
+        assert!(place("/home/ann/web").is_empty());
+        let number = "0".repeat(32);
+        assert_eq!(place(&format!("/s/clients/{number}/root/web")), ["web"]);
     }
 
     #[test]

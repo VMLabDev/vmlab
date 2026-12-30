@@ -37,7 +37,8 @@ fn can_run(lab: &Path, file: &LabFile) -> Result<()> {
              run it here, add --server="
         );
     }
-    let refused = crate::config::validate::server_refusals(file);
+    use crate::config::validate::{declared_family, server_refusals};
+    let refused = server_refusals(file, declared_family);
     if !refused.is_empty() {
         let refused: Vec<_> = refused.into_iter().map(|it| it.message).collect();
         bail!("Nothing was started.\n{}", refused.join("\n"));
@@ -226,10 +227,18 @@ mod tests {
         };
         let lab = folder.path();
         assert_eq!(refusal(lab, &vm(r#"cdrom = "a.iso""#)), Ok(()));
+        let share = r#"share { host = "." guest = "/s" }"#;
+        assert_eq!(refusal(lab, &vm(share)), Ok(()));
+        let linux = format!("profile = \"linux-modern\" {share}");
+        assert_eq!(refusal(lab, &vm(&linux)), Ok(()));
         for (fields, what) in [
             (
-                vm(r#"share { host = "." guest = "/s" }"#),
-                "vm \"a\" has a shared folder",
+                vm(&format!("profile = \"windows-11\" {share}")),
+                "vm \"a\" has a shared folder (`share`) and a Windows guest",
+            ),
+            (
+                vm(&format!("profile = \"macos\" {share}")),
+                "vm \"a\" has a shared folder (`share`) and a macOS guest",
             ),
             (
                 r#"container "c" { image = "x" volume { host = "data" target = "/d" } }"#.into(),
