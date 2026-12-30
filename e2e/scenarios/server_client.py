@@ -266,7 +266,8 @@ def second(a: Accounts) -> None:
          and "/clients/" not in away.err, f"a start without the first client: {away}")
     # The first client is back, and sees what the second one did.
     want("stopped" in a.state("lin"), f"lin: {a.state('lin')}")
-    a.dana("vm", "start", "lin", timeout=300)
+    # By its name it is the lab that runs, and not the copy in the folder of eve.
+    eve("vm", "start", f"{NAME}/lin", timeout=300)
     a.ready("lin", timeout=300)
 
 
