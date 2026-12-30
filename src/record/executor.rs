@@ -11,23 +11,39 @@
 //! — ticks at the frame rate, takes the frames due and writes them to
 //! ffmpeg. Any event can advance the clock and resize a frame, so core
 //! operations run on the blocking pool. Encoding never holds the core.
+//!
+//! A recording with sound has two more ([`SoundTasks`]): one hears what the
+//! guest plays, on a connection of its own, and one writes the track of
+//! [`super::sound`] to a second pipe of ffmpeg. ffmpeg takes both pipes at
+//! the pace of the later one, so neither task may wait for the frames.
 
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow};
-use tokio::sync::{Mutex, mpsc, watch};
+use tokio::io::AsyncWriteExt;
+use tokio::net::unix::pipe;
+use tokio::sync::{Mutex, mpsc, oneshot, watch};
+use tokio::task::JoinSet;
+use vmlab_hv_display::{Message, SoundEncoding};
 
 use super::core::{Core, CursorShape, Cut, Frames, TimelineEntry};
 use super::encoder::{Encoder, EncoderPlan, MAX_VIDEO_BYTES};
 use super::input::TimedInput;
+use super::sound::{Piece, SoundTrack};
 use super::{Settings, timeline_path};
-use crate::hvdisplay::NativeStream;
+use crate::hvdisplay::{NativeStream, SoundStream};
+use crate::sync::LockRecover;
 use crate::vnc::{StreamEvent, VncClient};
 
 /// How often a dropped connection is retried.
 const RECONNECT_EVERY: Duration = Duration::from_millis(250);
+
+/// How often the sound goes to ffmpeg.
+const SOUND_EVERY: Duration = Duration::from_millis(20);
+/// A piece of sound whose time is further from the present is not placed.
+const SOUND_NEAR: i64 = 10_000_000_000;
 
 /// Where a recording's frames come from: a socket path, so a reconnect finds
 /// the hypervisor a restart put in place of the old one.
@@ -123,13 +139,38 @@ impl Recorder {
     /// socket that refuses or an ffmpeg that fails to start are errors here,
     /// not later.
     pub async fn start(spec: RecorderSpec) -> Result<Self> {
+        Self::begin(spec, false).await
+    }
+
+    /// As [`Recorder::start`], with what the guest plays in the file. An
+    /// error when the machine gives no sound.
+    pub async fn start_with_sound(spec: RecorderSpec) -> Result<Self> {
+        Self::begin(spec, true).await
+    }
+
+    async fn begin(spec: RecorderSpec, with_sound: bool) -> Result<Self> {
         let client = Stream::connect(&spec.source)
             .await
             .with_context(|| format!("connecting to {}", spec.source.path().display()))?;
-        let plan = EncoderPlan::new(&spec.ffmpeg, &spec.settings, &spec.output);
-        let encoder = Encoder::spawn(&plan, &spec.output)?;
+        let (encoder, sound) = if with_sound {
+            let stream = SoundStream::connect(spec.source.path())
+                .await?
+                .ok_or_else(|| {
+                    anyhow!(
+                        "the running VM gives no sound: it started without a sound device, or \
+                         under an older vmlab; restart it, or record with `--no-audio`"
+                    )
+                })?;
+            let plan = EncoderPlan::with_sound(&spec.ffmpeg, &spec.settings, &spec.output);
+            let (encoder, pipe) = Encoder::spawn_with_sound(&plan, &spec.output)?;
+            (encoder, Some((stream, pipe)))
+        } else {
+            let plan = EncoderPlan::new(&spec.ffmpeg, &spec.settings, &spec.output);
+            (Encoder::spawn(&plan, &spec.output)?, None)
+        };
 
         let started = Instant::now();
+        let started_ns = monotonic_ns();
         let mut initial = Core::new(spec.settings.clone());
         if matches!(spec.source, StreamSource::Native(_)) {
             initial.wait_for_frame();
@@ -138,7 +179,17 @@ impl Recorder {
         let core = SharedCore(Arc::new(Mutex::new(initial)));
         core.apply(move |c| c.connected(Duration::ZERO, w, h)).await;
         let (stop, stopped) = watch::channel(false);
-        let task = tokio::spawn(run(spec, client, encoder, core, started, stopped));
+        let sound = sound.map(|(stream, pipe)| {
+            SoundTasks::spawn(
+                spec.source.path().to_path_buf(),
+                stream,
+                pipe,
+                core.clone(),
+                started,
+                started_ns,
+            )
+        });
+        let task = tokio::spawn(run(spec, client, encoder, sound, core, started, stopped));
         Ok(Self {
             stop,
             task,
@@ -184,6 +235,7 @@ async fn run(
     spec: RecorderSpec,
     client: Stream,
     mut encoder: Encoder,
+    mut sound: Option<SoundTasks>,
     core: SharedCore,
     started: Instant,
     mut stopped: watch::Receiver<bool>,
@@ -267,9 +319,18 @@ async fn run(
         );
     }
     let write = match write {
-        Ok(()) => write_frames(&mut encoder, &frames).await,
+        Ok(()) => {
+            if let Some(sound) = sound.as_mut().filter(|_| flush) {
+                sound.finish(duration);
+            }
+            write_frames(&mut encoder, &frames).await
+        }
         Err(e) => Err(e),
     };
+    if write.is_err() || !flush {
+        // Closes the pipe of the sound, which ffmpeg may still wait for.
+        sound = None;
+    }
     if let Err(e) = write {
         // At -fs ffmpeg stops reading but can keep stdin open throughout
         // finalisation. Give it the full trailer timeout in
@@ -282,6 +343,7 @@ async fn run(
         ended_by = Some(format!("writing a frame to ffmpeg: {e}"));
     }
     let path = encoder.finish().await?;
+    drop(sound);
     // At -fs ffmpeg closes its pipe successfully, possibly mid-write.
     // Only classify that as a limit after checking its exit status.
     if at_video_limit(&path) {
@@ -315,6 +377,182 @@ async fn run(
         timeline,
         ended_by,
     })
+}
+
+/// The host's monotonic clock, by which vmlab-hv says when a sound is played.
+fn monotonic_ns() -> i64 {
+    let now = rustix::time::clock_gettime(rustix::time::ClockId::Monotonic);
+    now.tv_sec * 1_000_000_000 + now.tv_nsec
+}
+
+/// What the guest plays, on its way into the file. The tasks end when this
+/// drops.
+struct SoundTasks {
+    _tasks: JoinSet<()>,
+    /// The length of the video, when it is over.
+    length: Option<oneshot::Sender<Duration>>,
+}
+
+impl SoundTasks {
+    fn spawn(
+        socket: PathBuf,
+        stream: SoundStream,
+        pipe: pipe::Sender,
+        core: SharedCore,
+        started: Instant,
+        started_ns: i64,
+    ) -> Self {
+        let track = Arc::new(std::sync::Mutex::new(SoundTrack::default()));
+        let (length, over) = oneshot::channel();
+        let mut tasks = JoinSet::new();
+        tasks.spawn(hear(socket, stream, track.clone(), started, started_ns));
+        tasks.spawn(async move {
+            if let Err(e) = write_sound(&track, pipe, &core, started, over).await {
+                // ffmpeg has gone. The frames find that out too, and why.
+                tracing::debug!("recorder: writing the sound to ffmpeg: {e}");
+            }
+            let lost = track.lock_recover().lost();
+            if lost > 0 {
+                tracing::warn!(
+                    "recorder: {:.1} s of the guest's sound are silence in the recording: the \
+                     encoder or the host was too slow",
+                    lost as f64 / f64::from(super::sound::RATE)
+                );
+            }
+        });
+        Self {
+            _tasks: tasks,
+            length: Some(length),
+        }
+    }
+
+    /// The video is over: write the track up to its `length` and close it.
+    fn finish(&mut self, length: Duration) {
+        if let Some(over) = self.length.take() {
+            let _ = over.send(length);
+        }
+    }
+}
+
+/// Put every piece that the guest plays into the track, and connect again
+/// when a `vm restart` or a restore replaces the hypervisor.
+async fn hear(
+    socket: PathBuf,
+    mut stream: SoundStream,
+    track: Arc<std::sync::Mutex<SoundTrack>>,
+    started: Instant,
+    started_ns: i64,
+) {
+    loop {
+        while let Some(message) = stream.next().await {
+            if let Some(piece) = piece_of(message, started_ns)
+                && (piece.at - started.elapsed().as_nanos() as i64).abs() < SOUND_NEAR
+            {
+                track.lock_recover().play(piece);
+            }
+        }
+        stream = loop {
+            tokio::time::sleep(RECONNECT_EVERY).await;
+            if let Ok(Some(stream)) = SoundStream::connect(&socket).await {
+                break stream;
+            }
+        };
+    }
+}
+
+fn piece_of(message: Message, started_ns: i64) -> Option<Piece> {
+    let Message::Sound {
+        time_ns,
+        stream,
+        rate,
+        channels,
+        encoding,
+        pcm,
+    } = message
+    else {
+        return None;
+    };
+    let samples: Vec<f32> = match encoding {
+        SoundEncoding::S16Le => {
+            let samples = pcm.as_chunks::<2>().0.iter();
+            samples
+                .map(|s| f32::from(i16::from_le_bytes(*s)) / 32768.0)
+                .collect()
+        }
+        SoundEncoding::F32Le => {
+            let samples = pcm.as_chunks::<4>().0.iter().map(|s| f32::from_le_bytes(*s));
+            // A guest can write anything, and a NaN would stay in the filter.
+            samples
+                .map(|s| if s.is_finite() { s.clamp(-1.0, 1.0) } else { 0.0 })
+                .collect()
+        }
+    };
+    let frames = match channels {
+        1 => samples.iter().map(|s| [*s; 2]).collect(),
+        2 => samples.as_chunks::<2>().0.to_vec(),
+        _ => return None,
+    };
+    Some(Piece {
+        at: i64::try_from(time_ns).ok()?.checked_sub(started_ns)?,
+        stream,
+        rate,
+        frames,
+    })
+}
+
+/// Write the track to ffmpeg, from the first frame of the video to its end.
+/// The wait for a slow ffmpeg is only here: what the guest plays meanwhile
+/// is kept in the track, up to its limit.
+async fn write_sound(
+    track: &std::sync::Mutex<SoundTrack>,
+    mut pipe: pipe::Sender,
+    core: &SharedCore,
+    started: Instant,
+    mut over: oneshot::Receiver<Duration>,
+) -> std::io::Result<()> {
+    let mut ticks = tokio::time::interval(SOUND_EVERY);
+    ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let mut origin = None;
+    let length = loop {
+        tokio::select! {
+            biased;
+            length = &mut over => match length {
+                Ok(length) => break length,
+                Err(_) => return Ok(()),
+            },
+            _ = ticks.tick() => {}
+        }
+        if origin.is_none() {
+            origin = core.0.lock().await.origin();
+            let mut track = track.lock_recover();
+            match origin {
+                Some(origin) => track.start(origin),
+                None => track.forget(started.elapsed()),
+            }
+        }
+        if origin.is_some() {
+            let pcm = track.lock_recover().take(started.elapsed());
+            pipe.write_all(&pcm).await?;
+        }
+    };
+    // What was played at the end is still on its way here.
+    tokio::time::sleep(SOUND_EVERY).await;
+    if origin.is_none() {
+        // The one frame of a video that never saw the guest's screen has no
+        // sound, unless the last interval was the first with pixels.
+        let start = core.0.lock().await.origin();
+        let start = start.unwrap_or_else(|| started.elapsed());
+        track.lock_recover().start(start);
+        origin = Some(start);
+    }
+    let origin = origin.unwrap_or_default();
+    loop {
+        let pcm = track.lock_recover().finish(origin, length);
+        if pcm.is_empty() {
+            return Ok(());
+        }
+        pipe.write_all(&pcm).await?;
+    }
 }
 
 #[derive(serde::Serialize)]
@@ -445,6 +683,8 @@ async fn input_loop(
     }
 }
 
+#[cfg(test)]
+mod sound_tests;
 #[cfg(test)]
 mod tests {
     use super::*;

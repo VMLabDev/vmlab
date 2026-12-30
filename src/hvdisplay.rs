@@ -513,6 +513,53 @@ impl Drop for NativeStream {
     }
 }
 
+/// What the guest plays, on a connection of its own.
+pub struct SoundStream {
+    pieces: tokio::sync::mpsc::Receiver<Message>,
+    /// As in [`NativeStream`].
+    shutdown: UnixStream,
+}
+
+impl SoundStream {
+    /// Connect. `None`: the machine has no sound device, or its vmlab-hv is
+    /// of a release that gives no sound away.
+    pub async fn connect(path: &Path) -> Result<Option<Self>> {
+        let at = path.to_path_buf();
+        let client = tokio::task::spawn_blocking(move || {
+            connect(&at, Capabilities::AUDIO, FIRST_FRAME)
+        })
+        .await
+        .context("vmlab-hv sound connect task")??;
+        if !client.capabilities.has(Capabilities::AUDIO) {
+            return Ok(None);
+        }
+        let shutdown = client.stream().try_clone()?;
+        let (tx, pieces) = tokio::sync::mpsc::channel(64);
+        std::thread::Builder::new()
+            .name("vmlab-hv-sound".into())
+            .spawn(move || {
+                while let Ok(packet) = client.receive() {
+                    if tx.blocking_send(packet.message).is_err() {
+                        return;
+                    }
+                }
+            })
+            .context("spawning the vmlab-hv sound reader")?;
+        Ok(Some(Self { pieces, shutdown }))
+    }
+
+    /// The next [`Message::Sound`]; `None` once the connection has gone.
+    pub async fn next(&mut self) -> Option<Message> {
+        self.pieces.recv().await
+    }
+}
+
+impl Drop for SoundStream {
+    fn drop(&mut self) {
+        let _ = self.shutdown.shutdown(std::net::Shutdown::Both);
+    }
+}
+
 /// Connect and read until the server's first configure, under one deadline
 /// for the whole wait. A read timeout bounds one read, so a server that kept
 /// sending cursor messages and never a configure would outlast one set once.

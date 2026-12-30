@@ -146,6 +146,17 @@ fn every_message_has_a_pinned_wire_layout() {
             },
             "18 00 00 00 12 00 00 00 02 00 00 00 01 00 00 00 03 00 00 00 04 00 00 00",
         ),
+        (
+            Message::Sound {
+                time_ns: 0x1_0000_0002,
+                stream: 3,
+                rate: 48_000,
+                channels: 2,
+                encoding: SoundEncoding::S16Le,
+                pcm: vec![5, 6, 7, 8],
+            },
+            "24 00 00 00 13 00 00 00 02 00 00 00 01 00 00 00 03 00 00 00 80 bb 00 00 02 00 00 00 00 00 00 00 05 06 07 08",
+        ),
     ];
     for (message, fixture) in fixtures {
         let bytes = hex(fixture);
@@ -199,5 +210,23 @@ fn malformed_counts_booleans_and_cursors_are_rejected() {
         "28 00 00 00 03 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 ff ff ff ff",
     ] {
         assert!(Message::decode(&hex(bytes)).is_err());
+    }
+}
+
+#[test]
+fn malformed_sound_is_rejected() {
+    // No rate, three channels, an unknown encoding, half a frame, no PCM.
+    for fields in [
+        "00 00 00 00 02 00 00 00 00 00 00 00 05 06 07 08",
+        "80 bb 00 00 03 00 00 00 00 00 00 00 05 06 07 08 09 0a",
+        "80 bb 00 00 02 00 00 00 02 00 00 00 05 06 07 08",
+        "80 bb 00 00 02 00 00 00 00 00 00 00 05 06",
+        "80 bb 00 00 02 00 00 00 00 00 00 00",
+    ] {
+        let mut bytes = hex(&format!(
+            "00 00 00 00 13 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 {fields}"
+        ));
+        bytes[0] = bytes.len() as u8;
+        assert!(Message::decode(&bytes).is_err(), "{fields}");
     }
 }

@@ -13,16 +13,21 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, anyhow, bail};
 use tokio::io::{AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::net::unix::pipe;
 use tokio::process::{Child, ChildStdin, Command};
 use tokio::task::JoinSet;
 
+use super::sound::RATE;
 use super::{Format, Settings};
 
 /// Per video, independent of the lab disk watchdog and optional duration.
 /// ffmpeg checks -fs between packets and still writes the trailer.
 pub(super) const MAX_VIDEO_BYTES: u64 = 8 * 1024 * 1024 * 1024;
+
+/// Where ffmpeg finds the sound.
+const SOUND_FD: i32 = 3;
 
 const WRITE_IDLE_TIMEOUT: Duration = Duration::from_secs(10);
 const TRAILER_TIMEOUT: Duration = Duration::from_secs(5 * 60);
@@ -47,9 +52,18 @@ pub fn locate(
         .or_else(|| on_path("ffmpeg"))
 }
 
-/// The encoder names in `ffmpeg -encoders` output: each entry is a flags
+/// The video encoder names in `ffmpeg -encoders` output: each entry is a flags
 /// column, the name, then a description.
 pub fn parse_encoders(listing: &str) -> BTreeSet<String> {
+    parse_kind(listing, 'V')
+}
+
+/// As [`parse_encoders`], for sound.
+pub fn parse_sound_encoders(listing: &str) -> BTreeSet<String> {
+    parse_kind(listing, 'A')
+}
+
+fn parse_kind(listing: &str, kind: char) -> BTreeSet<String> {
     listing
         .lines()
         .skip_while(|l| !l.trim_start().starts_with("------"))
@@ -58,7 +72,7 @@ pub fn parse_encoders(listing: &str) -> BTreeSet<String> {
             let mut cols = l.split_whitespace();
             let flags = cols.next()?;
             let name = cols.next()?;
-            (flags.len() == 6 && flags.starts_with('V')).then(|| name.to_string())
+            (flags.len() == 6 && flags.starts_with(kind)).then(|| name.to_string())
         })
         .collect()
 }
@@ -85,6 +99,22 @@ pub fn check(avail: &Availability, format: Format) -> Result<PathBuf, String> {
     Ok(ffmpeg.clone())
 }
 
+/// The encoder that `format` needs for the sound of the guest, on an ffmpeg
+/// that [`check`] has passed.
+pub fn check_sound(avail: &Availability, format: Format) -> Result<(), String> {
+    let needed = format.sound_encoder();
+    if avail.encoders.contains(needed) {
+        return Ok(());
+    }
+    Err(format!(
+        "recording the sound of a VM in a .{} needs the `{needed}` encoder, which `{} -encoders` \
+         does not list; install an ffmpeg built with it, point the host config's `ffmpeg` key at \
+         one, or record without the sound (`--no-audio`)",
+        format.extension(),
+        avail.ffmpeg.as_deref().unwrap_or(Path::new("ffmpeg")).display()
+    ))
+}
+
 /// Find ffmpeg (host config, then `PATH`) and ask it for its encoders.
 pub async fn probe(configured: Option<&Path>) -> Availability {
     let ffmpeg = locate(configured, on_path);
@@ -95,7 +125,10 @@ pub async fn probe(configured: Option<&Path>) -> Availability {
             .output()
             .await
         {
-            Ok(out) => parse_encoders(&String::from_utf8_lossy(&out.stdout)),
+            Ok(out) => {
+                let listing = String::from_utf8_lossy(&out.stdout);
+                &parse_encoders(&listing) | &parse_sound_encoders(&listing)
+            }
             Err(_) => BTreeSet::new(),
         },
         None => BTreeSet::new(),
@@ -122,6 +155,16 @@ impl EncoderPlan {
     /// Raw `rgb24` frames of `settings.size` at `settings.fps` on stdin,
     /// encoded into `output` in the settings' format.
     pub fn new(ffmpeg: &Path, settings: &Settings, output: &Path) -> Self {
+        Self::plan(ffmpeg, settings, output, false)
+    }
+
+    /// As [`EncoderPlan::new`], with the track of [`super::sound`] on
+    /// descriptor [`SOUND_FD`].
+    pub fn with_sound(ffmpeg: &Path, settings: &Settings, output: &Path) -> Self {
+        Self::plan(ffmpeg, settings, output, true)
+    }
+
+    fn plan(ffmpeg: &Path, settings: &Settings, output: &Path, sound: bool) -> Self {
         let mut args: Vec<OsString> = [
             "-hide_banner",
             "-loglevel",
@@ -138,11 +181,44 @@ impl EncoderPlan {
             &settings.fps.to_string(),
             "-i",
             "pipe:0",
-            "-an",
         ]
         .iter()
         .map(OsString::from)
         .collect();
+        if sound {
+            args.extend(
+                [
+                    // The format is known, so ffmpeg must not wait for more
+                    // of the track to learn it.
+                    "-probesize",
+                    "32",
+                    "-analyzeduration",
+                    "0",
+                    "-thread_queue_size",
+                    "1024",
+                    "-f",
+                    "s16le",
+                    "-ar",
+                    &RATE.to_string(),
+                    "-ac",
+                    "2",
+                    "-i",
+                    &format!("pipe:{SOUND_FD}"),
+                    "-map",
+                    "0:v",
+                    "-map",
+                    "1:a",
+                    "-c:a",
+                    settings.format.sound_encoder(),
+                    "-b:a",
+                    "160k",
+                ]
+                .iter()
+                .map(OsString::from),
+            );
+        } else {
+            args.push("-an".into());
+        }
         match settings.format {
             Format::Mp4 => args.extend(
                 [
@@ -212,13 +288,35 @@ pub struct Encoder {
 impl Encoder {
     /// Spawn the plan. The output's parent directory is created.
     pub fn spawn(plan: &EncoderPlan, output: &Path) -> Result<Self> {
+        Self::spawn_command(Command::new(&plan.program), plan, output)
+    }
+
+    /// Spawn a plan with sound, and give the end of the pipe that takes it.
+    pub fn spawn_with_sound(plan: &EncoderPlan, output: &Path) -> Result<(Self, pipe::Sender)> {
+        use command_fds::CommandFdExt as _;
+
+        let (reader, writer) = std::io::pipe().context("a pipe for the sound")?;
+        let writer = pipe::Sender::from_owned_fd(writer.into())?;
+        let mut command = std::process::Command::new(&plan.program);
+        command
+            .fd_mappings(vec![command_fds::FdMapping {
+                parent_fd: reader.into(),
+                child_fd: SOUND_FD,
+            }])
+            .map_err(|e| anyhow!("the pipe for the sound: {e:?}"))?;
+        // The command, and the reading end in it, end with the call: when
+        // ffmpeg is gone a write fails.
+        Ok((Self::spawn_command(command.into(), plan, output)?, writer))
+    }
+
+    fn spawn_command(mut command: Command, plan: &EncoderPlan, output: &Path) -> Result<Self> {
         if let Some(parent) = output.parent()
             && !parent.as_os_str().is_empty()
         {
             std::fs::create_dir_all(parent)
                 .with_context(|| format!("creating {}", parent.display()))?;
         }
-        let mut child = Command::new(&plan.program)
+        let mut child = command
             .args(&plan.args)
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
@@ -387,6 +485,34 @@ mod tests {
             check(&avail(Some("/usr/bin/ffmpeg"), &["libx264"]), Format::Mp4),
             Ok(PathBuf::from("/usr/bin/ffmpeg"))
         );
+    }
+
+    #[test]
+    fn sound_needs_an_encoder_of_its_own() {
+        let listed = parse_sound_encoders(LISTING);
+        assert!(listed.contains("aac") && !listed.contains("libx264"));
+        let have = avail(Some("/usr/bin/ffmpeg"), &["libx264", "libvpx-vp9", "aac"]);
+        assert_eq!(check_sound(&have, Format::Mp4), Ok(()));
+        let refused = check_sound(&have, Format::Webm).unwrap_err();
+        assert!(
+            refused.contains("`libopus`") && refused.contains("--no-audio"),
+            "{refused}"
+        );
+    }
+
+    #[test]
+    fn a_plan_with_sound_maps_both_pipes() {
+        for (name, codec) in [("out.mp4", "-c:a aac"), ("out.webm", "-c:a libopus")] {
+            let s = settings(name, RecordOptions::default());
+            let plan = EncoderPlan::with_sound(Path::new("ffmpeg"), &s, Path::new(name));
+            let args = joined_args(&plan);
+            assert!(
+                args.contains("-f s16le -ar 48000 -ac 2 -i pipe:3 -map 0:v -map 1:a"),
+                "{args}"
+            );
+            assert!(args.contains(codec) && !args.contains("-an"), "{args}");
+            assert!(args.ends_with(&format!("-fs 8589934592 {name}")), "{args}");
+        }
     }
 
     fn settings(path: &str, opts: RecordOptions) -> Settings {
