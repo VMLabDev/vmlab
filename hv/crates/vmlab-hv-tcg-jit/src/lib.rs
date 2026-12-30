@@ -1057,6 +1057,23 @@ impl Jit {
         self.region.part_of(entry.address)
     }
 
+    /// The part of the region that the code at `address` is in.
+    pub fn part_at(&self, address: u64) -> Option<usize> {
+        self.region.part_of(address)
+    }
+
+    /// Where the region starts: no code of it is before that, and none is
+    /// 2 GiB or more after it.
+    #[inline]
+    pub fn region_start(&self) -> u64 {
+        self.region.start()
+    }
+
+    /// The generation of the code in each part of the region.
+    pub fn part_generations(&self) -> Vec<u64> {
+        self.region.part_generations()
+    }
+
     /// Whether the last `compile` refused its block because no part of the
     /// shared region is free, and forget it.
     pub fn take_full(&mut self) -> bool {
@@ -1525,16 +1542,23 @@ impl Jit {
         if key == 0 || !self.current(to) {
             return false;
         }
+        self.fill_code(pc, key, span, to.address);
+        true
+    }
+
+    /// `fill_shared` for the code at `code`, which the caller knows to be
+    /// current. `key` is not 0.
+    #[inline]
+    pub fn fill_code(&self, pc: u64, key: u64, span: u8, code: u64) {
         let entry = JumpEntry {
             pc,
             key: key + self.jump_tag(),
-            code: to.address,
+            code,
             span: u64::from(span),
         };
         let index = jump_index(pc, self.jump_salt.get());
         self.jump_filter.forget(&self.jump[index].replace(entry));
         self.jump_filter.note(index, &entry);
-        true
     }
 
     /// The code that the jump cache gives for `pc` in the context of `key`.

@@ -675,6 +675,20 @@ impl Region {
         self.part_at(offset)
     }
 
+    /// The first byte of the executable view.
+    #[inline]
+    pub fn start(&self) -> u64 {
+        self.exec as u64
+    }
+
+    /// The generation of the code in each part.
+    pub fn part_generations(&self) -> Vec<u64> {
+        self.generations
+            .iter()
+            .map(|generation| generation.load(Ordering::Acquire))
+            .collect()
+    }
+
     /// The generation of the code written now: that of the part it goes
     /// into.
     #[inline]

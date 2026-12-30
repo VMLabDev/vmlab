@@ -1882,3 +1882,287 @@ fn a_cpu_that_translates_while_code_changes_runs_none_of_the_old_code_after() {
         assert_eq!(cpu.state.x(1), 2, "{how:?}: the code of before");
     }
 }
+
+/// The own table of a CPU (`near`, macos-m1 card #3783): the code that it
+/// names for `phys`.
+fn near_code(cpu: &Cpu<Common>, phys: u64) -> Option<u64> {
+    let near = &cpu.shared.as_ref().unwrap().near;
+    let code = near.code(cpu.jit.as_ref().unwrap());
+    code.iter()
+        .find(|(at, _)| *at == phys)
+        .map(|(_, code)| *code)
+}
+
+/// Empty the jump cache and run `caller`'s program: the call of the function
+/// goes through the own table, without a lookup in the table of all CPUs.
+fn call_through_the_own_table(cpu: &mut Cpu<Common>) {
+    let near = cpu.jit_counts().shared.near;
+    assert!(near_code(cpu, FUNCTION).is_some());
+    cpu.jit.as_mut().unwrap().clear_jumps();
+    call(cpu, BASE);
+    assert!(
+        cpu.jit_counts().shared.near > near,
+        "the own table has no hit"
+    );
+}
+
+/// A miss of the jump cache is answered by the own table. The block is one
+/// that another CPU compiled.
+#[test]
+fn a_miss_of_the_jump_cache_is_answered_by_the_own_table() {
+    let machine = with_function();
+    drop(caller(&machine, 0));
+    let mut cpu = caller(&machine, 1);
+    for _ in 0..5 {
+        call_through_the_own_table(&mut cpu);
+        assert_eq!(cpu.state.x(1), 1);
+    }
+    let lookups = cpu.jit_counts().shared.lookups;
+    call_through_the_own_table(&mut cpu);
+    let more = cpu.jit_counts().shared.lookups - lookups;
+    cpu.shared.as_ref().unwrap().near.clear();
+    cpu.jit.as_mut().unwrap().clear_jumps();
+    call(&mut cpu, BASE);
+    // Without it the function, and what follows the call, are looked up.
+    let without = cpu.jit_counts().shared.lookups - lookups - more;
+    assert!(without >= more + 2, "{without} lookups against {more}");
+}
+
+/// A page with code is written, by a device, by another CPU and by the CPU
+/// itself. No block of it runs out of the own table after that, and the blocks
+/// of other pages stay there.
+#[test]
+fn a_written_page_leaves_the_own_table() {
+    for writer in ["device", "other", "own"] {
+        let machine = with_function();
+        let mut cpu = caller(&machine, 0);
+        let mut other = caller(&machine, 1);
+        call_through_the_own_table(&mut cpu);
+        let onward = near_code(&cpu, BASE + 8);
+        assert!(onward.is_some());
+        let new = asm::movz(1, 2, 0);
+        let store = |cpu: &mut Cpu<Common>| {
+            cpu.state.set_x(4, FUNCTION);
+            cpu.state.set_x(8, new.into());
+            call(cpu, BASE);
+            assert_eq!(cpu.state.x(1), 2, "{writer}: its own store");
+            cpu.state.set_x(4, DATA);
+        };
+        match writer {
+            "device" => machine.memory.put(FUNCTION, &[new]),
+            "other" => store(&mut other),
+            _ => store(&mut cpu),
+        }
+        for cpu in [&mut cpu, &mut other] {
+            call(cpu, BASE);
+            assert_eq!(cpu.state.x(1), 2, "{writer}: old code");
+            call_through_the_own_table(cpu);
+            assert_eq!(cpu.state.x(1), 2, "{writer}: old code");
+        }
+        assert_eq!(near_code(&cpu, BASE + 8), onward, "{writer}");
+    }
+}
+
+/// The parts of the region are dropped by another CPU, and other code is
+/// written into them. The own table names no code of a dropped part when the
+/// CPU runs again.
+#[test]
+fn a_dropped_part_leaves_the_own_table() {
+    const FILL: u64 = BASE + 0x1000;
+    let machine = Machine::with_region(1 << 20, 2, &[asm::blr(2), HVC]);
+    machine.memory.put(FILL, &chain(4000));
+    machine.memory.put(FUNCTION, &[asm::add(1, 1, 1), asm::RET]);
+    let mut cpu = machine.cpu(0);
+    cpu.state.set_x(2, FUNCTION);
+    for _ in 0..3 {
+        call(&mut cpu, BASE);
+    }
+    call_through_the_own_table(&mut cpu);
+    let before = near_code(&cpu, FUNCTION).unwrap();
+    let generation = cpu.jit.as_ref().unwrap().generation_of(before);
+    cpu.jit.as_mut().unwrap().close_part();
+    cpu.hand_over_parts();
+    let mut other = machine.cpu(1);
+    while machine.store.drops() < 2 * machine.store.code.parts() as u64 {
+        call(&mut other, FILL);
+    }
+    let jit = cpu.jit.as_ref().unwrap();
+    assert_ne!(jit.generation_of(before), generation, "the part stayed");
+    // Without a jump cache to help: the table alone.
+    cpu.enter_shared();
+    assert_eq!(near_code(&cpu, FUNCTION), None);
+    cpu.exit_shared();
+    call(&mut cpu, BASE);
+    assert_eq!(cpu.state.x(1), 5);
+    let member = cpu.shared.as_ref().unwrap();
+    let key = |phys| member.key(phys, cpu.state.context);
+    for (phys, code) in member.near.code(cpu.jit.as_ref().unwrap()) {
+        let block = machine.store.find(&key(phys)).unwrap();
+        assert_eq!(block.code.unwrap().address, code);
+    }
+}
+
+/// The function of `caller` is at one virtual address, and the page there
+/// changes: by a descriptor and a `TLBI` of the CPU or of another one, and by
+/// another table with another ASID. The own table is named by the physical
+/// address: the call runs the code of the page that is there now, and the
+/// blocks of the other page stay in it.
+#[test]
+fn a_change_of_the_translation_never_runs_the_block_of_the_page_before() {
+    const TABLES: u64 = BASE + 0x3_4000;
+    const SECOND: u64 = BASE + 0x3_8000;
+    const TWIN: u64 = BASE + 0x3_a000;
+    const AT: u64 = BASE + ALIAS;
+    // Normal memory, accessed, of one ASID.
+    const PAGE: u64 = 3 | 1 << 10 | 1 << 11;
+    // tlbi vmalle1is
+    let tlbi = asm::sys(0x0418, 31);
+    let machine = Machine::new(2, &[STR_W8_X4, ONWARD, asm::blr(2), HVC]);
+    for (page, result) in [(FUNCTION, 1), (SECOND, 2)] {
+        machine
+            .memory
+            .put(page, &[asm::movz(1, result, 0), asm::RET]);
+    }
+    machine.memory.put(BASE + 0x100, &[tlbi, asm::ISB, HVC]);
+    let word = |at: u64, value: u64| {
+        machine
+            .memory
+            .handle()
+            .write(at, &value.to_le_bytes())
+            .unwrap();
+    };
+    // Two roots, each with the RAM at its address and a page of its own at
+    // `AT`.
+    let set = |root: u64, page: u64| {
+        word(root + 8, BASE | 1 | 1 << 10);
+        word(root + 16, (root + 0x1000) | 3);
+        word(root + 0x1000, (root + 0x2000) | 3);
+        word(root + 0x2000, page | PAGE);
+    };
+    set(TABLES, FUNCTION);
+    let cpu = |id| {
+        let mut cpu = machine.cpu(id);
+        turn_mmu_on(&mut cpu);
+        cpu.state.system.regs[reg::TTBR0_EL1] = TABLES;
+        cpu.state.system.regs[reg::TTBR1_EL1] = TABLES;
+        cpu.state.refresh();
+        cpu.state.set_x(2, AT);
+        cpu.state.set_x(4, DATA);
+        cpu
+    };
+    let (mut cpu, mut other) = (cpu(0), cpu(1));
+    let near = |cpu: &mut Cpu<Common>, result: u64| {
+        for _ in 0..3 {
+            call(cpu, BASE);
+            assert_eq!(cpu.state.x(1), result);
+        }
+        let hits = cpu.jit_counts().shared.near;
+        cpu.jit.as_mut().unwrap().clear_jumps();
+        call(cpu, BASE);
+        assert_eq!(cpu.state.x(1), result);
+        assert!(cpu.jit_counts().shared.near > hits);
+    };
+    near(&mut cpu, 1);
+    for (page, by_other, result) in [(SECOND, false, 2), (FUNCTION, true, 1), (SECOND, true, 2)] {
+        word(TABLES + 0x2000, page | PAGE);
+        call(if by_other { &mut other } else { &mut cpu }, BASE + 0x100);
+        near(&mut cpu, result);
+        assert!(near_code(&cpu, FUNCTION).is_some(), "it went for nothing");
+    }
+    // Back and forth between two address spaces.
+    set(TWIN, FUNCTION);
+    for (root, asid, result) in [(TWIN, 7, 1), (TABLES, 0, 2), (TWIN, 7, 1)] {
+        cpu.state.system.regs[reg::TTBR0_EL1] = root | asid << 48;
+        cpu.state.refresh();
+        near(&mut cpu, result);
+    }
+}
+
+/// The CPU gets another state of a snapshot, with other bytes at the address
+/// of the function behind the back of the watch words: the store is emptied,
+/// and neither CPU runs what its own table named. A new class of blocks empties
+/// it too.
+#[test]
+fn an_emptied_store_and_a_new_class_empty_the_own_table() {
+    let machine = with_function();
+    let mut cpus = [caller(&machine, 0), caller(&machine, 1)];
+    machine
+        .memory
+        .put_bytes(FUNCTION, &[asm::movz(1, 2, 0), asm::RET]);
+    let state = cpus[0].state.clone();
+    cpus[0].replace_state(state);
+    assert_eq!(cpus[0].jit_counts().shared.emptied, 1);
+    for cpu in &mut cpus {
+        call(cpu, BASE);
+        assert_eq!(cpu.state.x(1), 2);
+        call_through_the_own_table(cpu);
+        assert_eq!(cpu.state.x(1), 2);
+    }
+    let old = near_code(&cpus[1], FUNCTION);
+    cpus[1].set_superblocks(true);
+    call(&mut cpus[1], BASE);
+    assert!(near_code(&cpus[1], FUNCTION).is_some());
+    assert_ne!(near_code(&cpus[1], FUNCTION), old);
+}
+
+/// The guest switches a CPU on again (`Cpu::start`) after a write into code
+/// that the CPU had. The store that the CPUs share stays, and the CPU no longer
+/// knows which pages it holds code of, so no ended page would drop an entry of
+/// its own table: the start empties it.
+#[test]
+fn a_started_cpu_has_an_empty_own_table() {
+    let machine = with_function();
+    let mut cpu = caller(&machine, 0);
+    call_through_the_own_table(&mut cpu);
+    machine.memory.put(FUNCTION, &[asm::movz(1, 2, 0)]);
+    let state = cpu.state.clone();
+    cpu.start(state);
+    assert_eq!(cpu.jit_counts().shared.emptied, 0, "the store stays");
+    for _ in 0..3 {
+        call(&mut cpu, BASE);
+        assert_eq!(cpu.state.x(1), 2, "old code");
+    }
+}
+
+/// The next block is in a page that the TLB does not hold, 500 times: the
+/// thunk walks the tables for it, and the run goes on without a return to the
+/// loop (macos-m1 card #3783).
+#[test]
+fn a_block_in_a_page_without_an_entry_of_the_tlb_is_served_without_the_loop() {
+    // tlbi vmalle1 ; blr x2 ; sub x9, x9, #1 ; cbnz x9, -3 ; hvc
+    let turn = [asm::sys(0x0438, 31), asm::blr(2), 0xd100_0529];
+    let machine = Machine::new(1, &turn);
+    machine
+        .memory
+        .put(BASE + 12, &[asm::cbnz(9, -3) | 1 << 31, HVC]);
+    machine.memory.put(FUNCTION, &[asm::add(1, 1, 1), asm::RET]);
+    let mut cpu = mapped(&machine, 0);
+    cpu.state.set_x(2, FUNCTION + ALIAS);
+    cpu.state.set_x(9, 500);
+    call(&mut cpu, BASE);
+    assert_eq!((cpu.state.x(1), cpu.state.x(9)), (500, 0));
+    let counts = cpu.jit_counts();
+    assert!(counts.compiled_runs < 50, "{} runs", counts.compiled_runs);
+}
+
+/// A call of an address without a translation: the thunk finds none, and the
+/// loop takes the instruction abort at that address, once.
+#[test]
+fn a_call_of_an_address_without_a_translation_faults_there() {
+    const NOWHERE: u64 = 8 << 30;
+    let machine = Machine::new(1, &[asm::blr(2), HVC]);
+    machine.memory.put(BASE + 0x1200, &[HVC]);
+    machine.memory.put(FUNCTION, &[asm::RET]);
+    let mut cpu = mapped(&machine, 0);
+    cpu.state.set_x(2, FUNCTION);
+    call(&mut cpu, BASE);
+    call(&mut cpu, BASE);
+    assert_eq!(cpu.exceptions, 0);
+    cpu.state.set_x(2, NOWHERE);
+    call(&mut cpu, BASE);
+    let regs = &cpu.state.system.regs;
+    assert_eq!(cpu.exceptions, 1);
+    assert_eq!(regs[reg::FAR_EL1], NOWHERE);
+    assert_eq!(regs[reg::ELR_EL1], NOWHERE);
+    assert_eq!(cpu.state.x(30), BASE + 4);
+}

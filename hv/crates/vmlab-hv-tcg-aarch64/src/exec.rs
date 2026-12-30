@@ -3735,6 +3735,7 @@ impl<M> Env<'_, M> {
             // does not hold while it calls.
             unsafe {
                 (*self.jit).clear_jumps_shared();
+                shared::forget_parts(self.lookup, &*self.jit);
                 (*self.jit).tag_context(self.context);
             }
         }
@@ -4186,8 +4187,7 @@ unsafe fn serve_next<M: Memory>(
     if pc & 3 != 0 || !mmu::canonical(pc) {
         return 0;
     }
-    let need = mmu::needed(Kind::Execute, user);
-    let Some((phys, span)) = env.side.mmu.hit_fetch(pc, need) else {
+    let Some((phys, span)) = fetch(env, pc, user) else {
         return 0;
     };
     // SAFETY: the caller's promise.
@@ -4256,10 +4256,32 @@ fn fetch_span(mmu: &Mmu, pc: u64) -> u8 {
     mmu.entry(pc).map_or(jit::SPAN_UNKNOWN, |entry| entry.span)
 }
 
+/// The physical address of the instruction at `pc`, canonical and a multiple of
+/// 4, and log2 of the size of its mapping: from the TLB, or from a walk that
+/// fills it, as the thunk of a load makes one (macos-m1 card #3783). `None`: it
+/// cannot be fetched. Nothing changed then, and the loop takes the fault.
+#[inline(always)]
+fn fetch<M: Memory>(env: &mut Env<M>, pc: u64, user: bool) -> Option<(u64, u8)> {
+    let need = mmu::needed(Kind::Execute, user);
+    let hit = env.side.mmu.hit_fetch(pc, need);
+    if hit.is_some() || env.replay.is_some() {
+        return hit;
+    }
+    fetch_walk(env, pc, user)
+}
+
+#[cold]
+#[inline(never)]
+fn fetch_walk<M: Memory>(env: &mut Env<M>, pc: u64, user: bool) -> Option<(u64, u8)> {
+    let mmu = &mut env.side.mmu;
+    mmu.translate(env.memory, pc, Kind::Execute, user).ok()?;
+    mmu.hit_fetch(pc, mmu::needed(Kind::Execute, user))
+}
+
 /// Serve a miss of the jump cache from the thunk (`jit::JUMP`, card J10):
 /// the code of the block at the PC of the state, when the loop would run
-/// that block's code next without a step of its own. That is: the TLB
-/// holds the page of the PC for an instruction fetch, the block is in its
+/// that block's code next without a step of its own. That is: the PC has a
+/// translation for an instruction fetch (`fetch`), the block is in its
 /// entry of the cache for the same context as the block that left, it was
 /// seen in this epoch, its code is current, and K3 has no check of it left.
 /// Nothing moved since the run started: no store into translated code, no
@@ -4289,8 +4311,7 @@ unsafe fn serve_jump<M: Memory>(env: &mut Env<M>, left: u64) -> u64 {
     if key != left || pc & 3 != 0 || !mmu::canonical(pc) {
         return 0;
     }
-    let need = mmu::needed(Kind::Execute, context.el == 0);
-    let Some((phys, span)) = env.side.mmu.hit_fetch(pc, need) else {
+    let Some((phys, span)) = fetch(env, pc, context.el == 0) else {
         return 0;
     };
     // SAFETY: the caller's promise.
@@ -5278,6 +5299,8 @@ unsafe fn run_chained<M: Memory>(
     if std::mem::take(&mut env.side.parts_gone) {
         jit::serialize();
         jit.clear_jumps_shared();
+        // SAFETY: the caller's promise. No code of the run started.
+        unsafe { shared::forget_parts(env.lookup, jit) };
         env.clears += 1;
     }
     let thunk: jit::Thunk = if env.replay.is_some() {
@@ -7025,13 +7048,15 @@ impl<M: Memory> Cpu<M> {
         self.jit.as_ref().map_or(0, jit::Jit::linked)
     }
 
-    /// Set every linked jump back to its stub and empty the jump cache:
-    /// every block is dropped, or the code under them may have changed.
+    /// Set every linked jump back to its stub and empty the jump cache and the
+    /// CPU's own table beside it: every block is dropped, or the code under
+    /// them may have changed.
     fn unlink_all(&mut self) {
         self.chaining.links.forget();
         if let Some(jit) = &mut self.jit {
             jit.unlink_all();
         }
+        self.forget_near();
     }
 
     /// Unlink the blocks that the caches dropped (3e DESIGN.md H5), and free
