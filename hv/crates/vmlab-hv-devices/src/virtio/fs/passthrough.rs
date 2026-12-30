@@ -505,10 +505,7 @@ impl PassthroughFs {
             }
             let kind = match take(1)?[0] {
                 0 => {
-                    let flags = host_open_flags(
-                        i32::from_le_bytes(take(4)?.try_into().unwrap()),
-                        writeback_cache,
-                    );
+                    let flags = host_open_flags(i32::from_le_bytes(take(4)?.try_into().unwrap()));
                     let len = u32::from_le_bytes(take(4)?.try_into().unwrap()) as usize;
                     let path = PathBuf::from(OsStr::from_bytes(take(len)?));
                     let file = match fresh.inodes.get(&ino) {
@@ -943,7 +940,7 @@ impl FileSystem for PassthroughFs {
         }
         let bytes = checked_name(name)?;
         let writeback = session.writeback_cache;
-        let flags = host_open_flags(args.flags as i32, writeback);
+        let flags = host_open_flags(args.flags as i32);
         // EXCL makes creation atomic. Existing names are vetted with
         // O_PATH|NOFOLLOW and opened through that fd, never by name again.
         // A file this call creates opens for reading whatever its mode is.
@@ -1007,8 +1004,8 @@ impl FileSystem for PassthroughFs {
         size: u32,
         offset: u64,
         _lock_owner: Option<u64>,
-        _delayed_write: bool,
-        _flags: u32,
+        delayed_write: bool,
+        flags: u32,
         _fuse_flags: u32,
     ) -> io::Result<usize> {
         // The open already refuses write flags on a read-only share; this
@@ -1016,6 +1013,23 @@ impl FileSystem for PassthroughFs {
         self.refuse_writes()?;
         let session = self.inner.lock();
         let mut file = session.file_handle(inode, handle)?;
+        // A dirty page has its own offset even on an append handle. With
+        // negotiated writeback the guest owns all offsets, including EOF.
+        if !delayed_write && !session.writeback_cache && flags as i32 & libc::O_APPEND != 0 {
+            if size > super::fuse::server::MAX_BUFFER_SIZE {
+                return Err(io::Error::from_raw_os_error(libc::EINVAL));
+            }
+            let mut data = vec![0; size as usize];
+            r.read_exact(&mut data)?;
+            let iov = libc::iovec {
+                iov_base: data.as_mut_ptr().cast(),
+                iov_len: data.len(),
+            };
+            // SAFETY: the file and the single buffer live through the call.
+            // RWF_APPEND selects EOF atomically with respect to other writers.
+            let n = unsafe { libc::pwritev2(file.as_raw_fd(), &iov, 1, 0, libc::RWF_APPEND) };
+            return usize::try_from(n).map_err(|_| io::Error::last_os_error());
+        }
         r.read_to(&mut file, size as usize, offset)
     }
 
@@ -1725,7 +1739,7 @@ impl Session {
         {
             return Err(io::Error::from_raw_os_error(libc::EROFS));
         }
-        let host_flags = host_open_flags(flags, self.writeback_cache);
+        let host_flags = host_open_flags(flags);
         let file = open_for_guest(&state.fd, host_flags, self.writeback_cache)?;
         if flags & libc::O_TRUNC != 0 {
             file.set_len(0)?;
@@ -1990,16 +2004,11 @@ fn open_path(path: &Path, flags: i32) -> io::Result<OwnedFd> {
     Ok(unsafe { OwnedFd::from_raw_fd(fd) })
 }
 
-fn host_open_flags(mut flags: i32, writeback_cache: bool) -> i32 {
+fn host_open_flags(flags: i32) -> i32 {
     // O_NOATIME depends on host ownership and O_DIRECT requires buffer
     // alignment the FUSE transport does not guarantee.
-    // With writeback, the guest owns the append offset. Linux positional
-    // writes on an O_APPEND descriptor would still append at host EOF.
-    if writeback_cache {
-        flags &= !libc::O_APPEND;
-    }
-    let allowed =
-        libc::O_ACCMODE | libc::O_NONBLOCK | libc::O_APPEND | libc::O_SYNC | libc::O_DSYNC;
+    // Append belongs to the individual FUSE WRITE.
+    let allowed = libc::O_ACCMODE | libc::O_NONBLOCK | libc::O_SYNC | libc::O_DSYNC;
     (flags & allowed) | libc::O_CLOEXEC
 }
 
@@ -3252,7 +3261,7 @@ mod tests {
                 guest_offset,
                 None,
                 false,
-                0,
+                (libc::O_WRONLY | libc::O_APPEND) as u32,
                 0,
             )
             .unwrap();
