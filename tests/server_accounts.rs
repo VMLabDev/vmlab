@@ -339,6 +339,21 @@ fn commands(laptop: Vmlab) {
         command("alice", Path::new("env"), &words).output().unwrap()
     };
     let all = |output: &Output| all(output, &mount);
+    // F1: the kernel lets nobody else in, also not root, who may look into her home.
+    let lab_file = format!("{there}/vmlab.wcl");
+    for (user, is_let_in) in [
+        ("alice", true),
+        ("bob", false),
+        ("mallory", false),
+        ("root", false),
+    ] {
+        for (program, path) in [("cat", &lab_file), ("ls", &mount), ("stat", &lab_file)] {
+            let output = command(user, Path::new(program), &[path]).output().unwrap();
+            let shown = text(&output);
+            assert_eq!(output.status.success(), is_let_in, "{user}: {shown}");
+            assert!(is_let_in || shown.contains("Permission denied"), "{shown}");
+        }
+    }
     // A machine that ran before: the lab file has it, and its log is there.
     write("container \"box\" { image = \"alpine\" profile = \"container\" }");
     let logs = Path::new("/home/alice/.local/state/vmlab/labs/web/containers/box");
