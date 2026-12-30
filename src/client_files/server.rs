@@ -7,16 +7,18 @@
 //! checked is what gets used. What a program opened stays allowed only as long
 //! as the list has its path.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::ffi::{OsStr, OsString};
 use std::fs::File;
 use std::io::IoSlice;
 use std::os::fd::{AsFd, AsRawFd as _, OwnedFd};
 use std::os::unix::ffi::{OsStrExt as _, OsStringExt as _};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use anyhow::{Context as _, Result as Outcome};
+use anyhow::{Context as _, Result as Outcome, bail, ensure};
 use rustix::fs::{
     AtFlags, FileType, Mode, OFlags, RenameFlags, ResolveFlags, SeekFrom, Statx, StatxFlags,
     StatxTimestamp, Timespec, Timestamps, UTIME_NOW, UTIME_OMIT,
@@ -30,11 +32,12 @@ use vmlab_link::conn::{Channel, read_message, send_message};
 
 use super::list::Right;
 use super::message::{
-    Answer, Attributes, CONTENT, Changes, FileKind, How, PATH, Replace, Request, Space, Target,
-    Time, When,
+    Answer, Attributes, CONTENT, Changes, FileKind, How, Mark, PATH, Replace, Request, Space,
+    Target, Time, When,
 };
 use super::served::{Served, View};
 use super::tree::{Access, Tree};
+use super::watch::Watcher;
 
 /// Requests that are worked on at a time. Each one can hold [`CONTENT`].
 const AT_ONCE: usize = 16;
@@ -47,41 +50,66 @@ const OPENS: usize = 8;
 
 type Result<T> = std::result::Result<T, Errno>;
 
-/// Answers on this channel until the server ends it.
-pub(crate) async fn serve(channel: Channel, served: Arc<Served>) -> Outcome<()> {
-    let files = Arc::new(FileServer::new(served));
+/// Answers that are kept for a server that does not say that it has them.
+const KEPT: usize = 1 << 16;
+
+/// Answers on this channel until the server ends it. The open files and the
+/// answers that did not arrive stay for the next channel (D5).
+pub(crate) async fn serve(channel: Channel, files: Arc<FileServer>) -> Outcome<()> {
     let (mut from, to) = split(channel);
     let to = Arc::new(tokio::sync::Mutex::new(to));
-    let places = Arc::new(Semaphore::new(AT_ONCE));
     let mut running = JoinSet::new();
+    let Some(message) = read_message(&mut from).await? else {
+        return Ok(());
+    };
+    let Some((number, _, Request::Begin { session, given_up })) = Request::decode(&message) else {
+        bail!("the server did not begin the session");
+    };
+    {
+        // Work of the last channel can still run. After it, all answers are kept.
+        let _all = files.places.acquire_many(AT_ONCE as u32).await?;
+        let answer = files.begin(session, &given_up);
+        let message = answer.encode(number, files.clock.load(Ordering::SeqCst));
+        send_message(&mut *to.lock().await, &message).await?;
+    }
     // When this ends early, the channel is dropped, which ends it on both sides.
     loop {
         // First a place, so that no more content is taken than there is room for.
-        let place = places.clone().acquire_owned().await?;
+        let place = files.places.clone().acquire_owned().await?;
         while let Some(done) = running.try_join_next() {
             done.context("a request has failed")?;
         }
         let Some(message) = read_message(&mut from).await? else {
             break;
         };
-        let (number, request) =
+        let (number, oldest, request) =
             Request::decode(&message).context("the server sent a broken request")?;
+        ensure!(
+            !matches!(request, Request::Begin { .. }),
+            "the server began a session twice"
+        );
+        ensure!(
+            files.forget_answers(oldest) < KEPT,
+            "the server does not say which answers it has"
+        );
         let mut content = vec![0; request.content()];
         from.read_exact(&mut content).await?;
         let (send, mut answers) = mpsc::channel::<Reply>(1);
         let files = files.clone();
         let work = tokio::task::spawn_blocking(move || {
-            files.answer(request, &content, &mut |reply| {
+            // To the end of the work, also when the channel ends before.
+            let _place = place;
+            files.answer_once(number, request, &content, &mut |reply| {
                 send.blocking_send(reply).is_ok()
             });
         });
         let to = to.clone();
         running.spawn(async move {
-            while let Some(Reply { answer, content }) = answers.recv().await {
+            while let Some(reply) = answers.recv().await {
                 let mut to = to.lock().await;
                 let sent = async {
-                    send_message(&mut *to, &answer.encode(number)).await?;
-                    to.write_all(&content).await
+                    send_message(&mut *to, &reply.answer.encode(number, reply.order)).await?;
+                    to.write_all(&reply.content).await
                 };
                 // The reader finds out that the channel is gone.
                 if sent.await.is_err() {
@@ -92,7 +120,6 @@ pub(crate) async fn serve(channel: Channel, served: Arc<Served>) -> Outcome<()> 
             if let Err(error) = work.await {
                 warn!("a request of the server has failed: {error}");
             }
-            drop(place);
         });
     }
     while running.join_next().await.is_some() {}
@@ -102,8 +129,10 @@ pub(crate) async fn serve(channel: Channel, served: Arc<Served>) -> Outcome<()> 
 
 /// An answer and the content that follows it.
 #[derive(Debug, PartialEq, Eq)]
-pub(super) struct Reply {
+pub(crate) struct Reply {
     pub answer: Answer,
+    /// [`Answer::encode`] has it.
+    pub order: u64,
     pub content: Vec<u8>,
 }
 
@@ -111,6 +140,7 @@ impl From<Answer> for Reply {
     fn from(answer: Answer) -> Self {
         Self {
             answer,
+            order: 0,
             content: Vec::new(),
         }
     }
@@ -129,33 +159,181 @@ struct Handles {
     open: HashMap<u64, Arc<Open>>,
 }
 
-/// The open files of one channel, over the lists of the client.
-pub(super) struct FileServer {
-    served: Arc<Served>,
+/// What the server gets again when a channel ends (D5).
+#[derive(Default)]
+struct Session {
+    id: Option<Mark>,
+    /// The answers to changes that the server may not have, with their order.
+    kept: BTreeMap<u64, (u64, Answer)>,
+}
+
+/// Writes to one file go one after the other, so that each one knows what was
+/// there before it. Files share these locks.
+const LOCKS: usize = 64;
+
+/// The files of the client for one server, over all channels of one run of the
+/// client program.
+pub(crate) struct FileServer {
+    pub(super) served: Arc<Served>,
     handles: Mutex<Handles>,
     most: usize,
+    session: Mutex<Session>,
+    places: Arc<Semaphore>,
+    locks: [Mutex<()>; LOCKS],
+    /// Changes hold it to read. Who looks for a change message holds it to
+    /// write, so the message is from before or after each change, and the clock
+    /// says which.
+    pub(super) order: RwLock<()>,
+    /// It goes forward with each change and each change message. What was read at
+    /// a later time is newer (D10).
+    pub(super) clock: AtomicU64,
+    pub(crate) watcher: Watcher,
+    boot: Mark,
+    wait: Duration,
 }
 
 impl FileServer {
-    pub fn new(served: Arc<Served>) -> Self {
+    /// `wait` is how long the server waits for this machine when it is away (W4).
+    pub fn new(served: Arc<Served>, wait: Duration) -> Self {
         // The other half is for all else that this program does.
         let limit = rustix::process::getrlimit(rustix::process::Resource::Nofile);
         let most = limit.current.unwrap_or(1 << 16) / 2;
+        // Later than all times of the program before this one.
+        let clock = SystemTime::now().duration_since(UNIX_EPOCH);
         Self {
             served,
             handles: Mutex::default(),
             most: most.min(1 << 16) as usize,
+            session: Mutex::default(),
+            places: Arc::new(Semaphore::new(AT_ONCE)),
+            locks: [const { Mutex::new(()) }; LOCKS],
+            order: RwLock::new(()),
+            clock: AtomicU64::new(clock.map_or(1, |clock| clock.as_nanos() as u64)),
+            watcher: Watcher::new(),
+            boot: boot(),
+            wait,
         }
+    }
+
+    /// As after a new start of this machine.
+    #[cfg(test)]
+    pub fn with_boot(mut self, boot: Mark) -> Self {
+        self.boot = boot;
+        self
+    }
+
+    /// The next time of the clock.
+    pub(super) fn tick(&self) -> u64 {
+        self.clock.fetch_add(1, Ordering::SeqCst) + 1
+    }
+
+    fn session(&self) -> MutexGuard<'_, Session> {
+        self.session.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Goes on with this session, or starts it when it is another one than the
+    /// last. No other request runs now.
+    pub(super) fn begin(&self, id: Mark, given_up: &[u64]) -> Answer {
+        let mut session = self.session();
+        let is_known = session.id == Some(id);
+        if !is_known {
+            *session = Session {
+                id: Some(id),
+                kept: BTreeMap::new(),
+            };
+            self.lock().open.clear();
+        }
+        for number in given_up {
+            if let Some((_, Answer::Opened(handle, _))) = session.kept.remove(number) {
+                self.lock().open.remove(&handle);
+            }
+        }
+        Answer::Begun {
+            is_known,
+            boot: self.boot,
+            wait: self.wait.as_secs().min(u16::MAX.into()) as u16,
+        }
+    }
+
+    /// The server has all answers before this one. Gives the number of the kept
+    /// ones.
+    fn forget_answers(&self, oldest: u64) -> usize {
+        let mut session = self.session();
+        while session
+            .kept
+            .first_key_value()
+            .is_some_and(|(number, _)| *number < oldest)
+        {
+            session.kept.pop_first();
+        }
+        session.kept.len()
+    }
+
+    /// As [`FileServer::answer`], but a change that has run already only gets its
+    /// answer again.
+    pub(super) fn answer_once(
+        &self,
+        number: u64,
+        request: Request,
+        content: &[u8],
+        send: &mut dyn FnMut(Reply) -> bool,
+    ) {
+        if !request.is_change() {
+            return self.answer(request, content, send);
+        }
+        let kept = self.session().kept.get(&number).cloned();
+        if let Some((order, answer)) = kept {
+            let mut reply = Reply::from(answer);
+            reply.order = order;
+            send(reply);
+            return;
+        }
+        self.answer(request, content, &mut |reply| {
+            let kept = (reply.order, reply.answer.clone());
+            // Before it goes out, because it can get lost on its way.
+            self.session().kept.insert(number, kept);
+            send(reply)
+        });
     }
 
     /// Does what the request asks for. `send` gets each answer, and says with
     /// `false` that nobody wants more.
     pub fn answer(&self, request: Request, content: &[u8], send: &mut dyn FnMut(Reply) -> bool) {
-        let last = match self.run(request, content, send) {
+        let gate = request
+            .is_change()
+            .then(|| self.order.read().unwrap_or_else(PoisonError::into_inner));
+        let start = self.clock.load(Ordering::SeqCst);
+        let mut order = None;
+        let mut last = match self.run(request, content, &mut order, send) {
             Ok(reply) => reply,
             Err(error) => Answer::Error(error.raw_os_error() as u16).into(),
         };
+        last.order = order.unwrap_or_else(|| match gate {
+            Some(_) => self.tick(),
+            None => start,
+        });
+        drop(gate);
         send(last);
+    }
+
+    /// Runs a change of an open file that no other one may come into.
+    fn change_file(
+        &self,
+        file: impl AsFd + Copy,
+        order: &mut Option<u64>,
+        change: impl FnOnce() -> Result<()>,
+    ) -> Result<Answer> {
+        let before = about(file)?;
+        let lock = &self.locks[before.stx_ino as usize % LOCKS];
+        let _lock = lock.lock().unwrap_or_else(PoisonError::into_inner);
+        let before = attributes(file)?;
+        let done = change();
+        *order = Some(self.tick());
+        done?;
+        Ok(Answer::Written {
+            before: before.version(),
+            after: attributes(file)?,
+        })
     }
 
     /// The last answer.
@@ -163,6 +341,7 @@ impl FileServer {
         &self,
         request: Request,
         content: &[u8],
+        order: &mut Option<u64>,
         send: &mut dyn FnMut(Reply) -> bool,
     ) -> Result<Reply> {
         // One view for the whole request, so that it cannot change in between.
@@ -186,8 +365,8 @@ impl FileServer {
                 Answer::Attributes(attributes(&self.open(view, handle)?.file)?)
             }
             Request::List(path) => {
-                list(view, &path, send)?;
-                Answer::Done
+                let (era, folder) = list(view, &path, &self.watcher, &self.clock, order, send)?;
+                Answer::Listed(era, folder)
             }
             Request::ReadLink(path) => Answer::Link(read_link(view, &path)?),
             Request::Open { path, how, mode } => {
@@ -205,6 +384,7 @@ impl FileServer {
                 let content = read(&open.file, offset, length as usize)?;
                 return Ok(Reply {
                     answer: Answer::Content(content.len() as u32),
+                    order: 0,
                     content,
                 });
             }
@@ -215,8 +395,9 @@ impl FileServer {
                 ..
             } => {
                 let open = self.open_to_write(view, handle)?;
-                write(&open.file, content, offset, append)?;
-                Answer::Attributes(attributes(&open.file)?)
+                self.change_file(&open.file, order, || {
+                    write(&open.file, content, offset, append)
+                })?
             }
             Request::Close(handle) => {
                 let open = self.lock().open.remove(&handle).ok_or(Errno::BADF)?;
@@ -286,8 +467,9 @@ impl FileServer {
                         allow(found.kind() == FileKind::File, Errno::INVAL)?;
                         rustix::fs::ftruncate(found.reopen(OFlags::WRONLY)?, size)
                     };
-                    change(&found.node.0, found.kind(), changes, size)?;
-                    Answer::Attributes(attributes(&found.node.0)?)
+                    self.change_file(&found.node.0, order, || {
+                        change(&found.node.0, found.kind(), changes, size)
+                    })?
                 }
                 Target::Handle(handle) => {
                     let open = self.open(view, handle)?;
@@ -296,8 +478,9 @@ impl FileServer {
                         allow(open.how.write, Errno::INVAL)?;
                         rustix::fs::ftruncate(&open.file, size)
                     };
-                    change(&open.file, FileKind::File, changes, size)?;
-                    Answer::Attributes(attributes(&open.file)?)
+                    self.change_file(&open.file, order, || {
+                        change(&open.file, FileKind::File, changes, size)
+                    })?
                 }
             },
             Request::Space(path) => {
@@ -325,6 +508,8 @@ impl FileServer {
                 // Nothing else uses the position of the file.
                 Answer::Offset(rustix::fs::seek(&open.file, to)?)
             }
+            // Only the first one of a channel is right.
+            Request::Begin { .. } => return Err(Errno::INVAL),
         };
         Ok(answer.into())
     }
@@ -630,8 +815,15 @@ impl Found<'_, Node> {
     }
 }
 
+/// Another one after each start of this machine.
+fn boot() -> Mark {
+    let text = std::fs::read_to_string("/proc/sys/kernel/random/boot_id").unwrap_or_default();
+    let digits = hex::decode(text.trim().replace('-', "")).unwrap_or_default();
+    digits.try_into().unwrap_or_default()
+}
+
 /// The path that leads to this very file.
-fn own_path(file: &OwnedFd) -> String {
+pub(super) fn own_path(file: &OwnedFd) -> String {
     format!("/proc/self/fd/{}", file.as_raw_fd())
 }
 
@@ -678,7 +870,7 @@ fn way_attributes(of: &Statx) -> Attributes {
     }
 }
 
-fn look(view: &View, path: &Path) -> Result<Attributes> {
+pub(super) fn look(view: &View, path: &Path) -> Result<Attributes> {
     let found = existing(view, path)?;
     Ok(match found.access {
         Access::Way => way_attributes(&found.node.1),
@@ -698,10 +890,29 @@ fn read_link(view: &View, path: &Path) -> Result<PathBuf> {
 }
 
 /// Sends the entries of a folder in parts. An error in the middle is the answer
-/// to the whole request, so a short list never looks like a full one (F14).
-fn list(view: &View, path: &Path, send: &mut dyn FnMut(Reply) -> bool) -> Result<()> {
+/// to the whole request, so a short list never looks like a full one (F14). The
+/// folder is watched before it is read (D1), and the result says in which era.
+fn list(
+    view: &View,
+    path: &Path,
+    watcher: &Watcher,
+    clock: &AtomicU64,
+    order: &mut Option<u64>,
+    send: &mut dyn FnMut(Reply) -> bool,
+) -> Result<(u64, Attributes)> {
     let folder = existing(view, path)?;
     allow(folder.kind() == FileKind::Folder, Errno::NOTDIR)?;
+    if folder.access != Access::Way {
+        folder.right()?;
+    }
+    // As the server knows it. Its messages have to name it the same.
+    let (era, at) = watcher.watch(path, &folder.node.0, clock);
+    *order = Some(at);
+    let own = about(&folder.node.0)?;
+    let own = match folder.access {
+        Access::Way => way_attributes(&own),
+        _ => attributes_of(&own),
+    };
     let mut part = Vec::new();
     let mut size = 0;
     let mut add = |name: OsString, attributes| {
@@ -718,7 +929,7 @@ fn list(view: &View, path: &Path, send: &mut dyn FnMut(Reply) -> bool) -> Result
             match look(view, &folder.path.join(name)) {
                 Ok(attributes) => {
                     if !add(name.to_owned(), attributes) {
-                        return Ok(());
+                        return Ok((era, own));
                     }
                 }
                 // Hidden, not there, or not what it was.
@@ -727,7 +938,6 @@ fn list(view: &View, path: &Path, send: &mut dyn FnMut(Reply) -> bool) -> Result
             }
         }
     } else {
-        folder.right()?;
         // Another spelling of a hidden name shows by its number.
         let is_hidden = |name: &&OsStr| view.tree.hidden.contains(&folder.path.join(name));
         let hidden = view.tree.names(&folder.path).filter(is_hidden);
@@ -751,14 +961,14 @@ fn list(view: &View, path: &Path, send: &mut dyn FnMut(Reply) -> bool) -> Result
                 continue;
             }
             if !add(name.to_owned(), attributes_of(&about)) {
-                return Ok(());
+                return Ok((era, own));
             }
         }
     }
     if !part.is_empty() {
         send(Answer::Names(part).into());
     }
-    Ok(())
+    Ok((era, own))
 }
 
 /// The rights of something new. The umask of this program takes its part, as for
@@ -861,6 +1071,7 @@ fn fetch(view: &View, path: &Path, most: usize) -> Result<Reply> {
     }
     Ok(Reply {
         answer: Answer::Fetched(after, is_whole.then_some(content.len() as u32)),
+        order: 0,
         content,
     })
 }

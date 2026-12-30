@@ -44,7 +44,15 @@ struct Entry {
     /// The account there. `None` when the answer of the pairing got lost, and
     /// the link daemon that could say it did not run.
     account: Option<String>,
+    /// For so many seconds the server waits for files of this machine when it is
+    /// away (W4). The user writes it into the file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    file_wait: Option<u16>,
 }
+
+/// W4. A shorter one than the least would end before a dead connection is seen.
+const FILE_WAIT: u16 = 20;
+const LEAST_FILE_WAIT: u16 = 8;
 
 /// The command that `vmlab server pair` printed, and the names of the user.
 pub(crate) struct Pairing {
@@ -75,6 +83,8 @@ pub(crate) type First = Result<(), NoConnection>;
 pub(crate) struct Known {
     pub address: ServerAddress,
     pub account: Option<String>,
+    /// How long the server waits for files of this machine (W4).
+    pub wait: Duration,
     pub pairing: PairingId,
     client: Client,
 }
@@ -178,7 +188,14 @@ impl Servers {
             server: entry.key,
             own: pair.public(),
         };
+        let wait = entry.file_wait.unwrap_or(FILE_WAIT);
+        ensure!(
+            wait >= LEAST_FILE_WAIT,
+            "`file_wait` in {} must be at least {LEAST_FILE_WAIT} seconds",
+            self.folder.join(name).join(ENTRY).display()
+        );
         Ok(Known {
+            wait: Duration::from_secs(wait.into()),
             pairing,
             address: entry.address,
             account: entry.account,
@@ -306,6 +323,7 @@ impl Servers {
             address,
             key,
             account: Some(answer.account),
+            file_wait: None,
         };
         crate::durable_json::save(&new.path().join(ENTRY), &entry)?;
         let (server, renewed) = self.keep(new, &entry, server.as_deref(), &answer.server)?;
@@ -343,6 +361,7 @@ impl Servers {
             address,
             key,
             account: seen.account,
+            file_wait: None,
         };
         crate::durable_json::save(&new.path().join(ENTRY), &entry)?;
         let (server, renewed) = self.keep(new, &entry, wanted, &own_name)?;
@@ -373,6 +392,10 @@ impl Servers {
             // The key first. An old entry fits to it too, unless the server has
             // got a new key or address, and then a new pairing repairs it.
             let old = self.folder.join(&name);
+            // The user has written it there.
+            let mut entry = entry.clone();
+            entry.file_wait = self.entry(&name)?.file_wait;
+            crate::durable_json::save(&new.path().join(ENTRY), &entry)?;
             for file in [KEY, ENTRY] {
                 std::fs::rename(new.path().join(file), old.join(file))
                     .with_context(|| format!("replacing {}", old.join(file).display()))?;
@@ -753,9 +776,15 @@ mod tests {
         let key = |name: &str| std::fs::read(here.servers.folder.join(name).join(KEY)).unwrap();
         let (of_alice, of_bob) = (key(&names[0]), key(&names[1]));
 
+        let mut entry = here.entry(&names[1]);
+        entry.file_wait = Some(45);
+        let path = here.servers.folder.join(&names[1]).join(ENTRY);
+        crate::durable_json::save(&path, &entry).unwrap();
         let (offer, _waiting) = open(&server, BOB).await;
         let paired = here.servers.pair(command(&offer, None)).await.unwrap();
         assert!(paired.renewed);
+        // What the user has set stays.
+        assert_eq!(here.entry(&names[1]).file_wait, Some(45));
         assert_eq!(paired.server, names[1]);
         assert_eq!(key(&names[0]), of_alice);
         assert_ne!(key(&names[1]), of_bob);

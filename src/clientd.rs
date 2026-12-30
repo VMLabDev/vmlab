@@ -30,9 +30,10 @@ use vmlab_link::key::random;
 use vmlab_link::limits::HANDSHAKE_TIME;
 use vmlab_link::mux::{ByeCode, ChannelError, End, Kind, OpenError};
 
+use crate::client_files;
 use crate::client_files::list::List;
 use crate::client_files::served::Served;
-use crate::client_files::server;
+use crate::client_files::server::{self, FileServer};
 use crate::known_servers::{Known, NoConnection, Servers};
 use crate::proto::server::SocketGuard;
 use crate::version::BUILD;
@@ -133,6 +134,9 @@ enum Reply {
     Up {
         /// The build of the vmlab on the server.
         build: String,
+        /// Something that the user has to know, said one time.
+        #[serde(default)]
+        warning: Option<String>,
     },
     /// The list is on the disk and in use.
     Serving,
@@ -248,7 +252,12 @@ async fn call_at(
         }
     };
     match reply {
-        Reply::Up { build } => Ok((stream, build)),
+        Reply::Up { build, warning } => {
+            if let Some(warning) = warning {
+                eprintln!("warning: {warning}.");
+            }
+            Ok((stream, build))
+        }
         Reply::Down { short, text } => bail!(Down { short, text }),
         Reply::Serving => bail!("the client program of vmlab has given another answer"),
     }
@@ -589,7 +598,7 @@ async fn caller(mut stream: UnixStream, program: &Arc<Program>) -> Result<Option
         Some(Ask::Server { name, want }) => (name, want),
     };
     let opened = program.open(&name, want).await;
-    let (_need, build, channel) = match opened {
+    let (link, _need, build, channel) = match opened {
         Ok(opened) => opened,
         Err(why) => {
             let reply = Reply::Down {
@@ -600,7 +609,8 @@ async fn caller(mut stream: UnixStream, program: &Arc<Program>) -> Result<Option
             return Ok(None);
         }
     };
-    send(&mut stream, &Reply::Up { build }).await?;
+    let warning = link.files.watcher.take_warning();
+    send(&mut stream, &Reply::Up { build, warning }).await?;
     let Some(channel) = channel else {
         return Ok(None);
     };
@@ -677,11 +687,12 @@ impl Program {
 
     /// Opens a channel for a command when it wants one. It gives the build of
     /// the server too, and what keeps the connection.
+    #[allow(clippy::type_complexity)]
     async fn open(
         &self,
         name: &str,
         want: Want,
-    ) -> Result<(Need, String, Option<Channel>), NoConnection> {
+    ) -> Result<(Arc<Link>, Need, String, Option<Channel>), NoConnection> {
         let mut tries = 1;
         loop {
             // Again for each try, because the pairing can be another one now.
@@ -696,10 +707,10 @@ impl Program {
             };
             let build = up.build.clone();
             if want == Want::State {
-                return Ok((need, build, None));
+                return Ok((link, need, build, None));
             }
             match up.connection.open(Kind::Command, b"").await {
-                Ok(channel) => return Ok((need, build, Some(channel))),
+                Ok(channel) => return Ok((link, need, build, Some(channel))),
                 // The connection was dead already, and only now it shows.
                 Err(OpenError::Ended(end) | OpenError::Channel(ChannelError::Ended(end))) => {
                     let why = lost_by(&end);
@@ -835,6 +846,8 @@ struct Link {
     known: Known,
     /// The labs that use files of this machine there.
     served: Arc<Served>,
+    /// It has the open files of the server, also after a cut (D5).
+    files: Arc<FileServer>,
     needs: Arc<Needs>,
     now: watch::Sender<Now>,
     /// Commands that wait for a try: the number of the one that has to end.
@@ -844,10 +857,12 @@ struct Link {
 
 impl Link {
     fn new(name: &str, known: Known, served: Served) -> Self {
+        let served = Arc::new(served);
         Self {
             name: name.to_owned(),
+            files: Arc::new(FileServer::new(served.clone(), known.wait)),
             known,
-            served: Arc::new(served),
+            served,
             needs: Arc::new(Needs::new()),
             now: watch::Sender::new(Now {
                 state: State::New,
@@ -946,6 +961,7 @@ impl Link {
                         let end = tokio::select! {
                             end = up.connection.ended() => end,
                             never = self.serve(&up.connection, &mut lab) => match never {},
+                            never = self.tell(&up.connection) => match never {},
                         };
                         info!(server = self.name, "disconnected: {end}");
                         (lost, pauses) = (Instant::now(), 0);
@@ -1002,7 +1018,7 @@ impl Link {
             match connection.open(Kind::Files, b"").await {
                 Ok(channel) => {
                     let ended = tokio::select! {
-                        ended = server::serve(channel, self.served.clone()) => ended,
+                        ended = server::serve(channel, self.files.clone()) => ended,
                         never = self.keep_lab(lab) => match never {},
                     };
                     if let Err(error) = ended {
@@ -1023,6 +1039,28 @@ impl Link {
                 // The connection ends, and the next one goes on.
                 Err(_) => sleep(FILES_AGAIN).await,
             }
+        }
+    }
+
+    /// Tells the server about changes of the files, as long as a lab needs them.
+    async fn tell(&self, connection: &Connection) -> std::convert::Infallible {
+        loop {
+            self.served.wait(true).await;
+            match connection.open(Kind::Changes, b"").await {
+                Ok(channel) => {
+                    if let Err(error) =
+                        client_files::watch::serve(channel, self.files.clone()).await
+                    {
+                        info!(
+                            server = self.name,
+                            "the channel for changes has ended: {error:#}"
+                        );
+                    }
+                }
+                Err(OpenError::Refused { .. }) => std::future::pending::<()>().await,
+                Err(_) => {}
+            }
+            sleep(FILES_AGAIN).await;
         }
     }
 
@@ -1091,6 +1129,8 @@ mod tests {
     use crate::client_files::accepted::Accepted;
     use crate::client_files::fuzzing::World;
     use crate::client_files::message::{Answer, Request as FileRequest, Target};
+    use vmlab_link::accounts::ClientNumber;
+
     use crate::linkd::tests::{ALICE, BOB, Server, server};
     use crate::remote_command::{self, Exit, Lost, Request};
 
@@ -1117,6 +1157,13 @@ mod tests {
         /// End all connections and drop new ones until [`Self::mend`].
         async fn cut(&mut self) {
             self.route(None).await;
+            // The listener stays open. Wait until the cut drops a connection.
+            timeout(Duration::from_secs(10), async {
+                let probe = TcpStream::connect(self.address).await.unwrap();
+                assert_eq!(probe.peek(&mut [0]).await.unwrap(), 0);
+            })
+            .await
+            .expect("the cut did not drop the connection");
         }
 
         async fn mend(&mut self) {
@@ -1304,14 +1351,18 @@ mod tests {
     async fn a_lost_connection_comes_back_by_itself() {
         let server = server();
         let folder = tempfile::tempdir().unwrap();
+        let runs = folder.path().join("runs");
+        let text = format!("touch {}; sleep 60", runs.display());
         server
-            .link_daemon_with(ALICE, &script(folder.path(), "sleep 60"))
+            .link_daemon_with(ALICE, &script(folder.path(), &text))
             .await;
         let mut here = here(&server).await;
         let (_, build) = here.call(Want::State).await.unwrap();
         assert_eq!(build, BUILD);
         let running = here.status("-v");
         let cut = async {
+            wait_for("the command", || runs.exists()).await;
+            // The word of it reaches the client.
             sleep(Duration::from_millis(300)).await;
             here.wire.task.abort();
         };
@@ -1616,6 +1667,8 @@ mod tests {
         let file = |name: &str| folder.path().join(format!("vmlab-{name}"));
         let cut = async {
             wait_for("both", || file("down").exists() && file("logs").exists()).await;
+            // The word of it reaches the client.
+            sleep(Duration::from_millis(300)).await;
             here.wire.task.abort();
         };
         let (one, other, ()) = tokio::join!(
@@ -1755,16 +1808,33 @@ mod tests {
     /// The answer of the client to the server.
     async fn ask(channel: &mut Channel, request: FileRequest) -> Answer {
         let answer = async {
-            channel.send_message(&request.encode(1)).await.unwrap();
+            channel.send_message(&request.encode(1, 0)).await.unwrap();
             channel.read_message().await.unwrap().unwrap()
         };
         let answer = timeout(Duration::from_secs(20), answer).await.unwrap();
-        Answer::decode(&answer).unwrap().1
+        Answer::decode(&answer).unwrap().2
     }
 
     async fn next(channels: &mut mpsc::UnboundedReceiver<Channel>) -> Channel {
         let next = timeout(Duration::from_secs(20), channels.recv()).await;
-        next.expect("a channel for files comes").unwrap()
+        let mut channel = next.expect("a channel for files comes").unwrap();
+        let begin = FileRequest::Begin {
+            session: random().unwrap(),
+            given_up: Vec::new(),
+        };
+        let begun = ask(&mut channel, begin).await;
+        assert!(
+            matches!(
+                begun,
+                Answer::Begun {
+                    is_known: false,
+                    wait: 20,
+                    ..
+                }
+            ),
+            "{begun:?}"
+        );
+        channel
     }
 
     #[tokio::test]
@@ -1804,7 +1874,7 @@ mod tests {
             panic!("it has a list");
         };
         let end = channel.read_message().await.unwrap().unwrap();
-        assert_eq!(Answer::decode(&end), Some((1, Answer::Done)));
+        assert!(matches!(Answer::decode(&end), Some((1, _, Answer::Done))));
         let release = FileRequest::Release { lab, stamp };
         assert_eq!(ask(&mut channel, release).await, Answer::Done);
         wait_for("the end of the need", || lock(&link.needs.0).0 == 0).await;
@@ -1891,10 +1961,55 @@ mod tests {
         wait_for("the end of the need", || lock(&link.needs.0).0 == 0).await;
     }
 
+    /// The client program, the port service and the link daemon as they are.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn f1_d1_the_link_daemon_shows_the_files_and_their_changes() {
+        if !crate::client_mount::can_mount() {
+            return;
+        }
+        let server = server();
+        let mounts = server.link_daemon_with_mounts(ALICE).await;
+        let mut here = here(&server).await;
+        let world = World::new();
+        here.accept(&world.list);
+        here.serve_files(&world.list).await.unwrap();
+        let mount = mounts.client(ClientNumber([ALICE as u8; 16])).await;
+        let mount = mount.unwrap();
+        let place = |path: &str| {
+            let path = world.path(path);
+            mount.root().join(path.strip_prefix("/").unwrap())
+        };
+        let (own, far) = (world.path("lab/src/a.txt"), place("lab/src/a.txt"));
+        let holds = async |text: &'static str| {
+            let far = far.clone();
+            let read = move || {
+                let start = Instant::now();
+                while std::fs::read_to_string(&far).ok().as_deref() != Some(text) {
+                    assert!(start.elapsed() < Duration::from_secs(20), "{text}");
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+            };
+            tokio::task::spawn_blocking(read).await.unwrap();
+        };
+        holds("hello").await;
+        std::fs::write(&own, "changed at the client").unwrap();
+        holds("changed at the client").await;
+        // The files come back after a cut, with what has changed in it.
+        here.wire.cut().await;
+        std::fs::write(&own, "changed in the cut").unwrap();
+        here.wire.mend().await;
+        holds("changed in the cut").await;
+        // Refused by the client, also for the link daemon.
+        let secret = place("outside/secret");
+        let read = tokio::task::spawn_blocking(move || std::fs::read(secret));
+        assert!(read.await.unwrap().is_err());
+        mounts.remove(ClientNumber([ALICE as u8; 16])).await;
+    }
+
     #[tokio::test]
     async fn a_server_that_takes_no_files_still_takes_commands() {
         let server = server();
-        server.link_daemon(ALICE).await;
+        server.link_daemon_without_mounts(ALICE).await;
         let here = here(&server).await;
         let world = World::new();
         here.accept(&world.list);

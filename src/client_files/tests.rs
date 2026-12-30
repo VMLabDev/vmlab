@@ -13,13 +13,15 @@ use vmlab_link::conn::{Channel, Connection};
 use vmlab_link::mux::{Kind, Side};
 
 use super::accepted::Accepted;
-use super::fuzzing::{SECRET, World};
+use super::fuzzing::{SECRET, WAIT, World};
 use super::list::{List, Right, of_lab_in, of_lab_with_work};
 use super::message::{
-    Answer, Attributes, CONTENT, Changes, FileKind, How, Replace, Request, Target, Time, When,
+    Answer, Attributes, CONTENT, Changes, FileKind, How, Note, Now, Replace, Request, Target, Time,
+    When,
 };
 use super::served::Served;
-use super::server;
+use super::server::{self, FileServer};
+use super::watch;
 
 const READ: How = How {
     read: true,
@@ -38,9 +40,16 @@ const CREATE: How = How {
 };
 
 impl World {
-    /// The last answer.
+    /// The last answer. Of a change only the state after it.
     fn ask(&self, request: Request) -> Answer {
-        self.all(request, b"").pop().unwrap().answer
+        self.ask_with(request, b"")
+    }
+
+    fn ask_with(&self, request: Request, content: &[u8]) -> Answer {
+        match self.all(request, content).pop().unwrap().answer {
+            Answer::Written { after, .. } => Answer::Attributes(after),
+            answer => answer,
+        }
     }
 
     fn look(&self, path: &str) -> Attributes {
@@ -67,7 +76,7 @@ impl World {
             append,
             length,
         };
-        self.all(request, content).pop().unwrap().answer
+        self.ask_with(request, content)
     }
 
     fn names(&self, path: &str) -> Vec<String> {
@@ -81,7 +90,7 @@ impl World {
                             .map(|(name, _)| name.into_string().unwrap()),
                     );
                 }
-                Answer::Done => {}
+                Answer::Listed(0, _) => {}
                 other => panic!("{path}: {other:?}"),
             }
         }
@@ -1127,7 +1136,7 @@ fn f14_a_large_folder_comes_in_parts_and_is_complete() {
     assert!(replies.len() > 3, "{} parts", replies.len());
     let longest = replies
         .iter()
-        .map(|reply| reply.answer.encode(1).len())
+        .map(|reply| reply.answer.encode(1, 1).len())
         .max();
     assert!(longest.unwrap() < 128 * 1024, "{longest:?}");
     let names = world.names("lab/many");
@@ -1303,19 +1312,38 @@ fn files_are_read_and_written_as_on_a_disk() {
 /// A connection with a file server at the client. The other end is a program
 /// that can send anything.
 async fn connected(world: &World) -> (Connection, Connection, Channel) {
+    connected_to(Arc::new(FileServer::new(world.served.clone(), WAIT))).await
+}
+
+async fn connected_to(files: Arc<FileServer>) -> (Connection, Connection, Channel) {
     let (near, far) = tokio::io::duplex(1 << 16);
     let client = Connection::start(near, Side::Client);
     let server = Connection::start(far, Side::Server);
     let taken = async { server.next().await.unwrap().accept() };
     let (channel, taken) = tokio::join!(client.open(Kind::Files, b""), taken);
-    tokio::spawn(server::serve(channel.unwrap(), world.served.clone()));
+    tokio::spawn(server::serve(channel.unwrap(), files));
     (client, server, taken)
+}
+
+async fn begin(channel: &mut Channel, session: u8) -> bool {
+    let begin = Request::Begin {
+        session: [session; 16],
+        given_up: Vec::new(),
+    };
+    send(channel, 0, begin, b"").await;
+    let (0, Answer::Begun { is_known, .. }, _) = receive(channel).await else {
+        panic!("the session begins");
+    };
+    is_known
 }
 
 async fn send(channel: &mut Channel, number: u64, request: Request, content: &[u8]) {
     use tokio::io::AsyncWriteExt as _;
 
-    channel.send_message(&request.encode(number)).await.unwrap();
+    channel
+        .send_message(&request.encode(number, 0))
+        .await
+        .unwrap();
     channel.write_all(content).await.unwrap();
 }
 
@@ -1323,7 +1351,7 @@ async fn receive(channel: &mut Channel) -> (u64, Answer, Vec<u8>) {
     use tokio::io::AsyncReadExt as _;
 
     let message = channel.read_message().await.unwrap().unwrap();
-    let (number, answer) = Answer::decode(&message).unwrap();
+    let (number, _, answer) = Answer::decode(&message).unwrap();
     let mut content = vec![0; answer.content()];
     channel.read_exact(&mut content).await.unwrap();
     (number, answer, content)
@@ -1333,6 +1361,7 @@ async fn receive(channel: &mut Channel) -> (u64, Answer, Vec<u8>) {
 async fn requests_and_their_content_go_over_a_channel() {
     let world = World::new();
     let (_client, _server, mut channel) = connected(&world).await;
+    assert!(!begin(&mut channel, 1).await);
     let open = Request::Open {
         path: world.path("lab/large"),
         how: CREATE,
@@ -1353,7 +1382,7 @@ async fn requests_and_their_content_go_over_a_channel() {
                 append: false,
                 length: CONTENT as u32,
             };
-            let message = write.encode(number);
+            let message = write.encode(100 + number, 0);
             vmlab_link::conn::send_message(&mut to, &message)
                 .await
                 .unwrap();
@@ -1366,9 +1395,9 @@ async fn requests_and_their_content_go_over_a_channel() {
         let mut numbers = Vec::new();
         for _ in 0..40 {
             let message = vmlab_link::conn::read_message(&mut from).await;
-            let (number, answer) = Answer::decode(&message.unwrap().unwrap()).unwrap();
-            assert!(matches!(answer, Answer::Attributes(_)), "{answer:?}");
-            numbers.push(number);
+            let (number, _, answer) = Answer::decode(&message.unwrap().unwrap()).unwrap();
+            assert!(matches!(answer, Answer::Written { .. }), "{answer:?}");
+            numbers.push(number - 100);
         }
         numbers.sort_unstable();
         numbers
@@ -1394,6 +1423,151 @@ async fn requests_and_their_content_go_over_a_channel() {
     assert_eq!(channel.read_message().await.unwrap(), None);
 }
 
+/// The number, the time and the answer. The kept one is the same in all three.
+async fn ask_again(channel: &mut Channel, number: u64, oldest: u64, request: &Request) -> Vec<u8> {
+    let message = request.encode(number, oldest);
+    channel.send_message(&message).await.unwrap();
+    channel.read_message().await.unwrap().unwrap()
+}
+
+#[tokio::test]
+async fn d5_a_change_that_is_asked_for_twice_runs_once() {
+    let world = World::new();
+    let files = Arc::new(FileServer::new(world.served.clone(), WAIT));
+    let make = Request::MakeFolder {
+        path: world.path("lab/src/new"),
+        mode: 0o755,
+    };
+    let open = Request::Open {
+        path: world.path("lab/src/a.txt"),
+        how: READ,
+        mode: 0,
+    };
+    let answer = |message: &[u8]| Answer::decode(message).unwrap().2;
+    let (_client, _server, mut channel) = connected_to(files.clone()).await;
+    assert!(!begin(&mut channel, 1).await);
+    let made = ask_again(&mut channel, 5, 5, &make).await;
+    assert!(matches!(answer(&made), Answer::Attributes(_)), "{made:?}");
+    let opened = ask_again(&mut channel, 6, 5, &open).await;
+    let Answer::Opened(handle, _) = answer(&opened) else {
+        panic!("{opened:?}");
+    };
+    drop(channel);
+
+    // The answers got lost, and the server asks once more on the next channel.
+    let (_client, _server, mut channel) = connected_to(files.clone()).await;
+    assert!(begin(&mut channel, 1).await);
+    assert_eq!(ask_again(&mut channel, 5, 5, &make).await, made);
+    assert_eq!(ask_again(&mut channel, 6, 5, &open).await, opened);
+    // The server has them, so this is another request with the same content.
+    let next = ask_again(&mut channel, 7, 7, &make).await;
+    assert_eq!(answer(&next), error(Errno::EXIST));
+    drop(channel);
+
+    // Nobody waits for the file any more, so it is closed.
+    let look = Request::Look(Target::Handle(handle));
+    let given_up = |numbers: Vec<u64>| Request::Begin {
+        session: [1; 16],
+        given_up: numbers,
+    };
+    let (_client, _server, mut channel) = connected_to(files.clone()).await;
+    ask_again(&mut channel, 0, 0, &given_up(Vec::new())).await;
+    let opened = ask_again(&mut channel, 8, 8, &open).await;
+    let Answer::Opened(second, _) = answer(&opened) else {
+        panic!("{opened:?}");
+    };
+    drop(channel);
+    let (_client, _server, mut channel) = connected_to(files.clone()).await;
+    ask_again(&mut channel, 0, 0, &given_up(vec![8])).await;
+    let first = ask_again(&mut channel, 9, 8, &look).await;
+    assert!(matches!(answer(&first), Answer::Attributes(_)));
+    let look = Request::Look(Target::Handle(second));
+    let second = ask_again(&mut channel, 10, 8, &look).await;
+    assert_eq!(answer(&second), error(Errno::BADF));
+    drop(channel);
+
+    // Another link daemon has nothing open, and the first request says who asks.
+    let (_client, _server, mut channel) = connected_to(files.clone()).await;
+    assert!(!begin(&mut channel, 2).await);
+    let look = Request::Look(Target::Handle(handle));
+    let gone = ask_again(&mut channel, 1, 1, &look).await;
+    assert_eq!(answer(&gone), error(Errno::BADF));
+    drop(channel);
+    let (_client, _server, mut channel) = connected_to(files).await;
+    channel.send_message(&make.encode(2, 2)).await.unwrap();
+    assert!(channel.read_message().await.is_err());
+}
+
+#[tokio::test]
+async fn f16_after_a_gap_nothing_is_watched_and_the_server_hears_of_it() {
+    let world = World::new();
+    let files = Arc::new(FileServer::new(world.served.clone(), WAIT));
+    let (near, far) = tokio::io::duplex(1 << 20);
+    let client = Connection::start(near, Side::Client);
+    let server = Connection::start(far, Side::Server);
+    let taken = async { server.next().await.unwrap().accept() };
+    let (channel, mut notes) = tokio::join!(client.open(Kind::Changes, b""), taken);
+    tokio::spawn(watch::serve(channel.unwrap(), files.clone()));
+    let mut next = async || {
+        let message = tokio::time::timeout(Duration::from_secs(20), notes.read_message()).await;
+        Note::decode(&message.unwrap().unwrap().unwrap()).unwrap()
+    };
+    let list = || {
+        let mut era = None;
+        files.answer(Request::List(world.path("lab/src")), b"", &mut |reply| {
+            if let Answer::Listed(of, _) = reply.answer {
+                era = Some(of);
+            }
+            true
+        });
+        era.unwrap()
+    };
+    let Note::Era(first) = next().await else {
+        panic!("an era begins");
+    };
+    assert_ne!(first, 0);
+    assert_eq!(list(), first);
+    fs::write(world.path("lab/src/a.txt"), "x").unwrap();
+    let Note::Changed {
+        name,
+        now: Now::There(now),
+        ..
+    } = next().await
+    else {
+        panic!("the change is told");
+    };
+    assert_eq!((name.to_str(), now.size), (Some("a.txt"), 1));
+
+    // More events than the kernel keeps.
+    let most = fs::read_to_string("/proc/sys/fs/inotify/max_queued_events").unwrap();
+    let most: usize = most.trim().parse().unwrap();
+    if most <= 1 << 17 {
+        let (one, two) = (world.path("lab/src/a.txt"), world.path("lab/src/b.txt"));
+        // Nothing else runs in this program until the end, so nobody takes them.
+        for _ in 0..=most / 4 {
+            fs::rename(&one, &two).unwrap();
+            fs::rename(&two, &one).unwrap();
+        }
+        let second = loop {
+            if let Note::Era(era) = next().await {
+                break era;
+            }
+        };
+        assert_eq!(second, first + 1);
+        assert_eq!(list(), second);
+    }
+    // The lists of the labs decide what a path is.
+    let before = list();
+    let stamp = world.served.view().labs.labs[&world.list.lab].stamp;
+    world.served.release(&world.list.lab, stamp).unwrap();
+    let after = loop {
+        if let Note::Era(era) = next().await {
+            break era;
+        }
+    };
+    assert_eq!(after, before + 1);
+}
+
 #[tokio::test]
 async fn a_broken_message_ends_the_channel_and_not_the_connection() {
     let world = World::new();
@@ -1402,11 +1576,12 @@ async fn a_broken_message_ends_the_channel_and_not_the_connection() {
         offset: 0,
         length: CONTENT as u32,
     }
-    .encode(1);
+    .encode(1, 0);
     let end = large.len();
     large[end - 4..].copy_from_slice(&(CONTENT as u32 + 1).to_le_bytes());
-    for message in [&b""[..], b"12345678\xff", &large] {
+    for message in [&b""[..], b"1234567812345678\xff", &large] {
         let (client, _server, mut channel) = connected(&world).await;
+        begin(&mut channel, 1).await;
         channel.send_message(message).await.unwrap();
         let end = tokio::time::timeout(Duration::from_secs(10), channel.read_message()).await;
         assert!(end.unwrap().is_err());
@@ -1429,6 +1604,10 @@ fn a_message_that_is_cut_or_too_long_is_broken() {
             stamp: 3,
         },
         Request::Look(Target::Handle(3)),
+        Request::Begin {
+            session: [7; 16],
+            given_up: vec![1, 2],
+        },
         Request::Seek {
             handle: 1,
             offset: 2,
@@ -1436,8 +1615,8 @@ fn a_message_that_is_cut_or_too_long_is_broken() {
         },
     ]);
     for request in messages {
-        let message = request.encode(9);
-        assert_eq!(Request::decode(&message), Some((9, request)));
+        let message = request.encode(9, 8);
+        assert_eq!(Request::decode(&message), Some((9, 8, request)));
         for length in 0..message.len() {
             assert_eq!(Request::decode(&message[..length]), None);
         }
@@ -1455,8 +1634,8 @@ fn a_message_that_is_cut_or_too_long_is_broken() {
         },
     ] {
         for reply in world.all(request, b"") {
-            let message = reply.answer.encode(9);
-            assert_eq!(Answer::decode(&message), Some((9, reply.answer)));
+            let message = reply.answer.encode(9, 8);
+            assert_eq!(Answer::decode(&message), Some((9, 8, reply.answer)));
             for length in 0..message.len() {
                 assert_eq!(Answer::decode(&message[..length]), None);
             }
