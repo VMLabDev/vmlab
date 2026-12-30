@@ -307,7 +307,8 @@ def swap(a: Accounts) -> str:
 
     def tried(what: str, result) -> None:
         ends[what][result.code != 0] += 1
-        want("secret" not in result.out, f"{what}: {result}")
+        # A message may name the folder.
+        want("secretsecret" not in result.text, f"{what}: {result}")
 
     began = time.monotonic()
     try:
@@ -317,11 +318,11 @@ def swap(a: Accounts) -> str:
             a.dana("vm", "stop", "disc", "--force", check=False, timeout=120)
             tried("the script", a.dana("up", "reader", timeout=300, check=False))
             note = a.named("exec", "e2e-server-shares/reader", "--", "head", "-c", "100", "/note.txt", check=False)
-            want("secret" not in note.out, "the provision has read a file of the server")
+            want("secretsecret" not in note.out, "the provision has read a file of the server")
             a.named("container", "destroy", "e2e-server-shares/reader", timeout=120)
             for _ in range(10):
                 tried("smbd", guest(a, "head -c 100 /smb/free/note.txt", check=False))
-            want("secret" not in guest(a, "head -c 100 /lab/files/free/note.txt", check=False).out,
+            want("secretsecret" not in guest(a, "head -c 100 /lab/files/free/note.txt", check=False).out,
                  "the guest reads a file of the server")
     finally:
         guest(a, "touch /root/stop")
