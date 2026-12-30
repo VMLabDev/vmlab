@@ -1168,6 +1168,18 @@ mod tests {
         async fn cut(&mut self) {
             self.task.abort();
             let _ = (&mut self.task).await;
+            // A program that another test starts has the port too, until its
+            // `exec`.
+            let start = Instant::now();
+            while !matches!(TcpStream::connect(self.address).await,
+                Err(error) if error.kind() == io::ErrorKind::ConnectionRefused)
+            {
+                assert!(
+                    start.elapsed() < Duration::from_secs(10),
+                    "it still listens"
+                );
+                sleep(Duration::from_millis(5)).await;
+            }
         }
 
         async fn mend(&mut self) {
@@ -1649,6 +1661,8 @@ mod tests {
         let file = |name: &str| folder.path().join(format!("vmlab-{name}"));
         let cut = async {
             wait_for("both", || file("down").exists() && file("logs").exists()).await;
+            // The word of it reaches the client.
+            sleep(Duration::from_millis(300)).await;
             here.wire.task.abort();
         };
         let (one, other, ()) = tokio::join!(
