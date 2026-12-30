@@ -46,6 +46,7 @@ vmlab-hv-firmware = { path = "../hv/crates/vmlab-hv-firmware", default-features 
 arc-swap = "1"
 # The key bags of the SEP's key store (`apple_sep`).
 aes-gcm = { version = "0.10", features = ["zeroize"] }
+aes-kw = "0.2"
 hmac = "0.12"
 pbkdf2 = { version = "0.12", default-features = false, features = ["hmac"] }
 zeroize = "1"

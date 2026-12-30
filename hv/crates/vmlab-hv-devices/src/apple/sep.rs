@@ -157,6 +157,9 @@
 //!   none loaded, and its user logs in again. What the SEP gives for the
 //!   state of a session (0x19) comes from a file of the user (card #3694,
 //!   [`vmlab_hv_proto::sep_session`]), and without it that request fails.
+//!   The keys of the guest's keychain are wrapped with a key of such a bag
+//!   (0x08) and come back from it (0x45), a class that needs the unlocked
+//!   user only after the password (card #3704).
 //! - **The buffers of the key store (TR, card #3037; card #3044).** The four
 //!   set-up requests of the endpoint give its input and its output buffer, and
 //!   the model reads each request there ([`Sep::set_memory`], `key_store.rs`).
@@ -1201,16 +1204,18 @@ impl Sep {
                     ..reply
                 };
             }
-            Ok((status, Some(bytes))) => match key_store::write(buffers.output, &bytes, &write) {
-                Ok(len) => {
-                    return SepMessage {
-                        param: status,
-                        data: u32::from(len) << 16,
-                        ..reply
-                    };
+            Ok((status, Some(bytes))) => {
+                match key_store::write(buffers.output, &zeroize::Zeroizing::new(bytes), &write) {
+                    Ok(len) => {
+                        return SepMessage {
+                            param: status,
+                            data: u32::from(len) << 16,
+                            ..reply
+                        };
+                    }
+                    Err(bad) => key_bags::Fail::Bad(bad),
                 }
-                Err(bad) => key_bags::Fail::Bad(bad),
-            },
+            }
             Err(fail) => fail,
         };
         let status = match fail {
@@ -1254,7 +1259,9 @@ impl Sep {
             && request.has_known_checksum()
         {
             if let Some(body) = key_bags.run(command, request) {
-                return Ok((0, Some(key_store::answer_with(request, &body?))));
+                // The body can have a key: it is cleared, as the answer is.
+                let body = zeroize::Zeroizing::new(body?);
+                return Ok((0, Some(key_store::answer_with(request, &body))));
             }
             // A command that the model knows and has not built is named too.
             if key_store_status(command) == Some(SKS_FAILED) {
