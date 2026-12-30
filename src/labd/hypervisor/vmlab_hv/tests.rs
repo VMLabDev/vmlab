@@ -411,7 +411,7 @@ async fn a_control_socket_that_comes_late_is_waited_for() {
     let socket = run.join("control.sock");
     let late = socket.clone();
     tokio::spawn(async move {
-        tokio::time::sleep(Duration::from_secs(25)).await;
+        tokio::time::sleep(Duration::from_secs(90)).await;
         // The socket is a real one, so real time from here.
         tokio::time::resume();
         serve_once_spawned(late.parent().unwrap().to_owned(), late, vec![]);

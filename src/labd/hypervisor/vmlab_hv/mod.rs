@@ -525,11 +525,13 @@ impl Hypervisor for VmlabHv {
     }
 }
 
-/// How long a vmlab-hv that is alive may take to its control socket. It makes
-/// the guest's memory and opens the disks and the host GPU first, which took
-/// over 10 s twice in a row on a host that had just written a disk of 40 GB
-/// (G2531, card #3172). One that ends is seen at once, whatever this says.
-const CONTROL_WAIT: Duration = Duration::from_secs(60);
+/// How long a vmlab-hv that is alive may take to its control socket. It binds
+/// that socket after the slow parts of a start. For macOS on the M1 these were
+/// the renderer of the host GPU (up to 23 s), the list of shaders to fill
+/// (10 s, more with each program that a guest used) and the memory for
+/// compiled code (12 s), 42 s in all (G2531, card #3172). One that ends is
+/// seen at once, whatever this says.
+const CONTROL_WAIT: Duration = Duration::from_secs(180);
 
 /// Wait for the control socket to answer the handshake, failing fast — and
 /// quoting what the hypervisor wrote past `log_from` — if it exits first.
