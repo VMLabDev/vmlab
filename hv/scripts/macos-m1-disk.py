@@ -8,7 +8,11 @@ flushes in a row end a boot with the panic S40 (card #3047). A sync in /dev/shm 
 
 copies BASE, runs COMMAND with the path of the copy in the environment variable DISK, removes the copy when COMMAND ends
 or this script is stopped, and exits with the code of COMMAND. COMMAND must stay until the boot is over: a process that
-it leaves behind with the copy open is stopped. Logs and frames belong in the work folder, never beside the copy.
+it leaves behind with the copy open is stopped.
+
+When BASE is X.img and X.sep-state is beside it, what the security chip keeps for the disk, a copy of that file with mode
+600 is beside the copy of the disk. Its path is in SEP_STATE, for the field apple_sep_state of the machine, also when
+BASE has none: vmlab-hv then makes it. It is removed with the copy, so a COMMAND that keeps the disk keeps both. Logs and frames belong in the work folder, never beside the copy.
 
 The copy goes into /dev/shm/vmlab-m1 when 90 GB of memory are available, /dev/shm has room for the whole disk, and fewer
 than two copies are there, of all cards together. Else it goes into DIR, sharing the blocks of BASE where the file system
@@ -104,13 +108,32 @@ def take_slot():
             if in_use(left):
                 busy = True
             else:
-                left.unlink()
+                remove(left)
                 say(f"removed {left.name}, which a killed run left")
         if busy or taken:
             os.close(held)
         else:
             taken = (number, held)
     return taken
+
+
+def sep_state(disk):
+    """Where the state of the security chip for `disk` is."""
+    return disk.with_suffix(".sep-state")
+
+
+def remove(disk):
+    disk.unlink(missing_ok=True)
+    sep_state(disk).unlink(missing_ok=True)
+
+
+def copy_state(source, target):
+    """Copy the state of the disk `source`, if it has one, beside the disk `target`. A file that is there already was
+    left by a killed run and goes away."""
+    sep_state(target).unlink(missing_ok=True)
+    if sep_state(source).exists():
+        with open(os.open(sep_state(target), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), "wb") as state:
+            state.write(sep_state(source).read_bytes())
 
 
 def copy(source, target, *how):
@@ -184,7 +207,9 @@ def run(args):
         copy(args.source, target, "--reflink=auto")
     child, code, left = None, 1, False
     try:
-        child = subprocess.Popen(args.command, env=dict(os.environ, DISK=str(target)), start_new_session=True,
+        copy_state(args.source, target)
+        places = {"DISK": str(target), "SEP_STATE": str(sep_state(target))}
+        child = subprocess.Popen(args.command, env={**os.environ, **places}, start_new_session=True,
                                  pass_fds=[] if held is None else [held])
         code = child.wait()
         code = 128 - code if code < 0 else code
@@ -195,7 +220,7 @@ def run(args):
         if left:
             say(f"a process still has {target.name} open: the copy stays, and a later run removes it")
         else:
-            target.unlink(missing_ok=True)
+            remove(target)
         if held is not None:
             fcntl.flock(held, fcntl.LOCK_UN)
             os.close(held)
