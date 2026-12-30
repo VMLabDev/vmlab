@@ -75,7 +75,7 @@ pub(crate) async fn serve(channel: Channel, files: Arc<FileServer>) -> Outcome<(
     // When this ends early, the channel is dropped, which ends it on both sides.
     loop {
         // First a place, so that no more content is taken than there is room for.
-        let place = files.places.clone().acquire_owned().await?;
+        let place = Arc::new(files.places.clone().acquire_owned().await?);
         while let Some(done) = running.try_join_next() {
             done.context("a request has failed")?;
         }
@@ -96,15 +96,19 @@ pub(crate) async fn serve(channel: Channel, files: Arc<FileServer>) -> Outcome<(
         from.read_exact(&mut content).await?;
         let (send, mut answers) = mpsc::channel::<Reply>(1);
         let files = files.clone();
+        let place_of_work = place.clone();
         let work = tokio::task::spawn_blocking(move || {
             // To the end of the work, also when the channel ends before.
-            let _place = place;
+            let _place = place_of_work;
             files.answer_once(number, request, &content, &mut |reply| {
                 send.blocking_send(reply).is_ok()
             });
         });
         let to = to.clone();
         running.spawn(async move {
+            // Until the answer is out, or the answers for a server that does not
+            // take them would fill the memory.
+            let _place = place;
             while let Some(reply) = answers.recv().await {
                 let mut to = to.lock().await;
                 let sent = async {
@@ -194,7 +198,13 @@ pub(crate) struct FileServer {
 
 impl FileServer {
     /// `wait` is how long the server waits for this machine when it is away (W4).
+    #[cfg(any(test, fuzzing))]
     pub fn new(served: Arc<Served>, wait: Duration) -> Self {
+        Self::sharing(served, wait, Arc::default())
+    }
+
+    /// `watches` counts the watched folders of all servers of this program (F16).
+    pub fn sharing(served: Arc<Served>, wait: Duration, watches: Arc<AtomicU64>) -> Self {
         // The other half is for all else that this program does.
         let limit = rustix::process::getrlimit(rustix::process::Resource::Nofile);
         let most = limit.current.unwrap_or(1 << 16) / 2;
@@ -209,7 +219,7 @@ impl FileServer {
             locks: [const { Mutex::new(()) }; LOCKS],
             order: RwLock::new(()),
             clock: AtomicU64::new(clock.map_or(1, |clock| clock.as_nanos() as u64)),
-            watcher: Watcher::new(),
+            watcher: Watcher::new(watches),
             boot: boot(),
             wait,
         }
@@ -450,12 +460,12 @@ impl FileServer {
             }
             Request::Remove(path) => {
                 let old = existing(view, &path)?;
-                old.to_move(&view.tree)?;
+                old.to_move(view)?;
                 rustix::fs::unlinkat(&old.folder, &old.name, AtFlags::empty()).map(done)?
             }
             Request::RemoveFolder(path) => {
                 let old = existing(view, &path)?;
-                old.to_move(&view.tree)?;
+                old.to_move(view)?;
                 rustix::fs::unlinkat(&old.folder, &old.name, AtFlags::REMOVEDIR).map(done)?
             }
             Request::Rename { from, to, replace } => rename(view, &from, &to, replace).map(done)?,
@@ -730,7 +740,7 @@ fn existing<'a>(view: &'a View, path: &Path) -> Result<Found<'a, Node>> {
 /// A link there would lead that path to another place.
 fn place_for_other<'a>(view: &'a View, path: &Path) -> Result<Found<'a>> {
     let found = place_for_new(view, path)?;
-    allow(!view.tree.is_fixed(&found.path), Errno::ACCESS)?;
+    found.to_move(view)?;
     Ok(found)
 }
 
@@ -740,6 +750,12 @@ fn place_for_new<'a>(view: &'a View, path: &Path) -> Result<Found<'a>> {
     found.to_write()?;
     allow(found.node.is_none(), Errno::EXIST)?;
     found.is_no_other_spelling(&view.tree)?;
+    // By another path not even a folder: what comes below it could not be told
+    // from any other.
+    allow(
+        view.tree.is_fixed(&found.path) || !found.is_above_own(view)?,
+        Errno::ACCESS,
+    )?;
     Ok(found)
 }
 
@@ -756,9 +772,20 @@ impl<'a, N> Found<'a, N> {
     }
 
     /// To take it away from its name, or to put something else there.
-    fn to_move(&self, tree: &Tree) -> Result<()> {
+    fn to_move(&self, view: &View) -> Result<()> {
         self.to_write()?;
-        allow(!tree.is_fixed(&self.path), Errno::ACCESS)
+        let is_fixed = view.tree.is_fixed(&self.path) || self.is_above_own(view)?;
+        allow(!is_fixed, Errno::ACCESS)
+    }
+
+    /// Also by another path than the list has, such as a second mount.
+    fn is_above_own(&self, view: &View) -> Result<bool> {
+        let folder = id(&about(&self.folder)?);
+        let node = match about_name(&self.folder, &self.name) {
+            Err(Errno::NOENT) => None,
+            node => Some(id(&node?)),
+        };
+        Ok(view.is_above_own(folder, &self.name, node))
     }
 
     /// A new entry must not become a listed one that is not there yet, on a file
@@ -1000,7 +1027,7 @@ fn open(view: &View, path: &Path, how: How, mode: u16) -> Result<(PathBuf, File)
             return Ok((found.path, file));
         }
         allow(how.create, Errno::NOENT)?;
-        found.to_move(&view.tree)?;
+        found.to_move(view)?;
         found.is_no_other_spelling(&view.tree)?;
         let new = OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC;
         match rustix::fs::openat(&found.folder, &found.name, flags | new, new_mode(mode)) {
@@ -1078,9 +1105,9 @@ fn fetch(view: &View, path: &Path, most: usize) -> Result<Reply> {
 
 fn rename(view: &View, from: &Path, to: &Path, replace: Replace) -> Result<()> {
     let from = existing(view, from)?;
-    from.to_move(&view.tree)?;
+    from.to_move(view)?;
     let to = find(view, to)?;
-    to.to_move(&view.tree)?;
+    to.to_move(view)?;
     if to.node.is_none() {
         to.is_no_other_spelling(&view.tree)?;
     }
