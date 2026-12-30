@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use super::{Core, CursorShape, Frame};
+use super::{Core, CursorShape, Frame, Later, MOST_LATER};
 use crate::record::input::InputEvent;
 use crate::record::{Format, Settings, Size};
 
@@ -52,6 +52,59 @@ fn disabled_timeline_keeps_input_activity_without_event_or_cut_history() {
     assert_eq!(core.video_duration(), secs(1.1));
     assert!(core.timeline().is_empty());
     assert!(core.cuts().is_empty());
+}
+
+/// The pointer moves and vmlab sends an input before a picture arrives that
+/// was made earlier. Each is shown from its own time on.
+#[test]
+fn a_late_picture_keeps_its_place_after_a_pointer_move_and_an_input() {
+    let size = Size::new(16, 16);
+    let mut core = Core::new(settings(10, size, None));
+    core.connected(secs(0.0), 16, 16);
+    let shape = CursorShape {
+        hotspot: (0, 0),
+        width: 1,
+        height: 1,
+        rgba: vec![0, 255, 0, 255],
+    };
+    let (x, y) = (3, 3);
+    core.later(secs(0.55), Later::Input(InputEvent::Text));
+    core.later(
+        secs(0.45),
+        Later::Pointer {
+            x,
+            y,
+            visible: true,
+        },
+    );
+    core.later(secs(0.45), Later::Cursor(shape));
+    core.rect(secs(0.25), 0, 0, 16, 16, &solid(16, 16, RED));
+    let frames = core.tick(secs(1.0));
+    assert_eq!(frames.len(), 10);
+    for (i, frame) in frames.iter().enumerate() {
+        let picture = if i < 2 { BLACK } else { RED };
+        assert_eq!(pixel(frame, size, 9, 9), picture, "frame {i}");
+        let pointer = if i < 4 { picture } else { GREEN };
+        assert_eq!(pixel(frame, size, 3, 3), pointer, "frame {i}");
+    }
+    assert!((core.timeline()[0].at - 0.55).abs() < 0.001);
+}
+
+#[test]
+fn what_waits_for_its_interval_has_a_limit() {
+    let mut core = Core::new(settings(10, Size::new(8, 8), None));
+    core.connected(secs(0.0), 8, 8);
+    for i in 0..3 * MOST_LATER as u64 {
+        core.later(
+            Duration::from_millis(i),
+            Later::Input(InputEvent::Move { x: i as i64, y: 0 }),
+        );
+        assert!(core.later.len() <= MOST_LATER);
+    }
+    core.finish(secs(10.0));
+    assert_eq!(core.pointer, Some((3 * MOST_LATER as i64 - 1, 0)));
+    core.later(secs(11.0), Later::Input(InputEvent::Text));
+    assert!(core.later.is_empty());
 }
 
 #[test]

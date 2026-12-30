@@ -111,6 +111,9 @@ struct Run {
     resampler: Resampler,
     /// The frame of the track where the resampler goes on.
     next: i64,
+    /// Frames of the stream still to leave out, since it was early. That is
+    /// more than one piece of most guests.
+    skip: usize,
 }
 
 /// See the module's documentation.
@@ -242,8 +245,9 @@ impl SoundTrack {
                 self.end_run();
                 self.begin_run(stream, rate, place);
             } else if late < -EARLY {
-                let out = (-late * f64::from(rate) / f64::from(RATE)) as usize;
-                frames.drain(..out.min(frames.len()));
+                run.skip = (-late * f64::from(rate) / f64::from(RATE)) as usize;
+            } else if run.skip > 0 {
+                // It is in step after them.
             } else if late.abs() > IN_STEP {
                 run.resampler.stretch(late / RECOVER);
             } else {
@@ -251,6 +255,9 @@ impl SoundTrack {
             }
         }
         let run = self.run.as_mut().expect("a run");
+        let skipped = run.skip.min(frames.len());
+        frames.drain(..skipped);
+        run.skip -= skipped;
         let out = run.resampler.push(&frames);
         let at = run.next;
         run.next += out.len() as i64;
@@ -268,6 +275,7 @@ impl SoundTrack {
             rate,
             resampler: Resampler::new(rate),
             next: (at.round() as i64).max(end),
+            skip: 0,
         });
     }
 
