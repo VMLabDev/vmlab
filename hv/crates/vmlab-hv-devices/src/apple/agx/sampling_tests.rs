@@ -928,6 +928,41 @@ fn a_comparison_that_no_sample_of_the_program_asks_for_is_not_the_samplers() {
     assert!(why.contains("comparison"), "{why}");
 }
 
+/// G3100 (card #3730): the entries of a sampler heap whose coordinates are in
+/// texels keep them, also when they carry a comparison (`Never`, 7), and none is
+/// taken for the first entry. The normalised entry compares for a program that
+/// has a comparing sample, and for no other.
+#[test]
+fn an_entry_of_the_heap_in_texels_with_a_comparison_is_not_the_first_one() {
+    use super::fuzzing::{Scene, TTBS, UVA, VM_SLOT, user_phys};
+    use vm_memory::{Bytes, GuestAddress};
+    let entry = |texels| {
+        super::cmdbuf::by_name("Sampler").pack(&[
+            ("Maximum anisotropy", 1),
+            ("Pixel coordinates", texels),
+            ("Compare func", 7),
+            ("Compare enable", 1),
+        ])
+    };
+    let scene = Scene::new();
+    let bytes = [entry(0), entry(1)].concat();
+    let at = GuestAddress(user_phys(UVA));
+    scene.memory.write_slice(&bytes, at).unwrap();
+    let mut users = super::uat::UserVm::new(scene.memory.clone(), TTBS);
+    users.bind(VM_SLOT).unwrap();
+    for compares in [false, true] {
+        let i = Interface {
+            compares,
+            ..Interface::default()
+        };
+        let heap = super::draw::heap(&mut users, VM_SLOT, UVA, 2, &i, None).unwrap();
+        let got: Vec<_> = heap.iter().map(|h| h.unnormalised).collect();
+        assert_eq!(got, [false, true]);
+        let got: Vec<_> = heap.iter().map(|h| h.compare.is_some()).collect();
+        assert_eq!(got, [compares, false]);
+    }
+}
+
 /// G2270 (card #3571): a program with one comparing sample, through the sampler
 /// 2, and a sample without a reference through the sampler 1. The first compares
 /// and the second does not; an element of an array compares, as nothing says

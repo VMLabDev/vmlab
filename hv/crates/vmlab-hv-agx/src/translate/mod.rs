@@ -404,7 +404,8 @@ pub struct Bindings {
     pub cubic: Cubic,
     /// The sampler state slots the program's USC words bind, 0 to this
     /// less one (GZ24): with no heap ([`Bindings::heap_samplers`] 0), a
-    /// sampler in a register is one of them. Mesa's GL driver indexes an
+    /// sampler in a register is one of them, and with one a handle below
+    /// [`HEAP_FIRST_HANDLE`] is (G3102). Mesa's GL driver indexes an
     /// array of up to 16 samplers so, by the bound slot (`sampler_offset`
     /// plus 1, `agx_nir_lower_texture.c`), and names no heap.
     pub bound_samplers: u32,
@@ -686,6 +687,10 @@ pub struct Interface {
     /// The size of the array of the sampler heap at [`HEAP_BINDING`] the
     /// module declares; 0 when it declares none.
     pub heap_samplers: u32,
+    /// The elements of that array behind those of the job's heap: the first
+    /// sampler state slots that the program's words bind, element
+    /// `heap_samplers + i` slot `i` (G3102).
+    pub heap_slots: u32,
     /// The array at [`HEAP_BINDING`] holds the bound sampler state slots,
     /// element `i` slot `i`, not the job's heap (GZ24,
     /// [`Bindings::bound_samplers`]).
