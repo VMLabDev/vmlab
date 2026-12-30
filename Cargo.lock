@@ -4394,6 +4394,7 @@ dependencies = [
  "arc-swap",
  "ash",
  "bitflags 2.13.2",
+ "fuser",
  "glow",
  "hmac",
  "libc",

@@ -446,6 +446,7 @@ macro_rules! volatile_impl {
 }
 
 volatile_impl!(File);
+volatile_impl!(&File);
 
 #[cfg(test)]
 mod tests {
