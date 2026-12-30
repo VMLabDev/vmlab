@@ -14,6 +14,7 @@ use tokio::task::JoinHandle;
 use vmlab_link::conn::Connection;
 use vmlab_link::mux::{Kind, Side};
 
+use super::remote::Owner as _;
 use super::*;
 use crate::client_files::fuzzing::{WAIT, World};
 use crate::client_files::server::{self, FileServer};
@@ -750,6 +751,27 @@ async fn d5_a_new_start_of_the_client_is_an_error_for_what_was_not_synced() {
         assert_eq!(code(&open.sync_all().unwrap_err()), nix::libc::EIO);
         // Said one time.
         open.sync_all().unwrap();
+    })
+    .await;
+}
+
+/// The new start can take longer than the client needs to write to its disk. What
+/// counts is how long it ran before.
+#[tokio::test(flavor = "multi_thread")]
+async fn d5_only_what_the_client_had_for_long_outlives_its_new_start() {
+    let Some(both) = Both::new().await else {
+        return;
+    };
+    let (path, files) = (both.path("lab/src/new"), both.mount.files.clone());
+    in_thread(move || {
+        let mut file = File::create(path).unwrap();
+        for (ran_on, is_lost) in [(61, false), (59, true), (0, true)] {
+            file.write_all(b"content").unwrap();
+            // The client has it now.
+            file.metadata().unwrap();
+            files.restarted((Instant::now() + Duration::from_secs(ran_on)).into());
+            assert_eq!(file.sync_all().is_err(), is_lost, "{ran_on}");
+        }
     })
     .await;
 }

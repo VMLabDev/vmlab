@@ -971,12 +971,12 @@ impl Tree {
     }
 
     /// The files with content that a new start of the client can have taken away,
-    /// and that was written a short time ago.
-    pub fn take_unsynced(&mut self, within: Duration) -> Vec<(u64, Option<PathBuf>)> {
+    /// by the time that it was written.
+    pub fn take_unsynced(&mut self, is_lost: impl Fn(Instant) -> bool) -> Vec<(u64, Option<PathBuf>)> {
         let mut lost = Vec::new();
         for (number, node) in &mut self.nodes {
             if let Some((_, at)) = node.writes.unsynced.take()
-                && at.elapsed() < within
+                && is_lost(at)
             {
                 lost.push(*number);
             }

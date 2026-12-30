@@ -19,7 +19,7 @@ use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _, Bu
 use tokio::sync::{Notify, Semaphore, oneshot, watch};
 use tokio::time::{Instant, sleep_until};
 use tracing::{info, warn};
-use vmlab_link::conn::{Channel, read_message, send_message};
+use vmlab_link::conn::{Channel, Heard, read_message, send_message};
 
 use crate::client_files::message::{Answer, Attributes, How, Mark, Request, Time};
 
@@ -55,8 +55,8 @@ pub(super) trait Owner: Send + Sync {
     fn path(&self, file: u64) -> Option<PathBuf>;
 
     /// The computer of the client was started again. What it had not written to
-    /// its disk can be gone.
-    fn restarted(&self);
+    /// its disk can be gone. It ran until `alive` at least.
+    fn restarted(&self, alive: Instant);
 }
 
 /// An answer. A list is whole.
@@ -142,7 +142,7 @@ struct State {
     files: Vec<Weak<RemoteFile>>,
     /// Another one for each loss.
     loss: u64,
-    boot: Option<Mark>,
+    boot: Option<(Mark, Heard)>,
     wait: Duration,
 }
 
@@ -362,6 +362,7 @@ impl Remote {
     }
 
     async fn drive(self: &Arc<Self>, channel: Channel) -> Outcome<()> {
+        let heard = channel.heard();
         let (from, mut to) = split(channel);
         let mut from = BufReader::with_capacity(BATCH, from);
         let (begin, given_up) = {
@@ -384,14 +385,15 @@ impl Remote {
         else {
             bail!("the client did not begin the session");
         };
-        let has_restarted = {
+        let last = {
             let mut state = self.lock();
             state.given_up.drain(..given_up);
             state.wait = Duration::from_secs(wait.into());
-            state.boot.replace(boot).is_some_and(|old| old != boot)
+            let last = state.boot.replace((boot, heard));
+            last.filter(|(old, _)| *old != boot)
         };
-        if has_restarted && let Some(owner) = self.owner() {
-            owner.restarted();
+        if let (Some((_, heard)), Some(owner)) = (last, self.owner()) {
+            owner.restarted(heard.last());
         }
         if !is_known {
             // When this ends in the middle, the next channel starts it again

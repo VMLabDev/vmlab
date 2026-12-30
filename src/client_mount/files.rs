@@ -43,8 +43,8 @@ const SPARE: Duration = Duration::from_millis(300);
 /// How often a question is asked again when the file moved in the meantime.
 const TRIES: usize = 8;
 
-/// Linux writes to the disk after about 30 s. What is older than this has
-/// outlived a new start of the client.
+/// Linux writes to the disk after about 30 s. What the client had for longer than
+/// this before it went away has outlived its new start.
 const UNSYNCED: Duration = Duration::from_secs(60);
 
 /// The kernel can get an old answer just after it was told to drop it, so it is
@@ -201,8 +201,10 @@ impl Owner for Files {
         self.tree().path(file)
     }
 
-    fn restarted(&self) {
-        let lost = self.tree().take_unsynced(UNSYNCED);
+    fn restarted(&self, alive: Instant) {
+        // Not until now: a new start can take longer than that.
+        let is_lost = |written: Instant| written + UNSYNCED > alive;
+        let lost = self.tree().take_unsynced(is_lost);
         for (file, path) in lost {
             let path = path.unwrap_or_default();
             warn!(
