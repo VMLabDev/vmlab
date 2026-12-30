@@ -147,6 +147,31 @@ def status(m: Machines) -> None:
     want("not running" in other, f"bob sees a lab of alice: {other}")
     programs = m.sh(CLIENT, "pgrep -u dana -cf __clientd").out.strip()
     want(programs == "1", f"{programs} client programs run")
+    update(m, link)
+
+
+def update(m: Machines, link: str) -> None:
+    """A new version of vmlab writes another unit. The link daemon goes on while a lab of a
+    client runs (W8), and starts again without one."""
+    unit = "~/.config/systemd/user/vmlab-link.service"
+
+    def paired_again() -> tuple[bool, str]:
+        m.server(f"cp {unit} ~/unit && sed -i s/RestartSec=10/RestartSec=9/ {unit}", "alice")
+        before = m.server(link, "alice").out
+        m.server("rm -f ~/pair; setsid vmlab server pair > ~/pair 2>&1 < /dev/null &", "alice")
+        m.h.wait_until(lambda: "vmlab server add" in m.server("cat /home/alice/pair", check=False).out,
+                       timeout=60, what="a pairing with the new unit")
+        m.server(f"vmlab server pair --cancel; cmp {unit} ~/unit", "alice")
+        return m.server(link, "alice").out == before, m.server("cat /home/alice/pair").out
+
+    is_same, said = paired_again()
+    want(is_same and "still runs as before" in said and "web" in said, f"with a lab: same {is_same}, {said}")
+    m.wait_for_status()
+    m.client("down")
+    is_same, said = paired_again()
+    want(not is_same and "still runs" not in said, f"without a lab: same {is_same}, {said}")
+    m.wait_for_status()
+    m.client("up")
 
 
 def restart(m: Machines) -> None:

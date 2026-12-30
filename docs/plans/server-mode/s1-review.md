@@ -12,8 +12,9 @@ No link led a program of the server out of the mount. No other account reached t
 the client program. The review found five faults. All are repaired, each with a test. What
 stays is in "Accepted risks".
 
-A lab on a server cannot use shared folders, volumes with a host folder and workspaces yet.
-When S2 and S5 add them, H8 and H9 need another look.
+A lab on a server could not use shared folders, volumes with a host folder and workspaces then.
+S2 has added the shared folders of Linux guests, and "Shared folders" at the end has the second
+look at H8 and H9 for them. Volumes and workspaces need it when they come.
 
 ## The rules, point by point
 
@@ -86,3 +87,23 @@ N1 to N9 of the design stay as they are, and N4 matters most here. The review ad
 | R2 | A yes for a folder with the right to write holds for all in it. When the lab file does not name a read-only path in it any more, that path can be written | The question names the folder and the right. The design says so now (F10) |
 | R3 | A server can keep the client busy with 16 requests at a time, fill its disk, and hold up to 65,536 files open | The limits hold for each server. Only a paired server can do it, and `vmlab server forget` ends it |
 | R4 | A server learns the times and the size of the folders on the way to an allowed path | The mount needs them, and no names of other files are among them |
+
+## Shared folders of Linux guests (S2)
+
+H8 is a program that swaps a path after the check of vmlab. H9 is a guest that uses its shares
+badly. With a share on the lab folder, one guest can be both.
+
+| What a guest can try | What holds | Tests |
+|---|---|---|
+| Swap a part of a path for a link to a folder of the server, while vmlab, vmlab-hv and `smbd` open files by it | The mount shows no program where the link leads (F6). No file of the server was opened, watched with inotify | `server.share.swap` in `e2e/scenarios/server_shares.py`: a real guest swaps a folder for one minute |
+| Swap a folder that holds a path which the lab file names, such as an ISO image | The client refuses it, because a read-only path may not leave its place (F8) | the same |
+| Make a link in the share and read through it | The guest follows it in its own tree, and gets a file of its own or none | `server.share`, and `the_guest_gets_what_a_hidden_link_says` in `mount_tests.rs` of the virtio-fs device |
+| Write to a read-only share, also after `mount -o remount,rw` | Refused three times: by the guest, by vmlab-hv and by the client. The last one holds also when the server is hostile | `server.share.readonly` |
+| Name a private file in the lab file | The next command at the client asks the user (F10), and nothing starts | `server.share.swap` |
+| Put a very large file in the place of the lab file | vmlab reads at most 16 MiB of a lab file and of each import, and says so | `a_lab_file_that_is_too_large_is_refused` in `src/config/mod.rs` |
+
+One more risk is accepted:
+
+| | Risk | Why it is accepted |
+|---|---|---|
+| R5 | A guest with a writable share on the lab folder can change the lab file and the scripts in it. They run at the next command | A local lab refuses a share on the lab folder only for the sake of `.vmlab`, which is not in the folder here. A share on a folder of its own avoids it, and the manual says so |

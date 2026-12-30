@@ -106,8 +106,12 @@ pub trait ValidationContext {
 }
 
 /// What a lab on a server cannot have yet (server mode, PRD §23.4): folders that
-/// the host and a guest change together.
-pub(crate) fn server_refusals(file: &LabFile) -> IssueList {
+/// the host and a guest change together, other than a share of a Linux guest.
+/// `family` gives the family of a guest where it is known.
+pub(crate) fn server_refusals(
+    file: &LabFile,
+    family: impl Fn(&Vm) -> Option<GuestOs>,
+) -> IssueList {
     let mut issues = IssueList::new();
     let mut refuse = |span, machine: MachineCfg<'_>, what: &str| {
         let kind = match machine {
@@ -121,8 +125,10 @@ pub(crate) fn server_refusals(file: &LabFile) -> IssueList {
     };
     for machine in file.lab.machines() {
         match machine {
-            MachineCfg::Vm(vm) if !vm.shares.is_empty() => {
-                refuse(vm.span, machine, "a shared folder (`share`)");
+            MachineCfg::Vm(vm) => {
+                if let Some(what) = server_share_problem(vm, family(vm)) {
+                    refuse(vm.span, machine, what);
+                }
             }
             MachineCfg::Container(container) => {
                 let is_host = |volume: &&Volume| matches!(volume.source, VolumeSource::Host(_));
@@ -130,7 +136,6 @@ pub(crate) fn server_refusals(file: &LabFile) -> IssueList {
                     refuse(container.span, machine, "a volume in a folder of the host");
                 }
             }
-            MachineCfg::Vm(_) => {}
         }
         if let Some(dev) = machine.dev().filter(|dev| dev.workspace.is_some()) {
             refuse(dev.span, machine, "a workspace (`@dev`)");
@@ -139,16 +144,51 @@ pub(crate) fn server_refusals(file: &LabFile) -> IssueList {
     issues
 }
 
+/// Why the shares of this VM do not work on a server. With an unknown family
+/// the start of the VM asks again.
+fn server_share_problem(vm: &Vm, family: Option<GuestOs>) -> Option<&'static str> {
+    match family {
+        _ if vm.shares.is_empty() => None,
+        Some(GuestOs::Windows) => Some("a shared folder (`share`) and a Windows guest"),
+        Some(GuestOs::Macos) => Some("a shared folder (`share`) and a macOS guest"),
+        Some(GuestOs::Linux) | None => None,
+    }
+}
+
+/// The family as the lab file alone tells it. The template can say another one.
+pub(crate) fn declared_family(vm: &Vm) -> Option<GuestOs> {
+    vm.profile.as_deref().and_then(GuestOs::from_name)
+}
+
 /// The same as an error, when the lab is one of a client.
 pub(crate) fn check_server(file: &LabFile) -> anyhow::Result<()> {
     if crate::client_paths::Client::of(&file.root).is_none() {
         return Ok(());
     }
-    let refused: Vec<_> = server_refusals(file)
+    let refused: Vec<_> = server_refusals(file, declared_family)
         .into_iter()
         .map(|it| it.message)
         .collect();
     anyhow::ensure!(refused.is_empty(), "{}", refused.join("\n"));
+    Ok(())
+}
+
+/// The same for the start of one VM, whose family is known now. `shares` are the
+/// real paths of its shared folders.
+pub(crate) fn check_server_shares(
+    vm: &Vm,
+    family: GuestOs,
+    shares: &[std::path::PathBuf],
+) -> anyhow::Result<()> {
+    let is_of_client = |path: &std::path::PathBuf| crate::client_paths::Client::of(path).is_some();
+    if shares.iter().any(is_of_client)
+        && let Some(what) = server_share_problem(vm, Some(family))
+    {
+        anyhow::bail!(
+            "vm \"{}\" has {what}, and this does not work with a server yet",
+            vm.name
+        );
+    }
     Ok(())
 }
 
@@ -160,7 +200,11 @@ pub fn validate(file: &LabFile, ctx: &dyn ValidationContext) -> IssueList {
 
     check_dns_label(&lab.name, lab.span, "lab name", &mut issues);
     if crate::client_paths::Client::of(&file.root).is_some() {
-        issues.extend(server_refusals(file));
+        let family = |vm: &Vm| {
+            let name = effective_profile_name(vm, TemplateLayer::of(vm, ctx).meta())?;
+            ctx.profile(&name)?.guest_os()
+        };
+        issues.extend(server_refusals(file, family));
     }
 
     // -- segments -------------------------------------------------------

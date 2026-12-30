@@ -394,11 +394,26 @@ pub(crate) fn load_lab_root_with_imports(
     Ok((lab, imported))
 }
 
+/// The most that a lab file, or a file that one imports, may have.
+const LARGEST: u64 = 16 << 20;
+
+/// The text of an open lab file. It stops at [`LARGEST`], because a guest that
+/// shares the lab folder can put anything in the place of the file.
+fn read_text(file: impl std::io::Read) -> std::io::Result<String> {
+    let mut text = String::new();
+    std::io::Read::read_to_string(&mut std::io::Read::take(file, LARGEST + 1), &mut text)?;
+    if text.len() as u64 > LARGEST {
+        let error = format!("it has more than {} MiB", LARGEST >> 20);
+        return Err(std::io::Error::other(error));
+    }
+    Ok(text)
+}
+
 /// The text of the lab file and its name for messages.
 fn read_lab_root(root: &Path) -> Result<(String, String), ConfigErrors> {
     let path = crate::paths::lab_file(root);
     let name = path.display().to_string();
-    match std::fs::read_to_string(&path) {
+    match std::fs::File::open(&path).and_then(read_text) {
         Ok(source) => Ok((source, name)),
         Err(e) => Err(ConfigErrors {
             src: NamedSource::new(&name, String::new()),
@@ -1743,5 +1758,21 @@ template "base" {
         assert!(err.issues[1].origin.is_none());
         let span = err.issues[1].span.expect("positioned");
         assert_eq!(span.offset(), src.find("lab \"l\"").unwrap());
+    }
+
+    #[test]
+    fn a_lab_file_that_is_too_large_is_refused() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join(crate::paths::LAB_FILE);
+        let file = std::fs::File::create(&path).unwrap();
+        file.set_len(super::LARGEST + 1).unwrap();
+        let error = super::load_lab_root(root.path()).unwrap_err().report();
+        assert!(error.contains("16 MiB"), "{error}");
+        let text = "import <vmlab.wcl>\nlab \"a\" {}\nimport \"./b.wcl\"\n";
+        std::fs::write(&path, text).unwrap();
+        let file = std::fs::File::create(root.path().join("b.wcl")).unwrap();
+        file.set_len(super::LARGEST + 1).unwrap();
+        let error = super::load_lab_root(root.path()).unwrap_err().report();
+        assert!(error.contains("16 MiB"), "{error}");
     }
 }
