@@ -372,6 +372,12 @@ Module map under `src/`:
   path (`tree.rs`), the messages (`message.rs`) and the file server, which walks
   each path itself, follows no link and keeps the open files and answers of a session
   over a cut (`server.rs`). `watch.rs` tells the server about changes.
+- `client_paths.rs` — the paths of a client on its server (§23.4, section 6.2 of the
+  design, unfinished): whose lab a root is, by its text alone, the one resolver that turns
+  a path which a user wrote into the real one in the mount, where the state of such a lab is,
+  the stand-in for a folder with links, and the paths of the client in messages.
+  `config/host_paths.rs` lists each path of the host that a lab file has, for the
+  resolver and for the client's list. A new field with such a path belongs there.
 - `client_mount/` — the files of a client as a FUSE mount on the server (sections 6.5 to
   6.7 of the design, unfinished), made by `linkd`, one for each client: the mounts and the
   removal of those left over (`mod.rs`), numbered requests that go out again after a cut and

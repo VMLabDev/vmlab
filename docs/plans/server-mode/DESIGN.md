@@ -597,7 +597,10 @@ have a line of their own. Names from a client are escaped as PRD
   `<root>/.vmlab`, but `~/.local/share/vmlab/clients/<number>/labs/<name>-<hash>`, the
   way that `VMLAB_WORK_DIR` has already (`src/paths.rs`). `lab_local_dir` derives it from the
   root alone, so that each process gets the same answer. This also keeps sockets, locks
-  and databases on a disk of the server (D14).
+  and databases on a disk of the server (D14). With `VMLAB_WORK_DIR` on the server it is
+  `$VMLAB_WORK_DIR/clients/<number>/labs/<name>-<hash>`. `<hash>` is of the path at the
+  client. The text of the root says if a lab is one of a client: nobody has to look into the
+  mount for that, which could wait for a client that is away.
 - **F4.** So the state of a lab hangs on the number of the client and the path of the
   folder. The number is random and stays the same with a new key (A9).
 
@@ -608,14 +611,64 @@ join of strings would be wrong three times: `~` would be the home of the account
 absolute path or an absolute link would leave the mount, and so would enough `..`.
 
 - **F5.** All code that opens a host path which a user wrote goes through one resolver
-  of the lab. For a local lab it does what the code does today. For a lab on a server it
-  puts the home folder of the client in for `~`, and opens the path with `openat2` and
-  `RESOLVE_IN_ROOT` at the mount. The kernel then treats the mount as `/`, for absolute
-  paths, for links and for `..`, and no path can reach the disk of the server.
+  of the lab (`src/client_paths.rs`). For a local lab it does what the code does today. For
+  a lab on a server it puts the home folder of the client in for `~`, and walks the path
+  itself with the mount as `/`, for absolute paths, for links and for `..`. The result is
+  the real path in the mount, as text: absolute, below the mount, without a link and without
+  `..`. An earlier version of this design used `openat2` with `RESOLVE_IN_ROOT`. This cannot
+  work with F6, because the kernel follows no link in the mount for anybody.
 - **F6.** Programs that need a path as text (vmlab-hv, `smbd`, `ffmpeg`) get the path
-  that the resolver found, without a link in it.
-- **F7.** The resolver is a value that is computed before a machine starts (ADR-0003),
-  and S1 lists each place that takes a host path, so that none is left out.
+  that the resolver found. After that, a guest or another program can put a link in the
+  place of a part of it. So **the mount has the option `nosymfollow`**: below it the kernel
+  follows no link, whatever program asks, and gives the error `ELOOP`. To read what a link
+  says still works, so the resolver, `smbd` and a guest see the links as they are. A link that
+  comes too late can only make a path useless, and never leads to a file of the server.
+  - Handing over an open file instead of the path was the other way. It does not fit a
+    folder with many files, `smbd` that opens files as a guest asks for them, and a disk that
+    vmlab-hv opens again. And each new program would need it again, while the option holds
+    for all of them.
+  - `fusermount3` knows the option since version 3.17.1, and the kernel since 5.10. Ubuntu
+    24.04 has an older `fusermount3`. **There the mount hides what links say:** it answers each
+    `readlink` with `ELOOP`. The kernel sends the same request when it follows a link, and the
+    walk ends with this error. The resolver of vmlab asks with an extended attribute,
+    `system.vmlab_link`, which no walk of a path uses.
+  - This does not hang on who asks. An answer by the number of the process was looked at
+    too: the kernel gives the right one, but vmlab itself opens files, and then the kernel would
+    follow a late link for vmlab.
+  - The kernel keeps what a link says only when a file system asks for it
+    (`FUSE_CACHE_SYMLINKS`). The mount asks for it with `nosymfollow`, where it only saves time,
+    and never without. Then the kernel sends each `readlink` again, in Linux 5.10 as in 7.0. A
+    test reads a link first and then lets programs run into it.
+  - After each mount the link daemon reads the options from the list of the kernel, and
+    shows links only when `nosymfollow` is there.
+  - The one difference is for programs that follow a link by themselves, as `smbd` does
+    inside of a share: with an old `fusermount3` a link in a share is an error for the guest (S2).
+  - Tools that put a folder into an image or into a guest follow the links in it, as for a
+    local lab. When a folder of a client has links, they get a stand-in: a folder of the
+    server with the same names, in which each file is a link to the real path in the mount.
+    No content is copied for that.
+  - A disk image can name another file as its base in its own header. A template is
+    built from a copy of the image on the server, and only when this copy names no base.
+  - An `import` of a lab file through an absolute link is an error, because the reader of
+    WCL takes such a path for one outside of the lab. A relative link works.
+- **F7.** The resolver runs one time, when the lab file is loaded, and changes the paths in
+  the typed model. So all code after it works as for a local lab, and each path is a value
+  before a machine starts (ADR-0003). `src/config/host_paths.rs` lists each field with a path
+  of the host. The client makes its list (F8) from the same function, so that neither side can
+  leave one out:
+
+  | Where | Fields |
+  |---|---|
+  | `vm` | `cdrom`, `floppy`, `m1n1`, `sep_session`, `boot_logo`, `secure_boot_vars`, `media.from`, `disk.from`, `share.host`, `provision`, `playbook` |
+  | `container` | `volume.host`, `provision`, `playbook` |
+  | `on` | `run` |
+  | `template` and its variants | `m1n1`, `sep_session`, `boot_logo`, `secure_boot_vars`, `first_boot`, the `path` of a source, `media.from`, `disk.from`, `provision`, `playbook` |
+
+  Three places are no field and call the resolver themselves: the lab file with its
+  imports, the paths that a script names (`copy_to`, `copy_from`, reference pictures,
+  recordings), and the script of a run. A lab on a server cannot use all fields yet: a shared
+  folder, a volume with a host folder and the workspace of `@dev` are refused before
+  anything starts, until S2 and S5.
 
 ### 6.3 What the client allows
 
@@ -670,9 +723,16 @@ absolute path or an absolute link would leave the mount, and so would enough `..
   that starts again goes on with the lists of the last one, and waits for a server that is
   away for as long as it takes. It gives up when the server refuses the channel or does not
   know this client any more. The server also sends `release` for a lab in the list that does
-  not run there, such as one whose start has failed. So far `vm start` in the lab folder
-  makes the list, and `up` does it as soon as it works with a server. `vm start <lab>/<vm>`
-  makes none: it names a lab that runs on the server already, and has no lab file here.
+  not run there, such as one whose start has failed.
+  - **Who makes the list:** each command that starts a machine or a lab daemon: `up`,
+    `pull`, `validate`, `vm start`, all of `snapshot` and `template build`. `vm start
+    <lab>/<vm>` makes it for the lab of the present folder when that has this name. Else it
+    takes the folder from `served.json`, which has the name of each lab. For a lab that
+    another client has started it makes none, and this client needs none.
+  - **When the server releases:** the link daemon asks for the list each 15 s. A lab that has
+    had no daemon and no command of this client for 60 s is down. A command counts from the
+    moment when the link daemon has read its request. A `down` ends the daemon of the lab,
+    and `up` starts it again.
 - **F10.** The lab folder can be written from the server, so the server, or a guest with
   a share on it, could write a new path into the lab file and wait for the next `up`. So
   the client serves a path outside of the lab folder only after the user has accepted it.
@@ -934,8 +994,9 @@ The speed of all this over the real connection is in [s1-files.md](s1-files.md).
 3. The link daemon reads the list with the parser of its own build, and looks up the
    command in its table of rules (X2).
 4. It starts its own `vmlab` program and gives it this list on a pipe, with the folder of
-   the client in the mount as the current one. With a terminal it gives it a
-   pseudo-terminal.
+   the lab in the mount. The current folder of the program is `/`: a process whose folder is
+   in the mount would keep it busy, and to go there would wait for a client that is away
+   (P2, F20). With a terminal it gives it a pseudo-terminal.
 5. Input, output, errors, window size, signals and the exit code go over the channel.
 
 - **X2.** The table is one `match` over all commands of the CLI, without a default
@@ -954,7 +1015,7 @@ The speed of all this over the real connection is in [s1-files.md](s1-files.md).
 - **X6.** The words are not in the arguments of the program on the server, because each
   account there can read the process list, and `exec --password` has a password in them. The
   link daemon starts `vmlab __command` and writes one line of JSON to its standard input:
-  the words, the lab, and the path of the pseudo-terminal. The input of the command follows
+  the words, the name of the lab and its folder, and the path of the pseudo-terminal. The input of the command follows
   that line. On the client the words are in the process list, as with a local command.
 - **X7.** A name of a lab or of a machine in the words has to be made of DNS labels, with at
   most one `/`. Names become parts of paths, and the link daemon refuses any other word at
@@ -970,16 +1031,24 @@ The speed of all this over the real connection is in [s1-files.md](s1-files.md).
   (H8). `shell` is the exception, because the programs in the guest have to steer the
   terminal, as they do today.
 
-These commands work with a server so far: `status`, `down`, `destroy`, `pull`, `exec`,
-`shell`, `logs`, `vm start` without `--record`, `vm stop`, all of `snapshot`, and `lab list`,
-`info`, `stop` and `destroy`.
+These commands work with a server so far: `up` and `vm start` without `--record`,
+`validate`, `status`, `down`, `destroy`, `pull`, `exec`, `shell`, `logs`, `vm stop`, all of
+`snapshot`, `template build` without `--file`, and `lab list`, `info`, `stop` and `destroy`.
 
-**Until the server has the files of the client** it cannot find the lab by the folder. So
-the client reads the name of the lab, with its instance, in its own `vmlab.wcl` and sends it,
-and the command on the server takes the lab of this name that runs in the account. A name
-that is no DNS label is refused. Two things differ from a local command until then: a lab
-that does not run is not found, where a local command would start its daemon, and the lab
-file is the one on the server.
+**Which lab a command means.** The client finds the lab by its folder, as today. It sends
+the folder and the name, with the instance: the client can see the git worktree and the
+server cannot. The server makes the root of F3 from the folder. A name that is no DNS label
+is refused, and so is a folder that is no plain absolute path. `status`, `down`, `destroy`,
+`logs`, `exec`, `shell` and `vm stop` need no file of the client, so they work while no list
+is there (F20). One thing differs from a local command: `exec` and `shell` in a lab that does
+not run say so, and do not start its daemon.
+
+**Messages.** A path in the mount means nothing to the user. Before output goes to a client,
+a path in its mount becomes the path that it has there, and one of another client gets the
+name of that client before it (F19).
+
+**Refused:** a lab in a linked git worktree whose main checkout is frozen (O5). The client
+says so before it asks for paths or sends anything.
 
 **Why this is no general shell.** The client sends a list of arguments and never a
 command line. The link daemon starts one fixed program, its own `vmlab`, without a shell
@@ -1023,7 +1092,7 @@ paired and hostile.
 | The mount | stays | stays | stays, and gives `EIO` (F2) |
 | `exec` | the command ends on both sides. Its program goes on in the guest until it ends or `--timeout` is over | the user looks in the guest before running it again | |
 | `shell`, `logs`, console and other commands that only show something | end on both sides | the user starts them again | |
-| `up`, `down`, `destroy`, snapshots, pulls, template builds | go on at the server, the command on the client ends | `vmlab status` and `vmlab logs` show the result | `up` stops at the first file that it cannot read, with the name of the client and of the file |
+| `up`, `down`, `destroy`, snapshots, pulls, template builds | go on at the server, the command on the client ends | `vmlab status` and `vmlab logs` show the result | `up` stops at the first file that it cannot read, with the name of the client and of the file. `vmlab logs` keeps this message as `client.files_lost` |
 | Port forwards on the client | the port stays open, its connections end | new connections work | |
 | Console of S4 | the viewer says that it waits | shows the picture again | |
 
