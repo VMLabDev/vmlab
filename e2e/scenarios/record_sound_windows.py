@@ -2,7 +2,7 @@
 measurements of `record_sound`, without the restarts.
 
 The tone program paints the screen, so it runs on the desktop of the autologon
-login, through a task of the Task Scheduler. The template is copied from
+login, started once by a task of the Task Scheduler. The template is copied from
 `VMLAB_E2E_LEGACY_STORE`, as the legacy guests are.
 """
 
@@ -35,14 +35,17 @@ def run(h):
             r = system("cmd.exe", "/c", "type", rf"{GUEST}\{name}", check=False)
             return r.out.strip() if r.code == 0 else ""
 
-        def tone(seconds, every, name):
-            command = (rf"powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden "
-                       rf"-File {GUEST}\tone.ps1 {seconds} {every} {GUEST}\{name}")
-            system("schtasks.exe", "/create", "/f", "/tn", "tone", "/sc", "once", "/st", "23:59",
-                   "/ru", "dev", "/it", "/tr", command)
-            system("schtasks.exe", "/run", "/tn", "tone")
-            h.wait_until(lambda: result(name), timeout=seconds + 120, interval=1, what="the tone to end")
+        def wait_for(name, timeout):
+            h.wait_until(lambda: result(name), timeout=timeout, interval=1, what=f"the tone program's {name}")
             assert result(name) == "done", f"the tone program {result(name)}"
+
+        def tone(seconds, every, name):
+            request = lab / "request.txt"
+            request.write_text(f"{seconds} {every} {name}")
+            # Renamed in the guest, so that the program reads it whole.
+            h.vmlab("cp", str(request), rf"{M}:{GUEST}\request.new", cwd=lab)
+            system("cmd.exe", "/c", "ren", rf"{GUEST}\request.new", "request.txt")
+            wait_for(name, seconds + 60)
             return len(range(1, seconds, every))
 
         def record(name, *options):
@@ -58,8 +61,11 @@ def run(h):
                                                           check=False).out.lower(),
                          timeout=600, interval=3, what="the desktop of the autologon login")
             system("cmd.exe", "/c", "mkdir", GUEST)
-            h.vmlab("cp", str(lab / "guest/tone.ps1"), rf"{M}:{GUEST}\tone.ps1", cwd=lab)
-            # The first run compiles the program and wakes the audio service.
+            for file in ("tone.ps1", "task.ps1"):
+                h.vmlab("cp", str(lab / "guest" / file), rf"{M}:{GUEST}\{file}", cwd=lab)
+            system("powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", rf"{GUEST}\task.ps1")
+            # Windows holds tasks back for some time after the logon.
+            wait_for("ready.txt", 900)
             tone(2, 5, "warm.txt")
             time.sleep(10)
 

@@ -1,13 +1,16 @@
-# Plays a tone without a break, and marks moments in sound and picture: the
+# Plays tones without a break, and marks moments in sound and picture: the
 # Windows half of labs/record-sound-lab/guest/tone.py.
 #
-#   tone.ps1 <seconds> <seconds between marks> <result file>
+# It waits for a file `request.txt` beside it: "<seconds> <seconds between
+# marks> <result file>", plays that tone, and writes "done" or the error into
+# the result file. It stays, because Windows can take minutes to start a
+# program from outside of the desktop.
 #
 # The tone is 440 Hz. A mark is 0.3 s of 1000 Hz, and the screen is white while
 # the sound card plays it. The tone is one buffer, so this program can make no
 # break in it.
-param([int]$Seconds, [int]$Every, [string]$Result)
 $ErrorActionPreference = "Stop"
+$request = Join-Path $PSScriptRoot request.txt
 try {
     Add-Type -ReferencedAssemblies System.Windows.Forms, System.Drawing -TypeDefinition @'
 using System;
@@ -19,6 +22,9 @@ using System.Windows.Forms;
 public static class Tone {
     const int Rate = 48000;
     const int Mark = Rate * 3 / 10;
+    // The desktop shows a new picture one refresh of 60 Hz later. As a video
+    // player does, the program gives it that much ahead of the sound.
+    const int Refresh = Rate / 60;
 
     [StructLayout(LayoutKind.Sequential, Pack = 1)]
     struct Format { public ushort Tag, Channels; public uint Rate, Bytes; public ushort Align, Bits, Extra; }
@@ -73,7 +79,7 @@ public static class Tone {
             var time = new Time { Type = 2 };
             Check(waveOutGetPosition(wave, ref time, Marshal.SizeOf(typeof(Time))), "waveOutGetPosition");
             long frame = time.Type == 2 ? time.Value : time.Value / 4;
-            if (InMark(frame, seconds, every) != white) {
+            if (InMark(frame + Refresh, seconds, every) != white) {
                 white = !white;
                 screen.BackColor = white ? Color.White : Color.Black;
                 screen.Refresh();
@@ -87,8 +93,21 @@ public static class Tone {
     }
 }
 '@
-    [Tone]::Play($Seconds, $Every)
-    "done" | Set-Content -Encoding ascii $Result
+    "done" | Set-Content -Encoding ascii (Join-Path $PSScriptRoot ready.txt)
 } catch {
-    "failed: $_" | Set-Content -Encoding ascii $Result
+    "failed: $_" | Set-Content -Encoding ascii (Join-Path $PSScriptRoot ready.txt)
+    exit 1
+}
+while ($true) {
+    Start-Sleep -Milliseconds 200
+    if (-not (Test-Path $request)) { continue }
+    $seconds, $every, $result = (Get-Content $request).Trim() -split " "
+    Remove-Item $request
+    try {
+        [Tone]::Play([int]$seconds, [int]$every)
+        $said = "done"
+    } catch {
+        $said = "failed: $_"
+    }
+    $said | Set-Content -Encoding ascii (Join-Path $PSScriptRoot $result)
 }
