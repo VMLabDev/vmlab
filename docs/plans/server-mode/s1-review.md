@@ -62,7 +62,7 @@ run on a server yet, so no machine took part in this.
 The fuzz target `client_files` (T41 in [fuzz-coverage.md](../../reviews/fuzz-coverage.md)) ran
 for 65 minutes in three processes with the repaired code. It made 22.6 million inputs and
 reached 9,822 edges, and found no crash, no hang, no lack of memory and no breach of its
-rules. In its last 20 minutes it found two new edges.
+rules. In its last 14 minutes it found two new edges.
 
 ## Faults that are repaired
 
