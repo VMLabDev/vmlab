@@ -527,11 +527,12 @@ SRC
     made: no connection to the internet, no analytics, no FileVault. It turns
     the search, the download and the installation of updates off, which
     System Settings shows. It reads the pages with `tesseract`, so the host
-    must have that program for a build of 27.3.1. A part of the first work of
-    27.3.1 does not end by itself. The build goes on after 15 minutes, and
-    after the login at 34 minutes of that boot, and the log names the program
-    that still works. `vmlab template stop macos` ends a build at any time
-    and leaves nothing in the store.
+    must have that program for a build of 27.3.1. Some programs of
+    27.3.1 work without an end, so the guest never gets quiet and the time
+    ends this wait: 15 minutes after the start of the first boot, and 34
+    minutes after the start of the boot with the login. The log names the
+    program that still works. `vmlab template stop macos` ends a build at any
+    time and leaves nothing in the store.
   DOC
 
   p <<DOC

@@ -2799,7 +2799,9 @@ Each is a row for the release in `src/template/macos_setup.rs` and
   works without an end (G1612). The log names it, and the account is made
   after that time. After the first login another one, `PerfPowerServices`,
   uses 0.3 to 0.6 CPUs without an end, so that wait too ends at its limit,
-  2040 s of the boot.
+  2040 s of the boot. No other rule was found in the samples of two first
+  logins (`reports/card-3172.md`, section 5): the total use also stays flat
+  while the guest is busy.
 - **TB18. The pages of the setup.** The first login shows seven pages and
   questions before the desktop. The build reads the screen with vmlab's OCR
   each 4 s, by tesseract, and knows a page by a text on it. It brings each
