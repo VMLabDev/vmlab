@@ -649,10 +649,7 @@ fn a_halt_request_is_answered_when_every_job_that_it_met_is_over() {
     t.gpu.lock().agx_function().unwrap().set_call_clock(clock);
     let flying = || t.gpu.lock().agx_function().unwrap().flying();
     let halt = || send(&mut t.gpu.lock(), EP_DOORBELL, MSG_HALT << MSG_SHIFT);
-    let count = || {
-        t.scene
-            .kread64(fuzzing::FW_STATUS + fw_status::HALT_COUNT)
-    };
+    let count = || t.scene.kread64(fuzzing::FW_STATUS + fw_status::HALT_COUNT);
     let waits = || Err(RenderError::Builds(Built::default()));
     // The fragment job waits for no stamp of the vertex job.
     let free = fuzzing::STAMPS + 4 * u64::from(fuzzing::FRAG_SLOT);
