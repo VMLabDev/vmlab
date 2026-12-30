@@ -14,7 +14,9 @@
 //! console, so a panic shows as a reset that nobody asked for.
 
 mod guest;
+mod screen;
 
+use std::collections::HashMap;
 use std::io::{Read as _, Seek as _, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -31,7 +33,7 @@ use super::build::{
     build_lab_name, cancelable, log_build_gpu, prepare_build_lab, shutdown_for_seal,
     synth_spec_lab,
 };
-use super::macos::BootSet;
+use super::macos::{BootSet, Version};
 use crate::config::model::TemplateDef;
 use crate::labd::display::Display;
 use crate::labd::events::EventLog;
@@ -49,6 +51,12 @@ const BUILD_VM: &str = "build";
 const TRIES: usize = 3;
 /// How often the build types the password into the login window.
 const LOGINS: usize = 5;
+/// How often the build brings a choice of a setup page into its state.
+const CHOICES: usize = 3;
+/// How often the build has the Dock ask for its icons again.
+const ICON_ROUNDS: usize = 4;
+/// The looks in a row that must show the same Dock before it counts.
+const SAME_DOCK: usize = 3;
 /// The free space below which the build ends: a guest that writes to a full
 /// file system fails in ways that no message names.
 const LEAST_FREE: u64 = 5 << 30;
@@ -90,6 +98,24 @@ pub(super) struct Times {
     pub window_page: Duration,
     /// The part of the limit of a boot that is kept for its shutdown.
     pub kept: Duration,
+    /// The most that the first-boot work of 27.3.1 takes, from the start of
+    /// the boot. One of its programs works without an end (stop G1612).
+    pub first_work: Duration,
+    /// Between two looks at the screen for a page of the setup.
+    pub page_look: Duration,
+    /// The most that a choice on a page takes to show its new state.
+    pub page_choice: Duration,
+    /// From a press of the button of a page to the next one, while the page
+    /// is still there: a press while a question opens is lost.
+    pub page_again: Duration,
+    /// Between the moves and the press of a click: the guest is slow.
+    pub click: Duration,
+    /// Between two looks at the Dock.
+    pub dock_look: Duration,
+    /// The most that the Dock takes to come and to stay the same.
+    pub dock: Duration,
+    /// The part of the limit of a boot that is kept for the icons.
+    pub icons: Duration,
     /// From a panic to the reset by the guest's watchdog: 60 to 70 s
     /// (`reports/card-2923.md`), and more on a busy host.
     pub reset: Duration,
@@ -112,6 +138,14 @@ impl Default for Times {
             window_draws: Duration::from_secs(20),
             window_page: Duration::from_secs(5),
             kept: Duration::from_secs(60),
+            first_work: Duration::from_secs(900),
+            page_look: Duration::from_secs(4),
+            page_choice: Duration::from_secs(60),
+            page_again: Duration::from_secs(60),
+            click: Duration::from_millis(600),
+            dock_look: Duration::from_secs(10),
+            dock: Duration::from_secs(180),
+            icons: Duration::from_secs(900),
             reset: Duration::from_secs(180),
         }
     }
@@ -124,12 +158,28 @@ type FreeSpace = Arc<dyn Fn(&Path) -> Option<u64> + Send + Sync>;
 /// The real sync of the disk of a boot.
 type SyncDisk = Arc<dyn Fn(&std::fs::File) -> std::io::Result<()> + Send + Sync>;
 
+/// Reads the words on a picture of the screen.
+type Words = Arc<
+    dyn Fn(image::RgbImage) -> futures::future::BoxFuture<'static, Result<String>> + Send + Sync,
+>;
+
+/// The words that tesseract reads. At twice the size it knew each kept
+/// picture of the pages.
+fn words(image: image::RgbImage) -> futures::future::BoxFuture<'static, Result<String>> {
+    let options = crate::vision::OcrOptions {
+        scale: Some(2),
+        layout: Some(crate::vision::Layout::Sparse),
+    };
+    Box::pin(async move { crate::vision::ocr(&image, None, &options).await })
+}
+
 /// What a test puts in the place of the clock and of the host.
 #[derive(Clone)]
 pub(super) struct Rig {
     pub times: Times,
     pub free: FreeSpace,
     pub sync: SyncDisk,
+    pub words: Words,
 }
 
 impl Default for Rig {
@@ -138,6 +188,7 @@ impl Default for Rig {
             times: Times::default(),
             free: Arc::new(super::artefact::free_space),
             sync: Arc::new(std::fs::File::sync_all),
+            words: Arc::new(words),
         }
     }
 }
@@ -428,7 +479,14 @@ impl Setup<'_> {
             return self.steps(runtime, vm, watch).await;
         }
         let up = cancelable(&self.control.cancel, runtime.up(&[], self.log.clone()));
-        up.await.context("the build VM did not start")?;
+        if let Err(why) = up.await {
+            // Its process can miss a time limit on a busy host (stop G2531).
+            let why = why.context("the build VM did not start");
+            return Err(match self.control.cancel.is_cancelled() {
+                true => Fault::Fatal(why),
+                false => Fault::Again(format!("{why:#}")),
+            });
+        }
         let guest = Guest {
             vm: vm.clone(),
             times: self.rig.times.clone(),
@@ -438,14 +496,24 @@ impl Setup<'_> {
                 guest.answers().await?;
                 (self.log)("macos-m1: the agent answered\n".into());
                 self.no_sleep(&guest).await?;
+                let times = &self.rig.times;
+                let newest = self.boot_set.release() == Version::V27_3_1;
                 if boot == Stage::FirstBoot {
-                    self.settle(&guest, None).await?;
+                    let until = newest.then(|| began + times.first_work);
+                    self.settle(&guest, until).await?;
                     self.make_account(&guest, account).await?;
+                    return self.remove_reports(&guest).await;
+                }
+                self.log_in(&guest, account).await?;
+                if newest {
+                    self.step(&guest, &guest::UPDATES_OFF, &[], None).await?;
+                }
+                self.keyboard_type(&guest, account).await?;
+                let until = began + times.limit.saturating_sub(times.kept);
+                if newest {
+                    self.settle(&guest, Some(until - times.icons)).await?;
+                    self.icons(&guest, until).await;
                 } else {
-                    let times = &self.rig.times;
-                    self.log_in(&guest, account).await?;
-                    self.keyboard_type(&guest, account).await?;
-                    let until = began + times.limit.saturating_sub(times.kept);
                     self.settle(&guest, Some(until)).await?;
                 }
                 self.remove_reports(&guest).await
@@ -460,30 +528,32 @@ impl Setup<'_> {
     }
 
     /// B1.2 and B2.4: wait until no process of the guest works any more. The
-    /// first boot has to get there, or it runs into its limit. The work after
-    /// a login may go on `until` a time, and the disk is good all the same.
+    /// first boot of 13.5 has to get there, or it runs into its limit. The
+    /// work of 27.3.1 and the work after a login may go on `until` a time,
+    /// and the disk is good all the same.
     async fn settle(&self, guest: &Guest, until: Option<Instant>) -> Result<(), Fault> {
         let mut loads = Vec::new();
+        let mut busiest = String::new();
         let mut before: Option<guest::Sample> = None;
         while !guest::settled(&loads) {
             let next = Instant::now() + self.rig.times.sample;
             if until.is_some_and(|until| next > until) {
-                (self.log)(
-                    "macos-m1: macOS still works after the login, and the time of the boot is \
-                     over: the disk is good without the end of that work\n"
-                        .into(),
-                );
+                (self.log)(format!(
+                    "macos-m1: macOS still works{busiest}, and the time for that work is over: \
+                     the disk is good without its end\n"
+                ));
                 return Ok(());
             }
             let output = guest.run(&guest::SAMPLE, &[], None).await;
             if let Some(sample) = guest::Sample::parse(&String::from_utf8_lossy(&output.stdout)) {
                 if let Some(before) = &before {
-                    let load = sample.busiest_since(before);
+                    let guest::Load { name, cpus, all } = sample.load_since(before);
                     let processes = sample.processes();
                     (self.log)(format!(
-                        "macos-m1: {processes} processes, the busiest uses {load} CPUs\n"
+                        "macos-m1: {processes} processes use {all} CPUs, the busiest {cpus}\n"
                     ));
-                    loads.push(load);
+                    busiest = format!(" (\"{name}\" uses {cpus} CPUs)");
+                    loads.push(cpus);
                 }
                 before = Some(sample);
             }
@@ -544,11 +614,151 @@ impl Setup<'_> {
         }
         (self.log)("macos-m1: the user is logged in\n".into());
         // The limit of the boot ends this wait.
+        let pages = screen::pages(self.boot_set.release());
+        let mut pressed = HashMap::new();
         while !guest.shows(&guest::DESKTOP, account, Instant::now()).await {
-            tokio::time::sleep(times.poll).await;
+            if pages.is_empty() {
+                tokio::time::sleep(times.poll).await;
+            } else {
+                self.setup_page(guest, pages, &mut pressed).await?;
+                tokio::time::sleep(times.page_look).await;
+            }
         }
         (self.log)("macos-m1: the desktop is there\n".into());
         Ok(())
+    }
+
+    /// Look at the screen once and answer the page of the setup that it
+    /// shows. `pressed` has the time of the last press on each page. The
+    /// page goes on only when the screen shows each choice as it must be.
+    async fn setup_page(
+        &self,
+        guest: &Guest,
+        pages: &'static [screen::Page],
+        pressed: &mut HashMap<&'static str, Instant>,
+    ) -> Result<(), Fault> {
+        let times = &self.rig.times;
+        // A picture that did not come is no page: the next look is soon.
+        let Some(image) = guest.picture().await else {
+            return Ok(());
+        };
+        let words = (self.rig.words)(image).await;
+        let words = words.context("reading the pages of the setup")?;
+        let Some(page) = screen::page(pages, &words) else {
+            return Ok(());
+        };
+        if (pressed.get(page.name)).is_some_and(|at| at.elapsed() < times.page_again) {
+            return Ok(());
+        }
+        for &(x, y, on) in page.choices {
+            if !self.choose(guest, (x, y), on).await {
+                return Err(Fault::Again(format!(
+                    "a choice on the page \"{}\" of the setup does not take its state",
+                    page.name
+                )));
+            }
+        }
+        guest.click(page.button).await;
+        pressed.insert(page.name, Instant::now());
+        (self.log)(format!(
+            "macos-m1: the page \"{}\" of the setup is answered\n",
+            page.name
+        ));
+        Ok(())
+    }
+
+    /// Bring the choice at `at` into the state `on`: whether the screen shows
+    /// it.
+    async fn choose(&self, guest: &Guest, at: (u32, u32), on: bool) -> bool {
+        let times = &self.rig.times;
+        for number in 0..=CHOICES {
+            let until = Instant::now() + times.page_choice;
+            loop {
+                let image = guest.picture().await;
+                let state = image.map(|image| screen::is_on(&image, at));
+                if state == Some(on) {
+                    return true;
+                }
+                // Before the first click one picture is enough.
+                if (number == 0 && state.is_some()) || Instant::now() >= until {
+                    break;
+                }
+                tokio::time::sleep(times.page_look).await;
+            }
+            if number < CHOICES {
+                guest.click(at).await;
+            }
+        }
+        false
+    }
+
+    /// Look for tiles of the Dock without a picture, and have macOS draw the
+    /// icons again while there are some. An icon that was drawn too late
+    /// stays blank in the store of icons on the disk, so with a blank tile
+    /// at the end the store is left empty: each clone then draws its own.
+    async fn icons(&self, guest: &Guest, until: Instant) {
+        let times = &self.rig.times;
+        for round in 0.. {
+            let blank = self.dock(guest).await;
+            (self.log)(match &blank {
+                Some(blank) => format!(
+                    "macos-m1: {} of {} programs in the Dock have no picture{}\n",
+                    blank.len(),
+                    screen::PROGRAMS,
+                    match blank[..] {
+                        [] => String::new(),
+                        _ => format!(", by their places: {blank:?}"),
+                    }
+                ),
+                None => "macos-m1: the screen shows no Dock that stays the same\n".into(),
+            });
+            if blank.is_some_and(|blank| blank.is_empty()) {
+                return;
+            }
+            let time = Instant::now() + times.dock < until;
+            let again = round < ICON_ROUNDS && time;
+            // A picture is no reason to throw a good boot away.
+            let how = if again { "again" } else { "leave" };
+            let emptied = guest.run(&guest::ICONS_EMPTY, &[how], None).await;
+            if emptied.exit_code != 0 {
+                (self.log)(format!(
+                    "warning: macos-m1: the store of icons in the guest is not empty (the step \
+                     ended with {}), so blank pictures can stay in the template\n",
+                    emptied.exit_code
+                ));
+            }
+            if again {
+                continue;
+            }
+            (self.log)(
+                "warning: macos-m1: the Dock never had all of its pictures, so the template has \
+                 no finished icons: a clone draws them at its first login, and some can stay \
+                 blank there\n"
+                    .into(),
+            );
+            return;
+        }
+        unreachable!("the last round returns")
+    }
+
+    /// The blank places of the Dock, when [`SAME_DOCK`] looks in a row show
+    /// the same ones.
+    async fn dock(&self, guest: &Guest) -> Option<Vec<u32>> {
+        let times = &self.rig.times;
+        let until = Instant::now() + times.dock;
+        let mut last = None;
+        let mut same = 0;
+        while Instant::now() < until {
+            tokio::time::sleep(times.dock_look).await;
+            let image = guest.picture().await;
+            let blank = image.and_then(|image| screen::blank_tiles(&image));
+            same = if blank == last { same + 1 } else { 1 };
+            last = blank;
+            if last.is_some() && same >= SAME_DOCK {
+                return last;
+            }
+        }
+        None
     }
 
     /// B2.3: answer the window that asks for the type of the USB keyboard.
@@ -938,6 +1148,23 @@ impl Guest {
     fn display(&self) -> Result<Display> {
         let display = self.vm.clone().display();
         display.context("the build VM has no display")
+    }
+
+    /// The present picture of the screen, `None` when none came.
+    async fn picture(&self) -> Option<image::RgbImage> {
+        self.display().ok()?.grab().await.ok()
+    }
+
+    /// Move the pointer to `(x, y)` and press its first button. A click that
+    /// is lost shows on the screen.
+    async fn click(&self, (x, y): (u32, u32)) {
+        let (x, y) = (i64::from(x), i64::from(y));
+        let Ok(display) = self.display() else { return };
+        for at in [(x - 6, y - 4), (x, y)] {
+            let _ = display.mouse_move(at.0, at.1).await;
+            tokio::time::sleep(self.times.click).await;
+        }
+        let _ = display.mouse_click("left", Some((x, y))).await;
     }
 
     /// Run a script, again while the agent gives no answer: each one can run

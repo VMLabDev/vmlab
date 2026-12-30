@@ -187,6 +187,12 @@ pub trait Guest: Send + Sync {
     fn exec(&self, argv: &[String], stdin: &[u8]) -> Option<(i32, String)>;
     /// Keys pressed together.
     fn keys(&self, _keys: &[&str]) {}
+    /// The first button pressed where the pointer went last.
+    fn click(&self, _at: (u32, u32)) {}
+    /// The picture of the screen; `None` for a small black one.
+    fn screen(&self) -> Option<image::RgbImage> {
+        None
+    }
     /// Whether the guest resets itself in place after this command: its
     /// agent goes at once, the event comes after the time, and the agent of
     /// the next boot answers after the same time again.
@@ -736,6 +742,8 @@ pub(crate) struct FakeProc {
     agent_exec_fails: Option<String>,
     agent_first_exec_late: AtomicBool,
     guest: Option<Played>,
+    /// Where the pointer is.
+    pointer: std::sync::Mutex<(u32, u32)>,
     /// The in-place resets that the in-memory control tells of.
     resets: watch::Sender<u64>,
     guest_resets: super::GuestResets,
@@ -756,6 +764,7 @@ struct FakeAgent {
 impl FakeProc {
     fn new(name: String) -> Self {
         Self {
+            pointer: Default::default(),
             name,
             exited: watch::Sender::new(None),
             guest_shutdown: AtomicBool::new(false),
@@ -1036,7 +1045,8 @@ impl Input for FakeCapabilities {
         Ok(())
     }
 
-    async fn pointer_to(&self, _x: u32, _y: u32) -> Result<()> {
+    async fn pointer_to(&self, x: u32, y: u32) -> Result<()> {
+        *self.0.pointer.lock().expect("fake pointer lock") = (x, y);
         Ok(())
     }
 
@@ -1044,7 +1054,10 @@ impl Input for FakeCapabilities {
         Ok(())
     }
 
-    async fn button(&self, _button: &str, _down: bool) -> Result<()> {
+    async fn button(&self, _button: &str, down: bool) -> Result<()> {
+        if let (Some(Played(guest)), true) = (&self.0.guest, down) {
+            guest.click(*self.0.pointer.lock().expect("fake pointer lock"));
+        }
         Ok(())
     }
 }
@@ -1052,7 +1065,8 @@ impl Input for FakeCapabilities {
 #[async_trait::async_trait]
 impl Frames for FakeCapabilities {
     async fn capture(&self) -> Result<image::RgbImage> {
-        Ok(image::RgbImage::new(4, 3))
+        let played = self.0.guest.as_ref().and_then(|p| p.0.screen());
+        Ok(played.unwrap_or_else(|| image::RgbImage::new(4, 3)))
     }
 }
 

@@ -171,6 +171,11 @@ impl BootSet {
         BootSet::of_release(dir, Version::built(version).unwrap_or_default())
     }
 
+    /// The release that the set boots.
+    pub fn release(&self) -> Version {
+        self.release
+    }
+
     /// Whether the kernel of the release puts its key store requests in the
     /// form that vmlab-hv's key bags read (card #3678): not that of 13.
     pub fn has_key_bags(&self) -> bool {
@@ -1935,6 +1940,7 @@ pub fn prepare(
     let host = HostConfig::load_default().context("the host config is unreadable")?;
     let gpu = def.gpu.as_ref();
     let boot = gpu.map(|gpu| checks::Boot::of_host(gpu, target.memory, &host));
+    let boots = boot.is_some();
     let in_template = || format!("template \"{}\"", def.name);
     let warnings = checks::Host::of(work, &target.store, boot).check();
     for warning in warnings.with_context(in_template)? {
@@ -1948,6 +1954,9 @@ pub fn prepare(
             Version::template_names()
         )
     })?;
+    if boots {
+        checks::reads_the_setup(release, checks::TESSERACT).with_context(in_template)?;
+    }
     // The agent first: a build without it refuses before the hash of the
     // restore image is taken (card MC14a).
     let agent = agent_in(&crate::agent_asset::candidate_dirs(), &def.arch)?;
@@ -2060,6 +2069,17 @@ pub(crate) mod tests {
     //! built in memory by the test, with names of the restore image and
     //! contents of the test's own.
     use super::*;
+
+    /// G1610 (N3 of the review of #3262): on a Mac the data volume names the
+    /// volume group. The setup of 27.3.1 needs that, and the disks of the
+    /// other versions keep the system volume.
+    #[test]
+    fn the_data_volume_names_the_group_of_27_3_1_only() {
+        for version in Version::ALL {
+            let by_data = matches!(version.group_by(), disk::GroupBy::Data);
+            assert_eq!(by_data, version == Version::V27_3_1, "{version:?}");
+        }
+    }
 
     /// One member of a made-up archive.
     struct Entry<'a> {

@@ -261,6 +261,40 @@ that guest is HolyC source, as in `vmlab exec temple -- 'Dir;'`. The output is
 what the command printed, as plain text; a compile error or an uncaught
 exception exits 1 with the compiler's or the OS's report.
 
+### macOS on the Apple M1 machine
+
+```wcl
+template "macos" {
+  arch = "aarch64"  version = "27.3.1"  board = "j274"  profile = "macos-m1"
+  source "image" { path = "hv/apple-assets/macos/27.3.1/restore.ipsw" }
+  gpu { mode = "agx" }
+  login "lab" { user = "lab" password = "vmlab123!" }
+}
+```
+
+- `version` is exactly `13.5` or `27.3.1`. The restore image is the user's own
+  file. Its path may be absolute or a link; a `url` is refused.
+- 27.3.1 has two encrypted images. Their keys are the `image_key` lines in
+  `host { apple { … } }`. The user gets the image and the keys on a Mac with
+  `perl scripts/macos-image-keys.pl 27.3.1`. A build asks Apple for nothing. With
+  a missing or wrong key it refuses before it writes a disk and names the image
+  and the script.
+- `pmp_clpc_name` in the same block may stay empty. macOS then uses four of its
+  eight CPUs, and the build warns.
+- `login` and `gpu { mode = "agx" }` belong together. With both the build boots
+  macOS, makes the administrator, logs it in once, and seals. With neither it
+  boots nothing and the template has no user. `vmlab123!` is the known password
+  of our recipes; there is no default.
+- The build of 27.3.1 needs `tesseract` on the host: it reads the pages of the
+  setup and answers them (no network, no analytics, no FileVault, download of updates off).
+  It draws blank icons of the Dock again before it seals.
+- `sep_session = "<path>"` (27.3.1 only, optional) names the user's file for the
+  state of a session. Without it the user logs in and the widgets show placeholders.
+- It needs a host GPU with Vulkan 1.3, 60 GB free, and 20 GiB of memory. A boot
+  that panics is tried again, three times at most.
+- The result carries the mark `apple-derived`: `template push` and `template
+  export` refuse it. A clone needs `gpu { mode = "agx" }` of its own.
+
 ### Versions
 
 The block's `version` is a fixed prefix identifying the upstream release. vmlab
