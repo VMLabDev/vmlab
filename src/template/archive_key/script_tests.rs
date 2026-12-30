@@ -182,7 +182,12 @@ fn firmware(numbers: &[u32]) -> Vec<u8> {
     const RET: u32 = 0xd65f_03c0;
     // The function that sends starts at word 0, the other one at word 2.
     let mut code = vec![0xd370_7c28, RET, NOP, RET];
-    let pair = |n: u32| [0x5280_0001 | (n & 0xffff) << 5, 0x72a0_0001 | (n >> 16) << 5];
+    let pair = |n: u32| {
+        [
+            0x5280_0001 | (n & 0xffff) << 5,
+            0x72a0_0001 | (n >> 16) << 5,
+        ]
+    };
     let call = |code: &mut Vec<u32>, to: usize| {
         let by = (to as u32).wrapping_sub(code.len() as u32);
         code.push(0x9400_0000 | (by & 0x03ff_ffff));
@@ -250,7 +255,11 @@ impl Mac {
             ("Cryptex1,SystemOS", "sys.dmg.aea", &sys, &sys),
             ("Cryptex1,AppOS", "app.dmg", &app, &app),
         ];
-        files.extend(values.iter().map(|(key, body)| (*key, *key, &body[..], &body[..])));
+        files.extend(
+            values
+                .iter()
+                .map(|(key, body)| (*key, *key, &body[..], &body[..])),
+        );
         let image = macos::tests::manifest_ipsw(&files);
         let mac = Mac::with(image, [os, sys]);
         let cdn = "https://made-up.cdn-apple.com/";
@@ -271,7 +280,10 @@ impl Mac {
         }
         let source = Path::new(env!("CARGO_MANIFEST_DIR")).join(SCRIPT);
         let mut script = std::fs::read_to_string(source).unwrap();
-        for release in [apple_assets::RESTORE_IMAGE, apple_assets::RESTORE_IMAGE_27_3_1] {
+        for release in [
+            apple_assets::RESTORE_IMAGE,
+            apple_assets::RESTORE_IMAGE_27_3_1,
+        ] {
             let asset = apple_assets::entry(release).unwrap();
             script = script
                 .replace(&asset.size.to_string(), &image.len().to_string())
@@ -418,7 +430,10 @@ impl Mac {
     fn values(&self, name: &str) -> (bool, bool) {
         let apple = self.written(name).apple;
         let pmp = apple.pmp_clpc_name.as_ref().map(|n| n.expose() == NAME);
-        let dcp = apple.dcp_interface.as_ref().map(|v| v.number() == Some(NUMBER));
+        let dcp = apple
+            .dcp_interface
+            .as_ref()
+            .map(|v| v.number() == Some(NUMBER));
         assert!(pmp != Some(false) && dcp != Some(false));
         (pmp.is_some(), dcp.is_some())
     }
@@ -603,7 +618,11 @@ fn the_image_of_13_5_gives_the_name_alone() {
     for names in [&[NAME][..], &[]] {
         let values = value_files(names, &[]);
         let mut files: Vec<(&str, &str, &[u8], &[u8])> = vec![("OS", "os.dmg", &plain, &plain)];
-        files.extend(values.iter().map(|(key, body)| (*key, *key, &body[..], &body[..])));
+        files.extend(
+            values
+                .iter()
+                .map(|(key, body)| (*key, *key, &body[..], &body[..])),
+        );
         let mac = Mac::with(
             macos::tests::manifest_ipsw(&files),
             [Vec::new(), Vec::new()],
@@ -645,16 +664,48 @@ fn a_value_that_is_not_found_one_time_is_named_and_not_guessed() {
     let mut damaged = one();
     damaged[2].1 = im4p(b"no program");
     for (values, found, wants) in [
-        (one().to_vec(), (true, true), ["Wrote pmp_clpc_name and dcp_interface", "keep one"]),
-        (value_files(&[], &[NUMBER]).to_vec(), (false, true), [pmp, cpus]),
-        (value_files(&[NAME, "YYY"], &[NUMBER]).to_vec(), (false, true), ["pmp_clpc_name: 2 values fit", cpus]),
-        (value_files(&[NAME], &[]).to_vec(), (true, false), ["dcp_interface: not found", display]),
-        (value_files(&[NAME], &[NUMBER, 0x0abc_def0]).to_vec(), (true, false), ["dcp_interface: 2 values fit", display]),
+        (
+            one().to_vec(),
+            (true, true),
+            ["Wrote pmp_clpc_name and dcp_interface", "keep one"],
+        ),
+        (
+            value_files(&[], &[NUMBER]).to_vec(),
+            (false, true),
+            [pmp, cpus],
+        ),
+        (
+            value_files(&[NAME, "YYY"], &[NUMBER]).to_vec(),
+            (false, true),
+            ["pmp_clpc_name: 2 values fit", cpus],
+        ),
+        (
+            value_files(&[NAME], &[]).to_vec(),
+            (true, false),
+            ["dcp_interface: not found", display],
+        ),
+        (
+            value_files(&[NAME], &[NUMBER, 0x0abc_def0]).to_vec(),
+            (true, false),
+            ["dcp_interface: 2 values fit", display],
+        ),
         // The same number two times is one value.
-        (value_files(&[NAME], &[NUMBER, NUMBER]).to_vec(), (true, true), ["Wrote pmp_clpc_name and dcp_interface", "keep one"]),
+        (
+            value_files(&[NAME], &[NUMBER, NUMBER]).to_vec(),
+            (true, true),
+            ["Wrote pmp_clpc_name and dcp_interface", "keep one"],
+        ),
         (damaged.to_vec(), (true, false), ["is damaged", display]),
-        (one()[..2].to_vec(), (true, false), ["names no DCP", display]),
-        (one()[1..].to_vec(), (false, true), ["names no KernelCache", cpus]),
+        (
+            one()[..2].to_vec(),
+            (true, false),
+            ["names no DCP", display],
+        ),
+        (
+            one()[1..].to_vec(),
+            (false, true),
+            ["names no KernelCache", cpus],
+        ),
     ] {
         let mac = Mac::with_values(OS_URL, &values);
         let ran = mac.run(&["--keys-only", RELEASE], None);

@@ -257,7 +257,11 @@ mod tests {
         assert!(has_a_display(Version::V27_3_1, &with).is_ok());
         let why = has_a_display(Version::V27_3_1, &without).unwrap_err();
         let why = why.to_string();
-        for want in ["no display", "host.apple.dcp_interface", archive_key::SCRIPT] {
+        for want in [
+            "no display",
+            "host.apple.dcp_interface",
+            archive_key::SCRIPT,
+        ] {
             assert!(why.contains(want), "{want}: {why}");
         }
     }
