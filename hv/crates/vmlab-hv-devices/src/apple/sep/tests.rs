@@ -1866,10 +1866,10 @@ fn the_key_bags_answer_a_27_3_1_guest_through_its_buffers() {
     assert_eq!((status, block.len() > 128), (0, true));
     assert!(sep.refused().is_empty());
     for _ in 0..2 {
-        let refused = key_bag(&mut sep, &memory, 0x08, &[0; 32]);
+        let refused = key_bag(&mut sep, &memory, 0x23, &[0; 32]);
         assert_eq!(refused, (SKS_FAILED, vec![]));
     }
-    let not_built = [(0x08, key_store::Bad::NotBuilt)];
+    let not_built = [(0x23, key_store::Bad::NotBuilt)];
     assert!(sep.refused().iter().eq(&not_built));
     // Card #3694: no data for the state of a session that is there, and then
     // the data of a made-up file: a set of one field, whose bag is locked.

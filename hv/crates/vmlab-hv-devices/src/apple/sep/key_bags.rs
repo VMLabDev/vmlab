@@ -16,6 +16,12 @@
 //! the machine's root key, and the whole block has an HMAC under the root key.
 //! So a block of another machine, or a changed one, is refused.
 //!
+//! **The keys of the keychain** (card #3704). [`WRAP`] seals a key of the
+//! guest under a class key of a bag, and [`UNWRAP`] gives it back. The guest
+//! stores what is sealed. The sizes and places are those of the trace of a
+//! real SEP in `card-3037.md`, section 4, "Keys". A key of the classes that
+//! need the unlocked user is there only while the bag is unlocked.
+//!
 //! **What the machine keeps** ([`State`]): one file of mode 600 with the root
 //! key, and for each bag its generation and the count of wrong passwords since
 //! the last right one. It goes with the disk: a disk without its file has no
@@ -45,6 +51,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use aes_gcm::aead::rand_core::RngCore as _;
 use aes_gcm::aead::{AeadInPlace as _, OsRng};
 use aes_gcm::{Aes256Gcm, KeyInit as _, Nonce, Tag};
+use aes_kw::KekAes256;
 use hmac::{Hmac, Mac as _};
 use sha2::{Digest as _, Sha256};
 use vmlab_hv_proto::sep_session::{SepSession, Source};
@@ -59,10 +66,12 @@ pub const LOAD: u8 = 0x03;
 pub const SESSION_STATE: u8 = 0x04;
 pub const UNLOAD: u8 = 0x05;
 pub const NAME: u8 = 0x06;
+pub const WRAP: u8 = 0x08;
 pub const SET_SESSION: u8 = 0x0d;
 pub const UNLOCK: u8 = 0x18;
 pub const EXTENDED_STATE: u8 = 0x19;
 pub const CHECK: u8 = 0x21;
+pub const UNWRAP: u8 = 0x45;
 
 /// The version in which 27.3.1 sends `command` (TR, our boots). No other one
 /// is built. `None`: it is none of a bag's life.
@@ -70,7 +79,7 @@ pub fn version(command: u8) -> Option<u32> {
     Some(match command {
         MAKE => 4,
         SAVE | SESSION_STATE | SET_SESSION | CHECK => 1,
-        LOAD | UNLOAD | NAME | UNLOCK | EXTENDED_STATE => 0,
+        LOAD | UNLOAD | NAME | WRAP | UNLOCK | EXTENDED_STATE | UNWRAP => 0,
         _ => return None,
     })
 }
@@ -79,6 +88,11 @@ pub fn version(command: u8) -> Option<u32> {
 pub const FAILED: u8 = 0xff;
 pub const NO_SESSION: u8 = 0xfd;
 pub const WRONG_SECRET: u8 = 0xfb;
+
+/// No key for the class while the bag is locked.
+pub const NO_PERMISSION: u8 = 0xfe;
+/// A wrapped key that this bag and class did not make, or that was changed.
+pub const NOT_OURS: u8 = 0xed;
 
 /// The bits of a bag's state. No text gives their values: with these the
 /// logins of our boots go on.
@@ -106,6 +120,18 @@ pub const MOST_BAGS: usize = 256;
 const KEYS: usize = 4 * 32;
 type Keys = Zeroizing<[u8; KEYS]>;
 type HmacSha256 = Hmac<Sha256>;
+
+/// The key that [`WRAP`] takes, and what it gives for it: 8 bytes more, with
+/// which a change shows (RFC 3394, and the text at `ks_crypt` in Apple's
+/// published `SecKeybagSupport.c` of `Security-60420.140.26`).
+const PLAIN: usize = 32;
+const WRAPPED: usize = PLAIN + 8;
+/// The handle that stands for no user's bag: our boots of 27.3.1 wrap keys
+/// with it before the first login, for the classes [`SYSTEM_CLASSES`] alone
+/// (TR). Its keys come from the machine's root key, and no password protects
+/// them.
+const SYSTEM: i32 = -6;
+const SYSTEM_CLASSES: std::ops::RangeInclusive<u32> = 10..=11;
 
 /// Why a command failed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -480,6 +506,35 @@ impl<'a> Fields<'a> {
     }
 }
 
+/// When the keys of a class can be used.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Class {
+    /// While the bag is unlocked.
+    Unlocked,
+    /// As [`Self::Unlocked`], for a bag that has a password.
+    WithSecret,
+    /// From the first unlock after a restart on. Nothing locks a bag again
+    /// but a restart, so this is [`Self::Unlocked`] too, with another key.
+    SinceUnlock,
+    /// Always.
+    Always,
+}
+
+impl Class {
+    /// The class of the number `class` in Apple's published
+    /// `SecKeybagSupport.h` and `mockaks.h` of `Security-60420.140.26`: from
+    /// 6 on `ak`, `ck`, `dk`, `aku`, `cku`, `dku` and `akpu`.
+    fn new(class: u32) -> Option<Self> {
+        Some(match class {
+            6 | 9 => Self::Unlocked,
+            7 | 10 => Self::SinceUnlock,
+            8 | 11 => Self::Always,
+            12 => Self::WithSecret,
+            _ => return None,
+        })
+    }
+}
+
 /// The key bags of one machine.
 pub struct KeyBags {
     state: State,
@@ -629,6 +684,8 @@ impl KeyBags {
             UNLOCK => self.unlock_session(request),
             EXTENDED_STATE => self.extended_state(request),
             CHECK => self.check(request),
+            WRAP => self.wrap(request),
+            UNWRAP => self.unwrap(request),
             _ => return None,
         })
     }
@@ -792,6 +849,90 @@ impl KeyBags {
     }
 }
 
+impl KeyBags {
+    /// The cipher that wraps the keys of `class` with the bag of `handle`.
+    /// Each number of a class has a key of its own.
+    fn class_cipher(&mut self, handle: i32, class: u32) -> Result<KekAes256, Fail> {
+        let known = Class::new(class).ok_or(Bad::NotBuilt)?;
+        let key: Zeroizing<[u8; 32]> = if handle == SYSTEM {
+            if !SYSTEM_CLASSES.contains(&class) {
+                return Err(Bad::NotBuilt.into());
+            }
+            self.state.key(b"system keys")
+        } else {
+            let always = self.state.key(b"always");
+            let bag = self.bag(handle)?;
+            let part = |at: usize| {
+                let keys = bag.keys.as_ref().ok_or(Fail::Status(NO_PERMISSION))?;
+                let key = keys[at * 32..][..32].try_into().expect("32 bytes");
+                Ok::<_, Fail>(Zeroizing::new(key))
+            };
+            match known {
+                Class::Always => Zeroizing::new(
+                    mac(&always, &[&bag.block.name()])
+                        .finalize()
+                        .into_bytes()
+                        .into(),
+                ),
+                Class::WithSecret if bag.block.field(Block::EMPTY) != [0; 4] => {
+                    return Err(Fail::Status(NO_SESSION));
+                }
+                Class::Unlocked | Class::WithSecret => part(0)?,
+                Class::SinceUnlock => part(2)?,
+            }
+        };
+        let key: Zeroizing<[u8; 32]> = Zeroizing::new(
+            mac(&key, &[b"class", &class.to_le_bytes()])
+                .finalize()
+                .into_bytes()
+                .into(),
+        );
+        Ok(KekAes256::from(*key))
+    }
+
+    /// A key of the guest, wrapped: only this bag can give it back. The
+    /// answer ends with the class (`aks_wrap_key` in Apple's published
+    /// `mockaks.m`).
+    fn wrap(&mut self, request: &Request) -> Result<Vec<u8>, Fail> {
+        let mut fields = Fields::new(request);
+        // Flags whose meaning no text gives.
+        fields.long()?;
+        let (handle, class) = (fields.handle()?, fields.word()?);
+        let (key, last) = (fields.part()?, fields.word()?);
+        if key.len() != PLAIN || last != 0 {
+            return Err(Bad::NotBuilt.into());
+        }
+        let mut wrapped = [0; WRAPPED];
+        self.class_cipher(handle, class)?
+            .wrap(key, &mut wrapped)
+            .map_err(|_| Bad::NotBuilt)?;
+        let mut body = part(&wrapped);
+        body.extend(class.to_le_bytes());
+        Ok(body)
+    }
+
+    /// The key in what [`Self::wrap`] gave.
+    fn unwrap(&mut self, request: &Request) -> Result<Vec<u8>, Fail> {
+        let mut fields = Fields::new(request);
+        fields.long()?;
+        let (handle, class) = (fields.handle()?, fields.word()?);
+        let (wrapped, last) = (fields.part()?, fields.part()?);
+        if !last.is_empty() {
+            return Err(Bad::NotBuilt.into());
+        }
+        let cipher = self.class_cipher(handle, class)?;
+        let mut key = Zeroizing::new([0; PLAIN]);
+        if wrapped.len() != WRAPPED || cipher.unwrap(wrapped, &mut key[..]).is_err() {
+            return Err(Fail::Status(NOT_OURS));
+        }
+        let mut body = part(&key[..]);
+        // An empty part, and the class.
+        body.extend([0; 4]);
+        body.extend(class.to_le_bytes());
+        Ok(body)
+    }
+}
+
 /// Which form of `command` the guest sent, and nothing of the password.
 fn note(command: u8, what: u32, secret: &[u8]) {
     let given = if secret.is_empty() { "no" } else { "a" };
@@ -826,7 +967,9 @@ fn der_number(number: u32) -> Vec<u8> {
 
 /// A part: its size, then its bytes, padded to 4.
 fn part(bytes: &[u8]) -> Vec<u8> {
-    let mut part = (bytes.len() as u32).to_le_bytes().to_vec();
+    // Room for all of it: a key in `bytes` is not left behind by a move.
+    let mut part = Vec::with_capacity(bytes.len() + 16);
+    part.extend((bytes.len() as u32).to_le_bytes());
     part.extend(bytes);
     part.resize(part.len().next_multiple_of(4), 0);
     part

@@ -334,6 +334,8 @@ fn a_form_that_is_not_built_fails() {
         UNLOCK,
         EXTENDED_STATE,
         CHECK,
+        WRAP,
+        UNWRAP,
     ] {
         assert_eq!(
             bags.run(command, &request(9, &[0; 64])),
@@ -342,10 +344,154 @@ fn a_form_that_is_not_built_fails() {
         let short = bags.run(command, &request(version(command).unwrap(), &[0xff; 12]));
         assert!(matches!(short, Some(Err(_))), "{command:#x}");
     }
-    for command in [0x07, 0x08, 0x45, 0x49] {
+    for command in [0x07, 0x23, 0x24, 0x49] {
         assert_eq!(bags.run(command, &request(0, &[0; 64])), None);
     }
     assert_eq!(bags.is_unlocked(handle), Some(false));
+}
+
+/// A key of the guest, made up.
+const KEY: [u8; PLAIN] = [0x5a; PLAIN];
+/// The classes of a user's bag: those that need the password, and the others.
+const WITH_PASSWORD: [u32; 5] = [6, 7, 9, 10, 12];
+const ALWAYS: [u32; 2] = [8, 11];
+const SHUT: Result<Vec<u8>, Fail> = Err(Fail::Status(NO_PERMISSION));
+const CHANGED: Result<Vec<u8>, Fail> = Err(Fail::Status(NOT_OURS));
+
+fn wrap(bags: &mut KeyBags, handle: i32, class: u32) -> Result<Vec<u8>, Fail> {
+    let ask = body().handle(handle).word(class).part(&KEY).word(0);
+    // The size that the requests of our boots have, without the head.
+    assert_eq!(ask.0.len(), 144 - BODY);
+    run(bags, WRAP, ask).map(|body| {
+        assert_eq!(body.len(), 136 - BODY);
+        assert_eq!(body[..4], (WRAPPED as u32).to_le_bytes());
+        assert_eq!(body[4 + WRAPPED..], class.to_le_bytes());
+        body[4..][..WRAPPED].to_vec()
+    })
+}
+
+fn unwrap(bags: &mut KeyBags, handle: i32, class: u32, key: &[u8]) -> Result<Vec<u8>, Fail> {
+    let ask = body().handle(handle).word(class).part(key).part(&[]);
+    run(bags, UNWRAP, ask).map(|body| {
+        assert_eq!(body[..4], (PLAIN as u32).to_le_bytes());
+        assert_eq!(body[4 + PLAIN..][..4], [0; 4]);
+        assert_eq!(body[8 + PLAIN..], class.to_le_bytes());
+        body[4..][..PLAIN].to_vec()
+    })
+}
+
+/// Card #3704: a class that needs the unlocked user gives no key before the
+/// right password, and does right after it, also over a restart with the same
+/// state file and block.
+#[test]
+fn a_wrapped_key_comes_back_only_after_the_right_password() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("sep-state");
+    let mut bags = KeyBags::open(path.clone()).unwrap();
+    let handle = make(&mut bags, SECRET);
+    let block = save(&mut bags, handle);
+    set_session(&mut bags, handle);
+    for class in WITH_PASSWORD {
+        assert_eq!(wrap(&mut bags, SESSION, class), SHUT, "{class}");
+    }
+    assert_eq!(unlock(&mut bags, SESSION, DO_UNLOCK, b"wrong"), WRONG);
+    assert_eq!(wrap(&mut bags, SESSION, 6), SHUT);
+    assert_eq!(unlock(&mut bags, SESSION, DO_UNLOCK, SECRET), Ok(()));
+    let wrapped = [&WITH_PASSWORD[..], &ALWAYS].concat().into_iter();
+    let wrapped: Vec<_> = wrapped
+        .map(|class| (class, wrap(&mut bags, SESSION, class).unwrap()))
+        .collect();
+    let back = |bags: &mut KeyBags| {
+        for (class, key) in &wrapped {
+            assert_eq!(unwrap(bags, SESSION, *class, key), Ok(KEY.to_vec()));
+        }
+    };
+    back(&mut bags);
+
+    // A restart: the same file, and the block that the guest has saved.
+    drop(bags);
+    let mut bags = KeyBags::open(path.clone()).unwrap();
+    let gone = Err(Fail::Status(NO_SESSION));
+    assert_eq!(unwrap(&mut bags, SESSION, 6, &wrapped[0].1), gone);
+    let handle = load(&mut bags, &block).unwrap();
+    set_session(&mut bags, handle);
+    for (class, key) in &wrapped {
+        let expect = match WITH_PASSWORD.contains(class) {
+            true => SHUT,
+            false => Ok(KEY.to_vec()),
+        };
+        assert_eq!(unwrap(&mut bags, SESSION, *class, key), expect, "{class}");
+    }
+    assert_eq!(unlock(&mut bags, SESSION, DO_UNLOCK, b"wrong"), WRONG);
+    assert_eq!(unwrap(&mut bags, SESSION, 6, &wrapped[0].1), SHUT);
+    assert_eq!(unlock(&mut bags, SESSION, DO_UNLOCK, SECRET), Ok(()));
+    back(&mut bags);
+}
+
+/// A wrapped key with any byte changed, of another size, of another class or
+/// of another bag is refused, and says nothing of the key.
+#[test]
+fn a_changed_or_foreign_wrapped_key_is_refused() {
+    let mut bags = KeyBags::in_memory();
+    let mut open = |bags: &mut KeyBags| {
+        let handle = make(bags, SECRET);
+        unlock(bags, handle, DO_UNLOCK, SECRET).unwrap();
+        handle
+    };
+    let (handle, other) = (open(&mut bags), open(&mut bags));
+    let classes = [&WITH_PASSWORD[..], &ALWAYS].concat();
+    for &class in &classes {
+        let wrapped = wrap(&mut bags, handle, class).unwrap();
+        assert_ne!(wrapped[..PLAIN], KEY);
+        for at in 0..wrapped.len() {
+            let mut changed = wrapped.clone();
+            changed[at] ^= 1;
+            assert_eq!(unwrap(&mut bags, handle, class, &changed), CHANGED);
+        }
+        for size in [0, 8, 24, 32, 39] {
+            let cut = &wrapped[..size];
+            assert_eq!(unwrap(&mut bags, handle, class, cut), CHANGED);
+        }
+        assert_eq!(unwrap(&mut bags, other, class, &wrapped), CHANGED);
+        for &different in classes.iter().filter(|&&other| other != class) {
+            assert_eq!(unwrap(&mut bags, handle, different, &wrapped), CHANGED);
+        }
+    }
+}
+
+/// The handle of the system has a key for its two classes without a user, and
+/// only on this machine. A bag's keys are never those.
+#[test]
+fn the_keys_of_the_system_need_no_user_and_open_no_bag() {
+    let mut bags = KeyBags::in_memory();
+    let handle = make(&mut bags, SECRET);
+    unlock(&mut bags, handle, DO_UNLOCK, SECRET).unwrap();
+    for class in SYSTEM_CLASSES {
+        let wrapped = wrap(&mut bags, SYSTEM, class).unwrap();
+        assert_eq!(unwrap(&mut bags, SYSTEM, class, &wrapped), Ok(KEY.to_vec()));
+        assert_eq!(unwrap(&mut bags, handle, class, &wrapped), CHANGED);
+        let of_the_user = wrap(&mut bags, handle, class).unwrap();
+        assert_eq!(unwrap(&mut bags, SYSTEM, class, &of_the_user), CHANGED);
+        let mut elsewhere = KeyBags::in_memory();
+        assert_eq!(unwrap(&mut elsewhere, SYSTEM, class, &wrapped), CHANGED);
+    }
+    let not_built = Err(Fail::Bad(Bad::NotBuilt));
+    for class in WITH_PASSWORD.into_iter().filter(|class| *class != 10) {
+        assert_eq!(wrap(&mut bags, SYSTEM, class), not_built, "{class}");
+    }
+    for class in [0, 5, 13, u32::MAX] {
+        assert_eq!(wrap(&mut bags, handle, class), not_built, "{class}");
+    }
+}
+
+/// A bag without a password has no key for the class that needs one.
+#[test]
+fn a_bag_without_a_password_has_no_key_for_the_class_that_needs_one() {
+    let mut bags = KeyBags::in_memory();
+    let handle = make(&mut bags, &[]);
+    unlock(&mut bags, handle, DO_UNLOCK, &[]).unwrap();
+    assert_eq!(wrap(&mut bags, handle, 12), Err(Fail::Status(NO_SESSION)));
+    assert!(wrap(&mut bags, handle, 6).is_ok());
 }
 
 /// The fields of an answer to [`EXTENDED_STATE`]: each name, the tag of its
@@ -525,7 +671,7 @@ fn the_fuzz_body_of_the_key_bags_holds_on_seeded_requests() {
             // small words, so that sizes and handles are often good.
             // Some bodies end inside a word.
             let cut = (step >> 40) as u8 % 5;
-            input.extend([(step % 8) as u8, (step >> 8) as u8 % 3, 64 - cut]);
+            input.extend([(step % 10) as u8, (step >> 8) as u8 % 3, 64 - cut]);
             for word in 0..16 {
                 let low = (step >> word) as u32 % 4;
                 input.extend(if word % 5 == 4 { u32::MAX } else { low }.to_le_bytes());
