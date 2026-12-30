@@ -237,6 +237,7 @@ fn pair_and_remove() {
         "{shown}"
     );
 
+    others_at_the_client_program();
     commands(&laptop);
 
     // A client that is connected is cut off at once.
@@ -293,6 +294,27 @@ fn pair_and_remove() {
     }
     let output = run_server("root", &["remove", "phone"]);
     assert!(output.status.success(), "{}", text(&output));
+}
+
+/// P5: the client program works only for its own account. The folder of its socket
+/// keeps the others out, and it refuses root by the uid.
+fn others_at_the_client_program() {
+    use std::os::unix::fs::MetadataExt as _;
+    use std::os::unix::net::UnixStream;
+
+    let uid = std::fs::metadata("/home/laptop").unwrap().uid();
+    let folder = format!("/tmp/vmlab-{uid}");
+    let socket = Path::new(&folder).join("client.sock");
+    let output = command("phone", Path::new("ls"), &[&folder])
+        .output()
+        .unwrap();
+    assert!(text(&output).contains("Permission denied"), "{output:?}");
+    let mut stream = UnixStream::connect(&socket).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(20)))
+        .unwrap();
+    // Its own callers get a greeting first.
+    assert_eq!(stream.read(&mut [0; 1]).unwrap(), 0);
 }
 
 /// `vmlab` in the folder of the lab, on the server or at the client.
