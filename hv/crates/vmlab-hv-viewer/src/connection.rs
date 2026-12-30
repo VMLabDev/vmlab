@@ -519,9 +519,11 @@ mod tests {
         use crate::app::{AppCore, AppWindow, Received};
 
         let (client, server) = initial();
+        server.set_nonblocking(true).unwrap();
         let mut core = AppCore::new(client).unwrap();
         for id in [11, 22] {
-            core.windows.insert(id, AppWindow::new(id, String::new(), 1, 1));
+            core.windows
+                .insert(id, AppWindow::new(id, String::new(), 1, 1));
         }
         let configure = |window, surface_id, width| {
             let file = tempfile::tempfile().unwrap();
@@ -589,6 +591,7 @@ mod tests {
         use std::os::unix::fs::FileExt;
 
         let (client, server) = initial();
+        server.set_nonblocking(true).unwrap();
         let mut core = crate::Core::new(client, "ctrl+alt").unwrap();
         let file = tempfile::tempfile().unwrap();
         file.set_len(8).unwrap();

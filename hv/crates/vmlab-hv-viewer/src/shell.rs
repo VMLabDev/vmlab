@@ -191,11 +191,15 @@ impl App {
     }
 
     fn display(&mut self, packet: Packet, present: bool) -> Result<()> {
+        let skipped = !present && matches!(packet.message, Message::FrameReady { .. });
         let frame = self
             .core
             .as_mut()
             .context("display not connected")?
             .receive_for_display(packet, present)?;
+        if skipped {
+            return Ok(());
+        }
         self.update_cursor();
         let core = self.core.as_ref().context("display not connected")?;
         if let (Some(window), Some(renderer)) = (&self.window, &mut self.renderer) {
