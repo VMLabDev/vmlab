@@ -477,7 +477,9 @@ async fn f7_an_import_can_lead_over_links() {
     let text = "import <vmlab.wcl>\nimport \"one.wcl\" import \"parts/two.wcl\"\nimport \"ROOT/lab/three.wcl\"\n\
                 // é\nlab \"demo\" { import \"machines.wcl\" }\n";
     let template = |name: &str| {
-        format!("template \"{name}\" {{ arch = \"x86_64\" version = \"1\" source \"scratch\" {{ }} }}\n")
+        format!(
+            "template \"{name}\" {{ arch = \"x86_64\" version = \"1\" source \"scratch\" {{ }} }}\n"
+        )
     };
     let both = with_files(
         &[
@@ -516,11 +518,11 @@ async fn f7_an_import_can_lead_over_links() {
         assert_eq!(found.len(), 5, "{found:?}");
     })
     .await;
-    // One that leads out of the lab is refused, as for a local lab.
+    // One that leads out of the lab is refused: the client does not even serve it.
     change_link(&both, "lab/one.wcl", "../other/out.wcl").await;
     in_thread(move || {
         let error = names(&lab).unwrap_err();
-        assert!(error.contains("outside WCL import root"), "{error}");
+        assert!(error.contains("other/out.wcl"), "{error}");
     })
     .await;
 }

@@ -94,8 +94,8 @@ fn resolve(root: &Path, field: &str, path: &Path) -> Result<PathBuf> {
         path.display()
     );
     let full = root.join(path);
-    let target = canonicalize(&full)
-        .with_context(|| format!("resolving {field} {}", full.display()))?;
+    let target =
+        canonicalize(&full).with_context(|| format!("resolving {field} {}", full.display()))?;
     ensure!(
         target.starts_with(canonicalize(root)?),
         "{field} {} resolves outside the template root",
@@ -119,8 +119,8 @@ fn check_folders(root: &Path, mut folders: Vec<PathBuf>) -> Result<()> {
             let kind = entry.file_type()?;
             if kind.is_symlink() {
                 let path = entry.path();
-                let target = canonicalize(&path)
-                    .with_context(|| format!("resolving {}", path.display()))?;
+                let target =
+                    canonicalize(&path).with_context(|| format!("resolving {}", path.display()))?;
                 ensure!(
                     target.starts_with(root),
                     "{} resolves outside the template root",

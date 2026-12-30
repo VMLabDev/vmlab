@@ -11,6 +11,7 @@ of another machine. The `server` scenario has two real machines and systemd.
 import contextlib
 import fcntl
 import glob
+import json
 import os
 import pty
 import re
@@ -23,8 +24,9 @@ import termios
 import time
 
 from harness import ScenarioFailed
+from scenarios.template import copy_source
 
-FEATURES = ["server.up", "server.commands", "server.shell", "server.cut", "server.away"]
+FEATURES = ["server.up", "server.template", "server.commands", "server.shell", "server.cut", "server.away"]
 NAME = "e2e-server-commands"
 LAB = "/home/dana/lab"
 ISO = "/home/dana/files/tools.iso"
@@ -183,6 +185,26 @@ def up(a: Accounts) -> None:
     a.dana("snapshot", "delete", "box", "cold")
     a.dana("up", timeout=600)
     a.ready("box", "talker")
+
+
+def template(a: Accounts) -> None:
+    """The Alpine template of the suite, with links on the way to its files."""
+    folder = "/home/dana/image"
+    shutil.copytree(copy_source(a.h), folder)
+    os.mkdir(f"{folder}/parts")
+    for name in ("vmlab.wcl", "cloudinit/user-data", "scripts"):
+        os.rename(f"{folder}/{name}", f"{folder}/parts/{os.path.basename(name)}")
+    os.symlink("parts/vmlab.wcl", f"{folder}/image.wcl")
+    os.symlink("../parts/user-data", f"{folder}/cloudinit/user-data")
+    os.symlink(f"{folder}/parts/scripts", f"{folder}/scripts")
+    with open(f"{folder}/vmlab.wcl", "w") as file:
+        file.write('import <vmlab.wcl>\nimport "image.wcl"\nlab "e2e-server-image" { }\n')
+    a.h.run(["chown", "-Rh", "dana:dana", folder])
+    a.dana("server", "use", "home", cwd=folder)
+    a.dana("template", "build", "--version", "1.0.0", cwd=folder, timeout=900)
+    built = json.loads(a.named("template", "list", "--json").out)
+    want([(it["name"], it["version"]) for it in built] == [("e2e-alpine", "1.0.0")], f"the store of alice: {built}")
+    want(not os.path.exists("/home/dana/.local/share/vmlab/templates"), "the client has a store")
 
 
 def commands(a: Accounts) -> None:
@@ -436,6 +458,7 @@ def run(h):
             prepare(a)
             steps = {
                 "server.up": (up, "a lab with its files at the client starts, and what cannot run says so"),
+                "server.template": (template, "a build on the server with the files of the client, over links"),
                 "server.commands": (commands, "the same output, errors and exit code there and through the connection"),
                 "server.shell": (shell, "size, Ctrl-C, its end, and no wait beside a large output"),
                 "server.cut": (cut, "the machines go on, and the command says what goes on"),
