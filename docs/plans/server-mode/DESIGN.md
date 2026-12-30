@@ -654,8 +654,11 @@ absolute path or an absolute link would leave the mount, and so would enough `..
   - Because the mount has this one attribute, the kernel asks before a write if a file
     has the attribute `security.capability` (D13). The link daemon answers that itself, without
     the client.
-  - A link in a share is an error for the guest, also when it leads to a file inside of the
-    share. S2 has to resolve it in `linkd`, or to say so in the manual.
+  - **Links in a share** work as in a local one. The virtio-fs device of vmlab-hv gets
+    `ELOOP` from `readlink`, reads the text of the link from the attribute, and gives it to the
+    guest. The guest follows it in its own tree. The device itself follows no link, so the rule
+    holds. An earlier version of this design wanted `linkd` to resolve them, but a link in a
+    share means the guest and not the client. Through Samba a link is an error for the guest.
   - Tools that put a folder into an image or into a guest follow the links in it, as for a
     local lab. When a folder of a client has links, they get a stand-in: a folder of the
     server with the same names, in which each file is a link to the real path in the mount.
@@ -681,9 +684,17 @@ absolute path or an absolute link would leave the mount, and so would enough `..
 
   Three places are no field and call the resolver themselves: the lab file with its
   imports, the paths that a script names (`copy_to`, `copy_from`, reference pictures,
-  recordings), and the script of a run. A lab on a server cannot use all fields yet: a shared
-  folder, a volume with a host folder and the workspace of `@dev` are refused before
-  anything starts, until S2 and S5.
+  recordings), and the script of a run. A lab on a server cannot use all fields yet. Refused
+  before anything starts are the share of a Windows or macOS guest, until the second part of
+  S2, a volume with a host folder, and the workspace of `@dev`, until S5.
+  - The client knows the family of a guest only from the `profile` in the lab file. The server
+    looks at the template too, and once more at the start of the machine, because a template
+    can be pulled as late as that.
+  - A volume with a host folder goes through the `virtiofsd` of the system and not through
+    vmlab-hv. That program follows links by the kernel and knows nothing of the attribute of F6,
+    so volumes need a card of their own.
+  - A folder with the name `~` in the lab folder keeps its whole path in the model. Its short
+    form would be read as the home folder of the account on the server.
 
 ### 6.3 What the client allows
 
@@ -791,8 +802,7 @@ absolute path or an absolute link would leave the mount, and so would enough `..
   for paths without one. The client opens each folder of a path from the one before it, and works with what
   it holds open. So a link that is put in the place of a folder during the access leads
   nowhere. The message says to name the real path in the lab
-  file. Inside of a share a link does not work for a guest at all, also when its target is
-  in the share, until S2 has solved that (F6).
+  file. A link in a share is for the guest to follow, in its own tree (F6).
 - **F13.** Only normal files, folders and links are served. A socket, a pipe or a device
   is shown, but cannot be opened.
 - **F14.** A folder or file that the client cannot read is an error at the server, with
@@ -971,7 +981,18 @@ it. A message says what is there now, and not what has happened.
   had for more than 60 s before its last sign of life: that is on the disk, because Linux
   writes after about 30 s. The time that the new start takes does not count.
 
-The speed of all this over the real connection is in [s1-files.md](s1-files.md).
+- **G7.** What a share of a guest needs from the virtio-fs device of vmlab-hv, on top of a
+  local folder:
+  - A `close` in the guest closes a copy of the file on the server, so it waits for the writes
+    that are on the way and gives their error to the program in the guest (G3, G4). Before, the
+    device answered it at once.
+  - The device makes no copy of the open file for each read and write. The `close` of such a copy
+    would wait for all writes each time.
+  - For an append it sets `O_APPEND` on the open file, because FUSE learns of an append only from
+    that flag. Else a line that a program at the client has just added would be written over.
+
+The speed of all this over the real connection is in [s1-files.md](s1-files.md), and that of a
+share in a guest in [s2-shares.md](s2-shares.md).
 
 ## 7. Two clients and one lab
 
@@ -1149,8 +1170,15 @@ paired and hostile.
   `kill -9` works during the loss.
 - **W8.** After a restart of the link daemon the mount is new. Programs that had files
   open in the old one get errors until they open them again, and a machine with a shared
-  folder must be started again. The link daemon must be small and seldom change for this
-  reason, and an update of vmlab does not restart it while a lab uses it.
+  folder must be started again, with `vm stop` and then `up`. The link daemon must be small and
+  seldom change for this reason, and an update of vmlab does not restart it while a lab uses it.
+  - The new program takes the place of the old one on the disk, and the link daemon goes on with
+    the old one. A guest notices nothing. `vmlab server pair` writes the units again when they
+    have changed. When a lab of a client has a daemon then, it does not restart the link daemon,
+    and says which labs to stop and how to restart it.
+  - After a restart, each access of the guest to the old mount ends at once with `ENOTCONN`
+    ("Transport endpoint is not connected"). Each write that the guest had seen end well is at the
+    client.
 - **W9.** An update of vmlab on the client replaces the client program at the next
   command. The files are opened again by D5.
 - **W10.** A restart of the port service is a loss for all its connections. The link

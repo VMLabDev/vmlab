@@ -660,7 +660,7 @@ impl FileSystem for PassthroughFs {
         session.wake(inode, 0)?;
         let state = live_inode(&session, inode)?;
         let open = match handle {
-            Some(handle) => Some(session.file_handle(inode, handle)?),
+            Some(handle) => Some(session.open_file_of(inode, handle)?),
             None => None,
         };
         if valid.contains(SetattrValid::SIZE)
@@ -679,7 +679,7 @@ impl FileSystem for PassthroughFs {
             // writable file: a handle the guest opened for writing carries
             // the truncation whatever the mode of the file is now. Without
             // one the reopen applies the mode, as truncate(2) does.
-            match open.as_ref().filter(|file| opened_for_writing(file)) {
+            match open.filter(|file| opened_for_writing(file)) {
                 Some(file) => ftruncate(file, attr.st_size)?,
                 None => truncateat(&state.fd, attr.st_size)?,
             }
@@ -713,7 +713,11 @@ impl FileSystem for PassthroughFs {
             )
         };
         if n < 0 {
-            return Err(io::Error::last_os_error());
+            let error = io::Error::last_os_error();
+            return match error.raw_os_error() {
+                Some(libc::ELOOP) => hidden_target(&inode.fd).ok_or(error),
+                _ => Err(error),
+            };
         }
         target.truncate(n as usize);
         Ok(target)
@@ -988,7 +992,7 @@ impl FileSystem for PassthroughFs {
         _flags: u32,
     ) -> io::Result<usize> {
         let session = self.inner.lock();
-        let mut file = session.file_handle(inode, handle)?;
+        let mut file = session.open_file_of(inode, handle)?;
         // The reply carries the header too: never claim more than the
         // writable descriptors hold.
         let size = (size as usize).min(w.available_bytes());
@@ -1012,7 +1016,7 @@ impl FileSystem for PassthroughFs {
         // guards a handle restored into a share that became read-only.
         self.refuse_writes()?;
         let session = self.inner.lock();
-        let mut file = session.file_handle(inode, handle)?;
+        let mut file = session.open_file_of(inode, handle)?;
         // A dirty page has its own offset even on an append handle. With
         // negotiated writeback the guest owns all offsets, including EOF.
         if !delayed_write && !session.writeback_cache && flags as i32 & libc::O_APPEND != 0 {
@@ -1025,6 +1029,7 @@ impl FileSystem for PassthroughFs {
                 iov_base: data.as_mut_ptr().cast(),
                 iov_len: data.len(),
             };
+            let _append = Appending::on(file)?;
             // SAFETY: the file and the single buffer live through the call.
             // RWF_APPEND selects EOF atomically with respect to other writers.
             let n = unsafe { libc::pwritev2(file.as_raw_fd(), &iov, 1, 0, libc::RWF_APPEND) };
@@ -1033,15 +1038,21 @@ impl FileSystem for PassthroughFs {
         r.read_to(&mut file, size as usize, offset)
     }
 
-    fn flush(&self, _ctx: &Context, _inode: u64, _handle: u64, _lock_owner: u64) -> io::Result<()> {
-        // Every operation acts on the host file directly; there is nothing
-        // buffered to flush.
-        Ok(())
+    fn flush(&self, _ctx: &Context, inode: u64, handle: u64, _lock_owner: u64) -> io::Result<()> {
+        // The guest closes the file. A local host file has nothing to flush,
+        // but a file system over a network can still have writes on the way,
+        // and reports their errors at close(2).
+        let session = self.inner.lock();
+        match session.open_file_of(inode, handle) {
+            Ok(file) if opened_for_writing(file) => close_a_copy(file),
+            // Nothing was written, or a restore did not find the file again.
+            _ => Ok(()),
+        }
     }
 
     fn fsync(&self, _ctx: &Context, inode: u64, datasync: bool, handle: u64) -> io::Result<()> {
         let session = self.inner.lock();
-        let file = session.file_handle(inode, handle)?;
+        let file = session.open_file_of(inode, handle)?;
         fsync(file.as_raw_fd(), datasync)
     }
 
@@ -1207,7 +1218,7 @@ impl FileSystem for PassthroughFs {
         whence: u32,
     ) -> io::Result<u64> {
         let session = self.inner.lock();
-        let file = session.file_handle(inode, handle)?;
+        let file = session.open_file_of(inode, handle)?;
         // SAFETY: lseek(2) on an owned fd; the return is the new offset.
         let out = unsafe { libc::lseek(file.as_raw_fd(), offset as i64, whence as i32) };
         if out < 0 {
@@ -1756,8 +1767,9 @@ impl Session {
         self.insert_file_handle(inode, file, host_flags, path)
     }
 
-    /// A clone of the open file behind `handle` for one I/O operation.
-    fn file_handle(&self, inode: u64, handle: u64) -> io::Result<File> {
+    /// The open file behind `handle`. No copy of its descriptor: to close one
+    /// can wait for all writes to the file that are on the way.
+    fn open_file_of(&self, inode: u64, handle: u64) -> io::Result<&File> {
         let open = self
             .handles
             .get(&handle)
@@ -1768,12 +1780,16 @@ impl Session {
         match &open.kind {
             HandleKind::File {
                 file: Some(file), ..
-            } => file
-                .try_clone()
-                .map_err(|e| io::Error::new(e.kind(), format!("reopening for I/O: {e}"))),
+            } => Ok(file),
             HandleKind::File { file: None, .. } => Err(io::Error::from_raw_os_error(libc::ESTALE)),
             HandleKind::Dir { .. } => Err(io::Error::from_raw_os_error(libc::EISDIR)),
         }
+    }
+
+    /// A copy of that file, which outlives the session lock.
+    #[cfg(test)]
+    fn file_handle(&self, inode: u64, handle: u64) -> io::Result<File> {
+        self.open_file_of(inode, handle)?.try_clone()
     }
 
     /// READDIRPLUS under the session lock. `served` takes the inode of each
@@ -2343,6 +2359,70 @@ fn ftruncate(file: &File, size: i64) -> io::Result<()> {
     Ok(())
 }
 
+/// What the link behind this descriptor says, on a mount that hides it from
+/// `readlink`: the files of a vmlab client on its server. There the host must
+/// follow no link, and this process follows none. The guest gets the text and
+/// follows it in its own tree. `src/client_paths.rs` has the other end.
+fn hidden_target(link: &OwnedFd) -> Option<Vec<u8>> {
+    let path = CString::new(format!("/proc/self/fd/{}", link.as_raw_fd())).ok()?;
+    let mut target = vec![0u8; libc::PATH_MAX as usize];
+    // SAFETY: both names are NUL-terminated and `target` is writable for its
+    // length. The path leads to the link itself and not to its target.
+    let n = unsafe {
+        libc::getxattr(
+            path.as_ptr(),
+            c"system.vmlab_link".as_ptr(),
+            target.as_mut_ptr().cast(),
+            target.len(),
+        )
+    };
+    target.truncate(usize::try_from(n).ok()?);
+    Some(target)
+}
+
+/// `close(2)` on a copy of the descriptor, for the error that it reports.
+fn close_a_copy(file: &File) -> io::Result<()> {
+    use std::os::fd::IntoRawFd as _;
+
+    let copy = file.try_clone()?.into_raw_fd();
+    // SAFETY: the copy is owned here, and nothing uses it after this.
+    if unsafe { libc::close(copy) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// The descriptor has `O_APPEND` while this value lives. A FUSE file system
+/// learns that a write is an append only from this flag, and not from
+/// `RWF_APPEND`. The session lock keeps every other write away from it.
+struct Appending<'a> {
+    file: &'a File,
+    flags: i32,
+}
+
+impl<'a> Appending<'a> {
+    fn on(file: &'a File) -> io::Result<Self> {
+        // SAFETY: F_GETFL reads the flags of an open descriptor.
+        let flags = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETFL) };
+        if flags < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let appending = flags | libc::O_APPEND;
+        // SAFETY: F_SETFL sets the flags of the same open descriptor.
+        if unsafe { libc::fcntl(file.as_raw_fd(), libc::F_SETFL, appending) } < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(Self { file, flags })
+    }
+}
+
+impl Drop for Appending<'_> {
+    fn drop(&mut self) {
+        // SAFETY: F_SETFL sets the flags of the open descriptor back.
+        unsafe { libc::fcntl(self.file.as_raw_fd(), libc::F_SETFL, self.flags) };
+    }
+}
+
 /// Whether the descriptor itself allows writing, as the host sees it.
 fn opened_for_writing(file: &File) -> bool {
     // SAFETY: F_GETFL reads the flags of an owned descriptor.
@@ -2466,7 +2546,7 @@ fn read_dir_batch(dir: &File, budget: usize) -> io::Result<Option<(Vec<HostDiren
 const DIRENT_FIXED: usize = 19;
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use crate::virtio::fs::fuse::file_buf::FileVolatileSlice;
     use std::ffi::CString;
     use std::io::Write;
@@ -3394,7 +3474,7 @@ mod tests {
     }
 
     /// A `ZeroCopyWriter` into a buffer, for driving reads off the queue.
-    struct SinkWriter<'a>(&'a mut Vec<u8>);
+    pub(in crate::virtio::fs) struct SinkWriter<'a>(pub &'a mut Vec<u8>);
 
     impl std::io::Write for SinkWriter<'_> {
         fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
@@ -3429,7 +3509,7 @@ mod tests {
     }
 
     /// A `ZeroCopyReader` over a buffer, for driving writes onto the queue.
-    struct SliceReader<'a>(&'a [u8]);
+    pub(in crate::virtio::fs) struct SliceReader<'a>(pub &'a [u8]);
 
     impl std::io::Read for SliceReader<'_> {
         fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {

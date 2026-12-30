@@ -1837,6 +1837,13 @@ impl VmInstance {
             if !why.is_empty() {
                 bail!("{}", why.join("\n"));
             }
+            // The same for the shares of a lab of a client: only the template
+            // says what guest this is.
+            crate::config::validate::check_server_shares(
+                &self.cfg,
+                t.resolved.guest_os,
+                &self.share_hosts,
+            )?;
             // The refusals above vouch for the arch and for KVM: an x86
             // guest runs under KVM, and an aarch64 or riscv64 guest on
             // vmlab-hv's emulator, which KVM has no part in (phases 3d and
