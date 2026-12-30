@@ -14,12 +14,14 @@ import pathlib
 import subprocess
 import time
 
+from harness import E2E
 from scenarios.legacy import stage_template
 
 TEMPLATE = "x86_64/ubuntu-26.04/26.04.3"
 RATE = 48_000
 # The most that sound and picture may be apart, in seconds.
 APART = 0.080
+TONE = E2E / "labs/record-sound-lab/guest/tone.py"
 
 
 def streams(video: pathlib.Path) -> dict:
@@ -111,6 +113,31 @@ def cuts_in_step(h, video: pathlib.Path, marks: int, tones: list[float]) -> None
     assert abs(sound - line["duration"]) < 0.1, f"{sound:.2f} s of sound for {line['duration']:.2f} s of video"
 
 
+def put_tone(h, lab):
+    # The clone keeps them, but a snapshot restore can take them away.
+    h.vmlab("exec", "snd", "--", "mkdir", "-p", "/opt/tone", cwd=lab)
+    h.vmlab("cp", "/audio_alsa.py", "snd:/opt/tone/alsa.py", cwd=lab)
+    h.vmlab("cp", str(TONE), "snd:/opt/tone/tone.py", cwd=lab)
+
+
+def play(h, lab, seconds, every=5):
+    """The guest plays the tone. The number of marks in it."""
+    out = h.vmlab("exec", "snd", "--timeout", str(seconds + 60), "--", "python3", "/opt/tone/tone.py",
+                  str(seconds), str(every), cwd=lab, timeout=seconds + 90).out
+    assert "breaks=0" in out, f"the guest itself played with breaks: {out}"
+    return len(range(1, seconds, every))
+
+
+def whole(h, video, count, seconds) -> list[float]:
+    """The tone is there once, without a break, and in step."""
+    apart = in_step(h, video, count)
+    _, stretches, breaks = heard(video)
+    assert len(stretches) == 1 and not breaks, f"sound {stretches}, breaks {breaks}"
+    length = stretches[0][1] - stretches[0][0]
+    assert abs(length - seconds) < 0.05, f"{length:.3f} s of sound, not {seconds}"
+    return apart
+
+
 def run(h):
     secs = int(os.environ.get("VMLAB_E2E_SOUND_SECS") or 20)
     stage_template(h, TEMPLATE)
@@ -120,16 +147,10 @@ def run(h):
 
         def ready():
             h.wait_ready(lab, "snd")
-            # The clone keeps them, but a snapshot restore can take them away.
-            h.vmlab("exec", "snd", "--", "mkdir", "-p", "/opt/tone", cwd=lab)
-            h.vmlab("cp", "/audio_alsa.py", "snd:/opt/tone/alsa.py", cwd=lab)
-            h.vmlab("cp", str(lab / "guest/tone.py"), "snd:/opt/tone/tone.py", cwd=lab)
+            put_tone(h, lab)
 
         def tone(seconds, every=5):
-            out = h.vmlab("exec", "snd", "--timeout", str(seconds + 60), "--", "python3", "/opt/tone/tone.py",
-                          str(seconds), str(every), cwd=lab, timeout=seconds + 90).out
-            assert "breaks=0" in out, f"the guest itself played with breaks: {out}"
-            return len(range(1, seconds, every))
+            return play(h, lab, seconds, every)
 
         def record(name, *options):
             return h.vmlab("record", "start", "snd", "-o", str(rec / name), *options, cwd=lab).text
@@ -150,11 +171,7 @@ def run(h):
             info = streams(rec / name)
             assert info["video"]["codec_name"] == video and info["audio"]["codec_name"] == audio, info
             assert info["audio"]["sample_rate"] == str(RATE) and info["audio"]["channels"] == 2, info
-            apart = in_step(h, rec / name, count)
-            _, stretches, breaks = heard(rec / name)
-            assert len(stretches) == 1 and not breaks, f"sound {stretches}, breaks {breaks}"
-            length = stretches[0][1] - stretches[0][0]
-            assert abs(length - seconds) < 0.05, f"{length:.3f} s of sound, not {seconds}"
+            apart = whole(h, rec / name, count, seconds)
             return f"{seconds} s of tone, {apart[0] * 1000:.0f} ms apart at first and {apart[-1] * 1000:.0f} ms at last"
 
         h.check("record.sound", lambda: sound("tone.mp4", secs, "h264", "aac"),

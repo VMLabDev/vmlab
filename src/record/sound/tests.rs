@@ -186,6 +186,41 @@ fn a_break_of_the_stream_is_silence_of_its_length() {
     }
 }
 
+/// After 1 s the times are 60 ms earlier than the sound before them: the
+/// queue of the sound card got shorter. The track leaves 60 ms out, once, and
+/// the stream is in step again.
+#[test]
+fn a_stream_that_is_early_leaves_sound_out_and_is_in_step() {
+    let mut guest = Guest::new(0, 48_000);
+    let pieces = (0..400)
+        .map(|i| {
+            let early = if i < 200 { 0.0 } else { 0.06 };
+            guest.piece(f64::from(i) * 0.005 - early, 240)
+        })
+        .collect();
+    let mut track = SoundTrack::default();
+    let out = record(&mut track, pieces, 3.0);
+    let sounds = sounds(&out);
+    assert_eq!(sounds.len(), 1, "{sounds:?}");
+    assert!(
+        near(sounds[0].0, 0.0, 0.001) && near(sounds[0].1, 1.94, 0.002),
+        "{sounds:?}"
+    );
+    // Whole but for the one place.
+    assert!(worst_step(&out[100..42_000]) < 0.001);
+    assert!(worst_step(&out[49_000..93_000]) < 0.001);
+    // 30 ms are too few for that: the stream stays whole.
+    let mut guest = Guest::new(0, 48_000);
+    let pieces = (0..400)
+        .map(|i| {
+            let early = if i < 200 { 0.0 } else { 0.03 };
+            guest.piece(f64::from(i) * 0.005 - early, 240)
+        })
+        .collect();
+    let out = record(&mut SoundTrack::default(), pieces, 3.0);
+    assert!(worst_step(&out[100..90_000]) < 0.001);
+}
+
 #[test]
 fn a_change_of_the_rate_goes_on_in_place() {
     let mut guests = [Guest::new(0, 44_100), Guest::new(1, 96_000)];

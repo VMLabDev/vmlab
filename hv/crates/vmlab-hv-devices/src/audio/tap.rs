@@ -25,9 +25,10 @@ use super::{AudioFormat, CaptureSource, HostAudio, PlaybackSink, SampleFormat};
 use crate::DeviceError;
 use crate::virtio::gpu::monotonic_ns;
 
-/// The records of the ring: at least one second of sound, since no device
-/// writes in shorter periods than the 1 ms packets of the USB sound device.
-const SLOTS: usize = 1024;
+/// The records of the ring, 8 MB in all: more than one second of sound. The
+/// USB sound device writes 1000 periods in a second, and the HDA of a Windows
+/// guest about 1500.
+const SLOTS: usize = 2048;
 const SLOT_WORDS: usize = 1024;
 /// The most PCM of one record: 512 frames of any format, as much as the
 /// devices write at once. A longer period takes several.

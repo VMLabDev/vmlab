@@ -62,22 +62,29 @@ def flash():
         paint(screen, False)
 
 
+def tone(hertz, frames):
+    """`frames` of it, which are whole periods."""
+    pcm = array.array("h")
+    for frame in range(1200):
+        pcm.extend([int(12_000 * math.sin(math.tau * hertz * frame / RATE))] * 2)
+    return pcm.tobytes() * (frames // 1200)
+
+
+# Made before the first write, so that a slow guest plays it whole too.
+sound = bytearray(tone(440, total))
+for mark in marks:
+    sound[4 * mark:4 * (mark + int(MARK * RATE))] = tone(1000, int(MARK * RATE))
+
 alsa.unmute()
 card = os.open("/dev/snd/pcmC0D0p", os.O_RDWR)
 period = alsa.negotiate(card, RATE, 2)
 fcntl.ioctl(card, alsa.IOCTL_PREPARE)
 threading.Thread(target=flash).start()
 breaks = 0
-phase = 0.0
 try:
-    for start in range(0, total, period):
-        pcm = array.array("h")
-        for frame in range(start, start + period):
-            phase += math.tau * (1000 if in_mark(frame) else 440) / RATE
-            sample = int(12_000 * math.sin(phase))
-            pcm.extend((sample, sample))
+    for start in range(0, len(sound), 4 * period):
         try:
-            os.write(card, pcm)
+            os.write(card, sound[start:start + 4 * period])
         except OSError as error:
             if error.errno != errno.EPIPE:
                 raise
