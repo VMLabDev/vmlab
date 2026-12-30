@@ -252,7 +252,12 @@ async fn the_tone_is_in_step_with_the_picture_in_both_formats() {
 }
 
 /// A recording by an ffmpeg that is started by a script, after `first`.
-async fn start_through(first: &str, spec: impl Fn(PathBuf) -> RecorderSpec, dir: &Path, ffmpeg: &Path) -> Recorder {
+async fn start_through(
+    first: &str,
+    spec: impl Fn(PathBuf) -> RecorderSpec,
+    dir: &Path,
+    ffmpeg: &Path,
+) -> Recorder {
     use std::os::unix::fs::PermissionsExt;
 
     let script = dir.join("ffmpeg");

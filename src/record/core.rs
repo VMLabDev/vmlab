@@ -707,9 +707,7 @@ impl Core {
     fn advance(&mut self, now: Duration) {
         while !self.finished {
             let end = self.due(self.intervals + 1);
-            while let Some((at, what)) = self
-                .later
-                .pop_front_if(|(at, _)| *at <= now && *at < end)
+            while let Some((at, what)) = self.later.pop_front_if(|(at, _)| *at <= now && *at < end)
             {
                 self.still_stale = true;
                 match what {
