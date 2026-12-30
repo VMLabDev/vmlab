@@ -95,11 +95,7 @@ pub(super) struct Mounted {
 /// when it follows a link, each time again, because the mount does not let it keep
 /// the answer (`FUSE_CACHE_SYMLINKS`). So no link leads a program out of the mount
 /// (F6). vmlab reads them with [`LINK`].
-pub(super) fn mount(
-    files: &Arc<Files>,
-    at: &Path,
-    runtime: Runtime,
-) -> io::Result<Mounted> {
+pub(super) fn mount(files: &Arc<Files>, at: &Path, runtime: Runtime) -> io::Result<Mounted> {
     let mut config = Config::default();
     config.mount_options = vec![
         MountOption::FSName("vmlab".into()),
