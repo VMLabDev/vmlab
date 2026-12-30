@@ -433,7 +433,7 @@ fn a_wrapped_key_comes_back_only_after_the_right_password() {
 #[test]
 fn a_changed_or_foreign_wrapped_key_is_refused() {
     let mut bags = KeyBags::in_memory();
-    let mut open = |bags: &mut KeyBags| {
+    let open = |bags: &mut KeyBags| {
         let handle = make(bags, SECRET);
         unlock(bags, handle, DO_UNLOCK, SECRET).unwrap();
         handle
