@@ -390,6 +390,37 @@ async fn a_vms_install_cdrom_is_ejected_through_the_media_capability() {
         .unwrap();
 }
 
+/// A machine on a busy host opens its control socket late (G2531): one that
+/// is alive is waited for past 10 s.
+#[tokio::test(start_paused = true)]
+async fn a_control_socket_that_comes_late_is_waited_for() {
+    let dir = tempfile::tempdir().unwrap();
+    let run = dir.path();
+    let log = run.join("vmlab-hv.log");
+    let bin = fake_binary(run, "exec sleep 30");
+    let proc = Proc::spawn(
+        "late",
+        &bin.display().to_string(),
+        &[],
+        &Default::default(),
+        &log,
+    )
+    .await
+    .unwrap();
+    let proc = crate::labd::hypervisor::host::host_process(proc);
+    let socket = run.join("control.sock");
+    let late = socket.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_secs(25)).await;
+        // The socket is a real one, so real time from here.
+        tokio::time::resume();
+        serve_once_spawned(late.parent().unwrap().to_owned(), late, vec![]);
+    });
+    let connected = connect_retry(&socket, &proc, &log, 0).await;
+    proc.kill().await;
+    connected.expect("the late socket is taken");
+}
+
 /// What the binary says on its way out is the error, not a timeout.
 #[tokio::test]
 async fn a_hypervisor_that_exits_during_startup_is_reported() {

@@ -525,6 +525,12 @@ impl Hypervisor for VmlabHv {
     }
 }
 
+/// How long a vmlab-hv that is alive may take to its control socket. It makes
+/// the guest's memory and opens the disks and the host GPU first, which took
+/// over 10 s twice in a row on a host that had just written a disk of 40 GB
+/// (G2531, card #3172). One that ends is seen at once, whatever this says.
+const CONTROL_WAIT: Duration = Duration::from_secs(60);
+
 /// Wait for the control socket to answer the handshake, failing fast — and
 /// quoting what the hypervisor wrote past `log_from` — if it exits first.
 async fn connect_retry(
@@ -534,7 +540,8 @@ async fn connect_retry(
     log_from: u64,
 ) -> Result<HvControl> {
     let mut last = None;
-    for _ in 0..100 {
+    let until = tokio::time::Instant::now() + CONTROL_WAIT;
+    while tokio::time::Instant::now() < until {
         if !proc.is_running() {
             return Err(crate::qemu::process::exited_during_startup(
                 "vmlab-hv",
@@ -554,8 +561,9 @@ async fn connect_retry(
     proc.kill().await;
     let why = last.map(|e| format!(": {e:#}")).unwrap_or_default();
     bail!(
-        "vmlab-hv control socket {} never came up{why}",
-        sock.display()
+        "vmlab-hv control socket {} did not come up within {} s{why}",
+        sock.display(),
+        CONTROL_WAIT.as_secs()
     )
 }
 
