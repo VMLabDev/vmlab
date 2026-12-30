@@ -127,7 +127,8 @@ SRC
   }
 
   p <<DOC
-    The files of the lab still come from the client that started it. So `up` in a
+    The files of the lab still come from the client that started it. So a start
+    of a machine needs this client to be connected, and `up` in a
     copy of the lab folder on the second client is refused with a message that
     names the first one. Stop and destroy the lab before you move it to another
     client.
