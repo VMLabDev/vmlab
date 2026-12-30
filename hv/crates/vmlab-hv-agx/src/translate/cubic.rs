@@ -26,7 +26,7 @@ use crate::isa::{Instr, Kind, Operand};
 use crate::spirv::{Id, Type, num, op, u32_type};
 
 /// The range of the values of a texture that a bicubic sample keeps to.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Range {
     /// 0 to 1.
     Unorm,

@@ -149,6 +149,10 @@ push, export and release.
 file of the fields that the SEP gives for a session
 (`vmlab_hv_proto::sep_session`); it stays beside the disk as `sep-session`,
 no error or log quotes it, and vmlab ships none.
+The host driver's compiled shaders are in `shaders/<gpu>[-<NVIDIA version>]` of
+the data directory, and vmlab-hv fills them in the background from
+`shader-list`, the programs that guests needed there (card #3698, `agx/shader_list.rs`,
+`agx/vulkan_fill.rs`); neither leaves the machine.
 `audio = true` on such a VM is a USB sound device behind the hub of the
 keyboard and the tablet (card #3429, `AudioDevice::Usb`), playback only.
 **riscv64 VMs run on vmlab-hv's emulator** (§22.7, phase 3b C11): the
@@ -361,6 +365,12 @@ Module map under `src/`:
   unfinished), `vmlab __clientd`: one for each user, started by the first
   command that needs a server, with one connection to each server that comes
   back by itself (W2). The CLI reaches it at `client.sock`.
+- `client_files/` — the files of a client for a server (§23.4, unfinished; section 6
+  of the design), inside of `clientd`: the list of allowed paths from the lab file
+  (`list.rs`), the paths that the user accepted (`accepted.rs`, asked for by
+  `cli/accept.rs`), the labs in use on disk (`served.rs`), what they say about a
+  path (`tree.rs`), the messages (`message.rs`) and the file server, which walks
+  each path itself and follows no link (`server.rs`). Nothing on the server asks yet.
 - `remote_command.rs` — a vmlab command over a `command` channel (section 8.2
   of the design), both ends: the messages, the filter for output on a terminal,
   and the program on the server, which gets its words on a pipe (`vmlab

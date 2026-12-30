@@ -11,6 +11,9 @@ use std::net::Ipv4Addr;
 use ipnet::Ipv4Net;
 
 pub use crate::archive_fuzz::archive;
+/// What a server sends to the file server of a client, with the oracle of
+/// [`crate::client_files::fuzzing`].
+pub use crate::client_files::fuzzing::one as client_files;
 use crate::config::model::{BlockRule, HostPort, MacAddr, RedirectRule, SinkholeMode};
 /// A worktree base's `base.json` and `digests.json`, and the checks K1 to
 /// K7 of an import, with the oracle of [`crate::freeze::base::fuzzing`].

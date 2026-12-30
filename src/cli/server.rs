@@ -143,6 +143,20 @@ pub enum ServerCmd {
         #[arg(long, conflicts_with = "server")]
         local: bool,
     },
+    /// Unfinished: accept that a server uses the paths outside of the lab folder
+    /// that the lab file in this folder names
+    ///
+    /// Shows each path that waits for a yes, and asks. With paths it asks
+    /// nothing and accepts only these, so it needs no terminal. The yes is kept
+    /// in your own settings, and holds for this lab folder.
+    Accept {
+        /// The paths, as vmlab has shown them [default: ask for each one]
+        paths: Vec<std::path::PathBuf>,
+        /// Accept too that the server changes these paths, where the lab file
+        /// says so
+        #[arg(long, requires = "paths")]
+        write: bool,
+    },
     /// Unfinished: delete the key and the entry of a server on this machine
     ///
     /// The server still lists this machine until `vmlab server remove` there.
@@ -166,6 +180,7 @@ pub fn cmd_server(cmd: ServerCmd) -> Result<()> {
                 Ok(())
             }
             ServerCmd::Use { server, .. } => choose(server.as_deref()),
+            ServerCmd::Accept { paths, write } => super::accept::accept(&paths, write),
             ServerCmd::Forget { server } => forget(&server),
             ServerCmd::Allow { user } => allow(&user).await,
             ServerCmd::Disallow { user } => disallow(&user).await,
