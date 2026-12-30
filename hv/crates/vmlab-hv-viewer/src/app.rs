@@ -759,6 +759,18 @@ impl AppCore {
 
     /// Take one display packet.
     pub fn receive(&mut self, packet: Packet) -> io::Result<Received> {
+        self.receive_for_display(packet, true)
+    }
+
+    pub(crate) fn owner(&self, surface: u64) -> Option<u64> {
+        self.owners.get(&surface).copied()
+    }
+
+    pub(crate) fn receive_for_display(
+        &mut self,
+        packet: Packet,
+        present: bool,
+    ) -> io::Result<Received> {
         match packet.message {
             Message::SurfaceConfigure { surface_id, .. } => {
                 self.next_surface(surface_id)?;
@@ -823,6 +835,11 @@ impl AppCore {
                     .surfaces
                     .get_mut(&surface_id)
                     .ok_or_else(|| invalid("frame has no surface"))?;
+                if !present {
+                    surface.skip(buffer)?;
+                    self.client.release(surface_id, buffer, seq)?;
+                    return Ok(Received::Nothing);
+                }
                 let damage = surface.read_frame(buffer, damage, &packet.fds)?;
                 (entry.width, entry.height) = (surface.width, surface.height);
                 let frame = frame(damage);

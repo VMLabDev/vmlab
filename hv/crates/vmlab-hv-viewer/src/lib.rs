@@ -194,6 +194,16 @@ impl Surface {
         })
     }
 
+    /// The connection already waited for the fences. Refresh the whole
+    /// next buffer because its damage excludes changes in this one.
+    fn skip(&mut self, buffer: u32) -> io::Result<()> {
+        if buffer as usize >= self.buffers.len() {
+            return Err(invalid("frame buffer is out of range"));
+        }
+        self.initialized = false;
+        Ok(())
+    }
+
     /// Take a FrameReady of this surface: wait for its fences, and copy the
     /// damaged rows of a shared-memory buffer into `pixels`. Returns the
     /// damage clipped to the surface, the whole surface for its first frame.
@@ -360,6 +370,10 @@ impl Core {
 
     /// Returns a frame whose release is the caller's responsibility, after GPU use.
     pub fn receive(&mut self, packet: Packet) -> io::Result<Option<Frame>> {
+        self.receive_for_display(packet, true)
+    }
+
+    fn receive_for_display(&mut self, packet: Packet, present: bool) -> io::Result<Option<Frame>> {
         match packet.message {
             Message::SurfaceConfigure {
                 surface_id,
@@ -399,6 +413,11 @@ impl Core {
                     .surfaces
                     .get_mut(&surface_id)
                     .ok_or_else(|| invalid("frame has no surface"))?;
+                if !present {
+                    surface.skip(buffer)?;
+                    self.client.release(surface_id, buffer, seq)?;
+                    return Ok(None);
+                }
                 let damage = surface.read_frame(buffer, damage, &packet.fds)?;
                 let frame = Frame {
                     surface: surface_id,
