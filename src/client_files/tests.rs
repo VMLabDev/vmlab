@@ -1499,6 +1499,42 @@ async fn d5_a_change_that_is_asked_for_twice_runs_once() {
 }
 
 #[tokio::test]
+async fn f16_nothing_is_told_of_a_folder_that_has_left_the_lab() {
+    let world = World::new();
+    fs::create_dir(world.path("lab/src/deep")).unwrap();
+    let files = Arc::new(FileServer::new(world.served.clone(), WAIT));
+    let (near, far) = tokio::io::duplex(1 << 20);
+    let client = Connection::start(near, Side::Client);
+    let server = Connection::start(far, Side::Server);
+    let taken = async { server.next().await.unwrap().accept() };
+    let (channel, mut notes) = tokio::join!(client.open(Kind::Changes, b""), taken);
+    tokio::spawn(watch::serve(channel.unwrap(), files.clone()));
+    let mut next = async || {
+        let message = tokio::time::timeout(Duration::from_secs(20), notes.read_message()).await;
+        Note::decode(&message.unwrap().unwrap().unwrap()).unwrap()
+    };
+    assert!(matches!(next().await, Note::Era(_)));
+    // The folder above it is not watched, so nobody says that it moves.
+    let list = |path| files.answer(Request::List(world.path(path)), b"", &mut |_| true);
+    list("lab/src/deep");
+    list("lab/scripts");
+    let device = fs::metadata(world.path("lab/src/deep")).unwrap();
+    fs::rename(world.path("lab/src"), world.path("outside/src")).unwrap();
+    fs::write(world.path("outside/src/deep/private"), "x").unwrap();
+    let Note::Unwatched { inode, .. } = next().await else {
+        panic!("the folder is let go of");
+    };
+    assert_eq!(inode, device.ino());
+    fs::write(world.path("outside/src/deep/other"), "x").unwrap();
+    // The next word is about the lab.
+    fs::write(world.path("lab/scripts/new"), "x").unwrap();
+    let Note::Changed { name, .. } = next().await else {
+        panic!("the change is told");
+    };
+    assert_eq!(name, "new");
+}
+
+#[tokio::test]
 async fn f16_after_a_gap_nothing_is_watched_and_the_server_hears_of_it() {
     let world = World::new();
     let files = Arc::new(FileServer::new(world.served.clone(), WAIT));
