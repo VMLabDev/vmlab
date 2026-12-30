@@ -136,7 +136,9 @@ over a seeded mutator too. A script works on a lab in a temporary folder and
 picks its paths from a list of names, because the file server works on the real
 disk and the input must not choose a path there. `scripts/fuzz-seeds.py` writes
 one seed for each way.
-The security review of the connection (#3615) ran it for 65 minutes in three
+The security review of the files of the client (#3666) ran it for 65 minutes in
+three processes: 22.6 million inputs, 9,822 edges, no finding.
+The security review of the connection (#3615) ran T40 for 65 minutes in three
 processes: 7.3 million inputs, 2,074 edges, no finding.
 
 ## 2. The list

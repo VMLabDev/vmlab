@@ -133,6 +133,11 @@ page cmd_server {
   DOC
 
   p <<DOC
+    The server can read and change all else in the lab folder, also what the lab
+    does not use. So give a lab a folder of its own, and not your home folder.
+  DOC
+
+  p <<DOC
     A path outside of the lab folder needs your yes, because the lab file can
     change without you. A command that starts something on a server shows each new path with its
     right and asks. It asks again when the lab file wants to write where it only
@@ -150,7 +155,8 @@ page cmd_server {
 
   p <<DOC
     A yes holds for this lab folder and all servers. To take it back, delete the
-    path from `~/.config/vmlab/servers/paths.json`. A lab keeps its paths until
+    path from `~/.config/vmlab/servers/paths.json`. A yes for a folder holds for
+    all that is in it. A lab keeps its paths until
     it is down, or the program in the background starts again.
   DOC
 
