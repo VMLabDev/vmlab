@@ -105,6 +105,53 @@ pub trait ValidationContext {
     }
 }
 
+/// What a lab on a server cannot have yet (server mode, PRD §23.4): folders that
+/// the host and a guest change together.
+pub(crate) fn server_refusals(file: &LabFile) -> IssueList {
+    let mut issues = IssueList::new();
+    let mut refuse = |span, machine: MachineCfg<'_>, what: &str| {
+        let kind = match machine {
+            MachineCfg::Vm(_) => "vm",
+            MachineCfg::Container(_) => "container",
+        };
+        let name = machine.name();
+        let text =
+            format!("{kind} \"{name}\" has {what}, and this does not work with a server yet");
+        issues.push(Issue::at(span, text));
+    };
+    for machine in file.lab.machines() {
+        match machine {
+            MachineCfg::Vm(vm) if !vm.shares.is_empty() => {
+                refuse(vm.span, machine, "a shared folder (`share`)");
+            }
+            MachineCfg::Container(container) => {
+                let is_host = |volume: &&Volume| matches!(volume.source, VolumeSource::Host(_));
+                if container.volumes.iter().any(|volume| is_host(&volume)) {
+                    refuse(container.span, machine, "a volume in a folder of the host");
+                }
+            }
+            MachineCfg::Vm(_) => {}
+        }
+        if let Some(dev) = machine.dev().filter(|dev| dev.workspace.is_some()) {
+            refuse(dev.span, machine, "a workspace (`@dev`)");
+        }
+    }
+    issues
+}
+
+/// The same as an error, when the lab is one of a client.
+pub(crate) fn check_server(file: &LabFile) -> anyhow::Result<()> {
+    if crate::client_paths::Client::of(&file.root).is_none() {
+        return Ok(());
+    }
+    let refused: Vec<_> = server_refusals(file)
+        .into_iter()
+        .map(|it| it.message)
+        .collect();
+    anyhow::ensure!(refused.is_empty(), "{}", refused.join("\n"));
+    Ok(())
+}
+
 /// Validate a parsed lab file. Returns every problem found (never short-
 /// circuits — the goal is one complete report).
 pub fn validate(file: &LabFile, ctx: &dyn ValidationContext) -> IssueList {
@@ -112,6 +159,9 @@ pub fn validate(file: &LabFile, ctx: &dyn ValidationContext) -> IssueList {
     let lab = &file.lab;
 
     check_dns_label(&lab.name, lab.span, "lab name", &mut issues);
+    if crate::client_paths::Client::of(&file.root).is_some() {
+        issues.extend(server_refusals(file));
+    }
 
     // -- segments -------------------------------------------------------
     check_dns_rules(&lab.records, &lab.sinkholes, &mut issues);

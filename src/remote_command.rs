@@ -29,7 +29,10 @@ use tokio::process::{ChildStdin, Command};
 use tokio::sync::{Mutex, Semaphore, mpsc};
 use vmlab_link::conn::{Channel, read_message, send_message};
 
+use crate::cli::lab::LabOfClient;
 use crate::cli::{Cli, LabOf, Place, bad_reference, place};
+use crate::client_paths::{self, About};
+use crate::linkd::{InUse, Owner};
 
 /// What comes from the environment of the client (X4), and the most bytes of
 /// one value.
@@ -67,10 +70,16 @@ pub(crate) struct Request {
     pub words: Vec<String>,
     /// The present folder of the client.
     pub folder: PathBuf,
-    /// The name of the lab around it, with its instance, when the command needs
-    /// it. The server cannot read the lab file of the client yet, so it finds
-    /// the lab by this name.
+    /// The name of the lab that the command is for, with its instance. The words
+    /// can name another one. A lab that runs is found by this name, also when the
+    /// client cannot give the lab file (F20).
     pub lab: Option<String>,
+    /// The folder of the lab file of this lab.
+    #[serde(default)]
+    pub root: Option<PathBuf>,
+    /// What `~` is at the client.
+    #[serde(default)]
+    pub home: PathBuf,
     #[serde(default)]
     pub variables: BTreeMap<String, String>,
     /// Input follows.
@@ -106,21 +115,26 @@ pub(crate) struct Size {
 struct Checked {
     handed: HandedOver,
     goes_on: bool,
+    /// The lab folder at the client.
+    root: Option<PathBuf>,
 }
 
 impl Request {
     /// Of this process.
     pub fn new(
         words: Vec<String>,
-        lab: Option<String>,
+        lab: Option<(String, PathBuf)>,
         input: bool,
         terminal: Option<Terminal>,
     ) -> Result<Self> {
         let value = |name: &str| std::env::var(name).ok().filter(|v| v.len() <= VARIABLE);
+        let (lab, root) = lab.unzip();
         Ok(Self {
             words,
             folder: std::env::current_dir()?,
             lab,
+            root,
+            home: crate::paths::home(),
             variables: VARIABLES
                 .into_iter()
                 .filter_map(|name| Some((name.to_owned(), value(name)?)))
@@ -169,15 +183,38 @@ impl Request {
         if is_missing || !self.lab.iter().all(is_name) {
             return Err(refused("The client named no lab.".into()));
         }
+        if self.lab.is_some() != self.root.is_some() || !self.root.iter().all(|it| is_plain(it)) {
+            return Err(refused(
+                "The folder of the lab is not a full path in UTF-8.".into(),
+            ));
+        }
         Ok(Checked {
             handed: HandedOver {
                 words: self.words.clone(),
                 lab: self.lab.clone(),
+                root: None,
+                has_files: rule.files && self.root.is_some(),
+                client: PathBuf::new(),
                 terminal: None,
             },
             goes_on: rule.goes_on,
+            root: self.root.clone(),
         })
     }
+}
+
+/// An absolute path in its shortest form, as text. So it stays in the mount when
+/// it is put behind it.
+fn is_plain(path: &Path) -> bool {
+    use std::path::Component;
+
+    let parts = path.components();
+    let is_short = parts.clone().collect::<PathBuf>().as_os_str() == path.as_os_str();
+    let mut parts = parts.skip(1);
+    path.is_absolute()
+        && is_short
+        && path.to_str().is_some()
+        && parts.all(|part| matches!(part, Component::Normal(_)))
 }
 
 fn parse(words: &[String]) -> Result<Cli, clap::Error> {
@@ -521,8 +558,14 @@ impl<W: Write> Write for Shown<W> {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct HandedOver {
     words: Vec<String>,
-    /// The lab around the folder of the client.
+    /// The lab of the command at the client.
     lab: Option<String>,
+    /// Its folder in the mount.
+    root: Option<PathBuf>,
+    /// The client gives its files to this command.
+    has_files: bool,
+    /// The folder that the link daemon has for this client.
+    client: PathBuf,
     terminal: Option<HandedTerminal>,
 }
 
@@ -555,8 +598,13 @@ pub(crate) fn take_over() -> Result<Cli> {
             rustix::stdio::dup2_stderr(&tty)?;
         }
     }
-    if let Some(lab) = handed.lab {
-        crate::cli::lab::set_lab_of_client(lab);
+    client_paths::serve(client_paths::Client::new(handed.client));
+    if let (Some(name), Some(root)) = (handed.lab, handed.root) {
+        crate::cli::lab::set_lab_of_client(LabOfClient {
+            name,
+            root,
+            has_files: handed.has_files,
+        });
     }
     Ok(parse(&handed.words)?)
 }
@@ -580,7 +628,7 @@ fn first_line() -> io::Result<Vec<u8>> {
 /// Does what the client asks for on this channel. `program` is the `vmlab` of
 /// this account. It comes back when the command has ended, which can be long
 /// after the client has gone.
-pub(crate) async fn serve(channel: Channel, program: &Path) {
+pub(crate) async fn serve(channel: Channel, program: &Path, owner: &Owner) {
     let (mut from, to) = tokio::io::split(channel);
     let to = Mutex::new(to);
     let request = match read_message(&mut from).await {
@@ -596,6 +644,14 @@ pub(crate) async fn serve(channel: Channel, program: &Path) {
                 .into(),
             code: 1,
         }),
+    };
+    // The lab counts as in use from here to the end of the command.
+    let (checked, _in_use) = match checked {
+        Ok((request, mut checked)) => match prepare(request, &mut checked, owner).await {
+            Ok(in_use) => (Ok((request, checked)), in_use),
+            Err(refused) => (Err(refused), None),
+        },
+        Err(refused) => (Err(refused), None),
     };
     let exit = match checked {
         Ok((request, checked)) => match Running::start(program, request, checked).await {
@@ -620,6 +676,37 @@ pub(crate) async fn serve(channel: Channel, program: &Path) {
     {
         let _ = to.lock().await.shutdown().await;
     }
+}
+
+/// Puts the paths of the client into its mount, and makes sure that there is one
+/// when the command needs files.
+async fn prepare(
+    request: &Request,
+    checked: &mut Checked,
+    owner: &Owner,
+) -> Result<Option<InUse>, Refused> {
+    let refused = |error: anyhow::Error| Refused {
+        text: format!("The server cannot use the files of this machine: {error:#}"),
+        code: 1,
+    };
+    let handed = &mut checked.handed;
+    let client = owner.client().map_err(refused)?;
+    handed.client = client.folder().to_owned();
+    let Some(root) = &checked.root else {
+        return Ok(None);
+    };
+    handed.root = Some(client.place(root));
+    if !handed.has_files {
+        return Ok(None);
+    }
+    let in_use = owner.uses(root);
+    owner.mount().await.map_err(refused)?;
+    let about = About {
+        name: owner.name().to_owned(),
+        home: request.home.clone(),
+    };
+    client.keep(&about).map_err(refused)?;
+    Ok(Some(in_use))
 }
 
 async fn send(to: &Mutex<impl AsyncWrite + Unpin>, answer: Answer<'_>) -> io::Result<()> {
@@ -709,6 +796,7 @@ impl Running {
         let Checked {
             mut handed,
             goes_on,
+            ..
         } = checked;
         let terminal = request.terminal.unwrap_or_default();
         let pty = match request.terminal {
@@ -964,6 +1052,8 @@ mod tests {
             words: words.iter().map(|word| (*word).to_owned()).collect(),
             folder: "/home/ann/lab".into(),
             lab: Some("demo".into()),
+            root: Some("/home/ann/lab".into()),
+            home: "/home/ann".into(),
             variables: BTreeMap::new(),
             input: false,
             terminal: None,
@@ -979,6 +1069,8 @@ mod tests {
     fn only_allowed_commands_run_on_the_server() {
         for (words, goes_on) in [
             (&["status", "-v"][..], false),
+            (&["up", "a"], true),
+            (&["validate"], false),
             (&["down", "a"], true),
             (&["destroy"], true),
             (&["pull"], true),
@@ -1000,9 +1092,13 @@ mod tests {
             assert_eq!(checked.handed.words, words);
             assert_eq!(checked.handed.lab.as_deref(), Some("demo"));
             assert_eq!(checked.goes_on, goes_on, "{words:?}");
+            assert_eq!(checked.root.as_deref(), Some(Path::new("/home/ann/lab")));
         }
         for (words, why) in [
-            (&["up"][..], "`up` does not work with a server yet"),
+            (
+                &["up", "--record", "a=/tmp/x.mp4"][..],
+                "`up --record` does not work",
+            ),
             (&["vm", "restart", "a"], "`vm restart` does not work"),
             (&["lab", "move", "web"], "`lab move` does not work"),
             (
@@ -1035,9 +1131,23 @@ mod tests {
             let mut request = request(&["status"]);
             request.lab = lab.map(str::to_owned);
             assert!(refusal(&request).contains("named no lab"), "{lab:?}");
+            request.root = lab.map(|_| "/home/ann/lab".into());
             // One that names its lab needs none, but a wrong one is wrong.
             request.words = vec!["lab".into(), "list".into()];
             assert_eq!(request.check().is_ok(), lab.is_none(), "{lab:?}");
+        }
+        for root in [
+            None,
+            Some(""),
+            Some("lab"),
+            Some("/home/../../etc"),
+            Some("/home/./ann"),
+            Some("/home//ann"),
+            Some("/home/ann/"),
+        ] {
+            let mut request = request(&["status"]);
+            request.root = root.map(PathBuf::from);
+            assert!(refusal(&request).contains("not a full path"), "{root:?}");
         }
         for (name, value) in [
             ("LD_PRELOAD", "/x".to_owned()),

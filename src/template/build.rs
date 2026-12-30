@@ -29,7 +29,7 @@ use crate::labd::vm::VmInstance;
 use crate::qemu::resolve::KeyStore;
 use crate::scripting::OutputSink;
 
-mod assets;
+pub(crate) mod assets;
 
 /// Stop the build VM and reject disks from guests cut off by the stop ladder.
 pub(crate) async fn shutdown_for_seal(vm: &VmInstance) -> Result<()> {
@@ -1317,6 +1317,7 @@ pub(super) async fn run_build(
         }
         TemplateSource::Qcow2(src) => {
             let img = cancelable(&run.control.cancel, resolve_artefact(src, root, log)).await?;
+            let img = cancelable(&run.control.cancel, own_copy(img, work)).await?;
             (None, SeedDisk::Image(img))
         }
         // A published raw image (phase raspi RV2), unpacked into the work
@@ -1901,6 +1902,28 @@ where
         result = future => result.map_err(Into::into),
         () = cancel.cancelled() => bail!("build cancelled"),
     }
+}
+
+/// A disk image of a client (server mode) as a copy in the work directory. Its
+/// header can name another file, and here that would be one of the server. In the
+/// copy nobody changes the header after the check.
+async fn own_copy(image: PathBuf, work: &Path) -> Result<PathBuf> {
+    if crate::client_paths::Client::of(&image).is_none() {
+        return Ok(image);
+    }
+    let copy = work.join("source.img");
+    tokio::fs::copy(&image, &copy)
+        .await
+        .with_context(|| format!("reading {}", image.display()))?;
+    let info = vmlab_disk::ops::info_header(&copy)
+        .with_context(|| format!("reading {}", image.display()))?;
+    anyhow::ensure!(
+        info.backing_file.is_none(),
+        "{} is only the changes to another disk image. A server needs all of it in one file, as \
+         `qemu-img convert -O qcow2` writes it",
+        image.display()
+    );
+    Ok(copy)
 }
 
 async fn resolve_artefact(src: &ArtefactSource, root: &Path, log: &OutputSink) -> Result<PathBuf> {

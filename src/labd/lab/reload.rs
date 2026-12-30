@@ -40,6 +40,8 @@ impl LabRuntime {
             .map_err(|e| CommandError::invalid(format!("{:?}", miette::Report::new(e))))?;
         crate::instance::adopt(&mut file, &self.name, &self.root)
             .map_err(|e| CommandError::invalid(format!("{e:#}")))?;
+        crate::config::validate::check_server(&file)
+            .map_err(|e| CommandError::invalid(format!("{e:#}")))?;
         self.reload_with(file).await
     }
 

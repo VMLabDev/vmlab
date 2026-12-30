@@ -351,7 +351,7 @@ async fn check_registration_at(
             .labs()
             .to_vec(),
     };
-    let root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+    let root = crate::paths::canonical_root(root).unwrap_or_else(|_| root.to_path_buf());
     match labs.iter().find(|entry| entry.name == name) {
         Some(entry) => entry.claims(name, &root).map_err(anyhow::Error::new),
         None => Ok(()),

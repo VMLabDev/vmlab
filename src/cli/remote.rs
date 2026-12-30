@@ -2,6 +2,7 @@
 //! and 8.2 of `docs/plans/server-mode/DESIGN.md`, PRD §23.6). Unfinished.
 
 use std::io::{IsTerminal as _, Write as _};
+use std::path::PathBuf;
 use std::process::ExitCode;
 
 use anyhow::{Result, bail};
@@ -11,9 +12,12 @@ use tokio::sync::mpsc;
 use super::lab::LabCmd;
 use super::tty_attach::{RawTerminal, read_input};
 use super::{Cli, Command, SnapshotCmd, VmCmd, accept, lab};
+use crate::client_files::served::Served;
 use crate::clientd::{self, Want};
 use crate::config::validate::is_dns_label;
+use crate::known_servers::Servers;
 use crate::remote_command::{self, Event, Here, Lost, Request, Shown, Size, Terminal};
+use crate::template::cli::TemplateCmd;
 
 /// Where a command runs when the user has chosen a server (X2).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -85,15 +89,20 @@ fn changes(name: &'static str, lab: LabOf) -> Place {
     })
 }
 
-/// One that starts machines, which use the files that the lab file names.
+/// One that starts machines, or else has to read the lab file and the files that
+/// it names.
 fn starts(name: &'static str, lab: LabOf) -> Place {
-    Place::Server(Rule {
-        name,
-        goes_on: true,
-        input: false,
-        lab,
-        files: true,
-    })
+    with_files(changes(name, lab))
+}
+
+fn with_files(place: Place) -> Place {
+    match place {
+        Place::Server(rule) => Place::Server(Rule {
+            files: true,
+            ..rule
+        }),
+        place => place,
+    }
 }
 
 /// The place of each command. There is no default branch, so a new command does
@@ -117,11 +126,14 @@ pub(crate) fn place(command: &Command) -> Place {
                 Some(_) => LabOf::Either,
             },
         ),
+        Command::Validate => with_files(shows("validate", LabOf::Folder)),
+        // The file of a recording belongs on the client.
+        Command::Up { record, .. } if !record.record.is_empty() => Place::NotYet("up --record"),
+        Command::Up { .. } => starts("up", LabOf::Folder),
         Command::Down { .. } => changes("down", LabOf::Folder),
         Command::Destroy { .. } => changes("destroy", LabOf::Folder),
-        Command::Pull { .. } => changes("pull", LabOf::Folder),
+        Command::Pull { .. } => starts("pull", LabOf::Folder),
         Command::Vm { cmd } => match cmd {
-            // The file of a recording belongs on the client.
             VmCmd::Start { record, .. } if !record.record.is_empty() => {
                 Place::NotYet("vm start --record")
             }
@@ -147,15 +159,19 @@ pub(crate) fn place(command: &Command) -> Place {
             LabCmd::Restart { .. } => Place::NotYet("lab restart"),
             LabCmd::Move { .. } => Place::NotYet("lab move"),
         },
+        // They also work on a lab that is down. Its daemon starts for them, and reads
+        // the lab file.
         Command::Snapshot { cmd } => match cmd {
-            SnapshotCmd::Create { vm, .. } => changes("snapshot create", lab_of(vm.as_ref())),
-            SnapshotCmd::Restore { vm, .. } => changes("snapshot restore", lab_of(vm.as_ref())),
-            SnapshotCmd::Delete { vm, .. } => changes("snapshot delete", lab_of(Some(vm))),
-            SnapshotCmd::List { vm } => shows("snapshot list", lab_of(Some(vm))),
+            SnapshotCmd::Create { vm, .. } => starts("snapshot create", lab_of(vm.as_ref())),
+            SnapshotCmd::Restore { vm, .. } => starts("snapshot restore", lab_of(vm.as_ref())),
+            SnapshotCmd::Delete { vm, .. } => starts("snapshot delete", lab_of(Some(vm))),
+            SnapshotCmd::List { vm } => with_files(shows("snapshot list", lab_of(Some(vm)))),
         },
+        Command::Template {
+            cmd: TemplateCmd::Build { file: None, .. },
+        } => starts("template build", LabOf::Folder),
 
-        Command::Validate
-        | Command::Doctor
+        Command::Doctor
         | Command::Wscripti { .. }
         | Command::Server { .. }
         | Command::Daemon { .. }
@@ -168,7 +184,6 @@ pub(crate) fn place(command: &Command) -> Place {
         | Command::Clientd { .. } => Place::Client,
 
         Command::Debug(_) => Place::NotYet("debug"),
-        Command::Up { .. } => Place::NotYet("up"),
         Command::Container { .. } => Place::NotYet("container"),
         Command::Machine { .. } => Place::NotYet("machine"),
         Command::Clipboard { .. } => Place::NotYet("clipboard"),
@@ -195,7 +210,7 @@ pub(crate) fn place(command: &Command) -> Place {
 /// user wrote it.
 fn references(command: &Command) -> Vec<&str> {
     match command {
-        Command::Down { vms, .. } | Command::Pull { vms } => {
+        Command::Up { vms, .. } | Command::Down { vms, .. } | Command::Pull { vms } => {
             vms.iter().map(String::as_str).collect()
         }
         Command::Exec { vm, .. } | Command::Shell { vm, .. } => vec![vm.as_str()],
@@ -261,15 +276,18 @@ pub(super) fn run(cli: &Cli) -> Result<Option<ExitCode>> {
         Place::Client => return Ok(None),
     };
     let lab = match rule.lab {
-        LabOf::Folder => Some(lab::current_lab()?.0),
-        LabOf::Either => lab::current_lab().ok().map(|(name, _)| name),
+        LabOf::Folder => Some(lab::current_lab()?),
+        LabOf::Either => lab::current_lab().ok(),
+        LabOf::Words if rule.files => named_lab(&server, &cli.command),
         LabOf::Words => None,
     };
-    let files = match rule.lab {
-        LabOf::Folder if rule.files => {
-            let folder = crate::paths::find_lab_root(&std::env::current_dir()?)?;
-            Some(accept::list_of(&folder)?)
-        }
+    let lab = match lab {
+        // The server knows the lab by its real path.
+        Some((name, root)) => Some((name, root.canonicalize()?)),
+        None => None,
+    };
+    let files = match &lab {
+        Some((_, folder)) if rule.files => Some(accept::list_of(folder)?),
         _ => None,
     };
     let terminal = terminal(rule.input);
@@ -307,6 +325,28 @@ pub(super) fn run(cli: &Cli) -> Result<Option<ExitCode>> {
             None => Err(error),
         },
     }
+}
+
+/// The lab that a word of the command names, when its folder is known: that of the
+/// present folder, or of a lab of this machine that runs on this server. The
+/// command works without it too, for a lab that somebody else has started.
+fn named_lab(server: &str, command: &Command) -> Option<(String, PathBuf)> {
+    let (name, _) = references(command).first()?.split_once('/')?;
+    if let Ok(here) = lab::current_lab()
+        && here.0 == name
+    {
+        return Some(here);
+    }
+    let folder = Servers::open().and_then(|servers| folder_of(&servers, server, name));
+    Some((name.to_owned(), folder.ok()??))
+}
+
+/// The folder of the lab with this name that runs on this server.
+fn folder_of(servers: &Servers, server: &str, name: &str) -> Result<Option<PathBuf>> {
+    let folder = Served::open(servers, server)?.folder_of(name);
+    // The lab file can have another name now, or be gone.
+    Ok(folder
+        .filter(|folder| crate::instance::load(folder).is_ok_and(|file| file.lab.name == name)))
 }
 
 /// What the user reads when the connection went away before the end of the
@@ -417,6 +457,8 @@ mod tests {
     fn a_command_of_this_folder_and_one_that_names_its_lab_are_told_apart() {
         for (words, lab) in [
             (&["status"][..], LabOf::Folder),
+            (&["up", "a"], LabOf::Folder),
+            (&["validate"], LabOf::Folder),
             (&["exec", "a", "--", "id"], LabOf::Folder),
             (&["exec", "web/a", "--", "x/y"], LabOf::Words),
             (&["shell", "web/a"], LabOf::Words),
@@ -442,10 +484,33 @@ mod tests {
             Place::Server(rule) => rule.files,
             _ => panic!("{words:?} has no way to the server"),
         };
-        assert!(files(&["vm", "start", "a"]));
+        for words in [
+            &["up"][..],
+            &["validate"],
+            &["pull"],
+            &["vm", "start", "a"],
+            &["vm", "start", "web/a"],
+            &["snapshot", "create", "s"],
+            &["template", "build"],
+        ] {
+            assert!(files(words), "{words:?}");
+        }
         for words in [&["status"][..], &["exec", "a", "--", "id"], &["down"]] {
             assert!(!files(words), "{words:?}");
         }
+    }
+
+    #[test]
+    fn f9_a_lab_that_is_named_is_served_from_its_own_folder() {
+        let world = crate::client_files::fuzzing::World::new();
+        let folder = |name| folder_of(&world.servers, "lab", name).unwrap();
+        assert_eq!(folder("demo"), Some(world.path("lab")));
+        assert_eq!(folder("other"), None);
+        // The lab file has another name now, so that lab is not here.
+        let file = world.path("lab/vmlab.wcl");
+        let text = std::fs::read_to_string(&file).unwrap();
+        std::fs::write(&file, text.replace("\"demo\"", "\"other\"")).unwrap();
+        assert_eq!(folder("demo"), None);
     }
 
     #[test]

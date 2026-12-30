@@ -21,7 +21,8 @@ use anyhow::{Context as _, Result};
 use serde::{Deserialize, Serialize};
 use tokio::io::AsyncWriteExt as _;
 use tokio::sync::Semaphore;
-use tracing::{info, warn};
+use tokio::task::JoinSet;
+use tracing::{debug, info, warn};
 use vmlab_link::accounts::{
     Caller, ClientName, ClientNumber, Event, FOLDER, Registration, Unavailable,
 };
@@ -30,7 +31,9 @@ use vmlab_link::hello::{self, Hello};
 use vmlab_link::mux::{ByeCode, Kind, RefuseCode, Side};
 
 use crate::client_mount::Mounts;
+use crate::client_paths;
 use crate::remote_command;
+use crate::supervisor::registry::Registry;
 use crate::version::BUILD;
 
 /// The unit of the user that runs it (section 10).
@@ -44,6 +47,10 @@ const COMMANDS: usize = 64;
 /// connections, the new connection ends.
 const RETURNS: usize = 3;
 const RETURNS_WITHIN: Duration = Duration::from_secs(60);
+
+/// A lab without a daemon and without a command for so long is down (F9). A
+/// command that has only just made its list comes well within that time.
+const IDLE: Duration = Duration::from_secs(60);
 
 /// Programs of one client that are remembered.
 const SESSIONS: usize = 8;
@@ -82,6 +89,65 @@ struct Work {
     /// The files of the clients.
     mounts: Arc<Mounts>,
     sessions: Mutex<HashMap<ClientNumber, Sessions>>,
+    /// The lab folders of the commands that run now and use files, and how many
+    /// commands each one has.
+    in_use: Mutex<HashMap<(ClientNumber, PathBuf), usize>>,
+    /// [`IDLE`], and less in tests.
+    idle: Duration,
+}
+
+/// The client that a command comes from.
+pub(crate) struct Owner {
+    work: Arc<Work>,
+    number: ClientNumber,
+    name: String,
+}
+
+impl Owner {
+    /// Where its files are, or would be. Nothing is mounted for that.
+    pub fn client(&self) -> Result<client_paths::Client> {
+        self.work.mounts.place(self.number)
+    }
+
+    pub async fn mount(&self) -> Result<()> {
+        self.work.mounts.client(self.number).await.map(|_| ())
+    }
+
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// The files of the lab in this folder of the client are needed until the
+    /// value is gone.
+    pub fn uses(&self, root: &Path) -> InUse {
+        let lab = (self.number, root.to_owned());
+        *lock(&self.work.in_use).entry(lab.clone()).or_default() += 1;
+        InUse {
+            work: self.work.clone(),
+            lab,
+        }
+    }
+}
+
+pub(crate) struct InUse {
+    work: Arc<Work>,
+    lab: (ClientNumber, PathBuf),
+}
+
+impl Drop for InUse {
+    fn drop(&mut self) {
+        let mut in_use = lock(&self.work.in_use);
+        if let Some(count) = in_use.get_mut(&self.lab) {
+            *count -= 1;
+            if *count == 0 {
+                in_use.remove(&self.lab);
+            }
+        }
+    }
+}
+
+fn lock<T>(value: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    value.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 impl Work {
@@ -90,12 +156,14 @@ impl Work {
             program,
             mounts,
             sessions: Mutex::default(),
+            in_use: Mutex::default(),
+            idle: IDLE,
         }
     }
 
     /// `false` when the key of this client is used by two programs (W3).
     fn admit(&self, client: ClientNumber, session: Option<[u8; 16]>) -> bool {
-        let mut sessions = self.sessions.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut sessions = lock(&self.sessions);
         let sessions = sessions.entry(client).or_default();
         session.is_none_or(|session| sessions.admit(session, Instant::now()))
     }
@@ -204,6 +272,9 @@ async fn connection(client: ClientName, stream: UnixStream, account: Arc<str>, w
         return;
     }
     let places = Arc::new(Semaphore::new(COMMANDS));
+    // It ends with this connection.
+    let mut house = JoinSet::new();
+    house.spawn(release_idle(work.clone(), *number));
     while let Some(incoming) = connection.next().await {
         match incoming.kind() {
             Kind::Status => {
@@ -219,9 +290,14 @@ async fn connection(client: ClientName, stream: UnixStream, account: Arc<str>, w
                     incoming.refuse(RefuseCode::TooMany, "too many commands run at once");
                     continue;
                 };
-                let (channel, work) = (incoming.accept(), work.clone());
+                let channel = incoming.accept();
+                let owner = Owner {
+                    work: work.clone(),
+                    number: *number,
+                    name: name.clone(),
+                };
                 tokio::spawn(async move {
-                    remote_command::serve(channel, &work.program).await;
+                    remote_command::serve(channel, &owner.work.program, &owner).await;
                     drop(place);
                 });
             }
@@ -240,6 +316,53 @@ async fn connection(client: ClientName, stream: UnixStream, account: Arc<str>, w
     }
     let end = connection.ended().await;
     info!(client = %number, name, "disconnected: {end}");
+}
+
+/// Tells the client which labs are down, so that it stops to serve their files
+/// (F9). Only the server knows that. A lab that stays without a daemon and without
+/// a command for that long is down. After the loss of the connection this begins again.
+async fn release_idle(work: Arc<Work>, number: ClientNumber) {
+    let idle = work.idle;
+    // Since when each list is without use.
+    let mut since: HashMap<(PathBuf, u64), Instant> = HashMap::new();
+    loop {
+        tokio::time::sleep(idle / 4).await;
+        let round = async {
+            let place = work.mounts.place(number)?;
+            // A client whose files nobody has asked for yet has no mount.
+            let Some(client) = work.mounts.present(number).await else {
+                return Ok(());
+            };
+            let labs = client.labs().await?;
+            let registry = Registry::load()?;
+            since.retain(|lab, _| labs.contains(lab));
+            for (lab, stamp) in labs {
+                let root = place.place(&lab);
+                let has_daemon = registry.labs().iter().any(|entry| entry.root == root);
+                let has_command = lock(&work.in_use).contains_key(&(number, lab.clone()));
+                let list = (lab, stamp);
+                if has_daemon || has_command {
+                    since.remove(&list);
+                    continue;
+                }
+                if since
+                    .entry(list.clone())
+                    .or_insert_with(Instant::now)
+                    .elapsed()
+                    >= idle
+                {
+                    info!(client = %number, "{} is down", list.0.display());
+                    since.remove(&list);
+                    client.release(list.0, stamp).await?;
+                }
+            }
+            anyhow::Ok(())
+        };
+        if let Err(error) = round.await {
+            // The next round does it.
+            debug!(client = %number, "cannot look which labs are down: {error:#}");
+        }
+    }
 }
 
 /// The files of this client, or the changes of them.
@@ -412,9 +535,23 @@ pub(crate) mod tests {
             program: &Path,
             mounts: Arc<Mounts>,
         ) -> tokio::task::JoinHandle<()> {
+            self.serve_work(uid, Work::new(program.into(), mounts))
+                .await
+        }
+
+        async fn serve_work(&self, uid: u32, work: Work) -> tokio::task::JoinHandle<()> {
             let registration = self.call(uid).await.register().await.unwrap();
-            let work = Arc::new(Work::new(program.into(), mounts));
+            let work = Arc::new(work);
             tokio::spawn(async move { serve(&registration, &work).await })
+        }
+
+        /// It takes a lab for down after so long.
+        pub(crate) async fn link_daemon_with_idle(&self, uid: u32, program: &Path, idle: Duration) {
+            let work = Work {
+                idle,
+                ..Work::new(program.into(), self.mounts(uid))
+            };
+            self.serve_work(uid, work).await;
         }
 
         /// A link daemon of a later build. It takes the channels for files, and
