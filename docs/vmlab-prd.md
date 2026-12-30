@@ -4407,6 +4407,9 @@ server setting everything works as in the sections before.
 - A command gives the same output, errors and exit code as on the server. Its words,
   which can have a password, are not in the process list of the server.
 - Output for the user's terminal cannot steer it, except that of `shell`.
+- `vmlab console` shows a machine of the server in a VNC viewer of the client (§11). The
+  picture goes through the one connection. The bridge with its password is on the
+  loopback address of the client, and the server opens no port for it.
 - The port service can read the traffic of all its users. Server mode is meant
   for people who trust each other and the administrator.
 
@@ -4472,8 +4475,8 @@ the first match of `--server`, `VMLAB_SERVER` and the choice for the lab folder.
 choice is in the user's own settings (`~/.config/vmlab/servers/labs.json`) and never in
 `vmlab.wcl`. A command that cannot run on a server yet is refused, and never runs on the
 client without a word. So far `up`, `validate`, `status`, `down`, `destroy`, `pull`,
-`exec`, `shell`, `logs`, `vm start`, `vm stop`, `snapshot`, `template build` and `lab list`,
-`info`, `stop` and `destroy` can.
+`exec`, `shell`, `logs`, `console`, `vm start`, `vm stop`, `snapshot`, `template build` and
+`lab list`, `info`, `stop` and `destroy` can.
 
 `new-key` gives the server a new key. It ends all connections, and each client has to pair
 again. With `pair --replace <client>` it keeps its labs.

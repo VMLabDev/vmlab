@@ -114,6 +114,15 @@ page cmd_console {
   DOC
 
   p <<DOC
+    *Unfinished, not in a release:* for a lab on a server
+    ([Labs on a server](guide_server_mode)) the command uses a VNC viewer on
+    your machine, chosen as above, and prints an address and a password when it
+    finds none. The native viewer and `--clipboard` do not work there yet. After
+    a cut connection the viewer ends. Start it again, or connect it again to the
+    address that `--tcp` printed.
+  DOC
+
+  p <<DOC
     The viewer shows the frame the guest puts on its scanout. On a Windows
     `vulkan` guest that frame can hold bands of stale pixels, which RDP into
     the guest does not show; see [Troubleshooting](apx_troubleshooting).

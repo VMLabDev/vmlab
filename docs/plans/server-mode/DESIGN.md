@@ -257,7 +257,7 @@ meaning yet, so each must be zero.
 | `command` | 2 | interactive | S0 and S1 | One vmlab command: section 8 |
 | `files` | 3 | bulk | S1 | Requests of the server for files of the client: section 6.5. The client opens the channel |
 | `changes` | 4 | interactive | S1 | Change messages of the client (D1) |
-| `vnc` | 5 | interactive | S1 | One VNC connection to a machine |
+| `vnc` | 5 | interactive | S1 | One VNC connection to a machine. The data of `OPEN` is its name, `lab/machine` |
 | `forward` | 6 | bulk | S3 | One connection to a port forward |
 | `picture`, `input`, `sound` | | interactive | S4 | The console of S4: V1 to V12 of [t2-console.md](t2-console.md) |
 
@@ -266,6 +266,20 @@ The later cards add the messages of their kinds to this document.
 `status`: the server sends one message, JSON with the `build` of the link daemon, the
 name of the `account` and the name that the server has for the `client`, and ends its
 data. A kind that the link daemon cannot serve yet gets `REFUSE` with the code 2.
+
+`vnc`: the link daemon connects to the private VNC socket of the machine, in the runtime
+directory of the account, and copies bytes both ways until one side ends. It opens no port.
+A name that is not made of two DNS labels, and a machine without a console, get `REFUSE`
+with the code 3. A connection has at most 32 consoles at a time.
+
+- **X10.** `vmlab console` runs in two steps. First the command runs on the server like each
+  other one, and only looks: which lab the folder means, if the machine is there, runs and
+  has a screen. So the messages are those of today, and the link daemon opens no file of the
+  client (P2). Then the client opens a port on its own `127.0.0.1` with the password of
+  PRD §11, or a private socket for a viewer from the user's settings, and each viewer gets a
+  `vnc` channel. After a cut the picture ends. The port stays, and a viewer that connects
+  again gets the picture back. The native viewer and the clipboard come with S4, because this
+  viewer reads the memory of the machine.
 
 `command`: the client sends one message, JSON with the `words` of the command, the present
 `folder`, the name of the `lab`, the allowed `variables`, if `input` follows, and the
@@ -1043,14 +1057,14 @@ The speed of all this over the real connection is in [s1-files.md](s1-files.md).
   terminal, as they do today.
 
 These commands work with a server so far: `up` and `vm start` without `--record`,
-`validate`, `status`, `down`, `destroy`, `pull`, `exec`, `shell`, `logs`, `vm stop`, all of
-`snapshot`, `template build` without `--file`, and `lab list`, `info`, `stop` and `destroy`.
+`validate`, `status`, `down`, `destroy`, `pull`, `exec`, `shell`, `logs`, `vm stop`,
+`console` without `--clipboard`, all of `snapshot`, `template build` without `--file`, and `lab list`, `info`, `stop` and `destroy`.
 
 **Which lab a command means.** The client finds the lab by its folder, as today. It sends
 the folder and the name, with the instance: the client can see the git worktree and the
 server cannot. The server makes the root of F3 from the folder. A name that is no DNS label
 is refused, and so is a folder that is no plain absolute path. `status`, `down`, `destroy`,
-`logs`, `exec`, `shell` and `vm stop` need no file of the client, so they work while no list
+`logs`, `exec`, `shell`, `console` and `vm stop` need no file of the client, so they work while no list
 is there (F20). One thing differs from a local command: `exec` and `shell` in a lab that does
 not run say so, and do not start its daemon.
 
@@ -1102,7 +1116,8 @@ paired and hostile.
 | Writes that were not confirmed | wait | are sent again | are dropped, and `close` and `fsync` report the error (D4) |
 | The mount | stays | stays | stays, and gives `EIO` (F2) |
 | `exec` | the command ends on both sides. Its program goes on in the guest until it ends or `--timeout` is over | the user looks in the guest before running it again | |
-| `shell`, `logs`, console and other commands that only show something | end on both sides | the user starts them again | |
+| `shell`, `logs` and other commands that only show something | end on both sides | the user starts them again | |
+| `console` | the picture ends. A port that `console --tcp` holds stays open | the viewer connects again | |
 | `up`, `down`, `destroy`, snapshots, pulls, template builds | go on at the server, the command on the client ends | `vmlab status` and `vmlab logs` show the result | `up` stops at the first file that it cannot read, with the name of the client and of the file. `vmlab logs` keeps this message as `client.files_lost` |
 | Port forwards on the client | the port stays open, its connections end | new connections work | |
 | Console of S4 | the viewer says that it waits | shows the picture again | |
@@ -1120,7 +1135,7 @@ paired and hostile.
   10 s. The message on the client says which one it was: "The connection to the server
   "home" was lost. `down` goes on there. See it with `vmlab --server home status`." When the
   server had not said yet that the command runs, the message says that it may run. These
-  only show something: `status`, `shell`, `logs`, `lab list`, `lab info` and
+  only show something: `status`, `shell`, `logs`, `console`, `lab list`, `lab info` and
   `snapshot list`. `exec` ends with the connection too, but its program goes on in the
   guest until it ends or `--timeout` is over, because the lab daemon does not end it when
   the caller goes away. Ctrl-C does the same, also without a server. So the message of

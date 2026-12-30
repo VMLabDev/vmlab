@@ -160,6 +160,16 @@ output, errors and exit code of each command that works with a server, checks `v
 and cuts the connection: the machines and `vm stop` go on, and an `up` that
 still needs a file stops with a message. It needs no template in the store.
 
+The `server_client` scenario is the proof of the first step of server mode, in the
+same kind of setup. A client runs a lab with a Linux and a Windows machine on the
+server, `x86_64/debian-13@13.20261001.1` and
+`x86_64/windows-server-2025@26100.1742.9`, with an ISO image of its own. The
+connection is cut during `up`, during `exec` and while no command runs. The scenario
+reads both consoles with its own small VNC client (`rfb.py`), types at one, restores
+a snapshot, and then a second client works on the lab by its name while the first
+one is off. It copies the templates from `VMLAB_E2E_LEGACY_STORE` as the legacy
+scenario does, and fails without them.
+
 The `macos` scenario boots `x86_64/macos-tahoe` on the run's hypervisor
 (`vm.macos`): `validate`, the hypervisor `status -v` names, agent readiness,
 `sw_vers` over `exec`, a PNG screenshot and `vm stop`. It needs the Apple SMC
