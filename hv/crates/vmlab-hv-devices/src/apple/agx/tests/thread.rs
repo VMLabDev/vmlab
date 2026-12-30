@@ -605,8 +605,10 @@ fn a_halt_stops_a_render_that_starts_again_after_the_request() {
         let free = fuzzing::STAMPS + 4 * u64::from(fuzzing::FRAG_SLOT);
         t.scene
             .kwrite64(fuzzing::BARRIER + barrier::WAIT_STAMP, free);
-        t.scene
-            .kwrite32(fuzzing::BARRIER + barrier::WAIT_VALUE, t.scene.kread32(free));
+        t.scene.kwrite32(
+            fuzzing::BARRIER + barrier::WAIT_VALUE,
+            t.scene.kread32(free),
+        );
         t.kick(pipe::FRAGMENT, 2);
         assert_eq!(t.next_job().pipe, pipe::FRAGMENT);
         at(again);
@@ -624,9 +626,7 @@ fn a_halt_stops_a_render_that_starts_again_after_the_request() {
         let stop = Err(RenderError::Stopped("the test's".into()));
         t.release.send(stop).unwrap();
         let count = fuzzing::FW_STATUS + fw_status::HALT_COUNT;
-        eventually("the request has its answer", || {
-            t.scene.kread64(count) == 1
-        });
+        eventually("the request has its answer", || t.scene.kread64(count) == 1);
         let mut gpu = t.gpu.lock();
         let queues = &gpu.agx_function().unwrap().state().queues;
         assert_eq!(queues.errored.len(), 1);

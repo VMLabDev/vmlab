@@ -2537,7 +2537,7 @@ fn a_snapshot_keeps_the_halt_and_the_fault_information() {
 /// such a halt runs its jobs after the restore.
 #[test]
 fn a_snapshot_of_an_older_version_in_a_requested_halt_runs_its_jobs() {
-    let (mut asc, scene, _) = gpu_with_job();
+    let (asc, scene, _) = gpu_with_job();
     let halted = fuzzing::FW_STATUS + fw_status::HALTED;
     let count = fuzzing::FW_STATUS + fw_status::HALT_COUNT;
     scene.kwrite64(count, 1);
