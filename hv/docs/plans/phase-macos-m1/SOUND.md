@@ -400,7 +400,8 @@ macOS 13.5, no GPU, 8 CPUs, on helios with a load of 17 to 30 on 32 CPUs. Spotli
 - **A queue of 4 to 15 ms loses what comes later than that.** The aim grows with the lateness (section 10.2), so the first late packet of a sound can still make a gap. In 10 minutes at a load of 9 to 15 the queue was empty in one callback, for a packet that came 7.8 ms late (card #3523).
 - **macOS restarted a stream once** in 40 minutes of tones (G2150, card #3523). In the second before it the packets came with gaps of 3 to 8 ms, so the cause is before the sink. After it macOS sent mostly silence for the last 35 s of the tone. The load was 13 then, and up to 35 earlier in that tone.
 - **The HDA has two clocks too.** Its queue waits when the sound card is slower. When the card is faster, the queue runs empty: a stream without the control had its first break after 81 s at 100 millionths and 144 in 10 minutes (private PipeWire, no guest). Windows would gain from the control. Nothing is changed there.
-- Not tested: 27.3.1, Doom, a real sound card (the wrong clock of the tests was that of a private PipeWire), a pause, sleep, and an online snapshot, which `vmlab` refuses for this machine. Save and restore of a running stream have unit tests. An offline snapshot is tested with macOS.
+- **Doom with sound runs on 13.5 and on 27.3.1**, through this device (card #3605, [reports/card-3605.md](reports/card-3605.md), with its breaks).
+- Not tested: a real sound card (the wrong clock of the tests was that of a private PipeWire), a pause, sleep, and an online snapshot, which `vmlab` refuses for this machine. Save and restore of a running stream have unit tests. An offline snapshot is tested with macOS.
 
 ### 10.6 The cards that follow
 
