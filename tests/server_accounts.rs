@@ -345,7 +345,7 @@ fn commands(laptop: Vmlab) {
     std::fs::create_dir_all(logs).unwrap();
     let lines: String = (0..500).map(|n| format!("line {n}\n")).collect();
     std::fs::write(logs.join("console.log"), lines).unwrap();
-    must("chown", &["-R", "alice", "/home/alice/.local"]);
+    must("chown", &["-R", "alice", "/home/alice/.local/state/vmlab/labs"]);
 
     let same = |words: &[&str]| {
         let (there, here) = (all(&alice(words)), all(&laptop(words)));
