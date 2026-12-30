@@ -345,7 +345,9 @@ fn a_render_waits_for_the_pipelines_that_are_built_beside_it() {
 /// before a job comes, and the render then needs nothing that is not in the list:
 /// the programs are decoded and translated to the same modules again. The picture
 /// is that of a render without a list. An entry that another render left in the
-/// list makes no other picture.
+/// list makes no other picture. Card #3729: the render takes the translations
+/// that were made for the list, and makes itself only one that is in none of
+/// its pipelines.
 #[test]
 fn the_list_gives_the_pipelines_of_a_render_again() {
     let main = main(BASE, EACH as u32);
@@ -365,28 +367,34 @@ fn the_list_gives_the_pipelines_of_a_render_again() {
         let filled = listed.then(|| renderer.wait_for_fill());
         assert!(run_job_to(&scene, &mut renderer, true).is_empty());
         assert!(!beside || renderer.waited >= 2);
+        let counts = renderer.shader_counts();
+        let own = counts.translated - counts.ahead;
         // The threads write what they were told of before the device goes.
         drop(renderer);
         let picture = read(&scene, LINEAR, (STRIDE * SIDE) as usize);
         let mut paths = list.paths();
         paths.sort();
-        Some((picture, filled, paths))
+        Some((picture, filled, paths, own))
     };
     let render = |listed: bool| render_with(listed, dir.path(), false);
     let Some((want, ..)) = render(false) else {
         return;
     };
-    let (first, filled, listed) = render(true).unwrap();
+    let (first, filled, listed, all) = render(true).unwrap();
     assert!(first == want && filled == Some(0));
     assert!(listed.len() >= 2, "of the probe and of the draw");
-    let (second, filled, after) = render(true).unwrap();
+    let (second, filled, after, own) = render(true).unwrap();
     assert!(second == want);
+    assert!(
+        all >= 3 && own <= 1,
+        "{own} of {all} translations made again"
+    );
     assert_eq!(filled, Some(listed.len()));
     assert_eq!(after, listed);
 
     // A damaged entry goes, and the render writes it again.
     std::fs::write(&listed[0], "vmlab agx pipeline 1\n{}").unwrap();
-    let (third, filled, after) = render(true).unwrap();
+    let (third, filled, after, _) = render(true).unwrap();
     assert!(third == want);
     assert_eq!(filled, Some(listed.len() - 1));
     assert_eq!(after, listed);
@@ -396,7 +404,7 @@ fn the_list_gives_the_pipelines_of_a_render_again() {
     let name = listed[0].file_name().unwrap().to_str().unwrap();
     let mark = dir.path().join(format!("work-{name}-7"));
     std::fs::write(&mark, "").unwrap();
-    let (fourth, filled, after) = render(true).unwrap();
+    let (fourth, filled, after, _) = render(true).unwrap();
     assert!(fourth == want && !mark.exists());
     assert_eq!(filled, Some(listed.len() - 1));
     assert_eq!(after, listed);

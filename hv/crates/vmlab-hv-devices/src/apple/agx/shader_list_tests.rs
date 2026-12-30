@@ -4,6 +4,7 @@ use std::os::unix::fs::PermissionsExt;
 
 use vmlab_hv_agx::program::Program;
 
+use super::super::shader_cache::{Ahead, MAX_AHEAD_BYTES, ShaderCache, Shared};
 use super::*;
 
 /// `ldimm r0l, value; stop`.
@@ -71,6 +72,74 @@ fn an_entry_gives_its_module_again() {
     let again = guest.translate(HostHalves::default()).unwrap();
     let first = translate::translate(program, *stage, bindings).unwrap();
     assert!(again.spirv == first.spirv && again.interface == first.interface);
+}
+
+/// Card #3729: a job takes the translation that was made ahead only for its own
+/// program, stage and bindings, one time, and it is the one that it would make.
+#[test]
+fn a_job_takes_a_translation_made_ahead_of_its_own_program_alone() {
+    let mut cache = ShaderCache::default();
+    cache.ahead = Arc::new(Ahead::of_words(0));
+    let put = |ahead: &Ahead, value: u8| {
+        let Entry::Kernel(guest) = entry(value) else {
+            panic!("a kernel")
+        };
+        let (program, bindings, made) = guest.translate_program(HostHalves::default()).unwrap();
+        let made = Shared {
+            spirv: Arc::new(made.spirv),
+            interface: Arc::new(made.interface),
+            recipe: None,
+        };
+        ahead.put(&program, guest.stage(), &bindings, &made);
+        made
+    };
+    let made = put(&cache.ahead, 1);
+    put(&cache.ahead, 1);
+    assert_eq!(cache.ahead.len(), (1, 4 * made.spirv.len()), "kept once");
+
+    let own = |recipe: &Recipe| {
+        let made = translate::translate(&recipe.program, recipe.stage, &recipe.bindings);
+        made.unwrap().spirv
+    };
+    let mut other = recipe(1);
+    other.bindings.local_size = [8, 4, 1];
+    for (recipe, ahead) in [(recipe(2), 0), (other, 0), (recipe(1), 1), (recipe(1), 1)] {
+        let got = cache.translate(&recipe.program, recipe.stage, &recipe.bindings);
+        let got = got.unwrap();
+        assert!(*got.spirv == own(&recipe));
+        assert_eq!(cache.counts().ahead, ahead);
+        assert!(got.recipe.is_some(), "the job's own, for the list");
+        assert_eq!(Arc::ptr_eq(&got.spirv, &made.spirv), ahead == 1);
+    }
+    assert_eq!(cache.ahead.len(), (0, 0));
+
+    // A short one is not worth its place.
+    let ahead = Ahead::default();
+    put(&ahead, 1);
+    assert_eq!(ahead.len(), (0, 0));
+
+    // The bytes that a program was decoded from count in the limit too.
+    let ahead = Ahead::of_words(0);
+    let made = Shared {
+        spirv: made.spirv,
+        interface: made.interface,
+        recipe: None,
+    };
+    for (bytes, kept) in [(MAX_AHEAD_BYTES, 0), (6, 1)] {
+        let Recipe {
+            program,
+            stage,
+            bindings,
+        } = recipe(1);
+        let mut origin = program.origin().unwrap().clone();
+        origin.code = Arc::new(Code {
+            main: vec![0; bytes],
+            ..Code::default()
+        });
+        let program = Prepared::decoded(Program::clone(&program), origin);
+        ahead.put(&Arc::new(program), stage, &bindings, &made);
+        assert_eq!(ahead.len().0, kept, "{bytes} bytes");
+    }
 }
 
 /// A program that was not decoded from bytes alone has no entry.
