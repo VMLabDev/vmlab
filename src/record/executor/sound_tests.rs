@@ -1,6 +1,8 @@
 //! A guest that plays a tone while its screen is white, recorded with the
 //! real ffmpeg, and the file measured.
 
+use std::path::Path;
+
 use super::*;
 use crate::hvdisplay::fake::{self, FakeDisplay, FakeSound};
 use crate::record::encoder::{check, check_sound, probe};
@@ -28,6 +30,7 @@ async fn ffmpeg(format: Format) -> Option<PathBuf> {
 /// so that a late thread of a busy host makes no break of its own.
 struct Guest {
     display: Arc<FakeDisplay>,
+    begin: Option<std::sync::mpsc::Sender<()>>,
     stop: Arc<std::sync::atomic::AtomicBool>,
     thread: Option<std::thread::JoinHandle<()>>,
 }
@@ -38,12 +41,23 @@ impl Guest {
     }
 
     fn start_every(period: Duration, piece: usize) -> Self {
+        let mut guest = Self::waiting(period, piece);
+        guest.begin();
+        guest
+    }
+
+    /// Shows its first picture, and begins with [`Guest::begin`].
+    fn waiting(period: Duration, piece: usize) -> Self {
         let period = period.as_millis() as u32 / 10;
         let display = Arc::new(fake::spawn(128, 64));
         let sound: Arc<FakeSound> = display.sound();
         let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let (screen, over) = (display.clone(), stop.clone());
+        let (begin, begun) = std::sync::mpsc::channel();
         let thread = std::thread::spawn(move || {
+            if begun.recv().is_err() {
+                return;
+            }
             let start = Instant::now();
             let start_ns = fake::now_ns();
             let mut white = false;
@@ -84,20 +98,26 @@ impl Guest {
         });
         Self {
             display,
+            begin: Some(begin),
             stop,
             thread: Some(thread),
         }
+    }
+
+    fn begin(&mut self) {
+        let _ = self.begin.take().expect("begun once").send(());
     }
 }
 
 impl Drop for Guest {
     fn drop(&mut self) {
+        self.begin = None;
         self.stop.store(true, std::sync::atomic::Ordering::SeqCst);
         let _ = self.thread.take().unwrap().join();
     }
 }
 
-fn spec(guest: &Guest, output: &std::path::Path, ffmpeg: PathBuf) -> RecorderSpec {
+fn spec(guest: &Guest, output: &Path, ffmpeg: PathBuf) -> RecorderSpec {
     let options = RecordOptions {
         fps: Some(FPS),
         size: Some(Size::new(64, 32)),
@@ -112,7 +132,7 @@ fn spec(guest: &Guest, output: &std::path::Path, ffmpeg: PathBuf) -> RecorderSpe
     }
 }
 
-async fn decode(file: &std::path::Path, args: &[&str]) -> Vec<u8> {
+async fn decode(file: &Path, args: &[&str]) -> Vec<u8> {
     let out = tokio::process::Command::new("ffmpeg")
         .args(["-v", "error", "-i"])
         .arg(file)
@@ -130,7 +150,7 @@ async fn decode(file: &std::path::Path, args: &[&str]) -> Vec<u8> {
 }
 
 /// The start of a stream of the file, in seconds.
-async fn start_time(file: &std::path::Path, stream: &str) -> f64 {
+async fn start_time(file: &Path, stream: &str) -> f64 {
     let out = tokio::process::Command::new("ffprobe")
         .args(["-v", "error", "-select_streams", stream])
         .args(["-show_entries", "stream=start_time", "-of", "csv=p=0"])
@@ -145,7 +165,7 @@ async fn start_time(file: &std::path::Path, stream: &str) -> f64 {
 }
 
 /// When the picture gets white, and the stretches of the tone.
-async fn measure(file: &std::path::Path) -> (Vec<f64>, Vec<(f64, f64)>) {
+async fn measure(file: &Path) -> (Vec<f64>, Vec<(f64, f64)>) {
     let start = start_time(file, "v:0").await;
     let gray = decode(file, &["-map", "0:v", "-f", "rawvideo", "-pix_fmt", "gray"]).await;
     let white: Vec<bool> = gray
@@ -196,6 +216,19 @@ fn in_step(flashes: &[f64], tones: &[(f64, f64)], at_least: usize) {
     assert!(worst <= 0.08, "{worst}: {flashes:?} {tones:?}");
 }
 
+/// The sound is as long as the video.
+async fn same_length(output: &Path, done: &Finished) {
+    let pcm = decode(
+        output,
+        &["-map", "0:a", "-f", "s16le", "-ar", "48000", "-ac", "1"],
+    );
+    let length = pcm.await.len() as f64 / 96_000.0;
+    assert!(
+        (length - done.duration.as_secs_f64()).abs() < 0.1,
+        "{length} {done:?}"
+    );
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn the_tone_is_in_step_with_the_picture_in_both_formats() {
     for name in ["tone.mp4", "tone.webm"] {
@@ -214,16 +247,35 @@ async fn the_tone_is_in_step_with_the_picture_in_both_formats() {
         assert_eq!(done.ended_by, None);
         let (flashes, tones) = measure(&output).await;
         in_step(&flashes, &tones, 2);
-        // Both tracks are as long as the video.
-        let pcm = decode(
-            &output,
-            &["-map", "0:a", "-f", "s16le", "-ar", "48000", "-ac", "1"],
-        );
-        let length = pcm.await.len() as f64 / 96_000.0;
-        assert!(
-            (length - done.duration.as_secs_f64()).abs() < 0.1,
-            "{length} {done:?}"
-        );
+        same_length(&output, &done).await;
+    }
+}
+
+/// A recording by an ffmpeg that is started by a script, after `first`.
+async fn start_through(
+    first: &str,
+    spec: impl Fn(PathBuf) -> RecorderSpec,
+    dir: &Path,
+    ffmpeg: &Path,
+) -> Recorder {
+    use std::os::unix::fs::PermissionsExt;
+
+    let script = dir.join("ffmpeg");
+    let text = format!(
+        "#!/bin/sh\nset -eu\n{first}\nexec {} \"$@\"\n",
+        ffmpeg.display()
+    );
+    std::fs::write(&script, text).unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700)).unwrap();
+    loop {
+        match Recorder::start_with_sound(spec(script.clone())).await {
+            Ok(rec) => return rec,
+            // Another test's fork can hold the script open for a moment.
+            Err(e) if format!("{e:#}").contains("busy") => {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            Err(e) => panic!("{e:#}"),
+        }
     }
 }
 
@@ -231,34 +283,73 @@ async fn the_tone_is_in_step_with_the_picture_in_both_formats() {
 /// it is missing in the file.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_slow_ffmpeg_makes_no_break() {
-    use std::os::unix::fs::PermissionsExt;
-
     let Some(ffmpeg) = ffmpeg(Format::Mp4).await else {
         eprintln!("skipping: this host's ffmpeg lacks an encoder or ffprobe");
         return;
     };
     let dir = tempfile::tempdir().unwrap();
-    let slow = dir.path().join("ffmpeg");
-    let script = format!(
-        "#!/bin/sh\nset -eu\nsleep 2\nexec {} \"$@\"\n",
-        ffmpeg.display()
-    );
-    std::fs::write(&slow, script).unwrap();
-    std::fs::set_permissions(&slow, std::fs::Permissions::from_mode(0o700)).unwrap();
     let output = dir.path().join("slow.mp4");
     let guest = Guest::start();
-    // Another test's fork can hold the script open for a moment.
-    let rec = loop {
-        match Recorder::start_with_sound(spec(&guest, &output, slow.clone())).await {
-            Ok(rec) => break rec,
-            Err(e) if format!("{e:#}").contains("busy") => {
-                tokio::time::sleep(Duration::from_millis(20)).await;
-            }
-            Err(e) => panic!("{e:#}"),
-        }
-    };
+    let spec = |ffmpeg| spec(&guest, &output, ffmpeg);
+    let rec = start_through("sleep 2", spec, dir.path(), &ffmpeg).await;
     tokio::time::sleep(Duration::from_millis(4500)).await;
     rec.stop().await.unwrap();
+    let (flashes, tones) = measure(&output).await;
+    in_step(&flashes, &tones, 2);
+}
+
+/// `--max-duration` ends both tracks at the same length, whole and in step.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_maximum_duration_ends_both_tracks() {
+    for name in ["short.mp4", "short.webm"] {
+        let Some(ffmpeg) = ffmpeg(Format::from_path(name.as_ref()).unwrap()).await else {
+            eprintln!("skipping {name}: this host's ffmpeg lacks an encoder or ffprobe");
+            continue;
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let output = dir.path().join(name);
+        let guest = Guest::start();
+        let mut spec = spec(&guest, &output, ffmpeg);
+        spec.settings.max_duration = Some(Duration::from_millis(4500));
+        let mut rec = Recorder::start_with_sound(spec).await.unwrap();
+        let done = tokio::time::timeout(Duration::from_secs(60), rec.wait())
+            .await
+            .expect("the recording ends by itself")
+            .unwrap();
+        let why = done.ended_by.clone().unwrap_or_default();
+        assert!(why.contains("maximum duration"), "{done:?}");
+        let (flashes, tones) = measure(&output).await;
+        in_step(&flashes, &tones, 2);
+        same_length(&output, &done).await;
+    }
+}
+
+/// ffmpeg is killed. The fragments of the MP4 that it had written hold both
+/// tracks, whole and in step.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_interrupted_mp4_has_sound_and_picture() {
+    let Some(ffmpeg) = ffmpeg(Format::Mp4).await else {
+        eprintln!("skipping: this host's ffmpeg lacks an encoder or ffprobe");
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let output = dir.path().join("killed.mp4");
+    let pid = dir.path().join("pid");
+    let guest = Guest::start();
+    let spec = |ffmpeg| spec(&guest, &output, ffmpeg);
+    let first = format!("echo $$ > {}", pid.display());
+    let rec = start_through(&first, spec, dir.path(), &ffmpeg).await;
+    // The encoder looks some seconds ahead.
+    tokio::time::sleep(Duration::from_millis(9_000)).await;
+    let pid: i32 = std::fs::read_to_string(&pid)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    let pid = rustix::process::Pid::from_raw(pid).unwrap();
+    rustix::process::kill_process(pid, rustix::process::Signal::KILL).unwrap();
+    let error = rec.stop().await.expect_err("ffmpeg was killed");
+    assert!(format!("{error:#}").contains("ffmpeg"), "{error:#}");
     let (flashes, tones) = measure(&output).await;
     in_step(&flashes, &tones, 2);
 }
@@ -274,12 +365,15 @@ async fn an_idle_cut_takes_the_same_out_of_sound_and_picture() {
     let dir = tempfile::tempdir().unwrap();
     let output = dir.path().join("cut.mp4");
     // 1500 pieces a second, about as many as a Windows guest makes.
-    let guest = Guest::start_every(Duration::from_millis(2500), 32);
+    let mut guest = Guest::waiting(Duration::from_millis(2500), 32);
     let mut spec = spec(&guest, &output, ffmpeg);
     spec.settings.compress_idle = Some(Duration::from_secs(1));
     spec.settings.timeline = true;
     let rec = Recorder::start_with_sound(spec).await.unwrap();
-    tokio::time::sleep(Duration::from_millis(11_000)).await;
+    // The recorder is there first, and stops 0.2 s after the last tone: there
+    // is no silence of a second but between two tones.
+    guest.begin();
+    tokio::time::sleep(Duration::from_millis(10_700)).await;
     let done = rec.stop().await.unwrap();
     let (flashes, tones) = measure(&output).await;
     in_step(&flashes, &tones, 2);
@@ -295,15 +389,7 @@ async fn an_idle_cut_takes_the_same_out_of_sound_and_picture() {
         let left = 2.5 - (cut.wall_end - cut.wall_start - cut.kept);
         assert!((apart - left).abs() < 0.02, "{tones:?} {cuts:?}");
     }
-    let pcm = decode(
-        &output,
-        &["-map", "0:a", "-f", "s16le", "-ar", "48000", "-ac", "1"],
-    );
-    let length = pcm.await.len() as f64 / 96_000.0;
-    assert!(
-        (length - done.duration.as_secs_f64()).abs() < 0.1,
-        "{length} {done:?}"
-    );
+    same_length(&output, &done).await;
 }
 
 /// The core is busy with a frame. What the guest plays meanwhile is in the

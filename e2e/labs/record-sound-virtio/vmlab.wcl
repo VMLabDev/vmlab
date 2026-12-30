@@ -1,0 +1,13 @@
+import <vmlab.wcl>
+
+// Recording with sound (§11.1) from an aarch64 guest on vmlab-hv's emulator,
+// whose sound card is a virtio-snd.
+lab "e2e-record-sound-virtio" {
+  vm "snd" {
+    template = "aarch64/alpine-3.23@3.23.10"
+    arch     = "aarch64"
+    cpus     = 4
+    memory   = 2GiB
+    audio    = true
+  }
+}
