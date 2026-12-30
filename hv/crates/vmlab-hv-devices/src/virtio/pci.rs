@@ -371,7 +371,7 @@ impl VirtioPciDevice {
         // Class 2 (network) for a NIC as the spec asks, multimedia audio
         // for virtio-snd and mass storage (other) for virtio-fs, as QEMU
         // presents them: Linux assigns no BAR to a function without a class,
-        // which leaves it unusable on `virt` (#1227, #3763). The rest are
+        // which leaves it unusable on `virt` (#1227, card #3763). The rest are
         // unclassified, which is the modern default.
         let class_code: u32 = match device.device_type() {
             1 => 0x0200_0000,
