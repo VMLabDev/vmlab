@@ -1022,7 +1022,12 @@ fn a_panic_is_found_across_two_looks_and_after_a_cut() {
 /// samples decide when the work is over: a busy one starts the count again.
 #[tokio::test(start_paused = true)]
 async fn the_first_boot_settles_and_makes_the_account() {
+    // Tokio advances to the next watchdog tick while the fake agent's
+    // socket is idle. Keep that tick shorter than the sample interval.
+    let mut rig = rig();
+    rig.times.look = Duration::from_millis(1);
     let build = Build::of(Case {
+        rig,
         mac: Mac {
             loads: vec![1.0, 0.1, 0.1, 0.1, 0.25, 0.2, 0.24, 0.0, 0.1],
             silent: vec!["sample", "home"],
