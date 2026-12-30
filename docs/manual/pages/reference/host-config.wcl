@@ -168,8 +168,8 @@ SRC
     rows:
       | "Field" | "Type" | "Default" | "Meaning" |
       | "`smc_osk`" | "utf8" | "none" | "Apple SMC OSK from your own Apple hardware, exactly 64 printable ASCII characters. Required for any machine resolving `apple_smc = true`. Inline only; no file-path key." |
-      | "`pmp_clpc_name`" | "utf8" | "none" | "The PMP device name that macOS's CLPC, its performance controller, asks the power manager for on the Apple M1 machine. Exactly 3 printable ASCII characters. Every VM on the `macos-m1` profile on this host gets it." |
-      | "`dcp_interface`" | "utf8" | "none" | "A value of the display firmware of macOS 27.3.1 on the Apple M1 machine, at most 8 hexadecimal digits. It may stay empty, and 27.3.1 then has no display. macOS 13.5 needs none." |
+      | "`pmp_clpc_name`" | "utf8" | "none" | "The PMP device name that macOS's CLPC, its performance controller, asks the power manager for on the Apple M1 machine. Exactly 3 printable ASCII characters. Every VM on the `macos-m1` profile on this host gets it. `scripts/macos-image-keys.pl` writes it: see [macOS image keys](guide_macos_image_keys)." |
+      | "`dcp_interface`" | "utf8" | "none" | "A value of the display firmware of macOS 27.3.1 on the Apple M1 machine, at most 8 hexadecimal digits. It may stay empty, and 27.3.1 then has no display: a template build of 27.3.1 with a `login` refuses. macOS 13.5 needs none. `scripts/macos-image-keys.pl` writes it." |
       | "`image_key`" | "blocks" | "none" | "The key of one encrypted image of a macOS restore image. Any number of blocks, one for each release and image. See below." |
   }
   p <<DOC
@@ -205,7 +205,7 @@ SRC
     key: without one it refuses and names the image. No key goes to vmlab-hv,
     into a template or into a snapshot. The script
     `scripts/macos-image-keys.pl` gets the keys on a Mac and writes these
-    blocks: see [macOS image keys](guide_macos_image_keys).
+    blocks, `pmp_clpc_name` and `dcp_interface`: see [macOS image keys](guide_macos_image_keys).
   DOC
 
   h3 "The PMP device name for the CLPC"

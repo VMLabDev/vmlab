@@ -546,8 +546,11 @@ SRC
 
   p <<DOC
     The build refuses a host whose GPU cannot draw the login window before
-    it composes the disk. It warns about a host with little memory and about
-    a host configuration without `pmp_clpc_name`. In the boots of a build
+    it composes the disk, and for 27.3.1 a host configuration without
+    `dcp_interface`, since macOS then has no display. It warns about a host
+    with little memory and about a host configuration without
+    `pmp_clpc_name`. The script `scripts/macos-image-keys.pl` gets both values
+    on a Mac: see [macOS image keys](guide_macos_image_keys). In the boots of a build
     vmlab does not sync the disk for each flush of macOS. It syncs the disk
     once after each boot, and a build that fails or that the host interrupts
     leaves nothing in the store. A clone syncs as every VM does. A clone
