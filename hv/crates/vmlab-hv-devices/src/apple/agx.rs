@@ -491,9 +491,9 @@ pub const HALT_BUILDS_NS: u64 = 5_000_000_000;
 /// job: a render has 9 s of the 10 s of [`queue::JOB_DEADLINE_NS`].
 pub const HALT_RENDER_NS: u64 = 4_000_000_000;
 /// How long a render that waited for a pipeline runs at least when it starts
-/// again near or past [`HALT_RENDER_NS`] (card #3747, mark D). It starts at
-/// [`HALT_BUILDS_NS`] at the latest, so it is told to stop before the driver of
-/// 13.5 gives up. A frame of 46 draws took 0.25 s (TR).
+/// again near or past [`HALT_RENDER_NS`] (card #3747, mark D). A render that
+/// waits alone starts at [`HALT_BUILDS_NS`] at the latest, so it is told to stop
+/// before the driver of 13.5 gives up. A frame of 46 draws took 0.25 s (TR).
 pub const HALT_RESTART_NS: u64 = 500_000_000;
 
 /// How long the firmware goes on with the jobs that are ready after the AP
