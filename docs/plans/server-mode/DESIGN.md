@@ -587,7 +587,12 @@ have a line of their own. Names from a client are escaped as PRD
   an allowed one shows only the allowed names and cannot be changed.
 - **F2.** The mount is at `~/.local/state/vmlab/clients/<number>/root`. The folder below
   it takes no writes (D15). A mount that is left over after a crash is removed with
-  `fusermount3 -uz` before the new one is made.
+  `fusermount3 -uz` before the new one is made. The first `files` or `changes` channel of a
+  client makes the mount, and it stays until the client is removed or the link daemon ends.
+  An earlier version of this design took it away after 60 s without use. That is gone: the
+  link daemon cannot see each lab that is about to use a path in it, and an unused mount
+  costs a few threads that wait. When a client is removed, its files give errors at once, and
+  the mount goes as soon as no program uses it.
 - **F3.** A lab on a server has its root in the mount. Its state directory is not
   `<root>/.vmlab`, but `~/.local/share/vmlab/clients/<number>/labs/<name>-<hash>`, the
   way that `VMLAB_WORK_DIR` has already (`src/paths.rs`). `lab_local_dir` derives it from the
@@ -721,9 +726,9 @@ absolute path or an absolute link would leave the mount, and so would enough `..
 
 | Rule | Where it goes |
 |---|---|
-| D1, D2: change messages, and dropping all after a gap | `changes` channel. S1 builds it, S5 uses it for the syncer |
+| D1, D2: change messages, and dropping all after a gap | `changes` channel, section 6.6. S5 uses it for the syncer |
 | D3, D4, D8, D10, D11: writes behind, errors of `close` and `fsync`, append, old answers, names of a file | the mount code of the link daemon |
-| D5: sessions of the file server, numbers of requests, number of the client's boot | section 9, client program |
+| D5: sessions of the file server, numbers of requests, number of the client's boot | M7 to M9, G6, section 9 |
 | D6: limit for the wait, killed programs, sign of life | section 9, link daemon |
 | D7 | P1, P2 |
 | D9 | F1, F15 |
@@ -737,6 +742,19 @@ absolute path or an absolute link would leave the mount, and so would enough `..
   second that asks at each `open` (D1), the user gets one warning that names the setting
   of the system, and nothing is wrong, only slower. The same holds for folders that
   report nothing, such as the Windows drive in WSL.
+  - The client program takes at most half of `fs.inotify.max_user_watches`, so that the other
+    programs of the user still get some.
+  - Folders that report nothing are known by the kind of their file system: 9p, NFS, SMB,
+    FUSE, virtio-fs and the like.
+  - The warning comes with the next command for this server, and the log of the client
+    program has it too.
+  - What is not told: a program at the client that writes through an `mmap` causes a
+    message only when it closes the file, or changes it in another way too.
+  - What does not help although it is told: when a program at the client writes a file two
+    times within one tick of the file system's clock, with the same size, and the server
+    reads between the two, the server can keep the first content. Newer kernels have finer
+    times for this. To drop the content at each message would also drop what the server has
+    written itself.
 
 ### 6.5 The messages
 
@@ -752,7 +770,7 @@ server sends requests, and the client answers.
   length, at most 1 MiB. A path has at most 4,096 bytes, and is absolute, without empty
   parts, `.` and `..`.
 - **M4.** A list of a folder comes with the attributes of each entry, in several answers of
-  about 64 KiB, and `done` ends it. An error in the middle is the answer to the whole
+  about 64 KiB, and `listed` ends it. An error in the middle is the answer to the whole
   request (F14).
 - **M5.** Small files do not come with the list. The client would read files that nobody
   opens, and the list of a folder with large sources would wait for them. `fetch` gives a
@@ -760,9 +778,26 @@ server sends requests, and the client answers.
   So the server decides what it reads ahead, because only it sees what its programs do.
 - **M6.** Errors are numbers of Linux. A message that is broken ends the channel and not the
   connection.
-- **M7.** An open file has a number that is valid on its channel. The client checks the list
-  again for each access to it, so a `release` ends it too. To keep it over a cut (D5) comes
-  with the mount.
+- **M7.** An open file has a number that is valid in its session, also on the next channel.
+  The client checks the list again for each access to it, so a `release` ends it too.
+- **M8.** `begin` is the first request on each channel. It names the session with a random
+  number that the link daemon chose for this mount, and the requests of older channels that
+  nobody waits for any more. The answer says if the client program still has this session,
+  the number of the start of the client's computer, and the limit of W4. The client starts to
+  work on a new channel when all requests of the old one are over. When a file was opened by
+  a request that is given up, the client closes it.
+- **M9.** The head of each request has the oldest number that has no answer yet. Until then
+  the client keeps each answer to a request that must not run twice: what makes, removes or
+  renames something, an append, and an `open` that may only make a new file. When such a
+  request comes again, it gets the same answer again.
+- **M10.** The head of each answer has its time by the clock of the client. This clock is a
+  number that goes up with each change and each message about one. It starts at the time of
+  day in nanoseconds, so it is later than that of the client program before. It decides
+  which of two facts is newer, whatever order they arrive in (D10). The change time of the
+  file alone cannot do that: two changes within one tick of the file system have the same.
+  For the same reason `written` has the version of the file (change time and size) right
+  before the change. When it is not the one that the server knows, another program has
+  changed the file, and the server drops its content.
 
 | Request | | Fields |
 |---|---|---|
@@ -782,11 +817,12 @@ server sends requests, and the client answers.
 | `change` | 19 | Path or open file, and size, rights and times |
 | `space` | 20 | Path. The size and the free space of its file system |
 | `seek` | 21 | Open file, offset, data or hole |
+| `begin` | 22 | Session, and the numbers that nobody waits for (M8) |
 
 | Answer | | Content |
 |---|---|---|
 | `error` | 0 | Number of the error |
-| `done` | 1 | Nothing, or the end of a list |
+| `done` | 1 | Nothing, or the end of the lists of `allowed` |
 | `allowed`, `names` | 2, 4 | A part of a list. More answers follow |
 | `attributes` | 3 | Kind, rights, size, times, device, inode, links |
 | `link` | 5 | What the link says |
@@ -794,8 +830,63 @@ server sends requests, and the client answers.
 | `content` | 7 | Length. The content follows |
 | `fetched` | 8 | Attributes, and the length of the content or that the file is larger |
 | `space`, `offset` | 9, 10 | Numbers |
+| `begun` | 11 | If the session goes on, the number of the start of the computer, the limit of W4 in seconds |
+| `listed` | 12 | The end of a list: the era in which the folder is watched, or 0, and the attributes of the folder |
+| `written` | 13 | The version before a `write` or a `change` of a file, and the attributes after it |
 
 `src/client_files/message.rs` has each field in its order.
+
+### 6.6 The messages about changes
+
+The client opens a `changes` channel beside the `files` channel. Only the client speaks on
+it. A message says what is there now, and not what has happened.
+
+- **N1.** The client watches a folder from before it reads the list, so no change falls
+  between the two.
+- **N2.** Each run of the watch without a gap is an **era** with a number. After a gap a new
+  one begins, no folder is watched in it yet, and the server drops all that it knows. Gaps
+  are a new channel, more changes than the kernel of the client keeps, a file system that
+  was taken away, and a change of the allowed list. A list with an older era counts as not
+  watched.
+- **N3.** A folder that was moved is not watched any more, and none below it, because their
+  paths are wrong now. The server lists them again. When the moved folder itself was not
+  watched, the client cannot say so, and the server drops what it knows of the folders below
+  it as soon as it sees the new name.
+- **N4.** A file that is written all the time gives one message in 5 ms.
+- **N5.** While there is no `changes` channel, what the server knows holds for one second,
+  and each `open` asks (D1). The second counts from the question. An answer that took longer
+  is still good for the program that waits for it, but for no later one.
+
+| Message | | Content |
+|---|---|---|
+| `era` | 1 | Its number, or 0 when the client cannot watch at all |
+| `changed` | 2 | Time (M10), folder, name, and what is there now: nothing, the attributes, or not known |
+| `unwatched` | 3 | Time, device and inode of a folder that is not watched any more |
+
+### 6.7 What the mount does
+
+- **G1.** The mount keeps what it knows for as long as the messages tell of changes. It
+  tells the kernel to drop a name, the attributes or the content when a message says so. The
+  kernel also keeps the whole list of a watched folder.
+- **G2.** A small file, up to 64 KiB, comes with one request while it is opened. When a
+  program opens the files of a folder one after the other, the mount reads the next 32 of
+  them before they are asked for. It does that only in a watched folder.
+- **G3.** Up to 16 MiB of writes are on the way for all files together. `close`, `fsync`,
+  `stat` and a read of the same file wait for those of the file.
+- **G4.** An error of a write is reported by each `close` until an `fsync` of the same open
+  file has reported it. A `close` alone does not use it up: a program that starts another
+  one closes the file there too, and the first program would never hear of the error. The `close`
+  of a file that was opened only to read reports nothing. Its `fsync` does.
+- **G5.** When a name leads to another file than the kernel thinks, `open` ends with
+  `ESTALE`, and the kernel looks the name up again and tries one more time. The mount keeps
+  the file that the first try has opened for the second one, for 0.3 s. Else a program at the
+  client that replaces a file again and again could let both tries fail.
+- **G6.** After a new start of the client's computer, `fsync` and `close` report an error
+  for a file with writes that no `fsync` has confirmed (D5). It leaves out what the client
+  had for more than 60 s before its last sign of life: that is on the disk, because Linux
+  writes after about 30 s. The time that the new start takes does not count.
+
+The speed of all this over the real connection is in [s1-files.md](s1-files.md).
 
 ## 7. Two clients and one lab
 
@@ -929,16 +1020,19 @@ paired and hostile.
 | A new file access after the 20 s | `EIO` at once | works again | `EIO` |
 | Files open in the server | stay open | go on, also after a new start of the client program when inode and creation time are the same (D5) | stay open until the program closes them |
 | Writes that were not confirmed | wait | are sent again | are dropped, and `close` and `fsync` report the error (D4) |
-| The mount | stays | stays | goes when no lab and no command uses it for 60 s |
+| The mount | stays | stays | stays, and gives `EIO` (F2) |
 | `exec` | the command ends on both sides. Its program goes on in the guest until it ends or `--timeout` is over | the user looks in the guest before running it again | |
 | `shell`, `logs`, console and other commands that only show something | end on both sides | the user starts them again | |
 | `up`, `down`, `destroy`, snapshots, pulls, template builds | go on at the server, the command on the client ends | `vmlab status` and `vmlab logs` show the result | `up` stops at the first file that it cannot read, with the name of the client and of the file |
 | Port forwards on the client | the port stays open, its connections end | new connections work | |
 | Console of S4 | the viewer says that it waits | shows the picture again | |
 
-- **W4.** The 20 s count from the last byte that came from the client. The FUSE test
+- **W4.** The 20 s count from the last byte that came from the client, or from the mount when
+  the client has never opened its `files` channel. The FUSE test
   tried this limit: the longest wait was 21 s. It is below the 60 s after which Windows by
-  default gives up a request to a share. The user can change it for each server.
+  default gives up a request to a share. The user can change it for each server, with
+  `"file_wait": <seconds>` in its `server.json` (K3) on the client. The least is 8 s, because
+  a dead connection is found after 6 s.
 - **W5.** A write that ended with an error may have reached the client or not, as on a
   local disk that fails. The server never sends it again later.
 - **W6.** Each command in the table of X2 is one of two kinds: it ends with the

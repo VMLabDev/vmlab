@@ -242,6 +242,16 @@ impl Incoming {
     }
 }
 
+/// When the last bytes of the other side came.
+#[derive(Clone)]
+pub struct Heard(Arc<Shared>);
+
+impl Heard {
+    pub fn last(&self) -> Instant {
+        self.0.lock().last_heard()
+    }
+}
+
 /// One stream of bytes in each direction. Reads end with 0 bytes when the other
 /// side has ended its data, and `shutdown` ends the data of this side.
 ///
@@ -261,6 +271,11 @@ impl Channel {
     /// Ends the channel at once. What waits in it is dropped on both sides.
     pub fn reset(&self, code: ResetCode) {
         self.shared.with(|mux| mux.reset(self.id, code));
+    }
+
+    /// Says when the other side was heard, also after the end of the channel.
+    pub fn heard(&self) -> Heard {
+        Heard(self.shared.clone())
     }
 
     fn forget(mut self) {
