@@ -37,7 +37,11 @@ fn start(folder: &Path, words: &[&str]) -> Program {
 fn wait_for(program: &mut Program, what: &str, mut is_there: impl FnMut() -> bool) {
     let start = Instant::now();
     while !is_there() {
-        assert_eq!(program.0.try_wait().unwrap(), None, "it ended before {what}");
+        assert_eq!(
+            program.0.try_wait().unwrap(),
+            None,
+            "it ended before {what}"
+        );
         assert!(start.elapsed() < Duration::from_secs(20), "no {what}");
         std::thread::sleep(Duration::from_millis(20));
     }
