@@ -3,23 +3,29 @@
 use crate::{
     Core, Options,
     clipboard::Worker,
-    connection::{Connection, Event},
+    connection::{Connection, Event, X11Queue},
     grab::KeyboardGrab,
     render::{Renderer, TooLarge},
 };
 use anyhow::{Context, Result};
 use std::net::Shutdown;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use vmlab_hv_display::{Message, Packet, SurfaceKind};
 use winit::{
     application::ApplicationHandler,
     event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent},
     event_loop::{ActiveEventLoop, ControlFlow, EventLoop},
-    platform::{scancode::PhysicalKeyExtScancode, wayland::WindowAttributesExtWayland},
+    platform::{
+        scancode::PhysicalKeyExtScancode,
+        wayland::{EventLoopExtWayland, WindowAttributesExtWayland},
+    },
     window::{Icon, Window, WindowId},
 };
 
 struct App {
+    queue: Arc<Mutex<X11Queue>>,
+    ready: bool,
     options: Options,
     connection: Connection,
     core: Option<Core>,
@@ -184,7 +190,26 @@ impl App {
         }
     }
 
-    fn display(&mut self, packet: Packet) -> Result<()> {
+    fn display(&mut self, packet: Packet, present: bool) -> Result<()> {
+        if !present
+            && let Message::FrameReady {
+                surface_id,
+                buffer,
+                seq,
+                ..
+            } = packet.message
+        {
+            let core = self.core.as_mut().context("display not connected")?;
+            let surface = core
+                .surfaces
+                .get_mut(&surface_id)
+                .context("missing surface")?;
+            // The reader already waited for the fences. The next buffer
+            // must refresh pixels outside its own damage rectangles too.
+            surface.initialized = false;
+            core.client.release(surface_id, buffer, seq)?;
+            return Ok(());
+        }
         let frame = self
             .core
             .as_mut()
@@ -421,47 +446,13 @@ impl App {
     }
 }
 
-impl ApplicationHandler<Event> for App {
-    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
-        if self.window.is_some() {
-            return;
-        }
-        let result = (|| -> Result<()> {
-            let window = event_loop.create_window(
-                Window::default_attributes()
-                    // winit shares this name with X11's WM_CLASS. Wayland uses
-                    // the desktop entry because winit 0.30 ignores window icons there.
-                    .with_name("dev.vmlab.viewer", "dev.vmlab.viewer")
-                    .with_window_icon(Some(Icon::from_rgba(
-                        include_bytes!("../assets/icon.rgba").to_vec(),
-                        64,
-                        64,
-                    )?))
-                    .with_title("vmlab-hv-viewer")
-                    .with_inner_size(winit::dpi::PhysicalSize::new(1024, 768)),
-            )?;
-            let renderer = Renderer::new(&window, !self.options.shm)?;
-            if !renderer.dmabuf() && !self.options.shm {
-                // The client initially requests dma-buf. CpuCopy is sent after the first
-                // configure/frame when Vulkan cannot import; negotiation uses --shm on WSLg.
-                eprintln!(
-                    "Vulkan dma-buf extensions unavailable; using shared memory when configured"
-                );
-            }
-            self.renderer = Some(renderer);
-            self.window = Some(window);
-            self.title();
-            Ok(())
-        })();
-        self.fail(event_loop, result);
-    }
-
-    fn user_event(&mut self, event_loop: &ActiveEventLoop, event: Event) {
+impl App {
+    fn handle(&mut self, event_loop: &ActiveEventLoop, event: Event, present: bool) {
         let result = match event {
             Event::Packet(generation, packet, _ticket)
                 if generation == self.generation && self.core.is_some() =>
             {
-                self.display(packet)
+                self.display(packet, present)
             }
             Event::Connected(generation, client) => (|| -> Result<()> {
                 if let Some(renderer) = &mut self.renderer {
@@ -503,6 +494,50 @@ impl ApplicationHandler<Event> for App {
         };
         self.fail(event_loop, result);
     }
+}
+
+impl ApplicationHandler<Option<Event>> for App {
+    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+        if self.window.is_some() {
+            return;
+        }
+        let result = (|| -> Result<()> {
+            let window = event_loop.create_window(
+                Window::default_attributes()
+                    // winit shares this name with X11's WM_CLASS. Wayland uses
+                    // the desktop entry because winit 0.30 ignores window icons there.
+                    .with_name("dev.vmlab.viewer", "dev.vmlab.viewer")
+                    .with_window_icon(Some(Icon::from_rgba(
+                        include_bytes!("../assets/icon.rgba").to_vec(),
+                        64,
+                        64,
+                    )?))
+                    .with_title("vmlab-hv-viewer")
+                    .with_inner_size(winit::dpi::PhysicalSize::new(1024, 768)),
+            )?;
+            let renderer = Renderer::new(&window, !self.options.shm)?;
+            if !renderer.dmabuf() && !self.options.shm {
+                // The client initially requests dma-buf. CpuCopy is sent after the first
+                // configure/frame when Vulkan cannot import; negotiation uses --shm on WSLg.
+                eprintln!(
+                    "Vulkan dma-buf extensions unavailable; using shared memory when configured"
+                );
+            }
+            self.renderer = Some(renderer);
+            self.window = Some(window);
+            self.title();
+            Ok(())
+        })();
+        self.fail(event_loop, result);
+    }
+
+    fn user_event(&mut self, event_loop: &ActiveEventLoop, event: Option<Event>) {
+        if let Some(event) = event {
+            self.handle(event_loop, event, true);
+        } else {
+            self.ready = true;
+        }
+    }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
         if matches!(event, WindowEvent::CloseRequested) {
@@ -514,24 +549,40 @@ impl ApplicationHandler<Event> for App {
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        if self.ready {
+            self.ready = X11Queue::dispatch(&self.queue.clone(), |event, present| {
+                self.handle(event_loop, event, present);
+            });
+        }
         if let Some(core) = &mut self.core {
             let result = core.tick(Instant::now()).map_err(Into::into);
             self.fail(event_loop, result);
         }
-        event_loop.set_control_flow(ControlFlow::WaitUntil(
-            Instant::now() + Duration::from_millis(10),
-        ));
+        event_loop.set_control_flow(if self.ready {
+            ControlFlow::Poll
+        } else {
+            ControlFlow::WaitUntil(Instant::now() + Duration::from_millis(10))
+        });
     }
 }
 
 pub fn run(options: Options) -> Result<()> {
-    let event_loop = EventLoop::<Event>::with_user_event().build()?;
+    let event_loop = EventLoop::<Option<Event>>::with_user_event().build()?;
     let clipboard = Worker::start(&options)?;
     let proxy = event_loop.create_proxy();
+    let wayland = event_loop.is_wayland();
+    let queue = Arc::new(Mutex::new(X11Queue::default()));
+    let reader = queue.clone();
     let connection = Connection::start(options.display.clone(), options.shm, move |event| {
-        proxy.send_event(event).is_ok()
+        if wayland {
+            proxy.send_event(Some(event)).is_ok()
+        } else {
+            !reader.lock().unwrap().push(event) || proxy.send_event(None).is_ok()
+        }
     })?;
     let mut app = App {
+        queue,
+        ready: false,
         options,
         connection,
         core: None,

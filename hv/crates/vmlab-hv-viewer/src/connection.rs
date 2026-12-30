@@ -112,6 +112,40 @@ pub(crate) enum Event {
     Failed(io::Error),
 }
 
+/// X11 drains user events before polling input again. Wake it once, then
+/// keep the wake outstanding through presentation. Packet tickets bound
+/// the batch even when the reader outruns the window.
+#[derive(Default)]
+pub(crate) struct X11Queue {
+    pending: Vec<Event>,
+    awake: bool,
+}
+
+impl X11Queue {
+    /// True if the reader needs to wake winit.
+    pub fn push(&mut self, event: Event) -> bool {
+        self.pending.push(event);
+        !std::mem::replace(&mut self.awake, true)
+    }
+
+    /// Process one snapshot per about_to_wait. Only the last frame needs
+    /// presenting. All other packets stay in wire order.
+    pub fn dispatch(queue: &Mutex<Self>, mut handle: impl FnMut(Event, bool)) -> bool {
+        let batch = std::mem::take(&mut queue.lock().unwrap().pending);
+        let newest = batch.iter().rposition(|event| {
+            matches!(event, Event::Packet(_, packet, _) if matches!(packet.message, Message::FrameReady { .. }))
+        });
+        for (index, event) in batch.into_iter().enumerate() {
+            handle(event, Some(index) == newest);
+        }
+        // A packet that raced the draw either gets a new turn here or
+        // finds awake cleared under the same lock and sends its own wake.
+        let mut queue = queue.lock().unwrap();
+        queue.awake = !queue.pending.is_empty();
+        queue.awake
+    }
+}
+
 struct Peer {
     // A connected peer may be invisible in the viewer's PID namespace.
     fd: Option<OwnedFd>,
@@ -436,6 +470,76 @@ mod tests {
     use std::os::unix::net::UnixListener;
     use std::time::Instant;
     use vmlab_hv_display::{Capabilities, receive, send};
+
+    #[test]
+    fn x11_yields_to_input_and_presents_the_last_frame() {
+        let queue = Mutex::new(X11Queue::default());
+        let credit = Credit::default();
+        let (_stop, cancelled) = mpsc::channel();
+        let push = |message| {
+            let ticket = credit.take(&cancelled).unwrap();
+            let packet = Packet {
+                message,
+                fds: vec![],
+            };
+            queue.lock().unwrap().push(Event::Packet(1, packet, ticket))
+        };
+        let frame = |seq| {
+            push(Message::FrameReady {
+                surface_id: 1,
+                buffer: 0,
+                seq,
+                flags: Default::default(),
+                timestamp_ns: 0,
+                damage: vec![],
+            })
+        };
+        assert!(frame(1));
+        let mut drawn = vec![];
+        let mut cursor = false;
+        let mut input_pending = false;
+        let mut handled_after = None;
+        loop {
+            // X input is polled once before each about_to_wait.
+            if std::mem::take(&mut input_pending) {
+                handled_after = Some(drawn.len());
+            }
+            let again = X11Queue::dispatch(&queue, |event, present| {
+                let Event::Packet(_, packet, _) = event else {
+                    panic!()
+                };
+                match packet.message {
+                    Message::FrameReady { seq, .. } if present => {
+                        drawn.push(seq);
+                        if seq == 1 {
+                            // Arrivals during a slow present must not enqueue
+                            // another user event while winit drains them.
+                            input_pending = true;
+                            for i in 2..=30 {
+                                assert!(!frame(i));
+                                if i == 10 {
+                                    assert!(!push(Message::CursorState {
+                                        x: 1,
+                                        y: 2,
+                                        visible: true,
+                                    }));
+                                }
+                            }
+                        }
+                    }
+                    Message::CursorState { .. } => cursor = true,
+                    _ => {}
+                }
+            });
+            if !again {
+                break;
+            }
+        }
+        assert_eq!(handled_after, Some(1));
+        assert_eq!(drawn, [1, 30]);
+        assert!(cursor);
+        assert!(frame(31), "an idle loop needs a fresh wake");
+    }
 
     #[test]
     fn invisible_peer_pid_allows_socket_data_and_disconnect() {
