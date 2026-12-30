@@ -505,18 +505,25 @@ impl Setup<'_> {
                     return self.remove_reports(&guest).await;
                 }
                 self.log_in(&guest, account).await?;
-                if newest {
-                    self.step(&guest, &guest::UPDATES_OFF, &[], None).await?;
+                let desktop = async {
+                    if newest {
+                        self.step(&guest, &guest::UPDATES_OFF, &[], None).await?;
+                    }
+                    self.keyboard_type(&guest, account).await?;
+                    let until = began + times.limit.saturating_sub(times.kept);
+                    if newest {
+                        self.settle(&guest, Some(until - times.icons)).await?;
+                        guest.move_pointer().await;
+                        self.icons(&guest, until).await;
+                    } else {
+                        self.settle(&guest, Some(until)).await?;
+                    }
+                    self.remove_reports(&guest).await
+                };
+                tokio::select! {
+                    result = desktop => result,
+                    () = guest.keep_screen_awake() => unreachable!(),
                 }
-                self.keyboard_type(&guest, account).await?;
-                let until = began + times.limit.saturating_sub(times.kept);
-                if newest {
-                    self.settle(&guest, Some(until - times.icons)).await?;
-                    self.icons(&guest, until).await;
-                } else {
-                    self.settle(&guest, Some(until)).await?;
-                }
-                self.remove_reports(&guest).await
             })
             .await?;
         self.shut_down(&guest, watch).await
@@ -613,14 +620,33 @@ impl Setup<'_> {
             }
         }
         (self.log)("macos-m1: the user is logged in\n".into());
-        // The limit of the boot ends this wait.
         let pages = screen::pages(self.boot_set.release());
         let mut pressed = HashMap::new();
+        let mut logged_out = None;
+        let mut read_errors = 0;
         while !guest.shows(&guest::DESKTOP, account, Instant::now()).await {
+            // run retries unanswered commands. Count only explicit negatives.
+            // Allow several normal polls for a transient mismatch, and require
+            // three answers even when a busy host stretches the polls out.
+            let login = guest.run(&guest::LOGGED_IN, &[&account.user], None).await;
+            if login.exit_code == 1 {
+                let (since, count) = logged_out.get_or_insert_with(|| (Instant::now(), 0));
+                *count += 1;
+                if *count >= 3 && since.elapsed() >= Duration::from_secs(30) {
+                    return Err(Fault::Again(
+                        "the login session ended before the desktop appeared".into(),
+                    ));
+                }
+            } else {
+                logged_out = None;
+            }
             if pages.is_empty() {
                 tokio::time::sleep(times.poll).await;
             } else {
-                self.setup_page(guest, pages, &mut pressed).await?;
+                if login.exit_code == 0 {
+                    self.setup_page(guest, pages, &mut pressed, &mut read_errors)
+                        .await?;
+                }
                 tokio::time::sleep(times.page_look).await;
             }
         }
@@ -636,14 +662,24 @@ impl Setup<'_> {
         guest: &Guest,
         pages: &'static [screen::Page],
         pressed: &mut HashMap<&'static str, Instant>,
+        read_errors: &mut usize,
     ) -> Result<(), Fault> {
         let times = &self.rig.times;
         // A picture that did not come is no page: the next look is soon.
         let Some(image) = guest.picture().await else {
             return Ok(());
         };
-        let words = (self.rig.words)(image).await;
-        let words = words.context("reading the pages of the setup")?;
+        let Ok(words) = (self.rig.words)(image).await else {
+            *read_errors += 1;
+            if *read_errors >= 3 {
+                return Err(Fault::Again(
+                    "reading the pages of the setup failed three times in a row".into(),
+                ));
+            }
+            (self.log)("warning: reading the pages of the setup failed, looking again\n".into());
+            return Ok(());
+        };
+        *read_errors = 0;
         let Some(page) = screen::page(pages, &words) else {
             return Ok(());
         };
@@ -1153,6 +1189,23 @@ impl Guest {
     /// The present picture of the screen, `None` when none came.
     async fn picture(&self) -> Option<image::RgbImage> {
         self.display().ok()?.grab().await.ok()
+    }
+
+    /// Keep the screen saver away even during a long agent call.
+    async fn keep_screen_awake(&self) {
+        loop {
+            self.move_pointer().await;
+            tokio::time::sleep(Duration::from_secs(300)).await;
+        }
+    }
+
+    /// Two nearby points in the desktop interior ensure motion even if the
+    /// pointer stayed where we left it. Both are well outside the Dock.
+    async fn move_pointer(&self) {
+        let Ok(display) = self.display() else { return };
+        for x in [200, 204] {
+            let _ = display.mouse_move(x, 200).await;
+        }
     }
 
     /// Move the pointer to `(x, y)` and press its first button. A click that
