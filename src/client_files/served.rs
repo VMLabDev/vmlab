@@ -93,6 +93,11 @@ impl Served {
         self.present.borrow().clone()
     }
 
+    /// Says when a list was changed after now.
+    pub(super) fn changes(&self) -> watch::Receiver<Arc<View>> {
+        self.present.subscribe()
+    }
+
     pub fn is_empty(&self) -> bool {
         self.present.borrow().labs.labs.is_empty()
     }

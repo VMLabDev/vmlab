@@ -6,6 +6,7 @@ pub mod appshare;
 mod archive_fuzz;
 pub mod cli;
 mod client_files;
+mod client_mount;
 mod clientd;
 pub mod config;
 pub mod dev;
