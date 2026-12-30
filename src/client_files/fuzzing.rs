@@ -1,8 +1,9 @@
 //! The body of the fuzz target `client_files` (T41), and the small client that
 //! the tests of the file server share with it.
 //!
-//! The first byte picks one of three ways: a request or an answer as it comes
-//! over the connection, which must write out the same again, or a script of
+//! The first byte picks one of four ways: a request, an answer or a change
+//! message as it comes over the connection, which must write out the same again,
+//! or a script of
 //! requests against a file server. The script picks the names of its paths from
 //! a list and never gives a path itself, because the server works on the real
 //! disk. After it no file that the list protects has changed, and no answer had
@@ -13,10 +14,11 @@ use std::fs;
 use std::os::unix::fs::{PermissionsExt as _, symlink};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
 use super::accepted::Accepted;
 use super::list::{List, Right, of_lab_in};
-use super::message::{Answer, Changes, How, Replace, Request, Target, When};
+use super::message::{Answer, Changes, How, Note, Replace, Request, Target, When};
 use super::served::Served;
 use super::server::{FileServer, Reply};
 use crate::known_servers::Servers;
@@ -24,6 +26,7 @@ use crate::known_servers::Servers;
 /// What is in each file that the server must not see.
 pub(super) const SECRET: &str = "SECRET";
 const FIXED: &str = "fixed";
+pub(crate) const WAIT: Duration = Duration::from_secs(20);
 
 const LAB: &str = r#"import <vmlab.wcl>
 lab "demo" {
@@ -109,7 +112,7 @@ impl World {
             }
         }
         lay_out(&self.root);
-        self.files = FileServer::new(self.served.clone());
+        self.files = FileServer::new(self.served.clone(), WAIT);
     }
 
     /// The lab in the folder `lab`, whose user has accepted all paths.
@@ -134,7 +137,7 @@ impl World {
         let servers = Servers::at(servers).unwrap();
         let served = Arc::new(Served::open(&servers, "lab").unwrap());
         let world = Self {
-            files: FileServer::new(served.clone()),
+            files: FileServer::new(served.clone(), WAIT),
             folder,
             root,
             list,
@@ -200,15 +203,20 @@ pub fn one(data: &[u8]) {
     let Some((way, rest)) = data.split_first() else {
         return;
     };
-    match way % 3 {
+    match way % 4 {
         0 => {
-            if let Some((number, request)) = Request::decode(rest) {
-                assert_eq!(request.encode(number), rest);
+            if let Some((number, oldest, request)) = Request::decode(rest) {
+                assert_eq!(request.encode(number, oldest), rest);
             }
         }
         1 => {
-            if let Some((number, answer)) = Answer::decode(rest) {
-                assert_eq!(answer.encode(number), rest);
+            if let Some((number, order, answer)) = Answer::decode(rest) {
+                assert_eq!(answer.encode(number, order), rest);
+            }
+        }
+        3 => {
+            if let Some(note) = Note::decode(rest) {
+                assert_eq!(note.encode(), rest);
             }
         }
         _ => script(rest),
@@ -383,7 +391,7 @@ fn the_fuzz_body_holds_over_a_seeded_mutator() {
         random.fill(&mut data[1..]);
         one(&data);
         // As a message too, and one that is almost right.
-        for way in [0, 1] {
+        for way in [0, 1, 3] {
             data[0] = way;
             one(&data);
         }

@@ -356,8 +356,8 @@ Module map under `src/`:
   cargo-zigbuild and rcodesign).
 - `linkd.rs` — the link daemon of server mode (§23.2, unfinished),
   `vmlab __linkd`: registers its account at the port service, takes over the
-  connections of its clients, answers `status` channels and runs the commands
-  of `command` channels.
+  connections of its clients, answers `status` channels, runs the commands
+  of `command` channels and mounts the files of `files` channels (`client_mount/`).
   `cli/server.rs` is `vmlab server`; `cli/server_setup.rs` its `install` and
   `uninstall` (section 10), the units of each account and the server half of
   `status`.
@@ -370,7 +370,15 @@ Module map under `src/`:
   (`list.rs`), the paths that the user accepted (`accepted.rs`, asked for by
   `cli/accept.rs`), the labs in use on disk (`served.rs`), what they say about a
   path (`tree.rs`), the messages (`message.rs`) and the file server, which walks
-  each path itself and follows no link (`server.rs`). Nothing on the server asks yet.
+  each path itself, follows no link and keeps the open files and answers of a session
+  over a cut (`server.rs`). `watch.rs` tells the server about changes.
+- `client_mount/` — the files of a client as a FUSE mount on the server (sections 6.5 to
+  6.7 of the design, unfinished), made by `linkd`, one for each client: the mounts and the
+  removal of those left over (`mod.rs`), numbered requests that go out again after a cut and
+  the limit of 20 s (`remote.rs`), what is known and which of two facts is newer
+  (`tree.rs`), what programs do with files, with writes behind (`files.rs`), and the only
+  place that uses `fuser` (`fuse.rs`). `tests.rs` works with real mounts and skips without
+  `/dev/fuse` or `fusermount3`.
 - `remote_command.rs` — a vmlab command over a `command` channel (section 8.2
   of the design), both ends: the messages, the filter for output on a terminal,
   and the program on the server, which gets its words on a pipe (`vmlab
