@@ -31,7 +31,7 @@ use vmlab_hv_display::{Message, SoundEncoding};
 use super::core::{Core, CursorShape, Cut, Frames, TimelineEntry};
 use super::encoder::{Encoder, EncoderPlan, MAX_VIDEO_BYTES};
 use super::input::TimedInput;
-use super::sound::{Piece, SoundTrack};
+use super::sound::{Piece, SoundTrack, Splice};
 use super::{Settings, timeline_path};
 use crate::hvdisplay::{NativeStream, SoundStream};
 use crate::sync::LockRecover;
@@ -185,6 +185,7 @@ impl Recorder {
                 stream,
                 pipe,
                 core.clone(),
+                spec.settings.fps,
                 started,
                 started_ns,
             )
@@ -321,7 +322,7 @@ async fn run(
     let write = match write {
         Ok(()) => {
             if let Some(sound) = sound.as_mut().filter(|_| flush) {
-                sound.finish(duration);
+                sound.finish();
             }
             write_frames(&mut encoder, &frames).await
         }
@@ -389,8 +390,8 @@ fn monotonic_ns() -> i64 {
 /// drops.
 struct SoundTasks {
     _tasks: JoinSet<()>,
-    /// The length of the video, when it is over.
-    length: Option<oneshot::Sender<Duration>>,
+    /// Told when the video is over.
+    over: Option<oneshot::Sender<()>>,
 }
 
 impl SoundTasks {
@@ -399,15 +400,23 @@ impl SoundTasks {
         stream: SoundStream,
         pipe: pipe::Sender,
         core: SharedCore,
+        fps: u32,
         started: Instant,
         started_ns: i64,
     ) -> Self {
         let track = Arc::new(std::sync::Mutex::new(SoundTrack::default()));
-        let (length, over) = oneshot::channel();
+        let (tell, over) = oneshot::channel();
         let mut tasks = JoinSet::new();
-        tasks.spawn(hear(socket, stream, track.clone(), started, started_ns));
+        tasks.spawn(hear(
+            socket,
+            stream,
+            track.clone(),
+            core.clone(),
+            started,
+            started_ns,
+        ));
         tasks.spawn(async move {
-            if let Err(e) = write_sound(&track, pipe, &core, started, over).await {
+            if let Err(e) = write_sound(&track, pipe, &core, fps, started, over).await {
                 // ffmpeg has gone. The frames find that out too, and why.
                 tracing::debug!("recorder: writing the sound to ffmpeg: {e}");
             }
@@ -422,33 +431,42 @@ impl SoundTasks {
         });
         Self {
             _tasks: tasks,
-            length: Some(length),
+            over: Some(tell),
         }
     }
 
-    /// The video is over: write the track up to its `length` and close it.
-    fn finish(&mut self, length: Duration) {
-        if let Some(over) = self.length.take() {
-            let _ = over.send(length);
+    /// The core has finished: write the track up to the end of the video and
+    /// close it.
+    fn finish(&mut self) {
+        if let Some(over) = self.over.take() {
+            let _ = over.send(());
         }
     }
 }
 
 /// Put every piece that the guest plays into the track, and connect again
-/// when a `vm restart` or a restore replaces the hypervisor.
+/// when a `vm restart` or a restore replaces the hypervisor. The core learns
+/// at once when the guest is to be heard, also while ffmpeg is slow: the
+/// picture of that time is not idle.
 async fn hear(
     socket: PathBuf,
     mut stream: SoundStream,
     track: Arc<std::sync::Mutex<SoundTrack>>,
+    core: SharedCore,
     started: Instant,
     started_ns: i64,
 ) {
+    let compress = core.0.lock().await.settings().compress_idle.is_some();
     loop {
         while let Some(message) = stream.next().await {
             if let Some(piece) = piece_of(message, started_ns)
                 && (piece.at - started.elapsed().as_nanos() as i64).abs() < SOUND_NEAR
             {
+                let loud = piece.loud().filter(|_| compress);
                 track.lock_recover().play(piece);
+                if let Some((from, to)) = loud {
+                    core.apply(move |c| c.sound(from, to)).await;
+                }
             }
         }
         stream = loop {
@@ -510,59 +528,73 @@ fn piece_of(message: Message, started_ns: i64) -> Option<Piece> {
     })
 }
 
-/// Write the track to ffmpeg, from the first frame of the video to its end.
-/// The wait for a slow ffmpeg is only here: what the guest plays meanwhile
-/// is kept in the track, up to its limit.
+/// Write the track to ffmpeg, from the first frame of the video to its end,
+/// without what the video leaves out. The wait for a slow ffmpeg is only
+/// here: what the guest plays meanwhile is kept in the track, up to its
+/// limit.
+///
+/// ffmpeg may wait for this pipe while the clock waits for ffmpeg, so this
+/// task moves the core on by itself.
 async fn write_sound(
     track: &std::sync::Mutex<SoundTrack>,
     mut pipe: pipe::Sender,
     core: &SharedCore,
+    fps: u32,
     started: Instant,
-    mut over: oneshot::Receiver<Duration>,
+    mut over: oneshot::Receiver<()>,
 ) -> std::io::Result<()> {
     let mut ticks = tokio::time::interval(SOUND_EVERY);
     ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-    let mut origin = None;
-    let length = loop {
+    let mut file: Option<Splice> = None;
+    let begin = |origin: Option<(u64, Duration)>| {
+        origin.map(|(first, at)| {
+            track.lock_recover().start(at);
+            Splice::new(fps, first)
+        })
+    };
+    loop {
         tokio::select! {
             biased;
-            length = &mut over => match length {
-                Ok(length) => break length,
+            told = &mut over => match told {
+                Ok(()) => break,
                 Err(_) => return Ok(()),
             },
             _ = ticks.tick() => {}
         }
-        if origin.is_none() {
-            origin = core.0.lock().await.origin();
-            let mut track = track.lock_recover();
-            match origin {
-                Some(origin) => track.start(origin),
-                None => track.forget(started.elapsed()),
-            }
+        if file.is_none() {
+            file = begin(core.0.lock().await.origin());
         }
-        if origin.is_some() {
-            let pcm = track.lock_recover().take(started.elapsed());
-            pipe.write_all(&pcm).await?;
-        }
-    };
+        let Some(file) = &mut file else {
+            track.lock_recover().forget(started.elapsed());
+            continue;
+        };
+        let spans = core.apply(move |c| c.take_spans(started.elapsed())).await;
+        file.push(&track.lock_recover().take(started.elapsed()), spans);
+        pipe.write_all(&file.take()).await?;
+    }
     // What was played at the end is still on its way here.
     tokio::time::sleep(SOUND_EVERY).await;
-    if origin.is_none() {
-        // The one frame of a video that never saw the guest's screen has no
-        // sound, unless the last interval was the first with pixels.
-        let start = core.0.lock().await.origin();
-        let start = start.unwrap_or_else(|| started.elapsed());
-        track.lock_recover().start(start);
-        origin = Some(start);
-    }
-    let origin = origin.unwrap_or_default();
+    let (origin, end, mut spans) = {
+        let mut core = core.0.lock().await;
+        (core.origin(), core.end(), core.take_spans(Duration::ZERO))
+    };
+    let Some((_, start)) = origin else {
+        return Ok(());
+    };
+    let Some(mut file) = file.or_else(|| begin(origin)) else {
+        return Ok(());
+    };
+    let length = end.saturating_sub(start);
     loop {
-        let pcm = track.lock_recover().finish(origin, length);
+        let pcm = track.lock_recover().finish(start, length);
         if pcm.is_empty() {
-            return Ok(());
+            break;
         }
-        pipe.write_all(&pcm).await?;
+        file.push(&pcm, std::mem::take(&mut spans));
+        pipe.write_all(&file.take()).await?;
     }
+    file.push(&[], spans);
+    pipe.write_all(&file.finish()).await
 }
 
 #[derive(serde::Serialize)]

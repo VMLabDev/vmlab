@@ -21,8 +21,8 @@ async fn ffmpeg(format: Format) -> Option<PathBuf> {
     Some(ffmpeg)
 }
 
-/// A guest of 32x16 whose screen is white, and that plays its tone, for the
-/// first half of every second. The tone goes on in the same phase.
+/// A guest of 128x64 whose screen is white, and that plays its tone, for the
+/// first half second of every `period`. The tone goes on in the same phase.
 struct Guest {
     display: Arc<FakeDisplay>,
     stop: Arc<std::sync::atomic::AtomicBool>,
@@ -31,7 +31,12 @@ struct Guest {
 
 impl Guest {
     fn start() -> Self {
-        let display = Arc::new(fake::spawn(32, 16));
+        Self::start_every(Duration::from_secs(1))
+    }
+
+    fn start_every(period: Duration) -> Self {
+        let period = period.as_millis() as u32 / 10;
+        let display = Arc::new(fake::spawn(128, 64));
         let sound: Arc<FakeSound> = display.sound();
         let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let (screen, over) = (display.clone(), stop.clone());
@@ -45,17 +50,17 @@ impl Guest {
                 if over.load(std::sync::atomic::Ordering::SeqCst) {
                     return;
                 }
-                let on = i % 100 < 50;
+                let on = i % period < 50;
                 if on != white {
                     white = on;
                     let full = vmlab_hv_display::Rect {
                         x: 0,
                         y: 0,
-                        width: 32,
-                        height: 16,
+                        width: 128,
+                        height: 64,
                     };
                     let value = if on { 255 } else { 0 };
-                    screen.show(32, 16, vec![value; 32 * 16 * 4], vec![full]);
+                    screen.show(128, 64, vec![value; 128 * 64 * 4], vec![full]);
                 }
                 if on {
                     sound.play((0..480).map(|n| {
@@ -244,6 +249,41 @@ async fn a_slow_ffmpeg_makes_no_break() {
     rec.stop().await.unwrap();
     let (flashes, tones) = measure(&output).await;
     in_step(&flashes, &tones, 2);
+}
+
+/// The stretches of 2 s without sound become half a second in both tracks,
+/// and the tones between them stay whole and in step.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_idle_cut_takes_the_same_out_of_sound_and_picture() {
+    let Some(ffmpeg) = ffmpeg(Format::Mp4).await else {
+        eprintln!("skipping: this host's ffmpeg lacks an encoder or ffprobe");
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let output = dir.path().join("cut.mp4");
+    let guest = Guest::start_every(Duration::from_millis(2500));
+    let mut spec = spec(&guest, &output, ffmpeg);
+    spec.settings.compress_idle = Some(Duration::from_secs(1));
+    let rec = Recorder::start_with_sound(spec).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(11_000)).await;
+    let done = rec.stop().await.unwrap();
+    let (flashes, tones) = measure(&output).await;
+    // Tones start 2.5 s apart, and 1 s apart in the file.
+    in_step(&flashes, &tones, 2);
+    for pair in tones[1..].windows(2) {
+        let apart = pair[1].0 - pair[0].0;
+        assert!((apart - 1.0).abs() < 0.15, "{apart}: {tones:?}");
+    }
+    assert!(done.duration < Duration::from_millis(6500), "{done:?}");
+    let pcm = decode(
+        &output,
+        &["-map", "0:a", "-f", "s16le", "-ar", "48000", "-ac", "1"],
+    );
+    let length = pcm.await.len() as f64 / 96_000.0;
+    assert!(
+        (length - done.duration.as_secs_f64()).abs() < 0.1,
+        "{length} {done:?}"
+    );
 }
 
 /// A `vm restart`: both connections go and come back, and the sound after it
