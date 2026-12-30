@@ -32,7 +32,7 @@ use std::ptr::NonNull;
 /// The entries of one line of the host's cache.
 const WAYS: usize = 4;
 /// The lines, a power of two: 131,072 entries in 2 MiB, which is one huge
-/// page. In a login of macOS they hold the block of 97 % of the misses of the
+/// page. In a login of macOS they hold the block of 94 % of the misses of the
 /// jump cache.
 const SETS: usize = 1 << 15;
 const BYTES: usize = SETS * size_of::<Set>();
