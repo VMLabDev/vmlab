@@ -1,5 +1,6 @@
 //! The messages of a channel of the kind `files` (section 6.5 of
-//! `docs/plans/server-mode/DESIGN.md`). The server asks, the client answers.
+//! `docs/plans/server-mode/DESIGN.md`), where the server asks and the client
+//! answers, and of the kind `changes` (section 6.6).
 //!
 //! They are bytes and not JSON, because the name of a file need not be text and
 //! each access of a program can become a request. A number has its lowest byte
@@ -18,6 +19,13 @@ pub const PATH: usize = 4096;
 
 /// A name in a folder.
 const NAME: usize = 255;
+
+/// The number of a session, of a start of the client's computer, and others that
+/// must differ and are not counted.
+pub type Mark = [u8; 16];
+
+/// Numbers of requests that one message can give up.
+const GIVEN_UP: usize = 1 << 16;
 
 /// What the lab file gives a path.
 #[derive(
@@ -78,6 +86,12 @@ pub struct Attributes {
     pub changed: Time,
     /// Zero when the file system does not know it.
     pub created: Time,
+}
+
+impl Attributes {
+    pub fn version(&self) -> Version {
+        (self.changed, self.size)
+    }
 }
 
 /// A file by its path, or one that is open and can have lost its name (D11).
@@ -195,6 +209,70 @@ pub enum Request {
         offset: u64,
         hole: bool,
     },
+    /// The first request on each channel. A session that the client knows goes on
+    /// with its open files and with the answers that did not arrive (D5).
+    Begin {
+        session: Mark,
+        /// Requests of older channels whose answers nobody waits for any more.
+        given_up: Vec<u64>,
+    },
+}
+
+impl Request {
+    /// To run it a second time does no harm. Any other one runs at most once, and
+    /// the client keeps its answer until the server has it.
+    pub fn can_run_twice(&self) -> bool {
+        match self {
+            Request::Open { how, .. } => !how.new,
+            Request::Write { append, .. } => !append,
+            Request::Allowed
+            | Request::Release { .. }
+            | Request::Look(_)
+            | Request::List(_)
+            | Request::ReadLink(_)
+            | Request::Read { .. }
+            | Request::Sync { .. }
+            | Request::SyncFolder(_)
+            | Request::Fetch { .. }
+            | Request::Change { .. }
+            | Request::Space(_)
+            | Request::Seek { .. }
+            | Request::Begin { .. } => true,
+            Request::Close(_)
+            | Request::MakeFolder { .. }
+            | Request::MakeLink { .. }
+            | Request::AddName { .. }
+            | Request::Remove(_)
+            | Request::RemoveFolder(_)
+            | Request::Rename { .. } => false,
+        }
+    }
+
+    /// It has an effect that the client must not repeat after a new request has
+    /// changed the same thing.
+    pub fn is_change(&self) -> bool {
+        matches!(
+            self,
+            Request::Open { .. } | Request::Write { .. } | Request::Change { .. }
+        ) || !self.can_run_twice()
+    }
+
+    /// Puts in the number of the open file that it is for.
+    pub fn set_handle(&mut self, present: u64) {
+        match self {
+            Request::Look(Target::Handle(handle))
+            | Request::Read { handle, .. }
+            | Request::Write { handle, .. }
+            | Request::Close(handle)
+            | Request::Sync { handle, .. }
+            | Request::Change {
+                target: Target::Handle(handle),
+                ..
+            }
+            | Request::Seek { handle, .. } => *handle = present,
+            _ => {}
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -233,6 +311,57 @@ pub enum Answer {
     Fetched(Attributes, Option<u32>),
     Space(Space),
     Offset(u64),
+    /// The answer to `Begin`.
+    Begun {
+        /// The session goes on. Else the open files and the answers are gone.
+        is_known: bool,
+        /// Another one after each start of the client's computer.
+        boot: Mark,
+        /// For so many seconds an access waits for a client that is away (W4).
+        wait: u16,
+    },
+    /// The end of a list. The client watches the folder in this era, or not at all
+    /// when it is 0 (F16). The attributes are those of the folder itself.
+    Listed(u64, Attributes),
+    /// A write or a change of a file is done.
+    Written {
+        /// Right before it. The server sees by it if another program has changed
+        /// the file.
+        before: Version,
+        after: Attributes,
+    },
+}
+
+/// The change time and the size: another one after each change of a file.
+pub type Version = (Time, u64);
+
+/// What the client says on a channel of the kind `changes`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Note {
+    /// A new era begins: the server drops all that it knows. No list of an older
+    /// era is watched any more.
+    Era(u64),
+    /// A folder was moved, so the client does not watch it any more, nor the
+    /// folders below it, for each of which it says this too.
+    Unwatched { order: u64, device: u64, inode: u64 },
+    /// Something with this name in a folder has changed. `order` is the one of
+    /// the answers.
+    Changed {
+        order: u64,
+        folder: PathBuf,
+        name: OsString,
+        now: Now,
+    },
+}
+
+/// What a name leads to after the change.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[allow(clippy::large_enum_variant)]
+pub enum Now {
+    Gone,
+    There(Attributes),
+    /// The client could not find out, so the server has to ask.
+    Unknown,
 }
 
 /// Builds a message.
@@ -407,11 +536,12 @@ impl<'a> In<'a> {
 }
 
 impl Request {
-    /// The message. `number` comes back in each answer to it.
-    #[allow(dead_code)] // The mount of the link daemon asks. So far the tests do.
-    pub fn encode(&self, number: u64) -> Vec<u8> {
+    /// The message. `number` comes back in each answer to it. The server has the
+    /// answers to all requests before `oldest`.
+    pub fn encode(&self, number: u64, oldest: u64) -> Vec<u8> {
         let mut out = Out(Vec::with_capacity(64));
         out.u64(number);
+        out.u64(oldest);
         match self {
             Request::Allowed => out.u8(1),
             Request::Release { lab, stamp } => {
@@ -535,14 +665,22 @@ impl Request {
                 out.u64(*offset);
                 out.u8((*hole).into());
             }
+            Request::Begin { session, given_up } => {
+                out.u8(22);
+                out.0.extend(session);
+                out.u32(given_up.len() as u32);
+                given_up.iter().for_each(|number| out.u64(*number));
+            }
         }
         out.0
     }
 
-    /// The request and its number. `None` when the message is broken.
-    pub fn decode(message: &[u8]) -> Option<(u64, Self)> {
+    /// The number of the request, the oldest one without an answer, and the request.
+    /// `None` when the message is broken.
+    pub fn decode(message: &[u8]) -> Option<(u64, u64, Self)> {
         let mut from = In(message);
         let number = from.u64()?;
+        let oldest = from.u64()?;
         let request = match from.u8()? {
             1 => Request::Allowed,
             2 => Request::Release {
@@ -633,9 +771,16 @@ impl Request {
                 offset: from.u64()?,
                 hole: from.flag()?,
             },
+            22 => Request::Begin {
+                session: from.array()?,
+                given_up: {
+                    let count = from.u32().filter(|count| *count as usize <= GIVEN_UP)?;
+                    (0..count).map(|_| from.u64()).collect::<Option<_>>()?
+                },
+            },
             _ => return None,
         };
-        from.end((number, request))
+        from.end((number, oldest, request))
     }
 
     /// How many bytes follow the message.
@@ -648,9 +793,11 @@ impl Request {
 }
 
 impl Answer {
-    pub fn encode(&self, number: u64) -> Vec<u8> {
+    /// `order` says which of two answers has the newer state (D10).
+    pub fn encode(&self, number: u64, order: u64) -> Vec<u8> {
         let mut out = Out(Vec::with_capacity(128));
         out.u64(number);
+        out.u64(order);
         match self {
             Answer::Error(error) => {
                 out.u8(0);
@@ -721,16 +868,37 @@ impl Answer {
                 out.u8(10);
                 out.u64(*offset);
             }
+            Answer::Begun {
+                is_known,
+                boot,
+                wait,
+            } => {
+                out.u8(11);
+                out.u8((*is_known).into());
+                out.0.extend(boot);
+                out.u16(*wait);
+            }
+            Answer::Listed(era, folder) => {
+                out.u8(12);
+                out.u64(*era);
+                out.attributes(folder);
+            }
+            Answer::Written { before, after } => {
+                out.u8(13);
+                out.time(before.0);
+                out.u64(before.1);
+                out.attributes(after);
+            }
         }
         out.0
     }
 
-    /// The answer and the number of its request. `None` when the message is
-    /// broken.
-    #[allow(dead_code)] // As `Request::encode`.
-    pub fn decode(message: &[u8]) -> Option<(u64, Self)> {
+    /// The number of the request, the order and the answer. `None` when the
+    /// message is broken.
+    pub fn decode(message: &[u8]) -> Option<(u64, u64, Self)> {
         let mut from = In(message);
         let number = from.u64()?;
+        let order = from.u64()?;
         let answer = match from.u8()? {
             0 => Answer::Error(from.u16()?),
             1 => Answer::Done,
@@ -780,13 +948,22 @@ impl Answer {
                 free_files: from.u64()?,
             }),
             10 => Answer::Offset(from.u64()?),
+            11 => Answer::Begun {
+                is_known: from.flag()?,
+                boot: from.array()?,
+                wait: from.u16()?,
+            },
+            12 => Answer::Listed(from.u64()?, from.attributes()?),
+            13 => Answer::Written {
+                before: (from.time()?, from.u64()?),
+                after: from.attributes()?,
+            },
             _ => return None,
         };
-        from.end((number, answer))
+        from.end((number, order, answer))
     }
 
     /// How many bytes follow the message.
-    #[allow(dead_code)] // As `Request::encode`.
     pub fn content(&self) -> usize {
         match self {
             Answer::Content(length) | Answer::Fetched(_, Some(length)) => *length as usize,
@@ -795,8 +972,76 @@ impl Answer {
     }
 
     /// More answers to the same request follow this one.
-    #[allow(dead_code)] // As `Request::encode`.
+    #[cfg(any(test, fuzzing))]
     pub fn is_part(&self) -> bool {
         matches!(self, Answer::Allowed { .. } | Answer::Names(_))
+    }
+}
+
+impl Note {
+    pub fn encode(&self) -> Vec<u8> {
+        let mut out = Out(Vec::with_capacity(256));
+        match self {
+            Note::Era(era) => {
+                out.u8(1);
+                out.u64(*era);
+            }
+            Note::Unwatched {
+                order,
+                device,
+                inode,
+            } => {
+                out.u8(3);
+                out.u64(*order);
+                out.u64(*device);
+                out.u64(*inode);
+            }
+            Note::Changed {
+                order,
+                folder,
+                name,
+                now,
+            } => {
+                out.u8(2);
+                out.u64(*order);
+                out.path(folder);
+                out.bytes(name.as_bytes());
+                match now {
+                    Now::Gone => out.u8(0),
+                    Now::There(attributes) => {
+                        out.u8(1);
+                        out.attributes(attributes);
+                    }
+                    Now::Unknown => out.u8(2),
+                }
+            }
+        }
+        out.0
+    }
+
+    /// `None` when the message is broken.
+    pub fn decode(message: &[u8]) -> Option<Self> {
+        let mut from = In(message);
+        let note = match from.u8()? {
+            1 => Note::Era(from.u64()?),
+            3 => Note::Unwatched {
+                order: from.u64()?,
+                device: from.u64()?,
+                inode: from.u64()?,
+            },
+            2 => Note::Changed {
+                order: from.u64()?,
+                folder: from.path()?,
+                name: OsString::from_vec(from.bytes(NAME)?.to_vec()),
+                now: match from.u8()? {
+                    0 => Now::Gone,
+                    1 => Now::There(from.attributes()?),
+                    2 => Now::Unknown,
+                    _ => return None,
+                },
+            },
+            _ => return None,
+        };
+        from.end(note)
     }
 }

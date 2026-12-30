@@ -4,11 +4,12 @@
 //! One runs in each account of the server that may use server mode. It
 //! registers at the port service, which hands it the connections of the clients
 //! of this account, and speaks the protocol of the connection with them. For now
-//! it answers channels of the kind `status` and runs the commands that
-//! [`crate::cli::place`] allows.
+//! it answers channels of the kind `status`, runs the commands that
+//! [`crate::cli::place`] allows, and mounts the files of a client
+//! ([`crate::client_mount`]).
 //!
 //! It is no part of the supervisor, and it must do no file operation below the
-//! mount that it will serve (P1, P2).
+//! mounts that it serves (P1, P2).
 
 use std::collections::HashMap;
 use std::os::unix::net::UnixStream;
@@ -24,10 +25,11 @@ use tracing::{info, warn};
 use vmlab_link::accounts::{
     Caller, ClientName, ClientNumber, Event, FOLDER, Registration, Unavailable,
 };
-use vmlab_link::conn::{Channel, Connection};
+use vmlab_link::conn::{Channel, Connection, Incoming};
 use vmlab_link::hello::{self, Hello};
 use vmlab_link::mux::{ByeCode, Kind, RefuseCode, Side};
 
+use crate::client_mount::Mounts;
 use crate::remote_command;
 use crate::version::BUILD;
 
@@ -67,7 +69,9 @@ pub fn run() -> Result<()> {
         .context("creating tokio runtime")?
         .block_on(async {
             let program = crate::paths::vmlab_exe().context("finding vmlab")?;
-            stay_registered(Path::new(FOLDER), Arc::new(Work::new(program))).await
+            let mounts = Arc::new(Mounts::open(&crate::paths::state_dir()));
+            let work = Arc::new(Work::new(program, mounts));
+            stay_registered(Path::new(FOLDER), work).await
         })
 }
 
@@ -75,13 +79,16 @@ pub fn run() -> Result<()> {
 struct Work {
     /// The `vmlab` that commands run (P3).
     program: PathBuf,
+    /// The files of the clients.
+    mounts: Arc<Mounts>,
     sessions: Mutex<HashMap<ClientNumber, Sessions>>,
 }
 
 impl Work {
-    fn new(program: PathBuf) -> Self {
+    fn new(program: PathBuf, mounts: Arc<Mounts>) -> Self {
         Self {
             program,
+            mounts,
             sessions: Mutex::default(),
         }
     }
@@ -166,6 +173,8 @@ async fn serve(registration: &Registration, work: &Arc<Work>) {
             // Its connection ends by itself, because the service has cut it.
             Ok(Some(Event::Removed(ClientName { number, name }))) => {
                 info!(client = %number, name, "removed");
+                let work = work.clone();
+                tokio::spawn(async move { work.mounts.remove(number).await });
             }
             Ok(None) => return warn!("the port service has gone"),
             Err(error) => return warn!("lost the port service: {error}"),
@@ -216,7 +225,12 @@ async fn connection(client: ClientName, stream: UnixStream, account: Arc<str>, w
                     drop(place);
                 });
             }
-            Kind::Files | Kind::Changes | Kind::Vnc | Kind::Forward => {
+            Kind::Files | Kind::Changes => {
+                let (work, number) = (work.clone(), *number);
+                // To mount takes a moment, and the commands do not wait for it.
+                tokio::spawn(async move { files(incoming, &work, number).await });
+            }
+            Kind::Vnc | Kind::Forward => {
                 incoming.refuse(
                     RefuseCode::UnknownKind,
                     "the vmlab on the server cannot do this yet",
@@ -226,6 +240,22 @@ async fn connection(client: ClientName, stream: UnixStream, account: Arc<str>, w
     }
     let end = connection.ended().await;
     info!(client = %number, name, "disconnected: {end}");
+}
+
+/// The files of this client, or the changes of them.
+async fn files(incoming: Incoming, work: &Work, number: ClientNumber) {
+    let client = match work.mounts.client(number).await {
+        Ok(client) => client,
+        Err(error) => {
+            warn!(client = %number, "no mount for its files: {error:#}");
+            let text = format!("the server cannot show the files of this machine: {error:#}");
+            return incoming.refuse(RefuseCode::NotAllowed, &text);
+        }
+    };
+    match incoming.kind() {
+        Kind::Files => client.serve_files(incoming.accept()).await,
+        _ => client.serve_changes(incoming.accept()).await,
+    }
 }
 
 async fn answer_status(mut channel: Channel, status: Status) {
@@ -345,14 +375,45 @@ pub(crate) mod tests {
             self.link_daemon_with(uid, Path::new("/bin/false")).await;
         }
 
+        /// The mounts of the link daemon of this account.
+        fn mounts(&self, uid: u32) -> Arc<Mounts> {
+            let state = self.folder.path().join(format!("state-{uid}"));
+            Arc::new(Mounts::open(&state))
+        }
+
+        /// The test can look at its mounts.
+        pub(crate) async fn link_daemon_with_mounts(&self, uid: u32) -> Arc<Mounts> {
+            let mounts = self.mounts(uid);
+            self.serve_with(uid, Path::new("/bin/false"), mounts.clone())
+                .await;
+            mounts
+        }
+
+        /// It refuses the files of the clients.
+        pub(crate) async fn link_daemon_without_mounts(&self, uid: u32) {
+            let blocked = self.folder.path().join("no-folder");
+            std::fs::write(&blocked, "").unwrap();
+            let mounts = Arc::new(Mounts::open(&blocked));
+            self.serve_with(uid, Path::new("/bin/false"), mounts).await;
+        }
+
         /// It ends when the value is aborted, and its connections do not.
         pub(crate) async fn link_daemon_with(
             &self,
             uid: u32,
             program: &Path,
         ) -> tokio::task::JoinHandle<()> {
+            self.serve_with(uid, program, self.mounts(uid)).await
+        }
+
+        async fn serve_with(
+            &self,
+            uid: u32,
+            program: &Path,
+            mounts: Arc<Mounts>,
+        ) -> tokio::task::JoinHandle<()> {
             let registration = self.call(uid).await.register().await.unwrap();
-            let work = Arc::new(Work::new(program.into()));
+            let work = Arc::new(Work::new(program.into(), mounts));
             tokio::spawn(async move { serve(&registration, &work).await })
         }
 
@@ -380,8 +441,9 @@ pub(crate) mod tests {
                     let send = send.clone();
                     tokio::spawn(async move {
                         while let Some(incoming) = connection.next().await {
-                            assert_eq!(incoming.kind(), Kind::Files);
-                            let _ = send.send(incoming.accept());
+                            if incoming.kind() == Kind::Files {
+                                let _ = send.send(incoming.accept());
+                            }
                         }
                     });
                 }
@@ -445,7 +507,7 @@ pub(crate) mod tests {
             assert_eq!(status(&connection).await, expected);
             // What it cannot do yet does not end the connection.
             for kind in Kind::ALL {
-                if !matches!(kind, Kind::Status | Kind::Command) {
+                if matches!(kind, Kind::Vnc | Kind::Forward) {
                     let refused = connection.open(kind, b"").await.err().unwrap();
                     assert!(matches!(refused, OpenError::Refused { .. }), "{refused}");
                 }
@@ -517,7 +579,12 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn without_a_port_service_it_waits_and_a_wrong_one_ends_it() {
         let folder = tempfile::tempdir().unwrap();
-        let work = || Arc::new(Work::new("/bin/false".into()));
+        let work = || {
+            Arc::new(Work::new(
+                "/bin/false".into(),
+                Arc::new(Mounts::open(folder.path())),
+            ))
+        };
         let wait = Duration::from_millis(200);
         let waits = tokio::time::timeout(wait, stay_registered(folder.path(), work())).await;
         assert!(waits.is_err());

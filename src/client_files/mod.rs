@@ -11,7 +11,8 @@
 //! - [`served`] has the lists of the labs in use (F9),
 //! - [`tree`] says what the lists allow for a path,
 //! - [`message`] has the messages of a channel of the kind `files`,
-//! - [`server`] answers them (F11 to F15).
+//! - [`server`] answers them (F11 to F15),
+//! - [`watch`] tells the server about changes (F16).
 
 pub(crate) mod accepted;
 #[cfg(any(test, fuzzing))]
@@ -23,3 +24,4 @@ pub(crate) mod server;
 #[cfg(test)]
 mod tests;
 mod tree;
+pub(crate) mod watch;

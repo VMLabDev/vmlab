@@ -111,11 +111,11 @@ page cmd_server {
   h2 "Paths outside of the lab folder"
 
   p <<DOC
-    A server will read the files of a lab from your machine. The part of the
-    server is not built yet, but your machine already checks what it would
-    serve: the lab folder, and what the lab file names. vmlab's own folders,
-    such as `.vmlab` and `~/.config/vmlab`, are never served, and a lab file
-    that names a path in them is refused.
+    A server will read the files of a lab from your machine. It mounts them
+    already, but labs do not use them yet. Your machine checks what it serves:
+    the lab folder, and what the lab file names. vmlab's own folders, such as
+    `.vmlab` and `~/.config/vmlab`, are never served, and a lab file that names a
+    path in them is refused.
   DOC
 
   p <<DOC
@@ -138,6 +138,14 @@ page cmd_server {
     A yes holds for this lab folder and all servers. To take it back, delete the
     path from `~/.config/vmlab/servers/paths.json`. A lab that is not down keeps
     its paths until the program in the background starts again.
+  DOC
+
+  p <<DOC
+    The server needs `/dev/fuse` and the program `fusermount3` (package `fuse3`)
+    for this. After a cut a program that uses a file of your machine waits up to
+    20 seconds, and then gets an error. To change the time, write
+    `"file_wait": <seconds>`, at least 8, into
+    `~/.config/vmlab/servers/<server>/server.json`.
   DOC
 
   p <<DOC

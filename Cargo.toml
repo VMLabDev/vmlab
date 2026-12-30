@@ -105,6 +105,9 @@ reqwest = { version = "0.13", default-features = false, features = ["rustls", "j
 # A crate of its own, because the port service (`server/port`) links it without
 # the rest of vmlab.
 vmlab-link = { path = "server/link" }
+# The files of a client as a mount on the server (§23.4). It changes its interface
+# in each version, so the version is fixed and only `client_mount/fuse.rs` uses it.
+fuser = "=0.23.0"
 tar = "0.4"
 glob = "0.3"
 tempfile = "3"

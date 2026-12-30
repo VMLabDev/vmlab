@@ -57,6 +57,7 @@ page ref_paths {
       | "Path" | "Holds" |
       | "`vmlabd.log`" | "The supervisor's log." |
       | "`clientd.log`" | "The log of the client program of the unfinished server mode." |
+      | "`clients/<number>/root`" | "On a server of the unfinished server mode: the mount with the files of a client." |
       | "`labd-<lab>.log`" | "One lab daemon's log." |
       | "`labs.json`" | "The supervisor's lab registry." |
       | "`labs/<lab>/events.jsonl`" | "The lab's event history, one JSON object per line. See [Events](ref_events)." |
