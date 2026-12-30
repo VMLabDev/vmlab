@@ -36,7 +36,9 @@ def want(condition: bool, text: str) -> None:
         raise ScenarioFailed(text)
 
 
-def as_user(user: str, *words: str) -> list[str]:
+def as_user(user: str, *words: str, cwd: str | None = None) -> list[str]:
+    """`cwd` is for a folder that only this user can enter, and not root."""
+    words = (*(("env", "-C", cwd) if cwd else ()), *words)
     return ["setpriv", "--reuid", user, "--regid", user, "--init-groups", "env", "-u", "XDG_RUNTIME_DIR",
             f"HOME=/home/{user}", *words]
 
@@ -51,7 +53,7 @@ class Accounts:
 
     def alice(self, *words: str, **kw):
         """In the folder of the lab as the server has it: in the mount."""
-        return self.h.run(as_user("alice", "vmlab", *words), cwd=self.mount + LAB, **kw)
+        return self.h.run(as_user("alice", "vmlab", *words, cwd=self.mount + LAB), **kw)
 
     def named(self, *words: str, **kw):
         """On the server without a file of the client, for when it is away."""
@@ -153,9 +155,9 @@ def up(a: Accounts) -> None:
 
     valid = a.dana("validate")
     want("ok: lab" in valid.out, f"validate: {valid}")
-    mounts = glob.glob("/home/alice/.local/state/vmlab/clients/*/root")
-    want(len(mounts) == 1, f"the mounts of alice: {mounts}")
-    a.mount = mounts[0]
+    clients = glob.glob("/home/alice/.local/state/vmlab/clients/*/")
+    want(len(clients) == 1, f"the clients of alice: {clients}")
+    a.mount = f"{clients[0]}root"
     a.same("validate")
     a.dana("up", timeout=600)
     a.ready("box", "talker")

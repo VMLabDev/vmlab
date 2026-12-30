@@ -395,9 +395,11 @@ const IO_ERRORS: [&str; 2] = ["Input/output error", "I/O error"];
 /// something could not be read. `None` for any other error.
 pub(crate) fn away(root: &Path, error: &str) -> Option<String> {
     let client = Client::of(root)?;
-    let is_lost = IO_ERRORS.iter().any(|text| error.contains(text));
+    let lost = IO_ERRORS.iter().find_map(|text| error.find(text))?;
     let mount = format!("{}/", client.mount().display());
-    let start = error.find(&mount).filter(|_| is_lost)?;
+    // The file is the last one before the reason: a script can be named before it.
+    let before = error[..lost].rfind(&mount);
+    let start = before.or_else(|| error.find(&mount))?;
     let file = &error[start + mount.len() - 1..];
     let end = [": ", "`", "'", "\"", "\n"]
         .iter()
@@ -594,7 +596,8 @@ mod tests {
         let root = client.place(Path::new("/home/ann/lab"));
         let file = root.join("scripts/my setup.ws");
         let io = std::io::Error::from_raw_os_error(nix::libc::EIO);
-        let text = away(&root, &format!("a: reading {}: {io}", file.display())).unwrap();
+        let text = format!("{}/a.ws: reading {}: {io}", root.display(), file.display());
+        let text = away(&root, &text).unwrap();
         assert!(text.contains("\"laptop\""), "{text}");
         assert!(
             text.contains(" /home/ann/lab/scripts/my setup.ws was"),
