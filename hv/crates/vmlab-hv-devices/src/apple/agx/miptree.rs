@@ -38,6 +38,8 @@
 //! bounds (GR8): an image past [`MAX_IMAGE_BYTES`] in guest RAM or on the
 //! host is refused by name, before anything is allocated.
 
+use super::kept;
+
 /// The GPU's page.
 pub const PAGE: u64 = 0x4000;
 /// The alignment of a level and of a linear layer (`AIL_CACHELINE`).
@@ -395,6 +397,10 @@ pub(super) fn gather_row(element: u32, guest: &[u8], columns: &[usize], row: &mu
         n => unreachable!("an element of {n} bytes has no tile"),
     }
 }
+
+/// The bytes of a host form that a thread makes at least (card #3729): one
+/// makes them in about 0.4 ms, and an image of fewer starts no thread.
+const THREAD_BYTES: usize = 512 << 10;
 
 /// The modes of an uncompressed 8 by 4 subtile, by the bytes of a pixel,
 /// replicated to the 8 bytes of a 16 by 16 tile (`ail_tile_mode_uncompressed`).
@@ -1052,9 +1058,43 @@ impl Miptree {
     /// The host form of the image in `guest`, the bytes of its span from its
     /// address ([`Miptree::size`] of them).
     pub fn to_host(&self, guest: &[u8]) -> Vec<u8> {
+        let threads = self.host_size() as usize / THREAD_BYTES;
+        self.to_host_on(guest, threads.min(kept::threads()))
+    }
+
+    /// [`Miptree::to_host`] on `threads` threads, each with rows of its own;
+    /// guest memory is only read.
+    pub(super) fn to_host_on(&self, guest: &[u8], threads: usize) -> Vec<u8> {
         let mut out = vec![0u8; self.host_size() as usize];
         let element = self.shape.pixel_bytes();
-        self.each_row(|h, g, columns| gather_row(element, &guest[g..], columns, &mut out[h]));
+        if threads < 2 {
+            self.each_row(|h, g, columns| gather_row(element, &guest[g..], columns, &mut out[h]));
+            return out;
+        }
+        // Where each thread starts: at the first row at its share of the bytes.
+        let share = out.len().div_ceil(threads).max(1);
+        let mut starts = vec![0];
+        self.each_row(|h, _, _| {
+            if h.start >= starts.len() * share {
+                starts.push(h.start);
+            }
+        });
+        let mut rest = &mut out[..];
+        let mut parts = Vec::new();
+        for (n, from) in starts.iter().enumerate() {
+            let to = starts.get(n + 1).copied().unwrap_or(from + rest.len());
+            let (part, behind) = rest.split_at_mut(to - from);
+            parts.push((*from..to, part));
+            rest = behind;
+        }
+        kept::on_threads(parts, |(at, part)| {
+            self.each_row(|h, g, columns| {
+                if at.start <= h.start && h.start < at.end {
+                    let row = &mut part[h.start - at.start..h.end - at.start];
+                    gather_row(element, &guest[g..], columns, row);
+                }
+            });
+        });
         out
     }
 
