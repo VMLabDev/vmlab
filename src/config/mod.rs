@@ -1766,12 +1766,13 @@ template "base" {
         let path = root.path().join(crate::paths::LAB_FILE);
         let file = std::fs::File::create(&path).unwrap();
         file.set_len(super::LARGEST + 1).unwrap();
-        let error = super::load_lab_root(root.path()).unwrap_err();
-        assert!(error.report().contains("16 MiB"), "{error:?}");
-        std::fs::write(&path, "import <vmlab.wcl>\nlab \"a\" {}\nimport \"./b.wcl\"\n").unwrap();
+        let error = super::load_lab_root(root.path()).unwrap_err().report();
+        assert!(error.contains("16 MiB"), "{error}");
+        let text = "import <vmlab.wcl>\nlab \"a\" {}\nimport \"./b.wcl\"\n";
+        std::fs::write(&path, text).unwrap();
         let file = std::fs::File::create(root.path().join("b.wcl")).unwrap();
         file.set_len(super::LARGEST + 1).unwrap();
-        let error = super::load_lab_root(root.path()).unwrap_err();
-        assert!(error.report().contains("16 MiB"), "{error:?}");
+        let error = super::load_lab_root(root.path()).unwrap_err().report();
+        assert!(error.contains("16 MiB"), "{error}");
     }
 }

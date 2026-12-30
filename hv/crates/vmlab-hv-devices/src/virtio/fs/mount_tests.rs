@@ -215,7 +215,8 @@ fn the_guest_gets_what_a_hidden_link_says() {
     let Some(share) = Share::new() else { return };
     let link = share.node(c"link");
     let context = Context::default();
-    assert_eq!(FileSystem::readlink(&share.fs, &context, link).unwrap(), TARGET);
+    let target = FileSystem::readlink(&share.fs, &context, link).unwrap();
+    assert_eq!(target, TARGET);
 }
 
 #[test]
@@ -228,10 +229,11 @@ fn only_a_close_waits_for_the_writes_and_it_tells_of_a_lost_one() {
     let mut read = Vec::new();
     let context = Context::default();
     let (node, handle) = file;
-    share
+    let mut sink = SinkWriter(&mut read);
+    let count = share
         .fs
-        .read(&context, node, handle, &mut SinkWriter(&mut read), 12, 0, None, 0)
-        .unwrap();
+        .read(&context, node, handle, &mut sink, 12, 0, None, 0);
+    assert_eq!(count.unwrap(), 12);
     assert_eq!(read, b"one two six ");
     share.fs.getattr(&context, node, Some(handle)).unwrap();
     // Each of these would wait for all writes that are on the way.
