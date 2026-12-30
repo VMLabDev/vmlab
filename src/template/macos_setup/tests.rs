@@ -1233,7 +1233,10 @@ async fn an_ended_session_costs_a_try_without_another_password() {
         desktop_late: NEVER,
         ..Mac::default()
     };
-    let mut case = Case { mac, ..Case::default() };
+    let mut case = Case {
+        mac,
+        ..Case::default()
+    };
     case.rig.times.limit = Duration::from_secs(90);
     case.rig.times.poll = Duration::from_secs(3);
     let build = Build::of(case).await;
@@ -1255,7 +1258,11 @@ async fn a_late_session_answer_costs_no_try() {
         desktop_late: 3,
         ..Mac::default()
     };
-    let build = Build::of(Case { mac, ..Case::default() }).await;
+    let build = Build::of(Case {
+        mac,
+        ..Case::default()
+    })
+    .await;
     assert_eq!(build.end, Ok(()));
     let state = build.mac.state();
     assert_eq!(state.boots, 2);
@@ -1301,6 +1308,7 @@ async fn long_desktop_waits_keep_the_pointer_active() {
         assert_ne!(pair[0].1, pair[1].1);
     }
     let last = state.moves.last().unwrap().0;
+    assert!(last - state.moves[0].0 > Duration::from_secs(1800));
     assert!(state.pictures[0] - last <= Times::default().dock);
     assert_eq!(state.pictures.len(), SAME_DOCK);
 }
