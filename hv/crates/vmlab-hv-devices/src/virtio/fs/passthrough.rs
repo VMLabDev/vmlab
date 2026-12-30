@@ -17,7 +17,14 @@
 //! A path that no longer exists restores as a dead inode answering `ENOENT`.
 //!
 //! Inode numbers are the server's own (`st_ino` is mapped onto them), so the
-//! host may renumber its files under us without confusing the guest.
+//! host may renumber its files under us without confusing the guest. One host
+//! file is one inode whatever name reaches it: two hard links share their
+//! number, and so the guest's one length and one page cache. A name the host
+//! gave to another file leads to another inode.
+//!
+//! The host tree changes under the guest, so the guest must never own a
+//! file's length: the server does not offer the writeback cache, under which
+//! a guest ignores every length and mtime the server reports.
 //!
 //! The guest keeps an inode until it drops it from its own caches, which is
 //! long after it stopped using it, so the session holds descriptors for a
@@ -65,6 +72,10 @@ const SESSION_LIMIT: usize = 32;
 const IDLE_LIMIT: usize = 1 << 20;
 #[cfg(test)]
 const IDLE_LIMIT: usize = 64;
+// Bound the further names remembered for one inode. A name over the limit is
+// forgotten, not refused: the next LOOKUP of it finds the inode by its host
+// file again.
+const LINK_LIMIT: usize = 16;
 const INITIAL_REQUEST_LIMIT: usize = super::fuse::server::MAX_BUFFER_SIZE as usize + 4096;
 
 /// A passthrough filesystem serving `root` on the host. Clones share one
@@ -79,6 +90,9 @@ pub struct PassthroughFs {
 
 /// Everything the guest has made the server remember.
 struct Session {
+    /// Set only by a snapshot of a guest that negotiated the writeback cache
+    /// when the server still offered it. That guest keeps using it until it
+    /// mounts the share again, and its handles must serve it.
     writeback_cache: bool,
     /// `O_PATH` descriptors by inode; the root holds the share directory.
     /// At most `SESSION_LIMIT` of them.
@@ -92,8 +106,13 @@ struct Session {
     /// Counts uses of inodes; the least recently used go idle first.
     clock: u64,
     /// Live path → inode, so repeat lookups of one file share one guest
-    /// inode and one attribute cache. Open and idle inodes alike.
+    /// inode and one attribute cache. Open and idle inodes alike. Every path
+    /// here is the `path` or one of the `links` of its inode.
     by_path: HashMap<PathBuf, u64>,
+    /// The host's (device, inode) → inode, for regular files only: the hard
+    /// links of one file share one guest inode. An entry of an idle inode is
+    /// a hint until one of its paths is seen to lead there.
+    by_host: HashMap<(u64, u64), u64>,
     /// READDIR takes no lookup reference, so FORGET cannot bound these
     /// reservations. Rotate two batches to keep recent listings across
     /// a rollover. Only a LOOKUP makes a number part of snapshot state.
@@ -116,7 +135,11 @@ struct Inode {
     parent: OwnedFd,
     name: Vec<u8>,
     path: PathBuf,
+    /// Further paths of the same file, at most `LINK_LIMIT`.
+    links: Vec<PathBuf>,
     kind: FileKind,
+    /// The host's (device, inode) of `fd`; `None` on a dead inode.
+    host: Option<(u64, u64)>,
     /// LOOKUP and READDIRPLUS references not yet cancelled by FORGET.
     lookups: u64,
     /// Set when a restored path no longer exists; every access answers
@@ -130,11 +153,13 @@ struct Inode {
 /// and to tell that it is the same file.
 struct Idle {
     path: PathBuf,
+    /// Further paths of the same file, at most `LINK_LIMIT`.
+    links: Vec<PathBuf>,
     kind: FileKind,
     lookups: u64,
     dead: bool,
     /// The host's (device, inode) when the descriptors were given up.
-    /// `None` after a restore, which records paths only.
+    /// `None` after a restore that did not find the path.
     host: Option<(u64, u64)>,
 }
 
@@ -166,6 +191,9 @@ enum HandleKind {
 
 /// One directory entry as getdents64 served it.
 struct HostDirent {
+    /// The host's inode number of the entry. At a mount point it is that of
+    /// the directory below the mount.
+    ino: u64,
     name: Vec<u8>,
     d_type: u8,
     /// The host's `d_off`: the cookie that resumes after this entry.
@@ -190,6 +218,7 @@ impl PassthroughFs {
     /// directory. `read_only` refuses all mutating operations.
     pub fn new(root: PathBuf, read_only: bool) -> io::Result<Self> {
         let fd = open_path(&root, libc::O_PATH | libc::O_DIRECTORY)?;
+        let host = host_of(&fstat(fd.as_raw_fd())?);
         Ok(Self {
             root: root.canonicalize().unwrap_or(root),
             read_only,
@@ -207,7 +236,9 @@ impl PassthroughFs {
                         fd,
                         name: Vec::new(),
                         path: PathBuf::new(),
+                        links: Vec::new(),
                         kind: FileKind::Dir,
+                        host: Some(host),
                         lookups: 1,
                         dead: false,
                         used: 0,
@@ -216,6 +247,7 @@ impl PassthroughFs {
                 idle: HashMap::new(),
                 clock: 0,
                 by_path: [(PathBuf::new(), ROOT_ID)].into(),
+                by_host: HashMap::new(),
                 listed: Default::default(),
                 handles: HashMap::new(),
                 handles_by_inode: HashMap::new(),
@@ -344,6 +376,7 @@ impl PassthroughFs {
             idle: HashMap::new(),
             clock: 0,
             by_path: HashMap::new(),
+            by_host: HashMap::new(),
             listed: Default::default(),
             handles: HashMap::new(),
             handles_by_inode: HashMap::new(),
@@ -372,6 +405,7 @@ impl PassthroughFs {
                 fresh.by_path.insert(PathBuf::new(), ino);
                 let fd = root_fd.try_clone()?;
                 let parent = fd.try_clone()?;
+                let host = host_of(&fstat(fd.as_raw_fd())?);
                 fresh.inodes.insert(
                     ino,
                     Inode {
@@ -379,7 +413,9 @@ impl PassthroughFs {
                         parent,
                         name: Vec::new(),
                         path,
+                        links: Vec::new(),
                         kind: FileKind::Dir,
+                        host: Some(host),
                         lookups,
                         dead: false,
                         used: 0,
@@ -387,37 +423,45 @@ impl PassthroughFs {
                 );
                 continue;
             }
+            // Re-walk the recorded path one component at a time from the
+            // root: a snapshot is data at rest, not a trusted guest.
+            let walked = match walk(&root_fd, &path) {
+                Ok((fd, parent, name)) => {
+                    let st = fstat(fd.as_raw_fd())?;
+                    (kind_of(st.st_mode) == kind).then(|| (fd, parent, name, host_of(&st)))
+                }
+                Err(_) => None,
+            };
+            let host = walked.as_ref().map(|(.., host)| *host);
+            if kind == FileKind::File
+                && let Some(host) = host
+            {
+                fresh.by_host.insert(host, ino);
+            }
             if fresh.inodes.len() >= SESSION_LIMIT {
                 // No descriptor is left for this one. It restores idle and
-                // is walked when the guest uses it, or when a handle below
-                // names it.
+                // is walked again when the guest uses it, or when a handle
+                // below names it.
                 fresh.by_path.insert(path.clone(), ino);
                 fresh.idle.insert(
                     ino,
                     Idle {
                         path,
+                        links: Vec::new(),
                         kind,
                         lookups,
                         dead: false,
-                        host: None,
+                        host,
                     },
                 );
                 continue;
             }
-            // Re-walk the recorded path one component at a time from the
-            // root: a snapshot is data at rest, not a trusted guest.
-            let walked = match walk(&root_fd, &path) {
-                Ok((fd, parent, name)) if kind_of(fstat(fd.as_raw_fd())?.st_mode) == kind => {
-                    Some((fd, parent, name))
-                }
-                _ => None,
-            };
             let alive = walked.is_some();
             if alive {
                 fresh.by_path.insert(path.clone(), ino);
             }
             let (fd, parent, name) = match walked {
-                Some(walked) => walked,
+                Some((fd, parent, name, _)) => (fd, parent, name),
                 None => (root_fd.try_clone()?, root_fd.try_clone()?, Vec::new()),
             };
             fresh.inodes.insert(
@@ -427,7 +471,9 @@ impl PassthroughFs {
                     parent,
                     name,
                     path,
+                    links: Vec::new(),
                     kind,
+                    host,
                     lookups,
                     dead: !alive,
                     used: 0,
@@ -507,7 +553,12 @@ impl FileSystem for PassthroughFs {
     type Handle = u64;
 
     fn init(&self, capable: FsOptions) -> io::Result<FsOptions> {
-        let mut want = FsOptions::ASYNC_READ
+        // Never WRITEBACK_CACHE: with it the guest keeps the length and the
+        // mtime of a file it knows and ignores the ones the host has, for as
+        // long as it holds the inode. Without it the guest takes both over
+        // when the attributes expire (`TIMEOUT`), drops its cached pages when
+        // either changed (AUTO_INVAL_DATA), and writes through.
+        let want = FsOptions::ASYNC_READ
             | FsOptions::AUTO_INVAL_DATA
             | FsOptions::DO_READDIRPLUS
             | FsOptions::READDIRPLUS_AUTO
@@ -516,13 +567,8 @@ impl FileSystem for PassthroughFs {
             | FsOptions::MAX_PAGES
             | FsOptions::CACHE_SYMLINKS
             | FsOptions::BIG_WRITES;
-        if !self.read_only {
-            // The guest buffers writes and pushes them later; without
-            // writeback it would flush every write synchronously.
-            want |= FsOptions::WRITEBACK_CACHE;
-        }
         let enabled = want & capable;
-        self.inner.lock().writeback_cache = enabled.contains(FsOptions::WRITEBACK_CACHE);
+        self.inner.lock().writeback_cache = false;
         let payload = if enabled.intersects(FsOptions::BIG_WRITES | FsOptions::MAX_PAGES) {
             super::fuse::server::MAX_BUFFER_SIZE as usize
         } else {
@@ -539,6 +585,7 @@ impl FileSystem for PassthroughFs {
         session.inodes.retain(|&ino, _| ino == ROOT_ID);
         session.idle.clear();
         session.by_path.retain(|_, ino| *ino == ROOT_ID);
+        session.by_host.clear();
         session.listed = Default::default();
         session.handles.clear();
         session.handles_by_inode.clear();
@@ -761,7 +808,10 @@ impl FileSystem for PassthroughFs {
         // The inode stays with the guest until FORGET and its last handle,
         // but it no longer owns the name: whatever is created there next is
         // another file and gets another node id.
-        session.by_path.remove(&path);
+        // A file with another known name keeps that one.
+        if let Some(ino) = session.by_path.remove(&path) {
+            session.drop_name(ino, &path);
+        }
         for batch in &mut session.listed {
             batch.remove(&path);
         }
@@ -1055,7 +1105,9 @@ impl FileSystem for PassthroughFs {
     ) -> io::Result<()> {
         let mut session = self.inner.lock();
         session.wake(inode, 0)?;
-        let dir_path = live_inode(&session, inode)?.path.clone();
+        let dir = live_inode(&session, inode)?;
+        let dir_path = dir.path.clone();
+        let dir_dev = dir.host.map(|(dev, _)| dev);
         // The cookie of an entry is the host's own: it resumes after that
         // entry. Each batch is bounded, so a request costs what it serves
         // and not the size of the directory.
@@ -1073,7 +1125,7 @@ impl FileSystem for PassthroughFs {
                     return Ok(());
                 }
                 let path = dir_path.join(OsStr::from_bytes(&entry.name));
-                let ino = session.listed_inode(path);
+                let ino = session.listed_inode(path, dir_dev.map(|dev| (dev, entry.ino)));
                 match add_entry(DirEntry {
                     ino,
                     offset: entry.cookie,
@@ -1173,20 +1225,28 @@ impl Session {
         if lookups != 0 || self.holds(inode) {
             return;
         }
-        let path = match (self.inodes.remove(&inode), self.idle.remove(&inode)) {
-            (Some(state), _) => state.path,
-            (None, Some(idle)) => idle.path,
+        let (path, links, host) = match (self.inodes.remove(&inode), self.idle.remove(&inode)) {
+            (Some(state), _) => (state.path, state.links, state.host),
+            (None, Some(idle)) => (idle.path, idle.links, idle.host),
             (None, None) => return,
         };
-        // Another live path may have taken the slot after a rename.
-        if self.by_path.get(&path) == Some(&inode) {
-            self.by_path.remove(&path);
+        // Another inode may have taken a name after a rename, or the host
+        // file after a restore.
+        for path in links.into_iter().chain([path]) {
+            if self.by_path.get(&path) == Some(&inode) {
+                self.by_path.remove(&path);
+            }
+        }
+        if let Some(host) = host
+            && self.by_host.get(&host) == Some(&inode)
+        {
+            self.by_host.remove(&host);
         }
     }
 
     /// Mark the inode `ino` used and, when it is idle, give it its
     /// descriptors back by walking its path from the root, one component at
-    /// a time as LOOKUP does. `ESTALE` when the path no longer leads to the
+    /// a time as LOOKUP does. `ESTALE` when no path of it leads to the
     /// file the guest was given: the name was removed or replaced, or the
     /// host put another file there. The guest then looks the name up again.
     /// An inode the session does not know is left to [`live_inode`].
@@ -1212,22 +1272,31 @@ impl Session {
             return Err(stale());
         }
         let root = &live_inode(self, ROOT_ID)?.fd;
-        let (fd, parent, name) = walk(root, &idle.path).map_err(|e| match e.raw_os_error() {
-            Some(libc::ENOENT | libc::ENOTDIR | libc::ELOOP | libc::EINVAL) => stale(),
-            _ => e,
-        })?;
-        let st = fstat(fd.as_raw_fd())?;
-        if kind_of(st.st_mode) != idle.kind
-            || idle.host.is_some_and(|host| host != (st.st_dev, st.st_ino))
-        {
-            return Err(stale());
+        let mut found = None;
+        for path in std::iter::once(&idle.path).chain(&idle.links) {
+            match walk(root, path) {
+                Ok((fd, parent, name)) => {
+                    let st = fstat(fd.as_raw_fd())?;
+                    let host = host_of(&st);
+                    if kind_of(st.st_mode) == idle.kind && idle.host.is_none_or(|old| old == host) {
+                        found = Some((fd, parent, name, host));
+                        break;
+                    }
+                }
+                Err(e) if name_is_gone(&e) => {}
+                Err(e) => return Err(e),
+            }
         }
+        let (fd, parent, name, host) = found.ok_or_else(stale)?;
         // Out of the idle table first: with both tables full, this inode
         // and the one that goes idle for it change places.
         let idle = self.idle.remove(&ino).expect("looked up above");
         if let Err(e) = self.make_room(keep) {
             self.idle.insert(ino, idle);
             return Err(e);
+        }
+        if idle.kind == FileKind::File {
+            self.by_host.entry(host).or_insert(ino);
         }
         self.inodes.insert(
             ino,
@@ -1236,7 +1305,9 @@ impl Session {
                 parent,
                 name,
                 path: idle.path,
+                links: idle.links,
                 kind: idle.kind,
+                host: Some(host),
                 lookups: idle.lookups,
                 dead: false,
                 used: self.clock,
@@ -1272,17 +1343,15 @@ impl Session {
             .min(IDLE_LIMIT.saturating_sub(self.idle.len()));
         for (_, ino) in candidates.into_iter().take(batch) {
             let state = self.inodes.remove(&ino).expect("listed above");
-            let host = fstat(state.fd.as_raw_fd())
-                .ok()
-                .map(|st| (st.st_dev, st.st_ino));
             self.idle.insert(
                 ino,
                 Idle {
                     path: state.path,
+                    links: state.links,
                     kind: state.kind,
                     lookups: state.lookups,
                     dead: state.dead,
-                    host,
+                    host: state.host,
                 },
             );
         }
@@ -1290,6 +1359,49 @@ impl Session {
             return Err(io::Error::from_raw_os_error(libc::ENFILE));
         }
         Ok(())
+    }
+
+    /// Record `path` as a name of the inode `ino`, taking it from the inode
+    /// that had it.
+    fn add_name(&mut self, ino: u64, path: PathBuf) {
+        match self.by_path.insert(path.clone(), ino) {
+            Some(old) if old == ino => return,
+            Some(old) => self.drop_name(old, &path),
+            None => {}
+        }
+        let (own, links) = match (self.inodes.get_mut(&ino), self.idle.get_mut(&ino)) {
+            (Some(state), _) => (&mut state.path, &mut state.links),
+            (None, Some(idle)) => (&mut idle.path, &mut idle.links),
+            (None, None) => return,
+        };
+        if *own == path {
+            return;
+        }
+        // An inode that lost its last name still has it in `path`.
+        if self.by_path.get(own) != Some(&ino) {
+            *own = path;
+            return;
+        }
+        if links.len() >= LINK_LIMIT {
+            self.by_path.remove(&links.remove(0));
+        }
+        links.push(path);
+    }
+
+    /// The inode `ino` lost the name `path`, which the caller took out of
+    /// `by_path`. Another name it has takes its place; after the last one
+    /// `path` stays and `by_path` tells that it is gone.
+    fn drop_name(&mut self, ino: u64, path: &Path) {
+        let (own, links) = match (self.inodes.get_mut(&ino), self.idle.get_mut(&ino)) {
+            (Some(state), _) => (&mut state.path, &mut state.links),
+            (None, Some(idle)) => (&mut idle.path, &mut idle.links),
+            (None, None) => return,
+        };
+        if own != path {
+            links.retain(|link| link != path);
+        } else if !links.is_empty() {
+            *own = links.remove(0);
+        }
     }
 
     /// Take the inode at `root` and every inode below it out of `by_path`,
@@ -1308,6 +1420,7 @@ impl Session {
             .into_iter()
             .map(|path| {
                 let ino = self.by_path.remove(&path).expect("key just listed");
+                self.drop_name(ino, &path);
                 let below = path.strip_prefix(root).expect("filtered on the prefix");
                 (below.to_path_buf(), ino)
             })
@@ -1333,16 +1446,14 @@ impl Session {
             } else {
                 root.join(below)
             };
-            if let Some(state) = self.inodes.get_mut(ino) {
-                if top && let Some(parent) = parent.take() {
-                    state.parent = parent;
-                    state.name = name.to_vec();
-                }
-                state.path = path.clone();
-            } else if let Some(idle) = self.idle.get_mut(ino) {
-                idle.path = path.clone();
+            if top
+                && let Some(state) = self.inodes.get_mut(ino)
+                && let Some(parent) = parent.take()
+            {
+                state.parent = parent;
+                state.name = name.to_vec();
             }
-            self.by_path.insert(path, *ino);
+            self.add_name(*ino, path);
         }
         // An open handle records its path for the snapshot.
         for open in self.handles.values_mut() {
@@ -1365,8 +1476,13 @@ impl Session {
         ino
     }
 
-    /// Reserve only a number until the guest looks up the name.
-    fn listed_inode(&mut self, path: PathBuf) -> u64 {
+    /// Reserve only a number until the guest looks up the name. `host` is
+    /// the host file the directory lists there: another link of a file the
+    /// guest knows has that file's number.
+    fn listed_inode(&mut self, path: PathBuf, host: Option<(u64, u64)>) -> u64 {
+        if let Some(&ino) = host.and_then(|host| self.by_host.get(&host)) {
+            return ino;
+        }
         if let Some(&ino) = self.by_path.get(&path) {
             return ino;
         }
@@ -1384,8 +1500,49 @@ impl Session {
         ino
     }
 
+    /// The inode the guest already has for the file `host` of kind `kind`
+    /// that the name `path` leads to now. A regular file is found by any of
+    /// its links. A name the host gave to another file has no inode yet: the
+    /// old one stays with the file the guest opened. Directories go by path
+    /// alone, because the paths recorded below them do.
+    fn known_inode(&self, path: &Path, kind: FileKind, host: (u64, u64)) -> Option<u64> {
+        let at_path = self.by_path.get(path).copied();
+        if kind == FileKind::File
+            && let Some(&ino) = self.by_host.get(&host)
+            && (at_path == Some(ino) || self.still_has(ino, host))
+        {
+            return Some(ino);
+        }
+        let ino = at_path?;
+        let (old_kind, old_host) = match (self.inodes.get(&ino), self.idle.get(&ino)) {
+            (Some(state), _) => (state.kind, state.host),
+            (None, Some(idle)) => (idle.kind, idle.host),
+            (None, None) => return None,
+        };
+        (old_kind == kind && (kind == FileKind::Dir || old_host.is_none_or(|old| old == host)))
+            .then_some(ino)
+    }
+
+    /// Whether the inode `ino` of `by_host` is still the host file `host`.
+    /// The descriptor of an open inode keeps the host from giving its number
+    /// to another file. An idle one must be found by one of its paths.
+    fn still_has(&self, ino: u64, host: (u64, u64)) -> bool {
+        if let Some(state) = self.inodes.get(&ino) {
+            return !state.dead;
+        }
+        let (Some(idle), Some(root)) = (self.idle.get(&ino), self.inodes.get(&ROOT_ID)) else {
+            return false;
+        };
+        std::iter::once(&idle.path).chain(&idle.links).any(|path| {
+            walk(&root.fd, path)
+                .and_then(|(fd, ..)| fstat(fd.as_raw_fd()))
+                .is_ok_and(|st| host_of(&st) == host)
+        })
+    }
+
     /// The inode for `path`, newly opened (`fd`) or already live: repeat
-    /// lookups of one file keep one guest inode. Bumps the lookup count.
+    /// lookups of one file, by any of its names, keep one guest inode. Bumps
+    /// the lookup count.
     #[allow(clippy::too_many_arguments)]
     fn entry_for(
         &mut self,
@@ -1396,7 +1553,8 @@ impl Session {
         kind: FileKind,
         st: &stat64,
     ) -> io::Result<Entry> {
-        let ino = match self.by_path.get(&path).copied() {
+        let host = host_of(st);
+        let ino = match self.known_inode(&path, kind, host) {
             Some(ino) if self.idle.contains_key(&ino) => {
                 // An idle inode gets the descriptors of this lookup.
                 let idle = self.idle.remove(&ino).expect("checked above");
@@ -1410,8 +1568,10 @@ impl Session {
                         fd,
                         parent,
                         name: name.to_vec(),
-                        path,
+                        path: idle.path,
+                        links: idle.links,
                         kind,
+                        host: Some(host),
                         lookups: idle.lookups,
                         dead: false,
                         used: 0,
@@ -1420,13 +1580,13 @@ impl Session {
                 ino
             }
             Some(ino) => {
-                // Refresh the descriptor: the old one may belong to a file
-                // the host replaced since the last lookup.
+                // Refresh the descriptor: the old one may belong to a
+                // directory the host replaced since the last lookup.
                 if let Some(state) = self.inodes.get_mut(&ino) {
                     state.fd = fd;
                     state.parent = parent;
                     state.name = name.to_vec();
-                    state.kind = kind;
+                    state.host = Some(host);
                     state.dead = false;
                 }
                 ino
@@ -1438,15 +1598,16 @@ impl Session {
                     .iter_mut()
                     .find_map(|batch| batch.remove(&path))
                     .unwrap_or_else(|| self.allocate_inode());
-                self.by_path.insert(path.clone(), ino);
                 self.inodes.insert(
                     ino,
                     Inode {
                         fd,
                         parent,
                         name: name.to_vec(),
-                        path,
+                        path: path.clone(),
+                        links: Vec::new(),
                         kind,
+                        host: Some(host),
                         lookups: 0,
                         dead: false,
                         used: 0,
@@ -1455,6 +1616,10 @@ impl Session {
                 ino
             }
         };
+        if kind == FileKind::File {
+            self.by_host.insert(host, ino);
+        }
+        self.add_name(ino, path);
         self.clock += 1;
         let state = self.inodes.get_mut(&ino).expect("just inserted");
         state.used = self.clock;
@@ -1471,19 +1636,27 @@ impl Session {
         })
     }
 
-    /// Resolve one cached dirent to a session inode (used by READDIRPLUS).
-    fn resolve(&mut self, path: &Path, dir: &OwnedFd, name: &[u8]) -> io::Result<Entry> {
-        // An idle inode takes the descriptors opened below, as in LOOKUP.
+    /// Resolve one dirent of `dir` to a session inode (used by
+    /// READDIRPLUS). `host_ino` is the inode number the directory lists.
+    fn resolve(
+        &mut self,
+        path: &Path,
+        dir: &OwnedFd,
+        name: &[u8],
+        host_ino: u64,
+    ) -> io::Result<Entry> {
+        // The descriptor at hand serves while the name still leads to its
+        // file. An idle inode takes the descriptors opened below, as in
+        // LOOKUP.
         if let Some(ino) = self.by_path.get(path)
             && let Some(state) = self.inodes.get(ino)
+            && state.host.is_some_and(|(_, ino)| ino == host_ino)
         {
             let st = fstat(state.fd.as_raw_fd())?;
             let kind = state.kind;
             let fd = state.fd.try_clone()?;
-            let parent = state.parent.try_clone()?;
-            let name = state.name.clone();
-            let path = state.path.clone();
-            return self.entry_for(path, fd, parent, &name, kind, &st);
+            let parent = dir.try_clone()?;
+            return self.entry_for(path.to_path_buf(), fd, parent, name, kind, &st);
         }
         let fd = openat(dir, name, libc::O_PATH | libc::O_NOFOLLOW)?;
         let st = fstat(fd.as_raw_fd())?;
@@ -1605,7 +1778,7 @@ impl Session {
                 // Resolve (or create) the session inode so the Entry carries
                 // the server's own ino and a lookup count the kernel will
                 // FORGET.
-                let entry = match self.resolve(&path, &dir_fd, &cached.name) {
+                let entry = match self.resolve(&path, &dir_fd, &cached.name, cached.ino) {
                     Ok(entry) => entry,
                     // The inode table is full. Skipping the entry would
                     // hide a file that exists, so say it: end a reply that
@@ -1927,6 +2100,19 @@ fn fstat(fd: RawFd) -> io::Result<stat64> {
     Ok(st)
 }
 
+/// Which host file a stat describes, as (device, inode).
+fn host_of(st: &stat64) -> (u64, u64) {
+    (st.st_dev, st.st_ino)
+}
+
+/// Whether walking a path failed because the names no longer lead anywhere.
+fn name_is_gone(e: &io::Error) -> bool {
+    matches!(
+        e.raw_os_error(),
+        Some(libc::ENOENT | libc::ENOTDIR | libc::ELOOP | libc::EINVAL)
+    )
+}
+
 fn kind_of(mode: libc::mode_t) -> FileKind {
     match mode & libc::S_IFMT {
         libc::S_IFDIR => FileKind::Dir,
@@ -2007,8 +2193,7 @@ fn unlinkat(dir: &OwnedFd, name: &[u8], directory: bool) -> io::Result<()> {
 /// cannot be told.
 fn host_identity(dir: &OwnedFd, name: &[u8]) -> Option<(u64, u64)> {
     let fd = openat(dir, name, libc::O_PATH | libc::O_NOFOLLOW).ok()?;
-    let st = fstat(fd.as_raw_fd()).ok()?;
-    Some((st.st_dev, st.st_ino))
+    fstat(fd.as_raw_fd()).ok().map(|st| host_of(&st))
 }
 
 fn renameat2(
@@ -2222,6 +2407,7 @@ fn read_dir_batch(dir: &File, budget: usize) -> io::Result<Option<(Vec<HostDiren
         }
         // Parse bytes rather than forming an aligned reference into a u8 buffer.
         let record = &buffer[pos..n as usize];
+        let ino = u64::from_ne_bytes(record[..8].try_into().unwrap());
         // `d_off` is signed on the host and never negative.
         let cookie = u64::from_ne_bytes(record[8..16].try_into().unwrap());
         let reclen = u16::from_ne_bytes(record[16..18].try_into().unwrap()) as usize;
@@ -2235,6 +2421,7 @@ fn read_dir_batch(dir: &File, budget: usize) -> io::Result<Option<(Vec<HostDiren
             .collect::<Vec<u8>>();
         if name != b"." && name != b".." {
             entries.push(HostDirent {
+                ino,
                 name,
                 d_type: record[18],
                 cookie,
@@ -2275,6 +2462,18 @@ mod tests {
         std::fs::write(dir.path().join("sub/nested.txt"), b"nested\n").unwrap();
         std::os::unix::fs::symlink("hello.txt", dir.path().join("link")).unwrap();
         (dir, fs)
+    }
+
+    /// A share over `dir` as a snapshot restores it whose guest negotiated
+    /// the writeback cache, which the server no longer offers.
+    fn restored_writeback(dir: &tempfile::TempDir) -> PassthroughFs {
+        let fs = PassthroughFs::new(dir.path().to_path_buf(), false).unwrap();
+        let mut state = fs.save_state();
+        assert_eq!(state[4..6], [2, 0], "version 2, no writeback cache");
+        state[5] = 1;
+        fs.restore_state(&state).unwrap();
+        assert!(fs.inner.lock().writeback_cache);
+        fs
     }
 
     /// LOOKUP one name under the root.
@@ -2456,8 +2655,8 @@ mod tests {
         );
 
         // The host puts another file at the name: the idle inode is not
-        // that file, and a lookup of the name gives the node id the file
-        // there now.
+        // that file, and a lookup of the name gives the file there now a
+        // node id of its own.
         crowd_out(&dir, &fs, "c", SESSION_LIMIT);
         assert!(fs.inner.lock().idle.contains_key(&hello));
         std::fs::write(dir.path().join("other"), b"another file").unwrap();
@@ -2468,8 +2667,177 @@ mod tests {
                 .raw_os_error(),
             Some(libc::ESTALE)
         );
-        assert_eq!(lookup(&fs, b"hello.txt").unwrap().inode, hello);
-        assert_eq!(read_all(&fs, hello), b"another file");
+        let other = lookup(&fs, b"hello.txt").unwrap().inode;
+        assert_ne!(other, hello);
+        assert_eq!(read_all(&fs, other), b"another file");
+    }
+
+    #[test]
+    fn init_leaves_lengths_and_mtimes_to_the_host() {
+        let (dir, fs) = scratch();
+        for read_only in [false, true] {
+            let fs = PassthroughFs::new(dir.path().to_path_buf(), read_only).unwrap();
+            let enabled = fs.init(FsOptions::all()).unwrap();
+            // A guest with the writeback cache ignores both.
+            assert!(!enabled.contains(FsOptions::WRITEBACK_CACHE));
+            assert!(enabled.contains(FsOptions::AUTO_INVAL_DATA));
+        }
+        // Attributes and names are asked for again after a second.
+        let entry = lookup(&fs, b"hello.txt").unwrap();
+        let (_, attr_timeout) = FileSystem::getattr(&fs, &ctx(), entry.inode, None).unwrap();
+        for timeout in [entry.attr_timeout, entry.entry_timeout, attr_timeout] {
+            assert!(timeout <= Duration::from_secs(1));
+        }
+    }
+
+    #[test]
+    fn host_changes_reach_both_hard_links_and_an_open_handle() {
+        let (dir, fs) = scratch();
+        fs.init(FsOptions::all()).unwrap();
+        let path = dir.path().join("hello.txt");
+        std::fs::hard_link(&path, dir.path().join("twin")).unwrap();
+        let ino = lookup(&fs, b"hello.txt").unwrap().inode;
+        assert_eq!(lookup(&fs, b"twin").unwrap().inode, ino);
+        let (handle, _, _) = FileSystem::open(&fs, &ctx(), ino, libc::O_RDONLY as u32, 0).unwrap();
+        let mut last = read_all(&fs, ino);
+        for content in [&b"hello share\nand more\n"[..], b"short\n", b"SHORT\n"] {
+            assert_ne!(last, content);
+            std::fs::write(&path, content).unwrap();
+            for name in [&b"hello.txt"[..], b"twin"] {
+                let entry = lookup(&fs, name).unwrap();
+                assert_eq!(entry.inode, ino);
+                assert_eq!(entry.attr.st_size, content.len() as i64);
+            }
+            for handle in [None, handle] {
+                let (st, _) = FileSystem::getattr(&fs, &ctx(), ino, handle).unwrap();
+                assert_eq!(st.st_size, content.len() as i64);
+            }
+            last = read_all(&fs, ino);
+            assert_eq!(last, content);
+        }
+    }
+
+    #[test]
+    fn every_way_to_a_hard_link_gives_the_same_node() {
+        let (dir, fs) = scratch();
+        let hello = lookup(&fs, b"hello.txt").unwrap().inode;
+        let made = FileSystem::link(&fs, &ctx(), hello, ROOT_ID, &name(b"made")).unwrap();
+        assert_eq!(made.inode, hello);
+        assert_eq!(made.attr.st_nlink, 2);
+        std::fs::hard_link(dir.path().join("made"), dir.path().join("sub/deep")).unwrap();
+        let sub = lookup(&fs, b"sub").unwrap().inode;
+        let handle = fs.opendir(&ctx(), sub, 0).unwrap().0.unwrap();
+        let mut listed = HashMap::new();
+        fs.readdir(&ctx(), sub, handle, 4096, 0, &mut |d| {
+            listed.insert(d.name.to_vec(), d.ino);
+            Ok(d.name.len() + 24)
+        })
+        .unwrap();
+        assert_eq!(listed[&b"deep"[..]], hello);
+        let mut plus = HashMap::new();
+        FileSystem::readdirplus(&fs, &ctx(), sub, handle, 4096, 0, &mut |d, entry| {
+            plus.insert(d.name.to_vec(), entry.inode);
+            Ok(d.name.len() + 152)
+        })
+        .unwrap();
+        assert_eq!(plus[&b"deep"[..]], hello);
+        assert_ne!(plus[&b"nested.txt"[..]], hello);
+        let mut open = create_in();
+        open.flags = libc::O_RDONLY as u32;
+        let (entry, ..) =
+            FileSystem::create(&fs, &ctx(), ROOT_ID, &name(b"made"), open).unwrap();
+        assert_eq!(entry.inode, hello);
+    }
+
+    #[test]
+    fn a_hard_linked_node_lives_on_under_its_other_names() {
+        let (dir, fs) = scratch();
+        let hello = lookup(&fs, b"hello.txt").unwrap().inode;
+        for link in [&b"twin"[..], b"third"] {
+            FileSystem::link(&fs, &ctx(), hello, ROOT_ID, &name(link)).unwrap();
+        }
+        FileSystem::unlink(&fs, &ctx(), ROOT_ID, &name(b"hello.txt")).unwrap();
+        // Idle and found again by a name that is left, although the host
+        // removed the other one.
+        crowd_out(&dir, &fs, "a", SESSION_LIMIT);
+        assert!(fs.inner.lock().idle.contains_key(&hello));
+        std::fs::remove_file(dir.path().join("twin")).unwrap();
+        assert_eq!(read_all(&fs, hello), b"hello share\n");
+        // A new link the host makes leads to the idle node as well.
+        crowd_out(&dir, &fs, "b", 2 * SESSION_LIMIT);
+        std::fs::hard_link(dir.path().join("third"), dir.path().join("fourth")).unwrap();
+        assert_eq!(lookup(&fs, b"fourth").unwrap().inode, hello);
+
+        // A rename moves the one name and leaves the other.
+        FileSystem::rename(
+            &fs,
+            &ctx(),
+            ROOT_ID,
+            &name(b"fourth"),
+            ROOT_ID,
+            &name(b"fifth"),
+            0,
+        )
+        .unwrap();
+        assert_eq!(lookup(&fs, b"third").unwrap().inode, hello);
+        assert_eq!(lookup(&fs, b"fifth").unwrap().inode, hello);
+
+        // The snapshot keeps one path; the other link finds the node again.
+        let restored = PassthroughFs::new(dir.path().to_path_buf(), false).unwrap();
+        restored.restore_state(&fs.save_state()).unwrap();
+        assert_eq!(lookup(&restored, b"third").unwrap().inode, hello);
+        assert_eq!(lookup(&restored, b"fifth").unwrap().inode, hello);
+    }
+
+    #[test]
+    fn a_name_the_host_gave_to_another_file_gets_another_node() {
+        let (dir, fs) = scratch();
+        let path = dir.path().join("hello.txt");
+        std::fs::hard_link(&path, dir.path().join("twin")).unwrap();
+        let old = lookup(&fs, b"hello.txt").unwrap().inode;
+        assert_eq!(lookup(&fs, b"twin").unwrap().inode, old);
+        let (handle, _, _) = FileSystem::open(&fs, &ctx(), old, libc::O_RDONLY as u32, 0).unwrap();
+        std::fs::write(dir.path().join("new"), b"new").unwrap();
+        std::fs::rename(dir.path().join("new"), &path).unwrap();
+
+        // Also through a listing, which reads no name by itself.
+        let dir_handle = fs.opendir(&ctx(), ROOT_ID, 0).unwrap().0.unwrap();
+        let mut sizes = HashMap::new();
+        FileSystem::readdirplus(&fs, &ctx(), ROOT_ID, dir_handle, 4096, 0, &mut |d, entry| {
+            sizes.insert(d.name.to_vec(), (entry.inode, entry.attr.st_size));
+            Ok(d.name.len() + 152)
+        })
+        .unwrap();
+        assert_eq!(sizes[&b"twin"[..]], (old, 12));
+        let (new, size) = sizes[&b"hello.txt"[..]];
+        assert_ne!(new, old);
+        assert_eq!(size, 3);
+        assert_eq!(lookup(&fs, b"hello.txt").unwrap().inode, new);
+        assert_eq!(read_all(&fs, new), b"new");
+        // The open handle and the other link stay with the old file.
+        let (st, _) = FileSystem::getattr(&fs, &ctx(), old, handle).unwrap();
+        assert_eq!(st.st_size, 12);
+        assert_eq!(read_all(&fs, old), b"hello share\n");
+    }
+
+    #[test]
+    fn hostile_link_flood_is_bounded_and_forgotten_whole() {
+        let (_dir, fs) = scratch();
+        let hello = lookup(&fs, b"hello.txt").unwrap().inode;
+        let count = 3 * LINK_LIMIT;
+        for n in 0..count {
+            let link = format!("l{n:02}");
+            let entry = FileSystem::link(&fs, &ctx(), hello, ROOT_ID, &name(link.as_bytes()));
+            assert_eq!(entry.unwrap().inode, hello);
+        }
+        // The root, the first name and the remembered links.
+        assert_eq!(fs.inner.lock().by_path.len(), 2 + LINK_LIMIT);
+        assert_eq!(lookup(&fs, b"l00").unwrap().inode, hello);
+        FileSystem::forget(&fs, &ctx(), hello, count as u64 + 2);
+        let session = fs.inner.lock();
+        assert!(!session.inodes.contains_key(&hello));
+        assert_eq!(session.by_path.len(), 1);
+        assert!(session.by_host.is_empty());
     }
 
     #[test]
@@ -2759,8 +3127,7 @@ mod tests {
     #[test]
     fn append_uses_host_eof_instead_of_stale_guest_offset() {
         let (dir, fs) = scratch();
-        fs.init(FsOptions::all() - FsOptions::WRITEBACK_CACHE)
-            .unwrap();
+        fs.init(FsOptions::all()).unwrap();
         let entry = lookup(&fs, b"hello.txt").unwrap();
         let guest_offset = entry.attr.st_size as u64;
         let (handle, _, _) = fs
@@ -2801,12 +3168,8 @@ mod tests {
 
     #[test]
     fn append_handle_under_writeback_honours_the_write_offset() {
-        let (dir, fs) = scratch();
-        assert!(
-            fs.init(FsOptions::all())
-                .unwrap()
-                .contains(FsOptions::WRITEBACK_CACHE)
-        );
+        let (dir, _) = scratch();
+        let fs = restored_writeback(&dir);
         let path = dir.path().join("append.txt");
         std::fs::File::create(&path).unwrap();
         let inode = lookup(&fs, b"append.txt").unwrap().inode;
@@ -2837,8 +3200,8 @@ mod tests {
 
     #[test]
     fn restored_writeback_session_creates_handles_without_host_append() {
-        let (dir, fs) = scratch();
-        fs.init(FsOptions::all()).unwrap();
+        let (dir, _) = scratch();
+        let fs = restored_writeback(&dir);
         let restored = PassthroughFs::new(dir.path().to_path_buf(), false).unwrap();
         restored.restore_state(&fs.save_state()).unwrap();
         let (entry, handle, _, _) = restored
@@ -3866,9 +4229,8 @@ mod tests {
 
     #[test]
     fn write_only_handle_under_writeback_serves_reads() {
-        let (_dir, fs) = scratch();
-        let enabled = fs.init(FsOptions::all()).unwrap();
-        assert!(enabled.contains(FsOptions::WRITEBACK_CACHE));
+        let (dir, _) = scratch();
+        let fs = restored_writeback(&dir);
         let ino = lookup(&fs, b"hello.txt").unwrap().inode;
         // With the writeback cache the guest fills a page before it writes
         // part of it, through the handle of the file being written.

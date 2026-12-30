@@ -38,6 +38,9 @@ const INITRD: &str = concat!(
     "/../../../guest/dist/x86_64/initramfs.img"
 );
 const TAG: &str = "scratch";
+/// The start of every `/init`: the share at `/mnt`.
+const MOUNT_SHARE: &str = "#!/bin/sh\necho VMLAB-FS-BOOT\n/bin/busybox modprobe virtiofs\n\
+     /bin/busybox mkdir -p /mnt\n/bin/busybox mount -t virtiofs scratch /mnt\n";
 /// How long a boot has to reach the virtio-fs probe.
 const BOOT_TIMEOUT: Duration = Duration::from_secs(60);
 
@@ -193,17 +196,14 @@ impl DeviceFactory for TestFactory {
     }
 }
 
-/// An initramfs overlay whose `/init` mounts the share, reads and writes
-/// through it, and then holds a file descriptor open across snapshots while
-/// a loop keeps reading it to the serial log.
-fn initrd_with_init_script(dir: &Dir) -> PathBuf {
-    let overlay = dir.path.join("overlay");
-    fs::create_dir_all(&overlay).unwrap();
+/// An `/init` that mounts the share, reads and writes through it, and then
+/// holds a file descriptor open across snapshots while a loop keeps reading
+/// it to the serial log.
+fn read_write_script() -> String {
     // The initramfs ships busybox without applet symlinks, so every tool is
     // called through the busybox binary itself.
-    let script = format!(
-        "#!/bin/sh\necho VMLAB-FS-BOOT\n/bin/busybox modprobe virtiofs\n\
-         /bin/busybox mkdir -p /mnt\n/bin/busybox mount -t virtiofs {TAG} /mnt\n\
+    format!(
+        "{MOUNT_SHARE}\
          echo MOUNT-OK\n/bin/busybox cat /mnt/hello.txt\n\
          echo written-by-guest > /mnt/guest.txt\necho WRITE-OK\n\
          exec 3</mnt/hello.txt\n\
@@ -211,7 +211,13 @@ fn initrd_with_init_script(dir: &Dir) -> PathBuf {
            if IFS= read -r line <&3; then echo \"FD:$line\"; \
            else exec 3</mnt/hello.txt; echo REOPEN; /bin/busybox sleep 1; fi\n\
          done\n"
-    );
+    )
+}
+
+/// The initramfs with `script` as its `/init`.
+fn initrd_with_init_script(dir: &Dir, script: &str) -> PathBuf {
+    let overlay = dir.path.join("overlay");
+    fs::create_dir_all(&overlay).unwrap();
     let init = overlay.join("init");
     fs::write(&init, script).unwrap();
     let mut perms = fs::metadata(&init).unwrap().permissions();
@@ -281,7 +287,7 @@ fn appended_cpio_is_aligned_after_every_compressed_image_length() {
 }
 
 /// One machine description with a single in-process share on `path`.
-fn machine(dir: &Dir, share: &Path, initrd: &Path, read_only: bool) -> MachineDescription {
+fn machine(dir: &Dir, share: &Path, initrd: &Path) -> MachineDescription {
     MachineDescription {
         virtual_display: None,
         window_display: None,
@@ -354,7 +360,7 @@ fn machine(dir: &Dir, share: &Path, initrd: &Path, read_only: bool) -> MachineDe
             tag: TAG.into(),
             socket: None,
             path: Some(share.to_path_buf()),
-            read_only,
+            read_only: false,
         }],
         audio: None,
         rtc_base: None,
@@ -389,11 +395,12 @@ fn teardown(vm: Vm) {
 }
 
 /// Boot the container guest with one in-process share prepared at `share`.
-fn boot(dir: &Dir, share: &Path, read_only: bool) -> (Vm, PathBuf) {
+fn boot(dir: &Dir, share: &Path, script: &str, memory_mib: u64) -> (Vm, PathBuf) {
     vmlab_disk::ops::create_qcow2(&dir.path.join("vmstate.qcow2"), 64 << 20, None, None).unwrap();
-    let initrd = initrd_with_init_script(dir);
+    let initrd = initrd_with_init_script(dir, script);
     let factory = TestFactory;
-    let description = machine(dir, share, &initrd, read_only);
+    let mut description = machine(dir, share, &initrd);
+    description.memory_mib = memory_mib;
     let vm = match builder::build(&description, &factory, false) {
         Ok(vm) => vm,
         Err(e) => panic!("build the machine: {e}"),
@@ -413,7 +420,7 @@ fn guest_mounts_reads_and_writes_the_share() {
     fs::create_dir(&share).unwrap();
     fs::write(share.join("hello.txt"), b"from the host share\n").unwrap();
 
-    let (vm, log) = boot(&dir, &share, false);
+    let (vm, log) = boot(&dir, &share, &read_write_script(), 256);
 
     // Mount, read and write: the guest's virtio-fs driver drives the
     // in-process device end to end.
@@ -444,7 +451,7 @@ fn snapshot_with_an_open_file_restores_readable() {
     fs::create_dir(&share).unwrap();
     fs::write(share.join("hello.txt"), b"open across snapshots\n").unwrap();
 
-    let (vm, log) = boot(&dir, &share, false);
+    let (vm, log) = boot(&dir, &share, &read_write_script(), 256);
     // The guest holds the file open on fd 3 and keeps reading it; the first
     // FD line proves the loop is live before anything is saved.
     let before = wait_for_serial(&log, "FD:open across snapshots");
@@ -489,5 +496,121 @@ fn snapshot_with_an_open_file_restores_readable() {
         "open across snapshots\n"
     );
     drop(client);
+    teardown(vm);
+}
+
+/// What the guest sees of the file and of its second link: both lengths, both
+/// inode numbers and both contents, about five times a second. The descriptor
+/// 4 was read to the end before the first change and is read on from there.
+const WATCH_HOST_CHANGES: &str = "exec 4</mnt/file\n/bin/busybox cat <&4 >/dev/null\n\
+     while :; do\n\
+       set -- $(/bin/busybox stat -c '%s %i' /mnt/file) $(/bin/busybox stat -c '%s %i' /mnt/twin)\n\
+       [ \"$2\" = \"$4\" ] && node=one-node || node=two-nodes\n\
+       echo \"SEEN $1 $3 $node $(/bin/busybox cat /mnt/file) $(/bin/busybox cat /mnt/twin).\"\n\
+       more=$(/bin/busybox cat <&4); [ -z \"$more\" ] || echo \"MORE $more.\"\n\
+       /bin/busybox usleep 200000\n\
+     done\n";
+
+#[test]
+#[cfg_attr(vmlab_ci_no_kvm, ignore = "requires KVM and/or local guest assets")]
+fn guest_sees_the_host_change_a_file_it_knows() {
+    let Some(()) = or_skip() else {
+        return;
+    };
+    let _permit = vmlab_hv_tests::process::VmPermit::acquire().unwrap();
+    let dir = Dir::new("change");
+    let share = dir.path.join("share");
+    fs::create_dir(&share).unwrap();
+    let file = share.join("file");
+    fs::write(&file, "first").unwrap();
+    fs::hard_link(&file, share.join("twin")).unwrap();
+
+    let script = format!("{MOUNT_SHARE}{WATCH_HOST_CHANGES}");
+    let (vm, log) = boot(&dir, &share, &script, 256);
+    let seen = |text: &str| {
+        let len = text.len();
+        format!("SEEN {len} {len} one-node {text} {text}.")
+    };
+    let mut before = wait_for_serial(&log, &seen("first")).len();
+
+    // Longer, longer again through the other link, shorter, and other bytes
+    // at the same length.
+    for (name, content) in [
+        ("file", "first-and-more"),
+        ("twin", "first-and-more-through-the-link"),
+        ("file", "less"),
+        ("file", "LESS"),
+    ] {
+        fs::write(share.join(name), content).unwrap();
+        let changed = Instant::now();
+        let text = wait_for_serial_after(&log, &seen(content), before);
+        let took = changed.elapsed();
+        eprintln!("the guest saw {content:?} after {took:?}");
+        // One second of cached attributes, and room for a busy host.
+        assert!(took < Duration::from_secs(10), "{content:?} took {took:?}");
+        before = text.len();
+    }
+    // The descriptor that stood at the old end read what was added.
+    let text = fs::read_to_string(&log).unwrap();
+    for more in ["MORE -and-more.", "MORE -through-the-link."] {
+        assert!(text.contains(more), "no {more:?}; log:\n{text}");
+    }
+    teardown(vm);
+}
+
+/// Times in hundredths of a second, five rounds: 512 MiB written (with the
+/// fsync) and read in blocks of 1 MiB and 4 KiB, a repeat read of what the
+/// guest has cached, and 500 files of 4 KiB written, read and listed.
+const MEASURE: &str = "/bin/busybox mkdir -p /proc\n/bin/busybox mount -t proc proc /proc\n\
+     now() { read -r t _ </proc/uptime; t=${t%.*}${t#*.}; }\n\
+     timed() { what=$1; shift; now; start=$t; \"$@\" >/dev/null 2>&1; now; \
+       echo \"TIME $what $((t - start))\"; }\n\
+     cold() { /bin/busybox sync; echo 3 >/proc/sys/vm/drop_caches; }\n\
+     small_write() { i=0; while [ $i -lt 500 ]; do \
+       echo \"$block\" >/mnt/small/$i; i=$((i + 1)); done; /bin/busybox sync; }\n\
+     small_read() { /bin/busybox cat /mnt/small/*; }\n\
+     block=$(/bin/busybox head -c 4095 /dev/zero | /bin/busybox tr '\\000' x)\n\
+     for round in 1 2 3 4 5; do\n\
+       for bs in 1M:512 4k:131072; do\n\
+         timed write-${bs%:*} /bin/busybox dd if=/dev/zero of=/mnt/big bs=${bs%:*} \
+           count=${bs#*:} conv=fsync\n\
+         cold\n\
+         timed read-${bs%:*} /bin/busybox dd if=/mnt/big of=/dev/null bs=${bs%:*}\n\
+         timed reread-${bs%:*} /bin/busybox dd if=/mnt/big of=/dev/null bs=${bs%:*}\n\
+         /bin/busybox rm /mnt/big\n\
+       done\n\
+       /bin/busybox mkdir /mnt/small\n\
+       timed small-write small_write\n\
+       cold\n\
+       timed small-read small_read\n\
+       cold\n\
+       timed small-list /bin/busybox ls -l /mnt/small\n\
+       /bin/busybox rm -r /mnt/small\n\
+     done\n\
+     echo MEASURED\nwhile :; do /bin/busybox sleep 60; done\n";
+
+/// Prints the times of [`MEASURE`]. Run it in a release build, with `TMPDIR`
+/// on the file system to measure.
+#[test]
+#[ignore = "a measurement, not a check"]
+fn measure_large_and_small_files() {
+    let Some(()) = or_skip() else {
+        return;
+    };
+    let _permit = vmlab_hv_tests::process::VmPermit::acquire().unwrap();
+    let dir = Dir::new("measure");
+    let share = dir.path.join("share");
+    fs::create_dir(&share).unwrap();
+    let (vm, log) = boot(&dir, &share, &format!("{MOUNT_SHARE}{MEASURE}"), 2048);
+    let deadline = Instant::now() + Duration::from_secs(900);
+    while !fs::read_to_string(&log).unwrap().contains("MEASURED") {
+        assert!(Instant::now() < deadline, "the measurement did not end");
+        std::thread::sleep(Duration::from_secs(1));
+    }
+    for line in fs::read_to_string(&log).unwrap().lines() {
+        if let Some(line) = line.strip_prefix("TIME ") {
+            println!("{line}");
+        }
+    }
     teardown(vm);
 }
