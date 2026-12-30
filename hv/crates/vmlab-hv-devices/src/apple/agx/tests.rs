@@ -2532,6 +2532,31 @@ fn a_snapshot_keeps_the_halt_and_the_fault_information() {
     );
 }
 
+/// Card #3747: a version before card #3673 halted the firmware of 13.5 at the
+/// driver's request, until the driver's next kick. A snapshot that it saved in
+/// such a halt runs its jobs after the restore.
+#[test]
+fn a_snapshot_of_an_older_version_in_a_requested_halt_runs_its_jobs() {
+    let (asc, scene, _) = gpu_with_job();
+    let halted = fuzzing::FW_STATUS + fw_status::HALTED;
+    let count = fuzzing::FW_STATUS + fw_status::HALT_COUNT;
+    scene.kwrite64(count, 1);
+    scene.kwrite32(halted, 1);
+    let mut old: serde_json::Value = serde_json::from_slice(&asc.save_state().unwrap()).unwrap();
+    old["agx"]["queues"]["requested_halt"] = true.into();
+    let mut other = gpu(&scene.memory);
+    let old = serde_json::to_vec(&old).unwrap();
+    other.restore_state(&old).unwrap();
+    let kick = scene.kick(pipe::VERTEX, fuzzing::VTX_INFO, 2, fuzzing::VTX_SLOT);
+    doorbell(&mut other, kick);
+    assert_eq!(
+        stamp(&scene, fuzzing::STAMPS, fuzzing::VTX_SLOT),
+        fuzzing::VTX_VALUE
+    );
+    assert_eq!((scene.kread64(count), scene.kread32(halted)), (1, 0));
+    assert!(other.agx_function().unwrap().state().queues.idle());
+}
+
 /// The power domain `ps_gfx` goes off under the driver (an unbind): the
 /// GPU's CPU stops and the firmware keeps nothing, the fault information
 /// included. On again, the driver's next `RUN` brings the magic back, as
