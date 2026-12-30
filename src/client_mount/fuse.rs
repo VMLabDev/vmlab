@@ -26,6 +26,7 @@ use tokio::runtime::Handle as Runtime;
 use super::files::{Entry, Files, Handle};
 use super::remote::Result;
 use super::tree::Job;
+use crate::client_paths::LINK;
 use crate::client_files::message::{
     Attributes, CONTENT, Changes, FileKind, How, Replace, Time, When,
 };
@@ -80,33 +81,52 @@ struct Mount {
     opens: Arc<Opens>,
     runtime: Runtime,
     is_over: Arc<AtomicBool>,
+    hides_links: Arc<AtomicBool>,
+    has_option: bool,
 }
 
 /// A mount that is there until the kernel or [`super::Mounts`] ends it.
 pub(super) struct Mounted {
     _session: fuser::BackgroundSession,
     is_over: Arc<AtomicBool>,
+    hides_links: Arc<AtomicBool>,
 }
 
 /// Mounts the files at this folder. It must not run on a thread of the runtime.
-pub(super) fn mount(files: &Arc<Files>, at: &Path, runtime: Runtime) -> io::Result<Mounted> {
+/// `has_option`: `fusermount3` knows [`super::NO_LINKS`].
+///
+/// Until [`Mounted::show_links`] no program learns by `readlink` what a link says.
+/// The kernel asks the same thing when it follows a link, each time again, because
+/// the mount does not let it keep the answer (`FUSE_CACHE_SYMLINKS`). So it follows
+/// none.
+pub(super) fn mount(
+    files: &Arc<Files>,
+    at: &Path,
+    runtime: Runtime,
+    has_option: bool,
+) -> io::Result<Mounted> {
     let mut config = Config::default();
     config.mount_options = vec![
         MountOption::FSName("vmlab".into()),
         MountOption::Subtype("vmlab-client".into()),
         MountOption::NoSuid,
         MountOption::NoDev,
-        // F6: no program is led to a file of the server.
-        MountOption::CUSTOM(super::NO_LINKS.into()),
     ];
+    if has_option {
+        let option = MountOption::CUSTOM(super::NO_LINKS.into());
+        config.mount_options.push(option);
+    }
     config.n_threads = Some(THREADS);
     config.clone_fd = true;
     let is_over = Arc::new(AtomicBool::new(false));
+    let hides_links = Arc::new(AtomicBool::new(true));
     let mount = Mount {
         files: files.clone(),
         opens: Arc::default(),
         runtime,
         is_over: is_over.clone(),
+        hides_links: hides_links.clone(),
+        has_option,
     };
     let session = Session::new(mount, at, &config)?.spawn()?;
     let notifier = session.notifier();
@@ -115,10 +135,17 @@ pub(super) fn mount(files: &Arc<Files>, at: &Path, runtime: Runtime) -> io::Resu
     Ok(Mounted {
         _session: session,
         is_over,
+        hides_links,
     })
 }
 
 impl Mounted {
+    /// The kernel follows no link in this mount by itself, so each program may read
+    /// what they say.
+    pub fn show_links(&self) {
+        self.hides_links.store(false, Ordering::SeqCst);
+    }
+
     /// The kernel has ended it, for example for another program.
     pub fn is_over(&self) -> bool {
         self.is_over.load(Ordering::SeqCst)
@@ -373,10 +400,13 @@ impl Filesystem for Mount {
             InitFlags::FUSE_DO_READDIRPLUS,
             InitFlags::FUSE_READDIRPLUS_AUTO,
             InitFlags::FUSE_PARALLEL_DIROPS,
-            InitFlags::FUSE_CACHE_SYMLINKS,
         ] {
             // One that the kernel does not offer only makes it slower.
             let _ = config.add_capabilities(flag);
+        }
+        if self.has_option {
+            // Without the option the kernel would follow what it keeps of a link.
+            let _ = config.add_capabilities(InitFlags::FUSE_CACHE_SYMLINKS);
         }
         let _ = config.set_max_write(CONTENT as u32);
         let _ = config.set_max_readahead(CONTENT as u32);
@@ -491,6 +521,9 @@ impl Filesystem for Mount {
     }
 
     fn readlink(&self, request: &Request, node: INodeNo, reply: ReplyData) {
+        if self.hides_links.load(Ordering::SeqCst) {
+            return reply.error(Errno::ELOOP);
+        }
         let files = self.files.clone();
         let work = async move { files.read_link(node.0).await };
         self.run(request, work, |result| match result {
@@ -973,8 +1006,34 @@ impl Filesystem for Mount {
         reply.error(Errno::ENOSYS);
     }
 
-    fn getxattr(&self, _: &Request, _: INodeNo, _: &OsStr, _: u32, reply: ReplyXattr) {
-        reply.error(Errno::ENOSYS);
+    fn getxattr(
+        &self,
+        request: &Request,
+        node: INodeNo,
+        name: &OsStr,
+        size: u32,
+        reply: ReplyXattr,
+    ) {
+        if !self.hides_links.load(Ordering::SeqCst) {
+            // The kernel asks for none again.
+            return reply.error(Errno::ENOSYS);
+        }
+        if name != LINK {
+            return reply.error(Errno::ENODATA);
+        }
+        let files = self.files.clone();
+        let work = async move { files.read_link(node.0).await };
+        self.run(request, work, move |result| match result {
+            Ok(target) => {
+                let target = target.as_os_str().as_encoded_bytes();
+                match target.len() as u32 {
+                    len if size == 0 => reply.size(len),
+                    len if len > size => reply.error(Errno::ERANGE),
+                    _ => reply.data(target),
+                }
+            }
+            Err(of) => reply.error(error(of)),
+        });
     }
 
     fn listxattr(&self, _: &Request, _: INodeNo, _: u32, reply: ReplyXattr) {

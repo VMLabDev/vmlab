@@ -45,7 +45,8 @@ use fuse::Mounted;
 const KIND: &str = "fuse.vmlab-client";
 
 /// The kernel follows no link in such a mount, whatever program asks (F6). To read
-/// what a link says still works.
+/// what a link says still works. Where this option is missing, the mount itself
+/// hides what links say ([`fuse::mount`]).
 const NO_LINKS: &str = "nosymfollow";
 
 /// The first version of `fusermount3` that knows it.
@@ -59,6 +60,8 @@ pub(crate) struct Mounts {
     /// Its real path. `Err` says why there can be no mounts.
     folder: Result<(PathBuf, Flock<File>), String>,
     clients: tokio::sync::Mutex<HashMap<ClientNumber, Arc<Client>>>,
+    /// `fusermount3` knows [`NO_LINKS`].
+    has_option: bool,
 }
 
 pub(crate) struct Client {
@@ -78,6 +81,7 @@ impl Mounts {
         Self {
             folder,
             clients: tokio::sync::Mutex::default(),
+            has_option: knows_option(),
         }
     }
 
@@ -105,7 +109,8 @@ impl Mounts {
         }
         let own = folder.join(number.to_string());
         let runtime = tokio::runtime::Handle::current();
-        let made = tokio::task::spawn_blocking(move || Client::mount(&own, runtime));
+        let has_option = self.has_option;
+        let made = tokio::task::spawn_blocking(move || Client::mount(&own, runtime, has_option));
         let client = Arc::new(made.await??);
         info!(client = %number, "its files are at {}", client.root.display());
         clients.insert(number, client.clone());
@@ -137,7 +142,7 @@ impl Mounts {
 }
 
 impl Client {
-    fn mount(own: &Path, runtime: tokio::runtime::Handle) -> Result<Self> {
+    fn mount(own: &Path, runtime: tokio::runtime::Handle, has_option: bool) -> Result<Self> {
         let root = client_paths::Client::new(own.to_owned()).mount();
         private_folder(own)?;
         private_folder(&root)?;
@@ -158,20 +163,13 @@ impl Client {
             let _runtime = runtime.enter();
             files.remote.lost(tokio::time::Instant::now());
         }
-        let mounted = fuse::mount(&files, &root, runtime);
+        let mounted = fuse::mount(&files, &root, runtime, has_option);
         rights(0o500)?;
-        let mounted = match mounted {
-            Ok(mounted) => mounted,
-            Err(error) => {
-                check_fusermount()?;
-                return Err(error).with_context(|| format!("mounting {}", root.display()));
-            }
-        };
-        ensure!(
-            follows_no_links(&root)?,
-            "the mount {} would follow links to files of the server",
-            root.display()
-        );
+        let mounted = mounted.with_context(|| format!("mounting {}", root.display()))?;
+        // The list of the kernel says it, and not the option that was asked for.
+        if follows_no_links(&root)? {
+            mounted.show_links();
+        }
         Ok(Self {
             files,
             mounted: Mutex::new(Some(mounted)),
@@ -295,21 +293,14 @@ fn follows_no_links(root: &Path) -> Result<bool> {
     }))
 }
 
-/// `fusermount3` has to be there, and know all that a mount needs.
-pub(crate) fn check_fusermount() -> Result<()> {
-    let [major, minor, patch] = FUSERMOUNT;
-    let needs = format!(
-        "server mode needs `fusermount3` {major}.{minor}.{patch} or newer, of the package fuse3"
-    );
+/// An older `fusermount3` refuses the whole mount because of the option.
+fn knows_option() -> bool {
     let output = Command::new("fusermount3").arg("--version").output();
-    let output = output.with_context(|| needs.clone())?;
-    let text = String::from_utf8_lossy(&output.stdout);
-    let version = text.split_whitespace().last().unwrap_or_default();
-    ensure!(
-        version_of(version).is_some_and(|version| version >= FUSERMOUNT),
-        "{needs}, and this one is \"{version}\""
-    );
-    Ok(())
+    output.is_ok_and(|output| {
+        let text = String::from_utf8_lossy(&output.stdout);
+        let version = text.split_whitespace().last().and_then(version_of);
+        version.is_some_and(|version| version >= FUSERMOUNT)
+    })
 }
 
 fn version_of(text: &str) -> Option<[u32; 3]> {

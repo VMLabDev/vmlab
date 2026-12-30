@@ -257,7 +257,11 @@ pub(crate) fn resolve_in(root: &Path, path: &Path) -> Result<Resolved> {
         let next = found.real.join(name);
         if found.exists {
             let here = root.join(next.strip_prefix("/").unwrap_or(&next));
-            match std::fs::read_link(here) {
+            let target = match root.parent() {
+                None => std::fs::read_link(here),
+                Some(_) => crate::client_paths::read_link(&here),
+            };
+            match target {
                 Ok(target) => {
                     ensure!(found.links.len() < LINKS, "too many links");
                     for part in parts(&target).into_iter().rev() {

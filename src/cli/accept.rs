@@ -12,12 +12,24 @@ use super::server_setup::confirm;
 use super::text::shown;
 use crate::client_files::accepted::Accepted;
 use crate::client_files::list::{self, Allowed, List, Right};
+use crate::config::LabFile;
 use crate::freeze::Family;
 use crate::known_servers::Servers;
 
 /// The list of the lab in this folder. The user has accepted all of it when this
 /// comes back. A lab that cannot run on a server is refused before the question.
 pub(super) fn list_of(lab: &Path) -> Result<List> {
+    can_run(lab, &crate::instance::load(lab)?)?;
+    let list = list::of_lab(lab)?;
+    let servers = Servers::open()?;
+    let is_terminal = std::io::stdin().is_terminal() && std::io::stderr().is_terminal();
+    let answer = is_terminal.then_some(confirm);
+    ask(&servers, &list, answer)?;
+    Ok(list)
+}
+
+/// Says why this lab cannot run on a server.
+fn can_run(lab: &Path, file: &LabFile) -> Result<()> {
     if let Some(Family::Worktree { .. }) = Family::of(lab)? {
         bail!(
             "This lab is in a linked git worktree, and the lab of its main checkout is frozen. Such \
@@ -25,18 +37,12 @@ pub(super) fn list_of(lab: &Path) -> Result<List> {
              run it here, add --server="
         );
     }
-    let file = crate::instance::load(lab)?;
-    let refused = crate::config::validate::server_refusals(&file);
+    let refused = crate::config::validate::server_refusals(file);
     if !refused.is_empty() {
         let refused: Vec<_> = refused.into_iter().map(|it| it.message).collect();
         bail!("Nothing was started.\n{}", refused.join("\n"));
     }
-    let list = list::of_lab(lab)?;
-    let servers = Servers::open()?;
-    let is_terminal = std::io::stdin().is_terminal() && std::io::stderr().is_terminal();
-    let answer = is_terminal.then_some(confirm);
-    ask(&servers, &list, answer)?;
-    Ok(list)
+    Ok(())
 }
 
 /// Asks for each path that is open, and stores each yes before the next
@@ -205,6 +211,64 @@ mod tests {
             hidden: BTreeSet::new(),
             held: BTreeSet::new(),
         }
+    }
+
+    #[test]
+    fn a_lab_that_cannot_run_on_a_server_is_refused_with_the_reason() {
+        let folder = tempfile::tempdir().unwrap();
+        let refusal = |lab: &Path, fields: &str| {
+            let text = format!("import <vmlab.wcl>\nlab \"demo\" {{ {fields} }}\n");
+            let file = crate::config::load_lab_source(&text, "<test>", lab).unwrap();
+            can_run(lab, &file).map_err(|error| error.to_string())
+        };
+        let vm = |fields: &str| {
+            format!(r#"vm "a" {{ template = "x86_64/a" nic {{ nat = true }} {fields} }}"#)
+        };
+        let lab = folder.path();
+        assert_eq!(refusal(lab, &vm(r#"cdrom = "a.iso""#)), Ok(()));
+        for (fields, what) in [
+            (
+                vm(r#"share { host = "." guest = "/s" }"#),
+                "vm \"a\" has a shared folder",
+            ),
+            (
+                r#"container "c" { image = "x" volume { host = "data" target = "/d" } }"#.into(),
+                "container \"c\" has a volume in a folder of the host",
+            ),
+            (
+                format!(r#"@dev(workspace = "src") {}"#, vm("")),
+                "vm \"a\" has a workspace",
+            ),
+        ] {
+            let text = refusal(lab, &fields).unwrap_err();
+            assert!(text.contains(what), "{text}");
+            assert!(text.contains("does not work with a server yet"), "{text}");
+        }
+        let named = r#"container "c" { image = "x" volume { name = "kept" target = "/k" } }"#;
+        assert_eq!(refusal(lab, named), Ok(()));
+
+        // O5, as `git worktree add` and `vmlab worktree freeze` leave it.
+        let (main, linked) = (lab.join("main"), lab.join("linked"));
+        let git = main.join(".git/worktrees/linked");
+        std::fs::create_dir_all(&git).unwrap();
+        std::fs::create_dir_all(&linked).unwrap();
+        std::fs::write(linked.join(".git"), format!("gitdir: {}\n", git.display())).unwrap();
+        std::fs::write(git.join("commondir"), "../..\n").unwrap();
+        let back = format!("{}\n", linked.join(".git").display());
+        std::fs::write(git.join("gitdir"), back).unwrap();
+        assert_eq!(refusal(&linked, &vm("")), Ok(()));
+        let local = crate::paths::lab_local_dir(&main.canonicalize().unwrap());
+        std::fs::create_dir_all(&local).unwrap();
+        let frozen = crate::freeze::WorktreeConfig {
+            generation: 1,
+            snapshot: "base".into(),
+            imported: false,
+        };
+        frozen.save(&local).unwrap();
+        let text = refusal(&linked, &vm("")).unwrap_err();
+        assert!(text.contains("linked git worktree"), "{text}");
+        assert!(text.contains("cannot run on a server"), "{text}");
+        assert_eq!(refusal(&main, &vm("")), Ok(()));
     }
 
     type Nobody = fn(&str) -> Result<bool>;

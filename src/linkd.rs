@@ -92,6 +92,8 @@ struct Work {
     /// The lab folders of the commands that run now and use files, and how many
     /// commands each one has.
     in_use: Mutex<HashMap<(ClientNumber, PathBuf), usize>>,
+    /// [`IDLE`], and less in tests.
+    idle: Duration,
 }
 
 /// The client that a command comes from.
@@ -155,6 +157,7 @@ impl Work {
             mounts,
             sessions: Mutex::default(),
             in_use: Mutex::default(),
+            idle: IDLE,
         }
     }
 
@@ -271,7 +274,7 @@ async fn connection(client: ClientName, stream: UnixStream, account: Arc<str>, w
     let places = Arc::new(Semaphore::new(COMMANDS));
     // It ends with this connection.
     let mut house = JoinSet::new();
-    house.spawn(release_idle(work.clone(), *number, IDLE));
+    house.spawn(release_idle(work.clone(), *number));
     while let Some(incoming) = connection.next().await {
         match incoming.kind() {
             Kind::Status => {
@@ -317,8 +320,9 @@ async fn connection(client: ClientName, stream: UnixStream, account: Arc<str>, w
 
 /// Tells the client which labs are down, so that it stops to serve their files
 /// (F9). Only the server knows that. A lab that stays without a daemon and without
-/// a command for `idle` is down. After the loss of the connection this begins again.
-async fn release_idle(work: Arc<Work>, number: ClientNumber, idle: Duration) {
+/// a command for that long is down. After the loss of the connection this begins again.
+async fn release_idle(work: Arc<Work>, number: ClientNumber) {
+    let idle = work.idle;
     // Since when each list is without use.
     let mut since: HashMap<(PathBuf, u64), Instant> = HashMap::new();
     loop {
@@ -531,9 +535,22 @@ pub(crate) mod tests {
             program: &Path,
             mounts: Arc<Mounts>,
         ) -> tokio::task::JoinHandle<()> {
+            self.serve_work(uid, Work::new(program.into(), mounts)).await
+        }
+
+        async fn serve_work(&self, uid: u32, work: Work) -> tokio::task::JoinHandle<()> {
             let registration = self.call(uid).await.register().await.unwrap();
-            let work = Arc::new(Work::new(program.into(), mounts));
+            let work = Arc::new(work);
             tokio::spawn(async move { serve(&registration, &work).await })
+        }
+
+        /// It takes a lab for down after so long.
+        pub(crate) async fn link_daemon_with_idle(&self, uid: u32, program: &Path, idle: Duration) {
+            let work = Work {
+                idle,
+                ..Work::new(program.into(), self.mounts(uid))
+            };
+            self.serve_work(uid, work).await;
         }
 
         /// A link daemon of a later build. It takes the channels for files, and

@@ -18,6 +18,7 @@ use vmlab_link::mux::{Kind, Side};
 use super::remote::Owner as _;
 use super::*;
 use crate::client_files::fuzzing::{WAIT, World};
+use crate::client_files::list;
 use crate::client_files::server::{self, FileServer};
 use crate::client_files::watch;
 
@@ -47,15 +48,11 @@ pub(crate) fn can_mount() -> bool {
         let path = std::env::var_os("PATH").unwrap_or_default();
         std::env::split_paths(&path).any(|folder| folder.join(name).is_file())
     };
-    if !Path::new("/dev/fuse").exists() || !in_path("fusermount3") {
+    let can = Path::new("/dev/fuse").exists() && in_path("fusermount3");
+    if !can {
         eprintln!("skipped: this machine has no /dev/fuse or no fusermount3");
-        return false;
     }
-    if let Err(error) = check_fusermount() {
-        eprintln!("skipped: {error:#}");
-        return false;
-    }
-    true
+    can
 }
 
 async fn pass(
@@ -89,9 +86,15 @@ impl Both {
         if !can_mount() {
             return None;
         }
-        let world = World::new();
+        Some(Self::over(World::new(), (wait, has_changes), true).await)
+    }
+
+    /// With `has_option` as `fusermount3` allows it, and else as with an old one.
+    async fn over(world: World, (wait, has_changes): (Duration, bool), has_option: bool) -> Self {
         let state = tempfile::tempdir().unwrap();
-        let mounts = Arc::new(Mounts::open(state.path()));
+        let mut mounts = Mounts::open(state.path());
+        mounts.has_option &= has_option;
+        let mounts = Arc::new(mounts);
         let mount = mounts.client(ClientNumber([7; 16])).await.unwrap();
         let mut both = Self {
             program: Arc::new(FileServer::new(world.served.clone(), wait)),
@@ -103,7 +106,7 @@ impl Both {
             has_changes,
         };
         both.connect().await;
-        Some(both)
+        both
     }
 
     /// The network is back.
@@ -241,8 +244,10 @@ async fn f1_the_mount_shows_the_paths_of_the_client() {
         );
         let file = lab.join("src/a.txt");
         assert_eq!(fs::read(&file).unwrap(), b"hello");
-        // The link leads there too.
-        assert_eq!(fs::read(lab.join("in/a.txt")).unwrap(), b"hello");
+        // A link is there as it is, and the kernel does not follow it (F6).
+        assert_eq!(client_paths::read_link(&lab.join("in")).unwrap(), Path::new("src"));
+        let error = fs::read(lab.join("in/a.txt")).unwrap_err();
+        assert_eq!(code(&error), nix::libc::ELOOP);
         let (here, there) = (fs::metadata(&file).unwrap(), fs::metadata(&own).unwrap());
         assert_eq!(here.uid(), rustix::process::geteuid().as_raw());
         assert_eq!((here.mode(), here.mtime()), (there.mode(), there.mtime()));
@@ -264,6 +269,417 @@ async fn f1_the_mount_shows_the_paths_of_the_client() {
         assert!(space.blocks() > 0);
     })
     .await;
+}
+
+// ---- Paths of a lab ------------------------------------------------------
+
+/// The paths of the lab file of the client, as the server loads it: what names
+/// each one, and where it is there.
+fn loaded(lab: &Path) -> Vec<(String, PathBuf)> {
+    let mut file = crate::config::load_lab_root(lab).unwrap();
+    let mut paths = Vec::new();
+    crate::config::host_paths::each(&mut file, &mut |named| {
+        paths.push((named.by, lab.join(&*named.path)));
+    });
+    paths
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn f7_each_kind_of_path_in_a_lab_file_means_the_client() {
+    if can_mount() {
+        each_kind_of_path(true).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn f7_each_kind_of_path_means_the_client_with_an_old_fusermount3_too() {
+    if can_mount() {
+        each_kind_of_path(false).await;
+    }
+}
+
+async fn each_kind_of_path(has_option: bool) {
+    let folder = tempfile::tempdir().unwrap();
+    let root = folder.path().canonicalize().unwrap();
+    // What names each one, how the lab file has it, and its real path.
+    let absolute = root.join("iso/abs.iso").display().to_string();
+    let data = root.join("data").display().to_string();
+    let named = [
+        ("vm \"a\": cdrom", absolute.as_str(), "iso/abs.iso"),
+        ("vm \"a\": floppy", "./files/../b.img", "lab/b.img"),
+        ("vm \"a\": boot_logo", "round/logo.png", "lab/files/logo.png"),
+        ("vm \"a\": secure_boot_vars", "../iso/vars.fd", "iso/vars.fd"),
+        ("vm \"a\": media", "far/media", "iso/media"),
+        ("vm \"a\": disk", "disk", "lab/disk"),
+        ("vm \"a\": share", "~/shared", "home/shared"),
+        ("vm \"a\": provision", "far/setup.ws", "iso/setup.ws"),
+        ("vm \"a\": playbook", "book", "lab/book"),
+        ("container \"c\": volume", data.as_str(), "data"),
+        ("on \"vm.crashed\"", "event.ws", "lab/event.ws"),
+        ("template \"t\": first_boot", "first.ws", "lab/first.ws"),
+        ("template \"t\": source", "far/base.iso", "iso/base.iso"),
+    ];
+    for (_, _, real) in named {
+        let file = match real.contains('.') {
+            true => root.join(real),
+            false => root.join(real).join("file"),
+        };
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(file, real).unwrap();
+    }
+    // An absolute link and a relative one.
+    symlink(root.join("iso"), root.join("lab/far")).unwrap();
+    symlink("files", root.join("lab/round")).unwrap();
+    let [cdrom, floppy, logo, vars, media, disk, share, provision, book, volume, event, first, source] =
+        named.map(|(_, written, _)| written);
+    let text = format!(
+        r#"import <vmlab.wcl>
+import "more.wcl"
+lab "demo" {{
+  vm "a" {{
+    template = "x86_64/a"
+    cdrom = "{cdrom}"
+    floppy = "{floppy}"
+    boot_logo = "{logo}"
+    secure_boot_vars = "{vars}"
+    nic {{ nat = true }}
+    disk "d" {{ from = "{disk}" }}
+    media {{ kind = "iso" from = "{media}" }}
+    share {{ host = "{share}" guest = "/s" }}
+    provision "{provision}" {{ }}
+    playbook "{book}" {{ play = "p" }}
+  }}
+  container "c" {{
+    image = "x"
+    volume {{ host = "{volume}" target = "/d" }}
+  }}
+  on "vm.crashed" {{ run = "{event}" }}
+}}
+template "t" {{
+  arch = "x86_64"
+  version = "1"
+  first_boot = "{first}"
+  source "iso" {{ path = "{source}" }}
+}}
+"#
+    );
+    fs::write(root.join("lab/vmlab.wcl"), text).unwrap();
+    fs::write(root.join("lab/more.wcl"), "let unused = 1\n").unwrap();
+    let list = list::of_lab_in(
+        &root.join("lab"),
+        &root.join("home"),
+        &[root.join("lab/config")],
+    );
+    let world = World::with(folder, list.unwrap());
+    let both = Both::over(world, (WAIT, true), has_option).await;
+    let client = client_paths::Client::of(both.mount.root()).unwrap();
+    let about = client_paths::About {
+        name: "laptop".into(),
+        home: root.join("home"),
+    };
+    client.keep(&about).unwrap();
+
+    let mount = both.path("");
+    let lab = both.path("lab");
+    in_thread(move || {
+        let mut paths = loaded(&lab);
+        let mut expected: Vec<_> = named
+            .map(|(by, _, real)| (by.to_owned(), mount.join(real)))
+            .into();
+        paths.sort();
+        expected.sort();
+        assert_eq!(paths, expected);
+        for (by, path) in paths {
+            let real = path.strip_prefix(&mount).unwrap().to_str().unwrap();
+            let file = if path.is_dir() { path.join("file") } else { path.clone() };
+            assert_eq!(fs::read_to_string(file).unwrap(), real, "{by}");
+        }
+        // What a script names, beside it and absolute.
+        let scripts = mount.join("iso");
+        for (written, real) in [
+            ("abs.iso", "iso/abs.iso"),
+            ("../lab/far/setup.ws", "iso/setup.ws"),
+            (absolute.as_str(), "iso/abs.iso"),
+        ] {
+            let found = client_paths::resolve(&scripts, written.as_ref());
+            assert_eq!(found, mount.join(real), "{written}");
+            assert_eq!(fs::read_to_string(found).unwrap(), real);
+        }
+        // The state of the lab is not in the files of the client (F3).
+        let state = crate::paths::lab_local_dir(&lab);
+        assert!(!state.starts_with(&mount), "{}", state.display());
+        assert!(state.to_str().unwrap().contains("/clients/07070707"));
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn f5_a_folder_with_links_becomes_an_image() {
+    if !can_mount() {
+        return;
+    }
+    for has_option in [true, false] {
+        let both = Both::over(World::new(), (WAIT, true), has_option).await;
+        folder_with_links(both).await;
+    }
+}
+
+async fn folder_with_links(both: Both) {
+    symlink("../ro", both.world.path("lab/src/more")).unwrap();
+    let src = both.path("lab/src");
+    let own = both.world.path("lab/src");
+    let cache = tempfile::tempdir().unwrap();
+    in_thread(move || {
+        until("the link", || client_paths::read_link(&src.join("more")).is_ok());
+        let image = |folder: &Path| {
+            let cache = crate::media::MediaCache::new(cache.path().join("cache"));
+            let kind = crate::media::MediaKind::Floppy;
+            fs::read(cache.ensure(kind, folder, None).unwrap()).unwrap()
+        };
+        // The content of the link is in it, as for a local folder.
+        let has = |image: &[u8], text: &[u8]| image.windows(text.len()).any(|part| part == text);
+        for image in [image(&src), image(&own)] {
+            assert!(has(&image, b"hello") && has(&image, b"fixed"));
+        }
+    })
+    .await;
+}
+
+/// What each program does with a path in the mount: whether it gets the content.
+struct Programs {
+    port: u16,
+    account: String,
+    smbd: Option<crate::smb::server::SmbServer>,
+}
+
+impl Programs {
+    /// `smbd` serves these folders.
+    fn new(state: &Path, shares: &[(&str, &Path)]) -> Self {
+        use crate::smb::{config, server::SmbServer};
+
+        let user = config::current_unix_user().unwrap();
+        let password = "TestPass123abc";
+        let has = |name: &str| {
+            let has = Command::new(name).arg("--version").output().is_ok();
+            if !has {
+                eprintln!("skipped: this machine has no {name}");
+            }
+            has
+        };
+        let can_serve = has("smbd") && has("smbclient");
+        let start = |_| {
+            let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let port = port.local_addr().unwrap().port();
+            let config = config::SmbConfig {
+                listen_port: port,
+                run_dir: crate::paths::smb_runtime_dir_in(state, state),
+                lab_dir: state.join("smb"),
+                any_smb1: false,
+                shares: shares
+                    .iter()
+                    .map(|(name, path)| config::ShareDef {
+                        name: (*name).to_owned(),
+                        host_path: (*path).to_owned(),
+                        readonly: false,
+                        smb1: false,
+                        allowed_user: user.clone(),
+                    })
+                    .collect(),
+            };
+            let accounts = HashMap::from([(user.clone(), password.to_owned())]);
+            SmbServer::spawn(config, accounts).ok().map(|smbd| (port, smbd))
+        };
+        let smbd = can_serve.then(|| (0..5).find_map(start).expect("smbd starts"));
+        let (port, smbd) = smbd.unzip();
+        Self {
+            port: port.unwrap_or_default(),
+            account: format!("{user}%{password}"),
+            smbd: smbd,
+        }
+    }
+
+    /// What `smbclient` prints for this command. `None` without `smbd`.
+    fn guest(&self, share: &str, command: &str) -> Option<String> {
+        self.smbd.as_ref()?;
+        let output = Command::new("smbclient")
+            .arg(format!("//127.0.0.1/{share}"))
+            .args(["-p", &self.port.to_string(), "-U", &self.account, "-c", command])
+            .output()
+            .unwrap();
+        let text = [output.stdout, output.stderr].concat();
+        Some(String::from_utf8_lossy(&text).into_owned())
+    }
+
+    /// `None` when this machine has no `ffmpeg`.
+    fn ffmpeg(&self, from: &Path, to: &Path) -> Option<bool> {
+        let output = Command::new("ffmpeg")
+            .args(["-v", "error", "-nostdin", "-y", "-f", "rawvideo", "-pix_fmt", "gray"])
+            .args(["-s", "8x8", "-i"])
+            .arg(from)
+            .args(["-f", "rawvideo"])
+            .arg(to)
+            .output();
+        match output {
+            Ok(output) => Some(output.status.success()),
+            Err(_) => {
+                eprintln!("skipped: this machine has no ffmpeg");
+                None
+            }
+        }
+    }
+}
+
+/// vmlab checks a path and gives it to a program as text. In between, a guest with
+/// a share can put a link to a file of the server into it.
+#[tokio::test(flavor = "multi_thread")]
+async fn f6_a_link_that_comes_after_the_check_leads_no_program_to_the_server() {
+    if can_mount() {
+        let both = Both::over(World::new(), (WAIT, true), true).await;
+        late_links(both).await;
+    }
+}
+
+/// The same without the option of the mount: vmlab hides what the links say.
+#[tokio::test(flavor = "multi_thread")]
+async fn f6_the_same_holds_with_an_old_fusermount3() {
+    if can_mount() {
+        let both = Both::over(World::new(), (WAIT, true), false).await;
+        assert!(!follows_no_links(both.mount.root()).unwrap());
+        // vmlab has read the link, and the kernel keeps nothing of it.
+        let link = both.path("lab/in");
+        in_thread(move || {
+            assert_eq!(client_paths::read_link(&link).unwrap(), Path::new("src"));
+            for _ in 0..2 {
+                assert_eq!(code(&fs::read_link(&link).unwrap_err()), nix::libc::ELOOP);
+                let error = fs::read(link.join("a.txt")).unwrap_err();
+                assert_eq!(code(&error), nix::libc::ELOOP);
+            }
+            // Beside it all is as usual.
+            let file = link.with_file_name("src").join("a.txt");
+            assert_eq!(fs::read(file).unwrap(), b"hello");
+        })
+        .await;
+        late_links(both).await;
+    }
+}
+
+async fn late_links(both: Both) {
+    let folder = tempfile::tempdir().unwrap();
+    let state = folder.path().canonicalize().unwrap();
+    // The same names and sizes here and there.
+    let (own, secret) = (vec![b'c'; 4096], vec![b's'; 4096]);
+    let server = state.join("server");
+    fs::create_dir(&server).unwrap();
+    fs::write(server.join("image"), &secret).unwrap();
+    let client = both.world.path("lab/src");
+    for disk in ["one", "two"] {
+        fs::create_dir(client.join(disk)).unwrap();
+        fs::write(client.join(disk).join("image"), &own).unwrap();
+    }
+    let lab = both.path("lab");
+    in_thread(move || {
+        let images = ["one", "two"].map(|disk| {
+            until("the file", || lab.join("src").join(disk).join("image").exists());
+            client_paths::resolve(&lab, &Path::new("src").join(disk).join("image"))
+        });
+        let programs = Programs::new(
+            &state,
+            &[("src", &lab.join("src")), ("one", images[0].parent().unwrap())],
+        );
+        let out = state.join("out");
+        // vmlab-hv opens its disks with this.
+        let open = |path: &Path, read_only| {
+            let mut content = vec![0; 512];
+            let mut disk = vmlab_disk::open(path, vmlab_disk::Format::Raw, read_only)?;
+            disk.read_at(0, &mut content)?;
+            vmlab_disk::Result::Ok(content)
+        };
+        for image in &images {
+            assert_eq!(open(image, true).unwrap(), own[..512]);
+            assert_eq!(open(image, false).unwrap(), own[..512]);
+            assert_ne!(programs.ffmpeg(image, &out), Some(false));
+        }
+        for (share, name) in [("src", "one\\image"), ("one", "image")] {
+            let said = programs.guest(share, &format!("get {name} {}", out.display()));
+            assert!(said.is_none() || fs::read(&out).unwrap() == own, "{said:?}");
+        }
+
+        // A folder on the way, and the last part.
+        fs::rename(client.join("one"), client.join("old")).unwrap();
+        symlink(&server, client.join("one")).unwrap();
+        fs::remove_file(client.join("two/image")).unwrap();
+        symlink(server.join("image"), client.join("two/image")).unwrap();
+        until("the links", || {
+            [images[0].parent().unwrap(), &images[1]]
+                .iter()
+                .all(|link| client_paths::read_link(link).is_ok())
+        });
+        for image in &images {
+            let error = fs::read(image).unwrap_err();
+            assert_eq!(code(&error), nix::libc::ELOOP, "{error}");
+            for read_only in [true, false] {
+                assert!(open(image, read_only).is_err(), "{}", image.display());
+            }
+            let _ = fs::remove_file(&out);
+            assert_ne!(programs.ffmpeg(image, &out), Some(true));
+            // Nor does it write there.
+            assert_ne!(programs.ffmpeg(&client.join("old/image"), image), Some(true));
+        }
+        assert_ne!(
+            programs.ffmpeg(&client.join("old/image"), &images[0].with_file_name("new")),
+            Some(true)
+        );
+        for (share, name) in [
+            ("src", "one\\image"),
+            ("src", "two\\image"),
+            ("one", "image"),
+        ] {
+            let _ = fs::remove_file(&out);
+            let said = programs.guest(share, &format!("get {name} {}", out.display()));
+            let got = fs::read(&out).unwrap_or_default();
+            assert!(got != secret, "{share} {name}: {said:?}");
+            let put = format!("put {} {name}-new", client.join("old/image").display());
+            programs.guest(share, &put);
+        }
+        // Nothing has changed at the server.
+        assert_eq!(fs::read(server.join("image")).unwrap(), secret);
+        assert_eq!(fs::read_dir(&server).unwrap().count(), 1);
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn f9_the_server_names_the_labs_and_releases_one() {
+    let Some(both) = Both::new().await else {
+        return;
+    };
+    let lab = both.world.path("lab");
+    let labs = both.mount.labs().await.unwrap();
+    let [(folder, stamp)] = &labs[..] else {
+        panic!("{labs:?}");
+    };
+    assert_eq!(folder, &lab);
+    // A newer list is there already.
+    both.world.serve(both.world.list.clone());
+    both.mount.release(lab.clone(), *stamp).await.unwrap();
+    let labs = both.mount.labs().await.unwrap();
+    assert!(labs[0].1 > *stamp, "{labs:?}");
+    both.mount.release(lab, labs[0].1).await.unwrap();
+    assert!(both.world.served.is_empty());
+    assert!(both.mount.labs().await.unwrap().is_empty());
+}
+
+#[test]
+fn f6_the_version_of_fusermount3_is_compared_as_numbers() {
+    for (text, version) in [
+        ("3.17.1", [3, 17, 1]),
+        ("3.18.0-rc1", [3, 18, 0]),
+        ("3.9", [3, 9, 0]),
+    ] {
+        assert_eq!(version_of(text), Some(version), "{text}");
+    }
+    assert_eq!(version_of("new"), None);
+    assert!(version_of("3.9.10").unwrap() < FUSERMOUNT);
 }
 
 // ---- Random calls --------------------------------------------------------

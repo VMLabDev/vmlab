@@ -31,6 +31,12 @@ pub(crate) const ROOT: &str = "root";
 /// What is known of the client, beside its mount.
 const ABOUT: &str = "client.json";
 
+/// The extended attribute with what a link in the mount says. A mount that has to
+/// hide this from the kernel gives it only here (F6). No path is ever walked with
+/// it. The kernel lets a file system decide about names with `system.`, also for
+/// a link.
+pub(crate) const LINK: &str = "system.vmlab_link";
+
 /// Digits in the number of a client.
 const DIGITS: usize = 32;
 
@@ -139,6 +145,26 @@ impl Client {
             Ok(About { name, .. }) => name,
             Err(_) => self.number().display().to_string(),
         }
+    }
+}
+
+/// What this link in a mount says.
+pub(crate) fn read_link(path: &Path) -> std::io::Result<PathBuf> {
+    use rustix::io::Errno;
+    use std::os::unix::ffi::OsStringExt as _;
+
+    if !std::fs::symlink_metadata(path)?.is_symlink() {
+        return Err(Errno::INVAL.into());
+    }
+    let mut target = vec![0; nix::libc::PATH_MAX as usize];
+    match rustix::fs::lgetxattr(path, LINK, &mut target[..]) {
+        Ok(count) => {
+            target.truncate(count);
+            Ok(std::ffi::OsString::from_vec(target).into())
+        }
+        // The usual mount hides nothing.
+        Err(Errno::OPNOTSUPP | Errno::NODATA) => std::fs::read_link(path),
+        Err(error) => Err(error.into()),
     }
 }
 

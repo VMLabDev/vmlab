@@ -344,7 +344,6 @@ pub(super) async fn install(asked: Choice, yes: bool) -> Result<()> {
         Path::new("/dev/fuse").exists() && in_path("fusermount3"),
         "the server needs /dev/fuse and `fusermount3`. Install the package fuse3 first"
     );
-    crate::client_mount::check_fusermount()?;
     if let Some(address) = &asked.address {
         check_address(address)?;
     }

@@ -501,6 +501,19 @@ mod tests {
     }
 
     #[test]
+    fn f9_a_lab_that_is_named_is_served_from_its_own_folder() {
+        let world = crate::client_files::fuzzing::World::new();
+        let folder = |name| folder_of(&world.servers, "lab", name).unwrap();
+        assert_eq!(folder("demo"), Some(world.path("lab")));
+        assert_eq!(folder("other"), None);
+        // The lab file has another name now, so that lab is not here.
+        let file = world.path("lab/vmlab.wcl");
+        let text = std::fs::read_to_string(&file).unwrap();
+        std::fs::write(&file, text.replace("\"demo\"", "\"other\"")).unwrap();
+        assert_eq!(folder("demo"), None);
+    }
+
+    #[test]
     fn a_reference_that_is_a_path_is_found() {
         for words in [
             &["exec", "../a", "--", "id"][..],
