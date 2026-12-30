@@ -18,7 +18,7 @@ use crate::{
     Options,
     app::{AppCore, AppEvent, AppRequest, Change, DropPlan, HostCursor, Received, RecordDecoder},
     clipboard::Worker,
-    connection::{Connection, Event},
+    connection::{Connection, Event, X11Queue},
     dropfiles::Pusher,
     render::Renderer,
 };
@@ -27,6 +27,7 @@ use std::collections::BTreeMap;
 use std::io::{Read, Write};
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
+use std::sync::{Arc, Mutex, mpsc};
 use std::time::Instant;
 use vmlab_hv_display::Rect;
 use winit::{
@@ -43,6 +44,7 @@ use winit::{
 
 enum UserEvent {
     Display(Event),
+    DisplayReady,
     App(AppEvent),
     AppClosed(String),
     /// The files of a drop are in the guest, or failed to get there.
@@ -60,6 +62,9 @@ struct HostWindow {
 }
 
 struct App {
+    queue: Arc<Mutex<X11Queue>>,
+    ready: bool,
+    connected: Option<mpsc::Sender<()>>,
     machine: String,
     core: Option<AppCore>,
     /// Display events before the first connection, and the generation of the
@@ -372,7 +377,7 @@ impl App {
         }
     }
 
-    fn display(&mut self, event_loop: &ActiveEventLoop, event: Event) -> Result<()> {
+    fn display(&mut self, event_loop: &ActiveEventLoop, event: Event, present: bool) -> Result<()> {
         match event {
             Event::Connected(generation, client) => {
                 self.generation = generation;
@@ -380,12 +385,17 @@ impl App {
                     Some(core) => core.reconnect(client)?,
                     None => self.core = Some(AppCore::new(client)?),
                 }
+                // X11 handles this batch after winit's user events. Let the
+                // control reader send its first record only once the core exists.
+                if let Some(tx) = self.connected.take() {
+                    let _ = tx.send(());
+                }
             }
             Event::Packet(generation, packet, _ticket) if generation == self.generation => {
                 let Some(core) = &mut self.core else {
                     return Ok(());
                 };
-                match core.receive(packet)? {
+                match core.receive_for_display(packet, present)? {
                     Received::Nothing => {}
                     Received::Cursor => self.cursor_changed(event_loop),
                     Received::Gone(id) => self.close(id)?,
@@ -546,7 +556,11 @@ impl ApplicationHandler<UserEvent> for App {
 
     fn user_event(&mut self, event_loop: &ActiveEventLoop, event: UserEvent) {
         let result = match event {
-            UserEvent::Display(event) => self.display(event_loop, event),
+            UserEvent::Display(event) => self.display(event_loop, event, true),
+            UserEvent::DisplayReady => {
+                self.ready = true;
+                Ok(())
+            }
             UserEvent::App(event) => (|| -> Result<()> {
                 let Some(core) = &mut self.core else {
                     // Records before the display connects wait in the
@@ -585,6 +599,16 @@ impl ApplicationHandler<UserEvent> for App {
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        if self.ready {
+            let batch = X11Queue::batch(&self.queue, self.core.as_ref());
+            for (event, present) in batch {
+                if let Err(error) = self.display(event_loop, event, present) {
+                    self.finish(event_loop, Err(error));
+                    return;
+                }
+            }
+            self.ready = X11Queue::finish(&self.queue);
+        }
         if let Err(error) = self.drop_files() {
             self.finish(event_loop, Err(error));
         }
@@ -608,6 +632,7 @@ impl ApplicationHandler<UserEvent> for App {
             self.finish(event_loop, Err(error));
         }
         event_loop.set_control_flow(match self.core.as_ref().and_then(AppCore::deadline) {
+            _ if self.ready => ControlFlow::Poll,
             Some(deadline) => ControlFlow::WaitUntil(deadline),
             None => ControlFlow::Wait,
         });
@@ -696,22 +721,25 @@ pub fn run(options: Options) -> Result<i32> {
         .name("viewer-app-control".into())
         .spawn(move || read_control(reader, control_proxy, connected))?;
     let proxy = event_loop.create_proxy();
-    let mut connected_tx = Some(connected_tx);
+    let wayland = event_loop.is_wayland();
+    let queue = Arc::new(Mutex::new(X11Queue::default()));
+    let display_queue = queue.clone();
     let _connection = Connection::start_with(
         options.display.clone(),
         AppCore::capabilities(),
         move |event| {
-            let first = matches!(event, Event::Connected(..));
-            let sent = proxy.send_event(UserEvent::Display(event)).is_ok();
-            // The Connected event is queued before the reader lets the
-            // first record through, so the core exists when it arrives.
-            if first && let Some(tx) = connected_tx.take() {
-                let _ = tx.send(());
+            if wayland {
+                proxy.send_event(UserEvent::Display(event)).is_ok()
+            } else {
+                !display_queue.lock().unwrap().push(event)
+                    || proxy.send_event(UserEvent::DisplayReady).is_ok()
             }
-            sent
         },
     )?;
     let mut app = App {
+        queue,
+        ready: false,
+        connected: Some(connected_tx),
         machine: options.machine.clone().unwrap_or_else(|| "vmlab-hv".into()),
         core: None,
         generation: 0,
@@ -723,7 +751,7 @@ pub fn run(options: Options) -> Result<i32> {
         pusher,
         dropped: BTreeMap::new(),
         exit: None,
-        compose: event_loop.is_wayland(),
+        compose: wayland,
         drawn_in: BTreeMap::new(),
     };
     event_loop.run_app(&mut app)?;

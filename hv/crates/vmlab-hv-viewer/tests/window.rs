@@ -88,7 +88,15 @@ fn executable_waits_for_refused_socket_and_presents_on_private_display() {
     exercise("fifo");
 }
 
+#[test]
+#[ignore = "manual X11 click latency measurement with software Vulkan"]
+fn click_during_frame_stream() {
+    exercise("latency");
+}
+
 fn exercise(mode: &str) {
+    let latency = mode == "latency";
+    let mode = if latency { "fifo" } else { mode };
     if !Command::new("Xvfb").arg("-help").output().is_ok() {
         eprintln!("SKIP viewer window: Xvfb unavailable");
         return;
@@ -322,9 +330,9 @@ fn exercise(mode: &str) {
             stride: 256,
             modifier: 0,
             kind: SurfaceKind::Shm,
-            buffers: 1,
+            buffers: if latency { 3 } else { 1 },
         },
-        &[file.as_raw_fd()],
+        &vec![file.as_raw_fd(); if latency { 3 } else { 1 }],
     )
     .unwrap();
     send(
@@ -504,6 +512,68 @@ fn exercise(mode: &str) {
     });
     wait(|| !host_visible());
     assert!(ungrabbed(), "hovering cannot capture the keyboard");
+    if latency {
+        let mut seq = 1;
+        let mut submit = |buffer| {
+            seq += 1;
+            send(
+                &writer,
+                &Message::FrameReady {
+                    flags: FrameFlags::default(),
+                    surface_id: 1,
+                    buffer,
+                    seq,
+                    timestamp_ns: 0,
+                    damage: vec![Rect {
+                        x: 0,
+                        y: 0,
+                        width: 64,
+                        height: 32,
+                    }],
+                },
+                &[],
+            )
+            .unwrap();
+        };
+        for buffer in 0..3 {
+            submit(buffer);
+        }
+        let start = Instant::now();
+        let mut click = None;
+        let mut releases = 0;
+        loop {
+            assert!(start.elapsed() < Duration::from_secs(10));
+            match receiver.recv_timeout(Duration::from_secs(5)).unwrap() {
+                Message::Release { buffer, .. } => {
+                    releases += 1;
+                    if start.elapsed() < Duration::from_secs(2) {
+                        submit(buffer);
+                    }
+                    if click.is_none() && start.elapsed() >= Duration::from_millis(200) {
+                        click = Some(Instant::now());
+                        for kind in [BUTTON_PRESS_EVENT, BUTTON_RELEASE_EVENT] {
+                            connection
+                                .xtest_fake_input(kind, 1, x11rb::CURRENT_TIME, root, 0, 0, 0)
+                                .unwrap();
+                        }
+                        connection.flush().unwrap();
+                    }
+                }
+                Message::Buttons { mask: 1 } => {
+                    eprintln!(
+                        "XTest press to Buttons: {:?} at {:?}, {releases} releases",
+                        click.unwrap().elapsed(),
+                        start.elapsed()
+                    );
+                    break;
+                }
+                _ => {}
+            }
+        }
+        drop(viewer);
+        reader.join().unwrap();
+        return;
+    }
     for key in [37, 64] {
         connection
             .xtest_fake_input(KEY_PRESS_EVENT, key, x11rb::CURRENT_TIME, root, 0, 0, 0)
