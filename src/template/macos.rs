@@ -1955,6 +1955,7 @@ pub fn prepare(
         )
     })?;
     if boots {
+        checks::has_a_display(release, &host).with_context(in_template)?;
         checks::reads_the_setup(release, checks::TESSERACT).with_context(in_template)?;
     }
     // The agent first: a build without it refuses before the hash of the
