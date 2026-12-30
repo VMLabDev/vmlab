@@ -706,7 +706,16 @@ pub(crate) mod tests {
         let (mut machine, _) = machine.unwrap();
         assert_eq!(machine.read(&mut version).await.unwrap(), 0);
 
-        for name in [&b"web/b"[..], b"web", b"../web/a", b"web/..", b"web/a/x", b"web/a\0", b"\xff/a", b""] {
+        for name in [
+            &b"web/b"[..],
+            b"web",
+            b"../web/a",
+            b"web/..",
+            b"web/a/x",
+            b"web/a\0",
+            b"\xff/a",
+            b"",
+        ] {
             let refused = connection.open(Kind::Vnc, name).await.err().unwrap();
             assert!(matches!(refused, OpenError::Refused { .. }), "{refused}");
         }
@@ -732,7 +741,10 @@ pub(crate) mod tests {
             open.push(connection.open(Kind::Vnc, b"web/a").await.unwrap());
         }
         let refused = connection.open(Kind::Vnc, b"web/a").await.err().unwrap();
-        assert!(refused.to_string().contains("too many consoles"), "{refused}");
+        assert!(
+            refused.to_string().contains("too many consoles"),
+            "{refused}"
+        );
         // Commands have their own places.
         connection.open(Kind::Command, b"").await.unwrap();
     }

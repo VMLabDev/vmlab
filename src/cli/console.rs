@@ -402,7 +402,9 @@ mod tests {
     #[tokio::test]
     async fn the_console_bridge_does_not_serve_an_unknown_tcp_peer() {
         let vnc = fake_vnc();
-        let port = bridge(Display::Socket(vnc.sock.clone()), PASSWORD.into()).await.unwrap();
+        let port = bridge(Display::Socket(vnc.sock.clone()), PASSWORD.into())
+            .await
+            .unwrap();
         let mut tcp = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
         // A peer vmlab did not start has no password to give.
         let result = viewer_handshake(&mut tcp, "").await;
@@ -423,7 +425,9 @@ mod tests {
     #[tokio::test]
     async fn the_bridge_passes_a_server_close_to_the_viewer() {
         let mut vnc = fake_vnc();
-        let port = bridge(Display::Socket(vnc.sock.clone()), PASSWORD.into()).await.unwrap();
+        let port = bridge(Display::Socket(vnc.sock.clone()), PASSWORD.into())
+            .await
+            .unwrap();
         let mut tcp = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
         assert_eq!(viewer_handshake(&mut tcp, PASSWORD).await, 0);
         drop(vnc.sessions.recv().await.unwrap());
@@ -436,7 +440,9 @@ mod tests {
     #[tokio::test]
     async fn the_bridge_passes_a_viewer_close_to_the_server() {
         let mut vnc = fake_vnc();
-        let port = bridge(Display::Socket(vnc.sock.clone()), PASSWORD.into()).await.unwrap();
+        let port = bridge(Display::Socket(vnc.sock.clone()), PASSWORD.into())
+            .await
+            .unwrap();
         let mut tcp = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
         assert_eq!(viewer_handshake(&mut tcp, PASSWORD).await, 0);
         let mut unix = vnc.sessions.recv().await.unwrap();
