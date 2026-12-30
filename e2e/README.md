@@ -150,7 +150,7 @@ plays, the scenario turns the volume of the VM's node down and mutes it. The sin
 follows that, and the recording stays as loud as the guest plays.
 
 The `record_sound_virtio` scenario measures a tone from the virtio-snd of an
-emulated `aarch64/ubuntu-24.04@24.04.4.6`. Both need `VMLAB_E2E_LEGACY_STORE`.
+emulated `aarch64/alpine-3.23@3.23.10`, whose kernel has the driver. Both need `VMLAB_E2E_LEGACY_STORE`.
 
 The `server` scenario boots two clones of `x86_64/debian-13@13.20261001.1`,
 because a server of server mode (PRD §23, unfinished) needs systemd: a server

@@ -9,7 +9,7 @@ from scenarios.legacy import stage_template
 from scenarios.record_sound import play, put_tone, whole
 
 FEATURE = "record.sound.virtio"
-TEMPLATE = "aarch64/ubuntu-24.04/24.04.4.6"
+TEMPLATE = "aarch64/alpine-3.23/3.23.10"
 
 
 def run(h):
@@ -24,6 +24,10 @@ def run(h):
         def measure():
             h.vmlab("up", cwd=lab, timeout=1800)
             h.wait_ready(lab, "snd", timeout=1200)
+            # The image does not load it by itself.
+            h.vmlab("exec", "snd", "--", "modprobe", "virtio_snd", cwd=lab)
+            h.wait_until(lambda: h.vmlab("exec", "snd", "--", "test", "-e", "/dev/snd/pcmC0D0p", cwd=lab,
+                                         check=False).code == 0, timeout=30, what="the sound card of the guest")
             cards = h.vmlab("exec", "snd", "--", "cat", "/proc/asound/cards", cwd=lab).out
             assert "virtio" in cards.lower(), f"the sound cards of the guest: {cards}"
             put_tone(h, lab)

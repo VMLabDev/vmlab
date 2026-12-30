@@ -4,7 +4,7 @@ import <vmlab.wcl>
 // whose sound card is a virtio-snd.
 lab "e2e-record-sound-virtio" {
   vm "snd" {
-    template = "aarch64/ubuntu-24.04@24.04.4.6"
+    template = "aarch64/alpine-3.23@3.23.10"
     arch     = "aarch64"
     cpus     = 4
     memory   = 2GiB

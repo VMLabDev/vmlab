@@ -47,6 +47,7 @@ class Server:
         self.running.append(subprocess.Popen(argv, stdout=log, stderr=subprocess.STDOUT))
 
     def __enter__(self):
+        RUN.mkdir(mode=0o700, parents=True, exist_ok=True)
         try:
             self.up()
             self.h.wait_until(self.ready, timeout=30, what=f"the null sink of {type(self).__name__}")
@@ -105,8 +106,11 @@ class PulseAudio(Server):
     says = None
 
     def up(self):
+        # Without `norewinds` the sink takes up to two seconds ahead and then
+        # nothing for some 0.4 s when a stream opens, for which Linux ends its
+        # stream with an error. A sink of a real sound card does not do that.
         self.start("pulseaudio", "-n", "--daemonize=no", "--exit-idle-time=-1", "--use-pid-file=no",
-                   "-L", f"module-null-sink sink_name={SINK} rate={RATE}",
+                   "-L", f"module-null-sink sink_name={SINK} rate={RATE} norewinds=1",
                    "-L", f"module-native-protocol-unix auth-anonymous=1 socket={RUN}/e2e-pulse")
 
     def pactl(self, *args, check=True):
