@@ -1,6 +1,7 @@
-"""Server mode (PRD §23, unfinished): each command that works with a server
-gives the same output and the same exit code there and through the connection,
-`vmlab shell` is a terminal, and a cut connection stops no machine.
+"""Server mode (PRD §23, unfinished): a client starts a lab on a server with its
+own files, each command that works with a server gives the same output and the
+same exit code there and through the connection, `vmlab shell` is a terminal,
+and a cut connection stops no machine.
 
 The accounts, the port service and the link daemon run in the suite's own
 container: `alice` is the account on the server, and `dana` stands for the user
@@ -9,6 +10,7 @@ of another machine. The `server` scenario has two real machines and systemd.
 
 import contextlib
 import fcntl
+import glob
 import os
 import pty
 import re
@@ -22,7 +24,10 @@ import time
 
 from harness import ScenarioFailed
 
-FEATURES = ["server.commands", "server.shell", "server.cut"]
+FEATURES = ["server.up", "server.commands", "server.shell", "server.cut", "server.away"]
+NAME = "e2e-server-commands"
+LAB = "/home/dana/lab"
+ISO = "/home/dana/files/tools.iso"
 EVIL = "$(touch /tmp/evil); `touch /tmp/evil`; touch /tmp/evil | touch /tmp/evil 'a' \"b\" \\"
 
 
@@ -42,16 +47,24 @@ class Accounts:
     def __init__(self, h, lab):
         self.h, self.lab = h, lab
         self.service = self.link = None
+        self.mount = ""
 
     def alice(self, *words: str, **kw):
-        return self.h.run(as_user("alice", "vmlab", *words), cwd="/home/alice/lab", **kw)
+        """In the folder of the lab as the server has it: in the mount."""
+        return self.h.run(as_user("alice", "vmlab", *words), cwd=self.mount + LAB, **kw)
 
-    def dana(self, *words: str, **kw):
-        return self.h.run(as_user("dana", "vmlab", *words), cwd="/home/dana/lab", **kw)
+    def named(self, *words: str, **kw):
+        """On the server without a file of the client, for when it is away."""
+        return self.h.run(as_user("alice", "vmlab", *words), cwd="/home/alice", **kw)
+
+    def dana(self, *words: str, cwd: str = LAB, **kw):
+        return self.h.run(as_user("dana", "vmlab", *words), cwd=cwd, **kw)
 
     def same(self, *words: str, code: int = 0):
         there, here = self.alice(*words, check=False), self.dana(*words, check=False)
-        want((here.code, here.out, here.err) == (there.code, there.out, there.err),
+        # The client reads its own paths.
+        out, err = (text.replace(self.mount, "") for text in (there.out, there.err))
+        want((here.code, here.out, here.err) == (there.code, out, err),
              f"`vmlab {' '.join(words)}` differs: {here} here, {there} on the server")
         want(here.code == code, f"`vmlab {' '.join(words)}` ends with {here.code}: {here.text}")
         return here
@@ -64,7 +77,7 @@ class Accounts:
 
     def ready(self, *machines: str) -> None:
         def is_ready(machine):
-            lines = self.alice("status", "-v", check=False).out.splitlines()
+            lines = self.dana("status", "-v", check=False).out.splitlines()
             for line, detail in zip(lines, lines[1:]):
                 if line.split()[:1] == [machine]:
                     return "ready=yes" in detail
@@ -79,15 +92,31 @@ class Accounts:
         return ""
 
 
+def change(old: str, new: str) -> None:
+    """In the lab file of the client."""
+    with open(f"{LAB}/vmlab.wcl") as file:
+        text = file.read()
+    want(old in text, f"the lab file has no {old!r}")
+    with open(f"{LAB}/vmlab.wcl", "w") as file:
+        file.write(text.replace(old, new, 1))
+
+
 def prepare(a: Accounts) -> None:
     h = a.h
     for user in ("vmlab-port", "alice", "dana"):
         h.run(["useradd", "-m", "-s", "/bin/sh", user])
     for path, mode in (("/var/lib/vmlab-port", "700"), ("/run/vmlab-port", "755")):
         h.run(["install", "-d", "-o", "vmlab-port", "-g", "vmlab-port", "-m", mode, path])
-    for user in ("alice", "dana"):
-        shutil.copytree(a.lab, f"/home/{user}/lab")
-        h.run(["chown", "-R", f"{user}:{user}", f"/home/{user}/lab"])
+    # Only the client has the lab. A part of it is behind an absolute link, and the ISO
+    # image is outside of its folder.
+    shutil.copytree(a.lab, LAB)
+    os.rename(f"{LAB}/scripts", f"{LAB}/parts")
+    os.symlink(f"{LAB}/parts", f"{LAB}/scripts")
+    os.mkdir(os.path.dirname(ISO))
+    with open(ISO, "wb") as iso:
+        iso.write(bytes(1 << 20))
+    change("    cpus     = 1\n", f'    cpus     = 1\n    cdrom    = "{ISO}"\n')
+    h.run(["chown", "-Rh", "dana:dana", LAB, os.path.dirname(ISO)])
     a.start_service()
     h.vmlab("server", "allow", "alice")
     a.link = h.background(as_user("alice", "vmlab", "__linkd"), cwd="/home/alice")
@@ -102,21 +131,67 @@ def prepare(a: Accounts) -> None:
     finally:
         waiting.terminate()
         waiting.wait()
-    a.alice("up", timeout=600)
-    a.ready("box", "talker")
     a.dana("server", "use", "home")
     h.wait_until(lambda: a.dana("status", check=False).code == 0, timeout=30, what="the server")
 
 
+def up(a: Accounts) -> None:
+    # Nothing starts before the user has said yes to the path outside.
+    for words in (["validate"], ["up"]):
+        asked = a.dana(*words, check=False)
+        want(asked.code == 1 and ISO in asked.err and "Nothing was started" in asked.err, f"no question: {asked}")
+    a.dana("server", "accept", ISO)
+
+    # What does not work yet says so, and starts nothing.
+    share = '    mode    = :idle\n    volume { host = "parts" target = "/parts" }\n'
+    change("    mode    = :idle\n", share)
+    for words in (["validate"], ["up"]):
+        refused = a.dana(*words, check=False)
+        want(refused.code == 1 and "a volume in a folder of the host" in refused.err, f"no refusal: {refused}")
+    change(share, "    mode    = :idle\n")
+    want("not running" in a.dana("status").out, "a refused lab runs")
+
+    valid = a.dana("validate")
+    want("ok: lab" in valid.out, f"validate: {valid}")
+    mounts = glob.glob("/home/alice/.local/state/vmlab/clients/*/root")
+    want(len(mounts) == 1, f"the mounts of alice: {mounts}")
+    a.mount = mounts[0]
+    a.same("validate")
+    a.dana("up", timeout=600)
+    a.ready("box", "talker")
+    # The script and the file beside it came from the client.
+    a.h.wait_until(lambda: a.dana("exec", "box", "--", "cat", "/note.txt", check=False).out == "a file of the client\n",
+                   timeout=60, what="the file of the provision")
+    # The state is on the server only.
+    states = glob.glob("/home/alice/.local/share/vmlab/clients/*/labs/lab-*")
+    want(len(states) == 1, f"the state of the lab: {states}")
+    want(not os.path.exists(f"{LAB}/.vmlab"), "the client has a state folder")
+    listed = a.dana("lab", "list").out
+    want(f" {LAB}\n" in listed, f"the folder of the lab: {listed}")
+
+    # By its name, from another folder.
+    a.dana("vm", "stop", "blank", "--force")
+    a.dana("--server", "home", "vm", "start", f"{NAME}/blank", cwd="/home/dana", timeout=300)
+    want("running" in a.state("blank") or "ready" in a.state("blank"), f"blank: {a.state('blank')}")
+
+    # A lab that is down is found by its folder too.
+    a.dana("down", timeout=300)
+    a.dana("snapshot", "create", "cold", "--vm", "box", timeout=300)
+    want("cold" in a.dana("snapshot", "list", "box").out, "no snapshot of the lab that is down")
+    a.dana("snapshot", "delete", "box", "cold")
+    a.dana("up", timeout=600)
+    a.ready("box", "talker")
+
+
 def commands(a: Accounts) -> None:
-    for words in (["status"], ["lab", "list"], ["lab", "list", "--json"], ["lab", "info", "e2e-server-commands"],
+    for words in (["status"], ["lab", "list"], ["lab", "list", "--json"], ["lab", "info", NAME],
                   ["pull"], ["pull", "box"], ["logs", "-n", "5", "-o", "jsonl"], ["logs", "box", "-n", "20"],
                   ["snapshot", "list", "box"]):
         want(a.same(*words).out or words[0] == "pull", f"{words}: no output")
     # Output and errors stay apart, and the exit code is the one of the guest.
     both = a.same("exec", "box", "--", "sh", "-c", "echo out; echo err >&2; exit 7", code=7)
     want((both.out, both.err) == ("out\n", "err\n"), f"output and errors: {both}")
-    a.same("exec", "e2e-server-commands/box", "--", "id")
+    a.same("exec", f"{NAME}/box", "--", "id")
     want(len(a.same("exec", "box", "--", "seq", "200000").out) > 1_000_000, "a long output is cut")
     a.same("exec", "box", "--", "no-such-program", code=a.alice("exec", "box", "--", "no-such-program", check=False).code)
     # Each word gets to the guest as it was typed, and none is a command here.
@@ -125,7 +200,7 @@ def commands(a: Accounts) -> None:
     want(a.h.run(["test", "-e", "/tmp/evil"], check=False).code != 0, "a word became a command on the server")
     # The input of a loop is not for the command, as on this machine.
     loop = as_user("dana", "sh", "-c", "while read -r x; do vmlab exec box -- echo $x; done")
-    want(a.h.run(loop, cwd="/home/dana/lab", input="1\n2\n3\n").out == "1\n2\n3\n", "the command took the input")
+    want(a.h.run(loop, cwd=LAB, input="1\n2\n3\n").out == "1\n2\n3\n", "the command took the input")
 
     # What changes something: from here, and what is there after it.
     def one(what, *words):
@@ -155,12 +230,11 @@ def commands(a: Accounts) -> None:
 class Terminal:
     """A command in a terminal of its own."""
 
-    def __init__(self, *words: str, size=(40, 100), user: str = "dana"):
+    def __init__(self, *words: str, size=(40, 100), user: str = "dana", cwd: str = LAB):
         self.text = ""
         self.pid, self.near = pty.fork()
         if self.pid == 0:
-            os.chdir(f"/home/{user}/lab")
-            argv = as_user(user, "vmlab", *words)
+            argv = ["env", "-C", cwd, *as_user(user, "vmlab", *words)]
             # The size is there before the program asks for it.
             fcntl.ioctl(0, termios.TIOCSWINSZ, struct.pack("HHHH", *size, 0, 0))
             os.execvp(argv[0], argv)
@@ -254,7 +328,7 @@ def in_shell(a: Accounts, t: Terminal) -> None:
         other.kill()
     t.type("exit 5\n")
     # As on the server, where the code of the guest's shell is not passed on.
-    there = Terminal("shell", "box", user="alice")
+    there = Terminal("shell", f"{NAME}/box", user="alice", cwd="/home/alice")
     there.type("exit 5\n")
     want((codes := (t.code(), there.code())) == (0, 0), f"the shell ends with {codes}: {t.text!r}")
     # Without a terminal it is refused with the same words.
@@ -263,7 +337,7 @@ def in_shell(a: Accounts, t: Terminal) -> None:
 
 def cut(a: Accounts) -> None:
     def start(*words):
-        return subprocess.Popen(as_user("dana", "vmlab", *words), cwd="/home/dana/lab", text=True,
+        return subprocess.Popen(as_user("dana", "vmlab", *words), cwd=LAB, text=True,
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE)
 
     def commands_there() -> str:
@@ -272,10 +346,11 @@ def cut(a: Accounts) -> None:
     def in_guest(seconds: int) -> bool:
         """Whether the `sleep` with this number runs in the guest."""
         look = f"ps | grep -q '[s]leep {seconds}' && echo yes || echo no"
-        return a.alice("exec", "box", "--", "sh", "-c", look).out == "yes\n"
+        return a.named("exec", f"{NAME}/box", "--", "sh", "-c", look).out == "yes\n"
 
     # Ctrl-C ends the command and not its program in the guest, here as on the server.
-    local = subprocess.Popen(as_user("alice", "vmlab", "exec", "box", "--", "sleep", "4320"), cwd="/home/alice/lab")
+    local = subprocess.Popen(as_user("alice", "vmlab", "exec", f"{NAME}/box", "--", "sleep", "4320"),
+                             cwd="/home/alice")
     held = start("exec", "box", "--", "sleep", "4321")
     for process, seconds in ((local, 4320), (held, 4321)):
         a.h.wait_until(lambda: in_guest(seconds), timeout=30, what="the program in the guest")
@@ -305,6 +380,12 @@ def cut(a: Accounts) -> None:
     code = t.code()
     want(code == 1 and "was lost" in t.text, f"shell: {code} {t.text!r}")
     a.h.wait_until(lambda: len(commands_there().splitlines()) <= 1, timeout=30, what="the end of what only shows")
+    # What works by name does not wait for the client (F20).
+    began = time.monotonic()
+    want(NAME in a.named("lab", "list").out, "the lab is not listed")
+    a.named("lab", "info", NAME)
+    a.named("exec", f"{NAME}/box", "--", "true")
+    want(time.monotonic() - began < 10, f"commands by name took {time.monotonic() - began:.0f} s without the client")
     # What the messages have said is so.
     want(in_guest(4322), "the program of `exec` does not go on in the guest")
     a.h.wait_until(lambda: not in_guest(4323), timeout=30, what="the end of the program in the shell")
@@ -319,6 +400,32 @@ def cut(a: Accounts) -> None:
     want("not running" in a.same("status").out, "the lab is still there")
 
 
+def away(a: Accounts) -> None:
+    """An `up` that needs a file after the client has gone."""
+    change("scripts/setup.ws", "scripts/slow.ws")
+    # The words of the lab daemon stay in the log.
+    held = subprocess.Popen(as_user("dana", "vmlab", "up", "--wait"), cwd=LAB, text=True,
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    a.h.wait_until(lambda: a.named("exec", f"{NAME}/box", "--", "test", "-e", "/started", check=False).code == 0,
+                   timeout=300, what="the script in box")
+    a.service.kill()
+    a.service.wait()
+    _, errors = held.communicate(timeout=30)
+    want(held.returncode == 1 and "`up` goes on there" in errors, f"up: {held.returncode} {errors}")
+
+    def lost():
+        lines = a.named("logs", NAME, "-n", "200", "-o", "jsonl").out.splitlines()
+        return next((line for line in lines if "client.files_lost" in line), None)
+    said = a.h.wait_until(lost, timeout=120, interval=2, what="the end of `up` without its file")
+    for part in ("laptop", f"{LAB}/parts/note.txt", "Run the command again"):
+        want(part in said, f"the message has no {part!r}: {said}")
+    # The lab stops without the client too.
+    a.named("lab", "stop", NAME, timeout=300)
+    a.start_service()
+    a.h.wait_until(lambda: a.dana("status", check=False).code == 0, timeout=60, what="the server")
+    a.dana("destroy", timeout=300)
+
+
 def run(h):
     src = h.lab("server-commands")
     with src as lab:
@@ -326,14 +433,16 @@ def run(h):
         try:
             prepare(a)
             steps = {
+                "server.up": (up, "a lab with its files at the client starts, and what cannot run says so"),
                 "server.commands": (commands, "the same output, errors and exit code there and through the connection"),
                 "server.shell": (shell, "size, Ctrl-C, its end, and no wait beside a large output"),
                 "server.cut": (cut, "the machines go on, and the command says what goes on"),
+                "server.away": (away, "`up` stops with the client and the file in its message"),
             }
             for feature, (step, detail) in steps.items():
                 h.check(feature, lambda: step(a), detail)
         finally:
-            a.alice("destroy", "--discard-guest-changes", check=False)
+            a.dana("destroy", "--discard-guest-changes", check=False)
             for process in (a.link, a.service):
                 if process:
                     process.kill()

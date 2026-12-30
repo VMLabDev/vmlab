@@ -1,12 +1,13 @@
 import <vmlab.wcl>
 
-// Server mode (PRD §23): the lab that an account runs on the server, and that a
-// client reaches through the connection.
+// Server mode (PRD §23): a client starts this lab on the server. The scenario adds
+// an ISO image outside of the lab folder, and makes `scripts` a link.
 lab "e2e-server-commands" {
   container "box" {
     image   = "alpine:3.22"
     profile = "container"
     mode    = :idle
+    provision "scripts/setup.ws" { }
   }
 
   container "talker" {

@@ -16,8 +16,13 @@ TEMPLATE = "x86_64/debian-13/13.20261001.1"
 SERVER, CLIENT = "server", "client"
 ADDRESS = "10.79.0.10:8655"
 FEATURES = ["server.install", "server.status", "server.messages", "server.restart", "server.uninstall"]
-# The lab that alice runs on the server, and the client's copy of its file.
+# The lab of dana, which runs on the server in the account of alice. The same file is in
+# the home folder there too.
 LAB = 'import <vmlab.wcl>\nlab "web" {\n  segment "lan" { subnet = "10.5.0.0/24" }\n}\n'
+
+
+# The folder of dana's lab as the server has it.
+MOUNTED = "~/.local/state/vmlab/clients/*/root/home/dana/web"
 
 
 class Machines:
@@ -123,13 +128,14 @@ def status(m: Machines) -> None:
                    timeout=60, what="a second pairing of alice")
     want(m.server(link, "alice").out == before, "a pairing from another shell starts the link daemon again")
     m.server("vmlab server pair --cancel", "alice")
-    m.server("cd ~/web && vmlab up", "alice")
     m.client("server use alice")
+    m.wait_for_status()
+    m.client("up")
     want("vmlab.wcl" in m.sh(CLIENT, "ls -A ~/web", "dana").out.split(), "the folder of the lab is not there")
     want("alice" not in m.sh(CLIENT, "cat ~/web/vmlab.wcl", "dana").out, "the choice is in vmlab.wcl")
     m.wait_for_status()
     for words in ("status", "status -v", "status --json"):
-        there = m.server(f"cd ~/web && vmlab {words}", "alice").out
+        there = m.server(f"cd {MOUNTED} && vmlab {words}", "alice").out
         here = m.client(words).out
         if "--json" in words:
             there, here = json.loads(there), json.loads(here)
@@ -162,7 +168,7 @@ def messages(m: Machines) -> None:
         want(result.code != 0 and all(part in result.text for part in parts), f"{why}: {result.text}")
 
     fails("a server that is not known", "not paired", words="--server other status")
-    fails("a command without a way to the server", "does not work with a server yet", words="up")
+    fails("a command without a way to the server", "does not work with a server yet", words="usb list")
     alice = "XDG_RUNTIME_DIR=/run/user/$(id -u) systemctl --user"
     m.server(f"{alice} stop vmlab-link", "alice")
     fails("the daemon of the account does not run", "The daemon of your account does not run", "vmlab-link.service")
@@ -186,7 +192,7 @@ def uninstall(m: Machines) -> None:
     left = m.server("ls ~/.config/systemd/user/vmlab-*.service 2>/dev/null; pgrep -u alice -f __linkd",
                     "alice", check=False).out
     want(not left.strip(), f"something of alice is left: {left}")
-    want("web" in m.server("cd ~/web && vmlab status", "alice").out, "vmlab does not work there any more")
+    want("web" in m.server("vmlab lab list", "alice").out, "vmlab does not work there any more")
 
 
 def run(h):
