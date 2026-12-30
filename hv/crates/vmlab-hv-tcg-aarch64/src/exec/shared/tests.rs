@@ -1888,7 +1888,9 @@ fn a_cpu_that_translates_while_code_changes_runs_none_of_the_old_code_after() {
 fn near_code(cpu: &Cpu<Common>, phys: u64) -> Option<u64> {
     let near = &cpu.shared.as_ref().unwrap().near;
     let code = near.code(cpu.jit.as_ref().unwrap());
-    code.iter().find(|(at, _)| *at == phys).map(|(_, code)| *code)
+    code.iter()
+        .find(|(at, _)| *at == phys)
+        .map(|(_, code)| *code)
 }
 
 /// Empty the jump cache and run `caller`'s program: the call of the function
@@ -1898,7 +1900,10 @@ fn call_through_the_own_table(cpu: &mut Cpu<Common>) {
     assert!(near_code(cpu, FUNCTION).is_some());
     cpu.jit.as_mut().unwrap().clear_jumps();
     call(cpu, BASE);
-    assert!(cpu.jit_counts().shared.near > near, "the own table has no hit");
+    assert!(
+        cpu.jit_counts().shared.near > near,
+        "the own table has no hit"
+    );
 }
 
 /// A miss of the jump cache is answered by the own table. The block is one
@@ -2014,11 +2019,17 @@ fn a_change_of_the_translation_never_runs_the_block_of_the_page_before() {
     let tlbi = asm::sys(0x0418, 31);
     let machine = Machine::new(2, &[STR_W8_X4, ONWARD, asm::blr(2), HVC]);
     for (page, result) in [(FUNCTION, 1), (SECOND, 2)] {
-        machine.memory.put(page, &[asm::movz(1, result, 0), asm::RET]);
+        machine
+            .memory
+            .put(page, &[asm::movz(1, result, 0), asm::RET]);
     }
     machine.memory.put(BASE + 0x100, &[tlbi, asm::ISB, HVC]);
     let word = |at: u64, value: u64| {
-        machine.memory.handle().write(at, &value.to_le_bytes()).unwrap();
+        machine
+            .memory
+            .handle()
+            .write(at, &value.to_le_bytes())
+            .unwrap();
     };
     // Two roots, each with the RAM at its address and a page of its own at
     // `AT`.
