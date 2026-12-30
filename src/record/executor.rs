@@ -29,7 +29,7 @@ use tokio::sync::{Mutex, Notify, mpsc, oneshot, watch};
 use tokio::task::JoinSet;
 use vmlab_hv_display::{Message, SoundEncoding};
 
-use super::core::{Core, CursorShape, Cut, Frames, TimelineEntry};
+use super::core::{Core, CursorShape, Cut, Frames, Later, TimelineEntry};
 use super::encoder::{Encoder, EncoderPlan, MAX_VIDEO_BYTES};
 use super::input::TimedInput;
 use super::sound::{Piece, SoundTrack, Splice};
@@ -265,9 +265,10 @@ async fn run(
         inputs,
         ..
     } = spec;
+    let native = matches!(source, StreamSource::Native(_));
     let reader_stop = stopped.clone();
     let reader = tokio::spawn(read_loop(source, client, core.clone(), clock, reader_stop));
-    let feed = tokio::spawn(input_loop(inputs, core.clone(), started));
+    let feed = tokio::spawn(input_loop(inputs, core.clone(), started, native));
 
     let dt = Duration::from_nanos(1_000_000_000 / u64::from(settings.fps));
     let mut ticks = tokio::time::interval(dt);
@@ -777,14 +778,19 @@ fn apply_update(c: &mut Core, at: Duration, events: Vec<StreamEvent>, native: bo
                     rgba,
                 };
                 if native {
-                    c.cursor(at, shape);
+                    c.later(at, Later::Cursor(shape));
                 } else {
                     c.rfb_cursor(at, shape);
                 }
             }
-            StreamEvent::Pointer { x, y, visible } => {
-                c.pointer_state(at, i64::from(x), i64::from(y), visible)
-            }
+            StreamEvent::Pointer { x, y, visible } => c.later(
+                at,
+                Later::Pointer {
+                    x: i64::from(x),
+                    y: i64::from(y),
+                    visible,
+                },
+            ),
         }
     }
 }
@@ -793,10 +799,20 @@ async fn input_loop(
     mut inputs: mpsc::UnboundedReceiver<TimedInput>,
     core: SharedCore,
     started: Instant,
+    native: bool,
 ) {
     while let Some(input) = inputs.recv().await {
         let at = input.at.saturating_duration_since(started);
-        core.apply(move |c| c.input(at, input.event)).await;
+        // A native picture says when it was made, and one from before this
+        // input can still come.
+        core.apply(move |c| {
+            if native {
+                c.later(at, Later::Input(input.event));
+            } else {
+                c.input(at, input.event);
+            }
+        })
+        .await;
     }
 }
 

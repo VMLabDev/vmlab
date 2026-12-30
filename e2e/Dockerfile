@@ -80,7 +80,7 @@ RUN --mount=type=cache,target=/var/cache/vmlab-build/cargo \
     set -eux; \
     export PKG_CONFIG_PATH=/opt/virgl/lib/pkgconfig \
       RUSTFLAGS="-C link-arg=-Wl,-rpath,/opt/virgl/lib"; \
-    cargo build --release --locked --no-default-features -p vmlab-hv; \
+    cargo build --release --locked -p vmlab-hv; \
     install -D target/release/vmlab-hv /out/vmlab-hv; \
     # The native viewer, which shows a console app session's windows.
     cargo build --release --locked -p vmlab-hv-viewer; \
@@ -93,7 +93,8 @@ FROM debian:trixie-slim
 # under /usr/share/vmlab/guest/firmware, and the suite proves it needs nothing
 # else. sway runs headless (no GPU, pixman) as the Wayland host the apps
 # scenario's app.waypipe shares into, through waypipe. The server scenario
-# puts `fusermount3` of fuse3 into its guest.
+# puts `fusermount3` of fuse3 into its guest. record_sound_hosts starts the sound
+# servers, each with a null sink alone.
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
       qemu-system-x86 qemu-system-arm qemu-system-modules-opengl \
@@ -107,6 +108,7 @@ RUN apt-get update \
       libx11-6 libxcursor1 libxrandr2 libxi6 libxfixes3 libxtst6 \
       xdotool xclip \
       sway waypipe bubblewrap fuse3 \
+      pipewire pipewire-bin wireplumber pulseaudio pulseaudio-utils \
  && rm -rf /var/lib/apt/lists/*
 # Ubuntu 24.04's virtiofsd 1.10.0, which predates --migration-mode and
 # --readonly, for the old-virtiofsd snapshot check. Pinned by digest.
@@ -150,7 +152,8 @@ COPY --from=build /out/stale-agent /usr/share/vmlab/e2e/stale-agent
 COPY e2e /e2e
 COPY guest/agent-templeos/VmlabAgt.HC /guest/agent-templeos/VmlabAgt.HC
 # Catch missing runtime libraries before a suite waits for guests that cannot
-# start. The hypervisor has no host audio session and uses its null backend.
+# start. No sound server runs here but those that record_sound_hosts starts, so
+# the hypervisor uses its null backend.
 RUN vmlab --version && vmlab-hv --help > /dev/null && vmlab-hv-viewer --help > /dev/null
 ENV XDG_RUNTIME_DIR=/run/user/0 \
     PYTHONUNBUFFERED=1

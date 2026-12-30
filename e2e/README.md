@@ -143,6 +143,15 @@ The `record_sound_windows` scenario measures the same on
 default login: a tone with marks for 20 s, and two tones with silence between
 them under `--compress-idle`. It fails without the template too.
 
+The `record_sound_hosts` scenario records the Ubuntu guest on each kind of host:
+with PipeWire, with PulseAudio only, and with neither. The servers run in the
+container with one null sink and no driver for a real sound card. While the guest
+plays, the scenario turns the volume of the VM's node down and mutes it. The sink
+follows that, and the recording stays as loud as the guest plays.
+
+The `record_sound_virtio` scenario measures a tone from the virtio-snd of an
+emulated `aarch64/alpine-3.23@3.23.10`, whose kernel has the driver. Both need `VMLAB_E2E_LEGACY_STORE`.
+
 The `server` scenario boots two clones of `x86_64/debian-13@13.20261001.1`,
 because a server of server mode (PRD §23, unfinished) needs systemd: a server
 with two accounts and a client machine. It installs the port service, compares

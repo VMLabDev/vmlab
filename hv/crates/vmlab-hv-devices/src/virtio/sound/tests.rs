@@ -525,7 +525,9 @@ fn pci_discovery_and_config_space() {
     let mut g = Guest::new(Arc::new(RecordingHost::new()), true);
     // Virtio-snd is device type 25: PCI 1af4:1059, revision 2.
     assert_eq!(g.cfg32(0x00), (0x1059 << 16) | 0x1AF4);
-    assert_eq!(g.cfg32(0x08) & 0xFF, 2);
+    // Multimedia audio: Linux assigns no BAR to a function without a class,
+    // so its driver would never find the device on `virt`.
+    assert_eq!(g.cfg32(0x08), 0x0401_0002);
     g.negotiate();
     assert_eq!(g.bar16_read(NUM_QUEUES), 4);
     // jacks 0, streams 2, chmaps 0, controls 0 (microphone on).

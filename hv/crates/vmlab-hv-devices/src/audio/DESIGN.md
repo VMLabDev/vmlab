@@ -89,7 +89,8 @@ writes into the `Tap` and then hand it to the backend. Capture streams pass
 through untouched, so the microphone cannot reach a taker. Volume, mute and the
 lack of a sound server change nothing in what a taker hears.
 
-The tap is a ring of 1024 records of at most 4096 bytes with one writer and any
+The tap is a ring of 2048 records of at most 4096 bytes, more than one second
+of what any guest here writes, with one writer and any
 number of takers. Each `Taker` has its own place in it. The device side takes
 no lock, allocates nothing and waits for nobody. It writes over the oldest
 record, and a sequence number in each record tells a taker that a record was
