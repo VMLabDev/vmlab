@@ -18,7 +18,7 @@ const BUILD: &str = match option_env!("VMLAB_PORT_BUILD") {
 const HELP: &str = "\
 vmlab-port: the port service of vmlab's server mode
 
-UNFINISHED. Server mode is not in any release. `vmlab server install` sets this
+UNFINISHED. Do not use server mode yet. `vmlab server install` sets this
 program up as a service.
 
 It owns the network port of a server and passes each connection to the account

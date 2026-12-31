@@ -825,7 +825,7 @@ a one-way command carries neither. See ADR-0007.
 _Avoid_: dead command (that is one with no caller at all), CLI-only (name the
 surface the report names)
 
-### Server mode (unfinished, not in a release)
+### Server mode (unfinished, off by default)
 
 See `docs/plans/server-mode/` and ADR-0023.
 
