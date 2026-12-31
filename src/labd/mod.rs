@@ -9,6 +9,7 @@ pub mod autologon;
 pub mod boot_clock;
 pub mod boot_id;
 pub mod build_lab;
+pub(crate) mod client_ports;
 pub mod container;
 pub mod container_ctl;
 pub mod display;
@@ -173,6 +174,13 @@ async fn run_async(lab: String, root: PathBuf) -> Result<()> {
     // Long-lived background tasks register here so the `shutdown` command
     // can cancel and join them deterministically.
     let tasks = Arc::new(crate::lifecycle::TaskGroup::new());
+    if let Some(ports) = &runtime.client_ports {
+        let ports = ports.clone();
+        ports
+            .serve(runtime.events.clone(), tasks.cancel_token())
+            .await
+            .context("preparing the port forwards for the client")?;
+    }
     runtime.start_forward_watchers(&tasks).await;
 
     let handler: Arc<dyn Handler<LabRequest>> = Arc::new(LabdHandler {

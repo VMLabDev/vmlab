@@ -1323,10 +1323,13 @@ impl Handler<SupRequest> for SupervisorHandler {
                 host,
                 guest,
                 proto,
+                socket,
             } => {
+                use crate::labd::netservices::Listen;
+                let listen = socket.map_or(host.into(), Listen::Socket);
                 let (id, port, removed) = sup
                     .globals
-                    .add_forward(&name, &lab, mac, host, guest, proto)
+                    .add_forward(&name, &lab, mac, listen, guest, proto)
                     .await?;
                 let disconnected = stream.disconnect_token();
                 let globals = Arc::downgrade(&sup.globals);

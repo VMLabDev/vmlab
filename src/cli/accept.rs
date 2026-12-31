@@ -211,6 +211,7 @@ mod tests {
             missing: BTreeSet::new(),
             hidden: BTreeSet::new(),
             held: BTreeSet::new(),
+            ports: BTreeSet::new(),
         }
     }
 

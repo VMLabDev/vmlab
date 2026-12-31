@@ -12,6 +12,7 @@ use tokio::sync::{Mutex, OwnedMutexGuard};
 
 use super::container::{ContainerDirs, ContainerInstance};
 use super::events::EventLog;
+use super::client_ports::ClientPorts;
 use super::forward_plan::{self, ForwardPlan, ForwardRule, InstalledForward};
 use super::freeze_clone;
 use super::machine::{AgentOrigin, Machine, SnapshotCaptureError};
@@ -256,6 +257,9 @@ pub struct LabRuntime {
     /// Each records the port it bound, so an automatic one asks for the same
     /// port again on re-install, and `vmlab status` can say where it is.
     machine_forwards: Mutex<std::collections::HashMap<String, Vec<InstalledForward>>>,
+    /// The forwards at the client that has started this lab. `None` for a lab of
+    /// this host, whose forwards are ports here.
+    pub(crate) client_ports: Option<Arc<ClientPorts>>,
     global_forward_watches:
         std::sync::Mutex<HashMap<(String, String), tokio::task::JoinHandle<()>>>,
     /// A failed stop can leave a running guest. Its listeners stay closed
@@ -829,6 +833,7 @@ impl LabRuntime {
         }
         network.wire_gateways(&config.lab, &macs_by_vm, &host_cfg);
 
+        let client_ports = ClientPorts::of(&root, &name);
         Ok(Arc::new_cyclic(|me| LabRuntime {
             me: me.clone(),
             name,
@@ -848,6 +853,7 @@ impl LabRuntime {
             events,
             smb: Arc::new(Mutex::new(None)),
             machine_forwards: Mutex::new(std::collections::HashMap::new()),
+            client_ports,
             global_forward_watches: Default::default(),
             stopped_forwards: Default::default(),
             profiles: profiles.clone(),
@@ -915,6 +921,7 @@ impl LabRuntime {
         for m in machines {
             set.insert(Built::Double(m), config.clone());
         }
+        let client_ports = ClientPorts::of(&root, &name);
         Ok(Arc::new_cyclic(|me| LabRuntime {
             me: me.clone(),
             name,
@@ -932,6 +939,7 @@ impl LabRuntime {
             events,
             smb: Arc::new(Mutex::new(None)),
             machine_forwards: Mutex::new(std::collections::HashMap::new()),
+            client_ports,
             global_forward_watches: Default::default(),
             stopped_forwards: Default::default(),
             profiles,
@@ -2174,6 +2182,22 @@ impl LabRuntime {
                 self.close_forward(&net, forward).await;
             }
         }
+        self.tell_client(&tracked);
+    }
+
+    /// Gives the client the list of the forwards that are installed now.
+    fn tell_client(&self, tracked: &HashMap<String, Vec<InstalledForward>>) {
+        let Some(ports) = &self.client_ports else {
+            return;
+        };
+        let mut wanted: Vec<_> = tracked
+            .values()
+            .flatten()
+            .filter(|forward| forward.id.is_some())
+            .filter_map(InstalledForward::wanted)
+            .collect();
+        wanted.sort_by(|a, b| (&a.machine, a.guest_port).cmp(&(&b.machine, b.guest_port)));
+        ports.set(wanted);
     }
 
     /// End `name`'s share-mount task, if one is still running (§7.5). The
@@ -2998,6 +3022,12 @@ impl LabRuntime {
         } else {
             None
         };
+        // On the client it is a port, and here a socket. The client chooses a
+        // free port, so there is only one try.
+        let at_client = self.client_ports.as_ref().map(|_| rand::random::<u64>());
+        let socket = self.client_ports.as_ref().zip(at_client);
+        let socket = socket.map(|(ports, id)| ports.socket(id));
+        let ports = if socket.is_some() { &[0][..] } else { ports };
         let mut last = String::from("no host port to bind");
         for &port in ports {
             let host = std::net::SocketAddrV4::new(rule.bind, port);
@@ -3011,6 +3041,7 @@ impl LabRuntime {
                         host,
                         guest: std::net::SocketAddrV4::new(rule.guest_ip, rule.guest_port),
                         proto: rule.proto,
+                        socket: socket.clone(),
                     })
                     .await
                     .map_err(|e| e.to_string());
@@ -3022,7 +3053,8 @@ impl LabRuntime {
                         rule.segment
                     )
                 })?;
-                services.add_forward(host.into(), rule.guest_ip, rule.guest_port, rule.proto)
+                let listen = socket.clone().map_or(host.into(), super::netservices::Listen::Socket);
+                services.add_forward(listen, rule.guest_ip, rule.guest_port, rule.proto)
             };
             match result {
                 Ok((id, host_port)) => {
@@ -3035,6 +3067,7 @@ impl LabRuntime {
                         auto: rule.host.is_auto(),
                         declared: rule.declared_port(),
                         guest_ip: rule.guest_ip,
+                        at_client,
                     });
                 }
                 Err(e) => {
@@ -3530,8 +3563,14 @@ impl LabRuntime {
     /// Returns a line for each forward a frozen family's port slot bound off
     /// its declared port (§21.7), for `up` to print.
     async fn install_forwards(self: &Arc<Self>, scope: &[String]) -> Vec<String> {
-        self.install_observed_forwards(scope, self.forward_observations(scope).await, false)
-            .await
+        let mut lines = self
+            .install_observed_forwards(scope, self.forward_observations(scope).await, false)
+            .await;
+        if let Some(ports) = &self.client_ports {
+            let is_asked = |name: &str| scope.is_empty() || scope.iter().any(|m| m == name);
+            lines.extend(ports.report(is_asked).await);
+        }
+        lines
     }
 
     async fn install_observed_forwards(
@@ -3711,6 +3750,11 @@ impl LabRuntime {
                 };
                 match bound {
                     Ok(forward) => {
+                        // The client says it when the port is open there.
+                        if forward.at_client.is_some() {
+                            installed.push(forward);
+                            continue;
+                        }
                         let host_port = forward.host_port;
                         if let Some(declared) = forward.shifted_from() {
                             shifted.push(format!(
@@ -3744,6 +3788,7 @@ impl LabRuntime {
                 tracing::warn!("\"{machine}\": recording its ports: {e:#}");
             }
         }
+        self.tell_client(&tracked);
         shifted
     }
 
@@ -4652,13 +4697,21 @@ impl LabRuntime {
             .into_iter()
             .flat_map(|m| &tracked[m])
             .filter(|f| f.id.is_some())
-            .map(|f| crate::status::ForwardStatus {
+            .map(|f| {
+                let ports = self.client_ports.as_ref().zip(f.at_client);
+                let (client, port) = match ports.map(|(ports, id)| ports.state(id)) {
+                    Some((client, port)) => (Some(client), port.unwrap_or(0)),
+                    None => (None, f.host_port),
+                };
+                (f, client, port)
+            })
+            .map(|(f, client, host_port)| crate::status::ForwardStatus {
                 machine: f.key.machine.clone(),
                 segment: f.key.segment.clone(),
                 bind: Some(f.bind)
                     .filter(|b| !b.is_unspecified())
                     .map(|b| b.to_string()),
-                host_port: f.host_port,
+                host_port,
                 guest: format!("{}:{}", f.guest_ip, f.key.guest_port),
                 proto: match f.key.proto {
                     crate::config::model::Proto::Tcp => "tcp",
@@ -4668,7 +4721,8 @@ impl LabRuntime {
                 .to_string(),
                 auto: f.auto,
                 guest_port: f.key.guest_port,
-                declared_port: f.shifted_from(),
+                declared_port: f.shifted_from().filter(|_| client.is_none()),
+                client,
             })
             .collect()
     }

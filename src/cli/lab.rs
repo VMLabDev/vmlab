@@ -954,9 +954,14 @@ fn render_status(status: &LabStatus, verbose: bool) -> String {
         // an automatic one says `(auto)`. A forward on one address rather
         // than every interface leads with it (§9.8).
         let host = |f: &crate::status::ForwardStatus| {
+            // The client has not chosen a free one yet.
+            let port = match f.host_port {
+                0 => "?".to_string(),
+                port => port.to_string(),
+            };
             let port = match &f.bind {
-                Some(bind) => format!("{bind}:{}", f.host_port),
-                None => f.host_port.to_string(),
+                Some(bind) => format!("{bind}:{port}"),
+                None => port,
             };
             match (f.auto, f.declared_port) {
                 (true, _) => format!("{port} (auto)"),
@@ -968,13 +973,16 @@ fn render_status(status: &LabStatus, verbose: bool) -> String {
         let host_w = column_width("HOST", status.forwards.iter().map(|f| host(f).len()));
         let guest_w = column_width("GUEST", status.forwards.iter().map(|f| f.guest.len()));
         let _ = writeln!(out);
+        // A lab that a client of this server has started: the ports are there.
+        let is_at_client = status.forwards.iter().any(|f| f.client.is_some());
+        let head = if is_at_client { "PROTO OPEN ON" } else { "PROTO" };
         let _ = writeln!(
             out,
-            "  {:<name_w$} {:<host_w$} {:<guest_w$} PROTO",
+            "  {:<name_w$} {:<host_w$} {:<guest_w$} {head}",
             "FORWARD", "HOST", "GUEST"
         );
         for f in &status.forwards {
-            let _ = writeln!(
+            let _ = write!(
                 out,
                 "  {:<name_w$} {:<host_w$} {:<guest_w$} {}",
                 f.machine,
@@ -982,6 +990,15 @@ fn render_status(status: &LabStatus, verbose: bool) -> String {
                 f.guest,
                 f.proto,
             );
+            if let Some(client) = &f.client {
+                let gap = " ".repeat("PROTO ".len().saturating_sub(f.proto.len()));
+                let open = client.why_not().map_or_else(
+                    || client.name.clone(),
+                    |why| format!("- ({why})"),
+                );
+                let _ = write!(out, "{gap}{open}");
+            }
+            let _ = writeln!(out);
         }
     }
 
@@ -2999,6 +3016,7 @@ mod tests {
             auto,
             guest_port: 80,
             declared_port: None,
+            client: None,
         };
         let mut status = lab(vec![addressed("web", PowerState::Running, true, vm())]);
         assert!(!render_status(&status, false).contains("FORWARD"));
@@ -3018,6 +3036,45 @@ mod tests {
         );
     }
 
+    #[test]
+    fn the_status_table_says_on_which_client_a_forward_is_open() {
+        use crate::status::{AtClient, ClientPortState, ForwardStatus};
+        let fwd = |guest_port, host_port, state, reason: Option<&str>| ForwardStatus {
+            machine: "web".into(),
+            segment: "lan".into(),
+            bind: Some("127.0.0.1".into()),
+            host_port,
+            guest: format!("10.0.0.5:{guest_port}"),
+            proto: "tcp".into(),
+            auto: false,
+            guest_port,
+            declared_port: None,
+            client: Some(AtClient {
+                name: "laptop".into(),
+                state,
+                reason: reason.map(str::to_owned),
+            }),
+        };
+        let mut status = lab(vec![addressed("web", PowerState::Running, true, vm())]);
+        let taken = Some("port 8081 is taken by another program");
+        status.forwards = vec![
+            fwd(80, 8080, ClientPortState::Open, None),
+            fwd(81, 8081, ClientPortState::Closed, taken),
+            fwd(82, 0, ClientPortState::Away, None),
+        ];
+        let table = render_status(&status, false);
+        for line in [
+            "  FORWARD HOST           GUEST       PROTO OPEN ON",
+            "  web     127.0.0.1:8080 10.0.0.5:80 tcp   laptop",
+            "  web     127.0.0.1:8081 10.0.0.5:81 tcp   - (is not open on the client \"laptop\": \
+             port 8081 is taken by another program)",
+            "  web     127.0.0.1:?    10.0.0.5:82 tcp   - (cannot be used now, because the client \
+             \"laptop\" is not connected)",
+        ] {
+            assert!(table.contains(line), "{line}\n{table}");
+        }
+    }
+
     /// A forward a worktree's port slot shifted shows its declared port in
     /// brackets, where an automatic one says `(auto)` (§21.7).
     #[test]
@@ -3034,6 +3091,7 @@ mod tests {
             auto: false,
             guest_port: 80,
             declared_port: Some(8080),
+            client: None,
         }];
         let out = render_status(&status, false);
         assert!(
@@ -3057,6 +3115,7 @@ mod tests {
             auto,
             guest_port: 80,
             declared_port: None,
+            client: None,
         };
         let mut status = lab(vec![addressed("web", PowerState::Running, true, vm())]);
         status.forwards = vec![

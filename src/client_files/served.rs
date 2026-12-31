@@ -16,6 +16,7 @@ use tokio::sync::watch;
 use super::accepted::Accepted;
 use super::list::{List, own_folders};
 use super::tree::Tree;
+use crate::client_ports::client::Allowed;
 use crate::known_servers::Servers;
 
 const FILE: &str = "served.json";
@@ -97,6 +98,8 @@ pub(crate) struct Served {
     servers: Servers,
     file: PathBuf,
     present: watch::Sender<Arc<View>>,
+    /// The ports that these labs ask for.
+    ports: watch::Sender<Allowed>,
 }
 
 impl Served {
@@ -121,6 +124,7 @@ impl Served {
         Ok(Self {
             servers: servers.clone(),
             file,
+            ports: watch::Sender::new(ports_of(&labs)),
             present: watch::Sender::new(Arc::new(View::new(labs))),
         })
     }
@@ -132,6 +136,11 @@ impl Served {
     /// Says when a list was changed after now.
     pub(super) fn changes(&self) -> watch::Receiver<Arc<View>> {
         self.present.subscribe()
+    }
+
+    /// The ports that the labs may open, and each change of that.
+    pub fn ports(&self) -> watch::Receiver<Allowed> {
+        self.ports.subscribe()
     }
 
     pub fn is_empty(&self) -> bool {
@@ -175,6 +184,12 @@ impl Served {
             result = Some(done);
             is_done
         });
+        let ports = ports_of(&self.view().labs);
+        self.ports.send_if_modified(|old| {
+            let is_other = *old != ports;
+            *old = ports;
+            is_other
+        });
         result.expect("it was called")
     }
 
@@ -217,6 +232,12 @@ impl Served {
     }
 }
 
+fn ports_of(labs: &Labs) -> Allowed {
+    let labs = labs.labs.iter();
+    labs.map(|(folder, lab)| (folder.clone(), lab.list.ports.clone()))
+        .collect()
+}
+
 /// Adds the entries of an older list of the same lab.
 fn keep(list: &mut List, old: List) {
     for (path, allowed) in old.paths {
@@ -230,6 +251,7 @@ fn keep(list: &mut List, old: List) {
     }
     list.hidden.extend(old.hidden);
     list.held.extend(old.held);
+    list.ports.extend(old.ports);
 }
 
 /// Takes out what the user has not accepted, or not any more.

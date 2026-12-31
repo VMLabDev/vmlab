@@ -6,7 +6,8 @@
 //! of this account, and speaks the protocol of the connection with them. For now
 //! it answers channels of the kind `status`, runs the commands that
 //! [`crate::cli::place`] allows, mounts the files of a client
-//! ([`crate::client_mount`]), and carries the consoles of machines.
+//! ([`crate::client_mount`]), and carries the consoles of machines and the port
+//! forwards of the labs of a client ([`crate::client_ports`]).
 //!
 //! It is no part of the supervisor, and it must do no file operation below the
 //! mounts that it serves (P1, P2).
@@ -31,7 +32,7 @@ use vmlab_link::hello::{self, Hello};
 use vmlab_link::mux::{ByeCode, Kind, RefuseCode, Side};
 
 use crate::client_mount::Mounts;
-use crate::client_paths;
+use crate::{client_paths, client_ports};
 use crate::config::validate::is_dns_label;
 use crate::paths::{MachineKind, machine_runtime_dir_in};
 use crate::remote_command;
@@ -46,6 +47,9 @@ const COMMANDS: usize = 64;
 
 /// Consoles of one connection at a time. Each one is a connection to a machine.
 const CONSOLES: usize = 32;
+
+/// Connections to port forwards at a time, as many as a client program opens.
+const FORWARDS: usize = crate::client_ports::client::FLOWS;
 
 /// W3: two programs with one key replace each other. After this many returns of
 /// a program that had been replaced, with less than this time between two
@@ -101,6 +105,8 @@ struct Work {
     idle: Duration,
     /// Where the sockets of the machines are.
     runtime: PathBuf,
+    /// The labs of a client that have a daemon.
+    labs: fn(&client_paths::Client) -> Result<client_ports::link::Labs>,
 }
 
 /// The client that a command comes from.
@@ -166,6 +172,7 @@ impl Work {
             in_use: Mutex::default(),
             idle: IDLE,
             runtime: crate::paths::runtime_dir(),
+            labs: client_ports::link::labs_of,
         }
     }
 
@@ -281,6 +288,7 @@ async fn connection(client: ClientName, stream: UnixStream, account: Arc<str>, w
     }
     let places = Arc::new(Semaphore::new(COMMANDS));
     let consoles = Arc::new(Semaphore::new(CONSOLES));
+    let forwards = Arc::new(Semaphore::new(FORWARDS));
     // It ends with this connection.
     let mut house = JoinSet::new();
     house.spawn(release_idle(work.clone(), *number));
@@ -327,10 +335,25 @@ async fn connection(client: ClientName, stream: UnixStream, account: Arc<str>, w
                 });
             }
             Kind::Forward => {
-                incoming.refuse(
-                    RefuseCode::UnknownKind,
-                    "the vmlab on the server cannot do this yet",
-                );
+                let Ok(place) = forwards.clone().try_acquire_owned() else {
+                    incoming.refuse(RefuseCode::TooMany, "too many connections are open");
+                    continue;
+                };
+                let work = work.clone();
+                tokio::spawn(async move {
+                    client_ports::link::carry(incoming, &work.runtime).await;
+                    drop(place);
+                });
+            }
+            Kind::Ports => {
+                let (work, number) = (work.clone(), *number);
+                tokio::spawn(async move {
+                    let labs = || (work.labs)(&work.mounts.place(number)?);
+                    let served = client_ports::link::serve(incoming.accept(), &work.runtime, labs);
+                    if let Err(error) = served.await {
+                        info!(client = %number, "the channel for ports has ended: {error:#}");
+                    }
+                });
             }
         }
     }

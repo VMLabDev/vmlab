@@ -6,15 +6,15 @@
 //! that is in use, and connects again by itself after a cut. The first command
 //! that needs a server starts it, and it ends 60 s after nothing needs it. The
 //! commands reach it over a socket in the runtime directory. It carries commands
-//! and serves the files of the labs ([`crate::client_files`]). The ports of the
-//! client come later.
+//! and serves the files of the labs ([`crate::client_files`]) and their port
+//! forwards ([`crate::client_ports`]).
 
 use std::collections::HashMap;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::AtomicU64;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::Duration;
 
 use anyhow::{Context as _, Result, bail, ensure};
@@ -35,6 +35,7 @@ use crate::client_files;
 use crate::client_files::list::List;
 use crate::client_files::served::Served;
 use crate::client_files::server::{self, FileServer};
+use crate::client_ports::client::{Ports, Way};
 use crate::known_servers::{Known, NoConnection, Servers};
 use crate::proto::server::SocketGuard;
 use crate::version::BUILD;
@@ -145,7 +146,11 @@ enum Reply {
         warning: Option<String>,
     },
     /// The list is on the disk and in use.
-    Serving,
+    Serving {
+        /// Ports that the lab wants and something else has now, each as a
+        /// sentence.
+        taken: Vec<String>,
+    },
     Down {
         /// In a few words, for a list.
         short: String,
@@ -197,8 +202,9 @@ pub(crate) async fn call(server: &str, want: Want) -> Result<UnixStream> {
 }
 
 /// Serves the files of a lab to this server, from now until the lab is down
-/// there. It does not need the server to be there.
-pub(crate) async fn serve_files(server: &str, list: List) -> Result<()> {
+/// there. It does not need the server to be there. It gives what the user has to
+/// know about the ports of the lab.
+pub(crate) async fn serve_files(server: &str, list: List) -> Result<Vec<String>> {
     Servers::open()?.load(server)?;
     serve_files_at(&socket_path(), server, list, start_program).await
 }
@@ -208,7 +214,7 @@ async fn serve_files_at(
     server: &str,
     list: List,
     start: impl AsyncFn(usize) -> Result<Child>,
-) -> Result<()> {
+) -> Result<Vec<String>> {
     let ask = Ask::Files {
         name: server.to_owned(),
         list: Box::new(list),
@@ -216,7 +222,7 @@ async fn serve_files_at(
     let mut stream = reach_program(path, start).await?;
     send(&mut stream, &ask).await?;
     match receive(&mut stream).await? {
-        Some(Reply::Serving) => Ok(()),
+        Some(Reply::Serving { taken }) => Ok(taken),
         Some(Reply::Down { short, text }) => bail!(Down { short, text }),
         Some(Reply::Up { .. }) | None => bail!("the client program of vmlab has ended"),
     }
@@ -265,7 +271,7 @@ async fn call_at(
             Ok((stream, build))
         }
         Reply::Down { short, text } => bail!(Down { short, text }),
-        Reply::Serving => bail!("the client program of vmlab has given another answer"),
+        Reply::Serving { .. } => bail!("the client program of vmlab has given another answer"),
     }
 }
 
@@ -394,7 +400,7 @@ fn scope_command(exe: &Path) -> Command {
 }
 
 /// The name of the distribution when this is WSL (WS3).
-fn wsl_distribution() -> Option<String> {
+pub(crate) fn wsl_distribution() -> Option<String> {
     let system = std::fs::read_to_string("/proc/sys/kernel/osrelease").unwrap_or_default();
     let name = std::env::var("WSL_DISTRO_NAME").ok()?;
     let is_wsl = system.to_lowercase().contains("microsoft");
@@ -603,7 +609,7 @@ async fn caller(mut stream: UnixStream, program: &Arc<Program>) -> Result<Option
         Some(Ask::Leave) => return Ok(Some(stream)),
         Some(Ask::Files { name, list }) => {
             let reply = match program.serve_files(&name, *list).await {
-                Ok(()) => Reply::Serving,
+                Ok(taken) => Reply::Serving { taken },
                 Err(why) => Reply::Down {
                     short: why.short().to_owned(),
                     text: why.message(&name),
@@ -748,14 +754,16 @@ impl Program {
     }
 
     /// Serves the files of a lab to this server.
-    async fn serve_files(&self, name: &str, list: List) -> Result<(), NoConnection> {
+    async fn serve_files(&self, name: &str, list: List) -> Result<Vec<String>, NoConnection> {
         let (link, _need) = self.need(name)?;
         let served = link.served.clone();
+        let taken = link.ports.taken(&list.lab, &list.ports);
         // It writes to the disk.
         let done = tokio::task::spawn_blocking(move || served.allow(list)).await;
         done.map_err(anyhow::Error::from)
             .flatten()
-            .map_err(|error| NoConnection::Failed(format!("{error:#}")))
+            .map_err(|error| NoConnection::Failed(format!("{error:#}")))?;
+        Ok(taken)
     }
 
     /// Goes on with the labs that the last program served, on each server.
@@ -870,6 +878,8 @@ struct Link {
     served: Arc<Served>,
     /// It has the open files of the server, also after a cut (D5).
     files: Arc<FileServer>,
+    /// The ports that are open for the labs there. They stay over a cut.
+    ports: Ports,
     needs: Arc<Needs>,
     now: watch::Sender<Now>,
     /// Commands that wait for a try: the number of the one that has to end.
@@ -885,6 +895,7 @@ impl Link {
             files: Arc::new(FileServer::sharing(served.clone(), known.wait, watches)),
             known,
             served,
+            ports: Ports::new(),
             needs: Arc::new(Needs::new()),
             now: watch::Sender::new(Now {
                 state: State::New,
@@ -984,6 +995,7 @@ impl Link {
                             end = up.connection.ended() => end,
                             never = self.serve(&up.connection, &mut lab) => match never {},
                             never = self.tell(&up.connection) => match never {},
+                            never = self.open_ports(&up.connection) => match never {},
                         };
                         info!(server = self.name, "disconnected: {end}");
                         (lost, pauses) = (Instant::now(), 0);
@@ -994,6 +1006,7 @@ impl Link {
                 let is_final = why.is_final();
                 if is_final || self.served.is_empty() {
                     lab = None;
+                    self.ports.clear();
                 }
                 if !matches!(&*self.now.borrow(), Now { state: State::Down(old), .. }
                     if old.short() == why.short())
@@ -1021,6 +1034,7 @@ impl Link {
             () = work => {}
             _ = over.wait_for(|over| *over) => {}
         }
+        self.ports.clear();
         let state = self.now.borrow().state.clone();
         if let State::Up(up) = state {
             up.connection.close(ByeCode::Ended).await;
@@ -1086,6 +1100,31 @@ impl Link {
         }
     }
 
+    /// Opens the ports of the labs, as long as there are labs.
+    async fn open_ports(self: &Arc<Self>, connection: &Connection) -> std::convert::Infallible {
+        let way = Arc::new(ToServer(Arc::downgrade(self)));
+        loop {
+            self.served.wait(true).await;
+            match connection.open(Kind::Ports, b"").await {
+                Ok(channel) => {
+                    let ended = self.ports.follow(channel, &way, self.served.ports()).await;
+                    if let Err(error) = ended {
+                        info!(
+                            server = self.name,
+                            "the channel for ports has ended: {error:#}"
+                        );
+                    }
+                }
+                Err(error @ OpenError::Refused { .. }) => {
+                    info!(server = self.name, "the server opens no ports: {error}");
+                    std::future::pending::<()>().await;
+                }
+                Err(_) => {}
+            }
+            sleep(FILES_AGAIN).await;
+        }
+    }
+
     /// Lets go of the connection while no lab uses files. The channel stays, for
     /// the next lab.
     async fn keep_lab(&self, lab: &mut Option<Need>) -> std::convert::Infallible {
@@ -1117,6 +1156,35 @@ impl Link {
             now.state = state;
             now.ended = now.started;
         });
+    }
+}
+
+/// The way of a connection to a forward. The ports belong to the link, so they do
+/// not keep it.
+struct ToServer(Weak<Link>);
+
+impl Way for ToServer {
+    async fn open(&self, address: String) -> Option<Channel> {
+        let link = self.0.upgrade()?;
+        for _ in 0..OPENS {
+            // While the server is away, this waits for the end of one try.
+            let up = link.up().await.ok()?;
+            match up
+                .connection
+                .open(Kind::Forward, address.as_bytes())
+                .await
+            {
+                Ok(channel) => return Some(channel),
+                Err(OpenError::Ended(_) | OpenError::Channel(ChannelError::Ended(_))) => {
+                    link.left(&up).await;
+                }
+                Err(error) => {
+                    info!(server = link.name, "no connection to a forward: {error}");
+                    return None;
+                }
+            }
+        }
+        None
     }
 }
 
@@ -1838,7 +1906,7 @@ mod tests {
         }
 
         /// As a command that starts a machine.
-        async fn serve_files(&self, list: &List) -> Result<()> {
+        async fn serve_files(&self, list: &List) -> Result<Vec<String>> {
             let start = async |_| bail!("it was started again");
             serve_files_at(&self.socket(), "lab", list.clone(), start).await
         }

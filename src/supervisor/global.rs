@@ -939,7 +939,7 @@ impl GlobalSegments {
         name: &str,
         lab: &str,
         mac: MacAddr,
-        host: std::net::SocketAddrV4,
+        listen: crate::labd::netservices::Listen,
         guest: std::net::SocketAddrV4,
         proto: crate::config::model::Proto,
     ) -> Result<(u64, u16, CancellationToken)> {
@@ -966,7 +966,7 @@ impl GlobalSegments {
         services.forwards.learn_mac(*guest.ip(), mac);
         let (id, port) = services
             .forwards
-            .add_forward(host.into(), *guest.ip(), guest.port(), proto)
+            .add_forward(listen, *guest.ip(), guest.port(), proto)
             .map_err(anyhow::Error::msg)?;
         let removed = CancellationToken::new();
         services

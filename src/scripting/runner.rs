@@ -491,6 +491,9 @@ impl SegmentHandle {
         )?;
         use crate::config::model::Proto;
         use crate::freeze::ports;
+        if let Some(ports) = &self.runtime.client_ports {
+            return self.add_client_forward(ports, host_port, (vm, guest_ip, guest_port), guest_mac);
+        }
         // Under worktree isolation a forward binds loopback only (§21.4),
         // and a fixed port is shifted by the lab's port slot as a declared
         // one is (§21.7): chosen, bound and recorded under the family
@@ -544,6 +547,47 @@ impl SegmentHandle {
             }
         }
         Ok(i64::from(bound_port))
+    }
+
+    /// The same for a lab that a client has started: the port opens there
+    /// (PRD §23.8). A fixed port that is taken there opens when it is free, and
+    /// does not end the script.
+    fn add_client_forward(
+        &self,
+        ports: &crate::labd::client_ports::ClientPorts,
+        host_port: u16,
+        (vm, guest_ip, guest_port): (&str, std::net::Ipv4Addr, u16),
+        guest_mac: Option<crate::config::model::MacAddr>,
+    ) -> Result<i64, String> {
+        use crate::client_ports::{Port, Transport, Wanted};
+        let id = rand::random();
+        self.with_services(|s| {
+            let listen = crate::labd::netservices::Listen::Socket(ports.socket(id));
+            s.add_forward(listen, guest_ip, guest_port, crate::config::model::Proto::Tcp)?;
+            if let Some(mac) = guest_mac {
+                s.learn_mac(guest_ip, mac);
+            }
+            Ok(())
+        })?;
+        ports.add_script(Wanted {
+            id,
+            machine: vm.to_string(),
+            guest_port,
+            port: Port {
+                bind: std::net::Ipv4Addr::LOCALHOST,
+                port: Some(host_port).filter(|port| *port != 0),
+                transport: Transport::Tcp,
+            },
+            held: None,
+        });
+        super::cancel::block_on(&self.rt, ports.settle(&[id]));
+        match ports.state(id) {
+            (_, Some(port)) => Ok(i64::from(port)),
+            (client, None) => Err(format!(
+                "the forward to \"{vm}\" port {guest_port} {}",
+                client.why_not().unwrap_or_default()
+            )),
+        }
     }
 
     /// Connect (`enable`) or disconnect this segment and `other` for daemon

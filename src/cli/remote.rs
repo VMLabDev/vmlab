@@ -131,6 +131,7 @@ pub(crate) fn place(command: &Command) -> Place {
             clipboard: Some(_), ..
         } => Place::NotYet("console --clipboard"),
         Command::Console { vm, .. } => shows("console", lab_of(Some(vm))),
+        Command::Port { machine, .. } => shows("port", lab_of(Some(machine))),
         Command::Validate => with_files(shows("validate", LabOf::Folder)),
         // The file of a recording belongs on the client.
         Command::Up { record, .. } if !record.record.is_empty() => Place::NotYet("up --record"),
@@ -205,7 +206,6 @@ pub(crate) fn place(command: &Command) -> Place {
         Command::Tail { .. } => Place::NotYet("tail"),
         Command::Eventlog { .. } => Place::NotYet("eventlog"),
         Command::Osinfo { .. } => Place::NotYet("osinfo"),
-        Command::Port { .. } => Place::NotYet("port"),
         Command::Fastpath => Place::NotYet("fastpath"),
     }
 }
@@ -223,6 +223,7 @@ fn references(command: &Command) -> Vec<&str> {
         Command::Vm {
             cmd: VmCmd::Start { vm, .. } | VmCmd::Stop { vm, .. },
         } => vec![vm.as_str()],
+        Command::Port { machine, .. } => vec![machine.as_str()],
         Command::Logs { target, .. } => target.iter().map(String::as_str).collect(),
         Command::Lab {
             cmd: LabCmd::Info { lab, .. } | LabCmd::Stop { lab, .. } | LabCmd::Destroy { lab, .. },
@@ -296,13 +297,28 @@ pub(super) fn run(cli: &Cli) -> Result<Option<ExitCode>> {
         Some((_, folder)) if rule.files => Some(accept::list_of(folder)?),
         _ => None,
     };
+    let opens_ports = matches!(
+        cli.command,
+        Command::Up { .. }
+            | Command::Vm {
+                cmd: VmCmd::Start { .. }
+            }
+    );
     let terminal = terminal(rule.input);
     let keys = terminal.is_some_and(|terminal| terminal.keys);
     let name = lab.as_ref().map(|(name, _)| name.clone());
     let request = Request::new(remote_command::own_words()?, lab, rule.input, terminal)?;
     let end = lab::rt()?.block_on(async {
         if let Some(files) = files {
-            clientd::serve_files(&server, files).await?;
+            let taken = clientd::serve_files(&server, files).await?;
+            if opens_ports {
+                for why in taken {
+                    eprintln!(
+                        "warning: on this machine {why}. The lab starts, and its forward opens \
+                         as soon as it can."
+                    );
+                }
+            }
         }
         let mut stream = clientd::call(&server, Want::Command).await?;
         // The terminal of the server does the rest from here on.

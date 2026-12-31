@@ -140,7 +140,7 @@ impl Client {
     }
 
     /// The name of the client for messages.
-    fn name(&self) -> String {
+    pub fn name(&self) -> String {
         match self.about() {
             Ok(About { name, .. }) => name,
             Err(_) => self.number().display().to_string(),

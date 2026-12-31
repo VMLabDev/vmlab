@@ -630,6 +630,55 @@ pub struct ForwardStatus {
     /// `host_port` is what the file declared, or the port is automatic.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub declared_port: Option<u16>,
+    /// The client that has started the lab over a server (PRD §23.8). The
+    /// forward opens there and not on this host. `host_port` is the port there,
+    /// or 0 while the client has not chosen a free one yet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client: Option<AtClient>,
+}
+
+/// A port forward at the client of a server.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AtClient {
+    /// The name that the server has for the client.
+    pub name: String,
+    pub state: ClientPortState,
+    /// Why it is closed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ClientPortState {
+    Open,
+    /// The client has not answered yet.
+    Opening,
+    /// It cannot open, for the reason beside it. The client tries again.
+    Closed,
+    /// The client is not connected.
+    Away,
+}
+
+impl AtClient {
+    /// Why nobody reaches the port, as the rest of a sentence. `None` when it is
+    /// open.
+    pub fn why_not(&self) -> Option<String> {
+        let Self { name, reason, .. } = self;
+        match self.state {
+            ClientPortState::Open => None,
+            ClientPortState::Opening => {
+                Some(format!("is not open on the client \"{name}\" yet"))
+            }
+            ClientPortState::Closed => Some(format!(
+                "is not open on the client \"{name}\": {}",
+                reason.as_deref().unwrap_or("it gave no reason")
+            )),
+            ClientPortState::Away => Some(format!(
+                "cannot be used now, because the client \"{name}\" is not connected"
+            )),
+        }
+    }
 }
 
 /// Worktree isolation as the lab daemon decided it at start (PRD §21.4,
