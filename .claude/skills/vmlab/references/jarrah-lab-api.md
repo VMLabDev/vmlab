@@ -594,7 +594,7 @@ fn main(lab: Lab) {
 (jarrah-machine-api.md). It is an interactive shell session: the shell sees a
 real PTY, so prompts, echoes and ANSI sequences are all in the buffer.
 
-```ws
+```jarrah
 let t = vm.terminal()?
 let s = t.send_line("hostname")
 let out = t.expect("box", 10)?

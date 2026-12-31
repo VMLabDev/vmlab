@@ -479,6 +479,13 @@ SRC
   }
 
   p <<DOC
+    One more line can have the word `password-label` in place of a source: its
+    name is a label, and no field. Without this line the Passwords app and
+    Keychain Access stay locked, also after the right password. A file without
+    it is valid.
+  DOC
+
+  p <<DOC
     The file has no values, so it cannot set what `locked` says. It has at
     most 4096 bytes and 32 fields. A name has 1 to 32 characters out of
     `A-Z a-z 0-9 _ -` and is there once. Empty lines and lines that begin

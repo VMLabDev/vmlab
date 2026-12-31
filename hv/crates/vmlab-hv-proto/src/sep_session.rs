@@ -8,6 +8,10 @@
 //! the file, and one field must have the source [`Source::Locked`], which the
 //! model computes.
 //!
+//! One line can have the word [`PASSWORD_LABEL`] in place of a source (card
+//! #3759). It is no field: its name is the text that goes into the key with
+//! which the guest packs a password for the credential manager.
+//!
 //! vmlab checks the file when it reads the lab, and vmlab-hv when it starts
 //! the machine. No error, `Debug` text or log shows a word of the file: an
 //! error names the line and the rule.
@@ -22,6 +26,9 @@ pub const MOST_BYTES: usize = 4096;
 pub const MOST_FIELDS: usize = 32;
 /// The most characters of a name.
 pub const MOST_NAME: usize = 32;
+
+/// The word of the line that names the label of a packed password.
+pub const PASSWORD_LABEL: &str = "password-label";
 
 /// Where the value of a field comes from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -55,6 +62,7 @@ impl Source {
 #[derive(Clone, PartialEq, Eq)]
 pub struct SepSession {
     fields: Vec<(String, Source)>,
+    password_label: Option<String>,
 }
 
 impl fmt::Debug for SepSession {
@@ -72,6 +80,7 @@ pub enum Rule {
     NameLength,
     NameCharacters,
     NameTwice,
+    LabelTwice,
     Source,
     Fields,
     NoField,
@@ -98,9 +107,10 @@ impl fmt::Display for Bad {
             Rule::NameLength => write!(f, "a name has at most {MOST_NAME} characters"),
             Rule::NameCharacters => f.write_str("a name has only the characters A-Z a-z 0-9 _ -"),
             Rule::NameTwice => f.write_str("a name is there only once"),
+            Rule::LabelTwice => write!(f, "`{PASSWORD_LABEL}` is there only once"),
             Rule::Source => {
                 let words = Source::WORDS.map(|(word, _)| word).join(", ");
-                write!(f, "a source is one of {words}")
+                write!(f, "a source is one of {words}, {PASSWORD_LABEL}")
             }
             Rule::Fields => write!(f, "the file has at most {MOST_FIELDS} fields"),
             Rule::NoField => f.write_str("the file has at least one field"),
@@ -119,6 +129,7 @@ impl SepSession {
             return Err(whole(Rule::Size));
         }
         let mut fields: Vec<(String, Source)> = Vec::new();
+        let mut password_label = None;
         for (index, line) in bytes.split(|byte| *byte == b'\n').enumerate() {
             let bad = |rule| Bad {
                 line: Some(index + 1),
@@ -144,6 +155,12 @@ impl SepSession {
             if name.len() > MOST_NAME {
                 return Err(bad(Rule::NameLength));
             }
+            if source == PASSWORD_LABEL {
+                if password_label.replace(name.to_string()).is_some() {
+                    return Err(bad(Rule::LabelTwice));
+                }
+                continue;
+            }
             if fields.iter().any(|(other, _)| other == name) {
                 return Err(bad(Rule::NameTwice));
             }
@@ -162,7 +179,10 @@ impl SepSession {
         if !fields.iter().any(|(_, source)| *source == Source::Locked) {
             return Err(whole(Rule::NoLocked));
         }
-        Ok(Self { fields })
+        Ok(Self {
+            fields,
+            password_label,
+        })
     }
 
     /// Read and check the file at `path`. The error does not name the path.
@@ -185,11 +205,18 @@ impl SepSession {
             .map(|(name, source)| (name.as_str(), *source))
     }
 
-    /// The fields as a file has them, without comments: what vmlab keeps
-    /// beside a disk.
+    /// The label of a packed password, if the file has one.
+    pub fn password_label(&self) -> Option<&str> {
+        self.password_label.as_deref()
+    }
+
+    /// The fields and the label as a file has them, without comments: what
+    /// vmlab keeps beside a disk.
     pub fn text(&self) -> String {
+        let label = self.password_label.iter();
         self.fields()
             .map(|(name, source)| format!("{name} {}\n", source.word()))
+            .chain(label.map(|name| format!("{name} {PASSWORD_LABEL}\n")))
             .collect()
     }
 }
@@ -271,6 +298,30 @@ mod tests {
         assert_eq!((bad.line, bad.rule), (Some(2), Rule::Text));
     }
 
+    /// The label is no field of a session, and a file can be without it.
+    #[test]
+    fn a_file_can_name_the_label_of_a_packed_password() {
+        let session = SepSession::parse(b"made-up password-label\na locked").unwrap();
+        assert_eq!(session.password_label(), Some("made-up"));
+        assert_eq!(session.fields().count(), 1);
+        assert_eq!(session.text(), "a locked\nmade-up password-label\n");
+        assert_eq!(
+            SepSession::parse(session.text().as_bytes()).as_ref(),
+            Ok(&session)
+        );
+        let without = SepSession::parse(b"a locked").unwrap();
+        assert_eq!(without.password_label(), None);
+        assert_ne!(without, session);
+
+        let two = "a locked\nb password-label\nc password-label";
+        assert_eq!(refused(two), (Some(3), Rule::LabelTwice));
+        assert_eq!(refused("b password-label"), (None, Rule::NoField));
+        assert_eq!(
+            refused("b.c password-label"),
+            (Some(1), Rule::NameCharacters)
+        );
+    }
+
     /// No error and no `Debug` text has a word of the file.
     #[test]
     fn nothing_of_the_file_is_shown() {
@@ -295,7 +346,7 @@ mod tests {
         std::fs::write(&path, "a zero\nb never").unwrap();
         assert_eq!(
             error(&path),
-            "line 2: a source is one of zero, locked, state, zero-bytes"
+            "line 2: a source is one of zero, locked, state, zero-bytes, password-label"
         );
         std::fs::write(&path, "a locked\n".repeat(MOST_BYTES)).unwrap();
         assert_eq!(error(&path), "the file has at most 4096 bytes");

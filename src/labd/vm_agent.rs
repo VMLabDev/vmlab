@@ -1223,7 +1223,19 @@ impl AgentHandle {
         logon: Option<Logon>,
     ) -> Result<ExecOutput> {
         let display = argv.join(" ");
-        let mut session = self.open_exec(argv, env, cwd, logon).await?;
+        let session = self.open_exec(argv, env, cwd, logon).await?;
+        self.collect_exec(session, display, stdin, timeout, None)
+            .await
+    }
+
+    pub(super) async fn collect_exec(
+        &self,
+        mut session: AgentSession,
+        display: String,
+        stdin: Option<Vec<u8>>,
+        timeout: Duration,
+        stream: Option<&super::Streamer>,
+    ) -> Result<ExecOutput> {
         let sender = session.sender();
         // Let an in-flight frame finish if the exec ends during a write.
         // Dropping the session closes its credit and wakes a blocked sender.
@@ -1246,6 +1258,8 @@ impl AgentHandle {
         let collect_output = async {
             let mut out = Vec::new();
             let mut err = Vec::new();
+            let mut stdout = LiveOutput::default();
+            let mut stderr = LiveOutput::default();
             loop {
                 let ev = session.recv().await;
                 if let Some(SessionEvent::Data(b) | SessionEvent::Stderr(b)) = &ev
@@ -1260,8 +1274,18 @@ impl AgentHandle {
                     );
                 }
                 match ev {
-                    Some(SessionEvent::Data(b)) => out.extend(b),
-                    Some(SessionEvent::Stderr(b)) => err.extend(b),
+                    Some(SessionEvent::Data(b)) => {
+                        out.extend(b);
+                        if let Some(stream) = stream {
+                            stdout.send(stream, "stdout", &out).await;
+                        }
+                    }
+                    Some(SessionEvent::Stderr(b)) => {
+                        err.extend(b);
+                        if let Some(stream) = stream {
+                            stderr.send(stream, "stderr", &err).await;
+                        }
+                    }
                     Some(SessionEvent::Exited(code)) => {
                         return Ok(ExecOutput {
                             exit_code: code,
@@ -3320,11 +3344,53 @@ async fn close_session(inner: &Arc<Inner>, id: u32) {
     });
 }
 
+/// Stream complete characters from one collected output. The CLI can recover
+/// a missed chunk from the final reply, whose offsets count UTF-8 bytes
+/// after lossy conversion.
+#[derive(Default)]
+struct LiveOutput {
+    consumed: usize,
+    written: usize,
+}
+
+impl LiveOutput {
+    async fn send(&mut self, stream: &super::Streamer, name: &str, bytes: &[u8]) {
+        let mut next = &bytes[self.consumed..];
+        if let Some(last) = next.utf8_chunks().last() {
+            let tail = last.invalid();
+            if std::str::from_utf8(tail).is_err_and(|e| e.error_len().is_none()) {
+                next = &next[..next.len() - tail.len()];
+            }
+        }
+        if !next.is_empty() {
+            let text = String::from_utf8_lossy(next);
+            stream
+                .chunk(format!("{name}:{}:{text}", self.written))
+                .await;
+            self.consumed += next.len();
+            self.written += text.len();
+        }
+    }
+}
+
 /// Re-expose one terminal session as a raw-byte unix socket at `sock_path`:
 /// the first client with the daemon's UID is bridged to the session. When it hangs up
 /// (or the shell exits) the session closes and the socket is unlinked.
 /// Nobody connecting within a minute also closes it.
 pub async fn expose_terminal_socket(session: AgentSession, sock_path: PathBuf) -> Result<()> {
+    // Keep the PTY byte stream raw. Its local companion socket carries
+    // only the agent's exit status, and closes empty on a detach.
+    let (exit, status) = tokio::sync::oneshot::channel::<i32>();
+    crate::labd::one_shot::serve_one(
+        sock_path.with_extension("exit"),
+        move |mut socket| async move {
+            if let Ok(code) = status.await {
+                let _ = socket.write_i32(code).await;
+            }
+        },
+        || async {},
+    )
+    .await?;
     let idle = std::sync::Arc::new(tokio::sync::Mutex::new(Some(session)));
     let abandoned = idle.clone();
     crate::labd::one_shot::serve_one(
@@ -3354,7 +3420,11 @@ pub async fn expose_terminal_socket(session: AgentSession, sock_path: PathBuf) -
                                     break;
                                 }
                             }
-                            Some(SessionEvent::Exited(_)) | Some(SessionEvent::Error(_)) | None => break,
+                            Some(SessionEvent::Exited(code)) => {
+                                let _ = exit.send(code);
+                                break;
+                            }
+                            Some(SessionEvent::Error(_)) | None => break,
                             Some(_) => {}
                         }
                     }
@@ -4353,12 +4423,12 @@ mod tests {
                                     })
                                     .await;
                                 }
-                            } else if payload == b"exit\r" {
+                            } else if payload == b"exit\r" || payload == b"exit 37\r" {
                                 // The shell exits, as `exit` at a prompt does.
                                 terminals.retain(|&id| id != channel);
                                 send(AgentMsg::Exited {
                                     id: channel,
-                                    code: 0,
+                                    code: if payload == b"exit\r" { 0 } else { 37 },
                                 })
                                 .await;
                             } else {
@@ -5380,6 +5450,20 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(out.stdout, br"ran:whoami as:PROBE\dev:true");
+    }
+
+    #[tokio::test]
+    async fn live_exec_output_waits_only_for_the_rest_of_a_split_character() {
+        let (stream, mut rx) = crate::proto::server::Streamer::test_channel();
+        let mut output = LiveOutput::default();
+        output.send(&stream, "stdout", b"a\xc3").await;
+        output.send(&stream, "stdout", "aé".as_bytes()).await;
+        for expected in ["stdout:0:a", "stdout:1:é"] {
+            let crate::proto::Message::Stream { chunk, .. } = rx.try_recv().unwrap() else {
+                panic!("expected output before exit");
+            };
+            assert_eq!(chunk, expected);
+        }
     }
 
     #[tokio::test]
@@ -6653,12 +6737,16 @@ mod tests {
         expose_terminal_socket(session, sock.clone()).await.unwrap();
 
         let mut client = UnixStream::connect(&sock).await.unwrap();
-        client.write_all(b"exit\r").await.unwrap();
+        let mut status = UnixStream::connect(sock.with_extension("exit"))
+            .await
+            .unwrap();
+        client.write_all(b"exit 37\r").await.unwrap();
         let mut rest = Vec::new();
         tokio::time::timeout(Duration::from_secs(5), client.read_to_end(&mut rest))
             .await
             .expect("the bridge stayed open after the shell exited")
             .unwrap();
+        assert_eq!(status.read_i32().await.unwrap(), 37);
     }
 
     /// The whole watch contract from the host's side: one nudge, a drain
