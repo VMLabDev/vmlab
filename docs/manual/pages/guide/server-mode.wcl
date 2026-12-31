@@ -126,10 +126,10 @@ SRC
   }
 
   p <<DOC
-    The ports stay open after `vmlab up` has ended, until the lab is down. When
-    the connection is lost, open connections end with an error. The ports stay,
-    and work again when the client is back. A port that vmlab has picked keeps
-    its number.
+    The ports stay open after `vmlab up` has ended, until the machine
+    stops or the lab is down. When the connection is lost, open connections end
+    with an error. The ports stay, and work again when the client is back. A port
+    that vmlab has picked keeps its number, also when the machine starts again.
   DOC
 
   p <<DOC

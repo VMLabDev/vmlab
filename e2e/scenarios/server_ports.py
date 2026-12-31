@@ -60,8 +60,9 @@ def datagram(port: int, data: bytes) -> bytes:
             raise ScenarioFailed(f"a datagram of {len(data)} bytes did not come back") from error
 
 
-def listeners(user: str) -> set[str]:
-    """The sockets of this user that the network or this machine can reach."""
+def listeners(user: str, with_inode: bool = False) -> set[str]:
+    """The sockets of this user that the network or this machine can reach. A port that
+    was closed and opened again has another inode."""
     uid = os.stat(f"/home/{user}").st_uid
     found = set()
     for kind in ("tcp", "tcp6", "udp", "udp6"):
@@ -70,7 +71,7 @@ def listeners(user: str) -> set[str]:
                 words = row.split()
                 # 0A is LISTEN. A UDP socket that waits for all is 07.
                 if int(words[7]) == uid and words[3] == ("0A" if "tcp" in kind else "07"):
-                    found.add(f"{kind} {words[1]}")
+                    found.add(f"{kind} {words[1]}" + (f" {words[9]}" if with_inode else ""))
     return found
 
 
@@ -139,15 +140,18 @@ def through_cuts(a: Accounts) -> None:
             a.h.wait_until(lambda: answers(port), timeout=60, interval=0.2, what=f"port {port}")
         want(where(a, "8082") == a.free, "the free port is another one")
 
-    ports = listeners("dana")
+    ports = listeners("dana", with_inode=True)
     with socket.create_connection((HOME, 18080), timeout=30) as stream:
         stream.sendall(b"before\n")
         want(stream.recv(100) == b"before\n", "the connection does not work")
         cut(a, 5)
         # It can not go on, and must not look like a good end.
         want((how := ended(stream)) == "reset", f"a connection in a cut ends with {how}")
-    want(listeners("dana") == ports, "the ports did not stay open")
     all_open()
+    # By now the client has the list of the server again.
+    a.h.wait_until(lambda: "not open" not in a.dana("status").out, timeout=30, what="all forwards")
+    time.sleep(2)
+    want(listeners("dana", with_inode=True) == ports, "the ports have closed for a moment")
     a.dana("vm", "stop", "box", timeout=300)
     a.dana("vm", "start", "box", timeout=300)
     a.ready("box")

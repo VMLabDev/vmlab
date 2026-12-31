@@ -39,7 +39,7 @@ From `e2e/scenarios/server_ports.py`:
 | | The ports of the client | What a program there sees |
 |---|---|---|
 | Cut of 5 s | Stay open | A reset. A new connection works when the client is back |
-| The machine stops and starts | Stay open, with the same number, also a free port | The same |
+| The machine stops and starts | Close, and open again on the same number, also a free port | The same |
 | A new client program | Close, and open again on the same number | The same |
 | A port is taken by another program | The other ports open | `up`, `port` and `status` name it. It opens some seconds after it is free |
 
