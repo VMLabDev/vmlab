@@ -33,9 +33,9 @@ const TEXT: usize = 16 * 1024 * 1024;
 const PART: usize = 256 * 1024;
 
 /// Time for the text of a client on a slow connection.
-const PATIENCE: Duration = Duration::from_secs(60);
+pub(crate) const PATIENCE: Duration = Duration::from_secs(60);
 
-/// Time for the lab daemon. It gives up the guest after 10 s, and the viewer waits 12 s.
+/// Time for the lab daemon. It gives up the guest after 10 s.
 const ANSWER: Duration = Duration::from_secs(15);
 
 /// Opens a channel.

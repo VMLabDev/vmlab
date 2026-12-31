@@ -31,7 +31,7 @@ use crate::clientd::{self, Want};
 use crate::config::hypervisor::HypervisorKind;
 use crate::proto::server::Server;
 use crate::remote_console;
-use crate::remote_console::clipboard::Shared;
+use crate::remote_console::clipboard::{PATIENCE, Shared};
 use crate::status::{MachineKind, PowerState};
 use crate::viewer::{self, ConsoleViewer, Transport};
 
@@ -175,7 +175,12 @@ pub fn run_native(server: &str, lab: &str, vm: &str, clipboard: Option<String>) 
             }
             None => None,
         };
-        let command = viewer.command_at(&socket, &lab_socket, vm);
+        let mut command = viewer.command_at(&socket, &lab_socket, vm);
+        if viewer.clipboard.is_some() {
+            command
+                .arg("--clipboard-timeout")
+                .arg(PATIENCE.as_secs().to_string());
+        }
         let mut window = tokio::process::Command::from(command)
             .spawn()
             .context("starting vmlab-hv-viewer")?;
