@@ -2,9 +2,10 @@
 //! contexts with which a program of the guest asks for the password of the
 //! user and then asks if a rule is met.
 //!
-//! **Sources.** Our own boots of 27.3.1 (TR, `card-3759.md`, `card-3848.md`): the frame of a
-//! request and of an answer, the numbers of the commands and their sizes. What
-//! a context means here is a choice of ours (mark D).
+//! **Sources.** Our own boots of 27.3.1 (TR, `card-3759.md` and
+//! `card-3848.md`): the frame of a request and of an answer, the numbers of the
+//! commands and their sizes. What a context means here is a choice of ours
+//! (mark D).
 //!
 //! **Rules.** A context says that the user is there only after
 //! [`Credentials::verified`], which the SEP model calls when the right password
@@ -14,16 +15,15 @@
 //! machine and this start: its handle is made at random, and a reset ends it.
 //! There is no fingerprint reader. Nothing of a context goes into a log.
 //!
-//! **A password goes back only to its user** (card #3848): the dialog for an
-//! administrator checks it by itself and reads it out of the context where a
-//! program has put it. Only a program of the user of that context gets it, and
-//! reading it gives no proof ([`Credentials::data`]).
+//! **An entered password goes back only to its user** (card #3848). The dialog
+//! for an administrator puts the password into a context, and the service
+//! behind it reads it there, to check it itself. Only a program of the user of
+//! that context gets it, packed as it came, and reading it gives no proof.
 
 #[cfg(test)]
 pub mod tests;
 
 use std::collections::BTreeSet;
-use std::time::Instant;
 
 use aes_gcm::aead::OsRng;
 use aes_gcm::aead::consts::U16;
@@ -61,19 +61,18 @@ const ROOM: u32 = 69;
 /// The data of a context that the guest asks for: the seed of the key with
 /// which it packs a password. The question for its size alone comes first.
 pub const SEED: u32 = 0x0d;
-pub const SEED_SIZE: usize = 32;
-/// What a program sets in a context: a packed password. Its first byte is the
-/// form of the packing, and the nonce, the text and the tag follow.
+const SEED_SIZE: usize = 32;
+/// What a program sets in a context, and what the service behind a dialog reads
+/// there: a packed password. Its first byte is the form of the packing, and the
+/// nonce, the text and the tag follow.
 pub const PACKED: u32 = 7;
 const FORM: u8 = 2;
 const NONCE: usize = 16;
 const TAG: usize = 16;
-/// The age of the password: the first property of the data [`PACKED`], with the
-/// number of a property in the upper half of the type (TR, card #3848).
-pub const AGE: u32 = 1 << 16 | PACKED;
-/// The one parameter of a question for the password: its type, its size and its
-/// byte (TR).
-pub const HOW: [u8; 9] = [14, 0, 0, 0, 1, 0, 0, 0, 1];
+/// What stands behind the type and "the size alone" in a question for the
+/// password: a count of 1, and the parameter of the type 14 with one byte, the
+/// form of the packing that the program can read (TR).
+pub const HOW: [u8; 13] = [1, 0, 0, 0, 14, 0, 0, 0, 1, 0, 0, 0, FORM];
 
 /// The bytes of a context's handle.
 pub const HANDLE: usize = 16;
@@ -109,7 +108,8 @@ pub enum Refusal {
     NoContext,
     /// The password of the user does not meet this rule.
     NoRule,
-    /// The question about a rule has a parameter that is not known.
+    /// The question about a rule or for a password has a parameter that is not
+    /// known.
     Parameter,
     /// [`MOST_CONTEXTS`] are there.
     Full,
@@ -119,7 +119,7 @@ pub enum Refusal {
     Packed,
     /// The context is for another user.
     OtherUser,
-    /// No password is in the context, or it was told to forget it.
+    /// No password is in the context, or a program told it to forget it.
     NoPassword,
     /// The host gives no memory behind the buffers.
     NoBuffer,
@@ -144,7 +144,7 @@ fn key(seed: &[u8; SEED_SIZE], handle: &Handle, label: &str) -> Zeroizing<[u8; 3
 type Cipher = aes_gcm::AesGcm<Aes256, U16>;
 
 /// The password that a program has packed for the context `handle`.
-fn unpack(
+pub fn unpack(
     seed: &[u8; SEED_SIZE],
     handle: &Handle,
     label: &str,
@@ -160,22 +160,13 @@ fn unpack(
     password.map(Zeroizing::new).map_err(|_| Refusal::Packed)
 }
 
-/// A password that a program has set in a context.
-struct Entered {
-    password: Zeroizing<Vec<u8>>,
-    at: Instant,
-}
-
-/// What a program sets in the context `handle`, with the seed that it asked
-/// for: `password`, packed.
-#[cfg(any(test, fuzzing))]
+/// Pack `password` as a program does that sets it in the context `handle`.
 pub fn pack(seed: &[u8; SEED_SIZE], handle: &Handle, label: &str, password: &[u8]) -> Vec<u8> {
-    let nonce = [7; NONCE];
+    let mut nonce = [0; NONCE];
+    OsRng.fill_bytes(&mut nonce);
     let cipher = Cipher::new_from_slice(&key(seed, handle, label)[..]).expect("a key of 32 bytes");
-    let text = cipher
-        .encrypt(&nonce.into(), password)
-        .expect("a short text");
-    [&[FORM], &nonce[..], &text].concat()
+    let text = cipher.encrypt(&nonce.into(), password);
+    [&[FORM], &nonce[..], &text.expect("a short text")].concat()
 }
 
 struct Context {
@@ -183,22 +174,12 @@ struct Context {
     seed: Zeroizing<[u8; SEED_SIZE]>,
     /// The user it is for.
     user: u32,
-    entered: Option<Entered>,
+    password: Option<Zeroizing<Vec<u8>>>,
     /// The user whose password was checked.
     proof: Option<u32>,
 }
 
 impl Context {
-    /// The password of this context for a program of the user `asker`. Nobody
-    /// else gets it: neither a program with no user, nor any program when the
-    /// context is for no user in particular.
-    fn entered_for(&self, asker: u32) -> Result<&Entered, Refusal> {
-        if self.user == NO_USER || self.user != asker {
-            return Err(Refusal::OtherUser);
-        }
-        self.entered.as_ref().ok_or(Refusal::NoPassword)
-    }
-
     /// Whether the password was checked of each user that a question names: the
     /// one of the program that asks, `asker`, and those of its parameters. A
     /// question that names nobody gets no yes.
@@ -219,9 +200,6 @@ pub struct Credentials {
     /// The commands that failed, each with its reason: named once.
     refused: BTreeSet<(u8, Refusal)>,
 }
-
-/// The command of a request, and the answer to it.
-type Answer = (u8, Zeroizing<Vec<u8>>);
 
 /// A request behind its head.
 struct Request<'a> {
@@ -297,18 +275,16 @@ impl<'a> Request<'a> {
 }
 
 impl Credentials {
-    /// The answer to the request in `bytes`, head and all. It can hold a
-    /// password, so it is cleared behind its use.
-    pub fn answer(&mut self, bytes: &[u8]) -> Result<Answer, (u8, Refusal)> {
+    /// The answer to the request in `bytes`, head and all.
+    pub fn answer(&mut self, bytes: &[u8]) -> Result<(u8, Vec<u8>), (u8, Refusal)> {
         let request = Request::parse(bytes).map_err(|refusal| (0, refusal))?;
-        let body = self.run(&request);
-        let body = Zeroizing::new(body.map_err(|refusal| (request.command, refusal))?);
-        // All of its room at once: a buffer that grows leaves a copy behind.
-        let mut answer = Zeroizing::new(Vec::with_capacity(ANSWER_HEAD + body.len()));
-        answer.extend([1, 0, ANSWER_HEAD as u8, 0]);
+        let body = self
+            .run(&request)
+            .map_err(|refusal| (request.command, refusal))?;
+        let mut answer = vec![1, 0, ANSWER_HEAD as u8, 0];
         answer.extend(request.number);
         answer.resize(ANSWER_HEAD, 0);
-        answer.extend(&body[..]);
+        answer.extend(body);
         Ok((request.command, answer))
     }
 
@@ -384,7 +360,7 @@ impl Credentials {
             handle,
             seed,
             user,
-            entered: None,
+            password: None,
             proof: None,
         });
         // The byte behind the handle is how much the guest is to log: nothing.
@@ -394,29 +370,28 @@ impl Credentials {
         Ok(answer)
     }
 
-    /// The data of a context, or its size alone: the seed, the password that a
-    /// program has set there, and the age of that password. The guest checks the
-    /// password itself: that it can read it proves nothing.
+    /// The data of a context, or the size of it alone: the seed, or the password
+    /// that a program has set there. The password is for a program of the user
+    /// of the context: `asker` has to be this user. A program with no user gets
+    /// none, and nobody gets the one of a context that is for no user in
+    /// particular. To read it proves nothing.
     fn data(&mut self, body: &[u8], asker: u32) -> Result<Vec<u8>, Refusal> {
-        let context = self.context(&handle(body)?)?;
+        let label = self.label.clone();
+        let handle = handle(body)?;
+        let context = self.context(&handle)?;
         let kind = word(body, HANDLE)?;
-        let (alone, parameters) = match body.get(HANDLE + 4..) {
-            Some([alone, parameters @ ..]) => (*alone, parameters),
+        let (alone, rest) = match body.get(HANDLE + 4..) {
+            Some([alone, rest @ ..]) => (*alone, rest),
             _ => return Err(Refusal::Form),
         };
-        let one = [&1u32.to_le_bytes()[..], &HOW].concat();
         let data = match kind {
             SEED => context.seed.to_vec(),
-            AGE | PACKED => {
-                let known = if kind == AGE { &[0; 4][..] } else { &one };
-                if alone > 1 || parameters != known {
-                    return Err(Refusal::Parameter);
-                }
-                let entered = context.entered_for(asker)?;
-                match kind {
-                    AGE => entered.at.elapsed().as_secs().to_le_bytes().to_vec(),
-                    _ => entered.password.to_vec(),
-                }
+            PACKED if alone > 1 || *rest != HOW => return Err(Refusal::Parameter),
+            PACKED if asker == NO_USER || asker != context.user => return Err(Refusal::OtherUser),
+            PACKED => {
+                let password = context.password.as_ref().ok_or(Refusal::NoPassword)?;
+                let label = label.ok_or(Refusal::NoLabel)?;
+                pack(&context.seed, &handle, &label, password)
             }
             _ => return Err(Refusal::NotBuilt),
         };
@@ -427,7 +402,8 @@ impl Credentials {
     }
 
     /// Take the password that a program has packed with the seed of the context.
-    /// It proves nothing before the check.
+    /// It proves nothing before the check. The size 0 tells the context to
+    /// forget the one that it has (TR).
     fn set(&mut self, body: &[u8]) -> Result<Vec<u8>, Refusal> {
         let label = self.label.clone();
         let handle = handle(body)?;
@@ -436,9 +412,8 @@ impl Credentials {
             return Err(Refusal::NotBuilt);
         }
         let size = word(body, HANDLE + 4)? as usize;
-        // The program tells the context to forget the password (TR).
         if size == 0 {
-            context.entered = None;
+            context.password = None;
             return Ok(Vec::new());
         }
         if size > 1 + NONCE + MOST_SECRET + TAG {
@@ -447,10 +422,7 @@ impl Credentials {
         let packed = body.get(HANDLE + 8..).and_then(|rest| rest.get(..size));
         let packed = packed.ok_or(Refusal::Form)?;
         let label = label.ok_or(Refusal::NoLabel)?;
-        context.entered = Some(Entered {
-            password: unpack(&context.seed, &handle, &label, packed)?,
-            at: Instant::now(),
-        });
+        context.password = Some(unpack(&context.seed, &handle, &label, packed)?);
         Ok(Vec::new())
     }
 
@@ -474,8 +446,7 @@ impl Credentials {
     /// The password in the context `handle`, for a check that names the context
     /// in the place of the password.
     pub fn password(&mut self, handle: &Handle) -> Result<Option<Zeroizing<Vec<u8>>>, Refusal> {
-        let entered = self.context(handle)?.entered.as_ref();
-        Ok(entered.map(|entered| entered.password.clone()))
+        Ok(self.context(handle)?.password.clone())
     }
 
     /// The right password has opened the key bag of `user`: the context

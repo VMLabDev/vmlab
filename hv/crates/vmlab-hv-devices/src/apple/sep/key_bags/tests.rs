@@ -756,8 +756,7 @@ fn only_the_right_password_of_the_user_gives_a_context_its_proof() {
     contexts::run(&mut all, credentials::DELETE, &ended).unwrap();
     // A program told this context to forget the right one (card #3848).
     let forgot = contexts::entered(&mut all, contexts::USER);
-    let empty = [&forgot[..], &credentials::PACKED.to_le_bytes(), &[0; 17]].concat();
-    contexts::run(&mut all, credentials::SET, &empty).unwrap();
+    contexts::run(&mut all, credentials::SET, &contexts::forget(&forgot)).unwrap();
     for own in [mistyped, nothing, ended, forgot, [0; 16]] {
         assert_eq!(check(&mut bags, &mut all, USER, &own, &context), wrong);
         assert!(!met(&mut all, &context));

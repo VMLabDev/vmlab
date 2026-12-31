@@ -195,7 +195,7 @@ pub fn contexts(mut data: &[u8]) {
     let known = data.windows(SECRET.len()).any(|bytes| bytes == SECRET);
     let mut proven = std::collections::BTreeSet::new();
     // The user of each context, and the password that was set there.
-    let mut held = std::collections::BTreeMap::<[u8; HANDLE], (u32, Option<Vec<u8>>)>::new();
+    let mut held = std::collections::BTreeMap::<[u8; HANDLE], (u32, Option<([u8; 32], Vec<u8>)>)>::new();
     // The frame as it is: whatever is in it.
     let _ = all.answer(data);
     let mut handles: Vec<[u8; HANDLE]> = Vec::new();
@@ -240,14 +240,14 @@ pub fn contexts(mut data: &[u8]) {
             let Ok((_, seed)) = all.answer(&build(credentials::DATA, &seed)) else {
                 continue;
             };
-            let seed = seed[credentials::ANSWER_HEAD..].first_chunk().unwrap();
+            let seed: [u8; 32] = seed[credentials::ANSWER_HEAD..].try_into().unwrap();
             let password = &body[..body.len().min(credentials::MOST_SECRET)];
-            let packed = credentials::pack(seed, &handle, LABEL, password);
+            let packed = credentials::pack(&seed, &handle, LABEL, password);
             let kind = credentials::PACKED.to_le_bytes();
             let size = (packed.len() as u32).to_le_bytes();
             let set = [&kind[..], &size, &packed].concat();
             all.answer(&build(credentials::SET, &set)).unwrap();
-            held.get_mut(&handle).expect("a context").1 = Some(password.to_vec());
+            held.get_mut(&handle).expect("a context").1 = Some((seed, password.to_vec()));
             continue;
         }
         let kind = body.first_chunk().map(|kind| u32::from_le_bytes(*kind));
@@ -271,11 +271,14 @@ pub fn contexts(mut data: &[u8]) {
             // only forget the password.
             credentials::SET => held.get_mut(&handle.unwrap()).unwrap().1 = None,
             credentials::DATA if kind != Some(credentials::SEED) => {
-                let (user, password) = &held[&handle.expect("a context")];
+                let handle = handle.expect("a context");
+                let (user, password) = &held[&handle];
                 assert!(*user == 501 && !nobody);
-                let password = password.as_ref().expect("a password");
-                if kind == Some(credentials::PACKED) && body[4] == 0 {
-                    assert_eq!(answer, password);
+                let (seed, password) = password.as_ref().expect("a password");
+                assert_eq!(kind, Some(credentials::PACKED));
+                if body[4] == 0 {
+                    let there = credentials::unpack(seed, &handle, LABEL, answer);
+                    assert_eq!(&there.unwrap()[..], &password[..]);
                 }
             }
             credentials::VERIFY if answer[..4] != [0; 4] => {

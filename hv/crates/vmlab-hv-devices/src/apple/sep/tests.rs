@@ -1969,8 +1969,11 @@ fn the_credential_manager_answers_a_27_3_1_guest_through_its_buffers() {
         let handle = contexts::entered(&mut sep.credentials, contexts::USER);
         let ask = contexts::question_for_the_password(&handle);
         let (replies, written) = send(&mut sep, &memory, credentials::DATA, &ask);
-        assert_eq!(replies, [message(SCRD_ENDPOINT, REQUEST, 12 + 7, 0, 0)]);
-        assert_eq!(&written[credentials::ANSWER_HEAD..][..7], b"made up");
+        // The packing adds 33 bytes to the 7 of the password.
+        assert_eq!(replies, [message(SCRD_ENDPOINT, REQUEST, 12 + 40, 0, 0)]);
+        let packed = &written[credentials::ANSWER_HEAD..][..40];
+        let password = contexts::open(&mut sep.credentials, &handle, packed);
+        assert_eq!(password, Ok(b"made up".to_vec()));
         let state = sep.save_state().unwrap();
         let text = String::from_utf8(state.clone()).unwrap();
         // As text, and as a list of its bytes.
