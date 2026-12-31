@@ -10,6 +10,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
 use rand::{RngExt as _, SeedableRng as _};
+use rustix::io::Errno;
 use tokio::task::JoinHandle;
 use tokio::time::sleep;
 use vmlab_link::conn::Connection;
@@ -19,6 +20,7 @@ use super::remote::Owner as _;
 use super::*;
 use crate::client_files::fuzzing::{WAIT, World};
 use crate::client_files::list;
+use crate::client_files::message::{How, Now};
 use crate::client_files::server::{self, FileServer};
 use crate::client_files::watch;
 
@@ -201,6 +203,27 @@ impl Drop for Both {
 /// A program of the server. It must not run on a thread that the mount needs.
 async fn in_thread<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> T {
     tokio::task::spawn_blocking(work).await.unwrap()
+}
+
+/// Stops this mount of the test: each request that waits gets an error.
+fn abort(root: &Path) -> std::io::Result<()> {
+    let list = fs::read_to_string("/proc/self/mountinfo")?;
+    let device = list.lines().find_map(|line| {
+        let fields: Vec<_> = line.split(' ').collect();
+        (Path::new(fields[4]) == root).then(|| fields[2].to_owned())
+    });
+    let device = device.ok_or(ErrorKind::NotFound)?;
+    let (_, minor) = device.split_once(':').ok_or(ErrorKind::InvalidData)?;
+    fs::write(format!("/sys/fs/fuse/connections/{minor}/abort"), "1")
+}
+
+/// Sets it when a thread ends, also by a panic.
+struct Stop<'a>(&'a AtomicBool);
+
+impl Drop for Stop<'_> {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
 }
 
 /// Waits until this holds, and gives the time that it took.
@@ -821,7 +844,7 @@ async fn f6_a_link_that_comes_and_goes_leads_no_program_to_the_server() {
     fs::write(client.join("one/image"), vec![b'c'; 4096]).unwrap();
     symlink(&server, client.join("other")).unwrap();
     let place = both.path("lab/src/one");
-    in_thread(move || {
+    let work = in_thread(move || {
         let stop = AtomicBool::new(false);
         let (mut own, mut refused, mut made) = (0, 0, 0);
         std::thread::scope(|scope| {
@@ -834,6 +857,7 @@ async fn f6_a_link_that_comes_and_goes_leads_no_program_to_the_server() {
                     std::thread::sleep(Duration::from_millis(1));
                 }
             });
+            let _stop = Stop(&stop);
             let end = Instant::now() + Duration::from_secs(20);
             for round in 0.. {
                 if own >= 100 && refused >= 100 && made > 0 || Instant::now() > end {
@@ -861,13 +885,78 @@ async fn f6_a_link_that_comes_and_goes_leads_no_program_to_the_server() {
                 let _ = fs::create_dir(place.join(format!("folder-{round}")));
                 let _ = fs::rename(&image, &image);
             }
-            stop.store(true, Ordering::Relaxed);
         });
         assert!(own > 0 && refused > 0 && made > 0, "{own} {refused} {made}");
         assert_eq!(fs::read_dir(&server).unwrap().count(), 1);
         assert_eq!(fs::read(server.join("image")).unwrap(), vec![b's'; 4096]);
-    })
-    .await;
+    });
+    // Its loop ends after 20 s. A request without an answer would hold it for ever.
+    let limit = Duration::from_secs(120);
+    if tokio::time::timeout(limit, work).await.is_err() {
+        let waiting = both.mount.files.pending.all();
+        // Else the end of the test would wait for its thread.
+        let aborted = abort(both.mount.root());
+        panic!("no end after {limit:?}. Requests without an answer: {waiting:?}. {aborted:?}");
+    }
+}
+
+/// A small file that is known is open for the program before the client has opened it.
+/// When its folder is gone by then, the client cannot open it, and that must have an
+/// end for all that waits for the file.
+#[tokio::test]
+async fn f6_a_known_file_in_a_folder_that_is_gone_lets_nobody_wait() {
+    let Some(both) = Both::new().await else {
+        return;
+    };
+    let folder = both.world.path("lab/src/one");
+    fs::create_dir(&folder).unwrap();
+    for name in ["image", "kept"] {
+        fs::write(folder.join(name), "content").unwrap();
+    }
+    let files = &both.mount.files;
+    let find = async |path: &Path| {
+        let mut node = super::tree::ROOT;
+        for name in path.iter().skip(1) {
+            node = files.look_up(node, name).await.unwrap().unwrap().number;
+        }
+        node
+    };
+    let number = find(&folder).await;
+    let image = find(&folder.join("image")).await;
+    let kept = find(&folder.join("kept")).await;
+    let how = How {
+        read: true,
+        ..How::default()
+    };
+    let start = Instant::now();
+    while !files.change(|tree| tree.is_sure(image) && tree.is_sure(kept)) {
+        assert!(start.elapsed() < Duration::from_secs(20), "nobody watches");
+        files.list(number).await.unwrap();
+        sleep(Duration::from_millis(5)).await;
+    }
+    let (before, _) = files.open(kept, how, false).await.unwrap();
+    files.seek(&before, 0, false).await.unwrap();
+    // Its content is here after this.
+    let (first, _) = files.open(image, how, false).await.unwrap();
+    assert_eq!(files.read(&first, 0, 100).await.unwrap(), b"content");
+    files.seek(&first, 0, false).await.unwrap();
+    files.release(first);
+
+    // As the client says it when a link takes the place of the folder.
+    let (parent, name) = (folder.parent().unwrap(), folder.file_name().unwrap());
+    files.change(|tree| tree.told(u64::MAX, parent, name, Now::Gone));
+    // This test has one thread, so both are there before the client is asked.
+    let (one, _) = files.open(image, how, false).await.unwrap();
+    let (two, _) = files.open(image, how, false).await.unwrap();
+    for handle in [&one, &two] {
+        assert_eq!(files.read(handle, 0, 100).await.unwrap(), b"content");
+        let seek = files.seek(handle, 0, false);
+        let done = tokio::time::timeout(Duration::from_secs(10), seek).await;
+        assert_eq!(done.expect("it waits for itself"), Err(Errno::STALE));
+    }
+    // A file that was open before leads there still.
+    let (after, _) = files.open(kept, how, false).await.unwrap();
+    assert_eq!(files.seek(&after, 0, false).await, Ok(0));
 }
 
 #[tokio::test(flavor = "multi_thread")]

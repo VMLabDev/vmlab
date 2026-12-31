@@ -24,6 +24,7 @@ use fuser::{
 use tokio::runtime::Handle as Runtime;
 
 use super::files::{Entry, Files, Handle};
+use super::pending;
 use super::remote::Result;
 use super::tree::Job;
 use crate::client_files::message::{
@@ -106,6 +107,7 @@ pub(super) fn mount(files: &Arc<Files>, at: &Path, runtime: Runtime) -> io::Resu
     config.n_threads = Some(THREADS);
     config.clone_fd = true;
     let is_over = Arc::new(AtomicBool::new(false));
+    runtime.spawn(pending::watch(Arc::downgrade(&files.pending)));
     let mount = Mount {
         files: files.clone(),
         opens: Arc::default(),
@@ -283,10 +285,12 @@ impl Mount {
     fn run<T: Send + 'static>(
         &self,
         request: &Request,
+        kind: &'static str,
         work: impl Future<Output = Result<T>> + Send + 'static,
         answer: impl FnOnce(Result<T>) + Send + 'static,
     ) {
         let pid = request.pid();
+        let place = self.files.pending.add(request.unique().0, kind);
         self.runtime.spawn(async move {
             let mut work = Box::pin(work);
             let result = tokio::select! {
@@ -295,9 +299,13 @@ impl Mount {
                 () = killed(pid) => None,
             };
             match result {
-                Some(result) => answer(result),
+                Some(result) => {
+                    answer(result);
+                    drop(place);
+                }
                 None => {
                     answer(Err(rustix::io::Errno::INTR));
+                    drop(place);
                     // What it opened is dropped here.
                     let _ = work.await;
                 }
@@ -308,10 +316,11 @@ impl Mount {
     fn run_empty(
         &self,
         request: &Request,
+        kind: &'static str,
         work: impl Future<Output = Result<()>> + Send + 'static,
         reply: ReplyEmpty,
     ) {
-        self.run(request, work, |result| match result {
+        self.run(request, kind, work, |result| match result {
             Ok(()) => reply.ok(),
             Err(of) => reply.error(error(of)),
         });
@@ -321,12 +330,13 @@ impl Mount {
     fn run_entry(
         &self,
         request: &Request,
+        kind: &'static str,
         (parent, name): (u64, &OsStr),
         work: impl Future<Output = Result<Entry>> + Send + 'static,
         reply: ReplyEntry,
     ) {
         let (files, name) = (self.files.clone(), name.to_owned());
-        self.run(request, work, move |result| match result {
+        self.run(request, kind, work, move |result| match result {
             Ok(entry) => answer_entry(&files, parent, &name, &entry, reply),
             Err(of) => reply.error(error(of)),
         });
@@ -406,7 +416,7 @@ impl Filesystem for Mount {
             let (files, name) = (files.clone(), name.clone());
             async move { files.look_up(parent.0, &name).await }
         };
-        self.run(request, work, move |result| match result {
+        self.run(request, "lookup", work, move |result| match result {
             Ok(Ok(entry)) => answer_entry(&files, parent.0, &name, &entry, reply),
             Ok(Err(left)) if left.is_zero() => reply.error(Errno::ENOENT),
             Ok(Err(left)) => {
@@ -439,7 +449,7 @@ impl Filesystem for Mount {
     fn getattr(&self, request: &Request, node: INodeNo, _: Option<FileHandle>, reply: ReplyAttr) {
         let files = self.files.clone();
         let work = async move { files.attributes(node.0).await };
-        self.run(request, work, move |result| match result {
+        self.run(request, "getattr", work, move |result| match result {
             Ok((attributes, left)) => reply.attr(&left, &file_attributes(node.0, &attributes)),
             Err(of) => reply.error(error(of)),
         });
@@ -496,7 +506,7 @@ impl Filesystem for Mount {
                 false => files.change_attributes(node.0, handle, changes).await,
             }
         };
-        self.run(request, work, move |result| match result {
+        self.run(request, "setattr", work, move |result| match result {
             Ok((attributes, left)) => reply.attr(&left, &file_attributes(node.0, &attributes)),
             Err(of) => reply.error(error(of)),
         });
@@ -538,7 +548,7 @@ impl Filesystem for Mount {
             files.release(handle);
             Ok(entry)
         };
-        self.run_entry(request, (parent.0, name), work, reply);
+        self.run_entry(request, "mknod", (parent.0, name), work, reply);
     }
 
     fn mkdir(
@@ -555,19 +565,19 @@ impl Filesystem for Mount {
         let (files, own) = (self.files.clone(), name.to_owned());
         let mode = mode.bits() & 0o7777;
         let work = async move { files.make_folder((parent.0, &own), mode).await };
-        self.run_entry(request, (parent.0, name), work, reply);
+        self.run_entry(request, "mkdir", (parent.0, name), work, reply);
     }
 
     fn unlink(&self, request: &Request, parent: INodeNo, name: &OsStr, reply: ReplyEmpty) {
         let (files, name) = (self.files.clone(), name.to_owned());
         let work = async move { files.remove((parent.0, &name), false).await };
-        self.run_empty(request, work, reply);
+        self.run_empty(request, "unlink", work, reply);
     }
 
     fn rmdir(&self, request: &Request, parent: INodeNo, name: &OsStr, reply: ReplyEmpty) {
         let (files, name) = (self.files.clone(), name.to_owned());
         let work = async move { files.remove((parent.0, &name), true).await };
-        self.run_empty(request, work, reply);
+        self.run_empty(request, "rmdir", work, reply);
     }
 
     fn symlink(
@@ -582,7 +592,7 @@ impl Filesystem for Mount {
     ) {
         let (files, own, target) = (self.files.clone(), name.to_owned(), target.to_owned());
         let work = async move { files.make_link((parent.0, &own), &target).await };
-        self.run_entry(request, (parent.0, name), work, reply);
+        self.run_entry(request, "symlink", (parent.0, name), work, reply);
     }
 
     fn rename(
@@ -609,7 +619,7 @@ impl Filesystem for Mount {
                 .rename((parent.0, &name), (new_parent.0, &new_name), replace)
                 .await
         };
-        self.run_empty(request, work, reply);
+        self.run_empty(request, "rename", work, reply);
     }
 
     fn link(
@@ -622,7 +632,7 @@ impl Filesystem for Mount {
     ) {
         let (files, own) = (self.files.clone(), name.to_owned());
         let work = async move { files.add_name(node.0, (parent.0, &own)).await };
-        self.run_entry(request, (parent.0, name), work, reply);
+        self.run_entry(request, "link", (parent.0, name), work, reply);
     }
 
     fn open(&self, request: &Request, node: INodeNo, flags: OpenFlags, _: bool, reply: ReplyOpen) {
@@ -630,7 +640,7 @@ impl Filesystem for Mount {
         let how = how(flags);
         let must_confirm = how.write && must_confirm(request.pid());
         let work = async move { files.open(node.0, how, must_confirm).await };
-        self.run(request, work, move |result| match result {
+        self.run(request, "open", work, move |result| match result {
             Ok((handle, can_keep)) => {
                 let mut flags = FopenFlags::empty();
                 if can_keep {
@@ -674,7 +684,7 @@ impl Filesystem for Mount {
                     .await
             }
         };
-        self.run(request, work, move |result| match result {
+        self.run(request, "create", work, move |result| match result {
             Ok((entry, handle)) => {
                 let name_left = files.show(parent.0, &name, &entry);
                 reply.created_with_ttls(
@@ -704,7 +714,7 @@ impl Filesystem for Mount {
         let handle = self.opens.file(handle);
         let files = self.files.clone();
         let work = async move { files.read(&*handle?, offset, size).await };
-        self.run(request, work, |result| match result {
+        self.run(request, "read", work, |result| match result {
             Ok(content) => reply.data(&content),
             Err(of) => reply.error(error(of)),
         });
@@ -735,7 +745,7 @@ impl Filesystem for Mount {
                 .write(&handle?, offset, content, append, must_sync)
                 .await
         };
-        self.run(request, work, move |result| match result {
+        self.run(request, "write", work, move |result| match result {
             Ok(()) => reply.written(size),
             Err(of) => reply.error(error(of)),
         });
@@ -753,6 +763,7 @@ impl Filesystem for Mount {
         let files = self.files.clone();
         self.run_empty(
             request,
+            "flush",
             async move { files.flush(&*handle?, false).await },
             reply,
         );
@@ -787,6 +798,7 @@ impl Filesystem for Mount {
         let files = self.files.clone();
         self.run_empty(
             request,
+            "fsync",
             async move { files.sync(&*handle?, content_only).await },
             reply,
         );
@@ -809,7 +821,7 @@ impl Filesystem for Mount {
         mut reply: ReplyDirectory,
     ) {
         let work = self.names(node.0, handle, offset);
-        self.run(request, work, move |result| {
+        self.run(request, "readdir", work, move |result| {
             let names = match result {
                 Ok(names) => names,
                 Err(of) => return reply.error(error(of)),
@@ -840,7 +852,7 @@ impl Filesystem for Mount {
     ) {
         let work = self.names(node.0, handle, offset);
         let files = self.files.clone();
-        self.run(request, work, move |result| {
+        self.run(request, "readdirplus", work, move |result| {
             let names = match result {
                 Ok(names) => names,
                 Err(of) => return reply.error(error(of)),
@@ -906,6 +918,7 @@ impl Filesystem for Mount {
         let files = self.files.clone();
         self.run_empty(
             request,
+            "fsyncdir",
             async move { files.sync_folder(node.0).await },
             reply,
         );
@@ -914,7 +927,7 @@ impl Filesystem for Mount {
     fn statfs(&self, request: &Request, node: INodeNo, reply: ReplyStatfs) {
         let files = self.files.clone();
         let work = async move { files.space(node.0).await };
-        self.run(request, work, |result| match result {
+        self.run(request, "statfs", work, |result| match result {
             Ok(of) => {
                 let block = of.block.clamp(1, u32::MAX.into()) as u32;
                 let (files, free) = (of.files, of.free_files);
@@ -946,7 +959,7 @@ impl Filesystem for Mount {
                 false => Ok(()),
             }
         };
-        self.run_empty(request, work, reply);
+        self.run_empty(request, "access", work, reply);
     }
 
     fn lseek(
@@ -965,7 +978,7 @@ impl Filesystem for Mount {
         let handle = self.opens.file(handle);
         let files = self.files.clone();
         let work = async move { files.seek(&*handle?, offset, hole).await };
-        self.run(request, work, |result| match result {
+        self.run(request, "lseek", work, |result| match result {
             Ok(offset) => reply.offset(offset),
             Err(of) => reply.error(error(of)),
         });
@@ -1002,7 +1015,7 @@ impl Filesystem for Mount {
         }
         let files = self.files.clone();
         let work = async move { files.read_link(node.0).await };
-        self.run(request, work, move |result| match result {
+        self.run(request, "getxattr", work, move |result| match result {
             Ok(target) => {
                 let target = target.as_os_str().as_encoded_bytes();
                 match target.len() as u32 {

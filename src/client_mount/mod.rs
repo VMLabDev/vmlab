@@ -10,10 +10,12 @@
 //! - [`remote`] has the requests to the client, also over a cut (section 9),
 //! - [`tree`] has what is known of the files, and for how long (F16),
 //! - [`files`] does what the programs want, with those two,
-//! - [`fuse`] is the way between it and the kernel.
+//! - [`fuse`] is the way between it and the kernel,
+//! - [`pending`] knows which requests of the kernel have no answer yet.
 
 mod files;
 mod fuse;
+mod pending;
 mod remote;
 #[cfg(test)]
 mod tests;

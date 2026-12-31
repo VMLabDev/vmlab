@@ -18,6 +18,7 @@ use tokio::time::{Instant, sleep};
 use tracing::{info, warn};
 use vmlab_link::conn::{Channel, read_message};
 
+use super::pending::Pending;
 use super::remote::{Owner, Remote, RemoteFile, Reply, Result, Turns, of_client};
 use super::tree::{Job, Names, ROOT, To, Tree};
 use crate::client_files::message::{
@@ -174,6 +175,7 @@ impl Contents {
 
 pub(super) struct Files {
     pub remote: Arc<Remote>,
+    pub pending: Arc<Pending>,
     tree: Mutex<Tree>,
     contents: Mutex<Contents>,
     /// By the name that they were opened with.
@@ -226,6 +228,7 @@ impl Files {
     pub fn new() -> Arc<Self> {
         let files = Arc::new(Self {
             remote: Remote::new(),
+            pending: Arc::default(),
             tree: Mutex::new(Tree::new()),
             contents: Mutex::default(),
             spares: Mutex::default(),
@@ -240,7 +243,7 @@ impl Files {
     }
 
     /// Changes what is known, and has the kernel drop what is wrong after it.
-    fn change<T>(self: &Arc<Self>, change: impl FnOnce(&mut Tree) -> T) -> T {
+    pub fn change<T>(self: &Arc<Self>, change: impl FnOnce(&mut Tree) -> T) -> T {
         let mut tree = self.tree();
         let result = change(&mut tree);
         let jobs = tree.take_jobs();
