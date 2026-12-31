@@ -2425,7 +2425,7 @@ mod tests {
         let taken = format!("port {port} is taken by another program");
         // The command says it before the lab starts.
         let said = here.serve_files(&world.list).await.unwrap();
-        assert_eq!(said, [taken.clone()]);
+        assert_eq!(said, std::slice::from_ref(&taken));
         lab.forward(1, wanted);
         assert_eq!(lab.wait(1, ClientPortState::Closed).await.0, Some(taken));
         drop(other);
