@@ -19,5 +19,5 @@ template "e2e-alpine" {
 
   media { kind = "iso" from = "./cloudinit/" label = "CIDATA" }
 
-  provision "scripts/install.ws" { }
+  provision "scripts/install.jrh" { }
 }

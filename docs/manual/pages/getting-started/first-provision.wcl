@@ -9,7 +9,7 @@ page gs_first_provision {
   }
 
   p <<DOC
-    A provision script is a [wscript](guide_scripting) file declared inside
+    A provision script is a [Jarrah](guide_scripting) file declared inside
     the machine it configures. vmlab runs it during `vmlab up` once that
     machine is ready. In this tutorial you write one that waits for the guest,
     runs a command, copies a file in and captures the screen, then run the
@@ -32,15 +32,15 @@ page gs_first_provision {
   DOC
 
   code rust {
-    filename    = "examples/alpine-registry/scripts/setup.ws"
-    source_file = "../../examples/alpine-registry/scripts/setup.ws"
+    filename    = "examples/alpine-registry/scripts/setup.jrh"
+    source_file = "../../examples/alpine-registry/scripts/setup.jrh"
     dedent      = true
   }
 
   p "Four things in this file are the shape of every provision script."
 
   list {
-    li "`use vmlab` imports the host module, which provides `vmlab::sleep_ms` and the other helpers in [wscript API: Term, types and the vmlab module](ref_ws_types)."
+    li "`use vmlab` imports the host module, which provides `vmlab::sleep_ms` and the other helpers in [Jarrah API: Term, types and the vmlab module](ref_ws_types)."
     li "`fn main(lab: Lab)` is the entry point. vmlab calls it with the [Lab handle](ref_ws_lab), from which the script reaches every machine and segment by name."
     li "Methods that can fail return `Result`. The `?` operator propagates an error string out of `setup`, and `expect` in `main` turns it into a failed provision, which fails `vmlab up` with the message followed by the error, as `first-vm setup failed: <err>`."
     li "`wait_ready(600)` blocks until the guest agent answers or 600 seconds pass. A provision runs after its machine is ready, so the call is instant during `up`, but it makes the script correct under `vmlab script` too, where nothing has waited for you."
@@ -49,7 +49,7 @@ page gs_first_provision {
   h2 "Write the script"
 
   p <<DOC
-    In the directory holding the `first-vm` lab file, create `scripts/setup.ws`
+    In the directory holding the `first-vm` lab file, create `scripts/setup.jrh`
     and a file to copy in, `scripts/files/motd`.
   DOC
 
@@ -59,7 +59,7 @@ printf 'provisioned by vmlab\n' > scripts/files/motd
 SRC
   }
 
-  code rust { filename = "scripts/setup.ws" source = <<'SRC'
+  code rust { filename = "scripts/setup.jrh" source = <<'SRC'
 // Wait for the guest, run a command, copy a file in, capture the screen.
 
 use vmlab
@@ -117,7 +117,7 @@ lab "first-vm" {
     memory   = 1GiB
     nic { nat = true }
 
-    provision "scripts/setup.ws" { }
+    provision "scripts/setup.jrh" { }
   }
 }
 SRC
@@ -170,7 +170,7 @@ SRC
     lab handle a provision gets.
   DOC
 
-  code sh { source = "vmlab script scripts/setup.ws" }
+  code sh { source = "vmlab script scripts/setup.jrh" }
 
   p <<DOC
     The one difference is ownership. A provision belongs to the machine that
@@ -194,8 +194,8 @@ SRC
   h2 "Next steps"
 
   list {
-    li "[Guest automation with wscript](guide_scripting) covers the execution model, error handling, the terminal API and multi-machine orchestration."
+    li "[Guest automation with Jarrah](guide_scripting) covers the execution model, error handling, the terminal API and multi-machine orchestration."
     li "[Screens, input and vision](guide_vision) shows `wait_for_text`, `wait_for_image`, keystrokes and mouse input, for guests where the agent is not there yet."
-    li "[wscript API: Machine](ref_ws_machine) lists every method on the machine handle, and [vmlab script](cmd_script) documents the verb."
+    li "[Jarrah API: Machine](ref_ws_machine) lists every method on the machine handle, and [vmlab script](cmd_script) documents the verb."
   }
 }

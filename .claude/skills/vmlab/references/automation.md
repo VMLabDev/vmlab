@@ -4,9 +4,9 @@ vmlab has three automation surfaces. Pick by job:
 
 | Surface | Shape | Runs |
 | --- | --- | --- |
-| `provision "path.ws" {}` | imperative wscript, entry `fn main(lab: Lab)` | once during `vmlab up`, after the machine is ready, at its position among the machine's steps |
+| `provision "path.jrh" {}` | imperative Jarrah, entry `fn main(lab: Lab)` | once during `vmlab up`, after the machine is ready, at its position among the machine's steps |
 | `playbook "folder" {}` | declarative convergence, a config-weave play run inside the guest | during `vmlab up` at its position among the machine's steps, and on demand via `vmlab playbook check|apply` |
-| `on "<event>" { run = "script.ws" }` | imperative wscript, entry `fn handle(event: Event, lab: Lab)` | whenever the bound event fires, in the lab daemon |
+| `on "<event>" { run = "script.jrh" }` | imperative Jarrah, entry `fn handle(event: Event, lab: Lab)` | whenever the bound event fires, in the lab daemon |
 
 Use a playbook for what is done *to* the machine: packages, services, registry
 settings, the toolchain. Use a provision for anything imperative, anything
@@ -15,7 +15,7 @@ login. Use a handler for reacting to something that happened.
 
 ## Provisions
 
-A provision script is declared with a `provision "path.ws" { }` block inside
+A provision script is declared with a `provision "path.jrh" { }` block inside
 the `vm {}` or `container {}` it configures. Entry point `fn main(lab: Lab)`.
 It runs once during `vmlab up`, after that machine is ready, at its position
 among the machine's steps, interleaved with the machine's playbooks in
@@ -27,14 +27,14 @@ machine declares the order it needs with `depends_on_provision`:
 ```wcl
 vm "dc01" {
   template = "x86_64/windows-server-2025"
-  provision "scripts/promote-dc.ws" { }
+  provision "scripts/promote-dc.jrh" { }
 }
 
 vm "ws01" {
   template             = "x86_64/windows-11"
   depends_on           = ["dc01"]   // boot once dc01 answers
   depends_on_provision = ["dc01"]   // join once dc01 is a controller
-  provision "scripts/join-domain.ws" { }
+  provision "scripts/join-domain.jrh" { }
 }
 ```
 
@@ -56,14 +56,14 @@ guest is down or mid-reboot, but it cannot see a reboot that finishes between
 two probes. To watch a reboot the script asked for, read `boot_id` before
 asking and call `wait_rebooted` after.
 
-An **ad-hoc run** is `vmlab script scripts/whatever.ws`, given a path relative
+An **ad-hoc run** is `vmlab script scripts/whatever.jrh`, given a path relative
 to the lab root. It uses the same `main(lab)` entry point against the running
 lab, with no owning machine.
 
 A **template build script** gets the same API scoped to the single build VM.
 
 Relative local paths in a script resolve against the script's own directory,
-not the lab root: a `copy_to("scripts/setup.ps1", …)` from `scripts/join.ws`
+not the lab root: a `copy_to("scripts/setup.ps1", …)` from `scripts/join.jrh`
 reads `scripts/scripts/setup.ps1`. This is what lets a provision ship reference
 images and payload files beside itself, and it holds for template builds, which
 run from a separate working directory.
@@ -88,8 +88,8 @@ fails the provision run, which fails `vmlab up`. An error inside a handler is
 logged with a warning and nothing else stops.
 
 The language, the `Lab`/`Machine`/`Segment`/`Term` handles and the exec, copy
-and terminal surfaces are in wscript-language.md, wscript-lab-api.md and
-wscript-machine-api.md.
+and terminal surfaces are in jarrah-language.md, jarrah-lab-api.md and
+jarrah-machine-api.md.
 
 ## Events and handlers
 
@@ -132,7 +132,7 @@ terminal, and `vmlab logs` shows them.
 
 ### Writing a handler
 
-An `on "<event>" { run = "<script.ws>" }` block at lab level binds the event to
+An `on "<event>" { run = "<script.jrh>" }` block at lab level binds the event to
 a handler script. The script's entry point is `fn handle(event: Event, lab: Lab)`:
 `event.name` is the event, `event.vm` is the machine's name for machine events
 and empty otherwise, and `event.data` is the JSON payload as text. `lab` is the
@@ -143,13 +143,13 @@ crashed, copy files off it, or start it again.
 # vmlab.wcl
 lab "ad-lab" {
   // …
-  on "vm.crashed"    { run = "scripts/collect-dumps.ws" }
-  on "host.disk_low" { run = "scripts/alert.ws" }
+  on "vm.crashed"    { run = "scripts/collect-dumps.jrh" }
+  on "host.disk_low" { run = "scripts/alert.jrh" }
 }
 ```
 
 ```rust
-// scripts/collect-dumps.ws
+// scripts/collect-dumps.jrh
 use vmlab
 
 fn handle(event: Event, lab: Lab) {
@@ -419,7 +419,7 @@ vm "buildbox" {
   template = "x86_64/linux-modern"
   nic { nat = true }
 
-  provision "scripts/setup.ws" { }
+  provision "scripts/setup.jrh" { }
   playbook "playbooks/baseline" {
     play = "baseline"
     var "tz" { value = "UTC" }
@@ -577,7 +577,7 @@ rather than looping.
 
 Provisions and playbooks are one ordered list per machine. They run in the order
 their blocks appear inside that machine, once it is ready. So in the example
-above `scripts/setup.ws` runs, then the `baseline` play. Other machines run their
+above `scripts/setup.jrh` runs, then the `baseline` play. Other machines run their
 own lists at the same time. A machine with `depends_on = ["buildbox"]` starts as
 soon as `buildbox` is ready, without waiting for that list; one with
 `depends_on_provision = ["buildbox"]` holds its own first step until `buildbox`'s

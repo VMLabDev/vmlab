@@ -1,5 +1,5 @@
-// Screenshot through the wscript Machine handle (same daemon path as
-// `vmlab vm screenshot`). Run with `vmlab script scripts/shot.ws`.
+// Screenshot through the Jarrah Machine handle (same daemon path as
+// `vmlab vm screenshot`). Run with `vmlab script scripts/shot.jrh`.
 use vmlab
 
 fn main(lab: Lab) {

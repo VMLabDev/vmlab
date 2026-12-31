@@ -373,7 +373,7 @@ SRC
     `cidr` must parse as a CIDR. Redirect rules are evaluated before block
     rules; within a layer the most specific match wins, and ties go to
     declaration order. Scripts can add and remove rules at runtime; see
-    [Guest automation with wscript](guide_scripting).
+    [Guest automation with Jarrah](guide_scripting).
   DOC
 
   h2 "redirect {}"

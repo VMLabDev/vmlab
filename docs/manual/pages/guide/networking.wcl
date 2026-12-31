@@ -287,7 +287,7 @@ SRC
 
   p <<DOC
     Two enforcement layers are declared in the lab file and mutable at
-    runtime from wscript. Runtime mutation is a first-class lab scenario:
+    runtime from Jarrah. Runtime mutation is a first-class lab scenario:
     block the DC and watch the client fail over. There is no `vmlab net`
     command; static rules belong in `vmlab.wcl` and dynamic ones in scripts.
   DOC
@@ -349,7 +349,7 @@ SRC
     From a script, `Segment.block`, `block_port`, `redirect`, `dns_set` and
     `dns_sinkhole` each return a rule id, and `unblock` and `dns_clear`
     remove one. `rules` lists what is currently in force. The full API is in
-    [wscript API: Lab and Segment](ref_ws_lab).
+    [Jarrah API: Lab and Segment](ref_ws_lab).
   DOC
 
   h2 "Global segments and cross-host trunks"

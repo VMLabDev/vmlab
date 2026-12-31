@@ -100,7 +100,7 @@ vm "<name>" {
 | `share {}` | children | none | Shared folders over virtiofs or SMB. SMB shares require at least one NIC. |
 | `media {}` | children | none | ISO or floppy images built from a folder. |
 | `login {}` | children | none | Identities `exec`, `shell` and the workspace syncer run as on this VM. Without one every verb keeps the agent identity. |
-| `provision {}` | children | none | wscript scripts run on `vmlab up` once this VM is ready, interleaved with its playbooks in declaration order. |
+| `provision {}` | children | none | Jarrah scripts run on `vmlab up` once this VM is ready, interleaved with its playbooks in declaration order. |
 | `playbook {}` | children | none | config-weave playbooks applied on `vmlab up`, interleaved with its provisions in declaration order. |
 
 ### Template references
@@ -175,7 +175,7 @@ vm "winsrv" {
   }  # auto-mounted when ready
 
   # Runs once winsrv is ready; nix01 depends on it, so it waits.
-  provision "scripts/setup.ws" { }
+  provision "scripts/setup.jrh" { }
 }
 ```
 
@@ -225,8 +225,8 @@ vm "dev01" {
 
   // Declaration order is run order. Join first, then place files into the
   // domain user's home, which at that moment does not exist yet.
-  provision "scripts/join-domain.ws" { }
-  provision "scripts/home-bits.ws" { }
+  provision "scripts/join-domain.jrh" { }
+  provision "scripts/home-bits.jrh" { }
 }
 ```
 
@@ -272,7 +272,7 @@ enforces:
 
 The password is written plainly because the lab's own provision script created
 the account with the same string. There is no credential store, no login verb
-and no wscript credential API.
+and no Jarrah credential API.
 
 ## nic {}
 
@@ -440,17 +440,17 @@ name it here with `host_gpu = "<name>"` (or mark it `default = true`)``.
 
 ## provision {}
 
-A wscript provision script run on `vmlab up` once this machine is ready. It runs
+A Jarrah provision script run on `vmlab up` once this machine is ready. It runs
 once, at its position among the machine's `provision` and `playbook` blocks. See
 automation.md.
 
 ```wcl
-provision "scripts/setup.ws" { }
+provision "scripts/setup.jrh" { }
 ```
 
 | Field | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `script` | utf8 (label) | required | Path to the `.ws` file, relative to the lab root; the inline label. Must exist and compile. |
+| `script` | utf8 (label) | required | Path to the `.jrh` file, relative to the lab root; the inline label. Must exist and compile. |
 
 Validation checks the file exists and compiles it, reporting compile errors
 against the block. Different machines provision in parallel; only
@@ -516,13 +516,13 @@ named event fires; a failing handler is logged and never fatal. See
 automation.md for the event list.
 
 ```wcl
-on "vm.crashed" { run = "scripts/collect-dumps.ws" targets = ["dc01"] }
+on "vm.crashed" { run = "scripts/collect-dumps.jrh" targets = ["dc01"] }
 ```
 
 | Field | Type | Default | Meaning |
 | --- | --- | --- | --- |
 | `event` | utf8 (label) | required | Event name to handle, for example `vm.crashed`; the inline block label. |
-| `run` | utf8 | required | Path to the handler `.ws` file, relative to the lab root. Must exist and compile. |
+| `run` | utf8 | required | Path to the handler `.jrh` file, relative to the lab root. Must exist and compile. |
 | `targets` | list<utf8> | none | VM or container names to restrict the handler to. Empty handles every occurrence. |
 
 Validation requires a known event name and a script that exists and compiles.
@@ -532,6 +532,6 @@ a `container.*` event only containers, and every target must exist.
 
 ```wcl
 # examples/ad-lab/vmlab.wcl
-on "vm.crashed"    { run = "scripts/collect-dumps.ws" }
-on "host.disk_low" { run = "scripts/alert.ws" }
+on "vm.crashed"    { run = "scripts/collect-dumps.jrh" }
+on "host.disk_low" { run = "scripts/alert.jrh" }
 ```

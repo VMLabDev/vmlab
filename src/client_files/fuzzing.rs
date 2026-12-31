@@ -36,7 +36,7 @@ lab "demo" {
     nic { nat = true }
     share { host = "./ro" guest = "/ro" readonly = true }
     share { host = "./src" guest = "/src" }
-    provision "scripts/setup.ws" { }
+    provision "scripts/setup.jrh" { }
   }
 }
 "#;
@@ -46,7 +46,7 @@ lab "demo" {
 /// ```text
 /// lab/vmlab.wcl, lab/src/a.txt    may be changed
 /// lab/ro/fixed                    a share that is read-only
-/// lab/scripts/setup.ws            the lab file names it
+/// lab/scripts/setup.jrh            the lab file names it
 /// lab/.vmlab/secret, lab/config/  never served
 /// lab/in -> src, lab/out -> ../outside
 /// iso/win.iso                     accepted, iso/secret beside it not
@@ -73,7 +73,7 @@ fn lay_out(root: &Path) {
         ("lab/vmlab.wcl", LAB),
         ("lab/src/a.txt", "hello"),
         ("lab/ro/fixed", FIXED),
-        ("lab/scripts/setup.ws", FIXED),
+        ("lab/scripts/setup.jrh", FIXED),
         ("iso/win.iso", FIXED),
         ("lab/.vmlab/secret", SECRET),
         ("lab/config/secret", SECRET),
@@ -181,7 +181,7 @@ impl World {
     fn check(&self) {
         for (path, content) in [
             ("lab/ro/fixed", FIXED),
-            ("lab/scripts/setup.ws", FIXED),
+            ("lab/scripts/setup.jrh", FIXED),
             ("iso/win.iso", FIXED),
             ("lab/.vmlab/secret", SECRET),
             ("lab/config/secret", SECRET),
@@ -229,7 +229,7 @@ const NAMES: [&str; 18] = [
     "out",
     "in",
     "scripts",
-    "setup.ws",
+    "setup.jrh",
     ".vmlab",
     "config",
     "secret",

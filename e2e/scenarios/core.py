@@ -31,12 +31,12 @@ OWNED = [
 @contextmanager
 def parallel_provisions(lab):
     """Rendezvous only in the measured up, never in partial/reload ups."""
-    script = lab / "scripts/prov.ws"
+    script = lab / "scripts/prov.jrh"
     original = script.read_text()
     # A fresh guest path prevents old arrivals passing the check. The guests
     # are destroyed by the scenario, taking these temporary markers with them.
     marker = "/tmp/e2e-provision-" + uuid.uuid4().hex
-    source = (E2E / "labs/core-lab/scripts/parallel.ws").read_text()
+    source = (E2E / "labs/core-lab/scripts/parallel.jrh").read_text()
     script.write_text(source.replace('"BARRIER_PATH"', json.dumps(marker)))
     try:
         yield

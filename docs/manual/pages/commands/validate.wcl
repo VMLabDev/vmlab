@@ -33,7 +33,7 @@ page cmd_validate {
     resolves the same way and a half-installed store entry reads as absent.
     Container hardware is resolved against the host architecture and the
     profile set. Every provision script the lab names is compiled by the
-    wscript host, so a syntax error in a script is reported here rather than
+    Jarrah host, so a syntax error in a script is reported here rather than
     at the moment `up` reaches it. A registry template that has not been
     pulled yet is not an error; it is a deferred download.
   DOC

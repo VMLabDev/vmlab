@@ -52,9 +52,9 @@ import "./pages/reference/lab-file-container.wcl"
 import "./pages/reference/lab-file-template.wcl"
 import "./pages/reference/host-config.wcl"
 import "./pages/reference/profiles.wcl"
-import "./pages/reference/wscript-lab.wcl"
-import "./pages/reference/wscript-machine.wcl"
-import "./pages/reference/wscript-types.wcl"
+import "./pages/reference/jarrah-lab.wcl"
+import "./pages/reference/jarrah-machine.wcl"
+import "./pages/reference/jarrah-types.wcl"
 
 // Part IV — Commands.
 import "./pages/commands/up.wcl"
@@ -144,7 +144,7 @@ site manual {
       chapter "Snapshots"                            { page = guide_snapshots }
       chapter "Worktree labs"                        { page = guide_worktrees }
       chapter "Labs on a server (unfinished)"        { page = guide_server_mode }
-      chapter "Guest automation with wscript"        { page = guide_scripting }
+      chapter "Guest automation with Jarrah"        { page = guide_scripting }
       chapter "Screens, input and vision"            { page = guide_vision }
       chapter "Console recording"                    { page = guide_recording }
       chapter "Playbooks"                            { page = guide_playbooks }
@@ -163,9 +163,9 @@ site manual {
       chapter "Lab file: template and source"        { page = ref_template }
       chapter "Host configuration file"              { page = ref_host }
       chapter "Guest OS profile files"               { page = ref_profiles }
-      chapter "wscript API: Lab and Segment"         { page = ref_ws_lab }
-      chapter "wscript API: Machine"                 { page = ref_ws_machine }
-      chapter "wscript API: Term, types and the vmlab module" { page = ref_ws_types }
+      chapter "Jarrah API: Lab and Segment"         { page = ref_ws_lab }
+      chapter "Jarrah API: Machine"                 { page = ref_ws_machine }
+      chapter "Jarrah API: Term, types and the vmlab module" { page = ref_ws_types }
     }
 
     chapter "Commands" {

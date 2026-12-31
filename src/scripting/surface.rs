@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-/// One revision of vmlab's host API exposed to wscript.
+/// One revision of vmlab's host API exposed to Jarrah.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct WscriptSurfaceVersion(u32);
@@ -27,7 +27,7 @@ pub(crate) struct EmbeddedWscript {
 /// Surface written into templates built by this host, and the newest one it
 /// compiles. Version zero predates the explicit contract; one is the first
 /// stamped surface. Two adds, on the machine handle, `logins()`,
-/// `as_login()`/`as_account()` (§19.2's wscript rung), `eject_cdrom()`,
+/// `as_login()`/`as_account()` (§19.2's Jarrah rung), `eject_cdrom()`,
 /// `boot_id()` and `wait_rebooted()`; and makes `seg.route_to()` /
 /// `seg.unroute_to()` work rather than fail. Three adds host USB passthrough
 /// (§5.2.1): `lab.usb_devices()` and, on the machine handle, `usb_attach()`,
@@ -54,7 +54,7 @@ pub(crate) fn ensure_wscript_surface_supported(
         && version < MIN_WSCRIPT_SURFACE_VERSION
     {
         return Err(format!(
-            "template `{template}` records wscript surface {version}, below this host's supported \
+            "template `{template}` records Jarrah surface {version}, below this host's supported \
              floor {MIN_WSCRIPT_SURFACE_VERSION}; rebuild the template with this vmlab version"
         ));
     }
@@ -62,7 +62,7 @@ pub(crate) fn ensure_wscript_surface_supported(
         && version > WSCRIPT_SURFACE_VERSION
     {
         return Err(format!(
-            "template `{template}` records wscript surface {version}, newer than this host's \
+            "template `{template}` records Jarrah surface {version}, newer than this host's \
              {WSCRIPT_SURFACE_VERSION}; upgrade vmlab to use it"
         ));
     }

@@ -68,7 +68,7 @@ pub struct Request {
     pub op: Op,
 }
 
-/// What a [`Request`] asks for: what `vmlab cp`, wscript push/pull and the
+/// What a [`Request`] asks for: what `vmlab cp`, Jarrah push/pull and the
 /// workspace syncer issue, in vmlab's spelling.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]

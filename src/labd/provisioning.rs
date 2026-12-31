@@ -190,14 +190,14 @@ mod tests {
 
     #[test]
     fn a_failure_outranks_the_cancellations_it_caused() {
-        let real = anyhow::anyhow!("provision a.ws: boom");
+        let real = anyhow::anyhow!("provision a.jrh: boom");
         let cancelled = anyhow::Error::new(ProvisionCancelled);
-        let script = anyhow::Error::new(ScriptCancelled).context("provision b.ws");
+        let script = anyhow::Error::new(ScriptCancelled).context("provision b.jrh");
         assert!(is_cancelled(&cancelled) && is_cancelled(&script));
         assert!(!is_cancelled(&real));
         let held = first_failure(cancelled, real);
-        assert_eq!(held.to_string(), "provision a.ws: boom");
+        assert_eq!(held.to_string(), "provision a.jrh: boom");
         let held = first_failure(held, script);
-        assert_eq!(held.to_string(), "provision a.ws: boom");
+        assert_eq!(held.to_string(), "provision a.jrh: boom");
     }
 }

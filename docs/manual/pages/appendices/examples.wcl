@@ -58,7 +58,7 @@ SH
     filename    = "examples/ad-lab/vmlab.wcl"
     source_file = "../../examples/ad-lab/vmlab.wcl"
   }
-  p "Illustrates [The lab file](guide_lab_file), [Networking](guide_networking), [Guest automation with wscript](guide_scripting) and [Events and handlers](guide_events)."
+  p "Illustrates [The lab file](guide_lab_file), [Networking](guide_networking), [Guest automation with Jarrah](guide_scripting) and [Events and handlers](guide_events)."
 
   h2 "alpine-arm64"
   p <<DOC
@@ -131,7 +131,7 @@ SH
   DOC
   p <<DOC
     Its point is that a provision can write into the dev login's home
-    before that user has ever logged on. `scripts/home-bits.ws` does it with
+    before that user has ever logged on. `scripts/home-bits.jrh` does it with
     `dev01.as_login("dev")`, a second handle onto the same machine whose
     every call lands as `dev`. Without that line the same `~/.profile` lands
     root-owned in `dev`'s home. The README records the durability rule too:

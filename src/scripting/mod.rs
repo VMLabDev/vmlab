@@ -1,6 +1,6 @@
-//! The wscript scripting surface (PRD §10): vmlab's host module exposing
+//! The Jarrah scripting surface (PRD §10): vmlab's host module exposing
 //! lab/VM/segment handles to provision scripts, event handlers, and ad-hoc
-//! runs. Scripts are daemon-unaware; the wscript VM is synchronous, so scripts
+//! runs. Scripts are daemon-unaware; the Jarrah VM is synchronous, so scripts
 //! execute on blocking threads and host methods bridge into the lab
 //! daemon's tokio runtime via `Handle::block_on` (through [`cancel`], so a
 //! provision `up` abandons stops at a host cancellation check or when its
@@ -120,7 +120,7 @@ pub struct MachineHandle {
     /// Applies to every target of an embedded template script, including
     /// other VMs whose readiness is not gated by this run.
     template_first_boot: bool,
-    /// Who guest work through this handle runs as — the **wscript rung** of
+    /// Who guest work through this handle runs as — the **Jarrah rung** of
     /// §19.2's precedence ladder, resolved once by
     /// [`MachineHandle::as_identity`].
     ///
@@ -274,7 +274,7 @@ impl ScriptMatch {
 
 /// One declared or inherited identity (`m.logins()`, PRD §19.2).
 ///
-/// The wscript rung of §19.2's precedence ladder is *reading* as well as
+/// The Jarrah rung of §19.2's precedence ladder is *reading* as well as
 /// overriding: a provision script creates exactly the account the lab file
 /// declares, rather than the password existing in two places that drift. So
 /// `password` crosses as it was written — `none` where the author declared
@@ -391,7 +391,7 @@ impl MachineHandle {
     }
 
     /// A second handle onto the same machine, whose guest work runs as
-    /// `selector` — the wscript rung of §19.2's precedence ladder.
+    /// `selector` — the Jarrah rung of §19.2's precedence ladder.
     ///
     /// `selector` is a `login {}` label, the account name as an alias, or the
     /// family floor (`SYSTEM` / `root`), which resolves back to the agent
@@ -411,7 +411,7 @@ impl MachineHandle {
     ///
     /// **A deliberate divergence from the PRD's spelling.** §10.3 and §19.8
     /// both describe this rung as `opts` on `exec` carrying `user`/`password`.
-    /// wscript host methods are fixed-arity with no named or optional
+    /// Jarrah host methods are fixed-arity with no named or optional
     /// arguments and no overloading, so there is no `opts` bag to put them in;
     /// the choice was a second method per arity (`exec_as`, `exec_as_timeout`,
     /// and then one per file verb) or one handle carrying the identity. The
@@ -1372,7 +1372,7 @@ pub fn lab_module() -> Module {
             },
         )
         // Host USB passthrough (§5.2.1). `force` is its own verb, as
-        // `restore_discarding_workspace` is: wscript has no optional
+        // `restore_discarding_workspace` is: Jarrah has no optional
         // arguments, and `usb_attach(sel, true)` would not say what the
         // `true` overrides — taking the host's keyboard, mouse or mounted
         // disk away.
@@ -1416,7 +1416,7 @@ pub fn lab_module() -> Module {
                     .map_err(HostError::msg),
             )
         })
-        // Identity (§19.2's wscript rung). Both return a second handle onto
+        // Identity (§19.2's Jarrah rung). Both return a second handle onto
         // the same machine rather than switching this one, so the identity is
         // said once and every call on the result carries it — which is what
         // §19.8's "a provision step can address the dev login's home before
@@ -1484,7 +1484,7 @@ pub fn lab_module() -> Module {
     m
 }
 
-/// Build the full wscript context for compiling and running lab scripts.
+/// Build the full Jarrah context for compiling and running lab scripts.
 pub fn context() -> Context {
     let context = Context::new()
         .module(lab_module())
@@ -1886,7 +1886,7 @@ fn main(lab: Lab) {
 }
 "#;
         check_script_source(src)
-            .expect("the wscript rung of §19.2's precedence ladder must be spellable");
+            .expect("the Jarrah rung of §19.2's precedence ladder must be spellable");
     }
 
     /// What crosses to a script: the secret exactly as declared, and the two
@@ -2160,8 +2160,8 @@ fn main(lab: Lab) {
     fn legacy_windows_first_boot_fixture_still_compiles() {
         // Exact source from vmlab-templates@8f25d56. Compatibility fixtures
         // are add-only: never edit one when the host surface changes.
-        let source = include_str!("fixtures/surface-legacy/windows-server-2025-firstboot.ws");
-        check_script_source(source).expect("legacy wscript surfaces are a compatibility contract");
+        let source = include_str!("fixtures/surface-legacy/windows-server-2025-firstboot.jrh");
+        check_script_source(source).expect("legacy Jarrah surfaces are a compatibility contract");
     }
 
     #[test]
@@ -2199,7 +2199,7 @@ fn main(lab: Lab) {
             ensure_wscript_surface_supported("x86_64/win11@newer", Some(8.into())).unwrap_err();
         assert_eq!(
             err,
-            "template `x86_64/win11@newer` records wscript surface 8, newer than this host's 7; \
+            "template `x86_64/win11@newer` records Jarrah surface 8, newer than this host's 7; \
              upgrade vmlab to use it"
         );
     }
@@ -2209,7 +2209,7 @@ fn main(lab: Lab) {
         let err = ensure_wscript_surface_supported("x86_64/win11@old", Some(0.into())).unwrap_err();
         assert_eq!(
             err,
-            "template `x86_64/win11@old` records wscript surface 0, below this host's supported \
+            "template `x86_64/win11@old` records Jarrah surface 0, below this host's supported \
              floor 1; rebuild the template with this vmlab version"
         );
         assert!(
@@ -2265,7 +2265,7 @@ mod example_tests {
 
     #[test]
     fn parallel_provision_fixture_compiles() {
-        check_script_source(include_str!("../../e2e/labs/core-lab/scripts/parallel.ws")).unwrap();
+        check_script_source(include_str!("../../e2e/labs/core-lab/scripts/parallel.jrh")).unwrap();
     }
 
     /// Every script of the repo that vmlab runs (the examples, the e2e labs

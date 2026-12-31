@@ -23,7 +23,7 @@ use crate::template::TemplateMeta;
 use crate::template::meta::Purpose;
 
 /// Host facilities the validator consults. The CLI wires the real template
-/// store and wscript compiler; tests substitute fakes.
+/// store and Jarrah compiler; tests substitute fakes.
 ///
 /// The lookups return the template's recorded hardware and the profile
 /// itself rather than a bare "it exists", because §5.1 checks that reason
@@ -50,7 +50,7 @@ pub trait ValidationContext {
     /// missing layer produces is the message the user should read
     /// (ADR-0008). A permissive context may answer `Ok`.
     fn check_container_hardware(&self, container: &Container) -> Result<(), String>;
-    /// Check a wscript script and its required entry point at an absolute path.
+    /// Check a Jarrah script and its required entry point at an absolute path.
     fn check_script(&self, path: &Path, entry: ScriptEntry) -> Result<(), String>;
     /// Can this host give a `gpu {}` its host GPU (PRD §5.2)? The same
     /// pick and sysfs resolution a start runs: a passthrough `host_gpu` this
@@ -4092,16 +4092,16 @@ template "t" {{
     #[test]
     fn template_variant_scripts_must_exist() {
         let es = variant_errs(
-            r#"variant "a" { first_boot = "nope/fb.ws" provision "nope/step.ws" { } }"#,
+            r#"variant "a" { first_boot = "nope/fb.jrh" provision "nope/step.jrh" { } }"#,
         );
         assert!(
             es.iter()
-                .any(|m| m.contains("script nope/step.ws does not exist")),
+                .any(|m| m.contains("script nope/step.jrh does not exist")),
             "{es:#?}"
         );
         assert!(
             es.iter()
-                .any(|m| m.contains("script nope/fb.ws does not exist")),
+                .any(|m| m.contains("script nope/fb.jrh does not exist")),
             "{es:#?}"
         );
     }
@@ -4122,8 +4122,8 @@ template "t" {
     secure_boot = false
     memory = 8GiB
     qemu_args = ["-no-hpet"]
-    provision "a.ws" { }
-    provision "b.ws" { }
+    provision "a.jrh" { }
+    provision "b.jrh" { }
   }
 }"#);
         let t = &f.templates[0];
@@ -4141,7 +4141,7 @@ template "t" {
             .iter()
             .map(|p| p.script.display().to_string())
             .collect();
-        assert_eq!(steps, ["a.ws", "b.ws"]);
+        assert_eq!(steps, ["a.jrh", "b.jrh"]);
         assert_eq!(
             t.variant("standard").unwrap().description.as_deref(),
             Some("generalized")
@@ -4888,7 +4888,7 @@ lab "l" {
     #[test]
     fn missing_script() {
         assert_err(
-            "import <vmlab.wcl>\nlab \"l\" { vm \"a\" { template = \"x86_64/t\"\n  provision \"no/such/script.ws\" { } } }",
+            "import <vmlab.wcl>\nlab \"l\" { vm \"a\" { template = \"x86_64/t\"\n  provision \"no/such/script.jrh\" { } } }",
             "does not exist",
         );
     }
@@ -5629,7 +5629,7 @@ lab "l" {
     #[test]
     fn unknown_event() {
         assert_err(
-            "import <vmlab.wcl>\nlab \"l\" { vm \"a\" { template = \"x86_64/t\" }\n  on \"vm.exploded\" { run = \"x.ws\" } }",
+            "import <vmlab.wcl>\nlab \"l\" { vm \"a\" { template = \"x86_64/t\" }\n  on \"vm.exploded\" { run = \"x.jrh\" } }",
             "unknown event",
         );
     }
@@ -6078,7 +6078,7 @@ lab "l" { container "c" { image = "UPPER/Case" } }"#,
             r#"import <vmlab.wcl>
 lab "l" {
   container "c" { image = "nginx" }
-  on "container.crashed" { run = "h.ws" }
+  on "container.crashed" { run = "h.jrh" }
 }"#,
         );
         // The handler script does not exist, but the event name must be known.
@@ -6094,8 +6094,8 @@ lab "l" {
 lab "l" {
   vm "v" { template = "x86_64/t" }
   container "c" { image = "alpine" }
-  on "vm.ready" { run = "missing.ws" targets = ["c"] }
-  on "lab.up" { run = "missing.ws" targets = ["v"] }
+  on "vm.ready" { run = "missing.jrh" targets = ["c"] }
+  on "lab.up" { run = "missing.jrh" targets = ["v"] }
 }"#;
         let errors = errs(source);
         assert!(
@@ -6417,7 +6417,7 @@ lab "l" {
     fn template_playbook_vars_validate() {
         let root = tempfile::tempdir().expect("tempdir");
         std::fs::create_dir_all(root.path().join("scripts")).unwrap();
-        std::fs::write(root.path().join("scripts/install.ws"), "").unwrap();
+        std::fs::write(root.path().join("scripts/install.jrh"), "").unwrap();
         std::fs::create_dir_all(root.path().join("pb")).unwrap();
         std::fs::write(root.path().join("pb/playbook.wcl"), "").unwrap();
         let f = load_lab_source(
@@ -6428,7 +6428,7 @@ template "t" {
   version = "1"
   source "scratch" { }
   disk = 10GiB
-  provision "scripts/install.ws" { }
+  provision "scripts/install.jrh" { }
   playbook "pb" { play = "base" var "1bad" { value = "x" } }
 }"#,
             "<test>",
@@ -7474,7 +7474,7 @@ lab "l" { vm "other" { template = "x86_64/t"
     #[test]
     fn a_macos_m1_template_is_refused_by_name_for_each_rule() {
         let dir = tempfile::tempdir().unwrap();
-        for file in ["restore.ipsw", "p.ws"] {
+        for file in ["restore.ipsw", "p.jrh"] {
             std::fs::write(dir.path().join(file), b"").unwrap();
         }
         let image = r#"source "image" { path = "restore.ipsw" }"#;
@@ -7503,7 +7503,7 @@ lab "l" { vm "other" { template = "x86_64/t"
             ("27.3.1", format!("{image} {login} {gpu}")),
             (
                 "13.5",
-                format!(r#"{image} {login} {gpu} provision "p.ws" {{ }} nic {{ nat = true }}"#),
+                format!(r#"{image} {login} {gpu} provision "p.jrh" {{ }} nic {{ nat = true }}"#),
             ),
         ] {
             let es = errs(version, &body);
@@ -7549,7 +7549,7 @@ lab "l" { vm "other" { template = "x86_64/t"
             ),
             (
                 "13.5",
-                format!(r#"{image} provision "p.ws" {{ }}"#),
+                format!(r#"{image} provision "p.jrh" {{ }}"#),
                 vec!["a `provision` has no use"],
             ),
             (

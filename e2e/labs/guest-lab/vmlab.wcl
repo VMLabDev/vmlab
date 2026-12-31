@@ -16,6 +16,6 @@ lab "e2e-guest" {
     login "dev" { user = "dev" default = true }
     login "ops" { user = "ops" }
 
-    provision "scripts/accounts.ws" { }
+    provision "scripts/accounts.jrh" { }
   }
 }

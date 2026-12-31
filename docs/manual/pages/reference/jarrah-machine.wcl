@@ -1,6 +1,6 @@
 page ref_ws_machine {
-  title = "wscript API: Machine"
-  chapter_header "wscript API: Machine" {
+  title = "Jarrah API: Machine"
+  chapter_header "Jarrah API: Machine" {
     kicker       = "Reference · reference"
     reading_time = "30 min read"
     updated      = "2026-10-30"
@@ -40,7 +40,7 @@ page ref_ws_machine {
     Two conventions apply throughout. Relative host paths, for reference
     images, screenshots and file transfers, resolve against the directory the
     running script lives in, so a provision can ship its reference crops
-    beside itself. And every method that can fail returns a wscript `Result`
+    beside itself. And every method that can fail returns a Jarrah `Result`
     with a string error; the descriptions below say what the error carries.
     The signatures use the parameter names the host registers; the generated
     interface file spells them `a0`, `a1` and so on.
@@ -56,9 +56,9 @@ page ref_ws_machine {
 
   h2 "Machine.name"
   p "The machine's name, as the lab file declares it."
-  code wscript { source = "fn name(self) -> string" }
+  code jarrah { source = "fn name(self) -> string" }
   p "It never fails."
-  code wscript { source = <<'SRC'
+  code jarrah { source = <<'SRC'
 fn main(lab: Lab) {
     for m in lab.machines() { lab.log(m.name()) }
 }
@@ -67,12 +67,12 @@ SRC
 
   h2 "Machine.kind"
   p "Which kind of machine this is."
-  code wscript { source = "fn kind(self) -> string" }
+  code jarrah { source = "fn kind(self) -> string" }
   p <<DOC
     Returns `vm` or `container`. It never fails. Branch on a capability error
     rather than on the kind where you can; see [lab containers](guide_containers).
   DOC
-  code wscript { source = <<'SRC'
+  code jarrah { source = <<'SRC'
 fn main(lab: Lab) {
     let Ok(m) = lab.machine("web") else { return }
     lab.log(m.name() + " is a " + m.kind())
@@ -82,7 +82,7 @@ SRC
 
   h2 "Machine.start"
   p "Start the machine if it is stopped, or wake it if it is suspended."
-  code wscript { source = "fn start(self) -> Result[unit, string]" }
+  code jarrah { source = "fn start(self) -> Result[unit, string]" }
   p <<DOC
     A suspended VM is woken rather than booted again, and `vm.woken` records
     `cause = start`. Any other machine that is not stopped returns `Ok`
@@ -94,7 +94,7 @@ SRC
     returns once the machine is ready. The error carries the reason the
     download, the boot or the first boot failed.
   DOC
-  code wscript { source = <<'SRC'
+  code jarrah { source = <<'SRC'
 fn main(lab: Lab) {
     let Ok(m) = lab.machine("api") else { return }
     let s = m.start()
@@ -105,7 +105,7 @@ SRC
 
   h2 "Machine.stop"
   p "Stop the machine gracefully."
-  code wscript { source = "fn stop(self) -> Result[unit, string]" }
+  code jarrah { source = "fn stop(self) -> Result[unit, string]" }
   p <<DOC
     Runs the stop ladder: for a VM an agent-requested shutdown, then an ACPI
     power-down, then a hard kill, each rung with its own timeout. For a
@@ -113,7 +113,7 @@ SRC
     an agent shutdown, then a hard kill. A machine that is already stopped
     returns `Ok`. The error carries what the ladder reported.
   DOC
-  code wscript { source = <<'SRC'
+  code jarrah { source = <<'SRC'
 fn main(lab: Lab) {
     let Ok(m) = lab.vm("dc01") else { return }
     match m.stop() {
@@ -126,13 +126,13 @@ SRC
 
   h2 "Machine.stop_force"
   p "Kill the machine immediately."
-  code wscript { source = "fn stop_force(self) -> Result[unit, string]" }
+  code jarrah { source = "fn stop_force(self) -> Result[unit, string]" }
   p <<DOC
     Skips the ladder and sends the emulator a kill. Writes the guest had not
     flushed are lost. Use `Machine.poweroff` for a guest that has no ACPI
     and needs its disk sealed cleanly.
   DOC
-  code wscript { source = <<'SRC'
+  code jarrah { source = <<'SRC'
 fn main(lab: Lab) {
     let Ok(m) = lab.container("web") else { return }
     let r = m.stop_force()
@@ -142,7 +142,7 @@ SRC
 
   h2 "Machine.restart"
   p "Stop the machine gracefully, wait for it to settle, and start it again."
-  code wscript { source = "fn restart(self) -> Result[unit, string]" }
+  code jarrah { source = "fn restart(self) -> Result[unit, string]" }
   p <<DOC
     Runs `Machine.stop`, waits up to sixty seconds for the power state to
     reach stopped, then runs `Machine.start`, first boot included. A
@@ -156,7 +156,7 @@ SRC
     emulator; a reboot the guest performs itself is watched with
     `Machine.wait_rebooted` instead.
   DOC
-  code wscript { source = <<'SRC'
+  code jarrah { source = <<'SRC'
 fn main(lab: Lab) {
     let Ok(m) = lab.vm("member") else { return }
     let r = m.restart()
@@ -167,7 +167,7 @@ SRC
 
   h2 "Machine.poweroff"
   p "Exit the emulator cleanly, flushing disk caches first."
-  code wscript { source = "fn poweroff(self) -> Result[unit, string]" }
+  code jarrah { source = "fn poweroff(self) -> Result[unit, string]" }
   p <<DOC
     Sends the emulator a clean quit and waits for the power state to settle.
     Unlike `Machine.stop_force`, block-device caches are flushed before the
@@ -176,7 +176,7 @@ SRC
     rung would otherwise drop unflushed writes. The error carries the reason
     the machine did not settle.
   DOC
-  code wscript { source = <<'SRC'
+  code jarrah { source = <<'SRC'
 fn main(lab: Lab) {
     let Ok(m) = lab.vm("dos") else { return }
     let r = m.poweroff()
@@ -186,7 +186,7 @@ SRC
 
   h2 "Machine.eject_cdrom"
   p "Eject the medium from the machine's install CD-ROM."
-  code wscript { source = "fn eject_cdrom(self) -> Result[unit, string]" }
+  code jarrah { source = "fn eject_cdrom(self) -> Result[unit, string]" }
   p <<DOC
     Forces the medium out of the drive a VM's `cdrom` attachment provides, or
     a template build's `source "iso"`, even when the guest has locked the
@@ -202,7 +202,7 @@ SRC
     a VM with no `cdrom`, fails with "machine `<name>` has no install CD-ROM
     to eject"; otherwise the error carries the emulator's reason.
   DOC
-  code wscript { source = <<'SRC'
+  code jarrah { source = <<'SRC'
 fn main(lab: Lab) {
     let Ok(m) = lab.vm("w95") else { return }
     let r = m.eject_cdrom()
@@ -212,13 +212,13 @@ SRC
 
   h2 "Machine.state"
   p "The machine's power state."
-  code wscript { source = "fn state(self) -> string" }
+  code jarrah { source = "fn state(self) -> string" }
   p <<DOC
     Returns `stopped`, `starting`, `running`, `stopping` or `suspended` (a
     VM whose guest went to sleep; `start()` wakes it). It never fails.
     Running says nothing about readiness; see `Machine.is_ready`.
   DOC
-  code wscript { source = <<'SRC'
+  code jarrah { source = <<'SRC'
 fn main(lab: Lab) {
     let Ok(m) = lab.machine("api") else { return }
     if m.state() == "stopped" { let s = m.start() }
@@ -228,7 +228,7 @@ SRC
 
   h2 "Machine.is_ready"
   p "Whether the machine is fully usable."
-  code wscript { source = "fn is_ready(self) -> bool" }
+  code jarrah { source = "fn is_ready(self) -> bool" }
   p <<DOC
     Ready means the agent has come up and any first-boot work has completed.
     The flag is sticky: it stays set while the emulator runs, even through a
@@ -236,7 +236,7 @@ SRC
     live signal, and `Machine.wait_rebooted` to see a reboot. Inside the machine's own first-boot provision this returns
     the live agent probe instead, as the note at the top says. It never fails.
   DOC
-  code wscript { source = <<'SRC'
+  code jarrah { source = <<'SRC'
 fn main(lab: Lab) {
     let Ok(m) = lab.machine("api") else { return }
     if !m.is_ready() { let r = m.wait_ready(300) }
@@ -246,7 +246,7 @@ SRC
 
   h2 "Machine.wait_ready"
   p "Block until the machine is ready or the timeout passes."
-  code wscript { source = "fn wait_ready(self, timeout_secs: int) -> Result[unit, string]" }
+  code jarrah { source = "fn wait_ready(self, timeout_secs: int) -> Result[unit, string]" }
   table {
     rows:
       | "Parameter" | "Type" | "Meaning" |
@@ -258,7 +258,7 @@ SRC
     "<name> stopped while waiting for ready" when the machine stops in the
     meantime.
   DOC
-  code wscript { source = <<'SRC'
+  code jarrah { source = <<'SRC'
 fn main(lab: Lab) {
     let Ok(dc) = lab.vm("dc01") else { return }
     match dc.wait_ready(600) {
@@ -271,7 +271,7 @@ SRC
 
   h2 "Machine.is_healthy"
   p "The latest verdict of the machine's healthcheck."
-  code wscript { source = "fn is_healthy(self) -> bool" }
+  code jarrah { source = "fn is_healthy(self) -> bool" }
   p <<DOC
     After an online restore, a container with a healthcheck returns false
     until the guest replays a saved verdict or reports a new one.
@@ -280,7 +280,7 @@ SRC
     capabilities` says whether the machine has a healthcheck at all. It never
     fails.
   DOC
-  code wscript { source = <<'SRC'
+  code jarrah { source = <<'SRC'
 fn main(lab: Lab) {
     let Ok(web) = lab.container("web") else { return }
     if !web.is_healthy() { lab.log("web is unhealthy") }
@@ -290,7 +290,7 @@ SRC
 
   h2 "Machine.agent_answering"
   p "Whether the guest agent answers a ping right now."
-  code wscript { source = "fn agent_answering(self) -> bool" }
+  code jarrah { source = "fn agent_answering(self) -> bool" }
   p <<DOC
     The live probe, on every handle. It goes false while the guest is down or
     mid-reboot even though `Machine.is_ready` stays true. It never fails.
@@ -302,7 +302,7 @@ SRC
     guest to perform, compare boot identities with `Machine.boot_id` and
     `Machine.wait_rebooted` instead.
   DOC
-  code wscript { source = <<'SRC'
+  code jarrah { source = <<'SRC'
 fn main(lab: Lab) {
     let Ok(m) = lab.vm("box") else { return }
     if !m.agent_answering() { lab.log("box's agent is not answering") }
@@ -312,7 +312,7 @@ SRC
 
   h2 "Machine.boot_id"
   p "An identity that is the same for one guest boot and different after any reboot."
-  code wscript { source = "fn boot_id(self) -> Result[string, string]" }
+  code jarrah { source = "fn boot_id(self) -> Result[string, string]" }
   p <<DOC
     An opaque string, compared and never parsed. It is read over the agent's
     `exec`, so it needs the agent answering, and it works on the legacy agent tier
@@ -326,7 +326,7 @@ SRC
     TempleOS have no boot identity to read, and fail with "<family> has no boot
     identity vmlab can read". It also fails when the agent does not answer.
   DOC
-  code wscript { source = <<'SRC'
+  code jarrah { source = <<'SRC'
 fn main(lab: Lab) {
     let Ok(m) = lab.vm("box") else { return }
     match m.boot_id() {
@@ -339,7 +339,7 @@ SRC
 
   h2 "Machine.wait_rebooted"
   p "Block until the guest has rebooted since `since`, then until it is ready again."
-  code wscript { source = "fn wait_rebooted(self, since: string, timeout_secs: int) -> Result[unit, string]" }
+  code jarrah { source = "fn wait_rebooted(self, since: string, timeout_secs: int) -> Result[unit, string]" }
   table {
     rows:
       | "Parameter" | "Type" | "Meaning" |
@@ -356,7 +356,7 @@ SRC
     read or the last probe's failure. Read `since` before asking for the reboot:
     read afterwards, it may already be the new boot's.
   DOC
-  code wscript { source = <<'SRC'
+  code jarrah { source = <<'SRC'
 fn main(lab: Lab) {
     let Ok(m) = lab.vm("win") else { return }
     let Ok(before) = m.boot_id() else { return }
@@ -371,7 +371,7 @@ SRC
 
   h2 "Machine.wait_shutdown"
   p "Block until the machine's power state is stopped."
-  code wscript { source = "fn wait_shutdown(self, timeout_secs: int) -> Result[unit, string]" }
+  code jarrah { source = "fn wait_shutdown(self, timeout_secs: int) -> Result[unit, string]" }
   table {
     rows:
       | "Parameter" | "Type" | "Meaning" |
@@ -382,7 +382,7 @@ SRC
     machine got there: a `Machine.stop`, a guest-initiated shutdown, or a
     crash. The error says the state was not reached in time.
   DOC
-  code wscript { source = <<'SRC'
+  code jarrah { source = <<'SRC'
 fn main(lab: Lab) {
     let Ok(m) = lab.vm("box") else { return }
     let r = m.exec("shutdown", ["/s", "/t", "0"])
@@ -393,14 +393,14 @@ SRC
 
   h2 "Machine.ip"
   p "The machine's first IPv4 address."
-  code wscript { source = "fn ip(self) -> Result[string, string]" }
+  code jarrah { source = "fn ip(self) -> Result[string, string]" }
   p <<DOC
     Asks the agent for its interfaces, matches them to the lab file's NIC
     order by MAC address, and returns the first NIC that has an IPv4 address.
     It fails when the agent is not reachable and with
     "<name>: no IPv4 address reported by agent" when no NIC has one yet.
   DOC
-  code wscript { source = <<'SRC'
+  code jarrah { source = <<'SRC'
 fn main(lab: Lab) {
     let Ok(m) = lab.machine("api") else { return }
     match m.ip() {
@@ -413,7 +413,7 @@ SRC
 
   h2 "Machine.ip_nic"
   p "The IPv4 address of one NIC, by index."
-  code wscript { source = "fn ip_nic(self, nic: int) -> Result[string, string]" }
+  code jarrah { source = "fn ip_nic(self, nic: int) -> Result[string, string]" }
   table {
     rows:
       | "Parameter" | "Type" | "Meaning" |
@@ -424,7 +424,7 @@ SRC
     the same messages, and the "no IPv4 address" error also covers an index
     beyond the last NIC.
   DOC
-  code wscript { source = <<'SRC'
+  code jarrah { source = <<'SRC'
 fn main(lab: Lab) {
     let Ok(m) = lab.vm("router") else { return }
     let inside = m.ip_nic(1)
@@ -434,7 +434,7 @@ SRC
 
   h2 "Machine.snapshot"
   p "Take a snapshot, online if the machine is running and offline if not."
-  code wscript { source = "fn snapshot(self, name: string) -> Result[unit, string]" }
+  code jarrah { source = "fn snapshot(self, name: string) -> Result[unit, string]" }
   table {
     rows:
       | "Parameter" | "Type" | "Meaning" |
@@ -454,7 +454,7 @@ SRC
     it. The error carries that refusal, the pin failure, or the emulator's own
     error. Snapshots are not a workspace backup; see [Snapshots](guide_snapshots).
   DOC
-  code wscript { source = <<'SRC'
+  code jarrah { source = <<'SRC'
 fn main(lab: Lab) {
     let Ok(dc) = lab.vm("dc01") else { return }
     match dc.snapshot("post-promote") {
@@ -467,7 +467,7 @@ SRC
 
   h2 "Machine.restore"
   p "Restore a snapshot by name."
-  code wscript { source = "fn restore(self, name: string) -> Result[unit, string]" }
+  code jarrah { source = "fn restore(self, name: string) -> Result[unit, string]" }
   table {
     rows:
       | "Parameter" | "Type" | "Meaning" |
@@ -488,7 +488,7 @@ SRC
     the guest copy of every conflicting path; that refusal is the one
     `Machine.restore_discarding_workspace` overrides.
   DOC
-  code wscript { source = <<'SRC'
+  code jarrah { source = <<'SRC'
 fn main(lab: Lab) {
     let Ok(dc) = lab.vm("dc01") else { return }
     let r = dc.restore("post-promote")
@@ -499,7 +499,7 @@ SRC
 
   h2 "Machine.restore_discarding_workspace"
   p "Restore a snapshot on a dev machine whose workspace is halted, discarding the guest copy of every conflicting path."
-  code wscript { source = "fn restore_discarding_workspace(self, name: string) -> Result[unit, string]" }
+  code jarrah { source = "fn restore_discarding_workspace(self, name: string) -> Result[unit, string]" }
   table {
     rows:
       | "Parameter" | "Type" | "Meaning" |
@@ -520,7 +520,7 @@ SRC
     of them matter.
   DOC
   }
-  code wscript { source = <<'SRC'
+  code jarrah { source = <<'SRC'
 fn main(lab: Lab) {
     let Ok(dev) = lab.vm("dev") else { return }
     let r = dev.restore_discarding_workspace("clean")
@@ -530,13 +530,13 @@ SRC
 
   h2 "Machine.snapshots"
   p "The names of the machine's snapshots."
-  code wscript { source = "fn snapshots(self) -> Result[List[string], string]" }
+  code jarrah { source = "fn snapshots(self) -> Result[List[string], string]" }
   p <<DOC
     Returns the names recorded in the lab's state file. The full records,
     with when each was taken and whether it is online, are what
     `vmlab snapshot list` prints. It fails when the machine does not exist.
   DOC
-  code wscript { source = <<'SRC'
+  code jarrah { source = <<'SRC'
 fn main(lab: Lab) {
     let Ok(m) = lab.vm("dc01") else { return }
     match m.snapshots() {
@@ -549,7 +549,7 @@ SRC
 
   h2 "Machine.delete_snapshot"
   p "Delete a snapshot by name."
-  code wscript { source = "fn delete_snapshot(self, name: string) -> Result[unit, string]" }
+  code jarrah { source = "fn delete_snapshot(self, name: string) -> Result[unit, string]" }
   table {
     rows:
       | "Parameter" | "Type" | "Meaning" |
@@ -560,7 +560,7 @@ SRC
     No event is emitted. The error carries the emulator's or the image
     tool's reason.
   DOC
-  code wscript { source = <<'SRC'
+  code jarrah { source = <<'SRC'
 fn main(lab: Lab) {
     let Ok(m) = lab.vm("dc01") else { return }
     let r = m.delete_snapshot("scratch")
@@ -570,7 +570,7 @@ SRC
 
   h2 "Machine.send_keys"
   p "Send one key chord to the machine's display."
-  code wscript { source = "fn send_keys(self, chord: string) -> Result[unit, string]" }
+  code jarrah { source = "fn send_keys(self, chord: string) -> Result[unit, string]" }
   table {
     rows:
       | "Parameter" | "Type" | "Meaning" |
@@ -586,7 +586,7 @@ SRC
     for a name it does not know, and with "empty key chord" for an empty
     string.
   DOC
-  code wscript { source = <<'SRC'
+  code jarrah { source = <<'SRC'
 fn main(lab: Lab) {
     let Ok(dc) = lab.vm("dc01") else { return }
     let k = dc.send_keys("ctrl-alt-del")
@@ -596,7 +596,7 @@ SRC
 
   h2 "Machine.type_text"
   p "Type literal text into the machine's display, one character at a time."
-  code wscript { source = "fn type_text(self, text: string) -> Result[unit, string]" }
+  code jarrah { source = "fn type_text(self, text: string) -> Result[unit, string]" }
   table {
     rows:
       | "Parameter" | "Type" | "Meaning" |
@@ -607,7 +607,7 @@ SRC
     Characters the layout cannot produce fail with a message naming the
     character. It fails on a machine without a display.
   DOC
-  code wscript { source = <<'SRC'
+  code jarrah { source = <<'SRC'
 fn main(lab: Lab) {
     let Ok(dc) = lab.vm("dc01") else { return }
     let t = dc.type_text("Password1!\n")
@@ -617,7 +617,7 @@ SRC
 
   h2 "Machine.type_text_paced"
   p "Type literal text with a chosen pause between characters."
-  code wscript { source = "fn type_text_paced(self, text: string, delay_ms: int) -> Result[unit, string]" }
+  code jarrah { source = "fn type_text_paced(self, text: string, delay_ms: int) -> Result[unit, string]" }
   table {
     rows:
       | "Parameter" | "Type" | "Meaning" |
@@ -628,7 +628,7 @@ SRC
     `Machine.type_text` with the pacing exposed, for a guest that drops
     keystrokes at the default pace. The errors are the same.
   DOC
-  code wscript { source = <<'SRC'
+  code jarrah { source = <<'SRC'
 fn main(lab: Lab) {
     let Ok(old) = lab.vm("win98") else { return }
     let t = old.type_text_paced("setup.exe\n", 120)
@@ -638,7 +638,7 @@ SRC
 
   h2 "Machine.mouse_move"
   p "Move the pointer to an absolute position on the display."
-  code wscript { source = "fn mouse_move(self, x: int, y: int) -> Result[unit, string]" }
+  code jarrah { source = "fn mouse_move(self, x: int, y: int) -> Result[unit, string]" }
   table {
     rows:
       | "Parameter" | "Type" | "Meaning" |
@@ -650,7 +650,7 @@ SRC
     including fresh lookups and handles returned by `Machine.as_login`.
     The move fails on a machine without a display.
   DOC
-  code wscript { source = <<'SRC'
+  code jarrah { source = <<'SRC'
 fn main(lab: Lab) {
     let Ok(dc) = lab.vm("dc01") else { return }
     let Ok(m) = dc.wait_for_image("images/ok-button.png", 60) else { return }
@@ -662,7 +662,7 @@ SRC
 
   h2 "Machine.mouse_click"
   p "Click a mouse button at the position the last move set."
-  code wscript { source = "fn mouse_click(self, button: string) -> Result[unit, string]" }
+  code jarrah { source = "fn mouse_click(self, button: string) -> Result[unit, string]" }
   table {
     rows:
       | "Parameter" | "Type" | "Meaning" |
@@ -674,7 +674,7 @@ SRC
     on this machine in this run. The initial position is (0, 0). It fails on a
     machine without a display and on an unknown button name.
   DOC
-  code wscript { source = <<'SRC'
+  code jarrah { source = <<'SRC'
 fn main(lab: Lab) {
     let Ok(dc) = lab.vm("dc01") else { return }
     let mv = dc.mouse_move(640, 400)
@@ -685,7 +685,7 @@ SRC
 
   h2 "Machine.mouse_click_match"
   p "Click the centre of an image match with the left, middle or right button."
-  code wscript { source = "fn mouse_click_match(self, m: Match, button: string) -> Result[unit, string]" }
+  code jarrah { source = "fn mouse_click_match(self, m: Match, button: string) -> Result[unit, string]" }
   p <<DOC
     The click uses the full screen size saved in the match, even when the
     search covered only a region. A resize preserves the relative position.
@@ -694,7 +694,7 @@ SRC
 
   h2 "Machine.mouse_drag"
   p "Press the left button at one point, drag to another, and release."
-  code wscript { source = "fn mouse_drag(self, x1: int, y1: int, x2: int, y2: int) -> Result[unit, string]" }
+  code jarrah { source = "fn mouse_drag(self, x1: int, y1: int, x2: int, y2: int) -> Result[unit, string]" }
   table {
     rows:
       | "Parameter" | "Type" | "Meaning" |
@@ -708,7 +708,7 @@ SRC
     sees a drag rather than a jump, and is left at the release point. It
     fails on a machine without a display.
   DOC
-  code wscript { source = <<'SRC'
+  code jarrah { source = <<'SRC'
 fn main(lab: Lab) {
     let Ok(dc) = lab.vm("dc01") else { return }
     let d = dc.mouse_drag(100, 100, 400, 300)
@@ -718,7 +718,7 @@ SRC
 
   h2 "Machine.screenshot"
   p "Save a PNG of the machine's display and return where it was written."
-  code wscript { source = "fn screenshot(self, path: string) -> Result[string, string]" }
+  code jarrah { source = "fn screenshot(self, path: string) -> Result[string, string]" }
   table {
     rows:
       | "Parameter" | "Type" | "Meaning" |
@@ -729,7 +729,7 @@ SRC
     an empty `path` the file is named `<machine>-<UTC timestamp>.png`. It
     fails on a machine without a display and with the write error otherwise.
   DOC
-  code wscript { source = <<'SRC'
+  code jarrah { source = <<'SRC'
 fn handle(event: Event, lab: Lab) {
     if event.name != "vm.crashed" { return }
     let Ok(m) = lab.machine(event.vm) else { return }
@@ -743,7 +743,7 @@ SRC
 
   h2 "Machine.wait_for_image"
   p "Wait until a reference image appears on the display."
-  code wscript { source = "fn wait_for_image(self, image: string, timeout_secs: int) -> Result[Match, string]" }
+  code jarrah { source = "fn wait_for_image(self, image: string, timeout_secs: int) -> Result[Match, string]" }
   table {
     rows:
       | "Parameter" | "Type" | "Meaning" |
@@ -759,7 +759,7 @@ SRC
     deadline passes, with "reference image <path>: <reason>" when the file
     cannot be loaded, and on a machine without a display.
   DOC
-  code wscript { source = <<'SRC'
+  code jarrah { source = <<'SRC'
 fn main(lab: Lab) {
     let Ok(dc) = lab.vm("dc01") else { return }
     match dc.wait_for_image("images/login.png", 120) {
@@ -772,7 +772,7 @@ SRC
 
   h2 "Machine.wait_for_image_opts"
   p "`Machine.wait_for_image` with the threshold and search region exposed."
-  code wscript { source = "fn wait_for_image_opts(self, image: string, timeout_secs: int, threshold: float, region: List[int]) -> Result[Match, string]" }
+  code jarrah { source = "fn wait_for_image_opts(self, image: string, timeout_secs: int, threshold: float, region: List[int]) -> Result[Match, string]" }
   table {
     rows:
       | "Parameter" | "Type" | "Meaning" |
@@ -787,7 +787,7 @@ SRC
     other length. Restricting the region makes a match faster and keeps a
     small crop from matching in the wrong place.
   DOC
-  code wscript { source = <<'SRC'
+  code jarrah { source = <<'SRC'
 fn main(lab: Lab) {
     let Ok(dc) = lab.vm("dc01") else { return }
     let m = dc.wait_for_image_opts("images/tray-icon.png", 60, 0.8, [1700, 1000, 220, 80])
@@ -797,7 +797,7 @@ SRC
 
   h2 "Machine.wait_for_any"
   p "Wait until any one of several reference images appears."
-  code wscript { source = "fn wait_for_any(self, images: List[string], timeout_secs: int) -> Result[Match, string]" }
+  code jarrah { source = "fn wait_for_any(self, images: List[string], timeout_secs: int) -> Result[Match, string]" }
   table {
     rows:
       | "Parameter" | "Type" | "Meaning" |
@@ -813,7 +813,7 @@ SRC
     matters. The errors are those of `Machine.wait_for_image`, with the
     whole list named in the timeout message.
   DOC
-  code wscript { source = <<'SRC'
+  code jarrah { source = <<'SRC'
 fn main(lab: Lab) {
     let Ok(dc) = lab.vm("dc01") else { return }
     let m = dc.wait_for_any(["images/desktop.png", "images/oobe.png"], 300)
@@ -823,7 +823,7 @@ SRC
 
   h2 "Machine.find_image"
   p "Look for a reference image once, without waiting."
-  code wscript { source = "fn find_image(self, image: string) -> Result[Option[Match], string]" }
+  code jarrah { source = "fn find_image(self, image: string) -> Result[Option[Match], string]" }
   table {
     rows:
       | "Parameter" | "Type" | "Meaning" |
@@ -835,7 +835,7 @@ SRC
     It fails when the reference cannot be loaded and on a machine without a
     display.
   DOC
-  code wscript { source = <<'SRC'
+  code jarrah { source = <<'SRC'
 fn main(lab: Lab) {
     let Ok(dc) = lab.vm("dc01") else { return }
     match dc.find_image("images/update-prompt.png") {
@@ -849,7 +849,7 @@ SRC
 
   h2 "Machine.ocr"
   p "Read the text on the whole display."
-  code wscript { source = "fn ocr(self) -> Result[string, string]" }
+  code jarrah { source = "fn ocr(self) -> Result[string, string]" }
   p <<DOC
     Grabs the screen and runs it through the OCR engine. The result is the
     recognised text in reading order, with the engine's line breaks. It
@@ -857,7 +857,7 @@ SRC
     otherwise. See the [vision guide](guide_vision) for what OCR does and
     does not read well.
   DOC
-  code wscript { source = <<'SRC'
+  code jarrah { source = <<'SRC'
 fn main(lab: Lab) {
     let Ok(dc) = lab.vm("dc01") else { return }
     match dc.ocr() {
@@ -870,7 +870,7 @@ SRC
 
   h2 "Machine.ocr_region"
   p "Read the text in one region of the display."
-  code wscript { source = "fn ocr_region(self, region: List[int]) -> Result[string, string]" }
+  code jarrah { source = "fn ocr_region(self, region: List[int]) -> Result[string, string]" }
   table {
     rows:
       | "Parameter" | "Type" | "Meaning" |
@@ -880,7 +880,7 @@ SRC
     `Machine.ocr` restricted to a rectangle. It also fails with
     "region needs [x, y, w, h], got <n> elements" for any other list length.
   DOC
-  code wscript { source = <<'SRC'
+  code jarrah { source = <<'SRC'
 fn main(lab: Lab) {
     let Ok(dc) = lab.vm("dc01") else { return }
     let title = dc.ocr_region([0, 0, 1024, 40])
@@ -889,8 +889,8 @@ SRC
   }
 
   h2 "Machine.ocr_opts"
-  p "Read the text on the display with a region, upscale and layout of your choosing (wscript surface 5)."
-  code wscript { source = "fn ocr_opts(self, opts: Map[string, string]) -> Result[string, string]" }
+  p "Read the text on the display with a region, upscale and layout of your choosing (Jarrah surface 5)."
+  code jarrah { source = "fn ocr_opts(self, opts: Map[string, string]) -> Result[string, string]" }
   table {
     rows:
       | "Parameter" | "Type" | "Meaning" |
@@ -909,7 +909,7 @@ SRC
     and with the engine's error otherwise. See the
     [vision guide](guide_vision).
   DOC
-  code wscript { source = <<'SRC'
+  code jarrah { source = <<'SRC'
 fn main(lab: Lab) {
     let Ok(dc) = lab.vm("dc01") else { return }
     let clock = dc.ocr_opts(#{ "layout": "sparse" })
@@ -920,7 +920,7 @@ SRC
 
   h2 "Machine.wait_for_text"
   p "Wait until OCR of the display matches a regular expression."
-  code wscript { source = "fn wait_for_text(self, pattern: string, timeout_secs: int) -> Result[TextMatch, string]" }
+  code jarrah { source = "fn wait_for_text(self, pattern: string, timeout_secs: int) -> Result[TextMatch, string]" }
   table {
     rows:
       | "Parameter" | "Type" | "Meaning" |
@@ -938,7 +938,7 @@ SRC
     "timed out after <n>s waiting for /<pattern>/
     on <name>" at the deadline, and on a machine without a display.
   DOC
-  code wscript { source = <<'SRC'
+  code jarrah { source = <<'SRC'
 fn main(lab: Lab) {
     let Ok(dc) = lab.vm("dc01") else { return }
     match dc.wait_for_text("Press Ctrl.Alt.Del", 300) {
@@ -950,8 +950,8 @@ SRC
   }
 
   h2 "Machine.wait_for_text_opts"
-  p "Wait until OCR of the display matches, with a region, upscale and layout of your choosing (wscript surface 5)."
-  code wscript { source = "fn wait_for_text_opts(self, pattern: string, timeout_secs: int, opts: Map[string, string]) -> Result[TextMatch, string]" }
+  p "Wait until OCR of the display matches, with a region, upscale and layout of your choosing (Jarrah surface 5)."
+  code jarrah { source = "fn wait_for_text_opts(self, pattern: string, timeout_secs: int, opts: Map[string, string]) -> Result[TextMatch, string]" }
   table {
     rows:
       | "Parameter" | "Type" | "Meaning" |
@@ -965,7 +965,7 @@ SRC
     matching by accident. It fails as `Machine.wait_for_text` does, and as
     `Machine.ocr_opts` does for a bad `opts` map.
   DOC
-  code wscript { source = <<'SRC'
+  code jarrah { source = <<'SRC'
 fn main(lab: Lab) {
     let Ok(mac) = lab.vm("mac") else { return }
     match mac.wait_for_text_opts("-bash-3\\.2#", 60, #{ "region": "0,40,900,200" }) {
@@ -978,7 +978,7 @@ SRC
 
   h2 "Machine.exec"
   p "Run a command in the guest through the agent and collect its output."
-  code wscript { source = "fn exec(self, cmd: string, args: List[string]) -> Result[ExecResult, string]" }
+  code jarrah { source = "fn exec(self, cmd: string, args: List[string]) -> Result[ExecResult, string]" }
   table {
     rows:
       | "Parameter" | "Type" | "Meaning" |
@@ -998,7 +998,7 @@ SRC
     the program, or when the timeout passes. Machines from templates built
     before the agent existed have no exec transport and fail here.
   DOC
-  code wscript { source = <<'SRC'
+  code jarrah { source = <<'SRC'
 fn main(lab: Lab) {
     let Ok(dc) = lab.vm("dc01") else { return }
     match dc.exec("ipconfig", ["/all"]) {
@@ -1011,7 +1011,7 @@ SRC
 
   h2 "Machine.exec_timeout"
   p "`Machine.exec` with an explicit timeout."
-  code wscript { source = "fn exec_timeout(self, cmd: string, args: List[string], timeout_secs: int) -> Result[ExecResult, string]" }
+  code jarrah { source = "fn exec_timeout(self, cmd: string, args: List[string], timeout_secs: int) -> Result[ExecResult, string]" }
   table {
     rows:
       | "Parameter" | "Type" | "Meaning" |
@@ -1020,7 +1020,7 @@ SRC
       | "`timeout_secs`" | "int" | "How long the command may run, in seconds. Values below 1 are treated as 1." |
   }
   p "Identical to `Machine.exec` otherwise."
-  code wscript { source = <<'SRC'
+  code jarrah { source = <<'SRC'
 fn main(lab: Lab) {
     let Ok(box) = lab.vm("box") else { return }
     let r = box.exec_timeout("apt-get", ["-y", "upgrade"], 1800)
@@ -1030,7 +1030,7 @@ SRC
 
   h2 "Machine.copy_to"
   p "Copy a host file into the guest."
-  code wscript { source = "fn copy_to(self, local: string, guest_path: string) -> Result[unit, string]" }
+  code jarrah { source = "fn copy_to(self, local: string, guest_path: string) -> Result[unit, string]" }
   table {
     rows:
       | "Parameter" | "Type" | "Meaning" |
@@ -1044,7 +1044,7 @@ SRC
     fails when the agent is not reachable, when the host file cannot be
     read, or when the guest refuses the write.
   DOC
-  code wscript { source = <<'SRC'
+  code jarrah { source = <<'SRC'
 fn main(lab: Lab) {
     let Ok(m) = lab.machine("api") else { return }
     let up = m.copy_to("conf/app.conf", "/etc/app.conf")
@@ -1054,7 +1054,7 @@ SRC
 
   h2 "Machine.copy_from"
   p "Copy a guest file to the host."
-  code wscript { source = "fn copy_from(self, guest_path: string, local: string) -> Result[unit, string]" }
+  code jarrah { source = "fn copy_from(self, guest_path: string, local: string) -> Result[unit, string]" }
   table {
     rows:
       | "Parameter" | "Type" | "Meaning" |
@@ -1069,7 +1069,7 @@ SRC
     file cannot be read under the handle's identity, or when the host write
     fails.
   DOC
-  code wscript { source = <<'SRC'
+  code jarrah { source = <<'SRC'
 fn handle(event: Event, lab: Lab) {
     if event.name != "container.crashed" { return }
     let Ok(m) = lab.machine(event.vm) else { return }
@@ -1080,7 +1080,7 @@ SRC
 
   h2 "Machine.logs"
   p "The last lines of the machine's console log."
-  code wscript { source = "fn logs(self, lines: int) -> Result[string, string]" }
+  code jarrah { source = "fn logs(self, lines: int) -> Result[string, string]" }
   table {
     rows:
       | "Parameter" | "Type" | "Meaning" |
@@ -1092,7 +1092,7 @@ SRC
     "machine <name> has no console log" where the machine keeps none, and
     with the read error otherwise.
   DOC
-  code wscript { source = <<'SRC'
+  code jarrah { source = <<'SRC'
 fn main(lab: Lab) {
     let Ok(web) = lab.container("web") else { return }
     match web.logs(50) {
@@ -1105,7 +1105,7 @@ SRC
 
   h2 "Machine.terminal"
   p "Open an interactive shell in the guest, driven send/expect style."
-  code wscript { source = "fn terminal(self) -> Result[Term, string]" }
+  code jarrah { source = "fn terminal(self) -> Result[Term, string]" }
   p <<DOC
     Opens one agent terminal session, 120 columns by 32 rows, running as the
     handle's identity, and returns a [Term](ref_ws_types) handle over it. The
@@ -1114,7 +1114,7 @@ SRC
     `Term.close`. It fails when the agent is not reachable or lacks the
     terminal feature.
   DOC
-  code wscript { source = <<'SRC'
+  code jarrah { source = <<'SRC'
 fn main(lab: Lab) {
     let Ok(vm) = lab.vm("box") else { return }
     let Ok(t) = vm.terminal() else { return }
@@ -1127,7 +1127,7 @@ SRC
 
   h2 "Machine.logins"
   p "The machine's declared logins, or its template's logins when the machine declares none."
-  code wscript { source = "fn logins(self) -> List[Login]" }
+  code jarrah { source = "fn logins(self) -> List[Login]" }
   p <<DOC
     Returns one [Login](ref_ws_types) per `login {}` block, with the two
     implicit rules applied: a lone machine-declared login is the default, and an undeclared
@@ -1139,7 +1139,7 @@ SRC
     An inherited login always reports `default = false`. See
     [Logins](guide_logins).
   DOC
-  code wscript { source = <<'SRC'
+  code jarrah { source = <<'SRC'
 fn main(lab: Lab) {
     let Ok(dc) = lab.vm("dc01") else { return }
     for login in dc.logins() {
@@ -1152,7 +1152,7 @@ SRC
 
   h2 "Machine.as_login"
   p "A second handle onto the same machine whose guest work runs as a declared login."
-  code wscript { source = "fn as_login(self, selector: string) -> Result[Machine, string]" }
+  code jarrah { source = "fn as_login(self, selector: string) -> Result[Machine, string]" }
   table {
     rows:
       | "Parameter" | "Type" | "Meaning" |
@@ -1169,7 +1169,7 @@ SRC
     that is what stops a provision from silently writing into the system
     profile. See [Logins](guide_logins).
   DOC
-  code wscript { source = <<'SRC'
+  code jarrah { source = <<'SRC'
 fn main(lab: Lab) {
     let Ok(dc) = lab.vm("dc01") else { return }
     let Ok(dev) = dc.as_login("dev") else { return }
@@ -1180,7 +1180,7 @@ SRC
 
   h2 "Machine.as_account"
   p "A second handle whose guest work runs as an account the lab file does not declare."
-  code wscript { source = "fn as_account(self, user: string, password: string) -> Result[Machine, string]" }
+  code jarrah { source = "fn as_account(self, user: string, password: string) -> Result[Machine, string]" }
   table {
     rows:
       | "Parameter" | "Type" | "Meaning" |
@@ -1193,7 +1193,7 @@ SRC
     rejects the pair or when the machine's guest family cannot mint a logon
     for it.
   DOC
-  code wscript { source = <<'SRC'
+  code jarrah { source = <<'SRC'
 fn main(lab: Lab) {
     let Ok(dc) = lab.vm("dc01") else { return }
     let Ok(audit) = dc.as_account("PROBE\\audit", "s3cret") else { return }
@@ -1204,13 +1204,13 @@ SRC
 
   h2 "Machine.stats"
   p "One sample of the guest's CPU, memory and disk usage."
-  code wscript { source = "fn stats(self) -> Result[GuestStats, string]" }
+  code jarrah { source = "fn stats(self) -> Result[GuestStats, string]" }
   p <<DOC
     Asks the agent's metrics feature, waiting up to ten seconds, and returns
     a [GuestStats](ref_ws_types) record. It fails when the agent is not
     reachable, lacks the metrics feature, or does not answer in time.
   DOC
-  code wscript { source = <<'SRC'
+  code jarrah { source = <<'SRC'
 fn main(lab: Lab) {
     let Ok(m) = lab.machine("api") else { return }
     match m.stats() {
@@ -1228,8 +1228,8 @@ SRC
     return an error for every machine, even when `usb = true`. Attach the
     device from a lab provision or with `vmlab usb attach`.
   DOC
-  p "Hot-plug a host USB device into this VM (wscript surface 3)."
-  code wscript { source = "fn usb_attach(self, selector: string) -> Result[UsbDevice, string]" }
+  p "Hot-plug a host USB device into this VM (Jarrah surface 3)."
+  code jarrah { source = "fn usb_attach(self, selector: string) -> Result[UsbDevice, string]" }
   table {
     rows:
       | "Parameter" | "Type" | "Meaning" |
@@ -1244,7 +1244,7 @@ SRC
     or several, a device another machine holds, a HID keyboard or mouse, a
     disk the host has mounted, and a device node vmlab cannot open. Emits `usb.attached`.
   DOC
-  code wscript { source = <<'SRC'
+  code jarrah { source = <<'SRC'
 fn main(lab: Lab) {
     let Ok(m) = lab.vm("u1") else { return }
     match m.usb_attach("0781:5581@BB22") {
@@ -1257,7 +1257,7 @@ SRC
 
   h2 "Machine.usb_attach_force"
   p "Hot-plug a host USB device, a HID keyboard or mouse and a disk the host has mounted included."
-  code wscript { source = "fn usb_attach_force(self, selector: string) -> Result[UsbDevice, string]" }
+  code jarrah { source = "fn usb_attach_force(self, selector: string) -> Result[UsbDevice, string]" }
   table {
     rows:
       | "Parameter" | "Type" | "Meaning" |
@@ -1265,11 +1265,11 @@ SRC
   }
   p <<DOC
     `usb_attach` without the keyboard-and-mouse refusal — the `--force` of
-    [vmlab usb attach](cmd_usb). It is a separate method because wscript has
+    [vmlab usb attach](cmd_usb). It is a separate method because Jarrah has
     no optional arguments, and `usb_attach(sel, true)` would not say what the
     `true` takes away from the host. Every other refusal still applies.
   DOC
-  code wscript { source = <<'SRC'
+  code jarrah { source = <<'SRC'
 fn main(lab: Lab) {
     let Ok(m) = lab.vm("u1") else { return }
     let r = m.usb_attach_force("046d:c547")
@@ -1279,7 +1279,7 @@ SRC
 
   h2 "Machine.usb_detach"
   p "Unplug one host USB device from this VM and give it back to the host."
-  code wscript { source = "fn usb_detach(self, selector: string) -> Result[unit, string]" }
+  code jarrah { source = "fn usb_detach(self, selector: string) -> Result[unit, string]" }
   table {
     rows:
       | "Parameter" | "Type" | "Meaning" |
@@ -1291,7 +1291,7 @@ SRC
     unplugged can still be named. The error names a selector matching none of
     them, or several. Emits `usb.detached`.
   DOC
-  code wscript { source = <<'SRC'
+  code jarrah { source = <<'SRC'
 fn main(lab: Lab) {
     let Ok(m) = lab.vm("u1") else { return }
     let r = m.usb_detach("port:1-3")
@@ -1301,12 +1301,12 @@ SRC
 
   h2 "Machine.usb_detach_all"
   p "Unplug every host USB device this VM holds."
-  code wscript { source = "fn usb_detach_all(self) -> Result[unit, string]" }
+  code jarrah { source = "fn usb_detach_all(self) -> Result[unit, string]" }
   p <<DOC
     Detaches each in turn, emitting `usb.detached` for each. Holding nothing
     is not an error.
   DOC
-  code wscript { source = <<'SRC'
+  code jarrah { source = <<'SRC'
 fn main(lab: Lab) {
     let Ok(m) = lab.vm("u1") else { return }
     let r = m.usb_detach_all()
@@ -1316,13 +1316,13 @@ SRC
 
   h2 "Machine.usb_attached"
   p "The host USB devices this machine holds now."
-  code wscript { source = "fn usb_attached(self) -> Result[[UsbDevice], string]" }
+  code jarrah { source = "fn usb_attached(self) -> Result[[UsbDevice], string]" }
   p <<DOC
     One [UsbDevice](ref_ws_types) per attachment, `attached_to` set to this
     machine. A container, or a VM that has never been given one, holds none.
     Attachments are runtime only: a stopped machine holds nothing.
   DOC
-  code wscript { source = <<'SRC'
+  code jarrah { source = <<'SRC'
 fn main(lab: Lab) {
     let Ok(m) = lab.vm("u1") else { return }
     for d in m.usb_attached().expect("attached") { lab.log(d.port) }
@@ -1331,8 +1331,8 @@ SRC
   }
 
   h2 "Machine.record"
-  p "Start a console recording of this VM (wscript surface 4)."
-  code wscript { source = "fn record(self, path: string, opts: Map[string, string]) -> Result[Recording, string]" }
+  p "Start a console recording of this VM (Jarrah surface 4)."
+  code jarrah { source = "fn record(self, path: string, opts: Map[string, string]) -> Result[Recording, string]" }
   table {
     rows:
       | "Parameter" | "Type" | "Meaning" |
@@ -1352,7 +1352,7 @@ SRC
     is refused, or when the host has no `ffmpeg` with the encoder the format
     needs. Emits `record.started`. See [Console recording](guide_recording).
   DOC
-  code wscript { source = <<'SRC'
+  code jarrah { source = <<'SRC'
 fn main(lab: Lab) {
     let Ok(vm) = lab.vm("win01") else { return }
     let r = vm.record("demo.mp4", #{ "compress_idle": "2", "timeline": "true" }).expect("record")

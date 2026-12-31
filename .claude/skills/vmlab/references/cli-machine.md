@@ -6,7 +6,7 @@ Machine references take the form `[lab/]name`. A bare name resolves against the 
 
 ## vmlab vm
 
-Controls one VM at a time: power, IP address, and display-driven interaction (screenshot, input, OCR, template matching — see snapshots-vision.md; the wscript Machine handle offers the same surface to scripts, see wscript-machine-api.md).
+Controls one VM at a time: power, IP address, and display-driven interaction (screenshot, input, OCR, template matching — see snapshots-vision.md; the Jarrah Machine handle offers the same surface to scripts, see jarrah-machine-api.md).
 
 ```sh
 vmlab vm <COMMAND>
@@ -45,7 +45,7 @@ vmlab vm start [--record <VM=PATH>]... <VM>
 
 Starts one VM without running the lab's `up` plan: no dependency waves, no provision scripts, no playbooks. Any deferred download the VM needs runs first with progress on the terminal, then the host binaries are checked, then the VM boots. A VM whose clone does not exist yet gets one created from its template. A VM that is already running is left alone. A `suspended` VM, one whose guest put itself to sleep (ACPI S3), is woken with QMP `system_wakeup` instead: no second QEMU, no agent refresh, and the verb returns once the guest runs again, emitting `vm.woken` with `cause = start`. Otherwise the verb returns once the VM has booted, without waiting for its agent, and prints nothing on success.
 
-A clone that has not finished its template's first-boot script runs it here, exactly as under `vmlab up`: the script, then any agent refresh, then readiness. That is a new clone, or one whose `.vmlab/vms/<vm>/firstboot.done` is missing (an earlier first boot failed, or the file was deleted). The verb prints the script's output and returns once the VM is ready, or fails with the script's error and leaves the VM running. `vm restart` and wscript's `start()`/`restart()` do the same. One first boot runs at a time per machine: a second starter, or a first-boot script restarting its own guest, leaves it to the run under way.
+A clone that has not finished its template's first-boot script runs it here, exactly as under `vmlab up`: the script, then any agent refresh, then readiness. That is a new clone, or one whose `.vmlab/vms/<vm>/firstboot.done` is missing (an earlier first boot failed, or the file was deleted). The verb prints the script's output and returns once the VM is ready, or fails with the script's error and leaves the VM running. `vm restart` and Jarrah's `start()`/`restart()` do the same. One first boot runs at a time per machine: a second starter, or a first-boot script restarting its own guest, leaves it to the run under way.
 
 Like `up`, it first brings the daemon onto the lab file on disk (cli-lab.md, "`up` always runs the lab file"): replaced when nothing runs, else reloaded machine by machine. A running VM a reload left pending says so (`<vm>: pending — …`) and keeps its old declaration; a stopped pending one is rebuilt before it boots.
 
@@ -135,7 +135,7 @@ vmlab vm sendkeys <VM> <CHORD>
 | `<CHORD>` | The key chord, e.g. `ctrl-alt-delete`. |
 | `-h`, `--help` | Print help. |
 
-Presses and releases one chord on the VM's virtual keyboard, in the same spelling the wscript `send_keys` call accepts: key names joined with `-`. To type a string rather than a chord use a script and the `type` call (see snapshots-vision.md). Nothing is printed on success.
+Presses and releases one chord on the VM's virtual keyboard, in the same spelling the Jarrah `send_keys` call accepts: key names joined with `-`. To type a string rather than a chord use a script and the `type` call (see snapshots-vision.md). Nothing is printed on success.
 
 ### vmlab vm mouse-move
 
@@ -574,7 +574,7 @@ Exit status is 0 when the session ends normally. `not_found` (4) means the lab d
 
 ## vmlab app
 
-Shared apps: one guest program's windows on the host desktop, beside the host's own windows, with no VNC console. One subcommand, `run`. The windows ride the guest family's own window protocol over the agent's virtio-serial channel, so no guest network and no port is involved. VMs and containers both answer. Nothing in the lab file declares a shared app, and wscript has no call for it: scripts run in the headless lab daemon.
+Shared apps: one guest program's windows on the host desktop, beside the host's own windows, with no VNC console. One subcommand, `run`. The windows ride the guest family's own window protocol over the agent's virtio-serial channel, so no guest network and no port is involved. VMs and containers both answer. Nothing in the lab file declares a shared app, and Jarrah has no call for it: scripts run in the headless lab daemon.
 
 ### vmlab app run
 

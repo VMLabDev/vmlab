@@ -10,11 +10,11 @@ template "e2e-variants" {
 
   variant "standard" {
     default = true
-    provision "scripts/mark-standard.ws" { }
+    provision "scripts/mark-standard.jrh" { }
   }
 
   variant "extra" {
     memory = 768MiB
-    provision "scripts/mark-extra.ws" { }
+    provision "scripts/mark-extra.jrh" { }
   }
 }

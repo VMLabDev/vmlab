@@ -1,4 +1,4 @@
-// Screen from wscript: a screenshot on disk, OCR of the console, and a wait
+// Screen from Jarrah: a screenshot on disk, OCR of the console, and a wait
 // for text that is on it.
 use vmlab
 

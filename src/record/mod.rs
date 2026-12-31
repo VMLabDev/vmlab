@@ -169,7 +169,7 @@ impl<'de> Deserialize<'de> for Size {
 
 /// What a caller may ask of a recording, as every surface spells it: the
 /// `vmlab record` flags, the `--record` flags on `script`/`up`/`vm start`/
-/// `vm restart`, wscript's `opts` map and the wire. Every field optional;
+/// `vm restart`, Jarrah's `opts` map and the wire. Every field optional;
 /// [`Settings::resolve`] fills the defaults and validates.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct RecordOptions {

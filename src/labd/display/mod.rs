@@ -12,7 +12,7 @@
 //! the machine's input and frames capabilities, a VNC socket,
 //! and the input and capture transports. That is the whole
 //! contract, and it is why this module lives beside the machine rather than
-//! inside the wscript host: the lab daemon takes screenshots for
+//! inside the Jarrah host: the lab daemon takes screenshots for
 //! `machine.screenshot` with no script anywhere in sight, and the dependency
 //! arrow from `labd` to `scripting` that the previous home created now points
 //! the other way.

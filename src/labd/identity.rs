@@ -1,6 +1,6 @@
 //! Who a person-invoked command runs as (PRD §19.2).
 //!
-//! **Precedence: CLI flag → wscript → `login {}` → agent identity.** The
+//! **Precedence: CLI flag → Jarrah → `login {}` → agent identity.** The
 //! first two arrive here as `user`/`password`; the third is the machine's
 //! own declaration; the fourth is `None`, which the agent reads as its own
 //! identity.
@@ -25,7 +25,7 @@ pub const LINUX_FLOOR: &str = "root";
 
 /// Resolve who a command on `machine` runs as.
 ///
-/// `user`/`password` are the CLI flags (or a wscript override); absent means
+/// `user`/`password` are the CLI flags (or a Jarrah override); absent means
 /// the machine's default `login {}`. `Ok(None)` is the agent identity.
 ///
 /// Failure is loud and names the account **and** the machine: falling back

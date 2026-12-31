@@ -53,7 +53,7 @@ lab "ad-lab" {
     // Runs once dc01 is ready. `depends_on` does not wait for it; a machine
     // whose own provisions needed the DC promoted would name dc01 in
     // `depends_on_provision`.
-    provision "scripts/setup.ws" { }
+    provision "scripts/setup.jrh" { }
   }
 
   vm "client01" {
@@ -69,13 +69,13 @@ lab "ad-lab" {
   }
 
   // ANCHOR: handlers
-  on "vm.crashed"    { run = "scripts/collect-dumps.ws" }
-  on "host.disk_low" { run = "scripts/alert.ws" }
+  on "vm.crashed"    { run = "scripts/collect-dumps.jrh" }
+  on "host.disk_low" { run = "scripts/alert.jrh" }
   // ANCHOR_END: handlers
 }
 ```
 
-Illustrates lab-file.md, networking.md, wscript-language.md and automation.md.
+Illustrates lab-file.md, networking.md, jarrah-language.md and automation.md.
 
 ## alpine-arm64
 
@@ -127,7 +127,7 @@ lab "alpine-arm64" {
     memory   = 1GiB
     nic { segment = "lan" }                        // dynamic DHCP lease
 
-    provision "scripts/setup.ws" { }   // runs once this VM is ready
+    provision "scripts/setup.jrh" { }   // runs once this VM is ready
   }
 }
 ```
@@ -184,7 +184,7 @@ lab "alpine-registry" {
     memory   = 1GiB
     nic { segment = "lan" }                        // dynamic DHCP lease
 
-    provision "scripts/setup.ws" { }   // runs once this VM is ready
+    provision "scripts/setup.jrh" { }   // runs once this VM is ready
   }
 }
 ```
@@ -197,7 +197,7 @@ Directory: `examples/dev-container`.
 
 The worked dev-machine example. A lab container running `alpine:3.22` in idle mode is the lab's dev machine, with `./workspace` on the host landing at `/src` in the guest and syncing both ways. The `login "dev"` block declares the account alone, with no password, because the agent in a container is root and root needs no credential to become an account. That is the container identity floor.
 
-Its point is that a provision can write into the dev login's home before that user has ever logged on. `scripts/home-bits.ws` places `~/.profile` with `dev01.as_login("dev")`, a second handle onto the same machine whose every call lands as `dev`. Without that line the file lands root-owned. The README records the durability rule: what the provision places survives `down`/`up` and a restore, dies on `vmlab container destroy dev01`, and comes back on the next `up` because it is a declaration.
+Its point is that a provision can write into the dev login's home before that user has ever logged on. `scripts/home-bits.jrh` places `~/.profile` with `dev01.as_login("dev")`, a second handle onto the same machine whose every call lands as `dev`. Without that line the file lands root-owned. The README records the durability rule: what the provision places survives `down`/`up` and a restore, dies on `vmlab container destroy dev01`, and comes back on the next `up` because it is a declaration.
 
 Needs nothing built. The image is pulled on the first `up`, the segment has egress for the package install, and the host needs the container guest asset (see containers.md).
 
@@ -236,7 +236,7 @@ import <vmlab.wcl>
 lab "dev-container" {
 
   // This segment *has* egress, and the example needs it once: the package
-  // install in scripts/dev-user.ws.
+  // install in scripts/dev-user.jrh.
   segment "lan" {
     subnet = "10.62.0.0/24"
     nat    = true
@@ -261,8 +261,8 @@ lab "dev-container" {
     // the account alone. `elevated` is a validation error on this side.
     login "dev" { user = "dev" default = true }
 
-    provision "scripts/dev-user.ws" { }
-    provision "scripts/home-bits.ws" { }
+    provision "scripts/dev-user.jrh" { }
+    provision "scripts/home-bits.jrh" { }
   }
   // ANCHOR_END: dev01
 }
@@ -337,7 +337,7 @@ lab "mixed-lab" {
 
     # Runs once winsrv is ready. nix01 starts as soon as winsrv is ready
     # (`depends_on` is start order), so this script can wait for nix01 too.
-    provision "scripts/setup.ws" { }
+    provision "scripts/setup.jrh" { }
   }
   # ANCHOR_END: vm-winsrv
 
@@ -374,7 +374,7 @@ lab "mixed-lab" {
   # ANCHOR_END: container-web
 
   on "vm.crashed" {
-    run = "scripts/on-crash.ws"
+    run = "scripts/on-crash.jrh"
   }
 }
 ```
@@ -435,7 +435,7 @@ lab "peer-a" {
     memory   = 1GiB
     nic { segment = "wan" }
 
-    provision "scripts/setup.ws" { }   // runs once this VM is ready
+    provision "scripts/setup.jrh" { }   // runs once this VM is ready
   }
 }
 ```
@@ -476,7 +476,7 @@ lab "peer-b" {
     memory   = 1GiB
     nic { segment = "wan" }
 
-    provision "scripts/setup.ws" { }   // runs once this VM is ready
+    provision "scripts/setup.jrh" { }   // runs once this VM is ready
   }
 }
 ```
@@ -535,7 +535,7 @@ lab "riscv64-ubuntu" {
     memory   = 2GiB
     nic { segment = "lan" }                        // dynamic DHCP lease
 
-    provision "scripts/setup.ws" { }   // runs once this VM is ready
+    provision "scripts/setup.jrh" { }   // runs once this VM is ready
   }
 }
 ```
@@ -600,7 +600,7 @@ template "windows-server-2025" {
   media { kind = "iso" from = "./unattend/" label = "UNATTEND" }
   nic { nat = true }
 
-  provision "scripts/install.ws" { }
+  provision "scripts/install.jrh" { }
 }
 ```
 
