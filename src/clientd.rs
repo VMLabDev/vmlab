@@ -1660,6 +1660,72 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_text_typed_in_a_terminal_comes_as_a_pipe_with_an_end() {
+        let server = server();
+        let folder = tempfile::tempdir().unwrap();
+        let program = script(
+            folder.path(),
+            "read -r line; [ -t 0 ] && echo tty; cat; echo; exit 4",
+        );
+        server.link_daemon_with(ALICE, &program).await;
+        let here = here(&server).await;
+        let words = ["template", "login", "r", "-u", "u", "--password-stdin"];
+        let request = Request {
+            input: true,
+            terminal: Some(remote_command::Terminal {
+                errors: true,
+                ..Default::default()
+            }),
+            ..request(&words)
+        };
+        let there = remote_command::Here {
+            // No end of a line, and more than a line of a terminal can have.
+            input: Some(typed(&[&[b'x'; 6000][..]])),
+            ..nothing()
+        };
+        let (exit, output, _) = here.command(&request, there).await.unwrap();
+        assert_eq!(exit, Exit::Code(4));
+        assert_eq!(output, "x".repeat(6000) + "\n");
+    }
+
+    #[tokio::test]
+    async fn after_a_cut_a_part_of_the_input_is_not_taken_for_all_of_it() {
+        let server = server();
+        let folder = tempfile::tempdir().unwrap();
+        // `HUP` does nothing here, so an end of the input would show.
+        let text = "trap '' HUP; read -r line; echo $$ > \"$0-pid\"; head -c 4 > \"$0-part\"
+            cat > /dev/null; touch \"$0-all\"";
+        let program = script(folder.path(), text);
+        server.link_daemon_with(ALICE, &program).await;
+        let here = here(&server).await;
+        let request = Request {
+            input: true,
+            ..request(&["clipboard", "set", "a"])
+        };
+        let (send, input) = mpsc::channel(1);
+        send.send(Ok(b"half".to_vec())).await.unwrap();
+        let there = remote_command::Here {
+            input: Some(input),
+            ..nothing()
+        };
+        let file = |name: &str| folder.path().join(format!("vmlab-{name}"));
+        let cut = async {
+            let part = || std::fs::read(file("part")).is_ok_and(|part| part == b"half");
+            wait_for("the first part", part).await;
+            here.wire.task.abort();
+        };
+        let (result, ()) = tokio::join!(here.command(&request, there), cut);
+        assert!(result.unwrap_err().is::<Lost>());
+        let pid = std::fs::read_to_string(file("pid")).unwrap();
+        let pid: u32 = pid.trim().parse().unwrap();
+        wait_for("the end of the command", || {
+            !crate::supervisor::process_running(pid)
+        })
+        .await;
+        assert!(!file("all").exists());
+    }
+
+    #[tokio::test]
     async fn no_word_is_in_the_list_of_processes_or_goes_to_a_shell() {
         let server = server();
         let folder = tempfile::tempdir().unwrap();

@@ -1178,7 +1178,8 @@ A number has its lowest byte first. The first byte of each message is its kind.
 - **X2.** The table is one `match` over all commands of the CLI, without a default
   branch. A new command does not compile until somebody has decided: run on the server,
   run on the client, or refuse with a reason. Not decided for a step means refused: "`x`
-  does not work with a server yet."
+  does not work with a server yet." Refused for good means: "`x` does not work with a
+  server.", with the reason and what to do instead. Section 8.4 has the whole list.
 - **X3.** Refused for good over the connection: all of `vmlab server`, and the hidden
   commands of the daemons. So a client cannot pair another machine or remove one, and a
   stolen client that is removed has left no second key by this way.
@@ -1197,28 +1198,27 @@ A number has its lowest byte first. The first byte of each message is its kind.
 - **X7.** A name of a lab or of a machine in the words has to be made of DNS labels, with at
   most one `/`. Names become parts of paths, and the link daemon refuses any other word at
   these places.
-- **X8.** `shell` reads the keys of the client: the terminal of the client passes each one
-  on, and the pseudo-terminal does what a terminal does, also with Ctrl-C. The other
-  commands leave the standard input of the client alone, because no command of S1 reads it
-  and it can belong to a loop of the shell. For them the terminal of the client does its
+- **X8.** `shell` and `container shell` read the keys of the client: the terminal of the client passes each one
+  on, and the pseudo-terminal does what a terminal does, also with Ctrl-C.
+  `template login --password-stdin` and `clipboard set` without a text read their input to
+  its end. On the server it is always a pipe, because a line in a terminal has a limit. They
+  end with the connection and never see an end of the input then: half of a password or of a
+  text would be taken for all of it. The other commands leave the standard input of the client
+  alone, because it can belong to a loop of the shell. For them the terminal of the client does its
   work, and the pseudo-terminal changes nothing. Ctrl-C goes over as message 4 and becomes
   `SIGINT` for the command.
 - **X9.** Output for a terminal of the client passes a filter that lets only colours and
   styles through, and shows other control characters as text, as PRD §12 says for output
-  (H8). `shell` is the exception, because the programs in the guest have to steer the
+  (H8). `shell` and `container shell` are the exception, because the programs in the guest have to steer the
   terminal, as they do today.
-
-These commands work with a server so far, along with the file commands in section 8.3. They include `up`, `vm start`, `vm restart`,
-`validate`, `status`, `port`, `down`, `destroy`, `pull`, `exec`, `shell`, `logs`, `vm stop`,
-`console` without `--clipboard`, all of `snapshot`, `template build` without `--file`, and `lab list`, `info`, `stop` and `destroy`.
 
 **Which lab a command means.** The client finds the lab by its folder, as today. It sends
 the folder and the name, with the instance: the client can see the git worktree and the
 server cannot. The server makes the root of F3 from the folder. A name that is no DNS label
-is refused, and so is a folder that is no plain absolute path. `status`, `down`, `destroy`,
-`logs`, `exec`, `shell`, `console` and `vm stop` need no file of the client, so they work while no list
-is there (F20). One thing differs from a local command: `exec` and `shell` in a lab that does
-not run say so, and do not start its daemon.
+is refused, and so is a folder that is no plain absolute path. The commands with a "no" in the
+column "Files" of section 8.4 need no file of the client, so they work while no list
+is there (F20). One thing differs from a local command: those that ask a machine, such as `exec`
+and `shell`, say so in a lab that does not run, and do not start its daemon.
 
 **Messages.** A path in the mount means nothing to the user. Before output goes to a client,
 a path in its mount becomes the path that it has there, and one of another client gets the
@@ -1261,9 +1261,12 @@ this client for commands needing its files.
 | `copy_from`, `screenshot` | Write relative to the client script directory. For a bundled script write relative to the client lab root. |
 | `record`, `Recording.path`, `Recording.stop` | Resolve against the client lab root and return client paths. Recording a template build is refused. |
 | `jrhi`, `wscripti`, `server accept` | Run on the client. |
-| `template build` | Reads the client lab definition. An explicit `--file` is refused. |
-| `template import`, `worktree import`, `lab move --from`, `debug dump` | Refused. |
-| `machine install-display` and `install-window-driver` with `--package`, `playbook check` and `apply` with `--playbook`, `dev sync diff` and `resolve` | Refused. |
+| `template build` | Reads the client lab definition. An explicit `--file` is refused (section 8.4). |
+| `template import` | Reads the archive on the client. |
+| `debug dump` | Writes a new file on the client. |
+| `machine install-display` and `install-window-driver` with `--package` | Read the package on the client. |
+| `playbook check` and `apply` with `--playbook` | The path names a playbook of the lab file. It can be written as there or as `playbook list` shows it. |
+| `worktree import`, `lab move --from`, `dev sync diff` and `resolve` | Refused (section 8.4). |
 
 **Default results (O4).** The client lab has `vmlab-results/screenshots/` and
 `vmlab-results/recordings/` for unnamed results. They use the usual timestamped names.
@@ -1288,6 +1291,80 @@ When an encoder reports failure, any nonempty video goes to a distinct
 After a daemon crash, staging directories without a delivery manifest expire after
 24 hours. Cleanup runs on connection checks and before a new recording and skips
 directories locked by a running daemon.
+
+### 8.4 The place of each command
+
+This is the table of X2, after S3. "Files" says whether the client makes the list of F9 first.
+"Cut" says what a lost connection does: the command goes on at the server, or it ends (W6). The
+output, the errors and the exit code are those of the command on the server.
+
+| Command | Files | Cut |
+|---|---|---|
+| `up`, `pull` | yes | goes on |
+| `down`, `destroy` | no | goes on |
+| `status`, `logs`, `port`, `console` | no | ends |
+| `validate`, `script`, `cp`, `dns` | yes | ends |
+| `exec`, `container exec` | no | ends, and the program in the guest goes on |
+| `shell`, `container shell` | no | ends |
+| `tail`, `eventlog`, `osinfo` | no | ends |
+| `vm start`, `restart`, `destroy`, and the same of `container` | yes | goes on |
+| `vm stop`, `container stop` | no | goes on |
+| `vm balloon`, `sendkeys`, `mouse-move`, `click`, `drag` | no | goes on |
+| `vm ip`, `vm ocr`, `container ip` | no | ends |
+| `vm screenshot`, `vm find-image`, `container logs` | yes | ends |
+| `machine capabilities` | yes | ends |
+| `machine stats` | no | ends |
+| `machine repair-agent` | no | goes on |
+| `machine install-display`, `install-window-driver` | yes | goes on |
+| `clipboard get`, and `clipboard set` that reads its input | no | ends |
+| `clipboard set` with a text | no | goes on |
+| `snapshot create`, `restore`, `delete` | yes | goes on |
+| `snapshot list` | yes | ends |
+| `record start` | yes | goes on |
+| `record stop` | no | goes on |
+| `record status` | no | ends |
+| `playbook list` | yes | ends |
+| `playbook check`, `apply` | yes | goes on |
+| `lab list`, `lab info` | no | ends |
+| `lab stop`, `lab destroy` | no | goes on |
+| `lab restart` | yes | goes on |
+| `debug status`, `read`, `search`, `registers` without a value | no | ends |
+| `debug dump` | yes | ends |
+| the rest of `debug`, except `gdb` | no | goes on |
+| `usb list` | no | ends |
+| `usb attach`, `usb detach` | no | goes on |
+| `doctor` | yes, in a lab folder | ends |
+| `fastpath` | no | ends |
+| `template build`, `import`, and `stop` without `--arch` | yes | goes on |
+| `template export` | yes | ends |
+| `template list`, `status`, `search`, `registry list`, and `login --password-stdin` | no | ends |
+| `template rm`, `clean`, `pull`, `push`, `login` with `--password`, `stop` with `--arch`, `registry add`, `registry remove` | no | goes on |
+
+`container logs`, `dns`, `playbook list` and `machine capabilities` ask for the files because they
+work on a lab that is down, as they do locally. Its daemon starts for them and reads the lab file.
+
+**Which machine.** `doctor`, `fastpath`, `usb list` and `usb attach` are about the devices and tools
+of a host. With a server they mean the server: that is where the machines run, and USB devices of
+the client are not planned (PRD §23.7). The client says so in one line on its standard error, with
+the name of the server, before the output of the command. So JSON on the standard output stays
+clean. `doctor` was a command of the client before. It then checked a machine that runs no lab.
+
+**The store.** All of `template` is about the store and the logins of the account on the server
+(X5). `template push` links the package to the git repository around the folder. Only the client
+has that, so it looks for the link and sends it as `--source`.
+
+**Run on the client:** `jrhi`, `wscripti`, `server`, and the hidden commands of the daemons (X3).
+
+**Refused for good:**
+
+| Command | Why | Instead |
+|---|---|---|
+| `debug gdb` | It opens a port for a debugger, and the server opens none for a client (PF1). | Run it and the debugger on the server. |
+| `lab move` | The state of a lab hangs on the client and the path of its folder (F4). | Run the lab from its folder, or destroy it there and start it from the new one. |
+| `template build --file` | The client makes its list from the `vmlab.wcl` of a folder (F8, F10). Another file could name any path, and no question would have been asked for it. | Import the file in the `vmlab.wcl` of its folder and build without `--file`. |
+
+**Not yet:** `worktree` waits for labs of a client that can make a freeze (O5), `console
+--clipboard` for S4, and `app` and `dev` for S5.
 
 ## 9. When the connection is lost
 

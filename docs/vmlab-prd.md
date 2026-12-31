@@ -4502,9 +4502,13 @@ user: `pair`, `clients`, `remove <client>`. On the client: `add`, `list`,
 the first match of `--server`, `VMLAB_SERVER` and the choice for the lab folder. The
 choice is in the user's own settings (`~/.config/vmlab/servers/labs.json`) and never in
 `vmlab.wcl`. A command that cannot run on a server yet is refused, and never runs on the
-client without a word. So far `up`, `validate`, `status`, `port`, `down`, `destroy`, `pull`,
-`exec`, `shell`, `logs`, `console`, `vm start`, `vm stop`, `snapshot`, `template build` and
-`lab list`, `info`, `stop` and `destroy` can.
+client without a word. Not yet: `worktree`, `app`, `dev` and `console --clipboard`. Never, with
+the reason in the message: `debug gdb`, `lab move` and `template build --file`. `jrhi` and
+`server` itself run on the client. All other commands run on the server. Section 8.4 of the
+design has the list.
+
+`doctor`, `fastpath` and `usb` mean the server when one is chosen, and say so. `template` means
+the store and the logins of the account on the server.
 
 `new-key` gives the server a new key. It ends all connections, and each client has to pair
 again. With `pair --replace <client>` it keeps its labs.

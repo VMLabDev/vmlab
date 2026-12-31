@@ -211,7 +211,7 @@ fn cmd_detach(vm_ref: &str, selector: Option<String>, all: bool, json: bool) -> 
     })
 }
 
-fn typec_port(selector: &str) -> Option<u8> {
+pub(super) fn typec_port(selector: &str) -> Option<u8> {
     match selector {
         "typec0" => Some(0),
         "typec1" => Some(1),
