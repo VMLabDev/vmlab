@@ -315,7 +315,7 @@ def others(a: Accounts) -> None:
         a.same(*words, code=None)
     a.same("clipboard", "set", "box", code=None, input="from a pipe\n")
     want("memory" in a.dana("machine", "stats", "box").out, "no metrics")
-    a.same("vm", "sendkeys", "blank", "ret")
+    a.same("vm", "sendkeys", "blank", "enter")
     a.dana("vm", "ocr", "blank")
 
     # It follows a file, and Ctrl-C ends it.
