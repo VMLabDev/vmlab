@@ -502,7 +502,7 @@ vocabulary! {
         PullCancel = "pull.cancel" {
             machine: String,
         },
-        /// Run an ad-hoc wscript against the lab (PRD §12), streaming output.
+        /// Run a Jarrah script against the lab on demand (PRD §12), streaming output.
         #[one_way(
             "cli",
             "A scratch script is a shell verb: it comes from a file the caller \
@@ -1189,7 +1189,9 @@ vocabulary! {
             #[serde(default)] claimed: Option<std::net::Ipv4Addr>,
         },
 
-        /// Bind a host listener to a lab member on the serving supervisor.
+        /// Bind a host listener to a lab member on the serving supervisor. With
+        /// `socket` it is that private socket and not `host`: a forward that opens
+        /// on a client of this server (PRD §23.8).
         #[one_way("daemon", "Daemon-internal: bind a global segment forward.")]
         GlobalForwardAdd = "global.forward_add" {
             name: String,
@@ -1198,6 +1200,8 @@ vocabulary! {
             host: std::net::SocketAddrV4,
             guest: std::net::SocketAddrV4,
             proto: crate::config::model::Proto,
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            socket: Option<std::path::PathBuf>,
         },
 
         /// Close a host listener owned by this lab.

@@ -29,5 +29,5 @@ template "opensuse-leap" {
   media { kind = "iso" from = "./cloudinit/" label = "CIDATA" }
   nic { nat = true }
 
-  provision "scripts/install.ws" { }
+  provision "scripts/install.jrh" { }
 }

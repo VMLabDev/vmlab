@@ -1,6 +1,6 @@
 page guide_scripting {
-  title = "Guest automation with wscript"
-  chapter_header "Guest automation with wscript" {
+  title = "Guest automation with Jarrah"
+  chapter_header "Guest automation with Jarrah" {
     kicker       = "The guide · explanation"
     reading_time = "12 min read"
     updated      = "2026-10-30"
@@ -8,9 +8,9 @@ page guide_scripting {
   }
 
   p <<'DOC'
-Every script vmlab runs is written in **wscript**, a small statically typed
+Every script vmlab runs is written in **Jarrah**, a small statically typed
 language with Rust-shaped syntax. vmlab registers its lab, machine and segment
-API as a wscript host module, so a provision script, an event handler and an
+API as a Jarrah host module, so a provision script, an event handler and an
 ad-hoc `vmlab script` run all see the same surface. Scripts are
 daemon-unaware: they receive a `Lab` handle and operate on it, and every
 blocking call takes a timeout and returns a `Result`. This chapter explains the
@@ -23,7 +23,7 @@ DOC
   h2 "The language in brief"
 
   p <<'DOC'
-wscript is statically typed with local inference: you annotate function
+Jarrah is statically typed with local inference: you annotate function
 signatures and nothing else, and a type error, including a wrong argument to a
 vmlab method, is reported when the script compiles rather than when it runs.
 `vmlab validate` compiles every script the lab file references, so a typo in a
@@ -71,7 +71,7 @@ a failed provision that names both the step and its cause. A value you do not us
 still be bound, so a fire-and-forget call reads `let k = m.send_keys("enter")`.
 DOC
 
-  code ws { filename = "scripts/setup.ws" source = <<'SRC'
+  code jarrah { filename = "scripts/setup.jrh" source = <<'SRC'
 use vmlab
 
 fn setup(lab: Lab) -> Result[unit, string] {
@@ -155,7 +155,7 @@ DOC
   h2 "Where a script runs from"
 
   p <<'DOC'
-A **provision script** is declared with a `provision "path.ws" { }` block
+A **provision script** is declared with a `provision "path.jrh" { }` block
 inside the `vm {}` or `container {}` it configures. Its entry point is
 `fn main(lab: Lab)`. It runs once during `vmlab up`, after that machine is
 ready, at its position among the machine's steps, interleaved with the
@@ -171,14 +171,14 @@ DOC
   code wcl { source = <<'SRC'
 vm "dc01" {
   template = "x86_64/windows-server-2025"
-  provision "scripts/promote-dc.ws" { }
+  provision "scripts/promote-dc.jrh" { }
 }
 
 vm "ws01" {
   template             = "x86_64/windows-11"
   depends_on           = ["dc01"]   // boot once dc01 answers
   depends_on_provision = ["dc01"]   // join once dc01 is a controller
-  provision "scripts/join-domain.ws" { }
+  provision "scripts/join-domain.jrh" { }
 }
 SRC
   }
@@ -207,7 +207,7 @@ finishes between two probes. To watch a reboot the script asked for, read
 DOC
 
   p <<'DOC'
-An **ad-hoc run** is `vmlab script scripts/whatever.ws`, given a path relative
+An **ad-hoc run** is `vmlab script scripts/whatever.jrh`, given a path relative
 to the lab root. It uses the same `main(lab)` entry point against the running
 lab, with no owning machine. See [vmlab script](cmd_script).
 DOC
@@ -226,7 +226,7 @@ DOC
   p <<'DOC'
 Relative local paths in a script resolve against the script's own directory,
 not the lab root: a `copy_to("scripts/setup.ps1", …)` from
-`scripts/setup.ws` reads `scripts/scripts/setup.ps1`. This is what
+`scripts/setup.jrh` reads `scripts/scripts/setup.ps1`. This is what
 lets a provision ship reference images and payload files beside itself, and it
 holds for template builds, which run from a separate working directory.
 DOC
@@ -263,7 +263,7 @@ the error carries the unmatched tail. `read()` drains whatever is queued,
 sees a real PTY, so prompts, echoes and ANSI sequences are all in the buffer.
 DOC
 
-  code ws { source = <<'SRC'
+  code jarrah { source = <<'SRC'
 let t = vm.terminal()?
 let s = t.send_line("hostname")
 let out = t.expect("box", 10)?
@@ -290,15 +290,15 @@ by default. Add `interfaces = ["vmlab.jrhi"]` to `jarrah.toml` there.
 The hidden command `vmlab wscripti [OUT]` still defaults to `vmlab.wscripti`.
 
 Use `jarrah check` and `jarrah lsp` from
-[Jarrah v0.4.0-alpha](https://github.com/Configweave/jarrah/releases/tag/v0.4.0-alpha).
+[Jarrah v0.4.1-alpha](https://github.com/Configweave/jarrah/releases/tag/v0.4.1-alpha).
 The old wscript program cannot read `type Vm = Machine` in the generated
-interface. The Linux binary of this particular release requires glibc 2.39
-or newer and does not start on Debian 12.
+interface. The Linux binary requires glibc 2.34 or newer. Debian 12,
+Ubuntu 22.04 and Red Hat Enterprise Linux 9 meet this requirement.
 DOC
 
   callout "Templates record the surface they were built against" {
     kind = :note
-    body = "A template stores the wscript surface version its scripts compiled against. This host compiles surfaces from its supported floor through surface 7. Surface 2 added login selection and boot helpers. Surface 3 added host USB passthrough. Surface 4 added console recording. Surface 5 added OCR options. Surface 6 added template logins and Login.origin. Surface 7 adds mouse_click_match and the screen dimensions on Match. A template below the supported floor requires a rebuild; a newer surface requires a vmlab upgrade. These checks run before embedded scripts compile. Older vmlab metadata schemas reject template login blocks before they can report the surface mismatch."
+    body = "A template stores the Jarrah surface version its scripts compiled against. This host compiles surfaces from its supported floor through surface 7. Surface 2 added login selection and boot helpers. Surface 3 added host USB passthrough. Surface 4 added console recording. Surface 5 added OCR options. Surface 6 added template logins and Login.origin. Surface 7 adds mouse_click_match and the screen dimensions on Match. A template below the supported floor requires a rebuild; a newer surface requires a vmlab upgrade. These checks run before embedded scripts compile. Older vmlab metadata schemas reject template login blocks before they can report the surface mismatch."
   }
 
   h2 "Error handling"

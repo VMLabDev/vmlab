@@ -7,12 +7,12 @@ Three kinds come out:
 - `command`: every top-level `vmlab` verb, as `vmlab <verb>`. The manual
   carries one Commands chapter per verb, with subcommands as sections.
 - `symbol`: every block the lab file, host config and profile schemas
-  declare, as `<kind> {}`; and every wscript host method, as
+  declare, as `<kind> {}`; and every Jarrah host method, as
   `<Type>.<method>`, plus every free function in the `vmlab` module as
   `vmlab::<fn>`. Each is an `h2` in a Reference chapter.
 
 The CLI tree comes from the built binary's `--help`, so build first
-(`cargo build`). The wscript surface comes from the interface file the same
+(`cargo build`). The Jarrah surface comes from the interface file the same
 binary writes (`vmlab jrhi`).
 """
 
@@ -66,7 +66,7 @@ def schema_blocks() -> list[str]:
     return found
 
 
-def wscript_surface() -> list[str]:
+def jarrah_surface() -> list[str]:
     with tempfile.TemporaryDirectory() as tmp:
         path = Path(tmp) / "vmlab.jrhi"
         subprocess.run([str(BIN), "jrhi", str(path)], capture_output=True, text=True, check=True)
@@ -95,7 +95,7 @@ def main() -> None:
         emit(f"vmlab {verb}", "command")
     for block in schema_blocks():
         emit(f"{block} {{}}", "symbol")
-    for symbol in wscript_surface():
+    for symbol in jarrah_surface():
         emit(symbol, "symbol")
 
 

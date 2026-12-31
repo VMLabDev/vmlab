@@ -91,7 +91,7 @@ def _run(h):
         )
 
     # Rebuild `standard` alone with a changed marker; `extra` is untouched.
-    script = src / "scripts" / "mark-standard.ws"
+    script = src / "scripts" / "mark-standard.jrh"
     script.write_text(script.read_text().replace("echo standard >", "echo standard-v2 >"))
     rebuilt = h.vmlab("template", "build", NAME, "--variant", "standard", cwd=src, timeout=900, check=False)
     vs = variants(version_row(h))

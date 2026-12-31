@@ -123,7 +123,7 @@ script started an isolated supervisor with the ICD variable set, because a
 the 0.24 and 0.25 forms.
 
 Screenshots: `vmlab vm screenshot`, `vmlab vm ocr`, `vmlab vm find-image` and
-the wscript `screenshot()`/`ocr()` all fail with `no surface` once the console
+the Jarrah `screenshot()`/`ocr()` all fail with `no surface` once the console
 shows the GL scanout. A VNC capture works, through either the VM's `vnc.sock`
 or `vmlab console --tcp`. vkcube is visible in it (`min-amd/vnc-console-tcp-capture.png`).
 
@@ -340,7 +340,7 @@ when the console shows the virtio-gpu GL scanout:
 | `vmlab vm screenshot win11 <png>` | `qmp command failed: GenericError: no surface`, exit 1 (`min-amd/vmlab-screenshot.txt`) |
 | `vmlab vm ocr win11` | same error |
 | `vmlab vm find-image win11 <ref.png>` | same error |
-| wscript `m.screenshot("")` and `m.ocr()` (`labs/probe/scripts/shot.ws` via `vmlab script`) | `screenshot failed: qmp command failed: GenericError: no surface`, same for OCR |
+| Jarrah `m.screenshot("")` and `m.ocr()` (`labs/probe/scripts/shot.jrh` via `vmlab script`) | `screenshot failed: qmp command failed: GenericError: no surface`, same for OCR |
 | `vmlab console --tcp win11` + an RFB client (`labs/probe/tools/vnccap.py 127.0.0.1:5900 out.png`) | **works**: `vnc-console-tcp-capture.png` |
 | RFB client straight on `$XDG_RUNTIME_DIR/vmlab/labs/<lab>/vms/<vm>/vnc.sock` | **works**: `vnc-capture.png` |
 | `vmlab console win11` with a viewer | not run; no VNC viewer is installed on this host. It uses the same socket |

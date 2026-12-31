@@ -247,6 +247,14 @@ SRC
     [Automatic host ports](ref_lab).
   DOC
 
+  p <<DOC
+    For a lab that a client has started on a server (the unfinished
+    [server mode](guide_server_mode)) the table has the column `OPEN ON` with the
+    name of the client, or the reason why the forward is not open there. `HOST` is
+    then the address on the client, with `?` for a port that is not known yet.
+    With `--json` each entry has a `client` with `name`, `state` and `reason`.
+  DOC
+
   h3 "Downloads"
 
   p <<DOC

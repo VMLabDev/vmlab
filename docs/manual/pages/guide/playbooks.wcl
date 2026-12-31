@@ -35,7 +35,7 @@ vm "buildbox" {
   template = "x86_64/linux-modern"
   nic { nat = true }
 
-  provision "scripts/setup.ws" { }
+  provision "scripts/setup.jrh" { }
   playbook "playbooks/baseline" {
     play = "baseline"
     var "tz" { value = "UTC" }
@@ -258,7 +258,7 @@ DOC
   p <<'DOC'
 Provisions and playbooks are one ordered list per machine. They run in the
 order their blocks appear inside that machine, once it is ready. So in the
-example above `scripts/setup.ws` runs, then the `baseline` play. Other
+example above `scripts/setup.jrh` runs, then the `baseline` play. Other
 machines run their own lists at the same time. A machine with
 `depends_on = ["buildbox"]` starts as soon as `buildbox` is ready, without
 waiting for that list; one with `depends_on_provision = ["buildbox"]` holds

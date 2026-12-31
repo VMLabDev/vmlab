@@ -5794,6 +5794,7 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
         if model == cpu::Model::AppleM1 {
             hooks.instruction = Some(cpu::instruction);
             hooks.thunk_reads = &cpu::THUNK_READS;
+            hooks.thunk_writes = &cpu::THUNK_WRITES;
             if let Err(error) = vcpu.cpu().set_code_bytes(M1_CODE_BYTES) {
                 log::warn!(
                     "vcpu {id}: the JIT does not start, and the CPU runs the interpreter: {error}"

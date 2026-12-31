@@ -29,6 +29,28 @@ use crate::net::router::Router;
 use crate::net::rules::{RuleSet, Verdict};
 use crate::net::switch::{HookAction, PortClass, Switch};
 
+/// Where a port forward listens.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Listen {
+    /// A port of this host. Port 0 is any free one.
+    Address(std::net::SocketAddr),
+    /// The private socket of a forward that opens on a client of this server
+    /// (PRD §23.8).
+    Socket(std::path::PathBuf),
+}
+
+impl From<std::net::SocketAddr> for Listen {
+    fn from(address: std::net::SocketAddr) -> Self {
+        Self::Address(address)
+    }
+}
+
+impl From<std::net::SocketAddrV4> for Listen {
+    fn from(address: std::net::SocketAddrV4) -> Self {
+        Self::Address(address.into())
+    }
+}
+
 /// Per-segment network services available for runtime mutation from scripts
 /// and the CLI (PRD §9.9).
 pub struct SegmentServices {
@@ -432,11 +454,11 @@ impl SegmentServices {
     /// Spawn a host→guest port forward (PRD §9.8). Requires NAT on the
     /// segment (the engine originates the guest-side TCP/UDP). Returns a
     /// forward id usable with [`SegmentServices::remove_forward`], and the
-    /// host port actually bound (the kernel's pick when `host_addr` asks for
-    /// port 0).
+    /// host port actually bound (the kernel's pick when `listen` asks for
+    /// port 0), or 0 for a socket.
     pub fn add_forward(
         &self,
-        host_addr: std::net::SocketAddr,
+        listen: impl Into<Listen>,
         guest_ip: std::net::Ipv4Addr,
         guest_port: u16,
         proto: crate::config::model::Proto,
@@ -448,16 +470,31 @@ impl SegmentServices {
             .clone();
         use crate::config::model::Proto;
         use crate::net::nat::PortForwarder;
+        let host_addr = match listen.into() {
+            Listen::Address(address) => address,
+            Listen::Socket(socket) => {
+                let is_udp = proto == Proto::Udp;
+                let handle = PortForwarder::spawn_socket_forward(
+                    &socket, engine, guest_ip, guest_port, is_udp,
+                )
+                .map_err(|e| format!("cannot listen at {}: {e}", socket.display()))?;
+                return Ok((self.keep_forward(handle), 0));
+            }
+        };
         let (handle, bound) = match proto {
             Proto::Udp => PortForwarder::spawn_udp_forward(host_addr, engine, guest_ip, guest_port),
             // "both" forwards TCP (the common case); a second call can add UDP.
             _ => PortForwarder::spawn_tcp_forward(host_addr, engine, guest_ip, guest_port),
         }
         .map_err(|e| listen_error(host_addr, &e))?;
+        Ok((self.keep_forward(handle), bound.port()))
+    }
+
+    fn keep_forward(&self, handle: tokio::task::JoinHandle<()>) -> u64 {
         static NEXT_FORWARD_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         let id = NEXT_FORWARD_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         self.forwards.lock_recover().push((id, handle));
-        Ok((id, bound.port()))
+        id
     }
 
     #[cfg(test)]

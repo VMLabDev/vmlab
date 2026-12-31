@@ -340,7 +340,7 @@ type Vm {
   @children("media") media: list<Media>
   @doc("Identities a surface attaches to this VM as; without one every verb keeps the agent identity")
   @children("login") logins: list<Login>
-  @doc("wscript provision scripts run on `vmlab up` once this VM is ready, interleaved with its playbooks in declaration order")
+  @doc("Jarrah provision scripts run on `vmlab up` once this VM is ready, interleaved with its playbooks in declaration order")
   @children("provision") provisions: list<Provision>
   @doc("config-weave playbooks applied to this VM on `vmlab up`, interleaved with its provisions in declaration order")
   @children("playbook")  playbooks: list<Playbook>
@@ -355,7 +355,7 @@ type Vm {
 // The secret is written in the lab file plainly. The account exists because
 // the lab's own provisioning created it, so the same string is already in the
 // provision script beside it — which is what buys the absence of a credential
-// store, a login verb and a wscript credential API (§19.2, §1.2).
+// store, a login verb and a Jarrah credential API (§19.2, §1.2).
 @block("login")
 type Login {
   @doc("Identity label — what `--user` and `as_login` select it by, e.g. `dev`; unique per machine; the inline block label")
@@ -436,7 +436,7 @@ type Container {
   @child("healthcheck") healthcheck: Healthcheck?
   @doc("Identities a surface attaches to this container as; without one it falls to the user cinit resolves")
   @children("login")    logins: list<Login>
-  @doc("wscript provision scripts run on `vmlab up` once this container is ready, interleaved with its playbooks in declaration order")
+  @doc("Jarrah provision scripts run on `vmlab up` once this container is ready, interleaved with its playbooks in declaration order")
   @children("provision") provisions: list<Provision>
   @doc("config-weave playbooks applied to this container on `vmlab up`, interleaved with its provisions in declaration order")
   @children("playbook")  playbooks: list<Playbook>
@@ -561,7 +561,7 @@ type Gpu {
 // that machine is ready, at its position among the machine's steps.
 @block("provision")
 type Provision {
-  @doc("Path to the `.ws` file; must exist and compile; the inline label")
+  @doc("Path to the `.jrh` file; must exist and compile; the inline label")
   @inline(0) script: utf8
 }
 
@@ -602,7 +602,7 @@ type PlaybookVar {
 type Handler {
   @doc("Event name to handle, e.g. `vm.crashed`; the inline block label")
   @inline(0) event: utf8
-  @doc("Path to the handler `.ws` file; must exist and compile (required)")
+  @doc("Path to the handler `.jrh` file; must exist and compile (required)")
   run: utf8
   @doc("Optional VM/container names; empty handles every occurrence of the event")
   targets: list<utf8>?
@@ -665,7 +665,7 @@ type TemplateDef {
   gui: bool?
   @doc("Raw QEMU flags for the build VM — escape hatch")
   qemu_args: list<utf8>?
-  @doc("wscript run on first instantiation of a clone, before ready")
+  @doc("Jarrah script run on first instantiation of a clone, before ready")
   first_boot: utf8?
   @doc("Bake the vmlab-agent service into the image (default true)")
   @default(true) agent: bool?
@@ -701,7 +701,7 @@ type TemplateVariant {
   default: bool?
   @doc("One line saying what the variant is for, shown by `vmlab template list`")
   description: utf8?
-  @doc("wscript run on first instantiation of a clone of this variant, before ready; default: the template's `first_boot`")
+  @doc("Jarrah script run on first instantiation of a clone of this variant, before ready; default: the template's `first_boot`")
   first_boot: utf8?
   @doc("Guest OS profile for this variant; default: the base's")
   profile: utf8?

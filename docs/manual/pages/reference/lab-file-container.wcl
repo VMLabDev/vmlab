@@ -75,7 +75,7 @@ SRC
       | "`port {}`" | "children" | "none" | "Host-to-container port forwards; sugar for a segment `forward` to this container." |
       | "`healthcheck {}`" | "child" | "none" | "Health probe gating readiness. Without one the container is ready once its process starts." |
       | "`login {}`" | "children" | "none" | "Identities a person's commands run as on this container. Without one it falls to the user cinit resolves." |
-      | "`provision {}`" | "children" | "none" | "wscript scripts run on `vmlab up` once this container is ready, interleaved with its playbooks in declaration order." |
+      | "`provision {}`" | "children" | "none" | "Jarrah scripts run on `vmlab up` once this container is ready, interleaved with its playbooks in declaration order." |
       | "`playbook {}`" | "children" | "none" | "config-weave playbooks applied on `vmlab up`, interleaved with its provisions in declaration order." |
   }
   p <<DOC

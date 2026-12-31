@@ -18,7 +18,7 @@ guest has an agent. This chapter explains what ends up in the file, how the
 pointer gets there, what idle compression and the timeline do, who owns a
 recording, and what a recording cannot do. The flags are in
 [vmlab record](cmd_record) and the method in
-[wscript API: Machine](ref_ws_machine).
+[Jarrah API: Machine](ref_ws_machine).
 DOC
 
   h2 "What a recording holds"

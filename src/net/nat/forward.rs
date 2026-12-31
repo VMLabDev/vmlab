@@ -4,15 +4,18 @@
 
 use std::collections::HashMap;
 use std::net::{Ipv4Addr, SocketAddr};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use tokio::net::{TcpListener, UdpSocket};
+use tokio::io::{AsyncRead, AsyncWrite};
+use tokio::net::{TcpListener, TcpStream, UdpSocket, UnixListener, UnixStream};
 use tokio::sync::{Semaphore, mpsc};
 use tokio::task::JoinHandle;
 use tracing::{debug, info, warn};
 
 use super::NatEngine;
+use crate::client_ports::{PEER_IDLE, carry_datagrams};
 use crate::net::accept::AcceptErrors;
 
 async fn udp_receive(
@@ -44,6 +47,44 @@ async fn udp_receive_pauses_after_each_error_only() {
     assert_eq!(start.elapsed(), crate::net::accept::PAUSE * 2);
 }
 
+/// A listener whose connections go to a guest: a port of the host, or the
+/// private socket of a forward that opens on a client of this server
+/// (PRD §23.8).
+pub trait Accept: Send + Sync + 'static {
+    type Stream: AsyncRead + AsyncWrite + Unpin + Send + 'static;
+
+    /// The next connection, and who opened it when that is an address.
+    fn next(
+        &self,
+    ) -> impl Future<Output = std::io::Result<(Self::Stream, Option<SocketAddr>)>> + Send;
+}
+
+impl Accept for TcpListener {
+    type Stream = TcpStream;
+
+    async fn next(&self) -> std::io::Result<(TcpStream, Option<SocketAddr>)> {
+        let (stream, peer) = self.accept().await?;
+        Ok((stream, Some(peer)))
+    }
+}
+
+impl Accept for UnixListener {
+    type Stream = UnixStream;
+
+    async fn next(&self) -> std::io::Result<(UnixStream, Option<SocketAddr>)> {
+        Ok((self.accept().await?.0, None))
+    }
+}
+
+/// Removes the socket of a forward with its task.
+struct SocketFile(PathBuf);
+
+impl Drop for SocketFile {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
 /// Spawners tying host sockets to guest endpoints via a [`NatEngine`].
 pub struct PortForwarder;
 
@@ -70,7 +111,7 @@ pub(super) const MAX_TCP_PER_FORWARD: usize = 128;
 /// [`TcpListener::bind`] binds one (`SO_REUSEADDR`, so a port whose last
 /// connections sit in `TIME_WAIT` can be listened on again) but
 /// synchronously, so the caller learns whether it got the port.
-fn bind_tcp(listen: SocketAddr) -> std::io::Result<std::net::TcpListener> {
+pub(crate) fn bind_tcp(listen: SocketAddr) -> std::io::Result<std::net::TcpListener> {
     use socket2::{Domain, Protocol, Socket, Type};
     let socket = Socket::new(
         Domain::for_address(listen),
@@ -108,19 +149,19 @@ impl PortForwarder {
     /// As [`Self::spawn_tcp_forward`] but on an already-bound listener
     /// (lets callers bind port 0 and learn the port first).
     pub async fn serve_tcp(
-        listener: TcpListener,
+        listener: impl Accept,
         engine: Arc<NatEngine>,
         guest_ip: Ipv4Addr,
         guest_port: u16,
     ) {
-        info!(addr = ?listener.local_addr().ok(), %guest_ip, guest_port, "tcp forward up");
+        info!(%guest_ip, guest_port, "tcp forward up");
         let mut errors = AcceptErrors::default();
         let own = Arc::new(Semaphore::new(MAX_TCP_PER_FORWARD));
         // Whether the last connection was refused, so that a run of
         // refusals is one warning.
         let mut full = false;
         loop {
-            let (mut sock, peer) = match listener.accept().await {
+            let (mut sock, peer) = match listener.next().await {
                 Ok(a) => a,
                 Err(e) => {
                     errors.failed("tcp forward", &e).await;
@@ -139,7 +180,7 @@ impl PortForwarder {
                 if !full {
                     full = true;
                     warn!(
-                        %peer, %guest_ip, guest_port,
+                        ?peer, %guest_ip, guest_port,
                         "tcp forward: at its connection limit, closing new connections until one ends"
                     );
                 }
@@ -155,11 +196,69 @@ impl PortForwarder {
                         let _ = tokio::io::copy_bidirectional(&mut sock, &mut guest).await;
                     }
                     Err(e) => {
-                        debug!(%peer, error = %e, "tcp forward: guest open failed");
+                        debug!(?peer, error = %e, "tcp forward: guest open failed");
                         // Dropping `sock` closes the host side.
                     }
                 }
             });
+        }
+    }
+
+    /// Listen on a private unix socket for a forward that opens on a client of
+    /// this server. Each connection to it is one TCP connection, or one peer of a
+    /// UDP forward with its datagrams.
+    pub(crate) fn spawn_socket_forward(
+        socket: &Path,
+        engine: Arc<NatEngine>,
+        guest_ip: Ipv4Addr,
+        guest_port: u16,
+        is_udp: bool,
+    ) -> std::io::Result<JoinHandle<()>> {
+        let listener = crate::labd::one_shot::bind_private(socket)?;
+        let file = SocketFile(socket.to_owned());
+        Ok(tokio::spawn(async move {
+            let _file = file;
+            if is_udp {
+                Self::serve_datagrams(listener, engine, guest_ip, guest_port).await;
+            } else {
+                Self::serve_tcp(listener, engine, guest_ip, guest_port).await;
+            }
+        }))
+    }
+
+    async fn serve_datagrams(
+        listener: UnixListener,
+        engine: Arc<NatEngine>,
+        guest_ip: Ipv4Addr,
+        guest_port: u16,
+    ) {
+        let mut errors = AcceptErrors::default();
+        let places = Arc::new(Semaphore::new(MAX_UDP_PER_FORWARD));
+        loop {
+            let stream = match listener.accept().await {
+                Ok((stream, _)) => stream,
+                Err(e) => {
+                    errors.failed("udp forward", &e).await;
+                    continue;
+                }
+            };
+            errors.accepted();
+            let Ok(place) = places.clone().try_acquire_owned() else {
+                continue;
+            };
+            match engine.udp_bind_guest_flow(guest_ip, guest_port) {
+                Ok((to_guest, from_guest)) => {
+                    tokio::spawn(async move {
+                        let _place = place;
+                        let to = |datagram| {
+                            let sent = to_guest.send(datagram);
+                            async { sent.await.map_err(std::io::Error::other) }
+                        };
+                        let _ = carry_datagrams(stream, from_guest, to, PEER_IDLE).await;
+                    });
+                }
+                Err(e) => warn!(error = %e, "udp forward: no flow for a peer"),
+            }
         }
     }
 

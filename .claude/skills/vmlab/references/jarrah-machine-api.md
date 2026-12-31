@@ -1,7 +1,7 @@
-# wscript API: Machine
+# Jarrah API: Machine
 
 `Machine` is the handle a `Lab` gives out for a VM or a container (see
-wscript-lab-api.md). There is one handle for both kinds. Every method exists on
+jarrah-lab-api.md). There is one handle for both kinds. Every method exists on
 every machine; what a particular machine cannot do is reported when the method
 is called, and the error names the missing capability rather than the machine's
 kind. A container with no display fails `screenshot` with
@@ -26,13 +26,13 @@ Method groups:
 - Host USB (surface 3): `usb_attach`, `usb_attach_force`, `usb_detach`,
   `usb_detach_all`, `usb_attached`.
 - Console recording (surface 4): `record`, returning a `Recording` handle
-  (wscript-lab-api.md).
+  (jarrah-lab-api.md).
 - OCR options (surface 5): `ocr_opts`, `wait_for_text_opts`.
 
 Two conventions apply throughout. Relative host paths, for reference images,
 screenshots and file transfers, resolve against the directory the running
 script lives in, so a provision can ship its reference crops beside itself. And
-every method that can fail returns a wscript `Result` with a string error; the
+every method that can fail returns a Jarrah `Result` with a string error; the
 descriptions below say what the error carries. The signatures use the parameter
 names the host registers; the generated interface file spells them `a0`, `a1`
 and so on.
@@ -46,13 +46,13 @@ and so on.
 
 The machine's name, as the lab file declares it.
 
-```wscript
+```jarrah
 fn name(self) -> string
 ```
 
 It never fails.
 
-```wscript
+```jarrah
 fn main(lab: Lab) {
     for m in lab.machines() { lab.log(m.name()) }
 }
@@ -62,14 +62,14 @@ fn main(lab: Lab) {
 
 Which kind of machine this is.
 
-```wscript
+```jarrah
 fn kind(self) -> string
 ```
 
 Returns `vm` or `container`. It never fails. Branch on a capability error
 rather than on the kind where you can; see containers.md.
 
-```wscript
+```jarrah
 fn main(lab: Lab) {
     let Ok(m) = lab.machine("web") else { return }
     lab.log(m.name() + " is a " + m.kind())
@@ -80,7 +80,7 @@ fn main(lab: Lab) {
 
 Start the machine if it is stopped.
 
-```wscript
+```jarrah
 fn start(self) -> Result[unit, string]
 ```
 
@@ -94,7 +94,7 @@ first-boot script: the call runs it, as `vmlab up` would, and returns once the
 machine is ready. The error carries the reason the download, the boot or the
 first boot failed.
 
-```wscript
+```jarrah
 fn main(lab: Lab) {
     let Ok(m) = lab.machine("api") else { return }
     let s = m.start()
@@ -106,7 +106,7 @@ fn main(lab: Lab) {
 
 Stop the machine gracefully.
 
-```wscript
+```jarrah
 fn stop(self) -> Result[unit, string]
 ```
 
@@ -116,7 +116,7 @@ the ladder is an in-guest stop signal with a grace period, then an agent
 shutdown, then a hard kill. A machine that is already stopped returns `Ok`. The
 error carries what the ladder reported.
 
-```wscript
+```jarrah
 fn main(lab: Lab) {
     let Ok(m) = lab.vm("dc01") else { return }
     match m.stop() {
@@ -130,7 +130,7 @@ fn main(lab: Lab) {
 
 Kill the machine immediately.
 
-```wscript
+```jarrah
 fn stop_force(self) -> Result[unit, string]
 ```
 
@@ -138,7 +138,7 @@ Skips the ladder and sends the emulator a kill. Writes the guest had not
 flushed are lost. Use `Machine.poweroff` for a guest that has no ACPI and needs
 its disk sealed cleanly.
 
-```wscript
+```jarrah
 fn main(lab: Lab) {
     let Ok(m) = lab.container("web") else { return }
     let r = m.stop_force()
@@ -149,7 +149,7 @@ fn main(lab: Lab) {
 
 Stop the machine gracefully, wait for it to settle, and start it again.
 
-```wscript
+```jarrah
 fn restart(self) -> Result[unit, string]
 ```
 
@@ -160,7 +160,7 @@ restart" when the machine does not settle in time, and otherwise with the stop
 or start error. This restarts the emulator; a reboot the guest performs itself
 is watched with `Machine.wait_rebooted` instead.
 
-```wscript
+```jarrah
 fn main(lab: Lab) {
     let Ok(m) = lab.vm("member") else { return }
     let r = m.restart()
@@ -172,7 +172,7 @@ fn main(lab: Lab) {
 
 Exit the emulator cleanly, flushing disk caches first.
 
-```wscript
+```jarrah
 fn poweroff(self) -> Result[unit, string]
 ```
 
@@ -182,7 +182,7 @@ so this is the only safe way to seal a consistent disk for a guest with no
 ACPI, such as DOS or Windows 3.x, where the ladder's last rung would otherwise
 drop unflushed writes. The error carries the reason the machine did not settle.
 
-```wscript
+```jarrah
 fn main(lab: Lab) {
     let Ok(m) = lab.vm("dos") else { return }
     let r = m.poweroff()
@@ -193,7 +193,7 @@ fn main(lab: Lab) {
 
 Eject the medium from the machine's install CD-ROM.
 
-```wscript
+```jarrah
 fn eject_cdrom(self) -> Result[unit, string]
 ```
 
@@ -211,7 +211,7 @@ it again. Ejecting an empty drive succeeds. A machine with no install CD-ROM,
 such as a container or a VM with no `cdrom`, fails with "machine `<name>` has
 no install CD-ROM to eject"; otherwise the error carries the emulator's reason.
 
-```wscript
+```jarrah
 fn main(lab: Lab) {
     let Ok(m) = lab.vm("w95") else { return }
     let r = m.eject_cdrom()
@@ -222,7 +222,7 @@ fn main(lab: Lab) {
 
 The machine's power state.
 
-```wscript
+```jarrah
 fn state(self) -> string
 ```
 
@@ -230,7 +230,7 @@ Returns `stopped`, `starting`, `running`, `stopping` or `suspended` (a VM whose
 guest went to sleep; `start()` wakes it). It never fails. Running says nothing
 about readiness; see `Machine.is_ready`.
 
-```wscript
+```jarrah
 fn main(lab: Lab) {
     let Ok(m) = lab.machine("api") else { return }
     if m.state() == "stopped" { let s = m.start() }
@@ -241,7 +241,7 @@ fn main(lab: Lab) {
 
 Whether the machine is fully usable.
 
-```wscript
+```jarrah
 fn is_ready(self) -> bool
 ```
 
@@ -252,7 +252,7 @@ guest performs itself. Use `Machine.agent_answering` for a live signal, and
 the machine's own first-boot provision this returns the live agent probe
 instead. It never fails.
 
-```wscript
+```jarrah
 fn main(lab: Lab) {
     let Ok(m) = lab.machine("api") else { return }
     if !m.is_ready() { let r = m.wait_ready(300) }
@@ -263,7 +263,7 @@ fn main(lab: Lab) {
 
 Block until the machine is ready or the timeout passes.
 
-```wscript
+```jarrah
 fn wait_ready(self, timeout_secs: int) -> Result[unit, string]
 ```
 
@@ -275,7 +275,7 @@ Polls `Machine.is_ready` with the same first-boot gating. It fails with
 "<name>: not ready after <timeout>" when the deadline passes, and with "<name>
 stopped while waiting for ready" when the machine stops in the meantime.
 
-```wscript
+```jarrah
 fn main(lab: Lab) {
     let Ok(dc) = lab.vm("dc01") else { return }
     match dc.wait_ready(600) {
@@ -289,7 +289,7 @@ fn main(lab: Lab) {
 
 The latest verdict of the machine's healthcheck.
 
-```wscript
+```jarrah
 fn is_healthy(self) -> bool
 ```
 
@@ -297,7 +297,7 @@ A machine that declares no healthcheck counts as healthy once it is ready, so a
 script can gate on this for every machine. `vmlab machine capabilities` says
 whether the machine has a healthcheck at all. It never fails.
 
-```wscript
+```jarrah
 fn main(lab: Lab) {
     let Ok(web) = lab.container("web") else { return }
     if !web.is_healthy() { lab.log("web is unhealthy") }
@@ -308,7 +308,7 @@ fn main(lab: Lab) {
 
 Whether the guest agent answers a ping right now.
 
-```wscript
+```jarrah
 fn agent_answering(self) -> bool
 ```
 
@@ -321,7 +321,7 @@ agent, and the drop is never observed. To watch a reboot you asked the guest to
 perform, compare boot identities with `Machine.boot_id` and
 `Machine.wait_rebooted` instead.
 
-```wscript
+```jarrah
 fn main(lab: Lab) {
     let Ok(m) = lab.vm("box") else { return }
     if !m.agent_answering() { lab.log("box's agent is not answering") }
@@ -332,7 +332,7 @@ fn main(lab: Lab) {
 
 An identity that is the same for one guest boot and different after any reboot.
 
-```wscript
+```jarrah
 fn boot_id(self) -> Result[string, string]
 ```
 
@@ -347,7 +347,7 @@ to the last boot time from WMI, normalised to UTC. A macOS guest reads
 TempleOS have no boot identity to read, and fail with "<family> has no boot
 identity vmlab can read". It also fails when the agent does not answer.
 
-```wscript
+```jarrah
 fn main(lab: Lab) {
     let Ok(m) = lab.vm("box") else { return }
     match m.boot_id() {
@@ -361,7 +361,7 @@ fn main(lab: Lab) {
 
 Block until the guest has rebooted since `since`, then until it is ready again.
 
-```wscript
+```jarrah
 fn wait_rebooted(self, since: string, timeout_secs: int) -> Result[unit, string]
 ```
 
@@ -379,7 +379,7 @@ is what `Machine.agent_answering` cannot promise. On timeout it fails with
 the last probe's failure. Read `since` before asking for the reboot: read
 afterwards, it may already be the new boot's.
 
-```wscript
+```jarrah
 fn main(lab: Lab) {
     let Ok(m) = lab.vm("win") else { return }
     let Ok(before) = m.boot_id() else { return }
@@ -395,7 +395,7 @@ fn main(lab: Lab) {
 
 Block until the machine's power state is stopped.
 
-```wscript
+```jarrah
 fn wait_shutdown(self, timeout_secs: int) -> Result[unit, string]
 ```
 
@@ -407,7 +407,7 @@ Waits for the exit monitor to settle the state at stopped, however the machine
 got there: a `Machine.stop`, a guest-initiated shutdown, or a crash. The error
 says the state was not reached in time.
 
-```wscript
+```jarrah
 fn main(lab: Lab) {
     let Ok(m) = lab.vm("box") else { return }
     let r = m.exec("shutdown", ["/s", "/t", "0"])
@@ -419,7 +419,7 @@ fn main(lab: Lab) {
 
 The machine's first IPv4 address.
 
-```wscript
+```jarrah
 fn ip(self) -> Result[string, string]
 ```
 
@@ -428,7 +428,7 @@ MAC address, and returns the first NIC that has an IPv4 address. It fails when
 the agent is not reachable and with "<name>: no IPv4 address reported by agent"
 when no NIC has one yet.
 
-```wscript
+```jarrah
 fn main(lab: Lab) {
     let Ok(m) = lab.machine("api") else { return }
     match m.ip() {
@@ -442,7 +442,7 @@ fn main(lab: Lab) {
 
 The IPv4 address of one NIC, by index.
 
-```wscript
+```jarrah
 fn ip_nic(self, nic: int) -> Result[string, string]
 ```
 
@@ -454,7 +454,7 @@ The same lookup as `Machine.ip`, restricted to one NIC. It fails with the same
 messages, and the "no IPv4 address" error also covers an index beyond the last
 NIC.
 
-```wscript
+```jarrah
 fn main(lab: Lab) {
     let Ok(m) = lab.vm("router") else { return }
     let inside = m.ip_nic(1)
@@ -465,7 +465,7 @@ fn main(lab: Lab) {
 
 Take a snapshot, online if the machine is running and offline if not.
 
-```wscript
+```jarrah
 fn snapshot(self, name: string) -> Result[unit, string]
 ```
 
@@ -485,7 +485,7 @@ the host has never seen, the call refuses, and there is no flag to override it.
 The error carries that refusal, the pin failure, or the emulator's own error.
 Snapshots are not a workspace backup; see snapshots-vision.md.
 
-```wscript
+```jarrah
 fn main(lab: Lab) {
     let Ok(dc) = lab.vm("dc01") else { return }
     match dc.snapshot("post-promote") {
@@ -499,7 +499,7 @@ fn main(lab: Lab) {
 
 Restore a snapshot by name.
 
-```wscript
+```jarrah
 fn restore(self, name: string) -> Result[unit, string]
 ```
 
@@ -520,7 +520,7 @@ conflict refuses to restore, because the rewind would destroy the guest copy of
 every conflicting path; that refusal is the one
 `Machine.restore_discarding_workspace` overrides.
 
-```wscript
+```jarrah
 fn main(lab: Lab) {
     let Ok(dc) = lab.vm("dc01") else { return }
     let r = dc.restore("post-promote")
@@ -533,7 +533,7 @@ fn main(lab: Lab) {
 Restore a snapshot on a dev machine whose workspace is halted, discarding the
 guest copy of every conflicting path.
 
-```wscript
+```jarrah
 fn restore_discarding_workspace(self, name: string) -> Result[unit, string]
 ```
 
@@ -552,7 +552,7 @@ nothing and the call behaves as `Machine.restore`. The errors are those of
 > are lost and are not recoverable from vmlab. Resolve the halt with `vmlab dev
 > sync resolve` first if any of them matter.
 
-```wscript
+```jarrah
 fn main(lab: Lab) {
     let Ok(dev) = lab.vm("dev") else { return }
     let r = dev.restore_discarding_workspace("clean")
@@ -563,7 +563,7 @@ fn main(lab: Lab) {
 
 The names of the machine's snapshots.
 
-```wscript
+```jarrah
 fn snapshots(self) -> Result[List[string], string]
 ```
 
@@ -571,7 +571,7 @@ Returns the names recorded in the lab's state file. The full records, with when
 each was taken and whether it is online, are what `vmlab snapshot list` prints.
 It fails when the machine does not exist.
 
-```wscript
+```jarrah
 fn main(lab: Lab) {
     let Ok(m) = lab.vm("dc01") else { return }
     match m.snapshots() {
@@ -585,7 +585,7 @@ fn main(lab: Lab) {
 
 Delete a snapshot by name.
 
-```wscript
+```jarrah
 fn delete_snapshot(self, name: string) -> Result[unit, string]
 ```
 
@@ -596,7 +596,7 @@ fn delete_snapshot(self, name: string) -> Result[unit, string]
 Removes the snapshot from the disk and its record from the state file. No event
 is emitted. The error carries the emulator's or the image tool's reason.
 
-```wscript
+```jarrah
 fn main(lab: Lab) {
     let Ok(m) = lab.vm("dc01") else { return }
     let r = m.delete_snapshot("scratch")
@@ -607,7 +607,7 @@ fn main(lab: Lab) {
 
 Send one key chord to the machine's display.
 
-```wscript
+```jarrah
 fn send_keys(self, chord: string) -> Result[unit, string]
 ```
 
@@ -623,7 +623,7 @@ with "machine <name> has no display" on a machine without one, with "unknown
 key <name> in chord" for a name it does not know, and with "empty key chord"
 for an empty string.
 
-```wscript
+```jarrah
 fn main(lab: Lab) {
     let Ok(dc) = lab.vm("dc01") else { return }
     let k = dc.send_keys("ctrl-alt-del")
@@ -634,7 +634,7 @@ fn main(lab: Lab) {
 
 Type literal text into the machine's display, one character at a time.
 
-```wscript
+```jarrah
 fn type_text(self, text: string) -> Result[unit, string]
 ```
 
@@ -646,7 +646,7 @@ Uses a US keyboard layout and pauses 35 milliseconds between characters.
 Characters the layout cannot produce fail with a message naming the character.
 It fails on a machine without a display.
 
-```wscript
+```jarrah
 fn main(lab: Lab) {
     let Ok(dc) = lab.vm("dc01") else { return }
     let t = dc.type_text("Password1!\n")
@@ -657,7 +657,7 @@ fn main(lab: Lab) {
 
 Type literal text with a chosen pause between characters.
 
-```wscript
+```jarrah
 fn type_text_paced(self, text: string, delay_ms: int) -> Result[unit, string]
 ```
 
@@ -669,7 +669,7 @@ fn type_text_paced(self, text: string, delay_ms: int) -> Result[unit, string]
 `Machine.type_text` with the pacing exposed, for a guest that drops keystrokes
 at the default pace. The errors are the same.
 
-```wscript
+```jarrah
 fn main(lab: Lab) {
     let Ok(old) = lab.vm("win98") else { return }
     let t = old.type_text_paced("setup.exe\n", 120)
@@ -680,7 +680,7 @@ fn main(lab: Lab) {
 
 Move the pointer to an absolute position on the display.
 
-```wscript
+```jarrah
 fn mouse_move(self, x: int, y: int) -> Result[unit, string]
 ```
 
@@ -693,7 +693,7 @@ The position is remembered on the handle, and `Machine.mouse_click` reuses it.
 The handle returned by `Machine.as_login` shares the same pointer, since it is
 the same machine. It fails on a machine without a display.
 
-```wscript
+```jarrah
 fn main(lab: Lab) {
     let Ok(dc) = lab.vm("dc01") else { return }
     let Ok(m) = dc.wait_for_image("images/ok-button.png", 60) else { return }
@@ -706,7 +706,7 @@ fn main(lab: Lab) {
 
 Click a mouse button at the position the last move set.
 
-```wscript
+```jarrah
 fn mouse_click(self, button: string) -> Result[unit, string]
 ```
 
@@ -719,7 +719,7 @@ preceding `Machine.mouse_move` or `Machine.mouse_drag` left the pointer; with
 no move yet the position is (0, 0). It fails on a machine without a display and
 on an unknown button name.
 
-```wscript
+```jarrah
 fn main(lab: Lab) {
     let Ok(dc) = lab.vm("dc01") else { return }
     let mv = dc.mouse_move(640, 400)
@@ -731,7 +731,7 @@ fn main(lab: Lab) {
 
 Press the left button at one point, drag to another, and release.
 
-```wscript
+```jarrah
 fn mouse_drag(self, x1: int, y1: int, x2: int, y2: int) -> Result[unit, string]
 ```
 
@@ -746,7 +746,7 @@ The pointer moves in a few steps between the two points so the guest sees a
 drag rather than a jump, and is left at the release point. It fails on a
 machine without a display.
 
-```wscript
+```jarrah
 fn main(lab: Lab) {
     let Ok(dc) = lab.vm("dc01") else { return }
     let d = dc.mouse_drag(100, 100, 400, 300)
@@ -757,7 +757,7 @@ fn main(lab: Lab) {
 
 Save a PNG of the machine's display and return where it was written.
 
-```wscript
+```jarrah
 fn screenshot(self, path: string) -> Result[string, string]
 ```
 
@@ -769,7 +769,7 @@ Returns the path written. Missing parent directories are created. With an empty
 `path` the file is named `<machine>-<UTC timestamp>.png`. It fails on a machine
 without a display and with the write error otherwise.
 
-```wscript
+```jarrah
 fn handle(event: Event, lab: Lab) {
     if event.name != "vm.crashed" { return }
     let Ok(m) = lab.machine(event.vm) else { return }
@@ -784,7 +784,7 @@ fn handle(event: Event, lab: Lab) {
 
 Wait until a reference image appears on the display.
 
-```wscript
+```jarrah
 fn wait_for_image(self, image: string, timeout_secs: int) -> Result[Match, string]
 ```
 
@@ -800,7 +800,7 @@ for [<image>] on <name>" when the deadline passes, with "reference image
 <path>: <reason>" when the file cannot be loaded, and on a machine without a
 display.
 
-```wscript
+```jarrah
 fn main(lab: Lab) {
     let Ok(dc) = lab.vm("dc01") else { return }
     match dc.wait_for_image("images/login.png", 120) {
@@ -814,7 +814,7 @@ fn main(lab: Lab) {
 
 `Machine.wait_for_image` with the threshold and search region exposed.
 
-```wscript
+```jarrah
 fn wait_for_image_opts(self, image: string, timeout_secs: int, threshold: float, region: List[int]) -> Result[Match, string]
 ```
 
@@ -830,7 +830,7 @@ Behaves as `Machine.wait_for_image` otherwise. It also fails with "region needs
 the region makes a match faster and keeps a small crop from matching in the
 wrong place.
 
-```wscript
+```jarrah
 fn main(lab: Lab) {
     let Ok(dc) = lab.vm("dc01") else { return }
     let m = dc.wait_for_image_opts("images/tray-icon.png", 60, 0.8, [1700, 1000, 220, 80])
@@ -841,7 +841,7 @@ fn main(lab: Lab) {
 
 Wait until any one of several reference images appears.
 
-```wscript
+```jarrah
 fn wait_for_any(self, images: List[string], timeout_secs: int) -> Result[Match, string]
 ```
 
@@ -855,7 +855,7 @@ the default threshold over the whole screen. The returned `Match` does not say
 which image matched; compare its position if that matters. The errors are those
 of `Machine.wait_for_image`, with the whole list named in the timeout message.
 
-```wscript
+```jarrah
 fn main(lab: Lab) {
     let Ok(dc) = lab.vm("dc01") else { return }
     let m = dc.wait_for_any(["images/desktop.png", "images/oobe.png"], 300)
@@ -866,7 +866,7 @@ fn main(lab: Lab) {
 
 Look for a reference image once, without waiting.
 
-```wscript
+```jarrah
 fn find_image(self, image: string) -> Result[Option[Match], string]
 ```
 
@@ -878,7 +878,7 @@ One grab, one match at the default threshold over the whole screen. Returns
 `None` when nothing scores high enough; that is not an error. It fails when the
 reference cannot be loaded and on a machine without a display.
 
-```wscript
+```jarrah
 fn main(lab: Lab) {
     let Ok(dc) = lab.vm("dc01") else { return }
     match dc.find_image("images/update-prompt.png") {
@@ -893,7 +893,7 @@ fn main(lab: Lab) {
 
 Read the text on the whole display.
 
-```wscript
+```jarrah
 fn ocr(self) -> Result[string, string]
 ```
 
@@ -902,7 +902,7 @@ recognised text in reading order, with the engine's line breaks. It fails on a
 machine without a display and with the engine's error otherwise. See
 snapshots-vision.md for what OCR does and does not read well.
 
-```wscript
+```jarrah
 fn main(lab: Lab) {
     let Ok(dc) = lab.vm("dc01") else { return }
     match dc.ocr() {
@@ -916,7 +916,7 @@ fn main(lab: Lab) {
 
 Read the text in one region of the display.
 
-```wscript
+```jarrah
 fn ocr_region(self, region: List[int]) -> Result[string, string]
 ```
 
@@ -927,7 +927,7 @@ fn ocr_region(self, region: List[int]) -> Result[string, string]
 `Machine.ocr` restricted to a rectangle. It also fails with "region needs [x,
 y, w, h], got <n> elements" for any other list length.
 
-```wscript
+```jarrah
 fn main(lab: Lab) {
     let Ok(dc) = lab.vm("dc01") else { return }
     let title = dc.ocr_region([0, 0, 1024, 40])
@@ -937,9 +937,9 @@ fn main(lab: Lab) {
 ## Machine.ocr_opts
 
 Read the text on the display with a region, upscale and layout of your
-choosing (wscript surface 5).
+choosing (Jarrah surface 5).
 
-```wscript
+```jarrah
 fn ocr_opts(self, opts: Map[string, string]) -> Result[string, string]
 ```
 
@@ -957,7 +957,7 @@ error names which), when `scale` is outside 1 to 4, when the region's origin
 lies outside the frame, on a machine without a display, and with the engine's
 error otherwise.
 
-```wscript
+```jarrah
 fn main(lab: Lab) {
     let Ok(dc) = lab.vm("dc01") else { return }
     let clock = dc.ocr_opts(#{ "layout": "sparse" })
@@ -969,7 +969,7 @@ fn main(lab: Lab) {
 
 Wait until OCR of the display matches a regular expression.
 
-```wscript
+```jarrah
 fn wait_for_text(self, pattern: string, timeout_secs: int) -> Result[Match, string]
 ```
 
@@ -985,7 +985,7 @@ pattern: <reason>" for an invalid expression, with "timed out after <n>s
 waiting for /<pattern>/ on <name>" at the deadline, and on a machine without a
 display.
 
-```wscript
+```jarrah
 fn main(lab: Lab) {
     let Ok(dc) = lab.vm("dc01") else { return }
     match dc.wait_for_text("Press Ctrl.Alt.Del", 300) {
@@ -998,9 +998,9 @@ fn main(lab: Lab) {
 ## Machine.wait_for_text_opts
 
 Wait until OCR of the display matches, with a region, upscale and layout of
-your choosing (wscript surface 5).
+your choosing (Jarrah surface 5).
 
-```wscript
+```jarrah
 fn wait_for_text_opts(self, pattern: string, timeout_secs: int, opts: Map[string, string]) -> Result[Match, string]
 ```
 
@@ -1015,7 +1015,7 @@ region keeps the rest of the screen from slowing each attempt or matching by
 accident. It fails as `Machine.wait_for_text` does, and as `Machine.ocr_opts`
 does for a bad `opts` map.
 
-```wscript
+```jarrah
 fn main(lab: Lab) {
     let Ok(mac) = lab.vm("mac") else { return }
     match mac.wait_for_text_opts("-bash-3\\.2#", 60, #{ "region": "0,40,900,200" }) {
@@ -1029,7 +1029,7 @@ fn main(lab: Lab) {
 
 Run a command in the guest through the agent and collect its output.
 
-```wscript
+```jarrah
 fn exec(self, cmd: string, args: List[string]) -> Result[ExecResult, string]
 ```
 
@@ -1049,7 +1049,7 @@ fails when the agent is not reachable, when the guest cannot start the program,
 or when the timeout passes. Machines from templates built before the agent
 existed have no exec transport and fail here.
 
-```wscript
+```jarrah
 fn main(lab: Lab) {
     let Ok(dc) = lab.vm("dc01") else { return }
     match dc.exec("ipconfig", ["/all"]) {
@@ -1063,7 +1063,7 @@ fn main(lab: Lab) {
 
 `Machine.exec` with an explicit timeout.
 
-```wscript
+```jarrah
 fn exec_timeout(self, cmd: string, args: List[string], timeout_secs: int) -> Result[ExecResult, string]
 ```
 
@@ -1075,7 +1075,7 @@ fn exec_timeout(self, cmd: string, args: List[string], timeout_secs: int) -> Res
 
 Identical to `Machine.exec` otherwise.
 
-```wscript
+```jarrah
 fn main(lab: Lab) {
     let Ok(box) = lab.vm("box") else { return }
     let r = box.exec_timeout("apt-get", ["-y", "upgrade"], 1800)
@@ -1086,7 +1086,7 @@ fn main(lab: Lab) {
 
 Copy a host file into the guest.
 
-```wscript
+```jarrah
 fn copy_to(self, local: string, guest_path: string) -> Result[unit, string]
 ```
 
@@ -1101,7 +1101,7 @@ has ever logged on. The transfer is verified by digest. It fails when the agent
 is not reachable, when the host file cannot be read, or when the guest refuses
 the write.
 
-```wscript
+```jarrah
 fn main(lab: Lab) {
     let Ok(m) = lab.machine("api") else { return }
     let up = m.copy_to("conf/app.conf", "/etc/app.conf")
@@ -1112,7 +1112,7 @@ fn main(lab: Lab) {
 
 Copy a guest file to the host.
 
-```wscript
+```jarrah
 fn copy_from(self, guest_path: string, local: string) -> Result[unit, string]
 ```
 
@@ -1125,7 +1125,7 @@ The mirror of `Machine.copy_to`. Missing parent directories on the host are
 created. It fails when the agent is not reachable, when the guest file cannot
 be read under the handle's identity, or when the host write fails.
 
-```wscript
+```jarrah
 fn handle(event: Event, lab: Lab) {
     if event.name != "container.crashed" { return }
     let Ok(m) = lab.machine(event.vm) else { return }
@@ -1137,7 +1137,7 @@ fn handle(event: Event, lab: Lab) {
 
 The last lines of the machine's console log.
 
-```wscript
+```jarrah
 fn logs(self, lines: int) -> Result[string, string]
 ```
 
@@ -1149,7 +1149,7 @@ For a container this is its captured stdout and stderr with the micro-VM kernel
 log; for a VM it is the serial log. It fails with "machine <name> has no
 console log" where the machine keeps none, and with the read error otherwise.
 
-```wscript
+```jarrah
 fn main(lab: Lab) {
     let Ok(web) = lab.container("web") else { return }
     match web.logs(50) {
@@ -1163,7 +1163,7 @@ fn main(lab: Lab) {
 
 Open an interactive shell in the guest, driven send/expect style.
 
-```wscript
+```jarrah
 fn terminal(self) -> Result[Term, string]
 ```
 
@@ -1173,7 +1173,7 @@ PTY, so prompts, echoes and escape sequences all arrive in the output buffer.
 Every call opens a new shell. Close it with `Term.close`. It fails when the
 agent is not reachable or lacks the terminal feature.
 
-```wscript
+```jarrah
 fn main(lab: Lab) {
     let Ok(vm) = lab.vm("box") else { return }
     let Ok(t) = vm.terminal() else { return }
@@ -1187,7 +1187,7 @@ fn main(lab: Lab) {
 
 The logins the lab file declares for this machine.
 
-```wscript
+```jarrah
 fn logins(self) -> List[Login]
 ```
 
@@ -1198,7 +1198,7 @@ declared, so a provision creates the account the lab declares rather than a copy
 of it. It never fails; a machine with no logins returns an empty list. See
 logins.md.
 
-```wscript
+```jarrah
 fn main(lab: Lab) {
     let Ok(dc) = lab.vm("dc01") else { return }
     for login in dc.logins() {
@@ -1213,7 +1213,7 @@ fn main(lab: Lab) {
 A second handle onto the same machine whose guest work runs as a declared
 login.
 
-```wscript
+```jarrah
 fn as_login(self, selector: string) -> Result[Machine, string]
 ```
 
@@ -1230,7 +1230,7 @@ pointer position is shared with the original handle. It fails, loudly, when
 nothing matches the selector; that is what stops a provision from silently
 writing into the system profile. See logins.md.
 
-```wscript
+```jarrah
 fn main(lab: Lab) {
     let Ok(dc) = lab.vm("dc01") else { return }
     let Ok(dev) = dc.as_login("dev") else { return }
@@ -1243,7 +1243,7 @@ fn main(lab: Lab) {
 A second handle whose guest work runs as an account the lab file does not
 declare.
 
-```wscript
+```jarrah
 fn as_account(self, user: string, password: string) -> Result[Machine, string]
 ```
 
@@ -1256,7 +1256,7 @@ The same as `Machine.as_login` with the secret supplied alongside, the pair
 `vmlab exec --user --password` takes. It fails when the guest rejects the pair
 or when the machine's guest family cannot mint a logon for it.
 
-```wscript
+```jarrah
 fn main(lab: Lab) {
     let Ok(dc) = lab.vm("dc01") else { return }
     let Ok(audit) = dc.as_account("PROBE\\audit", "s3cret") else { return }
@@ -1268,7 +1268,7 @@ fn main(lab: Lab) {
 
 One sample of the guest's CPU, memory and disk usage.
 
-```wscript
+```jarrah
 fn stats(self) -> Result[GuestStats, string]
 ```
 
@@ -1276,7 +1276,7 @@ Asks the agent's metrics feature, waiting up to ten seconds, and returns a
 `GuestStats` record. It fails when the agent is not reachable, lacks the
 metrics feature, or does not answer in time.
 
-```wscript
+```jarrah
 fn main(lab: Lab) {
     let Ok(m) = lab.machine("api") else { return }
     match m.stats() {
@@ -1288,9 +1288,9 @@ fn main(lab: Lab) {
 
 ## Machine.usb_attach
 
-Hot-plug a host USB device into this VM (wscript surface 3).
+Hot-plug a host USB device into this VM (Jarrah surface 3).
 
-```wscript
+```jarrah
 fn usb_attach(self, selector: string) -> Result[UsbDevice, string]
 ```
 
@@ -1299,7 +1299,7 @@ fn usb_attach(self, selector: string) -> Result[UsbDevice, string]
 | `selector` | string | `<vid>:<pid>`, `<vid>:<pid>@<serial>` or `port:<bus>-<port>[.<port>...]`. |
 
 Attaches the one host device `selector` names and returns it as a `UsbDevice`
-(wscript-lab-api.md) whose `attached_to` is this machine. The VM must be
+(jarrah-lab-api.md) whose `attached_to` is this machine. The VM must be
 running and have started with `usb = true` (vm.md). The error carries the
 refusal, in order: a container ("USB passthrough is for VMs"), a VM not
 running or without the controller ("set `usb = true` on <vm> and restart it"),
@@ -1308,7 +1308,7 @@ device another machine holds (named `lab/vm`), a HID boot keyboard or mouse,
 and a device node vmlab cannot open read-write (naming a `setfacl` command and
 a udev rule). Emits `usb.attached`.
 
-```wscript
+```jarrah
 fn main(lab: Lab) {
     let Ok(m) = lab.vm("u1") else { return }
     match m.usb_attach("0781:5581@BB22") {
@@ -1321,11 +1321,11 @@ fn main(lab: Lab) {
 ## Machine.usb_attach_force
 
 `usb_attach` without the keyboard-and-mouse refusal — the CLI's `--force`. A
-separate method because wscript has no optional arguments, and
+separate method because Jarrah has no optional arguments, and
 `usb_attach(sel, true)` would not say what the `true` takes from the host.
 Every other refusal still applies.
 
-```wscript
+```jarrah
 fn usb_attach_force(self, selector: string) -> Result[UsbDevice, string]
 ```
 
@@ -1333,7 +1333,7 @@ fn usb_attach_force(self, selector: string) -> Result[UsbDevice, string]
 
 Unplug one host USB device from this VM and give it back to the host.
 
-```wscript
+```jarrah
 fn usb_detach(self, selector: string) -> Result[unit, string]
 ```
 
@@ -1346,7 +1346,7 @@ attachments, or several. Emits `usb.detached`.
 
 Unplug every host USB device this VM holds; holding none is not an error.
 
-```wscript
+```jarrah
 fn usb_detach_all(self) -> Result[unit, string]
 ```
 
@@ -1355,22 +1355,22 @@ fn usb_detach_all(self) -> Result[unit, string]
 The host USB devices this machine holds now, as `UsbDevice` records. A
 container, or a stopped machine, holds none: attachments are runtime only.
 
-```wscript
+```jarrah
 fn usb_attached(self) -> Result[List[UsbDevice], string]
 ```
 
 ## Machine.record
 
-Start a console recording of this VM (wscript surface 4).
+Start a console recording of this VM (Jarrah surface 4).
 
-```wscript
+```jarrah
 fn record(self, path: string, opts: Map[string, string]) -> Result[Recording, string]
 ```
 
 | Parameter | Type | Meaning |
 | --- | --- | --- |
 | `path` | string | Output file, `.mp4` (H.264) or `.webm` (VP9) by extension. Empty for the default `.vmlab/recordings/<machine>-<UTC timestamp>.mp4`. A relative path resolves against the lab root, not the script's directory. |
-| `opts` | Map[string, string] | Every value a string (wscript maps are homogeneous): `fps`, `size` (`"1280x720"`), `compress_idle` (seconds, or `"true"` for the 2 s default), `timeline` (`"true"`/`"false"`), `max_duration` (`"90"`, `"90s"`, `"5m"`, `"1h30m"`), `no_audio` (`"true"` leaves out the sound of a VM with `audio = true`). `#{}` for the defaults. |
+| `opts` | Map[string, string] | Every value a string (Jarrah maps are homogeneous): `fps`, `size` (`"1280x720"`), `compress_idle` (seconds, or `"true"` for the 2 s default), `timeline` (`"true"`/`"false"`), `max_duration` (`"90"`, `"90s"`, `"5m"`, `"1h30m"`), `no_audio` (`"true"` leaves out the sound of a VM with `audio = true`). `#{}` for the defaults. |
 
 The same recording `vmlab record start` makes (cli-machine.md), returned as a
 `Recording` handle. The recording belongs to this script's run: `Recording.stop`
@@ -1384,7 +1384,7 @@ when the extension, size or rate is refused, or when the host has no `ffmpeg`
 with the format's encoder. Emits `record.started`. The pointer, ripple, idle
 compression and timeline rules are in snapshots-vision.md under "Recording".
 
-```wscript
+```jarrah
 fn main(lab: Lab) {
     let Ok(vm) = lab.vm("win01") else { return }
     let r = vm.record("demo.mp4", #{ "compress_idle": "2", "timeline": "true" }).expect("record")

@@ -88,13 +88,13 @@ pub struct TemplateConfig {
     pub registry: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub sha256: Option<String>,
-    /// Embedded first-boot wscript script source (PRD §6.1).
+    /// Embedded first-boot Jarrah script source (PRD §6.1).
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub first_boot_script: Option<String>,
     /// vmlab-agent stamp baked into the image by the template build.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub agent_version: Option<String>,
-    /// Host wscript surface used by embedded scripts.
+    /// Host Jarrah surface used by embedded scripts.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub wscript_surface: Option<crate::scripting::WscriptSurfaceVersion>,
     #[serde(skip_serializing_if = "Vec::is_empty", default)]

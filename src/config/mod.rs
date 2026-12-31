@@ -544,7 +544,7 @@ lab "ad-lab" {
   vm "buildbox" {
     template = "x86_64/linux-modern"
     nic { nat = true }
-    provision "scripts/setup.ws" { }
+    provision "scripts/setup.jrh" { }
     playbook "playbooks/base" {
       play = "baseline"
       var "tz" { value = "UTC" }
@@ -567,8 +567,8 @@ lab "ad-lab" {
     nic { segment = "dmz" }
   }
 
-  on "vm.crashed"    { run = "scripts/collect-dumps.ws" }
-  on "host.disk_low" { run = "scripts/alert.ws" }
+  on "vm.crashed"    { run = "scripts/collect-dumps.jrh" }
+  on "host.disk_low" { run = "scripts/alert.jrh" }
 }
 "#;
 
@@ -626,7 +626,7 @@ lab "ad-lab" {
         assert_eq!(buildbox.provisions.len(), 1);
         assert_eq!(
             buildbox.provisions[0].script.display().to_string(),
-            "scripts/setup.ws"
+            "scripts/setup.jrh"
         );
         assert_eq!(buildbox.playbooks.len(), 1);
         assert_eq!(buildbox.playbooks[0].play, "baseline");
@@ -1274,7 +1274,7 @@ template "base" {
   disk    = 20GiB
   source "iso" { url = "https://example.com/x.iso" sha256 = "00000000000000000000000000000000000000000000000000000000000000ab" }
   media { kind = "iso" from = "./unattend/" }
-  provision "scripts/install.ws" { }
+  provision "scripts/install.jrh" { }
 }
 "#;
         let lf = load_lab_source(src, "<test>", Path::new("/tmp")).unwrap();
@@ -1387,7 +1387,7 @@ template "base" {{
     }
 
     /// Every shipped example template's `vmlab.wcl` must parse (keeps the
-    /// examples/templates/ definitions honest, like the wscript script test).
+    /// examples/templates/ definitions honest, like the Jarrah script test).
     #[test]
     fn shipped_example_templates_parse() {
         let root = concat!(env!("CARGO_MANIFEST_DIR"), "/examples/templates");
@@ -1411,7 +1411,7 @@ template "base" {{
     /// same reason: an example nobody can run is documentation that lies.
     ///
     /// This is the parse half only — resolving a `template` needs a store,
-    /// which a unit test has no business having. The wscript half of the same
+    /// which a unit test has no business having. The Jarrah half of the same
     /// promise is `scripting::example_tests::shipped_examples_compile`.
     #[test]
     fn shipped_example_labs_parse() {

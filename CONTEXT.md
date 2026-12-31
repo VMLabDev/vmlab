@@ -2,7 +2,7 @@
 
 A single-host VM lab orchestrator: labs and virtual networks declared in WCL,
 reusable disk templates built locally or distributed over OCI registries, and
-guest automation written in wscript.
+guest automation written in Jarrah.
 
 This is the canonical glossary. The manual's glossary
 (`docs/manual/pages/appendices/glossary.wcl`) restates the user-facing subset;
@@ -184,7 +184,7 @@ ADR-0016's amendment); pixels never cross the agent channel. The host end runs
 in the CLI because only a process in the user's desktop session can reach the
 compositor, and the lab daemon stays headless. Runs as the declared
 login, like `exec`. A CLI act on a running machine, never a declaration and
-never a wscript call. Unrelated to the **display**, which it does not use.
+never a Jarrah call. Unrelated to the **display**, which it does not use.
 _Avoid_: remote app, seamless window, app forwarding, share (that is a folder)
 
 **Console recording**:
@@ -201,7 +201,7 @@ _Avoid_: screen recording, screencast, capture (that is a snapshot verb), video 
 Handing a USB device plugged into the host to a running VM, and giving it
 back, with no restart. Needs the VM to have booted with `usb = true` — an
 opt-in hot-plug xHCI controller, because adding it changes the VM's hardware.
-A CLI and wscript act on a running machine, never a declaration; a container
+A CLI and Jarrah act on a running machine, never a declaration; a container
 refuses it. Unrelated to **shared apps** and to `-usb`'s tablet.
 _Avoid_: USB redirection (that is SPICE's client-side feature), USB sharing
 
@@ -292,13 +292,13 @@ both, and nothing else may reimplement it (ADR-0008).
 
 ### Guest automation
 
-**wscript**:
+**Jarrah**:
 vmlab's statically typed, Rust-flavoured scripting language for guest
 automation. Compiled and type-checked at `vmlab validate` time.
-_Avoid_: wisp (the former name — never use it)
+Older decision records call Jarrah wscript.
 
 **Provision**:
-A wscript script run on `vmlab up`, and during template builds, to set a guest
+A Jarrah script run on `vmlab up`, and during template builds, to set a guest
 up. A failure fails `vmlab up`.
 
 **Scoped provision**:
@@ -341,7 +341,7 @@ of dropping it.
 _Avoid_: reconnect (the host never disconnected), hang
 
 **Event handler**:
-A wscript script bound with `on "event" {}` that reacts to a lifecycle event.
+A Jarrah script bound with `on "event" {}` that reacts to a lifecycle event.
 Failures are logged, never fatal.
 
 ### Runtime and orchestration
@@ -353,7 +353,7 @@ _Avoid_: daemon (ambiguous with the lab daemon), server, master
 
 **Lab daemon**:
 The per-lab daemon spawned by the supervisor on `vmlab up`. Owns the machines,
-the network fabric, snapshots and the wscript runtime.
+the network fabric, snapshots and the Jarrah runtime.
 
 **Build**:
 Which `vmlab` binary a process is: the crate version plus the git revision it
@@ -478,7 +478,7 @@ machine declares. An inherited login is never the default. The same implicit-lon
 and for the same reason: a lone declaration never has to meet the concept.
 
 **Script identity**:
-The wscript rung of the identity precedence ladder: `m.as_login(label)` /
+The Jarrah rung of the identity precedence ladder: `m.as_login(label)` /
 `m.as_account(user, password)`, which resolve a **login** the same way
 `--user`/`--password` do and hand back a *second handle onto the same machine*
 rather than switching this one. So an identity is said once and every call on
@@ -540,7 +540,7 @@ _Avoid_: setuid (that is the fallback, not the concept), impersonation
 **Fileops session**:
 One agent channel serving file requests as an RPC session: handle-based,
 offset-addressed, pipelined with out-of-order replies, records framed inside the
-channel's own credit window. Opened per transfer by `vmlab cp`, wscript
+channel's own credit window. Opened per transfer by `vmlab cp`, Jarrah
 push/pull and the workspace syncer; handles are scoped to the channel and die
 with it.
 _Avoid_: file channel (it carries requests, not one file's bytes)

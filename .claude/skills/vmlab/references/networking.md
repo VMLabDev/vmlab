@@ -177,7 +177,7 @@ segment "dmz" {
 ## Filtering and redirection
 
 Two enforcement layers are declared in the lab file and mutable at runtime from
-wscript. Runtime mutation is a first-class lab scenario: block the DC and watch
+Jarrah. Runtime mutation is a first-class lab scenario: block the DC and watch
 the client fail over. There is no `vmlab net` command; static rules belong in
 `vmlab.wcl` and dynamic ones in scripts.
 
@@ -204,7 +204,7 @@ established return-path entries linger until they idle out.
 From a script, `Segment.block`, `block_port`, `redirect`, `dns_set` and
 `dns_sinkhole` each return a rule id, and `unblock` and `dns_clear` remove one.
 `rules` lists what is currently in force. The full API is in
-wscript-lab-api.md.
+jarrah-lab-api.md.
 
 ## Global segments and cross-host trunks
 

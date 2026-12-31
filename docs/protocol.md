@@ -39,7 +39,7 @@ the code is the contract.
 | `global.detach` | `name: String`, `lab: Option<String>` | `daemon` | Leave a global segment. |
 | `global.list` | — | `daemon` | Every global segment this host knows. |
 | `global.lease` | `name: String`, `mac: crate::config::model::MacAddr`, `claimed: Option<std::net::Ipv4Addr>` | `daemon` | The address the NIC `mac` holds on the global segment `name`, when its guest says it carries `claimed` (docs/reviews/containers.md F1): the segment DHCP server's lease, else the claim unless it is another NIC's or the gateway's. With no claim, returns only an actual grant. Answers `ip`, `null` for a claim to refuse; an error where this supervisor does not serve the segment. |
-| `global.forward_add` | `name: String`, `lab: String`, `mac: crate::config::model::MacAddr`, `host: std::net::SocketAddrV4`, `guest: std::net::SocketAddrV4`, `proto: crate::config::model::Proto` | `daemon` | Bind a host listener to a lab member on the serving supervisor. |
+| `global.forward_add` | `name: String`, `lab: String`, `mac: crate::config::model::MacAddr`, `host: std::net::SocketAddrV4`, `guest: std::net::SocketAddrV4`, `proto: crate::config::model::Proto`, `socket: Option<std::path::PathBuf>` | `daemon` | Bind a host listener to a lab member on the serving supervisor. With `socket` it is that private socket and not `host`: a forward that opens on a client of this server (PRD §23.8). |
 | `global.forward_remove` | `name: String`, `lab: String`, `id: u64` | `daemon` | Close a host listener owned by this lab. |
 | `usb.list` | — | `cli`, `daemon` | Every USB device plugged into this host (PRD §5.2.1), hubs hidden, each with the `lab/vm` holding it, if one does. |
 | `gpu.keepawake` | `gpu: String`, `address: String` | `daemon` | Hold a host GPU out of runtime suspend until the supervisor stops (ADR-0018), starting its keep-awake helper unless one runs; answers with the helper's `pid`. `failed` when the helper cannot open the GPU. |
@@ -74,7 +74,7 @@ the code is the contract.
 | `pull` | `machines: Vec<String>` | `cli` | Download every pending template and image without starting anything, over the code path `up` runs first. |
 | `lab.reload` | — | `cli` | Read the lab file afresh and apply it machine by machine (PRD §7.1): rebuild what is stopped, leave what runs pending, add and drop, reinstall forwards and swap handlers. A network change refuses the whole reload. Answers with what each machine did. |
 | `pull.cancel` | `machine: String` | `cli` | Abort one machine's running download; whatever waits on it fails with "download cancelled". |
-| `run` | `script: String`, `record: Vec<RecordRequest>` | `cli` | Run an ad-hoc wscript against the lab (PRD §12), streaming output. |
+| `run` | `script: String`, `record: Vec<RecordRequest>` | `cli` | Run a Jarrah script against the lab on demand (PRD §12), streaming output. |
 | `down` | `machines: Vec<String>`, `force: bool` | `cli` | Stop the lab, or just the named machines (empty = all). |
 | `destroy` | `discard: bool` | `cli` | Stop the lab and delete everything it materialised. `discard` is §19.6's discard flag: a destroy deletes a dev machine's guest working copy, so it refuses while a workspace holds guest work the host has not taken until this says so. It defaults to `false`. |
 | `machine.start` | `machine: String`, `record: Vec<RecordRequest>` | `cli` | Start one machine, pulling its template or image first. |

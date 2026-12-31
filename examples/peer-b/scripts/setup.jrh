@@ -1,4 +1,4 @@
-// Peering demo, side B: deterministic address (see side A's setup.ws).
+// Peering demo, side B: deterministic address (see side A's setup.jrh).
 
 use vmlab
 

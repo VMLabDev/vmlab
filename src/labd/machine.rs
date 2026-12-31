@@ -2,7 +2,7 @@
 //!
 //! A machine is a VM or a container ([`CONTEXT.md`]). Both attach to segments,
 //! both answer on the same `vmlab.agent.0` channel, both snapshot, and both
-//! report the same power states — so callers (the lab runtime, the wscript
+//! report the same power states — so callers (the lab runtime, the Jarrah
 //! runtime, playbooks, and the whole `machine.*` command surface) address them
 //! through [`Machine`] and never branch on which kind they hold.
 //!

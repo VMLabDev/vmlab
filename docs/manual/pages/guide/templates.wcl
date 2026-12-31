@@ -26,7 +26,7 @@ page guide_templates {
     template was built with (profile, CPUs, memory, disk size, firmware, TPM,
     secure boot, display, CPU model, Hyper-V enlightenments, Apple SMC,
     input devices, TSC, accelerator), where it came from, the version of `vmlab-agent`
-    baked into it, the wscript surface version its embedded scripts were
+    baked into it, the Jarrah surface version its embedded scripts were
     written against, an optional first-boot script, and the OCI repository it
     publishes to. The hardware fields form the template layer of the
     resolution chain described in [The lab file](guide_lab_file): a VM that
@@ -107,7 +107,7 @@ page guide_templates {
     `../../disk.qcow2`, by relative path. Its block in the version's
     `template.wcl` records its digest, the digest of the base it was built
     on, and any fields it overrides: hardware, the first-boot script, the
-    wscript surface and the agent version. A clone of a variant runs on the
+    Jarrah surface and the agent version. A clone of a variant runs on the
     base's metadata with the variant's fields in their place. If the base is
     rebuilt, a variant built on the old one is **stale** and refused until
     it is rebuilt too.

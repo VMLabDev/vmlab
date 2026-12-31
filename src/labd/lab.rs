@@ -10,6 +10,7 @@ use anyhow::{Context, Result, anyhow, bail};
 use serde_json::{Value, json};
 use tokio::sync::{Mutex, OwnedMutexGuard};
 
+use super::client_ports::ClientPorts;
 use super::container::{ContainerDirs, ContainerInstance};
 use super::events::EventLog;
 use super::forward_plan::{self, ForwardPlan, ForwardRule, InstalledForward};
@@ -256,6 +257,9 @@ pub struct LabRuntime {
     /// Each records the port it bound, so an automatic one asks for the same
     /// port again on re-install, and `vmlab status` can say where it is.
     machine_forwards: Mutex<std::collections::HashMap<String, Vec<InstalledForward>>>,
+    /// The forwards at the client that has started this lab. `None` for a lab of
+    /// this host, whose forwards are ports here.
+    pub(crate) client_ports: Option<Arc<ClientPorts>>,
     global_forward_watches:
         std::sync::Mutex<HashMap<(String, String), tokio::task::JoinHandle<()>>>,
     /// A failed stop can leave a running guest. Its listeners stay closed
@@ -305,7 +309,7 @@ pub struct LabRuntime {
     /// start. Only eligible machines are ever entered.
     deferred_refresh: std::sync::Mutex<HashMap<String, OwedRefresh>>,
     /// Machines whose template first boot (§6.1) is running now. `up`, `vm
-    /// start`, `vm restart` and wscript's `start()`/`restart()` each run a
+    /// start`, `vm restart` and Jarrah's `start()`/`restart()` each run a
     /// pending one, so this is what keeps it to one run at a time: a second
     /// starter, or a first-boot script restarting its own guest, finds it
     /// claimed and leaves it to the run that holds it.
@@ -369,7 +373,7 @@ pub struct LabRuntime {
 /// the one named exception to vmlab's machinery running as the agent identity,
 /// because the syncer's whole output is the developer's own source tree, and
 /// files it wrote as `SYSTEM` or `root` would leave the developer owning none
-/// of it. No flag and no wscript override reaches here: this is not a person
+/// of it. No flag and no Jarrah override reaches here: this is not a person
 /// invoking a command, so the ladder starts and ends at the declaration.
 struct WorkspaceSessions {
     machine: Arc<dyn Machine>,
@@ -829,6 +833,7 @@ impl LabRuntime {
         }
         network.wire_gateways(&config.lab, &macs_by_vm, &host_cfg);
 
+        let client_ports = ClientPorts::of(&root, &name);
         Ok(Arc::new_cyclic(|me| LabRuntime {
             me: me.clone(),
             name,
@@ -848,6 +853,7 @@ impl LabRuntime {
             events,
             smb: Arc::new(Mutex::new(None)),
             machine_forwards: Mutex::new(std::collections::HashMap::new()),
+            client_ports,
             global_forward_watches: Default::default(),
             stopped_forwards: Default::default(),
             profiles: profiles.clone(),
@@ -915,6 +921,7 @@ impl LabRuntime {
         for m in machines {
             set.insert(Built::Double(m), config.clone());
         }
+        let client_ports = ClientPorts::of(&root, &name);
         Ok(Arc::new_cyclic(|me| LabRuntime {
             me: me.clone(),
             name,
@@ -932,6 +939,7 @@ impl LabRuntime {
             events,
             smb: Arc::new(Mutex::new(None)),
             machine_forwards: Mutex::new(std::collections::HashMap::new()),
+            client_ports,
             global_forward_watches: Default::default(),
             stopped_forwards: Default::default(),
             profiles,
@@ -1693,7 +1701,7 @@ impl LabRuntime {
     //   * they exist *to* reject the other kind's name, so the error a user
     //     reads says "that's a container" rather than "no such machine";
     //   * a deferred pull has to reach a concrete type to bind the template or
-    //     image it just downloaded, and the wscript `poweroff` rung needs a
+    //     image it just downloaded, and the Jarrah `poweroff` rung needs a
     //     VM's QMP channel.
     //
     // Nothing here decides *behaviour* by kind. If a caller wants one of these
@@ -2116,7 +2124,7 @@ impl LabRuntime {
         self.stop_behind_starts(name, force).await
     }
 
-    /// Stop `name` alone, leaving what rides on it (wscript's `stop()`). No
+    /// Stop `name` alone, leaving what rides on it (Jarrah's `stop()`). No
     /// start of it crosses this stop: one asked for earlier is stale from
     /// here on, and one under way finishes first, so that there is an
     /// emulator to stop.
@@ -2174,6 +2182,22 @@ impl LabRuntime {
                 self.close_forward(&net, forward).await;
             }
         }
+        self.tell_client(&tracked);
+    }
+
+    /// Gives the client the list of the forwards that are installed now.
+    fn tell_client(&self, tracked: &HashMap<String, Vec<InstalledForward>>) {
+        let Some(ports) = &self.client_ports else {
+            return;
+        };
+        let mut wanted: Vec<_> = tracked
+            .values()
+            .flatten()
+            .filter(|forward| forward.id.is_some())
+            .filter_map(InstalledForward::wanted)
+            .collect();
+        wanted.sort_by(|a, b| (&a.machine, a.guest_port).cmp(&(&b.machine, b.guest_port)));
+        ports.set(wanted);
     }
 
     /// End `name`'s share-mount task, if one is still running (§7.5). The
@@ -2599,7 +2623,7 @@ impl LabRuntime {
     /// Run `name`'s template first boot if it still owes one — the clone's
     /// `firstboot.done` marker is missing — the way `up` does: the script,
     /// then the agent refresh, then readiness (§6.1). For the starts outside
-    /// `up`: `vm start`, `vm restart` and wscript's `start()`/`restart()`.
+    /// `up`: `vm start`, `vm restart` and Jarrah's `start()`/`restart()`.
     /// Without it such a machine never reports ready, since only a finished
     /// first boot can make it so. A no-op for every other machine.
     pub async fn run_owed_first_boot(
@@ -2998,6 +3022,12 @@ impl LabRuntime {
         } else {
             None
         };
+        // On the client it is a port, and here a socket. The client chooses a
+        // free port, so there is only one try.
+        let at_client = self.client_ports.as_ref().map(|_| rand::random::<u64>());
+        let socket = self.client_ports.as_ref().zip(at_client);
+        let socket = socket.map(|(ports, id)| ports.socket(id));
+        let ports = if socket.is_some() { &[0][..] } else { ports };
         let mut last = String::from("no host port to bind");
         for &port in ports {
             let host = std::net::SocketAddrV4::new(rule.bind, port);
@@ -3011,6 +3041,7 @@ impl LabRuntime {
                         host,
                         guest: std::net::SocketAddrV4::new(rule.guest_ip, rule.guest_port),
                         proto: rule.proto,
+                        socket: socket.clone(),
                     })
                     .await
                     .map_err(|e| e.to_string());
@@ -3022,7 +3053,10 @@ impl LabRuntime {
                         rule.segment
                     )
                 })?;
-                services.add_forward(host.into(), rule.guest_ip, rule.guest_port, rule.proto)
+                let listen = socket
+                    .clone()
+                    .map_or(host.into(), super::netservices::Listen::Socket);
+                services.add_forward(listen, rule.guest_ip, rule.guest_port, rule.proto)
             };
             match result {
                 Ok((id, host_port)) => {
@@ -3035,6 +3069,7 @@ impl LabRuntime {
                         auto: rule.host.is_auto(),
                         declared: rule.declared_port(),
                         guest_ip: rule.guest_ip,
+                        at_client,
                     });
                 }
                 Err(e) => {
@@ -3530,8 +3565,14 @@ impl LabRuntime {
     /// Returns a line for each forward a frozen family's port slot bound off
     /// its declared port (§21.7), for `up` to print.
     async fn install_forwards(self: &Arc<Self>, scope: &[String]) -> Vec<String> {
-        self.install_observed_forwards(scope, self.forward_observations(scope).await, false)
-            .await
+        let mut lines = self
+            .install_observed_forwards(scope, self.forward_observations(scope).await, false)
+            .await;
+        if let Some(ports) = &self.client_ports {
+            let is_asked = |name: &str| scope.is_empty() || scope.iter().any(|m| m == name);
+            lines.extend(ports.report(is_asked).await);
+        }
+        lines
     }
 
     async fn install_observed_forwards(
@@ -3711,6 +3752,11 @@ impl LabRuntime {
                 };
                 match bound {
                     Ok(forward) => {
+                        // The client says it when the port is open there.
+                        if forward.at_client.is_some() {
+                            installed.push(forward);
+                            continue;
+                        }
                         let host_port = forward.host_port;
                         if let Some(declared) = forward.shifted_from() {
                             shifted.push(format!(
@@ -3744,6 +3790,7 @@ impl LabRuntime {
                 tracing::warn!("\"{machine}\": recording its ports: {e:#}");
             }
         }
+        self.tell_client(&tracked);
         shifted
     }
 
@@ -4300,7 +4347,7 @@ impl LabRuntime {
     /// Start `name`'s workspace syncer when the machine runs and has none
     /// (docs/reviews/dev-machines.md F3): what every start outside `up`
     /// calls, because only `up` used to start one, and a dev machine booted
-    /// by `vm start`, `vm restart`, a wscript `start()` or a restore then ran
+    /// by `vm start`, `vm restart`, a Jarrah `start()` or a restore then ran
     /// with a workspace that did not sync and nothing that said so.
     ///
     /// A syncer that is already there is kept: it outlives a `vm stop`, and
@@ -4652,13 +4699,21 @@ impl LabRuntime {
             .into_iter()
             .flat_map(|m| &tracked[m])
             .filter(|f| f.id.is_some())
-            .map(|f| crate::status::ForwardStatus {
+            .map(|f| {
+                let ports = self.client_ports.as_ref().zip(f.at_client);
+                let (client, port) = match ports.map(|(ports, id)| ports.state(id)) {
+                    Some((client, port)) => (Some(client), port.unwrap_or(0)),
+                    None => (None, f.host_port),
+                };
+                (f, client, port)
+            })
+            .map(|(f, client, host_port)| crate::status::ForwardStatus {
                 machine: f.key.machine.clone(),
                 segment: f.key.segment.clone(),
                 bind: Some(f.bind)
                     .filter(|b| !b.is_unspecified())
                     .map(|b| b.to_string()),
-                host_port: f.host_port,
+                host_port,
                 guest: format!("{}:{}", f.guest_ip, f.key.guest_port),
                 proto: match f.key.proto {
                     crate::config::model::Proto::Tcp => "tcp",
@@ -4668,7 +4723,8 @@ impl LabRuntime {
                 .to_string(),
                 auto: f.auto,
                 guest_port: f.key.guest_port,
-                declared_port: f.shifted_from(),
+                declared_port: f.shifted_from().filter(|_| client.is_none()),
+                client,
             })
             .collect()
     }
@@ -6830,7 +6886,7 @@ fn main(lab: Lab) {
     }
 }"#
             .into(),
-            "snapshots.ws",
+            "snapshots.jrh",
             dir.path().to_path_buf(),
             None,
             None,
@@ -7439,7 +7495,7 @@ lab "t" {
         let sh = shared(dir.path());
         let container = FakeMachine::new("web", MachineKind::Container, &sh);
         std::fs::write(
-            dir.path().join("restart.ws"),
+            dir.path().join("restart.jrh"),
             r#"use vmlab
 
 fn handle(event: Event, lab: Lab) {
@@ -7454,7 +7510,7 @@ fn handle(event: Event, lab: Lab) {
             r#"import <vmlab.wcl>
 lab "t" {
   container "web" { image = "web:1" }
-  on "container.crashed" { run = "restart.ws" targets = ["web"] }
+  on "container.crashed" { run = "restart.jrh" targets = ["web"] }
 }
 "#,
             vec![container.clone()],
@@ -7497,7 +7553,7 @@ lab "t" {
         crate::scripting::run_script_source(
             lab,
             "fn main(lab: Lab) {\n    print(\"hello\")\n    println(\" world\")\n}".into(),
-            "print.ws",
+            "print.jrh",
             dir.path().to_path_buf(),
             None,
             None,
@@ -7520,7 +7576,7 @@ lab "t" {
         let error = crate::scripting::run_script_source(
             lab,
             "fn main(lab: Lab) -> int {\n    lab.log(\"ran\")\n    1\n}".into(),
-            "wrong-signature.ws",
+            "wrong-signature.jrh",
             dir.path().to_path_buf(),
             None,
             None,
@@ -7533,7 +7589,7 @@ lab "t" {
         }
         let error = format!("{error:#}");
         assert!(
-            error.contains("wrong-signature.ws: main must have signature"),
+            error.contains("wrong-signature.jrh: main must have signature"),
             "{error}"
         );
     }
@@ -7555,7 +7611,7 @@ fn main(lab: Lab) {
 }
 "#
             .into(),
-            "cancel.ws",
+            "cancel.jrh",
             dir.path().to_path_buf(),
             Some(crate::scripting::ScriptOwner::provision("box").cancelled_by(token)),
             None,
@@ -7585,7 +7641,7 @@ fn main(lab: Lab) {
 }
 "#
             .into(),
-            "cancel.ws",
+            "cancel.jrh",
             dir.path().to_path_buf(),
             Some(owner),
             None,
@@ -7621,7 +7677,7 @@ fn main(lab: Lab) {
 }
 "#
             .into(),
-            "cancel.ws",
+            "cancel.jrh",
             dir.path().to_path_buf(),
             Some(owner),
             None,
@@ -7660,7 +7716,7 @@ fn main(lab: Lab) {
 }
 "#
             .into(),
-            "long.ws",
+            "long.jrh",
             dir.path().to_path_buf(),
             None,
             None,
@@ -7692,7 +7748,7 @@ fn main(lab: Lab) {
 }
 "#
             .into(),
-            "spin.ws",
+            "spin.jrh",
             dir.path().to_path_buf(),
             None,
             None,
@@ -7733,7 +7789,7 @@ fn main(lab: Lab) {
         crate::scripting::run_script_source(
             lab,
             REBOOT_SCRIPT.into(),
-            "reboot.ws",
+            "reboot.jrh",
             dir.path().to_path_buf(),
             None,
             None,
@@ -8362,7 +8418,7 @@ lab "t" {
         if first_boot {
             *m.first_boot.lock().unwrap() = Some("fn main(lab: Lab) { }".into());
         }
-        std::fs::write(dir.path().join("setup.ws"), "fn main(lab: Lab) { }\n").unwrap();
+        std::fs::write(dir.path().join("setup.jrh"), "fn main(lab: Lab) { }\n").unwrap();
         let events = m.resets.clone();
         let lab = lab_of(
             dir.path(),
@@ -8431,7 +8487,7 @@ lab "t" {{
         let (out, result) = wait_during_setup(
             Duration::from_secs(2),
             1,
-            r#"provision "setup.ws" { }"#,
+            r#"provision "setup.jrh" { }"#,
             false,
         )
         .await;
@@ -8446,7 +8502,7 @@ lab "t" {{
         let (out, result) = wait_during_setup(
             Duration::from_secs(60),
             2,
-            r#"provision "setup.ws" { }"#,
+            r#"provision "setup.jrh" { }"#,
             false,
         )
         .await;
@@ -8481,8 +8537,8 @@ lab "t" {{
             *m.first_boot.lock().unwrap() = Some(REBOOT_SCRIPT.into());
             ""
         } else {
-            std::fs::write(dir.path().join("setup.ws"), REBOOT_SCRIPT).unwrap();
-            r#"provision "setup.ws" { }"#
+            std::fs::write(dir.path().join("setup.jrh"), REBOOT_SCRIPT).unwrap();
+            r#"provision "setup.jrh" { }"#
         };
         let m = Arc::new(m);
         let lab = lab_of(
@@ -8558,7 +8614,7 @@ lab "t" {{
             r#"import <vmlab.wcl>
 lab "t" {
   vm "a" { template = "x86_64/t" }
-  vm "b" { template = "x86_64/t" provision "b.ws" { } }
+  vm "b" { template = "x86_64/t" provision "b.jrh" { } }
 }"#,
             vec![Arc::new(a), FakeMachine::new("b", MachineKind::Vm, &sh)],
         );
@@ -8837,11 +8893,11 @@ lab "t" {
     #[tokio::test(start_paused = true)]
     async fn a_build_does_not_gate_its_provisions_on_readiness() {
         let src = r#"import <vmlab.wcl>
-lab "t" { container "build" { image = "x:1" provision "install.ws" { } } }"#;
+lab "t" { container "build" { image = "x:1" provision "install.jrh" { } } }"#;
 
         for waived in [false, true] {
             let dir = tempfile::tempdir().unwrap();
-            std::fs::write(dir.path().join("install.ws"), "fn main(lab: Lab) { }\n")
+            std::fs::write(dir.path().join("install.jrh"), "fn main(lab: Lab) { }\n")
                 .expect("provision script");
             let sh = shared(dir.path());
             // Never reports ready — an installer's guest, before the install.
@@ -8888,7 +8944,7 @@ lab "t" { container "leaf" { image = "x:1" } }"#,
     /// says `<tag>-end`.
     fn timed_script(dir: &std::path::Path, tag: &str, hold_ms: u64) {
         std::fs::write(
-            dir.join(format!("{tag}.ws")),
+            dir.join(format!("{tag}.jrh")),
             format!(
                 "use vmlab\n\nfn main(lab: Lab) {{\n    lab.log(\"{tag}-begin\")\n    \
                  vmlab::sleep_ms({hold_ms})\n    lab.log(\"{tag}-end\")\n}}\n"
@@ -8918,8 +8974,8 @@ lab "t" { container "leaf" { image = "x:1" } }"#,
             dir.path(),
             r#"import <vmlab.wcl>
 lab "t" {
-  container "a" { image = "x:1" provision "a.ws" { } }
-  container "b" { image = "x:1" provision "b.ws" { } }
+  container "a" { image = "x:1" provision "a.jrh" { } }
+  container "b" { image = "x:1" provision "b.jrh" { } }
 }"#,
             vec![
                 FakeMachine::new("a", MachineKind::Container, &sh),
@@ -8934,7 +8990,7 @@ lab "t" {
             "the two provisions did not overlap: {:?}",
             said.lock().unwrap()
         );
-        assert!(said_at(&said, "a: provision a.ws") < said_at(&said, "a: a-begin"));
+        assert!(said_at(&said, "a: provision a.jrh") < said_at(&said, "a: a-begin"));
     }
 
     /// The F12 defect, regressed: a dependent declared *above* its
@@ -8956,9 +9012,9 @@ lab "t" {
     image = "x:1"
     depends_on = ["dc"]
     depends_on_provision = ["dc"]
-    provision "join.ws" { }
+    provision "join.jrh" { }
   }
-  container "dc" { image = "x:1" provision "dc.ws" { } }
+  container "dc" { image = "x:1" provision "dc.jrh" { } }
 }"#,
             vec![
                 FakeMachine::new("member", MachineKind::Container, &sh),
@@ -8991,7 +9047,7 @@ lab "t" {
             dir.path(),
             r#"import <vmlab.wcl>
 lab "t" {
-  container "dc" { image = "x:1" provision "dc.ws" { } }
+  container "dc" { image = "x:1" provision "dc.jrh" { } }
   container "app" { image = "x:1" depends_on = ["dc"] }
 }"#,
             vec![
@@ -9025,13 +9081,13 @@ lab "t" {
         let dir = tempfile::tempdir().unwrap();
         let sh = shared(dir.path());
         std::fs::write(
-            dir.path().join("bad.ws"),
+            dir.path().join("bad.jrh"),
             "use vmlab\n\nfn main(lab: Lab) {\n    lab.log(\"bad-waits\")\n    \
              let _m = lab.machine(\"nope\").expect(\"bad-step-failed\")\n}\n",
         )
         .unwrap();
         std::fs::write(
-            dir.path().join("slow.ws"),
+            dir.path().join("slow.jrh"),
             "use vmlab\n\nfn main(lab: Lab) {\n    lab.log(\"slow-begin\")\n    \
              vmlab::sleep_ms(60000)\n    lab.log(\"slow-end\")\n}\n",
         )
@@ -9041,9 +9097,9 @@ lab "t" {
             dir.path(),
             r#"import <vmlab.wcl>
 lab "t" {
-  container "bad" { image = "x:1" provision "bad.ws" { } }
-  container "slow" { image = "x:1" provision "slow.ws" { } }
-  container "after" { image = "x:1" depends_on_provision = ["bad"] provision "after.ws" { } }
+  container "bad" { image = "x:1" provision "bad.jrh" { } }
+  container "slow" { image = "x:1" provision "slow.jrh" { } }
+  container "after" { image = "x:1" depends_on_provision = ["bad"] provision "after.jrh" { } }
 }"#,
             vec![
                 FakeMachine::new("bad", MachineKind::Container, &sh),
@@ -9051,7 +9107,7 @@ lab "t" {
                 FakeMachine::new("after", MachineKind::Container, &sh),
             ],
         );
-        // "bad" fails only once "slow" has begun: a fixed sleep in bad.ws
+        // "bad" fails only once "slow" has begun: a fixed sleep in bad.jrh
         // lost that race on a loaded host. The gate holds bad's script
         // thread in its `lab.log("bad-waits")` until "slow-begin" is said,
         // for at most 10 s, so a slow that never begins still fails the
@@ -9085,7 +9141,7 @@ lab "t" {
             .expect_err("a failed step fails up");
         assert!(began.elapsed() < Duration::from_secs(20));
         let err = format!("{err:#}");
-        assert!(err.contains("bad: provision bad.ws"), "{err}");
+        assert!(err.contains("bad: provision bad.jrh"), "{err}");
         assert!(err.contains("bad-step-failed"), "{err}");
         let said = said.lock().unwrap();
         let has = |needle: &str| said.iter().any(|(_, s)| s.contains(needle));
@@ -9272,7 +9328,7 @@ lab "t" {
 fn main(lab: Lab) { let r = lab.container("a").expect("container").restart() }
 "#
             .into(),
-            "restart.ws",
+            "restart.jrh",
             dir.path().to_path_buf(),
             Some(crate::scripting::ScriptOwner::provision("a").cancelled_by(token.clone())),
             None,
@@ -9826,7 +9882,7 @@ lab "t" {
         let dir = tempfile::tempdir().unwrap();
         let sh = shared(dir.path());
         std::fs::write(
-            dir.path().join("p.ws"),
+            dir.path().join("p.jrh"),
             "use vmlab\n\nfn main(lab: Lab) {\n}\n",
         )
         .unwrap();
@@ -9836,7 +9892,7 @@ lab "t" {
 lab "t" {
   vm "win" {
     template = "x86_64/t"
-    provision "p.ws" { }
+    provision "p.jrh" { }
   }
 }"#,
             vec![FakeMachine::sharing(
@@ -9863,7 +9919,7 @@ lab "t" {
         let said = said.lock().unwrap();
         let provision = said
             .iter()
-            .find(|(_, s)| s.starts_with("win: provision p.ws"))
+            .find(|(_, s)| s.starts_with("win: provision p.jrh"))
             .map(|(n, _)| *n)
             .expect("the provision never ran");
         assert!(
@@ -9882,7 +9938,7 @@ lab "t" {
         let dir = tempfile::tempdir().unwrap();
         let sh = shared(dir.path());
         std::fs::write(
-            dir.path().join("p.ws"),
+            dir.path().join("p.jrh"),
             "use vmlab\n\nfn main(lab: Lab) {\n}\n",
         )
         .unwrap();
@@ -9893,7 +9949,7 @@ lab "t" {
 lab "t" {
   vm "win" {
     template = "x86_64/t"
-    provision "p.ws" { }
+    provision "p.jrh" { }
   }
 }"#,
             vec![FakeMachine::failing_mount("win", &sh, Arc::clone(&calls))],
@@ -9912,7 +9968,7 @@ lab "t" {
                 .lock()
                 .unwrap()
                 .iter()
-                .any(|(_, line)| line.contains("provision p.ws"))
+                .any(|(_, line)| line.contains("provision p.jrh"))
         );
     }
 
@@ -10726,7 +10782,7 @@ fn main(lab: Lab) {
         crate::scripting::run_script_source(
             lab.clone(),
             script.into(),
-            "first-boot.ws",
+            "first-boot.jrh",
             dir.path().to_path_buf(),
             Some(crate::scripting::ScriptOwner::first_boot("a")),
             None,
@@ -10743,9 +10799,9 @@ fn main(lab: Lab) {
         }
     }
 
-    /// The wscript surface (§5.2.1) over the same runtime calls.
+    /// The Jarrah surface (§5.2.1) over the same runtime calls.
     #[tokio::test]
-    async fn usb_from_wscript() {
+    async fn usb_from_jarrah() {
         let dir = tempfile::tempdir().unwrap();
         let (lab, _sys, _a) = usb_lab(dir.path());
         let said = Arc::new(std::sync::Mutex::new(Vec::new()));
@@ -10777,7 +10833,7 @@ fn main(lab: Lab) {
         crate::scripting::run_script_source(
             lab,
             script.into(),
-            "usb.ws",
+            "usb.jrh",
             dir.path().to_path_buf(),
             None,
             None,
@@ -10845,7 +10901,7 @@ fn main(lab: Lab) {
         crate::scripting::run_script_source(
             lab,
             script.into(),
-            "pointer.ws",
+            "pointer.jrh",
             dir.path().to_path_buf(),
             None,
             None,
@@ -10882,7 +10938,7 @@ fn main(lab: Lab) {
         crate::scripting::run_script_source(
             lab,
             script.into(),
-            "delay.ws",
+            "delay.jrh",
             dir.path().to_path_buf(),
             None,
             None,
@@ -11181,7 +11237,7 @@ fn main(lab: Lab) {
         let error = handler
             .handle(
                 LabRequest::Run {
-                    script: "unused.ws".into(),
+                    script: "unused.jrh".into(),
                     record: ["a", "web"]
                         .map(|machine| RecordRequest {
                             machine: machine.into(),
@@ -12651,7 +12707,7 @@ fn main(lab: Lab) {
 }
 "#
             .into(),
-            "restart.ws",
+            "restart.jrh",
             dir.path().to_path_buf(),
             None,
             None,
@@ -12756,7 +12812,7 @@ lab "t" {
         let (lab, _sh) = reload_lab(dir.path());
         let new = RELOAD_BASE.replace(
             "  segment \"corp\" { }",
-            "  segment \"corp\" { }\n  on \"container.started\" { run = \"hook.ws\" }",
+            "  segment \"corp\" { }\n  on \"container.started\" { run = \"hook.jrh\" }",
         );
         let report = lab.reload_with(edited(dir.path(), &new)).await.unwrap();
         assert!(report.handlers);
@@ -12764,7 +12820,7 @@ lab "t" {
         let event = crate::proto::Event::new("container.started", "t", json!({"container": "web"}));
         let runs = super::super::matching_handler_runs(&lab, &event);
         assert_eq!(runs.len(), 1);
-        assert!(runs[0].0.ends_with("hook.ws"));
+        assert!(runs[0].0.ends_with("hook.jrh"));
     }
 
     const VICTIM_MAC: crate::config::model::MacAddr =
@@ -13420,7 +13476,7 @@ fn main(lab: Lab) {
         let error = crate::scripting::run_script_source(
             lab,
             script.into(),
-            "block-port.ws",
+            "block-port.jrh",
             dir.path().to_path_buf(),
             None,
             None,
@@ -13473,7 +13529,7 @@ fn main(lab: Lab) {
         crate::scripting::run_script_source(
             lab.clone(),
             script,
-            "forward.ws",
+            "forward.jrh",
             dir.path().to_path_buf(),
             None,
             None,
@@ -13843,7 +13899,7 @@ lab "t" {
 fn main(lab: Lab) { let r = lab.this_vm().expect("vm").restore("s") }
 "#
             .into(),
-            "restore.ws",
+            "restore.jrh",
             dir.path().to_path_buf(),
             Some(crate::scripting::ScriptOwner::provision("dev01").cancelled_by(token.clone())),
             None,
