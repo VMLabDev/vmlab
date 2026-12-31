@@ -97,7 +97,7 @@ impl std::str::FromStr for Layout {
 }
 
 /// What a caller may ask of one OCR, as every surface spells it: the
-/// `vmlab vm ocr` flags, wscript's `opts` map and the wire. Every field
+/// `vmlab vm ocr` flags, Jarrah's `opts` map and the wire. Every field
 /// optional; [`plan`] fills the defaults and validates.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct OcrOptions {

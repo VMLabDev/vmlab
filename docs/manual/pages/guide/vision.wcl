@@ -8,12 +8,12 @@ page guide_vision {
   }
 
   p <<'DOC'
-A [wscript](guide_scripting) can use a VM's display before the guest has an
+A [Jarrah](guide_scripting) script can use a VM's display before the guest has an
 agent, even when no viewer is attached. It can type into an installer, wait
 for a dialog to appear and click a button found by image. This chapter explains
 the input path, key chords, typing syntax, screenshots, template matching and OCR. The
 methods are all on the `Machine` handle; their signatures are in
-[wscript API: Machine](ref_ws_machine). On a machine with no display, a VM
+[Jarrah API: Machine](ref_ws_machine). On a machine with no display, a VM
 built with none or a container, every method here fails at call time with
 "machine `name` has no display".
 DOC
@@ -76,7 +76,7 @@ letters and symbols are sent as shift chords, so the guest must be on a US
 layout too or they arrive wrong.
 DOC
 
-  code ws { source = <<'SRC'
+  code jarrah { source = <<'SRC'
 let k = vm.send_keys("ctrl-alt-del")
 let t = vm.type_text("Password1!\n")
 SRC
@@ -143,7 +143,7 @@ It uses the original screen dimensions if the guest resizes. A separate
 rearranges its controls, search again before clicking.
 DOC
 
-  code ws { source = <<'SRC'
+  code jarrah { source = <<'SRC'
 match vm.wait_for_image("images/install-now.png", 300) {
     Ok(m) => {
         let cl = vm.mouse_click_match(m, "left")

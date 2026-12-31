@@ -1,6 +1,6 @@
 page ref_ws_lab {
-  title = "wscript API: Lab and Segment"
-  chapter_header "wscript API: Lab and Segment" {
+  title = "Jarrah API: Lab and Segment"
+  chapter_header "Jarrah API: Lab and Segment" {
     kicker       = "Reference · reference"
     reading_time = "12 min read"
     updated      = "2026-09-02"
@@ -14,16 +14,16 @@ page ref_ws_lab {
     explains where scripts run and how a provision reaches the machines it
     needs; the [networking guide](guide_networking) explains what the segment
     rules do on the wire. The machine handle is in
-    [wscript API: Machine](ref_ws_machine), and the terminal handle, the
+    [Jarrah API: Machine](ref_ws_machine), and the terminal handle, the
     record types and the module functions are in
-    [wscript API: Term, types and the vmlab module](ref_ws_types).
+    [Jarrah API: Term, types and the vmlab module](ref_ws_types).
   DOC
 
   p <<DOC
     Every script begins with `use vmlab`. A provision script or an ad-hoc
     `vmlab script` run defines `fn main(lab: Lab)`; an event handler defines
     `fn handle(event: Event, lab: Lab)`. Both handles are opaque: they carry
-    no fields, only methods. Every method that can fail returns a wscript
+    no fields, only methods. Every method that can fail returns a Jarrah
     `Result` whose error is a string, and an error that propagates out of
     `main` fails the provision run and therefore `vmlab up`. The signatures
     below use the parameter names the host registers; the generated
@@ -38,11 +38,11 @@ page ref_ws_lab {
 
   h2 "Lab.name"
   p "The lab's name, as the lab file declares it."
-  code wscript { source = "fn name(self) -> string" }
+  code jarrah { source = "fn name(self) -> string" }
   p <<DOC
     Returns the name from the `lab "<name>" {}` block. It never fails.
   DOC
-  code wscript { source = <<'SRC'
+  code jarrah { source = <<'SRC'
 fn main(lab: Lab) {
     lab.log("provisioning lab " + lab.name())
 }
@@ -51,7 +51,7 @@ SRC
 
   h2 "Lab.log"
   p "Write one line to the lab log and to the terminal of the CLI that started the run."
-  code wscript { source = "fn log(self, msg: string)" }
+  code jarrah { source = "fn log(self, msg: string)" }
   table {
     rows:
       | "Parameter" | "Type" | "Meaning" |
@@ -65,7 +65,7 @@ SRC
     still reads the original guest text in `r.stdout`. From an event
     handler it lands in the lab log only. It never fails.
   DOC
-  code wscript { source = <<'SRC'
+  code jarrah { source = <<'SRC'
 fn main(lab: Lab) {
     for m in lab.machines() {
         lab.log(m.name() + ": " + m.state())
@@ -76,7 +76,7 @@ SRC
 
   h2 "Lab.machine"
   p "The handle for one machine of either kind, by name."
-  code wscript { source = "fn machine(self, name: string) -> Result[Machine, string]" }
+  code jarrah { source = "fn machine(self, name: string) -> Result[Machine, string]" }
   table {
     rows:
       | "Parameter" | "Type" | "Meaning" |
@@ -88,7 +88,7 @@ SRC
     this when the script does not care which kind it is talking to; an event
     handler that reads `event.vm` usually does not.
   DOC
-  code wscript { source = <<'SRC'
+  code jarrah { source = <<'SRC'
 fn handle(event: Event, lab: Lab) {
     if event.name == "container.crashed" {
         let Ok(m) = lab.machine(event.vm) else { return }
@@ -100,13 +100,13 @@ SRC
 
   h2 "Lab.machines"
   p "Every machine in the lab, VMs and containers alike."
-  code wscript { source = "fn machines(self) -> List[Machine]" }
+  code jarrah { source = "fn machines(self) -> List[Machine]" }
   p <<DOC
     Returns one handle per declared machine. The order is the runtime's own
     and is not the declaration order. It never fails; an empty lab returns an
     empty list.
   DOC
-  code wscript { source = <<'SRC'
+  code jarrah { source = <<'SRC'
 fn main(lab: Lab) {
     for m in lab.machines() {
         let r = m.wait_ready(300)
@@ -117,7 +117,7 @@ SRC
 
   h2 "Lab.vm"
   p "The handle for one VM, by name, refusing a container."
-  code wscript { source = "fn vm(self, name: string) -> Result[Machine, string]" }
+  code jarrah { source = "fn vm(self, name: string) -> Result[Machine, string]" }
   table {
     rows:
       | "Parameter" | "Type" | "Meaning" |
@@ -131,7 +131,7 @@ SRC
     returned handle is available on containers too; the check exists only so a
     script that knows what it declared reads well.
   DOC
-  code wscript { source = <<'SRC'
+  code jarrah { source = <<'SRC'
 fn main(lab: Lab) {
     let Ok(dc) = lab.vm("dc01") else {
         lab.log("no dc01")
@@ -144,7 +144,7 @@ SRC
 
   h2 "Lab.this_vm"
   p "The machine whose provision block declared the running script."
-  code wscript { source = "fn this_vm(self) -> Result[Machine, string]" }
+  code jarrah { source = "fn this_vm(self) -> Result[Machine, string]" }
   p <<DOC
     Set for a `provision {}` block declared inside a `vm {}` or
     `container {}`, and for a template's first-boot script, where it is the
@@ -157,7 +157,7 @@ SRC
     than full readiness, because full readiness is unreachable until the
     script itself returns. See [Machine.is_ready](ref_ws_machine).
   DOC
-  code wscript { source = <<'SRC'
+  code jarrah { source = <<'SRC'
 fn main(lab: Lab) {
     let vm = lab.this_vm().expect("no target vm")
     match vm.exec("hostname", []) {
@@ -170,11 +170,11 @@ SRC
 
   h2 "Lab.vms"
   p "The VMs of the lab, and only the VMs."
-  code wscript { source = "fn vms(self) -> List[Machine]" }
+  code jarrah { source = "fn vms(self) -> List[Machine]" }
   p <<DOC
     `Lab.machines` filtered to machines whose kind is `vm`. It never fails.
   DOC
-  code wscript { source = <<'SRC'
+  code jarrah { source = <<'SRC'
 fn main(lab: Lab) {
     for vm in lab.vms() {
         let s = vm.snapshot("baseline")
@@ -185,7 +185,7 @@ SRC
 
   h2 "Lab.container"
   p "The handle for one container, by name, refusing a VM."
-  code wscript { source = "fn container(self, name: string) -> Result[Machine, string]" }
+  code jarrah { source = "fn container(self, name: string) -> Result[Machine, string]" }
   table {
     rows:
       | "Parameter" | "Type" | "Meaning" |
@@ -197,7 +197,7 @@ SRC
     [lab containers](guide_containers) for what a container can and cannot do
     at call time.
   DOC
-  code wscript { source = <<'SRC'
+  code jarrah { source = <<'SRC'
 fn main(lab: Lab) {
     let Ok(web) = lab.container("web") else { return }
     match web.logs(50) {
@@ -210,12 +210,12 @@ SRC
 
   h2 "Lab.containers"
   p "The containers of the lab, and only the containers."
-  code wscript { source = "fn containers(self) -> List[Machine]" }
+  code jarrah { source = "fn containers(self) -> List[Machine]" }
   p <<DOC
     `Lab.machines` filtered to machines whose kind is `container`. It never
     fails.
   DOC
-  code wscript { source = <<'SRC'
+  code jarrah { source = <<'SRC'
 fn main(lab: Lab) {
     for c in lab.containers() {
         if !c.is_healthy() { lab.log(c.name() + " is unhealthy") }
@@ -226,7 +226,7 @@ SRC
 
   h2 "Lab.segment"
   p "The handle for one segment, by name."
-  code wscript { source = "fn segment(self, name: string) -> Result[Segment, string]" }
+  code jarrah { source = "fn segment(self, name: string) -> Result[Segment, string]" }
   table {
     rows:
       | "Parameter" | "Type" | "Meaning" |
@@ -238,7 +238,7 @@ SRC
     segment up again, so a segment torn down after the handle was taken fails
     on the next call with "segment is gone".
   DOC
-  code wscript { source = <<'SRC'
+  code jarrah { source = <<'SRC'
 fn main(lab: Lab) {
     let Ok(lan) = lab.segment("lan") else { return }
     let id = lan.dns_set("intranet.corp.local", "10.0.0.10")
@@ -247,15 +247,15 @@ SRC
   }
 
   h2 "Lab.usb_devices"
-  p "Every USB device plugged into the host, with the machine holding each (wscript surface 3)."
-  code wscript { source = "fn usb_devices(self) -> Result[[UsbDevice], string]" }
+  p "Every USB device plugged into the host, with the machine holding each (Jarrah surface 3)."
+  code jarrah { source = "fn usb_devices(self) -> Result[[UsbDevice], string]" }
   p <<DOC
     One [UsbDevice](ref_ws_types) per host device, hubs hidden, in port
     order — the rows of [vmlab usb list](cmd_usb). `attached_to` names the
     holder as `lab/vm` across every running lab, or is `None` for a free
     device. The error carries a failure to read the host's device list.
   DOC
-  code wscript { source = <<'SRC'
+  code jarrah { source = <<'SRC'
 fn main(lab: Lab) {
     for d in lab.usb_devices().expect("usb") {
         match d.attached_to {
@@ -269,9 +269,9 @@ SRC
 
   h2 "Segment.name"
   p "The segment's name."
-  code wscript { source = "fn name(self) -> string" }
+  code jarrah { source = "fn name(self) -> string" }
   p "Returns the name the handle was taken with. It never fails."
-  code wscript { source = <<'SRC'
+  code jarrah { source = <<'SRC'
 fn main(lab: Lab) {
     let Ok(seg) = lab.segment("lan") else { return }
     lab.log("rules on " + seg.name())
@@ -281,7 +281,7 @@ SRC
 
   h2 "Segment.dns_set"
   p "Add a static DNS record, or a wildcard, to the segment's zone."
-  code wscript { source = "fn dns_set(self, name: string, ip: string) -> Result[int, string]" }
+  code jarrah { source = "fn dns_set(self, name: string, ip: string) -> Result[int, string]" }
   table {
     rows:
       | "Parameter" | "Type" | "Meaning" |
@@ -299,7 +299,7 @@ SRC
     It fails when `ip` does not parse as an IPv4 address, when the segment is
     gone, or when the segment has DNS disabled.
   DOC
-  code wscript { source = <<'SRC'
+  code jarrah { source = <<'SRC'
 fn main(lab: Lab) {
     let Ok(lan) = lab.segment("lan") else { return }
     match lan.dns_set("*.apps.corp.local", "10.0.0.20") {
@@ -312,7 +312,7 @@ SRC
 
   h2 "Segment.dns_sinkhole"
   p "Answer NXDOMAIN for every name matching a pattern."
-  code wscript { source = "fn dns_sinkhole(self, pattern: string) -> Result[int, string]" }
+  code jarrah { source = "fn dns_sinkhole(self, pattern: string) -> Result[int, string]" }
   table {
     rows:
       | "Parameter" | "Type" | "Meaning" |
@@ -326,7 +326,7 @@ SRC
     see [lab and segment](ref_lab). It fails on a gone segment or one with
     DNS disabled.
   DOC
-  code wscript { source = <<'SRC'
+  code jarrah { source = <<'SRC'
 fn main(lab: Lab) {
     let Ok(lan) = lab.segment("lan") else { return }
     let id = lan.dns_sinkhole("*.telemetry.example.com")
@@ -336,7 +336,7 @@ SRC
 
   h2 "Segment.dns_clear"
   p "Remove a rule added by `Segment.dns_set` or `Segment.dns_sinkhole`."
-  code wscript { source = "fn dns_clear(self, rule_id: int) -> Result[bool, string]" }
+  code jarrah { source = "fn dns_clear(self, rule_id: int) -> Result[bool, string]" }
   table {
     rows:
       | "Parameter" | "Type" | "Meaning" |
@@ -347,7 +347,7 @@ SRC
     nothing. Records the lab file declared have no id and cannot be cleared
     from a script. It fails on a gone segment or one with DNS disabled.
   DOC
-  code wscript { source = <<'SRC'
+  code jarrah { source = <<'SRC'
 fn main(lab: Lab) {
     let Ok(lan) = lab.segment("lan") else { return }
     let Ok(id) = lan.dns_sinkhole("updates.example.com") else { return }
@@ -358,7 +358,7 @@ SRC
 
   h2 "Segment.block"
   p "Drop every packet to a destination address or range."
-  code wscript { source = "fn block(self, cidr: string) -> Result[int, string]" }
+  code jarrah { source = "fn block(self, cidr: string) -> Result[int, string]" }
   table {
     rows:
       | "Parameter" | "Type" | "Meaning" |
@@ -370,7 +370,7 @@ SRC
     address, when the segment is gone, or when the segment runs no network
     services, which is the case for a global segment the supervisor gateways.
   DOC
-  code wscript { source = <<'SRC'
+  code jarrah { source = <<'SRC'
 fn main(lab: Lab) {
     let Ok(lan) = lab.segment("lan") else { return }
     match lan.block("203.0.113.0/24") {
@@ -383,7 +383,7 @@ SRC
 
   h2 "Segment.block_port"
   p "Drop packets to a destination for one protocol and port."
-  code wscript { source = "fn block_port(self, cidr: string, proto: string, port: int) -> Result[int, string]" }
+  code jarrah { source = "fn block_port(self, cidr: string, proto: string, port: int) -> Result[int, string]" }
   table {
     rows:
       | "Parameter" | "Type" | "Meaning" |
@@ -396,7 +396,7 @@ SRC
     an unsupported `proto`, a port out of range, a gone segment, or a segment
     without network services.
   DOC
-  code wscript { source = <<'SRC'
+  code jarrah { source = <<'SRC'
 fn main(lab: Lab) {
     let Ok(lan) = lab.segment("lan") else { return }
     let id = lan.block_port("0.0.0.0/0", "tcp", 25)
@@ -406,7 +406,7 @@ SRC
 
   h2 "Segment.unblock"
   p "Remove a block or redirect rule by id."
-  code wscript { source = "fn unblock(self, rule_id: int) -> Result[bool, string]" }
+  code jarrah { source = "fn unblock(self, rule_id: int) -> Result[bool, string]" }
   table {
     rows:
       | "Parameter" | "Type" | "Meaning" |
@@ -418,7 +418,7 @@ SRC
     redirect tables share one id space. It fails on a gone segment or one
     without network services.
   DOC
-  code wscript { source = <<'SRC'
+  code jarrah { source = <<'SRC'
 fn main(lab: Lab) {
     let Ok(lan) = lab.segment("lan") else { return }
     let Ok(id) = lan.block("198.51.100.7") else { return }
@@ -430,7 +430,7 @@ SRC
 
   h2 "Segment.redirect"
   p "Rewrite the destination of packets from one address to another."
-  code wscript { source = "fn redirect(self, from: string, to: string) -> Result[int, string]" }
+  code jarrah { source = "fn redirect(self, from: string, to: string) -> Result[int, string]" }
   table {
     rows:
       | "Parameter" | "Type" | "Meaning" |
@@ -444,7 +444,7 @@ SRC
     lab file. It fails when either endpoint has a malformed IP or port, or on
     a gone segment or one without network services.
   DOC
-  code wscript { source = <<'SRC'
+  code jarrah { source = <<'SRC'
 fn main(lab: Lab) {
     let Ok(lan) = lab.segment("lan") else { return }
     let id = lan.redirect("8.8.8.8:53", "10.0.0.1:53")
@@ -454,7 +454,7 @@ SRC
 
   h2 "Segment.forward"
   p "Publish a guest TCP port on the host."
-  code wscript { source = "fn forward(self, host_port: int, vm: string, guest_port: int) -> Result[int, string]" }
+  code jarrah { source = "fn forward(self, host_port: int, vm: string, guest_port: int) -> Result[int, string]" }
   table {
     rows:
       | "Parameter" | "Type" | "Meaning" |
@@ -475,7 +475,7 @@ SRC
     one without network services. Forwards the lab file declares are computed up front
     instead; see [networking](guide_networking).
   DOC
-  code wscript { source = <<'SRC'
+  code jarrah { source = <<'SRC'
 fn main(lab: Lab) {
     let Ok(lan) = lab.segment("lan") else { return }
     let Ok(web) = lab.container("web") else { return }
@@ -488,7 +488,7 @@ SRC
 
   h2 "Segment.route_to"
   p "Connect this segment and another for the daemon to route between, in both directions."
-  code wscript { source = "fn route_to(self, other: string) -> Result[unit, string]" }
+  code jarrah { source = "fn route_to(self, other: string) -> Result[unit, string]" }
   table {
     rows:
       | "Parameter" | "Type" | "Meaning" |
@@ -504,7 +504,7 @@ SRC
     segment of this lab, is `global` or either side is, or is this segment.
     See [networking](guide_networking).
   DOC
-  code wscript { source = <<'SRC'
+  code jarrah { source = <<'SRC'
 fn main(lab: Lab) {
     let Ok(lan) = lab.segment("lan") else { return }
     match lan.route_to("dmz") {
@@ -517,7 +517,7 @@ SRC
 
   h2 "Segment.unroute_to"
   p "Disconnect this segment and another: the daemon stops routing between them, both ways."
-  code wscript { source = "fn unroute_to(self, other: string) -> Result[unit, string]" }
+  code jarrah { source = "fn unroute_to(self, other: string) -> Result[unit, string]" }
   table {
     rows:
       | "Parameter" | "Type" | "Meaning" |
@@ -529,7 +529,7 @@ SRC
     `Segment.route_to` does for a segment that is unknown, global or this
     one. Leases granted after the call no longer carry the route.
   DOC
-  code wscript { source = <<'SRC'
+  code jarrah { source = <<'SRC'
 fn main(lab: Lab) {
     let Ok(lan) = lab.segment("lan") else { return }
     let r = lan.unroute_to("dmz")
@@ -539,7 +539,7 @@ SRC
 
   h2 "Segment.rules"
   p "The segment's live block and redirect rules, as JSON text."
-  code wscript { source = "fn rules(self) -> Result[string, string]" }
+  code jarrah { source = "fn rules(self) -> Result[string, string]" }
   p <<DOC
     Returns a JSON array in evaluation order: redirects first, then blocks,
     each in insertion order. Every element carries `id`, `kind` (`redirect`
@@ -549,7 +549,7 @@ SRC
     rules added by script appear together. DNS rules are not included. It
     fails on a gone segment or one without network services.
   DOC
-  code wscript { source = <<'SRC'
+  code jarrah { source = <<'SRC'
 fn main(lab: Lab) {
     let Ok(lan) = lab.segment("lan") else { return }
     match lan.rules() {

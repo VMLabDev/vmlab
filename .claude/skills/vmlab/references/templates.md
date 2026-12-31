@@ -10,7 +10,7 @@ A store entry is two files: `disk.qcow2`, the sealed image, and `template.wcl`,
 its metadata. The metadata records the hardware the template was built with
 (profile, CPUs, memory, disk size, firmware, TPM, secure boot, display, CPU
 model, Hyper-V enlightenments, Apple SMC, input devices, TSC, accelerator), where
-it came from, the version of `vmlab-agent` baked into it, the wscript surface
+it came from, the version of `vmlab-agent` baked into it, the Jarrah surface
 version its embedded scripts were written against, an optional first-boot
 script, and the OCI repository it publishes to. The hardware fields form the
 template layer of the resolution chain (VM > template > profile): a VM that
@@ -67,16 +67,16 @@ have. Never call a variant a "snapshot" — that is a VM snapshot.
 ```wcl
 template "windows-11" {
   …                                  // base: source, provisions ending in a clean shutdown, NO sysprep
-  first_boot = "scripts/firstboot.ws"  // inherited by every variant; the base embeds none
+  first_boot = "scripts/firstboot.jrh"  // inherited by every variant; the base embeds none
   variant "standard" {
     default = true
-    provision "scripts/generalize.ws" { }
+    provision "scripts/generalize.jrh" { }
   }
   variant "win3d" {
     secure_boot = false              // the variant's build boot and its clones run without SB
     gpu { mode = "vulkan" }          // the build VM only; host_gpu = "AMD1" to pin. Never recorded
-    provision "scripts/win3d-setup.ws" { }
-    provision "scripts/generalize.ws" { }
+    provision "scripts/win3d-setup.jrh" { }
+    provision "scripts/generalize.jrh" { }
   }
 }
 ```
@@ -183,7 +183,7 @@ template "ubuntu-24.04" {
   media { kind = "iso" from = "./cloudinit/" label = "CIDATA" }
   nic { nat = true }
 
-  provision "scripts/install.ws" { }
+  provision "scripts/install.jrh" { }
 }
 ```
 
@@ -255,7 +255,7 @@ command doing it, because a job's processes die with the job.
 
 TempleOS is the exception that proves the rule: it reads no ISO 9660 and has no
 network, so nothing can be carried in. Its agent is HolyC, and a provision types
-it at the shell with `vmlab::templeos_agent_script()` (wscript-lab-api.md), which
+it at the shell with `vmlab::templeos_agent_script()` (jarrah-lab-api.md), which
 also registers it in `~/MakeHome.HC.Z` so it starts at every boot. A command on
 that guest is HolyC source, as in `vmlab exec temple -- 'Dir;'`. The output is
 what the command printed, as plain text; a compile error or an uncaught
@@ -419,7 +419,7 @@ template "<name>" {
   nested      = false
   gui         = false
   qemu_args   = []
-  first_boot  = "scripts/first-boot.ws"
+  first_boot  = "scripts/first-boot.jrh"
   agent       = true
   source "…"  { … }
   gpu         { … }
@@ -457,7 +457,7 @@ template "<name>" {
 | `nested` | bool | `false` | Enable nested virtualisation for the build VM. |
 | `gui` | bool | `false` | Watch the build VM in a VNC viewer. |
 | `qemu_args` | list<utf8> | none | Raw QEMU flags for the build VM. The escape hatch. |
-| `first_boot` | utf8 | none | wscript run on the first instantiation of a clone, before it turns ready. |
+| `first_boot` | utf8 | none | Jarrah run on the first instantiation of a clone, before it turns ready. |
 | `agent` | bool | `true` | Bake the vmlab-agent service into the image. |
 | `source {}` | child | required | What the build starts from. Exactly one of four forms. |
 | `gpu {}` | child | none | GPU acceleration for the build VM only (`mode`, `host_gpu`; vm.md `gpu {}`). Validated and picked as a lab VM's, `passthrough` included; the build log says `host_gpu=<name>`; a missing `host_gpu` warns and falls back. **Never recorded**: clones choose their own GPU. Use it when an install needs a working paravirtual GPU; do not override `display` for that. |

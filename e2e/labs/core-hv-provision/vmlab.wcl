@@ -7,13 +7,13 @@ lab "e2e-core-provision" {
     cpus     = 1
     memory   = 512MiB
     depends_on_provision = ["vm03"]
-    provision "scripts/prov.ws" { }
+    provision "scripts/prov.jrh" { }
   }
 
   vm "vm03" {
     template = "x86_64/e2e-alpine"
     cpus     = 1
     memory   = 512MiB
-    provision "scripts/prov.ws" { }
+    provision "scripts/prov.jrh" { }
   }
 }

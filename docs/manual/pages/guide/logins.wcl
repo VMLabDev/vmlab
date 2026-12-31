@@ -79,14 +79,14 @@ Select an inherited login with `--user <label>` or `as_login(label)`.
 An inherited login is never the machine's default, even if it is the only
 login or the template marks it `default = true`. Commands without an identity
 override, provisions, and the workspace syncer retain the agent identity.
-Templates with login blocks require wscript surface 6; older vmlab
+Templates with login blocks require Jarrah surface 6; older vmlab
 versions reject their metadata.
 DOC
 
   h2 "Who runs as whom"
 
   p <<'DOC'
-The precedence is **CLI flag, then wscript, then `login {}`, then the agent
+The precedence is **CLI flag, then Jarrah, then `login {}`, then the agent
 identity**. `vmlab exec --user admin` picks a declared label;
 `--user`/`--password` together name an account the lab file never declared,
 or a rotated password. In a script, `m.as_login("dev")` and

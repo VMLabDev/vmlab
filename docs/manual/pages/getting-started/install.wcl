@@ -166,7 +166,7 @@ SRC
   p <<DOC
     The prebuilt binary exists for Linux x86_64 only. On any other Linux
     architecture, or if you want the current main branch, build with cargo.
-    The source tree pins its WCL and wscript dependencies by git revision, so
+    The source tree pins its WCL and Jarrah dependencies by git revision, so
     no sibling checkouts are needed.
   DOC
 

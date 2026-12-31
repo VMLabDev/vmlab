@@ -15,7 +15,7 @@ unrecoverable error is an event before it is a failure. Each event goes three
 places at once: the daemon's live broadcast stream, which CLI subscribers and
 the supervisor's host-wide aggregate read; the lab's append-only event
 history; and the tracing log. An `on {}` block in the lab file binds an event
-to a wscript handler. This chapter explains the stream, the handlers, the
+to a Jarrah handler. This chapter explains the stream, the handlers, the
 watchdogs and the logs. The full event list with payloads is in
 [Events](ref_events).
 DOC
@@ -57,25 +57,25 @@ DOC
   h2 "Handlers"
 
   p <<'DOC'
-An `on "<event>" { run = "<script.ws>" }` block at lab level binds the event
+An `on "<event>" { run = "<script.jrh>" }` block at lab level binds the event
 to a handler script. The script's entry point is
 `fn handle(event: Event, lab: Lab)`: `event.name` is the event, `event.vm` is
 the machine's name for machine events and empty otherwise, and `event.data`
 is the JSON payload as text. `lab` is the same handle a provision gets, so a
 handler can screenshot the machine that crashed, copy files off it, or start
-it again; see [Guest automation with wscript](guide_scripting).
+it again; see [Guest automation with Jarrah](guide_scripting).
 DOC
 
   code wcl { filename = "vmlab.wcl" source = <<'SRC'
 lab "ad-lab" {
   // …
-  on "vm.crashed"    { run = "scripts/collect-dumps.ws" }
-  on "host.disk_low" { run = "scripts/alert.ws" }
+  on "vm.crashed"    { run = "scripts/collect-dumps.jrh" }
+  on "host.disk_low" { run = "scripts/alert.jrh" }
 }
 SRC
   }
 
-  code ws { filename = "scripts/collect-dumps.ws" source = <<'SRC'
+  code jarrah { filename = "scripts/collect-dumps.jrh" source = <<'SRC'
 use vmlab
 
 fn handle(event: Event, lab: Lab) {

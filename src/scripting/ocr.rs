@@ -1,4 +1,4 @@
-//! wscript's OCR options (§10.3): the `opts` map `m.ocr_opts` and
+//! Jarrah's OCR options (§10.3): the `opts` map `m.ocr_opts` and
 //! `m.wait_for_text_opts` take, read into the region and the
 //! [`OcrOptions`](crate::vision::OcrOptions) the capture runs with.
 

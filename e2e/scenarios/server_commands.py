@@ -459,7 +459,7 @@ def cut(a: Accounts) -> None:
 
 def away(a: Accounts) -> None:
     """An `up` that needs a file after the client has gone."""
-    change("scripts/setup.ws", "scripts/slow.ws")
+    change("scripts/setup.jrh", "scripts/slow.jrh")
     # The words of the lab daemon stay in the log.
     held = subprocess.Popen(as_user("dana", "vmlab", "up", "--wait"), cwd=LAB, text=True,
                             stdout=subprocess.PIPE, stderr=subprocess.PIPE)

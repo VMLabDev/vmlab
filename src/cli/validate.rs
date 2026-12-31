@@ -8,7 +8,7 @@ use crate::config::{self, ConfigErrors, ValidationContext};
 use crate::scripting::ScriptEntry;
 
 /// Real validation context: consults the on-disk template store and the
-/// profile set. Script compile checking is wired to the wscript host module.
+/// profile set. Script compile checking is wired to the Jarrah host module.
 pub struct HostContext {
     scripts: crate::scripting::files::Warnings,
     pub(super) profiles: crate::profiles::ProfileSet,

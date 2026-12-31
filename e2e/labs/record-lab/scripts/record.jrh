@@ -1,4 +1,4 @@
-// `m.record` from wscript: a handle whose stop() finalises, and one left
+// `m.record` from Jarrah: a handle whose stop() finalises, and one left
 // open for the daemon to finalise when the run ends.
 use vmlab
 

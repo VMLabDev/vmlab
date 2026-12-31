@@ -444,12 +444,12 @@ impl Build {
         std::fs::create_dir_all(&root).unwrap();
         std::fs::create_dir_all(&work).unwrap();
         std::fs::write(
-            root.join("good.ws"),
+            root.join("good.jrh"),
             "use vmlab\nfn main(lab: Lab) {\n  let r = lab.vm(\"build\").unwrap().exec(\"/good\", []).unwrap()\n}\n",
         )
         .unwrap();
         std::fs::write(
-            root.join("bad.ws"),
+            root.join("bad.jrh"),
             "use vmlab\nfn bad() -> Result[unit, string] { Err(\"the step is bad\") }\nfn main(lab: Lab) {\n  let r = lab.vm(\"build\").unwrap().exec(\"/fail\", []).unwrap()\n  \
              if r.exit_code != 0 { bad().unwrap() }\n}\n",
         )
@@ -459,12 +459,12 @@ impl Build {
         let reset = "let m = lab.vm(\"build\").unwrap()\n  let before = m.boot_id().unwrap()\n  \
                      let r = m.exec(\"/reset\", []).unwrap()\n  ";
         for (name, rest) in [
-            ("reset-fails.ws", "bad().unwrap()"),
+            ("reset-fails.jrh", "bad().unwrap()"),
             (
-                "reset-unseen.ws",
+                "reset-unseen.jrh",
                 "while m.boot_id().unwrap_or(before) == before { vmlab::sleep_ms(20) }",
             ),
-            ("reset-waited.ws", "m.wait_rebooted(before, 20).unwrap()"),
+            ("reset-waited.jrh", "m.wait_rebooted(before, 20).unwrap()"),
         ] {
             let text = format!(
                 "use vmlab\nfn bad() -> Result[unit, string] {{ Err(\"the step is bad\") }}\n\
@@ -607,8 +607,8 @@ async fn each_boot_stands_on_the_disk_of_the_last_good_one() {
     assert!(build.installed() && build.left().is_empty());
 
     for (blocks, nics) in [
-        (r#"provision "good.ws" {}"#, [0, 0, 0]),
-        (r#"nic { nat = true } provision "good.ws" {}"#, [0, 0, 1]),
+        (r#"provision "good.jrh" {}"#, [0, 0, 0]),
+        (r#"nic { nat = true } provision "good.jrh" {}"#, [0, 0, 1]),
     ] {
         let build = Build::of(Case {
             blocks: blocks.into(),
@@ -942,7 +942,7 @@ async fn a_full_disk_and_a_stop_get_no_new_try() {
 #[tokio::test]
 async fn a_bad_step_ends_the_build_and_a_panic_under_the_steps_does_not() {
     let build = Build::of(Case {
-        blocks: r#"provision "bad.ws" {}"#.into(),
+        blocks: r#"provision "bad.jrh" {}"#.into(),
         ..Case::default()
     })
     .await;
@@ -954,7 +954,7 @@ async fn a_bad_step_ends_the_build_and_a_panic_under_the_steps_does_not() {
     assert!(build.left().is_empty() && !build.installed());
 
     let build = Build::of(Case {
-        blocks: r#"provision "bad.ws" {}"#.into(),
+        blocks: r#"provision "bad.jrh" {}"#.into(),
         mac: Mac {
             panics: vec![3, 4, 5],
             ..Mac::default()
@@ -980,9 +980,9 @@ async fn a_reset_in_the_boot_of_the_steps_is_one_more_try() {
     };
     let good = Run::forever;
     let cases = [
-        ("good.ws", vec![good(), good(), early]),
-        ("reset-fails.ws", vec![]),
-        ("reset-unseen.ws", vec![]),
+        ("good.jrh", vec![good(), good(), early]),
+        ("reset-fails.jrh", vec![]),
+        ("reset-unseen.jrh", vec![]),
     ];
     for (step, runs) in cases {
         let build = Build::of(Case {
@@ -1009,7 +1009,7 @@ async fn a_reset_in_the_boot_of_the_steps_is_one_more_try() {
         ..Run::guest_resets(soon, soon)
     };
     let build = Build::of(Case {
-        blocks: r#"provision "good.ws" {}"#.into(),
+        blocks: r#"provision "good.jrh" {}"#.into(),
         runs: vec![good(), good(), early, good()],
         ..Case::default()
     })
@@ -1024,7 +1024,7 @@ async fn a_reset_in_the_boot_of_the_steps_is_one_more_try() {
 #[tokio::test]
 async fn a_restart_that_a_step_waits_for_is_no_panic() {
     let build = Build::of(Case {
-        blocks: r#"provision "reset-waited.ws" {}"#.into(),
+        blocks: r#"provision "reset-waited.jrh" {}"#.into(),
         ..Case::default()
     })
     .await;

@@ -121,8 +121,8 @@ def exercise_templeos_reinstall(h, lab):
     wait_for_screen(h, lab, machine)
     screen = h.vmlab("vm", "ocr", machine, cwd=lab).out
     if "take tour" in screen.lower():
-        h.vmlab("script", "decline-tour.ws", cwd=lab)
-    h.vmlab("script", "reinstall.ws", cwd=lab)
+        h.vmlab("script", "decline-tour.jrh", cwd=lab)
+    h.vmlab("script", "reinstall.jrh", cwd=lab)
     for attempt in range(1, 11):
         result = h.vmlab("exec", machine, "--", r'if (FileFind("~/F7DONE.TXT")) "ok\n";', cwd=lab, check=False)
         if result.code or result.out.strip() != "ok":

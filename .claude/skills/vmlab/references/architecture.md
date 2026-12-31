@@ -25,7 +25,7 @@ vmlab is a two-tier daemon system with a thin client in front of it. The
   rebuilt, running ones pending until their next boot, network changes refused),
   so machines always boot from the file on disk. It owns everything lab-scoped:
   the QEMU processes, their QMP and agent channels, the lab's segments with
-  their DHCP, DNS, NAT and rules, clones, snapshots, lab state, the wscript
+  their DHCP, DNS, NAT and rules, clones, snapshots, lab state, the Jarrah
   runtime, and the workspace syncer of any dev machine (see dev-machines.md).
 - **The CLI.** It connects to the supervisor for discovery and host-scoped
   verbs, then talks directly to the lab daemon's socket for anything

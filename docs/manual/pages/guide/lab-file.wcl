@@ -61,13 +61,13 @@ page guide_lab_file {
       | "`segment`" | "`lab`" | "A virtual L2 switch, with its subnet, DHCP, DNS, NAT, guest routes, forwards and L3 rules. See [Networking](guide_networking)." |
       | "`vm`" | "`lab`" | "A VM booted from a template's linked clone, with its hardware and its children below. See [Lab file: vm and its children](ref_vm)." |
       | "`container`" | "`lab`" | "An OCI image run in a micro-VM, with env, volumes, ports and a healthcheck. See [Lab containers](guide_containers)." |
-      | "`on`" | "`lab`" | "An event handler: a wscript script bound to an event name. See [Events and handlers](guide_events)." |
+      | "`on`" | "`lab`" | "An event handler: a Jarrah script bound to an event name. See [Events and handlers](guide_events)." |
       | "`record`, `sinkhole`" | "`lab` or `segment`" | "Static DNS entries and DNS sinkholes, lab-wide or per segment." |
       | "`nic`" | "`vm`, `container`, `template`" | "A network interface on a segment. A machine with no `nic` blocks has no network hardware at all." |
       | "`share`" | "`vm`" | "A host directory mounted in the guest. See [Shared folders](guide_shares)." |
       | "`disk`, `media`, `gpu`" | "`vm` (and `template` for disks and media)" | "Extra disks, ISO and floppy images built from folders, and GPU acceleration." |
       | "`login`" | "`vm`, `container`" | "A labelled identity a person's commands run as. See [Logins](guide_logins)." |
-      | "`provision`, `playbook`" | "`vm`, `container`, `template`" | "Configuration steps run once the machine is ready, in declaration order. See [Guest automation with wscript](guide_scripting) and [Playbooks](guide_playbooks)." |
+      | "`provision`, `playbook`" | "`vm`, `container`, `template`" | "Configuration steps run once the machine is ready, in declaration order. See [Guest automation with Jarrah](guide_scripting) and [Playbooks](guide_playbooks)." |
       | "`template`" | "the document, beside `lab`" | "A buildable template definition. See [Templates and the store](guide_templates)." |
   }
 
@@ -118,7 +118,7 @@ page guide_lab_file {
     li "A template reference that is archless or malformed, or names a template not in the store and not a registry reference."
     li "A `nic` naming a segment the lab does not declare, a static `ip` outside its segment's subnet, or a duplicate static IP or MAC."
     li "A `depends_on` or `depends_on_provision` entry naming a machine that does not exist, or the machine itself, and a cycle within either key, reported as the whole path. A loop that crosses from one key to the other is allowed, because starting a machine never waits for provisioning."
-    li "A `provision`, `playbook` or `on` handler whose file is missing, and any wscript that does not compile."
+    li "A `provision`, `playbook` or `on` handler whose file is missing, and any Jarrah script that does not compile."
     li "A `scratch` VM missing `arch`, `profile` or `disk`, and a `disk` size on a cloned VM."
     li "`secure_boot = true` on a VM whose firmware resolves to SeaBIOS. Either value may have been inherited, so the message names the layer each came from."
     li "`secure_boot_keys` or `secure_boot_vars` where secure boot resolves off, named the same way; both on one block; or a `secure_boot_vars` file that does not exist."

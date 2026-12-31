@@ -193,10 +193,10 @@ in the host configuration (host-profiles.md), which an event handler can act on
 ## Screens, input and vision
 
 A VM always has a display, served over VNC on a unix socket, whether or not a
-viewer is attached. That lets a wscript drive a guest before it has an agent:
+viewer is attached. That lets a Jarrah script drive a guest before it has an agent:
 type into an installer, wait for a dialog, click a button found by image. The
 methods are all on the `Machine` handle; signatures are in
-wscript-machine-api.md. On a machine with no display — a VM built with none, or
+jarrah-machine-api.md. On a machine with no display — a VM built with none, or
 a container — every method here fails at call time with
 "machine `name` has no display".
 
@@ -391,7 +391,7 @@ WebM (VP9) by the output path's extension, written by the lab daemon from the
 VM's VNC socket while it runs. Started by `vmlab record start`, `--record
 <vm>=<path>` on `script`/`up`/`vm start`/`vm restart`, or `Machine.record` in a
 script; the flags, defaults, refusals and lifecycle are in cli-machine.md
-(`vmlab record`), the method in wscript-machine-api.md. What the video shows:
+(`vmlab record`), the method in jarrah-machine-api.md. What the video shows:
 
 - **Frames.** Constant rate (default 30 fps, 1 to 120). Every source frame is
   scaled with aspect kept and letterboxed into one output size (default

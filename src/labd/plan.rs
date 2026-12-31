@@ -464,13 +464,13 @@ lab "l" {
 lab "l" {
   vm "a" {
     template = "x86_64/t"
-    provision "scripts/one.ws" { }
+    provision "scripts/one.jrh" { }
     playbook "pb/base" { play = "base" }
-    provision "scripts/two.ws" { }
+    provision "scripts/two.jrh" { }
   }
   vm "b" {
     template = "x86_64/t"
-    provision "scripts/three.ws" { }
+    provision "scripts/three.jrh" { }
   }
 }"#,
         );
@@ -481,10 +481,10 @@ lab "l" {
         assert_eq!(
             labels,
             vec![
-                "provision scripts/one.ws → a",
+                "provision scripts/one.jrh → a",
                 "playbook pb/base play base → a",
-                "provision scripts/two.ws → a",
-                "provision scripts/three.ws → b",
+                "provision scripts/two.jrh → a",
+                "provision scripts/three.jrh → b",
             ]
         );
         assert!(
@@ -501,8 +501,8 @@ lab "l" {
         let lab = lab_of(
             r#"import <vmlab.wcl>
 lab "l" {
-  vm "a" { template = "x86_64/t" provision "scripts/a.ws" { } }
-  vm "b" { template = "x86_64/t" provision "scripts/b.ws" { } }
+  vm "a" { template = "x86_64/t" provision "scripts/a.jrh" { } }
+  vm "b" { template = "x86_64/t" provision "scripts/b.jrh" { } }
 }"#,
         );
         let p = plan(&lab, &["a".into()], Direction::Up).unwrap();
@@ -510,7 +510,7 @@ lab "l" {
         assert!(
             p.skipped
                 .iter()
-                .any(|s| s.what.contains("b.ws") && s.why.contains("\"b\"")),
+                .any(|s| s.what.contains("b.jrh") && s.why.contains("\"b\"")),
             "b's step is announced as skipped: {:?}",
             p.skipped
         );
@@ -523,7 +523,7 @@ lab "l" {
         let lab = lab_of(
             r#"import <vmlab.wcl>
 lab "l" {
-  vm "a" { template = "x86_64/t" provision "scripts/a.ws" { } }
+  vm "a" { template = "x86_64/t" provision "scripts/a.jrh" { } }
 }"#,
         );
         let p = plan(&lab, &[], Direction::Down).unwrap();
@@ -537,8 +537,8 @@ lab "l" {
         let lab = lab_of(
             r#"import <vmlab.wcl>
 lab "l" {
-  vm "dc"     { template = "x86_64/t" provision "scripts/dc.ws" { } }
-  vm "member" { template = "x86_64/t" depends_on_provision = ["dc"] provision "scripts/join.ws" { } }
+  vm "dc"     { template = "x86_64/t" provision "scripts/dc.jrh" { } }
+  vm "member" { template = "x86_64/t" depends_on_provision = ["dc"] provision "scripts/join.jrh" { } }
   vm "app"    { template = "x86_64/t" depends_on = ["dc"] }
 }"#,
         );
@@ -566,9 +566,9 @@ lab "l" {
     template = "x86_64/t"
     depends_on = ["dc"]
     depends_on_provision = ["dc"]
-    provision "scripts/join.ws" { }
+    provision "scripts/join.jrh" { }
   }
-  vm "dc" { template = "x86_64/t" provision "scripts/dc.ws" { } }
+  vm "dc" { template = "x86_64/t" provision "scripts/dc.jrh" { } }
 }"#,
         );
         let p = plan(&lab, &[], Direction::Up).unwrap();

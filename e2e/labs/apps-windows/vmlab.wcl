@@ -16,6 +16,6 @@ lab "e2e-apps-windows" {
       password  = "E2e-console-1!"
       autologon = true
     }
-    provision "scripts/account.ws" { }
+    provision "scripts/account.jrh" { }
   }
 }

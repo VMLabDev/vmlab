@@ -43,7 +43,7 @@ lab "mixed-lab" {
 
     # Runs once winsrv is ready. nix01 starts as soon as winsrv is ready
     # (`depends_on` is start order), so this script can wait for nix01 too.
-    provision "scripts/setup.ws" { }
+    provision "scripts/setup.jrh" { }
   }
   # ANCHOR_END: vm-winsrv
 
@@ -80,6 +80,6 @@ lab "mixed-lab" {
   # ANCHOR_END: container-web
 
   on "vm.crashed" {
-    run = "scripts/on-crash.ws"
+    run = "scripts/on-crash.jrh"
   }
 }
