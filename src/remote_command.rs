@@ -1086,6 +1086,7 @@ mod tests {
             (&["exec", "a", "--", "rm", "-rf", "$(id)"], false),
             (&["shell", "web/a"], false),
             (&["console", "web/a"], false),
+            (&["console", "web/a", "--clipboard=host-to-guest"], false),
             (&["logs", "-f", "web"], false),
             (&["vm", "start", "a"], true),
             (&["vm", "stop", "web/a", "--force"], true),
@@ -1107,10 +1108,6 @@ mod tests {
         for (words, why) in [
             (&["vm", "ip", "a"][..], "`vm ip` does not work"),
             (&["lab", "move", "web"], "`lab move` does not work"),
-            (
-                &["console", "a", "--clipboard"],
-                "`console --clipboard` does not work",
-            ),
             (&["server", "pair"], "does not run over the connection"),
             (&["server", "clients"], "does not run over the connection"),
             (&["server", "new-key"], "does not run over the connection"),

@@ -207,7 +207,7 @@ def console(a: Accounts) -> None:
             want(colours(session.picture()) > 1, "the console is empty after the cut")
         session.close()
         shown.end()
-    for words, why in ((["console", "no-such"], "not found"), (["console", "lin", "--clipboard"], "does not work with a")):
+    for words, why in ((["console", "no-such"], "not found"), (["console", "lin", "--tcp", "--clipboard"], "cannot be used with")):
         refused = a.dana(*words, check=False)
         want(refused.code == 1 and why in refused.err, f"{words}: {refused}")
     # A viewer from the user's own settings takes a socket, and no password.

@@ -33,11 +33,12 @@ impl NativeViewer {
     fn command(&self, lab: &str, vm: &str) -> Command {
         let display = crate::paths::machine_runtime_dir(lab, crate::paths::MachineKind::Vm, vm)
             .join("display.sock");
-        self.command_at(&display, lab, vm)
+        self.command_at(&display, &crate::paths::lab_socket(lab), vm)
     }
 
-    /// The viewer for a display at this socket.
-    pub fn command_at(&self, display: &Path, lab: &str, vm: &str) -> Command {
+    /// The viewer for a display at this socket. The clipboard is asked for at `lab`, the
+    /// control socket of the lab.
+    pub fn command_at(&self, display: &Path, lab: &Path, vm: &str) -> Command {
         let mut command = Command::new(&self.binary);
         command
             .arg("--display")
@@ -47,7 +48,7 @@ impl NativeViewer {
         if let Some(mode) = &self.clipboard {
             command
                 .arg("--lab-socket")
-                .arg(crate::paths::lab_socket(lab))
+                .arg(lab)
                 .arg(format!("--clipboard={mode}"));
         }
         if let Some(chord) = &self.release_chord {
@@ -340,8 +341,15 @@ pub fn spawn_detached_bridge(server: Option<&str>, lab: &str, vm: &str) -> Resul
 }
 
 /// The same helper with the native viewer, for a machine that runs on a server.
-pub fn spawn_detached_native(server: &str, lab: &str, vm: &str) -> Result<()> {
-    let args = ["--lab", lab, "--vm", vm, "--server", server, "--native"];
+pub fn spawn_detached_native(
+    server: &str,
+    lab: &str,
+    vm: &str,
+    clipboard: Option<&str>,
+) -> Result<()> {
+    let mut args = vec!["--lab", lab, "--vm", vm, "--server", server, "--native"];
+    let clipboard = clipboard.map(|mode| format!("--clipboard={mode}"));
+    args.extend(clipboard.as_deref());
     spawn_helper(&args, None).context("starting the viewer in the background")
 }
 

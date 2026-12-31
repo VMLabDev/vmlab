@@ -129,9 +129,6 @@ pub(crate) fn place(command: &Command) -> Place {
             },
         ),
         // This asks the server if there is a console. [`run`] does the rest.
-        Command::Console {
-            clipboard: Some(_), ..
-        } => Place::NotYet("console --clipboard"),
         Command::Console { vm, .. } => shows("console", lab_of(Some(vm))),
         Command::Port { machine, .. } => shows("port", lab_of(Some(machine))),
         Command::Validate => with_files(shows("validate", LabOf::Folder)),
@@ -474,10 +471,12 @@ pub(super) fn run(cli: &Cli) -> Result<Option<ExitCode>> {
     });
     match end {
         Ok(exit) => {
-            if let (Exit::Code(0), Command::Console { vm, tcp, .. }) = (exit, &cli.command) {
+            if let (Exit::Code(0), Command::Console { vm, tcp, clipboard }) =
+                (exit, &cli.command)
+            {
                 let (lab, vm) = lab::split_vm_ref(vm)?;
                 let lab = lab.or(name).context("the command names no lab")?;
-                super::console::open_from_server(&server, &lab, &vm, *tcp)?;
+                super::console::open_from_server(&server, &lab, &vm, *tcp, clipboard.as_deref())?;
             }
             Ok(Some(ExitCode::from(exit.code())))
         }

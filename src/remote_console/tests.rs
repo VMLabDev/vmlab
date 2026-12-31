@@ -13,7 +13,7 @@ use vmlab_link::conn::{Connection, send_message};
 use vmlab_link::mux::{Kind, Side};
 
 use super::message::{
-    CODECS, FromClient, FromServer, Packer, decode_input, decode_state, encode_display,
+    CODECS, Clip, FromClient, FromServer, Packer, decode_input, decode_state, encode_display,
 };
 use super::picture::{BLOCK, Marks, Receiver, Sender, Size};
 use super::{client, server};
@@ -55,6 +55,23 @@ fn a_message_of_a_picture_has_these_bytes() {
     let len = u32::from_le_bytes(blocks[5..9].try_into().unwrap());
     assert_eq!(blocks.len(), 9 + len as usize);
     assert_eq!(blocks[9..13], [0x28, 0xb5, 0x2f, 0xfd], "one zstd frame");
+}
+
+#[test]
+fn a_message_for_the_clipboard_has_these_bytes() {
+    let messages = [
+        (Clip::Get, &[1][..]),
+        (Clip::Text(b"a\xc3"), &[2, b'a', 0xc3]),
+        (Clip::End, &[3]),
+        (Clip::Failed("no"), &[4, b'n', b'o']),
+    ];
+    for (message, bytes) in messages {
+        assert_eq!(message.encode(), bytes);
+        assert_eq!(Clip::decode(bytes).unwrap(), message);
+    }
+    for wrong in [&[][..], &[0], &[1, 0], &[3, 0], &[4, 0xc3], &[5]] {
+        assert!(Clip::decode(wrong).is_err(), "{wrong:?}");
+    }
 }
 
 /// Each picture of a server that breaks a rule, and nothing of it is taken.

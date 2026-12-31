@@ -1,9 +1,11 @@
 //! Native keyboard capture. Absolute pointer input does not need confinement.
 
+use std::collections::BTreeSet;
+
 use anyhow::{Context, Result, ensure};
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle, RawDisplayHandle, RawWindowHandle};
 use wayland_client::{
-    Connection, Dispatch, Proxy, QueueHandle,
+    Connection, Dispatch, EventQueue, Proxy, QueueHandle,
     protocol::{wl_registry, wl_seat, wl_surface},
 };
 use wayland_protocols::wp::keyboard_shortcuts_inhibit::zv1::client::{
@@ -17,6 +19,30 @@ use x11_dl::xlib;
 struct State {
     manager: Option<manager::ZwpKeyboardShortcutsInhibitManagerV1>,
     seats: Vec<wl_seat::WlSeat>,
+    /// The inhibitors that the compositor keeps to now.
+    active: BTreeSet<u32>,
+}
+
+impl Dispatch<inhibitor::ZwpKeyboardShortcutsInhibitorV1, ()> for State {
+    fn event(
+        state: &mut Self,
+        inhibitor: &inhibitor::ZwpKeyboardShortcutsInhibitorV1,
+        event: inhibitor::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        let id = inhibitor.id().protocol_id();
+        match event {
+            inhibitor::Event::Active => {
+                state.active.insert(id);
+            }
+            inhibitor::Event::Inactive => {
+                state.active.remove(&id);
+            }
+            _ => {}
+        }
+    }
 }
 
 impl Dispatch<wl_registry::WlRegistry, ()> for State {
@@ -48,7 +74,6 @@ impl Dispatch<wl_registry::WlRegistry, ()> for State {
 }
 wayland_client::delegate_noop!(State: ignore wl_seat::WlSeat);
 wayland_client::delegate_noop!(State: ignore manager::ZwpKeyboardShortcutsInhibitManagerV1);
-wayland_client::delegate_noop!(State: ignore inhibitor::ZwpKeyboardShortcutsInhibitorV1);
 
 pub enum KeyboardGrab {
     X11 {
@@ -59,11 +84,24 @@ pub enum KeyboardGrab {
         connection: Connection,
         inhibitors: Vec<inhibitor::ZwpKeyboardShortcutsInhibitorV1>,
         manager: manager::ZwpKeyboardShortcutsInhibitManagerV1,
-        seats: Vec<wl_seat::WlSeat>,
+        queue: Box<EventQueue<State>>,
+        state: State,
     },
 }
 
 impl KeyboardGrab {
+    /// Whether the desktop gives its shortcuts to the window now. A Wayland compositor
+    /// says so by itself, perhaps only after it has asked the user, and can take it back.
+    pub fn holds(&mut self) -> bool {
+        match self {
+            Self::X11 { .. } => true,
+            // winit reads the connection, and this takes what came for the grab.
+            Self::Wayland { queue, state, .. } => {
+                queue.dispatch_pending(state).is_ok() && !state.active.is_empty()
+            }
+        }
+    }
+
     pub fn new(window: &Window) -> Result<Self> {
         match (
             window.display_handle()?.as_raw(),
@@ -129,7 +167,8 @@ impl KeyboardGrab {
                     connection,
                     inhibitors,
                     manager,
-                    seats: state.seats,
+                    queue: Box::new(queue),
+                    state,
                 })
             }
             _ => anyhow::bail!("keyboard grab needs Linux X11 or Wayland"),
@@ -151,7 +190,8 @@ impl Drop for KeyboardGrab {
                 connection,
                 inhibitors,
                 manager,
-                seats,
+                state,
+                ..
             } => {
                 for inhibitor in inhibitors {
                     inhibitor.destroy();
@@ -159,7 +199,7 @@ impl Drop for KeyboardGrab {
                 manager.destroy();
                 // wl_seat version 1 has no release request. Closing our event queue
                 // leaves these borrowed-connection proxies for display teardown.
-                seats.clear();
+                state.seats.clear();
                 let _ = connection.flush();
             }
         }

@@ -1,6 +1,6 @@
 //! Vulkan presentation with one submission in flight and cached dma-buf imports.
 
-use crate::{Frame, Surface, input::viewport};
+use crate::{Frame, Surface, input::viewport, menu::Picture};
 use anyhow::{Context, Result, ensure};
 use ash::{Entry, Instance, vk};
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle};
@@ -639,6 +639,9 @@ pub struct Renderer {
     repaint: Option<Image>,
     cursor: Option<Image>,
     cursor_generation: u64,
+    /// Drawn over all, at its place in the window. The image is there from the next
+    /// picture on.
+    overlay: Option<(Picture, Option<Image>)>,
     surface: Option<u64>,
     dirty: bool,
     occluded: bool,
@@ -666,6 +669,7 @@ impl Renderer {
             repaint: None,
             cursor: None,
             cursor_generation: 0,
+            overlay: None,
             surface: None,
             dirty: true,
             occluded: false,
@@ -739,6 +743,11 @@ impl Renderer {
         self.cursor = None;
         self.cursor_generation = 0;
         self.surface = None;
+    }
+
+    /// Shows this over the guest from the next picture on.
+    pub fn set_overlay(&mut self, picture: Option<Picture>) {
+        self.overlay = picture.map(|picture| (picture, None));
     }
 
     pub fn occluded(&mut self, occluded: bool) {
@@ -1026,6 +1035,25 @@ impl Renderer {
         Ok(Some(staging))
     }
 
+    fn upload_overlay(&self, picture: &Picture) -> Result<(Image, Option<Buffer>)> {
+        let mut image = Image::new(
+            self.gpu.clone(),
+            picture.width,
+            picture.height,
+            vk::Format::B8G8R8A8_UNORM,
+            None,
+            false,
+        )?;
+        let whole = Rect {
+            x: 0,
+            y: 0,
+            width: picture.width,
+            height: picture.height,
+        };
+        let buffer = self.upload(&mut image, &picture.pixels, picture.width * 4, &[whole])?;
+        Ok((image, buffer))
+    }
+
     fn draw(&self, image: &Image, region: (f64, f64, f64, f64)) -> Result<()> {
         let (x, y, width, height) = region;
         if width <= 0. || height <= 0. {
@@ -1242,6 +1270,11 @@ impl Renderer {
             }
             self.cursor_generation = cursor.generation;
         }
+        if let Some((picture, None)) = self.overlay.take_if(|(_, image)| image.is_none()) {
+            let (image, buffer) = self.upload_overlay(&picture)?;
+            staging.extend(buffer);
+            self.overlay = Some((picture, Some(image)));
+        }
         if !drawable {
             // Keep the repaint cache current while hidden without blocking on WSI.
             if let Some((_, image)) = &mut imported {
@@ -1342,6 +1375,11 @@ impl Renderer {
                 )?;
             }
         }
+        if let Some((picture, Some(image))) = &self.overlay {
+            let place = (f64::from(picture.x), f64::from(picture.y));
+            let size = (f64::from(picture.width), f64::from(picture.height));
+            self.draw(image, (place.0, place.1, size.0, size.1))?;
+        }
         // SAFETY: an active render pass exists on this recording command.
         unsafe {
             self.gpu.device.cmd_end_render_pass(self.command);
@@ -1415,6 +1453,7 @@ impl Drop for Renderer {
             self.imports.clear();
             self.repaint.take();
             self.cursor.take();
+            self.overlay.take();
             let device = &self.gpu.device;
             device.destroy_sampler(self.sampler, None);
             device.destroy_pipeline_layout(self.pipeline_layout, None);
