@@ -13,7 +13,6 @@ import contextlib
 import json
 import os
 import shutil
-import subprocess
 import time
 
 from scenarios.legacy import stage_template
@@ -116,8 +115,9 @@ def three_ways(a: Accounts) -> str:
                        timeout=30, interval=0.1, what=f"{text!r} in the Windows guest")
         longest = max(longest, time.monotonic() - began)
     # A large file, and one that the guest has only read.
-    made = shell(a, "$b = [byte[]]::new(50MB); [Random]::new().NextBytes($b);"
-                    r" [IO.File]::WriteAllBytes('C:\both\big', $b); (Get-FileHash C:\both\big).Hash").out.strip().lower()
+    script = ("$b = [byte[]]::new(50MB); [Random]::new().NextBytes($b);"
+              r" [IO.File]::WriteAllBytes('C:\both\big', $b); (Get-FileHash C:\both\big).Hash")
+    made = shell(a, script).out.strip().lower()
     want(digest(read(f"{BOTH}/big")) == made, "a large file differs at the client")
     want(linux(a, "sha256sum < /both/big").out.split()[0] == made, "a large file differs in the Linux guest")
     shell(a, r"Remove-Item C:\both\big, C:\both\new")
@@ -131,17 +131,23 @@ def three_ways(a: Accounts) -> str:
     return f"a change was in the Windows guest after at most {longest:.1f} s, with the time of `exec`"
 
 
+def lines(a: Accounts, name: str) -> list[str]:
+    return shell(a, rf"Get-Content C:\{name} -ErrorAction SilentlyContinue; exit 0").out.splitlines()
+
+
 def files(a: Accounts) -> str:
     """Names, times, locks, and files that change while they are open."""
     at = folder("foreign")
-    names = ["Read.txt", "a:b.txt", "what?.txt", "star*.txt", 'quote".txt', "back\\slash.txt", "end.", "trail ",
-             "con.txt", "ünï€.txt", "l" * 251 + ".txt"]
-    for name in names:
+    allowed = ["Read.txt", "ünï€.txt", "l" * 251 + ".txt"]
+    other = ["a:b.txt", "back\\slash.txt", "end.", "trail ", "con.txt"]
+    # Samba shows these by another name, and then takes that for a pattern. A local share does it too.
+    pattern = ["what?.txt", "star*.txt", 'quote".txt']
+    for name in (names := allowed + other + pattern):
         write(f"{at}/{name}", name.encode())
     seen = json.loads(windows(a, "list", "foreign").out)
-    want(sorted(seen.values()) == sorted(names), f"the guest does not reach each file: {seen}")
-    kept = [name for name in names if seen.get(name) == name]
-    want({"Read.txt", "ünï€.txt", "l" * 251 + ".txt"} <= set(kept), f"names that Windows allows are others: {seen}")
+    want(sorted(seen.values()) == sorted(allowed + other + ["refused"] * len(pattern)),
+         f"the guest does not reach each file: {seen}")
+    want([name for name in names if seen.get(name) == name] == allowed, f"the names in the guest: {seen}")
 
     at = folder("names")
     windows(a, "names")
@@ -164,36 +170,23 @@ def files(a: Accounts) -> str:
 
     at = folder("held")
     write(f"{at}/file", b"one")
-    out = "/tmp/watched"
-    with open(out, "w") as log:
-        shell(a, r"Remove-Item C:\stop-watching -ErrorAction SilentlyContinue; exit 0")
-        words = command("-File", SCRIPT, "watch", r"C:\both\held\file")
-        held = subprocess.Popen(as_user("alice", "vmlab", *words), stdout=log, cwd="/home/alice")
-        try:
-            def sees(*lines: str) -> float:
-                began = time.monotonic()
-                a.h.wait_until(lambda: set(lines) <= set(open(out).read().splitlines()), timeout=30, interval=0.1,
-                               what=f"{lines} in the guest")
-                return time.monotonic() - began
+    with running(a, r"C:\stop-watching", "watch", r"C:\both\held\file"):
+        def sees(*expected: str) -> float:
+            began = time.monotonic()
+            a.h.wait_until(lambda: set(expected) <= set(lines(a, "watched")), timeout=30, interval=0.1,
+                           what=f"{expected} in the guest")
+            return time.monotonic() - began
 
-            sees("held one", "named one")
-            write(f"{at}/file", b"two, and longer")
-            changed = sees("held two, and longer", "named two, and longer")
-            write(f"{at}/next", b"three")
-            os.rename(f"{at}/next", f"{at}/file")
-            replaced = sees("named three")
-            os.remove(f"{at}/file")
-            sees("named gone")
-        finally:
-            shell(a, r"Set-Content C:\stop-watching x", check=False)
-            held.wait(timeout=60)
-    want("held three" not in open(out).read(), "an open file became another one")
-    return (f"names as at the client: {len(kept)} of {len(names)}; an open file changed after {changed:.1f} s, "
-            f"and was replaced after {replaced:.1f} s")
-
-
-def lines(a: Accounts, name: str) -> list[str]:
-    return shell(a, rf"Get-Content C:\{name} -ErrorAction SilentlyContinue; exit 0").out.splitlines()
+        sees("held one", "named one")
+        write(f"{at}/file", b"two, and longer")
+        changed = sees("held two, and longer", "named two, and longer")
+        write(f"{at}/next", b"three")
+        os.rename(f"{at}/next", f"{at}/file")
+        replaced = sees("named three")
+        os.remove(f"{at}/file")
+        sees("named gone")
+    want("held three" not in lines(a, "watched"), "an open file became another one")
+    return f"an open file changed after {changed:.1f} s, and was replaced after {replaced:.1f} s"
 
 
 def accesses(a: Accounts) -> dict[str, tuple[int, str]]:
@@ -226,7 +219,7 @@ def cuts(a: Accounts) -> str:
                            what="the share after the client is back")
             back = time.monotonic() - began
             before = len(lines(a, "done"))
-            a.h.wait_until(lambda: len(lines(a, "done")) > before + 5, timeout=60, what="files after the client is back")
+            a.h.wait_until(lambda: len(lines(a, "done")) > before + 5, timeout=60, what="files after the return")
     said.append(f"back after {back:.0f} s")
     done, failed = lines(a, "done"), lines(a, "failed")
     lost = []
@@ -240,7 +233,9 @@ def cuts(a: Accounts) -> str:
     want(not lost, f"{len(lost)} of {len(done)} files ended well in the guest, and are not right: {lost}; {failed}")
     want(failed, "no write met the end of the wait")
     want(all(end != "ok" and seconds <= 25 for seconds, end in away.values()), f"the client was away: {away}")
-    return f"{len(done)} finished files are right, {len(failed)} had an error: {failed}; {'; '.join(said)}"
+    longest = max(int(line.split()[1]) for line in failed) / 1000
+    return (f"{len(done)} finished files are right, {len(failed)} had an error after at most {longest:.0f} s; "
+            f"{'; '.join(said)}")
 
 
 def swap(a: Accounts) -> str:

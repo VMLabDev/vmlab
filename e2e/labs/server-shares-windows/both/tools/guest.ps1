@@ -24,11 +24,12 @@ function ReadAll($stream) {
 function Sum([string]$file) { (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash.ToLower() }
 
 switch ($what) {
-  # Each file of a folder, as a program finds it: its name, and what it says.
+  # Each file of a folder, as a program finds it: its name, and what it says, or that it cannot be opened.
   'list' {
     $found = @{}
     foreach ($file in [IO.Directory]::GetFiles("$long\$path")) {
-      $found[[IO.Path]::GetFileName($file)] = [IO.File]::ReadAllText($file)
+      $text = try { [IO.File]::ReadAllText($file) } catch { 'refused' }
+      $found[[IO.Path]::GetFileName($file)] = $text
     }
     ConvertTo-Json -Compress $found
   }
@@ -100,15 +101,16 @@ switch ($what) {
     [IO.File]::Delete($file)
   }
 
-  # Says each content that it sees: of the file that it holds open all the time, and by its name.
+  # Notes each content that it sees: of the file that it holds open all the time, and by its name.
   'watch' {
+    Remove-Item C:\watched -ErrorAction SilentlyContinue
     $stream = Open $path 'Open' 'Read' 'ReadWrite, Delete'
     $held = $named = ''
     while (-not (Test-Path C:\stop-watching)) {
       $now = ReadAll $stream
-      if ($now -ne $held) { $held = $now; [Console]::Out.WriteLine("held $now") }
+      if ($now -ne $held) { $held = $now; [IO.File]::AppendAllText('C:\watched', "held $now`n") }
       try { $now = [IO.File]::ReadAllText($path) } catch { $now = 'gone' }
-      if ($now -ne $named) { $named = $now; [Console]::Out.WriteLine("named $now") }
+      if ($now -ne $named) { $named = $now; [IO.File]::AppendAllText('C:\watched', "named $now`n") }
       Start-Sleep -Milliseconds 100
     }
   }
@@ -136,7 +138,7 @@ switch ($what) {
         }
         [IO.File]::AppendAllText('C:\done', "$n $sum $($began.ElapsedMilliseconds)`n")
       } catch {
-        [IO.File]::AppendAllText('C:\failed', "$n $($began.ElapsedMilliseconds) $($_.Exception.Message)`n")
+        [IO.File]::AppendAllText('C:\failed', "$n $($began.ElapsedMilliseconds) $($_.Exception.Message -replace "\s+", " ")`n")
         Start-Sleep -Seconds 1
       }
     }
@@ -157,7 +159,7 @@ switch ($what) {
             if (-not $folder -or $folder.Items().Count -eq 0) { $end = 'nothing to show' }
           }
         }
-      } catch { $end = $_.Exception.GetBaseException().Message }
+      } catch { $end = $_.Exception.GetBaseException().Message -replace "\s+", " " }
       "$name $([int]$began.Elapsed.TotalSeconds) $end"
     }
   }
