@@ -107,7 +107,9 @@ fn refusal(allowed: &BTreeSet<Port>, port: &Port) -> Option<String> {
     if is_free || allowed.contains(port) {
         return None;
     }
-    let number = port.port.map_or("a free port".into(), |p| format!("port {p}"));
+    let number = port
+        .port
+        .map_or("a free port".into(), |p| format!("port {p}"));
     Some(format!(
         "the lab file there does not ask for {number} on {}",
         port.bind

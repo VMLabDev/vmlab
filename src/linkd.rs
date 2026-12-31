@@ -32,12 +32,12 @@ use vmlab_link::hello::{self, Hello};
 use vmlab_link::mux::{ByeCode, Kind, RefuseCode, Side};
 
 use crate::client_mount::Mounts;
-use crate::{client_paths, client_ports};
 use crate::config::validate::is_dns_label;
 use crate::paths::{MachineKind, machine_runtime_dir_in};
 use crate::remote_command;
 use crate::supervisor::registry::Registry;
 use crate::version::BUILD;
+use crate::{client_paths, client_ports};
 
 /// The unit of the user that runs it (section 10).
 pub(crate) const UNIT: &str = "vmlab-link.service";

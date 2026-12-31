@@ -205,7 +205,9 @@ mod tests {
             let (reached, _) = who_answers(&listener, curl).await.unwrap();
             assert_eq!(reached, Reached::Another, "{code}");
         }
-        let (reached, _) = who_answers(&listener, |_| std::future::ready(None)).await.unwrap();
+        let (reached, _) = who_answers(&listener, |_| std::future::ready(None))
+            .await
+            .unwrap();
         assert_eq!(reached, Reached::Nobody);
     }
 }

@@ -492,7 +492,12 @@ impl SegmentHandle {
         use crate::config::model::Proto;
         use crate::freeze::ports;
         if let Some(ports) = &self.runtime.client_ports {
-            return self.add_client_forward(ports, host_port, (vm, guest_ip, guest_port), guest_mac);
+            return self.add_client_forward(
+                ports,
+                host_port,
+                (vm, guest_ip, guest_port),
+                guest_mac,
+            );
         }
         // Under worktree isolation a forward binds loopback only (§21.4),
         // and a fixed port is shifted by the lab's port slot as a declared
@@ -563,7 +568,12 @@ impl SegmentHandle {
         let id = rand::random();
         self.with_services(|s| {
             let listen = crate::labd::netservices::Listen::Socket(ports.socket(id));
-            s.add_forward(listen, guest_ip, guest_port, crate::config::model::Proto::Tcp)?;
+            s.add_forward(
+                listen,
+                guest_ip,
+                guest_port,
+                crate::config::model::Proto::Tcp,
+            )?;
             if let Some(mac) = guest_mac {
                 s.learn_mac(guest_ip, mac);
             }

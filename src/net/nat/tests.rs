@@ -1171,10 +1171,16 @@ async fn a_forward_can_be_a_private_socket() {
     let mut peer = tokio::net::UnixStream::connect(&path).await.unwrap();
     peer.write_all(b"\x05\0query").await.unwrap();
     let query = recv_udp(&mut rx).await;
-    assert_eq!((query.dst, &query.payload[..]), ((GUEST_IP, 53), &b"query"[..]));
+    assert_eq!(
+        (query.dst, &query.payload[..]),
+        ((GUEST_IP, 53), &b"query"[..])
+    );
     guest_udp(&engine, 53, query.src, b"answer").await;
     let mut answer = [0; 8];
-    timeout(WAIT, peer.read_exact(&mut answer)).await.unwrap().unwrap();
+    timeout(WAIT, peer.read_exact(&mut answer))
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(&answer, b"\x06\0answer");
     udp.abort();
     let _ = udp.await;
@@ -1186,7 +1192,10 @@ async fn a_forward_can_be_a_private_socket() {
     let hello = b"hello";
     guest_tcp(&engine, 80, gw, g_seq, g_ack, TCP_ACK | TCP_PSH, hello, &[]).await;
     let mut came = [0; 5];
-    timeout(WAIT, stream.read_exact(&mut came)).await.unwrap().unwrap();
+    timeout(WAIT, stream.read_exact(&mut came))
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(&came, hello);
 }
 

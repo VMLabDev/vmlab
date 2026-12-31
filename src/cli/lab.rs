@@ -975,7 +975,11 @@ fn render_status(status: &LabStatus, verbose: bool) -> String {
         let _ = writeln!(out);
         // A lab that a client of this server has started: the ports are there.
         let is_at_client = status.forwards.iter().any(|f| f.client.is_some());
-        let head = if is_at_client { "PROTO OPEN ON" } else { "PROTO" };
+        let head = if is_at_client {
+            "PROTO OPEN ON"
+        } else {
+            "PROTO"
+        };
         let _ = writeln!(
             out,
             "  {:<name_w$} {:<host_w$} {:<guest_w$} {head}",
@@ -992,10 +996,9 @@ fn render_status(status: &LabStatus, verbose: bool) -> String {
             );
             if let Some(client) = &f.client {
                 let gap = " ".repeat("PROTO ".len().saturating_sub(f.proto.len()));
-                let open = client.why_not().map_or_else(
-                    || client.name.clone(),
-                    |why| format!("- ({why})"),
-                );
+                let open = client
+                    .why_not()
+                    .map_or_else(|| client.name.clone(), |why| format!("- ({why})"));
                 let _ = write!(out, "{gap}{open}");
             }
             let _ = writeln!(out);

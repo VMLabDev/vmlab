@@ -1169,11 +1169,7 @@ impl Way for ToServer {
         for _ in 0..OPENS {
             // While the server is away, this waits for the end of one try.
             let up = link.up().await.ok()?;
-            match up
-                .connection
-                .open(Kind::Forward, address.as_bytes())
-                .await
-            {
+            match up.connection.open(Kind::Forward, address.as_bytes()).await {
                 Ok(channel) => return Some(channel),
                 Err(OpenError::Ended(_) | OpenError::Channel(ChannelError::Ended(_))) => {
                     link.left(&up).await;
@@ -2305,7 +2301,10 @@ mod tests {
         stream.write_all(text).await.unwrap();
         let mut back = vec![0; text.len()];
         let read = stream.read_exact(&mut back);
-        timeout(Duration::from_secs(20), read).await.unwrap().unwrap();
+        timeout(Duration::from_secs(20), read)
+            .await
+            .unwrap()
+            .unwrap();
         assert_eq!(back, text);
     }
 

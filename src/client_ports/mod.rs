@@ -37,9 +37,7 @@ const DATAGRAMS: usize = 64;
 /// forgotten, as with a local forward.
 pub(crate) const PEER_IDLE: Duration = Duration::from_secs(60);
 
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
-)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub(crate) enum Transport {
     Tcp,
@@ -57,9 +55,7 @@ impl From<Proto> for Transport {
 }
 
 /// A port of the client, as a lab file asks for it.
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
-)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub(crate) struct Port {
     pub bind: Ipv4Addr,
     /// `None` is any free one.

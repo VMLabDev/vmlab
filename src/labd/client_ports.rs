@@ -232,12 +232,7 @@ impl ClientPorts {
         }
     }
 
-    async fn talk(
-        &self,
-        stream: UnixStream,
-        number: u64,
-        events: &EventLog,
-    ) -> anyhow::Result<()> {
+    async fn talk(&self, stream: UnixStream, number: u64, events: &EventLog) -> anyhow::Result<()> {
         let (mut from_client, mut to_client) = stream.into_split();
         let tell = async {
             let mut now = self.now.subscribe();

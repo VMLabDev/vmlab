@@ -10,9 +10,9 @@ use anyhow::{Context, Result, anyhow, bail};
 use serde_json::{Value, json};
 use tokio::sync::{Mutex, OwnedMutexGuard};
 
+use super::client_ports::ClientPorts;
 use super::container::{ContainerDirs, ContainerInstance};
 use super::events::EventLog;
-use super::client_ports::ClientPorts;
 use super::forward_plan::{self, ForwardPlan, ForwardRule, InstalledForward};
 use super::freeze_clone;
 use super::machine::{AgentOrigin, Machine, SnapshotCaptureError};
@@ -3053,7 +3053,9 @@ impl LabRuntime {
                         rule.segment
                     )
                 })?;
-                let listen = socket.clone().map_or(host.into(), super::netservices::Listen::Socket);
+                let listen = socket
+                    .clone()
+                    .map_or(host.into(), super::netservices::Listen::Socket);
                 services.add_forward(listen, rule.guest_ip, rule.guest_port, rule.proto)
             };
             match result {

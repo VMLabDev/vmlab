@@ -667,9 +667,7 @@ impl AtClient {
         let Self { name, reason, .. } = self;
         match self.state {
             ClientPortState::Open => None,
-            ClientPortState::Opening => {
-                Some(format!("is not open on the client \"{name}\" yet"))
-            }
+            ClientPortState::Opening => Some(format!("is not open on the client \"{name}\" yet")),
             ClientPortState::Closed => Some(format!(
                 "is not open on the client \"{name}\": {}",
                 reason.as_deref().unwrap_or("it gave no reason")
