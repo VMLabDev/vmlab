@@ -4424,9 +4424,12 @@ server setting everything works as in the sections before.
 - A command gives the same output, errors and exit code as on the server. Its words,
   which can have a password, are not in the process list of the server.
 - Output for the user's terminal cannot steer it, except that of `shell`.
-- `vmlab console` shows a machine of the server in a VNC viewer of the client (§11). The
-  picture goes through the one connection. The bridge with its password is on the
-  loopback address of the client, and the server opens no port for it.
+- `vmlab console` shows a machine of the server in the native viewer of the client, or
+  in a VNC viewer when the client has no native one or with `--tcp` (§11). The picture
+  goes through the one connection, and the server opens no port for it. The native viewer
+  gets only what changed, without loss, never more than two pictures ahead of it, and it
+  draws the cursor itself. The server needs no graphics card for this. The bridge for a
+  VNC viewer has its password and is on the loopback address of the client.
 - The port service can read the traffic of all its users. Server mode is meant
   for people who trust each other and the administrator.
 

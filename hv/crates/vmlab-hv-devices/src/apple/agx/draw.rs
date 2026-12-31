@@ -162,11 +162,13 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use vmlab_hv_agx::calls;
+use vmlab_hv_agx::translate::general::General;
 use vmlab_hv_agx::translate::{self, Bindings, Class, Computed, Stage};
 
 use super::background;
 use super::cmdbuf;
 use super::compute;
+use super::general;
 use super::image::{self, WrittenImage};
 use super::prepared::Prepared;
 use super::probe_set;
@@ -365,6 +367,9 @@ pub struct Shader {
     /// A vertex program writes `Position` (GZ33h): a draw that
     /// rasterizes needs it, a draw under rasterizer discard does not.
     pub position: bool,
+    /// Card #3736: the program as data, where the module is one of the general
+    /// shader.
+    pub general: Option<Arc<General>>,
 }
 
 impl Shader {
@@ -419,6 +424,7 @@ impl Shader {
             depth_input: false,
             stencil_input: false,
             position: false,
+            general: None,
         }
     }
 
@@ -1601,6 +1607,11 @@ pub fn plan(
             users.read(slot, va, buf).map_err(|f| f.to_string())
         };
         vdm::walk(&mut read, stream).map_err(|e| format!("the VDM stream at {stream:#x}: {e}"))?
+    };
+    cache.pass = general::PassSize {
+        width: fragment.width,
+        height: fragment.height,
+        draws: walked.len(),
     };
     let mut plan = Plan {
         places: bg.map_or_else(Vec::new, |b| b.places.clone()),
@@ -3611,7 +3622,15 @@ fn build(
             }
         }
     }
-    let t = cache.translate(&program, stage, &bindings).map_err(|e| {
+    // Card #3736: a long program is data of the general shader, once that is
+    // compiled.
+    let general = match stage {
+        Stage::Fragment => cache.general(&program, &bindings),
+        _ => None,
+    };
+    let (general, made) = general.map_or((None, None), |(g, made)| (Some(g), Some(made)));
+    let made = made.map_or_else(|| cache.translate(&program, stage, &bindings), Ok);
+    let t = made.map_err(|e| {
         // The refused program as Mesa's disassembler prints it, for whoever
         // asks the log for it (GZ24: the GL driver's seam).
         log_program(&format!("{what} at {va:#x}"), "refused", &program);
@@ -3736,7 +3755,7 @@ fn build(
         // A probe runs in every quad, unless its plan says another mask.
         uniforms.resize((word as usize + 4) * 4, 0);
     }
-    Ok(Shader {
+    let mut shader = Shader {
         writes: writes_of(i, targets),
         unstored,
         accesses,
@@ -3757,7 +3776,12 @@ fn build(
         table_blank,
         table_samplers,
         ..Shader::translated(&t, stage, &bindings)
-    })
+    };
+    if let Some(g) = &general {
+        general::fit(&mut shader, g, computed == Computed::Probe)
+            .map_err(|e| format!("{what} at {va:#x}, in the general shader: {e}"))?;
+    }
+    Ok(shader)
 }
 
 /// The descriptors a program may sample (GZ10d, GZ23): each texture slot

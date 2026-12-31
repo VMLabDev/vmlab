@@ -331,3 +331,10 @@ path = "fuzz_targets/client_files.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "remote_console"
+path = "fuzz_targets/remote_console.rs"
+test = false
+doc = false
+bench = false

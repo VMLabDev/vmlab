@@ -17,11 +17,12 @@ import subprocess
 import time
 
 import rfb
-from harness import ScenarioFailed
+from harness import RESULTS, ScenarioFailed
+from scenarios.apps_windows import DISPLAY, geometry, start_x, stop, x
 from scenarios.legacy import stage_template
 from scenarios.server_commands import Accounts, Terminal, as_user, want
 
-FEATURES = ["server.console", "server.client", "server.client.cut", "server.client.second"]
+FEATURES = ["server.console", "server.console.native", "server.client", "server.client.cut", "server.client.second"]
 TEMPLATES = ["x86_64/debian-13/13.20261001.1", "x86_64/windows-server-2025/26100.1742.9"]
 NAME = "e2e-server-client"
 LAB = "/home/dana/lab"
@@ -48,6 +49,8 @@ def prepare(a: Accounts) -> None:
     with open(f"{LAB}/disc.iso", "wb") as disc:
         disc.write(os.urandom(64 << 20))
     h.run(["chown", "-R", "dana:dana", LAB])
+    # Else a pairing waits for the templates to reach the disk, longer than it may take.
+    h.run(["sync", "-f", STORE], timeout=1200)
     a.pair("dana", "laptop")
     a.pair("eve", "desk")
     a.dana("server", "use", "home")
@@ -210,12 +213,82 @@ def console(a: Accounts) -> None:
     # A viewer from the user's own settings takes a socket, and no password.
     config = "/home/dana/.config/vmlab/config.wcl"
     with open(config, "w") as file:
-        file.write('import <vmlab-host.wcl>\n\nhost {\n  viewer = "sh -c \'python3 /e2e/rfb.py $0 > /tmp/viewer\' {}"\n}\n')
+        # Without the native viewer, which comes first.
+        file.write('import <vmlab-host.wcl>\n\nhost {\n  vmlab_hv_viewer = "/none"\n'
+                   '  viewer = "sh -c \'python3 /e2e/rfb.py $0 > /tmp/viewer\' {}"\n}\n')
     want("opened" in a.dana("console", "win").out, "no viewer")
     seen = a.h.wait_until(lambda: os.path.exists("/tmp/viewer") and open("/tmp/viewer").read(), timeout=30,
                           what="the picture in the viewer")
     want("colours" in seen, f"the viewer: {seen}")
     os.remove(config)
+
+
+def window(a: Accounts, machine: str, state: str = "") -> str | None:
+    """The native viewer of this machine, when its title has this state."""
+    found = x(a.h, "xdotool", "search", "--name", f"^{machine} - {state}", check=False).out.split()
+    return found[0] if found else None
+
+
+def helpers(a: Accounts) -> list[str]:
+    return a.h.run(["pgrep", "-u", "dana", "-f", "__vncbridge|vmlab-hv-viewer"], check=False).out.split()
+
+
+def open_window(a: Accounts, machine: str) -> str:
+    opened = x(a.h, *as_user("dana", "vmlab", "console", machine, cwd=LAB))
+    want(f"opened {NAME}/{machine} in vmlab-hv-viewer" in opened.out, f"console: {opened}")
+    return a.h.wait_until(lambda: window(a, machine, "click to grab"), timeout=60, what=f"the picture of {machine}")
+
+
+def shot(a: Accounts, wid: str, name: str) -> int:
+    """Keeps what the window shows, and gives the number of its colours."""
+    left, top, width, height = geometry(a.h, wid)
+    grab = ["ffmpeg", "-loglevel", "error", "-y", "-f", "x11grab", "-draw_mouse", "0",
+            "-video_size", f"{width}x{height}",
+            "-i", f"{DISPLAY}+{left},{top}", "-frames:v", "1"]
+    x(a.h, *grab, str(RESULTS / f"{name}.png"))
+    raw = "/tmp/window.rgb0"
+    x(a.h, *grab, "-f", "rawvideo", "-pix_fmt", "rgb0", raw)
+    with open(raw, "rb") as pixels:
+        return colours(pixels.read())
+
+
+def native(a: Accounts) -> None:
+    """The native viewer at the client, which has no graphics card, as the server has none."""
+    before = ports_of_alice(a)
+    for machine in ("win", "lin"):
+        wid = open_window(a, machine)
+        a.h.wait_until(lambda: shot(a, wid, f"server-console-{machine}") > 1, timeout=30, what=f"colours of {machine}")
+        if machine == "win":
+            x(a.h, "xdotool", "windowkill", wid)
+            a.h.wait_until(lambda: not helpers(a), timeout=20, what="the end of the helper after its window")
+    want(ports_of_alice(a) == before, f"new ports on the server: {ports_of_alice(a) - before}")
+    # The keys go to the first terminal of the machine.
+    held = client("dana", "exec", "lin", "--", "sh", "-c",
+                  "systemctl stop getty@tty1; touch /tmp/viewer-reads; head -n 1 < /dev/tty1")
+    a.h.wait_until(lambda: on_linux(a, "test -e /tmp/viewer-reads", check=False).code == 0, timeout=60,
+                   what="the program that reads the terminal")
+    time.sleep(1)
+    x(a.h, "xdotool", "windowfocus", "--sync", wid)
+    x(a.h, "xdotool", "mousemove", "--window", wid, "200", "200")
+    x(a.h, "xdotool", "click", "1")
+    x(a.h, "xdotool", "type", "--delay", "100", "from the viewer")
+    x(a.h, "xdotool", "key", "Return")
+    out, errors = held.communicate(timeout=60)
+    want(out == "from the viewer\n", f"the keys: {out!r} {errors!r}")
+    on_linux(a, "systemctl start getty@tty1")
+    # The window stays during a cut, and has no picture.
+    a.stop_service()
+    a.h.wait_until(lambda: shot(a, wid, "server-console-cut") == 1, timeout=30, what="the window without a picture")
+    time.sleep(3)
+    a.start_service()
+    a.h.wait_until(lambda: shot(a, wid, "server-console-after-cut") > 1, timeout=60, what="the picture after the cut")
+    # The machine is down, and the window goes with it.
+    a.dana("vm", "stop", "lin", timeout=300)
+    a.h.wait_until(lambda: not helpers(a), timeout=60, what="the end of the viewer after the machine")
+    refused = x(a.h, *as_user("dana", "vmlab", "console", "lin", cwd=LAB), check=False)
+    want(refused.code != 0, "a console of a machine that is down")
+    a.dana("vm", "start", "lin", timeout=300)
+    a.ready("lin", timeout=300)
 
 
 def cuts(a: Accounts) -> None:
@@ -294,6 +367,12 @@ def run(h):
                 raise ScenarioFailed("the lab did not come up")
             h.check("server.client", lambda: client_runs_a_lab(a), "both machines, from the status to a restore")
             h.check("server.console", lambda: console(a), "both pictures, keys, a cut, and no new port")
+            screen = start_x(h, DISPLAY, "-ac")
+            try:
+                h.check("server.console.native", lambda: native(a), "both pictures, keys, a cut, and a stop")
+            finally:
+                h.run(["pkill", "-u", "dana", "-f", "__vncbridge"], check=False)
+                stop(screen)
             h.check("server.client.cut", lambda: cuts(a), "during `up` and `exec` and without a command")
             h.check("server.client.second", lambda: second(a), "by its name, with the first client off")
             h.check("server.client", lambda: end(a), "from `up` to `destroy`")

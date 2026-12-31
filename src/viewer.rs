@@ -33,6 +33,11 @@ impl NativeViewer {
     fn command(&self, lab: &str, vm: &str) -> Command {
         let display = crate::paths::machine_runtime_dir(lab, crate::paths::MachineKind::Vm, vm)
             .join("display.sock");
+        self.command_at(&display, lab, vm)
+    }
+
+    /// The viewer for a display at this socket.
+    pub fn command_at(&self, display: &Path, lab: &str, vm: &str) -> Command {
         let mut command = Command::new(&self.binary);
         command
             .arg("--display")
@@ -325,31 +330,42 @@ fn bridged_command(
 ///
 /// `server` is the one that the machine runs on, when it is not this one.
 pub fn spawn_detached_bridge(server: Option<&str>, lab: &str, vm: &str) -> Result<String> {
-    let exe = std::env::current_exe().context("locating vmlab binary")?;
-    let exe = exe.to_string_lossy().into_owned();
-    let mut args = vec!["__vncbridge", "--lab", lab, "--vm", vm];
+    let password = crate::vnc_auth::new_password();
+    let mut args = vec!["--lab", lab, "--vm", vm];
     if let Some(server) = server {
         args.extend(["--server", server]);
     }
+    spawn_helper(&args, Some(&password)).context("spawning background vnc bridge")?;
+    Ok(password)
+}
+
+/// The same helper with the native viewer, for a machine that runs on a server.
+pub fn spawn_detached_native(server: &str, lab: &str, vm: &str) -> Result<()> {
+    let args = ["--lab", lab, "--vm", vm, "--server", server, "--native"];
+    spawn_helper(&args, None).context("starting the viewer in the background")
+}
+
+fn spawn_helper(args: &[&str], password: Option<&str>) -> Result<()> {
+    let exe = std::env::current_exe().context("locating vmlab binary")?;
+    let exe = exe.to_string_lossy().into_owned();
     // `setsid` puts the helper in its own session so closing the terminal
     // doesn't SIGHUP it; fall back to a plain spawn if it isn't installed.
     let mut cmd = if on_path("setsid") {
         let mut c = Command::new("setsid");
-        c.arg(&exe).args(args);
+        c.arg(&exe);
         c
     } else {
-        let mut c = Command::new(&exe);
-        c.args(args);
-        c
+        Command::new(&exe)
     };
-    let password = crate::vnc_auth::new_password();
-    cmd.env(BRIDGE_PASSWORD_ENV, &password)
-        .stdin(Stdio::null())
+    cmd.arg("__vncbridge").args(args);
+    if let Some(password) = password {
+        cmd.env(BRIDGE_PASSWORD_ENV, password);
+    }
+    cmd.stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .spawn()
-        .context("spawning background vnc bridge")?;
-    Ok(password)
+        .spawn()?;
+    Ok(())
 }
 
 /// Open a viewer for a lab VM, using its reported hypervisor for `gui = true`.
