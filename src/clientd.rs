@@ -6,15 +6,15 @@
 //! that is in use, and connects again by itself after a cut. The first command
 //! that needs a server starts it, and it ends 60 s after nothing needs it. The
 //! commands reach it over a socket in the runtime directory. It carries commands
-//! and serves the files of the labs ([`crate::client_files`]). The ports of the
-//! client come later.
+//! and serves the files of the labs ([`crate::client_files`]) and their port
+//! forwards ([`crate::client_ports`]).
 
 use std::collections::HashMap;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::AtomicU64;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::Duration;
 
 use anyhow::{Context as _, Result, bail, ensure};
@@ -35,6 +35,7 @@ use crate::client_files;
 use crate::client_files::list::List;
 use crate::client_files::served::Served;
 use crate::client_files::server::{self, FileServer};
+use crate::client_ports::client::{Ports, Way};
 use crate::known_servers::{Known, NoConnection, Servers};
 use crate::proto::server::SocketGuard;
 use crate::version::BUILD;
@@ -130,8 +131,12 @@ pub(crate) enum Want {
     State,
     /// A channel for one command. All bytes after the answer are its bytes.
     Command,
-    /// The same for the console of this machine, as `lab/machine`.
+    /// The same for the console of this machine, as `lab/machine`: its VNC socket.
     Console(String),
+    /// Its pictures for the native viewer ([`crate::remote_console`]).
+    Picture(String),
+    /// Its input and its cursor.
+    Input(String),
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -145,7 +150,11 @@ enum Reply {
         warning: Option<String>,
     },
     /// The list is on the disk and in use.
-    Serving,
+    Serving {
+        /// Ports that the lab wants and something else has now, each as a
+        /// sentence.
+        taken: Vec<String>,
+    },
     Down {
         /// In a few words, for a list.
         short: String,
@@ -160,6 +169,13 @@ enum Reply {
 pub(crate) struct Down {
     pub short: String,
     text: String,
+}
+
+impl Down {
+    /// The server is there and does not give this.
+    pub fn is_refused(&self) -> bool {
+        self.short == NoConnection::Refused(String::new()).short()
+    }
 }
 
 fn socket_path() -> PathBuf {
@@ -197,8 +213,9 @@ pub(crate) async fn call(server: &str, want: Want) -> Result<UnixStream> {
 }
 
 /// Serves the files of a lab to this server, from now until the lab is down
-/// there. It does not need the server to be there.
-pub(crate) async fn serve_files(server: &str, list: List) -> Result<()> {
+/// there. It does not need the server to be there. It gives what the user has to
+/// know about the ports of the lab.
+pub(crate) async fn serve_files(server: &str, list: List) -> Result<Vec<String>> {
     Servers::open()?.load(server)?;
     serve_files_at(&socket_path(), server, list, start_program).await
 }
@@ -208,7 +225,7 @@ async fn serve_files_at(
     server: &str,
     list: List,
     start: impl AsyncFn(usize) -> Result<Child>,
-) -> Result<()> {
+) -> Result<Vec<String>> {
     let ask = Ask::Files {
         name: server.to_owned(),
         list: Box::new(list),
@@ -216,7 +233,7 @@ async fn serve_files_at(
     let mut stream = reach_program(path, start).await?;
     send(&mut stream, &ask).await?;
     match receive(&mut stream).await? {
-        Some(Reply::Serving) => Ok(()),
+        Some(Reply::Serving { taken }) => Ok(taken),
         Some(Reply::Down { short, text }) => bail!(Down { short, text }),
         Some(Reply::Up { .. }) | None => bail!("the client program of vmlab has ended"),
     }
@@ -265,7 +282,7 @@ async fn call_at(
             Ok((stream, build))
         }
         Reply::Down { short, text } => bail!(Down { short, text }),
-        Reply::Serving => bail!("the client program of vmlab has given another answer"),
+        Reply::Serving { .. } => bail!("the client program of vmlab has given another answer"),
     }
 }
 
@@ -394,7 +411,7 @@ fn scope_command(exe: &Path) -> Command {
 }
 
 /// The name of the distribution when this is WSL (WS3).
-fn wsl_distribution() -> Option<String> {
+pub(crate) fn wsl_distribution() -> Option<String> {
     let system = std::fs::read_to_string("/proc/sys/kernel/osrelease").unwrap_or_default();
     let name = std::env::var("WSL_DISTRO_NAME").ok()?;
     let is_wsl = system.to_lowercase().contains("microsoft");
@@ -603,7 +620,7 @@ async fn caller(mut stream: UnixStream, program: &Arc<Program>) -> Result<Option
         Some(Ask::Leave) => return Ok(Some(stream)),
         Some(Ask::Files { name, list }) => {
             let reply = match program.serve_files(&name, *list).await {
-                Ok(()) => Reply::Serving,
+                Ok(taken) => Reply::Serving { taken },
                 Err(why) => Reply::Down {
                     short: why.short().to_owned(),
                     text: why.message(&name),
@@ -631,7 +648,13 @@ async fn caller(mut stream: UnixStream, program: &Arc<Program>) -> Result<Option
     let Some(channel) = channel else {
         return Ok(None);
     };
-    let (mut from_command, mut to_command) = stream.split();
+    carry(stream, channel).await;
+    Ok(None)
+}
+
+/// Carries the bytes between a command and its channel until one of them ends.
+pub(crate) async fn carry(mut command: UnixStream, channel: Channel) {
+    let (mut from_command, mut to_command) = command.split();
     let (mut from_server, mut to_server) = split(channel);
     tokio::select! {
         // The command never ends its side before it is done, so this means that
@@ -641,7 +664,6 @@ async fn caller(mut stream: UnixStream, program: &Arc<Program>) -> Result<Option
             let _ = to_command.shutdown().await;
         }
     }
-    Ok(None)
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -730,6 +752,8 @@ impl Program {
                 Want::State => return Ok((link, need, build, None)),
                 Want::Command => (Kind::Command, ""),
                 Want::Console(machine) => (Kind::Vnc, machine.as_str()),
+                Want::Picture(machine) => (Kind::Picture, machine.as_str()),
+                Want::Input(machine) => (Kind::Input, machine.as_str()),
             };
             match up.connection.open(kind, data.as_bytes()).await {
                 Ok(channel) => return Ok((link, need, build, Some(channel))),
@@ -742,20 +766,25 @@ impl Program {
                     tries += 1;
                     link.left(&up).await;
                 }
+                Err(error @ OpenError::Refused { .. }) => {
+                    return Err(NoConnection::Refused(error.to_string()));
+                }
                 Err(error) => return Err(NoConnection::Failed(error.to_string())),
             }
         }
     }
 
     /// Serves the files of a lab to this server.
-    async fn serve_files(&self, name: &str, list: List) -> Result<(), NoConnection> {
+    async fn serve_files(&self, name: &str, list: List) -> Result<Vec<String>, NoConnection> {
         let (link, _need) = self.need(name)?;
         let served = link.served.clone();
+        let taken = link.ports.taken(&list.lab, &list.ports);
         // It writes to the disk.
         let done = tokio::task::spawn_blocking(move || served.allow(list)).await;
         done.map_err(anyhow::Error::from)
             .flatten()
-            .map_err(|error| NoConnection::Failed(format!("{error:#}")))
+            .map_err(|error| NoConnection::Failed(format!("{error:#}")))?;
+        Ok(taken)
     }
 
     /// Goes on with the labs that the last program served, on each server.
@@ -870,6 +899,8 @@ struct Link {
     served: Arc<Served>,
     /// It has the open files of the server, also after a cut (D5).
     files: Arc<FileServer>,
+    /// The ports that are open for the labs there. They stay over a cut.
+    ports: Ports,
     needs: Arc<Needs>,
     now: watch::Sender<Now>,
     /// Commands that wait for a try: the number of the one that has to end.
@@ -885,6 +916,7 @@ impl Link {
             files: Arc::new(FileServer::sharing(served.clone(), known.wait, watches)),
             known,
             served,
+            ports: Ports::new(),
             needs: Arc::new(Needs::new()),
             now: watch::Sender::new(Now {
                 state: State::New,
@@ -984,6 +1016,7 @@ impl Link {
                             end = up.connection.ended() => end,
                             never = self.serve(&up.connection, &mut lab) => match never {},
                             never = self.tell(&up.connection) => match never {},
+                            never = self.open_ports(&up.connection) => match never {},
                         };
                         info!(server = self.name, "disconnected: {end}");
                         (lost, pauses) = (Instant::now(), 0);
@@ -994,6 +1027,7 @@ impl Link {
                 let is_final = why.is_final();
                 if is_final || self.served.is_empty() {
                     lab = None;
+                    self.ports.clear();
                 }
                 if !matches!(&*self.now.borrow(), Now { state: State::Down(old), .. }
                     if old.short() == why.short())
@@ -1021,6 +1055,7 @@ impl Link {
             () = work => {}
             _ = over.wait_for(|over| *over) => {}
         }
+        self.ports.clear();
         let state = self.now.borrow().state.clone();
         if let State::Up(up) = state {
             up.connection.close(ByeCode::Ended).await;
@@ -1086,6 +1121,31 @@ impl Link {
         }
     }
 
+    /// Opens the ports of the labs, as long as there are labs.
+    async fn open_ports(self: &Arc<Self>, connection: &Connection) -> std::convert::Infallible {
+        let way = Arc::new(ToServer(Arc::downgrade(self)));
+        loop {
+            self.served.wait(true).await;
+            match connection.open(Kind::Ports, b"").await {
+                Ok(channel) => {
+                    let ended = self.ports.follow(channel, &way, self.served.ports()).await;
+                    if let Err(error) = ended {
+                        info!(
+                            server = self.name,
+                            "the channel for ports has ended: {error:#}"
+                        );
+                    }
+                }
+                Err(error @ OpenError::Refused { .. }) => {
+                    info!(server = self.name, "the server opens no ports: {error}");
+                    std::future::pending::<()>().await;
+                }
+                Err(_) => {}
+            }
+            sleep(FILES_AGAIN).await;
+        }
+    }
+
     /// Lets go of the connection while no lab uses files. The channel stays, for
     /// the next lab.
     async fn keep_lab(&self, lab: &mut Option<Need>) -> std::convert::Infallible {
@@ -1120,6 +1180,31 @@ impl Link {
     }
 }
 
+/// The way of a connection to a forward. The ports belong to the link, so they do
+/// not keep it.
+struct ToServer(Weak<Link>);
+
+impl Way for ToServer {
+    async fn open(&self, address: String) -> Option<Channel> {
+        let link = self.0.upgrade()?;
+        for _ in 0..OPENS {
+            // While the server is away, this waits for the end of one try.
+            let up = link.up().await.ok()?;
+            match up.connection.open(Kind::Forward, address.as_bytes()).await {
+                Ok(channel) => return Some(channel),
+                Err(OpenError::Ended(_) | OpenError::Channel(ChannelError::Ended(_))) => {
+                    link.left(&up).await;
+                }
+                Err(error) => {
+                    info!(server = link.name, "no connection to a forward: {error}");
+                    return None;
+                }
+            }
+        }
+        None
+    }
+}
+
 /// What the end of a connection means for the next try.
 fn lost_by(end: &End) -> NoConnection {
     match end {
@@ -1151,6 +1236,10 @@ mod tests {
     use crate::client_files::accepted::Accepted;
     use crate::client_files::fuzzing::World;
     use crate::client_files::message::{Answer, Request as FileRequest, Target};
+    use crate::client_ports::{Port, Transport, Wanted};
+    use crate::labd::client_ports::ClientPorts;
+    use crate::status::ClientPortState;
+    use tokio::io::AsyncReadExt as _;
     use vmlab_link::accounts::ClientNumber;
 
     use crate::linkd::tests::{ALICE, BOB, Server, server};
@@ -1428,6 +1517,53 @@ mod tests {
         assert!(refused.contains("web/a has no console now"), "{refused}");
         here.call(Want::State).await.unwrap();
         assert_eq!(here.link().now.borrow().started, 1);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_native_viewer_shows_a_machine_of_the_server_again_after_a_cut() {
+        use crate::hvdisplay::fake;
+        use crate::remote_console::tests::{Helper, with};
+        use vmlab_hv_display::{Message, Rect};
+
+        let display = fake::spawn(300, 200);
+        let server = server();
+        server.link_daemon_with_display(ALICE, &display.path).await;
+        let mut here = here(&server).await;
+        for name in ["web/b", "../web/a", "web"] {
+            let refused = here.call(Want::Picture(name.into())).await;
+            let refused = refused.map(|_| ()).unwrap_err();
+            let is_refused = refused.downcast_ref().is_some_and(Down::is_refused);
+            assert!(is_refused, "{refused:#}");
+        }
+
+        let socket = here.socket();
+        let helper = Helper::new(async move |want| {
+            let start = async |_| bail!("it was started again");
+            Ok(call_at(&socket, "lab", want, start).await?.0)
+        });
+        let first = fake::pattern(300, 200);
+        let (viewer, _) = with(helper.viewer().await, move |viewer| viewer.until(&first)).await;
+        let key = Message::Key {
+            qcode: "a".into(),
+            down: true,
+        };
+        viewer.client.send(&key).unwrap();
+        let inputs = display.inputs.clone();
+        wait_for("the key", || inputs.lock().unwrap().contains(&key)).await;
+
+        // The window of the viewer sees the end, and connects again.
+        here.wire.cut().await;
+        drop(with(viewer, |viewer| while viewer.client.receive().is_ok() {}).await);
+        let later = vec![7; 300 * 200 * 4];
+        let whole = Rect {
+            x: 0,
+            y: 0,
+            width: 300,
+            height: 200,
+        };
+        display.show(300, 200, later.clone(), vec![whole]);
+        here.wire.mend().await;
+        with(helper.viewer().await, move |viewer| viewer.until(&later)).await;
     }
 
     #[tokio::test]
@@ -1838,7 +1974,7 @@ mod tests {
         }
 
         /// As a command that starts a machine.
-        async fn serve_files(&self, list: &List) -> Result<()> {
+        async fn serve_files(&self, list: &List) -> Result<Vec<String>> {
             let start = async |_| bail!("it was started again");
             serve_files_at(&self.socket(), "lab", list.clone(), start).await
         }
@@ -2158,5 +2294,238 @@ mod tests {
         assert_eq!(back["XDG_RUNTIME_DIR"], "/run/user/1 $(x)");
         assert_eq!(words("/home/ann b/vmlab", "ann"), None);
         assert_eq!(words("/vmlab", "a;b"), None);
+    }
+
+    /// A lab daemon with forwards, whose guest gives back what it gets.
+    struct Lab {
+        runtime: tempfile::TempDir,
+        ports: Arc<ClientPorts>,
+        cancel: tokio_util::sync::CancellationToken,
+    }
+
+    impl Lab {
+        async fn new(server: &Server, folder: &Path) -> Self {
+            let runtime = tempfile::tempdir().unwrap();
+            let client = server
+                .link_daemon_with_ports(ALICE, runtime.path().to_owned())
+                .await;
+            std::fs::create_dir_all(&client).unwrap();
+            let labs = serde_json::json!({ "demo": folder });
+            std::fs::write(client.join("labs"), labs.to_string()).unwrap();
+            let sockets = crate::paths::lab_ports_dir_in(runtime.path(), "demo");
+            let client = crate::client_paths::Client::new(client);
+            let ports = Arc::new(ClientPorts::at(client, sockets));
+            let events = tokio::sync::broadcast::channel(16).0;
+            let events = Arc::new(crate::labd::events::EventLog::new("demo", events).unwrap());
+            let cancel = tokio_util::sync::CancellationToken::new();
+            ports.clone().serve(events, cancel.clone()).await.unwrap();
+            Self {
+                runtime,
+                ports,
+                cancel,
+            }
+        }
+
+        /// A machine starts with this forward, in place of all others.
+        fn forward(&self, id: u64, port: Port) {
+            let echo = crate::labd::one_shot::bind_private(&self.ports.socket(id)).unwrap();
+            tokio::spawn(async move {
+                while let Ok((stream, _)) = echo.accept().await {
+                    let (mut from, mut to) = split(stream);
+                    tokio::spawn(async move {
+                        let _ = copy(&mut from, &mut to).await;
+                        let _ = to.shutdown().await;
+                    });
+                }
+            });
+            self.ports.set(vec![Wanted {
+                id,
+                machine: "web".into(),
+                guest_port: 80,
+                port,
+                held: None,
+            }]);
+        }
+
+        async fn wait(&self, id: u64, state: ClientPortState) -> (Option<String>, Option<u16>) {
+            wait_for("the state of a port", || {
+                self.ports.state(id).0.state == state
+            })
+            .await;
+            let (at_client, port) = self.ports.state(id);
+            (at_client.reason, port)
+        }
+    }
+
+    fn any_port(transport: Transport) -> Port {
+        Port {
+            bind: std::net::Ipv4Addr::LOCALHOST,
+            port: None,
+            transport,
+        }
+    }
+
+    async fn echo(stream: &mut TcpStream, text: &[u8]) {
+        stream.write_all(text).await.unwrap();
+        let mut back = vec![0; text.len()];
+        let read = stream.read_exact(&mut back);
+        timeout(Duration::from_secs(20), read)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(back, text);
+    }
+
+    // The link daemon mounts the files, and an access to them can block a thread.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn pf4_a_port_stays_open_over_a_cut_and_a_new_start_of_the_machine() {
+        let server = server();
+        let mut here = here(&server).await;
+        let world = World::new();
+        here.accept(&world.list);
+        let lab = Lab::new(&server, &world.list.lab).await;
+        here.serve_files(&world.list).await.unwrap();
+        lab.forward(1, any_port(Transport::Tcp));
+        let port = lab.wait(1, ClientPortState::Open).await.1.unwrap();
+        let mut old = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        let large = vec![7; 3_000_000];
+        let (mut read, mut write) = old.split();
+        let mut back = vec![0; large.len()];
+        let both = async { tokio::join!(write.write_all(&large), read.read_exact(&mut back)) };
+        let (sent, came) = timeout(Duration::from_secs(20), both).await.unwrap();
+        sent.unwrap();
+        came.unwrap();
+        assert!(back == large);
+        // One direction can end before the other one.
+        let mut half = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        half.write_all(b"all of it").await.unwrap();
+        half.shutdown().await.unwrap();
+        let mut rest = String::new();
+        half.read_to_string(&mut rest).await.unwrap();
+        assert_eq!(rest, "all of it");
+
+        here.wire.cut().await;
+        // It is an error and no end, or a part would look like all.
+        let end = timeout(Duration::from_secs(20), old.read(&mut [0])).await;
+        assert_eq!(
+            end.unwrap().unwrap_err().kind(),
+            io::ErrorKind::ConnectionReset
+        );
+        lab.wait(1, ClientPortState::Away).await;
+        // The port is still there. This one is told that nobody answers.
+        let mut early = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        let end = timeout(Duration::from_secs(20), early.read(&mut [0])).await;
+        assert_eq!(end.unwrap().unwrap_or(0), 0);
+        // A connection that comes with the server goes on while the client hears
+        // of the forwards again. For this the port must never close.
+        for round in 0..3 {
+            if round > 0 {
+                here.wire.cut().await;
+                lab.wait(1, ClientPortState::Away).await;
+            }
+            here.wire.mend().await;
+            let mut now = here.link().now.subscribe();
+            let up = now.wait_for(|now| matches!(now.state, State::Up(_)));
+            timeout(Duration::from_secs(20), up).await.unwrap().unwrap();
+            let mut new = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+            echo(&mut new, b"at once").await;
+            assert_eq!(lab.wait(1, ClientPortState::Open).await.1, Some(port));
+            echo(&mut new, b"and later").await;
+        }
+
+        // A machine that starts again has another number, and the same port.
+        lab.ports.set(Vec::new());
+        wait_for("the end of the port", || {
+            std::net::TcpStream::connect(("127.0.0.1", port)).is_err()
+        })
+        .await;
+        lab.forward(2, any_port(Transport::Tcp));
+        assert_eq!(lab.wait(2, ClientPortState::Open).await.1, Some(port));
+        let mut new = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        echo(&mut new, b"again").await;
+
+        // The next client program opens it too. A lab daemon that ends closes it.
+        here.task.abort();
+        here.program.close().await;
+        lab.wait(2, ClientPortState::Away).await;
+        let program = Program::new(here.servers()).unwrap();
+        program.serve_last();
+        assert_eq!(lab.wait(2, ClientPortState::Open).await.1, Some(port));
+        lab.cancel.cancel();
+        std::fs::remove_dir_all(lab.runtime.path().join("labs")).unwrap();
+        lab.ports.set(Vec::new());
+        wait_for("the end of the port", || {
+            std::net::TcpStream::connect(("127.0.0.1", port)).is_err()
+        })
+        .await;
+    }
+
+    // The link daemon mounts the files, and an access to them can block a thread.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn pf6_datagrams_reach_the_guest_and_come_back() {
+        let server = server();
+        let here = here(&server).await;
+        let world = World::new();
+        here.accept(&world.list);
+        let lab = Lab::new(&server, &world.list.lab).await;
+        here.serve_files(&world.list).await.unwrap();
+        lab.forward(1, any_port(Transport::Udp));
+        let port = lab.wait(1, ClientPortState::Open).await.1.unwrap();
+        let mut peers = Vec::new();
+        for n in 0..3u8 {
+            let peer = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+            peer.connect(("127.0.0.1", port)).await.unwrap();
+            peer.send(&vec![n; 1000 + usize::from(n)]).await.unwrap();
+            peers.push(peer);
+        }
+        // Each one gets its own back, and with the right length.
+        for (n, peer) in (0u8..).zip(&peers) {
+            let mut back = vec![9; 5000];
+            let came = timeout(Duration::from_secs(20), peer.recv(&mut back));
+            let count = came.await.unwrap().unwrap();
+            assert_eq!(back[..count], vec![n; 1000 + usize::from(n)]);
+        }
+    }
+
+    // The link daemon mounts the files, and an access to them can block a thread.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn pf5_a_taken_port_has_a_reason_and_opens_when_it_is_free() {
+        let server = server();
+        let here = here(&server).await;
+        let mut world = World::new();
+        here.accept(&world.list);
+        let lab = Lab::new(&server, &world.list.lab).await;
+        let other = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = other.local_addr().unwrap().port();
+        let wanted = Port {
+            port: Some(port),
+            ..any_port(Transport::Tcp)
+        };
+        world.list.ports.insert(wanted);
+        let taken = format!("port {port} is taken by another program");
+        // The command says it before the lab starts.
+        let said = here.serve_files(&world.list).await.unwrap();
+        assert_eq!(said, std::slice::from_ref(&taken));
+        lab.forward(1, wanted);
+        assert_eq!(lab.wait(1, ClientPortState::Closed).await.0, Some(taken));
+        drop(other);
+        lab.wait(1, ClientPortState::Open).await;
+        let mut stream = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        echo(&mut stream, b"now").await;
+        // Its own port is not one that something else has.
+        assert!(here.serve_files(&world.list).await.unwrap().is_empty());
+
+        // PF3: the lab file does not ask for the whole network.
+        let everywhere = Port {
+            bind: std::net::Ipv4Addr::UNSPECIFIED,
+            ..any_port(Transport::Tcp)
+        };
+        lab.forward(2, everywhere);
+        let why = lab.wait(2, ClientPortState::Closed).await.0.unwrap();
+        assert!(why.contains("does not ask for"), "{why}");
+        // The user changes the lab file and runs `up` again.
+        world.list.ports.insert(everywhere);
+        here.serve_files(&world.list).await.unwrap();
+        lab.wait(2, ClientPortState::Open).await;
     }
 }

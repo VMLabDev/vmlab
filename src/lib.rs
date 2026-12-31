@@ -8,6 +8,7 @@ pub mod cli;
 mod client_files;
 mod client_mount;
 mod client_paths;
+mod client_ports;
 mod clientd;
 pub mod config;
 pub mod dev;
@@ -41,6 +42,7 @@ pub mod proto;
 mod qemu;
 pub mod record;
 mod remote_command;
+mod remote_console;
 /// The lab status projection every surface renders (ADR-0004): produced by the
 /// lab daemon, consumed unchanged by the CLI table.
 pub mod status;

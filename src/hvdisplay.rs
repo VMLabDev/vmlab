@@ -72,7 +72,7 @@ fn connect(path: &Path, capabilities: u32, patience: Duration) -> Result<Client>
 /// and not the exchange, so a peer that sends a byte at a time would outlast
 /// it: a watchdog shuts the socket down at the deadline, which ends whatever
 /// read or write the handshake is in.
-fn handshake(
+pub(crate) fn handshake(
     stream: UnixStream,
     capabilities: u32,
     patience: Duration,
@@ -126,17 +126,17 @@ const MAX_DAMAGE_RECTS: usize = 65535;
 const MAX_DAMAGE_BYTES: u64 = 2 * MAX_SURFACE_BYTES;
 
 /// The shared-memory surface the server last configured.
-struct Surface {
-    id: u64,
-    width: u32,
-    height: u32,
-    stride: u32,
-    buffers: Vec<File>,
+pub(crate) struct Surface {
+    pub(crate) id: u64,
+    pub(crate) width: u32,
+    pub(crate) height: u32,
+    pub(crate) stride: u32,
+    pub(crate) buffers: Vec<File>,
 }
 
 impl Surface {
     /// A `SurfaceConfigure` and the buffers that came with it.
-    fn configure(message: &Message, fds: Vec<std::os::fd::OwnedFd>) -> Result<Self> {
+    pub(crate) fn configure(message: &Message, fds: Vec<std::os::fd::OwnedFd>) -> Result<Self> {
         let Message::SurfaceConfigure {
             surface_id,
             width,
@@ -185,7 +185,7 @@ impl Surface {
     }
 
     /// The `w`x`h` region at `(x, y)` of buffer `index`, as `B G R x` rows.
-    fn read(&self, index: u32, x: u32, y: u32, w: u32, h: u32) -> io::Result<Vec<u8>> {
+    pub(crate) fn read(&self, index: u32, x: u32, y: u32, w: u32, h: u32) -> io::Result<Vec<u8>> {
         let file = self
             .buffers
             .get(index as usize)

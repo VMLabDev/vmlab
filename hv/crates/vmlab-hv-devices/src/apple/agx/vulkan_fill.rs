@@ -54,13 +54,13 @@ pub(super) const FROM_WORDS: usize = 4096;
 /// The threads that fill the cache have this priority: below every virtual CPU
 /// and every build of a job, which have 0. Not the idle class, because a thread
 /// that holds a lock of the driver has to get on.
-const NICE: i32 = 10;
+pub(super) const NICE: i32 = 10;
 /// The highest number of a format of core Vulkan 1.0, the ones that the renderer
 /// draws into. A driver may take a number that no version defines for anything.
 const LAST_FORMAT: i32 = vk::Format::ASTC_12X12_SRGB_BLOCK.as_raw();
 
 /// How many threads build: one for eight of the host's, and at most four.
-fn threads() -> usize {
+pub(super) fn threads() -> usize {
     let cpus = std::thread::available_parallelism().map_or(1, usize::from);
     (cpus / 8).clamp(1, 4)
 }

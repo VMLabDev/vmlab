@@ -175,10 +175,18 @@ same kind of setup. A client runs a lab with a Linux and a Windows machine on th
 server, `x86_64/debian-13@13.20261001.1` and
 `x86_64/windows-server-2025@26100.1742.9`, with an ISO image of its own. The
 connection is cut during `up`, during `exec` and while no command runs. The scenario
-reads both consoles with its own small VNC client (`rfb.py`), types at one, restores
+reads both consoles with its own small VNC client (`rfb.py`) and shows them in the native
+viewer on Xvfb, types at one, restores
 a snapshot, and then a second client works on the lab by its name while the first
 one is off. It copies the templates from `VMLAB_E2E_LEGACY_STORE` as the legacy
 scenario does, and fails without them.
+
+The `server_ports` scenario runs a lab with port forwards for a client, in the same kind of
+setup and with container machines only: TCP, UDP, a free port, a port that a program of the
+client has, one for all addresses, one on a global segment and one of a script. All open on
+the client, and the server must have no new port. They must be there again after a cut, a restart
+of the machine and a new client program. Then it measures a large transfer, short connections and
+datagrams beside a second lab whose forwards are local. It needs no template in the store.
 
 The `server_shares` scenario gives a Linux guest on the server folders of the client,
 in the same kind of setup, with `x86_64/debian-13@13.20261001.1`. It checks changes in both

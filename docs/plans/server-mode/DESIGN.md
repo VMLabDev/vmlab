@@ -258,8 +258,11 @@ meaning yet, so each must be zero.
 | `files` | 3 | bulk | S1 | Requests of the server for files of the client: section 6.5. The client opens the channel |
 | `changes` | 4 | interactive | S1 | Change messages of the client (D1) |
 | `vnc` | 5 | interactive | S1 | One VNC connection to a machine. The data of `OPEN` is its name, `lab/machine` |
-| `forward` | 6 | bulk | S3 | One connection to a port forward |
-| `picture`, `input`, `sound` | | interactive | S4 | The console of S4: V1 to V12 of [t2-console.md](t2-console.md) |
+| `forward` | 6 | bulk | S3 | One connection to a port forward, or the datagrams of one peer: section 6.8 |
+| `ports` | 7 | interactive | S3 | Which forwards run, and which of them are open on the client: section 6.8 |
+| `picture` | 8 | interactive | S4 | The pictures of a machine without loss: section 6a. The data of `OPEN` is as for `vnc` |
+| `input` | 9 | interactive | S4 | Keys, buttons and the pointer to a machine, and its cursor back: section 6a |
+| `sound` | | interactive | S4 | The sound of a machine: V11 of [t2-console.md](t2-console.md) |
 
 The later cards add the messages of their kinds to this document.
 
@@ -270,16 +273,17 @@ data. A kind that the link daemon cannot serve yet gets `REFUSE` with the code 2
 `vnc`: the link daemon connects to the private VNC socket of the machine, in the runtime
 directory of the account, and copies bytes both ways until one side ends. It opens no port.
 A name that is not made of two DNS labels, and a machine without a console, get `REFUSE`
-with the code 3. A connection has at most 32 consoles at a time.
+with the code 3. A connection has at most 32 consoles at a time. A `picture` channel counts as
+one, and so many `input` channels may be open beside them.
 
 - **X10.** `vmlab console` runs in two steps. First the command runs on the server like each
   other one, and only looks: which lab the folder means, if the machine is there, runs and
   has a screen. So the messages are those of today, and the link daemon opens no file of the
-  client (P2). Then the client opens a port on its own `127.0.0.1` with the password of
+  client (P2). When the client has the native viewer, a helper on the client shows the machine in
+  it (section 6a). Else the client opens a port on its own `127.0.0.1` with the password of
   PRD §11, or a private socket for a viewer from the user's settings, and each viewer gets a
   `vnc` channel. After a cut the picture ends. The port stays, and a viewer that connects
-  again gets the picture back. The native viewer and the clipboard come with S4, because this
-  viewer reads the memory of the machine.
+  again gets the picture back. The clipboard comes later in S4.
 
 `command`: the client sends one message, JSON with the `words` of the command, the present
 `folder`, the name of the `lab`, the allowed `variables`, if `input` follows, and the
@@ -358,6 +362,9 @@ is found by the missing `PONG` (section 9).
 | One message in a channel (not the content of files) | 1 MiB | `RESET` |
 | Data in one request for file content | 1 MiB | `RESET` |
 | Requests for files without an answer | 256 | the server waits |
+| Pictures on the way that the viewer has not shown | 2 | the server waits (V2) |
+| One side of a picture, and all of its pixels | 16,384 pixels, 256 MiB | the client ends the channel |
+| One display message in `input`, after unpacking | 4 MiB and 24 bytes | the reader ends the channel |
 
 - **C22.** The numbers are constants in one place, and each has a test. A full table of
   unknown connections does not touch the ones that are up. The port service must stay
@@ -1006,6 +1013,114 @@ it. A message says what is there now, and not what has happened.
 The speed of all this over the real connection is in [s1-files.md](s1-files.md), and that of a
 share in a guest in [s2-shares.md](s2-shares.md).
 
+### 6.8 Port forwards
+
+A forward of a lab that a client has started opens on that client. A lab that runs on the
+server itself has its forwards there, as before.
+
+- **PF1.** The server opens no port. The lab daemon listens on a private socket for each
+  forward, `ports/<number>` in the runtime directory of the lab, mode 0700, and passes each
+  connection into the segment as it does for a port. The number is random and has 64 bits.
+  The name in the `OPEN` of a `forward` channel is `lab/number`, so it leads to a forward
+  and to nothing else on the server.
+- **PF2.** The client opens one `ports` channel. Over it the server sends the whole list of
+  its labs and their forwards each time that something changes, and the client sends the
+  whole list of the ports with their state: open with this number, or closed with a reason.
+  Both lists are JSON messages. The client closes what is not in the list. So the first list
+  on a new channel waits until each lab daemon has given its forwards or is found to be gone,
+  5 s at most. Else each cut would close the ports for a moment.
+- **PF3.** The client decides what may open. It is what the lab file on its own disk asks
+  for (F8), and `127.0.0.1` with a free port or one from 1024 on, because a script can open a
+  forward too and only the server knows that. All else gets a refusal, such as a port for
+  the whole network that the lab file does not name. A lab that this client does not serve
+  gets no port, and one lab gets at most 256.
+- **PF4.** The client program keeps the ports open after the command has ended and over a
+  cut. They close when the machine stops or the lab is down, as local ones do. A free port
+  gets its number again when the machine starts, and after a new start of the client
+  program: the lab daemon holds it.
+- **PF5.** A port that something else has does not stop the lab. The client tries again each
+  5 s, and opens it when it is free. `up` and `vm start` warn before the lab starts. `up`
+  waits up to 10 s for the answer of the client and names each port that is closed, and so do
+  `vmlab port`, `vmlab status` and the event `forward.skipped`.
+- **PF6.** A TCP connection is one `forward` channel. When the connection to the server is
+  lost, the program at the client gets a reset and not an end, because an end would look as
+  if all had come. For UDP each peer has a channel, and each datagram has its length before
+  it, 2 bytes with the lowest first. A peer that is silent for 60 s is forgotten. When more
+  than 64 datagrams wait, new ones are dropped. A datagram is never lost on the way
+  between client and server, so it can come late instead.
+- **PF7.** One connection to a server has at most 512 forwarded connections and peers, half
+  of its channels (section 2.7), so that commands, files and consoles always find one. The
+  limits of a forward in PRD §9.8 hold too.
+- **PF8.** A connection to an open port while the server is away waits for the end of the
+  try to connect that runs or that it starts (W2), and is closed when that one fails.
+- **PF9.** In WSL with the NAT mode Windows says nothing when one of its programs has the
+  port (WS7). After it has opened a TCP port, the client asks through Windows, with
+  `curl.exe` and a random word, who answers. When it is another program, the port is closed
+  again with this reason, and tried again each 30 s. When nobody answers, the port stays
+  open and the log has a warning. In the mirrored mode a taken port is an error already.
+  Windows passes only TCP on to WSL in the NAT mode.
+
+The speed is in [s3-ports.md](s3-ports.md).
+
+## 6a. The console in the native viewer
+
+The rules are V1 to V12 of [t2-console.md](t2-console.md). The measured times are in
+[s4-console.md](s4-console.md).
+
+- **I1.** The native viewer is not changed. It reads a `display.sock` with pictures in shared
+  memory. On the server the link daemon is such a reader of the machine, so it needs no
+  graphics card. On the client the hidden command `__vncbridge --native` serves a socket of
+  the same kind, in a private folder, and starts the viewer at it. This helper ends with the
+  window.
+- **I2.** For each window the helper opens one `picture` and one `input` channel. The server
+  opens only the socket of the machine that the name means.
+- **I3.** The cursor goes back on `input` and not on `picture`, so it never waits for a large
+  picture. The viewer draws it on the client.
+
+A number has its lowest byte first. The first byte of each message is its kind.
+
+`picture`:
+
+| From | Kind | Content |
+|---|---|---|
+| Client | 1 start | The codecs that the client has, 4 bytes, one bit each. The first message, and it comes one time |
+| Client | 2 shown | The number of the last picture that the viewer has shown, 8 bytes. Pictures count from 1 |
+| Server | 1 start | The codecs that both have, 4 bytes. The first message |
+| Server | 2 size | Width and height, 4 bytes each. All pixels are black then |
+| Server | 3 blocks | For each block its column and row, 2 bytes each, the length of its data, 4 bytes, and the data |
+| Server | 4 area | Kept for an area with a codec (V6). Nobody sends it, and a client that gets it ends the channel |
+| Server | 5 end | The picture is complete. The flags of the picture in the display protocol, 2 bytes |
+
+- **I4.** A block has 64x64 pixels, or less at the right and the lower edge. Its data is one
+  zstd frame with 4 bytes for a pixel: blue, green, red and a byte without a meaning. A block
+  has nothing from another one, so several threads can work on one picture.
+- **I5.** The blocks of one message come in the order of rows and then columns, and each at most
+  one time. The messages of a picture can come in any order, because several threads pack.
+  Before the client unpacks a block, it checks that its place is in the picture and after the
+  last one of the message, and that the frame says exactly the size of this place (V12).
+  Anything else ends the channel.
+- **I6.** The server compares with what it has sent last, and only where the machine says that
+  something changed. While two pictures are not shown, it only notes where changes were. It then
+  sends the newest picture and none of those between (V2).
+- **I7.** No codec exists yet, so both sides say 0. A later card can add one without a change
+  for a side that does not have it.
+
+`input`:
+
+| From | Kind | Content |
+|---|---|---|
+| Both | 1 plain | One message of the display protocol of vmlab-hv |
+| Server | 2 packed | The same as one zstd frame, for a cursor image of more than 4 KiB |
+
+- **I8.** The client may send keys, the pointer, buttons, the wheel and a wish for a size. The server
+  may send the image and the state of the cursor and the lights of the keyboard. Any other
+  message ends the channel.
+- **I9.** When the `input` channel ends, vmlab-hv lets go of all keys and buttons that are
+  down, as it does for a viewer on the same computer.
+- **I10.** While the server is away the window is black, as it is on the same computer while a machine
+  starts again. The first plan was that the viewer says that it waits. That needs a change of the
+  viewer for local machines too, which server mode must not make.
+
 ## 7. Two clients and one lab
 
 - **F17.** A lab runs from the client that started it. Its root is in the mount of that
@@ -1090,7 +1205,7 @@ share in a guest in [s2-shares.md](s2-shares.md).
   terminal, as they do today.
 
 These commands work with a server so far: `up` and `vm start` without `--record`,
-`validate`, `status`, `down`, `destroy`, `pull`, `exec`, `shell`, `logs`, `vm stop`,
+`validate`, `status`, `port`, `down`, `destroy`, `pull`, `exec`, `shell`, `logs`, `vm stop`,
 `console` without `--clipboard`, all of `snapshot`, `template build` without `--file`, and `lab list`, `info`, `stop` and `destroy`.
 
 **Which lab a command means.** The client finds the lab by its folder, as today. It sends
@@ -1150,10 +1265,10 @@ paired and hostile.
 | The mount | stays | stays | stays, and gives `EIO` (F2) |
 | `exec` | the command ends on both sides. Its program goes on in the guest until it ends or `--timeout` is over | the user looks in the guest before running it again | |
 | `shell`, `logs` and other commands that only show something | end on both sides | the user starts them again | |
-| `console` | the picture ends. A port that `console --tcp` holds stays open | the viewer connects again | |
+| `console` with a VNC viewer | the picture ends. A port that `console --tcp` holds stays open | the viewer connects again | |
 | `up`, `down`, `destroy`, snapshots, pulls, template builds | go on at the server, the command on the client ends | `vmlab status` and `vmlab logs` show the result | `up` stops at the first file that it cannot read, with the name of the client and of the file. `vmlab logs` keeps this message as `client.files_lost` |
-| Port forwards on the client | the port stays open, its connections end | new connections work | |
-| Console of S4 | the viewer says that it waits | shows the picture again | |
+| Port forwards on the client | the port stays open, its connections end with a reset (PF6) | new connections work, on the same port | the port stays open until the client program ends |
+| `console` with the native viewer | the window stays and is black | shows the picture again. When the machine is down for 5 s, the window closes | the window waits until the user closes it |
 
 - **W4.** The 20 s count from the last byte that came from the client, or from the mount when
   the client has never opened its `files` channel. The FUSE test
@@ -1302,7 +1417,7 @@ units of the own account. Without this nothing took them back.
 | H5 | Another user of the server, or a system account | Use the local socket, connect to the port, look at processes and files | U1 to U6, K2, mode 0700 of the runtime directories, F1 (the mount is closed for others) |
 | H6 | A paired client of user A that wants to reach user B | Send any bytes after the handshake | U1, U7, U8. Its bytes only ever reach the link daemon of A, which has only the rights of A |
 | H7 | A paired client that is hostile or broken, against its own account | Send broken frames, use up memory, use every command | C16, C17, C20, C21, X2 to X4. It is trusted like the account. The limits keep the damage to that account |
-| H8 | A server that is hostile or was broken into, against the client | Answer wrongly, ask for each path, write into the lab folder | F8 to F15, C16. The client gives only what is allowed, whatever the server says. The client's viewer and terminal treat all data of the server as not trusted |
+| H8 | A server that is hostile or was broken into, against the client | Answer wrongly, ask for each path, write into the lab folder | F8 to F15, C16. The client gives only what is allowed, whatever the server says. The client's viewer and terminal treat all data of the server as not trusted. PF3 for ports: it can open one from 1024 on at the loopback address, and none that the network reaches unless the lab file says so |
 | H9 | A guest | Use its shares, change files there, send bad data | As today (PRD §1.2, §7.5). In addition F10 and F12, because a share now leads to the client |
 | H10 | A program that broke the port service | Read and change the traffic of all users, act as each client | B2, P4 and U7 make it hard. It is not held after that: see N1 below |
 | H11 | Another account on the client, or a program in it | Look for the socket of the client program, read the key files, look at the process list | P5, K2, mode 0700 of the folders. For the pairing command see H3. Port forwards on the loopback address are open to all accounts of the client, as local ones are today |

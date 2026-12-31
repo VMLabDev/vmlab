@@ -26,6 +26,7 @@
 use std::collections::{BTreeSet, HashMap};
 use std::net::Ipv4Addr;
 
+use crate::client_ports::{Port, Wanted};
 use crate::config::model::{Lab, MacAddr, Proto, forward_binds_overlap};
 use crate::freeze::ports::{FamilyPorts, PortKey};
 use crate::labd::network::nic_segment_name;
@@ -515,9 +516,27 @@ pub struct InstalledForward {
     /// shifted `host_port` off (§21.7). `None` for an automatic one.
     pub declared: Option<u16>,
     pub guest_ip: Ipv4Addr,
+    /// Its number at the client that has started the lab, where it opens instead
+    /// of on this host (PRD §23.8). `host_port` is 0 then.
+    pub at_client: Option<u64>,
 }
 
 impl InstalledForward {
+    /// What the client that has started the lab opens for it.
+    pub fn wanted(&self) -> Option<Wanted> {
+        Some(Wanted {
+            id: self.at_client?,
+            machine: self.key.machine.clone(),
+            guest_port: self.key.guest_port,
+            port: Port {
+                bind: self.bind,
+                port: self.declared,
+                transport: self.key.proto.into(),
+            },
+            held: None,
+        })
+    }
+
     /// The declared port when the lab bound another one, for `status`.
     pub fn shifted_from(&self) -> Option<u16> {
         self.declared.filter(|d| *d != self.host_port)
@@ -993,6 +1012,7 @@ lab "l" {
             auto: rule.host.is_auto(),
             declared: rule.declared_port(),
             guest_ip: rule.guest_ip,
+            at_client: None,
         }
     }
 

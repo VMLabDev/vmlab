@@ -4428,9 +4428,12 @@ server setting everything works as in the sections before.
 - A command gives the same output, errors and exit code as on the server. Its words,
   which can have a password, are not in the process list of the server.
 - Output for the user's terminal cannot steer it, except that of `shell`.
-- `vmlab console` shows a machine of the server in a VNC viewer of the client (§11). The
-  picture goes through the one connection. The bridge with its password is on the
-  loopback address of the client, and the server opens no port for it.
+- `vmlab console` shows a machine of the server in the native viewer of the client, or
+  in a VNC viewer when the client has no native one or with `--tcp` (§11). The picture
+  goes through the one connection, and the server opens no port for it. The native viewer
+  gets only what changed, without loss, never more than two pictures ahead of it, and it
+  draws the cursor itself. The server needs no graphics card for this. The bridge for a
+  VNC viewer has its password and is on the loopback address of the client.
 - The port service can read the traffic of all its users. Server mode is meant
   for people who trust each other and the administrator.
 
@@ -4499,7 +4502,7 @@ user: `pair`, `clients`, `remove <client>`. On the client: `add`, `list`,
 the first match of `--server`, `VMLAB_SERVER` and the choice for the lab folder. The
 choice is in the user's own settings (`~/.config/vmlab/servers/labs.json`) and never in
 `vmlab.wcl`. A command that cannot run on a server yet is refused, and never runs on the
-client without a word. So far `up`, `validate`, `status`, `down`, `destroy`, `pull`,
+client without a word. So far `up`, `validate`, `status`, `port`, `down`, `destroy`, `pull`,
 `exec`, `shell`, `logs`, `console`, `vm start`, `vm stop`, `snapshot`, `template build` and
 `lab list`, `info`, `stop` and `destroy` can.
 
@@ -4517,3 +4520,18 @@ USB devices of the client, a folder of the server or a guest that opens on the
 client, a synced copy of shared folders, roles and shared labs, a shared
 template store, native clients for Windows or macOS, and one lab over several
 servers.
+
+### 23.8 Port forwards
+
+- A forward of a lab that a client has started (§9.8, §18 `port {}`, `seg.forward`) opens
+  on that client, for TCP and UDP. Its `bind` and `host_port` mean the client. The server
+  opens no port for it.
+- It stays open after `up` has ended, for as long as the lab runs. A cut ends its
+  connections with a reset. The port stays, and works again when the client is back. An
+  automatic port keeps its number.
+- The client opens only what its own lab file asks for, and, for a script, ports of its
+  loopback address from 1024 on.
+- A port that another program of the client has is named with the reason by `up`,
+  `vm start`, `port` and `status`. It stops no lab, and it opens when it is free.
+- In WSL a program of Windows reaches a TCP forward at `127.0.0.1`. When a program of Windows
+  has the port already, it counts as taken.

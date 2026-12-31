@@ -6,7 +6,8 @@
 //! of this account, and speaks the protocol of the connection with them. For now
 //! it answers channels of the kind `status`, runs the commands that
 //! [`crate::cli::place`] allows, mounts the files of a client
-//! ([`crate::client_mount`]), and carries the consoles of machines.
+//! ([`crate::client_mount`]), and carries the consoles of machines and the port
+//! forwards of the labs of a client ([`crate::client_ports`]).
 //!
 //! It is no part of the supervisor, and it must do no file operation below the
 //! mounts that it serves (P1, P2).
@@ -31,12 +32,13 @@ use vmlab_link::hello::{self, Hello};
 use vmlab_link::mux::{ByeCode, Kind, RefuseCode, Side};
 
 use crate::client_mount::Mounts;
-use crate::client_paths;
 use crate::config::validate::is_dns_label;
 use crate::paths::{MachineKind, machine_runtime_dir_in};
 use crate::remote_command;
+use crate::remote_console::server;
 use crate::supervisor::registry::Registry;
 use crate::version::BUILD;
+use crate::{client_paths, client_ports};
 
 /// The unit of the user that runs it (section 10).
 pub(crate) const UNIT: &str = "vmlab-link.service";
@@ -46,6 +48,9 @@ const COMMANDS: usize = 64;
 
 /// Consoles of one connection at a time. Each one is a connection to a machine.
 const CONSOLES: usize = 32;
+
+/// Connections to port forwards at a time, as many as a client program opens.
+const FORWARDS: usize = crate::client_ports::client::FLOWS;
 
 /// W3: two programs with one key replace each other. After this many returns of
 /// a program that had been replaced, with less than this time between two
@@ -101,6 +106,8 @@ struct Work {
     idle: Duration,
     /// Where the sockets of the machines are.
     runtime: PathBuf,
+    /// The labs of a client that have a daemon.
+    labs: fn(&client_paths::Client) -> Result<client_ports::link::Labs>,
 }
 
 /// The client that a command comes from.
@@ -166,6 +173,7 @@ impl Work {
             in_use: Mutex::default(),
             idle: IDLE,
             runtime: crate::paths::runtime_dir(),
+            labs: client_ports::link::labs_of,
         }
     }
 
@@ -281,6 +289,8 @@ async fn connection(client: ClientName, stream: UnixStream, account: Arc<str>, w
     }
     let places = Arc::new(Semaphore::new(COMMANDS));
     let consoles = Arc::new(Semaphore::new(CONSOLES));
+    let inputs = Arc::new(Semaphore::new(CONSOLES));
+    let forwards = Arc::new(Semaphore::new(FORWARDS));
     // It ends with this connection.
     let mut house = JoinSet::new();
     house.spawn(release_idle(work.clone(), *number));
@@ -315,8 +325,13 @@ async fn connection(client: ClientName, stream: UnixStream, account: Arc<str>, w
                 // To mount takes a moment, and the commands do not wait for it.
                 tokio::spawn(async move { files(incoming, &work, number).await });
             }
-            Kind::Vnc => {
-                let Ok(place) = consoles.clone().try_acquire_owned() else {
+            Kind::Vnc | Kind::Picture | Kind::Input => {
+                let places = match incoming.kind() {
+                    // It belongs to a console that is counted already.
+                    Kind::Input => &inputs,
+                    _ => &consoles,
+                };
+                let Ok(place) = places.clone().try_acquire_owned() else {
                     incoming.refuse(RefuseCode::TooMany, "too many consoles are open");
                     continue;
                 };
@@ -327,10 +342,25 @@ async fn connection(client: ClientName, stream: UnixStream, account: Arc<str>, w
                 });
             }
             Kind::Forward => {
-                incoming.refuse(
-                    RefuseCode::UnknownKind,
-                    "the vmlab on the server cannot do this yet",
-                );
+                let Ok(place) = forwards.clone().try_acquire_owned() else {
+                    incoming.refuse(RefuseCode::TooMany, "too many connections are open");
+                    continue;
+                };
+                let work = work.clone();
+                tokio::spawn(async move {
+                    client_ports::link::carry(incoming, &work.runtime).await;
+                    drop(place);
+                });
+            }
+            Kind::Ports => {
+                let (work, number) = (work.clone(), *number);
+                tokio::spawn(async move {
+                    let labs = || (work.labs)(&work.mounts.place(number)?);
+                    let served = client_ports::link::serve(incoming.accept(), &work.runtime, labs);
+                    if let Err(error) = served.await {
+                        info!(client = %number, "the channel for ports has ended: {error:#}");
+                    }
+                });
             }
         }
     }
@@ -401,9 +431,10 @@ async fn files(incoming: Incoming, work: &Work, number: ClientNumber) {
     }
 }
 
-/// The console of a machine of this account: the bytes of its VNC socket, which no
-/// network reaches. The command `console` has looked at the lab and the machine
-/// before. This opens no path but the one of the socket (P2).
+/// The console of a machine of this account: the bytes of its VNC socket, or what the
+/// native viewer needs from its display socket. No network reaches either socket. The
+/// command `console` has looked at the lab and the machine before. This opens no path
+/// but the one of the socket (P2).
 async fn console(incoming: Incoming, runtime: &Path) {
     // The names become parts of a path.
     let names = std::str::from_utf8(incoming.data())
@@ -413,17 +444,33 @@ async fn console(incoming: Incoming, runtime: &Path) {
     let Some((lab, machine)) = names else {
         return incoming.refuse(RefuseCode::NotAllowed, "this is no name of a machine");
     };
-    let socket = machine_runtime_dir_in(runtime, lab, MachineKind::Vm, machine).join("vnc.sock");
-    let mut vnc = match tokio::net::UnixStream::connect(&socket).await {
-        Ok(vnc) => vnc,
-        Err(error) => {
-            debug!("no console at {}: {error}", socket.display());
-            let text = format!("{lab}/{machine} has no console now");
-            return incoming.refuse(RefuseCode::NotAllowed, &text);
-        }
+    let folder = machine_runtime_dir_in(runtime, lab, MachineKind::Vm, machine);
+    let text = format!("{lab}/{machine} has no console now");
+    let has_none = |error: anyhow::Error| {
+        debug!("no console in {}: {error:#}", folder.display());
+        text
     };
-    let mut channel = incoming.accept();
-    crate::vnc_auth::carry(&mut channel, &mut vnc).await;
+    let display = folder.join("display.sock");
+    let ended = match incoming.kind() {
+        Kind::Picture => match server::connect_picture(&display).await {
+            Ok(machine) => server::serve_picture(incoming.accept(), machine).await,
+            Err(error) => return incoming.refuse(RefuseCode::NotAllowed, &has_none(error)),
+        },
+        Kind::Input => match server::connect_input(&display).await {
+            Ok(machine) => server::serve_input(incoming.accept(), machine).await,
+            Err(error) => return incoming.refuse(RefuseCode::NotAllowed, &has_none(error)),
+        },
+        _ => match tokio::net::UnixStream::connect(folder.join("vnc.sock")).await {
+            Ok(mut vnc) => {
+                crate::vnc_auth::carry(&mut incoming.accept(), &mut vnc).await;
+                Ok(())
+            }
+            Err(error) => return incoming.refuse(RefuseCode::NotAllowed, &has_none(error.into())),
+        },
+    };
+    if let Err(error) = ended {
+        debug!("a console has ended: {error}");
+    }
 }
 
 async fn answer_status(mut channel: Channel, status: Status) {
@@ -590,11 +637,41 @@ pub(crate) mod tests {
             tokio::spawn(async move { serve(&registration, &work).await })
         }
 
+        /// It gives the ports of the labs in the file `labs` beside the mount of
+        /// each client. The sockets are below `runtime`.
+        pub(crate) async fn link_daemon_with_ports(&self, uid: u32, runtime: PathBuf) -> PathBuf {
+            let mounts = self.mounts(uid);
+            let client = mounts.place(ClientNumber([uid as u8; 16])).unwrap();
+            let work = Work {
+                runtime,
+                labs: |client| {
+                    let text = std::fs::read(client.folder().join("labs"))?;
+                    Ok(serde_json::from_slice(&text)?)
+                },
+                ..Work::new("/bin/false".into(), mounts)
+            };
+            self.serve_work(uid, work).await;
+            client.folder().to_owned()
+        }
+
         /// It takes a lab for down after so long.
         pub(crate) async fn link_daemon_with_idle(&self, uid: u32, program: &Path, idle: Duration) {
             let work = Work {
                 idle,
                 ..Work::new(program.into(), self.mounts(uid))
+            };
+            self.serve_work(uid, work).await;
+        }
+
+        /// It has the machine `web/a`, whose display socket this is.
+        pub(crate) async fn link_daemon_with_display(&self, uid: u32, display: &Path) {
+            let runtime = self.folder.path().join(format!("run-{uid}"));
+            let folder = machine_runtime_dir_in(&runtime, "web", MachineKind::Vm, "a");
+            std::fs::create_dir_all(&folder).unwrap();
+            std::os::unix::fs::symlink(display, folder.join("display.sock")).unwrap();
+            let work = Work {
+                runtime,
+                ..Work::new("/bin/false".into(), self.mounts(uid))
             };
             self.serve_work(uid, work).await;
         }

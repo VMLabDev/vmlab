@@ -72,6 +72,7 @@ mod vtcp;
 mod tests;
 
 pub use forward::PortForwarder;
+pub(crate) use forward::bind_tcp;
 pub use guard::HostGuard;
 pub use icmp::{Pinger, SubprocessPinger};
 pub use vtcp::{FlowKey, GuestStream};

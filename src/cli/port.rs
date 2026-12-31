@@ -193,6 +193,12 @@ pub fn cmd_port(machine_ref: &str, target: &str, json: bool) -> Result<()> {
         if json {
             return super::print_json(&serde_json::to_value(forward)?);
         }
+        if let Some(why) = forward.client.as_ref().and_then(|client| client.why_not()) {
+            return Err(CommandError::conflict(format!(
+                "the forward to \"{machine}\" port {target} {why}"
+            ))
+            .into());
+        }
         println!("{}", forward.host_port);
         Ok(())
     })
@@ -214,6 +220,7 @@ mod tests {
             auto: false,
             guest_port,
             declared_port: None,
+            client: None,
         }
     }
 

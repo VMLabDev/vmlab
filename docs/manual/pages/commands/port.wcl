@@ -97,6 +97,13 @@ $ vmlab port web 80 --json
 SRC
   }
 
+  p <<DOC
+    For a lab that you have started on a server (the unfinished
+    [server mode](guide_server_mode)), the port is the one on your own machine.
+    The JSON entry then has `client` with its `name`, the `state` (`open`,
+    `opening`, `closed` or `away`) and a `reason` when it is closed.
+  DOC
+
   h2 "Errors"
 
   table {
@@ -106,6 +113,7 @@ SRC
       | "A tcp and a udp forward are bound on different host ports, and no suffix was given." | "2 (`invalid_argument`)" | "`\"web\" has more than one forward to guest port 80: 80/tcp on host port 18580, 80/udp on host port 58525; name one as 80/tcp or 80/udp`" |
       | "No installed forward matches." | "4 (`not_found`)" | "`\"web\" in lab \"portcheck\" has no forward to guest port 81; its forwards: 80/tcp on host port 18580, …`, or `…; it has no forwards installed`" |
       | "The lab declares no such machine." | "4 (`not_found`)" | "`no vm or container \"nope\" in lab \"portcheck\"`" |
+      | "The forward is not open on the client of a server." | "5 (`conflict`)" | "Says why, for example `port 18083 is taken by another program`" |
       | "The machine is stopped." | "5 (`conflict`)" | "`\"web\" in lab \"portcheck\" is not running`" |
       | "The lab has no daemon running." | "5 (`conflict`)" | "`lab \"portcheck-b\" is not running`" |
   }

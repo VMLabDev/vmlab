@@ -183,6 +183,12 @@ pub fn machine_runtime_dir_in(
     fitted(&parent, machine, 1 + MACHINE_SOCKET_NAME_MAX)
 }
 
+/// The sockets of the port forwards of a lab that a client has started, each
+/// with 16 digits as its name.
+pub(crate) fn lab_ports_dir_in(runtime: &Path, lab: &str) -> PathBuf {
+    lab_runtime_dir_in(runtime, lab).join("ports")
+}
+
 /// Best-effort cleanup after offline release. The lab file may no longer
 /// list every machine. Leave the daemon's control socket alone.
 pub(crate) fn remove_machine_runtime_dirs(lab: &str) {
