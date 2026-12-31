@@ -1,0 +1,43 @@
+import <vmlab.wcl>
+
+// Server mode (PRD §23): the port forwards of a lab on a server, which open on the
+// client. The scenario runs a second lab from this file on the server itself, to
+// compare.
+lab "e2e-server-ports" {
+  segment "lan" {
+    subnet = "10.84.0.0/24"
+    nat    = true
+    forward { host_port = 18080 to = "box:8080" }
+    forward { host_port = 18081 to = "box:8081" proto = "udp" }
+    // Any free port.
+    forward { to = "box:8082" }
+    // A program of the client has this one.
+    forward { host_port = 18083 to = "box:8083" }
+    forward { host_port = 18084 to = "box:8084" bind = "0.0.0.0" }
+  }
+
+  // Its gateway is a part of the supervisor and not of the lab.
+  segment "shared" {
+    subnet = "10.84.9.0/24"
+    global = true
+    forward { host_port = 18085 to = "side:8080" }
+  }
+
+  container "box" {
+    image   = "python:3.12-alpine"
+    profile = "container"
+    mode    = :idle
+    memory  = 1GiB
+    nic { segment = "lan" }
+    // It starts the program that answers, and opens port 18086.
+    provision "scripts/setup.ws" { }
+  }
+
+  container "side" {
+    image   = "python:3.12-alpine"
+    profile = "container"
+    mode    = :idle
+    nic { segment = "shared" }
+    provision "scripts/side.ws" { }
+  }
+}
