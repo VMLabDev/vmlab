@@ -123,7 +123,7 @@ impl ClientPorts {
             if taken {
                 return Err(super::netservices::listen_error(
                     (one.port.bind, number).into(),
-                    &io::Error::from_raw_os_error(libc::EADDRINUSE),
+                    &io::Error::from_raw_os_error(nix::libc::EADDRINUSE),
                 ));
             }
         }
