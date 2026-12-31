@@ -2291,7 +2291,9 @@ pub(super) async fn push_via_agent(
     guest_dest: &str,
     user: Option<&str>,
 ) -> Result<()> {
-    let entries = crate::labd::vm_agent::walk_tree_for_push(src, guest_dest)?;
+    // Keep the resolved tree alive until the daemon has opened every file.
+    let tree = crate::client_paths::followed(src)?;
+    let entries = crate::labd::vm_agent::walk_tree_for_push(tree.path(), guest_dest)?;
     let single = !src.is_dir();
     let mut total = 0u64;
     let mut files = 0usize;
@@ -2668,6 +2670,60 @@ mod tests {
     use crate::status::{MachineDetail, MachineStatus, PowerState, PullKind, PullStatus};
     use crate::status::{SegmentFrames, SegmentStatus};
     use serde_json::json;
+
+    #[tokio::test]
+    async fn cp_push_follows_file_and_directory_links_inside_the_client_tree() {
+        use crate::proto::server::{Handler, Server, Streamer};
+        use std::os::unix::fs::symlink;
+        use std::sync::{Arc, Mutex};
+
+        struct Guest(Mutex<Vec<String>>);
+
+        #[async_trait::async_trait]
+        impl Handler<LabRequest> for Guest {
+            async fn handle(
+                &self,
+                req: LabRequest,
+                _: &Streamer,
+            ) -> Result<serde_json::Value, crate::proto::CommandError> {
+                let LabRequest::MachinePushFile {
+                    from: Some(path),
+                    to,
+                    ..
+                } = req
+                else {
+                    panic!("expected a file push");
+                };
+                assert_eq!(std::fs::read(path).unwrap(), b"client");
+                self.0.lock().unwrap().push(to);
+                Ok(json!({"len": 6}))
+            }
+        }
+
+        let state = tempfile::tempdir().unwrap();
+        let mount = state
+            .path()
+            .join("clients")
+            .join("a".repeat(32))
+            .join("root");
+        let src = mount.join("lab/tree");
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::create_dir(mount.join("lab/data")).unwrap();
+        std::fs::write(mount.join("lab/data/item"), b"client").unwrap();
+        // Absolute links have meaning only inside the simulated client mount.
+        symlink("/lab/data", src.join("folder")).unwrap();
+        symlink("/lab/data/item", src.join("file")).unwrap();
+        let socket = state.path().join("lab.sock");
+        let guest = Arc::new(Guest(Mutex::default()));
+        let _server = Server::bind(&socket, guest.clone()).await.unwrap();
+        let client = super::LabClient::connect(&socket).await.unwrap();
+        super::push_via_agent(&client, "a", &src, "/dest", None)
+            .await
+            .unwrap();
+        let mut paths = guest.0.lock().unwrap();
+        paths.sort();
+        assert_eq!(*paths, ["/dest/file", "/dest/folder/item"]);
+    }
 
     /// §21.3: a freeze point and a locked snapshot say so, and a list
     /// holding a locked one says what unlocks it.

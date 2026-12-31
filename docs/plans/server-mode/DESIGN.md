@@ -793,7 +793,8 @@ absolute path or an absolute link would leave the mount, and so would enough `..
     read-only path in it any more, that path has the right of the folder.
   - A path that is not there needs no question, because it is not served (F8). When it is
     there at a later command, that command asks.
-  - Path arguments of a command need no question. The user has just typed them.
+  - A command argument grants no access. The client checks it against the lab's
+    accepted list and names a refused path before sending the command.
 - **F11.** The client enforces the list for each request, and read-only with it. A
   request that is not allowed gets `EACCES`. The server's own view of the list is only
   for good messages.
@@ -1094,8 +1095,8 @@ The speed is in [s3-ports.md](s3-ports.md).
 
 ### 8.2 How a command runs
 
-1. The CLI reads its own arguments with its normal parser. That finds errors early, and
-   the path arguments of F8. It takes `--server` out of the list. The link daemon refuses
+1. The CLI parses its arguments and checks each host path for the required read or
+   write access under F8 and F10. It takes `--server` out of the list. The link daemon refuses
    a list that still has it, so a server never passes a command on to another one.
 2. It sends over a `command` channel: the arguments as a list, the current folder, the
    lab instance that it found (PRD §3.2, the client can see the git worktree and the
@@ -1187,7 +1188,8 @@ this client for commands needing its files.
 |---|---|
 | `cp` | Reads a client file or tree for a push. Writes a client file for a pull. The guest operand keeps its own spelling. |
 | `vm screenshot`, `vm find-image` | Write the PNG or read the reference on the client. |
-| `template export`, `worktree export` | Write the archive on the client. Worktree export needs an existing freeze in the main checkout. |
+| `template export` | Writes the archive on the client. |
+| `worktree export` | Refused until a client lab can create or import a freeze. |
 | `script` | Reads the script from the client. Log output returns on the command channel. |
 | `record start`, `stop`, `status`, and `--record` on `up`, `vm start`, `vm restart`, `script` | Deliver video and optional timeline to the client. Report client paths. |
 | `copy_to`, `find_image`, `wait_for_image`, `wait_for_image_opts`, `wait_for_any` | Read relative to the script. Bundled template references stay beside their script. |
@@ -1265,9 +1267,10 @@ is never sent as a finished video.
   connection, or it runs to its end. The first kind gets `SIGHUP`, and `SIGKILL` after
   10 s. The message on the client says which one it was: "The connection to the server
   "home" was lost. `down` goes on there. See it with `vmlab --server home status`." When the
-  server had not said yet that the command runs, the message says that it may run. These
-  only show something: `status`, `shell`, `logs`, `console`, `lab list`, `lab info` and
-  `snapshot list`. `exec` ends with the connection too, but its program goes on in the
+  server had not said yet that the command runs, the message says that it may run.
+  The commands that end with the connection include `status`, `shell`, `logs`, `console`,
+  `lab list`, `lab info`, `snapshot list`, `cp`, `script`, `vm screenshot`, `vm find-image`,
+  `template export` and `record status`. `exec` ends with the connection too, but its program goes on in the
   guest until it ends or `--timeout` is over, because the lab daemon does not end it when
   the caller goes away. Ctrl-C does the same, also without a server. So the message of
   `exec` says that the program may go on, and to look before running it again. The others of

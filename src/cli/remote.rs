@@ -2,7 +2,7 @@
 //! and 8.2 of `docs/plans/server-mode/DESIGN.md`, PRD §23.6). Unfinished.
 
 use std::io::{IsTerminal as _, Write as _};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use anyhow::{Context as _, Result, bail};
@@ -12,8 +12,8 @@ use tokio::sync::mpsc;
 use super::lab::LabCmd;
 use super::record::RecordCmd;
 use super::tty_attach::{RawTerminal, read_input};
-use super::worktree::WorktreeCmd;
 use super::{Cli, Command, SnapshotCmd, VmCmd, accept, lab};
+use crate::client_files::list::{List, Right};
 use crate::client_files::served::Served;
 use crate::clientd::{self, Want};
 use crate::config::validate::is_dns_label;
@@ -202,9 +202,6 @@ pub(crate) fn place(command: &Command) -> Place {
             RecordCmd::Status { vm, .. } => shows("record status", lab_of(vm.as_ref())),
         },
         Command::Dns { .. } => Place::NotYet("dns"),
-        Command::Worktree {
-            cmd: WorktreeCmd::Export { .. },
-        } => with_files(shows("worktree export", LabOf::Folder)),
         Command::Worktree { .. } => Place::NotYet("worktree"),
         Command::Playbook { .. } => Place::NotYet("playbook"),
         Command::Template { .. } => Place::NotYet("template"),
@@ -270,6 +267,54 @@ fn guest<'a>(src: &'a str, dest: &'a str) -> Option<&'a str> {
     })
 }
 
+/// Check the client's own list after acceptance, before sending any words.
+fn check_operands(command: &Command, files: &List, cwd: &Path) -> Result<()> {
+    let read = |path: &str| files.check_operand(&cwd.join(path), Right::Read);
+    let write = |path: &Path| files.check_operand(&cwd.join(path), Right::Write);
+    let video = |path: &Path, timeline: bool| -> Result<()> {
+        write(path)?;
+        if timeline {
+            write(&crate::record::timeline_path(path))?;
+        }
+        Ok(())
+    };
+    match command {
+        Command::Cp { src, dest } if guest("", dest).is_some() => read(src)?,
+        Command::Cp { dest, .. } => write(Path::new(dest))?,
+        Command::Vm {
+            cmd: VmCmd::FindImage { image, .. },
+        } => read(image)?,
+        Command::Vm {
+            cmd: VmCmd::Screenshot { path, .. },
+        } => write(Path::new(path))?,
+        Command::Template {
+            cmd: TemplateCmd::Export { out, .. },
+        } => write(out)?,
+        Command::Record {
+            cmd: RecordCmd::Start {
+                output, options, ..
+            },
+        } => match output {
+            Some(path) => video(path, options.timeline)?,
+            None => write(&files.lab.join("vmlab-results/recordings"))?,
+        },
+        Command::Up { record, .. }
+        | Command::Script { record, .. }
+        | Command::Vm {
+            cmd: VmCmd::Start { record, .. } | VmCmd::Restart { record, .. },
+        } => {
+            if let Command::Script { script, .. } = command {
+                files.check_operand(&files.lab.join(script), Right::Read)?;
+            }
+            for target in &record.record {
+                video(&target.path, record.options.timeline)?;
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
 /// Map only the host operands. The daemon resolves the script itself from
 /// the lab root, and the guest can have its own drive letters and colons.
 impl Cli {
@@ -301,9 +346,6 @@ impl Cli {
             } => *path = resolve(path.as_ref())?.display().to_string(),
             Command::Template {
                 cmd: TemplateCmd::Export { out, .. },
-            }
-            | Command::Worktree {
-                cmd: WorktreeCmd::Export { archive: out, .. },
             } => *out = resolve(out)?,
             Command::Record {
                 cmd: RecordCmd::Start { output, .. },
@@ -385,7 +427,11 @@ pub(super) fn run(cli: &Cli) -> Result<Option<ExitCode>> {
         None => None,
     };
     let files = match &lab {
-        Some((_, folder)) if rule.files => Some(accept::list_of(folder)?),
+        Some((_, folder)) if rule.files => {
+            let files = accept::list_of(folder)?;
+            check_operands(&cli.command, &files, &std::env::current_dir()?)?;
+            Some(files)
+        }
         _ => None,
     };
     let opens_ports = matches!(
@@ -589,7 +635,6 @@ mod tests {
             &["vm", "screenshot", "a", "../out"],
             &["vm", "find-image", "a", "/lab/out"],
             &["template", "export", "x86_64/demo", "../out"],
-            &["worktree", "export", "../out"],
             &["record", "start", "a", "-o", "../out"],
             &["script", "run.jrh", "--record", "a=../out"],
             &["up", "--record", "a=/lab/out"],
@@ -616,9 +661,6 @@ mod tests {
                 Command::Template {
                     cmd: TemplateCmd::Export { out, .. },
                 } => out,
-                Command::Worktree {
-                    cmd: WorktreeCmd::Export { archive, .. },
-                } => archive,
                 Command::Record {
                     cmd: RecordCmd::Start { output, .. },
                 } => output.unwrap(),
@@ -642,6 +684,45 @@ mod tests {
     }
 
     #[test]
+    fn unserved_inputs_and_outputs_name_the_path_and_the_remedy() {
+        let world = crate::client_files::fuzzing::World::new();
+        let lab = world.path("lab");
+        let check = |words: &[&str]| check_operands(&command(words), &world.list, &lab);
+        for words in [
+            &["cp", "../outside/secret", "a:/in"][..],
+            &["cp", "a:/out", "../outside/secret"],
+            &["vm", "find-image", "a", "../outside/secret"],
+            &["vm", "screenshot", "a", "../outside/secret"],
+            &["template", "export", "x86_64/demo", "../outside/secret"],
+            &["script", "../outside/secret"],
+            &["record", "start", "a", "-o", "../outside/secret.mp4"],
+            &["up", "--record", "a=../outside/secret.mp4"],
+            &["vm", "start", "a", "--record", "a=../outside/secret.mp4"],
+            &["vm", "restart", "a", "--record", "a=../outside/secret.mp4"],
+            &["script", "run.jrh", "--record", "a=../outside/secret.mp4"],
+        ] {
+            let error = check(words).unwrap_err().to_string();
+            assert!(error.contains("outside/secret"), "{error}");
+            assert!(
+                error.contains("Only the lab folder and accepted paths are served"),
+                "{error}"
+            );
+            assert!(error.contains("Choose a path"), "{error}");
+        }
+        check(&["cp", "../iso/win.iso", "a:/in"]).unwrap();
+        check(&["cp", "a:/out", "new"]).unwrap();
+        check(&["cp", "src/a.txt", "a:/in"]).unwrap();
+        assert!(check(&["cp", "out/secret", "a:/in"]).is_err());
+        assert!(check(&["cp", "a:/out", ".vmlab/new"]).is_err());
+        assert!(
+            check(&["cp", "a:/out", "ro/new"])
+                .unwrap_err()
+                .to_string()
+                .contains("read-only")
+        );
+    }
+
+    #[test]
     fn other_path_commands_are_local_or_explicitly_refused() {
         for args in [
             &["jrhi", "out"][..],
@@ -652,6 +733,7 @@ mod tests {
         }
         for args in [
             &["worktree", "import", "in"][..],
+            &["worktree", "export", "out"],
             &["template", "import", "in"],
             &["template", "build", "--file", "in"],
             &["lab", "move", "lab", "--from", "in"],
