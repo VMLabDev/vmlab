@@ -174,12 +174,15 @@ pub fn session_file(data: &[u8]) -> bool {
 /// context that it names and the rest of its body. None may panic, the number
 /// of contexts has its limit, and a rule is met only after a check of the right
 /// password and for the user of it, 501. 0xff is a check of what `data` has,
-/// 0xfe one of the right password. The top bit of the context's number says
+/// 0xfe one of the right password. 0xfd sets a password in the context, which
+/// only a program of the context's user may read, and only from there (card
+/// #3848). The top bit of the context's number says
 /// that a program with no user asks.
 pub fn contexts(mut data: &[u8]) {
     let mut bags = KeyBags::in_memory();
     let mut all = Credentials::default();
-    all.set_label(Some("a-label".into()));
+    const LABEL: &str = "a-label";
+    all.set_label(Some(LABEL.into()));
     let secret = [&(SECRET.len() as u32).to_le_bytes(), SECRET, &[0]].concat();
     let make = [&[0; 16], &secret[..], &[0; 8]].concat();
     bags.run(MAKE, &request(4, &make), &mut all)
@@ -191,6 +194,8 @@ pub fn contexts(mut data: &[u8]) {
     assert!(matches!(set, Some(Ok(_))));
     let known = data.windows(SECRET.len()).any(|bytes| bytes == SECRET);
     let mut proven = std::collections::BTreeSet::new();
+    // The user of each context, and the password that was set there.
+    let mut held = std::collections::BTreeMap::new();
     // The frame as it is: whatever is in it.
     let _ = all.answer(data);
     let mut handles: Vec<[u8; HANDLE]> = Vec::new();
@@ -216,27 +221,62 @@ pub fn contexts(mut data: &[u8]) {
             proven.extend(handle.filter(|_| done));
             continue;
         }
-        let mut bytes = vec![1, 0, credentials::HEAD as u8, 0];
-        bytes.resize(0x0c, 0);
         let nobody = *which & 0x80 != 0;
-        bytes.extend(if nobody {
-            [0xff; 4]
-        } else {
-            501u32.to_le_bytes()
-        });
-        bytes.resize(credentials::HEAD, 0);
-        bytes.extend(*b"DRCS");
-        bytes.extend([*command, 0, 0, 0]);
-        bytes.extend(handle.iter().flatten());
-        bytes.extend(body);
-        let Ok((_, answer)) = all.answer(&bytes) else {
+        let asker = if nobody { u32::MAX } else { 501 };
+        let build = |command: u8, body: &[u8]| {
+            let mut bytes = vec![1, 0, credentials::HEAD as u8, 0];
+            bytes.resize(0x0c, 0);
+            bytes.extend(asker.to_le_bytes());
+            bytes.resize(credentials::HEAD, 0);
+            bytes.extend(*b"DRCS");
+            bytes.extend([command, 0, 0, 0]);
+            bytes.extend(handle.iter().flatten());
+            bytes.extend(body);
+            bytes
+        };
+        if *command == 0xfd {
+            let Some(handle) = handle else { continue };
+            let seed = [&credentials::SEED.to_le_bytes()[..], &[0; 5]].concat();
+            let Ok((_, seed)) = all.answer(&build(credentials::DATA, &seed)) else {
+                continue;
+            };
+            let seed = seed[credentials::ANSWER_HEAD..].first_chunk().unwrap();
+            let password = &body[..body.len().min(credentials::MOST_SECRET)];
+            let packed = credentials::pack(seed, &handle, LABEL, password);
+            let kind = credentials::PACKED.to_le_bytes();
+            let size = (packed.len() as u32).to_le_bytes();
+            let set = [&kind[..], &size, &packed].concat();
+            all.answer(&build(credentials::SET, &set)).unwrap();
+            held.get_mut(&handle).expect("a context").1 = Some(password.to_vec());
+            continue;
+        }
+        let kind = body.first_chunk().map(|kind| u32::from_le_bytes(*kind));
+        let Ok((_, answer)) = all.answer(&build(*command, body)) else {
             continue;
         };
         let answer = &answer[credentials::ANSWER_HEAD..];
         match *command {
             credentials::CREATE => {
-                handles.push(*answer.first_chunk().expect("a handle"));
+                let made = *answer.first_chunk().expect("a handle");
+                handles.push(made);
+                // What the request has for the user: a handle may stand first.
+                let user = handle.map_or(kind, |handle| {
+                    Some(u32::from_le_bytes(*handle.first_chunk().unwrap()))
+                });
+                held.insert(made, (user.expect("a user"), None));
                 assert!(handles.len() <= credentials::MOST_CONTEXTS + 64);
+            }
+            credentials::DELETE => drop(handle.and_then(|handle| held.remove(&handle))),
+            // What is set has the good form only by the way above. This one can
+            // only forget the password.
+            credentials::SET => held.get_mut(&handle.unwrap()).unwrap().1 = None,
+            credentials::DATA if kind != Some(credentials::SEED) => {
+                let (user, password) = &held[&handle.expect("a context")];
+                assert!(*user == 501 && !nobody);
+                let password = password.as_ref().expect("a password");
+                if kind == Some(credentials::PACKED) && body[4] == 0 {
+                    assert_eq!(answer, password);
+                }
             }
             credentials::VERIFY if answer[..4] != [0; 4] => {
                 assert!(handle.is_some_and(|handle| proven.contains(&handle)));

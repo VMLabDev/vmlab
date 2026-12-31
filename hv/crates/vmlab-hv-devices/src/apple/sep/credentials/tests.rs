@@ -284,8 +284,8 @@ fn a_request_with_another_frame_or_an_unknown_command_fails() {
 /// The body of the fuzz target over a seeded mutator.
 #[test]
 fn the_fuzz_body_of_the_contexts_holds_on_seeded_requests() {
-    const COMMANDS: [u8; 10] = [
-        CREATE, DELETE, VERIFY, SET, DATA, SHARE, VERSION, VARIABLE, 0xfe, 0xff,
+    const COMMANDS: [u8; 12] = [
+        CREATE, DELETE, VERIFY, SET, DATA, DATA, SHARE, VERSION, VARIABLE, 0xfd, 0xfe, 0xff,
     ];
     let mut mutator = crate::apple::agx::fuzzing::Mutator::new(0x3759);
     for _ in 0..2_000 {
@@ -297,7 +297,8 @@ fn the_fuzz_body_of_the_contexts_holds_on_seeded_requests() {
             let which = (step >> 8) as u8 & 0x83;
             // A body that begins as one that is good, and a changed byte.
             let mut body = match command {
-                CREATE => vec![0xff; 4],
+                CREATE if step >> 40 & 1 == 0 => vec![0xff; 4],
+                CREATE => USER.to_le_bytes().to_vec(),
                 VERIFY => {
                     question(&[0; HANDLE], &[(super::USER, &USER.to_le_bytes())])[HANDLE..].to_vec()
                 }
@@ -306,9 +307,13 @@ fn the_fuzz_body_of_the_contexts_holds_on_seeded_requests() {
                     .flat_map(|word| word.to_le_bytes())
                     .chain([2; 42])
                     .collect(),
-                DATA => [&SEED.to_le_bytes()[..], &[0; 5]].concat(),
+                DATA => match step >> 40 & 3 {
+                    0 => [&SEED.to_le_bytes()[..], &[0; 5]].concat(),
+                    1 => [&AGE.to_le_bytes()[..], &[0; 5]].concat(),
+                    _ => [&PACKED.to_le_bytes()[..], &[0, 1, 0, 0, 0], &HOW].concat(),
+                },
                 VARIABLE => ROOM.to_le_bytes().to_vec(),
-                0xff => b"a guess".to_vec(),
+                0xfd | 0xff => b"a guess".to_vec(),
                 _ => vec![0; 4],
             };
             if step >> 16 & 3 == 0 {
@@ -329,11 +334,7 @@ pub const LABEL: &str = "a-label";
 /// seed that it asks for.
 pub fn packed(all: &mut Credentials, handle: &Handle, password: &[u8]) -> Vec<u8> {
     let seed = data(all, handle, SEED, 0).unwrap();
-    let nonce = [7; NONCE];
-    let key = key(seed.first_chunk().unwrap(), handle, LABEL);
-    let text = Cipher::new_from_slice(&key[..]).unwrap();
-    let text = text.encrypt(&nonce.into(), password).unwrap();
-    let packed = [&[FORM], &nonce[..], &text].concat();
+    let packed = pack(seed.first_chunk().unwrap(), handle, LABEL, password);
     let size = (packed.len() as u32).to_le_bytes();
     // One parameter with one byte ends the request.
     [&handle[..], &PACKED.to_le_bytes(), &size, &packed, &[0; 13]].concat()
@@ -390,4 +391,158 @@ fn a_packed_password_opens_in_its_own_context_alone_and_proves_nothing() {
     assert_eq!(run(&mut all, SET, &longest), Ok(vec![]));
     let long = packed(&mut all, &one, &[b'x'; MOST_SECRET + 1]);
     assert_eq!(run(&mut all, SET, &long), Err(Refusal::Form));
+}
+
+/// A question for the data of the type `kind`, or its size `alone`, by a
+/// program of the user `asker`.
+fn read(
+    all: &mut Credentials,
+    asker: u32,
+    handle: &Handle,
+    kind: u32,
+    alone: bool,
+) -> Result<Vec<u8>, Refusal> {
+    let mut body = [&handle[..], &kind.to_le_bytes(), &[u8::from(alone)]].concat();
+    if kind == PACKED {
+        body.extend(1u32.to_le_bytes());
+        body.extend(HOW);
+        // The size that our 27.3.1 boot has sent (`card-3848.md`).
+        assert_eq!(HEAD + COMMAND + body.len(), 70);
+    } else {
+        body.extend([0; 4]);
+        assert_eq!(HEAD + COMMAND + body.len(), 61);
+    }
+    read_with(all, asker, &body)
+}
+
+/// The question for the password in `handle`, as the guest sends it.
+pub fn question_for_the_password(handle: &Handle) -> Vec<u8> {
+    let kind = PACKED.to_le_bytes();
+    [&handle[..], &kind, &[0, 1, 0, 0, 0], &HOW].concat()
+}
+
+fn read_with(all: &mut Credentials, asker: u32, body: &[u8]) -> Result<Vec<u8>, Refusal> {
+    let mut bytes = request(DATA, body);
+    bytes[0x0c..0x10].copy_from_slice(&asker.to_le_bytes());
+    let answer = all.answer(&bytes).map_err(|(_, refusal)| refusal)?.1;
+    Ok(answer[ANSWER_HEAD..].to_vec())
+}
+
+/// A context for `user` with the password `made up` in it.
+pub fn entered(all: &mut Credentials, user: u32) -> Handle {
+    all.set_label(Some(LABEL.into()));
+    let answer = run(all, CREATE, &user.to_le_bytes()).unwrap();
+    let handle = *answer.first_chunk().unwrap();
+    let body = packed(all, &handle, b"made up");
+    run(all, SET, &body).unwrap();
+    handle
+}
+
+#[test]
+fn a_password_goes_back_to_the_user_of_its_context_and_proves_nothing() {
+    let mut all = Credentials::default();
+    let handle = entered(&mut all, USER);
+    let size = 7u32.to_le_bytes().to_vec();
+    assert_eq!(read(&mut all, USER, &handle, PACKED, true), Ok(size));
+    let password = Ok(b"made up".to_vec());
+    assert_eq!(read(&mut all, USER, &handle, PACKED, false), password);
+    // Its age.
+    let age = read(&mut all, USER, &handle, AGE, false).unwrap();
+    let size = (age.len() as u32).to_le_bytes().to_vec();
+    assert_eq!(read(&mut all, USER, &handle, AGE, true), Ok(size));
+    // Neither gives a proof.
+    assert_eq!(rule(&mut all, &handle), Ok((false, OPEN)));
+    // The seed is as it was, and no other data or property can be read.
+    assert_eq!(data(&mut all, &handle, SEED, 0).unwrap().len(), SEED_SIZE);
+    let others = (0..0x40).flat_map(|kind| [0, 1, 2, 0x100].map(|half| half << 16 | kind));
+    for kind in others.filter(|kind| ![SEED, PACKED, AGE].contains(kind)) {
+        let other = read(&mut all, USER, &handle, kind, false);
+        assert_eq!(other, Err(Refusal::NotBuilt), "{kind:#x}");
+    }
+}
+
+#[test]
+fn nobody_else_gets_the_password_of_a_context() {
+    let mut all = Credentials::default();
+    let own = entered(&mut all, USER);
+    let of_nobody = entered(&mut all, NO_USER);
+    // With a proof too.
+    for _ in 0..2 {
+        for kind in [PACKED, AGE] {
+            for alone in [false, true] {
+                for (asker, handle) in [
+                    (USER + 1, &own),
+                    (0, &own),
+                    (NO_USER, &own),
+                    (NO_USER, &of_nobody),
+                    (USER, &of_nobody),
+                ] {
+                    let answer = read(&mut all, asker, handle, kind, alone);
+                    assert_eq!(answer, Err(Refusal::OtherUser), "{asker} {kind:#x}");
+                }
+            }
+        }
+        all.verified(&own, USER).unwrap();
+        all.verified(&of_nobody, USER).unwrap();
+    }
+}
+
+#[test]
+fn an_ended_context_a_guess_and_a_restart_give_no_password() {
+    let mut all = Credentials::default();
+    let (ended, cleared) = (entered(&mut all, USER), entered(&mut all, USER));
+    run(&mut all, DELETE, &ended).unwrap();
+    let gone = Err(Refusal::NoContext);
+    let mut guess = cleared;
+    guess[HANDLE - 1] ^= 1;
+    for kind in [PACKED, AGE] {
+        for handle in [&ended, &guess, &[0; HANDLE]] {
+            assert_eq!(read(&mut all, USER, handle, kind, false), gone);
+        }
+    }
+    all.clear();
+    assert_eq!(read(&mut all, USER, &cleared, PACKED, false), gone);
+    assert!(all.contexts.is_empty());
+}
+
+/// The program that asked for the password sets one with the size 0 behind its
+/// use. Without a label too: nothing is unpacked.
+#[test]
+fn a_context_forgets_its_password_when_it_is_told_to() {
+    let mut all = Credentials::default();
+    let (one, other) = (entered(&mut all, USER), entered(&mut all, USER));
+    all.set_label(None);
+    let empty = [&one[..], &PACKED.to_le_bytes(), &[0; 4], &[0; 13]].concat();
+    // The size that our 27.3.1 boot has sent.
+    assert_eq!(HEAD + COMMAND + empty.len(), 73);
+    assert_eq!(run(&mut all, SET, &empty), Ok(vec![]));
+    for kind in [PACKED, AGE] {
+        let none = Err(Refusal::NoPassword);
+        assert_eq!(read(&mut all, USER, &one, kind, false), none);
+        assert!(read(&mut all, USER, &other, kind, false).is_ok());
+    }
+    assert_eq!(all.password(&one), Ok(None));
+}
+
+#[test]
+fn a_question_for_the_password_that_is_not_known_whole_fails() {
+    let mut all = Credentials::default();
+    let handle = entered(&mut all, USER);
+    for (kind, parameters) in [
+        (PACKED, [&[1, 0, 0, 0][..], &HOW].concat()),
+        (AGE, vec![0; 4]),
+    ] {
+        let good = [&handle[..], &kind.to_le_bytes(), &[0], &parameters].concat();
+        assert!(read_with(&mut all, USER, &good).is_ok());
+        for at in 0..good.len() {
+            assert!(read_with(&mut all, USER, &good[..at]).is_err(), "{at}");
+        }
+        for at in HANDLE + 4..good.len() {
+            let mut bad = good.clone();
+            bad[at] ^= 2;
+            assert_eq!(read_with(&mut all, USER, &bad), Err(Refusal::Parameter));
+        }
+        let longer = [&good[..], &[0]].concat();
+        assert_eq!(read_with(&mut all, USER, &longer), Err(Refusal::Parameter));
+    }
 }
