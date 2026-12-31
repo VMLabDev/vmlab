@@ -673,28 +673,40 @@ pub(super) fn run(cli: &Cli) -> Result<Option<ExitCode>> {
             place.refusal().unwrap_or_default()
         ),
     };
-    let lab = match rule.lab {
-        LabOf::Folder => Some(lab::current_lab()?),
-        LabOf::Either => lab::current_lab().ok(),
-        LabOf::IfAny => match lab::lab_root_here() {
-            Ok(_) => Some(lab::current_lab()?),
-            Err(_) => None,
-        },
-        LabOf::Words if rule.files => named_lab(&server, &cli.command),
-        LabOf::Words => None,
+    let prepare = || {
+        let lab = match rule.lab {
+            LabOf::Folder => Some(lab::current_lab()?),
+            LabOf::Either => lab::current_lab().ok(),
+            LabOf::IfAny => match lab::lab_root_here() {
+                Ok(_) => Some(lab::current_lab()?),
+                Err(_) => None,
+            },
+            LabOf::Words if rule.files => named_lab(&server, &cli.command),
+            LabOf::Words => None,
+        };
+        let lab = match lab {
+            // The server knows the lab by its real path.
+            Some((name, root)) => Some((name, root.canonicalize()?)),
+            None => None,
+        };
+        let files = match &lab {
+            Some((_, folder)) if rule.files => {
+                let files = accept::list_of(folder)?;
+                check_operands(&cli.command, &files, &std::env::current_dir()?)?;
+                Some(files)
+            }
+            _ => None,
+        };
+        anyhow::Ok((lab, files))
     };
-    let lab = match lab {
-        // The server knows the lab by its real path.
-        Some((name, root)) => Some((name, root.canonicalize()?)),
-        None => None,
-    };
-    let files = match &lab {
-        Some((_, folder)) if rule.files => {
-            let files = accept::list_of(folder)?;
-            check_operands(&cli.command, &files, &std::env::current_dir()?)?;
-            Some(files)
+    let (lab, files, failed_lab) = match prepare() {
+        Ok((lab, files)) => (lab, files, false),
+        Err(error) if matches!(cli.command, Command::Doctor) => {
+            let why = format!("{error:#}").replace(['\r', '\n'], " ");
+            println!("missing: lab configuration — {why}");
+            (None, None, true)
         }
-        _ => None,
+        Err(error) => return Err(error),
     };
     let opens_ports = matches!(
         cli.command,
@@ -751,6 +763,7 @@ pub(super) fn run(cli: &Cli) -> Result<Option<ExitCode>> {
         end
     });
     match end {
+        Ok(Exit::Code(0)) if failed_lab => Ok(Some(ExitCode::FAILURE)),
         Ok(exit) => {
             if let (Exit::Code(0), Command::Console { vm, tcp, clipboard }) = (exit, &cli.command) {
                 let (lab, vm) = lab::split_vm_ref(vm)?;
