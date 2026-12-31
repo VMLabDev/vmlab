@@ -613,6 +613,23 @@ pub(crate) mod tests {
             tokio::spawn(async move { serve(&registration, &work).await })
         }
 
+        /// It gives the ports of the labs in the file `labs` beside the mount of
+        /// each client. The sockets are below `runtime`.
+        pub(crate) async fn link_daemon_with_ports(&self, uid: u32, runtime: PathBuf) -> PathBuf {
+            let mounts = self.mounts(uid);
+            let client = mounts.place(ClientNumber([uid as u8; 16])).unwrap();
+            let work = Work {
+                runtime,
+                labs: |client| {
+                    let text = std::fs::read(client.folder().join("labs"))?;
+                    Ok(serde_json::from_slice(&text)?)
+                },
+                ..Work::new("/bin/false".into(), mounts)
+            };
+            self.serve_work(uid, work).await;
+            client.folder().to_owned()
+        }
+
         /// It takes a lab for down after so long.
         pub(crate) async fn link_daemon_with_idle(&self, uid: u32, program: &Path, idle: Duration) {
             let work = Work {

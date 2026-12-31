@@ -1219,6 +1219,10 @@ mod tests {
     use crate::client_files::accepted::Accepted;
     use crate::client_files::fuzzing::World;
     use crate::client_files::message::{Answer, Request as FileRequest, Target};
+    use crate::client_ports::{Port, Transport, Wanted};
+    use crate::labd::client_ports::ClientPorts;
+    use crate::status::ClientPortState;
+    use tokio::io::AsyncReadExt as _;
     use vmlab_link::accounts::ClientNumber;
 
     use crate::linkd::tests::{ALICE, BOB, Server, server};
@@ -2226,5 +2230,220 @@ mod tests {
         assert_eq!(back["XDG_RUNTIME_DIR"], "/run/user/1 $(x)");
         assert_eq!(words("/home/ann b/vmlab", "ann"), None);
         assert_eq!(words("/vmlab", "a;b"), None);
+    }
+
+    /// A lab daemon with forwards, whose guest gives back what it gets.
+    struct Lab {
+        runtime: tempfile::TempDir,
+        ports: Arc<ClientPorts>,
+        cancel: tokio_util::sync::CancellationToken,
+    }
+
+    impl Lab {
+        async fn new(server: &Server, folder: &Path) -> Self {
+            let runtime = tempfile::tempdir().unwrap();
+            let client = server
+                .link_daemon_with_ports(ALICE, runtime.path().to_owned())
+                .await;
+            std::fs::create_dir_all(&client).unwrap();
+            let labs = serde_json::json!({ "demo": folder });
+            std::fs::write(client.join("labs"), labs.to_string()).unwrap();
+            let sockets = crate::paths::lab_ports_dir_in(runtime.path(), "demo");
+            let client = crate::client_paths::Client::new(client);
+            let ports = Arc::new(ClientPorts::at(client, sockets));
+            let events = tokio::sync::broadcast::channel(16).0;
+            let events = Arc::new(crate::labd::events::EventLog::new("demo", events).unwrap());
+            let cancel = tokio_util::sync::CancellationToken::new();
+            ports.clone().serve(events, cancel.clone()).await.unwrap();
+            Self {
+                runtime,
+                ports,
+                cancel,
+            }
+        }
+
+        /// A machine starts with this forward, in place of all others.
+        fn forward(&self, id: u64, port: Port) {
+            let echo = crate::labd::one_shot::bind_private(&self.ports.socket(id)).unwrap();
+            tokio::spawn(async move {
+                while let Ok((stream, _)) = echo.accept().await {
+                    let (mut from, mut to) = split(stream);
+                    tokio::spawn(async move {
+                        let _ = copy(&mut from, &mut to).await;
+                        let _ = to.shutdown().await;
+                    });
+                }
+            });
+            self.ports.set(vec![Wanted {
+                id,
+                machine: "web".into(),
+                guest_port: 80,
+                port,
+                held: None,
+            }]);
+        }
+
+        async fn wait(&self, id: u64, state: ClientPortState) -> (Option<String>, Option<u16>) {
+            wait_for("the state of a port", || {
+                self.ports.state(id).0.state == state
+            })
+            .await;
+            let (at_client, port) = self.ports.state(id);
+            (at_client.reason, port)
+        }
+    }
+
+    fn any_port(transport: Transport) -> Port {
+        Port {
+            bind: std::net::Ipv4Addr::LOCALHOST,
+            port: None,
+            transport,
+        }
+    }
+
+    async fn echo(stream: &mut TcpStream, text: &[u8]) {
+        stream.write_all(text).await.unwrap();
+        let mut back = vec![0; text.len()];
+        let read = stream.read_exact(&mut back);
+        timeout(Duration::from_secs(20), read).await.unwrap().unwrap();
+        assert_eq!(back, text);
+    }
+
+    #[tokio::test]
+    async fn pf4_a_port_stays_open_over_a_cut_and_a_new_start_of_the_machine() {
+        let server = server();
+        let mut here = here(&server).await;
+        let world = World::new();
+        here.accept(&world.list);
+        let lab = Lab::new(&server, &world.list.lab).await;
+        here.serve_files(&world.list).await.unwrap();
+        lab.forward(1, any_port(Transport::Tcp));
+        let port = lab.wait(1, ClientPortState::Open).await.1.unwrap();
+        let mut old = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        let large = vec![7; 3_000_000];
+        let (mut read, mut write) = old.split();
+        let mut back = vec![0; large.len()];
+        let both = async { tokio::join!(write.write_all(&large), read.read_exact(&mut back)) };
+        let (sent, came) = timeout(Duration::from_secs(20), both).await.unwrap();
+        sent.unwrap();
+        came.unwrap();
+        assert!(back == large);
+        // One direction can end before the other one.
+        let mut half = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        half.write_all(b"all of it").await.unwrap();
+        half.shutdown().await.unwrap();
+        let mut rest = String::new();
+        half.read_to_string(&mut rest).await.unwrap();
+        assert_eq!(rest, "all of it");
+
+        here.wire.cut().await;
+        // It is an error and no end, or a part would look like all.
+        let end = timeout(Duration::from_secs(20), old.read(&mut [0])).await;
+        assert_eq!(
+            end.unwrap().unwrap_err().kind(),
+            io::ErrorKind::ConnectionReset
+        );
+        lab.wait(1, ClientPortState::Away).await;
+        // The port is still there. This one is told that nobody answers.
+        let mut early = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        let end = timeout(Duration::from_secs(20), early.read(&mut [0])).await;
+        assert_eq!(end.unwrap().unwrap_or(0), 0);
+        here.wire.mend().await;
+        assert_eq!(lab.wait(1, ClientPortState::Open).await.1, Some(port));
+        let mut new = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        echo(&mut new, b"back").await;
+
+        // A machine that starts again has another number, and the same port.
+        lab.ports.set(Vec::new());
+        wait_for("the end of the port", || {
+            std::net::TcpStream::connect(("127.0.0.1", port)).is_err()
+        })
+        .await;
+        lab.forward(2, any_port(Transport::Tcp));
+        assert_eq!(lab.wait(2, ClientPortState::Open).await.1, Some(port));
+        let mut new = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        echo(&mut new, b"again").await;
+
+        // The next client program opens it too. A lab daemon that ends closes it.
+        here.task.abort();
+        here.program.close().await;
+        let program = Program::new(here.servers()).unwrap();
+        program.serve_last();
+        lab.wait(2, ClientPortState::Opening).await;
+        assert_eq!(lab.wait(2, ClientPortState::Open).await.1, Some(port));
+        lab.cancel.cancel();
+        std::fs::remove_dir_all(lab.runtime.path().join("labs")).unwrap();
+        lab.ports.set(Vec::new());
+        wait_for("the end of the port", || {
+            std::net::TcpStream::connect(("127.0.0.1", port)).is_err()
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn pf6_datagrams_reach_the_guest_and_come_back() {
+        let server = server();
+        let here = here(&server).await;
+        let world = World::new();
+        here.accept(&world.list);
+        let lab = Lab::new(&server, &world.list.lab).await;
+        here.serve_files(&world.list).await.unwrap();
+        lab.forward(1, any_port(Transport::Udp));
+        let port = lab.wait(1, ClientPortState::Open).await.1.unwrap();
+        let mut peers = Vec::new();
+        for n in 0..3u8 {
+            let peer = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+            peer.connect(("127.0.0.1", port)).await.unwrap();
+            peer.send(&vec![n; 1000 + usize::from(n)]).await.unwrap();
+            peers.push(peer);
+        }
+        // Each one gets its own back, and with the right length.
+        for (n, peer) in (0u8..).zip(&peers) {
+            let mut back = vec![9; 5000];
+            let came = timeout(Duration::from_secs(20), peer.recv(&mut back));
+            let count = came.await.unwrap().unwrap();
+            assert_eq!(back[..count], vec![n; 1000 + usize::from(n)]);
+        }
+    }
+
+    #[tokio::test]
+    async fn pf5_a_taken_port_has_a_reason_and_opens_when_it_is_free() {
+        let server = server();
+        let here = here(&server).await;
+        let mut world = World::new();
+        here.accept(&world.list);
+        let lab = Lab::new(&server, &world.list.lab).await;
+        let other = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = other.local_addr().unwrap().port();
+        let wanted = Port {
+            port: Some(port),
+            ..any_port(Transport::Tcp)
+        };
+        world.list.ports.insert(wanted);
+        let taken = format!("port {port} is taken by another program");
+        // The command says it before the lab starts.
+        let said = here.serve_files(&world.list).await.unwrap();
+        assert_eq!(said, [taken.clone()]);
+        lab.forward(1, wanted);
+        assert_eq!(lab.wait(1, ClientPortState::Closed).await.0, Some(taken));
+        drop(other);
+        lab.wait(1, ClientPortState::Open).await;
+        let mut stream = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        echo(&mut stream, b"now").await;
+        // Its own port is not one that something else has.
+        assert!(here.serve_files(&world.list).await.unwrap().is_empty());
+
+        // PF3: the lab file does not ask for the whole network.
+        let everywhere = Port {
+            bind: std::net::Ipv4Addr::UNSPECIFIED,
+            ..any_port(Transport::Tcp)
+        };
+        lab.forward(2, everywhere);
+        let why = lab.wait(2, ClientPortState::Closed).await.0.unwrap();
+        assert!(why.contains("does not ask for"), "{why}");
+        // The user changes the lab file and runs `up` again.
+        world.list.ports.insert(everywhere);
+        here.serve_files(&world.list).await.unwrap();
+        lab.wait(2, ClientPortState::Open).await;
     }
 }

@@ -1152,6 +1152,44 @@ async fn udp_port_forward_end_to_end() {
     assert_eq!(&buf[..n], b"answer");
 }
 
+/// A forward that opens on a client of this server (PRD §23.8) is a private
+/// socket here, which goes with the forward.
+#[tokio::test]
+async fn a_forward_can_be_a_private_socket() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let (engine, mut rx) = engine();
+    engine.learn_mac(GUEST_IP, GUEST_MAC);
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("one");
+    let spawn = |port, is_udp| {
+        PortForwarder::spawn_socket_forward(&path, engine.clone(), GUEST_IP, port, is_udp).unwrap()
+    };
+    let udp = spawn(53, true);
+    let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o600);
+    let mut peer = tokio::net::UnixStream::connect(&path).await.unwrap();
+    peer.write_all(b"\x05\0query").await.unwrap();
+    let query = recv_udp(&mut rx).await;
+    assert_eq!((query.dst, &query.payload[..]), ((GUEST_IP, 53), &b"query"[..]));
+    guest_udp(&engine, 53, query.src, b"answer").await;
+    let mut answer = [0; 8];
+    timeout(WAIT, peer.read_exact(&mut answer)).await.unwrap().unwrap();
+    assert_eq!(&answer, b"\x06\0answer");
+    udp.abort();
+    let _ = udp.await;
+    assert!(!path.exists());
+
+    let _tcp = spawn(80, false);
+    let mut stream = tokio::net::UnixStream::connect(&path).await.unwrap();
+    let (gw, g_seq, g_ack) = guest_accept_active(&engine, &mut rx, 80, 31337).await;
+    let hello = b"hello";
+    guest_tcp(&engine, 80, gw, g_seq, g_ack, TCP_ACK | TCP_PSH, hello, &[]).await;
+    let mut came = [0; 5];
+    timeout(WAIT, stream.read_exact(&mut came)).await.unwrap().unwrap();
+    assert_eq!(&came, hello);
+}
+
 #[tokio::test]
 async fn udp_port_forward_skips_a_full_peer_queue() {
     use crate::sync::LockRecover;

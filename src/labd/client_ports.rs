@@ -84,7 +84,7 @@ impl ClientPorts {
         Some(Arc::new(Self::at(client, folder)))
     }
 
-    fn at(client: Client, folder: PathBuf) -> Self {
+    pub fn at(client: Client, folder: PathBuf) -> Self {
         Self {
             client,
             folder,
