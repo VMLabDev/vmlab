@@ -235,8 +235,17 @@ pub struct SocketConnector;
 #[async_trait]
 impl Connector for SocketConnector {
     async fn connect(&self, dst: SocketAddrV4) -> std::io::Result<Box<dyn HostConn>> {
-        Ok(Box::new(TcpStream::connect(dst).await?))
+        Ok(Box::new(dial(dst).await?))
     }
+}
+
+/// Without the delay of Nagle: the guest has decided already what goes out as one
+/// piece. With it, the last part of each write to a share waited 40 ms for the
+/// acknowledgement of `smbd`.
+async fn dial(dst: SocketAddrV4) -> std::io::Result<TcpStream> {
+    let stream = TcpStream::connect(dst).await?;
+    stream.set_nodelay(true)?;
+    Ok(stream)
 }
 
 // ---------------------------------------------------------------------------
@@ -1227,5 +1236,15 @@ mod unit {
         assert!(flow.ooo.is_empty());
         let taken: Vec<u8> = flow.to_host.iter().copied().collect();
         assert_eq!(taken, b"_abcdefhi");
+    }
+
+    /// Else each write to a share waits for a late acknowledgement of `smbd`.
+    #[tokio::test]
+    async fn a_guests_data_goes_on_without_delay() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let std::net::SocketAddr::V4(at) = listener.local_addr().unwrap() else {
+            unreachable!()
+        };
+        assert!(dial(at).await.unwrap().nodelay().unwrap());
     }
 }

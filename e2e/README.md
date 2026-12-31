@@ -188,6 +188,15 @@ is replaced and the link daemon starts again, and each file that it finished mus
 client. Then it swaps a folder for a link to a folder of the server for one minute, and inotify
 must see no program open anything there. It fails without the template.
 
+The `server_shares_windows` scenario gives a Linux and a Windows guest on the server the same
+folder of the client, with `x86_64/debian-13@13.20261001.1` and
+`x86_64/windows-server-2025@26100.1742.9`. The Windows guest has it through the Samba server that
+vmlab starts. It checks changes in all directions, a read-only share, names that Windows does not
+allow, long paths, times, locks between two programs, and a file that the client changes while the
+guest has it open. In a cut each file that a Windows program saw end well must be right at the
+client, also one that was written without a flush. Then the Linux guest and the client swap folders
+for links, and inotify must see no program open anything in the folder of the server.
+
 The `macos` scenario boots `x86_64/macos-tahoe` on the run's hypervisor
 (`vm.macos`): `validate`, the hypervisor `status -v` names, agent readiness,
 `sw_vers` over `exec`, a PNG screenshot and `vm stop`. It needs the Apple SMC
