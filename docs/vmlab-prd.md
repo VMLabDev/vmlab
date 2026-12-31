@@ -4276,7 +4276,11 @@ m1n1, U-Boot and Linux.
   `sep-session` beside the disk, and go with it into the template, its clones,
   offline snapshots and freezes, and never into an archive. A VM's own file
   takes the place of its template's. Without one that request fails, and one
-  line in the log of vmlab-hv names the setting.
+  line in the log of vmlab-hv names the setting. One line of the file can have
+  the word `password-label` in place of a source (card #3759): its name is a
+  label that the credential manager needs, and no field. Without that line
+  Passwords and Keychain Access stay locked, one line in the log says that the
+  label is missing, and the file is valid.
   **With one `login` and `gpu { mode = "agx" }` the build boots macOS**
   (`template/macos_setup.rs`, card #3275). Before it composes the disk it
   asks the host for a GPU that can draw the login window, for the space and,

@@ -1505,11 +1505,15 @@ fn with_memory(sep: &mut Sep) -> Memory {
 /// The four set-up requests of the key store's buffers, in the kernel's
 /// order.
 fn set_up_key_store(sep: &mut Sep, input: (u32, u32), output: (u32, u32)) {
+    set_up_buffers(sep, SKS_ENDPOINT, input, output);
+}
+
+fn set_up_buffers(sep: &mut Sep, endpoint: u8, input: (u32, u32), output: (u32, u32)) {
     for (kind, data) in CONTROL_SETUP
         .into_iter()
         .zip([input.1, input.0, output.1, output.0])
     {
-        let request = message(CONTROL_ENDPOINT, 9, kind, SKS_ENDPOINT, data);
+        let request = message(CONTROL_ENDPOINT, 9, kind, endpoint, data);
         assert_eq!(
             exchange(sep, request).last(),
             Some(&message(CONTROL_ENDPOINT, 9, CONTROL_ACK, 0, data))
@@ -1899,4 +1903,94 @@ fn the_key_bags_answer_a_27_3_1_guest_through_its_buffers() {
     sep.reset().unwrap();
     let memory = set_up(&mut sep);
     assert_eq!(key_bag(&mut sep, &memory, SAVE, &save(1)), no_session);
+}
+
+/// Card #3759: the credential manager reads the request of macOS 27.3.1 from
+/// the buffer that the guest set up, and answers into the other one: the size
+/// in the two bytes of the message's type and parameter, and 0 as the error.
+/// A refusal has the error word and no output. A restart, a restored snapshot
+/// and a sleep's first message make no context. A machine without the setting,
+/// a 13.5 one, keeps the answers and the silence that it had, with the same
+/// buffers and the same requests.
+#[test]
+fn the_credential_manager_answers_a_27_3_1_guest_through_its_buffers() {
+    use credentials::{REQUEST, Refusal, tests as contexts};
+    let send = |sep: &mut Sep, memory: &Memory, command: u8, body: &[u8]| {
+        let bytes = contexts::request(command, body);
+        let mut held = memory.lock().unwrap();
+        held[..bytes.len()].copy_from_slice(&bytes);
+        held[0x2000..].fill(0);
+        drop(held);
+        let sent = message(SCRD_ENDPOINT, REQUEST, bytes.len() as u8, 0, 0);
+        let replies = exchange(sep, sent);
+        let written = memory.lock().unwrap()[0x2000..].to_vec();
+        (replies, written)
+    };
+    let set_up = |sep: &mut Sep| {
+        let memory = with_memory(sep);
+        boot(sep);
+        set_up_buffers(sep, SCRD_ENDPOINT, (INPUT, 4096), (OUTPUT, 4096));
+        assert_eq!(sep.boot().key_store, key_store::Buffers::default());
+        memory
+    };
+    let make = contexts::USER.to_le_bytes();
+    let no = [message(SCRD_ENDPOINT, REQUEST, 0, 0, SCRD_FAILED)];
+
+    let mut sep = Sep::new("apple/sep");
+    sep.fail_unknown_credentials();
+    let memory = set_up(&mut sep);
+    for again in [0, 1, 2] {
+        let (replies, written) = send(&mut sep, &memory, credentials::CREATE, &make);
+        assert_eq!(replies, [message(SCRD_ENDPOINT, REQUEST, 0x21, 0, 0)]);
+        let handle = written[credentials::ANSWER_HEAD..][..credentials::HANDLE].to_vec();
+        assert!(written[0x21..].iter().all(|byte| *byte == 0));
+        let (replies, _) = send(&mut sep, &memory, credentials::SHARE, &handle);
+        assert_eq!(replies, [message(SCRD_ENDPOINT, REQUEST, 12, 0, 0)]);
+        match again {
+            0 => {
+                let state = sep.save_state().unwrap();
+                sep.restore_state(&state).unwrap();
+            }
+            1 => {
+                sep.reset().unwrap();
+                boot(&mut sep);
+                set_up_buffers(&mut sep, SCRD_ENDPOINT, (INPUT, 4096), (OUTPUT, 4096));
+            }
+            _ => break,
+        }
+        // The context of before is gone, and nothing is written.
+        let (replies, written) = send(&mut sep, &memory, credentials::SHARE, &handle);
+        assert_eq!(replies, no);
+        assert!(written.iter().all(|byte| *byte == 0));
+    }
+    // A command that is not built, and a buffer that is too small.
+    assert_eq!(send(&mut sep, &memory, 0x33, &[]).0, no);
+    set_up_buffers(&mut sep, SCRD_ENDPOINT, (INPUT, 16), (OUTPUT, 4096));
+    assert_eq!(send(&mut sep, &memory, credentials::VERSION, &[0]).0, no);
+    set_up_buffers(&mut sep, SCRD_ENDPOINT, (INPUT, 4096), (OUTPUT, 8));
+    assert_eq!(send(&mut sep, &memory, credentials::VERSION, &[0]).0, no);
+    assert!(!sep.credentials.refuse(0x33, Refusal::NotBuilt));
+    // 13.5 sends another number in the place of the tag: its answers are those
+    // of the list.
+    assert_eq!(
+        exchange(&mut sep, message(SCRD_ENDPOINT, 1, 0x08, 0, 0)),
+        [message(SCRD_ENDPOINT, 1, 0x00, 0, 0)]
+    );
+
+    // 13.5: no request is read, and no context is made.
+    let mut old = Sep::new("apple/sep");
+    let memory = set_up(&mut old);
+    for command in [credentials::CREATE, credentials::VERSION] {
+        let (replies, written) = send(&mut old, &memory, command, &make);
+        assert_eq!(replies, []);
+        assert!(written.iter().all(|byte| *byte == 0));
+    }
+    let mut plain = Sep::new("apple/sep");
+    boot(&mut plain);
+    for tag in [1, REQUEST] {
+        for kind in 0..=u8::MAX {
+            let sent = message(SCRD_ENDPOINT, tag, kind, 0, 0);
+            assert_eq!(exchange(&mut old, sent), exchange(&mut plain, sent));
+        }
+    }
 }
