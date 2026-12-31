@@ -9,6 +9,7 @@ use parking_lot::Mutex;
 use vm_memory::{Bytes, GuestAddress};
 
 use super::*;
+use crate::nic::phy::{BMSR_AN_COMPLETE, BMSR_LINK};
 
 const MAC: [u8; 6] = [0x52, 0x54, 0x00, 0x21, 0x84, 0x01];
 const PEER: [u8; 6] = [0x52, 0x54, 0x00, 0x00, 0x00, 0x99];
@@ -645,6 +646,40 @@ fn a_restarted_negotiation_ends_in_a_link_event() {
     nic.dev.link_changed(false);
     nic.mdio(0, Some(0x1340));
     assert_eq!(nic.dev.poll_timers(Instant::now()), None);
+}
+
+/// Card #3815, stop G3460: the link is down from a reset of the PHY or a
+/// restart of its negotiation until the link event. The driver of macOS sets
+/// up a link that is up with a pause of 1 s and then looks for another
+/// change, so no event may come in that time.
+#[test]
+fn the_link_is_down_until_the_event_that_ends_a_negotiation() {
+    for control in [0x8000, 0x1200] {
+        let mut nic = Nic::new();
+        nic.rings();
+        let up = BMSR_LINK | BMSR_AN_COMPLETE;
+        assert_eq!(nic.mdio(1, None) & up, up);
+        nic.write(MAC_STATUS, MAC_STATUS_LNKSTATE_CHANGED);
+        let before = Instant::now();
+        nic.mdio(0, Some(control));
+        assert_eq!(nic.mdio(1, None) & up, 0, "down after {control:#x}");
+        assert_eq!(nic.mdio(MII_TG3_AUX_STAT as u32, None), 0);
+        // The pause of the driver passes with no event.
+        let pause = before + std::time::Duration::from_secs(1);
+        assert!(nic.dev.poll_timers(pause).is_some_and(|at| at > pause));
+        assert_eq!(nic.read(MAC_STATUS) & MAC_STATUS_LNKSTATE_CHANGED, 0);
+        assert_eq!(nic.mdio(1, None) & up, 0);
+        // The end is one event, and the link is up with it.
+        assert_eq!(nic.dev.poll_timers(Instant::now() + NEGOTIATION), None);
+        assert_ne!(nic.read(MAC_STATUS) & MAC_STATUS_LNKSTATE_CHANGED, 0);
+        assert_eq!(nic.mdio(1, None) & up, up);
+        // A PHY that is powered down ends its negotiation without one.
+        nic.write(MAC_STATUS, MAC_STATUS_LNKSTATE_CHANGED);
+        nic.mdio(0, Some(control));
+        nic.mdio(0, Some(0x0800));
+        assert_eq!(nic.dev.poll_timers(Instant::now() + NEGOTIATION), None);
+        assert_eq!(nic.read(MAC_STATUS) & MAC_STATUS_LNKSTATE_CHANGED, 0);
+    }
 }
 
 #[test]
