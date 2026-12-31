@@ -3,6 +3,10 @@
 //! priority, from when the device opens. Each module is a part that the pipelines
 //! link (`parts.rs`), and it stays until the device goes. A draw takes one only
 //! when it is compiled, so no job waits for these builds.
+//!
+//! G3141: each is also linked to a whole pipeline here. The driver of an RTX 5090
+//! does most of the work for a module when a pipeline links it for the first time
+//! (1.8 s to 2.1 s in a job of 27.3.1), and 3 to 12 ms for each one after that.
 
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -10,13 +14,14 @@ use std::thread::JoinHandle;
 use std::time::Instant;
 
 use ash::vk;
-use vmlab_hv_agx::translate::PLANES_PUSH_BYTES;
 use vmlab_hv_agx::translate::general::forms;
+use vmlab_hv_agx::translate::{self, PLANES_PUSH_BYTES};
 
+use super::super::draw::{Shader, Topology};
 use super::super::general::{self, Set};
 use super::fill::{NICE, threads};
 use super::kernels::BUILD_STACK;
-use super::{FragmentPart, Gpu, Held, Maker, ModuleKey, PUSH_STAGES, VkResult, host_module, vkerr};
+use super::{DrawPipeline, Gpu, HostRaster, Maker, VkResult};
 
 /// The components of the position and of every varying, and of the planes with their
 /// reference corner.
@@ -29,8 +34,9 @@ struct Work {
     set: Arc<Set>,
     stop: Arc<AtomicBool>,
     next: AtomicUsize,
-    /// They stay in [`Maker::parts`] as long as something holds them.
-    held: Mutex<Vec<Held<FragmentPart>>>,
+    /// The pipelines, whose modules stay in [`Maker::parts`] as long as
+    /// something holds them.
+    held: Mutex<Vec<DrawPipeline>>,
     started: Instant,
 }
 
@@ -48,6 +54,15 @@ impl Compiling {
             let _ = thread.join();
         }
     }
+
+    /// The whole pipelines that are there.
+    #[cfg(test)]
+    pub fn linked(&self) -> usize {
+        let held = self.work.held.lock().unwrap();
+        held.iter()
+            .filter(|p| p.pipeline != vk::Pipeline::null() && p.part.is_some())
+            .count()
+    }
 }
 
 impl Drop for Compiling {
@@ -55,6 +70,12 @@ impl Drop for Compiling {
         self.work.stop.store(true, Ordering::Relaxed);
         for thread in self.threads.drain(..) {
             let _ = thread.join();
+        }
+        let mut held = (self.work.held.lock()).unwrap_or_else(PoisonError::into_inner);
+        for pipeline in held.drain(..) {
+            // SAFETY: handles of the device, whose drop comes after this one, and
+            // which no command names.
+            unsafe { self.work.maker.destroy_draw(&pipeline) };
         }
     }
 }
@@ -70,10 +91,10 @@ impl Work {
             }
             let started = Instant::now();
             // SAFETY: the device's drop waits for this thread first.
-            match unsafe { self.compile(n) } {
-                Ok(part) => {
+            match unsafe { self.maker.general_pipeline(n) } {
+                Ok(pipeline) => {
                     let mut held = self.held.lock().unwrap_or_else(PoisonError::into_inner);
-                    held.push(part);
+                    held.push(pipeline);
                     drop(held);
                     self.set.is_built(n);
                     log::info!(
@@ -94,72 +115,55 @@ impl Work {
             }
         }
     }
-
-    /// # Safety
-    ///
-    /// The device lives until the call is over.
-    unsafe fn compile(&self, n: usize) -> VkResult<Held<FragmentPart>> {
-        // SAFETY: the function's contract.
-        unsafe { self.maker.general_part(n) }
-    }
-}
-
-/// The key that the pipelines of a draw with the general shader find its part by
-/// (`Maker::draw_pipeline`).
-fn stages() -> vk::ShaderStageFlags {
-    PUSH_STAGES | vk::ShaderStageFlags::GEOMETRY
 }
 
 impl Maker {
-    /// The part of module `n` of the general shader, compiled if it is not there.
+    /// A pipeline of module `n` of the general shader, whose vertex shader writes a
+    /// position alone. The module is the part that the draws find
+    /// (`Maker::draw_pipeline`).
     ///
     /// # Safety
     ///
     /// The device lives until the call is over.
-    unsafe fn general_part(&self, n: usize) -> VkResult<Held<FragmentPart>> {
-        let d = &self.device;
-        let fs = general::blank(n);
-        let features = &self.features;
-        let words = host_module(&fs.spirv, features.fused_fma, features.float_preserve)?;
-        let bindings = self.set_bindings(&fs, &general::slots(n), vk::ShaderStageFlags::FRAGMENT);
-        // SAFETY: handles of this live device and structures that ash builds. A
-        // pipeline and its layout do not need the module and the set's layout once
-        // they are made.
+    unsafe fn general_pipeline(&self, n: usize) -> VkResult<DrawPipeline> {
+        let vs = Shader {
+            spirv: Arc::new(translate::position_alone()),
+            ..Shader::none()
+        };
+        let slots = [general::slots(n), vs.slots()];
+        // SAFETY: the function's contract.
         unsafe {
-            let module = d
-                .create_shader_module(&vk::ShaderModuleCreateInfo::default().code(&words), None)
-                .map_err(vkerr("vkCreateShaderModule of the general shader"))?;
-            let made = (|| {
-                let set = d
-                    .create_descriptor_set_layout(
-                        &vk::DescriptorSetLayoutCreateInfo::default().bindings(&bindings),
-                        None,
-                    )
-                    .map_err(vkerr("vkCreateDescriptorSetLayout"))?;
-                let sets = [set, vk::DescriptorSetLayout::null()];
-                let ranges = [vk::PushConstantRange::default()
-                    .stage_flags(stages())
-                    .size(PLANES_PUSH_BYTES)];
-                let info = vk::PipelineLayoutCreateInfo::default()
-                    .flags(vk::PipelineLayoutCreateFlags::INDEPENDENT_SETS_EXT)
-                    .set_layouts(&sets)
-                    .push_constant_ranges(&ranges);
-                let layout = d
-                    .create_pipeline_layout(&info, None)
-                    .map_err(vkerr("vkCreatePipelineLayout"));
-                d.destroy_descriptor_set_layout(set, None);
-                let layout = layout?;
-                let key = (ModuleKey(fs.spirv.clone()), PLANES_PUSH_BYTES, stages(), 1);
-                self.parts.of(
-                    key,
-                    || self.fragment_part(module, layout, 1),
-                    |old| self.destroy_part(&old),
-                )
-            })();
-            d.destroy_shader_module(module, None);
-            made
+            self.draw_pipeline(
+                &vs,
+                &general::blank(n),
+                &slots,
+                &formats(n),
+                (vk::Format::UNDEFINED, vk::Format::UNDEFINED),
+                Topology::Triangles,
+                false,
+                PLANES_PUSH_BYTES,
+                false,
+                n.is_multiple_of(2),
+                1,
+                HostRaster::FILL,
+            )
         }
     }
+}
+
+/// Formats of the classes of the render targets of module `n`.
+fn formats(n: usize) -> Vec<vk::Format> {
+    let targets = forms::FORMS[n / 2].targets;
+    let slots = targets.iter().map(|t| t.0 as usize + 1).max().unwrap_or(0);
+    let mut formats = vec![vk::Format::UNDEFINED; slots];
+    for &(target, integer) in targets {
+        formats[target as usize] = match (target, integer) {
+            (_, true) => vk::Format::R32G32B32A32_UINT,
+            (0, false) => vk::Format::B8G8R8A8_UNORM,
+            (_, false) => vk::Format::R16G16B16A16_SFLOAT,
+        };
+    }
+    formats
 }
 
 impl Gpu {
