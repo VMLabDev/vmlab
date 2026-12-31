@@ -524,6 +524,8 @@ pub(crate) enum NoConnection {
     /// The port service is of another version.
     Service(&'static str),
     Failed(String),
+    /// The connection is there, and the server does not give what was asked for.
+    Refused(String),
 }
 
 impl NoConnection {
@@ -548,6 +550,7 @@ impl NoConnection {
             NoConnection::KeyUsedTwice => "two machines use the same key",
             NoConnection::Version(_) | NoConnection::Service(_) => "another version of vmlab",
             NoConnection::Failed(_) => "the connection failed",
+            NoConnection::Refused(_) => "refused",
         }
     }
 
@@ -583,6 +586,7 @@ impl NoConnection {
             NoConnection::Failed(why) => {
                 format!("The connection to the server \"{server}\" failed: {why}")
             }
+            NoConnection::Refused(why) => format!("The server \"{server}\" refused it: {why}"),
         }
     }
 }

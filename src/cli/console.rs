@@ -26,6 +26,8 @@ use tokio::net::UnixStream;
 use super::lab::{current_lab, lab_status, split_vm_ref};
 use crate::cli::daemon;
 use crate::clientd::{self, Want};
+use crate::config::hypervisor::HypervisorKind;
+use crate::remote_console;
 use crate::status::{MachineKind, PowerState};
 use crate::viewer::{self, ConsoleViewer, Transport};
 
@@ -104,17 +106,54 @@ pub fn cmd_console(vm_ref: &str, tcp: bool, clipboard: Option<String>) -> Result
 }
 
 /// The console of a machine that runs on this server, which has said that there
-/// is one. The native viewer needs the memory of the machine, so it cannot show
-/// it yet.
+/// is one.
 pub(super) fn open_from_server(server: &str, lab: &str, vm: &str, tcp: bool) -> Result<()> {
-    if !tcp && viewer::detect().is_some() {
-        return open_detached(Some(server), lab, vm);
+    if !tcp {
+        match viewer::detect_for(HypervisorKind::Vmlab, false) {
+            ConsoleViewer::Native(_) => return open_native(server, lab, vm),
+            ConsoleViewer::Vnc(Some(_)) => return open_detached(Some(server), lab, vm),
+            ConsoleViewer::Vnc(None) => {}
+        }
     }
     let display = Display::Server {
         server: server.to_owned(),
         machine: format!("{lab}/{vm}"),
     };
     tokio::runtime::Runtime::new()?.block_on(hold_bridge(display, lab, vm))
+}
+
+/// The native viewer, from a helper in the background. The helper has nobody to tell
+/// what goes wrong, so the first try is here.
+fn open_native(server: &str, lab: &str, vm: &str) -> Result<()> {
+    let picture = Want::Picture(format!("{lab}/{vm}"));
+    tokio::runtime::Runtime::new()?.block_on(clientd::call(server, picture))?;
+    viewer::spawn_detached_native(server, lab, vm)?;
+    println!("opened {lab}/{vm} in vmlab-hv-viewer");
+    Ok(())
+}
+
+/// Shows a machine of a server in the native viewer, until its window closes or the
+/// machine is down. The viewer connects to a socket that is only for it.
+pub fn run_native(server: &str, lab: &str, vm: &str) -> Result<()> {
+    let ConsoleViewer::Native(viewer) = viewer::detect_for(HypervisorKind::Vmlab, false) else {
+        bail!("no vmlab-hv-viewer found");
+    };
+    tokio::runtime::Runtime::new()?.block_on(async {
+        let folder = socket_folder()?;
+        let socket = folder.path().join("display.sock");
+        let listener = crate::labd::one_shot::bind_private(&socket)
+            .with_context(|| format!("binding {}", socket.display()))?;
+        let mut window = tokio::process::Command::from(viewer.command_at(&socket, lab, vm))
+            .spawn()
+            .context("starting vmlab-hv-viewer")?;
+        let machine = format!("{lab}/{vm}");
+        let open = async |want| clientd::call(server, want).await;
+        tokio::select! {
+            _ = window.wait() => Ok(()),
+            // The viewer sees that this program has gone, and closes its window.
+            end = remote_console::client::serve(listener, &machine, open) => end,
+        }
+    })
 }
 
 fn open_detached(server: Option<&str>, lab: &str, vm: &str) -> Result<()> {
