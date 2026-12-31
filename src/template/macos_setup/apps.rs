@@ -168,9 +168,7 @@ impl Setup<'_> {
         until: Instant,
     ) -> Option<(i32, i32)> {
         loop {
-            let seen = guest
-                .run(&guest::APP_WINDOW, &[user, app.name], None)
-                .await;
+            let seen = guest.run(&guest::APP_WINDOW, &[user, app.name], None).await;
             if seen.exit_code == 0 {
                 let text = String::from_utf8_lossy(&seen.stdout).into_owned();
                 let mut words = text.split_whitespace().map(str::parse);
@@ -243,9 +241,7 @@ impl Setup<'_> {
                 let _ = display.send_keys("meta-w").await;
             }
             tokio::time::sleep(self.rig.times.app_look).await;
-            let left = guest
-                .run(&guest::APP_WINDOW, &[user, app.name], None)
-                .await;
+            let left = guest.run(&guest::APP_WINDOW, &[user, app.name], None).await;
             if left.exit_code != 0 {
                 return;
             }

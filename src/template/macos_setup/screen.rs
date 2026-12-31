@@ -120,7 +120,8 @@ pub(super) fn blank_tiles(image: &RgbImage) -> Option<Vec<u32>> {
         return None;
     }
     let first = DOCK.0 - layout(image)?;
-    let blank = (0..PROGRAMS).filter(|tile| plain(image, first + TILE * tile, DOCK.1, HALF) > PLAIN);
+    let blank =
+        (0..PROGRAMS).filter(|tile| plain(image, first + TILE * tile, DOCK.1, HALF) > PLAIN);
     Some(blank.map(|tile| tile + 1).collect())
 }
 

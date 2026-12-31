@@ -229,7 +229,7 @@ impl fake::Guest for Mac {
         if let Some(open) = &state.open
             && !self.blank_apps.contains(&&open[..])
         {
-            for (x, y) in (WINDOW_AT.1..868).flat_map(|y| (WINDOW_AT.0..1330).map(move |x| (x, y)))
+            for (x, y) in (WINDOW_AT.1..868).flat_map(|y| (WINDOW_AT.0..1510).map(move |x| (x, y)))
             {
                 image.put_pixel(x, y, image::Rgb([(x * 23 % 256) as u8; 3]));
             }
