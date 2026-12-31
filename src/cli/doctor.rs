@@ -262,7 +262,7 @@ pub(super) fn run() -> ExitCode {
         report.check(false, "working directory", "change to a readable directory");
         return report.finish();
     };
-    let root = paths::find_lab_root(&cwd).ok();
+    let root = super::lab::lab_root_here().ok();
     let ctx = HostContext::at(root.as_deref().unwrap_or(&cwd)).ok();
     report.check(
         ctx.is_some(),
@@ -278,12 +278,19 @@ pub(super) fn run() -> ExitCode {
         disk: 10 * GIB,
         ..Needs::default()
     };
-    let mut storage = cwd;
+    // A client of a server has no folder here.
+    let mut storage = match crate::client_paths::is_served() {
+        true => paths::data_dir(),
+        false => cwd,
+    };
     if let Some(root) = root {
         storage = paths::lab_local_dir(&root);
         if let (Ok(mut file), Some(ctx)) = (config::load_lab_root(&root), &ctx) {
             let valid = config::validate(&file, ctx).is_empty()
-                && crate::instance::apply(&mut file, &root).is_ok();
+                && match super::lab::lab_of_client() {
+                    Some(lab) => crate::instance::adopt(&mut file, &lab.name, &root).is_ok(),
+                    None => crate::instance::apply(&mut file, &root).is_ok(),
+                };
             report.check(valid, "lab validation", "run vmlab validate for details");
             needs = Needs::lab(&file, &ctx.profiles, &ctx.store, &dir, &mut report);
         } else {

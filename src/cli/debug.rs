@@ -21,7 +21,7 @@ use crate::proto::{CommandError, LabRequest};
 #[derive(Args)]
 pub struct DebugArgs {
     /// Machine, as [lab/]machine. It must already be running.
-    machine: String,
+    pub(super) machine: String,
     /// Emit the typed response as JSON.
     #[arg(long, global = true)]
     json: bool,
@@ -33,6 +33,44 @@ pub struct DebugArgs {
     virtual_address: bool,
     #[command(subcommand)]
     operation: DebugCommand,
+}
+
+/// What an operation does, for a server that runs it for a client.
+pub(super) enum Effect<'a> {
+    Shows,
+    Changes,
+    /// It writes this file.
+    Writes(&'a std::path::Path),
+    /// It opens a port.
+    Listens,
+}
+
+impl DebugArgs {
+    pub(super) fn effect(&self) -> Effect<'_> {
+        match &self.operation {
+            DebugCommand::Status | DebugCommand::Read { .. } | DebugCommand::Search { .. } => {
+                Effect::Shows
+            }
+            DebugCommand::Registers { values } if values.is_empty() => Effect::Shows,
+            DebugCommand::Pause
+            | DebugCommand::Continue
+            | DebugCommand::Step
+            | DebugCommand::Detach { .. }
+            | DebugCommand::Write { .. }
+            | DebugCommand::Registers { .. }
+            | DebugCommand::Break { .. }
+            | DebugCommand::Unbreak { .. } => Effect::Changes,
+            DebugCommand::Dump { path, .. } => Effect::Writes(path),
+            DebugCommand::Gdb { .. } => Effect::Listens,
+        }
+    }
+
+    pub(super) fn output_mut(&mut self) -> Option<&mut PathBuf> {
+        match &mut self.operation {
+            DebugCommand::Dump { path, .. } => Some(path),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Subcommand)]
@@ -345,6 +383,7 @@ pub fn run(args: DebugArgs) -> Result<()> {
                 output
                     .persist_noclobber(&path)
                     .with_context(|| format!("creating dump {}", path.display()))?;
+                let path = crate::client_paths::visible(&path);
                 return if args.json {
                     super::print_json(&serde_json::json!({"path":path,"bytes":length}))
                 } else {
