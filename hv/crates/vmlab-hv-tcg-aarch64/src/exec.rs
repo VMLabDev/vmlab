@@ -7646,9 +7646,7 @@ impl<M: Memory> Cpu<M> {
     fn register(&mut self, encoding: u16, rt: u8, write: bool) -> Result<(), Exception> {
         // SPRR and GXF (phase asahi N21, N22, card Z18), on a model with
         // them: the core answers, before the machine's hook.
-        if let Some(done) =
-            guarded_register(&mut self.state, &mut self.side, encoding, rt, write)
-        {
+        if let Some(done) = guarded_register(&mut self.state, &mut self.side, encoding, rt, write) {
             return done;
         }
         let value = match rt {
@@ -12439,7 +12437,10 @@ mod tests {
             gxf::SPRR_PERM_EL1,
             gxf::SPRR_UMPRR_EL1,
         ] {
-            assert!((0..3).all(|el| !inside.contains(&(el, encoding))), "{encoding:#x}");
+            assert!(
+                (0..3).all(|el| !inside.contains(&(el, encoding))),
+                "{encoding:#x}"
+            );
         }
         // What a translation, a context or an interrupt follows from.
         for name in [
@@ -12684,7 +12685,10 @@ mod tests {
                 cpu.state.retired = 0;
                 ends.push(cpu.state.clone());
             }
-            assert!(ends[0] == ends[1], "EL{el}, TIDCP {tidcp}, {raises:?}: the ends differ");
+            assert!(
+                ends[0] == ends[1],
+                "EL{el}, TIDCP {tidcp}, {raises:?}: the ends differ"
+            );
         }
     }
 

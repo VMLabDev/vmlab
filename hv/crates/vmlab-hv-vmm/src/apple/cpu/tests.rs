@@ -283,8 +283,8 @@ fn vm_tmr_fiq_ena_lets_the_guest_timers_reach_the_fiq_line_under_apple_m1() {
 mod p2 {
     use super::*;
     use vmlab_hv_tcg::FlatMemory;
-    use vmlab_hv_tcg_aarch64::sysreg::reg;
     use vmlab_hv_tcg_aarch64::asked::What;
+    use vmlab_hv_tcg_aarch64::sysreg::reg;
     use vmlab_hv_tcg_aarch64::{Cpu, Stop};
 
     const BASE: u64 = 0x4000_0000;
@@ -847,7 +847,10 @@ mod p2 {
                 let ((still, a), (first, second)) = (of(2), of(7));
                 assert_eq!((still + a, first + second), (600, 600));
                 assert!(still >= 590, "{still}");
-                assert!((290..=300).contains(&first), "{first}: while it stands still");
+                assert!(
+                    (290..=300).contains(&first),
+                    "{first}: while it stands still"
+                );
             }
             cpu.state.retired = 0;
             let values: Vec<_> = PMC.iter().map(|e| f.value(0, *e)).collect();
@@ -858,7 +861,10 @@ mod p2 {
         let sums = &ends[0].0;
         assert_eq!(sums[0], 2 * 300 * 123);
         let stood = 300 * 123 + 300 * 0x8c00;
-        assert!(sums[1] - sums[0] > stood + 300 * 600, "PMC7 counted: {sums:?}");
+        assert!(
+            sums[1] - sums[0] > stood + 300 * 600,
+            "PMC7 counted: {sums:?}"
+        );
     }
 
     /// Card #3784: each register that the thunk of compiled code reads or
@@ -906,7 +912,10 @@ mod p2 {
                     false => u64::MAX,
                 };
                 let least = if served || encoding == APCTL { 0 } else { 300 };
-                assert!((least..=most).contains(&by_loop), "{encoding:#x}: {by_loop}");
+                assert!(
+                    (least..=most).contains(&by_loop),
+                    "{encoding:#x}: {by_loop}"
+                );
                 cpu.state.retired = 0;
                 ends.push((
                     results(&cpu),

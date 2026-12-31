@@ -97,8 +97,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use parking_lot::Mutex;
 use vmlab_hv_devices::IrqLine;
-use vmlab_hv_tcg_aarch64::sysreg::{self, CpuModel, encoding};
 use vmlab_hv_tcg_aarch64::state::UNCOUNTED;
+use vmlab_hv_tcg_aarch64::sysreg::{self, CpuModel, encoding};
 use vmlab_hv_tcg_aarch64::{State, amx};
 
 use super::pmu;
