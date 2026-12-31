@@ -349,7 +349,7 @@ async fn serve(
         && (bind.is_loopback() || bind.is_unspecified())
         && let Some(curl) = windows::asker().await
     {
-        let ask = async |url| windows::curl(curl, url).await;
+        let ask = |url| windows::curl(curl, url);
         let (reached, others) = windows::who_answers(listener, ask).await?;
         early = others;
         match reached {
@@ -454,10 +454,13 @@ async fn serve_udp(
                     let Some(channel) = way.open(address).await else {
                         return;
                     };
-                    let back = async |datagram: Vec<u8>| {
-                        // The peer can be gone. Then nothing more comes from it.
-                        let _ = socket.send_to(&datagram, peer).await;
-                        Ok(())
+                    let back = |datagram: Vec<u8>| {
+                        let socket = &socket;
+                        async move {
+                            // The peer can be gone. Then nothing more comes from it.
+                            let _ = socket.send_to(&datagram, peer).await;
+                            Ok(())
+                        }
                     };
                     let _ = carry_datagrams(channel, from_peer, back, PEER_IDLE).await;
                 });

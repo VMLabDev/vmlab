@@ -156,10 +156,10 @@ async fn read_datagram(from: &mut (impl AsyncRead + Unpin)) -> io::Result<Vec<u8
 
 /// The datagrams of one peer in both directions, until one side ends or nothing
 /// came for `idle`.
-pub(crate) async fn carry_datagrams(
+pub(crate) async fn carry_datagrams<F: Future<Output = io::Result<()>>>(
     stream: impl AsyncRead + AsyncWrite,
     mut from: mpsc::Receiver<Vec<u8>>,
-    to: impl AsyncFn(Vec<u8>) -> io::Result<()>,
+    to: impl Fn(Vec<u8>) -> F,
     idle: Duration,
 ) -> io::Result<()> {
     let (mut read, mut write) = split(stream);
@@ -225,7 +225,7 @@ mod tests {
         let (send, from) = mpsc::channel(4);
         let (back, mut came) = mpsc::unbounded_channel();
         let idle = Duration::from_millis(300);
-        let to = async move |datagram| back.send(datagram).map_err(io::Error::other);
+        let to = move |datagram| std::future::ready(back.send(datagram).map_err(io::Error::other));
         let carried = tokio::spawn(async move { carry_datagrams(near, from, to, idle).await });
         let sizes = [0, 1, 65_507];
         for size in sizes {

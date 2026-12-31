@@ -250,9 +250,9 @@ impl PortForwarder {
                 Ok((to_guest, from_guest)) => {
                     tokio::spawn(async move {
                         let _place = place;
-                        let to = async |datagram| {
-                            let sent = to_guest.send(datagram).await;
-                            sent.map_err(std::io::Error::other)
+                        let to = |datagram| {
+                            let sent = to_guest.send(datagram);
+                            async { sent.await.map_err(std::io::Error::other) }
                         };
                         let _ = carry_datagrams(stream, from_guest, to, PEER_IDLE).await;
                     });

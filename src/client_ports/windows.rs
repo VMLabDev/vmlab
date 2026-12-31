@@ -78,9 +78,9 @@ pub(super) async fn curl(program: &PathBuf, url: String) -> Option<(i32, Vec<u8>
 
 /// Asks who gets the connections of Windows to this port. Connections that come
 /// meanwhile are given back, so none is lost.
-pub(super) async fn who_answers(
+pub(super) async fn who_answers<F: Future<Output = Option<(i32, Vec<u8>)>>>(
     listener: &TcpListener,
-    curl: impl AsyncFn(String) -> Option<(i32, Vec<u8>)>,
+    curl: impl Fn(String) -> F,
 ) -> io::Result<(Reached, Vec<TcpStream>)> {
     let port = listener.local_addr()?.port();
     let [question, answer] = [(); 2].map(|()| hex::encode(rand::random::<[u8; 16]>()));
@@ -181,9 +181,14 @@ mod tests {
         let _silent = TcpStream::connect(address).await.unwrap();
         // Windows needs a moment to notice the port.
         let tries = std::sync::atomic::AtomicUsize::new(0);
-        let curl = async |url| match tries.fetch_add(1, std::sync::atomic::Ordering::Relaxed) {
-            0 => Some((NOT_CONNECTED, Vec::new())),
-            _ => get(url).await,
+        let curl = |url| {
+            let first = tries.fetch_add(1, std::sync::atomic::Ordering::Relaxed) == 0;
+            async move {
+                match first {
+                    true => Some((NOT_CONNECTED, Vec::new())),
+                    false => get(url).await,
+                }
+            }
         };
         let (reached, mut others) = who_answers(&listener, curl).await.unwrap();
         assert_eq!((reached, others.len()), (Reached::Here, 2));
@@ -196,11 +201,11 @@ mod tests {
     async fn ws7_a_program_of_windows_that_has_the_port_is_noticed() {
         let listener = listener().await;
         for (code, text) in [(0, "a page"), (52, ""), (28, "")] {
-            let curl = async |_| Some((code, text.into()));
+            let curl = |_| std::future::ready(Some((code, text.into())));
             let (reached, _) = who_answers(&listener, curl).await.unwrap();
             assert_eq!(reached, Reached::Another, "{code}");
         }
-        let (reached, _) = who_answers(&listener, async |_| None).await.unwrap();
+        let (reached, _) = who_answers(&listener, |_| std::future::ready(None)).await.unwrap();
         assert_eq!(reached, Reached::Nobody);
     }
 }
