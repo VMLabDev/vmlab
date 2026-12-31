@@ -531,7 +531,7 @@ impl SegmentServices {
 /// Why a forward could not listen on `addr`. A `bind` naming an address the
 /// host does not have is the one failure a lab file causes on its own, so it
 /// says so rather than leaving it to the kernel's wording (§9.8).
-fn listen_error(addr: std::net::SocketAddr, e: &std::io::Error) -> String {
+pub(super) fn listen_error(addr: std::net::SocketAddr, e: &std::io::Error) -> String {
     if e.kind() == std::io::ErrorKind::AddrNotAvailable {
         return format!(
             "cannot listen on host {addr}: the host has no address {} (forward `bind`)",

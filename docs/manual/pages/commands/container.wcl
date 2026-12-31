@@ -162,10 +162,10 @@ page cmd_container {
 
   p <<DOC
     Runs one command inside the container through the guest agent, the
-    container spelling of [vmlab exec](cmd_exec). The command's stdout and
-    stderr are mirrored to this process's stdout and stderr once it finishes,
-    and its exit code becomes this verb's exit code. Without a command the
-    verb refuses with `nothing to execute — usage: vmlab container exec
+    container spelling of [vmlab exec](cmd_exec). It streams stdout and
+    stderr separately as they arrive and returns the command's exit code.
+    Without a command the verb refuses with
+    `nothing to execute — usage: vmlab container exec
     <container> -- <cmd> [args...]`.
   DOC
 
