@@ -7347,6 +7347,28 @@ lab "l" { vm "other" { template = "x86_64/t"
         assert_eq!(errs(64, false, &linux), [] as [String; 0]);
     }
 
+    /// Card #3772: the build knows the windows of macOS 27.3.1 alone.
+    #[test]
+    fn the_built_in_programs_are_opened_on_27_3_1_only() {
+        let refusals = |version: &str, machine: &str, open: bool| -> Vec<String> {
+            let body = format!(
+                r#"import <vmlab.wcl>
+                template "t" {{ version = "{version}" arch = "aarch64" {machine}
+                  source "image" {{ path = "restore.ipsw" }} open_apps = {open} }} lab "l" {{ }}"#
+            );
+            let issues = validate(&lab(&body), &HvHost::kvm()).into_iter();
+            let messages = issues.map(|issue| issue.message);
+            messages.filter(|m| m.contains("open_apps")).collect()
+        };
+        let mac = r#"board = "j274" profile = "macos-m1""#;
+        assert_eq!(refusals("27.3.1", mac, true), [] as [String; 0]);
+        for (version, machine) in [("13.5", mac), ("27.3.1", "")] {
+            let es = refusals(version, machine, true);
+            assert!(es.len() == 1 && es[0].contains("macOS 27.3.1 on"), "{es:#?}");
+            assert_eq!(refusals(version, machine, false), [] as [String; 0]);
+        }
+    }
+
     /// Card #3694: `sep_session` on a VM and on a template. The file is read
     /// with the lab, and its error names the block, the file, the line and the
     /// rule, with no word of it. It may lie outside the folder of the lab.
