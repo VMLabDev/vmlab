@@ -16,6 +16,7 @@ fn the_geometry_shader_of_planes_gives_out_one_triangle() {
         clip_distances: 0,
         primitive_id: false,
         layer: None,
+        every_place: false,
         wide: true,
     };
     let full = PlaneStage {
@@ -28,7 +29,16 @@ fn the_geometry_shader_of_planes_gives_out_one_triangle() {
         wide: false,
         ..bare
     };
-    for (stage, name) in [(bare, "bare"), (full, "full"), (narrow, "narrow")] {
+    let every = PlaneStage {
+        every_place: true,
+        ..bare
+    };
+    for (stage, name) in [
+        (bare, "bare"),
+        (full, "full"),
+        (narrow, "narrow"),
+        (every, "every"),
+    ] {
         let words = flat_triangles(&stage);
         spirv_valid(&words, &format!("planes-{name}"));
         let code = crate::spirv::instructions(&words).unwrap();

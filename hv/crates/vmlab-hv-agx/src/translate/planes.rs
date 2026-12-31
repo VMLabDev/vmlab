@@ -35,6 +35,7 @@
 
 use super::Tx;
 use super::frag::CfBinding;
+use super::general::forms;
 use crate::spirv::{Id, Module, Type, num, op, u32_type};
 
 const MODEL_GEOMETRY: u32 = 3;
@@ -65,7 +66,7 @@ const ROOM: u32 = 64;
 
 /// The planes a fragment module reads, each four floats that are flat over
 /// the triangle.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Planes {
     /// The location of the reference corner: its x and y in pixels, and 1
     /// where the planes hold, else 0.
@@ -90,9 +91,19 @@ pub struct PlaneStage<'a> {
     /// The place of the layer and the viewport as one float
     /// ([`super::Interface::layer_varying`]).
     pub layer: Option<(u32, u32)>,
+    /// The fragment module is one of the general shader ([`super::general`]),
+    /// which declares every place of [`forms`](super::general::forms): one that the
+    /// draw does not have is 0.
+    pub every_place: bool,
     /// The host has 64-bit floats (`shaderFloat64`). Without them no plane
     /// holds, and the fragment shader keeps the host's varyings.
     pub wide: bool,
+}
+
+/// Whether a module whose planes start at the location `base` has no room for one
+/// more beside the `planes` that it has.
+pub(super) fn is_full(base: u32, planes: usize) -> bool {
+    (base + 2 + planes as u32) * 4 > ROOM
 }
 
 fn v4() -> Type {
@@ -204,6 +215,22 @@ pub fn flat_triangles(stage: &PlaneStage) -> Vec<u32> {
         let zero = m.constant_f32(0.0);
         let none = m.constant_composite(&v4(), &[zero; 4]);
         whole.extend(outs.into_iter().map(|out| (out, none)));
+    }
+
+    if stage.every_place {
+        let zero = m.constant_f32(0.0);
+        let none = m.constant_composite(&v4(), &[zero; 4]);
+        let given = |p: &(u32, u32)| stage.varyings.contains(p);
+        for p in (0..forms::INPUTS)
+            .map(|n| (n / 4, n % 4))
+            .filter(|p| !given(p))
+        {
+            whole.push((variable(&mut m, num::SC_OUTPUT, &float, &place(p)), zero));
+        }
+        for n in stage.planes.of.len() as u32..forms::PLANES {
+            let out = place((stage.planes.base + 1 + n, 0));
+            whole.push((variable(&mut m, num::SC_OUTPUT, &v4(), &out), none));
+        }
     }
 
     for vertex in 0..3 {
@@ -428,7 +455,7 @@ impl Tx<'_> {
         });
         let n = match planes.of.iter().position(|p| *p == from) {
             Some(n) => n,
-            None if (base + 2 + planes.of.len() as u32) * 4 > ROOM => {
+            None if is_full(base, planes.of.len()) => {
                 self.iface.planes = (!planes.of.is_empty()).then_some(planes);
                 return host;
             }

@@ -68,6 +68,7 @@ use ash::vk;
 use vm_memory::{
     FileOffset, GuestAddress, GuestMemoryBackend, GuestMemoryRegion, MemoryRegionAddress,
 };
+use vmlab_hv_agx::translate::general::forms;
 use vmlab_hv_agx::translate::{
     self, Class, PLANES_PUSH_BYTES, PROBE_BYTES, PROBE_MISSES, PUSH_DRAW_BUDGET, PUSH_DRAW_STATUS,
     PUSH_LOOKUP, PUSH_PROBE, PUSH_VIEWPORT,
@@ -482,6 +483,8 @@ pub struct VulkanRenderer {
     list: Option<std::path::PathBuf>,
     /// From how many words of a shader on a pipeline is in it.
     list_from: usize,
+    /// Whether long programs run in the general shader (card #3736).
+    general: super::general::Switch,
     /// How often a job ended because it waits for a pipeline.
     #[cfg(test)]
     pub(super) waited: u32,
@@ -592,6 +595,7 @@ impl VulkanRenderer {
             beside: BESIDE_SHADER,
             list: None,
             list_from: fill::FROM_WORDS,
+            general: super::general::Switch::default(),
             #[cfg(test)]
             waited: 0,
         }
@@ -1124,6 +1128,21 @@ impl VulkanRenderer {
         kernels::Dispatches::texture_alone(gpu, users, slot, t)
     }
 
+    /// Take the general shader for each program of `from` instructions or more.
+    #[cfg(test)]
+    pub(super) fn general_from(&mut self, from: usize) {
+        self.general = super::general::Switch(Some(from));
+    }
+
+    /// Wait until the general shader of the open device is compiled; false when it
+    /// has none.
+    #[cfg(test)]
+    pub(super) fn general_compiled(&mut self) -> bool {
+        let done = |gpu: &mut Gpu| gpu.compiling.as_mut().map(compiling::Compiling::wait);
+        self.gpu.as_mut().and_then(done).is_some()
+            && (self.shaders.general.as_ref()).is_some_and(|set| set.all_ready())
+    }
+
     /// Open the device now; the error says why it does not.
     pub fn open(&mut self) -> Result<&Gpu, String> {
         if let Some(why) = &self.failed {
@@ -1148,6 +1167,13 @@ impl VulkanRenderer {
                     self.shaders.quads = gpu.features.quad_swaps;
                     if let Some(dir) = &self.list {
                         gpu.fill_from(dir, self.list_from, self.shaders.ahead.clone());
+                    }
+                    self.shaders.general = self.general.make().map(Arc::new);
+                    if let Some(set) = &self.shaders.general
+                        && let Err(lacks) = gpu.compile_general(set)
+                    {
+                        log::warn!("apple/agx: the general shader is off: the device has {lacks}");
+                        self.shaders.general = None;
                     }
                     self.gpu = Some(gpu);
                 }
@@ -1293,6 +1319,8 @@ impl Renderer for VulkanRenderer {
                     "apple/agx: the host lost the Vulkan device: {why}; the next job opens it again"
                 );
                 self.gpu = None;
+                // Its modules went with it.
+                self.shaders.general = None;
                 RenderError::Lost(why)
             } else {
                 RenderError::Refused(why)
@@ -1423,6 +1451,11 @@ impl VulkanRenderer {
                 "a framebuffer of {} by {}",
                 fragment.width, fragment.height
             ));
+        }
+        let pass_started = std::time::Instant::now();
+        self.shaders.records_ns = 0;
+        if let Some(gpu) = self.gpu.as_mut() {
+            gpu.general_times.clear();
         }
         let program = self.program;
         // G2062 (card #3484), mark TR: a pass with no background program whose
@@ -1920,6 +1953,24 @@ impl VulkanRenderer {
             probed_draws
         );
         self.timing = Some(timing);
+        if !gpu.general_times.is_empty() {
+            let us = |t: &super::cdm::SubmissionTime| {
+                format!("{} ({})", t.host_ns / 1000, t.device_ns.unwrap_or(0) / 1000)
+            };
+            log::debug!(
+                "apple/agx: a pass of {}x{} with the general shader, {} draw(s): {} us, records {} us, submissions of (on the device) {} us",
+                fragment.width,
+                fragment.height,
+                timing.draws,
+                pass_started.elapsed().as_micros(),
+                self.shaders.records_ns / 1000,
+                gpu.general_times
+                    .iter()
+                    .map(us)
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            );
+        }
         result
     }
 }
@@ -2728,7 +2779,13 @@ type DrawKey = (
     bool,
     u32,
     HostRaster,
+    Option<GeneralDraw>,
 );
+
+/// What the pipeline of a draw with the general shader (card #3736) has beside its
+/// modules, which are the same for every program: the planes, and the components
+/// that it writes ([`Shader::writes`]).
+type GeneralDraw = (translate::Planes, Vec<(u32, u32)>);
 
 /// What the making of a draw's pipeline takes of the device: its functions and
 /// its features. A device's pipelines are made on any thread (Vulkan 1.3, 3.6,
@@ -2823,6 +2880,18 @@ impl HostRaster {
             lines: None,
         }
     }
+}
+
+/// [`GeneralDraw`] of a draw with the fragment shader `fs`, `None` for a translated
+/// one, whose module says it.
+fn general_draw(fs: &Shader) -> Option<GeneralDraw> {
+    fs.general.as_ref()?;
+    Some((fs.planes.clone()?, fs.writes.clone()))
+}
+
+/// The records of `shader` for the general one, none for a translated one.
+fn records_of(shader: &Shader) -> &[u32] {
+    shader.general.as_ref().map_or(&[], |g| &g.records)
 }
 
 /// The host write mask of render target `rt` (GZ31i): the components of
@@ -3565,6 +3634,9 @@ struct DrawBuffers {
     uniforms: vk::Buffer,
     /// Where each shader's uniforms are, by its index in the plan.
     uniform_offsets: Vec<usize>,
+    /// Where the records of each shader for the general one are in the same buffer
+    /// (card #3736).
+    record_offsets: Vec<usize>,
     indices: vk::Buffer,
     /// Where each indexed draw's indices are, by draw.
     index_offsets: Vec<u64>,
@@ -3824,6 +3896,10 @@ struct Features {
     /// `maxGeometryOutputComponents`; 0 without `geometryShader`. A line
     /// wider than [`Features::wide_lines`] is drawn in parts by one.
     geometry_components: u32,
+    /// `maxGeometryOutputComponents`; 0 without `geometryShader`.
+    geometry_outputs: u32,
+    /// `scalarBlockLayout`, taken for the general shader alone (card #3736).
+    scalar_layout: bool,
     /// The most of `pointSizeRange`: a point the host draws larger than
     /// that it clamps, so a draw of points the guest writes larger is
     /// refused by name (N3 of GZ33o, #2254).
@@ -4281,6 +4357,11 @@ pub struct Gpu {
     /// What fills the cache of the host's driver beside the jobs, and keeps the
     /// list for it (card #3698); `None` without a list.
     fill: Option<fill::Fill>,
+    /// The threads that compile the general shader (card #3736).
+    compiling: Option<compiling::Compiling>,
+    /// The submissions of the job with the general shader, those of its probes
+    /// too.
+    general_times: Vec<super::cdm::SubmissionTime>,
     /// `vkCmdSetDepthBias2EXT`, where the device has the float
     /// representation of a depth bias (GZ25d).
     depth_bias2: Option<ash::ext::depth_bias_control::Device>,
@@ -5433,6 +5514,8 @@ impl Gpu {
                 part_from: BESIDE_SHADER,
                 waits: None,
                 fill: None,
+                compiling: None,
+                general_times: Vec::new(),
                 kernels: HashMap::new(),
                 resuming: HashMap::new(),
                 kept_images: kernels::KeptImages::default(),
@@ -5984,6 +6067,12 @@ impl Gpu {
                 } else {
                     0
                 },
+                geometry_outputs: if base.geometry_shader != 0 {
+                    props.limits.max_geometry_output_components
+                } else {
+                    0
+                },
+                scalar_layout: f12.scalar_block_layout != 0,
                 fused_fma,
                 native_half_fma: half_fma && f12.shader_float16 != 0,
                 own_memory: props.device_type == vk::PhysicalDeviceType::DISCRETE_GPU,
@@ -6058,7 +6147,8 @@ impl Gpu {
                 .shader_sampled_image_array_non_uniform_indexing(features.computed)
                 .shader_output_layer(features.output_layer)
                 .shader_output_viewport_index(features.output_layer)
-                .shader_float16(features.native_halves);
+                .shader_float16(features.native_halves)
+                .scalar_block_layout(features.scalar_layout);
             let mut e13 = vk::PhysicalDeviceVulkan13Features::default()
                 .dynamic_rendering(true)
                 .robust_image_access(features.robust_images != RobustImages::None);
@@ -8485,6 +8575,11 @@ impl Gpu {
             self.last_render = Some(took);
             self.last_parts = part.map(|n| n + 1);
         }
+        if let Some(p) = plan
+            && p.draws.iter().any(|d| p.shaders[d.fs].general.is_some())
+        {
+            self.general_times.push(took);
+        }
         let Some((plan, status)) = plan.zip(buffers.steps_status) else {
             log::debug!(
                 "apple/agx: a render of {} draws took {} us on the host{}",
@@ -9173,6 +9268,17 @@ impl Gpu {
                         .ty(vk::DescriptorType::UNIFORM_BUFFER)
                         .descriptor_count(1 + 2 * draw_count),
                 ];
+                let general = draws.map_or(0, |(plan, _)| {
+                    let general = |d: &&draw::Draw| plan.shaders[d.fs].general.is_some();
+                    plan.draws.iter().filter(general).count()
+                });
+                if general != 0 {
+                    sizes.push(
+                        vk::DescriptorPoolSize::default()
+                            .ty(vk::DescriptorType::STORAGE_BUFFER)
+                            .descriptor_count(general as u32),
+                    );
+                }
                 // GZ10d: the textures and samplers of each draw's two sets.
                 let (mut images_n, mut samplers_n) = (
                     textures.len() as u64 + u64::from(ms_count),
@@ -9284,6 +9390,19 @@ impl Gpu {
                                 .buffer_info(info)
                         })
                         .collect();
+                    let records = [vk::DescriptorBufferInfo::default()
+                        .buffer(buffers.uniforms)
+                        .offset(buffers.record_offsets[d.fs] as u64)
+                        .range(4 * records_of(&plan.shaders[d.fs]).len() as u64)];
+                    if plan.shaders[d.fs].general.is_some() {
+                        writes.push(
+                            vk::WriteDescriptorSet::default()
+                                .dst_set(sets[0])
+                                .dst_binding(forms::RECORDS_BINDING)
+                                .descriptor_type(vk::DescriptorType::STORAGE_BUFFER)
+                                .buffer_info(&records),
+                        );
+                    }
                     // The fragment shader's input attachments: the colour
                     // attachments it reads, in set 0.
                     let inputs: Vec<(u32, [vk::DescriptorImageInfo; 1])> = plan.shaders[d.fs]
@@ -11722,6 +11841,8 @@ impl Gpu {
             for shader in &plan.shaders {
                 out.uniform_offsets.push(size);
                 size += shader.uniforms.len().next_multiple_of(UNIFORM_ALIGN);
+                out.record_offsets.push(size);
+                size += (4 * records_of(shader).len()).next_multiple_of(UNIFORM_ALIGN);
             }
             let uniforms = self.shader_buffer(size.max(16) as u64)?;
             for (shader, at) in plan.shaders.iter().zip(&out.uniform_offsets) {
@@ -11730,6 +11851,16 @@ impl Gpu {
                     uniforms.map.add(*at),
                     shader.uniforms.len(),
                 );
+            }
+            for (shader, at) in plan.shaders.iter().zip(&out.record_offsets) {
+                let (words, _) = std::slice::from_raw_parts_mut(
+                    uniforms.map.add(*at),
+                    4 * records_of(shader).len(),
+                )
+                .as_chunks_mut::<4>();
+                for (to, word) in words.iter_mut().zip(records_of(shader)) {
+                    *to = word.to_le_bytes();
+                }
             }
             out.uniforms = uniforms.buffer;
             extra.push(uniforms);
@@ -12104,7 +12235,9 @@ impl Gpu {
     ) -> Option<Built> {
         let mut waits = None;
         for b in fresh {
-            let words = b.vs.spirv.len().max(b.fs.spirv.len());
+            // The general shader is there already.
+            let fs = b.fs.general.as_ref().map_or(b.fs.spirv.len(), |_| 0);
+            let words = b.vs.spirv.len().max(fs);
             let mut built = self.builds.of(&b.key);
             if built.is_none() {
                 if words < most || self.builds.was_refused(&b.key) {
@@ -12206,6 +12339,7 @@ impl Gpu {
                     lines: self.draw_lines(plan, d).ok().flatten(),
                     ..HostRaster::of(&d.raster)
                 },
+                general_draw(&plan.shaders[d.fs]),
             )
         };
         let keys: Vec<DrawKey> = plan.draws.iter().map(|d| key(plan, d, probe)).collect();
@@ -12349,6 +12483,104 @@ impl Maker {
         }
     }
 
+    /// The descriptors of the set of `shader` in `stage`, with its `slots`.
+    fn set_bindings(
+        &self,
+        shader: &Shader,
+        slots: &Slots,
+        stage: vk::ShaderStageFlags,
+    ) -> Vec<vk::DescriptorSetLayoutBinding<'static>> {
+        let binding = |n: u32, ty: vk::DescriptorType| {
+            vk::DescriptorSetLayoutBinding::default()
+                .binding(n)
+                .descriptor_type(ty)
+                .descriptor_count(1)
+                .stage_flags(stage)
+        };
+        let mut bindings = vec![binding(
+            vmlab_hv_agx::translate::UNIFORM_BINDING,
+            vk::DescriptorType::UNIFORM_BUFFER,
+        )];
+        bindings.extend(
+            slots
+                .textures
+                .iter()
+                .map(|t| binding(*t, vk::DescriptorType::SAMPLED_IMAGE)),
+        );
+        bindings.extend(
+            slots
+                .samplers
+                .iter()
+                .map(|t| binding(*t, vk::DescriptorType::SAMPLER)),
+        );
+        if slots.heap != 0 {
+            bindings.push(
+                binding(
+                    vmlab_hv_agx::translate::HEAP_BINDING,
+                    vk::DescriptorType::SAMPLER,
+                )
+                .descriptor_count(slots.heap),
+            );
+        }
+        // GZ24: the table of computed textures, one array.
+        if slots.table_images != 0 {
+            bindings.push(
+                binding(
+                    vmlab_hv_agx::translate::TABLE_BINDING,
+                    vk::DescriptorType::SAMPLED_IMAGE,
+                )
+                .descriptor_count(slots.table_images),
+            );
+        }
+        // GZ28v: and of computed samplers.
+        if slots.table_samplers != 0 {
+            bindings.push(
+                binding(
+                    vmlab_hv_agx::translate::SAMPLER_TABLE_BINDING,
+                    vk::DescriptorType::SAMPLER,
+                )
+                .descriptor_count(slots.table_samplers),
+            );
+        }
+        if stage == vk::ShaderStageFlags::FRAGMENT {
+            bindings.extend(shader.attachments.iter().map(|rt| {
+                binding(
+                    vmlab_hv_agx::translate::INPUT_ATTACHMENT_BINDING + rt,
+                    vk::DescriptorType::INPUT_ATTACHMENT,
+                )
+            }));
+            // G86: the copies it reads at places of the tile.
+            bindings.extend(shader.tile_copies.iter().map(|rt| {
+                binding(
+                    vmlab_hv_agx::translate::TILE_COPY_BINDING + rt,
+                    vk::DescriptorType::SAMPLED_IMAGE,
+                )
+            }));
+            // GZ33c: the depth and stencil it tests against.
+            for (on, at) in [
+                (
+                    shader.depth_input,
+                    vmlab_hv_agx::translate::DEPTH_INPUT_BINDING,
+                ),
+                (
+                    shader.stencil_input,
+                    vmlab_hv_agx::translate::STENCIL_INPUT_BINDING,
+                ),
+            ] {
+                if on {
+                    bindings.push(binding(at, vk::DescriptorType::INPUT_ATTACHMENT));
+                }
+            }
+        }
+        if shader.general.is_some() {
+            bindings.push(binding(
+                forms::RECORDS_BINDING,
+                vk::DescriptorType::STORAGE_BUFFER,
+            ));
+        }
+        bindings
+    }
+
     /// The pipelines of `builds` in their order, each with the time it took: on
     /// threads of their own when two or more have a long shader
     /// ([`LONG_SHADER`]), which each take one thread of the host for seconds.
@@ -12475,88 +12707,7 @@ impl Maker {
                     .zip([fs, vs].into_iter().zip(slots))
                     .enumerate()
                 {
-                    let binding = |n: u32, ty: vk::DescriptorType| {
-                        vk::DescriptorSetLayoutBinding::default()
-                            .binding(n)
-                            .descriptor_type(ty)
-                            .descriptor_count(1)
-                            .stage_flags(stage)
-                    };
-                    let mut bindings = vec![binding(
-                        vmlab_hv_agx::translate::UNIFORM_BINDING,
-                        vk::DescriptorType::UNIFORM_BUFFER,
-                    )];
-                    bindings.extend(
-                        slots
-                            .textures
-                            .iter()
-                            .map(|t| binding(*t, vk::DescriptorType::SAMPLED_IMAGE)),
-                    );
-                    bindings.extend(
-                        slots
-                            .samplers
-                            .iter()
-                            .map(|t| binding(*t, vk::DescriptorType::SAMPLER)),
-                    );
-                    if slots.heap != 0 {
-                        bindings.push(
-                            binding(
-                                vmlab_hv_agx::translate::HEAP_BINDING,
-                                vk::DescriptorType::SAMPLER,
-                            )
-                            .descriptor_count(slots.heap),
-                        );
-                    }
-                    // GZ24: the table of computed textures, one array.
-                    if slots.table_images != 0 {
-                        bindings.push(
-                            binding(
-                                vmlab_hv_agx::translate::TABLE_BINDING,
-                                vk::DescriptorType::SAMPLED_IMAGE,
-                            )
-                            .descriptor_count(slots.table_images),
-                        );
-                    }
-                    // GZ28v: and of computed samplers.
-                    if slots.table_samplers != 0 {
-                        bindings.push(
-                            binding(
-                                vmlab_hv_agx::translate::SAMPLER_TABLE_BINDING,
-                                vk::DescriptorType::SAMPLER,
-                            )
-                            .descriptor_count(slots.table_samplers),
-                        );
-                    }
-                    if stage == vk::ShaderStageFlags::FRAGMENT {
-                        bindings.extend(shader.attachments.iter().map(|rt| {
-                            binding(
-                                vmlab_hv_agx::translate::INPUT_ATTACHMENT_BINDING + rt,
-                                vk::DescriptorType::INPUT_ATTACHMENT,
-                            )
-                        }));
-                        // G86: the copies it reads at places of the tile.
-                        bindings.extend(shader.tile_copies.iter().map(|rt| {
-                            binding(
-                                vmlab_hv_agx::translate::TILE_COPY_BINDING + rt,
-                                vk::DescriptorType::SAMPLED_IMAGE,
-                            )
-                        }));
-                        // GZ33c: the depth and stencil it tests against.
-                        for (on, at) in [
-                            (
-                                shader.depth_input,
-                                vmlab_hv_agx::translate::DEPTH_INPUT_BINDING,
-                            ),
-                            (
-                                shader.stencil_input,
-                                vmlab_hv_agx::translate::STENCIL_INPUT_BINDING,
-                            ),
-                        ] {
-                            if on {
-                                bindings.push(binding(at, vk::DescriptorType::INPUT_ATTACHMENT));
-                            }
-                        }
-                    }
+                    let bindings = self.set_bindings(shader, slots, stage);
                     // #1958: a module that reads a descriptor this set does
                     // not hold is refused before the host compiles it.
                     let layout: Vec<u32> = bindings.iter().map(|b| b.binding).collect();
@@ -12574,7 +12725,7 @@ impl Maker {
                 }
                 let alone = self.features.pipeline_parts
                     && !fs.is_none()
-                    && fs.spirv.len() >= self.part_from;
+                    && (fs.general.is_some() || fs.spirv.len() >= self.part_from);
                 let layout = |sets: &[vk::DescriptorSetLayout]| {
                     let ranges = [vk::PushConstantRange::default()
                         .stage_flags(p.push_stages)
@@ -12632,6 +12783,7 @@ impl Maker {
                         clip_distances: vs.clip_distances,
                         primitive_id: fs.primitive_id,
                         layer: vs.layer_varying,
+                        every_place: fs.general.is_some(),
                         wide: self.features.float64,
                     }))
                 } else {
@@ -14234,6 +14386,8 @@ impl Gpu {
     }
 }
 
+#[path = "vulkan_general.rs"]
+mod compiling;
 #[path = "vulkan_fill.rs"]
 mod fill;
 #[path = "vulkan_device.rs"]
@@ -14258,6 +14412,7 @@ impl Drop for Gpu {
         unsafe {
             // The builds use the device.
             drop(self.fill.take());
+            drop(self.compiling.take());
             self.take_built(true);
             let _ = self.device.device_wait_idle();
             self.drop_kept_images();
