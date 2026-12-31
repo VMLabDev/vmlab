@@ -17,7 +17,9 @@ fn main() {
 }
 
 /// The modules of the general shader (card #3736): `general-<form>-draw.spv` and
-/// `general-<form>-probe.spv` for each form, by `glslangValidator`, which the
+/// `general-<form>-probe.spv` for each form, and for the vertex
+/// shaders (card #3851) `general-vertex.spv`, `general-capture.spv` and
+/// `general-kept.spv`, by `glslangValidator`, which the
 /// build of virglrenderer needs too. `GLSLANG` names another one.
 fn general_shader() {
     let dir = "../vmlab-hv-agx/src/translate/general";
@@ -29,24 +31,33 @@ fn general_shader() {
     let source = std::fs::read_to_string(format!("{dir}/general.frag")).expect("general.frag");
     let out = std::env::var("OUT_DIR").expect("OUT_DIR");
     let out = Path::new(&out);
+    let general = |interface: &str| source.replacen("INTERFACE\n", interface, 1);
+    let make = |name: &str, stage: &str, text: String| {
+        let from = out.join(format!("general-{name}.{stage}"));
+        std::fs::write(&from, text).expect("the source of a general shader");
+        let made = Command::new(&glslang)
+            .args(["-V", "--target-env", "vulkan1.3", "-S", stage, "-o"])
+            .args([&out.join(format!("general-{name}.spv")), &from])
+            .output()
+            .unwrap_or_else(|e| panic!("{glslang} (glslang-tools) makes the general shader: {e}"));
+        assert!(
+            made.status.success(),
+            "{glslang} refuses general-{name}.{stage}:\n{}{}",
+            String::from_utf8_lossy(&made.stdout),
+            String::from_utf8_lossy(&made.stderr)
+        );
+    };
     for (n, form) in forms::FORMS.iter().enumerate() {
         for (probe, name) in [(false, "draw"), (true, "probe")] {
-            let text = source.replacen("INTERFACE\n", &forms::interface(form, probe), 1);
-            let from = out.join(format!("general-{n}-{name}.frag"));
-            std::fs::write(&from, text).expect("the source of a general shader");
-            let made = Command::new(&glslang)
-                .args(["-V", "--target-env", "vulkan1.3", "-S", "frag", "-o"])
-                .args([&out.join(format!("general-{n}-{name}.spv")), &from])
-                .output()
-                .unwrap_or_else(|e| {
-                    panic!("{glslang} (glslang-tools) makes the general shader: {e}")
-                });
-            assert!(
-                made.status.success(),
-                "{glslang} refuses general-{n}-{name}.frag:\n{}{}",
-                String::from_utf8_lossy(&made.stdout),
-                String::from_utf8_lossy(&made.stderr)
+            make(
+                &format!("{n}-{name}"),
+                "frag",
+                general(&forms::interface(form, probe)),
             );
         }
     }
+    for (capture, name) in [(false, "vertex"), (true, "capture")] {
+        make(name, "vert", general(&forms::vertex_interface(capture)));
+    }
+    make("kept", "vert", forms::kept_vertices(forms::PUSH_VERTICES));
 }

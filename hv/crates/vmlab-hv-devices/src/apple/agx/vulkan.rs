@@ -70,8 +70,8 @@ use vm_memory::{
 };
 use vmlab_hv_agx::translate::general::forms;
 use vmlab_hv_agx::translate::{
-    self, Class, PLANES_PUSH_BYTES, PROBE_BYTES, PROBE_MISSES, PUSH_DRAW_BUDGET, PUSH_DRAW_STATUS,
-    PUSH_LOOKUP, PUSH_PROBE, PUSH_VIEWPORT,
+    self, Class, GENERAL_PUSH_BYTES, PROBE_BYTES, PROBE_MISSES, PUSH_DRAW_BUDGET, PUSH_DRAW_STATUS,
+    PUSH_LOOKUP, PUSH_PLANES, PUSH_PROBE, PUSH_VIEWPORT,
 };
 use vmlab_hv_agx::translate::{LineParts, LineStage, PlaneStage, RectStage};
 use vmlab_hv_proto::host::GpuRamFacts;
@@ -82,6 +82,7 @@ use super::builds::Builds;
 use super::compute;
 use super::costs::{Costs, Part};
 use super::draw::{self, Plan, Shader, Topology, ZsPlan};
+use super::general::Stages;
 use super::kept::{self, Kept, KeptTargets, PageLog, Reader};
 use super::parts::{Held, Parts};
 use super::queue::{Built, JOB_DEADLINE_NS, Job, RenderError, Renderer, Stop, pipe};
@@ -1959,7 +1960,11 @@ impl VulkanRenderer {
             };
             // Each program by its instructions and its backward jumps.
             let programs: std::collections::BTreeSet<_> = (plan.iter())
-                .flat_map(|p| p.draws.iter().map(|d| &p.shaders[d.fs]))
+                .flat_map(|p| {
+                    p.draws
+                        .iter()
+                        .flat_map(|d| [d.fs, d.vs].map(|n| &p.shaders[n]))
+                })
                 .filter_map(|s| s.general.as_ref())
                 .map(|g| (g.instructions, g.loops))
                 .collect();
@@ -2737,11 +2742,15 @@ struct DrawPipeline {
     /// part of its own, and the one of the fragment shader. They stay as long
     /// as the pipeline: NVIDIA's driver reads them when it draws.
     rest: vk::Pipeline,
-    part: Option<Held<FragmentPart>>,
+    part: Option<Held<ShaderPart>>,
+    /// The parts of the general vertex shader (card #3851).
+    stages: Vec<Held<ShaderPart>>,
     pipeline: vk::Pipeline,
     /// G2654: the vertex shader alone, which captures the positions of its
     /// vertices ([`Gpu::measure`]), or null.
     capture: vk::Pipeline,
+    /// Card #3851: the draw of the vertices that were captured, or null.
+    kept: vk::Pipeline,
 }
 
 /// The words of a translated module as a part of a cache's key (G2672, card
@@ -2791,9 +2800,9 @@ type DrawKey = (
 );
 
 /// What the pipeline of a draw with the general shader (card #3736) has beside its
-/// modules, which are the same for every program: the planes, and the components
-/// that it writes ([`Shader::writes`]).
-type GeneralDraw = (translate::Planes, Vec<(u32, u32)>);
+/// modules, which are the same for every program: the components that it writes
+/// ([`Shader::writes`]). Its planes are in the push constants.
+type GeneralDraw = Vec<(u32, u32)>;
 
 /// What the making of a draw's pipeline takes of the device: its functions and
 /// its features. A device's pipelines are made on any thread (Vulkan 1.3, 3.6,
@@ -2804,32 +2813,49 @@ struct Maker {
     features: Features,
     /// The fragment shaders that are compiled alone, and from how many words
     /// on ([`BESIDE_SHADER`]).
-    parts: Arc<FragmentParts>,
+    parts: Arc<ShaderParts>,
     part_from: usize,
+    /// Two pipelines whose shaders have so many words are built side by side:
+    /// [`LONG_SHADER`], or any two on a device with the general shader.
+    beside_from: usize,
 }
 
-/// What a [`FragmentPart`] is found by: the module, the bytes of the push
-/// constants and the stages that take them, and the samples of the attachments.
-type PartKey = (ModuleKey, u32, vk::ShaderStageFlags, u32);
+/// What a [`ShaderPart`] is found by: the module, the bytes of the push
+/// constants and the stages that take them, the samples of the attachments, and
+/// for the general vertex shader (card #3851) what is beside it.
+type PartKey = (
+    ModuleKey,
+    u32,
+    vk::ShaderStageFlags,
+    u32,
+    Option<(super::general::Stages, HostRaster)>,
+);
 
 /// A fragment shader that the host compiled alone (G2711), with its layout, for
-/// the pipelines of every vertex shader and of targets of every format.
+/// the pipelines of every vertex shader and of targets of every format. Or the
+/// general vertex shader with its geometry shader.
 #[derive(Clone, Copy)]
-struct FragmentPart {
+struct ShaderPart {
     pipeline: vk::Pipeline,
     layout: vk::PipelineLayout,
 }
 
 /// What of a pipeline a call makes: all of it, a fragment shader for others to
-/// link, or the rest of one that links such a [`FragmentPart`] (G2711).
+/// link, or the rest of one that links such a [`ShaderPart`] (G2711).
 #[derive(Clone, Copy)]
 enum Share {
     Whole,
     Fragment,
     Rest,
+    /// The shaders ahead of the fragment shader (card #3851), and what is left
+    /// of a pipeline that links them and a [`ShaderPart`]: its ends.
+    Stages,
+    Ends,
+    /// The vertex shader of a pipeline that captures its positions.
+    Capture,
 }
 
-type FragmentParts = Parts<PartKey, FragmentPart>;
+type ShaderParts = Parts<PartKey, ShaderPart>;
 
 /// The most fragment shaders that are kept compiled alone. A boot of 27.3.1 had
 /// 47 long ones, each in up to 48 pipelines.
@@ -2907,7 +2933,7 @@ fn slow_vertex(what: &str, vs: &Shader, started: std::time::Instant) {
 /// one, whose module says it.
 fn general_draw(fs: &Shader) -> Option<GeneralDraw> {
     fs.general.as_ref()?;
-    Some((fs.planes.clone()?, fs.writes.clone()))
+    Some(fs.writes.clone())
 }
 
 /// The records of `shader` for the general one, none for a translated one.
@@ -3686,7 +3712,7 @@ struct DrawBuffers {
     /// table's keys and that of its probe's buffer, then for a draw that
     /// counts its steps the budget of a thread and the address of the
     /// status word (#1889).
-    draw_push: Vec<[u8; PLANES_PUSH_BYTES as usize]>,
+    draw_push: Vec<[u8; GENERAL_PUSH_BYTES as usize]>,
     /// #1889: the word a thread of a draw past its budget of steps sets,
     /// mapped, when a draw's shader counts its steps.
     steps_status: Option<*mut u8>,
@@ -4371,7 +4397,7 @@ pub struct Gpu {
     beside: Option<usize>,
     /// The long fragment shaders that are compiled alone (G2711), and from how
     /// many words on.
-    parts: Arc<FragmentParts>,
+    parts: Arc<ShaderParts>,
     part_from: usize,
     /// What the job that runs waits for, when it ended with [`BUILDS`].
     waits: Option<Built>,
@@ -5363,6 +5389,7 @@ impl Gpu {
             features: self.features,
             parts: self.parts.clone(),
             part_from: self.part_from,
+            beside_from: self.compiling.as_ref().map_or(LONG_SHADER, |_| 0),
         }
     }
 
@@ -6169,7 +6196,7 @@ impl Gpu {
                 .shader_output_layer(features.output_layer)
                 .shader_output_viewport_index(features.output_layer)
                 .shader_float16(features.native_halves)
-                .scalar_block_layout(features.scalar_layout);
+                .scalar_block_layout(features.scalar_layout && super::general::is_wanted());
             let mut e13 = vk::PhysicalDeviceVulkan13Features::default()
                 .dynamic_rendering(true)
                 .robust_image_access(features.robust_images != RobustImages::None);
@@ -7073,7 +7100,8 @@ impl Maker {
                     stages.push(stage(vk::ShaderStageFlags::FRAGMENT, frag));
                 }
                 // The part has it.
-                Share::Whole | Share::Rest => {}
+                Share::Ends => stages.clear(),
+                Share::Whole | Share::Rest | Share::Stages | Share::Capture => {}
             }
             let stages = &stages[..];
             let vertex = vk::PipelineVertexInputStateCreateInfo::default();
@@ -7171,6 +7199,9 @@ impl Maker {
                         | Of::PRE_RASTERIZATION_SHADERS
                         | Of::FRAGMENT_OUTPUT_INTERFACE
                 }
+                Share::Stages => Of::PRE_RASTERIZATION_SHADERS,
+                Share::Ends => Of::VERTEX_INPUT_INTERFACE | Of::FRAGMENT_OUTPUT_INTERFACE,
+                Share::Capture => Of::VERTEX_INPUT_INTERFACE | Of::PRE_RASTERIZATION_SHADERS,
             };
             let mut of = vk::GraphicsPipelineLibraryCreateInfoEXT::default().flags(of);
             let mut info = vk::GraphicsPipelineCreateInfo::default()
@@ -9290,8 +9321,9 @@ impl Gpu {
                         .descriptor_count(1 + 2 * draw_count),
                 ];
                 let general = draws.map_or(0, |(plan, _)| {
-                    let general = |d: &&draw::Draw| plan.shaders[d.fs].general.is_some();
-                    plan.draws.iter().filter(general).count()
+                    let general = |n: &usize| plan.shaders[*n].general.is_some();
+                    let ends = plan.draws.iter().flat_map(|d| [d.fs, d.vs]);
+                    ends.filter(general).count()
                 });
                 if general != 0 {
                     sizes.push(
@@ -9411,18 +9443,22 @@ impl Gpu {
                                 .buffer_info(info)
                         })
                         .collect();
-                    let records = [vk::DescriptorBufferInfo::default()
-                        .buffer(buffers.uniforms)
-                        .offset(buffers.record_offsets[d.fs] as u64)
-                        .range(4 * records_of(&plan.shaders[d.fs]).len() as u64)];
-                    if plan.shaders[d.fs].general.is_some() {
-                        writes.push(
-                            vk::WriteDescriptorSet::default()
-                                .dst_set(sets[0])
-                                .dst_binding(forms::RECORDS_BINDING)
-                                .descriptor_type(vk::DescriptorType::STORAGE_BUFFER)
-                                .buffer_info(&records),
-                        );
+                    let records = [d.fs, d.vs].map(|n| {
+                        [vk::DescriptorBufferInfo::default()
+                            .buffer(buffers.uniforms)
+                            .offset(buffers.record_offsets[n] as u64)
+                            .range(4 * records_of(&plan.shaders[n]).len() as u64)]
+                    });
+                    for ((n, set), records) in [d.fs, d.vs].iter().zip(&sets).zip(&records) {
+                        if plan.shaders[*n].general.is_some() {
+                            writes.push(
+                                vk::WriteDescriptorSet::default()
+                                    .dst_set(*set)
+                                    .dst_binding(forms::RECORDS_BINDING)
+                                    .descriptor_type(vk::DescriptorType::STORAGE_BUFFER)
+                                    .buffer_info(records),
+                            );
+                        }
                     }
                     // The fragment shader's input attachments: the colour
                     // attachments it reads, in set 0.
@@ -9816,6 +9852,8 @@ impl Gpu {
             };
             // G2654: what a probe captures of its draws.
             let mut captured: Option<(super::apart::Captures, Captured)> = None;
+            // Card #3851: the vertices of the draws that have theirs already.
+            let mut vertices: Option<Allocation> = None;
             let result = (|| -> VkResult<Rendered> {
                 let d = &self.device;
                 d.begin_command_buffer(
@@ -9862,6 +9900,30 @@ impl Gpu {
                     .filter(|(_, buffers)| !buffers.probe)
                     .map(|(plan, _)| super::apart::in_groups(plan, &self.places))
                     .unwrap_or_default();
+                // Where those of each measured draw are, 0 for none.
+                let mut kept_at = vec![0; measured.len()];
+                let bytes = |n: usize| {
+                    let m = measured[n].as_ref();
+                    m.filter(|_| recorded[n].0.kept != vk::Pipeline::null())
+                        .map_or(&[][..], |m| &m.vertices[..])
+                };
+                let all: usize = (0..measured.len()).map(|n| bytes(n).len()).sum();
+                if all != 0 {
+                    let made = vertices.insert(self.shader_buffer(all as u64)?);
+                    let mut at = 0;
+                    for (n, address) in kept_at.iter_mut().enumerate() {
+                        let from = bytes(n);
+                        if !from.is_empty() {
+                            std::ptr::copy_nonoverlapping(
+                                from.as_ptr(),
+                                made.map.add(at),
+                                from.len(),
+                            );
+                            *address = made.address + at as u64;
+                            at += from.len();
+                        }
+                    }
+                }
                 #[cfg(test)]
                 if measured.iter().any(Option::is_some) {
                     let groups = || measured.iter().flatten().flat_map(|m| &m.groups);
@@ -10640,7 +10702,18 @@ impl Gpu {
                             };
                             let known = groups.is_some();
                             self.record_draw(
-                                cb, draw, &views, p, sets, buffers, n, push, split, groups, clip,
+                                cb,
+                                draw,
+                                &views,
+                                p,
+                                sets,
+                                buffers,
+                                n,
+                                push,
+                                split,
+                                groups,
+                                kept_at.get(n).copied().filter(|at| *at != 0),
+                                clip,
                             );
                             if !known {
                                 drawn.unknown();
@@ -10990,6 +11063,9 @@ impl Gpu {
                 })
             })();
             self.device.free_command_buffers(self.pool, &[cb]);
+            if let Some(vertices) = &vertices {
+                self.free(vertices);
+            }
             self.kept_targets.counts.uploaded += uploaded.get();
             if let Ok(rendered) = &result {
                 self.render_steps = rendered.render_steps;
@@ -12011,8 +12087,18 @@ impl Gpu {
             let mut lookups = lookups.into_iter();
             let mut set_at = 0;
             for d in &plan.draws {
-                let mut push = [0u8; PLANES_PUSH_BYTES as usize];
+                let mut push = [0u8; GENERAL_PUSH_BYTES as usize];
                 push[..16].copy_from_slice(&out.push);
+                let fs = &plan.shaders[d.fs];
+                if let Some(planes) = fs.planes.as_ref().filter(|_| fs.general.is_some()) {
+                    let of = |n: usize| planes.of.get(n).map_or(forms::INPUTS, |p| 4 * p.0 + p.1);
+                    for (n, to) in push[PUSH_PLANES as usize..forms::PUSH_VERTICES as usize]
+                        .iter_mut()
+                        .enumerate()
+                    {
+                        *to = of(n) as u8;
+                    }
+                }
                 let view = plan.planes_viewport(d);
                 let (words, _) = push[PUSH_VIEWPORT as usize..].as_chunks_mut::<4>();
                 for (to, v) in words.iter_mut().zip(view) {
@@ -12257,8 +12343,8 @@ impl Gpu {
         let mut waits = None;
         for b in fresh {
             // The general shader is there already.
-            let fs = b.fs.general.as_ref().map_or(b.fs.spirv.len(), |_| 0);
-            let words = b.vs.spirv.len().max(fs);
+            let words = |s: &Shader| s.general.as_ref().map_or(s.spirv.len(), |_| 0);
+            let words = words(b.vs).max(words(b.fs));
             let mut built = self.builds.of(&b.key);
             if built.is_none() {
                 if words < most || self.builds.was_refused(&b.key) {
@@ -12618,7 +12704,7 @@ impl Maker {
             let made = unsafe { self.build_draw(b, formats, zs, samples) };
             (made, started.elapsed())
         };
-        let long = |b: &&Build| b.vs.spirv.len().max(b.fs.spirv.len()) >= LONG_SHADER;
+        let long = |b: &&Build| b.vs.spirv.len().max(b.fs.spirv.len()) >= self.beside_from;
         if builds.iter().filter(long).count() < 2 {
             return builds.iter().map(one).collect();
         }
@@ -12691,8 +12777,10 @@ impl Maker {
             layout: vk::PipelineLayout::null(),
             rest: vk::Pipeline::null(),
             part: None,
+            stages: Vec::new(),
             pipeline: vk::Pipeline::null(),
             capture: vk::Pipeline::null(),
+            kept: vk::Pipeline::null(),
         };
         // SAFETY: the function's contract: handles of this live device and
         // structures that ash builds.
@@ -12715,11 +12803,20 @@ impl Maker {
                         )
                         .map_err(vkerr("vkCreateShaderModule of a translated shader"))
                 };
-                p.vs = module(&vs.spirv)?;
+                // Card #3851: the general vertex shader is there as a part.
+                let ready = vs.general.is_some();
+                if !ready {
+                    p.vs = module(&vs.spirv)?;
+                }
                 // GZ25d: a draw with no fragment shader is the vertex
                 // stage alone.
                 if !fs.is_none() {
                     p.fs = module(&fs.spirv)?;
+                }
+                if ready && fs.general.is_none() {
+                    return Err(
+                        "the general vertex shader with a translated fragment shader".into(),
+                    );
                 }
                 for (n, ((set, stage), (shader, slots))) in p
                     .sets
@@ -12765,7 +12862,13 @@ impl Maker {
                 p.layout = layout(&p.sets)?;
                 // G2711: the fragment shader, compiled one time for all draws.
                 p.part = if alone {
-                    let key = (ModuleKey(fs.spirv.clone()), push, p.push_stages, samples);
+                    let key = (
+                        ModuleKey(fs.spirv.clone()),
+                        push,
+                        p.push_stages,
+                        samples,
+                        None,
+                    );
                     // The set of the vertex shader is not the part's.
                     let sets = [p.sets[0], vk::DescriptorSetLayout::null()];
                     let make = || self.fragment_part(p.fs, layout(&sets)?, samples);
@@ -12786,7 +12889,9 @@ impl Maker {
                     Topology::TriangleFan => vk::PrimitiveTopology::TRIANGLE_FAN,
                 };
                 // GZ34a: wide Bresenham lines in parts.
-                let words = if let Some(parts) = rasterize.lines {
+                let words = if ready {
+                    None
+                } else if let Some(parts) = rasterize.lines {
                     Some(vmlab_hv_agx::translate::wide_lines(
                         &LineStage {
                             varyings: &vs.varyings,
@@ -12796,7 +12901,7 @@ impl Maker {
                         },
                         &parts,
                     ))
-                } else if let Some(planes) = &fs.planes {
+                } else if let Some(planes) = fs.planes.as_ref().filter(|_| !rectangles) {
                     // G1180: the planes of the varyings.
                     Some(vmlab_hv_agx::translate::flat_triangles(&PlaneStage {
                         varyings: &vs.varyings,
@@ -12805,6 +12910,7 @@ impl Maker {
                         primitive_id: fs.primitive_id,
                         layer: vs.layer_varying,
                         every_place: fs.general.is_some(),
+                        by_draw: fs.general.is_some(),
                         wide: self.features.float64,
                     }))
                 } else {
@@ -12816,6 +12922,7 @@ impl Maker {
                             provoking_last,
                             primitive_id: fs.primitive_id,
                             layer: vs.layer_varying,
+                            every_place: fs.general.is_some(),
                         })
                     })
                 };
@@ -12829,6 +12936,16 @@ impl Maker {
                         .map_err(vkerr("vkCreateShaderModule of a draw's geometry shader"))?;
                 }
                 let part = p.part.as_ref().and_then(Held::get);
+                let mut stages = None;
+                if ready {
+                    let of = match rectangles {
+                        true => Stages::Rectangles,
+                        false => Stages::Triangles,
+                    };
+                    let made = self.general_stages(of, rasterize)?;
+                    stages = made.get().map(|s| s.pipeline);
+                    p.stages.push(made);
+                }
                 let started = std::time::Instant::now();
                 let made = self.pipeline_of(
                     p.vs,
@@ -12845,34 +12962,60 @@ impl Maker {
                     &fs.writes,
                     samples,
                     rasterize,
-                    part.map_or(Share::Whole, |_| Share::Rest),
+                    match (part, stages) {
+                        (None, _) => Share::Whole,
+                        (Some(_), None) => Share::Rest,
+                        (Some(_), Some(_)) => Share::Ends,
+                    },
                 )?;
-                if part.is_some() {
+                if part.is_some() && !ready {
                     slow_vertex("a pipeline without its fragment shader", vs, started);
                 }
                 if let Some(part) = part {
                     p.rest = made;
-                    p.pipeline = self.link(p.layout, [part.pipeline, made])?;
+                    let parts: Vec<_> = [part.pipeline, made].into_iter().chain(stages).collect();
+                    p.pipeline = self.link(p.layout, &parts)?;
                 } else {
                     p.pipeline = made;
                 }
-                // A draw that has a probe is measured in it.
-                let measured = match colour_writes {
-                    true => super::apart::reads_own_pixel(fs) && !fs.computed_push,
-                    false => true,
-                };
-                if self.features.capture
-                    && measured
+                let in_groups = colour_writes && super::apart::reads_own_pixel(fs);
+                let known = self.features.capture
                     && !restart
                     && super::apart::has_places(vs, given)
                     && rasterize.polygon == vk::PolygonMode::FILL
-                    && !rasterize.discard
-                    && let Some(words) = vmlab_hv_agx::spirv::capturing_position(&vs.spirv)
-                {
+                    && !rasterize.discard;
+                if let Some(part) = part.filter(|_| ready && known && in_groups) {
+                    let made = self.general_stages(
+                        match rectangles {
+                            true => Stages::KeptRectangles,
+                            false => Stages::KeptTriangles,
+                        },
+                        rasterize,
+                    )?;
+                    let parts: Vec<_> = ([part.pipeline, p.rest].into_iter())
+                        .chain(made.get().map(|s| s.pipeline))
+                        .collect();
+                    p.stages.push(made);
+                    p.kept = self.link(p.layout, &parts)?;
+                }
+                // A draw that has a probe is measured in it.
+                let measured = !colour_writes || in_groups && !fs.computed_push;
+                if known && measured {
                     let started = std::time::Instant::now();
+                    let made = if ready {
+                        self.general_stages(Stages::Capture, HostRaster::FILL)
+                            .and_then(|made| {
+                                let part = made.get().map(|s| s.pipeline);
+                                p.stages.push(made);
+                                self.link(p.layout, part.as_slice())
+                            })
+                    } else if let Some(words) = vmlab_hv_agx::spirv::capturing_position(&vs.spirv) {
+                        self.capture_pipeline(module(&words)?, p.layout)
+                    } else {
+                        Ok(vk::Pipeline::null())
+                    };
                     // Without it the draw keeps a barrier before each triangle.
-                    p.capture = self
-                        .capture_pipeline(module(&words)?, p.layout)
+                    p.capture = made
                         .inspect_err(|why| {
                             log::debug!("apple/agx: G2654: positions are not captured: {why}")
                         })
@@ -12901,7 +13044,8 @@ impl Gpu {
     /// barrier by region that makes the writes before it visible to its
     /// reads of the input attachments (GZ9b). GD29 of GZ32l: in a part of
     /// a render, every scissor cut to the part's region `clip`. G2654: `apart`,
-    /// in place of `split`, records the triangles that it gives its function.
+    /// in place of `split`, records the triangles that it gives its function,
+    /// with the vertices at the address `kept` where they are there (card #3851).
     #[allow(clippy::too_many_arguments)]
     unsafe fn record_draw(
         &self,
@@ -12915,6 +13059,7 @@ impl Gpu {
         push: u32,
         split: Option<&dyn Fn()>,
         apart: Option<&mut InGroups<'_>>,
+        kept: Option<u64>,
         clip: Option<super::cdm::Region>,
     ) {
         let d = &self.device;
@@ -12961,7 +13106,9 @@ impl Gpu {
         // SAFETY: the function's contract: a command buffer of this device
         // that is recording inside a render pass, and handles of it.
         unsafe {
-            d.cmd_bind_pipeline(cb, vk::PipelineBindPoint::GRAPHICS, p.pipeline);
+            let kept = kept.filter(|_| apart.is_some());
+            let pipeline = kept.map_or(p.pipeline, |_| p.kept);
+            d.cmd_bind_pipeline(cb, vk::PipelineBindPoint::GRAPHICS, pipeline);
             d.cmd_set_viewport_with_count(cb, &viewports);
             d.cmd_set_scissor_with_count(cb, &scissors);
             let mut cull = vk::CullModeFlags::NONE;
@@ -13060,13 +13207,12 @@ impl Gpu {
             }
             d.cmd_bind_descriptor_sets(cb, vk::PipelineBindPoint::GRAPHICS, p.layout, 0, sets, &[]);
             if push != 0 {
-                d.cmd_push_constants(
-                    cb,
-                    p.layout,
-                    p.push_stages,
-                    0,
-                    &buffers.draw_push[n][..push as usize],
-                );
+                let mut words = buffers.draw_push[n];
+                if let Some(at) = kept {
+                    words[forms::PUSH_VERTICES as usize..].copy_from_slice(&at.to_le_bytes());
+                }
+                let words = &words[..push as usize];
+                d.cmd_push_constants(cb, p.layout, p.push_stages, 0, words);
             }
             if let Some(i) = &draw.indices {
                 d.cmd_bind_index_buffer(
@@ -13094,6 +13240,10 @@ impl Gpu {
                 && let Some(each) = draw::primitive_vertices(draw.topology)
             {
                 let of_instance = draw.count / each;
+                if kept.is_some() {
+                    apart(&|n| d.cmd_draw(cb, each, 1, n * each, 0));
+                    return;
+                }
                 apart(&|n| issue(each, 1, n % of_instance * each, n / of_instance));
                 return;
             }
@@ -13340,7 +13490,7 @@ impl Maker {
         fs: vk::ShaderModule,
         layout: vk::PipelineLayout,
         samples: u32,
-    ) -> VkResult<FragmentPart> {
+    ) -> VkResult<ShaderPart> {
         // SAFETY: the function's contract: handles of this live device.
         let made = unsafe {
             self.pipeline_of(
@@ -13365,7 +13515,7 @@ impl Maker {
             // SAFETY: nothing was made of the layout.
             unsafe { self.device.destroy_pipeline_layout(layout, None) };
         })?;
-        Ok(FragmentPart { pipeline, layout })
+        Ok(ShaderPart { pipeline, layout })
     }
 
     /// The pipeline that captures the positions of the vertex shader `vs`,
@@ -13404,7 +13554,7 @@ impl Maker {
     }
 
     /// The pipelines that link `part` do not need it any more.
-    unsafe fn destroy_part(&self, part: &FragmentPart) {
+    unsafe fn destroy_part(&self, part: &ShaderPart) {
         // SAFETY: the function's contract: handles of this device, and a
         // library is in no command.
         unsafe {
@@ -13413,15 +13563,15 @@ impl Maker {
         }
     }
 
-    /// A pipeline of the two parts, which has no state of its own: RADV draws
+    /// A pipeline of the `parts`, which has no state of its own: RADV draws
     /// nothing with one that has the state of its outputs beside a linked
     /// fragment shader.
     unsafe fn link(
         &self,
         layout: vk::PipelineLayout,
-        parts: [vk::Pipeline; 2],
+        parts: &[vk::Pipeline],
     ) -> VkResult<vk::Pipeline> {
-        let mut links = vk::PipelineLibraryCreateInfoKHR::default().libraries(&parts);
+        let mut links = vk::PipelineLibraryCreateInfoKHR::default().libraries(parts);
         let info = vk::GraphicsPipelineCreateInfo::default()
             .layout(layout)
             .push_next(&mut links);
@@ -13440,6 +13590,7 @@ impl Maker {
             self.device.destroy_pipeline(p.pipeline, None);
             self.device.destroy_pipeline(p.rest, None);
             self.device.destroy_pipeline(p.capture, None);
+            self.device.destroy_pipeline(p.kept, None);
             self.device.destroy_pipeline_layout(p.layout, None);
             for set in p.sets {
                 self.device.destroy_descriptor_set_layout(set, None);

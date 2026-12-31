@@ -9,12 +9,19 @@
 //! it, which takes the job 125 to 200 ms for the longest ones. An instruction, or
 //! a form of one, that the general shader does not run is refused by name, and the
 //! program then keeps its translated module.
+//!
+//! Card #3851: a long vertex program runs so too, in a vertex module of its own
+//! ([`General::vertex`]). And a preamble of whole numbers and loads
+//! alone gives every thread the same uniforms, so the host runs its records one time
+//! for a draw ([`run_preamble`]) and the threads begin with the main part.
 
 use super::*;
 use crate::calls;
 use crate::exec::f32_to_f16;
 use crate::isa::{FCOND, FORMAT, ICOND, LOD_TYPE, ROUND, minifloat};
 
+#[path = "general/ahead.rs"]
+mod ahead;
 #[path = "general/forms.rs"]
 pub mod forms;
 use forms::{FORMS, HEAD, WORDS};
@@ -34,6 +41,11 @@ pub struct General {
     /// The words of the uniform buffer ahead of the uniforms.
     pub head: [u32; HEAD],
     pub records: Vec<u32>,
+    /// The records that the host runs for each draw before it ([`run_preamble`]),
+    /// none when the threads run the whole preamble.
+    pub preamble: Vec<u32>,
+    /// It is a vertex program, which has a module of its own and no form.
+    pub vertex: bool,
     /// Which of [`FORMS`] runs it.
     pub form: usize,
     /// How to bind it: of a module of that form, with what the program takes of
@@ -152,6 +164,7 @@ mod o {
     pub const BFEIL: u32 = 36;
     pub const EXTR: u32 = 37;
     pub const SHL: u32 = 38;
+    pub const ASR: u32 = 39;
     pub const LOAD: u32 = 40;
     pub const SMPF: u32 = 41;
     pub const ITER: u32 = 42;
@@ -161,6 +174,7 @@ mod o {
     pub const STSTORE: u32 = 46;
     pub const KEY: u32 = 47;
     pub const MEMBAR: u32 = 48;
+    pub const STVAR: u32 = 49;
 }
 
 const RAW: u32 = 1 << 24;
@@ -201,6 +215,7 @@ fn condition(ins: &Instr, name: &str, float: bool) -> Result<(u32, bool), String
 
 struct Lower<'a> {
     bindings: &'a Bindings,
+    vertex: bool,
     /// What the instructions so far need.
     iface: Interface,
     found: bindless::Found,
@@ -266,7 +281,7 @@ impl Lower<'_> {
                 noperspective: true,
             });
         }
-        if self.bindings.uvs_outputs == 0 {
+        if self.bindings.uvs_outputs == 0 || !self.bindings.planes {
             return Ok((input, 0));
         }
         // The translator's room for planes, so that both take the same ones.
@@ -292,6 +307,48 @@ impl Lower<'_> {
             return Err("more planes than the general shader has".into());
         }
         Ok((input, plane))
+    }
+
+    /// The last words of the record of the `st_var` `ins`: below 4 a component of
+    /// the position, else 4 more than the place of the varying. The second word is
+    /// one more than the place of the other half, for a word of two halves.
+    fn varying(&mut self, ins: &Instr) -> Result<(u32, u32), String> {
+        let (value, index) = (&ins.srcs[0], &ins.srcs[1]);
+        let b = self.bindings;
+        if value.size != 32 || index.kind != Kind::Imm {
+            return Err("a 16-bit value or an index in a register".into());
+        }
+        let at = index.value as u32;
+        if at < 4 {
+            self.iface.writes_position = true;
+            return Ok((at, 0));
+        }
+        let clip = b.uvs_clip.map_or(0..0, |(first, n)| first..first + n);
+        if Some(at) == b.uvs_point_size || Some(at) == b.uvs_layer || clip.contains(&at) {
+            return Err("a point size, a layer or a clip distance".into());
+        }
+        // What no fragment shader reads has the place after all of them.
+        let mut place = |index: u32| match b.word_place(index) {
+            Some((location, component)) if 4 * location + component < forms::INPUTS => {
+                if !self.iface.varyings.contains(&index) {
+                    self.iface.varyings.push(index);
+                }
+                Ok(4 * location + component)
+            }
+            Some((location, _)) => Err(format!("a varying at the location {location}")),
+            None => Ok(forms::INPUTS),
+        };
+        match b.uvs_halves.and_then(|h| h.of_word(at)) {
+            Some((k, count)) => {
+                let first = place(b.uvs_outputs + k)?;
+                let second = match count {
+                    2 => place(b.uvs_outputs + k + 1)?,
+                    _ => forms::INPUTS,
+                };
+                Ok((4 + first, 1 + second))
+            }
+            None => Ok((4 + place(at)?, 0)),
+        }
     }
 
     fn target(&mut self, ins: &Instr, size: u8, store: bool) -> Result<u32, String> {
@@ -392,6 +449,21 @@ impl Lower<'_> {
         looped: bool,
     ) -> Result<Option<[u32; WORDS]>, String> {
         let mut w = [0u32; WORDS];
+        let of_fragment = matches!(
+            ins.op,
+            Op::Dfdx
+                | Op::Dfdy
+                | Op::Mfsr
+                | Op::Smpf
+                | Op::TexStateStore
+                | Op::Iter
+                | Op::LdTile
+                | Op::StTile
+                | Op::CallReg
+        );
+        if self.vertex && of_fragment {
+            return Err("the general shader does not have it in a vertex program".into());
+        }
         let nsrc = |n: u32| n << 28;
         let sat = if ins.modifier("sat") == Some(1) {
             SAT
@@ -624,6 +696,25 @@ impl Lower<'_> {
                     }
                 }
             }
+            Op::Asr => {
+                let third = &ins.srcs[2];
+                if third.kind != Kind::Imm
+                    || third.value != 0
+                    || ins.immediate("bitmask").unwrap_or(0) != 0
+                    || ins.srcs[0].size == 64
+                    || ins.dests[0].size == 64
+                {
+                    return Err("a third source, a mask or 64 bits".into());
+                }
+                w[0] = o::ASR | RAW | nsrc(3);
+                // A 16-bit source takes its sign.
+                (w[3], w[4]) = (src(0)? | 1 << 23, src(1)?);
+            }
+            Op::StVar if self.vertex => {
+                w[0] = o::STVAR | nsrc(1);
+                w[2] = src(0)?;
+                (w[6], w[7]) = self.varying(ins)?;
+            }
             Op::Load => {
                 let (d, base, index) = (&ins.dests[0], &ins.srcs[0], &ins.srcs[1]);
                 let size = match enum_name(FORMAT, ins.modifier("format").unwrap_or(0)) {
@@ -854,9 +945,10 @@ impl Lower<'_> {
     }
 }
 
-/// The records of `program`, or what of it, or of the draw, the general shader does
-/// not have.
-pub fn lower(program: &Program, bindings: &Bindings) -> Result<General, String> {
+/// The records of the program `program` of `stage`, or what of it, or of the draw,
+/// the general shader does not have.
+pub fn lower(program: &Program, stage: Stage, bindings: &Bindings) -> Result<General, String> {
+    let vertex = stage == Stage::Vertex;
     let probe = bindings.computed == Computed::Probe;
     let (images, samplers) = match bindings.computed {
         Computed::Table {
@@ -871,10 +963,10 @@ pub fn lower(program: &Program, bindings: &Bindings) -> Result<General, String> 
         ("an image by address", !bindings.address_images.is_empty()),
         (
             "varyings that are not of a draw",
-            !bindings.uvs_varyings || !bindings.planes,
+            !vertex && !bindings.uvs_varyings,
         ),
         // The exchange of a quad decides which branches are taken.
-        ("no exchange in a quad", !bindings.quads),
+        ("no exchange in a quad", !vertex && !bindings.quads),
     ];
     if let Some((what, _)) = foreign.iter().find(|x| x.1) {
         return Err(format!("the draw has {what}"));
@@ -883,13 +975,19 @@ pub fn lower(program: &Program, bindings: &Bindings) -> Result<General, String> 
         program.preamble.as_deref().unwrap_or(&[]),
         &program.main[..],
     ];
-    let written = parts
-        .iter()
-        .flat_map(|p| p.iter())
-        .flat_map(|i| i.dests.iter())
-        .filter(|x| x.kind == Kind::Uniform)
-        .flat_map(|x| x.halves())
-        .collect();
+    let written = |parts: &[&[Instr]]| -> std::collections::HashSet<u16> {
+        let instructions = parts.iter().flat_map(|p| p.iter());
+        let dests = instructions.flat_map(|i| i.dests.iter());
+        let uniforms = dests.filter(|x| x.kind == Kind::Uniform);
+        uniforms.flat_map(|x| x.halves()).collect()
+    };
+    // What the host runs of the preamble, what the threads do, and the main part,
+    // which finds what the host wrote in the uniform buffer.
+    let ahead::Split { host, threads } = ahead::split(parts[0]).unwrap_or(ahead::Split {
+        host: Vec::new(),
+        threads: parts[0].to_vec(),
+    });
+    let parts = [&host[..], &threads[..], parts[1]];
     let found = bindless::find(program).map_err(|e| e.to_string())?;
     let calls = calls::by_register(&program.main);
     let words = OwnWords {
@@ -917,11 +1015,11 @@ pub fn lower(program: &Program, bindings: &Bindings) -> Result<General, String> 
     iface.descriptors = found.descriptors.clone();
     iface.counts_steps = bindings.count_steps && flow::has_loop(program);
     iface.checks_calls = bindings.count_steps && calls && !probe;
-    iface.quad_swaps = true;
-    iface.sampler_per_thread = !probe;
+    iface.quad_swaps = !vertex;
+    iface.sampler_per_thread = !probe && !vertex;
     // The module has the address table in its push constants, used or not.
     iface.push_bytes = PUSH_BYTES;
-    iface.planes = Some(Planes {
+    iface.planes = (!vertex).then(|| Planes {
         base: forms::PLANES_BASE,
         of: Vec::new(),
     });
@@ -937,6 +1035,7 @@ pub fn lower(program: &Program, bindings: &Bindings) -> Result<General, String> 
     }
     let mut l = Lower {
         bindings,
+        vertex,
         iface,
         found,
         first_places: match bindings.copies_apart {
@@ -950,13 +1049,14 @@ pub fn lower(program: &Program, bindings: &Bindings) -> Result<General, String> 
                 .collect(),
             false => Vec::new(),
         },
-        written,
+        written: written(&parts[1..]),
         called: calls::call_addresses(&program.main),
     };
     let mut records: Vec<u32> = Vec::new();
+    let mut preamble: Vec<u32> = Vec::new();
     let mut backward = 0;
     for (n, part) in parts.into_iter().enumerate() {
-        let name = ["preamble", "main"][n];
+        let name = ["preamble", "preamble", "main"][n];
         let start = (records.len() / WORDS) as u32;
         let last = part.last().filter(|i| i.op == Op::Stop).map(|i| i.offset);
         let loops: Vec<(i64, i64)> = part
@@ -975,7 +1075,7 @@ pub fn lower(program: &Program, bindings: &Bindings) -> Result<General, String> 
             let next = start + weight.len() as u32;
             at.insert(i.offset as i64, next);
             let r = l
-                .one(i, n == 0, Some(i.offset) == last, looped(i.offset))
+                .one(i, n != 2, Some(i.offset) == last, looped(i.offset))
                 .map_err(|why| format!("{name} {:#x}: {}: {why}", i.offset, i.op.name()))?;
             let Some(r) = r else { continue };
             if matches!(i.op, Op::JmpNone | Op::JmpAny) {
@@ -1006,8 +1106,14 @@ pub fn lower(program: &Program, bindings: &Bindings) -> Result<General, String> 
         }
         let mut end = [0; WORDS];
         end[0] = o::END;
-        end[6] = n as u32;
+        end[6] = u32::from(n == 2);
         records.extend(end);
+        if n == 0 && !host.is_empty() {
+            preamble = std::mem::take(&mut records);
+        }
+        if n == 0 {
+            records.clear();
+        }
     }
     let stack = 2 * stack::stack_words(program);
     if stack > STACK_HALVES {
@@ -1016,6 +1122,16 @@ pub fn lower(program: &Program, bindings: &Bindings) -> Result<General, String> 
     if l.called.len() > CALLED {
         return Err(format!("{} functions", l.called.len()));
     }
+    // The words that the threads copy, as the program writes some of them.
+    let private = (parts[1..].iter().flat_map(|p| p.iter()))
+        .flat_map(|i| i.srcs.iter().chain(&i.dests))
+        .filter(|o| o.kind == Kind::Uniform && o.halves().any(|h| l.written.contains(&h)))
+        .flat_map(|o| o.halves().map(|h| u32::from(h) / 2));
+    let copied = private.fold(None, |r: Option<(u32, u32)>, w| match r {
+        None => Some((w, w + 1)),
+        Some((first, end)) => Some((first.min(w), end.max(w + 1))),
+    });
+    let copied = copied.unwrap_or_default();
     let called = l.called;
     let mut iface = l.iface;
     if own_samplers(&iface) + iface.samplers.len() as u32 > forms::SAMPLERS {
@@ -1024,14 +1140,23 @@ pub fn lower(program: &Program, bindings: &Bindings) -> Result<General, String> 
             own_samplers(&iface) + iface.samplers.len() as u32
         ));
     }
-    if !probe {
+    if vertex {
+        iface.outputs.clear();
+        if !iface.writes_position {
+            return Err("no position".into());
+        }
+    } else if !probe {
         iface.table_images = forms::IMAGES;
         iface.table_image = Some(IMAGE);
     }
-    let form = form_of(&mut iface, bindings)?;
+    let form = if vertex {
+        0
+    } else {
+        form_of(&mut iface, bindings)?
+    };
     let mut head = [0; HEAD];
     let after_head = |first: u32| HEAD as u32 + first;
-    head[0] = iface.uniform_halves.div_ceil(2);
+    (head[15], head[0]) = copied;
     head[3] = stack;
     head[4] = u32::from(iface.checks_calls) << 1;
     head[5] = iface.call_words.map_or(0, |(first, _)| after_head(first));
@@ -1045,14 +1170,207 @@ pub fn lower(program: &Program, bindings: &Bindings) -> Result<General, String> 
     head[10] = MOST_INSTRUCTIONS;
     head[11] = iface.heap_samplers;
     head[12] = iface.heap_slots;
+    if vertex {
+        head[13] = bindings.position.w_clamp.unwrap_or(0);
+        head[14] = bindings.position.screen.unwrap_or(0);
+    }
     Ok(General {
         head,
         records,
+        preamble,
+        vertex,
         form,
         interface: iface,
         instructions: program.main.len(),
         loops: backward,
     })
+}
+
+/// What `general.frag` holds for a thread, as far as a preamble of
+/// [`ahead`] gives the host needs it.
+struct Thread<'a> {
+    regs: [u16; 128],
+    uniforms: &'a mut [u8],
+}
+
+impl Thread<'_> {
+    fn half(&self, kind: u32, at: usize) -> Option<u16> {
+        match kind {
+            1 => self.regs.get(at).copied(),
+            _ => {
+                let bytes = self.uniforms.get(2 * at..2 * at + 2)?;
+                Some(u16::from_le_bytes([bytes[0], bytes[1]]))
+            }
+        }
+    }
+
+    /// The operand `o` in as many bits as it has, with its sign when it says so.
+    fn wide(&self, o: u32) -> Option<u64> {
+        let (at, kind) = (o & 0xffff, o >> 16 & 3);
+        if kind == 0 {
+            return Some(u64::from(at));
+        }
+        let signed = o & 1 << 23 != 0;
+        let halves = 1usize << (o >> 18 & 3);
+        let mut v = 0;
+        for n in 0..halves {
+            v |= u64::from(self.half(kind, at as usize + n)?) << (16 * n);
+        }
+        Some(match (halves, signed) {
+            (1, true) => v as u16 as i16 as i64 as u64,
+            (2, true) => v as u32 as i32 as i64 as u64,
+            _ => v,
+        })
+    }
+
+    fn put(&mut self, o: u32, v: u64) -> Option<()> {
+        let (at, kind) = ((o & 0xffff) as usize, o >> 16 & 3);
+        for n in 0..1usize << (o >> 18 & 3) {
+            let half = (v >> (16 * n)) as u16;
+            match kind {
+                1 => *self.regs.get_mut(at + n)? = half,
+                _ => (self.uniforms.get_mut(2 * (at + n)..2 * (at + n) + 2)?)
+                    .copy_from_slice(&half.to_le_bytes()),
+            }
+        }
+        Some(())
+    }
+}
+
+/// Run the records `preamble` of [`General::preamble`] as `general.frag` does,
+/// on the uniform registers `uniforms`, which it changes. `word` gives the 32 bits
+/// of guest memory at an address that is a multiple of four, and 0 where nothing
+/// maps. `None` when a record names no register or uniform that there is.
+pub fn run_preamble(
+    preamble: &[u32],
+    uniforms: &mut [u8],
+    word: &mut dyn FnMut(u64) -> u32,
+) -> Option<()> {
+    let mut t = Thread {
+        regs: [0; 128],
+        uniforms,
+    };
+    for w in preamble.as_chunks::<WORDS>().0 {
+        let (op, sources) = (w[0] & 0xff, (w[0] >> 28) as usize);
+        let mut s = [0u32; 4];
+        for (n, s) in s.iter_mut().enumerate().take(sources) {
+            *s = t.wide(w[2 + n])? as u32;
+        }
+        let [a, b, c, d] = s;
+        let condition = w[0] >> 12 & 15;
+        let result = match op {
+            o::MOV => a,
+            o::LDIMM => w[6],
+            o::ICSEL => {
+                let sign = if w[2] & 1 << 23 != 0 { 1 << 31 } else { 0 };
+                let (a, b) = (a ^ sign, b ^ sign);
+                let holds = match condition & 7 {
+                    0 => a == b,
+                    1 => a < b,
+                    _ => a > b,
+                };
+                if holds != (condition & 8 != 0) { c } else { d }
+            }
+            o::BITOP => match w[6] {
+                0 => a & b,
+                1 => a & !b,
+                2 => !a & b,
+                3 => a | b,
+                _ => a ^ b,
+            },
+            o::I32 => {
+                let x = if w[6] & 4 != 0 { c.wrapping_neg() } else { c };
+                let first = if w[6] & 1 != 0 { a.wrapping_mul(b) } else { a };
+                first.wrapping_add(x << (w[0] >> 16 & 7))
+            }
+            o::I64 => {
+                let mut v = t.wide(w[2])?;
+                if w[6] & 1 != 0 {
+                    v = v.wrapping_mul(t.wide(w[3])?);
+                }
+                if w[6] & 2 != 0 {
+                    let x = t.wide(w[4])?;
+                    let x = if w[6] & 4 != 0 { x.wrapping_neg() } else { x };
+                    v = v.wrapping_add(x << (w[0] >> 16 & 7));
+                }
+                t.put(w[1], v)?;
+                continue;
+            }
+            o::TOFLOAT => {
+                let a = match w[6] & 3 {
+                    2 => a & 0xffff,
+                    3 => a as u16 as i16 as i32 as u32,
+                    _ => a,
+                };
+                let f = match w[6] & 1 {
+                    0 => a as f32,
+                    _ => a as i32 as f32,
+                };
+                match w[1] >> 18 & 3 {
+                    0 => u32::from(f32_to_f16(f)),
+                    _ => f.to_bits(),
+                }
+            }
+            o::BFEIL => {
+                let by = c & 0x7f;
+                let v = if by < 32 { b >> by } else { 0 };
+                a & !w[7] | v & w[7]
+            }
+            o::EXTR => {
+                let by = c & 0x7f;
+                let v = u64::from(a) | u64::from(b) << 32;
+                if by < 64 { (v >> by) as u32 & w[7] } else { 0 }
+            }
+            o::SHL => {
+                let by = c & 0x7f;
+                if by < 32 { (b & w[7]) << by } else { 0 }
+            }
+            o::COPY => {
+                for n in 0..w[6] {
+                    let v = t.wide(w[2] + n)?;
+                    t.put(w[1] + n, v)?;
+                }
+                continue;
+            }
+            o::LOAD => {
+                let index = match w[7] {
+                    0 => w[6] as i32 as i64 as u64,
+                    1 => u64::from(t.wide(w[3])? as u32),
+                    _ => t.wide(w[3])? as u32 as i32 as i64 as u64,
+                };
+                let mask = w[0] >> 20 & 15;
+                let base = t.wide(w[2])?;
+                let at = base.wrapping_add(index << (w[0] >> 16 & 15));
+                let mut to = w[1];
+                for n in (0..4).filter(|n| mask & 1 << n != 0) {
+                    let va = at.wrapping_add(n << condition);
+                    let shift = 8 * (va & 3);
+                    let mut v = u64::from(word(va & !3));
+                    if shift != 0 {
+                        v |= u64::from(word((va & !3).wrapping_add(4))) << 32;
+                    }
+                    let v = v >> shift
+                        & match condition {
+                            0 => 0xff,
+                            1 => 0xffff,
+                            _ => 0xffff_ffff,
+                        };
+                    t.put(to, v)?;
+                    to += (to >> 18 & 3) + 1;
+                }
+                continue;
+            }
+            o::END => return Some(()),
+            _ => return None,
+        };
+        // The shader writes one word of a register pair too.
+        let to = match w[1] >> 18 & 3 {
+            2 => w[1] & !(3 << 18) | 1 << 18,
+            _ => w[1],
+        };
+        t.put(to, u64::from(result))?;
+    }
+    None
 }
 
 /// The form that has the targets of `i`, whose interface `i` becomes: a module

@@ -10,6 +10,12 @@ pub const INPUTS: u32 = 32;
 /// varyings, and how many planes follow it.
 pub const PLANES_BASE: u32 = INPUTS / 4;
 pub const PLANES: u32 = 15;
+/// The floats of a captured vertex: its position, and its varyings.
+pub const VERTEX_FLOATS: u32 = 4 + INPUTS;
+/// Where the push constants have the address of the captured vertices, after the
+/// plane of each varying (`planes.rs`), and all their bytes.
+pub const PUSH_VERTICES: u32 = 80;
+pub const PUSH_BYTES: u32 = PUSH_VERTICES + 8;
 /// The samplers in the array at `HEAP_BINDING`.
 pub const SAMPLERS: u32 = 64;
 /// The images in the array at `TABLE_BINDING`.
@@ -39,8 +45,9 @@ pub struct Form {
     pub loads: bool,
 }
 
-/// The forms of the long programs of macOS 27.3.1, and one that loads nothing.
-pub const FORMS: [Form; 3] = [
+/// The forms of the long programs of macOS 27.3.1, one that loads nothing, and
+/// the one of the programs that the tests have for a draw that reads the tile.
+pub const FORMS: [Form; 4] = [
     Form {
         targets: &[(0, false), (1, true), (3, false)],
         loads: true,
@@ -53,12 +60,76 @@ pub const FORMS: [Form; 3] = [
         targets: &[(0, false)],
         loads: false,
     },
+    Form {
+        targets: &[(0, false)],
+        loads: true,
+    },
 ];
+
+/// The GLSL that stands in the place of the line `INTERFACE` of the source, for the
+/// vertex shader (card #3851): the position and every varying of [`INPUTS`]. A
+/// value past them is one that no fragment shader reads. With `capture` the host
+/// writes all of them into buffer 0, [`VERTEX_FLOATS`] a vertex.
+#[allow(dead_code, reason = "the build script calls it")]
+pub fn vertex_interface(capture: bool) -> String {
+    let mut t = String::from("#define VERTEX\n#define SET 1\n");
+    if capture {
+        t += &format!(
+            "layout(xfb_buffer=0,xfb_stride={}) out;\nlayout(xfb_buffer=0,xfb_offset=0) out gl_PerVertex{{vec4 gl_Position;}};\n",
+            4 * VERTEX_FLOATS
+        );
+    } else {
+        t += "out gl_PerVertex{vec4 gl_Position;};\n";
+    }
+    t += "invariant gl_Position;\n";
+    let mut end = String::from("gl_Position=formed(place);");
+    for n in 0..INPUTS {
+        let (location, component) = (n / 4, n % 4);
+        let place = match capture {
+            true => format!(",xfb_buffer=0,xfb_offset={}", 16 + 4 * n),
+            false => String::new(),
+        };
+        t += &format!(
+            "layout(location={location},component={component}{place}) out float out{n};\n"
+        );
+        end += &format!("out{n}=V[{n}];");
+    }
+    t += "#define TILE_START place=vec4(0);[[dont_unroll]] for(uint v=0u;v<INPUTS;v++)V[v]=0.0;\n";
+    t += &format!("#define TILE_END {end}\n");
+    t += &format!("#define UNIFORM_WORDS {UNIFORM_WORDS}\n#define RECORDS {RECORDS_BINDING}\n");
+    t += &format!("#define INPUTS {}u\n", INPUTS + 1);
+    t
+}
+
+/// The vertex shader of triangles whose vertices were captured with
+/// [`vertex_interface`]: it reads them at the address that the push constants have
+/// at byte `at`, one after the other.
+#[allow(dead_code, reason = "the build script calls it")]
+pub fn kept_vertices(at: u32) -> String {
+    let mut t = format!(
+        "#version 460\n#extension GL_EXT_buffer_reference:require\n#extension GL_EXT_scalar_block_layout:require\n\
+         layout(buffer_reference,scalar,buffer_reference_align=4) readonly buffer Kept{{float v[];}};\n\
+         layout(push_constant,scalar) uniform Push{{layout(offset={at}) Kept kept;}} push;\n\
+         out gl_PerVertex{{vec4 gl_Position;}};\n"
+    );
+    let mut main = format!(
+        "uint n={VERTEX_FLOATS}u*uint(gl_VertexIndex);\ngl_Position=vec4(push.kept.v[n],push.kept.v[n+1u],push.kept.v[n+2u],push.kept.v[n+3u]);\n"
+    );
+    for n in 0..INPUTS {
+        t += &format!(
+            "layout(location={},component={}) out float out{n};\n",
+            n / 4,
+            n % 4
+        );
+        main += &format!("out{n}=push.kept.v[n+{}u];\n", 4 + n);
+    }
+    t + "void main(){" + &main + "}\n"
+}
 
 /// The GLSL that stands in the place of the line `INTERFACE` of the source.
 #[allow(dead_code, reason = "the build script calls it")]
 pub fn interface(form: &Form, probe: bool) -> String {
-    let mut t = String::new();
+    let mut t = String::from("#define SET 0\n");
     let mut hosts = String::new();
     for n in 0..INPUTS {
         let (location, component) = (n / 4, n % 4);

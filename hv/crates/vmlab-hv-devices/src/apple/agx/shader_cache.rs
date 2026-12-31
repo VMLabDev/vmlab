@@ -464,26 +464,27 @@ impl ShaderCache {
         Ok(made)
     }
 
-    /// The fragment program `program` with `bindings` for the general shader, and
+    /// The program `program` of `stage` with `bindings` for the general shader, and
     /// the module that runs it: a long one that the general shader has, once the
     /// module is compiled. The first refusal of a program names it.
     pub fn general(
         &mut self,
         program: &Arc<Prepared>,
+        stage: Stage,
         bindings: &Bindings,
     ) -> Option<(Arc<General>, Shared)> {
         let set = self.general.clone()?;
         let instructions = program.main.len();
-        if !set.is_long(instructions) {
+        if !set.is_long(instructions, stage == Stage::Vertex) {
             return None;
         }
-        let (stage, rest) = (Stage::Fragment, without_read(bindings));
+        let rest = without_read(bindings);
         let is = |t: &Translated<_>| t.is(program, stage, bindings, &rest);
         let g = match self.lowered.find(|(_, t)| is(t)) {
             Some(t) => t.made.clone(),
             None => {
                 let started = std::time::Instant::now();
-                let made = lower(program, bindings);
+                let made = lower(program, stage, bindings);
                 let took = started.elapsed();
                 self.records_ns += took.as_nanos() as u64;
                 let made = match made {
@@ -529,7 +530,10 @@ impl ShaderCache {
         }
         self.counts.general += 1;
         let shared = Shared {
-            spirv: general::module(general::number(g.form, probe)),
+            spirv: match g.vertex {
+                true => general::Stages::Triangles.vertex(),
+                false => general::module(general::number(g.form, probe)),
+            },
             interface: Arc::new(g.interface.clone()),
             recipe: None,
         };

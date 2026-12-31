@@ -370,6 +370,9 @@ pub struct Shader {
     /// Card #3736: the program as data, where the module is one of the general
     /// shader.
     pub general: Option<Arc<General>>,
+    /// Card #3851: where the program of a vertex shader is that the general one
+    /// runs, for a draw whose fragment shader is translated ([`pair`]).
+    pub paired: Option<Source>,
 }
 
 impl Shader {
@@ -425,6 +428,7 @@ impl Shader {
             stencil_input: false,
             position: false,
             general: None,
+            paired: None,
         }
     }
 
@@ -527,6 +531,7 @@ impl Source {
                 zs_tests: None,
                 planes: false,
                 places: None,
+                general: false,
             },
             extended: false,
         }
@@ -1011,7 +1016,9 @@ pub enum RenderParts {
 /// [`Plan::push_bytes`] of a draw with the shaders `vs` and `fs`.
 pub fn push_bytes(vs: &Shader, fs: &Shader) -> u32 {
     let either = |of: fn(&Shader) -> bool| of(vs) || of(fs);
-    if fs.planes.is_some() {
+    if fs.general.is_some() {
+        translate::GENERAL_PUSH_BYTES
+    } else if fs.planes.is_some() {
         translate::PLANES_PUSH_BYTES
     } else if either(|s| s.steps || s.texture_check) || vs.point_check || fs.call_check {
         translate::STEPS_PUSH_BYTES
@@ -1682,6 +1689,7 @@ pub fn plan(
         ));
     }
     split_draws(&mut plan)?;
+    pair(users, slot, fragment, targets, tile, &mut plan, cache)?;
     // N1 of #2228: the job's host queries, bounded before a pool is made.
     plan.host_query_ranges()?;
     Ok(plan)
@@ -2278,6 +2286,16 @@ fn one(
     let halves = half_varyings(&d.ppp);
     // G1181: both programs take the places of the draw's varyings from what
     // the fragment program binds.
+    // Card #3851: only then its geometry shader gives the general fragment shader
+    // each of its inputs.
+    let filled = raster.polygon == PolygonMode::Fill
+        && matches!(
+            topology,
+            Topology::Triangles
+                | Topology::TriangleStrip
+                | Topology::TriangleFan
+                | Topology::Rectangles
+        );
     let varying_places = match &fs {
         Some(fs) if fs.cf_binding_count != 0 => {
             let at = fragment.usc_base.wrapping_add(fs.cf_bindings);
@@ -2304,6 +2322,7 @@ fn one(
             halves,
             position,
             places: varying_places,
+            general: filled,
         },
         vs_extended,
         shaders,
@@ -2349,6 +2368,7 @@ fn one(
                     Topology::Triangles | Topology::TriangleStrip | Topology::TriangleFan
                 ),
                 places: varying_places,
+                general: filled,
             },
             extended(fs.counts.samplers),
             shaders,
@@ -2769,6 +2789,8 @@ enum Link {
         position: translate::PositionForm,
         /// G1181: where the draw's varyings are ([`translate::Places`]).
         places: Option<translate::Places>,
+        /// Card #3851: the general shader may run it.
+        general: bool,
     },
     /// A fragment shader: its coefficient binding table and its entries,
     /// and what the draw's point coordinate reads ([`point_coord`]).
@@ -2788,6 +2810,9 @@ enum Link {
         planes: bool,
         /// G1181: where the draw's varyings are ([`translate::Places`]).
         places: Option<translate::Places>,
+        /// Card #3736: the general shader may run it, as the draw fills triangles
+        /// or rectangles.
+        general: bool,
     },
 }
 
@@ -3478,6 +3503,7 @@ fn build(
             halves,
             position,
             places,
+            ..
         } => Bindings {
             position,
             places,
@@ -3624,8 +3650,10 @@ fn build(
     }
     // Card #3736: a long program is data of the general shader, once that is
     // compiled.
-    let general = match stage {
-        Stage::Fragment => cache.general(&program, &bindings),
+    let general = match link {
+        Link::Vertex { general: true, .. } | Link::Fragment { general: true, .. } => {
+            cache.general(&program, stage, &bindings)
+        }
         _ => None,
     };
     let (general, made) = general.map_or((None, None), |(g, made)| (Some(g), Some(made)));
@@ -3778,8 +3806,15 @@ fn build(
         ..Shader::translated(&t, stage, &bindings)
     };
     if let Some(g) = &general {
-        general::fit(&mut shader, g, computed == Computed::Probe)
+        // What the device reads through the address table, whose size this is.
+        let mut word = |at: u64| {
+            let mut bytes = [0; 4];
+            let read = at >> 39 == 0 && users.read(slot, at, &mut bytes).is_ok();
+            if read { u32::from_le_bytes(bytes) } else { 0 }
+        };
+        general::fit(&mut shader, g, computed == Computed::Probe, &mut word)
             .map_err(|e| format!("{what} at {va:#x}, in the general shader: {e}"))?;
+        shader.paired = (stage == Stage::Vertex).then_some(source);
     }
     Ok(shader)
 }
@@ -4978,6 +5013,7 @@ pub fn ahead(
             *end = out.shaders.len() - 1;
         }
     }
+    pair(users, slot, fragment, targets, tile, &mut out, cache).ok()?;
     Some(out)
 }
 
@@ -5068,6 +5104,48 @@ pub fn resolve(
         draw.vs = ends[0];
         draw.fs = ends[1];
         draw.keys = padded;
+    }
+    pair(users, slot, fragment, targets, tile, plan, cache)
+}
+
+/// Give each draw of `plan` that has the general vertex shader beside a
+/// translated fragment shader its translated vertex shader (card #3851): the
+/// parts that are compiled in advance are for the general one alone.
+fn pair(
+    users: &mut UserVm,
+    slot: u32,
+    fragment: &Fragment,
+    targets: &[Target],
+    tile: &Tilebuffer,
+    plan: &mut Plan,
+    cache: &mut ShaderCache,
+) -> Result<(), String> {
+    let mut made: HashMap<usize, usize> = HashMap::new();
+    for n in 0..plan.draws.len() {
+        let (vs, fs) = (plan.draws[n].vs, plan.draws[n].fs);
+        let Some(mut source) = plan.shaders[vs].paired else {
+            continue;
+        };
+        if plan.shaders[fs].general.is_some() {
+            continue;
+        }
+        let at = match made.get(&vs) {
+            Some(at) => *at,
+            None => {
+                if let Link::Vertex { general, .. } = &mut source.link {
+                    *general = false;
+                }
+                let places = &mut plan.places;
+                let shader = build(
+                    users, slot, fragment, targets, tile, places, source, None, None, cache,
+                )
+                .map_err(|why| format!("draw {n}: {why}"))?;
+                plan.shaders.push(shader);
+                made.insert(vs, plan.shaders.len() - 1);
+                plan.shaders.len() - 1
+            }
+        };
+        plan.draws[n].vs = at;
     }
     Ok(())
 }

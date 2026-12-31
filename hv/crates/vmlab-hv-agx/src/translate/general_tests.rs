@@ -52,7 +52,7 @@ fn table() -> Computed {
 
 /// What both must say of a program: the renderer binds the general shader by it.
 fn same_interface(program: &Program, b: &Bindings, what: &str) {
-    let ours = lower(program, b).unwrap_or_else(|e| panic!("{what}: {e}"));
+    let ours = lower(program, Stage::Fragment, b).unwrap_or_else(|e| panic!("{what}: {e}"));
     let theirs = translate(program, Stage::Fragment, b).unwrap().interface;
     let ours = ours.interface;
     let part = |i: &Interface| {
@@ -92,7 +92,7 @@ fn the_interface_is_that_of_the_translator() {
         let program = decode_program(&unhex(&code), preamble, at("main_offset")).unwrap();
         let what = format!("{} {}", p["name"], p["bits"]);
         let b = bindings(Computed::Refused);
-        match lower(&program, &b) {
+        match lower(&program, Stage::Fragment, &b) {
             Ok(_) => {
                 same_interface(&program, &b, &what);
                 same += 1;
@@ -109,7 +109,12 @@ fn the_interface_is_that_of_the_translator() {
 fn each_logic_instruction_has_its_own_operation() {
     // The first record is the end of the preamble, which the program does not have.
     for (code, op) in LOGIC {
-        let g = lower(&program(&[code, STORE]), &bindings(Computed::Refused)).unwrap();
+        let g = lower(
+            &program(&[code, STORE]),
+            Stage::Fragment,
+            &bindings(Computed::Refused),
+        )
+        .unwrap();
         assert_eq!(
             (g.records[WORDS] & 0xff, g.records[WORDS + 6]),
             (o::BITOP, op),
@@ -120,7 +125,12 @@ fn each_logic_instruction_has_its_own_operation() {
 
 #[test]
 fn a_thread_has_the_bound_of_its_instructions() {
-    let g = lower(&program(&[LOGIC[0].0, STORE]), &bindings(Computed::Refused)).unwrap();
+    let g = lower(
+        &program(&[LOGIC[0].0, STORE]),
+        Stage::Fragment,
+        &bindings(Computed::Refused),
+    )
+    .unwrap();
     assert_eq!(g.head[10], 1 << 17);
     assert_eq!((g.form, g.loops), (2, 0));
 }
@@ -132,7 +142,7 @@ fn a_thread_has_the_bound_of_its_instructions() {
 fn a_sampler_of_a_register_says_where_it_counts_from() {
     // After the end of the preamble and the record of the `mov`.
     let sampler = |b: &Bindings| {
-        let g = lower(&program(&[SAMPLE, STORE]), b).unwrap();
+        let g = lower(&program(&[SAMPLE, STORE]), Stage::Fragment, b).unwrap();
         (g.records[2 * WORDS + 7] >> 8, g.interface.heap_bound)
     };
     let heap = bindings(table());
@@ -170,7 +180,64 @@ fn what_the_general_shader_does_not_have_is_refused_by_name() {
         // `popcnt r0, ^r2` is an instruction that no record has.
         (&program(&["3e01c40a0000", STORE]), bindings(no), "popcnt"),
     ] {
-        let e = lower(program, &b).unwrap_err();
+        let e = lower(program, Stage::Fragment, &b).unwrap_err();
         assert!(e.contains(want), "{want:?} in {e:?}");
     }
+}
+
+/// `iadd r0, u2.sx, u3.sx`, `mov u6, r0`, `fmul r0, ^r0, r8`, `mov u7l, r0l`.
+const AHEAD: [&str; 4] = [
+    "0e01846558000000",
+    "c500c03d00803000",
+    "9a81c0022900",
+    "c500e03d00801000",
+];
+
+fn with_preamble(preamble: &[&str]) -> Program {
+    let main = unhex(&[LOGIC[0].0, STORE].concat());
+    let preamble = unhex(&[&preamble.concat(), "8800"].concat());
+    from_parts(&main, Some(&preamble)).unwrap()
+}
+
+/// Card #3851: the host runs what of a preamble is exact, and the threads the
+/// product, what brings its operand, and the store of it.
+#[test]
+fn the_host_runs_the_exact_part_of_a_preamble() {
+    let program = with_preamble(&AHEAD);
+    let g = lower(&program, Stage::Fragment, &bindings(Computed::Refused)).unwrap();
+    let ops = |records: &[u32]| -> Vec<u32> {
+        let all = records.as_chunks::<WORDS>().0.iter();
+        all.map(|r| r[0] & 0xff).collect()
+    };
+    assert_eq!(ops(&g.preamble), [o::I32, o::COPY, o::END]);
+    assert_eq!(ops(&g.records)[..4], [o::I32, o::FMUL, o::COPY, o::END]);
+    // The threads have a copy of the word that they write, and of no other.
+    assert_eq!((g.head[15], g.head[0]), (7, 8));
+
+    let mut uniforms: Vec<u8> = (0..16u32).flat_map(|n| (n * 5).to_le_bytes()).collect();
+    let before = uniforms.clone();
+    run_preamble(&g.preamble, &mut uniforms, &mut |_| unreachable!()).unwrap();
+    assert_eq!(uniforms[24..28], 25u32.to_le_bytes());
+    assert_eq!(
+        (&uniforms[..24], &uniforms[28..]),
+        (&before[..24], &before[28..])
+    );
+}
+
+/// The threads run all of it where the order of two accesses to a uniform would be
+/// another one, and where the code is not straight.
+#[test]
+fn a_preamble_that_cannot_be_split_stays_with_the_threads() {
+    let whole = |change: fn(&mut Vec<Instr>)| {
+        let mut code = with_preamble(&AHEAD).preamble.unwrap();
+        change(&mut code);
+        ahead::split(&code).is_none()
+    };
+    assert!(!whole(|_| ()));
+    // The host would write `u2` before the threads read it for the product.
+    assert!(whole(|code| code[1].dests[0].value = 4));
+    // Both write `u6l`.
+    assert!(whole(|code| code[3].dests[0].value = 12));
+    assert!(whole(|code| code[2].op = Op::JmpNone));
+    assert!(whole(|code| drop(code.pop())));
 }
