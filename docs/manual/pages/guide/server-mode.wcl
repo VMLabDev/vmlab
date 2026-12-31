@@ -82,7 +82,13 @@ SRC
   h2 "Open a console"
 
   p <<DOC
-    `vmlab console web` looks for `remote-viewer`, `gvncviewer` and
+    `vmlab console web` opens the native viewer, `vmlab-hv-viewer`, when the client
+    has it. The guest follows the size of the window, and `--clipboard` shares
+    text. See [vmlab console](cmd_console).
+  DOC
+
+  p <<DOC
+    Else the command looks for `remote-viewer`, `gvncviewer` and
     `vncviewer` on the client, or takes the `viewer` of your
     [host configuration](guide_host). Without one, or with `--tcp`, it prints an
     address on `127.0.0.1` and a password for any VNC viewer. Only this address
@@ -90,7 +96,7 @@ SRC
   DOC
 
   p <<DOC
-    The picture is sent without compression. That is fine for an installation or
+    A VNC viewer gets the picture without compression. That is fine for an installation or
     a login, and slow for video.
   DOC
 
@@ -237,23 +243,21 @@ SRC
   table {
     rows:
       | "Part" | "State" |
-      | "`up`, `down`, `destroy`, `validate`, `pull`, `status`, `logs`" | "Work, without `--record`." |
-      | "`exec`, `shell`, `port`" | "Work." |
-      | "`vm start`, `vm stop`, snapshots" | "Work." |
-      | "`console`" | "Works with the native viewer and with a VNC viewer. Not yet: the clipboard and sound." |
+      | "Commands" | "Work, except the ones that [vmlab server](cmd_server) names." |
+      | "`console`" | "Works with the native viewer, also with `--clipboard`, and with a VNC viewer. Not yet: sound." |
       | "`template build`" | "Works for a template in the `vmlab.wcl` of the lab, without `--file`." |
-      | "`lab list`, `lab info`, `lab stop`, `lab destroy`" | "Work." |
       | "Shared folders of a Linux or Windows guest" | "Work." |
       | "Shared folders of a macOS guest, and volumes with a folder of the host" | "Not yet. `up` and `validate` refuse such a lab." |
       | "Dev machines and shared apps" | "Not yet." |
       | "Port forwards" | "Work. They open on the client, for TCP and UDP." |
-      | "`cp`, screenshots, recordings, `script`" | "Not yet." |
+      | "`cp`, screenshots, recordings, `script`" | "Work. The files are on the client." |
       | "Worktree labs on a frozen lab" | "Not yet." |
       | "USB devices of the client" | "Not planned. Devices that are plugged into the server work." |
   }
 
   p <<DOC
-    A command that does not work with a server yet says so, and does not run on
-    the client instead.
+    A command that does not work with a server says so, and does not run on
+    the client instead. `vmlab doctor` checks the server, and
+    `vmlab --server= doctor` your own machine.
   DOC
 }

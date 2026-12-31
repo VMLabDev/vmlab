@@ -219,11 +219,11 @@ fn pair_and_remove() {
     let shown: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(shown["running"], false);
     // A command that has no way to the server yet does not run here instead.
-    let output = laptop(&["vm", "restart", "box"]);
+    let output = laptop(&["vm", "ip", "box"]);
     assert!(!output.status.success());
     let shown = text(&output);
     assert!(
-        shown.contains("`vm restart` does not work with a server yet"),
+        shown.contains("`vm ip` does not work with a server yet"),
         "{shown}"
     );
     let output = laptop(&["server", "status"]);

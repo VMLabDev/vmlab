@@ -166,7 +166,8 @@ and a client in the suite's own container, with two container machines and a VM
 without a system. The client starts the lab with its own files: a script behind
 a link and an ISO image outside of the lab folder. The client also has the Alpine
 template built there, with links in an import and in the media folder. It compares
-output, errors and exit code of each command that works with a server, checks `vmlab shell` with a resize beside a large output,
+output, errors and exit code of each command that works with a server, takes a template to the client and back and
+through the registry of the suite, reads the reason of each command that is refused for good, checks `vmlab shell` with a resize beside a large output,
 and cuts the connection: the machines and `vm stop` go on, and an `up` that
 still needs a file stops with a message. It needs no template in the store.
 
@@ -176,8 +177,8 @@ server, `x86_64/debian-13@13.20261001.1` and
 `x86_64/windows-server-2025@26100.1742.9`, with an ISO image of its own. The
 connection is cut during `up`, during `exec` and while no command runs. The scenario
 reads both consoles with its own small VNC client (`rfb.py`) and shows them in the native
-viewer on Xvfb, types at one, restores
-a snapshot, and then a second client works on the lab by its name while the first
+viewer on Xvfb, types at one, unlocks Windows from the menu of the viewer, shares the
+clipboard with it both ways, restores a snapshot, and then a second client works on the lab by its name while the first
 one is off. It copies the templates from `VMLAB_E2E_LEGACY_STORE` as the legacy
 scenario does, and fails without them.
 

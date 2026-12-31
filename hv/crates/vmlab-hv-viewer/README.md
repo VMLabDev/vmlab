@@ -22,11 +22,20 @@ The socket must belong to the machine's lab
 daemon. The machine name is local to that daemon, without a lab prefix.
 
 Left-click to grab the keyboard. Press left Ctrl+Alt to release it. The title
-shows the grab state, release chord, and the guest's Num, Caps, and Scroll Lock
-indicators. These indicators mirror protocol LED state. The compositor still
+shows the grab state, release chord, menu, and the guest's Num, Caps, and Scroll
+Lock indicators. It says "keyboard grabbed" only while the desktop gives its
+shortcuts to the window. A Wayland compositor confirms that itself. In WSL Windows
+always keeps Alt+Tab and the Windows key, so the viewer asks for no grab there and
+the title says "host shortcuts enabled". These indicators mirror protocol LED state. The compositor still
 owns physical host keyboard LEDs. Losing focus or leaving the window releases
 held guest keys and buttons. X11 keyboard grabs use winit's Xlib connection.
 Wayland keyboard capture requires keyboard-shortcuts-inhibit support.
+
+Hold the release chord and right-click for a menu that sends the keys which the
+desktop keeps: Ctrl+Alt+Delete, Alt+Tab, Alt+F4, the Windows key and Windows+Tab.
+Ctrl+Alt+Delete needs it on each desktop, because its first two keys are the
+release chord. While the menu is open, the guest gets nothing of the mouse. Esc or
+a click beside the menu closes it.
 
 The pointer is never locked or confined. Absolute motion, buttons, and wheel
 work without keyboard capture, so you can move in and out freely. The host
@@ -207,6 +216,7 @@ the guest, host GPU, compositor, selected frame path, and any CpuCopy diagnostic
 - [ ] A Windows desktop presents and accepts typing, pointer, buttons, and wheel.
 - [ ] A std-VGA guest remains letterboxed after resize, with aligned pointer input.
 - [ ] Clicking grabs. The default and a configured chord both release.
+- [ ] The menu sends Ctrl+Alt+Delete, Alt+Tab and the Windows key, also under WSLg.
 - [ ] Focus loss and close release held guest keys and buttons.
 - [ ] Disconnect keeps the window, releases host capture, and restores the host cursor.
 - [ ] Reconnect resumes frames and releases previously held guest keys and buttons.

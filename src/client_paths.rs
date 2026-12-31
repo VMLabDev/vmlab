@@ -194,6 +194,32 @@ pub(crate) fn resolve(base: &Path, path: &Path) -> PathBuf {
     resolve_for(Client::of(base).as_ref(), base, path)
 }
 
+/// User results are visible in the lab. The client's .vmlab stays private.
+pub(crate) fn results(root: &Path, local: &Path) -> PathBuf {
+    if Client::of(root).is_some() {
+        resolve(root, Path::new("vmlab-results"))
+    } else {
+        local.to_owned()
+    }
+}
+
+pub(crate) fn visible(path: &Path) -> PathBuf {
+    Client::of(path)
+        .and_then(|client| client.at_client(path))
+        .unwrap_or_else(|| path.to_owned())
+}
+
+/// Bundled scripts read references beside themselves in the template
+/// store, but write to the client lab like a script from the lab folder.
+pub(crate) fn script_result(root: &Path, script_dir: &Path, path: &Path) -> PathBuf {
+    let base = if Client::of(root).is_some() && Client::of(script_dir).is_none() {
+        root
+    } else {
+        script_dir
+    };
+    resolve(base, path)
+}
+
 /// The same for a lab of this client, whose script can be from the server.
 pub(crate) fn resolve_for(client: Option<&Client>, base: &Path, path: &Path) -> PathBuf {
     let joined = base.join(path);
@@ -241,6 +267,19 @@ fn resolve_named(
     root: &Path,
     crate::config::host_paths::Named { path, has_home, .. }: crate::config::host_paths::Named<'_>,
 ) {
+    *path = named(client, root, path, has_home);
+}
+
+/// A path that somebody writes again as it is in the lab file, to name what has it
+/// there: in the form of the model of the lab with this root.
+pub(crate) fn as_in_model(root: &Path, path: &Path) -> PathBuf {
+    match Client::of(root) {
+        Some(client) => named(&client, root, path, false),
+        None => path.to_owned(),
+    }
+}
+
+fn named(client: &Client, root: &Path, path: &Path, has_home: bool) -> PathBuf {
     let home = has_home.then(|| client.about().map(|about| about.home).ok());
     let written =
         crate::labd::share_plan::resolve_share_host(root, home.flatten().as_deref(), path);
@@ -248,12 +287,12 @@ fn resolve_named(
     // Inside of the lab folder it keeps the short form, which is also the one of
     // a template (§6.1). Not for a folder with the name `~`: that would be read
     // as the home folder of the account on the server.
-    *path = match real.strip_prefix(root) {
+    match real.strip_prefix(root) {
         Ok(inside) if !inside.as_os_str().is_empty() && !inside.starts_with("~") => {
             inside.to_owned()
         }
         _ => real,
-    };
+    }
 }
 
 // ---- Folders with links --------------------------------------------------
@@ -439,6 +478,55 @@ mod tests {
     }
 
     #[test]
+    fn script_inputs_outputs_and_unnamed_results_use_the_client() {
+        let state = tempfile::tempdir().unwrap();
+        let client = client(state.path());
+        let root = client.mount().join("lab");
+        let script = root.join("scripts");
+        let local = state.path().join("state");
+        let bundled = state.path().join("store");
+        for (method, name) in [
+            ("copy_to", "../input"),
+            ("find_image", "../input"),
+            ("wait_for_image", "/lab/input"),
+            ("wait_for_image_opts", "/lab/input"),
+            ("wait_for_any", "../input"),
+        ] {
+            assert_eq!(
+                resolve_for(Some(&client), &script, Path::new(name)),
+                root.join("input"),
+                "{method}"
+            );
+        }
+        for name in ["image.png", "guest.log"] {
+            assert_eq!(
+                script_result(&root, &script, Path::new(name)),
+                script.join(name)
+            );
+            assert_eq!(
+                script_result(&root, &bundled, Path::new(name)),
+                root.join(name)
+            );
+            assert_eq!(
+                script_result(&local, &script, Path::new(name)),
+                script.join(name)
+            );
+        }
+        let out = results(&root, &local);
+        assert_eq!(
+            visible(&out.join("screenshots/a.png")),
+            Path::new("/lab/vmlab-results/screenshots/a.png")
+        );
+        let video = crate::record::default_output(&out, "a");
+        assert!(visible(&video).starts_with("/lab/vmlab-results/recordings"));
+        assert_eq!(
+            visible(&resolve(&root, Path::new("a.mp4"))),
+            Path::new("/lab/a.mp4")
+        );
+        assert_eq!(results(&bundled, &local), local);
+    }
+
+    #[test]
     fn f3_the_root_alone_says_whose_lab_it_is() {
         let mount = format!("/state/clients/{NUMBER}/root");
         let found = Client::of(Path::new(&mount).join("home/ann/lab").as_path()).unwrap();
@@ -545,6 +633,29 @@ mod tests {
             resolve_for(Some(&client), own, Path::new("/iso")),
             mount.join("iso")
         );
+    }
+
+    #[test]
+    fn a_path_that_is_written_again_names_the_same_playbook() {
+        let state = tempfile::tempdir().unwrap();
+        let client = client(state.path());
+        let root = client.place(Path::new("/home/ann/lab"));
+        std::fs::create_dir_all(&root).unwrap();
+        for written in ["plays/web", "./plays/web", "../shared/web", "/srv/web"] {
+            let text = format!(
+                "import <vmlab.wcl>\nlab \"demo\" {{ vm \"a\" {{ template = \"x86_64/a\" \
+                 playbook \"{written}\" {{ play = \"p\" }} }} }}\n"
+            );
+            let file = crate::config::load_lab_source(&text, "<test>", &root).unwrap();
+            let path = &file.lab.vms[0].playbooks[0].path;
+            assert_eq!(&as_in_model(&root, written.as_ref()), path, "{written}");
+            // As `playbook list` shows it.
+            let shown = visible(path);
+            assert_eq!(&as_in_model(&root, &shown), path, "{written}");
+        }
+        // Without a server it is compared as it is.
+        let own = Path::new("/home/ann/lab");
+        assert_eq!(as_in_model(own, "./a".as_ref()), Path::new("./a"));
     }
 
     #[test]

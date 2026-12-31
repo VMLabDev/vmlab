@@ -16,7 +16,7 @@
 //! document. PCI identity follows docs/hwref/q35-seabios-linux-generic.
 
 pub mod cirrus;
-pub mod font;
+pub use vmlab_hv_display::font;
 #[cfg(test)]
 mod tests;
 pub mod virtio_gpu;

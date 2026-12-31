@@ -209,7 +209,11 @@ impl Input {
     }
 
     pub fn can_grab(&self) -> bool {
-        !self.chord.is_subset(&self.pressed)
+        !self.is_chord_held()
+    }
+
+    pub fn is_chord_held(&self) -> bool {
+        self.chord.is_subset(&self.pressed)
     }
 
     pub fn release(&mut self) -> Vec<Message> {

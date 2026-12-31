@@ -1,3 +1,4 @@
+use std::os::unix::fs::FileExt as _;
 use std::os::unix::net::UnixStream as StdStream;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -12,7 +13,7 @@ use vmlab_link::conn::{Connection, send_message};
 use vmlab_link::mux::{Kind, Side};
 
 use super::message::{
-    CODECS, FromClient, FromServer, Packer, decode_input, decode_state, encode_display,
+    CODECS, Clip, FromClient, FromServer, Packer, decode_input, decode_state, encode_display,
 };
 use super::picture::{BLOCK, Marks, Receiver, Sender, Size};
 use super::{client, server};
@@ -54,6 +55,23 @@ fn a_message_of_a_picture_has_these_bytes() {
     let len = u32::from_le_bytes(blocks[5..9].try_into().unwrap());
     assert_eq!(blocks.len(), 9 + len as usize);
     assert_eq!(blocks[9..13], [0x28, 0xb5, 0x2f, 0xfd], "one zstd frame");
+}
+
+#[test]
+fn a_message_for_the_clipboard_has_these_bytes() {
+    let messages = [
+        (Clip::Get, &[1][..]),
+        (Clip::Text(b"a\xc3"), &[2, b'a', 0xc3]),
+        (Clip::End, &[3]),
+        (Clip::Failed("no"), &[4, b'n', b'o']),
+    ];
+    for (message, bytes) in messages {
+        assert_eq!(message.encode(), bytes);
+        assert_eq!(Clip::decode(bytes).unwrap(), message);
+    }
+    for wrong in [&[][..], &[0], &[1, 0], &[3, 0], &[4, 0xc3], &[5]] {
+        assert!(Clip::decode(wrong).is_err(), "{wrong:?}");
+    }
 }
 
 /// Each picture of a server that breaks a rule, and nothing of it is taken.
@@ -371,6 +389,22 @@ impl Drop for Helper {
     }
 }
 
+/// The pixels of a part of this buffer, row by row.
+pub(super) fn read(
+    surface: &Surface,
+    buffer: u32,
+    (x, y): (u32, u32),
+    (width, height): (u32, u32),
+) -> Vec<u8> {
+    let mut pixels = vec![0; (width * height * 4) as usize];
+    for (row, line) in (y..).zip(pixels.chunks_exact_mut((width * 4) as usize)) {
+        let offset = u64::from(row) * u64::from(surface.stride) + u64::from(x) * 4;
+        let file = &surface.buffers[buffer as usize];
+        file.read_exact_at(line, offset).unwrap();
+    }
+    pixels
+}
+
 /// The viewer without a window.
 pub(crate) struct Viewer {
     pub client: Client,
@@ -427,7 +461,7 @@ impl Viewer {
                     let surface = self.surface.as_ref().unwrap();
                     assert_eq!(surface.id, surface_id);
                     let (width, height) = (surface.width, surface.height);
-                    let pixels = surface.read(buffer, 0, 0, width, height).unwrap();
+                    let pixels = read(surface, buffer, (0, 0), (width, height));
                     return Ok(Seen {
                         surface: surface_id,
                         buffer,
@@ -559,7 +593,7 @@ async fn v2_a_viewer_that_is_behind_gets_the_newest_picture_and_no_queue() {
     // The first two buffers still have what they had.
     let (_, ()) = with(viewer, move |viewer| {
         let surface = viewer.surface.as_ref().unwrap();
-        let second = surface.read(next.buffer, 0, 0, 1, 1).unwrap();
+        let second = read(surface, next.buffer, (0, 0), (1, 1));
         assert_eq!(second[0], 59);
     })
     .await;
@@ -618,6 +652,11 @@ async fn v5_input_and_cursor_do_not_wait_for_a_picture() {
             qcode: "a".into(),
             down: true,
         },
+        // The guest follows the size of the window.
+        Message::RequestSize {
+            width: 1280,
+            height: 720,
+        },
     ];
     for message in &sent {
         viewer.client.send(message).unwrap();
@@ -632,7 +671,7 @@ async fn v5_input_and_cursor_do_not_wait_for_a_picture() {
         timeout(Duration::from_secs(20), wait).await.unwrap();
         inputs.lock().unwrap().clone()
     };
-    assert_eq!(came(4).await, sent);
+    assert_eq!(came(5).await, sent);
     // The window closes with a key and a button down, and the guest is told.
     drop(viewer);
     let after = came(6).await;
@@ -645,6 +684,50 @@ async fn v5_input_and_cursor_do_not_wait_for_a_picture() {
         after[4..].contains(&Message::Buttons { mask: 0 }),
         "{after:?}"
     );
+}
+
+/// Noise does not pack, and the largest cursor is longer than a message may be.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cursor_that_does_not_fit_leaves_the_console_open() {
+    let console = Console::new(64, 64);
+    let viewer = console.viewer().await;
+    let mut state = 1u32;
+    let noise = std::iter::repeat_with(|| {
+        state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        (state >> 24) as u8
+    });
+    let cursor = |side: u32, argb: Vec<u8>, x| Cursor {
+        width: side,
+        height: side,
+        hot_x: 0,
+        hot_y: 0,
+        argb,
+        x,
+        y: 0,
+        visible: true,
+    };
+    let large = cursor(1024, noise.take(1024 * 1024 * 4).collect(), 5);
+    console.display.cursor(large);
+    // Where it is still comes, and then the next shape on the same connection.
+    let is_at = |wanted| move |message: &Message| matches!(message, Message::CursorState { x, .. } if *x == wanted);
+    let until = async |viewer, is_it: Box<dyn Fn(&Message) -> bool + Send>| {
+        with(viewer, move |viewer| {
+            loop {
+                match viewer.next() {
+                    Err(message) if is_it(&message) => return,
+                    Err(Message::CursorShape { width: 1024, .. }) => panic!("it was sent"),
+                    _ => {}
+                }
+            }
+        })
+        .await
+        .0
+    };
+    let viewer = until(viewer, Box::new(is_at(5))).await;
+    console.display.cursor(cursor(8, vec![9; 8 * 8 * 4], 6));
+    let is_small = |message: &Message| matches!(message, Message::CursorShape { width: 8, .. });
+    let viewer = until(viewer, Box::new(is_small)).await;
+    until(viewer, Box::new(is_at(6))).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]

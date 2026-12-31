@@ -1,4 +1,4 @@
-//! The messages of the channels `picture` and `input` (section 6a of the design).
+//! The messages of the channels `picture`, `input` and `clipboard` (section 6a of the design).
 //! A number has its lowest byte first, and the first byte of a message is its kind.
 //!
 //! Neither side trusts the other one. What the client gets from a server is
@@ -314,6 +314,49 @@ pub fn decode_state(bytes: &[u8]) -> io::Result<Message> {
     match is_state(&message) {
         true => Ok(message),
         false => Err(bad("a display message that is no cursor")),
+    }
+}
+
+// ---- The channel `clipboard` ---------------------------------------------
+
+const GET: u8 = 1;
+const TEXT: u8 = 2;
+const TEXT_END: u8 = 3;
+const FAILED: u8 = 4;
+
+/// The client asks with `Get`, or gives a text. The server answers `Get` with a text,
+/// and a text with `End`. A text is any number of parts and then `End`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Clip<'a> {
+    Get,
+    /// A part. It can end in the middle of a character.
+    Text(&'a [u8]),
+    End,
+    /// The server has no other answer. The text says why.
+    Failed(&'a str),
+}
+
+impl<'a> Clip<'a> {
+    pub fn encode(self) -> Vec<u8> {
+        let (kind, content) = match self {
+            Self::Get => (GET, &b""[..]),
+            Self::Text(part) => (TEXT, part),
+            Self::End => (TEXT_END, &b""[..]),
+            Self::Failed(why) => (FAILED, why.as_bytes()),
+        };
+        [&[kind], content].concat()
+    }
+
+    pub fn decode(bytes: &'a [u8]) -> io::Result<Self> {
+        match bytes {
+            [GET] => Ok(Self::Get),
+            [TEXT, part @ ..] => Ok(Self::Text(part)),
+            [TEXT_END] => Ok(Self::End),
+            [FAILED, why @ ..] => std::str::from_utf8(why)
+                .map(Self::Failed)
+                .map_err(|_| bad("an error that is not UTF-8")),
+            _ => Err(bad("an unknown message for the clipboard")),
+        }
     }
 }
 

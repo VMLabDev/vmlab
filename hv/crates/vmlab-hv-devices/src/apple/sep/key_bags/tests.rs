@@ -35,8 +35,13 @@ fn body() -> Body {
 }
 
 fn run(bags: &mut KeyBags, command: u8, body: Body) -> Result<Vec<u8>, Fail> {
-    bags.run(command, &request(version(command).unwrap(), &body.0))
-        .expect("a command of the key bags")
+    let contexts = &mut Credentials::default();
+    bags.run(
+        command,
+        &request(version(command).unwrap(), &body.0),
+        contexts,
+    )
+    .expect("a command of the key bags")
 }
 
 fn make(bags: &mut KeyBags, secret: &[u8]) -> i32 {
@@ -338,14 +343,16 @@ fn a_form_that_is_not_built_fails() {
         UNWRAP,
     ] {
         assert_eq!(
-            bags.run(command, &request(9, &[0; 64])),
+            bags.run(command, &request(9, &[0; 64]), &mut Credentials::default()),
             Some(not_built.clone())
         );
-        let short = bags.run(command, &request(version(command).unwrap(), &[0xff; 12]));
+        let short = request(version(command).unwrap(), &[0xff; 12]);
+        let short = bags.run(command, &short, &mut Credentials::default());
         assert!(matches!(short, Some(Err(_))), "{command:#x}");
     }
     for command in [0x07, 0x23, 0x24, 0x49] {
-        assert_eq!(bags.run(command, &request(0, &[0; 64])), None);
+        let unknown = bags.run(command, &request(0, &[0; 64]), &mut Credentials::default());
+        assert_eq!(unknown, None);
     }
     assert_eq!(bags.is_unlocked(handle), Some(false));
 }
@@ -702,4 +709,104 @@ fn the_fuzz_body_of_the_session_file_holds_on_seeded_files() {
         taken += u32::from(super::super::fuzzing::session_file(&input));
     }
     assert!((100..3_000).contains(&taken), "{taken}");
+}
+
+/// Card #3759: a check of the password that names a context of the credential
+/// manager. Only the right password of the context's user proves something.
+#[test]
+fn only_the_right_password_of_the_user_gives_a_context_its_proof() {
+    use super::super::credentials::{self, Credentials, tests as contexts};
+    const USER: i32 = -contexts::USER.cast_signed();
+    let mut bags = KeyBags::in_memory();
+    let mut all = Credentials::default();
+    let check =
+        |bags: &mut KeyBags, all: &mut Credentials, session, secret: &[u8], context: &[u8]| {
+            let body = body().handle(session).part(secret).part(context);
+            bags.run(CHECK, &request(1, &body.0), all).unwrap()
+        };
+    let context = contexts::create(&mut all);
+    // No bag of the user is loaded.
+    assert_eq!(
+        check(&mut bags, &mut all, USER, SECRET, &context),
+        Err(Fail::Status(FAILED))
+    );
+    let handle = make(&mut bags, SECRET);
+    let set = body().handle(handle).handle(USER).part(&[]);
+    assert_eq!(run(&mut bags, SET_SESSION, set), Ok(vec![]));
+
+    let met = |all: &mut Credentials, context| contexts::rule(all, context).unwrap().0;
+    let wrong = Err(Fail::Status(WRONG_SECRET));
+    // A wrong and a missing password, in the request and in the context.
+    for secret in [&b"incorrect horse"[..], b""] {
+        assert_eq!(check(&mut bags, &mut all, USER, secret, &context), wrong);
+        assert!(!met(&mut all, &context));
+    }
+    all.set_label(Some(contexts::LABEL.into()));
+    // What was entered is in a context of its own, which the check names in the
+    // place of the password.
+    let enter = |all: &mut Credentials, password: &[u8]| {
+        let own = contexts::create(all);
+        let body = contexts::packed(all, &own, password);
+        contexts::run(all, credentials::SET, &body).unwrap();
+        own
+    };
+    let mistyped = enter(&mut all, b"incorrect horse");
+    let nothing = contexts::create(&mut all);
+    let ended = enter(&mut all, SECRET);
+    contexts::run(&mut all, credentials::DELETE, &ended).unwrap();
+    for own in [mistyped, nothing, ended, [0; 16]] {
+        assert_eq!(check(&mut bags, &mut all, USER, &own, &context), wrong);
+        assert!(!met(&mut all, &context));
+    }
+    // The right one without the context: nothing for the context.
+    assert_eq!(
+        check(&mut bags, &mut all, USER, SECRET, b""),
+        Ok(vec![0; 8])
+    );
+    assert!(!met(&mut all, &context));
+    // A handle that is no user's session, and a name of another size.
+    for (session, name) in [(handle, &context[..]), (USER, &context[1..])] {
+        let failed = check(&mut bags, &mut all, session, SECRET, name);
+        assert_eq!(failed, Err(Bad::NotBuilt.into()));
+    }
+    assert!(!met(&mut all, &context));
+
+    // The right one, in the request, and then in the context.
+    assert_eq!(
+        check(&mut bags, &mut all, USER, SECRET, &context),
+        Ok(vec![0; 8])
+    );
+    assert!(met(&mut all, &context));
+    assert_eq!(check(&mut bags, &mut all, USER, b"wrong", &context), wrong);
+    assert!(!met(&mut all, &context));
+    let own = enter(&mut all, SECRET);
+    assert!(!met(&mut all, &context));
+    assert_eq!(
+        check(&mut bags, &mut all, USER, &own, &context),
+        Ok(vec![0; 8])
+    );
+    // The context that was named is proven, and not the one with the password.
+    assert!(met(&mut all, &context) && !met(&mut all, &own));
+
+    // The user has no password: none is not taken for the right one.
+    const OTHER: i32 = USER - 1;
+    let handle = make(&mut bags, b"");
+    let set = body().handle(handle).handle(OTHER).part(&[]);
+    assert_eq!(run(&mut bags, SET_SESSION, set), Ok(vec![]));
+    let free = contexts::create(&mut all);
+    for secret in [&b""[..], &nothing] {
+        assert_eq!(check(&mut bags, &mut all, OTHER, secret, &free), wrong);
+    }
+    // The right password of a user, for the context of another one.
+    let handle = make(&mut bags, b"of another user");
+    let set = body().handle(handle).handle(OTHER - 1).part(&[]);
+    assert_eq!(run(&mut bags, SET_SESSION, set), Ok(vec![]));
+    let foreign = check(&mut bags, &mut all, OTHER - 1, b"of another user", &free);
+    assert_eq!(foreign, Err(Fail::Status(FAILED)));
+    assert!(!met(&mut all, &free));
+
+    // The context has ended.
+    contexts::run(&mut all, credentials::DELETE, &context).unwrap();
+    let ended = check(&mut bags, &mut all, USER, SECRET, &context);
+    assert_eq!(ended, Err(Fail::Status(FAILED)));
 }

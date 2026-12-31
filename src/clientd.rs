@@ -137,6 +137,8 @@ pub(crate) enum Want {
     Picture(String),
     /// Its input and its cursor.
     Input(String),
+    /// One question to its clipboard.
+    Clipboard(String),
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -739,6 +741,12 @@ impl Program {
         loop {
             // Again for each try, because the pairing can be another one now.
             let (link, need) = self.need(name)?;
+            // The user can change this at any time, also while a window is open.
+            if matches!(want, Want::Clipboard(_))
+                && !self.servers.load(name).is_ok_and(|known| known.clipboard)
+            {
+                return Err(NoConnection::ClipboardOff);
+            }
             let up = match link.up().await {
                 Ok(up) => up,
                 Err(_) if link.is_over() && tries < OPENS => {
@@ -754,6 +762,7 @@ impl Program {
                 Want::Console(machine) => (Kind::Vnc, machine.as_str()),
                 Want::Picture(machine) => (Kind::Picture, machine.as_str()),
                 Want::Input(machine) => (Kind::Input, machine.as_str()),
+                Want::Clipboard(machine) => (Kind::Clipboard, machine.as_str()),
             };
             match up.connection.open(kind, data.as_bytes()).await {
                 Ok(channel) => return Ok((link, need, build, Some(channel))),
@@ -1564,6 +1573,110 @@ mod tests {
         display.show(300, 200, later.clone(), vec![whole]);
         here.wire.mend().await;
         with(helper.viewer().await, move |viewer| viewer.until(&later)).await;
+        let up = Message::Key {
+            qcode: "a".into(),
+            down: false,
+        };
+        let inputs = display.inputs.clone();
+        wait_for("the key to come up", || {
+            inputs.lock().unwrap().contains(&up)
+        })
+        .await;
+    }
+
+    /// The lab daemon of a machine with a clipboard.
+    struct Clipboard(std::sync::Mutex<String>);
+
+    #[async_trait::async_trait]
+    impl crate::proto::server::Handler<crate::proto::LabRequest> for Clipboard {
+        async fn handle(
+            &self,
+            request: crate::proto::LabRequest,
+            _: &crate::proto::server::Streamer,
+        ) -> Result<serde_json::Value, crate::proto::CommandError> {
+            use crate::proto::{CommandError, LabRequest};
+            let mut own = self.0.lock().unwrap();
+            match request {
+                LabRequest::MachineClipboardGet { machine } if machine == "a" => {
+                    Ok(own.clone().into())
+                }
+                LabRequest::MachineClipboardSet { machine, text } if machine == "a" => {
+                    if text == "refuse" {
+                        return Err(CommandError::failed("nobody is logged in"));
+                    }
+                    *own = text;
+                    Ok(true.into())
+                }
+                other => panic!("{other:?}"),
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn the_clipboard_goes_both_ways_until_the_user_turns_it_off() {
+        use crate::proto::LabRequest;
+        use crate::proto::client::LabClient;
+        use crate::remote_console::clipboard::Shared;
+
+        let display = crate::hvdisplay::fake::spawn(30, 20);
+        let server = server();
+        let lab = server.link_daemon_with_display(ALICE, &display.path).await;
+        let here = here(&server).await;
+        let clipboard = Arc::new(Clipboard(std::sync::Mutex::new("of the guest".into())));
+        let _lab = crate::proto::server::Server::bind(&lab, clipboard.clone())
+            .await
+            .unwrap();
+
+        // What the helper has for the viewer.
+        let folder = tempfile::tempdir().unwrap();
+        let socket = folder.path().join("lab.sock");
+        let program = here.socket();
+        let open = move |want| -> std::pin::Pin<Box<dyn Future<Output = _> + Send>> {
+            let program = program.clone();
+            Box::pin(async move {
+                let start = async |_| bail!("it was started again");
+                Ok(call_at(&program, "lab", want, start).await?.0)
+            })
+        };
+        let shared = Arc::new(Shared::new("web", "a", Box::new(open)));
+        let _shared = crate::proto::server::Server::bind(&socket, shared)
+            .await
+            .unwrap();
+        let viewer = LabClient::connect(&socket).await.unwrap();
+        let get = |machine: &str| LabRequest::MachineClipboardGet {
+            machine: machine.into(),
+        };
+        let set = |text: &str| LabRequest::MachineClipboardSet {
+            machine: "a".into(),
+            text: text.into(),
+        };
+
+        assert_eq!(viewer.send(get("a")).await.unwrap(), "of the guest");
+        // More than one message, with a cut in the middle of a character.
+        let long = format!("x{}", "ä€".repeat(500_000));
+        for text in [long.as_str(), ""] {
+            assert_eq!(viewer.send(set(text)).await.unwrap(), true);
+            assert_eq!(*clipboard.0.lock().unwrap(), text);
+            assert_eq!(viewer.send(get("a")).await.unwrap(), text);
+        }
+        let error = viewer.send(set("refuse")).await.unwrap_err().to_string();
+        assert!(error.contains("nobody is logged in"), "{error}");
+        // The viewer reaches nothing else of the lab.
+        for other in [get("b"), LabRequest::Status {}] {
+            let error = viewer.send(other).await.unwrap_err().to_string();
+            assert!(error.contains("not for the viewer of a"), "{error}");
+        }
+
+        let file = here.folder.path().join("config/servers/lab/server.json");
+        let mut entry: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        entry["clipboard"] = false.into();
+        std::fs::write(&file, entry.to_string()).unwrap();
+        for request in [get("a"), set("secret")] {
+            let error = viewer.send(request).await.unwrap_err().to_string();
+            assert!(error.contains("`\"clipboard\": false`"), "{error}");
+        }
+        assert_eq!(*clipboard.0.lock().unwrap(), "");
     }
 
     #[tokio::test]
@@ -1657,6 +1770,72 @@ mod tests {
         // Without input the command finds an end and does not wait.
         let (exit, output, _) = here.status("-v").await.unwrap();
         assert_eq!((exit, &*output), (Exit::Code(7), ""));
+    }
+
+    #[tokio::test]
+    async fn a_text_typed_in_a_terminal_comes_as_a_pipe_with_an_end() {
+        let server = server();
+        let folder = tempfile::tempdir().unwrap();
+        let program = script(
+            folder.path(),
+            "read -r line; [ -t 0 ] && echo tty; cat; echo; exit 4",
+        );
+        server.link_daemon_with(ALICE, &program).await;
+        let here = here(&server).await;
+        let words = ["template", "login", "r", "-u", "u", "--password-stdin"];
+        let request = Request {
+            input: true,
+            terminal: Some(remote_command::Terminal {
+                errors: true,
+                ..Default::default()
+            }),
+            ..request(&words)
+        };
+        let there = remote_command::Here {
+            // No end of a line, and more than a line of a terminal can have.
+            input: Some(typed(&[&[b'x'; 6000][..]])),
+            ..nothing()
+        };
+        let (exit, output, _) = here.command(&request, there).await.unwrap();
+        assert_eq!(exit, Exit::Code(4));
+        assert_eq!(output, "x".repeat(6000) + "\n");
+    }
+
+    #[tokio::test]
+    async fn after_a_cut_a_part_of_the_input_is_not_taken_for_all_of_it() {
+        let server = server();
+        let folder = tempfile::tempdir().unwrap();
+        // `HUP` does nothing here, so an end of the input would show.
+        let text = "trap '' HUP; read -r line; echo $$ > \"$0-pid\"; head -c 4 > \"$0-part\"
+            cat > /dev/null; touch \"$0-all\"";
+        let program = script(folder.path(), text);
+        server.link_daemon_with(ALICE, &program).await;
+        let here = here(&server).await;
+        let request = Request {
+            input: true,
+            ..request(&["clipboard", "set", "a"])
+        };
+        let (send, input) = mpsc::channel(1);
+        send.send(Ok(b"half".to_vec())).await.unwrap();
+        let there = remote_command::Here {
+            input: Some(input),
+            ..nothing()
+        };
+        let file = |name: &str| folder.path().join(format!("vmlab-{name}"));
+        let cut = async {
+            let part = || std::fs::read(file("part")).is_ok_and(|part| part == b"half");
+            wait_for("the first part", part).await;
+            here.wire.task.abort();
+        };
+        let (result, ()) = tokio::join!(here.command(&request, there), cut);
+        assert!(result.unwrap_err().is::<Lost>());
+        let pid = std::fs::read_to_string(file("pid")).unwrap();
+        let pid: u32 = pid.trim().parse().unwrap();
+        wait_for("the end of the command", || {
+            !crate::supervisor::process_running(pid)
+        })
+        .await;
+        assert!(!file("all").exists());
     }
 
     #[tokio::test]

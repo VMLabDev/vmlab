@@ -150,7 +150,9 @@ push, export and release.
 `sep_session` on such a VM or template of 27.3.1 (card #3694) is the user's
 file of the fields that the SEP gives for a session
 (`vmlab_hv_proto::sep_session`); it stays beside the disk as `sep-session`,
-no error or log quotes it, and vmlab ships none.
+no error or log quotes it, and vmlab ships none. Its line with the word
+`password-label` (card #3759) is what Passwords and Keychain Access need
+(`apple/sep/credentials.rs`).
 The host driver's compiled shaders are in `shaders/<gpu>[-<NVIDIA version>]` of
 the data directory, and vmlab-hv fills them in the background from
 `shader-list`, the programs that guests needed there (card #3698, `agx/shader_list.rs`,
@@ -386,8 +388,9 @@ Module map under `src/`:
   6.7 of the design, unfinished), made by `linkd`, one for each client: the mounts and the
   removal of those left over (`mod.rs`), numbered requests that go out again after a cut and
   the limit of 20 s (`remote.rs`), what is known and which of two facts is newer
-  (`tree.rs`), what programs do with files, with writes behind (`files.rs`), and the only
-  place that uses `fuser` (`fuse.rs`). `tests.rs` works with real mounts and skips without
+  (`tree.rs`), what programs do with files, with writes behind (`files.rs`), the only
+  place that uses `fuser` (`fuse.rs`), and the requests without an answer, which the log
+  names after 60 s (`pending.rs`). `tests.rs` works with real mounts and skips without
   `/dev/fuse` or `fusermount3`.
 - `client_ports/` — the port forwards of a client (§23.8, unfinished; section 6.8 of the
   design): what crosses the connection and the datagrams on a stream (`mod.rs`), the end at
@@ -396,10 +399,11 @@ Module map under `src/`:
   (`windows.rs`). `labd/client_ports.rs` is the lab daemon's half: a private socket for each
   forward, the list of them, and what the client said.
 - `remote_console/` — the console of a machine on a server in the native viewer of the
-  client (section 6a of the design, unfinished): the messages of the channels `picture` and
-  `input` (`message.rs`), what changed in a picture and the check of each block before it is
+  client (section 6a of the design, unfinished): the messages of the channels `picture`,
+  `input` and `clipboard` (`message.rs`), what changed in a picture and the check of each block before it is
   unpacked (`picture.rs`), the server's end at the machine's `display.sock` (`server.rs`) and
-  the client's end, which serves a `display.sock` to the viewer (`client.rs`). `measure.rs`
+  the client's end, which serves a `display.sock` to the viewer (`client.rs`), and both ends of
+  the clipboard (`clipboard.rs`). `measure.rs`
   has ignored tests that measure it.
 - `remote_command.rs` — a vmlab command over a `command` channel (section 8.2
   of the design), both ends: the messages, the filter for output on a terminal,

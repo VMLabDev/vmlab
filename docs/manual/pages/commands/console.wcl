@@ -51,6 +51,15 @@ page cmd_console {
   DOC
 
   p <<DOC
+    Click into the window to type. The keys of your desktop, such as Alt+Tab,
+    then go to the guest until you press the release chord, and the title says
+    `keyboard grabbed`. When it does not say so, your desktop keeps these keys.
+    That is always so under WSL. Hold the release chord and press the
+    right mouse button for a menu that sends Ctrl+Alt+Delete, Alt+Tab, Alt+F4,
+    the Windows key or Windows+Tab to the guest. Escape closes it.
+  DOC
+
+  p <<DOC
     Clipboard sharing is off by default, including with `gui = true`.
     `vmlab console --clipboard vm` shares text both ways for that window.
     Each time it gains focus the guest receives the current host text
@@ -117,9 +126,10 @@ page cmd_console {
     *Unfinished, do not use yet:* for a lab on a server
     ([Labs on a server](guide_server_mode)) the command uses the native viewer
     on your machine. Without one it uses a VNC viewer, chosen as above, and
-    prints an address and a password when it finds none. `--clipboard` and sound
-    do not work there yet. The server needs no graphics card. After a cut
-    connection the native viewer keeps its window, which is black, and shows the
+    prints an address and a password when it finds none. Sound does not work
+    there yet. `--clipboard` works with the native viewer, and
+    [a setting](cmd_server) turns it off for a server. The server needs no graphics card. After a cut
+    connection the native viewer keeps its window, which is black and says `waiting for display`, and shows the
     machine again when the server is back. It closes when the machine stops. A
     VNC viewer ends after a cut. Start it again, or connect it again to the
     address that `--tcp` printed.

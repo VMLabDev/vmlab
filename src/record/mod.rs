@@ -15,6 +15,7 @@
 //! frame protocol), the ffmpeg child and the clock.
 
 pub mod core;
+pub(crate) mod delivery;
 pub mod encoder;
 mod executor;
 pub mod input;

@@ -24,7 +24,10 @@ pub fn current_lab() -> Result<(String, std::path::PathBuf)> {
 
 pub(super) fn load_lab_here() -> Result<(crate::config::LabFile, std::path::PathBuf)> {
     let root = lab_root_here()?;
-    let file = crate::instance::load(&root)?;
+    let file = match lab_of_client() {
+        Some(lab) => load_lab_as(&root, &lab.name)?,
+        None => crate::instance::load(&root)?,
+    };
     Ok((file, root))
 }
 
@@ -1769,12 +1772,19 @@ async fn shell_on_machine(machine_ref: &str, run_as: As) -> Result<()> {
             })
         })
     };
+    let mut status = tokio::net::UnixStream::connect(path.with_extension("exit")).await?;
     super::tty_attach::attach_tty(
         &path,
         &format!("connected to \"{machine}\" — escape character is ^]"),
         resize,
     )
-    .await
+    .await?;
+    if let Ok(code) = tokio::io::AsyncReadExt::read_i32(&mut status).await
+        && code != 0
+    {
+        std::process::exit(code);
+    }
+    Ok(())
 }
 
 /// A declared machine's **effective** guest OS profile name, resolved
@@ -1894,7 +1904,7 @@ pub fn cmd_vm_screenshot(vm_ref: &str, path: &str) -> Result<()> {
             })
             .await
             .map_err(remote)?;
-        println!("{}", result["path"].as_str().unwrap_or(path));
+        println!("{}", report(result["path"].as_str().unwrap_or(path)));
         Ok(())
     })
 }
@@ -2068,6 +2078,29 @@ pub fn cmd_exec(vm_ref: &str, timeout: u64, cmd: Vec<String>, run_as: As) -> Res
     )
 }
 
+/// Stream chunks are best effort. Print only a contiguous prefix here,
+/// then take the remainder from the complete reply.
+fn exec_chunk<'a>(
+    chunk: &'a str,
+    stdout: &mut usize,
+    stderr: &mut usize,
+) -> Option<(&'a str, bool)> {
+    let mut fields = chunk.splitn(3, ':');
+    let name = fields.next()?;
+    let offset = fields.next()?.parse::<usize>().ok()?;
+    let text = fields.next()?;
+    let written = match name {
+        "stdout" => stdout,
+        "stderr" => stderr,
+        _ => return None,
+    };
+    if offset != *written {
+        return None;
+    }
+    *written += text.len();
+    Some((text, name == "stderr"))
+}
+
 /// Run a command in one machine's guest and mirror its output and exit code.
 /// Both exec verbs land here; `usage` is the invocation to suggest when the
 /// caller passed nothing to run.
@@ -2086,21 +2119,37 @@ fn exec_on_machine(
     rt()?.block_on(async {
         let (lab, machine) = split_vm_ref(machine_ref)?;
         let (_name, client) = lab_client_for(lab).await?;
+        use std::io::Write;
+        let (mut out, mut err) = (0, 0);
         let result = client
-            .send(LabRequest::MachineExec {
-                machine,
-                cmd: program,
-                args,
-                timeout,
-                user: run_as.user,
-                password: run_as.password,
-            })
+            .send_streaming(
+                LabRequest::MachineExec {
+                    machine,
+                    cmd: program,
+                    args,
+                    timeout,
+                    user: run_as.user,
+                    password: run_as.password,
+                },
+                |chunk| match exec_chunk(&chunk, &mut out, &mut err) {
+                    Some((text, false)) => {
+                        print!("{}", data(text, std::io::stdout()));
+                        let _ = std::io::stdout().flush();
+                    }
+                    Some((text, true)) => {
+                        eprint!("{}", data(text, std::io::stderr()));
+                        let _ = std::io::stderr().flush();
+                    }
+                    None => {}
+                },
+            )
             .await
             .map_err(remote)?;
         let stdout = result["stdout"].as_str().unwrap_or("");
-        print!("{}", data(stdout, std::io::stdout()));
+        print!("{}", data(&stdout[out..], std::io::stdout()));
+        std::io::stdout().flush()?;
         let stderr = result["stderr"].as_str().unwrap_or("");
-        eprint!("{}", data(stderr, std::io::stderr()));
+        eprint!("{}", data(&stderr[err..], std::io::stderr()));
         let code = result["exit_code"].as_i64().unwrap_or(0);
         if code != 0 {
             std::process::exit(code as i32);
@@ -2147,7 +2196,7 @@ pub fn cmd_playbook_list() -> Result<()> {
             println!(
                 "{} → {} play {}",
                 row["machine"].as_str().unwrap_or("?"),
-                row["path"].as_str().unwrap_or("?"),
+                crate::client_paths::shown(row["path"].as_str().unwrap_or("?")),
                 row["play"].as_str().unwrap_or("?"),
             );
             for var in row["vars"].as_array().unwrap_or(&Vec::new()) {
@@ -2291,7 +2340,9 @@ pub(super) async fn push_via_agent(
     guest_dest: &str,
     user: Option<&str>,
 ) -> Result<()> {
-    let entries = crate::labd::vm_agent::walk_tree_for_push(src, guest_dest)?;
+    // Keep the resolved tree alive until the daemon has opened every file.
+    let tree = crate::client_paths::followed(src)?;
+    let entries = crate::labd::vm_agent::walk_tree_for_push(tree.path(), guest_dest)?;
     let single = !src.is_dir();
     let mut total = 0u64;
     let mut files = 0usize;
@@ -2348,7 +2399,7 @@ fn cp_pull(vm_part: &str, guest_src: &str, dest: &str) -> Result<()> {
         println!(
             "pulled {} bytes to {}",
             r["len"].as_u64().unwrap_or(0),
-            dest_path.display()
+            report(&dest_path.display().to_string())
         );
         Ok(())
     })
@@ -2358,7 +2409,7 @@ pub fn cmd_run(script: &str, record: Vec<crate::record::RecordRequest>) -> Resul
     super::record::check_targets(&record)?;
     rt()?.block_on(async {
         let (name, root) = current_lab()?;
-        let path = root.join(script);
+        let path = crate::client_paths::resolve(&root, script.as_ref());
         if !path.is_file() {
             bail!(
                 "script {script} not found under {}{}",
@@ -2668,6 +2719,60 @@ mod tests {
     use crate::status::{MachineDetail, MachineStatus, PowerState, PullKind, PullStatus};
     use crate::status::{SegmentFrames, SegmentStatus};
     use serde_json::json;
+
+    #[tokio::test]
+    async fn cp_push_follows_file_and_directory_links_inside_the_client_tree() {
+        use crate::proto::server::{Handler, Server, Streamer};
+        use std::os::unix::fs::symlink;
+        use std::sync::{Arc, Mutex};
+
+        struct Guest(Mutex<Vec<String>>);
+
+        #[async_trait::async_trait]
+        impl Handler<LabRequest> for Guest {
+            async fn handle(
+                &self,
+                req: LabRequest,
+                _: &Streamer,
+            ) -> Result<serde_json::Value, crate::proto::CommandError> {
+                let LabRequest::MachinePushFile {
+                    from: Some(path),
+                    to,
+                    ..
+                } = req
+                else {
+                    panic!("expected a file push");
+                };
+                assert_eq!(std::fs::read(path).unwrap(), b"client");
+                self.0.lock().unwrap().push(to);
+                Ok(json!({"len": 6}))
+            }
+        }
+
+        let state = tempfile::tempdir().unwrap();
+        let mount = state
+            .path()
+            .join("clients")
+            .join("a".repeat(32))
+            .join("root");
+        let src = mount.join("lab/tree");
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::create_dir(mount.join("lab/data")).unwrap();
+        std::fs::write(mount.join("lab/data/item"), b"client").unwrap();
+        // Absolute links have meaning only inside the simulated client mount.
+        symlink("/lab/data", src.join("folder")).unwrap();
+        symlink("/lab/data/item", src.join("file")).unwrap();
+        let socket = state.path().join("lab.sock");
+        let guest = Arc::new(Guest(Mutex::default()));
+        let _server = Server::bind(&socket, guest.clone()).await.unwrap();
+        let client = super::LabClient::connect(&socket).await.unwrap();
+        super::push_via_agent(&client, "a", &src, "/dest", None)
+            .await
+            .unwrap();
+        let mut paths = guest.0.lock().unwrap();
+        paths.sort();
+        assert_eq!(*paths, ["/dest/file", "/dest/folder/item"]);
+    }
 
     /// §21.3: a freeze point and a locked snapshot say so, and a list
     /// holding a locked one says what unlocks it.
@@ -3621,6 +3726,17 @@ mod tests {
             let plain = format_log_line(text, events, LogFormat::Pretty, false);
             assert_eq!(plain, "guest\\u{1b}[2J\\u{9b}31m");
         }
+    }
+
+    #[test]
+    fn exec_stream_keeps_separate_offsets_and_recovers_gaps_from_the_reply() {
+        let (mut out, mut err) = (0, 0);
+        let mut take = |chunk| super::exec_chunk(chunk, &mut out, &mut err);
+        assert_eq!(take("stdout:0:é:"), Some(("é:", false)));
+        assert_eq!(take("stderr:0:x"), Some(("x", true)));
+        assert_eq!(take("stdout:4:z"), None);
+        assert_eq!(&"é:yz"[out..], "yz");
+        assert_eq!(err, 1);
     }
 
     #[test]
