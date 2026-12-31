@@ -1,9 +1,9 @@
-# Server mode S2: the shared folders of a Linux guest, measured
+# Server mode S2: the shared folders of a guest, measured
 
 The FUSE test ([t1-fuse.md](t1-fuse.md), section 4) measured a guest on one computer with a
 prototype. This is the real code: a Linux guest on the server, its virtio-fs share, the mount
 of [DESIGN.md](DESIGN.md) section 6, and the encrypted connection to a client on another
-machine.
+machine. A Windows guest, which goes through Samba, has a [part of its own](#a-windows-guest).
 
 ## Verdict
 
@@ -82,3 +82,63 @@ noted each one that was closed or synced without an error:
 
 A change of the client was in the guest after 1.1 s at most, with the time of the `exec` that
 looked for it.
+
+## A Windows guest
+
+A Windows guest gets the folder through the `smbd` that vmlab starts for it, on top of the same
+mount.
+
+### Speed
+
+Windows Server 2025 with 4 processors and 4 GiB ran in a container, so it was not nested. Client and
+server were two accounts of this container. "1 Gbit/s" is a small relay program between the two
+that limits the rate and adds a round trip of about 0.6 ms. The local folder went through the same
+`smbd` to the same guest. All folders were in memory. Do not compare these times with the table
+above: the computers were not the same.
+
+Times in seconds, the median of three rounds:
+
+| | local | client, no limit | client, 1 Gbit/s |
+|---|---|---|---|
+| Copy a file of 512 MiB into the share | 2.8 | 3.6 | 6.1 |
+| Write 512 MiB, one block of 1 MiB after the other, with a flush | 2.6 | 3.1 | 8.0 |
+| Read 512 MiB | 1.9 | 2.1 | 4.3 |
+| 500 files of 4 KiB: write | 0.50 | 1.0 | 2.9 |
+| 500 files of 4 KiB: read | 0.83 | 1.1 | 1.4 |
+| 500 files of 4 KiB: remove | 0.26 | 0.44 | 1.2 |
+| 2,000 files of 9 KB in 100 folders: write | 2.0 | 4.3 | 11.1 |
+| 2,000 files: list with attributes | 0.08 | 0.10 | 0.10 |
+| 2,000 files: read | 8.7 | 9.6 | 9.4 |
+| 2,000 files: remove | 0.98 | 2.1 | 4.9 |
+| List 20,000 files in 1,000 folders | 0.67 | 1.0 | 1.0 |
+
+- **Reading and lists** take at most twice as long as in a local share, and mostly much less.
+- **Writing a large file** does not fill 1 Gbit/s, as it does in a Linux guest. Each write waits for
+  the client (G8 in [DESIGN.md](DESIGN.md)), and that is the price for losing nothing in a cut.
+- **New small files** wait for the round trip, as in a Linux guest.
+- Before this test each write of 4 KiB or more to any share by SMB took 42 ms, also to a local
+  folder. The daemon sent the data of the guest to `smbd` with the delay of Nagle's algorithm. It
+  does not any more.
+
+### What a cut does
+
+From `e2e/scenarios/server_shares_windows.py`, with a program in the guest that wrote files of
+300 KB in three ways: a copy, a write without a flush, and a write with one.
+
+| | What the guest saw | Files at the client |
+|---|---|---|
+| Cut of 8 s | A pause | All right |
+| Cuts of 24 to 26 s | An I/O device error after 20 s, then errors at once until the client was back | All that ended without an error are right |
+
+Before G8 each of the longer cuts lost one file that the program had seen end well, because Windows
+tells no program that the end of a file has failed. The later errors have misleading names:
+Windows says that access is denied, or that a part of the path was not found. That comes from Samba.
+
+### What is not as in a local share
+
+- Windows is not told of a change at the client (N6). An open window of Explorer shows it after F5.
+- A link in the folder is an error for the guest (F6).
+
+Names, long paths, file times, locks between two programs in the guest and files that change while
+they are open are the same as in a local share. In both, Windows sees a file with `?`, `*` or `"`
+in its name by another name and cannot open it.

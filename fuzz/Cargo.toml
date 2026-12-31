@@ -66,13 +66,6 @@ tokio = { version = "1", features = ["full", "test-util"] }
 [workspace]
 members = ["."]
 
-# A patch applies from the workspace root alone, and this crate is its own
-# workspace: repeat the main manifest's, or `vmlab` does not build here.
-[patch."https://github.com/Configweave/wscript.git"]
-wscript-core = { path = "../vendor/wscript-core" }
-wscript-compiler = { path = "../vendor/wscript-compiler" }
-wscript-vm = { path = "../vendor/wscript-vm" }
-
 [[bin]]
 name = "qcow2"
 path = "fuzz_targets/qcow2.rs"

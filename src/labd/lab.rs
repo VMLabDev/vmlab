@@ -7616,7 +7616,7 @@ fn main(lab: Lab) {
 fn main(lab: Lab) {
     lab.log("started")
     let i = 0
-    while i < 20000000 { i = i + 1 }
+    while i < 200000000 { i = i + 1 }
     lab.log("done")
 }
 "#
@@ -7652,8 +7652,8 @@ fn main(lab: Lab) {
             r#"use vmlab
 fn main(lab: Lab) {
     let i = 0
-    while i < 3000000 {
-        if i % 1000 == 0 { let n = lab.name() }
+    while i < 30000000 {
+        if i % 10000 == 0 { let n = lab.name() }
         i = i + 1
     }
     lab.log("done")
@@ -7687,7 +7687,7 @@ fn main(lab: Lab) {
 fn main(lab: Lab) {
     let s = "ab"
     let i = 0
-    while i < 20000000 { i = i + s.len() - 1 }
+    while i < 200000000 { i = i + s.len() - 1 }
     lab.log("done")
 }
 "#
@@ -7700,7 +7700,7 @@ fn main(lab: Lab) {
         )
         .await;
         let error = format!("{:#}", result.expect_err("a spinning script completed"));
-        assert!(error.contains("10,000,000 instructions"), "{error}");
+        assert!(error.contains("100,000,000 instructions"), "{error}");
         assert!(error.contains("host call"), "{error}");
         assert!(!error.contains("fuel"), "{error}");
     }

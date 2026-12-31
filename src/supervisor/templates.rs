@@ -279,7 +279,7 @@ impl Drop for OpGuard {
 /// lab's own `vmlab.wcl`, which is the only one the console knows about.
 /// `root` stays the directory every root-relative path in the blocks resolves
 /// against.
-pub(super) fn load_defs(root: &Path, file: Option<&Path>) -> Result<Vec<TemplateDef>, String> {
+pub(crate) fn load_defs(root: &Path, file: Option<&Path>) -> Result<Vec<TemplateDef>, String> {
     let path = match file {
         Some(file) => file.to_path_buf(),
         None => crate::paths::lab_file(root),

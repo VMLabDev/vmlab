@@ -5,8 +5,8 @@
 /tap/target
 /guest/*/target
 /.vmlab
+*.jrhi
 *.wscripti
-!vendor/wscript-compiler/tests/fixtures/**/*.wscripti
 examples/**/.vmlab/
 
 # Generated documentation site (regenerate with `just docs-build`).
