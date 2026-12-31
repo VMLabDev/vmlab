@@ -245,7 +245,7 @@ character fails with "cannot type character … (US layout only)". Uppercase
 letters and symbols are sent as shift chords, so the guest must be on a US
 layout too or they arrive wrong.
 
-```ws
+```jarrah
 let k = vm.send_keys("ctrl-alt-del")
 let t = vm.type_text("Password1!\n")
 ```
@@ -308,7 +308,7 @@ against the script's directory.
 A `Match` carries the top-left `x`, `y`, the template's `w`, `h`, the `score`,
 and the centre `cx`, `cy`, so a found image anchors a click:
 
-```ws
+```jarrah
 match vm.wait_for_image("images/install-now.png", 300) {
     Ok(m) => {
         let mv = vm.mouse_move(m.cx, m.cy)

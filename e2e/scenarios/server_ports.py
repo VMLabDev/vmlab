@@ -1,7 +1,7 @@
 """Server mode (PRD §23, unfinished): the port forwards of a lab on a server open on
-the client, stay open after `vmlab up`, a cut, a restart of the machine and a new
-client program, and the server opens no port for them. A port that is taken is
-named, and opens when it is free.
+the client and survive a cut and a new client program. They close while their
+machine is stopped and reopen when it starts. The server opens no port for them.
+A port that is taken is named, and opens when it is free.
 
 It also measures a large transfer, 200 short connections and datagrams, beside a
 second lab of the same file on the server, whose forwards are local.

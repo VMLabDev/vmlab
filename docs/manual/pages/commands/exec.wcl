@@ -59,9 +59,11 @@ page cmd_exec {
   DOC
 
   p <<DOC
-    The daemon collects the output and hands it over when the command exits.
-    It holds at most 64 MiB, standard output and standard error together. A
-    command that writes more is ended and the exec fails naming that limit.
+    `vmlab exec` streams standard output and standard error as they arrive,
+    even when you redirect them to a file or pipe. If their combined size
+    exceeds 64 MiB, the daemon stops the command and reports the limit.
+    You may already have received part of the output when the command
+    exceeds the limit or times out.
     For more output, redirect it to a file in the guest and fetch the file
     with `vmlab cp`.
   DOC

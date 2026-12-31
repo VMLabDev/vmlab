@@ -566,20 +566,7 @@ impl SegmentHandle {
     ) -> Result<i64, String> {
         use crate::client_ports::{Port, Transport, Wanted};
         let id = rand::random();
-        self.with_services(|s| {
-            let listen = crate::labd::netservices::Listen::Socket(ports.socket(id));
-            s.add_forward(
-                listen,
-                guest_ip,
-                guest_port,
-                crate::config::model::Proto::Tcp,
-            )?;
-            if let Some(mac) = guest_mac {
-                s.learn_mac(guest_ip, mac);
-            }
-            Ok(())
-        })?;
-        ports.add_script(Wanted {
+        let wanted = Wanted {
             id,
             machine: vm.to_string(),
             guest_port,
@@ -589,7 +576,22 @@ impl SegmentHandle {
                 transport: Transport::Tcp,
             },
             held: None,
-        });
+        };
+        self.with_services(|s| {
+            ports.add_script(wanted, || {
+                let listen = crate::labd::netservices::Listen::Socket(ports.socket(id));
+                s.add_forward(
+                    listen,
+                    guest_ip,
+                    guest_port,
+                    crate::config::model::Proto::Tcp,
+                )?;
+                if let Some(mac) = guest_mac {
+                    s.learn_mac(guest_ip, mac);
+                }
+                Ok(())
+            })
+        })?;
         super::cancel::block_on(&self.rt, ports.settle(&[id]));
         match ports.state(id) {
             (_, Some(port)) => Ok(i64::from(port)),
