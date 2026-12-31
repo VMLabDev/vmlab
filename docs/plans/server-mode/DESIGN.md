@@ -996,10 +996,12 @@ it. A message says what is there now, and not what has happened.
     that flag. Else a line that a program at the client has just added would be written over.
 - **G8.** A write of `smbd` ends when the client has the content, and not before as in G3. Samba
   gives an error of `close` to the guest, but Windows shows it to no program: `CloseHandle`
-  says that all went well, and so does a copy in Explorer. A write that was lost after a long cut
+  says that all went well, and so does `CopyFile`. A write that was lost after a long cut
   would look finished. So the error has to come from the write itself. The mount knows `smbd` by
   the name of the process that opens the file. The option `sync always` of Samba was the other
-  way. It waits for the disk of the client at each write, and this needs only the client.
+  way. It waits for the disk of the client at each write, and this needs only the client. A share of
+  a Windows guest with `transport = "virtiofs"` does not have this rule: there a write that
+  no `fsync` has confirmed can get lost in a long cut without an error.
 
 The speed of all this over the real connection is in [s1-files.md](s1-files.md), and that of a
 share in a guest in [s2-shares.md](s2-shares.md).

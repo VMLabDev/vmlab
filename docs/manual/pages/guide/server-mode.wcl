@@ -123,7 +123,8 @@ SRC
     In a Windows guest, an open Explorer window does not show a change that you
     make until you press F5. A link in the folder is an error there. Files with
     names that Windows does not allow have another name, as in a local
-    [share](guide_shares).
+    [share](guide_shares). Do not set `transport = "virtiofs"` for a Windows
+    guest here: a long loss of the connection can then lose a file without an error.
   DOC
 
   p <<DOC
