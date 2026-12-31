@@ -195,7 +195,7 @@ pub fn contexts(mut data: &[u8]) {
     let known = data.windows(SECRET.len()).any(|bytes| bytes == SECRET);
     let mut proven = std::collections::BTreeSet::new();
     // The user of each context, and the password that was set there.
-    let mut held = std::collections::BTreeMap::new();
+    let mut held = std::collections::BTreeMap::<[u8; HANDLE], (u32, Option<Vec<u8>>)>::new();
     // The frame as it is: whatever is in it.
     let _ = all.answer(data);
     let mut handles: Vec<[u8; HANDLE]> = Vec::new();
