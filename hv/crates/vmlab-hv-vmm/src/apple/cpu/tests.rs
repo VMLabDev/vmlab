@@ -771,14 +771,78 @@ mod p2 {
     /// The thunk of compiled code knows no count of the instructions, which
     /// a register of the PMU needs (card #3123).
     #[test]
-    fn the_thunk_reads_no_register_of_the_pmu() {
+    fn the_thunk_asks_for_no_register_of_the_pmu() {
         let f = m1_cores();
-        for encoding in THUNK_READS {
+        for encoding in THUNK_READS.into_iter().chain(THUNK_WRITES) {
             assert!(
                 !crate::apple::pmu::REGISTERS.contains(&encoding),
                 "{encoding:#x}"
             );
-            assert!(encoding == CNTVCT_ALIAS || f.value(0, encoding).is_some());
+            assert!(
+                matches!(encoding, CNTVCT_ALIAS | IPI_SR) || f.value(0, encoding).is_some(),
+                "{encoding:#x}"
+            );
+        }
+    }
+
+    /// Card #3784: each register that the thunk of compiled code reads or
+    /// writes gives there what the loop gives: the values that the program
+    /// reads, the state of the core, the row of the machine, and the line of
+    /// the core, with a fast IPI pending at the start.
+    #[test]
+    fn the_thunk_and_the_loop_give_the_registers_of_the_machine_the_same_values() {
+        for encoding in THUNK_READS.into_iter().chain(THUNK_WRITES) {
+            let named = u32::from(encoding);
+            let writes = THUNK_WRITES.contains(&encoding);
+            // add x4, x4, #1 ; msr of x4 or a nop ; mrs x1 ; add x3, x3, x1 ;
+            // subs x5, x5, #1 ; b.ne -20 ; str x1, [x10], #8 ; and x3 too.
+            let program = [
+                0x9100_0484,
+                if writes { msr(named, 4) } else { 0xd503_201f },
+                mrs(1, named),
+                0x8b01_0063,
+                0xf100_04a5,
+                0x54ff_ff61,
+                STORE,
+                0xf800_8543,
+            ];
+            let mut ends = Vec::new();
+            for (jit, served) in [(false, false), (true, false), (true, true)] {
+                let f = m1_cores();
+                f.fiq[0].set(FIQ_FAST_IPI, true);
+                let (mut cpu, end) = start(&f, 0, &program);
+                cpu.set_jit(jit).unwrap();
+                cpu.state.set_x(5, 300);
+                cpu.state.daif = 0xf;
+                if served {
+                    cpu.hooks.thunk_reads = &THUNK_READS;
+                    cpu.hooks.thunk_writes = &THUNK_WRITES;
+                }
+                cpu.count_registers(true);
+                assert_eq!(cpu.run(6 * 300 + 100), Stop::Budget);
+                assert_eq!(cpu.state.pc(), end, "{encoding:#x}");
+                let by_loop: u64 = cpu.asked().unwrap().sorted().iter().map(|l| l.3).sum();
+                // Compiled code reads `APCTL` in place after the first time,
+                // and the loop reads a row that the thunk only writes.
+                let most = match served {
+                    true if THUNK_READS.contains(&encoding) => 8,
+                    true => 308,
+                    false => u64::MAX,
+                };
+                let least = if served || encoding == APCTL { 0 } else { 300 };
+                assert!((least..=most).contains(&by_loop), "{encoding:#x}: {by_loop}");
+                cpu.state.retired = 0;
+                ends.push((
+                    results(&cpu),
+                    cpu.state.clone(),
+                    f.value(0, encoding),
+                    f.fiq[0].sources(),
+                ));
+            }
+            assert!(ends[0] == ends[1], "{encoding:#x}: the loop differs");
+            assert!(ends[0] == ends[2], "{encoding:#x}: the thunk differs");
+            let pending = ends[2].3 & FIQ_FAST_IPI != 0;
+            assert_eq!(pending, encoding != IPI_SR, "{encoding:#x}");
         }
     }
 

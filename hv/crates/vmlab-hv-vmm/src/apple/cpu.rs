@@ -637,8 +637,11 @@ pub const APCTL: u16 = vmlab_hv_tcg_aarch64::stored::APCTL;
 /// (`Hooks::thunk_reads`, card #3123), of those that a login of macOS reads
 /// most: the counter alias, `APCTL` (until compiled code has it, see
 /// [`Cores::hook`]), and five rows S3_7_C15_C<n>_3 that only store a value.
-/// None needs the count of the instructions, as the counters of the PMU do.
-pub const THUNK_READS: [u16; 7] = [
+/// Those that macOS 27.3.1 reads most beside them (card #3784): five more
+/// rows that only store one, two registers of AMX, which the core answers
+/// from its state, and `IPI_SR_EL1`, a level of the machine. None needs the
+/// count of the instructions, as the counters of the PMU do.
+pub const THUNK_READS: [u16; 15] = [
     CNTVCT_ALIAS,
     APCTL,
     row(7, 15, 0, 3),
@@ -646,7 +649,21 @@ pub const THUNK_READS: [u16; 7] = [
     row(7, 15, 2, 3),
     row(7, 15, 4, 3),
     row(7, 15, 6, 3),
+    row(7, 15, 1, 1),
+    row(1, 15, 8, 3),
+    row(1, 15, 9, 3),
+    row(1, 15, 10, 3),
+    row(1, 15, 11, 3),
+    amx::STATE_T,
+    amx::CTL_EL1,
+    IPI_SR,
 ];
+/// Those that the thunk writes (`Hooks::thunk_writes`, card #3784): `APCTL`,
+/// whose write changes the keys that the context of a block names, a row
+/// that only stores a value, and `IPI_SR_EL1`, whose write lowers the line of
+/// its core. The thunk looks at the line and at the context after it. No
+/// register of the PMU: a write of one can end the slice for a new deadline.
+pub const THUNK_WRITES: [u16; 3] = [APCTL, row(5, 15, 10, 1), IPI_SR];
 pub const APCTL_APPLE_MODE: u64 = 1 << 0;
 
 /// The registers of AMX (card #2974).
