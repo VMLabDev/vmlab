@@ -163,7 +163,13 @@ fn menu_sends_keys(
                 .iter()
                 .any(|message| matches!(message, Message::PointerAbs { .. }))
         });
-        messages.retain(|message| !matches!(message, Message::PointerAbs { .. }));
+        // The wish for the size of the window comes a moment after the window, at any time.
+        messages.retain(|message| {
+            !matches!(
+                message,
+                Message::PointerAbs { .. } | Message::RequestSize { .. }
+            )
+        });
         let key = |name: &str, down| Message::Key {
             qcode: name.into(),
             down,

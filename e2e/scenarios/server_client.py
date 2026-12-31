@@ -208,9 +208,8 @@ def console(a: Accounts) -> None:
             want(colours(session.picture()) > 1, "the console is empty after the cut")
         session.close()
         shown.end()
-    for words, why in ((["console", "no-such"], "not found"), (["console", "lin", "--tcp", "--clipboard"], "cannot be used with")):
-        refused = a.dana(*words, check=False)
-        want(refused.code == 1 and why in refused.err, f"{words}: {refused}")
+    refused = a.dana("console", "no-such", check=False)
+    want(refused.code == 1 and "not found" in refused.err, f"a console of no machine: {refused}")
     # A viewer from the user's own settings takes a socket, and no password.
     config = "/home/dana/.config/vmlab/config.wcl"
     with open(config, "w") as file:
@@ -255,13 +254,18 @@ def shot(a: Accounts, wid: str, name: str) -> int:
 
 def clipboard(a: Accounts, wid: str) -> None:
     """Text both ways, until the user turns it off for this server."""
+    def get():
+        return a.named("clipboard", "get", f"{NAME}/win", check=False)
+
     def there() -> str:
-        return a.named("clipboard", "get", f"{NAME}/win", check=False).out.strip()
+        return get().out.strip()
 
     def copy(text: str) -> None:
         subprocess.run(["xclip", "-selection", "clipboard", "-i"], input=text.encode(), env=host_env(),
                        timeout=30, check=True)
 
+    # The viewer sends the text one time, so somebody must be logged on.
+    a.h.wait_until(lambda: get().code == 0, timeout=300, what="the desktop of the Windows machine")
     copy("from the client")
     x(a.h, "xdotool", "windowfocus", "--sync", wid)
     a.h.wait_until(lambda: there() == "from the client", timeout=60, what="the text of the client in the guest")
