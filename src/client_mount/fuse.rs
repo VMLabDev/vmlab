@@ -290,7 +290,7 @@ impl Mount {
         answer: impl FnOnce(Result<T>) + Send + 'static,
     ) {
         let pid = request.pid();
-        let place = self.files.pending.add(request.unique().0, kind);
+        let place = self.files.pending.add(request.request_id().0, kind);
         self.runtime.spawn(async move {
             let mut work = Box::pin(work);
             let result = tokio::select! {
