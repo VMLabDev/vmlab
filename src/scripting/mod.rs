@@ -485,6 +485,11 @@ impl MachineHandle {
         opts: &std::collections::HashMap<String, String>,
     ) -> Result<record::RecordingHandle, String> {
         let options = record::parse_opts(opts)?;
+        if client_paths::Client::of(&self.runtime.root).is_none()
+            && client_paths::Client::of(&self.ref_base).is_some()
+        {
+            return Err("recording a template build on a server is unsupported".into());
+        }
         let path = if path.is_empty() {
             None
         } else {
@@ -548,6 +553,12 @@ impl MachineHandle {
         let of = client_paths::Client::of;
         let client = of(&self.runtime.root).or_else(|| of(&self.ref_base));
         client_paths::resolve_for(client.as_ref(), &self.ref_base, path.as_ref())
+    }
+
+    // A bundled provision can live in the server's template store. Only
+    // reads may be relative to that directory.
+    fn result_path(&self, path: &str) -> PathBuf {
+        client_paths::script_result(&self.runtime.root, &self.ref_base, path.as_ref())
     }
 
     /// This machine's framebuffer, or an error naming the capability.
@@ -1198,17 +1209,23 @@ pub fn lab_module() -> Module {
             |h: &MachineHandle, path: &str| -> Result<String, String> {
                 let display = h.display()?;
                 let out = if path.is_empty() {
-                    let dir = h.runtime.lab_local.join(SCREENSHOT_DIR);
+                    let root = if client_paths::Client::of(&h.runtime.root).is_some() {
+                        &h.runtime.root
+                    } else {
+                        &h.ref_base
+                    };
+                    let dir =
+                        client_paths::results(root, &h.runtime.lab_local).join(SCREENSHOT_DIR);
                     dir.join(format!(
                         "{}-{}.png",
                         h.name(),
                         chrono::Utc::now().format("%Y%m%dT%H%M%S%.3f")
                     ))
                 } else {
-                    h.resolve_ref(path)
+                    h.result_path(path)
                 };
                 h.block(display.screenshot(&out)).map_err(estr)?;
-                Ok(out.display().to_string())
+                Ok(client_paths::visible(&out).display().to_string())
             },
         )
         .method(
@@ -1326,7 +1343,7 @@ pub fn lab_module() -> Module {
             "copy_from",
             |h: &MachineHandle, guest_path: String, local: String| -> Result<(), String> {
                 let machine = h.machine()?;
-                let out = h.resolve_ref(&local);
+                let out = h.result_path(&local);
                 h.block(async {
                     let agent = machine.agent().await.map_err(estr)?;
                     agent

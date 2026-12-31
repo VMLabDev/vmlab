@@ -194,6 +194,32 @@ pub(crate) fn resolve(base: &Path, path: &Path) -> PathBuf {
     resolve_for(Client::of(base).as_ref(), base, path)
 }
 
+/// User results are visible in the lab. The client's .vmlab stays private.
+pub(crate) fn results(root: &Path, local: &Path) -> PathBuf {
+    if Client::of(root).is_some() {
+        resolve(root, Path::new("vmlab-results"))
+    } else {
+        local.to_owned()
+    }
+}
+
+pub(crate) fn visible(path: &Path) -> PathBuf {
+    Client::of(path)
+        .and_then(|client| client.at_client(path))
+        .unwrap_or_else(|| path.to_owned())
+}
+
+/// Bundled scripts read references beside themselves in the template
+/// store, but write to the client lab like a script from the lab folder.
+pub(crate) fn script_result(root: &Path, script_dir: &Path, path: &Path) -> PathBuf {
+    let base = if Client::of(root).is_some() && Client::of(script_dir).is_none() {
+        root
+    } else {
+        script_dir
+    };
+    resolve(base, path)
+}
+
 /// The same for a lab of this client, whose script can be from the server.
 pub(crate) fn resolve_for(client: Option<&Client>, base: &Path, path: &Path) -> PathBuf {
     let joined = base.join(path);
@@ -436,6 +462,55 @@ mod tests {
         let folder = state.join(CLIENTS).join(NUMBER);
         std::fs::create_dir_all(folder.join(ROOT)).unwrap();
         Client::new(folder)
+    }
+
+    #[test]
+    fn script_inputs_outputs_and_unnamed_results_use_the_client() {
+        let state = tempfile::tempdir().unwrap();
+        let client = client(state.path());
+        let root = client.mount().join("lab");
+        let script = root.join("scripts");
+        let local = state.path().join("state");
+        let bundled = state.path().join("store");
+        for (method, name) in [
+            ("copy_to", "../input"),
+            ("find_image", "../input"),
+            ("wait_for_image", "/lab/input"),
+            ("wait_for_image_opts", "/lab/input"),
+            ("wait_for_any", "../input"),
+        ] {
+            assert_eq!(
+                resolve_for(Some(&client), &script, Path::new(name)),
+                root.join("input"),
+                "{method}"
+            );
+        }
+        for name in ["image.png", "guest.log"] {
+            assert_eq!(
+                script_result(&root, &script, Path::new(name)),
+                script.join(name)
+            );
+            assert_eq!(
+                script_result(&root, &bundled, Path::new(name)),
+                root.join(name)
+            );
+            assert_eq!(
+                script_result(&local, &script, Path::new(name)),
+                script.join(name)
+            );
+        }
+        let out = results(&root, &local);
+        assert_eq!(
+            visible(&out.join("screenshots/a.png")),
+            Path::new("/lab/vmlab-results/screenshots/a.png")
+        );
+        let video = crate::record::default_output(&out, "a");
+        assert!(visible(&video).starts_with("/lab/vmlab-results/recordings"));
+        assert_eq!(
+            visible(&resolve(&root, Path::new("a.mp4"))),
+            Path::new("/lab/a.mp4")
+        );
+        assert_eq!(results(&bundled, &local), local);
     }
 
     #[test]

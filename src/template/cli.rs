@@ -988,7 +988,10 @@ async fn export(sup: &SupClient, reference: String, out: PathBuf) -> Result<()> 
         },
     )
     .await?;
-    println!("exported to {}", out.display());
+    println!(
+        "exported to {}",
+        crate::client_paths::shown(&out.display().to_string())
+    );
     Ok(())
 }
 
