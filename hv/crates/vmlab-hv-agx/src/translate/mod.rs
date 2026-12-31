@@ -61,6 +61,7 @@ mod computed;
 pub mod cubic;
 mod flow;
 mod frag;
+pub mod general;
 mod image;
 mod kernel;
 mod lines;
@@ -934,16 +935,8 @@ pub(crate) fn translate_every_copy(
     translate_as(program, stage, bindings, false, false)
 }
 
-/// The translation, with each function of much code in the module once
-/// (`share`, [`shared`]) or in the place of each call, and with the branches that
-/// no thread takes jumped over (`skip`, [`skip`]).
-fn translate_as(
-    program: &Program,
-    stage: Stage,
-    bindings: &Bindings,
-    share: bool,
-    skip: bool,
-) -> Result<Translation, TranslateError> {
+/// The uniform halves that `program` names, from the first one on, at least two.
+fn uniform_halves(program: &Program) -> u32 {
     let mut uniform_halves = 2;
     for ins in program.preamble.iter().flatten().chain(&program.main) {
         for o in ins.dests.iter().chain(&ins.srcs) {
@@ -954,6 +947,20 @@ fn translate_as(
             }
         }
     }
+    uniform_halves
+}
+
+/// The translation, with each function of much code in the module once
+/// (`share`, [`shared`]) or in the place of each call, and with the branches that
+/// no thread takes jumped over (`skip`, [`skip`]).
+fn translate_as(
+    program: &Program,
+    stage: Stage,
+    bindings: &Bindings,
+    share: bool,
+    skip: bool,
+) -> Result<Translation, TranslateError> {
+    let uniform_halves = uniform_halves(program);
     if bindings.uvs_varyings
         && let Some(b) = bindings.varyings.iter().find(|b| {
             b.slot != SLOT_POS
@@ -1434,6 +1441,45 @@ struct OwnWords {
     images: u32,
 }
 
+impl OwnWords {
+    /// The first word of the uniform buffer after the uniform registers.
+    fn first(uniform_halves: u32) -> u32 {
+        uniform_halves.div_ceil(8) * 4
+    }
+
+    /// The interface of a module with `uniform_halves`, the residency `blocks`
+    /// after them, and then these words.
+    fn interface(&self, uniform_halves: u32, blocks: Vec<residency::ResidencyBlock>) -> Interface {
+        let first_call =
+            Self::first(uniform_halves) + blocks.len() as u32 * residency::RESIDENCY_WORDS;
+        let first_offset = first_call + self.called.next_multiple_of(4);
+        let target = first_offset + self.offsets.next_multiple_of(4);
+        let places = target + 4 * u32::from(self.placed);
+        Interface {
+            uniform_halves,
+            residency: blocks,
+            call_words: (self.called != 0).then_some((first_call, self.called)),
+            load_words: (self.offsets != 0).then_some((first_offset, self.offsets)),
+            target_words: self.placed.then_some(target),
+            image_words: (self.images != 0).then_some(places),
+            probe_word: self.probe.then_some(places + self.images * IMAGE_WORDS),
+            ..Interface::default()
+        }
+    }
+
+    /// The word after all of them.
+    fn end(&self, i: &Interface) -> u32 {
+        let blocks = i.residency.len() as u32 * residency::RESIDENCY_WORDS;
+        Self::first(i.uniform_halves)
+            + blocks
+            + self.called.next_multiple_of(4)
+            + self.offsets.next_multiple_of(4)
+            + 4 * u32::from(self.placed)
+            + self.images * IMAGE_WORDS
+            + 4 * u32::from(self.probe)
+    }
+}
+
 impl<'a> Tx<'a> {
     fn new(
         stage: Stage,
@@ -1442,13 +1488,6 @@ impl<'a> Tx<'a> {
         sparse: &[u32],
         own: OwnWords,
     ) -> Tx<'a> {
-        let OwnWords {
-            called,
-            offsets,
-            placed,
-            probe,
-            images,
-        } = own;
         let mut m = Module::new();
         m.capability(num::CAP_SHADER);
         m.capability(num::CAP_INT16);
@@ -1464,7 +1503,7 @@ impl<'a> Tx<'a> {
         // 16 bytes under the standard layout.
         let uvec4 = Type::Vector(Box::new(u32_type()), 4);
         // GZ27b: the residency blocks after the uniform registers.
-        let first_block = uniform_halves.div_ceil(8) * 4;
+        let first_block = OwnWords::first(uniform_halves);
         let blocks: Vec<residency::ResidencyBlock> = sparse
             .iter()
             .enumerate()
@@ -1473,22 +1512,16 @@ impl<'a> Tx<'a> {
                 word: first_block + i as u32 * residency::RESIDENCY_WORDS,
             })
             .collect();
-        let first_call = first_block + sparse.len() as u32 * residency::RESIDENCY_WORDS;
-        let first_offset = first_call + called.next_multiple_of(4);
-        let target = first_offset + offsets.next_multiple_of(4);
-        let places = target + 4 * u32::from(placed);
-        let quads = places + images * IMAGE_WORDS;
-        let words = Type::Block(Box::new(Type::Array(
-            Box::new(uvec4),
-            quads / 4 + u32::from(probe),
-        )));
+        let residency = blocks.iter().map(|b| (b.slot, b.word)).collect();
+        let iface = own.interface(uniform_halves, blocks);
+        let words = Type::Block(Box::new(Type::Array(Box::new(uvec4), own.end(&iface) / 4)));
         let ubo = m.variable(num::SC_UNIFORM, &words);
         m.decorate(ubo, num::DEC_DESCRIPTOR_SET, &[descriptor_set(stage)]);
         m.decorate(ubo, num::DEC_BINDING, &[UNIFORM_BINDING]);
         let mut t = Tx {
             m,
             ubo,
-            residency: blocks.iter().map(|b| (b.slot, b.word)).collect(),
+            residency,
             stage,
             group: None,
             bindings,
@@ -1546,16 +1579,7 @@ impl<'a> Tx<'a> {
             order: order::Order::default(),
             stack_words: 0,
             stack: None,
-            iface: Interface {
-                uniform_halves,
-                residency: blocks,
-                call_words: (called != 0).then_some((first_call, called)),
-                load_words: (offsets != 0).then_some((first_offset, offsets)),
-                target_words: placed.then_some(target),
-                image_words: (images != 0).then_some(places),
-                probe_word: probe.then_some(quads),
-                ..Interface::default()
-            },
+            iface,
         };
         // The uniform file from the buffer, two halves a word.
         let word_ptr = Type::Pointer(num::SC_UNIFORM, Box::new(u32_type()));

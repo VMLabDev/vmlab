@@ -148,6 +148,7 @@ pub mod etc;
 pub mod fuzzing;
 #[cfg(any(test, fuzzing))]
 pub mod fuzzing_27;
+pub mod general;
 pub mod hold;
 pub mod image;
 #[cfg(test)]
@@ -1449,6 +1450,8 @@ mod draw_kill_tests;
 mod etc_tests;
 #[cfg(test)]
 mod first_use_tests;
+#[cfg(test)]
+mod general_tests;
 #[cfg(test)]
 mod kept_tests;
 #[cfg(test)]
