@@ -10,6 +10,7 @@ use anyhow::{Context as _, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 
 pub(crate) use super::message::Right;
+use crate::client_ports::{self, Port};
 use crate::config::{LabFile, host_paths};
 use crate::labd::share_plan::resolve_share_host;
 
@@ -43,6 +44,9 @@ pub(crate) struct List {
     /// The links on the way to the hidden folders. The server cannot change them,
     /// or vmlab would look for its folders at another place.
     pub held: BTreeSet<PathBuf>,
+    /// What its port forwards ask for on this machine (PF3).
+    #[serde(default)]
+    pub ports: BTreeSet<Port>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -118,6 +122,7 @@ fn of_file(file: &LabFile, imports: &[PathBuf], home: &Path, own: &[PathBuf]) ->
             missing: BTreeSet::new(),
             hidden: BTreeSet::new(),
             held: BTreeSet::new(),
+            ports: client_ports::declared(&file.lab).collect(),
         },
     };
     for folder in own {
