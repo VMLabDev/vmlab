@@ -204,6 +204,11 @@ docs-build:
 	wcl wdoc build docs/main.wcl --out docs/_site
 	wcl wdoc build docs/manual/main.wcl --out docs/_site/manual
 
+# Publish vmlab.io from the merged main checkout on helios
+[group('docs')]
+docs-deploy:
+	@bash scripts/docs-deploy.sh
+
 # Serve the website locally with live reload; pass `true` to enable comment review mode, and a port to pin one (`just docs-serve true 9090`). Default `auto` picks the first free port near 8080 and prints the URL
 [group('docs')]
 docs-serve comment="false" port="auto":

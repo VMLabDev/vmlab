@@ -105,6 +105,7 @@ def covers_assets(path):
 
 
 def workflow_problems(repo):
+    """Keep the C2 cache guard if a workflow is added again."""
     problems = []
     for workflow in sorted(Path(repo, '.github/workflows').glob('*.y*ml')):
         text = workflow.read_text()
