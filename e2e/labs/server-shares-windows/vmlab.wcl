@@ -18,8 +18,8 @@ lab "e2e-server-windows" {
     cpus     = 4
     memory   = 4GiB
     nic { segment = "lan" }
-    share { host = "both" guest = "C:\\both" }
+    share { host = "both" guest = "C:\\both" name = "both" }
     share { host = "~/docs" guest = "R:" readonly = true }
-    share { host = "parts/kit" guest = "S:" }
+    share { host = "parts/kit" guest = "S:" name = "kit" }
   }
 }
