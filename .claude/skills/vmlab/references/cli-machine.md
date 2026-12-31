@@ -444,7 +444,7 @@ vmlab container exec [OPTIONS] <CONTAINER> [-- <CMD>...]
 | `--password <PASSWORD>` | Password for an account the lab file does not declare, or one whose declared password has been rotated. Requires `--user`. |
 | `-h`, `--help` | Print help. |
 
-Runs one command inside the container through the guest agent, the container spelling of `vmlab exec`. The command's stdout and stderr are mirrored to this process's stdout and stderr once it finishes, and its exit code becomes this verb's exit code. Without a command the verb refuses with `nothing to execute — usage: vmlab container exec <container> -- <cmd> [args...]`.
+Runs one command inside the container through the guest agent, the container spelling of `vmlab exec`. It streams stdout and stderr separately as they arrive and returns the command's exit code. Without a command the verb refuses with `nothing to execute — usage: vmlab container exec <container> -- <cmd> [args...]`.
 
 Who the command runs as follows the login ladder in logins.md: `--user` first, then the container's default `login {}`, then the agent identity, `root`. A container has no PAM, so a declared login is entered by `setuid`, the container identity floor. A login that cannot be resolved fails naming both the account and the machine.
 
@@ -538,6 +538,8 @@ Which account the command runs as follows the login ladder in logins.md. On a ma
 
 When the command has not exited by `--timeout`, the daemon stops waiting and reports the timeout as a failure. A guest exit code other than zero becomes this command's exit status, so a script can test the guest command's result directly.
 
+`vmlab exec` streams standard output and standard error as they arrive, even when you redirect them to a file or pipe. If their combined size exceeds 64 MiB, the daemon stops the command and reports the limit. You may already have received part of the output when the command exceeds the limit or times out.
+
 ```sh
 vmlab exec dc01 -- powershell -NoProfile -Command "Get-Service ntds | Select Status"
 vmlab exec --user admin dc01 -- cmd /c whoami
@@ -570,7 +572,7 @@ vmlab shell nix01
 vmlab shell --user admin dc01
 ```
 
-Exit status is 0 when the session ends normally. `not_found` (4) means the lab declares no machine by that name. `failed` (1) covers a machine that is not running, an agent that does not answer, and a login that cannot be minted.
+`vmlab shell` returns the guest shell's exit code. For example, typing `exit 37` returns 37. Detaching with Ctrl-] returns 0. `not_found` (4) means the lab declares no machine by that name. `failed` (1) covers a machine that is not running, an agent that does not answer, and a login that cannot be minted.
 
 ## vmlab app
 
