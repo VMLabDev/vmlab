@@ -8,6 +8,7 @@ use std::sync::{Arc, Mutex};
 
 use vmlab_hv_proto::sep_session::{MOST_BYTES, MOST_FIELDS, MOST_NAME, SepSession, Source};
 
+use super::credentials::{self, Credentials, HANDLE};
 use super::key_bags::{
     CHECK, EXTENDED_STATE, KeyBags, LOAD, MAKE, SAVE, SESSION_STATE, SET_SESSION, UNLOCK, UNWRAP,
     WRAP, version,
@@ -83,10 +84,14 @@ pub fn request(version: u32, body: &[u8]) -> key_store::Request {
 /// state of that bag's session says so too (card #3694).
 pub fn key_bags(mut data: &[u8]) {
     let mut bags = KeyBags::in_memory();
+    let mut contexts = Credentials::default();
     bags.give_session_data(SepSession::parse(b"shut locked").expect("a good file"));
     let secret = [&(SECRET.len() as u32).to_le_bytes(), SECRET, &[0]].concat();
     let make = [&[0; 16], &secret[..], &[0; 8]].concat();
-    let made = bags.run(MAKE, &request(4, &make)).unwrap().unwrap();
+    let made = bags
+        .run(MAKE, &request(4, &make), &mut contexts)
+        .unwrap()
+        .unwrap();
     assert_eq!(made[..4], 1i32.to_le_bytes());
     let locked = |bags: &mut KeyBags| match bags.is_unlocked(1) {
         Some(unlocked) => !unlocked,
@@ -125,14 +130,20 @@ pub fn key_bags(mut data: &[u8]) {
         let keys = matches!(command, WRAP | UNWRAP);
         let word = |at: usize| Some(i32::from_le_bytes(*body.get(at..)?.first_chunk()?));
         let shut = keys && word(8).and_then(|handle| bags.is_unlocked(handle)) == Some(false);
-        let done = matches!(bags.run(command, &request(version, body)), Some(Ok(_)));
+        let done = matches!(
+            bags.run(command, &request(version, body), &mut contexts),
+            Some(Ok(_))
+        );
         // A locked bag has keys for the two classes that are always there.
         if shut && done {
             assert!(matches!(word(12), Some(8 | 11)));
         }
         assert!(known || locked(&mut bags));
         // The number of the one field is the last byte before the padding.
-        let said = bags.run(EXTENDED_STATE, &asked).unwrap().ok();
+        let said = bags
+            .run(EXTENDED_STATE, &asked, &mut contexts)
+            .unwrap()
+            .ok();
         let said = said.map(|body| body[3 + usize::from(body[0])] == 0);
         assert_eq!(said, bags.is_unlocked(1));
     }
@@ -156,4 +167,66 @@ pub fn session_file(data: &[u8]) -> bool {
     let again = SepSession::parse(session.text().as_bytes());
     assert_eq!(again.as_ref(), Ok(&session));
     true
+}
+
+/// Run `data` as a sequence of requests of the credential manager (card
+/// #3759), with checks of a password between them. For each a command, the
+/// context that it names and the rest of its body. None may panic, the number
+/// of contexts has its limit, and no rule is met before the right password:
+/// `data` that has [`SECRET`] in it can say nothing about that.
+pub fn contexts(mut data: &[u8]) {
+    let mut bags = KeyBags::in_memory();
+    let mut all = Credentials::default();
+    all.set_label(Some("a-label".into()));
+    let secret = [&(SECRET.len() as u32).to_le_bytes(), SECRET, &[0]].concat();
+    let make = [&[0; 16], &secret[..], &[0; 8]].concat();
+    bags.run(MAKE, &request(4, &make), &mut all)
+        .unwrap()
+        .unwrap();
+    const SESSION: i32 = -501;
+    let set = [&[0; 8][..], &1i32.to_le_bytes(), &SESSION.to_le_bytes()].concat();
+    let set = bags.run(SET_SESSION, &request(1, &set), &mut all);
+    assert!(matches!(set, Some(Ok(_))));
+    let known = data.windows(SECRET.len()).any(|bytes| bytes == SECRET);
+    // The frame as it is: whatever is in it.
+    let _ = all.answer(data);
+    let mut handles: Vec<[u8; HANDLE]> = Vec::new();
+    for _ in 0..64 {
+        let Some(([command, which, size], rest)) = data.split_first_chunk::<3>() else {
+            break;
+        };
+        let (body, rest) = rest.split_at(rest.len().min(usize::from(*size)));
+        data = rest;
+        let handle = handles.get(usize::from(*which)).copied();
+        if *command == 0xff {
+            // A check of what `body` has, or of what the context has.
+            let mut check = [&[0; 8][..], &SESSION.to_le_bytes()].concat();
+            check.extend((body.len() as u32).to_le_bytes());
+            check.extend(body);
+            check.resize(check.len().next_multiple_of(4), 0);
+            check.extend((HANDLE as u32).to_le_bytes());
+            check.extend(handle.unwrap_or_default());
+            let done = bags.run(CHECK, &request(1, &check), &mut all);
+            assert!(known || matches!(done, Some(Err(_))));
+            continue;
+        }
+        let mut bytes = vec![1, 0, credentials::HEAD as u8, 0];
+        bytes.resize(credentials::HEAD, 0);
+        bytes.extend(*b"DRCS");
+        bytes.extend([*command, 0, 0, 0]);
+        bytes.extend(handle.iter().flatten());
+        bytes.extend(body);
+        let Ok((_, answer)) = all.answer(&bytes) else {
+            continue;
+        };
+        let answer = &answer[credentials::ANSWER_HEAD..];
+        match *command {
+            credentials::CREATE => {
+                handles.push(*answer.first_chunk().expect("a handle"));
+                assert!(handles.len() <= credentials::MOST_CONTEXTS + 64);
+            }
+            credentials::VERIFY => assert!(known || answer[..4] == [0; 4]),
+            _ => {}
+        }
+    }
 }
