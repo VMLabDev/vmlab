@@ -46,7 +46,7 @@ lab "scripts" {
   vm "v" { template = "scratch" arch = "x86_64" profile = "linux-generic" disk = 1GiB
     provision "setup.ws" { }
   }
-  container "c" { image = "nginx" provision "setup.ws" { } }
+  container "c" { image = "nginx" profile = "container" provision "setup.ws" { } }
   on "lab.up" { run = "event.jrh" }
 }
 template "t" {
