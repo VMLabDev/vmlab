@@ -120,7 +120,7 @@ pub(super) fn blank_tiles(image: &RgbImage) -> Option<Vec<u32>> {
         return None;
     }
     let first = DOCK.0 - layout(image)?;
-    let blank = (0..PROGRAMS).filter(|tile| plain(image, first + TILE * tile, DOCK.1) > PLAIN);
+    let blank = (0..PROGRAMS).filter(|tile| plain(image, first + TILE * tile, DOCK.1, HALF) > PLAIN);
     Some(blank.map(|tile| tile + 1).collect())
 }
 
@@ -171,11 +171,37 @@ fn busy(image: &RgbImage, x: u32) -> f64 {
     steps.sum::<f64>() / rows.len() as f64
 }
 
+/// How many of the icons at `places` have no picture, by the measure of the
+/// tiles of the Dock. In kept frames of card #3755 a drawn icon of Finder and
+/// of the side bar of System Settings had at most 0.77 of one colour, and one
+/// without its picture at least 0.94. A place outside of the screen has none.
+pub(super) fn blank_icons(image: &RgbImage, places: &[(u32, u32)], half: u32) -> usize {
+    let inside = |at: u32, end: u32| at >= half && at + half <= end;
+    let drawn = places.iter().filter(|(x, y)| {
+        inside(*x, image.width())
+            && inside(*y, image.height())
+            && plain(image, *x, *y, half) <= PLAIN
+    });
+    places.len() - drawn.count()
+}
+
+/// The pixels under the menu bar that differ between two pictures: its clock
+/// moves always.
+pub(super) fn changed(one: &RgbImage, other: &RgbImage) -> usize {
+    if one.dimensions() != other.dimensions() {
+        return usize::MAX;
+    }
+    let below = one.width() as usize * 30;
+    let pairs = one.pixels().zip(other.pixels()).skip(below);
+    let differ = |a: &[u8; 3], b: &[u8; 3]| a.iter().zip(b).any(|(a, b)| a.abs_diff(*b) > 16);
+    pairs.filter(|(a, b)| differ(&a.0, &b.0)).count()
+}
+
 /// How much of the square around `(x, y)` has the colour of its middle
-/// value, give or take 10.
-fn plain(image: &RgbImage, x: u32, y: u32) -> f64 {
-    let pixels: Vec<_> = (y - HALF..y + HALF)
-        .flat_map(|y| (x - HALF..x + HALF).map(move |x| image.get_pixel(x, y).0))
+/// value, give or take 10. `half` is half the side of the square.
+fn plain(image: &RgbImage, x: u32, y: u32, half: u32) -> f64 {
+    let pixels: Vec<_> = (y - half..y + half)
+        .flat_map(|y| (x - half..x + half).map(move |x| image.get_pixel(x, y).0))
         .collect();
     let middle = [0, 1, 2].map(|part| {
         let mut values: Vec<_> = pixels.iter().map(|p| p[part]).collect();

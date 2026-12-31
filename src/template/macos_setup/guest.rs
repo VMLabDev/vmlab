@@ -51,6 +51,11 @@ pub(super) const UPDATES_OFF: Script = script!("updates-off", "no updates", 120)
 /// Empties the store of finished icons. With the argument `again` the Dock
 /// asks for them anew.
 pub(super) const ICONS_EMPTY: Script = script!("icons-empty", "icons", 120);
+/// Opens a program once, prints the place of its front window, and quits it
+/// (card #3772).
+pub(super) const APP_OPEN: Script = script!("app-open", "program open", 90);
+pub(super) const APP_WINDOW: Script = script!("app-window", "program window", 60);
+pub(super) const APP_CLOSE: Script = script!("app-close", "program close", 60);
 /// The answers of that window (card #3032): Return for its first page, the
 /// key right of the left Shift, the key left of the right Shift, and Return
 /// for the type that macOS found. Each is a text to type.

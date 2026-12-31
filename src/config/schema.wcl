@@ -647,6 +647,8 @@ type TemplateDef {
   m1n1: utf8?
   @doc("The file of the vm block's `sep_session` for a macOS 27.3.1 template (profile `macos-m1`); it may lie outside the template root, as the restore image may; stored with the template, so its clones need no setting")
   sep_session: utf8?
+  @doc("Open the built-in programs once in the build of a macOS 27.3.1 template (profile `macos-m1`), so that the caches of the guest are filled on its disk (default false)")
+  open_apps: bool?
   @doc("A boot logo for the build VM, with the limits of the vm block's (relative to the template root); converted and stored with the template, so its clones and templates layered on it show it unless they name their own")
   boot_logo: utf8?
   @doc("Firmware: `ovmf` | `seabios`")

@@ -53,6 +53,9 @@ pub(crate) struct Mac {
     /// The blank places of the Dock, by how often its icons were made
     /// again; the last stays. `None` is a screen without a Dock.
     blank: Vec<Option<Vec<u32>>>,
+    /// The programs that show no window, and those whose icons stay blank.
+    no_window: Vec<&'static str>,
+    blank_apps: Vec<&'static str>,
 }
 
 /// From the end of the agent to the reset of a guest that panicked, and from
@@ -89,6 +92,9 @@ struct State {
     answered: usize,
     /// The arguments of the script for the icons.
     icons: Vec<String>,
+    /// The program that is open, and all that were.
+    open: Option<String>,
+    opened: Vec<String>,
     /// How often a step had the guest reset itself.
     resets: usize,
 }
@@ -167,7 +173,11 @@ impl fake::Guest for Mac {
 
     fn keys(&self, keys: &[&str]) {
         let mut state = self.state();
-        state.keys.last_mut().unwrap().push(keys.join("+"));
+        let chord = keys.join("+");
+        if chord == "meta_l+w" {
+            state.open = None;
+        }
+        state.keys.last_mut().unwrap().push(chord);
     }
 
     fn moved(&self, at: (u32, u32)) {
@@ -211,13 +221,25 @@ impl fake::Guest for Mac {
         }
         let again = state.icons.iter().filter(|word| *word == "again").count();
         let blank = self.blank.get(again).or(self.blank.last());
-        Some(match blank {
+        let mut image = match blank {
             None => screen::tests::dock(&[], 1),
             Some(Some(blank)) => screen::tests::dock(blank, 1),
             Some(None) => image::RgbImage::new(1920, 1080),
-        })
+        };
+        if let Some(open) = &state.open
+            && !self.blank_apps.contains(&&open[..])
+        {
+            for (x, y) in (WINDOW_AT.1..868).flat_map(|y| (WINDOW_AT.0..1330).map(move |x| (x, y)))
+            {
+                image.put_pixel(x, y, image::Rgb([(x * 23 % 256) as u8; 3]));
+            }
+        }
+        Some(image)
     }
 }
+
+/// The corner of the window of each program.
+const WINDOW_AT: (u32, u32) = (590, 243);
 
 /// What the tools of the guest print, which no message may repeat.
 const PRINTED: &str = "a line of a tool";
@@ -244,6 +266,9 @@ impl Mac {
             guest::KEYBOARD_DONE,
             guest::UPDATES_OFF,
             guest::ICONS_EMPTY,
+            guest::APP_OPEN,
+            guest::APP_WINDOW,
+            guest::APP_CLOSE,
         ];
         let mut all = all.iter().chain(&guest::ACCOUNT);
         let script = all.find(|s| s.text == text).expect("a known script");
@@ -278,6 +303,22 @@ impl Mac {
             }
             "icons" => {
                 state.icons.push(arguments[0].clone());
+                PRINTED.into()
+            }
+            "program open" => {
+                state.opened.push(arguments[1].clone());
+                state.open = Some(arguments[1].clone());
+                PRINTED.into()
+            }
+            "program window" => {
+                let shown = !self.no_window.contains(&&arguments[1][..]);
+                if state.open.as_ref() != Some(&arguments[1]) || !shown {
+                    return not(false);
+                }
+                format!("{} {} 740 625\n", WINDOW_AT.0, WINDOW_AT.1)
+            }
+            "program close" => {
+                state.open = None;
                 PRINTED.into()
             }
             "keyboard window" => {
@@ -336,6 +377,9 @@ fn times() -> Times {
         dock_look: Duration::ZERO,
         dock: Duration::from_millis(500),
         icons: Duration::ZERO,
+        apps: Duration::from_secs(10),
+        app: Duration::from_millis(500),
+        app_look: Duration::from_millis(5),
     }
 }
 
@@ -1429,6 +1473,96 @@ async fn blank_icons_are_drawn_again_and_never_kept() {
         assert_eq!(named, blank.contains(&Some(vec![1, 10])), "{log}");
         assert!(build.installed());
     }
+}
+
+/// The programs that the step opens, in their order.
+const PROGRAMS: [&str; 7] = [
+    "Finder",
+    "System Settings",
+    "Safari",
+    "Preview",
+    "Terminal",
+    "Calculator",
+    "TextEdit",
+];
+
+/// A build with `open_apps`, on this guest.
+async fn build_with_apps(mac: Mac, times: Times) -> Build {
+    let rig = Rig { times, ..rig() };
+    Build::of(Case {
+        version: "27.3.1",
+        blocks: "open_apps = true".into(),
+        mac,
+        rig,
+        ..Case::default()
+    })
+    .await
+}
+
+/// Card #3772: a recipe that asks for it has each program opened once after
+/// the first login, and the pages of System Settings pressed. No other
+/// recipe has, on 27.3.1 and on 13.5.
+#[tokio::test(start_paused = true)]
+async fn the_programs_are_opened_only_when_the_recipe_asks() {
+    let build = build_with_apps(Mac::default(), times()).await;
+    let log = build.log.lock().unwrap().clone();
+    assert_eq!(build.end, Ok(()), "{log}");
+    let state = build.mac.state();
+    assert_eq!((state.boots, &state.open), (2, &None));
+    assert_eq!(state.opened, PROGRAMS);
+    assert_eq!(state.icons, [] as [String; 0]);
+    let pages = [346, 410, 442, 474].map(|y| (WINDOW_AT.0 + 110, WINDOW_AT.1 + y));
+    assert_eq!(state.clicks, pages);
+    assert_eq!(log.matches("\" is drawn after ").count(), 7, "{log}");
+
+    for version in ["13.5", "27.3.1"] {
+        let build = Build::of(Case {
+            version,
+            ..Case::default()
+        })
+        .await;
+        assert_eq!(build.end, Ok(()));
+        let state = build.mac.state();
+        assert!(!state.ran.iter().any(|name| name.starts_with("program")));
+    }
+}
+
+/// A blank icon in a window that the step opened empties the store of icons
+/// before the disk is kept. A program without a window, and a step without
+/// time, are warnings.
+#[tokio::test(start_paused = true)]
+async fn a_program_costs_no_boot_and_its_blank_icons_are_not_kept() {
+    for (app, count) in [("Finder", "18 of 18"), ("System Settings", "14 of 14")] {
+        let mac = Mac {
+            blank_apps: vec![app],
+            ..Mac::default()
+        };
+        let build = build_with_apps(mac, times()).await;
+        let log = build.log.lock().unwrap().clone();
+        assert_eq!(build.end, Ok(()), "{log}");
+        assert_eq!(build.mac.state().icons, ["again"]);
+        let says = format!("icons without a picture in \"{app}\" ({count})");
+        assert!(log.contains(&says), "{log}");
+    }
+
+    let mac = Mac {
+        no_window: vec!["Finder", "Safari"],
+        ..Mac::default()
+    };
+    let build = build_with_apps(mac, times()).await;
+    let log = build.log.lock().unwrap().clone();
+    assert_eq!(build.end, Ok(()), "{log}");
+    assert_eq!(build.mac.state().boots, 2);
+    assert!(log.contains("\"Safari\" showed no window"), "{log}");
+    assert!(log.contains("\"TextEdit\" is drawn after"), "{log}");
+
+    let times = Times {
+        apps: Duration::ZERO,
+        ..times()
+    };
+    let build = build_with_apps(Mac::default(), times).await;
+    assert_eq!(build.end, Ok(()));
+    assert!(build.mac.state().opened.is_empty() && build.installed());
 }
 
 /// macOS protects some folders with icons. A store that does not get empty is

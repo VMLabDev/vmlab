@@ -1065,6 +1065,9 @@ pub fn validate(file: &LabFile, ctx: &dyn ValidationContext) -> IssueList {
         if let Some(why) = template_sep_session_refusal(t, &file.root) {
             issues.push(Issue::at(t.span, why));
         }
+        if let Some(why) = open_apps_refusal(t) {
+            issues.push(Issue::at(t.span, why));
+        }
         if t.boot_logo.is_some() && t.board.is_some() {
             issues.push(Issue::at(
                 t.span,
@@ -2700,6 +2703,7 @@ pub(crate) fn macos_template_refusals(t: &TemplateDef, root: &Path) -> Vec<Strin
     let mut why = board.unwrap_or_default();
     why.extend(macos_template_issues(t));
     why.extend(template_sep_session_refusal(t, root));
+    why.extend(open_apps_refusal(t));
     why
 }
 
@@ -2741,6 +2745,21 @@ fn template_sep_session_refusal(t: &TemplateDef, root: &Path) -> Option<String> 
     let macos = crate::config::model::is_macos_m1(t.board, t.profile.as_deref());
     let who = format!("template \"{}\"", t.name);
     sep_session_check(&who, t.sep_session.as_ref()?, root, macos, Some(&t.version)).err()
+}
+
+/// Why `open_apps` cannot be set on this template (card #3772): the build
+/// knows the windows of one release only.
+fn open_apps_refusal(t: &TemplateDef) -> Option<String> {
+    use crate::template::macos::Version;
+    let macos = crate::config::model::is_macos_m1(t.board, t.profile.as_deref());
+    let known = macos && Version::built(&t.version) == Some(Version::V27_3_1);
+    (t.open_apps && !known).then(|| {
+        format!(
+            "template \"{}\": open_apps = true is a setting of macOS 27.3.1 on the Apple M1 \
+             machine only: remove it",
+            t.name
+        )
+    })
 }
 
 /// The names that macOS has for itself: its accounts without the leading

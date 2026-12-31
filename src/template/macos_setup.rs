@@ -13,6 +13,7 @@
 //! macOS restarts after a panic, and vmlab gives its kernel no serial
 //! console, so a panic shows as a reset that nobody asked for.
 
+mod apps;
 mod guest;
 mod screen;
 
@@ -116,6 +117,12 @@ pub(super) struct Times {
     pub dock: Duration,
     /// The part of the limit of a boot that is kept for the icons.
     pub icons: Duration,
+    /// The most that the programs take which the build opens once.
+    pub apps: Duration,
+    /// The most that one of them takes to its drawn window and its icons.
+    pub app: Duration,
+    /// Between two looks at the window of a program.
+    pub app_look: Duration,
     /// From a panic to the reset by the guest's watchdog: 60 to 70 s
     /// (`reports/card-2923.md`), and more on a busy host.
     pub reset: Duration,
@@ -146,6 +153,9 @@ impl Default for Times {
             dock_look: Duration::from_secs(10),
             dock: Duration::from_secs(180),
             icons: Duration::from_secs(900),
+            apps: Duration::from_secs(780),
+            app: Duration::from_secs(180),
+            app_look: Duration::from_secs(2),
             reset: Duration::from_secs(180),
         }
     }
@@ -512,6 +522,10 @@ impl Setup<'_> {
                     self.keyboard_type(&guest, account).await?;
                     let until = began + times.limit.saturating_sub(times.kept);
                     if newest {
+                        if self.def.open_apps {
+                            let end = Instant::now() + times.apps;
+                            self.open_apps(&guest, account, end).await;
+                        }
                         self.settle(&guest, Some(until - times.icons)).await?;
                         guest.move_pointer().await;
                         self.icons(&guest, until).await;
@@ -754,15 +768,8 @@ impl Setup<'_> {
             let time = Instant::now() + times.dock < until;
             let again = round < ICON_ROUNDS && time;
             // A picture is no reason to throw a good boot away.
-            let how = if again { "again" } else { "leave" };
-            let emptied = guest.run(&guest::ICONS_EMPTY, &[how], None).await;
-            if emptied.exit_code != 0 {
-                (self.log)(format!(
-                    "warning: macos-m1: the store of icons in the guest is not empty (the step \
-                     ended with {}), so blank pictures can stay in the template\n",
-                    emptied.exit_code
-                ));
-            }
+            self.empty_icons(guest, if again { "again" } else { "leave" })
+                .await;
             if again {
                 continue;
             }
@@ -775,6 +782,18 @@ impl Setup<'_> {
             return;
         }
         unreachable!("the last round returns")
+    }
+
+    /// Empty the store of finished icons, see `guest/icons-empty.sh`.
+    async fn empty_icons(&self, guest: &Guest, how: &str) {
+        let emptied = guest.run(&guest::ICONS_EMPTY, &[how], None).await;
+        if emptied.exit_code != 0 {
+            (self.log)(format!(
+                "warning: macos-m1: the store of icons in the guest is not empty (the step \
+                 ended with {}), so blank pictures can stay in the template\n",
+                emptied.exit_code
+            ));
+        }
     }
 
     /// The blank places of the Dock, when [`SAME_DOCK`] looks in a row show
