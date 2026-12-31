@@ -1972,7 +1972,9 @@ fn the_credential_manager_answers_a_27_3_1_guest_through_its_buffers() {
         assert_eq!(replies, [message(SCRD_ENDPOINT, REQUEST, 12 + 7, 0, 0)]);
         assert_eq!(&written[credentials::ANSWER_HEAD..][..7], b"made up");
         let state = sep.save_state().unwrap();
-        assert!(!format!("{state:?}").contains(&format!("{:?}", b"made up")[1..20]));
+        let text = String::from_utf8(state.clone()).unwrap();
+        // As text, and as a list of its bytes.
+        assert!(!text.contains("made up") && !text.contains("109,97,100"));
         if restore {
             sep.restore_state(&state).unwrap();
         } else {
