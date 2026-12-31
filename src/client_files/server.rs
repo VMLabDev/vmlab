@@ -13,6 +13,7 @@ use std::fs::File;
 use std::io::IoSlice;
 use std::os::fd::{AsFd, AsRawFd as _, OwnedFd};
 use std::os::unix::ffi::{OsStrExt as _, OsStringExt as _};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
@@ -314,7 +315,11 @@ impl FileServer {
             .then(|| self.order.read().unwrap_or_else(PoisonError::into_inner));
         let start = self.clock.load(Ordering::SeqCst);
         let mut order = None;
-        let mut last = match self.run(request, content, &mut order, send) {
+        // The server waits for the answer for ever, so a panic is one too.
+        let done = catch_unwind(AssertUnwindSafe(|| {
+            self.run(request, content, &mut order, send)
+        }));
+        let mut last = match done.unwrap_or(Err(Errno::IO)) {
             Ok(reply) => reply,
             Err(error) => Answer::Error(error.raw_os_error() as u16).into(),
         };

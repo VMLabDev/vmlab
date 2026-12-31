@@ -384,6 +384,9 @@ pub enum Command {
     /// hands over on the standard input
     #[command(name = "__command", hide = true)]
     HandedOver,
+    /// Internal: retry completed recordings for one client of the link daemon.
+    #[command(name = "__deliver", hide = true)]
+    Deliver { client: std::path::PathBuf },
     /// Internal: run the client program of server mode in the foreground
     #[command(name = "__clientd", hide = true)]
     Clientd {
@@ -854,6 +857,7 @@ pub(crate) fn run_parsed(cli: Cli) -> ExitCode {
         Command::Supervisord
             | Command::Labd { .. }
             | Command::Linkd
+            | Command::Deliver { .. }
             | Command::Clientd { .. }
             | Command::Vncbridge { .. }
             | Command::Appsession(_)
@@ -1073,6 +1077,13 @@ fn run_here(cli: Cli, person_facing: bool) -> ExitCode {
         }
         // `run_parsed` has put the command itself in its place.
         Command::HandedOver => Err(anyhow::anyhow!("a command cannot hand itself over")),
+        Command::Deliver { client } => {
+            let client = crate::client_paths::Client::new(client);
+            crate::record::delivery::retry(&client).and_then(|waiting| {
+                println!("{}", serde_json::to_string(&waiting)?);
+                Ok(())
+            })
+        }
         Command::Clientd { environment } => {
             init_daemon_tracing();
             crate::clientd::run(environment)

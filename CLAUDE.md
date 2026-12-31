@@ -388,8 +388,9 @@ Module map under `src/`:
   6.7 of the design, unfinished), made by `linkd`, one for each client: the mounts and the
   removal of those left over (`mod.rs`), numbered requests that go out again after a cut and
   the limit of 20 s (`remote.rs`), what is known and which of two facts is newer
-  (`tree.rs`), what programs do with files, with writes behind (`files.rs`), and the only
-  place that uses `fuser` (`fuse.rs`). `tests.rs` works with real mounts and skips without
+  (`tree.rs`), what programs do with files, with writes behind (`files.rs`), the only
+  place that uses `fuser` (`fuse.rs`), and the requests without an answer, which the log
+  names after 60 s (`pending.rs`). `tests.rs` works with real mounts and skips without
   `/dev/fuse` or `fusermount3`.
 - `client_ports/` — the port forwards of a client (§23.8, unfinished; section 6.8 of the
   design): what crosses the connection and the datagrams on a stream (`mod.rs`), the end at
