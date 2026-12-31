@@ -104,7 +104,7 @@ cargo features are enabled by default in debug and release builds. Builds with
 cd ..                 # repository root
 cargo build --workspace
 just ci::check        # light merge bar; no guest boots
-just ci::hv-gate      # guest-booting gate, once per orchestrator batch
+just ci::hv-gate      # guest-booting gate for full releases or manual runs
 ```
 
 The S2 disk tests and the unit tests run anywhere. The S1 integration tests

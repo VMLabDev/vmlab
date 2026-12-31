@@ -88,10 +88,13 @@ just ci::check
   trailer, falling back to commit subjects without it. A 0.x major bumps
   minor. The `release: true` promotion of an alpha keeps its version,
   regardless of a bump trailer.
-- Run `ci::hv-gate` first, then one full green e2e on the exact release
-  commit that will merge to `main`. The main merge must have the same tree.
-  Otherwise record a written waiver for each failed scenario on the release
-  card. A partial run or a green run on another tree is not release evidence.
+- Run `just ci::check` on the exact pushed release commit. On that same
+  commit, a pre-release needs only the small vmlab-hv e2e set after the
+  check. A full release needs `just ci::hv-gate` and then the whole e2e
+  suite. Run these full tests outside full releases only by hand.
+- Require one complete green run of the applicable e2e set. Only a named
+  failed scenario may receive a written waiver on the release card.
+  The main merge must have the same tree as the tested commit.
 - Do not cut another version while a cut version waits for its e2e.
 - Reserve the host during release e2e. No other heavy vmlab runs may overlap.
   Use the heavy wrapper hold file and drain both slots as described in
