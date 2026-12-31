@@ -1064,7 +1064,6 @@ fn extract_template(b: &Block, issues: &mut IssueList) -> Option<TemplateDef> {
     let secure_boot_vars = r.path("secure_boot_vars").unspan();
     let m1n1 = r.path("m1n1").unspan();
     let sep_session = r.path("sep_session").unspan();
-    let open_apps = r.bool("open_apps").unspan().unwrap_or(false);
     let boot_logo = r.path("boot_logo").unspan();
     let nested = r.bool("nested").unspan().unwrap_or(false);
     let gui = r.bool("gui").unspan().unwrap_or(false);
@@ -1100,7 +1099,6 @@ fn extract_template(b: &Block, issues: &mut IssueList) -> Option<TemplateDef> {
         secure_boot_vars,
         m1n1,
         sep_session,
-        open_apps,
         boot_logo,
         nested,
         gui,

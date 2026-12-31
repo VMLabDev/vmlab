@@ -1431,9 +1431,6 @@ pub struct TemplateDef {
     /// for the state of a session (card #3694), sealed beside the disk as
     /// [`crate::freeze::plan::SEP_SESSION`] for the clones.
     pub sep_session: Option<PathBuf>,
-    /// The build of a macOS 27.3.1 template opens the built-in programs once
-    /// before it seals (card #3772).
-    pub open_apps: bool,
     /// The boot logo of the build VM (relative to the template root),
     /// converted and sealed beside the disk as
     /// [`crate::template::store::BOOT_LOGO_FILE`] for the clones.

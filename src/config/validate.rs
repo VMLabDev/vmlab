@@ -1069,9 +1069,6 @@ pub fn validate(file: &LabFile, ctx: &dyn ValidationContext) -> IssueList {
         if let Some(why) = template_sep_session_refusal(t, &file.root) {
             issues.push(Issue::at(t.span, why));
         }
-        if let Some(why) = open_apps_refusal(t) {
-            issues.push(Issue::at(t.span, why));
-        }
         if t.boot_logo.is_some() && t.board.is_some() {
             issues.push(Issue::at(
                 t.span,
@@ -2707,7 +2704,6 @@ pub(crate) fn macos_template_refusals(t: &TemplateDef, root: &Path) -> Vec<Strin
     let mut why = board.unwrap_or_default();
     why.extend(macos_template_issues(t));
     why.extend(template_sep_session_refusal(t, root));
-    why.extend(open_apps_refusal(t));
     why
 }
 
@@ -2749,21 +2745,6 @@ fn template_sep_session_refusal(t: &TemplateDef, root: &Path) -> Option<String> 
     let macos = crate::config::model::is_macos_m1(t.board, t.profile.as_deref());
     let who = format!("template \"{}\"", t.name);
     sep_session_check(&who, t.sep_session.as_ref()?, root, macos, Some(&t.version)).err()
-}
-
-/// Why `open_apps` cannot be set on this template (card #3772): the build
-/// knows the windows of one release only.
-fn open_apps_refusal(t: &TemplateDef) -> Option<String> {
-    use crate::template::macos::Version;
-    let macos = crate::config::model::is_macos_m1(t.board, t.profile.as_deref());
-    let known = macos && Version::built(&t.version) == Some(Version::V27_3_1);
-    (t.open_apps && !known).then(|| {
-        format!(
-            "template \"{}\": open_apps = true is a setting of macOS 27.3.1 on the Apple M1 \
-             machine only: remove it",
-            t.name
-        )
-    })
 }
 
 /// The names that macOS has for itself: its accounts without the leading
@@ -7349,31 +7330,6 @@ lab "l" { vm "other" { template = "x86_64/t"
             m1n1.display()
         );
         assert_eq!(errs(64, false, &linux), [] as [String; 0]);
-    }
-
-    /// Card #3772: the build knows the windows of macOS 27.3.1 alone.
-    #[test]
-    fn the_built_in_programs_are_opened_on_27_3_1_only() {
-        let refusals = |version: &str, machine: &str, open: bool| -> Vec<String> {
-            let body = format!(
-                r#"import <vmlab.wcl>
-                template "t" {{ version = "{version}" arch = "aarch64" {machine}
-                  source "image" {{ path = "restore.ipsw" }} open_apps = {open} }} lab "l" {{ }}"#
-            );
-            let issues = validate(&lab(&body), &HvHost::kvm()).into_iter();
-            let messages = issues.map(|issue| issue.message);
-            messages.filter(|m| m.contains("open_apps")).collect()
-        };
-        let mac = r#"board = "j274" profile = "macos-m1""#;
-        assert_eq!(refusals("27.3.1", mac, true), [] as [String; 0]);
-        for (version, machine) in [("13.5", mac), ("27.3.1", "")] {
-            let es = refusals(version, machine, true);
-            assert!(
-                es.len() == 1 && es[0].contains("macOS 27.3.1 on"),
-                "{es:#?}"
-            );
-            assert_eq!(refusals(version, machine, false), [] as [String; 0]);
-        }
     }
 
     /// Card #3694: `sep_session` on a VM and on a template. The file is read
