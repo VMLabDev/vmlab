@@ -176,8 +176,8 @@ pub fn session_file(data: &[u8]) -> bool {
 /// password and for the user of it, 501. 0xff is a check of what `data` has,
 /// 0xfe one of the right password. 0xfd sets a password in the context, which
 /// only a program of the context's user may read, and only from there (card
-/// #3848). The top bit of the context's number says
-/// that a program with no user asks.
+/// #3848). The top bit of the context's number says that a program with no user
+/// asks.
 pub fn contexts(mut data: &[u8]) {
     let mut bags = KeyBags::in_memory();
     let mut all = Credentials::default();
@@ -195,7 +195,8 @@ pub fn contexts(mut data: &[u8]) {
     let known = data.windows(SECRET.len()).any(|bytes| bytes == SECRET);
     let mut proven = std::collections::BTreeSet::new();
     // The user of each context, and the password that was set there.
-    let mut held = std::collections::BTreeMap::<[u8; HANDLE], (u32, Option<([u8; 32], Vec<u8>)>)>::new();
+    type Held = (u32, Option<([u8; 32], Vec<u8>)>);
+    let mut held = std::collections::BTreeMap::<[u8; HANDLE], Held>::new();
     // The frame as it is: whatever is in it.
     let _ = all.answer(data);
     let mut handles: Vec<[u8; HANDLE]> = Vec::new();
