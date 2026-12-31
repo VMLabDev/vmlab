@@ -21,6 +21,8 @@ mod ata;
 mod body;
 #[path = "../../hv/crates/vmlab-hv-devices/src/storage_fuzzing.rs"]
 mod storage_fuzzing;
+#[path = "../../hv/crates/vmlab-hv-devices/src/sync_errors.rs"]
+mod sync_errors;
 
 use libfuzzer_sys::fuzz_target;
 
