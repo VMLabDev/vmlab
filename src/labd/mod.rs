@@ -364,7 +364,8 @@ async fn start_machine_request(
     output: &crate::scripting::OutputSink,
 ) -> Result<(), CommandError> {
     let m = machine_of(lab, machine)?;
-    if m.state().await == vm::PowerState::Suspended {
+    let state = m.state().await;
+    if state == vm::PowerState::Suspended {
         lab.start_machine(machine).await?;
         return Ok(());
     }
@@ -374,6 +375,9 @@ async fn start_machine_request(
     } else {
         lab.start_machine_with_output(machine, Some(output)).await?;
         lab.run_owed_first_boot(machine, output).await?;
+    }
+    if state == vm::PowerState::Stopped {
+        lab.start_mounting(machine_of(lab, machine)?);
     }
     Ok(())
 }
