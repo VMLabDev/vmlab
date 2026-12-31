@@ -395,6 +395,12 @@ Module map under `src/`:
   end at `linkd` (`link.rs`) and the question whether Windows reaches a port of WSL
   (`windows.rs`). `labd/client_ports.rs` is the lab daemon's half: a private socket for each
   forward, the list of them, and what the client said.
+- `remote_console/` — the console of a machine on a server in the native viewer of the
+  client (section 6a of the design, unfinished): the messages of the channels `picture` and
+  `input` (`message.rs`), what changed in a picture and the check of each block before it is
+  unpacked (`picture.rs`), the server's end at the machine's `display.sock` (`server.rs`) and
+  the client's end, which serves a `display.sock` to the viewer (`client.rs`). `measure.rs`
+  has ignored tests that measure it.
 - `remote_command.rs` — a vmlab command over a `command` channel (section 8.2
   of the design), both ends: the messages, the filter for output on a terminal,
   and the program on the server, which gets its words on a pipe (`vmlab

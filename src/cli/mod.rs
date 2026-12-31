@@ -357,6 +357,9 @@ pub enum Command {
         lab: String,
         #[arg(long)]
         vm: String,
+        /// The native viewer and no bridge, for a machine on a server
+        #[arg(long, requires = "server")]
+        native: bool,
     },
     /// Internal: hold a detached `app run` session
     #[command(name = "__appsession", hide = true)]
@@ -1001,7 +1004,10 @@ fn run_here(cli: Cli, person_facing: bool) -> ExitCode {
         },
         Command::Template { cmd } => crate::template::cli::cmd_template(cmd),
         Command::Console { vm, tcp, clipboard } => console::cmd_console(&vm, tcp, clipboard),
-        Command::Vncbridge { lab, vm } => console::run_bridge(server, lab, vm),
+        Command::Vncbridge { lab, vm, native } => match (native, server) {
+            (true, Some(server)) => console::run_native(&server, &lab, &vm),
+            (_, server) => console::run_bridge(server, lab, vm),
+        },
         Command::Script { script, record } => {
             record.requests().and_then(|r| lab::cmd_run(&script, r))
         }
