@@ -240,7 +240,7 @@ SRC
       | "`up`, `down`, `destroy`, `validate`, `pull`, `status`, `logs`" | "Work, without `--record`." |
       | "`exec`, `shell`, `port`" | "Work." |
       | "`vm start`, `vm stop`, snapshots" | "Work." |
-      | "`console`" | "Works with a VNC viewer. Not yet: the native viewer, the clipboard and sound." |
+      | "`console`" | "Works with the native viewer and with a VNC viewer. Not yet: the clipboard and sound." |
       | "`template build`" | "Works for a template in the `vmlab.wcl` of the lab, without `--file`." |
       | "`lab list`, `lab info`, `lab stop`, `lab destroy`" | "Work." |
       | "Shared folders of a Linux or Windows guest" | "Work." |
