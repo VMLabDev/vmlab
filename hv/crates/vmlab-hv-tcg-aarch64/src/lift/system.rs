@@ -313,7 +313,7 @@ pub fn msr(b: &mut Builder, _record: Record, f: &MSRI) -> Lifted {
                         let value = b.binary(64, Binary::And, value, mask);
                         b.binary(64, Binary::Or, old, value)
                     };
-                    b.call_ordered(64, &stored::WRITE_ROW, &[id, value]);
+                    b.call_ordered(64, &stored::WRITE_WORD, &[id, value]);
                 }
                 Source::Constant(_) => return undefined(b),
             }

@@ -4870,7 +4870,7 @@ fn halt_text(done: &(u32, Option<Halt>)) -> String {
 /// the ordered helper `helper`, whose first argument is the constant
 /// `argument` (card #3123): a load of the word that `READ_WORD` reads, and
 /// the bits that `MASK_INTERRUPTS` sets, the byte of `SELECT_SP`, and a store of `value`, its second
-/// argument, that `WRITE_ROW` makes.
+/// argument, that `WRITE_WORD` makes.
 fn state_access(
     helper: &'static Helper,
     argument: Option<u128>,
@@ -4888,7 +4888,7 @@ fn state_access(
             value: argument?.try_into().ok()?,
         });
     }
-    let writes = std::ptr::eq(helper, &stored::WRITE_ROW);
+    let writes = std::ptr::eq(helper, &stored::WRITE_WORD);
     if !writes && !std::ptr::eq(helper, &stored::READ_WORD) {
         return None;
     }
@@ -12372,6 +12372,21 @@ mod tests {
             assert!(has(2, name) && has(1, name), "{name}");
         }
         assert!(has(0, "TPIDR_EL0") && !has(0, "TPIDRRO_EL0"));
+        // The registers of a guarded bank (card #3784), and not those that
+        // the rights of a page or a lock follow from.
+        use crate::gxf;
+        for encoding in [gxf::ELR_GL1, gxf::SPSR_GL1, gxf::ASPSR_GL1, gxf::TPIDR_GL2] {
+            assert!(inside.contains(&(2, encoding)), "{encoding:#x}");
+        }
+        for encoding in [
+            gxf::SPRR_CONFIG_EL1,
+            gxf::GXF_CONFIG_EL1,
+            gxf::SPRR_PERM_EL0,
+            gxf::SPRR_PERM_EL1,
+            gxf::SPRR_UMPRR_EL1,
+        ] {
+            assert!((0..3).all(|el| !inside.contains(&(el, encoding))), "{encoding:#x}");
+        }
         // What a translation, a context or an interrupt follows from.
         for name in [
             "TTBR0_EL1",

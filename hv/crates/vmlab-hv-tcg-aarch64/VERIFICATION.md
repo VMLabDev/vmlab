@@ -1882,7 +1882,11 @@ the thunk:
   (`stored::target`): TPIDR, ELR, SPSR, ESR and FAR of EL1 and EL2, TPIDR_EL0
   and TPIDRRO_EL0, and SP_EL0 while SP is another register. No translation,
   no context of a block and no interrupt depends on one of them. It is one
-  store of the state (`jit::StateAccess::Store`, `stored::WRITE_ROW`).
+  store of the state (`jit::StateAccess::Store`, `stored::WRITE_WORD`).
+- **`MSR` of a register of a guarded bank of GXF** (`gxf::target`, card
+  #3784): TPIDR, VBAR, SPSR, ASPSR, ESR, ELR and FAR of GL1 and GL2, the
+  entry and the abort entry, and SP_GL12, while GXF is on. Only an entry to
+  the level, a return from it and an `MRS` read them, and no lock holds them.
 - **`MSR SPSel, #imm` above EL0** (`Builder::select_sp`). It stores one byte
   and ends its block, because the context names PSTATE.SP. The end of the
   block goes on to the block of the other context with the key of that
