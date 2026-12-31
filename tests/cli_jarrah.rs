@@ -47,7 +47,7 @@ lab "scripts" {
     provision "setup.ws" { }
   }
   container "c" { image = "nginx" profile = "container" provision "setup.ws" { } }
-  on "lab.up" { run = "event.jrh" }
+  on "lab.up" { run = "event.wscript" }
 }
 template "t" {
   arch = "x86_64" version = "1" profile = "linux-generic" disk = 1GiB
@@ -58,19 +58,15 @@ template "t" {
 }
 "#;
     fs::write(&config, lab).unwrap();
-    fs::write(
-        root.join("event.jrh"),
-        "fn handle(event: Event, lab: Lab) {}",
-    )
-    .unwrap();
-    let setup = "use \"./helper.wscript\" as helper\nfn main(lab: Lab) { helper::work() }";
+    let handler = "fn handle(event: Event, lab: Lab) {}";
+    fs::write(root.join("event.wscript"), handler).unwrap();
+    let setup = "fn main(lab: Lab) {}";
     fs::write(root.join("setup.ws"), setup).unwrap();
-    fs::write(root.join("helper.wscript"), "fn work() {}").unwrap();
     fs::write(root.join("setup.jrh"), "invalid script").unwrap();
     let old = run(root, &["validate"]);
     let warnings = String::from_utf8_lossy(&old.stderr);
     assert!(old.status.success(), "{warnings}");
-    for file in ["setup.ws", "helper.wscript"] {
+    for file in ["setup.ws", "event.wscript"] {
         assert_eq!(warnings.matches(file).count(), 1, "{warnings}");
     }
     assert!(warnings.contains(".jrh") && !warnings.contains("W0003"));
@@ -78,9 +74,16 @@ template "t" {
     let missing = run(root, &["validate"]);
     assert!(!missing.status.success());
     assert!(String::from_utf8_lossy(&missing.stderr).contains("setup.jrh"));
-    fs::write(&config, lab.replace("setup.ws", "setup.jrh")).unwrap();
-    fs::write(root.join("setup.jrh"), setup.replace(".wscript", ".jrh")).unwrap();
-    fs::write(root.join("helper.jrh"), "fn work() {}").unwrap();
+    let missing = run(root, &["script", "setup.ws"]);
+    assert!(!missing.status.success());
+    assert!(String::from_utf8_lossy(&missing.stderr).contains("setup.jrh"));
+    fs::write(
+        &config,
+        lab.replace(".wscript", ".jrh").replace(".ws", ".jrh"),
+    )
+    .unwrap();
+    fs::write(root.join("setup.jrh"), setup).unwrap();
+    fs::write(root.join("event.jrh"), handler).unwrap();
     let new = run(root, &["validate"]);
     assert!(new.status.success(), "{new:?}");
     assert_eq!(old.stdout, new.stdout);

@@ -693,7 +693,7 @@ async fn build_variant(
         Some(path) => {
             let full = assets::file(root, "first_boot", path)?;
             Some(
-                crate::scripting::files::embed(&full)
+                std::fs::read_to_string(&full)
                     .with_context(|| format!("reading first-boot script {}", full.display()))?,
             )
         }
@@ -1737,7 +1737,7 @@ async fn seal_base(
         Some(path) => {
             let full = assets::file(root, "first_boot", path)?;
             Some(
-                crate::scripting::files::embed(&full)
+                std::fs::read_to_string(&full)
                     .with_context(|| format!("reading first-boot script {}", full.display()))?,
             )
         }

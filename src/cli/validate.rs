@@ -149,7 +149,9 @@ impl ValidationContext for HostContext {
     }
 
     fn check_script(&self, path: &Path, entry: ScriptEntry) -> Result<(), String> {
-        self.scripts.check(path, entry)
+        self.scripts.warn(path);
+        let source = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+        crate::scripting::check_script_entry(&source, entry)
     }
 
     fn check_host_gpu(

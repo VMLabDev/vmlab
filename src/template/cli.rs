@@ -490,7 +490,7 @@ async fn build(
     let warnings = crate::scripting::files::Warnings::default();
     let check = |script: &Path| {
         if super::build::assets::file(&root, "script", script).is_ok() {
-            let _ = warnings.check(&root.join(script), crate::scripting::ScriptEntry::Main);
+            warnings.warn(&root.join(script));
         }
     };
     if let Ok(defs) = crate::supervisor::templates::load_defs(&root, Some(&path)) {

@@ -2346,9 +2346,7 @@ pub fn cmd_run(script: &str, record: Vec<crate::record::RecordRequest>) -> Resul
                 crate::scripting::files::rename_hint(&path)
             );
         }
-        // Only the daemon decides whether the script can run.
-        let _ = crate::scripting::files::Warnings::default()
-            .check(&path, crate::scripting::ScriptEntry::Main);
+        crate::scripting::files::Warnings::default().warn(&path);
         let client = daemon::ensure_lab_daemon(&name, &root).await?;
         client
             .send_streaming(

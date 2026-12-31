@@ -1525,7 +1525,6 @@ impl ScriptEntry {
 }
 
 /// Compile a script and check the signature vmlab will call (PRD §5.1).
-#[cfg(test)]
 pub fn check_script_entry(source: &str, entry: ScriptEntry) -> Result<(), String> {
     let mut unit = context().compile(source).map_err(runner::compile_error)?;
     check_compiled_entry(&mut unit, entry)
@@ -2293,8 +2292,7 @@ mod example_tests {
                 ) {
                     let src = std::fs::read_to_string(&path)
                         .unwrap_or_else(|e| panic!("reading {}: {e}", path.display()));
-                    super::files::compile_file(&super::context(), &path.to_string_lossy(), &src)
-                        .unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+                    check_script_source(&src).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
                     checked += 1;
                 }
             }

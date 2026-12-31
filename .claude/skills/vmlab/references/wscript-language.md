@@ -173,11 +173,6 @@ Use `.jrh` for new Jarrah scripts. Local `.ws` and `.wscript` files still
 work. vmlab warns once per file on stderr and uses the exact path you give.
 Scripts embedded in pulled templates stay silent.
 
-Keep imports in the entry script's directory or below it. A path in `use`
-must end in `.jrh`, `.wscript` or the entry file's extension. Rename
-`main.ws` and `shared.ws` together and change `use "./shared.ws"` to
-`use "./shared.jrh"`. Renaming only `main.ws` breaks that import.
-
 Run `vmlab jrhi [OUT]` in your scripts directory. It writes `vmlab.jrhi`
 by default. Add `interfaces = ["vmlab.jrhi"]` to `jarrah.toml` there.
 The hidden command `vmlab wscripti [OUT]` still defaults to `vmlab.wscripti`.
