@@ -78,12 +78,7 @@ impl Setup<'_> {
     /// Open each program, wait until its window is drawn, and close it.
     /// Returns whether every icon that it looked at has its picture. With a
     /// blank one the store of icons must not stay on the disk as it is.
-    pub(super) async fn open_apps(
-        &self,
-        guest: &Guest,
-        account: &Account,
-        until: Instant,
-    ) -> bool {
+    pub(super) async fn open_apps(&self, guest: &Guest, account: &Account, until: Instant) -> bool {
         let mut blank = Vec::new();
         for app in &APPS {
             if Instant::now() >= until {
