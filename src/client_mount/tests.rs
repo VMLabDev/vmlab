@@ -913,6 +913,10 @@ async fn f6_a_known_file_in_a_folder_that_is_gone_lets_nobody_wait() {
     for name in ["image", "kept"] {
         fs::write(folder.join(name), "content").unwrap();
     }
+    // The kernel has them, so what is known of them stays.
+    for name in ["image", "kept"] {
+        both.at(&format!("lab/src/one/{name}")).await;
+    }
     let files = &both.mount.files;
     let find = async |path: &Path| {
         let mut node = super::tree::ROOT;
