@@ -1190,7 +1190,7 @@ impl Files {
             let path = self.tree().path(handle.node).unwrap_or_default();
             warn!("a write to {} is lost: {error}", path.display());
         }
-        let ended = result.as_ref().map(drop).map_err(|error| *error);
+        let ended = result.as_ref().map(|_| ()).map_err(|error| *error);
         self.change(|tree| tree.end_write(handle.node, number, result));
         ended
     }
