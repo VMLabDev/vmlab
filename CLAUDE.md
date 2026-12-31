@@ -389,6 +389,12 @@ Module map under `src/`:
   (`tree.rs`), what programs do with files, with writes behind (`files.rs`), and the only
   place that uses `fuser` (`fuse.rs`). `tests.rs` works with real mounts and skips without
   `/dev/fuse` or `fusermount3`.
+- `client_ports/` — the port forwards of a client (§23.8, unfinished; section 6.8 of the
+  design): what crosses the connection and the datagrams on a stream (`mod.rs`), the end at
+  `clientd`, which decides what may open and keeps the ports over a cut (`client.rs`), the
+  end at `linkd` (`link.rs`) and the question whether Windows reaches a port of WSL
+  (`windows.rs`). `labd/client_ports.rs` is the lab daemon's half: a private socket for each
+  forward, the list of them, and what the client said.
 - `remote_console/` — the console of a machine on a server in the native viewer of the
   client (section 6a of the design, unfinished): the messages of the channels `picture` and
   `input` (`message.rs`), what changed in a picture and the check of each block before it is

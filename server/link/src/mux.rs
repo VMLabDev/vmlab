@@ -108,7 +108,10 @@ pub enum Kind {
     Files,
     Changes,
     Vnc,
+    /// One connection to a port of the client.
     Forward,
+    /// Which ports the client shall open.
+    Ports,
     /// The pictures of a console.
     Picture,
     /// Its keys and pointer, and its cursor in the other direction.
@@ -116,13 +119,14 @@ pub enum Kind {
 }
 
 impl Kind {
-    pub const ALL: [Kind; 8] = [
+    pub const ALL: [Kind; 9] = [
         Kind::Status,
         Kind::Command,
         Kind::Files,
         Kind::Changes,
         Kind::Vnc,
         Kind::Forward,
+        Kind::Ports,
         Kind::Picture,
         Kind::Input,
     ];
@@ -135,7 +139,7 @@ impl Kind {
             Kind::Changes => 4,
             Kind::Vnc => 5,
             Kind::Forward => 6,
-            // 7 is for the ports of the client.
+            Kind::Ports => 7,
             Kind::Picture => 8,
             Kind::Input => 9,
         }
@@ -151,6 +155,7 @@ impl Kind {
             | Kind::Command
             | Kind::Changes
             | Kind::Vnc
+            | Kind::Ports
             | Kind::Picture
             | Kind::Input => Class::Interactive,
             Kind::Files | Kind::Forward => Class::Bulk,

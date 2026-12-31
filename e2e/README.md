@@ -181,6 +181,13 @@ a snapshot, and then a second client works on the lab by its name while the firs
 one is off. It copies the templates from `VMLAB_E2E_LEGACY_STORE` as the legacy
 scenario does, and fails without them.
 
+The `server_ports` scenario runs a lab with port forwards for a client, in the same kind of
+setup and with container machines only: TCP, UDP, a free port, a port that a program of the
+client has, one for all addresses, one on a global segment and one of a script. All open on
+the client, and the server must have no new port. They must be there again after a cut, a restart
+of the machine and a new client program. Then it measures a large transfer, short connections and
+datagrams beside a second lab whose forwards are local. It needs no template in the store.
+
 The `server_shares` scenario gives a Linux guest on the server folders of the client,
 in the same kind of setup, with `x86_64/debian-13@13.20261001.1`. It checks changes in both
 directions, links, a share by SMB and a read-only share, which the client defends against its

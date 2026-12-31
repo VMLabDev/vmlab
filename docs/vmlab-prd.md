@@ -4498,7 +4498,7 @@ user: `pair`, `clients`, `remove <client>`. On the client: `add`, `list`,
 the first match of `--server`, `VMLAB_SERVER` and the choice for the lab folder. The
 choice is in the user's own settings (`~/.config/vmlab/servers/labs.json`) and never in
 `vmlab.wcl`. A command that cannot run on a server yet is refused, and never runs on the
-client without a word. So far `up`, `validate`, `status`, `down`, `destroy`, `pull`,
+client without a word. So far `up`, `validate`, `status`, `port`, `down`, `destroy`, `pull`,
 `exec`, `shell`, `logs`, `console`, `vm start`, `vm stop`, `snapshot`, `template build` and
 `lab list`, `info`, `stop` and `destroy` can.
 
@@ -4516,3 +4516,18 @@ USB devices of the client, a folder of the server or a guest that opens on the
 client, a synced copy of shared folders, roles and shared labs, a shared
 template store, native clients for Windows or macOS, and one lab over several
 servers.
+
+### 23.8 Port forwards
+
+- A forward of a lab that a client has started (§9.8, §18 `port {}`, `seg.forward`) opens
+  on that client, for TCP and UDP. Its `bind` and `host_port` mean the client. The server
+  opens no port for it.
+- It stays open after `up` has ended, for as long as the lab runs. A cut ends its
+  connections with a reset. The port stays, and works again when the client is back. An
+  automatic port keeps its number.
+- The client opens only what its own lab file asks for, and, for a script, ports of its
+  loopback address from 1024 on.
+- A port that another program of the client has is named with the reason by `up`,
+  `vm start`, `port` and `status`. It stops no lab, and it opens when it is free.
+- In WSL a program of Windows reaches a TCP forward at `127.0.0.1`. When a program of Windows
+  has the port already, it counts as taken.

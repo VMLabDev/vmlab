@@ -26,6 +26,7 @@ page guide_server_mode {
     li "setting up a server and pairing a client,"
     li "running a lab from the client,"
     li "opening a console,"
+    li "port forwards on the client,"
     li "what a lost connection does,"
     li "using a lab from a second client,"
     li "what is different in WSL,"
@@ -108,6 +109,40 @@ SRC
     A machine that reads a file of the client, such as an ISO image, waits up to
     20 seconds and then gets an error. It can read again when the client is back.
     So keep the client connected during an installation from an ISO image.
+  DOC
+
+  h2 "Port forwards"
+
+  p <<DOC
+    A `forward`, a container `port` and a forward of a script open on your
+    machine, on `127.0.0.1` when the lab file has no `bind`. The server opens no
+    port for them. So this works as with a local lab:
+  DOC
+
+  code sh { source = <<'SRC'
+vmlab up
+curl "http://127.0.0.1:$(vmlab port web 80)/"
+SRC
+  }
+
+  p <<DOC
+    The ports stay open after `vmlab up` has ended, until the machine
+    stops or the lab is down. When the connection is lost, open connections end
+    with an error. The ports stay, and work again when the client is back. A port
+    that vmlab has picked keeps its number, also when the machine starts again.
+  DOC
+
+  p <<DOC
+    When another program on your machine has a port, `vmlab up` says so and the
+    lab starts without it. End that program, and the forward opens after some
+    seconds. [vmlab status](cmd_status) shows where each forward is open, or why
+    it is not.
+  DOC
+
+  p <<DOC
+    On WSL a browser on Windows reaches a TCP forward at `http://127.0.0.1:<port>`.
+    When a program of Windows has the port, vmlab reports it as taken. In the NAT
+    mode of WSL, Windows does not reach UDP forwards.
   DOC
 
   h2 "Shared folders"
@@ -203,7 +238,7 @@ SRC
     rows:
       | "Part" | "State" |
       | "`up`, `down`, `destroy`, `validate`, `pull`, `status`, `logs`" | "Work, without `--record`." |
-      | "`exec`, `shell`" | "Work." |
+      | "`exec`, `shell`, `port`" | "Work." |
       | "`vm start`, `vm stop`, snapshots" | "Work." |
       | "`console`" | "Works with the native viewer and with a VNC viewer. Not yet: the clipboard and sound." |
       | "`template build`" | "Works for a template in the `vmlab.wcl` of the lab, without `--file`." |
@@ -211,7 +246,7 @@ SRC
       | "Shared folders of a Linux or Windows guest" | "Work." |
       | "Shared folders of a macOS guest, and volumes with a folder of the host" | "Not yet. `up` and `validate` refuse such a lab." |
       | "Dev machines and shared apps" | "Not yet." |
-      | "Port forwards on the client" | "Not yet. A forwarded port opens on the server." |
+      | "Port forwards" | "Work. They open on the client, for TCP and UDP." |
       | "`cp`, screenshots, recordings, `script`" | "Not yet." |
       | "Worktree labs on a frozen lab" | "Not yet." |
       | "USB devices of the client" | "Not planned. Devices that are plugged into the server work." |
