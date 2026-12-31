@@ -46,10 +46,10 @@
 //!   patch is loaded or needed: the driver asks for `tg357766` at open and
 //!   goes on without EEE when it is missing (mark D).
 //! - The PHY at address 1 is the BCM57765's (identifier 0x5c0d8a40): clause
-//!   22 registers whose link follows the connection to the switch and whose
-//!   negotiation completes at once at 1000 Mb/s full duplex, the auxiliary
-//!   control shadows, the auxiliary status that reports the speed, and the
-//!   latched interrupt status.
+//!   22 registers whose link follows the connection to the switch, whose
+//!   link is down while a restarted negotiation runs and then comes up at
+//!   1000 Mb/s full duplex, the auxiliary control shadows, the auxiliary
+//!   status that reports the speed, and the latched interrupt status.
 //! - The rings live in host memory, as a chip of the 57765 class keeps them:
 //!   the send ring of the send RCB (SRAM 0x100), the standard receive
 //!   producer ring of `RCVDBDI_STD_BD`, and the receive return ring of the
@@ -218,9 +218,15 @@ pub const SD_STATUS_LINK_CHG: u32 = 1 << 1;
 const MII_TG3_AUX_CTRL: usize = 0x18;
 const MII_TG3_AUX_STAT: usize = 0x19;
 const MII_TG3_ISTAT: usize = 0x1a;
-/// How long after a reset of the PHY or a restart of its negotiation the
-/// link event comes (mark D). The registers say the new link at once.
-const NEGOTIATION: std::time::Duration = std::time::Duration::from_millis(20);
+/// How long the link is down after a reset of the PHY or a restart of its
+/// negotiation, until the event of the new link. The `break_link_timer` of
+/// IEEE 802.3 clause 28 alone takes 1.2 to 1.5 s. The driver of macOS relies
+/// on it: it resets the PHY when a link that is up reports a change, and
+/// pauses for 1 s when it sets a link up. With an event inside that pause
+/// it started over without end and held the lock of the interface (card
+/// #3815, stop G3460). The model reports no event for the loss of the link
+/// that the driver itself caused (mark D).
+const NEGOTIATION: std::time::Duration = std::time::Duration::from_millis(1500);
 const AUX_STAT_1000FULL: u16 = 0x0700;
 const AUX_STAT_LINK: u16 = 0x0004;
 const ISTAT_LINKCHG: u16 = 0x0002;
@@ -393,6 +399,7 @@ pub struct Tg3 {
     /// Received frames written since the last status update.
     rx_dirty: bool,
     /// When the negotiation that the driver started ends in a link event.
+    /// The PHY has no link until then.
     negotiated: Option<Instant>,
     quiesced: bool,
 }
@@ -754,7 +761,8 @@ impl Tg3 {
         if value & MI_COM_BUSY != 0 {
             if value & MI_COM_CMD_READ != 0 {
                 let data = if address == PHY_ADDRESS {
-                    self.phy.read(reg, self.carrier)
+                    let link = self.carrier && self.negotiated.is_none();
+                    self.phy.read(reg, link)
                 } else {
                     0xffff
                 };
@@ -764,7 +772,9 @@ impl Tg3 {
                 // A reset or a restarted negotiation of a PHY with a cable
                 // ends in a link event, which the driver of macOS waits for
                 // (card #3277, stop G1704).
-                if reg == 0 && value & 0x8200 != 0 && self.phy.mii.link(self.carrier) {
+                if !self.phy.mii.link(self.carrier) {
+                    self.negotiated = None;
+                } else if reg == 0 && value & 0x8200 != 0 {
                     self.negotiated = Some(Instant::now() + NEGOTIATION);
                     self.link.kick();
                 }
@@ -1256,6 +1266,7 @@ impl LinkClient for Tg3 {
             return;
         }
         self.carrier = up;
+        self.negotiated = None;
         self.link_event();
     }
 

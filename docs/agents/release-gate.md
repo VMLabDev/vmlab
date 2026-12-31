@@ -85,9 +85,15 @@ edit source files between this comparison and the merge.
 ## Build and publish a version (not on GitHub)
 
 GitHub builds, signs and publishes no version (operator, 2026-11-22, card 423).
-`.github/workflows/ci.yml` holds the cheap checks only. A trailer on a commit
-starts nothing. A version is built on helios in the `vmlab-build` container,
-and uploaded by a second command.
+A trailer on a commit starts nothing. Build the version on helios in the
+`vmlab-build` container and upload it with a second command.
+
+After each merge into `main`, the factory runs `just docs-deploy` on helios
+from the merged checkout with `CLOUDFLARE_API_TOKEN` and
+`CLOUDFLARE_ACCOUNT_ID` in the environment. The recipe uses Cargo to install
+the pinned wcl, builds the site and manual, stages `install.sh` at the root
+and uses npx to run pinned Wrangler for Cloudflare Pages project `vmlab`.
+Run `python3 scripts/test_docs_deploy.py` to build with a stand-in upload.
 
 B1. Build. In a clean full checkout of the release commit, with the tags
 fetched, as the account that owns the checkout:
@@ -393,5 +399,4 @@ reaches an argument list, a message and a file (a docker stub), the recipes
 `keygen`, `trust` and `doctor`, the installer's refusals and the upload
 command. They prove no cryptography: card 1021 holds the proof with a real
 cosign and a throwaway key, and card 1030 the proof that the committed
-`install.sh` refuses a release signed by a throwaway key. Action SHA pins
-in the remaining workflows must stay intact.
+`install.sh` refuses a release signed by a throwaway key.
