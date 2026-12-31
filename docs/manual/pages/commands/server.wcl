@@ -3,7 +3,7 @@ page cmd_server {
   chapter_header "vmlab server" {
     kicker       = "Commands · reference"
     reading_time = "4 min read"
-    updated      = "2026-12-29"
+    updated      = "2026-12-31"
     version      = "vmlab 0.52"
   }
 
@@ -103,12 +103,40 @@ page cmd_server {
   h2 "Commands that work with a server"
 
   p <<DOC
-    `up` and `vm start` without `--record`, `validate`, `status`, `port`,
-    `down`, `destroy`, `pull`, `exec`, `shell`, `logs`, `vm stop`, `console` without
-    `--clipboard`, all of `snapshot`,
-    `template build` without `--file`, and `lab list`, `lab info`, `lab stop`
-    and `lab destroy`. Output, errors, colours and the exit code are those of
-    the command on the server, and Ctrl+C reaches it.
+    All commands work with a server, except those in the next table. Output,
+    errors, colours and the exit code are those of the command on the server,
+    and Ctrl+C reaches it.
+  DOC
+
+  table {
+    rows:
+      | "Command" | "With a server" |
+      | "`debug gdb`" | "Refused. It opens a port for the debugger, and the server opens none for a client. Run it and the debugger on the server." |
+      | "`lab move`" | "Refused. The disks of a lab on a server belong to its folder on your machine. Destroy the lab there and start it from the new folder." |
+      | "`template build --file`" | "Refused. Import the file in the `vmlab.wcl` of its folder, and build there without `--file`." |
+      | "`worktree`, `app`, `dev`, `console --clipboard`" | "Not yet." |
+      | "`jrhi`, `server`" | "Always run on your own machine." |
+  }
+
+  p <<DOC
+    [doctor](cmd_doctor), [fastpath](cmd_fastpath) and [usb](cmd_usb) are
+    about a host. With a server they mean the server, and their first line, on
+    the standard error, says so. For your own machine add `--server=`. A USB
+    device must be plugged into the server.
+  DOC
+
+  p <<DOC
+    `template` means the store of your account on the server, and
+    `template login` stores the login there. `template export` and
+    `template import` write and read the archive on your machine.
+    `template push` takes the link to the source from the git repository on
+    your machine.
+  DOC
+
+  p <<DOC
+    A result such as a screenshot, a recording or the file of `debug dump` lands
+    on your machine. Its path must be in the lab folder or in an accepted
+    path that the server may change.
   DOC
 
   p <<DOC
@@ -192,8 +220,9 @@ page cmd_server {
 
   p <<DOC
     When the connection is lost, running machines go on. A command that only
-    shows something ends: `status`, `shell`, `logs`, `console`, `lab list`,
-    `lab info` and `snapshot list`. The others go on at the server, and the message says how to
+    shows something ends, such as `status`, `shell`, `logs`, `console` and `tail`.
+    So does one that reads its input: `template login --password-stdin` and
+    `clipboard set`. The others go on at the server, and the message says how to
     see the result. An `up` that still needs a file of your machine stops then.
     `vmlab logs` shows which file. Run `up` again when you are connected.
   DOC
