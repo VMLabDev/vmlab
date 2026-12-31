@@ -125,8 +125,9 @@ page cmd_server {
 
   p <<DOC
     Port forwards open on your machine too, on `127.0.0.1` when the lab file has
-    no `bind`, and stay open until the lab is down. `status` and `port` show
-    where. [Labs on a server](guide_server_mode) has the details.
+    no `bind`. They close while their machine is stopped and when the lab
+    goes down. `status` and `port` show where they open.
+    [Labs on a server](guide_server_mode) has the details.
   DOC
 
   p <<DOC
