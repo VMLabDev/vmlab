@@ -242,7 +242,8 @@ class RepoTest(unittest.TestCase):
         self.assertIn('notes.txt', result.stderr)
 
     def test_a_workflow_caching_the_directory_fails(self):
-        self.write('.github/workflows/ci.yml',
+        self.assertEqual(check_apple_assets.workflow_problems(self.repo), [])
+        self.write('.github/workflows/cache-fixture.yml',
                    b'jobs:\n  a:\n    steps:\n      - uses: actions/cache@v4\n'
                    b'        with:\n          path: hv\n')
         result = self.check()

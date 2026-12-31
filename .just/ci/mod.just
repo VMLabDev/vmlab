@@ -2,7 +2,6 @@
 #
 # `ci::check` runs before each merge. Pre-releases add the small e2e set.
 # Full releases add hv-gate followed by the whole e2e suite.
-# Individual recipes let .github/workflows/ci.yml fan out checks across parallel jobs.
 #
 # The gate is self-sufficient from a clean checkout. External tooling is
 # guarded by the require-* helpers in ../shared.just, so a missing tool reports
@@ -18,10 +17,8 @@
 #
 # Deliberately outside the bar: the privileged fast-path tests
 # (`just fastpath-test` — sudo, CAP_BPF, an XDP-capable kernel), the guest asset
-# build (`just guest-build` — pulls an Alpine rootfs), and `guest-cross-build`,
-# which needs the musl targets and cross linkers a developer has no other
-# reason to install. ci.yml runs `guest-cross-build`; none of the three runs
-# unattended on an ordinary machine.
+# build (`just guest-build` — pulls an Alpine rootfs). Linux cross-builds run in the
+# strict guest package build for each local release.
 
 # Recipes run from the project root, not from .just/ci.
 set working-directory := '../..'
@@ -34,7 +31,7 @@ main:
 
 # Everything a change must pass before it can merge
 [group('ci')]
-check: path-check apple-assets shell-paths firmware-fetch-test ci-runner-test release-version release-dry-run guest-install-test guest-apk-test kvm-policy-test e2e-unit-test asahi-proxy-test hv-fmt-check lint test tap-test wscript-test guest-check guest-windows-check guest-macos-check guest-macos-cross-build ebpf-verify agent-conformance hv-desktop-test hv-lint (hv-test 'fast') win3d-check
+check: path-check apple-assets shell-paths firmware-fetch-test ci-runner-test release-version release-dry-run guest-install-test guest-apk-test kvm-policy-test e2e-unit-test asahi-proxy-test fmt-check hv-fmt-check lint test tap-test wscript-test guest-check guest-windows-check guest-macos-check guest-macos-cross-build ebpf-verify agent-conformance hv-desktop-test hv-lint (hv-test 'fast') win3d-check
 	@python3 -c 'import pathlib, sys; root = pathlib.Path(sys.argv[1]); [print("Test results:", root / "test-results" / (name + ".json")) for name in sys.argv[2:]]' {{quote(test_result_root)}} main hv tap wscript guest-cinit-proto guest-cinit guest-agent-proto guest-agent agent-conformance
 
 # Run the long emulator differential and stress suites in the full group test
@@ -109,11 +106,11 @@ shell-paths:
 release-version:
 	python3 -m unittest discover -s scripts -p 'test_release_version.py'
 
-# Offline dry-run of the local release: the public key of the repo against the one of install.sh, manifest, provenance, both signing ways and the installer through a cosign stub, the key recipes, the upload command, and ci.yml without a release job
+# Offline dry-run of the local release: the public key of the repo against the one of install.sh, manifest, provenance, both signing ways and the installer through a cosign stub, the key recipes, the upload command
 [group('ci')]
 release-dry-run: require-uv
 	./scripts/release-trust.sh --check
-	uv run --no-project --with pytest==8.4.2 --with PyYAML==6.0.3 python -m pytest -p no:cacheprovider scripts/test_release_assets.py scripts/test_release_workflow.py scripts/test_release_display.py scripts/test_release_key.py --junitxml={{quote(release_report)}}
+	uv run --no-project --with pytest==8.4.2 python -m pytest -p no:cacheprovider scripts/test_release_assets.py scripts/test_release_workflow.py scripts/test_release_display.py scripts/test_release_key.py --junitxml={{quote(release_report)}}
 
 # Test source installation with prebuilt guest assets
 [group('ci')]
@@ -187,11 +184,6 @@ guest-macos-cross-build: require-cargo require-uv (require-rust-target 'aarch64-
 	{{agent_target_env}}VMLAB_AGENT_DIST_DIR={{quote(agent_dist)}} VMLAB_REQUIRE_ALL_TARGETS=0 uv run --no-project --with ziglang=={{zig_version}} --with cargo-zigbuild=={{cargo_zigbuild_version}} ./guest/build-agent.sh macos-aarch64
 	python3 scripts/macho_signature.py {{quote(agent_dist / 'macos-aarch64' / 'vmlab-agent')}} --arch arm64
 
-# Cross-build the Linux agent binaries (musl targets; CI only)
-[group('ci')]
-guest-cross-build: require-cargo
-	./guest/build-agent.sh linux-x86_64 linux-aarch64 linux-riscv64
-
 # Verify the committed BPF objects match the ebpf/ sources
 [group('ci')]
 ebpf-verify: ebpf-build
@@ -204,20 +196,10 @@ ebpf-verify: ebpf-build
 hv-native-deps-install: require-uv
 	uv run --no-project python build/hv.py native-deps-install
 
-# Install the imported hypervisor test dependencies on Ubuntu
-[group('ci')]
-hv-test-native-deps-install: require-uv
-	uv run --no-project python build/hv.py test-native-deps-install
-
 # Test the viewer's release payload and per-user icon installer
 [group('ci')]
 hv-desktop-test: require-uv
 	uv run --no-project python -m unittest discover -s build -p 'test_*.py'
-
-# Emit the pinned virglrenderer cache identity
-[group('ci')]
-hv-cache-key: require-uv
-	uv run --no-project python build/hv.py cache-key
 
 # Build virglrenderer with Venus and its render server outside target/
 [group('ci')]

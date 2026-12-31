@@ -29,9 +29,7 @@ ENV DEBIAN_FRONTEND=noninteractive \
     VMLAB_MSVCRT_PREFIX=/opt/mingw-msvcrt \
     PATH=/opt/rust/cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 
-# The host tools vmlab's tests probe for: the same list as ci.yml's check job
-# ("Install runtime deps"), so `just ci::check` inside the container runs what
-# CI runs. First, because nothing in the checkout changes it.
+# Install the host tools that tests probe before copying source files.
 RUN apt-get update -q \
  && apt-get install -y -q --no-install-recommends \
       qemu-system-x86 qemu-system-arm qemu-system-misc qemu-utils \
@@ -56,10 +54,8 @@ RUN ./scripts/guest-toolchains.sh rust
 RUN VMLAB_BIN_DIR=/usr/local/bin ./scripts/guest-toolchains.sh zig \
  && rm -rf "$CARGO_HOME/registry" "$CARGO_HOME/git"
 
-# The merge bar's extras over the bundle's toolchains: ci.yml's check job adds
-# rustfmt + clippy, its guest-crates job the windows-gnu target the agent's
-# Windows code is linted against (`ci::guest-windows-check`). The darwin
-# targets `ci::guest-macos-check` lints against come with the rust stage.
+# ci::check needs rustfmt, clippy and the Windows target for guest-windows-check.
+# The Darwin targets for guest-macos-check come with the rust stage.
 RUN rustup component add --toolchain "$(sed -n 's/^channel *= *"\(.*\)"/\1/p' rust-toolchain.toml)" rustfmt clippy \
  && rustup target add --toolchain "$(sed -n 's/^channel *= *"\(.*\)"/\1/p' rust-toolchain.toml)" x86_64-pc-windows-gnu
 
