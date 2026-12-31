@@ -15,6 +15,8 @@ mod seam;
 pub use seam::*;
 #[path = "../../hv/crates/vmlab-hv-devices/src/storage_fuzzing.rs"]
 mod storage_fuzzing;
+#[path = "../../hv/crates/vmlab-hv-devices/src/sync_errors.rs"]
+mod sync_errors;
 mod virtio {
     // Inside this inline module a path is relative to `fuzz_targets/virtio/`.
     #[path = "../../../hv/crates/vmlab-hv-devices/src/virtio/ring.rs"]
