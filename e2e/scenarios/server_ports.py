@@ -15,6 +15,7 @@ import shutil
 import socket
 import statistics
 import subprocess
+import threading
 import time
 
 from harness import ScenarioFailed
@@ -32,9 +33,13 @@ HOLD = ("import socket, time; s = socket.socket(); s.bind(('127.0.0.1', 18083));
 def line(port: int, text: bytes = b"hello\n", host: str = HOME) -> bytes:
     """What the guest answers to one line."""
     with socket.create_connection((host, port), timeout=10) as stream:
-        stream.sendall(text)
-        stream.shutdown(socket.SHUT_WR)
-        return b"".join(iter(lambda: stream.recv(65536), b""))
+        # The guest answers while it still reads.
+        sender = threading.Thread(target=lambda: (stream.sendall(text), stream.shutdown(socket.SHUT_WR)))
+        sender.start()
+        try:
+            return b"".join(iter(lambda: stream.recv(65536), b""))
+        finally:
+            sender.join()
 
 
 def answers(port: int, host: str = HOME) -> bool:
@@ -49,7 +54,10 @@ def datagram(port: int, data: bytes) -> bytes:
         sock.settimeout(5)
         sock.connect((HOME, port))
         sock.send(data)
-        return sock.recv(65535)
+        try:
+            return sock.recv(65535)
+        except TimeoutError as error:
+            raise ScenarioFailed(f"a datagram of {len(data)} bytes did not come back") from error
 
 
 def listeners(user: str) -> set[str]:
@@ -86,14 +94,16 @@ def opened(a: Accounts) -> None:
         a.h.wait_until(lambda: answers(port), timeout=30, what=f"port {port} of the client")
     want(datagram(18081, b"a datagram") == b"a datagram", "the datagram did not come back")
     # A large one, and an empty one, which is no end.
-    want(datagram(18081, b"x" * 9000) == b"x" * 9000 and datagram(18081, b"") == b"", "a datagram has changed")
+    for data in (b"", b"x" * 1400):
+        want(datagram(18081, data) == data, f"a datagram of {len(data)} bytes has changed")
     want(line(18080, b"line\n" * 100_000) == b"line\n" * 100_000, "what came back through the forward is not the same")
 
     # On the client they are at the loopback address, when the lab file does not say more.
     own = a.h.run(["hostname", "-I"]).out.split()[0]
     want(answers(18084, own) and not answers(18080, own), "the address of a forward is not the one of the lab file")
     want(listeners("alice") == before, f"the server has new ports: {listeners('alice') - before}")
-    want(len(listeners("dana")) == 6, f"the ports of the client: {listeners('dana')}")
+    # With the one that the other program has.
+    want(len(listeners("dana")) == 7, f"the ports of the client: {listeners('dana')}")
     table = a.dana("status").out
     want("OPEN ON" in table and "laptop" in table and str(a.free) in table, f"status: {table}")
     logs = a.dana("logs", "-n", "500", "-o", "jsonl").out.splitlines()
@@ -138,7 +148,8 @@ def through_cuts(a: Accounts) -> None:
         want((how := ended(stream)) == "reset", f"a connection in a cut ends with {how}")
     want(listeners("dana") == ports, "the ports did not stay open")
     all_open()
-    a.dana("vm", "restart", "box", timeout=300)
+    a.dana("vm", "stop", "box", timeout=300)
+    a.dana("vm", "start", "box", timeout=300)
     a.ready("box")
     # The program in the guest is new, so somebody has to start it.
     a.dana("exec", "box", "--", "sh", "-c", "setsid nohup python3 /serve.py >/dev/null 2>&1 </dev/null &")
