@@ -3408,9 +3408,9 @@ const RECORDS: u64 = USC_PAGE + 0x1400;
 const VS_WORDS: u64 = USC_PAGE + 0x1800;
 pub(super) const FS_WORDS: u64 = USC_PAGE + 0x1880;
 const VS_CODE: u64 = USC_PAGE + 0x1900;
-const FS_CODE: u64 = USC_PAGE + 0x1a00;
+pub(super) const FS_CODE: u64 = USC_PAGE + 0x1a00;
 const VS_UNIFORMS: u64 = USC_PAGE + 0x1c00;
-const FS_UNIFORMS: u64 = USC_PAGE + 0x1d00;
+pub(super) const FS_UNIFORMS: u64 = USC_PAGE + 0x1d00;
 const VERTICES: u64 = USC_PAGE + 0x2000;
 const SCISSORS: u64 = USC_PAGE + 0x2100;
 /// The triangle's colour, the uniform colour of the fragment shader.
@@ -8754,7 +8754,7 @@ fn pick_element(x: u32, y: u32, round: u32) -> u32 {
 }
 
 /// Write the pick buffer of round `round`.
-fn pick_buffer(scene: &Scene, round: u32) {
+pub(super) fn pick_buffer(scene: &Scene, round: u32) {
     let words: Vec<u8> = (0..PICK_WORDS_COUNT)
         .flat_map(|b| pick_value(b, round).to_le_bytes())
         .collect();
@@ -8773,7 +8773,7 @@ fn pick_buffer(scene: &Scene, round: u32) {
 /// are those of the driver: the texture at 0, a zero sampler (nearest,
 /// clamped to the edge) at 24, the heap handle at 32, no emulated border
 /// (-1) at 34 and no LOD bias at 36.
-fn pick_scene(name: &str, fixed: u32) -> Scene {
+pub(super) fn pick_scene(name: &str, fixed: u32) -> Scene {
     use super::miptree::{Element, Shape, Tiling};
     use super::texture::{Dimension, Texture, encode_texture};
     let full = [
@@ -12638,7 +12638,7 @@ fn linear_sample(at: [f32; 2]) -> f64 {
 }
 
 /// [`CUBIC`] as a texture at [`MS_TEXELS`], and its bytes there.
-fn cubic_texture() -> (super::texture::Texture, Vec<u8>) {
+pub(super) fn cubic_texture() -> (super::texture::Texture, Vec<u8>) {
     use super::miptree::{Miptree, Shape};
     let base = lod_texture(2);
     let t = super::texture::Texture {
@@ -12742,16 +12742,31 @@ fn a_bicubic_sampler_that_a_register_names_takes_16_texels() {
     }
 }
 
-/// What `code` in place of `pick`'s main part draws: `t`, which holds
-/// `texels`, is element 9 of the set, at the offset in `u14`, and `at` is in
-/// `u12` and `u13`. The register's samplers are [`linear_and_cubic`]. `None`
-/// with no device.
+/// What the scene of [`pick_filtered_scene`] draws; `None` with no device.
 fn pick_filtered(
     t: &super::texture::Texture,
     texels: &[u8],
     at: [f32; 2],
     code: &[u8],
 ) -> Option<u8> {
+    let scene = pick_filtered_scene(t, texels, at, code);
+    let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+    open(&mut renderer)?;
+    let notes = run_job(&scene, &mut renderer);
+    assert!(notes.is_empty(), "{notes:?}");
+    assert!(renderer.timing().unwrap().probe_ns > 0, "no probe ran");
+    Some(read(&scene, LINEAR, 1)[0])
+}
+
+/// `code` in place of `pick`'s main part: `t`, which holds `texels`, is element
+/// 9 of the set, at the offset in `u14`, and `at` is in `u12` and `u13`. The
+/// register's samplers are [`linear_and_cubic`].
+pub(super) fn pick_filtered_scene(
+    t: &super::texture::Texture,
+    texels: &[u8],
+    at: [f32; 2],
+    code: &[u8],
+) -> Scene {
     use super::target;
     use super::texture::encode_texture;
     let place = PICK_COMBINED + 64 * 9;
@@ -12783,18 +12798,13 @@ fn pick_filtered(
             .write_slice(bytes, GuestAddress(more_phys(va)))
             .unwrap();
     }
-    let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
-    open(&mut renderer)?;
-    let notes = run_job(&scene, &mut renderer);
-    assert!(notes.is_empty(), "{notes:?}");
-    assert!(renderer.timing().unwrap().probe_ns > 0, "no probe ran");
-    Some(read(&scene, LINEAR, 1)[0])
+    scene
 }
 
 /// The program of [`pick_filtered`] that samples through sampler `named`:
 /// `mov r8, u12`, `mov r9, u13`, `mov r11, u14`, `ldimm r1, named << 16`,
 /// `ldimm r5, 0` and `smpf r4..r7, du8, r11, r1h, r8, r5l`.
-fn pick_filter(named: u8) -> Vec<u8> {
+pub(super) fn pick_filter(named: u8) -> Vec<u8> {
     [
         &[0x7e, 0x21, 0x98, 0x09, 0x80, 0x00][..],
         &[0x7e, 0x25, 0x9a, 0x09, 0x80, 0x00],
