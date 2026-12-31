@@ -25,7 +25,7 @@ lab "e2e-core" {
     disk "payload" { from = "./payload/" }
     media { kind = "iso" from = "./media-iso/" label = "E2EMEDIA" }
     depends_on_provision = ["vm03"]
-    provision "scripts/prov.ws" { }
+    provision "scripts/prov.jrh" { }
   }
 
   // Started only once vm01 is ready — not once vm01 has provisioned. Secure boot has a lab of its own
@@ -38,7 +38,7 @@ lab "e2e-core" {
     floppy     = "./fd.img"
     depends_on = ["vm01"]
     nic { segment = "lan" }
-    provision "scripts/prov.ws" { }
+    provision "scripts/prov.jrh" { }
   }
 
   // Nothing orders its provision against vm02's: the two run in parallel.
@@ -47,7 +47,7 @@ lab "e2e-core" {
     cpus     = 1
     memory   = 512MiB
     media { kind = "floppy" from = "./media-floppy/" label = "E2EFLOP" }
-    provision "scripts/prov.ws" { }
+    provision "scripts/prov.jrh" { }
   }
 
   // No template layer: a blank disk under SeaBIOS, nothing to boot.

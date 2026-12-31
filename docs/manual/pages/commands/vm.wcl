@@ -10,7 +10,7 @@ page cmd_vm {
   p <<DOC
     `vmlab vm` controls one VM at a time: power, its IP address, and the
     display-driven interaction described in
-    [Screens, input and vision](guide_vision), which the wscript
+    [Screens, input and vision](guide_vision), which the Jarrah
     [Machine](ref_ws_machine) handle offers to scripts and this verb offers
     to a shell.
   DOC
@@ -290,7 +290,7 @@ page cmd_vm {
 
   p <<DOC
     Presses and releases one chord on the VM's virtual keyboard, in the same
-    spelling the wscript `send_keys` call accepts: key names joined with `-`.
+    spelling the Jarrah `send_keys` call accepts: key names joined with `-`.
     To type a string rather than a chord use a script and the `type` call
     described in [Screens, input and vision](guide_vision). Nothing is
     printed on success.

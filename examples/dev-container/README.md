@@ -70,7 +70,7 @@ segments, DNS, snapshots, agent channel and workspace syncer as a VM.
 Everything personal lives in a per-user home directory. `~/.profile` belongs
 to `dev`, and the agent is root. A file the agent writes there is root-owned.
 
-`scripts/home-bits.ws` fixes that with one line:
+`scripts/home-bits.jrh` fixes that with one line:
 
 ```rust
 let dev = dev01.as_login("dev")?
@@ -127,7 +127,7 @@ because it is the machine's only declared login and therefore its default. `--us
 | Path | What it does |
 |---|---|
 | `vmlab.wcl` | The lab: one segment with egress, and `@dev` dev01 with one login |
-| `scripts/dev-user.ws` | The packages and the account, **as the machine** |
-| `scripts/home-bits.ws` | Places `~/.profile` **as `dev`**, through `as_login` |
+| `scripts/dev-user.jrh` | The packages and the account, **as the machine** |
+| `scripts/home-bits.jrh` | Places `~/.profile` **as `dev`**, through `as_login` |
 | `scripts/profile` | The dotfile copied into `dev`'s home |
 | `workspace/` | The host side of `/src`, the only thing here that is not a declaration |

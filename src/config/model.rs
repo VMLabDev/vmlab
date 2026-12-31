@@ -1314,7 +1314,7 @@ pub fn default_login(logins: &[Login]) -> Option<&Login> {
         })
 }
 
-/// wscript run once during `up`, after the machine that declares it is ready.
+/// Jarrah script run once during `up`, after the machine that declares it is ready.
 #[derive(Debug, Clone)]
 pub struct Provision {
     pub script: PathBuf,
@@ -1443,7 +1443,7 @@ pub struct TemplateDef {
     /// host exactly as a lab VM's. Build-only: never recorded in the sealed
     /// metadata, because a clone's GPU is the lab's choice (§6.1).
     pub gpu: Option<Gpu>,
-    /// Wscript script (path relative to the template root) run the first time a VM
+    /// Jarrah script (path relative to the template root) run the first time a VM
     /// is instantiated from this template, before it is reported ready (§6.1).
     pub first_boot: Option<PathBuf>,
     /// Bake the vmlab-agent service into the image (default true; the escape
@@ -1499,7 +1499,7 @@ pub struct TemplateVariantDef {
     /// `default = ...` as declared; `None` when absent.
     pub default: Option<bool>,
     pub description: Option<String>,
-    /// First-boot wscript for clones of this variant, relative to the
+    /// First-boot Jarrah script for clones of this variant, relative to the
     /// template root; `None` inherits the template's `first_boot`.
     pub first_boot: Option<PathBuf>,
     pub profile: Option<String>,

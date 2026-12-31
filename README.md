@@ -6,7 +6,7 @@ crates are path dependencies, so a protocol change builds both sides together.
 A single-host virtual machine lab orchestrator. Define **labs** — named
 groups of VMs, containers and virtual networks — declaratively in [WCL][wcl],
 build and manage reusable **templates**, and drive automation through
-[wscript][wscript] scripts that interact with guests at every level: power
+[Jarrah][jarrah] scripts that interact with guests at every level: power
 state, snapshots, keystrokes and mouse input, screenshot capture with image
 matching and OCR, and command execution and file transfer over vmlab's own
 in-guest agent.
@@ -78,10 +78,10 @@ Two-tier daemon system (PRD §3):
   host-level watchdogs, and an aggregated event stream.
 - **Lab daemon** — one per running lab, owning that lab's hypervisor processes,
   QMP/agent channels, network fabric (a complete userspace switching / DHCP /
-  DNS / NAT / routing / filtering stack), snapshots, state, and the wscript
+  DNS / NAT / routing / filtering stack), snapshots, state, and the Jarrah
   runtime.
 
-The CLI is a client of both tiers. wscript scripts are written against a clean
+The CLI is a client of both tiers. Jarrah scripts are written against a clean
 lab/VM API and are never aware of the daemons.
 
 There are exactly two doors into a running guest: **QMP** (power, devices,
@@ -155,13 +155,13 @@ vm "srv01" {
     play = "member"
     var "domain" { value = "corp.example.com" }
   }
-  provision "scripts/finish.ws" { }            # imperative (wscript)
+  provision "scripts/finish.jrh" { }            # imperative (Jarrah)
 }
 ```
 
 - **Playbooks** are [config-weave][config-weave] plays: desired state, with a
   real drift check (`vmlab playbook check`) and reboot-aware apply loops.
-- **Provisions** are wscript: sequenced, imperative work with the full typed
+- **Provisions** are Jarrah scripts: sequenced, imperative work with the full typed
   guest API.
 - **Event handlers** (`on "vm.crashed" { … }`) react to lifecycle events.
 
@@ -219,7 +219,7 @@ Worked examples under `examples/`, all built and run end-to-end:
 | `vmlab tail <vm> <path>` | `tail -F` a guest file over the agent |
 | `vmlab eventlog <vm> [--filter XPATH]` | Follow a Windows guest's event log |
 | `vmlab osinfo <vm>` | Guest OS identification as JSON |
-| `vmlab script <script.ws>` | Ad-hoc wscript against the current lab |
+| `vmlab script <script.jrh>` | Run a Jarrah script against the current lab |
 | `vmlab logs [lab/][vm] [-f] [-o jsonl]` | Tail/dump logs (pretty by default) |
 | `vmlab fastpath` | Which network fast-path tier is active, and why |
 | `vmlab template build / list / rm / clean / export / import` | Template store |
@@ -231,7 +231,7 @@ a hidden escape hatch.
 
 ## Building
 
-[`just`][just] is the command runner. [WCL][wcl] and [wscript][wscript] are git
+[`just`][just] is the command runner. [WCL][wcl] and [Jarrah][jarrah] are git
 dependencies pinned by rev in `Cargo.toml`, so no sibling checkouts are needed:
 
 ```sh
@@ -300,7 +300,7 @@ localhost port for a Windows-side viewer; and `$XDG_RUNTIME_DIR` is created if
 absent at daemon start.
 
 [wcl]: https://github.com/wiltaylor/wcl
-[wscript]: https://github.com/Configweave/jarrah
+[jarrah]: https://github.com/Configweave/jarrah
 [config-weave]: https://github.com/Configweave/config-weave
 [just]: https://github.com/casey/just
 # Template trust

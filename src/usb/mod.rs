@@ -716,7 +716,7 @@ pub fn mounted_refusal(dev: &HostDevice, mounts: &[HostMount]) -> String {
     format!(
         "{} carries a filesystem the host has mounted ({}) — an attach takes the disk away \
          under it, and data the host has not written yet is lost. Unmount it first, or pass \
-         --force (wscript: `usb_attach_force`) if that is what you want",
+         --force (Jarrah: `usb_attach_force`) if that is what you want",
         dev.describe(),
         mounts
             .iter()
@@ -760,7 +760,7 @@ pub fn plan_attach(
     if !force && let Some(kind) = dev.host_input() {
         return Err(format!(
             "{} is a HID {kind} — the host is probably using it, and it leaves the host while \
-             attached. Pass --force (wscript: `usb_attach_force`) if that is what you want",
+             attached. Pass --force (Jarrah: `usb_attach_force`) if that is what you want",
             dev.describe()
         ));
     }

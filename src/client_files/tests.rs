@@ -215,9 +215,9 @@ fn f8_the_list_has_what_the_lab_file_names_and_nothing_else() {
         "media/x",
         "disk/x",
         "book/playbook.wcl",
-        "setup.ws",
-        "event.ws",
-        "first.ws",
+        "setup.jrh",
+        "event.jrh",
+        "first.jrh",
         "base.iso",
         "unused",
     ] {
@@ -242,7 +242,7 @@ lab "demo" {{
     disk "d" {{ from = "disk" }}
     media {{ kind = "iso" from = "media" }}
     share {{ host = "~/shared" guest = "/s" }}
-    provision "setup.ws" {{ }}
+    provision "setup.jrh" {{ }}
     playbook "book" {{ play = "p" }}
   }}
   container "c" {{
@@ -250,12 +250,12 @@ lab "demo" {{
     volume {{ host = "{more}" target = "/d" read_only = true }}
     volume {{ name = "kept" target = "/k" }}
   }}
-  on "vm.crashed" {{ run = "event.ws" }}
+  on "vm.crashed" {{ run = "event.jrh" }}
 }}
 template "t" {{
   arch = "x86_64"
   version = "1"
-  first_boot = "first.ws"
+  first_boot = "first.jrh"
   source "iso" {{ path = "base.iso" }}
 }}
 "#
@@ -268,8 +268,8 @@ template "t" {{
         ("lab".to_owned(), Right::Write),
     ];
     for path in [
-        "a.iso", "b.img", "base.iso", "book", "disk", "event.ws", "first.ws", "logo.png", "media",
-        "more.wcl", "setup.ws", "vars.fd",
+        "a.iso", "b.img", "base.iso", "book", "disk", "event.jrh", "first.jrh", "logo.png", "media",
+        "more.wcl", "setup.jrh", "vars.fd",
     ] {
         expected.push((format!("lab/{path}"), Right::Read));
     }
@@ -704,7 +704,7 @@ fn f8_f11_the_longest_path_decides_about_writing() {
     for path in [
         "lab/ro",
         "lab/ro/fixed",
-        "lab/scripts/setup.ws",
+        "lab/scripts/setup.jrh",
         "iso/win.iso",
     ] {
         for request in world.changes_of(path) {
@@ -748,7 +748,7 @@ fn f11_a_folder_with_a_protected_path_keeps_its_name() {
         };
         assert_eq!(world.ask(request), error(Errno::ACCESS));
     }
-    assert!(world.path("lab/scripts/setup.ws").exists());
+    assert!(world.path("lab/scripts/setup.jrh").exists());
 }
 
 #[test]

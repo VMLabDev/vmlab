@@ -66,7 +66,7 @@ cross-reference by name.
 | `segment` | `lab` | A virtual L2 switch, with its subnet, DHCP, DNS, NAT, guest routes, forwards and L3 rules. See networking.md. |
 | `vm` | `lab` | A VM booted from a template's linked clone, with its hardware and its children below. See vm.md. |
 | `container` | `lab` | An OCI image run in a micro-VM, with env, volumes, ports and a healthcheck. See containers.md. |
-| `on` | `lab` | An event handler: a wscript script bound to an event name. See automation.md. |
+| `on` | `lab` | An event handler: a Jarrah script bound to an event name. See automation.md. |
 | `record`, `sinkhole` | `lab` or `segment` | Static DNS entries and DNS sinkholes, lab-wide or per segment. |
 | `nic` | `vm`, `container`, `template` | A network interface on a segment. A machine with no `nic` blocks has no network hardware at all. |
 | `share` | `vm` | A host directory mounted in the guest. See shares-media.md. |
@@ -119,7 +119,7 @@ required child blocks. The schema declares these with decorators on each field.
   exist, or the machine itself, and a cycle within either key, reported as the
   whole path. A loop crossing from one key to the other is allowed.
 - A `provision`, `playbook` or `on` handler whose file is missing, and any
-  wscript that does not compile.
+  Jarrah script that does not compile.
 - A `scratch` VM missing `arch`, `profile` or `disk`, and a `disk` size on a
   cloned VM.
 - `secure_boot = true` on a VM whose firmware resolves to SeaBIOS. Either value
@@ -206,8 +206,8 @@ container "dev01" {
   // the account alone. `elevated` is a validation error on this side.
   login "dev" { user = "dev" default = true }
 
-  provision "scripts/dev-user.ws" { }
-  provision "scripts/home-bits.ws" { }
+  provision "scripts/dev-user.jrh" { }
+  provision "scripts/home-bits.jrh" { }
 }
 ```
 
@@ -294,7 +294,7 @@ lab "mixed-lab" {
     }  # auto-mounted when ready
 
     # Runs once winsrv is ready; nix01 depends on it, so it waits.
-    provision "scripts/setup.ws" { }
+    provision "scripts/setup.jrh" { }
   }
 
   vm "nix01" {
@@ -328,7 +328,7 @@ lab "mixed-lab" {
   }
 
   on "vm.crashed" {
-    run = "scripts/on-crash.ws"
+    run = "scripts/on-crash.jrh"
   }
 }
 ```

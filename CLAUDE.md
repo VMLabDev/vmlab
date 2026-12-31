@@ -72,7 +72,7 @@ declaration (#80) and both
 agent vocabularies (§19.5) are built: `watch` (#86) and
 `fileops` (#84) — the handle-based, offset-addressed, pipelined file RPC
 session that **replaced** the whole-file push/pull pair outright, carrying
-`vmlab cp`, wscript push/pull and tree pushes. So is
+`vmlab cp`, Jarrah push/pull and tree pushes. So is
 machine-level `login {}` (#81) on both guest families: the **Windows logon it
 mints** (#82) — the wire's per-open `logon`,
 `LogonUser`/`LoadUserProfileW`/linked-token minting, the (account, secret,
@@ -84,7 +84,7 @@ the same push on a stale agent by default (`agent_update = false` opts out),
 and it is meaningless on a container, which it says. **The worked example runs end to
 end** (§19.8): `examples/dev-container`, a Linux container micro-VM with a
 synced workspace and a `login "dev"` whose home is provisioned **before that
-user has ever logged on**, through the **wscript rung** of §19.2's ladder —
+user has ever logged on**, through the **Jarrah rung** of §19.2's ladder —
 `m.as_login(label)` / `m.as_account(user, password)`, a second handle onto the
 same machine whose every call (exec, `copy_to`, terminal) lands under that
 identity — and through `provision {}`, never `playbook {}`, which has no rung
@@ -235,7 +235,7 @@ carried on the agent channel, and from a Windows guest the **console path**
 session into vmlab-hv's window device and shown by `vmlab-hv-viewer`. RDP
 RemoteApp and FreeRDP were removed (AC12). **USB passthrough is built** (§5.2.1):
 `usb = true` boots a VM with a hot-plug xHCI (`usbx`), and `vmlab usb
-list/attach/detach` (wscript surface 3) hand it host USB devices at runtime —
+list/attach/detach` (Jarrah surface 3) hand it host USB devices at runtime —
 runtime-only attachments in the lab daemon, holders gathered by the
 supervisor's `usb.list` from every lab, unplugs swept from sysfs, online
 snapshots refused while any are attached. **Worktree labs are built** (§21,
@@ -451,7 +451,7 @@ Module map under `src/`:
   generations and unregistered worktrees included, for the store's in-use
   check (§21.5).
 - `labd/` — per-lab daemon: lifecycle, snapshots, network assembly, events,
-  SMB integration, the lab runtime the wscript host binds to;
+  SMB integration, the lab runtime the Jarrah host binds to;
   `hypervisor/` is the Hypervisor seam (ADR-0001, ADR-0020): it receives a
   typed `Launch` (resolved machine plus runtime paths) and hands back a
   `Process` and a `Control`, whose capabilities — snapshots, input, frames,
@@ -466,7 +466,7 @@ Module map under `src/`:
   protocol server;
   `provisioning.rs` is §7.2's per-machine provisioning: each machine's steps
   run in parallel once it is ready, gated by `depends_on_provision`, with
-  machine-prefixed output and the first failure cancelling the rest (wscript
+  machine-prefixed output and the first failure cancelling the rest (Jarrah
   provisions stop at their next host call through `scripting/cancel.rs`);
   `worktree.rs` runs freeze, thaw and freeze-point restore under the state
   lock (§21.1, §21.3), `freeze_clone.rs` plans and makes a worktree machine's
@@ -513,8 +513,8 @@ Module map under `src/`:
   execution (ADR-0003): `plan.rs` (wave ordering), `share_plan.rs` (share
   transports, gateway rules, the smbd port), `forward_plan.rs` (every port
   forward), `pull_ledger.rs` (deferred download lifecycle).
-- `scripting/` — wscript host module (lab/VM/segment API), provisions, handlers;
-  `as_login`/`as_account` are §19.2's wscript rung, a second `MachineHandle`
+- `scripting/` — Jarrah host module (lab/VM/segment API), provisions, handlers;
+  `as_login`/`as_account` are §19.2's Jarrah rung, a second `MachineHandle`
   carrying a resolved logon so a provision can write into a login's home
   before that account has ever logged on (§19.8).
 - `smb/` — bundled-smbd shared folders; `steps.rs` owns the guest-side mount

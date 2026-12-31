@@ -1,5 +1,5 @@
 """Console recording (§11.1): `vmlab record`, `--record` on `up` and
-`script`, `m.record` from wscript, and what the files hold — probed with
+`script`, `m.record` from Jarrah, and what the files hold — probed with
 ffprobe, frames pulled with ffmpeg, text read with tesseract."""
 
 import collections
@@ -411,7 +411,7 @@ def run(h):
         t0 = time.monotonic()
         h.vmlab("record", "start", "vm01", "-o", str(out), "--timeline", cwd=lab)
         time.sleep(1.0)
-        h.vmlab("script", "scripts/inputs.ws", cwd=lab, timeout=120)
+        h.vmlab("script", "scripts/inputs.jrh", cwd=lab, timeout=120)
         time.sleep(1.5)
         stopped = h.vmlab("record", "stop", "vm01", "--json", cwd=lab)
         wall = time.monotonic() - t0
@@ -542,7 +542,7 @@ def run(h):
         # -- script --record finalises on a failing script.
         def script_record():
             out = rec / "script.mp4"
-            r = h.vmlab("script", "scripts/failing.ws", "--record", f"vm01={out}", cwd=lab, check=False, timeout=120)
+            r = h.vmlab("script", "scripts/failing.jrh", "--record", f"vm01={out}", cwd=lab, check=False, timeout=120)
             assert r.code != 0, "the script was meant to fail"
             info = ffprobe(out)
             assert info["codec"] == "h264" and info["duration"] > 0, info
@@ -551,9 +551,9 @@ def run(h):
 
         h.check("record.script", script_record, "`script --record` leaves a playable file after a failing script")
 
-        # -- m.record from wscript.
-        def wscript_record():
-            r = h.vmlab("script", "scripts/record.ws", cwd=lab, timeout=120)
+        # -- m.record from Jarrah.
+        def jarrah_record():
+            r = h.vmlab("script", "scripts/record.jrh", cwd=lab, timeout=120)
             stopped = [ln for ln in r.text.splitlines() if "e2e-stopped" in ln][0].split("e2e-stopped", 1)[1].strip()
             assert stopped.endswith("recordings/from-script.webm"), stopped
             info = ffprobe(pathlib.Path(stopped))
@@ -564,4 +564,4 @@ def run(h):
             assert "no recordings" in h.vmlab("record", "status", cwd=lab).text
             return True
 
-        h.check("record.wscript", wscript_record, "`m.record` records; `stop()` finalises; a handle left open is finalised with the run")
+        h.check("record.wscript", jarrah_record, "`m.record` records; `stop()` finalises; a handle left open is finalised with the run")

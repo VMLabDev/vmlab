@@ -452,7 +452,7 @@ mod tests {
   }
   container "a" { image = "a:1" nic { segment = "corp" } port { host = 8081 container = 80 } }
   container "b" { image = "b:1" nic { segment = "corp" } }
-  on "vm.ready" { run = "ready.ws" }
+  on "vm.ready" { run = "ready.jrh" }
 "#;
         let plan = reload(BASE, new, &["a", "b"], &[]);
         assert!(plan.machines.is_empty(), "{plan:?}");

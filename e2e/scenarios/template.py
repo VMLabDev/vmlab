@@ -19,7 +19,7 @@ template "e2e-layered" {
   version = "1.0"
   profile = "linux-modern"
   source "template" { from = "x86_64/e2e-alpine" }
-  provision "scripts/mark.ws" { }
+  provision "scripts/mark.jrh" { }
 }
 """
 MARK = """use vmlab
@@ -114,7 +114,7 @@ def run(h):
     shutil.rmtree(layered, ignore_errors=True)
     (layered / "scripts").mkdir(parents=True)
     (layered / "vmlab.wcl").write_text(LAYERED)
-    (layered / "scripts" / "mark.ws").write_text(MARK)
+    (layered / "scripts" / "mark.jrh").write_text(MARK)
     rm_all(h, "e2e-layered")
     h.check(
         "template.build.layered",

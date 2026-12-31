@@ -32,6 +32,6 @@ lab "alpine-arm64" {
     memory   = 1GiB
     nic { segment = "lan" }                        // dynamic DHCP lease
 
-    provision "scripts/setup.ws" { }   // runs once this VM is ready
+    provision "scripts/setup.jrh" { }   // runs once this VM is ready
   }
 }

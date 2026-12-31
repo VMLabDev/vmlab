@@ -1,10 +1,10 @@
 //! Template builds (PRD §6.1): create a working qcow2, boot it per the
-//! template's hardware, run wscript build provision scripts, seal, and move the
+//! template's hardware, run Jarrah build provision scripts, seal, and move the
 //! image + metadata into the store. A failed build leaves nothing behind.
 //!
 //! A build is modelled as a one-VM `scratch` lab whose primary disk is
 //! pre-seeded from the source, so it reuses the entire lab runtime
-//! (lifecycle, networking, the wscript build scripts). The build runs
+//! (lifecycle, networking, the Jarrah build scripts). The build runs
 //! in-process — no daemon — and seals by flattening the working disk into
 //! the store. While it runs, that lab's control socket is served for
 //! inspection and input ([`crate::labd::build_lab`]), so the machine verbs
@@ -3498,7 +3498,7 @@ template "t" { arch = "x86_64" version = "1" disk = 16MiB source "scratch" {} }"
         std::fs::create_dir(&root).unwrap();
         for (field, block) in [
             ("source path", r#"source "iso" { path = "/installer.iso" }"#),
-            ("provision", r#"source "scratch" {} provision "../p.ws" {}"#),
+            ("provision", r#"source "scratch" {} provision "../p.jrh" {}"#),
             (
                 "disk from",
                 r#"source "scratch" {} disk "d" { from = "../d" }"#,
@@ -3791,9 +3791,9 @@ template "t" {{ arch = "x86_64" version = "1" disk = 1GiB source "scratch" {{}} 
             "import <vmlab.wcl>\n",
             "template \"t\" { arch = \"x86_64\" version = \"1\"\n",
             "  source \"scratch\" { }\n",
-            "  provision \"a.ws\" { }\n",
+            "  provision \"a.jrh\" { }\n",
             "  playbook \"pb\" { play = \"baseline\" var \"tz\" { value = \"UTC\" } }\n",
-            "  provision \"b.ws\" { }\n",
+            "  provision \"b.jrh\" { }\n",
             "}\n"
         ));
         let wcl = render(&d);
@@ -3803,9 +3803,9 @@ template "t" {{ arch = "x86_64" version = "1" disk = 1GiB source "scratch" {{}} 
             ),
             "{wcl}"
         );
-        let a = wcl.find("/root/a.ws").expect("provision a");
+        let a = wcl.find("/root/a.jrh").expect("provision a");
         let pb = wcl.find("/root/pb").expect("playbook");
-        let b = wcl.find("/root/b.ws").expect("provision b");
+        let b = wcl.find("/root/b.jrh").expect("provision b");
         assert!(a < pb && pb < b, "declaration order lost:\n{wcl}");
         let lf = crate::config::load_lab_source(&wcl, "<build>", Path::new("/root"))
             .unwrap_or_else(|e| panic!("synthetic build lab must parse: {e:?}\n{wcl}"));
@@ -3913,7 +3913,7 @@ template "t" {{ arch = "x86_64" version = "1" disk = 1GiB source "scratch" {{}} 
             "template \"t\" { arch = \"x86_64\" version = \"1\"\n",
             "  source \"scratch\" { }\n",
             "  media { kind = \"iso\" from = \"./cloudinit/\" label = \"CIDATA\" }\n",
-            "  provision \"a.ws\" { }\n",
+            "  provision \"a.jrh\" { }\n",
             "}\n"
         ));
         let wcl = synth_lab(
@@ -4298,15 +4298,15 @@ template "t" {{ arch = "x86_64" version = "1" disk = 1GiB source "scratch" {{}} 
             "import <vmlab.wcl>\n",
             "template \"t\" { arch = \"x86_64\" version = \"1\"\n",
             "  source \"scratch\" { }\n",
-            "  first_boot = \"scripts/firstboot.ws\"\n",
+            "  first_boot = \"scripts/firstboot.jrh\"\n",
             "}\n"
         ));
         assert_eq!(
             d.first_boot.as_deref(),
-            Some(Path::new("scripts/firstboot.ws"))
+            Some(Path::new("scripts/firstboot.jrh"))
         );
         let wcl = render(&d);
-        assert!(!wcl.contains("firstboot.ws"), "{wcl}");
+        assert!(!wcl.contains("firstboot.jrh"), "{wcl}");
     }
 
     // ---- layered builds: the source template's recorded hardware ----------
@@ -4751,7 +4751,7 @@ template "t" { arch = "x86_64" version = "1" disk = 10GiB source "scratch" {}
         assert_eq!(sealed.accel, None);
     }
 
-    /// A layered source whose first-boot provision targets a newer wscript
+    /// A layered source whose first-boot provision targets a newer Jarrah
     /// surface is refused by name before anything is fetched or booted: the
     /// build boot would run that script.
     #[test]
@@ -4769,7 +4769,7 @@ template "t" { arch = "x86_64" version = "1" disk = 10GiB source "scratch" {}
         let err = super::resolve_layered_source(&layered(""), &store).unwrap_err();
         assert_eq!(
             err.to_string(),
-            "template `x86_64/win11@26100.1` records wscript surface 8, newer than this host's \
+            "template `x86_64/win11@26100.1` records Jarrah surface 8, newer than this host's \
              7; upgrade vmlab to use it"
         );
 
@@ -4828,11 +4828,11 @@ template "t" { arch = "x86_64" version = "1" disk = 10GiB source "scratch" {}
         def(&format!(
             "import <vmlab.wcl>\n\
              template \"win\" {{ arch = \"x86_64\" version = \"1\" disk = 1GiB\n\
-             \x20 first_boot = \"scripts/firstboot.ws\"\n\
+             \x20 first_boot = \"scripts/firstboot.jrh\"\n\
              \x20 source \"iso\" {{ path = \"/i.iso\" }}\n\
              \x20 media {{ kind = \"iso\" from = \"/drivers\" }}\n\
              \x20 disk \"scratch\" {{ size = 1GiB }}\n\
-             \x20 provision \"scripts/install.ws\" {{ }}\n\
+             \x20 provision \"scripts/install.jrh\" {{ }}\n\
              {variants}\n\
              }}\n"
         ))
@@ -4994,11 +4994,11 @@ template "t" { arch = "x86_64" version = "1" disk = 10GiB source "scratch" {}
         let d = with_variants(r#"variant "standard" { }"#);
         assert_eq!(super::base_first_boot(&d), None);
         let plain = def(r#"import <vmlab.wcl>
-               template "p" { arch = "x86_64" version = "1" first_boot = "fb.ws"
+               template "p" { arch = "x86_64" version = "1" first_boot = "fb.jrh"
                  source "iso" { path = "/i.iso" } }"#);
         assert_eq!(
             super::base_first_boot(&plain).map(|p| p.display().to_string()),
-            Some("fb.ws".into())
+            Some("fb.jrh".into())
         );
     }
 
@@ -5082,7 +5082,7 @@ template "t" { arch = "x86_64" version = "1" disk = 10GiB source "scratch" {}
         // The base install's media, scratch disk and steps stay with the base.
         assert!(!wcl.contains("/drivers"), "{wcl}");
         assert!(!wcl.contains("disk \"scratch\""), "{wcl}");
-        assert!(!wcl.contains("install.ws"), "{wcl}");
+        assert!(!wcl.contains("install.jrh"), "{wcl}");
         crate::config::load_lab_source(&wcl, "<test>", Path::new("/root")).unwrap();
 
         let profiles = crate::profiles::ProfileSet::shipped().unwrap();
@@ -5099,7 +5099,7 @@ template "t" { arch = "x86_64" version = "1" disk = 10GiB source "scratch" {}
                template "win" { arch = "x86_64" version = "1" qemu_args = ["-base"]
                  nic { mac = "52:54:00:00:00:01" }
                  source "iso" { path = "/i.iso" }
-                 variant "a" { default = true provision "a1.ws" { } playbook "pb" { play = "p" } provision "a2.ws" { } }
+                 variant "a" { default = true provision "a1.jrh" { } playbook "pb" { play = "p" } provision "a2.jrh" { } }
                  variant "b" { qemu_args = ["-b"] nic { mac = "52:54:00:00:00:02" } }
                }"#);
         let a = super::BuildSpec::variant(&d, &d.variants[0], Some(1 << 30));
@@ -5107,9 +5107,9 @@ template "t" { arch = "x86_64" version = "1" disk = 10GiB source "scratch" {}
             super::synth_spec_lab(&a, &hw(&d), "l", "build", Path::new("/root"), install(None))
                 .unwrap();
         let (p1, pb, p2) = (
-            wcl.find("/root/a1.ws").unwrap(),
+            wcl.find("/root/a1.jrh").unwrap(),
             wcl.find("/root/pb").unwrap(),
-            wcl.find("/root/a2.ws").unwrap(),
+            wcl.find("/root/a2.jrh").unwrap(),
         );
         assert!(p1 < pb && pb < p2, "{wcl}");
         assert!(wcl.contains("\"-base\"") && wcl.contains(":01"), "{wcl}");
@@ -5512,7 +5512,7 @@ gpu "Nvidia1" { address = "0000:01:00.0"  default = true }
         m.write_to(&path).unwrap();
         let err = super::resolve_layered_source(&layered_from("x86_64/win11"), &store).unwrap_err();
         assert!(
-            err.to_string().contains("records wscript surface 99"),
+            err.to_string().contains("records Jarrah surface 99"),
             "{err}"
         );
         assert!(super::resolve_layered_source(&layered_from("x86_64/win11#extra"), &store).is_ok());

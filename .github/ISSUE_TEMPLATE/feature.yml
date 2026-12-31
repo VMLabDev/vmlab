@@ -17,5 +17,5 @@ body:
     attributes:
       label: What might it look like?
       description: >-
-        A sketch of the config, CLI verb or wscript call you'd want. Optional —
+        A sketch of the config, CLI verb or Jarrah call you'd want. Optional —
         skip it if you only have the problem.

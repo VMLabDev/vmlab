@@ -1,6 +1,6 @@
 ---
 name: vmlab
-description: "Complete vmlab reference — the lab file, wscript, the CLI, templates, networking, containers, dev machines. Read before writing or editing a `vmlab.wcl` or a `.ws` script, running any `vmlab` command, or answering a question about how vmlab behaves."
+description: "Complete vmlab reference — the lab file, Jarrah, the CLI, templates, networking, containers, dev machines. Read before writing or editing a `vmlab.wcl` or a `.jrh` script, running any `vmlab` command, or answering a question about how vmlab behaves."
 allowed-tools:
   - Bash
   - Read
@@ -14,7 +14,7 @@ vmlab is a declarative QEMU/KVM VM-lab orchestrator. A lab — machines plus the
 virtual networks between them — is declared in WCL in a `vmlab.wcl` file and
 brought up with one command. Disk templates are built locally and distributed
 over OCI registries. OCI containers join a lab as micro-VM machines. Guest
-automation is written in wscript, which drives power, exec, files, keystrokes,
+automation is written in Jarrah, which drives power, exec, files, keystrokes,
 screen matching and OCR. Any machine can be marked `@dev`, which gives it a
 workspace synced both ways with a host directory. A linked git worktree can run
 its own copy of a lab, cloned from the main checkout's frozen, provisioned disks.
@@ -44,9 +44,9 @@ recalling vmlab behaviour or reading vmlab's source.
 | Segments, DHCP, DNS, NAT, routing, traffic rules, the eBPF fast path | `references/networking.md` |
 | Port forwards and their host ports: automatic ports, port slots, `vmlab port` | `references/networking.md`, `references/cli-machine.md` |
 | Templates, the store, builds, watching or unsticking a running build (`build-<arch>-<name>/build`, `template status`), `source {}`, linked clones, scratch VMs, OCI distribution, and the published templates anyone can pull (`ghcr.io/vmlabdev/vmlab-templates`, Windows included) | `references/templates.md` |
-| The wscript language: types, control flow, matching, modules, stdlib | `references/wscript-language.md` |
-| wscript `Lab`, `Segment`, `Term` and `Recording` methods, and the shared types (`Match`, `ExecResult`, `Login`, `GuestStats`, `UsbDevice`, `Event`) | `references/wscript-lab-api.md` |
-| wscript `Machine` methods — lifecycle, exec, files, input, vision, snapshots, host USB, console recording (`record`) | `references/wscript-machine-api.md` |
+| The Jarrah language: types, control flow, matching, modules, stdlib | `references/jarrah-language.md` |
+| Jarrah `Lab`, `Segment`, `Term` and `Recording` methods, and the shared types (`Match`, `ExecResult`, `Login`, `GuestStats`, `UsbDevice`, `Event`) | `references/jarrah-lab-api.md` |
+| Jarrah `Machine` methods — lifecycle, exec, files, input, vision, snapshots, host USB, console recording (`record`) | `references/jarrah-machine-api.md` |
 | Provisions, `on "event" {}` handlers, the event catalogue, playbooks | `references/automation.md` |
 | Ordering machines: `depends_on` (start order) and `depends_on_provision` (provisioning order), parallel provisioning | `references/lab-file.md`, `references/automation.md` |
 | `@dev`, the workspace syncer, and `vmlab dev sync` | `references/dev-machines.md` |
@@ -71,10 +71,10 @@ recalling vmlab behaviour or reading vmlab's source.
 
 <boundaries>
 <always>
-- Read the reference file covering the surface before writing WCL or wscript, so
+- Read the reference file covering the surface before writing WCL or Jarrah, so
   attribute names, defaults and signatures come from the file rather than memory.
 - Run `vmlab validate` after editing a `vmlab.wcl`, before `vmlab up`.
-- Write a wscript script (`vmlab script x.ws`) for guest automation of more than
+- Write a Jarrah script (`vmlab script x.jrh`) for guest automation of more than
   one step, so the run is one program against the machine handle rather than a
   chain of `vmlab exec` calls.
 - Name the reference file an answer came from, so the user can check it.
@@ -85,7 +85,7 @@ recalling vmlab behaviour or reading vmlab's source.
 <never>
 - Run `vmlab destroy` or `vmlab template rm` without the user asking for it in
   this session — both delete state (a lab's clones, a store image).
-- State that a WCL attribute, wscript method or CLI flag exists without finding
+- State that a WCL attribute, Jarrah method or CLI flag exists without finding
   it in `references/`.
 </never>
 </boundaries>
@@ -94,5 +94,5 @@ recalling vmlab behaviour or reading vmlab's source.
 These files are maintained by hand against vmlab's manual. Inside the vmlab
 source tree, `docs/manual/` is where a correction lands first, `docs/vmlab-prd.md`
 is the binding contract, `src/config/schema.wcl` is every lab-file attribute
-that exists, and `src/scripting/mod.rs` every wscript function.
+that exists, and `src/scripting/mod.rs` every Jarrah function.
 </maintenance>

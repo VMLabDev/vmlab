@@ -8,7 +8,7 @@ page cmd_script {
   }
 
   p <<DOC
-    `vmlab script` runs an ad-hoc [wscript](guide_scripting) file against the
+    `vmlab script` runs an ad-hoc [Jarrah](guide_scripting) file against the
     lab of the current directory. The script runs inside the lab daemon, with
     the same `lab` binding a `provision {}` block or an event handler gets,
     and its output streams back to the terminal as it is produced.
@@ -55,7 +55,7 @@ page cmd_script {
   code sh { source = <<'SRC'
 cd examples/ad-lab
 vmlab up
-vmlab script scripts/collect-dumps.ws
+vmlab script scripts/collect-dumps.jrh
 SRC
   }
 
