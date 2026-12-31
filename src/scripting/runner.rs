@@ -121,7 +121,7 @@ pub async fn run_script_file(
     let name = script.display().to_string();
     run_main(
         runtime,
-        source,
+        Source::Local(source),
         (&name, script_dir(script)),
         owner,
         run,
@@ -144,12 +144,26 @@ pub async fn run_script_source(
     run: Option<RunId>,
     output: OutputSink,
 ) -> Result<()> {
-    run_main(runtime, source, (name, ref_base), owner, run, None, output).await
+    run_main(
+        runtime,
+        Source::Embedded(source),
+        (name, ref_base),
+        owner,
+        run,
+        None,
+        output,
+    )
+    .await
+}
+
+enum Source {
+    Local(String),
+    Embedded(String),
 }
 
 async fn run_main(
     runtime: Arc<LabRuntime>,
-    source: String,
+    source: Source,
     (name, ref_base): (&str, std::path::PathBuf),
     owner: Option<ScriptOwner>,
     run: Option<RunId>,
@@ -181,7 +195,7 @@ async fn run_main(
                 owner,
                 run,
             };
-            execute(&source, &name, ScriptEntry::Main, (lab,), print)
+            execute(source, &name, ScriptEntry::Main, (lab,), print)
         },
     )
     .await;
@@ -226,7 +240,13 @@ pub async fn run_event_handler(
             owner: None,
             run,
         };
-        execute(&source, &name, ScriptEntry::Handler, (event, lab), print)
+        execute(
+            Source::Local(source),
+            &name,
+            ScriptEntry::Handler,
+            (event, lab),
+            print,
+        )
     })
     .await;
     finalise_on.record_finalise_run(run).await;
@@ -261,16 +281,18 @@ async fn run_blocking(
 }
 
 fn execute(
-    source: &str,
+    source: Source,
     name: &str,
     entry: ScriptEntry,
     args: impl jarrah::IntoArgs,
     output: OutputSink,
 ) -> Result<()> {
     let ctx = super::context();
-    let mut unit = ctx
-        .compile(source)
-        .map_err(|e| anyhow!("{name}: {}", compile_error(e)))?;
+    let mut unit = match source {
+        Source::Local(src) => super::files::compile_file(&ctx, name, &src),
+        Source::Embedded(src) => super::files::compile_embedded(&ctx, &src),
+    }
+    .map_err(|e| anyhow!("{name}: {e}"))?;
     super::check_compiled_entry(&mut unit, entry).map_err(|e| anyhow!("{name}: {e}"))?;
     execute_unit(&ctx, &unit, name, entry.name(), args, output)
 }

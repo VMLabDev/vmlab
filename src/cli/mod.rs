@@ -223,14 +223,18 @@ pub enum Command {
               default_missing_value = "both", value_parser = ["both", "host-to-guest", "guest-to-host"])]
         clipboard: Option<String>,
     },
-    /// Run an ad-hoc wscript script against the current lab
+    /// Run a Jarrah script against the current lab
     Script {
         /// Script path, relative to the lab root
         script: String,
         #[command(flatten)]
         record: record::RecordFlags,
     },
-    /// Internal: write the wscript interface file (LSP support for lab scripts)
+    /// Write the Jarrah interface file for lab scripts
+    Jrhi {
+        #[arg(default_value = "vmlab.jrhi")]
+        out: std::path::PathBuf,
+    },
     #[command(hide = true)]
     Wscripti {
         /// Output path
@@ -1000,9 +1004,11 @@ fn run_here(cli: Cli, person_facing: bool) -> ExitCode {
         Command::Script { script, record } => {
             record.requests().and_then(|r| lab::cmd_run(&script, r))
         }
-        Command::Wscripti { out } => crate::scripting::write_interface(&out)
-            .map_err(anyhow::Error::from)
-            .map(|()| println!("wrote {}", out.display())),
+        Command::Jrhi { out } | Command::Wscripti { out } => {
+            crate::scripting::write_interface(&out)
+                .map_err(anyhow::Error::from)
+                .map(|()| println!("wrote {}", out.display()))
+        }
         Command::Exec {
             vm,
             timeout,

@@ -81,7 +81,7 @@ fn check_steps(root: &Path, spec: BuildSpec<'_>, folders: &mut Vec<PathBuf>) -> 
     Ok(())
 }
 
-pub(super) fn file(root: &Path, field: &str, path: &Path) -> Result<PathBuf> {
+pub(crate) fn file(root: &Path, field: &str, path: &Path) -> Result<PathBuf> {
     let full = resolve(root, field, path)?;
     ensure!(full.is_file(), "{field} {} must be a file", path.display());
     Ok(full)
@@ -94,8 +94,14 @@ fn resolve(root: &Path, field: &str, path: &Path) -> Result<PathBuf> {
         path.display()
     );
     let full = root.join(path);
-    let target =
-        canonicalize(&full).with_context(|| format!("resolving {field} {}", full.display()))?;
+    let target = canonicalize(&full).with_context(|| {
+        let hint = if matches!(field, "first_boot" | "provision") {
+            crate::scripting::files::rename_hint(&full)
+        } else {
+            String::new()
+        };
+        format!("resolving {field} {}{hint}", full.display())
+    })?;
     ensure!(
         target.starts_with(canonicalize(root)?),
         "{field} {} resolves outside the template root",

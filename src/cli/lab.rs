@@ -2338,9 +2338,17 @@ pub fn cmd_run(script: &str, record: Vec<crate::record::RecordRequest>) -> Resul
     super::record::check_targets(&record)?;
     rt()?.block_on(async {
         let (name, root) = current_lab()?;
-        if !root.join(script).is_file() {
-            bail!("script {script} not found under {}", root.display());
+        let path = root.join(script);
+        if !path.is_file() {
+            bail!(
+                "script {script} not found under {}{}",
+                root.display(),
+                crate::scripting::files::rename_hint(&path)
+            );
         }
+        // Only the daemon decides whether the script can run.
+        let _ = crate::scripting::files::Warnings::default()
+            .check(&path, crate::scripting::ScriptEntry::Main);
         let client = daemon::ensure_lab_daemon(&name, &root).await?;
         client
             .send_streaming(

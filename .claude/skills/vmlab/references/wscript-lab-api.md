@@ -13,7 +13,7 @@ Every script begins with `use vmlab`. A provision script or an ad-hoc
 fields, only methods. Every method that can fail returns a wscript `Result` whose
 error is a string, and an error that propagates out of `main` fails the provision
 run and therefore `vmlab up`. The signatures below use the parameter names the
-host registers; the generated `vmlab.wscripti` interface file spells them `a0`,
+host registers; the generated `vmlab.jrhi` interface file spells them `a0`,
 `a1` and so on.
 
 The record types are plain structs: a script reads their fields directly, as

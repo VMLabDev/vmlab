@@ -485,6 +485,48 @@ async fn build(
         bail!("--version needs a single target template; pass a template name too");
     }
 
+    // The supervisor can outlive many commands. Report local names here,
+    // once across all selected templates, leaving build errors to it.
+    let warnings = crate::scripting::files::Warnings::default();
+    let check = |script: &Path| {
+        if super::build::assets::file(&root, "script", script).is_ok() {
+            let _ = warnings.check(&root.join(script), crate::scripting::ScriptEntry::Main);
+        }
+    };
+    if let Ok(defs) = crate::supervisor::templates::load_defs(&root, Some(&path)) {
+        for def in defs {
+            if !targets
+                .iter()
+                .any(|t| t.arch == def.arch && t.name == def.name)
+            {
+                continue;
+            }
+            if variants.is_none() {
+                for p in &def.provisions {
+                    check(&p.script);
+                }
+                if def.variants.is_empty()
+                    && let Some(path) = &def.first_boot
+                {
+                    check(path);
+                }
+            }
+            for v in &def.variants {
+                if variants
+                    .as_ref()
+                    .is_some_and(|names| !names.contains(&v.name))
+                {
+                    continue;
+                }
+                for p in &v.provisions {
+                    check(&p.script);
+                }
+                if let Some(path) = v.first_boot.as_ref().or(def.first_boot.as_ref()) {
+                    check(path);
+                }
+            }
+        }
+    }
     for DeclaredTemplate { arch, name } in targets {
         // Subscribe before asking, so no line of the build's output can be
         // emitted between the request and the first thing we listen to.

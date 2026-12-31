@@ -169,12 +169,24 @@ from a separate working directory.
 
 ## The interface file and the LSP
 
-vmlab ships its API as a `.wscripti` interface file so the wscript language
-server can give diagnostics, hover and completion for lab scripts. The hidden
-verb `vmlab __wscripti [path]` writes it, defaulting to `vmlab.wscripti` in the
-current directory. List that file in a `wscript.toml` beside your scripts;
-`wscript check` and `wscript lsp` read it from there. The file is generated and
-says so in its header; do not edit it by hand.
+Use `.jrh` for new Jarrah scripts. Local `.ws` and `.wscript` files still
+work. vmlab warns once per file on stderr and uses the exact path you give.
+Scripts embedded in pulled templates stay silent.
+
+Keep imports in the entry script's directory or below it. A path in `use`
+must end in `.jrh`, `.wscript` or the entry file's extension. Rename
+`main.ws` and `shared.ws` together and change `use "./shared.ws"` to
+`use "./shared.jrh"`. Renaming only `main.ws` breaks that import.
+
+Run `vmlab jrhi [OUT]` in your scripts directory. It writes `vmlab.jrhi`
+by default. Add `interfaces = ["vmlab.jrhi"]` to `jarrah.toml` there.
+The hidden command `vmlab wscripti [OUT]` still defaults to `vmlab.wscripti`.
+
+Use `jarrah check` and `jarrah lsp` from
+[Jarrah v0.4.0-alpha](https://github.com/Configweave/jarrah/releases/tag/v0.4.0-alpha).
+The old wscript program cannot read `type Vm = Machine` in the generated
+interface. The Linux binary of this particular release requires glibc 2.39
+or newer and does not start on Debian 12.
 
 The documented signatures use the parameter names the host registers; the
 generated interface file spells them `a0`, `a1` and so on.
