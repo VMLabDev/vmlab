@@ -1,49 +1,15 @@
-"""ci.yml builds and publishes no version; the release is local (card 423)."""
+"""Test local release builds, signing and publication."""
 import hashlib
 import json
 import os
 from pathlib import Path
-import re
 import shlex
 import subprocess
 
 import pytest
-import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
-CI = (ROOT / '.github/workflows/ci.yml').read_text()
-WORKFLOW = yaml.load(CI, Loader=yaml.BaseLoader)
-JOBS = WORKFLOW['jobs']
 COMMIT = 'c' * 40
-
-
-def test_ci_has_only_the_cheap_checks():
-    assert set(JOBS) == {'release-dry-run', 'fmt-lint', 'check', 'hv-check',
-                         'guest-crates', 'ebpf-verify'}
-    for name in ['version', 'build', 'vdisplay-build', 'vdisplay-sign', 'guest-assets',
-                 'hv-build', 'release-assets', 'release']:
-        assert name not in JOBS
-
-
-def test_ci_cannot_sign_or_publish():
-    assert WORKFLOW['permissions'] == {'contents': 'read'}
-    for job in JOBS.values():
-        assert 'permissions' not in job
-        assert 'do_release' not in job.get('if', '')
-    # Nothing can run on a second trigger, and no step reaches a release.
-    assert set(WORKFLOW['on']) == {'push', 'pull_request'}
-    code = '\n'.join(line for line in CI.splitlines() if not line.lstrip().startswith('#'))
-    for word in ['cosign', 'id-token', 'gh release', 'action-gh-release', 'upload-artifact',
-                 'release-version.sh', 'release-assets.py', 'guest-package', 'hv-package',
-                 'contents: write']:
-        assert word not in code, word
-
-
-def test_no_other_workflow_publishes_a_vmlab_version():
-    for path in (ROOT / '.github/workflows').glob('*.yml'):
-        text = path.read_text()
-        assert 'action-gh-release' not in text, path.name
-        assert 'release-assets.py' not in text, path.name
 
 
 def release_dir(tmp_path, version):
@@ -318,13 +284,6 @@ def test_guest_dry_run_needs_only_the_dry_run_version():
     package = (ROOT / 'guest/package.sh').read_text()
     assert "[ \"$version\" = 0.0.0-dry-run ] || die 'dry-run requires the dry-run version'" in package
     assert 'GITHUB_' not in package
-
-
-def test_action_pins_remain_immutable():
-    for job in JOBS.values():
-        for step in job['steps']:
-            if 'uses' in step:
-                assert re.fullmatch(r'[^@]+@[0-9a-f]{40}', step['uses'])
 
 
 @pytest.mark.parametrize('unsigned', [False, True])

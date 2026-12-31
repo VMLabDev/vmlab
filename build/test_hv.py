@@ -159,7 +159,7 @@ print(json.dumps([str(hv['CACHE']), str(ipxe['PROFILES']['hv']['output']),
         self.assertEqual(hv.VIRGL_VERSION, pins["virglrenderer"]["version"])
         self.assertEqual(hv.VIRGL_TREE_SHA256, pins["virglrenderer"]["tree-sha256"])
         # Nothing else carries the pin.
-        for consumer in ("e2e/Dockerfile", "build/Dockerfile", ".github/workflows/ci.yml"):
+        for consumer in ("e2e/Dockerfile", "build/Dockerfile"):
             text = (hv.ROOT / consumer).read_text()
             self.assertNotIn(hv.VIRGL_TREE_SHA256, text, consumer)
             self.assertNotIn(f"virglrenderer-{hv.VIRGL_VERSION}", text, consumer)
