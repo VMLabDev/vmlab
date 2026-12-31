@@ -114,7 +114,7 @@ page cmd_console {
   DOC
 
   p <<DOC
-    *Unfinished, not in a release:* for a lab on a server
+    *Unfinished, do not use yet:* for a lab on a server
     ([Labs on a server](guide_server_mode)) the command uses a VNC viewer on
     your machine, chosen as above, and prints an address and a password when it
     finds none. The native viewer and `--clipboard` do not work there yet. After
