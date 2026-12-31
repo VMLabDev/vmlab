@@ -83,7 +83,8 @@ impl Menu {
     pub fn moved(&mut self, pointer: (f64, f64)) -> bool {
         let (width, height) = Self::size(self.scale);
         let (x, y) = (pointer.0 - f64::from(self.x), pointer.1 - f64::from(self.y));
-        let is_inside = (0. ..f64::from(width)).contains(&x) && (0. ..f64::from(height)).contains(&y);
+        let is_inside =
+            (0. ..f64::from(width)).contains(&x) && (0. ..f64::from(height)).contains(&y);
         let chosen = is_inside.then(|| y as usize / (ROW * self.scale) as usize);
         std::mem::replace(&mut self.chosen, chosen) != chosen
     }
@@ -147,7 +148,11 @@ mod tests {
             let messages = strokes(keys);
             let mut down = Vec::new();
             for message in &messages {
-                let Message::Key { qcode, down: is_down } = message else {
+                let Message::Key {
+                    qcode,
+                    down: is_down,
+                } = message
+                else {
                     panic!("{message:?}");
                 };
                 assert!(crate::input::KEYS.iter().any(|(_, key)| key == qcode));

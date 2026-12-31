@@ -466,7 +466,10 @@ async fn console(incoming: Incoming, runtime: &Path) {
             Err(error) => return incoming.refuse(RefuseCode::NotAllowed, &has_none(error)),
         },
         Kind::Clipboard => match LabClient::connect(&lab_socket_in(runtime, lab)).await {
-            Ok(daemon) => clipboard::serve(incoming.accept(), daemon, machine).await,
+            Ok(daemon) => {
+                let machine = machine.to_owned();
+                clipboard::serve(incoming.accept(), daemon, machine).await
+            }
             Err(error) => return incoming.refuse(RefuseCode::NotAllowed, &has_none(error.into())),
         },
         _ => match tokio::net::UnixStream::connect(folder.join("vnc.sock")).await {

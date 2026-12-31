@@ -471,9 +471,7 @@ pub(super) fn run(cli: &Cli) -> Result<Option<ExitCode>> {
     });
     match end {
         Ok(exit) => {
-            if let (Exit::Code(0), Command::Console { vm, tcp, clipboard }) =
-                (exit, &cli.command)
-            {
+            if let (Exit::Code(0), Command::Console { vm, tcp, clipboard }) = (exit, &cli.command) {
                 let (lab, vm) = lab::split_vm_ref(vm)?;
                 let lab = lab.or(name).context("the command names no lab")?;
                 super::console::open_from_server(&server, &lab, &vm, *tcp, clipboard.as_deref())?;

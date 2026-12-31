@@ -1634,7 +1634,7 @@ mod tests {
         let open = move |want| -> std::pin::Pin<Box<dyn Future<Output = _> + Send>> {
             let program = program.clone();
             Box::pin(async move {
-                let start = async |_: &Path| bail!("it was started again");
+                let start = async |_| bail!("it was started again");
                 Ok(call_at(&program, "lab", want, start).await?.0)
             })
         };
@@ -1662,7 +1662,7 @@ mod tests {
         let error = viewer.send(set("refuse")).await.unwrap_err().to_string();
         assert!(error.contains("nobody is logged in"), "{error}");
         // The viewer reaches nothing else of the lab.
-        for other in [get("b"), LabRequest::LabStatus {}] {
+        for other in [get("b"), LabRequest::Status {}] {
             let error = viewer.send(other).await.unwrap_err().to_string();
             assert!(error.contains("not for the viewer of a"), "{error}");
         }

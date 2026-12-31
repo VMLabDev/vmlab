@@ -22,6 +22,7 @@ use super::message::{Clip, bad};
 use crate::clientd::Want;
 use crate::proto::client::LabClient;
 use crate::proto::server::{Handler, Streamer};
+use crate::proto::vocab::WireRequest as _;
 use crate::proto::{CommandError, LabRequest};
 
 /// The longest text. The viewer takes no longer answer, and the lab daemon no longer
@@ -123,8 +124,7 @@ async fn read_text(stream: &mut (impl AsyncRead + Unpin), first: Clip<'_>) -> io
 }
 
 /// Serves a channel of the kind `clipboard`: one request to this lab daemon.
-pub(crate) async fn serve(mut channel: Channel, lab: LabClient, machine: &str) -> io::Result<()> {
-    let machine = machine.to_owned();
+pub(crate) async fn serve(mut channel: Channel, lab: LabClient, machine: String) -> io::Result<()> {
     let request = async {
         let first = read_message(&mut channel).await?;
         io::Result::Ok(match Clip::decode(&first.unwrap_or_default())? {
