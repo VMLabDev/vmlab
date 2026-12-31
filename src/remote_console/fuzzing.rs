@@ -64,10 +64,16 @@ fn messages(data: &[u8]) {
         assert_eq!(message.encode(), data);
     }
     if let Ok(message) = decode_input(data) {
-        assert_eq!(decode_input(&encode_display(&message).unwrap()).unwrap(), message);
+        assert_eq!(
+            decode_input(&encode_display(&message).unwrap()).unwrap(),
+            message
+        );
     }
     if let Ok(message) = decode_state(data) {
-        assert_eq!(decode_state(&encode_display(&message).unwrap()).unwrap(), message);
+        assert_eq!(
+            decode_state(&encode_display(&message).unwrap()).unwrap(),
+            message
+        );
     }
 }
 
@@ -121,7 +127,9 @@ fn both_ends(mut data: &[u8]) {
             ended.store(true, std::sync::atomic::Ordering::Relaxed);
             Ok(())
         };
-        let sent = sender.send(&marks, &pixels[..], stride, flags, send).unwrap();
+        let sent = sender
+            .send(&marks, &pixels[..], stride, flags, send)
+            .unwrap();
         assert_eq!(sent, ended.into_inner());
     }
     assert!(size.columns() * BLOCK >= size.width());
@@ -136,7 +144,12 @@ fn the_fuzz_body_holds_over_a_seeded_mutator() {
     let mut packer = Packer::new().unwrap();
     for (column, row) in [(0, 0), (1, 0), (1, 1)] {
         let sides = [(64, 64), (36, 64), (36, 6)][seeds.len().min(2)];
-        assert_eq!(packer.add(column, row, &vec![7; sides.0 * sides.1 * 4]).unwrap(), None);
+        assert_eq!(
+            packer
+                .add(column, row, &vec![7; sides.0 * sides.1 * 4])
+                .unwrap(),
+            None
+        );
         seeds.push(Vec::new());
     }
     let size = Size::new(100, 70).unwrap();
@@ -144,7 +157,10 @@ fn the_fuzz_body_holds_over_a_seeded_mutator() {
     for message in [
         FromServer::Size(size).encode(),
         packer.finish().unwrap(),
-        FromServer::End { flags: FrameFlags(1) }.encode(),
+        FromServer::End {
+            flags: FrameFlags(1),
+        }
+        .encode(),
     ] {
         script.extend((message.len() as u16).to_le_bytes());
         script.extend(message);
@@ -170,7 +186,9 @@ fn the_fuzz_body_holds_over_a_seeded_mutator() {
     // A small generator, so that each run is the same.
     let mut state = 0x9e37_79b9_u64;
     let mut random = |below: usize| {
-        state = state.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+        state = state
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
         (state >> 33) as usize % below
     };
     for seed in &seeds {

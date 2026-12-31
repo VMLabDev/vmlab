@@ -153,7 +153,8 @@ impl Newest {
     /// Waits until the client wants a picture and there is a new one.
     fn next(&self) -> Option<(Frame, Marks)> {
         let waits = |state: &mut State| {
-            !state.over && (state.frame.is_none() || state.sent.saturating_sub(state.shown) >= AHEAD)
+            !state.over
+                && (state.frame.is_none() || state.sent.saturating_sub(state.shown) >= AHEAD)
         };
         let mut state = self
             .changed
@@ -238,8 +239,7 @@ fn send_pictures(
             .buffers
             .get(frame.buffer as usize)
             .ok_or_else(|| bad("the machine has no such buffer"))?;
-        let is_picture =
-            sender.send(&marks, pixels, surface.stride as usize, frame.flags, send)?;
+        let is_picture = sender.send(&marks, pixels, surface.stride as usize, frame.flags, send)?;
         client.release(surface.id, frame.buffer, frame.seq)?;
         if is_picture {
             newest.sent();
