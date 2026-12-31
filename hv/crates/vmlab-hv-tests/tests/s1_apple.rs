@@ -6060,7 +6060,7 @@ fn the_asahi_gpu_driver_binds_to_the_agx_and_creates_render_d128() {
     let hv = std::fs::read_to_string(&machine.hv_log).unwrap_or_default();
     for line in [
         "the firmware is in the handoff",
-        "the init data at",
+        "the init data of V13_5 at",
         "Initialize",
     ] {
         assert!(hv.contains(line), "vmlab-hv's log lacks {line:?}\n{hv}");
