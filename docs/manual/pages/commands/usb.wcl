@@ -3,7 +3,7 @@ page cmd_usb {
   chapter_header "vmlab usb" {
     kicker       = "Commands · reference"
     reading_time = "4 min read"
-    updated      = "2026-10-19"
+    updated      = "2026-12-31"
     version      = "vmlab 0.9"
   }
 
@@ -24,6 +24,11 @@ page cmd_usb {
       | "`detach`" | "Unplug a host USB device from a VM and give it back to the host." |
       | "`-h`, `--help`" | "Print help." |
   }
+
+  p <<DOC
+    With a server of the unfinished [server mode](cmd_server), the host is
+    the server: `vmlab usb` lists and attaches what is plugged in there.
+  DOC
 
   h2 "Selectors"
 

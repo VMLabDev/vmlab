@@ -267,6 +267,19 @@ fn resolve_named(
     root: &Path,
     crate::config::host_paths::Named { path, has_home, .. }: crate::config::host_paths::Named<'_>,
 ) {
+    *path = named(client, root, path, has_home);
+}
+
+/// A path that somebody writes again as it is in the lab file, to name what has it
+/// there: in the form of the model of the lab with this root.
+pub(crate) fn as_in_model(root: &Path, path: &Path) -> PathBuf {
+    match Client::of(root) {
+        Some(client) => named(&client, root, path, false),
+        None => path.to_owned(),
+    }
+}
+
+fn named(client: &Client, root: &Path, path: &Path, has_home: bool) -> PathBuf {
     let home = has_home.then(|| client.about().map(|about| about.home).ok());
     let written =
         crate::labd::share_plan::resolve_share_host(root, home.flatten().as_deref(), path);
@@ -274,12 +287,12 @@ fn resolve_named(
     // Inside of the lab folder it keeps the short form, which is also the one of
     // a template (§6.1). Not for a folder with the name `~`: that would be read
     // as the home folder of the account on the server.
-    *path = match real.strip_prefix(root) {
+    match real.strip_prefix(root) {
         Ok(inside) if !inside.as_os_str().is_empty() && !inside.starts_with("~") => {
             inside.to_owned()
         }
         _ => real,
-    };
+    }
 }
 
 // ---- Folders with links --------------------------------------------------
@@ -620,6 +633,29 @@ mod tests {
             resolve_for(Some(&client), own, Path::new("/iso")),
             mount.join("iso")
         );
+    }
+
+    #[test]
+    fn a_path_that_is_written_again_names_the_same_playbook() {
+        let state = tempfile::tempdir().unwrap();
+        let client = client(state.path());
+        let root = client.place(Path::new("/home/ann/lab"));
+        std::fs::create_dir_all(&root).unwrap();
+        for written in ["plays/web", "./plays/web", "../shared/web", "/srv/web"] {
+            let text = format!(
+                "import <vmlab.wcl>\nlab \"demo\" {{ vm \"a\" {{ template = \"x86_64/a\" \
+                 playbook \"{written}\" {{ play = \"p\" }} }} }}\n"
+            );
+            let file = crate::config::load_lab_source(&text, "<test>", &root).unwrap();
+            let path = &file.lab.vms[0].playbooks[0].path;
+            assert_eq!(&as_in_model(&root, written.as_ref()), path, "{written}");
+            // As `playbook list` shows it.
+            let shown = visible(path);
+            assert_eq!(&as_in_model(&root, &shown), path, "{written}");
+        }
+        // Without a server it is compared as it is.
+        let own = Path::new("/home/ann/lab");
+        assert_eq!(as_in_model(own, "./a".as_ref()), Path::new("./a"));
     }
 
     #[test]

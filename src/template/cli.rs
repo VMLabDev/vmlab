@@ -607,15 +607,13 @@ fn split_build_target(
 /// "that one is a push" as the answer to which command to send instead.
 /// The arch a template name is declared for in the lab file here, when
 /// `stop` was not told one: the only one, or an error naming them all.
-async fn declared_arch(sup: &SupClient, cwd: &Path, name: &str) -> Result<String> {
-    let root = crate::paths::find_lab_root(cwd)
-        .context("no lab file here to find the template's arch in; pass --arch")?;
+async fn declared_arch(sup: &SupClient, root: &Path, name: &str) -> Result<String> {
     let path = root.join(crate::paths::LAB_FILE);
     let declared: Vec<DeclaredTemplate> = ask(
         sup,
         SupRequest::TemplateList {
-            lab: lab_of(&root),
-            root: root.clone(),
+            lab: lab_of(root),
+            root: root.to_path_buf(),
             file: Some(path.clone()),
         },
     )
@@ -641,7 +639,11 @@ async fn declared_arch(sup: &SupClient, cwd: &Path, name: &str) -> Result<String
 async fn stop(sup: &SupClient, name: String, arch: Option<String>) -> Result<()> {
     let arch = match arch {
         Some(arch) => arch,
-        None => declared_arch(sup, &std::env::current_dir()?, &name).await?,
+        None => {
+            let root = crate::cli::lab::lab_root_here()
+                .context("no lab file here to find the template's arch in; pass --arch")?;
+            declared_arch(sup, &root, &name).await?
+        }
     };
     let lab = lab_here();
     let build = SupRequest::TemplateStopBuild {
@@ -684,8 +686,12 @@ async fn push(
     upload_limit: Option<u64>,
 ) -> Result<()> {
     // The git origin of the directory the user is standing in — a fact only
-    // this process has, so it travels with the request.
-    let source = source.or_else(detect_git_source);
+    // this process has, so it travels with the request. For a client of a server
+    // the client has looked for it.
+    let source = match source {
+        None if !crate::client_paths::is_served() => detect_git_source(),
+        source => source,
+    };
     // File the push under the lab the shell is in, when it is in one, so a
     // console watching that lab sees it and can stop it.
     let lab = lab_here();
@@ -1205,7 +1211,7 @@ fn human_size(bytes: u64) -> String {
 /// Best-effort source-repo URL for the package link: the git `origin` remote
 /// of the current directory, normalised to a web URL. Returns `None` when
 /// there is no git, no `origin`, or it isn't a URL we can normalise.
-fn detect_git_source() -> Option<String> {
+pub(crate) fn detect_git_source() -> Option<String> {
     let out = std::process::Command::new("git")
         .args(["config", "--get", "remote.origin.url"])
         .output()
