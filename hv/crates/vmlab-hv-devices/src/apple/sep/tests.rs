@@ -1963,6 +1963,32 @@ fn the_credential_manager_answers_a_27_3_1_guest_through_its_buffers() {
         assert_eq!(replies, no);
         assert!(written.iter().all(|byte| *byte == 0));
     }
+    // A password in a context (card #3848): the guest gets it through its
+    // buffers, no snapshot has it, and a restore and a reset end it.
+    for restore in [true, false] {
+        let handle = contexts::entered(&mut sep.credentials, contexts::USER);
+        let ask = contexts::question_for_the_password(&handle);
+        let (replies, written) = send(&mut sep, &memory, credentials::DATA, &ask);
+        // The packing adds 33 bytes to the 7 of the password.
+        assert_eq!(replies, [message(SCRD_ENDPOINT, REQUEST, 12 + 40, 0, 0)]);
+        let packed = &written[credentials::ANSWER_HEAD..][..40];
+        let password = contexts::open(&mut sep.credentials, &handle, packed);
+        assert_eq!(password, Ok(b"made up".to_vec()));
+        let state = sep.save_state().unwrap();
+        let text = String::from_utf8(state.clone()).unwrap();
+        // As text, and as a list of its bytes.
+        assert!(!text.contains("made up") && !text.contains("109,97,100"));
+        if restore {
+            sep.restore_state(&state).unwrap();
+        } else {
+            sep.reset().unwrap();
+            boot(&mut sep);
+            set_up_buffers(&mut sep, SCRD_ENDPOINT, (INPUT, 4096), (OUTPUT, 4096));
+        }
+        let (replies, written) = send(&mut sep, &memory, credentials::DATA, &ask);
+        assert_eq!(replies, no);
+        assert!(written.iter().all(|byte| *byte == 0));
+    }
     // A command that is not built, and a buffer that is too small.
     assert_eq!(send(&mut sep, &memory, 0x33, &[]).0, no);
     set_up_buffers(&mut sep, SCRD_ENDPOINT, (INPUT, 16), (OUTPUT, 4096));
