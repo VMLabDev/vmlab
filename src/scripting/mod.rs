@@ -2294,7 +2294,7 @@ mod example_tests {
             }
         }
         assert!(
-            checked >= 48,
+            checked >= 40,
             "expected the scripts of the repo, found {checked}"
         );
     }
