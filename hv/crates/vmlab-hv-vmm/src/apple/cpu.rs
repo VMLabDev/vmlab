@@ -98,6 +98,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use parking_lot::Mutex;
 use vmlab_hv_devices::IrqLine;
 use vmlab_hv_tcg_aarch64::sysreg::{self, CpuModel, encoding};
+use vmlab_hv_tcg_aarch64::state::UNCOUNTED;
 use vmlab_hv_tcg_aarch64::{State, amx};
 
 use super::pmu;
@@ -563,6 +564,18 @@ impl CoreRows {
         self.pmu_deadline = None;
     }
 
+    /// The value of a counter of the PMU that stands still, which needs no
+    /// count of the instructions (card #3784). `None`: it counts now, or
+    /// `encoding` is no counter.
+    fn standing(&mut self, encoding: u16) -> Option<u64> {
+        let n = pmu::PMC.iter().position(|e| *e == encoding)?;
+        let registers = pmu::Registers {
+            slots: self.pmu?,
+            values: &mut self.values,
+        };
+        (!registers.counting(n)).then(|| registers.counter(n))
+    }
+
     /// Bring the counters to the instruction count `now` of the core, and
     /// work out the next overflow. `Some`: the level of the PMU's FIQ
     /// source, under `apple-m1`.
@@ -640,8 +653,10 @@ pub const APCTL: u16 = vmlab_hv_tcg_aarch64::stored::APCTL;
 /// Those that macOS 27.3.1 reads most beside them (card #3784): five more
 /// rows that only store one, two registers of AMX, which the core answers
 /// from its state, and `IPI_SR_EL1`, a level of the machine. None needs the
-/// count of the instructions, as the counters of the PMU do.
-pub const THUNK_READS: [u16; 15] = [
+/// count of the instructions, as the two fixed counters of the PMU do. The
+/// other eight, `PMC2` to `PMC9`, need it only while they count: the thunk
+/// reads one that stands still ([`CoreRows::standing`]).
+pub const THUNK_READS: [u16; 23] = [
     CNTVCT_ALIAS,
     APCTL,
     row(7, 15, 0, 3),
@@ -657,6 +672,14 @@ pub const THUNK_READS: [u16; 15] = [
     amx::STATE_T,
     amx::CTL_EL1,
     IPI_SR,
+    pmu::PMC[2],
+    pmu::PMC[3],
+    pmu::PMC[4],
+    pmu::PMC[5],
+    pmu::PMC[6],
+    pmu::PMC[7],
+    pmu::PMC[8],
+    pmu::PMC[9],
 ];
 /// Those that the thunk writes (`Hooks::thunk_writes`, card #3784): `APCTL`,
 /// whose write changes the keys that the context of a block names, a row
@@ -1183,6 +1206,9 @@ impl Cores {
                     rows = self.rows[id].lock();
                 }
                 if rows.pmu.is_some() && pmu::REGISTERS.contains(&encoding) {
+                    if state.retired == UNCOUNTED {
+                        return rows.standing(encoding).filter(|_| write.is_none());
+                    }
                     return Some(self.pmu_register(id, rows, state.retired, encoding, write));
                 }
                 if let Some(mut value) = write {

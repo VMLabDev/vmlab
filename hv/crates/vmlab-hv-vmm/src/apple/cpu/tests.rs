@@ -284,6 +284,7 @@ mod p2 {
     use super::*;
     use vmlab_hv_tcg::FlatMemory;
     use vmlab_hv_tcg_aarch64::sysreg::reg;
+    use vmlab_hv_tcg_aarch64::asked::What;
     use vmlab_hv_tcg_aarch64::{Cpu, Stop};
 
     const BASE: u64 = 0x4000_0000;
@@ -769,13 +770,18 @@ mod p2 {
     }
 
     /// The thunk of compiled code knows no count of the instructions, which
-    /// a register of the PMU needs (card #3123).
+    /// a register of the PMU needs (card #3123), but for a counter that can
+    /// stand still (card #3784).
     #[test]
-    fn the_thunk_asks_for_no_register_of_the_pmu() {
+    fn the_thunk_asks_for_no_register_of_the_pmu_that_always_needs_the_count() {
+        use crate::apple::pmu::{PMC, REGISTERS};
         let f = m1_cores();
+        for encoding in THUNK_WRITES {
+            assert!(!REGISTERS.contains(&encoding), "{encoding:#x}");
+        }
         for encoding in THUNK_READS.into_iter().chain(THUNK_WRITES) {
             assert!(
-                !crate::apple::pmu::REGISTERS.contains(&encoding),
+                !REGISTERS.contains(&encoding) || PMC[2..].contains(&encoding),
                 "{encoding:#x}"
             );
             assert!(
@@ -783,6 +789,76 @@ mod p2 {
                 "{encoding:#x}"
             );
         }
+    }
+
+    /// Card #3784: the thunk reads a counter of the PMU that stands still,
+    /// and the loop one that counts, with the same values and the same state
+    /// of the PMU as the loop alone. `PMC7` counts instructions in the second
+    /// half of the program, `PMC2` counts an event that stands still.
+    #[test]
+    fn the_thunk_reads_a_counter_of_the_pmu_that_stands_still_and_the_loop_one_that_counts() {
+        use crate::apple::pmu::{PMC, PMCR0, PMCR1, PMESR0, PMESR1};
+        let read = |n: usize, rt| mrs(rt, u32::from(PMC[n]));
+        let write = |encoding: u16| msr(u32::from(encoding), 4);
+        // A loop of 300 rounds that adds what it reads of the two counters.
+        let turn = [
+            0xd280_2585, // movz x5, #300
+            read(2, 1),
+            0x8b01_0063, // add x3, x3, x1
+            read(7, 1),
+            0x8b01_0063, // add x3, x3, x1
+            0xf100_04a5, // subs x5, x5, #1
+            0x54ff_ff61, // b.ne -20
+            0xf800_8543, // str x3, [x10], #8
+        ];
+        let mut program = vec![
+            0xd280_0f64, // movz x4, #123
+            write(PMC[2]),
+            write(PMC[7]),
+            0xd280_1fe4, // movz x4, #0xff
+            write(PMCR0),
+            0xd29f_e004, // movz x4, #0xff00
+            write(PMCR1),
+            0xd280_00a4, // movz x4, #5: PMC2 counts an event that stands still
+            write(PMESR0),
+        ];
+        program.extend(turn);
+        // movz x4, #0x8c00: PMC7 counts instructions, from that value.
+        program.extend([0xd291_8004, write(PMESR1), write(PMC[7])]);
+        program.extend(turn);
+        let mut ends = Vec::new();
+        for (jit, served) in [(false, false), (true, false), (true, true)] {
+            let f = m1_cores();
+            let (mut cpu, end) = start(&f, 0, &program);
+            cpu.set_jit(jit).unwrap();
+            if served {
+                cpu.hooks.thunk_reads = &THUNK_READS;
+            }
+            cpu.count_registers(true);
+            assert_eq!(cpu.run(5000), Stop::Budget);
+            assert_eq!(cpu.state.pc(), end);
+            if served {
+                let lines = cpu.asked().unwrap().sorted();
+                let of = |n: usize| {
+                    let name = What::Read(PMC[n]);
+                    let line = lines.iter().find(|line| line.0 == name).unwrap();
+                    (line.2, line.3)
+                };
+                let ((still, a), (first, second)) = (of(2), of(7));
+                assert_eq!((still + a, first + second), (600, 600));
+                assert!(still >= 590, "{still}");
+                assert!((290..=300).contains(&first), "{first}: while it stands still");
+            }
+            cpu.state.retired = 0;
+            let values: Vec<_> = PMC.iter().map(|e| f.value(0, *e)).collect();
+            ends.push((results(&cpu), cpu.state.clone(), values));
+        }
+        assert!(ends[0] == ends[1], "the loop differs");
+        assert!(ends[0] == ends[2], "the thunk differs");
+        let sums = &ends[0].0;
+        assert_eq!(sums[0], 2 * 300 * 123);
+        let stood = 300 * 123 + 300 * 0x8c00;
+        assert!(sums[1] - sums[0] > stood + 300 * 600, "PMC7 counted: {sums:?}");
     }
 
     /// Card #3784: each register that the thunk of compiled code reads or

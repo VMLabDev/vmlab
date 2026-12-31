@@ -296,10 +296,11 @@ pub type InstructionHook = fn(state: &mut State, word: u32) -> bool;
 pub struct Hooks {
     pub register: Option<RegisterHook>,
     pub instruction: Option<InstructionHook>,
-    /// The registers of `register` whose `MRS` asks nothing that only the
-    /// loop holds, as the count of the instructions that ran
-    /// (`State::retired`): the thunk of compiled code asks the hook for them,
-    /// and the run goes on (card #3123, G824).
+    /// The registers of `register` whose `MRS` the thunk of compiled code
+    /// asks the hook for, and the run goes on (card #3123, G824). The thunk
+    /// does not know the count of the instructions that ran: it gives the
+    /// hook `state::UNCOUNTED` in `State::retired`. A hook that needs the
+    /// count gives no answer then, changes nothing, and the loop asks again.
     pub thunk_reads: &'static [u16],
     /// The same for the `MSR` of a register of `register` (card #3784). The
     /// thunk looks at the interrupt lines again after it.
@@ -4117,7 +4118,11 @@ fn hooked(hooks: &Hooks, state: &mut State, encoding: u16, write: Option<u64>) -
     {
         return None;
     }
-    hooks.register.as_ref()?(state, encoding, write)
+    let hook = hooks.register.as_ref()?;
+    let retired = std::mem::replace(&mut state.retired, crate::state::UNCOUNTED);
+    let read = hook(state, encoding, write);
+    state.retired = retired;
+    read
 }
 
 /// The code of the block at the PC after the thunk ran the last
