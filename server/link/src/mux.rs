@@ -108,17 +108,21 @@ pub enum Kind {
     Files,
     Changes,
     Vnc,
+    /// One connection to a port of the client.
     Forward,
+    /// Which ports the client shall open.
+    Ports,
 }
 
 impl Kind {
-    pub const ALL: [Kind; 6] = [
+    pub const ALL: [Kind; 7] = [
         Kind::Status,
         Kind::Command,
         Kind::Files,
         Kind::Changes,
         Kind::Vnc,
         Kind::Forward,
+        Kind::Ports,
     ];
 
     pub fn code(self) -> u16 {
@@ -129,6 +133,7 @@ impl Kind {
             Kind::Changes => 4,
             Kind::Vnc => 5,
             Kind::Forward => 6,
+            Kind::Ports => 7,
         }
     }
 
@@ -138,7 +143,9 @@ impl Kind {
 
     pub fn class(self) -> Class {
         match self {
-            Kind::Status | Kind::Command | Kind::Changes | Kind::Vnc => Class::Interactive,
+            Kind::Status | Kind::Command | Kind::Changes | Kind::Vnc | Kind::Ports => {
+                Class::Interactive
+            }
             Kind::Files | Kind::Forward => Class::Bulk,
         }
     }
