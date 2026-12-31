@@ -285,12 +285,12 @@ def unlock(a: Accounts, wid: str) -> None:
 
 def log_on(a: Accounts) -> None:
     """A user of the test is on the desktop, because the clipboard belongs to somebody."""
-    password = "E2e-console-1"
-    on_windows(a, f"net user e2e {password} /add; net localgroup Administrators e2e /add; "
+    # Windows takes no password that has the name of the user in it.
+    user, password = "tester", "Viewer-Console-1"
+    values = {"AutoAdminLogon": "1", "DefaultUserName": user, "DefaultPassword": password, "DefaultDomainName": "."}
+    on_windows(a, f"net user {user} {password} /add; if ($LASTEXITCODE) {{ exit 1 }}; "
                   "$key = 'HKLM:\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Winlogon'; "
-                  "Set-ItemProperty $key AutoAdminLogon 1; Set-ItemProperty $key DefaultUserName e2e; "
-                  f"Set-ItemProperty $key DefaultPassword {password}; "
-                  "Set-ItemProperty $key DefaultDomainName $env:COMPUTERNAME")
+                  + "; ".join(f"Set-ItemProperty $key {name} '{value}' -Type String" for name, value in values.items()))
     a.dana("vm", "restart", "win", timeout=900)
     a.ready("win", timeout=600)
     a.h.wait_until(lambda: a.named("clipboard", "get", f"{NAME}/win", check=False).code == 0, timeout=300,
