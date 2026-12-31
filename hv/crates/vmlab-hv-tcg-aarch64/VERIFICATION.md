@@ -1882,7 +1882,11 @@ the thunk:
   (`stored::target`): TPIDR, ELR, SPSR, ESR and FAR of EL1 and EL2, TPIDR_EL0
   and TPIDRRO_EL0, and SP_EL0 while SP is another register. No translation,
   no context of a block and no interrupt depends on one of them. It is one
-  store of the state (`jit::StateAccess::Store`, `stored::WRITE_ROW`).
+  store of the state (`jit::StateAccess::Store`, `stored::WRITE_WORD`).
+- **`MSR` of a register of a guarded bank of GXF** (`gxf::target`, card
+  #3784): TPIDR, VBAR, SPSR, ASPSR, ESR, ELR and FAR of GL1 and GL2, the
+  entry and the abort entry, and SP_GL12, while GXF is on. Only an entry to
+  the level, a return from it and an `MRS` read them, and no lock holds them.
 - **`MSR SPSel, #imm` above EL0** (`Builder::select_sp`). It stores one byte
   and ends its block, because the context names PSTATE.SP. The end of the
   block goes on to the block of the other context with the key of that
@@ -1892,12 +1896,27 @@ the thunk:
   the machine serves (`State::set_apctl`, `Context::apctl`), and a new state
   has none.
 
-A read of a register that the machine answers ends its block still. The
-thunk asks the hook of the machine for those that `Hooks::thunk_reads` names,
-the counter alias, `APCTL` without a copy and five rows of the Apple cores
-that only store a value, and the run goes on. The
-loop reads the others, among them the counters of the PMU, which need the
-count of the instructions that ran.
+An access of a register that the machine answers ends its block still. The
+thunk asks the hook of the machine for the reads that `Hooks::thunk_reads`
+names and the writes that `Hooks::thunk_writes` names, and the run goes on.
+For the M1 these are reads of the counter alias, of `APCTL` without a copy, of
+ten rows that only store a value, of two registers of AMX and of the pending
+fast IPI, and writes of `APCTL`, of one row and of the pending fast IPI (cards
+#3123 and #3784). After a write the thunk reads the interrupt lines of its CPU
+again, so an interrupt that the write made due comes before the next
+instruction.
+
+The thunk does not know the count of the instructions that ran, and says so to
+the hook (`state::UNCOUNTED`). A counter of the PMU that stands still has a
+value without it, so the thunk reads `PMC2` to `PMC9` then. One that counts,
+and so the two fixed counters, is read by the loop, which holds the count.
+
+The thunk also makes every access of SPRR and GXF that is defined
+(`guarded_register`, card #3784): a write of a permission register, its mask
+or a configuration goes to the MMU as in the loop, and the next block is found
+under the new rights. The loop runs the other accesses: a request of a fast IPI
+to another core, a write of a register of the PMU, and a write of a timer,
+which ends the slice for its new deadline.
 
 `ISR_EL1`, the counters, the timers and the registers that the machine
 answers stay outside, and so does every write of PSTATE that can make an
@@ -1914,6 +1933,12 @@ other two. `a_dc_zva_over_translated_code_drops_it` zeroes a function that ran
 in compiled code, and the end of the block that runs.
 `the_thunk_reads_the_registers_that_the_machine_names` compares the thunk with
 the loop for a register of the hook, and for its trap at EL0 and in a guest.
+`the_thunk_writes_the_registers_that_the_machine_names_and_looks_for_an_interrupt`
+does the same for a write, also for one that raises the line of its own CPU.
+`compiled_code_reads_and_writes_the_registers_of_sprr_and_gxf_as_the_loop_does`
+writes and reads every register of SPRR and GXF at each level, guarded and not,
+under each lock, and compares the state, the controls of the MMU and the
+exceptions of the interpreter, the loop and the thunk.
 
 ### Counts per translated block
 
