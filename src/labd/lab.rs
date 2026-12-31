@@ -10174,11 +10174,12 @@ lab "t" {
     async fn vm_restart_resumes_mounting() {
         let dir = tempfile::tempdir().unwrap();
         let (lab, calls) = up_with_a_mount_that_never_succeeds(dir.path()).await;
+        let before = calls.load(Ordering::SeqCst);
         lab.restart_machine("lin", false, &daemon_log("lin"))
             .await
             .unwrap();
-        let before = calls.load(Ordering::SeqCst);
         tokio::time::sleep(Duration::from_secs(1)).await;
+        assert!(lab.mount_tasks.lock_recover().contains_key("lin"));
         assert!(calls.load(Ordering::SeqCst) > before);
         lab.stop_machine("lin", false).await.unwrap();
         assert_mounting_ended(&lab, &calls).await;

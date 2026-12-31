@@ -62,7 +62,11 @@ fn server_doctor_still_contacts_the_server_for_a_broken_lab() {
     assert!(!result.status.success());
     let out = String::from_utf8_lossy(&result.stdout);
     let err = String::from_utf8_lossy(&result.stderr);
-    assert_eq!(out.matches("missing: lab configuration").count(), 1, "{out}");
+    assert_eq!(
+        out.matches("missing: lab configuration").count(),
+        1,
+        "{out}"
+    );
     assert!(err.contains("not paired"), "{err}");
 }
 
