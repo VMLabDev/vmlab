@@ -6580,7 +6580,8 @@ fn a_gl_textured_quad_and_cube_on_mesa_asahi_are_drawn_and_a_changed_texture_sho
                     "render_node": node,
                     "pci": {"bus": 0, "device": 0, "function": 0}, "rom": null},
     });
-    let mut machine = Running::start_with_extra(
+    // The model says at debug what a job's textures were made from.
+    let mut machine = Running::start_logged(
         dir.path(),
         &boot,
         &console,
@@ -6589,6 +6590,9 @@ fn a_gl_textured_quad_and_cube_on_mesa_asahi_are_drawn_and_a_changed_texture_sho
         &none,
         Some("apple-m1"),
         &extra,
+        Some(
+            "warn,vmlab_hv_vmm::apple=info,vmlab_hv_vmm::vcpu::emulated=info,vmlab_hv_devices::apple::agx=debug",
+        ),
     );
     let log = machine.wait_for("asahi init: shell");
     assert!(
@@ -6628,7 +6632,9 @@ fn a_gl_textured_quad_and_cube_on_mesa_asahi_are_drawn_and_a_changed_texture_sho
     // GR5 through the cache of GZ10b: the second frame's textures were
     // converted again because the guest wrote their pages.
     assert!(
-        hv.contains("the guest wrote the pages of"),
+        hv.lines()
+            .filter_map(textures_of_a_job)
+            .any(|(written, again)| written > 0 && again > 0),
         "the texture cache saw no guest write\n{}",
         machine.diagnostics()
     );
@@ -6636,6 +6642,23 @@ fn a_gl_textured_quad_and_cube_on_mesa_asahi_are_drawn_and_a_changed_texture_sho
     eprintln!("== serial ==\n{}", machine.serial());
     assert!(complaints.is_empty(), "{complaints:#?}");
     machine.quit();
+}
+
+/// What a debug line of the texture cache says of one job, or `None` for
+/// another line: how many of its textures have a page that was written since
+/// they were converted, and how many were made again, in part or whole.
+fn textures_of_a_job(line: &str) -> Option<(u64, u64)> {
+    let (_, said) = line.split_once("apple/agx: the textures of a job: ")?;
+    let count = |what: &str| -> u64 {
+        said.split(", ")
+            .find_map(|part| part.strip_suffix(what))
+            .and_then(|n| n.parse().ok())
+            .unwrap_or_else(|| panic!("no count of {what:?} in {line:?}"))
+    };
+    Some((
+        count(" have a page that was written since"),
+        count(" got some rows again") + count(" were made again"),
+    ))
 }
 
 /// A binary PPM (`P6`, 8 bits) as its width, height and RGB bytes.
