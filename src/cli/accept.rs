@@ -229,13 +229,11 @@ mod tests {
         assert_eq!(refusal(lab, &vm(r#"cdrom = "a.iso""#)), Ok(()));
         let share = r#"share { host = "." guest = "/s" }"#;
         assert_eq!(refusal(lab, &vm(share)), Ok(()));
-        let linux = format!("profile = \"linux-modern\" {share}");
-        assert_eq!(refusal(lab, &vm(&linux)), Ok(()));
+        for profile in ["linux-modern", "windows-11"] {
+            let fields = format!("profile = \"{profile}\" {share}");
+            assert_eq!(refusal(lab, &vm(&fields)), Ok(()), "{profile}");
+        }
         for (fields, what) in [
-            (
-                vm(&format!("profile = \"windows-11\" {share}")),
-                "vm \"a\" has a shared folder (`share`) and a Windows guest",
-            ),
             (
                 vm(&format!("profile = \"macos\" {share}")),
                 "vm \"a\" has a shared folder (`share`) and a macOS guest",

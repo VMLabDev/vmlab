@@ -1,0 +1,25 @@
+import <vmlab.wcl>
+
+// Server mode (PRD §23): a Linux and a Windows guest on the server share one
+// folder of the client. The scenario makes the folder `~/docs`.
+lab "e2e-server-windows" {
+  segment "lan" { subnet = "10.82.0.0/24" }
+
+  vm "lin" {
+    template = "x86_64/debian-13@13.20261001.1"
+    cpus     = 2
+    memory   = 1GiB
+    nic { segment = "lan" }
+    share { host = "both" guest = "/both" }
+  }
+
+  vm "win" {
+    template = "x86_64/windows-server-2025@26100.1742.9"
+    cpus     = 4
+    memory   = 4GiB
+    nic { segment = "lan" }
+    share { host = "both" guest = "C:\\both" name = "both" }
+    share { host = "~/docs" guest = "R:" readonly = true }
+    share { host = "parts/kit" guest = "S:" name = "kit" }
+  }
+}
