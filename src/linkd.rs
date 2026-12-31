@@ -437,9 +437,8 @@ async fn files(incoming: Incoming, work: &Work, number: ClientNumber) {
 
 /// The console of a machine of this account: the bytes of its VNC socket, or what the
 /// native viewer needs from its display socket, or a request for its clipboard to the
-/// daemon of the lab. No network reaches these sockets. The
-/// command `console` has looked at the lab and the machine before. This opens no path
-/// but the one of a socket (P2).
+/// daemon of the lab. No network reaches these sockets. The command `console` has looked at
+/// the lab and the machine before. This opens no path but the one of a socket (P2).
 async fn console(incoming: Incoming, runtime: &Path) {
     // The names become parts of a path.
     let names = std::str::from_utf8(incoming.data())

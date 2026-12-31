@@ -16,7 +16,7 @@ use winit::window::Window;
 use x11_dl::xlib;
 
 #[derive(Default)]
-struct State {
+pub struct State {
     manager: Option<manager::ZwpKeyboardShortcutsInhibitManagerV1>,
     seats: Vec<wl_seat::WlSeat>,
     /// The inhibitors that the compositor keeps to now.

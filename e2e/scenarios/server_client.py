@@ -9,6 +9,7 @@ container, as in `server_commands`. The templates are copied from
 """
 
 import hashlib
+import json
 import os
 import re
 import shutil
@@ -18,7 +19,7 @@ import time
 
 import rfb
 from harness import RESULTS, ScenarioFailed
-from scenarios.apps_windows import DISPLAY, geometry, start_x, stop, x
+from scenarios.apps_windows import DISPLAY, geometry, host_env, start_x, stop, x
 from scenarios.legacy import stage_template
 from scenarios.server_commands import Accounts, Terminal, as_user, want
 
@@ -233,8 +234,8 @@ def helpers(a: Accounts) -> list[str]:
     return a.h.run(["pgrep", "-u", "dana", "-f", "__vncbridge|vmlab-hv-viewer"], check=False).out.split()
 
 
-def open_window(a: Accounts, machine: str) -> str:
-    opened = x(a.h, *as_user("dana", "vmlab", "console", machine, cwd=LAB))
+def open_window(a: Accounts, machine: str, *options: str) -> str:
+    opened = x(a.h, *as_user("dana", "vmlab", "console", *options, machine, cwd=LAB))
     want(f"opened {NAME}/{machine} in vmlab-hv-viewer" in opened.out, f"console: {opened}")
     return a.h.wait_until(lambda: window(a, machine, "click to grab"), timeout=60, what=f"the picture of {machine}")
 
@@ -252,13 +253,45 @@ def shot(a: Accounts, wid: str, name: str) -> int:
         return colours(pixels.read())
 
 
+def clipboard(a: Accounts, wid: str) -> None:
+    """Text both ways, until the user turns it off for this server."""
+    def there() -> str:
+        return a.named("clipboard", "get", f"{NAME}/win", check=False).out.strip()
+
+    def copy(text: str) -> None:
+        subprocess.run(["xclip", "-selection", "clipboard", "-i"], input=text.encode(), env=host_env(),
+                       timeout=30, check=True)
+
+    copy("from the client")
+    x(a.h, "xdotool", "windowfocus", "--sync", wid)
+    a.h.wait_until(lambda: there() == "from the client", timeout=60, what="the text of the client in the guest")
+    # The first text of the guest after that only sets the baseline.
+    time.sleep(3)
+    a.named("clipboard", "set", f"{NAME}/win", "from the guest")
+    a.h.wait_until(lambda: x(a.h, "xclip", "-selection", "clipboard", "-o", check=False).out == "from the guest",
+                   timeout=60, what="the text of the guest at the client")
+    file = "/home/dana/.config/vmlab/servers/home/server.json"
+    with open(file) as entry:
+        before = entry.read()
+    with open(file, "w") as entry:
+        json.dump(json.loads(before) | {"clipboard": False}, entry)
+    copy("a secret")
+    time.sleep(5)
+    want(there() == "from the guest", "the clipboard goes to a server for which it is off")
+    refused = x(a.h, *as_user("dana", "vmlab", "console", "--clipboard", "win", cwd=LAB), check=False)
+    want(refused.code == 1 and "turned off" in refused.err, f"--clipboard when it is off: {refused}")
+    with open(file, "w") as entry:
+        entry.write(before)
+
+
 def native(a: Accounts) -> None:
     """The native viewer at the client, which has no graphics card, as the server has none."""
     before = ports_of_alice(a)
     for machine in ("win", "lin"):
-        wid = open_window(a, machine)
+        wid = open_window(a, machine, *(["--clipboard"] if machine == "win" else []))
         a.h.wait_until(lambda: shot(a, wid, f"server-console-{machine}") > 1, timeout=30, what=f"colours of {machine}")
         if machine == "win":
+            clipboard(a, wid)
             x(a.h, "xdotool", "windowkill", wid)
             a.h.wait_until(lambda: not helpers(a), timeout=20, what="the end of the helper after its window")
     want(ports_of_alice(a) == before, f"new ports on the server: {ports_of_alice(a) - before}")
@@ -276,9 +309,14 @@ def native(a: Accounts) -> None:
     out, errors = held.communicate(timeout=60)
     want(out == "from the viewer\n", f"the keys: {out!r} {errors!r}")
     on_linux(a, "systemctl start getty@tty1")
-    # The window stays during a cut, and has no picture.
+    x(a.h, "xdotool", "keydown", "Control_L", "keydown", "Alt_L", "click", "3", "keyup", "Alt_L", "keyup", "Control_L")
+    time.sleep(1)
+    shot(a, wid, "server-console-menu")
+    x(a.h, "xdotool", "key", "Escape")
+    # The window stays during a cut, has no picture and says that it waits.
     a.stop_service()
     a.h.wait_until(lambda: shot(a, wid, "server-console-cut") == 1, timeout=30, what="the window without a picture")
+    a.h.wait_until(lambda: window(a, "lin", "waiting for display"), timeout=10, what="the title that says so")
     time.sleep(3)
     a.start_service()
     a.h.wait_until(lambda: shot(a, wid, "server-console-after-cut") > 1, timeout=60, what="the picture after the cut")
