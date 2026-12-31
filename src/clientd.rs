@@ -130,8 +130,12 @@ pub(crate) enum Want {
     State,
     /// A channel for one command. All bytes after the answer are its bytes.
     Command,
-    /// The same for the console of this machine, as `lab/machine`.
+    /// The same for the console of this machine, as `lab/machine`: its VNC socket.
     Console(String),
+    /// Its pictures for the native viewer ([`crate::remote_console`]).
+    Picture(String),
+    /// Its input and its cursor.
+    Input(String),
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -160,6 +164,13 @@ enum Reply {
 pub(crate) struct Down {
     pub short: String,
     text: String,
+}
+
+impl Down {
+    /// The server is there and does not give this.
+    pub fn is_refused(&self) -> bool {
+        self.short == NoConnection::Refused(String::new()).short()
+    }
 }
 
 fn socket_path() -> PathBuf {
@@ -631,7 +642,13 @@ async fn caller(mut stream: UnixStream, program: &Arc<Program>) -> Result<Option
     let Some(channel) = channel else {
         return Ok(None);
     };
-    let (mut from_command, mut to_command) = stream.split();
+    carry(stream, channel).await;
+    Ok(None)
+}
+
+/// Carries the bytes between a command and its channel until one of them ends.
+pub(crate) async fn carry(mut command: UnixStream, channel: Channel) {
+    let (mut from_command, mut to_command) = command.split();
     let (mut from_server, mut to_server) = split(channel);
     tokio::select! {
         // The command never ends its side before it is done, so this means that
@@ -641,7 +658,6 @@ async fn caller(mut stream: UnixStream, program: &Arc<Program>) -> Result<Option
             let _ = to_command.shutdown().await;
         }
     }
-    Ok(None)
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -730,6 +746,8 @@ impl Program {
                 Want::State => return Ok((link, need, build, None)),
                 Want::Command => (Kind::Command, ""),
                 Want::Console(machine) => (Kind::Vnc, machine.as_str()),
+                Want::Picture(machine) => (Kind::Picture, machine.as_str()),
+                Want::Input(machine) => (Kind::Input, machine.as_str()),
             };
             match up.connection.open(kind, data.as_bytes()).await {
                 Ok(channel) => return Ok((link, need, build, Some(channel))),
@@ -741,6 +759,9 @@ impl Program {
                     }
                     tries += 1;
                     link.left(&up).await;
+                }
+                Err(error @ OpenError::Refused { .. }) => {
+                    return Err(NoConnection::Refused(error.to_string()));
                 }
                 Err(error) => return Err(NoConnection::Failed(error.to_string())),
             }
@@ -1428,6 +1449,53 @@ mod tests {
         assert!(refused.contains("web/a has no console now"), "{refused}");
         here.call(Want::State).await.unwrap();
         assert_eq!(here.link().now.borrow().started, 1);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_native_viewer_shows_a_machine_of_the_server_again_after_a_cut() {
+        use crate::hvdisplay::fake;
+        use crate::remote_console::tests::{Helper, with};
+        use vmlab_hv_display::{Message, Rect};
+
+        let display = fake::spawn(300, 200);
+        let server = server();
+        server.link_daemon_with_display(ALICE, &display.path).await;
+        let mut here = here(&server).await;
+        for name in ["web/b", "../web/a", "web"] {
+            let refused = here.call(Want::Picture(name.into())).await;
+            let refused = refused.map(|_| ()).unwrap_err();
+            let is_refused = refused.downcast_ref().is_some_and(Down::is_refused);
+            assert!(is_refused, "{refused:#}");
+        }
+
+        let socket = here.socket();
+        let helper = Helper::new(async move |want| {
+            let start = async |_| bail!("it was started again");
+            Ok(call_at(&socket, "lab", want, start).await?.0)
+        });
+        let first = fake::pattern(300, 200);
+        let (viewer, _) = with(helper.viewer().await, move |viewer| viewer.until(&first)).await;
+        let key = Message::Key {
+            qcode: "a".into(),
+            down: true,
+        };
+        viewer.client.send(&key).unwrap();
+        let inputs = display.inputs.clone();
+        wait_for("the key", || inputs.lock().unwrap().contains(&key)).await;
+
+        // The window of the viewer sees the end, and connects again.
+        here.wire.cut().await;
+        drop(with(viewer, |viewer| while viewer.client.receive().is_ok() {}).await);
+        let later = vec![7; 300 * 200 * 4];
+        let whole = Rect {
+            x: 0,
+            y: 0,
+            width: 300,
+            height: 200,
+        };
+        display.show(300, 200, later.clone(), vec![whole]);
+        here.wire.mend().await;
+        with(helper.viewer().await, move |viewer| viewer.until(&later)).await;
     }
 
     #[tokio::test]
