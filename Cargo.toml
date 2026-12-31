@@ -40,7 +40,7 @@ ebpf = ["dep:aya", "dep:vmlab-tap"]
 
 [dependencies]
 wcl_lang = { git = "https://github.com/wiltaylor/wcl.git", rev = "ec886d3d297aaaacba050109195d3b464eb5f025" }
-wscript = { git = "https://github.com/Configweave/wscript.git", rev = "faf09e6e4c7e8ed28611993aa8dc71633a67c028" }
+jarrah = { git = "https://github.com/Configweave/jarrah", rev = "e23e69645fd7e243cb8a6afd802695d0912a6982" }
 # Host <-> micro-VM init contract (container.json + the ctl channel) for OCI
 # containers in labs. Shared with the guest init (guest/cinit); plain serde,
 # so it builds for the host like any other dependency.
@@ -153,17 +153,6 @@ aws-lc-rs = { version = "1", default-features = false, features = ["alloc", "aws
 vmlab-port = { path = "server/port" }
 # test-util enables tokio::time::{pause, advance} for clock-driven expiry tests.
 tokio = { version = "1", features = ["full", "test-util"] }
-
-# The pinned wscript release has no host-type alias primitive. These two small
-# crates are vendored from that exact revision with the registry/checker support
-# needed to keep historical template scripts source-compatible (issue #67).
-# `wscript-vm` is vendored from the pinned revision itself, for the memory
-# limit of a script run and the refill of its instruction budget at a host
-# call (card #1086); `vendor/README.md` has each delta.
-[patch."https://github.com/Configweave/wscript.git"]
-wscript-core = { path = "vendor/wscript-core" }
-wscript-compiler = { path = "vendor/wscript-compiler" }
-wscript-vm = { path = "vendor/wscript-vm" }
 
 [lints.rust]
 unsafe_code = "deny"

@@ -23,7 +23,7 @@ use std::borrow::Cow;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use wscript::Script;
+use jarrah::Script;
 
 use crate::labd::vm_agent::{AgentSession, SessionEvent};
 
