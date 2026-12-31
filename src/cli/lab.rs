@@ -24,7 +24,10 @@ pub fn current_lab() -> Result<(String, std::path::PathBuf)> {
 
 pub(super) fn load_lab_here() -> Result<(crate::config::LabFile, std::path::PathBuf)> {
     let root = lab_root_here()?;
-    let file = crate::instance::load(&root)?;
+    let file = match lab_of_client() {
+        Some(lab) => load_lab_as(&root, &lab.name)?,
+        None => crate::instance::load(&root)?,
+    };
     Ok((file, root))
 }
 
@@ -2193,7 +2196,7 @@ pub fn cmd_playbook_list() -> Result<()> {
             println!(
                 "{} → {} play {}",
                 row["machine"].as_str().unwrap_or("?"),
-                row["path"].as_str().unwrap_or("?"),
+                crate::client_paths::shown(row["path"].as_str().unwrap_or("?")),
                 row["play"].as_str().unwrap_or("?"),
             );
             for var in row["vars"].as_array().unwrap_or(&Vec::new()) {

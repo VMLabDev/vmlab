@@ -1,7 +1,9 @@
-//! Original 8x16 fallback font, MIT licensed with this crate.
+//! Original 8x16 font, MIT licensed with this crate. The devices show text with it
+//! while a guest has none, and the viewer draws its menu.
 //! Each hexadecimal byte describes one five-pixel row, doubled vertically.
 //! Firmware font uploads replace these glyphs in VGA plane 2.
 
+/// One row of a character. The highest bit is its left pixel.
 pub fn row(ch: u8, y: usize) -> u8 {
     if !(1..15).contains(&y) {
         return 0;

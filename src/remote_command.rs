@@ -158,12 +158,7 @@ impl Request {
         }
         let rule = match place(cli.command()) {
             Place::Server(rule) => rule,
-            Place::NotYet(name) => return Err(refused(not_yet(name))),
-            Place::Client => {
-                return Err(refused(
-                    "This command does not run over the connection to a server.".into(),
-                ));
-            }
+            place => return Err(refused(place.refusal().unwrap_or_default())),
         };
         if let Some(word) = bad_reference(cli.command()) {
             return Err(refused(format!(
@@ -223,10 +218,6 @@ fn is_plain(path: &Path) -> bool {
 
 fn parse(words: &[String]) -> Result<Cli, clap::Error> {
     Cli::try_parse_from(std::iter::once("vmlab").chain(words.iter().map(String::as_str)))
-}
-
-pub(crate) fn not_yet(name: &str) -> String {
-    format!("`{name}` does not work with a server yet.")
 }
 
 struct Refused {
@@ -961,12 +952,14 @@ impl Running {
             status = &mut work => return Some(status.map_or(Exit::Code(1), Exit::of)),
             () = client => {}
         }
-        // No input comes any more.
-        let _ = keep.send(None);
         if goes_on {
+            // No input comes any more.
+            let _ = keep.send(None);
             let _ = work.await;
             return None;
         }
+        // It does not see an end of its input: it would take a part of a password or
+        // of a text for all of it.
         signal(Signal::SIGHUP);
         if tokio::time::timeout(HANG_UP, &mut work).await.is_err() {
             signal(Signal::SIGKILL);
@@ -1032,6 +1025,13 @@ pub(crate) fn own_words() -> Result<Vec<String>> {
     Ok(without_server(words.collect::<Result<_>>()?))
 }
 
+/// Adds an option to the words of a command, before those that are for another
+/// program.
+pub(crate) fn add_option(words: &mut Vec<String>, option: String) {
+    let end = words.iter().position(|word| word == "--");
+    words.insert(end.unwrap_or(words.len()), option);
+}
+
 fn without_server(words: Vec<String>) -> Vec<String> {
     let mut kept = Vec::new();
     let mut words = words.into_iter();
@@ -1086,6 +1086,7 @@ mod tests {
             (&["exec", "a", "--", "rm", "-rf", "$(id)"], false),
             (&["shell", "web/a"], false),
             (&["console", "web/a"], false),
+            (&["console", "web/a", "--clipboard=host-to-guest"], false),
             (&["logs", "-f", "web"], false),
             (&["vm", "start", "a"], true),
             (&["vm", "stop", "web/a", "--force"], true),
@@ -1097,6 +1098,20 @@ mod tests {
             (&["lab", "info", "web"], false),
             (&["lab", "stop", "web"], true),
             (&["lab", "destroy", "web"], true),
+            (&["vm", "ip", "a"], false),
+            (&["vm", "sendkeys", "a", "ret"], true),
+            (&["container", "logs", "a", "-f"], false),
+            (&["playbook", "apply", "a"], true),
+            (&["doctor"], false),
+            (&["usb", "list"], false),
+            (&["template", "pull", "ghcr.io/a/b:1"], true),
+            // Half of the input must not be taken for all of it.
+            (
+                &["template", "login", "r", "-u", "u", "--password-stdin"],
+                false,
+            ),
+            (&["clipboard", "set", "a"], false),
+            (&["clipboard", "set", "a", "text"], true),
         ] {
             let checked = request(words).check().ok().expect("it may run");
             assert_eq!(checked.handed.words, words);
@@ -1105,11 +1120,21 @@ mod tests {
             assert_eq!(checked.root.as_deref(), Some(Path::new("/home/ann/lab")));
         }
         for (words, why) in [
-            (&["vm", "ip", "a"][..], "`vm ip` does not work"),
-            (&["lab", "move", "web"], "`lab move` does not work"),
             (
-                &["console", "a", "--clipboard"],
-                "`console --clipboard` does not work",
+                &["dev", "sync", "status"][..],
+                "`dev` does not work with a server yet",
+            ),
+            (
+                &["lab", "move", "web"],
+                "`lab move` does not work with a server. The disks",
+            ),
+            (
+                &["debug", "a", "gdb"],
+                "`debug gdb` does not work with a server. It opens a port",
+            ),
+            (
+                &["vm", "sendkeys", "../a", "ret"],
+                "is no name of a lab or a machine",
             ),
             (&["server", "pair"], "does not run over the connection"),
             (&["server", "clients"], "does not run over the connection"),
@@ -1181,6 +1206,24 @@ mod tests {
         ] {
             let words = words.iter().map(|word| (*word).to_owned()).collect();
             assert_eq!(without_server(words), kept);
+        }
+    }
+
+    #[test]
+    fn an_option_goes_before_the_words_of_another_program() {
+        for (words, all) in [
+            (
+                &["template", "push", "a"][..],
+                &["template", "push", "a", "--x=1"][..],
+            ),
+            (
+                &["template", "push", "--", "a"],
+                &["template", "push", "--x=1", "--", "a"],
+            ),
+        ] {
+            let mut words: Vec<_> = words.iter().map(|word| (*word).to_owned()).collect();
+            add_option(&mut words, "--x=1".into());
+            assert_eq!(words, all);
         }
     }
 

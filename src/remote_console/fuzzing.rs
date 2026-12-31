@@ -9,7 +9,7 @@ use std::cell::RefCell;
 
 use vmlab_hv_display::{FrameFlags, Rect};
 
-use super::message::{FromClient, FromServer, decode_input, decode_state, encode_display};
+use super::message::{Clip, FromClient, FromServer, decode_input, decode_state, encode_display};
 use super::picture::{BLOCK, Marks, Receiver, Sender, Size};
 
 /// A picture of the fuzzer has this many pixels at most, so that a run stays fast.
@@ -61,6 +61,9 @@ fn messages(data: &[u8]) {
         assert_eq!(message.encode(), data);
     }
     if let Ok(message) = FromServer::decode(data) {
+        assert_eq!(message.encode(), data);
+    }
+    if let Ok(message) = Clip::decode(data) {
         assert_eq!(message.encode(), data);
     }
     if let Ok(message) = decode_input(data) {

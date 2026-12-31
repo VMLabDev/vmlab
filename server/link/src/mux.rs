@@ -116,10 +116,12 @@ pub enum Kind {
     Picture,
     /// Its keys and pointer, and its cursor in the other direction.
     Input,
+    /// One question or one text for the clipboard of a machine.
+    Clipboard,
 }
 
 impl Kind {
-    pub const ALL: [Kind; 9] = [
+    pub const ALL: [Kind; 10] = [
         Kind::Status,
         Kind::Command,
         Kind::Files,
@@ -129,6 +131,7 @@ impl Kind {
         Kind::Ports,
         Kind::Picture,
         Kind::Input,
+        Kind::Clipboard,
     ];
 
     pub fn code(self) -> u16 {
@@ -142,6 +145,7 @@ impl Kind {
             Kind::Ports => 7,
             Kind::Picture => 8,
             Kind::Input => 9,
+            Kind::Clipboard => 10,
         }
     }
 
@@ -158,7 +162,8 @@ impl Kind {
             | Kind::Ports
             | Kind::Picture
             | Kind::Input => Class::Interactive,
-            Kind::Files | Kind::Forward => Class::Bulk,
+            // A long text must not hold up keys and pictures.
+            Kind::Files | Kind::Forward | Kind::Clipboard => Class::Bulk,
         }
     }
 

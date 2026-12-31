@@ -535,6 +535,11 @@ async fn run_playbook(
     play: Option<String>,
     mode: playbook::PlaybookMode,
 ) -> Result<Value, CommandError> {
+    // It is written as in the lab file, whose paths were resolved for a client.
+    let playbook = playbook.map(|path| {
+        let path = crate::client_paths::as_in_model(&lab.root, path.as_ref());
+        path.display().to_string()
+    });
     let pb = playbook::resolve_playbook(
         &lab.config().lab,
         &machine,
