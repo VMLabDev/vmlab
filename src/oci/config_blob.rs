@@ -437,6 +437,31 @@ mod tests {
     }
 
     #[test]
+    fn first_boot_imports_survive_publish_pull_and_store() {
+        let dir = tempfile::tempdir().unwrap();
+        let entry = dir.path().join("first.ws");
+        std::fs::write(
+            &entry,
+            "use \"./setup.wscript\" as setup\nfn main(lab: Lab) { setup::run() }",
+        )
+        .unwrap();
+        std::fs::write(dir.path().join("setup.wscript"), "fn run() {}").unwrap();
+        let mut m = meta();
+        m.first_boot_script = Some(crate::scripting::files::embed(&entry).unwrap());
+        drop(dir);
+        let json = TemplateConfig::from_meta(&m).to_json().unwrap();
+        let pulled = TemplateConfig::from_json(&json)
+            .unwrap()
+            .into_meta(None)
+            .unwrap();
+        let stored = TemplateMeta::from_wcl(&pulled.to_wcl(), "template.wcl").unwrap();
+        assert_eq!(
+            stored.first_boot().unwrap().source,
+            m.first_boot_script.unwrap()
+        );
+    }
+
+    #[test]
     fn imported_logins_obey_declaration_rules_in_both_formats() {
         let mut m = meta();
         m.first_boot_script = None;
