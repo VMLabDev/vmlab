@@ -538,6 +538,9 @@ impl Remote {
                     batch.extend(&waiting.content[..]);
                 }
             }
+            if !lost.is_empty() {
+                self.room.notify_waiters();
+            }
             for waiting in lost {
                 waiting.end(Err(Errno::STALE));
             }

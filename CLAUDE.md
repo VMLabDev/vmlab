@@ -386,8 +386,9 @@ Module map under `src/`:
   6.7 of the design, unfinished), made by `linkd`, one for each client: the mounts and the
   removal of those left over (`mod.rs`), numbered requests that go out again after a cut and
   the limit of 20 s (`remote.rs`), what is known and which of two facts is newer
-  (`tree.rs`), what programs do with files, with writes behind (`files.rs`), and the only
-  place that uses `fuser` (`fuse.rs`). `tests.rs` works with real mounts and skips without
+  (`tree.rs`), what programs do with files, with writes behind (`files.rs`), the only
+  place that uses `fuser` (`fuse.rs`), and the requests without an answer, which the log
+  names after 60 s (`pending.rs`). `tests.rs` works with real mounts and skips without
   `/dev/fuse` or `fusermount3`.
 - `client_ports/` — the port forwards of a client (§23.8, unfinished; section 6.8 of the
   design): what crosses the connection and the datagrams on a stream (`mod.rs`), the end at
@@ -395,6 +396,12 @@ Module map under `src/`:
   end at `linkd` (`link.rs`) and the question whether Windows reaches a port of WSL
   (`windows.rs`). `labd/client_ports.rs` is the lab daemon's half: a private socket for each
   forward, the list of them, and what the client said.
+- `remote_console/` — the console of a machine on a server in the native viewer of the
+  client (section 6a of the design, unfinished): the messages of the channels `picture` and
+  `input` (`message.rs`), what changed in a picture and the check of each block before it is
+  unpacked (`picture.rs`), the server's end at the machine's `display.sock` (`server.rs`) and
+  the client's end, which serves a `display.sock` to the viewer (`client.rs`). `measure.rs`
+  has ignored tests that measure it.
 - `remote_command.rs` — a vmlab command over a `command` channel (section 8.2
   of the design), both ends: the messages, the filter for output on a terminal,
   and the program on the server, which gets its words on a pipe (`vmlab

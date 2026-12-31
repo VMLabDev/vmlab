@@ -57,6 +57,27 @@ pub(crate) struct Allowed {
 }
 
 impl List {
+    /// Explain refusals before the command sees a missing file or a mount
+    /// error. The file server still checks each operation independently.
+    pub fn check_operand(&self, path: &Path, need: Right) -> Result<()> {
+        use super::tree::{Access, Tree};
+
+        let real = resolve(path)?.real;
+        let tree = Tree::new(std::iter::once(self));
+        let why = match tree.access(&real) {
+            Access::Allowed(right) if right >= need => return Ok(()),
+            Access::Allowed(_) => "is read-only",
+            _ => "is not served",
+        };
+        bail!(
+            "{} {why}. Only the lab folder and accepted paths are served. \
+             Choose a path in {} or use a path declared in vmlab.wcl and accepted \
+             with the required access.",
+            path.display(),
+            self.lab.display()
+        )
+    }
+
     /// The paths that need a yes of the user (F10).
     pub fn outside(&self) -> impl Iterator<Item = (&PathBuf, &Allowed)> {
         let is_outside = |(path, _): &(&PathBuf, &Allowed)| !path.starts_with(&self.lab);

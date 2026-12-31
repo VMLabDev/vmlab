@@ -568,3 +568,8 @@ impl<'a> Script<'a> {
         fits.then_some((w, h))
     }
 }
+
+/// The messages of a console on a server: [`crate::remote_console::fuzzing`].
+pub fn remote_console(data: &[u8]) {
+    crate::remote_console::fuzzing::one(data);
+}

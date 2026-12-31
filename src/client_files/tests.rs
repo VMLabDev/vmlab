@@ -1853,3 +1853,19 @@ async fn who_waits_for_a_lab_learns_of_it() {
         .unwrap()
         .unwrap();
 }
+
+/// The server waits for each answer, so a request that fails in the middle has one too.
+#[test]
+fn a_panic_gives_an_error_as_the_answer() {
+    let world = World::new();
+    let list = Request::List(world.path("lab/src"));
+    let mut answers = Vec::new();
+    world.files.answer(list, b"", &mut |reply| {
+        if matches!(reply.answer, Answer::Names(_)) {
+            panic!("the test wants this one");
+        }
+        answers.push(reply.answer);
+        true
+    });
+    assert_eq!(answers, [error(Errno::IO)]);
+}

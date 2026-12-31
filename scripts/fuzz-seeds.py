@@ -581,3 +581,30 @@ files.mkdir(parents=True, exist_ok=True)
 (files / "script").write_bytes(bytes([
     2, 4, 0, 0b1011, 0x84, 0, 9, 8, 1, 0, 7, 1, 0, 18, 0, 0, 0x44, 1, 0x44, 9,
     15, 0, 0, 0x84, 1, 11, 0x44, 9, 2, 0, 0, 0x04, 12, 0, 0, 0x84, 2, 8]))
+
+# remote_console: a mode byte, then messages. Mode 0 has the messages of a picture,
+# each after its length: the size 100x70, two blocks (their place, the length, and a
+# zstd frame that says its size and has one run of one byte) and the end. Mode 1 is
+# one message, mode 2 paints areas for two correct ends
+# (`src/remote_console/fuzzing.rs`).
+def console_block(column, row, size):
+    run = struct.pack("<I", 1 | 1 << 1 | size << 3)[:3] + b"\x07"
+    frame = bytes.fromhex("28b52ffd60") + struct.pack("<H", size - 256) + run
+    return struct.pack("<HHI", column, row, len(frame)) + frame
+
+
+console = root / "remote_console" / "corpus"
+console.mkdir(parents=True, exist_ok=True)
+messages = [
+    b"\x02" + struct.pack("<II", 100, 70),
+    b"\x03" + console_block(0, 0, 64 * 64 * 4) + console_block(1, 1, 36 * 6 * 4),
+    b"\x05\x01\x00",
+]
+(console / "picture").write_bytes(
+    b"\x00" + b"".join(struct.pack("<H", len(message)) + message for message in messages))
+(console / "shown").write_bytes(b"\x01\x02" + struct.pack("<Q", 7))
+key = struct.pack("<IHHII", 19, 8, 0, 1, 3) + b"ret"
+(console / "key").write_bytes(b"\x01\x01" + key)
+(console / "paint").write_bytes(bytes([
+    2, 60, 90, 7, 0, 0, 0, 0, 0, 0, 0, 60, 90, 9, 3, 1, 0, 30, 50, 5, 5, 40, 0, 0, 0,
+    59, 89, 1, 1, 200, 7, 1, 0]))
