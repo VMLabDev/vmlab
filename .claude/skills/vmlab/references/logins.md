@@ -3,8 +3,8 @@
 A `login {}` block declares an identity on a machine; vmlab logs on as that
 identity whenever a person reaches into the guest. The `login {}` block's
 field reference is in vm.md; the verbs that take a login are `vmlab exec` and
-`vmlab shell` (see cli-machine.md), and the wscript rung is `as_login` and
-`as_account` (see wscript-machine-api.md).
+`vmlab shell` (see cli-machine.md), and the Jarrah rung is `as_login` and
+`as_account` (see jarrah-machine-api.md).
 
 ## Declaring a login
 
@@ -49,7 +49,7 @@ credential API. vmlab is not a security boundary between you and your guests.
 
 ## Who runs as whom
 
-Precedence: **CLI flag, then wscript, then `login {}`, then the agent
+Precedence: **CLI flag, then Jarrah, then `login {}`, then the agent
 identity.**
 
 - `vmlab exec --user admin` picks a declared label; `--user`/`--password`

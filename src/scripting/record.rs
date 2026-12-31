@@ -12,7 +12,7 @@ use jarrah::Script;
 use crate::labd::lab::LabRuntime;
 use crate::record::RecordOptions;
 
-/// A recording a script started (wscript surface 4).
+/// A recording a script started (Jarrah surface 4).
 #[derive(Script)]
 #[script(name = "Recording")]
 #[script(opaque)]
@@ -42,7 +42,7 @@ impl RecordingHandle {
 /// The `opts` map's spellings, the same as the CLI flags': `fps`, `size`
 /// (`WxH`), `compress_idle` (seconds, or `true` for the default threshold),
 /// `timeline` and `no_audio` (`true`/`false`) and `max_duration` (`90`,
-/// `90s`, `5m`, `1h30m`). wscript maps are homogeneous, so every value is a string.
+/// `90s`, `5m`, `1h30m`). Jarrah maps are homogeneous, so every value is a string.
 pub fn parse_opts(opts: &HashMap<String, String>) -> Result<RecordOptions, String> {
     let mut out = RecordOptions::default();
     for (key, value) in opts {

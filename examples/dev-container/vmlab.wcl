@@ -20,7 +20,7 @@ import <vmlab.wcl>
 lab "dev-container" {
 
   // This segment *has* egress, and the example needs it once: the package
-  // install in scripts/dev-user.ws.
+  // install in scripts/dev-user.jrh.
   segment "lan" {
     subnet = "10.62.0.0/24"
     nat    = true
@@ -45,8 +45,8 @@ lab "dev-container" {
     // the account alone. `elevated` is a validation error on this side.
     login "dev" { user = "dev" default = true }
 
-    provision "scripts/dev-user.ws" { }
-    provision "scripts/home-bits.ws" { }
+    provision "scripts/dev-user.jrh" { }
+    provision "scripts/home-bits.jrh" { }
   }
   // ANCHOR_END: dev01
 }

@@ -315,11 +315,11 @@ async fn f7_each_kind_of_path_in_a_lab_file_means_the_client() {
         ("vm \"a\": media", "far/media", "iso/media"),
         ("vm \"a\": disk", "disk", "lab/disk"),
         ("vm \"a\": share", "~/shared", "home/shared"),
-        ("vm \"a\": provision", "far/setup.ws", "iso/setup.ws"),
+        ("vm \"a\": provision", "far/setup.jrh", "iso/setup.jrh"),
         ("vm \"a\": playbook", "book", "lab/book"),
         ("container \"c\": volume", data.as_str(), "data"),
-        ("on \"vm.crashed\"", "event.ws", "lab/event.ws"),
-        ("template \"t\": first_boot", "first.ws", "lab/first.ws"),
+        ("on \"vm.crashed\"", "event.jrh", "lab/event.jrh"),
+        ("template \"t\": first_boot", "first.jrh", "lab/first.jrh"),
         ("template \"t\": source", "far/base.iso", "iso/base.iso"),
     ];
     for (_, _, real) in named {
@@ -418,7 +418,7 @@ template "t" {{
         let scripts = mount.join("iso");
         for (written, real) in [
             ("abs.iso", "iso/abs.iso"),
-            ("../lab/far/setup.ws", "iso/setup.ws"),
+            ("../lab/far/setup.jrh", "iso/setup.jrh"),
             (absolute.as_str(), "iso/abs.iso"),
         ] {
             let found = client_paths::resolve(&scripts, written.as_ref());
@@ -537,7 +537,7 @@ lab "demo" { }
 template "t" {
   arch = "x86_64"
   version = "1"
-  first_boot = "first.ws"
+  first_boot = "first.jrh"
   source "scratch" { }
   disk "d" { from = "far" }
   media { kind = "iso" from = "media" }
@@ -547,13 +547,13 @@ template "t" {
     let both = with_files(
         &[
             ("lab/vmlab.wcl", text),
-            ("lab/parts/first.ws", ""),
+            ("lab/parts/first.jrh", ""),
             ("lab/parts/data/file", "data"),
             ("lab/media/own", "own"),
             ("other/file", "other"),
         ],
         &[
-            ("lab/first.ws", "parts/first.ws"),
+            ("lab/first.jrh", "parts/first.jrh"),
             ("lab/far", "ROOT/lab/parts/data"),
             ("lab/media/file", "../parts/data/file"),
             ("lab/media/sub", "../parts/data"),

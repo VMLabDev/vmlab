@@ -400,7 +400,7 @@ lab "first-dev" {
 
     login "dev" { user = "dev" default = true }
 
-    provision "scripts/dev-user.ws" { }
+    provision "scripts/dev-user.jrh" { }
   }
 }
 ```
@@ -423,7 +423,7 @@ The provision script runs as the agent identity, root, which is right for instal
 packages and creating an account.
 
 ```rust
-// scripts/dev-user.ws
+// scripts/dev-user.jrh
 // Create the account the lab file declares, as the machine.
 
 use vmlab

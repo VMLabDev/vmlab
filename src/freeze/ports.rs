@@ -40,7 +40,7 @@ pub struct PortKey {
     pub worktree: Option<String>,
     pub machine: String,
     /// `forward` (a segment `forward {}`), `port` (a container `port {}`) or
-    /// `script` (a wscript `seg.forward`).
+    /// `script` (a Jarrah `seg.forward`).
     pub source: String,
     pub guest_port: u16,
     pub proto: Proto,

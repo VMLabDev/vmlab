@@ -12,7 +12,7 @@ lab "e2e-dev" {
     memory  = 512MiB
     mode    = :idle
     login "dev" { user = "dev" default = true }
-    provision "scripts/dev-user.ws" { }
+    provision "scripts/dev-user.jrh" { }
   }
 
   @dev(workspace = "./ws2")
@@ -23,6 +23,6 @@ lab "e2e-dev" {
     memory  = 512MiB
     mode    = :idle
     login "dev" { user = "dev" default = true }
-    provision "scripts/dev-user.ws" { }
+    provision "scripts/dev-user.jrh" { }
   }
 }

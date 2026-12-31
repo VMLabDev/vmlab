@@ -8,7 +8,7 @@ templates produce no migration warning.
 
 Run `vmlab jrhi` and list `vmlab.jrhi` in `jarrah.toml`. The old
 `vmlab wscripti` command still writes `vmlab.wscripti`. Use `jarrah check`
-and `jarrah lsp` from [Jarrah v0.4.0-alpha](https://github.com/Configweave/jarrah/releases/tag/v0.4.0-alpha).
+and `jarrah lsp` from [Jarrah v0.4.1-alpha](https://github.com/Configweave/jarrah/releases/tag/v0.4.1-alpha).
 The old wscript program cannot read the generated `type Vm = Machine` alias.
 
 Check existing scripts for these changes in Jarrah 0.4.

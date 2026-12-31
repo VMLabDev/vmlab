@@ -1,16 +1,16 @@
-# wscript API: Lab, Segment, Term, Recording and the shared types
+# Jarrah API: Lab, Segment, Term, Recording and the shared types
 
 Method-by-method reference for the two handles a script starts from — `Lab`,
 which every script receives, and `Segment`, which a lab handle gives out by name
 — plus `Term`, `Recording` (the handle `Machine.record` returns), the six record
 types methods return or handlers receive, and the two functions on the `vmlab`
-module. `Machine` is in wscript-machine-api.md; the
-language itself is in wscript-language.md.
+module. `Machine` is in jarrah-machine-api.md; the
+language itself is in jarrah-language.md.
 
 Every script begins with `use vmlab`. A provision script or an ad-hoc
 `vmlab script` run defines `fn main(lab: Lab)`; an event handler defines
 `fn handle(event: Event, lab: Lab)`. Both handles are opaque: they carry no
-fields, only methods. Every method that can fail returns a wscript `Result` whose
+fields, only methods. Every method that can fail returns a Jarrah `Result` whose
 error is a string, and an error that propagates out of `main` fails the provision
 run and therefore `vmlab up`. The signatures below use the parameter names the
 host registers; the generated `vmlab.jrhi` interface file spells them `a0`,
@@ -26,13 +26,13 @@ older templates keep compiling. New scripts write `Machine`.
 
 The lab's name, as the lab file declares it.
 
-```wscript
+```jarrah
 fn name(self) -> string
 ```
 
 Returns the name from the `lab "<name>" {}` block. It never fails.
 
-```wscript
+```jarrah
 fn main(lab: Lab) {
     lab.log("provisioning lab " + lab.name())
 }
@@ -43,7 +43,7 @@ fn main(lab: Lab) {
 Write one line to the lab log and to the terminal of the CLI that started the
 run.
 
-```wscript
+```jarrah
 fn log(self, msg: string)
 ```
 
@@ -55,7 +55,7 @@ The line goes to `lab.log` under the lab's state directory and is streamed live
 to the `vmlab up` or `vmlab script` invocation that is running the script. From
 an event handler it lands in the lab log only. It never fails.
 
-```wscript
+```jarrah
 fn main(lab: Lab) {
     for m in lab.machines() {
         lab.log(m.name() + ": " + m.state())
@@ -67,7 +67,7 @@ fn main(lab: Lab) {
 
 The handle for one machine of either kind, by name.
 
-```wscript
+```jarrah
 fn machine(self, name: string) -> Result[Machine, string]
 ```
 
@@ -75,12 +75,12 @@ fn machine(self, name: string) -> Result[Machine, string]
 | --- | --- | --- |
 | `name` | string | The name of a `vm {}` or `container {}` block in the lab file. |
 
-Returns a `Machine` handle (wscript-machine-api.md) running as the agent
+Returns a `Machine` handle (jarrah-machine-api.md) running as the agent
 identity. The error names the machine when the lab declares none by that name.
 Use this when the script does not care which kind it is talking to; an event
 handler that reads `event.vm` usually does not.
 
-```wscript
+```jarrah
 fn handle(event: Event, lab: Lab) {
     if event.name == "container.crashed" {
         let Ok(m) = lab.machine(event.vm) else { return }
@@ -93,14 +93,14 @@ fn handle(event: Event, lab: Lab) {
 
 Every machine in the lab, VMs and containers alike.
 
-```wscript
+```jarrah
 fn machines(self) -> List[Machine]
 ```
 
 Returns one handle per declared machine. The order is the runtime's own and is
 not the declaration order. It never fails; an empty lab returns an empty list.
 
-```wscript
+```jarrah
 fn main(lab: Lab) {
     for m in lab.machines() {
         let r = m.wait_ready(300)
@@ -112,7 +112,7 @@ fn main(lab: Lab) {
 
 The handle for one VM, by name, refusing a container.
 
-```wscript
+```jarrah
 fn vm(self, name: string) -> Result[Machine, string]
 ```
 
@@ -127,7 +127,7 @@ than "no such machine" would. Every operation on the returned handle is availabl
 on containers too; the check exists only so a script that knows what it declared
 reads well.
 
-```wscript
+```jarrah
 fn main(lab: Lab) {
     let Ok(dc) = lab.vm("dc01") else {
         lab.log("no dc01")
@@ -141,7 +141,7 @@ fn main(lab: Lab) {
 
 The machine whose provision block declared the running script.
 
-```wscript
+```jarrah
 fn this_vm(self) -> Result[Machine, string]
 ```
 
@@ -154,7 +154,7 @@ Inside a template first-boot script the handle it returns is gated: on that
 handle, `is_ready` and `wait_ready` mean "the agent answers" rather than full
 readiness, because full readiness is unreachable until the script itself returns.
 
-```wscript
+```jarrah
 fn main(lab: Lab) {
     let vm = lab.this_vm().expect("no target vm")
     match vm.exec("hostname", []) {
@@ -168,13 +168,13 @@ fn main(lab: Lab) {
 
 The VMs of the lab, and only the VMs.
 
-```wscript
+```jarrah
 fn vms(self) -> List[Machine]
 ```
 
 `Lab.machines` filtered to machines whose kind is `vm`. It never fails.
 
-```wscript
+```jarrah
 fn main(lab: Lab) {
     for vm in lab.vms() {
         let s = vm.snapshot("baseline")
@@ -186,7 +186,7 @@ fn main(lab: Lab) {
 
 The handle for one container, by name, refusing a VM.
 
-```wscript
+```jarrah
 fn container(self, name: string) -> Result[Machine, string]
 ```
 
@@ -198,7 +198,7 @@ The mirror of `Lab.vm`: the same handle, with the opposite kind check. A VM's
 name fails with a message pointing at `lab.vm()`. See containers.md for what a
 container can and cannot do at call time.
 
-```wscript
+```jarrah
 fn main(lab: Lab) {
     let Ok(web) = lab.container("web") else { return }
     match web.logs(50) {
@@ -212,13 +212,13 @@ fn main(lab: Lab) {
 
 The containers of the lab, and only the containers.
 
-```wscript
+```jarrah
 fn containers(self) -> List[Machine]
 ```
 
 `Lab.machines` filtered to machines whose kind is `container`. It never fails.
 
-```wscript
+```jarrah
 fn main(lab: Lab) {
     for c in lab.containers() {
         if !c.is_healthy() { lab.log(c.name() + " is unhealthy") }
@@ -230,7 +230,7 @@ fn main(lab: Lab) {
 
 The handle for one segment, by name.
 
-```wscript
+```jarrah
 fn segment(self, name: string) -> Result[Segment, string]
 ```
 
@@ -243,7 +243,7 @@ assembled. A handle is a name, not a lock: every method on it looks the segment
 up again, so a segment torn down after the handle was taken fails on the next
 call with "segment is gone".
 
-```wscript
+```jarrah
 fn main(lab: Lab) {
     let Ok(lan) = lab.segment("lan") else { return }
     let id = lan.dns_set("intranet.corp.local", "10.0.0.10")
@@ -253,9 +253,9 @@ fn main(lab: Lab) {
 ## Lab.usb_devices
 
 Every USB device plugged into the host, hubs hidden, in port order, with the
-machine holding each (wscript surface 3) — the rows of `vmlab usb list`.
+machine holding each (Jarrah surface 3) — the rows of `vmlab usb list`.
 
-```wscript
+```jarrah
 fn usb_devices(self) -> Result[List[UsbDevice], string]
 ```
 
@@ -263,7 +263,7 @@ fn usb_devices(self) -> Result[List[UsbDevice], string]
 `None` for a free device. The error carries a failure to read the host's device
 list.
 
-```wscript
+```jarrah
 fn main(lab: Lab) {
     for d in lab.usb_devices().expect("usb") {
         match d.attached_to {
@@ -278,13 +278,13 @@ fn main(lab: Lab) {
 
 The segment's name.
 
-```wscript
+```jarrah
 fn name(self) -> string
 ```
 
 Returns the name the handle was taken with. It never fails.
 
-```wscript
+```jarrah
 fn main(lab: Lab) {
     let Ok(seg) = lab.segment("lan") else { return }
     lab.log("rules on " + seg.name())
@@ -295,7 +295,7 @@ fn main(lab: Lab) {
 
 Add a static DNS record, or a wildcard, to the segment's zone.
 
-```wscript
+```jarrah
 fn dns_set(self, name: string, ip: string) -> Result[int, string]
 ```
 
@@ -312,7 +312,7 @@ then wildcard, then the upstream forwarder, else NXDOMAIN.
 It fails when `ip` does not parse as an IPv4 address, when the segment is gone,
 or when the segment has DNS disabled.
 
-```wscript
+```jarrah
 fn main(lab: Lab) {
     let Ok(lan) = lab.segment("lan") else { return }
     match lan.dns_set("*.apps.corp.local", "10.0.0.20") {
@@ -326,7 +326,7 @@ fn main(lab: Lab) {
 
 Answer NXDOMAIN for every name matching a pattern.
 
-```wscript
+```jarrah
 fn dns_sinkhole(self, pattern: string) -> Result[int, string]
 ```
 
@@ -340,7 +340,7 @@ breaks ties. The script surface always sinks with NXDOMAIN; the other sinkhole
 modes are available in the lab file only (lab-file.md). It fails on a gone
 segment or one with DNS disabled.
 
-```wscript
+```jarrah
 fn main(lab: Lab) {
     let Ok(lan) = lab.segment("lan") else { return }
     let id = lan.dns_sinkhole("*.telemetry.example.com")
@@ -351,7 +351,7 @@ fn main(lab: Lab) {
 
 Remove a rule added by `Segment.dns_set` or `Segment.dns_sinkhole`.
 
-```wscript
+```jarrah
 fn dns_clear(self, rule_id: int) -> Result[bool, string]
 ```
 
@@ -363,7 +363,7 @@ Returns `true` when something was removed and `false` when the id matched
 nothing. Records the lab file declared have no id and cannot be cleared from a
 script. It fails on a gone segment or one with DNS disabled.
 
-```wscript
+```jarrah
 fn main(lab: Lab) {
     let Ok(lan) = lab.segment("lan") else { return }
     let Ok(id) = lan.dns_sinkhole("updates.example.com") else { return }
@@ -375,7 +375,7 @@ fn main(lab: Lab) {
 
 Drop every packet to a destination address or range.
 
-```wscript
+```jarrah
 fn block(self, cidr: string) -> Result[int, string]
 ```
 
@@ -388,7 +388,7 @@ port. It fails when `cidr` is neither a network nor an address, when the segment
 is gone, or when the segment runs no network services, which is the case for a
 global segment the supervisor gateways.
 
-```wscript
+```jarrah
 fn main(lab: Lab) {
     let Ok(lan) = lab.segment("lan") else { return }
     match lan.block("203.0.113.0/24") {
@@ -402,7 +402,7 @@ fn main(lab: Lab) {
 
 Drop packets to a destination for one protocol and port.
 
-```wscript
+```jarrah
 fn block_port(self, cidr: string, proto: string, port: int) -> Result[int, string]
 ```
 
@@ -416,7 +416,7 @@ Returns a rule id for `Segment.unblock`. It fails on a malformed `cidr`, an
 unknown `proto`, a port out of range, a gone segment, or a segment without
 network services.
 
-```wscript
+```jarrah
 fn main(lab: Lab) {
     let Ok(lan) = lab.segment("lan") else { return }
     let id = lan.block_port("0.0.0.0/0", "tcp", 25)
@@ -427,7 +427,7 @@ fn main(lab: Lab) {
 
 Remove a block or redirect rule by id.
 
-```wscript
+```jarrah
 fn unblock(self, rule_id: int) -> Result[bool, string]
 ```
 
@@ -439,7 +439,7 @@ Returns `true` when a rule was removed and `false` when nothing carried that id.
 Despite the name it removes redirects too; the block and redirect tables share
 one id space. It fails on a gone segment or one without network services.
 
-```wscript
+```jarrah
 fn main(lab: Lab) {
     let Ok(lan) = lab.segment("lan") else { return }
     let Ok(id) = lan.block("198.51.100.7") else { return }
@@ -452,7 +452,7 @@ fn main(lab: Lab) {
 
 Rewrite the destination of packets from one address to another.
 
-```wscript
+```jarrah
 fn redirect(self, from: string, to: string) -> Result[int, string]
 ```
 
@@ -467,7 +467,7 @@ protocol; a protocol-specific redirect is declared in the lab file. It fails whe
 either endpoint has a malformed IP or port, or on a gone segment or one without
 network services.
 
-```wscript
+```jarrah
 fn main(lab: Lab) {
     let Ok(lan) = lab.segment("lan") else { return }
     let id = lan.redirect("8.8.8.8:53", "10.0.0.1:53")
@@ -478,7 +478,7 @@ fn main(lab: Lab) {
 
 Publish a guest TCP port on the host.
 
-```wscript
+```jarrah
 fn forward(self, host_port: int, vm: string, guest_port: int) -> Result[int, string]
 ```
 
@@ -497,7 +497,7 @@ connection), when the host port is already in use, including by a forward the
 lab file declares, or on a gone segment or one without network services.
 Forwards the lab file declares are computed up front instead; see networking.md.
 
-```wscript
+```jarrah
 fn main(lab: Lab) {
     let Ok(lan) = lab.segment("lan") else { return }
     let Ok(web) = lab.container("web") else { return }
@@ -511,7 +511,7 @@ fn main(lab: Lab) {
 Connect this segment and another for the daemon to route between, in both
 directions.
 
-```wscript
+```jarrah
 fn route_to(self, other: string) -> Result[unit, string]
 ```
 
@@ -527,7 +527,7 @@ through its default route when that is the daemon's gateway. Fails, naming the
 segment, when `other` is not a segment of this lab, is `global` or either side
 is, or is this segment. See networking.md.
 
-```wscript
+```jarrah
 fn main(lab: Lab) {
     let Ok(lan) = lab.segment("lan") else { return }
     match lan.route_to("dmz") {
@@ -542,7 +542,7 @@ fn main(lab: Lab) {
 Disconnect this segment and another: the daemon stops routing between them,
 both ways.
 
-```wscript
+```jarrah
 fn unroute_to(self, other: string) -> Result[unit, string]
 ```
 
@@ -555,7 +555,7 @@ Takes apart a pair connected by either side, including one declared with
 does for a segment that is unknown, global or this one. Leases granted after
 the call no longer carry the route.
 
-```wscript
+```jarrah
 fn main(lab: Lab) {
     let Ok(lan) = lab.segment("lan") else { return }
     let r = lan.unroute_to("dmz")
@@ -566,7 +566,7 @@ fn main(lab: Lab) {
 
 The segment's live block and redirect rules, as JSON text.
 
-```wscript
+```jarrah
 fn rules(self) -> Result[string, string]
 ```
 
@@ -578,7 +578,7 @@ protocol-specific. Rules from the lab file and rules added by script appear
 together. DNS rules are not included. It fails on a gone segment or one without
 network services.
 
-```wscript
+```jarrah
 fn main(lab: Lab) {
     let Ok(lan) = lab.segment("lan") else { return }
     match lan.rules() {
@@ -591,7 +591,7 @@ fn main(lab: Lab) {
 ## Term
 
 `Term` is the send/expect handle `Machine.terminal()` returns
-(wscript-machine-api.md). It is an interactive shell session: the shell sees a
+(jarrah-machine-api.md). It is an interactive shell session: the shell sees a
 real PTY, so prompts, echoes and ANSI sequences are all in the buffer.
 
 ```ws
@@ -605,7 +605,7 @@ t.close()
 
 Send raw text to the shell.
 
-```wscript
+```jarrah
 fn send(self, text: string) -> Result[unit, string]
 ```
 
@@ -618,7 +618,7 @@ as the byte 0x03. It fails with "<machine>: terminal session is closed" after
 `Term.close` or after the shell has exited, and with the agent's error if the
 write fails.
 
-```wscript
+```jarrah
 fn main(lab: Lab) {
     let Ok(vm) = lab.vm("box") else { return }
     let Ok(t) = vm.terminal() else { return }
@@ -631,7 +631,7 @@ fn main(lab: Lab) {
 
 Send a line of input followed by Enter.
 
-```wscript
+```jarrah
 fn send_line(self, text: string) -> Result[unit, string]
 ```
 
@@ -642,7 +642,7 @@ fn send_line(self, text: string) -> Result[unit, string]
 Writes `text` and a carriage return, which is what a PTY expects from Enter and
 works for POSIX shells and PowerShell alike. The errors are those of `Term.send`.
 
-```wscript
+```jarrah
 fn main(lab: Lab) {
     let Ok(vm) = lab.vm("box") else { return }
     let Ok(t) = vm.terminal() else { return }
@@ -655,7 +655,7 @@ fn main(lab: Lab) {
 
 Take whatever output the shell has produced so far.
 
-```wscript
+```jarrah
 fn read(self) -> string
 ```
 
@@ -664,7 +664,7 @@ returns it, clearing the buffer. It does not wait for a prompt; use `Term.expect
 for that. It never fails: a closed session returns what was left in the buffer,
 or an empty string.
 
-```wscript
+```jarrah
 fn main(lab: Lab) {
     let Ok(vm) = lab.vm("box") else { return }
     let Ok(t) = vm.terminal() else { return }
@@ -679,7 +679,7 @@ fn main(lab: Lab) {
 Wait until the output matches a regular expression and return the text up to the
 end of the match.
 
-```wscript
+```jarrah
 fn expect(self, pattern: string, timeout_secs: int) -> Result[string, string]
 ```
 
@@ -698,7 +698,7 @@ after <n>s waiting for /<pattern>/; tail: <text>" at the deadline, and with
 the shell exits or the agent channel closes first. The tail is the last few
 hundred bytes of unmatched output, for debugging.
 
-```wscript
+```jarrah
 fn main(lab: Lab) {
     let Ok(vm) = lab.vm("box") else { return }
     let Ok(t) = vm.terminal() else { return }
@@ -715,7 +715,7 @@ fn main(lab: Lab) {
 
 Resize the session's PTY.
 
-```wscript
+```jarrah
 fn resize(self, cols: int, rows: int) -> Result[unit, string]
 ```
 
@@ -727,7 +727,7 @@ fn resize(self, cols: int, rows: int) -> Result[unit, string]
 A session opens at 120 by 32, which is wide enough that prompts rarely wrap
 mid-pattern. It fails on a closed session and with the agent's error otherwise.
 
-```wscript
+```jarrah
 fn main(lab: Lab) {
     let Ok(vm) = lab.vm("box") else { return }
     let Ok(t) = vm.terminal() else { return }
@@ -740,7 +740,7 @@ fn main(lab: Lab) {
 
 End the session and kill the shell.
 
-```wscript
+```jarrah
 fn close(self)
 ```
 
@@ -750,7 +750,7 @@ After it, `Term.send`, `Term.send_line` and `Term.resize` fail with "terminal
 session is closed" and `Term.expect` reports the session ended with reason
 "closed".
 
-```wscript
+```jarrah
 fn main(lab: Lab) {
     let Ok(vm) = lab.vm("box") else { return }
     let Ok(t) = vm.terminal() else { return }
@@ -760,14 +760,14 @@ fn main(lab: Lab) {
 
 ## Recording
 
-The handle `Machine.record` returns (wscript-machine-api.md) for a console
+The handle `Machine.record` returns (jarrah-machine-api.md) for a console
 recording the script started. Opaque: two methods, no fields.
 
 ### Recording.stop
 
 Finalise the recording and return the path of the file.
 
-```wscript
+```jarrah
 fn stop(self) -> Result[string, string]
 ```
 
@@ -779,14 +779,14 @@ without `stop` is finalised by the daemon when the run ends, success or failure.
 
 ### Recording.path
 
-```wscript
+```jarrah
 fn path(self) -> string
 ```
 
 The absolute output path the recording was started with, the default under
 `.vmlab/recordings/` included. Never fails; the same string `stop` returns.
 
-```wscript
+```jarrah
 fn main(lab: Lab) {
     let Ok(vm) = lab.vm("win01") else { return }
     let Ok(r) = vm.record("", #{}) else { return }
@@ -801,7 +801,7 @@ fn main(lab: Lab) {
 Where an image or text was found on the display, returned by the screen-matching
 methods.
 
-```wscript
+```jarrah
 struct Match {
     x: int,
     y: int,
@@ -835,7 +835,7 @@ does not report a location. The defaults column shows those filler values.
 What a guest command produced, returned by `Machine.exec` and
 `Machine.exec_timeout`.
 
-```wscript
+```jarrah
 struct ExecResult {
     exit_code: int,
     stdout: string,
@@ -860,7 +860,7 @@ transport at all.
 
 One identity the lab file declares for a machine, returned by `Machine.logins`.
 
-```wscript
+```jarrah
 struct Login {
     label: string,
     user: string,
@@ -889,7 +889,7 @@ vm.md.
 One host USB device, returned by `Lab.usb_devices`, `Machine.usb_attach` and
 `Machine.usb_attached`.
 
-```wscript
+```jarrah
 struct UsbDevice {
     id: string,
     vendor_id: string,
@@ -917,7 +917,7 @@ struct UsbDevice {
 
 One sample of guest metrics, returned by `Machine.stats`.
 
-```wscript
+```jarrah
 struct GuestStats {
     cpu_pct: float,
     mem_used: int,
@@ -940,7 +940,7 @@ says whether a machine's agent offers it.
 
 One mounted filesystem inside `GuestStats`.
 
-```wscript
+```jarrah
 struct DiskStat {
     mount: string,
     used: int,
@@ -958,7 +958,7 @@ struct DiskStat {
 
 The payload an event handler receives as its first argument.
 
-```wscript
+```jarrah
 struct Event {
     name: string,
     vm: string,
@@ -981,7 +981,7 @@ Handler failures are logged and never fatal. `vm` is filled from the `vm` or
 leaves it empty; the daemons set both keys on such events for that reason. `data`
 carries every other field for a handler to parse.
 
-```wscript
+```jarrah
 fn handle(event: Event, lab: Lab) {
     lab.log("event " + event.name + " on " + event.vm)
     if event.name == "vm.crashed" {
@@ -995,7 +995,7 @@ fn handle(event: Event, lab: Lab) {
 
 Pause the script.
 
-```wscript
+```jarrah
 fn sleep_ms(ms: int)
 ```
 
@@ -1007,7 +1007,7 @@ Blocks the script's thread; the lab daemon keeps running. Prefer the waiting
 methods, `Machine.wait_ready`, `Machine.wait_for_image`, `Term.expect`, where one
 fits, and use this for polling loops around `Machine.exec`.
 
-```wscript
+```jarrah
 fn main(lab: Lab) {
     let vm = lab.this_vm().expect("no target vm")
     for i in 0..10 {
@@ -1024,7 +1024,7 @@ fn main(lab: Lab) {
 
 The vmlab agent for TempleOS, as text to type at its shell.
 
-```wscript
+```jarrah
 fn templeos_agent_script() -> Result[string, string]
 ```
 
@@ -1041,7 +1041,7 @@ template build. The machine must use the QMP input transport, the default: over
 VNC, TempleOS sees each shift a keystroke late and shifted characters land on
 the wrong key.
 
-```wscript
+```jarrah
 fn main(lab: Lab) {
     let Ok(vm) = lab.vm("temple") else { return }
     let Ok(script) = vmlab::templeos_agent_script() else { return }
@@ -1053,7 +1053,7 @@ fn main(lab: Lab) {
 
 Read an environment variable of the lab daemon's process.
 
-```wscript
+```jarrah
 fn env(name: string) -> string
 ```
 
@@ -1068,7 +1068,7 @@ shell running `vmlab up` now. It exists so a build or provision script can carry
 an operator toggle without a schema change, such as a `VMLAB_SKIP_UPDATES=1` that
 lets a template build skip its update pass.
 
-```wscript
+```jarrah
 fn main(lab: Lab) {
     if vmlab::env("VMLAB_SKIP_UPDATES") == "1" {
         lab.log("skipping updates")

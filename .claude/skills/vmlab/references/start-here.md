@@ -57,7 +57,7 @@ helpers they started: run `vmlab daemon stop` before `vmlab fastpath`.
 
 The prebuilt binary exists for Linux x86_64 only. On any other Linux
 architecture, or for the current main branch, build with cargo. The source tree
-pins its WCL and wscript dependencies by git revision, so no sibling checkouts
+pins its WCL and Jarrah dependencies by git revision, so no sibling checkouts
 are needed.
 
 ```sh
@@ -683,7 +683,7 @@ with vmlab, then clones a VM from it.
 
 The example does an unattended install. A `cloudinit/` folder is packed into a
 small ISO that Ubuntu's installer picks up as an autoinstall source, and a
-short wscript answers the one confirmation prompt by reading the screen. The
+short Jarrah answers the one confirmation prompt by reading the screen. The
 same pattern — installer media plus answer file plus a script that drives the
 screen — builds every template under `examples/templates/`, including Windows
 Server.
@@ -737,7 +737,7 @@ template "ubuntu-24.04" {
   media { kind = "iso" from = "./cloudinit/" label = "CIDATA" }
   nic { nat = true }
 
-  provision "scripts/install.ws" { }
+  provision "scripts/install.jrh" { }
 }
 ```
 
@@ -757,14 +757,14 @@ A `template {}` block has four parts.
   builds the folder into an ISO with that volume label at build time.
   `nic { nat = true }` gives the build VM egress so the installer can fetch
   packages.
-- **`provision "scripts/install.ws"`.** The wscript that drives the build. It
+- **`provision "scripts/install.jrh"`.** The Jarrah script that drives the build. It
   runs against a lab containing the single build VM, named `build`.
 
 The script uses the screen, not the agent, because the agent does not exist
 until the installer has put it there.
 
 ```rust
-// examples/templates/ubuntu-24.04/scripts/install.ws
+// examples/templates/ubuntu-24.04/scripts/install.jrh
 // Build provision for the ubuntu-24.04 template (PRD §6.1, §10.4).
 // Subiquity finds the autoinstall config on the CIDATA ISO but, without
 // `autoinstall` on the kernel command line, asks for confirmation first —
@@ -841,7 +841,7 @@ Build stages:
 2. Pack `cloudinit/` and the bootstrap ISO. Create the 20 GiB working disk.
 3. Boot the build VM from the installer ISO with the hardware from the profile
    and the two built ISOs attached.
-4. Run `scripts/install.ws`: confirm the autoinstall, then wait for the guest
+4. Run `scripts/install.jrh`: confirm the autoinstall, then wait for the guest
    to power off.
 5. Boot once more and wait for the agent's handshake. This proves the sealed
    image will report ready as a clone.
@@ -926,7 +926,7 @@ vmlab template clean --yes
 
 ## Automate a guest with a script
 
-A provision script is a wscript file declared inside the machine it configures.
+A provision script is a Jarrah file declared inside the machine it configures.
 vmlab runs it during `vmlab up` once that machine is ready.
 
 ### Prerequisites
@@ -943,7 +943,7 @@ The `alpine-registry` example ships a provision that waits for readiness and
 runs a command.
 
 ```rust
-// examples/alpine-registry/scripts/setup.ws
+// examples/alpine-registry/scripts/setup.jrh
 // Provision for the alpine-registry lab: wait for the guest (which boots from
 // a template pulled on-demand from the OCI registry), then prove it is up and
 // reachable. `wait_ready` blocks until the vmlab guest agent answers.
@@ -972,9 +972,9 @@ fn main(lab: Lab) {
 Four things in this file are the shape of every provision script.
 
 - `use vmlab` imports the host module, which provides `vmlab::sleep_ms` and the
-  other helpers (wscript-language.md).
+  other helpers (jarrah-language.md).
 - `fn main(lab: Lab)` is the entry point. vmlab calls it with the Lab handle
-  (wscript-lab-api.md), from which the script reaches every machine and segment
+  (jarrah-lab-api.md), from which the script reaches every machine and segment
   by name.
 - Methods that can fail return `Result`. The `?` operator propagates an error
   string out of `setup`, and `expect` in `main` turns it into a failed
@@ -987,7 +987,7 @@ Four things in this file are the shape of every provision script.
 
 ### Write the script
 
-In the directory holding the `first-vm` lab file, create `scripts/setup.ws` and
+In the directory holding the `first-vm` lab file, create `scripts/setup.jrh` and
 a file to copy in, `scripts/files/motd`.
 
 ```sh
@@ -996,7 +996,7 @@ printf 'provisioned by vmlab\n' > scripts/files/motd
 ```
 
 ```rust
-// scripts/setup.ws
+// scripts/setup.jrh
 // Wait for the guest, run a command, copy a file in, capture the screen.
 
 use vmlab
@@ -1060,7 +1060,7 @@ lab "first-vm" {
     memory   = 1GiB
     nic { nat = true }
 
-    provision "scripts/setup.ws" { }
+    provision "scripts/setup.jrh" { }
   }
 }
 ```
@@ -1106,7 +1106,7 @@ path relative to the lab root and calls its `main` with the same lab handle a
 provision gets.
 
 ```sh
-vmlab script scripts/setup.ws
+vmlab script scripts/setup.jrh
 ```
 
 The one difference is ownership. A provision belongs to the machine that

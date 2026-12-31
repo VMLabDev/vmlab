@@ -519,7 +519,7 @@ file and runs the semantic validation, which resolves each VM's template through
 store the way `up` will, so a version pin resolves the same way and a half-installed
 store entry reads as absent. Container hardware is resolved against the host
 architecture and the profile set. Every provision script the lab names is compiled by
-the wscript host, so a syntax error in a script is reported here rather than at the
+the Jarrah host, so a syntax error in a script is reported here rather than at the
 moment `up` reaches it. A registry template that has not been pulled yet is not an
 error; it is a deferred download.
 
@@ -1396,8 +1396,8 @@ reached. A usage error exits 2.
 
 ## vmlab script
 
-Runs an ad-hoc wscript file against the lab of the current directory (see
-wscript-language.md). The script runs inside the lab daemon, with the same `lab` binding a
+Runs an ad-hoc Jarrah file against the lab of the current directory (see
+jarrah-language.md). The script runs inside the lab daemon, with the same `lab` binding a
 `provision {}` block or an event handler gets, and its output streams back to the terminal as
 it is produced.
 
@@ -1418,7 +1418,7 @@ checks the file exists before it asks anything and refuses with
 `script <path> not found under <root>` when it does not. It then starts the supervisor and the
 lab daemon if they are not running, sends the `run` request, and prints each chunk of output
 as it arrives. Machines the script touches must already be up; the script itself can start
-them through the Lab API (see wscript-lab-api.md).
+them through the Lab API (see jarrah-lab-api.md).
 
 `script` is reachable only from the CLI: the file comes from the caller's disk and its output
 belongs to the terminal that ran it.
@@ -1426,7 +1426,7 @@ belongs to the terminal that ran it.
 ```sh
 cd examples/ad-lab
 vmlab up
-vmlab script scripts/collect-dumps.ws
+vmlab script scripts/collect-dumps.jrh
 ```
 
 ### Exit status

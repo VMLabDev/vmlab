@@ -1,4 +1,4 @@
-"""Scripting: `vmlab script`, provisions, every wscript handle a lab script
+"""Scripting: `vmlab script`, provisions, every Jarrah handle a lab script
 reaches for (identity, segment, vision, terminal, snapshots), the `on`
 handlers bound to a lab's ordinary events, and every stream `vmlab logs`
 reads."""
@@ -80,6 +80,7 @@ def run(h):
 
         # -- vmlab script: a guest exec, streamed back.
         def script_run():
+            # Keep one legacy filename to exercise compatibility.
             r = h.vmlab("script", "scripts/hello.ws", cwd=lab)
             got = line(r.text, "e2e-script-out")
             assert got == "guest-42 from e2e", f"script printed {got!r}"
@@ -89,7 +90,7 @@ def run(h):
 
         # -- as_login / as_account: files land owned by that user.
         def identity():
-            r = h.vmlab("script", "scripts/identity.ws", cwd=lab)
+            r = h.vmlab("script", "scripts/identity.jrh", cwd=lab)
             who = (line(r.text, "e2e-login-whoami"), line(r.text, "e2e-account-whoami"))
             assert who == ("dev", "audit"), f"whoami under the handles: {who}"
             owners = root(
@@ -110,17 +111,17 @@ def run(h):
 
         # -- terminal: send_line / expect over a PTY.
         def terminal():
-            r = h.vmlab("script", "scripts/terminal.ws", cwd=lab)
+            r = h.vmlab("script", "scripts/terminal.jrh", cwd=lab)
             got = r.text.split("e2e-term-saw", 1)[-1] if "e2e-term-saw" in r.text else ""
             assert "term-42-root" in got, f"expect returned {got.strip()[-200:]!r}"
             return True
 
         h.check("script.terminal", terminal, "expect matched `term-42-root`")
 
-        # -- vision: put known text on the console, then read it from wscript.
+        # -- vision: put known text on the console, then read it from Jarrah.
         def vision():
             root(h, lab, "printf '\\033c\\n\\n  VMLAB VISION PROBE\\n\\n' > /dev/tty1")
-            r = h.vmlab("script", "scripts/vision.ws", cwd=lab, timeout=300)
+            r = h.vmlab("script", "scripts/vision.jrh", cwd=lab, timeout=300)
             shot = lab / "scripts" / "shots" / "vm01.png"
             assert shot.exists() and shot.read_bytes()[:8] == b"\x89PNG\r\n\x1a\n", f"no PNG at {shot}"
             waited = line(r.text, "e2e-wait-text")
@@ -138,7 +139,7 @@ def run(h):
             threading.Thread(target=srv.serve_forever, daemon=True).start()
             try:
                 root(h, lab, f"echo {ip} > /etc/e2e-host")
-                r = h.vmlab("script", "scripts/segment.ws", cwd=lab, timeout=300)
+                r = h.vmlab("script", "scripts/segment.jrh", cwd=lab, timeout=300)
                 t = r.text
             finally:
                 srv.shutdown()
@@ -193,9 +194,9 @@ def run(h):
             ["vmlab", "logs", "-f", "-o", "jsonl", "-n", "1"], cwd=lab, stdout=fh, stderr=subprocess.STDOUT
         )
 
-        # -- snapshots from wscript (also fires snapshot.created).
+        # -- snapshots from Jarrah (also fires snapshot.created).
         def snapshots():
-            r = h.vmlab("script", "scripts/snapshots.ws", cwd=lab, timeout=600)
+            r = h.vmlab("script", "scripts/snapshots.jrh", cwd=lab, timeout=600)
             listed = line(r.text, "e2e-snap-listed")
             restored = line(r.text, "e2e-snap-restored")
             left = line(r.text, "e2e-snap-left")

@@ -142,13 +142,13 @@ DOC
   h2 "From a script"
 
   p <<'DOC'
-The same operations exist in wscript: `lab.usb_devices()` lists the host's
+The same operations exist in Jarrah: `lab.usb_devices()` lists the host's
 devices, and a machine handle has `usb_attach`, `usb_attach_force`,
-`usb_detach`, `usb_detach_all` and `usb_attached`. They are part of wscript
-surface 3. See [wscript API: Machine](ref_ws_machine).
+`usb_detach`, `usb_detach_all` and `usb_attached`. They are part of Jarrah
+surface 3. See [Jarrah API: Machine](ref_ws_machine).
 DOC
 
-  code ws { filename = "usb.ws" source = <<'SRC'
+  code jarrah { filename = "usb.jrh" source = <<'SRC'
 use vmlab
 
 fn main(lab: Lab) {

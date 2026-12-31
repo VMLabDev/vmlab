@@ -19,7 +19,7 @@ page gs_first_template {
   p <<DOC
     The example does an unattended install. A `cloudinit/` folder is packed
     into a small ISO that Ubuntu's installer picks up as an autoinstall
-    source, and a short wscript answers the one confirmation prompt by reading
+    source, and a short Jarrah answers the one confirmation prompt by reading
     the screen. The same pattern, installer media plus answer file plus a
     script that drives the screen, builds every template under
     `examples/templates/`, including Windows Server.
@@ -53,14 +53,14 @@ page gs_first_template {
     li "**Identity and hardware.** `arch` selects the QEMU emulator. `version` is the version prefix the build stamps. `profile = \"linux-modern\"` supplies the machine type, firmware and device models for the build VM, and `cpus`, `memory` and `disk` size it. The hardware is recorded in the template's metadata and becomes the inheritance layer every clone starts from."
     li "**`source \"iso\"`.** What the build boots. A `url` with a `sha256` is downloaded into the artefact cache and verified before use. A local `path` works too. The other three source kinds are `qcow2`, an existing disk image; `template`, a layered build on top of a template already in the store; and `scratch`, a blank disk."
     li "**Attachments.** `media { kind = \"iso\" from = \"./cloudinit/\" label = \"CIDATA\" }` builds the folder into an ISO with that volume label at build time. `nic { nat = true }` gives the build VM egress so the installer can fetch packages."
-    li "**`provision \"scripts/install.ws\"`.** The wscript that drives the build. It runs against a lab containing the single build VM, named `build`."
+    li "**`provision \"scripts/install.jrh\"`.** The Jarrah script that drives the build. It runs against a lab containing the single build VM, named `build`."
   }
 
   p "The script is short. It uses the screen, not the agent, because the agent does not exist until the installer has put it there."
 
   code rust {
-    filename    = "examples/templates/ubuntu-24.04/scripts/install.ws"
-    source_file = "../../examples/templates/ubuntu-24.04/scripts/install.ws"
+    filename    = "examples/templates/ubuntu-24.04/scripts/install.jrh"
+    source_file = "../../examples/templates/ubuntu-24.04/scripts/install.jrh"
     dedent      = true
   }
 
@@ -102,7 +102,7 @@ SRC
     li "Download the ISO into the artefact cache and verify its SHA-256, or reuse the cached copy."
     li "Pack `cloudinit/` and the bootstrap ISO. Create the 20 GiB working disk."
     li "Boot the build VM from the installer ISO with the hardware from the profile and the two built ISOs attached."
-    li "Run `scripts/install.ws`: confirm the autoinstall, then wait for the guest to power off."
+    li "Run `scripts/install.jrh`: confirm the autoinstall, then wait for the guest to power off."
     li "Boot once more and wait for the agent's handshake. This proves the sealed image will report ready as a clone."
     li "Flatten the working disk and move it with its metadata into the store."
   }

@@ -35,6 +35,6 @@ lab "peer-a" {
     memory   = 1GiB
     nic { segment = "wan" }
 
-    provision "scripts/setup.ws" { }   // runs once this VM is ready
+    provision "scripts/setup.jrh" { }   // runs once this VM is ready
   }
 }
