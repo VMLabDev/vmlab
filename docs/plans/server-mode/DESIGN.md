@@ -685,8 +685,8 @@ absolute path or an absolute link would leave the mount, and so would enough `..
   Three places are no field and call the resolver themselves: the lab file with its
   imports, the paths that a script names (`copy_to`, `copy_from`, reference pictures,
   recordings), and the script of a run. A lab on a server cannot use all fields yet. Refused
-  before anything starts are the share of a Windows or macOS guest, until the second part of
-  S2, a volume with a host folder, and the workspace of `@dev`, until S5.
+  before anything starts are the share of a macOS guest, a volume with a host folder, and the
+  workspace of `@dev`, until S5.
   - The client knows the family of a guest only from the `profile` in the lab file. The server
     looks at the template too, and once more at the start of the machine, because a template
     can be pulled as late as that.
@@ -951,6 +951,10 @@ it. A message says what is there now, and not what has happened.
 - **N5.** While there is no `changes` channel, what the server knows holds for one second,
   and each `open` asks (D1). The second counts from the question. An answer that took longer
   is still good for the program that waits for it, but for no later one.
+- **N6.** The messages end at the mount. FUSE has no way to tell a program that watches a folder
+  with inotify, so `smbd` cannot tell a Windows guest of a change at the client. Each access
+  finds the change, but an open window of Explorer shows it only after F5. In a local share it
+  shows it by itself.
 
 | Message | | Content |
 |---|---|---|
@@ -990,6 +994,14 @@ it. A message says what is there now, and not what has happened.
     would wait for all writes each time.
   - For an append it sets `O_APPEND` on the open file, because FUSE learns of an append only from
     that flag. Else a line that a program at the client has just added would be written over.
+- **G8.** A write of `smbd` ends when the client has the content, and not before as in G3. Samba
+  gives an error of `close` to the guest, but Windows shows it to no program: `CloseHandle`
+  says that all went well, and so does `CopyFile`. A write that was lost after a long cut
+  would look finished. So the error has to come from the write itself. The mount knows `smbd` by
+  the name of the process that opens the file. The option `sync always` of Samba was the other
+  way. It waits for the disk of the client at each write, and this needs only the client. A share of
+  a Windows guest with `transport = "virtiofs"` does not have this rule: there a write that
+  no `fsync` has confirmed can get lost in a long cut without an error.
 
 The speed of all this over the real connection is in [s1-files.md](s1-files.md), and that of a
 share in a guest in [s2-shares.md](s2-shares.md).

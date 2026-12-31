@@ -106,7 +106,8 @@ pub trait ValidationContext {
 }
 
 /// What a lab on a server cannot have yet (server mode, PRD §23.4): folders that
-/// the host and a guest change together, other than a share of a Linux guest.
+/// the host and a guest change together, other than a share of a Linux or Windows
+/// guest.
 /// `family` gives the family of a guest where it is known.
 pub(crate) fn server_refusals(
     file: &LabFile,
@@ -149,9 +150,8 @@ pub(crate) fn server_refusals(
 fn server_share_problem(vm: &Vm, family: Option<GuestOs>) -> Option<&'static str> {
     match family {
         _ if vm.shares.is_empty() => None,
-        Some(GuestOs::Windows) => Some("a shared folder (`share`) and a Windows guest"),
         Some(GuestOs::Macos) => Some("a shared folder (`share`) and a macOS guest"),
-        Some(GuestOs::Linux) | None => None,
+        Some(GuestOs::Linux | GuestOs::Windows) | None => None,
     }
 }
 
