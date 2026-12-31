@@ -29,7 +29,13 @@ fn the_geometry_shader_of_planes_gives_out_one_triangle() {
         wide: false,
         ..bare
     };
+    // The planes of the general shader come after all of its places.
+    let after = Planes {
+        base: super::forms::PLANES_BASE,
+        ..planes.clone()
+    };
     let every = PlaneStage {
+        planes: &after,
         every_place: true,
         ..bare
     };
