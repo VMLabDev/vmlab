@@ -561,10 +561,11 @@ impl<W: Write> Write for Shown<W> {
 /// standard input. The input of the command follows it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct HandedOver {
-    folder: PathBuf,
     words: Vec<String>,
     /// The lab of the command at the client.
     lab: Option<String>,
+    /// The directory from which the command was run on the client.
+    folder: PathBuf,
     /// Its folder in the mount.
     root: Option<PathBuf>,
     /// The client gives its files to this command.
