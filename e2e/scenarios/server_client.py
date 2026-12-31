@@ -285,8 +285,8 @@ def unlock(a: Accounts, wid: str) -> None:
 
 def log_on(a: Accounts) -> None:
     """A user of the test is on the desktop, because the clipboard belongs to somebody."""
-    # Windows takes no password that has the name of the user in it.
-    user, password = "tester", "Viewer-Console-1"
+    # Without the name of the user, and not longer than `net user` takes without a question.
+    user, password = "tester", "Viewer-Conso-1"
     values = {"AutoAdminLogon": "1", "DefaultUserName": user, "DefaultPassword": password, "DefaultDomainName": "."}
     on_windows(a, f"net user {user} {password} /add; if ($LASTEXITCODE) {{ exit 1 }}; "
                   "$key = 'HKLM:\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Winlogon'; "
