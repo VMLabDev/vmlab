@@ -35,6 +35,7 @@ use vmlab_link::key::{KeyPair, PublicKey};
 use vmlab_link::mux::{Kind, Side};
 use vmlab_link::tls::{Client as TlsClient, Server as TlsServer, ServerKey, tune};
 
+use super::tests::read;
 use super::{client, server};
 use crate::clientd::Want;
 use crate::hvdisplay::Surface;
@@ -493,11 +494,10 @@ fn measure(scene: Scene, (width, height): (u32, u32)) {
         };
         let surface = surface.as_ref().unwrap();
         for area in damage {
-            surface
-                .read(buffer, area.x, area.y, area.width, area.height)
-                .unwrap();
+            let (place, size) = ((area.x, area.y), (area.width, area.height));
+            read(surface, buffer, place, size);
         }
-        let stamp = surface.read(buffer, 0, 0, 4, 1).unwrap();
+        let stamp = read(surface, buffer, (0, 0), (4, 1));
         let (time, count) = stamp.split_at(8);
         let time = u64::from_le_bytes(time.try_into().unwrap());
         let count = u64::from_le_bytes(count.try_into().unwrap()) as usize;

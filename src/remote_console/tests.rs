@@ -1,3 +1,4 @@
+use std::os::unix::fs::FileExt as _;
 use std::os::unix::net::UnixStream as StdStream;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -371,6 +372,22 @@ impl Drop for Helper {
     }
 }
 
+/// The pixels of a part of this buffer, row by row.
+pub(super) fn read(
+    surface: &Surface,
+    buffer: u32,
+    (x, y): (u32, u32),
+    (width, height): (u32, u32),
+) -> Vec<u8> {
+    let mut pixels = vec![0; (width * height * 4) as usize];
+    for (row, line) in (y..).zip(pixels.chunks_exact_mut((width * 4) as usize)) {
+        let offset = u64::from(row) * u64::from(surface.stride) + u64::from(x) * 4;
+        let file = &surface.buffers[buffer as usize];
+        file.read_exact_at(line, offset).unwrap();
+    }
+    pixels
+}
+
 /// The viewer without a window.
 pub(crate) struct Viewer {
     pub client: Client,
@@ -427,7 +444,7 @@ impl Viewer {
                     let surface = self.surface.as_ref().unwrap();
                     assert_eq!(surface.id, surface_id);
                     let (width, height) = (surface.width, surface.height);
-                    let pixels = surface.read(buffer, 0, 0, width, height).unwrap();
+                    let pixels = read(surface, buffer, (0, 0), (width, height));
                     return Ok(Seen {
                         surface: surface_id,
                         buffer,
@@ -559,7 +576,7 @@ async fn v2_a_viewer_that_is_behind_gets_the_newest_picture_and_no_queue() {
     // The first two buffers still have what they had.
     let (_, ()) = with(viewer, move |viewer| {
         let surface = viewer.surface.as_ref().unwrap();
-        let second = surface.read(next.buffer, 0, 0, 1, 1).unwrap();
+        let second = read(surface, next.buffer, (0, 0), (1, 1));
         assert_eq!(second[0], 59);
     })
     .await;
