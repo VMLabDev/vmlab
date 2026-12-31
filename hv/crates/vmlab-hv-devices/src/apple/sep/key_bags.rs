@@ -57,6 +57,7 @@ use sha2::{Digest as _, Sha256};
 use vmlab_hv_proto::sep_session::{SepSession, Source};
 use zeroize::{Zeroize as _, Zeroizing};
 
+use super::credentials::{Credentials, Handle};
 use super::key_store::{BODY, Bad, Request};
 
 /// The commands of a bag's life (TR, `card-3037.md` section 4).
@@ -596,6 +597,11 @@ impl KeyBags {
         self.session_data = Some(data);
     }
 
+    /// The label of a packed password that the user's file names.
+    pub fn password_label(&self) -> Option<&str> {
+        self.session_data.as_ref()?.password_label()
+    }
+
     /// Forget every bag that is loaded, as a restart does.
     pub fn unload_all(&mut self) {
         self.bags.clear();
@@ -669,7 +675,14 @@ impl KeyBags {
 
     /// What the model answers to `command`, behind the head: `None` for a
     /// command that is none of a bag's life.
-    pub fn run(&mut self, command: u8, request: &Request) -> Option<Result<Vec<u8>, Fail>> {
+    /// `contexts` are those of the credential manager, one of which a check of
+    /// the password can name.
+    pub fn run(
+        &mut self,
+        command: u8,
+        request: &Request,
+        contexts: &mut Credentials,
+    ) -> Option<Result<Vec<u8>, Fail>> {
         if request.version() != Some(version(command)?) {
             return Some(Err(Bad::NotBuilt.into()));
         }
@@ -683,7 +696,7 @@ impl KeyBags {
             SET_SESSION => self.set_session(request),
             UNLOCK => self.unlock_session(request),
             EXTENDED_STATE => self.extended_state(request),
-            CHECK => self.check(request),
+            CHECK => self.check(request, contexts),
             WRAP => self.wrap(request),
             UNWRAP => self.unwrap(request),
             _ => return None,
@@ -837,14 +850,49 @@ impl KeyBags {
         Ok(part(&der(DER_SET, &set)))
     }
 
-    fn check(&mut self, request: &Request) -> Result<Vec<u8>, Fail> {
+    /// Check the password of a session's user. The request has the password, or
+    /// the handle of the context of the credential manager that holds it (TR).
+    /// It can name a second context, the one that a program asks a rule of.
+    /// Only here does that one get its proof, and only for the right password.
+    fn check(&mut self, request: &Request, contexts: &mut Credentials) -> Result<Vec<u8>, Fail> {
         let mut fields = Fields::new(request);
         fields.long()?;
-        let (session, secret) = (fields.handle()?, fields.part()?);
+        let (session, secret, context) = (fields.handle()?, fields.part()?, fields.part()?);
+        let context: Option<Handle> = match context {
+            [] => None,
+            handle => Some(handle.try_into().map_err(|_| Bad::NotBuilt)?),
+        };
         // The trace of a real SEP has this status at each login (`card-3037.md`,
         // section 3). That the reason is the missing bag is inferred.
         self.bag(session).map_err(|_| Fail::Status(FAILED))?;
-        self.try_secret(session, secret)?;
+        // A handle is random, so no password is taken for one.
+        let held = secret.try_into().ok();
+        let held = held.and_then(|handle: Handle| contexts.password(&handle).ok());
+        let secret = match &held {
+            Some(password) => password.as_deref().map_or(&[][..], Vec::as_slice),
+            None => secret,
+        };
+        let Some(context) = context else {
+            self.try_secret(session, secret)?;
+            return Ok(vec![0; 8]);
+        };
+        // The number of a session is the user's, negated. Another handle names
+        // no user, so it proves nothing.
+        if session >= 0 {
+            return Err(Bad::NotBuilt.into());
+        }
+        // No password is not the right one, for a user without one neither.
+        let done = match secret {
+            [] => Err(Fail::Status(WRONG_SECRET)),
+            secret => self.try_secret(session, secret).map(drop),
+        };
+        if let Err(fail) = done {
+            contexts.failed(&context);
+            return Err(fail);
+        }
+        contexts
+            .verified(&context, session.unsigned_abs())
+            .map_err(|_| Fail::Status(FAILED))?;
         Ok(vec![0; 8])
     }
 }

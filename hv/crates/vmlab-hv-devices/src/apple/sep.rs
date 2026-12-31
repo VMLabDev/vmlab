@@ -160,6 +160,11 @@
 //!   The keys of the guest's keychain are wrapped with a key of such a bag
 //!   (0x08) and come back from it (0x45), a class that needs the unlocked
 //!   user only after the password (card #3704).
+//! - **The contexts of the credential manager (TR and D, card #3759).** A
+//!   27.3.1 guest asks for the user with a context, and the model reads its
+//!   requests in the buffers of that endpoint ([`credentials`]). A context
+//!   says that the user is there only after the right password has opened the
+//!   user's key bag. 13.5 has the answers of the list above.
 //! - **The buffers of the key store (TR, card #3037; card #3044).** The four
 //!   set-up requests of the endpoint give its input and its output buffer, and
 //!   the model reads each request there ([`Sep::set_memory`], `key_store.rs`).
@@ -209,6 +214,7 @@
 //!   replies that wait, in one section. A reset puts the model back into
 //!   its boot ROM.
 
+pub mod credentials;
 #[cfg(test)]
 mod fuzzing;
 pub mod key_bags;
@@ -730,6 +736,10 @@ pub struct Boot {
     /// snapshot from before that card: not set up.
     #[serde(default)]
     pub key_store: key_store::Buffers,
+    /// The buffers of the credential manager's endpoint (card #3759). Absent
+    /// in a snapshot from before that card: not set up.
+    #[serde(default)]
+    pub credentials: key_store::Buffers,
 }
 
 /// The messages with which the discovery names `number` and says that it
@@ -942,8 +952,12 @@ fn service(boot: &mut Boot, message: SepMessage) -> Option<Vec<SepMessage>> {
     let kind = message.kind;
     match message.endpoint {
         CONTROL_ENDPOINT if CONTROL_SETUP.contains(&kind) => {
-            if message.param == SKS_ENDPOINT {
-                let key_store::Buffers { input, output } = &mut boot.key_store;
+            let buffers = match message.param {
+                SKS_ENDPOINT => Some(&mut boot.key_store),
+                SCRD_ENDPOINT => Some(&mut boot.credentials),
+                _ => None,
+            };
+            if let Some(key_store::Buffers { input, output }) = buffers {
                 let [input_len, input_page, output_len, _] = CONTROL_SETUP;
                 *match kind {
                     _ if kind == input_len => &mut input.len,
@@ -1104,6 +1118,8 @@ pub struct Sep {
     unknown_credentials_fail: bool,
     /// The types of such requests: each is logged once.
     unknown_credentials: BTreeSet<u8>,
+    /// The contexts of the credential manager.
+    credentials: credentials::Credentials,
     /// The key bags. `None`: the key store keeps no keys.
     key_bags: Option<key_bags::KeyBags>,
     /// The guest's memory as the SEP's DART maps it.
@@ -1129,6 +1145,7 @@ impl Sep {
             refused: BTreeSet::new(),
             unknown_credentials_fail: false,
             unknown_credentials: BTreeSet::new(),
+            credentials: credentials::Credentials::default(),
             key_bags: None,
             memory: None,
             power: None,
@@ -1164,6 +1181,8 @@ impl Sep {
     /// Give the key store its key bags. A guest whose head checksum our rule
     /// does not make, a 13.5 one, does not get them.
     pub fn set_key_bags(&mut self, key_bags: key_bags::KeyBags) {
+        self.credentials
+            .set_label(key_bags.password_label().map(str::to_string));
         self.key_bags = Some(key_bags);
     }
 
@@ -1258,7 +1277,7 @@ impl Sep {
         if let Some(key_bags) = &mut self.key_bags
             && request.has_known_checksum()
         {
-            if let Some(body) = key_bags.run(command, request) {
+            if let Some(body) = key_bags.run(command, request, &mut self.credentials) {
                 // The body can have a key: it is cleared, as the answer is.
                 let body = zeroize::Zeroizing::new(body?);
                 return Ok((0, Some(key_store::answer_with(request, &body))));
@@ -1331,7 +1350,13 @@ impl Sep {
                         ..message
                     }]
                 });
-            let known = answer(&mut self.boot, message);
+            let credential = (failed.is_some() && !asleep)
+                .then(|| self.credential(message))
+                .flatten();
+            let known = match credential {
+                Some(reply) => Some(vec![reply]),
+                None => answer(&mut self.boot, message),
+            };
             if known.is_none() && failed.is_some() && self.unknown_credentials.insert(kind) {
                 log::warn!(
                     "{}: the credential manager does not know the request of the type {kind:#x}: \
@@ -1440,12 +1465,75 @@ impl Sep {
         }
     }
 
+    /// The answer of the credential manager to `message`, for macOS 27 (card
+    /// #3759): its request is read from the input buffer, and a refusal is the
+    /// error word that ends the guest's wait. `None`: a message without that
+    /// frame.
+    fn credential(&mut self, message: SepMessage) -> Option<SepMessage> {
+        if !self.unknown_credentials_fail || message.tag != credentials::REQUEST {
+            return None;
+        }
+        let (read, write) = self.memory.clone()?;
+        let buffers = self.boot.credentials;
+        if buffers == key_store::Buffers::default() {
+            return None;
+        }
+        let size = u16::from_le_bytes([message.kind, message.param]);
+        // It can hold a password.
+        let mut request = zeroize::Zeroizing::new(vec![0; usize::from(size)]);
+        let there = buffers.input.first(request.len());
+        let answer = if there.is_ok_and(|address| read(address, &mut request)) {
+            self.credentials.answer(&request)
+        } else {
+            Err((0, credentials::Refusal::NoBuffer))
+        };
+        // Numbers only: a request can hold a password.
+        log::debug!(
+            "{}: the credential manager's request with {size} bytes: {:?}",
+            self.id,
+            answer
+                .as_ref()
+                .map(|(command, answer)| (*command, answer.len()))
+        );
+        let answer = answer.and_then(|(command, answer)| {
+            key_store::write(buffers.output, &answer, &write)
+                .map_err(|_| (command, credentials::Refusal::NoBuffer))
+        });
+        let (size, data) = match answer {
+            Ok(size) => (size, 0),
+            Err((command, refusal)) => {
+                if self.credentials.refuse(command, refusal) {
+                    let why = match refusal {
+                        credentials::Refusal::NoLabel => {
+                            "the file of the setting `sep_session` names no `password-label`".into()
+                        }
+                        refusal => format!("{refusal:?}"),
+                    };
+                    log::warn!(
+                        "{}: the credential manager's command {command:#x} with {size} bytes \
+                         fails: {why}",
+                        self.id
+                    );
+                }
+                (0, SCRD_FAILED)
+            }
+        };
+        let [kind, param] = size.to_le_bytes();
+        Some(SepMessage {
+            kind,
+            param,
+            data,
+            ..message
+        })
+    }
+
     /// Nothing that is loaded or unlocked outlives a reset. A snapshot has no
     /// key bag either, so a restored guest logs in again.
     fn unload_key_bags(&mut self) {
         if let Some(key_bags) = &mut self.key_bags {
             key_bags.unload_all();
         }
+        self.credentials.clear();
     }
 
     fn unknown(&mut self, offset: u64, write: bool) {
