@@ -1,8 +1,7 @@
 # The hypervisor's build pins: the one definition of each (decision D12).
 #
 # build/hv.py reads this file, and everything else goes through it: the
-# ci::hv-* recipes, ci.yml (which also keys its virglrenderer cache on this
-# file), build/Dockerfile and e2e/Dockerfile.
+# ci::hv-* recipes, build/Dockerfile and e2e/Dockerfile.
 
 [virglrenderer]
 version = "1.3.0"
