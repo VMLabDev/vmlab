@@ -6,8 +6,8 @@ server.
 ## Verdict
 
 - **One large transfer fills 1 Gbit/s** in both directions (125 MB/s).
-- **Without a limit of the network it is about as fast as a local forward**: about 410 MB/s from the guest and 550 MB/s to it. What
-  limits both is the network of the lab.
+- **Without a limit of the network it is about as fast as a local forward**: about 410 MB/s from
+  the guest and 550 MB/s to it. What limits both is the network of the lab.
 - **A short connection costs one round trip more.** 200 of them, 50 at a time, take the same time
   as through a local forward.
 
