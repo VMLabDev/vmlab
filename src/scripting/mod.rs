@@ -21,7 +21,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use wscript::{Context, Fault, HostError, Module, Script, ScriptType, Type};
+use jarrah::{Context, Fault, HostCtx, HostError, Module, Script, ScriptType, Type, Value};
 
 use crate::client_paths;
 use crate::labd::display::Display;
@@ -1493,16 +1493,17 @@ pub fn context() -> Context {
         .register_type::<EventData>()
         .register_type::<GuestStats>()
         .register_type::<DiskStat>()
-        .register_type::<ScriptLogin>();
+        .register_type::<ScriptLogin>()
+        // The name of `Machine` in older scripts.
+        .alias_type::<MachineHandle>("Vm");
+    // Every host call is a point where a cancelled run stops.
     let mut registry = context.registry().clone();
-    let Type::Named(machine) = MachineHandle::script_type(&mut registry.defs) else {
-        unreachable!("MachineHandle is a nominal wscript type")
-    };
-    registry
-        .alias_type("Vm", machine)
-        .expect("Vm compatibility alias must be unique");
     for entry in &mut registry.host_fns {
-        entry.before_call(cancel::check);
+        let imp = entry.imp.clone();
+        entry.imp = Arc::new(move |ctx: &mut dyn HostCtx, args: Vec<Value>| {
+            cancel::check();
+            imp.call(ctx, args)
+        });
     }
     Context::from_registry(registry)
 }
@@ -1528,10 +1529,7 @@ pub fn check_script_entry(source: &str, entry: ScriptEntry) -> Result<(), String
     check_compiled_entry(&mut unit, entry)
 }
 
-fn check_compiled_entry(
-    unit: &mut wscript::CompiledUnit,
-    entry: ScriptEntry,
-) -> Result<(), String> {
+fn check_compiled_entry(unit: &mut jarrah::CompiledUnit, entry: ScriptEntry) -> Result<(), String> {
     let name = entry.name();
     let Some((_, signature)) = unit.exports.get(name) else {
         return Err(format!(
@@ -1543,7 +1541,7 @@ fn check_compiled_entry(
         ScriptEntry::Main => vec![lab],
         ScriptEntry::Handler => vec![EventData::script_type(&mut unit.defs), lab],
     };
-    let expected = wscript::FnSig::new(params, Type::Unit);
+    let expected = jarrah::FnSig::new(params, Type::Unit);
     if *signature != expected {
         let expected = Type::Fn(Box::new(expected)).display(&unit.defs);
         let actual = Type::Fn(Box::new(signature.clone())).display(&unit.defs);
@@ -1643,7 +1641,7 @@ mod tests {
         let unit = ctx
             .compile("use vmlab\nfn main() { vmlab::sleep_ms(9223372036854775807) }\n")
             .unwrap();
-        let error = wscript::Vm::new(&ctx)
+        let error = jarrah::Vm::new(&ctx)
             .call_unit::<_, ()>(&unit, "main", ())
             .unwrap_err()
             .to_string();
@@ -2256,6 +2254,7 @@ fn main(lab: Lab) {
         let content = std::fs::read_to_string(&path).unwrap();
         assert!(content.contains("mod vmlab"), "{content}");
         assert!(content.contains("Lab"), "{content}");
+        assert!(content.contains("type Vm = Machine"), "{content}");
     }
 }
 
@@ -2268,21 +2267,24 @@ mod example_tests {
         check_script_source(include_str!("../../e2e/labs/core-lab/scripts/parallel.ws")).unwrap();
     }
 
-    /// Every shipped example script (provision + handler, all labs and
-    /// templates) must type-check against the host module (keeps docs
-    /// honest).
+    /// Every script of the repo that vmlab runs (the examples, the e2e labs
+    /// and templates, the win3d probe) must type-check against the host
+    /// module. The `playbooks` of an e2e lab hold resources of config-weave,
+    /// which has its own modules.
     #[test]
-    fn shipped_examples_compile() {
-        let mut stack = vec![std::path::PathBuf::from(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/examples"
-        ))];
+    fn shipped_scripts_compile() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let mut stack: Vec<_> = ["examples", "e2e/labs", "e2e/templates", "guest/win3d/labs"]
+            .map(|dir| root.join(dir))
+            .into();
         let mut checked = 0usize;
         while let Some(dir) = stack.pop() {
             for entry in std::fs::read_dir(&dir).unwrap() {
                 let path = entry.unwrap().path();
                 if path.is_dir() {
-                    stack.push(path);
+                    if !path.ends_with("playbooks") {
+                        stack.push(path);
+                    }
                 } else if path.extension().is_some_and(|e| e == "ws") {
                     let src = std::fs::read_to_string(&path)
                         .unwrap_or_else(|e| panic!("reading {}: {e}", path.display()));
@@ -2291,6 +2293,9 @@ mod example_tests {
                 }
             }
         }
-        assert!(checked >= 7, "expected example scripts, found {checked}");
+        assert!(
+            checked >= 48,
+            "expected the scripts of the repo, found {checked}"
+        );
     }
 }

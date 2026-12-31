@@ -52,7 +52,6 @@ jobs:
       # VML-88: unguarded variable paths in shell scripts and just recipes (no build needed).
       - run: just ci::shell-paths
       - run: just ci::tap-test
-      - run: just ci::wscript-test
       # The fmt checks need no build: run them first.
       - run: just ci::fmt-check
       - run: just ci::hv-fmt-check

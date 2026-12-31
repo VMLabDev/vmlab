@@ -34,8 +34,8 @@ main:
 
 # Everything a change must pass before it can merge
 [group('ci')]
-check: path-check apple-assets shell-paths firmware-fetch-test ci-runner-test release-version release-dry-run guest-install-test guest-apk-test kvm-policy-test e2e-unit-test asahi-proxy-test hv-fmt-check lint test tap-test wscript-test guest-check guest-windows-check guest-macos-check guest-macos-cross-build ebpf-verify agent-conformance hv-desktop-test hv-lint (hv-test 'fast') win3d-check
-	@python3 -c 'import pathlib, sys; root = pathlib.Path(sys.argv[1]); [print("Test results:", root / "test-results" / (name + ".json")) for name in sys.argv[2:]]' {{quote(test_result_root)}} main hv tap wscript guest-cinit-proto guest-cinit guest-agent-proto guest-agent agent-conformance
+check: path-check apple-assets shell-paths firmware-fetch-test ci-runner-test release-version release-dry-run guest-install-test guest-apk-test kvm-policy-test e2e-unit-test asahi-proxy-test hv-fmt-check lint test tap-test guest-check guest-windows-check guest-macos-check guest-macos-cross-build ebpf-verify agent-conformance hv-desktop-test hv-lint (hv-test 'fast') win3d-check
+	@python3 -c 'import pathlib, sys; root = pathlib.Path(sys.argv[1]); [print("Test results:", root / "test-results" / (name + ".json")) for name in sys.argv[2:]]' {{quote(test_result_root)}} main hv tap guest-cinit-proto guest-cinit guest-agent-proto guest-agent agent-conformance
 
 # Run the long emulator differential and stress suites in the full group test
 [group('ci')]
@@ -76,14 +76,10 @@ asahi-proxy-test:
 	uv run --no-project --with numpy==2.3.5 python -m unittest discover -s hv/scripts -p 'test_tone_breaks.py'
 	python3 -m unittest discover -s hv/scripts -p 'test_click_latency.py'
 
-# The excluded TAP helper and patched wscript dependencies are not swept by host tests
+# The excluded TAP helper is not swept by host tests
 [group('ci')]
 tap-test: require-cargo
 	{{ if _target_root == '' { '' } else { 'CARGO_TARGET_DIR=' + quote(_target_root / 'tap') + ' ' } }}python3 scripts/ci_test.py tap --manifest-path tap/Cargo.toml
-
-[group('ci')]
-wscript-test: require-cargo
-	{{host_target_env}}python3 scripts/ci_test.py wscript -p wscript-core -p wscript-compiler
 
 # Refuse tracked paths that Windows cannot check out (: * ? " < > | \, trailing dot or space)
 [group('ci')]

@@ -7,7 +7,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use wscript::Script;
+use jarrah::Script;
 
 use crate::labd::lab::LabRuntime;
 use crate::record::RecordOptions;

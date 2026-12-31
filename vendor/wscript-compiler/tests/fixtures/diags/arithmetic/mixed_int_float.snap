@@ -1,4 +1,0 @@
-E0220  1:24-1:27
-  type mismatch: expected `int`, found `float`
-  help: arithmetic requires both operands to have the same type (use `int(x)` / `float(x)` to convert)
-
