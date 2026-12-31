@@ -1894,7 +1894,7 @@ pub fn cmd_vm_screenshot(vm_ref: &str, path: &str) -> Result<()> {
             })
             .await
             .map_err(remote)?;
-        println!("{}", result["path"].as_str().unwrap_or(path));
+        println!("{}", report(result["path"].as_str().unwrap_or(path)));
         Ok(())
     })
 }
@@ -2348,7 +2348,7 @@ fn cp_pull(vm_part: &str, guest_src: &str, dest: &str) -> Result<()> {
         println!(
             "pulled {} bytes to {}",
             r["len"].as_u64().unwrap_or(0),
-            dest_path.display()
+            report(&dest_path.display().to_string())
         );
         Ok(())
     })
@@ -2358,7 +2358,7 @@ pub fn cmd_run(script: &str, record: Vec<crate::record::RecordRequest>) -> Resul
     super::record::check_targets(&record)?;
     rt()?.block_on(async {
         let (name, root) = current_lab()?;
-        let path = root.join(script);
+        let path = crate::client_paths::resolve(&root, script.as_ref());
         if !path.is_file() {
             bail!(
                 "script {script} not found under {}{}",

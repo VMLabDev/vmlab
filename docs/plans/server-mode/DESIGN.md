@@ -711,7 +711,7 @@ absolute path or an absolute link would leave the mount, and so would enough `..
 | Folders of playbooks and the sources of media | read |
 | `share` and volumes with a host folder | read, and write unless `readonly` or `read_only` |
 | The host folder of a workspace (S5) | read and write |
-| Path arguments of one command (`cp`, `script`, a picture, a recording) | as the command needs it, until the command ends |
+| Paths given to a command | within the rights above, including accepted paths outside the lab |
 
   When entries overlap, the longest path decides. So a read-only share in the lab folder
   cannot be written over the connection at all, also not by a script. A path that is named
@@ -1139,7 +1139,7 @@ The speed is in [s3-ports.md](s3-ports.md).
   (H8). `shell` is the exception, because the programs in the guest have to steer the
   terminal, as they do today.
 
-These commands work with a server so far: `up` and `vm start` without `--record`,
+These commands work with a server so far, along with the file commands in section 8.3. They include `up`, `vm start`, `vm restart`,
 `validate`, `status`, `port`, `down`, `destroy`, `pull`, `exec`, `shell`, `logs`, `vm stop`,
 `console` without `--clipboard`, all of `snapshot`, `template build` without `--file`, and `lab list`, `info`, `stop` and `destroy`.
 
@@ -1169,6 +1169,46 @@ API of PRD §10. A lab can use the network, the processors, the memory and the d
 server. So a paired client is to be trusted like the account itself. The table of
 commands makes the way in narrow and clear. It is no wall against a client that is
 paired and hostile.
+
+### 8.3 Host paths and results (S3, unfinished)
+
+The path of a command starts in the client's current directory. An absolute path starts at
+the client's root. The script itself starts at the lab root. F5 resolves these paths within
+the mount. F8 still hides the client's own state. Passing a path gives no extra access.
+The plan allows only the lab and the paths it names. Also, a recording can outlive its
+command, so a right that ended when the command returned would end too soon. Use a writable
+folder of the lab or an accepted writable share for results. A named lab must be served by
+this client for commands needing its files.
+
+| Command or Jarrah method | Server mode |
+|---|---|
+| `cp` | Reads a client file or tree for a push. Writes a client file for a pull. The guest operand keeps its own spelling. |
+| `vm screenshot`, `vm find-image` | Write the PNG or read the reference on the client. |
+| `template export`, `worktree export` | Write the archive on the client. Worktree export needs an existing freeze in the main checkout. |
+| `script` | Reads the script from the client. Log output returns on the command channel. |
+| `record start`, `stop`, `status`, and `--record` on `up`, `vm start`, `vm restart`, `script` | Deliver video and optional timeline to the client. Report client paths. |
+| `copy_to`, `find_image`, `wait_for_image`, `wait_for_image_opts`, `wait_for_any` | Read relative to the script. Bundled template references stay beside their script. |
+| `copy_from`, `screenshot` | Write relative to the client script directory. For a bundled script write relative to the client lab root. |
+| `record`, `Recording.path`, `Recording.stop` | Resolve against the client lab root and return client paths. Recording a template build is refused. |
+| `jrhi`, `wscripti`, `server accept` | Run on the client. |
+| `template build` | Reads the client lab definition. An explicit `--file` is refused. |
+| `template import`, `worktree import`, `lab move --from`, `debug dump` | Refused. |
+| `machine install-display` and `install-window-driver` with `--package`, `playbook check` and `apply` with `--playbook`, `dev sync diff` and `resolve` | Refused. |
+
+**Default results (O4).** The client lab has `vmlab-results/screenshots/` and
+`vmlab-results/recordings/` for unnamed results. They use the usual timestamped names.
+Commands without a server keep their local defaults. Files are made by the client account
+with its umask. A timeline is private to that account.
+
+**A recording over a break.** The lab daemon runs the encoder in a private directory
+beside the mount, with the same 8 GiB video limit and trailer allowance as PRD §11.1.
+The sound track is part of that file. When the encoder ends, the daemon copies each
+finished file to a temporary file on the client, syncs and renames it. The video goes
+last. A failed delivery is reported and left with its destination on the server.
+The link daemon retries on its idle check while connected, including after a restart,
+and retains the file service until delivery succeeds. A folder that has become
+unwritable must be made writable again. An unfinished file after a daemon crash
+is never sent as a finished video.
 
 ## 9. When the connection is lost
 
@@ -1395,6 +1435,6 @@ have added files, ports, console, clipboard and microphone. The result is in
 | O1 | Decided: no user unit, on WSL and on normal Linux. The first vmlab command starts the client program, also after a restart of the client ([t3-wsl.md](t3-wsl.md)) | T3 |
 | O2 | Decided: the way through the port service stays as it is. It fills 1 Gbit/s, and one stream reaches about 3 GB/s without a limit ([s0-connection.md](s0-connection.md)) | S0, part 3 |
 | O3 | Decided: messages of bytes, with the content after them. Small files do not come with the list, and `fetch` gets one in one round trip (section 6.5) | S1 |
-| O4 | Where results go that vmlab puts below `.vmlab` today, such as pictures without a given path. They must land on the client, and F8 hides its `.vmlab` | S3 |
+| O4 | Resolved in section 8.3. Unnamed results go under `vmlab-results/` in the client lab. | S3 |
 | O5 | Labs in linked git worktrees on a frozen lab (PRD §21). They need the main checkout, which is outside of the lab folder. Refused until a card covers them | after S5 |
 | O6 | Decided for the picture: changed blocks without loss as the base, and VP9 in 4:4:4 for an area that changes all the time. Proposed for the rest: the clipboard only when the user asked for it, sound without a codec, the microphone off until the user turns it on ([t2-console.md](t2-console.md), V1 to V12). S4 confirms the proposals | T2, S4 |

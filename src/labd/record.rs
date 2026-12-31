@@ -205,7 +205,10 @@ impl LabRuntime {
                 }
                 p
             }
-            None => default_output(&self.lab_local, machine),
+            None => default_output(
+                &crate::client_paths::results(&self.root, &self.lab_local),
+                machine,
+            ),
         };
         let settings =
             Settings::resolve(&output, options).map_err(|e| anyhow!(CommandError::invalid(e)))?;
@@ -282,9 +285,21 @@ impl LabRuntime {
                 tap,
             }
         };
+        let client = crate::client_paths::Client::of(&self.root)
+            .or_else(|| crate::client_paths::Client::of(&output));
+        let capture = if let Some(client) = client {
+            let target = output.clone();
+            let capture = tokio::task::spawn_blocking(move || {
+                crate::record::delivery::Capture::new(&client, &target)
+            })
+            .await??;
+            Some(capture)
+        } else {
+            None
+        };
         let spec = RecorderSpec {
             source: display.stream_source(),
-            output: output.clone(),
+            output: capture.as_ref().map_or(&output, |c| &c.video).clone(),
             settings: settings.clone(),
             ffmpeg,
             inputs: slot.tap.attach(),
@@ -309,6 +324,7 @@ impl LabRuntime {
                 )))
             })?,
         };
+        let output = crate::client_paths::visible(&output);
         let status = RecordingStatus {
             machine: machine.clone(),
             path: output.clone(),
@@ -337,6 +353,15 @@ impl LabRuntime {
             let (result, why) = tokio::select! {
                 reason = requested => (recorder.stop().await, reason.unwrap_or_default()),
                 result = recorder.wait() => (result, "ended".to_string()),
+            };
+            let result = match (capture, result) {
+                (Some(capture), Ok(done)) => {
+                    let shown = output.clone();
+                    tokio::task::spawn_blocking(move || capture.finish(done, shown))
+                        .await
+                        .unwrap_or_else(|error| Err(error.into()))
+                }
+                (_, result) => result,
             };
             drop(slot);
             let result = Self::record_finished(&events, &machine, output, result, why);

@@ -251,6 +251,33 @@ async fn the_tone_is_in_step_with_the_picture_in_both_formats() {
     }
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn a_client_receives_the_sound_track_after_reconnecting() {
+    use crate::record::delivery::{Capture, retry};
+
+    let Some(ffmpeg) = ffmpeg(Format::Mp4).await else {
+        eprintln!("skipping: this host lacks an encoder or ffprobe");
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let client = crate::client_paths::Client::new(dir.path().to_owned());
+    let output = client.mount().join("lab/tone.mp4");
+    let capture = Capture::new(&client, &output).unwrap();
+    let guest = Guest::start();
+    let rec = Recorder::start_with_sound(spec(&guest, &capture.video, ffmpeg))
+        .await
+        .unwrap();
+    std::fs::remove_dir(output.parent().unwrap()).unwrap();
+    tokio::time::sleep(Duration::from_millis(1600)).await;
+    let done = rec.stop().await.unwrap();
+    assert!(capture.finish(done, "/lab/tone.mp4".into()).is_err());
+    assert!(retry(&client).unwrap());
+    std::fs::create_dir(output.parent().unwrap()).unwrap();
+    assert!(!retry(&client).unwrap());
+    let (_, tones) = measure(&output).await;
+    assert!(!tones.is_empty());
+}
+
 /// A recording by an ffmpeg that is started by a script, after `first`.
 async fn start_through(
     first: &str,

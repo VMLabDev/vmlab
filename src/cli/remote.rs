@@ -10,7 +10,9 @@ use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::mpsc;
 
 use super::lab::LabCmd;
+use super::record::RecordCmd;
 use super::tty_attach::{RawTerminal, read_input};
+use super::worktree::WorktreeCmd;
 use super::{Cli, Command, SnapshotCmd, VmCmd, accept, lab};
 use crate::client_files::served::Served;
 use crate::clientd::{self, Want};
@@ -133,29 +135,24 @@ pub(crate) fn place(command: &Command) -> Place {
         Command::Console { vm, .. } => shows("console", lab_of(Some(vm))),
         Command::Port { machine, .. } => shows("port", lab_of(Some(machine))),
         Command::Validate => with_files(shows("validate", LabOf::Folder)),
-        // The file of a recording belongs on the client.
-        Command::Up { record, .. } if !record.record.is_empty() => Place::NotYet("up --record"),
         Command::Up { .. } => starts("up", LabOf::Folder),
         Command::Down { .. } => changes("down", LabOf::Folder),
         Command::Destroy { .. } => changes("destroy", LabOf::Folder),
         Command::Pull { .. } => starts("pull", LabOf::Folder),
         Command::Vm { cmd } => match cmd {
-            VmCmd::Start { record, .. } if !record.record.is_empty() => {
-                Place::NotYet("vm start --record")
-            }
             VmCmd::Start { vm, .. } => starts("vm start", lab_of(Some(vm))),
             VmCmd::Stop { vm, .. } => changes("vm stop", lab_of(Some(vm))),
             VmCmd::Balloon { .. } => Place::NotYet("vm balloon"),
             VmCmd::Ip { .. } => Place::NotYet("vm ip"),
-            VmCmd::Restart { .. } => Place::NotYet("vm restart"),
+            VmCmd::Restart { vm, .. } => starts("vm restart", lab_of(Some(vm))),
             VmCmd::Destroy { .. } => Place::NotYet("vm destroy"),
-            VmCmd::Screenshot { .. } => Place::NotYet("vm screenshot"),
+            VmCmd::Screenshot { vm, .. } => with_files(shows("vm screenshot", lab_of(Some(vm)))),
             VmCmd::Sendkeys { .. } => Place::NotYet("vm sendkeys"),
             VmCmd::MouseMove { .. } => Place::NotYet("vm mouse-move"),
             VmCmd::Click { .. } => Place::NotYet("vm click"),
             VmCmd::Drag { .. } => Place::NotYet("vm drag"),
             VmCmd::Ocr { .. } => Place::NotYet("vm ocr"),
-            VmCmd::FindImage { .. } => Place::NotYet("vm find-image"),
+            VmCmd::FindImage { vm, .. } => with_files(shows("vm find-image", lab_of(Some(vm)))),
         },
         Command::Lab { cmd } => match cmd {
             LabCmd::List { .. } => shows("lab list", LabOf::Words),
@@ -176,6 +173,9 @@ pub(crate) fn place(command: &Command) -> Place {
         Command::Template {
             cmd: TemplateCmd::Build { file: None, .. },
         } => starts("template build", LabOf::Folder),
+        Command::Template {
+            cmd: TemplateCmd::Export { .. },
+        } => with_files(shows("template export", LabOf::Folder)),
 
         Command::Doctor
         | Command::Jrhi { .. }
@@ -195,15 +195,28 @@ pub(crate) fn place(command: &Command) -> Place {
         Command::Machine { .. } => Place::NotYet("machine"),
         Command::Clipboard { .. } => Place::NotYet("clipboard"),
         Command::Usb { .. } => Place::NotYet("usb"),
-        Command::Record { .. } => Place::NotYet("record"),
+        Command::Record { cmd } => match cmd {
+            RecordCmd::Start { vm, .. } => starts("record start", lab_of(Some(vm))),
+            RecordCmd::Stop { vm, .. } => changes("record stop", lab_of(Some(vm))),
+            RecordCmd::Status { vm, .. } => shows("record status", lab_of(vm.as_ref())),
+        },
         Command::Dns { .. } => Place::NotYet("dns"),
+        Command::Worktree {
+            cmd: WorktreeCmd::Export { .. },
+        } => with_files(shows("worktree export", LabOf::Folder)),
         Command::Worktree { .. } => Place::NotYet("worktree"),
         Command::Playbook { .. } => Place::NotYet("playbook"),
         Command::Template { .. } => Place::NotYet("template"),
-        Command::Script { .. } => Place::NotYet("script"),
+        Command::Script { .. } => with_files(shows("script", LabOf::Folder)),
         Command::App { .. } => Place::NotYet("app"),
         Command::Dev { .. } => Place::NotYet("dev"),
-        Command::Cp { .. } => Place::NotYet("cp"),
+        Command::Cp { src, dest } => {
+            let lab = match guest(src, dest) {
+                Some(vm) if vm.contains('/') => LabOf::Words,
+                _ => LabOf::Folder,
+            };
+            with_files(shows("cp", lab))
+        }
         Command::Tail { .. } => Place::NotYet("tail"),
         Command::Eventlog { .. } => Place::NotYet("eventlog"),
         Command::Osinfo { .. } => Place::NotYet("osinfo"),
@@ -222,8 +235,18 @@ fn references(command: &Command) -> Vec<&str> {
             vec![vm.as_str()]
         }
         Command::Vm {
-            cmd: VmCmd::Start { vm, .. } | VmCmd::Stop { vm, .. },
+            cmd:
+                VmCmd::Start { vm, .. }
+                | VmCmd::Restart { vm, .. }
+                | VmCmd::Screenshot { vm, .. }
+                | VmCmd::FindImage { vm, .. }
+                | VmCmd::Stop { vm, .. },
         } => vec![vm.as_str()],
+        Command::Cp { src, dest } => guest(src, dest).into_iter().collect(),
+        Command::Record { cmd } => match cmd {
+            RecordCmd::Start { vm, .. } | RecordCmd::Stop { vm, .. } => vec![vm.as_str()],
+            RecordCmd::Status { vm, .. } => vm.iter().map(String::as_str).collect(),
+        },
         Command::Port { machine, .. } => vec![machine.as_str()],
         Command::Logs { target, .. } => target.iter().map(String::as_str).collect(),
         Command::Lab {
@@ -236,6 +259,72 @@ fn references(command: &Command) -> Vec<&str> {
             SnapshotCmd::List { vm } | SnapshotCmd::Delete { vm, .. } => vec![vm.as_str()],
         },
         _ => Vec::new(),
+    }
+}
+
+fn guest<'a>(src: &'a str, dest: &'a str) -> Option<&'a str> {
+    [dest, src].into_iter().find_map(|word| {
+        let (vm, path) = word.split_once(':')?;
+        (!vm.is_empty() && !path.is_empty()).then_some(vm)
+    })
+}
+
+/// Map only the host operands. The daemon resolves the script itself from
+/// the lab root, and the guest can have its own drive letters and colons.
+impl Cli {
+    pub(crate) fn mount_paths(
+        &mut self,
+        client: &crate::client_paths::Client,
+        folder: &std::path::Path,
+        has_files: bool,
+    ) -> Result<()> {
+        let resolve = |path: &std::path::Path| -> Result<PathBuf> {
+            anyhow::ensure!(has_files, "this command needs a lab served by this client");
+            anyhow::ensure!(!path.as_os_str().is_empty(), "empty client path");
+            Ok(client.resolve(&folder.join(path)))
+        };
+        match &mut self.command {
+            Command::Cp { src, dest } if guest("", dest).is_some() => {
+                *src = resolve(src.as_ref())?.display().to_string();
+            }
+            Command::Cp { dest, .. } => {
+                *dest = resolve(dest.as_ref())?.display().to_string();
+                // cmd_cp parses its operands again after resolution.
+                anyhow::ensure!(
+                    !dest.contains(':'),
+                    "a cp destination on the client cannot contain ':'"
+                );
+            }
+            Command::Vm {
+                cmd: VmCmd::Screenshot { path, .. } | VmCmd::FindImage { image: path, .. },
+            } => *path = resolve(path.as_ref())?.display().to_string(),
+            Command::Template {
+                cmd: TemplateCmd::Export { out, .. },
+            }
+            | Command::Worktree {
+                cmd: WorktreeCmd::Export { archive: out, .. },
+            } => *out = resolve(out)?,
+            Command::Record {
+                cmd: RecordCmd::Start { output, .. },
+            } => {
+                anyhow::ensure!(has_files, "recording needs a lab served by this client");
+                if let Some(path) = output {
+                    *path = resolve(path)?;
+                }
+            }
+            Command::Up { record, .. }
+            | Command::Script { record, .. }
+            | Command::Vm {
+                cmd: VmCmd::Start { record, .. } | VmCmd::Restart { record, .. },
+            } => {
+                for target in &mut record.record {
+                    anyhow::ensure!(is_dns_label(&target.machine), "invalid recording machine");
+                    target.path = resolve(&target.path)?;
+                }
+            }
+            _ => {}
+        }
+        Ok(())
     }
 }
 
@@ -485,9 +574,111 @@ mod tests {
     }
 
     #[test]
+    fn host_operands_are_in_the_callers_mount() {
+        use clap::Parser as _;
+        use std::path::Path;
+
+        let state = tempfile::tempdir().unwrap();
+        let client = crate::client_paths::Client::new(state.path().join("client"));
+        let cwd = Path::new("/lab/sub");
+        let path = client.mount().join("lab/out");
+        for args in [
+            &["cp", "../out", "web/a:C:/guest"][..],
+            &["cp", "web/a:C:/guest", "/lab/out"],
+            &["vm", "screenshot", "a", "../out"],
+            &["vm", "find-image", "a", "/lab/out"],
+            &["template", "export", "x86_64/demo", "../out"],
+            &["worktree", "export", "../out"],
+            &["record", "start", "a", "-o", "../out"],
+            &["script", "run.jrh", "--record", "a=../out"],
+            &["up", "--record", "a=/lab/out"],
+            &["vm", "start", "a", "--record", "a=../out"],
+            &["vm", "restart", "a", "--record", "a=../out"],
+        ] {
+            let mut cli =
+                Cli::try_parse_from(std::iter::once("vmlab").chain(args.iter().copied())).unwrap();
+            assert!(matches!(place(&cli.command), Place::Server(rule) if rule.files));
+            assert!(cli.mount_paths(&client, cwd, false).is_err());
+            cli.mount_paths(&client, cwd, true).unwrap();
+            let got = match cli.command {
+                Command::Cp { src, dest } => {
+                    if src == "web/a:C:/guest" {
+                        PathBuf::from(dest)
+                    } else {
+                        assert_eq!(dest, "web/a:C:/guest");
+                        PathBuf::from(src)
+                    }
+                }
+                Command::Vm {
+                    cmd: VmCmd::Screenshot { path, .. } | VmCmd::FindImage { image: path, .. },
+                } => path.into(),
+                Command::Template {
+                    cmd: TemplateCmd::Export { out, .. },
+                } => out,
+                Command::Worktree {
+                    cmd: WorktreeCmd::Export { archive, .. },
+                } => archive,
+                Command::Record {
+                    cmd: RecordCmd::Start { output, .. },
+                } => output.unwrap(),
+                Command::Script { record, .. }
+                | Command::Up { record, .. }
+                | Command::Vm {
+                    cmd: VmCmd::Start { record, .. } | VmCmd::Restart { record, .. },
+                } => record.record[0].path.clone(),
+                _ => panic!("{args:?}"),
+            };
+            assert_eq!(got, path, "{args:?}");
+        }
+        for args in [
+            &["cp", "a", "../vm:/x"][..],
+            &["cp", "../../vm:/x", "a"],
+            &["record", "stop", "../vm"],
+            &["vm", "screenshot", "../vm", "a"],
+        ] {
+            assert!(bad_reference(&command(args)).is_some());
+        }
+    }
+
+    #[test]
+    fn other_path_commands_are_local_or_explicitly_refused() {
+        for args in [
+            &["jrhi", "out"][..],
+            &["wscripti", "out"],
+            &["server", "accept", "out"],
+        ] {
+            assert_eq!(place(&command(args)), Place::Client);
+        }
+        for args in [
+            &["worktree", "import", "in"][..],
+            &["template", "import", "in"],
+            &["template", "build", "--file", "in"],
+            &["lab", "move", "lab", "--from", "in"],
+            &["machine", "install-display", "a", "--package", "in"],
+            &["machine", "install-window-driver", "a", "--package", "in"],
+            &["playbook", "check", "a", "--playbook", "in"],
+            &["playbook", "apply", "a", "--playbook", "in"],
+            &["debug", "a", "dump", "0", "1", "out"],
+            &["dev", "sync", "diff", "in"],
+            &["dev", "sync", "resolve", "in", "--host"],
+        ] {
+            let Place::NotYet(name) = place(&command(args)) else {
+                panic!("{args:?}");
+            };
+            assert!(remote_command::not_yet(name).contains(args[0]));
+        }
+    }
+
+    #[test]
     fn a_command_of_this_folder_and_one_that_names_its_lab_are_told_apart() {
         for (words, lab) in [
             (&["status"][..], LabOf::Folder),
+            (&["cp", "a:/guest", "out"], LabOf::Folder),
+            (&["cp", "in", "web/a:/guest"], LabOf::Words),
+            (&["record", "start", "a"], LabOf::Folder),
+            (&["record", "stop", "web/a"], LabOf::Words),
+            (&["record", "status"], LabOf::Folder),
+            (&["script", "run.jrh"], LabOf::Folder),
             (&["up", "a"], LabOf::Folder),
             (&["validate"], LabOf::Folder),
             (&["exec", "a", "--", "id"], LabOf::Folder),

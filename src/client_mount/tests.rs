@@ -218,6 +218,49 @@ fn code(error: &std::io::Error) -> i32 {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn results_and_private_timelines_land_on_the_client() {
+    use crate::record::{Finished, delivery::Capture, timeline_path};
+
+    let Some(both) = Both::new().await else {
+        return;
+    };
+    let lab = both.path("lab");
+    let own = both.world.path("lab");
+    in_thread(move || {
+        let client = client_paths::Client::of(&lab).unwrap();
+        let results = client_paths::results(&lab, Path::new("/unused"));
+        let target = crate::record::default_output(&results, "box");
+        let visible = client_paths::visible(&target);
+        assert!(visible.starts_with(own.join("vmlab-results/recordings")));
+        let capture = Capture::new(&client, &target).unwrap();
+        fs::write(&capture.video, b"video").unwrap();
+        let side = timeline_path(&capture.video);
+        fs::write(&side, b"events").unwrap();
+        let done = Finished {
+            path: capture.video.clone(),
+            duration: Duration::from_secs(1),
+            timeline: Some(side),
+            ended_by: None,
+        };
+        let done = capture.finish(done, visible.clone()).unwrap();
+        assert_eq!(done.path, visible);
+        assert_eq!(fs::read(&visible).unwrap(), b"video");
+        let timeline = done.timeline.unwrap();
+        assert_eq!(fs::read(&timeline).unwrap(), b"events");
+        assert_eq!(fs::metadata(timeline).unwrap().mode() & 0o777, 0o600);
+        let local = own.join("local.mp4");
+        fs::write(&local, b"local").unwrap();
+        let expected = fs::metadata(local).unwrap();
+        let got = fs::metadata(visible).unwrap();
+        assert_eq!((got.uid(), got.mode()), (expected.uid(), expected.mode()));
+        for path in ["ro/test.mp4", ".vmlab/test.mp4"] {
+            assert!(Capture::new(&client, &lab.join(path)).is_err());
+        }
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn f1_the_mount_shows_the_paths_of_the_client() {
     let Some(both) = Both::new().await else {
         return;

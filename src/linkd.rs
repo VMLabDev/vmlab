@@ -377,6 +377,11 @@ async fn release_idle(work: Arc<Work>, number: ClientNumber) {
                 return Ok(());
             };
             let labs = client.labs().await?;
+            let owner = place.clone();
+            if tokio::task::spawn_blocking(move || crate::record::delivery::retry(&owner)).await?? {
+                since.clear();
+                return Ok(());
+            }
             let registry = Registry::load()?;
             since.retain(|lab, _| labs.contains(lab));
             for (lab, stamp) in labs {
