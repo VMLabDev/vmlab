@@ -1,2 +1,0 @@
-fn f() -> int { return }
-fn main() { f(); }
