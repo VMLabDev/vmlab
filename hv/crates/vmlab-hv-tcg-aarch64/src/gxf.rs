@@ -703,6 +703,32 @@ impl Word {
 }
 
 impl Gxf {
+    /// Give a word that a block writes the value `value` ([`target`]).
+    pub fn set_word(&mut self, word: Word, value: u64) {
+        let index = |first: u8| usize::from(word.at - first);
+        match word.at {
+            0 => self.sprr_config = value,
+            1 => self.gxf_config = value,
+            2..6 => self.perm[index(Word::PERM)] = value,
+            6..10 => self.mask[index(Word::MASK)] = value,
+            10..12 => self.enter[index(Word::ENTER)] = value,
+            12..14 => self.abort[index(Word::ABORT)] = value,
+            14..28 => {
+                let bank = &mut self.banks[index(Word::BANKS) / 7];
+                *[
+                    &mut bank.tpidr,
+                    &mut bank.vbar,
+                    &mut bank.spsr,
+                    &mut bank.aspsr,
+                    &mut bank.esr,
+                    &mut bank.elr,
+                    &mut bank.far,
+                ][index(Word::BANKS) % 7] = value;
+            }
+            _ => self.sp_aside[0] = value,
+        }
+    }
+
     /// The value of a word that a block reads.
     pub fn word(&self, word: Word) -> u64 {
         let index = |first: u8| usize::from(word.at - first);
@@ -763,6 +789,18 @@ pub fn source(encoding: u16, context: Context) -> Option<Source> {
         Name::Perm { .. } | Name::Mask { .. } | Name::SprrConfig => return None,
     };
     Some(Source::Word(stored::Word::Gxf(word)))
+}
+
+/// Where an `MSR` of `encoding` in a block of `context` stores its value: a
+/// register of a guarded bank, which only an entry to its level, a return
+/// from it and an `MRS` read (card #3784). No translation, no context of a
+/// block and no interrupt follows from one, and nothing locks it. `None`: the
+/// thunk or the loop runs the write.
+pub fn target(encoding: u16, context: Context) -> Option<Source> {
+    match name(encoding)?.0 {
+        Name::Enter | Name::Abort | Name::Bank(_) => source(encoding, context),
+        _ => None,
+    }
 }
 
 /// An `MRS` (`write` `None`) or `MSR` of `encoding`. `None`: not a register

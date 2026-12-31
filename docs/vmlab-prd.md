@@ -1101,7 +1101,7 @@ An IP fragment carries no port a rule can trust. A TCP or UDP fragment is droppe
 
 ## 10. wscript scripting surface
 
-> **⚠ Binding note.** Function names, signatures, module/import syntax, and the shape of `Value`/`Result` types below are illustrative. The real surface binds to the wscript spec; vmlab registers its API as a wscript host module and ships the corresponding `.wscripti` interface file so script authors get full LSP support (diagnostics, hover, completion), mirroring the Config Weave approach.
+> **⚠ Binding note.** Function names, signatures, module/import syntax, and the shape of `Value`/`Result` types below are illustrative. The real surface binds to the wscript spec; vmlab registers its API as a wscript host module and writes the corresponding `.jrhi` interface file with `vmlab jrhi` (the legacy `vmlab wscripti` still writes `vmlab.wscripti`) so script authors get full LSP support (diagnostics, hover, completion), mirroring the Config Weave approach.
 
 Scripts are **daemon-unaware**: they receive a lab handle and operate on it. Provision scripts and event handlers use the same API.
 
