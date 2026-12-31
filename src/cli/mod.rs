@@ -232,6 +232,7 @@ pub enum Command {
     },
     /// Write the Jarrah interface file for lab scripts
     Jrhi {
+        /// Output path
         #[arg(default_value = "vmlab.jrhi")]
         out: std::path::PathBuf,
     },

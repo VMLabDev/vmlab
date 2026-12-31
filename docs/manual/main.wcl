@@ -79,6 +79,7 @@ import "./pages/commands/template.wcl"
 import "./pages/commands/console.wcl"
 import "./pages/commands/record.wcl"
 import "./pages/commands/script.wcl"
+import "./pages/commands/jrhi.wcl"
 import "./pages/commands/exec.wcl"
 import "./pages/commands/shell.wcl"
 import "./pages/commands/app.wcl"
@@ -190,6 +191,7 @@ site manual {
       chapter "vmlab console"    { page = cmd_console }
       chapter "vmlab record"     { page = cmd_record }
       chapter "vmlab script"     { page = cmd_script }
+      chapter "vmlab jrhi"       { page = cmd_jrhi }
       chapter "vmlab exec"       { page = cmd_exec }
       chapter "vmlab shell"      { page = cmd_shell }
       chapter "vmlab app"        { page = cmd_app }

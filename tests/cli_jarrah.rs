@@ -37,6 +37,41 @@ fn interface_names_and_explicit_paths() {
 }
 
 #[test]
+fn pulled_first_boot_source_has_no_filename_warning() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let installed = root.join("data/vmlab/templates/x86_64/pulled/1");
+    fs::create_dir_all(&installed).unwrap();
+    fs::write(installed.join("disk.qcow2"), []).unwrap();
+    fs::write(
+        installed.join("template.wcl"),
+        r#"import <vmlab-meta.wcl>
+template_meta "pulled" {
+  arch = "x86_64"
+  version = "1"
+  profile = "linux-generic"
+  created = "2026-11-03T00:00:00Z"
+  pulled_from = "registry.example/team/pulled"
+  first_boot_script = "// original.ws\nfn main(lab: Lab) {}"
+}"#,
+    )
+    .unwrap();
+    fs::write(
+        root.join("vmlab.wcl"),
+        r#"import <vmlab.wcl>
+lab "scripts" { vm "box" { template = "x86_64/pulled" } }"#,
+    )
+    .unwrap();
+    let result = run(root, &["validate"]);
+    assert!(result.status.success(), "{result:?}");
+    let stderr = String::from_utf8_lossy(&result.stderr);
+    assert!(
+        !stderr.contains(".jrh") && !stderr.contains("W0003"),
+        "{stderr}"
+    );
+}
+
+#[test]
 fn validation_warns_once_per_local_file_and_keeps_stdout() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
