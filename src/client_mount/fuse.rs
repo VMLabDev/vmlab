@@ -256,6 +256,14 @@ fn is_killed(pid: u32) -> bool {
     flags.is_some_and(|flags| flags & 4 != 0)
 }
 
+/// Samba gives an error of `close` to the guest, and Windows shows it to no program.
+/// So a write of `smbd` has to fail itself (G8). Its processes are `smbd[<guest>]`.
+/// One that cannot be seen could be it.
+fn must_confirm(pid: u32) -> bool {
+    let name = std::fs::read(format!("/proc/{pid}/comm"));
+    name.is_ok_and(|name| name.starts_with(b"smbd")) || pid == 0
+}
+
 async fn killed(pid: u32) {
     // 0 is the kernel itself, or a program that is not in sight.
     if pid == 0 {
@@ -524,7 +532,7 @@ impl Filesystem for Mount {
                 ..How::default()
             };
             let place = (parent.0, own.as_os_str());
-            let (entry, handle) = files.create(place, how, mode.bits() & 0o7777).await?;
+            let (entry, handle) = files.create(place, how, mode.bits() & 0o7777, false).await?;
             files.release(handle);
             Ok(entry)
         };
@@ -618,7 +626,8 @@ impl Filesystem for Mount {
     fn open(&self, request: &Request, node: INodeNo, flags: OpenFlags, _: bool, reply: ReplyOpen) {
         let (files, opens) = (self.files.clone(), self.opens.clone());
         let how = how(flags);
-        let work = async move { files.open(node.0, how).await };
+        let must_confirm = how.write && must_confirm(request.pid());
+        let work = async move { files.open(node.0, how, must_confirm).await };
         self.run(request, work, move |result| match result {
             Ok((handle, can_keep)) => {
                 let mut flags = FopenFlags::empty();
@@ -656,7 +665,12 @@ impl Filesystem for Mount {
                 ..how(flags)
             };
             let mode = mode.bits() & 0o7777;
-            async move { files.create((parent.0, &name), how, mode).await }
+            let must_confirm = must_confirm(request.pid());
+            async move {
+                files
+                    .create((parent.0, &name), how, mode, must_confirm)
+                    .await
+            }
         };
         self.run(request, work, move |result| match result {
             Ok((entry, handle)) => {

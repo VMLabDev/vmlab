@@ -1285,6 +1285,45 @@ async fn w4_after_the_limit_there_is_an_error_and_later_it_works_again() {
     .await;
 }
 
+/// Windows tells no program that a `close` has failed, so `smbd` gets the error at the
+/// write itself, and one that has ended well is at the client.
+#[tokio::test(flavor = "multi_thread")]
+async fn g8_a_write_of_samba_ends_when_the_client_has_it() {
+    let wait = Duration::from_secs(2);
+    let Some(mut both) = Both::with(wait, true).await else {
+        return;
+    };
+    let (path, own) = (both.path("lab/src/kept"), both.world.path("lab/src/kept"));
+    // The name of a thread is what the mount sees of a program.
+    let as_smbd = |work: Box<dyn FnOnce() + Send>| {
+        let named = std::thread::Builder::new().name("smbd[10.0.0.2]".into());
+        named.spawn(work).unwrap()
+    };
+    let (send, files) = std::sync::mpsc::channel();
+    let before = as_smbd(Box::new(move || {
+        let mut made = File::create(&path).unwrap();
+        for n in 0..50 {
+            made.write_all(b"content").unwrap();
+            assert_eq!(fs::read(&own).unwrap().len(), 7 * (n + 1));
+        }
+        let opened = OpenOptions::new().write(true).open(&path).unwrap();
+        send.send([made, opened]).unwrap();
+    }));
+    in_thread(move || before.join().unwrap()).await;
+    let files = files.recv().unwrap();
+    both.cut().await;
+    in_thread(move || {
+        for file in files {
+            let error = file.write_all_at(b"lost", 0).unwrap_err();
+            assert_eq!(code(&error), nix::libc::EIO);
+        }
+    })
+    .await;
+    both.connect().await;
+    let own = both.world.path("lab/src/kept");
+    assert_eq!(fs::read(own).unwrap(), b"content".repeat(50));
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn w7_a_killed_program_ends_during_the_loss() {
     let Some(mut both) = Both::new().await else {

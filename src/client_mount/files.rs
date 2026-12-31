@@ -90,6 +90,8 @@ type Opening = Coming<Result<Arc<RemoteFile>>>;
 pub(super) struct Handle {
     pub node: u64,
     can_write: bool,
+    /// Each write waits until the client has it.
+    must_confirm: bool,
     file: Opening,
     /// The errors of the file that this one has reported.
     reported: AtomicU64,
@@ -783,6 +785,7 @@ impl Files {
         self: &Arc<Self>,
         node: u64,
         how: How,
+        must_confirm: bool,
         file: Opening,
         content: Option<Coming<Option<Arc<Content>>>>,
     ) -> Arc<Handle> {
@@ -791,6 +794,7 @@ impl Files {
         let handle = Arc::new(Handle {
             node,
             can_write: how.write,
+            must_confirm,
             file,
             // Errors from before are not for this one.
             reported: AtomicU64::new(of.as_ref().map_or(0, |node| node.writes.failed.0)),
@@ -806,7 +810,12 @@ impl Files {
     }
 
     /// Opens a file. `true` when the kernel can keep the content that it has.
-    pub async fn open(self: &Arc<Self>, node: u64, how: How) -> Result<(Arc<Handle>, bool)> {
+    pub async fn open(
+        self: &Arc<Self>,
+        node: u64,
+        how: How,
+        must_confirm: bool,
+    ) -> Result<(Arc<Handle>, bool)> {
         if how.empty {
             self.written(node).await;
         }
@@ -836,7 +845,7 @@ impl Files {
             () = known => {}
             opened = &mut opening => opened.unwrap_or(Err(Errno::IO))?,
         }
-        let handle = self.handle(node, how, file, content);
+        let handle = self.handle(node, how, must_confirm, file, content);
         let can_keep = self.tree().open_version(node);
         if is_sure && handle.content.is_some() {
             self.read_ahead(node);
@@ -943,6 +952,7 @@ impl Files {
         place: (u64, &OsStr),
         how: How,
         mode: u16,
+        must_confirm: bool,
     ) -> Result<(Entry, Arc<Handle>)> {
         let asked = Instant::now();
         let path = |tree: &Tree| Some(tree.path(place.0)?.join(place.1));
@@ -965,7 +975,7 @@ impl Files {
             }
         };
         let (_, file) = watch::channel(Some(Ok(file)));
-        let handle = self.handle(entry.number, how, file, None);
+        let handle = self.handle(entry.number, how, must_confirm, file, None);
         Ok((entry, handle))
     }
 
@@ -1091,7 +1101,8 @@ impl Files {
     }
 
     /// Takes the content and says that it is written. What goes wrong after that
-    /// comes out at the next `close` or `fsync` (D3, D4).
+    /// comes out at the next `close` or `fsync` (D3, D4). For a program that tells
+    /// nobody of an error there, it waits until the client has the content (G8).
     pub async fn write(
         self: &Arc<Self>,
         handle: &Arc<Handle>,
@@ -1109,12 +1120,16 @@ impl Files {
         let number = begun.ok_or(Errno::STALE)?;
         let failures = self.remote.failures();
         let (files, handle2) = (self.clone(), handle.clone());
-        tokio::spawn(async move {
-            files
+        let ended = tokio::spawn(async move {
+            let result = files
                 .write_behind(&handle2, number, offset, content, append, failures, place)
                 .await;
             files.release(handle2);
+            result
         });
+        if handle.must_confirm {
+            ended.await.unwrap_or(Err(Errno::IO))?;
+        }
         match must_sync {
             true => self.sync(handle, false).await,
             false => Ok(()),
@@ -1131,7 +1146,7 @@ impl Files {
         append: bool,
         failures: u64,
         _place: OwnedSemaphorePermit,
-    ) {
+    ) -> Result<()> {
         // The client runs many requests at once, so an order is made here.
         loop {
             let ended = {
@@ -1175,7 +1190,9 @@ impl Files {
             let path = self.tree().path(handle.node).unwrap_or_default();
             warn!("a write to {} is lost: {error}", path.display());
         }
+        let ended = result.as_ref().map(drop).map_err(|error| *error);
         self.change(|tree| tree.end_write(handle.node, number, result));
+        ended
     }
 
     /// Waits for the writes and reports their errors. A `close` reports them too,
