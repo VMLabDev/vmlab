@@ -94,6 +94,8 @@ pub(super) struct Handle {
     /// Each write waits until the client has it.
     must_confirm: bool,
     file: Opening,
+    /// Goes up with each open, so that they do not wait for each other in a circle.
+    turn: u64,
     /// The errors of the file that this one has reported.
     reported: AtomicU64,
     content: Option<Coming<Option<Arc<Content>>>>,
@@ -102,6 +104,16 @@ pub(super) struct Handle {
 impl Handle {
     async fn file(&self) -> Result<Arc<RemoteFile>> {
         arrived(self.file.clone()).await.unwrap_or(Err(Errno::IO))
+    }
+
+    /// The same for the open with this turn. It waits only for those before it: a
+    /// later one, or the handle that it is for itself, can wait for this very open.
+    async fn file_before(&self, turn: u64) -> Result<Arc<RemoteFile>> {
+        if self.turn < turn {
+            return self.file().await;
+        }
+        let present = self.file.borrow().clone();
+        present.unwrap_or(Err(Errno::STALE))
     }
 }
 
@@ -184,6 +196,8 @@ pub(super) struct Files {
     /// The channel with the messages about changes.
     told: Turns,
     renamed: Notify,
+    /// Opens so far.
+    turns: AtomicU64,
     pub dropper: OnceLock<Dropper>,
 }
 
@@ -235,6 +249,7 @@ impl Files {
             behind: Arc::new(Semaphore::new(BEHIND)),
             told: Turns::new(),
             renamed: Notify::new(),
+            turns: AtomicU64::new(0),
             dropper: OnceLock::new(),
         });
         let owner: Arc<dyn Owner> = files.clone();
@@ -790,6 +805,7 @@ impl Files {
         how: How,
         must_confirm: bool,
         file: Opening,
+        turn: u64,
         content: Option<Coming<Option<Arc<Content>>>>,
     ) -> Arc<Handle> {
         let mut tree = self.tree();
@@ -799,6 +815,7 @@ impl Files {
             can_write: how.write,
             must_confirm,
             file,
+            turn,
             // Errors from before are not for this one.
             reported: AtomicU64::new(of.as_ref().map_or(0, |node| node.writes.failed.0)),
             content,
@@ -824,9 +841,10 @@ impl Files {
         }
         let is_sure = !how.write && self.tree().is_sure(node);
         let (send, file) = watch::channel(None);
+        let turn = self.turns.fetch_add(1, Ordering::Relaxed);
         let work = {
             let files = self.clone();
-            async move { files.open_at_client(node, how).await }
+            async move { files.open_at_client(node, how, turn).await }
         };
         let content = (!how.write).then(|| self.content(node)).flatten();
         let mut opening = tokio::spawn(async move {
@@ -848,7 +866,7 @@ impl Files {
             () = known => {}
             opened = &mut opening => opened.unwrap_or(Err(Errno::IO))?,
         }
-        let handle = self.handle(node, how, must_confirm, file, content);
+        let handle = self.handle(node, how, must_confirm, file, turn, content);
         let can_keep = self.tree().open_version(node);
         if is_sure && handle.content.is_some() {
             self.read_ahead(node);
@@ -860,7 +878,12 @@ impl Files {
         self.spares.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    async fn open_at_client(self: &Arc<Self>, node: u64, how: How) -> Result<Arc<RemoteFile>> {
+    async fn open_at_client(
+        self: &Arc<Self>,
+        node: u64,
+        how: How,
+        turn: u64,
+    ) -> Result<Arc<RemoteFile>> {
         let is_it = |spare: &Spare| spare.node == node && spare.how == how;
         let spare = self.spares().extract_if(|_, spare| is_it(spare)).next();
         if let Some((_, spare)) = spare {
@@ -868,7 +891,7 @@ impl Files {
         }
         let place = self.tree().place(node);
         if let Some(place) = &place
-            && let Some(file) = self.open_place(node, place, how).await?
+            && let Some(file) = self.open_place(node, place, how, turn).await?
         {
             return Ok(file);
         }
@@ -878,7 +901,7 @@ impl Files {
             .shown_place(node)
             .filter(|shown| Some(shown) != place.as_ref());
         if let Some(shown) = &shown
-            && let Some(file) = self.open_place(node, shown, how).await?
+            && let Some(file) = self.open_place(node, shown, how, turn).await?
         {
             return Ok(file);
         }
@@ -893,6 +916,7 @@ impl Files {
         node: u64,
         place: &(u64, OsString),
         how: How,
+        turn: u64,
     ) -> Result<Option<Arc<RemoteFile>>> {
         let asked = Instant::now();
         let path = |tree: &Tree| Some(tree.path(place.0)?.join(&place.1));
@@ -909,7 +933,7 @@ impl Files {
                 let handles = self.tree().node(node).map(|node| node.handles());
                 for handle in handles.unwrap_or_default() {
                     if (handle.can_write || !how.write)
-                        && let Ok(file) = handle.file().await
+                        && let Ok(file) = handle.file_before(turn).await
                         && (file.can_read() || !how.read)
                     {
                         return Ok(Some(file));
@@ -978,7 +1002,8 @@ impl Files {
             }
         };
         let (_, file) = watch::channel(Some(Ok(file)));
-        let handle = self.handle(entry.number, how, must_confirm, file, None);
+        let turn = self.turns.fetch_add(1, Ordering::Relaxed);
+        let handle = self.handle(entry.number, how, must_confirm, file, turn, None);
         Ok((entry, handle))
     }
 
