@@ -102,8 +102,34 @@ impl ClientPorts {
         self.change(|now| now.declared = declared);
     }
 
-    pub fn add_script(&self, one: Wanted) {
+    /// Check and publish under the caller's lab network lock. A port held
+    /// outside this lab is still for the client to retry.
+    pub fn add_script(
+        &self,
+        one: Wanted,
+        listen: impl FnOnce() -> Result<(), String>,
+    ) -> Result<(), String> {
+        if let Some(number) = one.port.port {
+            let now = self.now.borrow();
+            let taken = now.all().any(|other| {
+                other.port.transport == one.port.transport
+                    && (other.port.bind == one.port.bind || other.port.bind.is_unspecified())
+                    && other
+                        .port
+                        .port
+                        .or_else(|| now.held.get(&key(other)).copied())
+                        == Some(number)
+            });
+            if taken {
+                return Err(super::netservices::listen_error(
+                    (one.port.bind, number).into(),
+                    &io::Error::from_raw_os_error(libc::EADDRINUSE),
+                ));
+            }
+        }
+        listen()?;
         self.change(|now| now.scripts.push(one));
+        Ok(())
     }
 
     fn change(&self, change: impl FnOnce(&mut Now)) {
@@ -330,6 +356,23 @@ mod tests {
             },
             held: None,
         }
+    }
+
+    #[test]
+    fn duplicate_fixed_ports_fail_before_listening_but_auto_ports_can_repeat() {
+        let folder = tempfile::tempdir().unwrap();
+        let client = Client::new(folder.path().join("laptop"));
+        let ports = ClientPorts::at(client, folder.path().join("ports"));
+        ports.add_script(wanted(1, Some(8080)), || Ok(())).unwrap();
+        let error = ports.add_script(wanted(2, Some(8080)), || panic!());
+        assert!(
+            error
+                .unwrap_err()
+                .contains("cannot listen on host 127.0.0.1:8080")
+        );
+        ports.add_script(wanted(3, None), || Ok(())).unwrap();
+        ports.add_script(wanted(4, None), || Ok(())).unwrap();
+        assert_eq!(ports.now.borrow().list().len(), 3);
     }
 
     async fn list(stream: &mut UnixStream) -> Vec<Wanted> {
