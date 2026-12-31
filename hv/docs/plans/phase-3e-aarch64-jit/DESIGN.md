@@ -412,8 +412,8 @@ Today a load is: `Mmu::hit` (the architectural TLB with ASID and permissions),
 then `Memory::read` through `GuestBus` (16 % to 21 % of the time, W1c).
 
 The JIT adds a **fast TLB** per vCPU beside the architectural one: two tables
-(reads and writes) for each of EL0 and EL1, 1,024 entries (card #3048, before it
-256: J12a, J12d), direct-mapped by the 4 KiB page of the virtual address. An
+(reads and writes) for each of EL0 and EL1, 4,096 entries (macos-m1 card #3836,
+before it 1,024: card #3048), direct-mapped by the 4 KiB page of the virtual address. An
 entry is (tag, addend): the tag is the page address, and host address is
 virtual address plus addend. The inlined lookup masks the address so that an access that is not aligned to its
 size, or crosses its page, misses.
@@ -430,11 +430,23 @@ size, or crosses its page, misses.
   set, and a guest that leaves marks set paid a call for every store.
 - **H7b.** Every flush of the architectural TLB flushes the fast TLB the same
   way: TLBI, a write of `TCR` or `SCTLR`. A
-  flush clears the places filled since the last flush, while they are at
-  most a quarter of a table, and sweeps the four tables only past that
-  (J12c). A new ASID changes the set of tables that compiled code reads and
+  bitmap of the filled places keeps the cost of a flush or a drop at what the
+  tables hold, not at their size. A new ASID changes the set of tables that compiled code reads and
   flushes nothing (card V6, below): the fast TLB keeps a set for each of the
-  last four ASIDs, as the architectural TLB keeps its tagged entries.
+  last eight ASIDs, as the architectural TLB keeps its tagged entries.
+- **What an event does not name stays (macos-m1 card #3836).** Three events
+  took more than they had to, and take now:
+  - a `TLBI` by address the entries of that page, and not those of other pages
+    at its places,
+  - a `TLBI` of a range over 512 pages of 4K the entries with a page in the
+    range (of every ASID), and not every entry,
+  - new permission registers of SPRR the entries whose rights are others now.
+    An entry has for this the index of its page into those registers
+    (`Mmu::rights_changed`). A change of any other control still takes all.
+
+  The architectural TLB does the last two in the same way. The entries of the
+  guarded state that does not run are compared with the registers when it
+  comes back (`Mmu::flip`).
 - **H7c.** A miss is a call that keeps the host registers, in a cold stub
   after the block. It can come back with a fault. Then the block leaves
   through the exit of that instruction (H9).
