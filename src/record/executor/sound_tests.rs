@@ -493,7 +493,10 @@ async fn the_sound_comes_back_in_step_after_a_restart() {
     guest.display.vanish();
     tokio::time::sleep(Duration::from_millis(600)).await;
     guest.display.reappear();
-    tokio::time::sleep(Duration::from_millis(3500)).await;
+    // The tones begin at any part of a second. Three of them start in each
+    // three seconds, so the third one after 2.9 s starts before 5.9 s: the
+    // recording goes on to at least 6.8 s.
+    tokio::time::sleep(Duration::from_millis(4500)).await;
     assert!(!rec.is_finished());
     let done = rec.stop().await.unwrap();
     assert!(done.duration >= Duration::from_millis(5000), "{done:?}");
