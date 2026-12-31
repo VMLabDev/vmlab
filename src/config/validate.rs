@@ -7364,7 +7364,10 @@ lab "l" { vm "other" { template = "x86_64/t"
         assert_eq!(refusals("27.3.1", mac, true), [] as [String; 0]);
         for (version, machine) in [("13.5", mac), ("27.3.1", "")] {
             let es = refusals(version, machine, true);
-            assert!(es.len() == 1 && es[0].contains("macOS 27.3.1 on"), "{es:#?}");
+            assert!(
+                es.len() == 1 && es[0].contains("macOS 27.3.1 on"),
+                "{es:#?}"
+            );
             assert_eq!(refusals(version, machine, false), [] as [String; 0]);
         }
     }
