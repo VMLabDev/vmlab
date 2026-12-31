@@ -262,7 +262,7 @@ async fn a_client_receives_the_sound_track_after_reconnecting() {
     let dir = tempfile::tempdir().unwrap();
     let client = crate::client_paths::Client::new(dir.path().to_owned());
     let output = client.mount().join("lab/tone.mp4");
-    let capture = Capture::new(&client, &output).unwrap();
+    let capture = Capture::new(&client, &client.mount().join("lab"), &output).unwrap();
     let guest = Guest::start();
     let rec = Recorder::start_with_sound(spec(&guest, &capture.video, ffmpeg))
         .await
@@ -270,10 +270,12 @@ async fn a_client_receives_the_sound_track_after_reconnecting() {
     std::fs::remove_dir(output.parent().unwrap()).unwrap();
     tokio::time::sleep(Duration::from_millis(1600)).await;
     let done = rec.stop().await.unwrap();
-    assert!(capture.finish(done, "/lab/tone.mp4".into()).is_err());
-    assert!(retry(&client).unwrap());
+    assert!(capture.finish(done).is_err());
+    let waiting = retry(&client).unwrap();
+    assert_eq!(waiting.len(), 1);
+    assert!(waiting.contains(Path::new("/lab")));
     std::fs::create_dir(output.parent().unwrap()).unwrap();
-    assert!(!retry(&client).unwrap());
+    assert!(retry(&client).unwrap().is_empty());
     let (_, tones) = measure(&output).await;
     assert!(!tones.is_empty());
 }

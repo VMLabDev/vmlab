@@ -754,7 +754,9 @@ absolute path or an absolute link would leave the mount, and so would enough `..
   know this client any more. The server also sends `release` for a lab in the list that does
   not run there, such as one whose start has failed.
   - **Who makes the list:** each command that starts a machine or a lab daemon: `up`,
-    `pull`, `validate`, `vm start`, all of `snapshot` and `template build`. `vm start
+    `pull`, `validate`, `vm start`, `vm restart`, all of `snapshot` and `template build`.
+    The file commands in section 8.3 also bring the list, except `record stop` and
+    `record status`. `vm start
     <lab>/<vm>` makes it for the lab of the present folder when that has this name. Else it
     takes the folder from `served.json`, which has the name of each lab. For a lab that
     another client has started it makes none, and this client needs none.
@@ -1123,7 +1125,8 @@ The speed is in [s3-ports.md](s3-ports.md).
 - **X6.** The words are not in the arguments of the program on the server, because each
   account there can read the process list, and `exec --password` has a password in them. The
   link daemon starts `vmlab __command` and writes one line of JSON to its standard input:
-  the words, the name of the lab and its folder, and the path of the pseudo-terminal. The input of the command follows
+  the words, the name of the lab and its folder, the current directory on the client
+  and the path of the pseudo-terminal. The input of the command follows
   that line. On the client the words are in the process list, as with a local command.
 - **X7.** A name of a lab or of a machine in the words has to be made of DNS labels, with at
   most one `/`. Names become parts of paths, and the link daemon refuses any other word at
@@ -1205,8 +1208,9 @@ beside the mount, with the same 8 GiB video limit and trailer allowance as PRD Â
 The sound track is part of that file. When the encoder ends, the daemon copies each
 finished file to a temporary file on the client, syncs and renames it. The video goes
 last. A failed delivery is reported and left with its destination on the server.
-The link daemon retries on its idle check while connected, including after a restart,
-and retains the file service until delivery succeeds. A folder that has become
+On each idle check while connected, including after a restart, the link daemon starts
+a separate delivery process for pending files so it never touches its own mount (P2).
+Only the lab awaiting delivery stays served for that reason. A folder that has become
 unwritable must be made writable again. An unfinished file after a daemon crash
 is never sent as a finished video.
 

@@ -232,7 +232,7 @@ async fn results_and_private_timelines_land_on_the_client() {
         let target = crate::record::default_output(&results, "box");
         let visible = client_paths::visible(&target);
         assert!(visible.starts_with(own.join("vmlab-results/recordings")));
-        let capture = Capture::new(&client, &target).unwrap();
+        let capture = Capture::new(&client, &lab, &target).unwrap();
         fs::write(&capture.video, b"video").unwrap();
         let side = timeline_path(&capture.video);
         fs::write(&side, b"events").unwrap();
@@ -242,7 +242,7 @@ async fn results_and_private_timelines_land_on_the_client() {
             timeline: Some(side),
             ended_by: None,
         };
-        let done = capture.finish(done, visible.clone()).unwrap();
+        let done = capture.finish(done).unwrap();
         assert_eq!(done.path, visible);
         assert_eq!(fs::read(&visible).unwrap(), b"video");
         let timeline = done.timeline.unwrap();
@@ -254,7 +254,7 @@ async fn results_and_private_timelines_land_on_the_client() {
         let got = fs::metadata(visible).unwrap();
         assert_eq!((got.uid(), got.mode()), (expected.uid(), expected.mode()));
         for path in ["ro/test.mp4", ".vmlab/test.mp4"] {
-            assert!(Capture::new(&client, &lab.join(path)).is_err());
+            assert!(Capture::new(&client, &lab, &lab.join(path)).is_err());
         }
     })
     .await;

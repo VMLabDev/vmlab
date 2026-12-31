@@ -1116,6 +1116,7 @@ mod tests {
             (&["__supervisord"], "does not run over the connection"),
             (&["__linkd"], "does not run over the connection"),
             (&["__command"], "does not run over the connection"),
+            (&["__deliver", "/tmp"], "does not run over the connection"),
             (&["daemon", "stop"], "does not run over the connection"),
             (&["--server", "other", "status"], "to another one"),
             (&["status", "--server="], "to another one"),

@@ -288,9 +288,10 @@ impl LabRuntime {
         let client = crate::client_paths::Client::of(&self.root)
             .or_else(|| crate::client_paths::Client::of(&output));
         let capture = if let Some(client) = client {
+            let root = self.root.clone();
             let target = output.clone();
             let capture = tokio::task::spawn_blocking(move || {
-                crate::record::delivery::Capture::new(&client, &target)
+                crate::record::delivery::Capture::new(&client, &root, &target)
             })
             .await??;
             Some(capture)
@@ -356,8 +357,7 @@ impl LabRuntime {
             };
             let result = match (capture, result) {
                 (Some(capture), Ok(done)) => {
-                    let shown = output.clone();
-                    tokio::task::spawn_blocking(move || capture.finish(done, shown))
+                    tokio::task::spawn_blocking(move || capture.finish(done))
                         .await
                         .unwrap_or_else(|error| Err(error.into()))
                 }

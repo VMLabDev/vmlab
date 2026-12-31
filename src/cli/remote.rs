@@ -188,6 +188,7 @@ pub(crate) fn place(command: &Command) -> Place {
         | Command::Labd { .. }
         | Command::Linkd
         | Command::HandedOver
+        | Command::Deliver { .. }
         | Command::Clientd { .. } => Place::Client,
 
         Command::Debug(_) => Place::NotYet("debug"),

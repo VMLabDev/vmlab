@@ -377,11 +377,7 @@ async fn release_idle(work: Arc<Work>, number: ClientNumber) {
                 return Ok(());
             };
             let labs = client.labs().await?;
-            let owner = place.clone();
-            if tokio::task::spawn_blocking(move || crate::record::delivery::retry(&owner)).await?? {
-                since.clear();
-                return Ok(());
-            }
+            let waiting = crate::record::delivery::retry_in_child(&work.program, &place).await?;
             let registry = Registry::load()?;
             since.retain(|lab, _| labs.contains(lab));
             for (lab, stamp) in labs {
@@ -389,7 +385,7 @@ async fn release_idle(work: Arc<Work>, number: ClientNumber) {
                 let has_daemon = registry.labs().iter().any(|entry| entry.root == root);
                 let has_command = lock(&work.in_use).contains_key(&(number, lab.clone()));
                 let list = (lab, stamp);
-                if has_daemon || has_command {
+                if has_daemon || has_command || waiting.contains(&list.0) {
                     since.remove(&list);
                     continue;
                 }
