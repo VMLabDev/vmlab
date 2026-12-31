@@ -1020,17 +1020,18 @@ server itself has its forwards there, as before.
 - **PF2.** The client opens one `ports` channel. Over it the server sends the whole list of
   its labs and their forwards each time that something changes, and the client sends the
   whole list of the ports with their state: open with this number, or closed with a reason.
-  Both lists are JSON messages.
+  Both lists are JSON messages. The client closes what is not in the list. So the first list
+  on a new channel waits until each lab daemon has given its forwards or is found to be gone,
+  5 s at most. Else each cut would close the ports for a moment.
 - **PF3.** The client decides what may open. It is what the lab file on its own disk asks
   for (F8), and `127.0.0.1` with a free port or one from 1024 on, because a script can open a
   forward too and only the server knows that. All else gets a refusal, such as a port for
   the whole network that the lab file does not name. A lab that this client does not serve
   gets no port, and one lab gets at most 256.
-- **PF4.** The client program keeps the ports open after the command has ended, over a cut,
-  and while the machine starts again. After a cut the server has other numbers for the same
-  forwards, and the client puts them behind the open ports. A free port keeps its number,
-  also after a new start of the client program: the lab daemon holds it. The ports close when
-  the lab is down.
+- **PF4.** The client program keeps the ports open after the command has ended and over a
+  cut. They close when the machine stops or the lab is down, as local ones do. A free port
+  gets its number again when the machine starts, and after a new start of the client
+  program: the lab daemon holds it.
 - **PF5.** A port that something else has does not stop the lab. The client tries again each
   5 s, and opens it when it is free. `up` and `vm start` warn before the lab starts. `up`
   waits up to 10 s for the answer of the client and names each port that is closed, and so do

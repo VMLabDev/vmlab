@@ -188,15 +188,20 @@ impl Ports {
     /// Opens and closes until these are the ports.
     fn set(&self, labs: &[LabPorts], allowed: &Allowed, way: &Arc<impl Way>) {
         let mut wanted = BTreeMap::new();
+        // By folder: the server can name one more than once.
+        let mut counts: BTreeMap<&Path, usize> = BTreeMap::new();
         for lab in labs {
             // A lab that this machine does not serve gets nothing.
             let Some(allowed) = allowed.get(&lab.folder) else {
                 continue;
             };
-            if lab.wanted.len() > PORTS {
-                warn!("the server asks for {} ports of one lab", lab.wanted.len());
+            let count = counts.entry(&lab.folder).or_default();
+            let left = PORTS - *count;
+            if lab.wanted.len() > left {
+                warn!("the server asks for more than {PORTS} ports of one lab");
             }
-            for one in lab.wanted.iter().take(PORTS) {
+            *count += lab.wanted.len().min(left);
+            for one in lab.wanted.iter().take(left) {
                 let mut key = Key {
                     folder: lab.folder.clone(),
                     machine: one.machine.clone(),
@@ -478,6 +483,7 @@ async fn serve_udp(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::client_ports::Wanted;
 
     fn port(bind: [u8; 4], port: Option<u16>, transport: Transport) -> Port {
         Port {
@@ -519,6 +525,47 @@ mod tests {
             let why = refusal(&allowed, &bad).unwrap();
             assert!(why.contains("does not ask for"), "{why}");
         }
+    }
+
+    struct NoWay;
+
+    impl Way for NoWay {
+        async fn open(&self, _: String) -> Option<Channel> {
+            None
+        }
+    }
+
+    #[tokio::test]
+    async fn pf3_one_lab_gets_no_more_ports_when_the_server_names_it_again() {
+        let lab = |folder: &str, count| LabPorts {
+            name: "demo".into(),
+            folder: folder.into(),
+            wanted: (0..count)
+                .map(|id| Wanted {
+                    id,
+                    machine: "web".into(),
+                    guest_port: 80,
+                    // The lab file does not ask for it, so nothing opens here.
+                    port: port(ALL, None, Transport::Tcp),
+                    held: None,
+                })
+                .collect(),
+        };
+        let folders = ["/one", "/two"].map(|folder| (folder.into(), BTreeSet::new()));
+        let ports = Ports::new();
+        let labs = [
+            lab("/one", 200),
+            lab("/one", 200),
+            lab("/one", 200),
+            lab("/two", 10),
+        ];
+        ports.set(&labs, &Allowed::from(folders), &Arc::new(NoWay));
+        let entries = ports.entries.lock_recover();
+        let of = |folder| {
+            let keys = entries.keys();
+            keys.filter(|key| key.folder == Path::new(folder)).count()
+        };
+        assert_eq!((of("/one"), of("/two")), (PORTS, 10));
     }
 
     #[tokio::test]

@@ -2348,10 +2348,22 @@ mod tests {
         let mut early = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
         let end = timeout(Duration::from_secs(20), early.read(&mut [0])).await;
         assert_eq!(end.unwrap().unwrap_or(0), 0);
-        here.wire.mend().await;
-        assert_eq!(lab.wait(1, ClientPortState::Open).await.1, Some(port));
-        let mut new = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
-        echo(&mut new, b"back").await;
+        // A connection that comes with the server goes on while the client hears
+        // of the forwards again. For this the port must never close.
+        for round in 0..3 {
+            if round > 0 {
+                here.wire.cut().await;
+                lab.wait(1, ClientPortState::Away).await;
+            }
+            here.wire.mend().await;
+            let mut now = here.link().now.subscribe();
+            let up = now.wait_for(|now| matches!(now.state, State::Up(_)));
+            timeout(Duration::from_secs(20), up).await.unwrap().unwrap();
+            let mut new = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+            echo(&mut new, b"at once").await;
+            assert_eq!(lab.wait(1, ClientPortState::Open).await.1, Some(port));
+            echo(&mut new, b"and later").await;
+        }
 
         // A machine that starts again has another number, and the same port.
         lab.ports.set(Vec::new());
@@ -2367,9 +2379,9 @@ mod tests {
         // The next client program opens it too. A lab daemon that ends closes it.
         here.task.abort();
         here.program.close().await;
+        lab.wait(2, ClientPortState::Away).await;
         let program = Program::new(here.servers()).unwrap();
         program.serve_last();
-        lab.wait(2, ClientPortState::Opening).await;
         assert_eq!(lab.wait(2, ClientPortState::Open).await.1, Some(port));
         lab.cancel.cancel();
         std::fs::remove_dir_all(lab.runtime.path().join("labs")).unwrap();
