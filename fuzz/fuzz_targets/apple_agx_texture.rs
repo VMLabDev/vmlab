@@ -7,27 +7,8 @@
 //! run for a fixed number of iterations.
 #![no_main]
 
-#[allow(dead_code)]
-#[path = "../../hv/crates/vmlab-hv-devices/src/apple/agx/astc.rs"]
-mod astc;
-#[allow(dead_code)]
-#[path = "../../hv/crates/vmlab-hv-devices/src/apple/agx/cmdbuf.rs"]
-mod cmdbuf;
-#[allow(dead_code)]
-#[path = "../../hv/crates/vmlab-hv-devices/src/apple/agx/cmdbuf_table.rs"]
-mod cmdbuf_table;
-#[allow(dead_code)]
-#[path = "../../hv/crates/vmlab-hv-devices/src/apple/agx/etc.rs"]
-mod etc;
-#[allow(dead_code)]
-#[path = "../../hv/crates/vmlab-hv-devices/src/apple/agx/miptree.rs"]
-mod miptree;
-#[allow(dead_code)]
-#[path = "../../hv/crates/vmlab-hv-devices/src/apple/agx/sparse.rs"]
-mod sparse;
-#[allow(dead_code)]
-#[path = "../../hv/crates/vmlab-hv-devices/src/apple/agx/texture.rs"]
-mod texture;
+use vmlab_hv_devices::apple::agx::{astc, etc, miptree, sparse, texture};
+
 #[allow(dead_code)]
 #[path = "../../hv/crates/vmlab-hv-devices/src/apple/agx/texture_fuzzing.rs"]
 mod texture_fuzzing;
