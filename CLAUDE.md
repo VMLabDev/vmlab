@@ -389,6 +389,12 @@ Module map under `src/`:
   (`tree.rs`), what programs do with files, with writes behind (`files.rs`), and the only
   place that uses `fuser` (`fuse.rs`). `tests.rs` works with real mounts and skips without
   `/dev/fuse` or `fusermount3`.
+- `remote_console/` — the console of a machine on a server in the native viewer of the
+  client (section 6a of the design, unfinished): the messages of the channels `picture` and
+  `input` (`message.rs`), what changed in a picture and the check of each block before it is
+  unpacked (`picture.rs`), the server's end at the machine's `display.sock` (`server.rs`) and
+  the client's end, which serves a `display.sock` to the viewer (`client.rs`). `measure.rs`
+  has ignored tests that measure it.
 - `remote_command.rs` — a vmlab command over a `command` channel (section 8.2
   of the design), both ends: the messages, the filter for output on a terminal,
   and the program on the server, which gets its words on a pipe (`vmlab

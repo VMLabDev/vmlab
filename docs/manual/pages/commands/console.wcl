@@ -115,10 +115,13 @@ page cmd_console {
 
   p <<DOC
     *Unfinished, do not use yet:* for a lab on a server
-    ([Labs on a server](guide_server_mode)) the command uses a VNC viewer on
-    your machine, chosen as above, and prints an address and a password when it
-    finds none. The native viewer and `--clipboard` do not work there yet. After
-    a cut connection the viewer ends. Start it again, or connect it again to the
+    ([Labs on a server](guide_server_mode)) the command uses the native viewer
+    on your machine. Without one it uses a VNC viewer, chosen as above, and
+    prints an address and a password when it finds none. `--clipboard` and sound
+    do not work there yet. The server needs no graphics card. After a cut
+    connection the native viewer keeps its window, which is black, and shows the
+    machine again when the server is back. It closes when the machine stops. A
+    VNC viewer ends after a cut. Start it again, or connect it again to the
     address that `--tcp` printed.
   DOC
 
