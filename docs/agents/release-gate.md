@@ -1,18 +1,34 @@
 # Release gate
 
-R1. Do not cut a new version while any cut version is waiting for its full
-e2e. Keep fixes on that frozen release branch, not a new cut from `next`.
+R1. Wait until the current version finishes its required e2e run before
+cutting another version. Keep fixes on the frozen release branch.
 
-R2. Run `just ci::hv-gate` first, following [hv-gate.md](hv-gate.md). A failure
-blocks e2e and publication. Then run the full e2e suite on the pushed release
-commit, not a moving branch or an uncommitted checkout.
+R2. Run `just ci::check` first on the exact pushed release commit. Once it
+passes, run the following steps on that same commit, in order.
 
-R3. Require one full green e2e on the exact commit to be merged, with the
-same tree as the eventual main merge. The only alternative is a written
-waiver per failed scenario on the release card. A waiver names the scenario,
+| Version | Required after `just ci::check` |
+| --- | --- |
+| Pre-release (`--pre-release`) | Only the small vmlab-hv e2e set (96 checks on 2026-12-31) |
+| Full release (`--release`) | [`just ci::hv-gate`](hv-gate.md), then the whole vmlab-hv e2e suite |
+
+For a pre-release, run
+
+```sh
+just e2e::run --hypervisor vmlab --only template core guest network snapshots shares_windows
+```
+
+For a full release, a failed hypervisor gate blocks e2e and publication.
+Once it passes, run `just e2e::run --hypervisor vmlab` without a filter.
+Outside full releases, run the hypervisor gate and whole suite only by
+hand. There is no regular full test.
+
+R3. Require all steps for the version to pass, including one complete green
+run of its required e2e set on the exact commit to be merged. The eventual
+main merge must have the same tree. Only a named failed e2e scenario can
+receive a written waiver on the release card. Each waiver names the scenario,
 failure, risk, reason for accepting it and approving lead. List skipped or
-unrun scenarios explicitly too, never count them as passes. Changes after
-the run invalidate its evidence unless the tree is identical.
+unrun scenarios in the required set explicitly and never count them as passes.
+Repeat the required steps if the release commit changes.
 
 ## Reserve helios
 
@@ -41,18 +57,23 @@ owner and unfinished run on the release card before handing off.
 Card comments and waivers are free text, so use this manual checklist rather
 than treating a parser of comments as an approval gate.
 
-A1. In a clean full checkout, record `git rev-parse HEAD` and
-`git rev-parse 'HEAD^{tree}'` on the release card before running hv-gate and
-full e2e. Record commands, target, run IDs, exit codes and passed, failed and
-ignored counts. Upload the actual test report with `terrarium test push`,
-linking the release card, version label, commit and branch. Attach the full
-log and expected scenario list so missing scenarios can be identified.
+A1. In a clean full checkout, record the version kind, `git rev-parse HEAD`
+and `git rev-parse 'HEAD^{tree}'` on the release card before R2. For each
+required step record the command, target, run ID, exit code and passed,
+failed and ignored counts. Upload the actual test report with
+`terrarium test push`, linking the release card, version label, commit and
+branch. Attach the full log and expected scenario list for that version.
 
-A2. Read the linked report with `terrarium test ls --card <release-card>`
-and `terrarium test show <run-id>`. Check its commit matches the recorded
-commit and its tree. Confirm this is one complete run, not a union of partial
-reruns. Require all scenarios green or the explicit per-scenario waivers in
-R3. A green `ci::check` or `release-dry-run` does not replace full e2e.
+A2. Read the linked reports with `terrarium test ls --card <release-card>`
+and `terrarium test show <run-id>`. Verify the recorded commit and tree for
+each R2 step. Check that a single run covered all six pre-release scenarios
+or the entire suite for a full release. Never combine partial reruns.
+Check every result against R3, including any scenario waivers.
+
+For a pre-release, state in the release notes or release record that
+`just ci::hv-gate` and the whole e2e suite did not run on this commit.
+Name any known failures in either. If a manual run took place on this
+commit, report its result and identify which checks remained unrun.
 
 A3. Prepare the main merge locally without pushing. Compare
 `git rev-parse 'HEAD^{tree}'` with `git rev-parse '<tested-commit>^{tree}'`.
@@ -130,8 +151,9 @@ took 14 minutes on helios and
 about 3 GiB of docker volumes, beside the caches in the checkout. Do not
 start it with less than 15 GiB free: the disk is shared with the e2e runs.
 
-B2. Publish. After R1 to R3 and A1 to A3, with the release commit on GitHub
-`main`, the factory runs this with its GitHub login:
+B2. Publish. Complete R1 to R3 and A1 to A3 for the selected version kind,
+including the pre-release disclosure in A2 when applicable. Once the release
+commit is on GitHub `main`, the factory runs this with its GitHub login:
 
 ```sh
 just release::publish target/release-local/v<version>

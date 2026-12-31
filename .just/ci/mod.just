@@ -1,8 +1,8 @@
 # The merge bar: everything a change must pass before it can be merged.
 #
-# `ci::check` runs before each merge. The full group test also runs `ci::slow`
-# before hv-gate and e2e. Individual recipes let .github/workflows/ci.yml
-# fan out checks across parallel jobs.
+# `ci::check` runs before each merge. Pre-releases add the small e2e set.
+# Full releases add hv-gate followed by the whole e2e suite.
+# Individual recipes let .github/workflows/ci.yml fan out checks across parallel jobs.
 #
 # The gate is self-sufficient from a clean checkout. External tooling is
 # guarded by the require-* helpers in ../shared.just, so a missing tool reports
@@ -249,7 +249,7 @@ hv-test partition='all': require-cargo hv-virgl-build hv-ipxe-build
 hv-ipxe-build: require-uv
 	uv run --no-project python guest/ipxe/build.py --profile hv
 
-# Run before release e2e and nightly on next (see docs/agents/hv-gate.md)
+# Run before full release e2e or by hand (see docs/agents/hv-gate.md)
 [group('ci')]
 hv-gate: require-cargo hv-virgl-build hv-ipxe-build
 	rootfs=$(python3 scripts/hv_gate_guest.py {{quote(ci_cache / 'hv-guest')}}) && \
