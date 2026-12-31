@@ -172,8 +172,10 @@ pub fn session_file(data: &[u8]) -> bool {
 /// Run `data` as a sequence of requests of the credential manager (card
 /// #3759), with checks of a password between them. For each a command, the
 /// context that it names and the rest of its body. None may panic, the number
-/// of contexts has its limit, and no rule is met before the right password:
-/// `data` that has [`SECRET`] in it can say nothing about that.
+/// of contexts has its limit, and a rule is met only after a check of the right
+/// password and for the user of it, 501. 0xff is a check of what `data` has,
+/// 0xfe one of the right password. The top bit of the context's number says
+/// that a program with no user asks.
 pub fn contexts(mut data: &[u8]) {
     let mut bags = KeyBags::in_memory();
     let mut all = Credentials::default();
@@ -188,6 +190,7 @@ pub fn contexts(mut data: &[u8]) {
     let set = bags.run(SET_SESSION, &request(1, &set), &mut all);
     assert!(matches!(set, Some(Ok(_))));
     let known = data.windows(SECRET.len()).any(|bytes| bytes == SECRET);
+    let mut proven = std::collections::BTreeSet::new();
     // The frame as it is: whatever is in it.
     let _ = all.answer(data);
     let mut handles: Vec<[u8; HANDLE]> = Vec::new();
@@ -197,8 +200,9 @@ pub fn contexts(mut data: &[u8]) {
         };
         let (body, rest) = rest.split_at(rest.len().min(usize::from(*size)));
         data = rest;
-        let handle = handles.get(usize::from(*which)).copied();
-        if *command == 0xff {
+        let handle = handles.get(usize::from(*which & 0x7f)).copied();
+        let body = if *command == 0xfe { SECRET } else { body };
+        if *command >= 0xfe {
             // A check of what `body` has, or of what the context has.
             let mut check = [&[0; 8][..], &SESSION.to_le_bytes()].concat();
             check.extend((body.len() as u32).to_le_bytes());
@@ -207,10 +211,19 @@ pub fn contexts(mut data: &[u8]) {
             check.extend((HANDLE as u32).to_le_bytes());
             check.extend(handle.unwrap_or_default());
             let done = bags.run(CHECK, &request(1, &check), &mut all);
-            assert!(known || matches!(done, Some(Err(_))));
+            let done = matches!(done, Some(Ok(_)));
+            assert!(known || !done || *command == 0xfe);
+            proven.extend(handle.filter(|_| done));
             continue;
         }
         let mut bytes = vec![1, 0, credentials::HEAD as u8, 0];
+        bytes.resize(0x0c, 0);
+        let nobody = *which & 0x80 != 0;
+        bytes.extend(if nobody {
+            [0xff; 4]
+        } else {
+            501u32.to_le_bytes()
+        });
         bytes.resize(credentials::HEAD, 0);
         bytes.extend(*b"DRCS");
         bytes.extend([*command, 0, 0, 0]);
@@ -225,7 +238,18 @@ pub fn contexts(mut data: &[u8]) {
                 handles.push(*answer.first_chunk().expect("a handle"));
                 assert!(handles.len() <= credentials::MOST_CONTEXTS + 64);
             }
-            credentials::VERIFY => assert!(known || answer[..4] == [0; 4]),
+            credentials::VERIFY if answer[..4] != [0; 4] => {
+                assert!(handle.is_some_and(|handle| proven.contains(&handle)));
+                // Ten bytes, the end of the name up to the count, and then only
+                // parameters that name the user. A program with no user needs
+                // one.
+                let end = body.iter().position(|byte| *byte == 0).expect("a name");
+                let user = [4u32, 4, 501].map(u32::to_le_bytes).concat();
+                let parameters = &body[end + 10..];
+                assert_eq!(parameters.len() % user.len(), 0);
+                assert!(parameters.chunks(user.len()).all(|one| one == user));
+                assert!(!nobody || !parameters.is_empty());
+            }
             _ => {}
         }
     }

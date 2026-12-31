@@ -81,6 +81,11 @@ const MET: u32 = 2;
 /// fingerprint are among them, and no reader is there.
 const RULES: [&[u8]; 1] = [b"DeviceOwnerAuthentication"];
 
+/// The parameter of a rule question that names the user it is about, and its
+/// size (TR). No other one is known.
+const USER: u32 = 4;
+const USER_SIZE: u32 = 4;
+
 /// Why a request fails.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Refusal {
@@ -92,6 +97,8 @@ pub enum Refusal {
     NoContext,
     /// The password of the user does not meet this rule.
     NoRule,
+    /// The question about a rule has a parameter that is not known.
+    Parameter,
     /// [`MOST_CONTEXTS`] are there.
     Full,
     /// The user's file does not name the label of a packed password.
@@ -150,10 +157,13 @@ struct Context {
 }
 
 impl Context {
-    /// Whether the password of the user was checked, for a program of `asker`.
-    fn proves(&self, asker: u32) -> bool {
-        self.proof
-            .is_some_and(|user| asker == NO_USER || asker == user)
+    /// Whether the password was checked of each user that a question names: the
+    /// one of the program that asks, `asker`, and those of its parameters. A
+    /// question that names nobody gets no yes.
+    fn proves(&self, asker: u32, named: &[u32]) -> bool {
+        let asker = (asker != NO_USER).then_some(asker);
+        let mut users = asker.iter().chain(named).peekable();
+        users.peek().is_some() && users.all(|user| self.proof == Some(*user))
     }
 }
 
@@ -184,6 +194,41 @@ fn word(bytes: &[u8], at: usize) -> Result<u32, Refusal> {
 
 fn handle(body: &[u8]) -> Result<Handle, Refusal> {
     body.first_chunk().copied().ok_or(Refusal::Form)
+}
+
+/// The users that the parameters of a question about a rule name. `bytes` is
+/// the question behind the handle.
+///
+/// Every byte has to be known: one that is skipped could say for whom or for
+/// what the answer is.
+fn users(bytes: &[u8]) -> Result<Vec<u32>, Refusal> {
+    let end = bytes.iter().position(|byte| *byte == 0);
+    let (name, rest) = bytes.split_at(end.ok_or(Refusal::Form)?);
+    if !RULES.contains(&name) {
+        return Err(Refusal::NoRule);
+    }
+    // The end of the name, "only asked in advance", and a word that was 0
+    // in every question (TR).
+    let (head, mut rest) = rest.split_first_chunk::<6>().ok_or(Refusal::Form)?;
+    if head[1] > 1 || head[2..] != [0; 4] {
+        return Err(Refusal::Parameter);
+    }
+    let mut next = || {
+        let (word, behind) = rest.split_first_chunk().ok_or(Refusal::Form)?;
+        rest = behind;
+        Ok(u32::from_le_bytes(*word))
+    };
+    let mut users = Vec::new();
+    for _ in 0..next()? {
+        if (next()?, next()?) != (USER, USER_SIZE) {
+            return Err(Refusal::Parameter);
+        }
+        users.push(next()?);
+    }
+    match rest {
+        [] => Ok(users),
+        _ => Err(Refusal::Form),
+    }
 }
 
 impl<'a> Request<'a> {
@@ -332,15 +377,13 @@ impl Credentials {
         Ok(Vec::new())
     }
 
-    /// The answer to "is the rule met": yes only with a proof, and only for one
-    /// of [`RULES`]. Else what is missing: the check of the password.
+    /// The answer to "is the rule met": yes only with a proof of each user
+    /// that the question names, and only for one of [`RULES`]. Else what is
+    /// missing: the check of the password.
     fn verify(&mut self, body: &[u8], asker: u32) -> Result<Vec<u8>, Refusal> {
         let context = self.context(&handle(body)?)?;
-        let name = body[HANDLE..].split(|byte| *byte == 0).next();
-        if !name.is_some_and(|name| RULES.contains(&name)) {
-            return Err(Refusal::NoRule);
-        }
-        let yes = context.proves(asker);
+        let users = users(&body[HANDLE..])?;
+        let yes = context.proves(asker, &users);
         let mut answer = u32::from(yes).to_le_bytes().to_vec();
         // The state of the one condition: met, or not yet. The last word but one
         // is the size of its data, one word: without it the guest drops the

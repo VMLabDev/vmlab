@@ -38,10 +38,116 @@ pub fn create(all: &mut Credentials) -> Handle {
 
 /// Whether the rule is met, and the state of its condition.
 pub fn rule(all: &mut Credentials, handle: &Handle) -> Result<(bool, u32), Refusal> {
-    run(all, VERIFY, &[&handle[..], RULES[0], &[0; 10]].concat()).map(|answer| {
-        assert_eq!((answer.len(), word(&answer, 4)), (24, Ok(CHECKED)));
-        (answer[0] != 0, word(&answer, 8).unwrap())
-    })
+    ask(all, USER, &question(handle, &[]))
+}
+
+/// A question about the first rule, with its parameters: a type and the data.
+fn question(handle: &Handle, parameters: &[(u32, &[u8])]) -> Vec<u8> {
+    let mut body = [&handle[..], RULES[0], &[0, 1, 0, 0, 0, 0]].concat();
+    body.extend((parameters.len() as u32).to_le_bytes());
+    for (kind, data) in parameters {
+        body.extend(kind.to_le_bytes());
+        body.extend((data.len() as u32).to_le_bytes());
+        body.extend(*data);
+    }
+    body
+}
+
+/// Ask it as a program of the user `asker`.
+fn ask(all: &mut Credentials, asker: u32, body: &[u8]) -> Result<(bool, u32), Refusal> {
+    let mut bytes = request(VERIFY, body);
+    bytes[0x0c..0x10].copy_from_slice(&asker.to_le_bytes());
+    let answer = all.answer(&bytes).map_err(|(_, refusal)| refusal)?.1;
+    let answer = &answer[ANSWER_HEAD..];
+    assert_eq!((answer.len(), word(answer, 4)), (24, Ok(CHECKED)));
+    Ok((answer[0] != 0, word(answer, 8).unwrap()))
+}
+
+/// The parameter of the type 4 names a user, and so does the program that
+/// asks. The proof has to be of each of them.
+#[test]
+fn a_rule_is_met_only_for_the_user_that_the_question_names() {
+    let mut all = Credentials::default();
+    let handle = create(&mut all);
+    let (same, other) = (USER.to_le_bytes(), (USER + 1).to_le_bytes());
+    let nobody = NO_USER.to_le_bytes();
+    let same = (super::USER, &same[..]);
+    let other = (super::USER, &other[..]);
+    let nobody = (super::USER, &nobody[..]);
+    let (yes, no) = (Ok((true, MET)), Ok((false, OPEN)));
+
+    // Before the check nobody gets a yes, and after it only the user does.
+    for proven in [no, yes] {
+        for (asker, parameters, answer) in [
+            (USER, &[][..], proven),
+            (USER, &[same], proven),
+            (USER, &[same, same], proven),
+            (USER, &[other], no),
+            (USER, &[same, other], no),
+            (USER, &[other, same], no),
+            (USER, &[nobody], no),
+            (USER + 1, &[], no),
+            (USER + 1, &[same], no),
+            (USER + 1, &[other], no),
+            // A program with no user: only the parameter names one.
+            (NO_USER, &[same], proven),
+            (NO_USER, &[], no),
+            (NO_USER, &[other], no),
+            (NO_USER, &[nobody], no),
+        ] {
+            let body = question(&handle, parameters);
+            assert_eq!(
+                ask(&mut all, asker, &body),
+                answer,
+                "{asker} {parameters:?}"
+            );
+        }
+        all.verified(&handle, USER).unwrap();
+    }
+}
+
+#[test]
+fn a_question_about_a_rule_that_is_not_known_whole_fails() {
+    let mut all = Credentials::default();
+    let handle = create(&mut all);
+    all.verified(&handle, USER).unwrap();
+    let user = USER.to_le_bytes();
+    let good = question(&handle, &[(super::USER, &user)]);
+    assert_eq!(ask(&mut all, USER, &good), Ok((true, MET)));
+
+    // Another parameter, alone and beside the known one, and another size.
+    let parameter = Err(Refusal::Parameter);
+    for kind in (0..0x20).filter(|kind| *kind != super::USER) {
+        for parameters in [
+            &[(kind, &user[..])][..],
+            &[(super::USER, &user), (kind, &user)],
+        ] {
+            let body = question(&handle, parameters);
+            assert_eq!(ask(&mut all, USER, &body), parameter, "{kind}");
+        }
+    }
+    for data in [&[][..], &user[..3], &[user, [0; 4]].concat()] {
+        let body = question(&handle, &[(super::USER, data)]);
+        assert_eq!(ask(&mut all, USER, &body), parameter);
+    }
+    // The byte and the word before the count.
+    let flag = HANDLE + RULES[0].len() + 1;
+    for at in flag..flag + 5 {
+        let mut bad = good.clone();
+        bad[at] = 2;
+        assert_eq!(ask(&mut all, USER, &bad), parameter, "{at}");
+    }
+    // Cut short at each place, with bytes behind it, and with another count.
+    for at in 0..good.len() {
+        assert!(ask(&mut all, USER, &good[..at]).is_err(), "{at}");
+    }
+    let form = Err(Refusal::Form);
+    assert_eq!(ask(&mut all, USER, &[&good[..], &[0]].concat()), form);
+    for count in [0, 2, u32::MAX] {
+        let mut bad = good.clone();
+        bad[flag + 5..][..4].copy_from_slice(&count.to_le_bytes());
+        assert_eq!(ask(&mut all, USER, &bad), form, "{count}");
+    }
 }
 
 #[test]
@@ -178,8 +284,8 @@ fn a_request_with_another_frame_or_an_unknown_command_fails() {
 /// The body of the fuzz target over a seeded mutator.
 #[test]
 fn the_fuzz_body_of_the_contexts_holds_on_seeded_requests() {
-    const COMMANDS: [u8; 9] = [
-        CREATE, DELETE, VERIFY, SET, DATA, SHARE, VERSION, VARIABLE, 0xff,
+    const COMMANDS: [u8; 10] = [
+        CREATE, DELETE, VERIFY, SET, DATA, SHARE, VERSION, VARIABLE, 0xfe, 0xff,
     ];
     let mut mutator = crate::apple::agx::fuzzing::Mutator::new(0x3759);
     for _ in 0..2_000 {
@@ -187,11 +293,14 @@ fn the_fuzz_body_of_the_contexts_holds_on_seeded_requests() {
         while input.len() < 900 {
             let step = mutator.step();
             let command = COMMANDS[step as usize % COMMANDS.len()];
-            let which = (step >> 8) as u8 % 4;
+            // The context, and whether a program with no user asks.
+            let which = (step >> 8) as u8 & 0x83;
             // A body that begins as one that is good, and a changed byte.
             let mut body = match command {
                 CREATE => vec![0xff; 4],
-                VERIFY => [RULES[0], &[0; 10]].concat(),
+                VERIFY => {
+                    question(&[0; HANDLE], &[(super::USER, &USER.to_le_bytes())])[HANDLE..].to_vec()
+                }
                 SET => [7u32, 42]
                     .iter()
                     .flat_map(|word| word.to_le_bytes())
