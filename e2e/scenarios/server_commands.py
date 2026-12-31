@@ -409,14 +409,14 @@ def others(a: Accounts) -> None:
         a.h.run(["chown", "-R", "dana:dana", f"{LAB}/parts/marker"])
         mode = "    mode    = :idle\n"
         change(mode, mode + '    playbook "scripts/marker" { play = "marker" }\n')
-        a.dana("up", "--wait", timeout=600)
+        a.dana("up", "--wait", "box", "talker", timeout=600)
         want("play marker" in a.same("playbook", "list").out, "the playbook is not listed")
         applied = a.dana("playbook", "apply", "box", "--playbook", "scripts/marker", timeout=300)
         want("apply: 1 " in applied.out, f"the playbook: {applied}")
         checked = a.same("playbook", "check", "box", "--playbook", "./parts/marker")
         want("1 already_configured" in checked.out, f"the playbook after it: {checked}")
         a.same("playbook", "check", "box", "--playbook", "scripts/other", code=None)
-    a.dana("up", "--wait", timeout=600)
+    a.dana("up", timeout=600)
     a.ready("box", "talker")
 
 
