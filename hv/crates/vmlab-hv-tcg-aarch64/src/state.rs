@@ -239,6 +239,11 @@ pub fn strict_alignment(sctlr: u64) -> bool {
     sctlr & crate::sysreg::sctlr::M == 0 || sctlr & crate::sysreg::sctlr::A != 0
 }
 
+/// `State::retired` where the count is not known: the thunk of compiled code
+/// asks the register hook in the middle of a run (card #3784). The hook then
+/// answers only what does not depend on the count.
+pub const UNCOUNTED: u64 = u64::MAX;
+
 /// The state of one CPU. Every slot is a `u128`, so that the slot executor
 /// copies values in and out without a case per type. A value is always
 /// inside the width of its slot.
@@ -283,7 +288,8 @@ pub struct State {
     /// The instructions that the CPU had run, the one that asks included,
     /// when it last asked the register hook of its machine
     /// (`exec::Hooks::register`): the Apple PMU counts from it (phase
-    /// asahi N13, card Z6). Not part of the architectural state.
+    /// asahi N13, card Z6). [`UNCOUNTED`] while the thunk of compiled code
+    /// asks. Not part of the architectural state.
     pub retired: u64,
     /// SPRR and GXF on a model with `Extensions::GXF` (phase asahi N21,
     /// N22, card Z18): the guarded state and the registers that are not

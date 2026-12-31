@@ -283,7 +283,7 @@ Listed so the list is complete. None has a target.
 |---|---|---|---|
 | P72 | daemon wire protocol | `src/proto/server.rs:134`, `:207`, `src/proto/vocab.rs:141` | a local socket client, same user |
 | P73 | lab file, template file, host config, profiles (WCL) | `src/config/mod.rs:137`, `:223`, `src/config/host.rs:214`, `src/profiles/mod.rs:176` | the user's own files; a cloned repository's lab file is the hostile case |
-| P74 | wscript lexer, parser and compiler | `vendor/wscript-compiler` `lexer.rs:21`, `parser.rs:38`, `lib.rs:101` | the user's scripts; a template's first-boot script runs only when trusted |
+| P74 | Jarrah lexer, parser and compiler | the crate `jarrah-compiler` at the revision that `Cargo.toml` pins | the user's scripts; a template's first-boot script runs only when trusted |
 | P75 | USB sysfs scan, selectors | `src/usb/mod.rs:163`, `:195`, `:265` | a physical USB device's strings |
 | P76 | fast-path helper requests | `src/net/fastpath/helper/proto.rs:198` | the unprivileged daemon, to the privileged helper |
 | P77 | `.git` files, `worktree.json`, ports record | `src/freeze/mod.rs:74`, `src/instance.rs:100`, `src/freeze/ports.rs:246` | the checkout |
@@ -745,5 +745,4 @@ through a fixed buffer). T22 reaches each of these, and R6 found no fault.
   on GitHub in this card.
 - O4. `fuzz/` now has a `Cargo.lock` (a copy of the main one, then resolved).
   Without it cargo picked `filetime 0.2.30`, which does not build on the
-  pinned nightly. A change of the main lock file or of the `[patch]` section
-  must be repeated in `fuzz/`.
+  pinned nightly. A change of the main lock file must be repeated in `fuzz/`.

@@ -114,6 +114,17 @@ impl Word {
         }
     }
 
+    /// Store `value` in the word, one that [`target`] gives.
+    fn write(self, state: &mut State, value: u64) {
+        match self {
+            Self::Row(row) => state.system.regs[row] = value,
+            Self::Gxf(word) => state.gxf.set_word(word, value),
+            Self::Daif | Self::Guarded | Self::Apctl => {
+                unreachable!("no `MSR` in a block stores it as a word")
+            }
+        }
+    }
+
     /// Where the word is in a `State`.
     pub fn place(self) -> Place {
         let word = |offset: usize| Place {
@@ -206,10 +217,13 @@ const PLAIN_ROWS: [u64; sysreg::COUNT.div_ceil(64)] = {
 };
 
 /// Where an `MSR` of `encoding` in a block of `context` stores its value,
-/// and the bits of the word that it changes: a register slot or the word of
-/// a row. `None`: the loop or the thunk runs it, and gives it its trap where
-/// it has one.
+/// and the bits of the word that it changes: a register slot, the word of a
+/// row, or a register of a guarded bank. `None`: the loop or the thunk runs
+/// it, and gives it its trap where it has one.
 pub fn target(encoding: u16, context: Context) -> Option<(Source, u64)> {
+    if gxf::owns(encoding) {
+        return Some((gxf::target(encoding, context)?, u64::MAX));
+    }
     if context.guest && sysreg::hyp_trappable(encoding) {
         return None;
     }
@@ -229,14 +243,15 @@ fn write_word(context: &mut dyn std::any::Any, args: &[u128], results: &mut [u12
     let state = context
         .downcast_mut::<State>()
         .expect("the context of an aarch64 helper is the state");
-    state.system.regs[args[0] as usize] = args[1] as u64;
+    let word = Word::of_id(args[0] as u64).expect("a lifter names a word by its id");
+    word.write(state, args[1] as u64);
     results.fill(0);
 }
 
-/// The ordered helper that stores its second argument in the row that the
-/// first one names (`Word::id`). Its result is unused.
-pub static WRITE_ROW: Helper = Helper {
-    name: "sysreg_write_row",
+/// The ordered helper that stores its second argument in the word that the
+/// first one names (`Word::id`), one of [`target`]. Its result is unused.
+pub static WRITE_WORD: Helper = Helper {
+    name: "sysreg_write_word",
     args: 2,
     results: 1,
     effects: Effects::WRITES_STATE,
