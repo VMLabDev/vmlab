@@ -29,8 +29,9 @@ toolchain govern host crates. Hypervisor crates keep their own lint policy.
 
 Builds, release packaging and the e2e image compile the in-tree hypervisor.
 `ci::check` includes formatting, clippy and tests with guest-booting and
-host-asset acceptance cases ignored. The orchestrator runs `ci::hv-gate`
-locally once per batch. The native virglrenderer cache stays outside `target/`.
+host-asset acceptance cases ignored. Under the current [release
+policy](../agents/release-gate.md), `ci::hv-gate` runs for full releases
+or by hand. The native virglrenderer cache stays outside `target/`.
 
 Binding hypervisor plans are committed under `hv/docs/plans/`, without agent
 prompts or logs. Root MIT and third-party notices cover the imported source.
