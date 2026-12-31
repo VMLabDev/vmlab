@@ -166,7 +166,8 @@ and a client in the suite's own container, with two container machines and a VM
 without a system. The client starts the lab with its own files: a script behind
 a link and an ISO image outside of the lab folder. The client also has the Alpine
 template built there, with links in an import and in the media folder. It compares
-output, errors and exit code of each command that works with a server, checks `vmlab shell` with a resize beside a large output,
+output, errors and exit code of each command that works with a server, takes a template to the client and back and
+through the registry of the suite, reads the reason of each command that is refused for good, checks `vmlab shell` with a resize beside a large output,
 and cuts the connection: the machines and `vm stop` go on, and an `up` that
 still needs a file stops with a message. It needs no template in the store.
 

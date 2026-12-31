@@ -3,7 +3,7 @@ page cmd_doctor {
   chapter_header "vmlab doctor" {
     kicker       = "Commands · reference"
     reading_time = "2 min read"
-    updated      = "2026-12-17"
+    updated      = "2026-12-31"
   }
 
   p <<DOC
@@ -14,6 +14,11 @@ page cmd_doctor {
   DOC
 
   code sh { source = "vmlab doctor" }
+
+  p <<DOC
+    With a server of the unfinished [server mode](cmd_server), doctor checks
+    the server and says so. `vmlab --server= doctor` checks this machine.
+  DOC
 
   h2 "Host checks"
 

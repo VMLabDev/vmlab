@@ -243,23 +243,21 @@ SRC
   table {
     rows:
       | "Part" | "State" |
-      | "`up`, `down`, `destroy`, `validate`, `pull`, `status`, `logs`" | "Work, without `--record`." |
-      | "`exec`, `shell`, `port`" | "Work." |
-      | "`vm start`, `vm stop`, snapshots" | "Work." |
+      | "Commands" | "Work, except the ones that [vmlab server](cmd_server) names." |
       | "`console`" | "Works with the native viewer, also with `--clipboard`, and with a VNC viewer. Not yet: sound." |
       | "`template build`" | "Works for a template in the `vmlab.wcl` of the lab, without `--file`." |
-      | "`lab list`, `lab info`, `lab stop`, `lab destroy`" | "Work." |
       | "Shared folders of a Linux or Windows guest" | "Work." |
       | "Shared folders of a macOS guest, and volumes with a folder of the host" | "Not yet. `up` and `validate` refuse such a lab." |
       | "Dev machines and shared apps" | "Not yet." |
       | "Port forwards" | "Work. They open on the client, for TCP and UDP." |
-      | "`cp`, screenshots, recordings, `script`" | "Not yet." |
+      | "`cp`, screenshots, recordings, `script`" | "Work. The files are on the client." |
       | "Worktree labs on a frozen lab" | "Not yet." |
       | "USB devices of the client" | "Not planned. Devices that are plugged into the server work." |
   }
 
   p <<DOC
-    A command that does not work with a server yet says so, and does not run on
-    the client instead.
+    A command that does not work with a server says so, and does not run on
+    the client instead. `vmlab doctor` checks the server, and
+    `vmlab --server= doctor` your own machine.
   DOC
 }

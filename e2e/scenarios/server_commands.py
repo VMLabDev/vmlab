@@ -26,7 +26,7 @@ import time
 from harness import ScenarioFailed
 from scenarios.template import copy_source
 
-FEATURES = ["server.up", "server.template", "server.commands", "server.shell", "server.cut", "server.away"]
+FEATURES = ["server.up", "server.template", "server.commands", "server.others", "server.shell", "server.cut", "server.away"]
 NAME = "e2e-server-commands"
 LAB = "/home/dana/lab"
 ISO = "/home/dana/files/tools.iso"
@@ -65,13 +65,21 @@ class Accounts:
     def dana(self, *words: str, cwd: str | None = None, **kw):
         return self.h.run(as_user("dana", "vmlab", *words), cwd=cwd or self.folder, **kw)
 
-    def same(self, *words: str, code: int = 0):
-        there, here = self.alice(*words, check=False), self.dana(*words, check=False)
+    def same(self, *words: str, code: int | None = 0, note: str = "", input: str | None = None):
+        """`note` is what the client says first, and without `code` each one is right."""
+        there, here = (run(*words, check=False, input=input) for run in (self.alice, self.dana))
+        if note:
+            first, _, rest = here.err.partition("\n")
+            want(note in first and '"home"' in first, f"`vmlab {' '.join(words)}` does not say {note!r}: {here}")
+            here.err = rest
+        for result in (there, here):
+            # The memory and the disk of the server change all the time.
+            result.out = re.sub(r"\d+ MiB available", "n MiB available", result.out)
         # The client reads its own paths.
         out, err = (text.replace(self.mount, "") for text in (there.out, there.err))
         want((here.code, here.out, here.err) == (there.code, out, err),
              f"`vmlab {' '.join(words)}` differs: {here} here, {there} on the server")
-        want(here.code == code, f"`vmlab {' '.join(words)}` ends with {here.code}: {here.text}")
+        want(code in (None, here.code), f"`vmlab {' '.join(words)}` ends with {here.code}: {here.text}")
         return here
 
     def start_service(self) -> None:
@@ -285,6 +293,133 @@ def commands(a: Accounts) -> None:
     want("stopped" in a.state("blank"), f"blank runs: {a.state('blank')}")
 
 
+def others(a: Accounts) -> None:
+    """The commands for machines, templates and the host, and those that are refused."""
+    box = f"{NAME}/box"
+    a.dana("vm", "start", "blank")
+    for words in (["container", "exec", "box", "--", "id"], ["container", "exec", box, "--", "id"],
+                  ["container", "logs", "box", "-n", "5"], ["osinfo", "box"], ["osinfo", box],
+                  ["machine", "capabilities", "box"], ["machine", "capabilities", "blank", "--json"],
+                  ["playbook", "list"], ["template", "list"], ["template", "list", "--json"], ["template", "status"],
+                  ["template", "registry", "list"], ["template", "clean"]):
+        want(a.same(*words).out, f"{words}: no output")
+    a.same("dns")
+    want(a.same("container", "exec", "box", "--", "sh", "-c", "exit 9", code=9).code == 9, "the code of the guest")
+    # Some of these machines cannot do it. Then the message and the code are the same too.
+    for words in (["container", "ip", "box"], ["vm", "ip", "box"], ["vm", "balloon", "blank", "128"],
+                  ["machine", "repair-agent", "box"], ["eventlog", "box"], ["clipboard", "get", "box"],
+                  ["clipboard", "set", "box", "text"], ["vm", "mouse-move", "blank", "5", "5"],
+                  ["vm", "click", "blank", "5", "5"], ["vm", "drag", "blank", "1", "1", "9", "9"],
+                  ["playbook", "check", "box"], ["osinfo", "no-such-machine"],
+                  ["template", "rm", "x86_64/no-such@1"], ["template", "stop", "no-such", "--arch", "x86_64"]):
+        a.same(*words, code=None)
+    a.same("clipboard", "set", "box", code=None, input="from a pipe\n")
+    want("memory" in a.dana("machine", "stats", "box").out, "no metrics")
+    a.same("vm", "sendkeys", "blank", "enter")
+    a.dana("vm", "ocr", "blank")
+
+    # It follows a file, and Ctrl-C ends it.
+    a.dana("exec", "box", "--", "touch", "/grows")
+    follow = subprocess.Popen(as_user("dana", "vmlab", "tail", "box", "/grows"), cwd=LAB, stdout=subprocess.PIPE)
+
+    def grown():
+        a.dana("exec", "box", "--", "sh", "-c", "echo a line >> /grows")
+        return select.select([follow.stdout], [], [], 1)[0]
+    try:
+        a.h.wait_until(grown, timeout=30, what="a line of `tail`")
+        want(follow.stdout.readline() == b"a line\n", "`tail` shows something else")
+        follow.send_signal(signal.SIGINT)
+        want(follow.wait(timeout=20) != 0, "`tail` that was interrupted has worked")
+    finally:
+        follow.kill()
+
+    # The debugger. A dump lands on the client.
+    want("Running" in a.same("debug", "blank", "status").out, "blank does not run")
+    a.dana("debug", "blank", "pause")
+    try:
+        a.same("debug", "blank", "registers")
+        a.same("debug", "blank", "read", "0x7c00", "16")
+        told = a.dana("debug", "blank", "dump", "0xf0000", "4096", "rom.bin")
+        want(told.out == f"4096 bytes written to {LAB}/rom.bin\n", f"the dump: {told}")
+        found = os.stat(f"{LAB}/rom.bin")
+        want((found.st_size, found.st_uid) == (4096, os.stat(LAB).st_uid), f"the file of the dump: {found}")
+        again = a.dana("debug", "blank", "dump", "0xf0000", "4096", "rom.bin", check=False)
+        want(again.code != 0 and "already exists" in again.err, f"a dump over a file: {again}")
+    finally:
+        a.dana("debug", "blank", "continue")
+
+    # What is about the host says that it means the server.
+    a.same("doctor", code=None, note="This checks the server")
+    a.same("fastpath", note="This is about the server")
+    a.same("usb", "list", note="plugged into the server")
+    a.same("usb", "attach", "blank", "ffff:ffff", code=None, note="one of the server")
+    want("server" not in a.dana("--server=", "doctor", check=False).err, "doctor of this machine speaks of a server")
+
+    # Refused for good, with the reason, and never done on this machine instead.
+    for words, why in ((["debug", "blank", "gdb"], "opens a port"), (["lab", "move", NAME], "belong to its folder"),
+                       (["template", "build", "--file", "vmlab.wcl"], "Import the file")):
+        refused = a.dana(*words, check=False)
+        want(refused.code == 1 and "does not work with a server. " in refused.err and why in refused.err,
+             f"{words}: {refused}")
+
+    # A template goes to the client and back.
+    a.dana("template", "export", "x86_64/e2e-alpine@1.0.0", "image.tar.zst", timeout=600)
+    a.dana("template", "rm", "x86_64/e2e-alpine@1.0.0")
+    want("e2e-alpine" not in a.named("template", "list").out, "the template is still there")
+    a.dana("template", "import", "image.tar.zst", timeout=600)
+    want("e2e-alpine" in a.same("template", "list").out, "the template did not come back")
+    # The password comes from the client, on a pipe, and is stored on the server.
+    a.dana("template", "login", "localhost:5000", "-u", "e2e", "--password-stdin", input="a-secret\n")
+    want(os.path.exists("/home/alice/.docker/config.json"), "the server has no login")
+    want(not os.path.exists("/home/dana/.docker"), "the client has a login")
+    # The link to the repository is that of the folder at the client.
+    git = lambda *words: a.h.run(as_user("dana", "git", *words), cwd=LAB)
+    git("init", "-q")
+    git("remote", "add", "origin", "https://example.com/dana/lab.git")
+    try:
+        pushed = a.dana("template", "push", "x86_64/e2e-alpine@1.0.0", "localhost:5000/server/e2e-alpine", timeout=600)
+        want("source https://example.com/dana/lab" in pushed.out, f"the push: {pushed}")
+    finally:
+        shutil.rmtree(f"{LAB}/.git")
+    a.dana("template", "rm", "x86_64/e2e-alpine@1.0.0")
+    a.dana("template", "pull", "localhost:5000/server/e2e-alpine:1.0.0", "--arch", "x86_64", timeout=600)
+    want("e2e-alpine" in a.named("template", "list").out, "the template was not pulled")
+
+    # What changes a machine.
+    a.dana("container", "stop", "talker")
+    want("running" not in a.state("talker"), f"talker runs: {a.state('talker')}")
+    a.dana("container", "start", "talker", timeout=300)
+    a.ready("talker")
+    a.dana("container", "restart", "talker", timeout=300)
+    a.ready("talker")
+    busy = a.dana("lab", "restart", NAME, check=False)
+    want(busy.code == 1 and "still has machines running" in busy.err, f"a restart of a lab that runs: {busy}")
+    a.dana("vm", "stop", "blank", "--force")
+    want("blank" in a.dana("vm", "destroy", "blank").out, "blank was not destroyed")
+    a.dana("down", timeout=300)
+    a.dana("lab", "restart", NAME)
+    # A lab that is down still has the log of a container.
+    a.dana("down", timeout=300)
+    want(a.dana("container", "logs", "talker", "-n", "5").out, "no log of a container that is down")
+
+    # A playbook of the client, named another way than the lab knows it.
+    weave = os.environ.get("VMLAB_CONFIG_WEAVE_DIR")
+    if weave and os.path.exists(f"{weave}/config-weave-linux-x86_64"):
+        shutil.copytree("/e2e/labs/playbooks-lab/playbooks/marker", f"{LAB}/parts/marker")
+        a.h.run(["chown", "-R", "dana:dana", f"{LAB}/parts/marker"])
+        mode = "    mode    = :idle\n"
+        change(mode, mode + '    playbook "scripts/marker" { play = "marker" }\n')
+        a.dana("up", "--wait", "box", "talker", timeout=600)
+        want("play marker" in a.same("playbook", "list").out, "the playbook is not listed")
+        applied = a.dana("playbook", "apply", "box", "--playbook", "scripts/marker", timeout=300)
+        want("apply: 1 " in applied.out, f"the playbook: {applied}")
+        checked = a.same("playbook", "check", "box", "--playbook", "./parts/marker")
+        want("1 already_configured" in checked.out, f"the playbook after it: {checked}")
+        a.same("playbook", "check", "box", "--playbook", "scripts/other", code=None)
+    a.dana("up", timeout=600)
+    a.ready("box", "talker")
+
+
 class Terminal:
     """A command in a terminal of its own."""
 
@@ -492,6 +627,7 @@ def run(h):
                 "server.up": (up, "a lab with its files at the client starts, and what cannot run says so"),
                 "server.template": (template, "a build on the server with the files of the client, over links"),
                 "server.commands": (commands, "the same output, errors and exit code there and through the connection"),
+                "server.others": (others, "machines, the debugger, templates, playbooks and the host, or a refusal"),
                 "server.shell": (shell, "size, Ctrl-C, its end, and no wait beside a large output"),
                 "server.cut": (cut, "the machines go on, and the command says what goes on"),
                 "server.away": (away, "`up` stops with the client and the file in its message"),

@@ -12,14 +12,18 @@ use tokio::sync::mpsc;
 use super::lab::LabCmd;
 use super::record::RecordCmd;
 use super::tty_attach::{RawTerminal, read_input};
-use super::{Cli, Command, SnapshotCmd, VmCmd, accept, lab};
+use super::usb::UsbCmd;
+use super::{
+    Cli, ClipboardCmd, Command, ContainerCmd, MachineCmd, PlaybookCmd, SnapshotCmd, VmCmd, accept,
+    debug, lab,
+};
 use crate::client_files::list::{List, Right};
 use crate::client_files::served::Served;
 use crate::clientd::{self, Want};
 use crate::config::validate::is_dns_label;
 use crate::known_servers::Servers;
 use crate::remote_command::{self, Event, Exit, Here, Lost, Request, Shown, Size, Terminal};
-use crate::template::cli::TemplateCmd;
+use crate::template::cli::{RegistryCmd, TemplateCmd};
 
 /// Where a command runs when the user has chosen a server (X2).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -30,6 +34,28 @@ pub(crate) enum Place {
     Client,
     /// Nobody has built it for a server yet. The name is for the message.
     NotYet(&'static str),
+    /// It will not work with a server.
+    Never {
+        name: &'static str,
+        /// Why, and what to do instead. A whole sentence for the user.
+        why: &'static str,
+    },
+}
+
+impl Place {
+    /// The message of a command that does not run on a server.
+    pub fn refusal(self) -> Option<String> {
+        match self {
+            Place::Server(_) => None,
+            Place::Client => {
+                Some("This command does not run over the connection to a server.".into())
+            }
+            Place::NotYet(name) => Some(format!("`{name}` does not work with a server yet.")),
+            Place::Never { name, why } => {
+                Some(format!("`{name}` does not work with a server. {why}"))
+            }
+        }
+    }
 }
 
 /// How a command runs on a server.
@@ -40,13 +66,24 @@ pub(crate) struct Rule {
     /// It runs to its end when the client goes away. The others end with it
     /// (W6).
     pub goes_on: bool,
-    /// It reads its standard input. One that does not must leave it alone, as
-    /// on this machine: the input can belong to a loop of the shell.
-    pub input: bool,
+    pub input: Input,
     pub lab: LabOf,
     /// It can need files of the client. So the client serves those of the lab
     /// around the folder first (F9).
     pub files: bool,
+}
+
+/// What a command does with its standard input.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Input {
+    /// Nothing. It must leave it alone, as on this machine: the input can belong
+    /// to a loop of the shell.
+    None,
+    /// It takes each key as it is pressed.
+    Keys,
+    /// It reads all of it before it does anything. On the server it is a pipe, also
+    /// when somebody types it here.
+    Text,
 }
 
 /// How a command names its lab.
@@ -56,8 +93,11 @@ pub(crate) enum LabOf {
     Folder,
     /// The words of the command name it, or it needs none.
     Words,
-    /// A word is a machine of the lab around the folder, or a lab.
+    /// It is the one around the folder when that can be read. The command works
+    /// without it too.
     Either,
+    /// The same, but a lab file that cannot be read is an error.
+    IfAny,
 }
 
 /// The lab of a `[lab/]machine`. Without one it is the lab of the folder.
@@ -73,7 +113,7 @@ fn shows(name: &'static str, lab: LabOf) -> Place {
     Place::Server(Rule {
         name,
         goes_on: false,
-        input: false,
+        input: Input::None,
         lab,
         files: false,
     })
@@ -85,7 +125,7 @@ fn changes(name: &'static str, lab: LabOf) -> Place {
     Place::Server(Rule {
         name,
         goes_on: true,
-        input: false,
+        input: Input::None,
         lab,
         files: false,
     })
@@ -95,6 +135,29 @@ fn changes(name: &'static str, lab: LabOf) -> Place {
 /// it names.
 fn starts(name: &'static str, lab: LabOf) -> Place {
     with_files(changes(name, lab))
+}
+
+/// One that reads its input to the end. It must end with the connection: a cut
+/// looks like the end of the input, and half of a password or of a text would be
+/// taken for all of it.
+fn reads(name: &'static str, lab: LabOf) -> Place {
+    match shows(name, lab) {
+        Place::Server(rule) => Place::Server(Rule {
+            input: Input::Text,
+            ..rule
+        }),
+        place => place,
+    }
+}
+
+fn shell(name: &'static str, machine: &String) -> Place {
+    Place::Server(Rule {
+        name,
+        goes_on: false,
+        input: Input::Keys,
+        lab: lab_of(Some(machine)),
+        files: false,
+    })
 }
 
 fn with_files(place: Place) -> Place {
@@ -113,13 +176,7 @@ pub(crate) fn place(command: &Command) -> Place {
     match command {
         Command::Status { .. } => shows("status", LabOf::Folder),
         Command::Exec { vm, .. } => shows("exec", lab_of(Some(vm))),
-        Command::Shell { vm, .. } => Place::Server(Rule {
-            name: "shell",
-            goes_on: false,
-            input: true,
-            lab: lab_of(Some(vm)),
-            files: false,
-        }),
+        Command::Shell { vm, .. } => shell("shell", vm),
         Command::Logs { target, .. } => shows(
             "logs",
             match target {
@@ -139,16 +196,17 @@ pub(crate) fn place(command: &Command) -> Place {
         Command::Vm { cmd } => match cmd {
             VmCmd::Start { vm, .. } => starts("vm start", lab_of(Some(vm))),
             VmCmd::Stop { vm, .. } => changes("vm stop", lab_of(Some(vm))),
-            VmCmd::Balloon { .. } => Place::NotYet("vm balloon"),
-            VmCmd::Ip { .. } => Place::NotYet("vm ip"),
+            VmCmd::Balloon { vm, .. } => changes("vm balloon", lab_of(Some(vm))),
+            VmCmd::Ip { vm, .. } => shows("vm ip", lab_of(Some(vm))),
             VmCmd::Restart { vm, .. } => starts("vm restart", lab_of(Some(vm))),
-            VmCmd::Destroy { .. } => Place::NotYet("vm destroy"),
+            // It also works on a lab that is down, as the snapshots do.
+            VmCmd::Destroy { vm, .. } => starts("vm destroy", lab_of(Some(vm))),
             VmCmd::Screenshot { vm, .. } => with_files(shows("vm screenshot", lab_of(Some(vm)))),
-            VmCmd::Sendkeys { .. } => Place::NotYet("vm sendkeys"),
-            VmCmd::MouseMove { .. } => Place::NotYet("vm mouse-move"),
-            VmCmd::Click { .. } => Place::NotYet("vm click"),
-            VmCmd::Drag { .. } => Place::NotYet("vm drag"),
-            VmCmd::Ocr { .. } => Place::NotYet("vm ocr"),
+            VmCmd::Sendkeys { vm, .. } => changes("vm sendkeys", lab_of(Some(vm))),
+            VmCmd::MouseMove { vm, .. } => changes("vm mouse-move", lab_of(Some(vm))),
+            VmCmd::Click { vm, .. } => changes("vm click", lab_of(Some(vm))),
+            VmCmd::Drag { vm, .. } => changes("vm drag", lab_of(Some(vm))),
+            VmCmd::Ocr { vm, .. } => shows("vm ocr", lab_of(Some(vm))),
             VmCmd::FindImage { vm, .. } => with_files(shows("vm find-image", lab_of(Some(vm)))),
         },
         Command::Lab { cmd } => match cmd {
@@ -156,8 +214,13 @@ pub(crate) fn place(command: &Command) -> Place {
             LabCmd::Info { .. } => shows("lab info", LabOf::Words),
             LabCmd::Stop { .. } => changes("lab stop", LabOf::Words),
             LabCmd::Destroy { .. } => changes("lab destroy", LabOf::Words),
-            LabCmd::Restart { .. } => Place::NotYet("lab restart"),
-            LabCmd::Move { .. } => Place::NotYet("lab move"),
+            LabCmd::Restart { .. } => starts("lab restart", LabOf::Words),
+            LabCmd::Move { .. } => Place::Never {
+                name: "lab move",
+                why: "The disks of a lab on a server belong to its folder on this machine. Run \
+                      the lab from that folder, or destroy it there and start it from the new \
+                      one.",
+            },
         },
         // They also work on a lab that is down. Its daemon starts for them, and reads
         // the lab file.
@@ -167,15 +230,11 @@ pub(crate) fn place(command: &Command) -> Place {
             SnapshotCmd::Delete { vm, .. } => starts("snapshot delete", lab_of(Some(vm))),
             SnapshotCmd::List { vm } => with_files(shows("snapshot list", lab_of(Some(vm)))),
         },
-        Command::Template {
-            cmd: TemplateCmd::Build { file: None, .. },
-        } => starts("template build", LabOf::Folder),
-        Command::Template {
-            cmd: TemplateCmd::Export { .. },
-        } => with_files(shows("template export", LabOf::Folder)),
+        Command::Template { cmd } => template(cmd),
+        // It checks the machine that runs the lab.
+        Command::Doctor => with_files(shows("doctor", LabOf::IfAny)),
 
-        Command::Doctor
-        | Command::Jrhi { .. }
+        Command::Jrhi { .. }
         | Command::Wscripti { .. }
         | Command::Server { .. }
         | Command::Daemon { .. }
@@ -188,20 +247,83 @@ pub(crate) fn place(command: &Command) -> Place {
         | Command::Deliver { .. }
         | Command::Clientd { .. } => Place::Client,
 
-        Command::Debug(_) => Place::NotYet("debug"),
-        Command::Container { .. } => Place::NotYet("container"),
-        Command::Machine { .. } => Place::NotYet("machine"),
-        Command::Clipboard { .. } => Place::NotYet("clipboard"),
-        Command::Usb { .. } => Place::NotYet("usb"),
+        Command::Debug(args) => {
+            let lab = lab_of(Some(&args.machine));
+            match args.effect() {
+                debug::Effect::Shows => shows("debug", lab),
+                debug::Effect::Changes => changes("debug", lab),
+                debug::Effect::Writes(_) => with_files(shows("debug dump", lab)),
+                debug::Effect::Listens => Place::Never {
+                    name: "debug gdb",
+                    why: "It opens a port for the debugger, and the server opens none for a \
+                          client. Run it and the debugger on the server.",
+                },
+            }
+        }
+        Command::Container { cmd } => match cmd {
+            ContainerCmd::Start { container } => starts("container start", lab_of(Some(container))),
+            ContainerCmd::Stop { container, .. } => {
+                changes("container stop", lab_of(Some(container)))
+            }
+            ContainerCmd::Restart { container } => {
+                starts("container restart", lab_of(Some(container)))
+            }
+            ContainerCmd::Destroy { container, .. } => {
+                starts("container destroy", lab_of(Some(container)))
+            }
+            ContainerCmd::Exec { container, .. } => {
+                shows("container exec", lab_of(Some(container)))
+            }
+            // The log of a lab that is down can be read too.
+            ContainerCmd::Logs { container, .. } => {
+                with_files(shows("container logs", lab_of(Some(container))))
+            }
+            ContainerCmd::Ip { container } => shows("container ip", lab_of(Some(container))),
+            ContainerCmd::Shell { container, .. } => shell("container shell", container),
+        },
+        Command::Machine { cmd } => match cmd {
+            // These two read the lab file.
+            MachineCmd::InstallDisplay { machine, .. } => {
+                starts("machine install-display", lab_of(Some(machine)))
+            }
+            MachineCmd::InstallWindowDriver { machine, .. } => {
+                starts("machine install-window-driver", lab_of(Some(machine)))
+            }
+            // What the kind of a machine can do is known in a lab that is down.
+            MachineCmd::Capabilities { machine, .. } => {
+                with_files(shows("machine capabilities", lab_of(Some(machine))))
+            }
+            MachineCmd::Stats { machine, .. } => shows("machine stats", lab_of(Some(machine))),
+            MachineCmd::RepairAgent { machine, .. } => {
+                changes("machine repair-agent", lab_of(Some(machine)))
+            }
+        },
+        Command::Clipboard { cmd } => match cmd {
+            ClipboardCmd::Get { machine, .. } => shows("clipboard get", lab_of(Some(machine))),
+            ClipboardCmd::Set {
+                machine,
+                text: Some(_),
+                ..
+            } => changes("clipboard set", lab_of(Some(machine))),
+            ClipboardCmd::Set { machine, .. } => reads("clipboard set", lab_of(Some(machine))),
+        },
+        Command::Usb { cmd } => match cmd {
+            UsbCmd::List { .. } => shows("usb list", LabOf::Words),
+            UsbCmd::Attach { vm, .. } => changes("usb attach", lab_of(Some(vm))),
+            UsbCmd::Detach { vm, .. } => changes("usb detach", lab_of(Some(vm))),
+        },
         Command::Record { cmd } => match cmd {
             RecordCmd::Start { vm, .. } => starts("record start", lab_of(Some(vm))),
             RecordCmd::Stop { vm, .. } => changes("record stop", lab_of(Some(vm))),
             RecordCmd::Status { vm, .. } => shows("record status", lab_of(vm.as_ref())),
         },
-        Command::Dns { .. } => Place::NotYet("dns"),
+        Command::Dns { .. } => with_files(shows("dns", LabOf::Folder)),
         Command::Worktree { .. } => Place::NotYet("worktree"),
-        Command::Playbook { .. } => Place::NotYet("playbook"),
-        Command::Template { .. } => Place::NotYet("template"),
+        Command::Playbook { cmd } => match cmd {
+            PlaybookCmd::List => with_files(shows("playbook list", LabOf::Folder)),
+            PlaybookCmd::Check { machine, .. } => starts("playbook check", lab_of(Some(machine))),
+            PlaybookCmd::Apply { machine, .. } => starts("playbook apply", lab_of(Some(machine))),
+        },
         Command::Script { .. } => with_files(shows("script", LabOf::Folder)),
         Command::App { .. } => Place::NotYet("app"),
         Command::Dev { .. } => Place::NotYet("dev"),
@@ -212,10 +334,67 @@ pub(crate) fn place(command: &Command) -> Place {
             };
             with_files(shows("cp", lab))
         }
-        Command::Tail { .. } => Place::NotYet("tail"),
-        Command::Eventlog { .. } => Place::NotYet("eventlog"),
-        Command::Osinfo { .. } => Place::NotYet("osinfo"),
-        Command::Fastpath => Place::NotYet("fastpath"),
+        Command::Tail { vm, .. } => shows("tail", lab_of(Some(vm))),
+        Command::Eventlog { vm, .. } => shows("eventlog", lab_of(Some(vm))),
+        Command::Osinfo { vm } => shows("osinfo", lab_of(Some(vm))),
+        Command::Fastpath => shows("fastpath", LabOf::Words),
+    }
+}
+
+/// The store of the account on the server.
+fn template(command: &TemplateCmd) -> Place {
+    match command {
+        TemplateCmd::Build { file: None, .. } => starts("template build", LabOf::Folder),
+        TemplateCmd::Build { file: Some(_), .. } => Place::Never {
+            name: "template build --file",
+            why: "The server gets only the files that the `vmlab.wcl` of a lab folder names. \
+                  Import the file in the `vmlab.wcl` of its folder, and build there without \
+                  `--file`.",
+        },
+        // Without the architecture it looks for the name in the lab file.
+        TemplateCmd::Stop { arch: None, .. } => starts("template stop", LabOf::Either),
+        TemplateCmd::Stop { arch: Some(_), .. } => changes("template stop", LabOf::Either),
+        TemplateCmd::Status { .. } => shows("template status", LabOf::Words),
+        TemplateCmd::List { .. } => shows("template list", LabOf::Words),
+        TemplateCmd::Search { .. } => shows("template search", LabOf::Words),
+        TemplateCmd::Rm { .. } => changes("template rm", LabOf::Words),
+        TemplateCmd::Clean { .. } => changes("template clean", LabOf::Words),
+        TemplateCmd::Export { .. } => with_files(shows("template export", LabOf::Folder)),
+        TemplateCmd::Import { .. } => starts("template import", LabOf::Folder),
+        // A push is listed with the lab around the folder.
+        TemplateCmd::Push { .. } => changes("template push", LabOf::Either),
+        TemplateCmd::Pull { .. } => changes("template pull", LabOf::Words),
+        TemplateCmd::Login {
+            password_stdin: true,
+            ..
+        } => reads("template login", LabOf::Words),
+        TemplateCmd::Login { .. } => changes("template login", LabOf::Words),
+        TemplateCmd::Registry { command } => match command {
+            RegistryCmd::List { .. } => shows("template registry list", LabOf::Words),
+            RegistryCmd::Add { .. } => changes("template registry add", LabOf::Words),
+            RegistryCmd::Remove { .. } => changes("template registry remove", LabOf::Words),
+        },
+    }
+}
+
+/// Which machine a command means that shows its devices or tools. The user can sit
+/// at another one than the server.
+fn about_host(command: &Command, server: &str) -> Option<String> {
+    let here = "To ask this machine, add --server=";
+    match command {
+        Command::Doctor => Some(format!("This checks the server \"{server}\". {here}")),
+        Command::Fastpath => Some(format!("This is about the server \"{server}\". {here}")),
+        Command::Usb {
+            cmd: UsbCmd::List { .. },
+        } => Some(format!(
+            "These USB devices are plugged into the server \"{server}\". {here}"
+        )),
+        Command::Usb {
+            cmd: UsbCmd::Attach { selector, .. },
+        } if super::usb::typec_port(selector).is_none() => Some(format!(
+            "The USB device is one of the server \"{server}\", and not of this machine."
+        )),
+        _ => None,
     }
 }
 
@@ -229,14 +408,57 @@ fn references(command: &Command) -> Vec<&str> {
         Command::Exec { vm, .. } | Command::Shell { vm, .. } | Command::Console { vm, .. } => {
             vec![vm.as_str()]
         }
-        Command::Vm {
-            cmd:
-                VmCmd::Start { vm, .. }
-                | VmCmd::Restart { vm, .. }
-                | VmCmd::Screenshot { vm, .. }
-                | VmCmd::FindImage { vm, .. }
-                | VmCmd::Stop { vm, .. },
-        } => vec![vm.as_str()],
+        Command::Vm { cmd } => match cmd {
+            VmCmd::Balloon { vm, .. }
+            | VmCmd::Start { vm, .. }
+            | VmCmd::Ip { vm, .. }
+            | VmCmd::Stop { vm, .. }
+            | VmCmd::Restart { vm, .. }
+            | VmCmd::Destroy { vm, .. }
+            | VmCmd::Screenshot { vm, .. }
+            | VmCmd::Sendkeys { vm, .. }
+            | VmCmd::MouseMove { vm, .. }
+            | VmCmd::Click { vm, .. }
+            | VmCmd::Drag { vm, .. }
+            | VmCmd::Ocr { vm, .. }
+            | VmCmd::FindImage { vm, .. } => vec![vm.as_str()],
+        },
+        Command::Container { cmd } => match cmd {
+            ContainerCmd::Start { container }
+            | ContainerCmd::Stop { container, .. }
+            | ContainerCmd::Restart { container }
+            | ContainerCmd::Destroy { container, .. }
+            | ContainerCmd::Exec { container, .. }
+            | ContainerCmd::Logs { container, .. }
+            | ContainerCmd::Ip { container }
+            | ContainerCmd::Shell { container, .. } => vec![container.as_str()],
+        },
+        Command::Machine { cmd } => match cmd {
+            MachineCmd::InstallDisplay { machine, .. }
+            | MachineCmd::InstallWindowDriver { machine, .. }
+            | MachineCmd::Capabilities { machine, .. }
+            | MachineCmd::Stats { machine, .. }
+            | MachineCmd::RepairAgent { machine, .. } => vec![machine.as_str()],
+        },
+        Command::Clipboard { cmd } => match cmd {
+            ClipboardCmd::Get { machine, .. } | ClipboardCmd::Set { machine, .. } => {
+                vec![machine.as_str()]
+            }
+        },
+        Command::Usb { cmd } => match cmd {
+            UsbCmd::List { .. } => Vec::new(),
+            UsbCmd::Attach { vm, .. } | UsbCmd::Detach { vm, .. } => vec![vm.as_str()],
+        },
+        Command::Playbook { cmd } => match cmd {
+            PlaybookCmd::List => Vec::new(),
+            PlaybookCmd::Check { machine, .. } | PlaybookCmd::Apply { machine, .. } => {
+                vec![machine.as_str()]
+            }
+        },
+        Command::Tail { vm, .. } | Command::Eventlog { vm, .. } | Command::Osinfo { vm } => {
+            vec![vm.as_str()]
+        }
+        Command::Debug(args) => vec![args.machine.as_str()],
         Command::Cp { src, dest } => guest(src, dest).into_iter().collect(),
         Command::Record { cmd } => match cmd {
             RecordCmd::Start { vm, .. } | RecordCmd::Stop { vm, .. } => vec![vm.as_str()],
@@ -245,7 +467,11 @@ fn references(command: &Command) -> Vec<&str> {
         Command::Port { machine, .. } => vec![machine.as_str()],
         Command::Logs { target, .. } => target.iter().map(String::as_str).collect(),
         Command::Lab {
-            cmd: LabCmd::Info { lab, .. } | LabCmd::Stop { lab, .. } | LabCmd::Destroy { lab, .. },
+            cmd:
+                LabCmd::Info { lab, .. }
+                | LabCmd::Stop { lab, .. }
+                | LabCmd::Restart { lab, .. }
+                | LabCmd::Destroy { lab, .. },
         } => vec![lab.as_str()],
         Command::Snapshot { cmd } => match cmd {
             SnapshotCmd::Create { vm, .. } | SnapshotCmd::Restore { vm, .. } => {
@@ -287,6 +513,25 @@ fn check_operands(command: &Command, files: &List, cwd: &Path) -> Result<()> {
         Command::Template {
             cmd: TemplateCmd::Export { out, .. },
         } => write(out)?,
+        Command::Template {
+            cmd: TemplateCmd::Import { archive, .. },
+        } => files.check_operand(&cwd.join(archive), Right::Read)?,
+        Command::Machine {
+            cmd:
+                MachineCmd::InstallDisplay {
+                    package: Some(package),
+                    ..
+                }
+                | MachineCmd::InstallWindowDriver {
+                    package: Some(package),
+                    ..
+                },
+        } => files.check_operand(&cwd.join(package), Right::Read)?,
+        Command::Debug(args) => {
+            if let debug::Effect::Writes(path) = args.effect() {
+                write(path)?;
+            }
+        }
         Command::Record {
             cmd: RecordCmd::Start {
                 output, options, ..
@@ -342,8 +587,25 @@ impl Cli {
                 cmd: VmCmd::Screenshot { path, .. } | VmCmd::FindImage { image: path, .. },
             } => *path = resolve(path.as_ref())?.display().to_string(),
             Command::Template {
-                cmd: TemplateCmd::Export { out, .. },
-            } => *out = resolve(out)?,
+                cmd:
+                    TemplateCmd::Export { out: path, .. } | TemplateCmd::Import { archive: path, .. },
+            }
+            | Command::Machine {
+                cmd:
+                    MachineCmd::InstallDisplay {
+                        package: Some(path),
+                        ..
+                    }
+                    | MachineCmd::InstallWindowDriver {
+                        package: Some(path),
+                        ..
+                    },
+            } => *path = resolve(path)?,
+            Command::Debug(args) => {
+                if let Some(path) = args.output_mut() {
+                    *path = resolve(path)?;
+                }
+            }
             Command::Record {
                 cmd: RecordCmd::Start { output, .. },
             } => {
@@ -406,15 +668,18 @@ pub(super) fn run(cli: &Cli) -> Result<Option<ExitCode>> {
     };
     let rule = match place {
         Place::Server(rule) => rule,
-        Place::NotYet(name) => bail!(
+        place => bail!(
             "{} To run it on this machine, add --server=",
-            remote_command::not_yet(name)
+            place.refusal().unwrap_or_default()
         ),
-        Place::Client => return Ok(None),
     };
     let lab = match rule.lab {
         LabOf::Folder => Some(lab::current_lab()?),
         LabOf::Either => lab::current_lab().ok(),
+        LabOf::IfAny => match lab::lab_root_here() {
+            Ok(_) => Some(lab::current_lab()?),
+            Err(_) => None,
+        },
         LabOf::Words if rule.files => named_lab(&server, &cli.command),
         LabOf::Words => None,
     };
@@ -437,11 +702,24 @@ pub(super) fn run(cli: &Cli) -> Result<Option<ExitCode>> {
             | Command::Vm {
                 cmd: VmCmd::Start { .. }
             }
+            | Command::Container {
+                cmd: ContainerCmd::Start { .. }
+            }
     );
     let terminal = terminal(rule.input);
     let keys = terminal.is_some_and(|terminal| terminal.keys);
     let name = lab.as_ref().map(|(name, _)| name.clone());
-    let request = Request::new(remote_command::own_words()?, lab, rule.input, terminal)?;
+    let mut words = remote_command::own_words()?;
+    if let Command::Template {
+        cmd: TemplateCmd::Push { source: None, .. },
+    } = &cli.command
+        && let Some(source) = crate::template::cli::detect_git_source()
+    {
+        // Only this machine has the repository.
+        remote_command::add_option(&mut words, format!("--source={source}"));
+    }
+    let reads = rule.input != Input::None;
+    let request = Request::new(words, lab, reads, terminal)?;
     let end = lab::rt()?.block_on(async {
         if let Some(files) = files {
             let taken = clientd::serve_files(&server, files).await?;
@@ -455,10 +733,13 @@ pub(super) fn run(cli: &Cli) -> Result<Option<ExitCode>> {
             }
         }
         let mut stream = clientd::call(&server, Want::Command).await?;
+        if let Some(note) = about_host(&cli.command, &server) {
+            eprintln!("{note}");
+        }
         // The terminal of the server does the rest from here on.
         let raw = keys.then(RawTerminal::new).transpose()?;
         let here = Here {
-            input: rule.input.then(|| read_input(std::io::stdin())),
+            input: reads.then(|| read_input(std::io::stdin())),
             events: events()?,
         };
         let mut output = Shown::new(std::io::stdout(), !keys);
@@ -495,7 +776,8 @@ pub(super) fn run(cli: &Cli) -> Result<Option<ExitCode>> {
 /// present folder, or of a lab of this machine that runs on this server. The
 /// command works without it too, for a lab that somebody else has started.
 fn named_lab(server: &str, command: &Command) -> Option<(String, PathBuf)> {
-    let (name, _) = references(command).first()?.split_once('/')?;
+    let reference = *references(command).first()?;
+    let name = reference.split('/').next()?;
     if let Ok(here) = lab::current_lab()
         && here.0 == name
     {
@@ -527,7 +809,11 @@ fn lost_message(server: &str, rule: Rule, command: &Command, started: bool) -> S
     let lost = format!("The connection to the server \"{server}\" was lost");
     // The lab daemon does not end the program with the command that asked for it,
     // as after Ctrl-C on one machine.
-    if let Command::Exec { timeout, .. } = command {
+    if let Command::Exec { timeout, .. }
+    | Command::Container {
+        cmd: ContainerCmd::Exec { timeout, .. },
+    } = command
+    {
         return format!(
             "{lost}, and `{name}` has ended without its result. Its program may go on in the \
              guest until it ends, at most for the {timeout} seconds of `--timeout`. Look there \
@@ -557,12 +843,12 @@ fn size() -> Option<Size> {
 }
 
 /// The terminal of this process. `None` when it has none.
-fn terminal(reads_input: bool) -> Option<Terminal> {
+fn terminal(input: Input) -> Option<Terminal> {
     let terminal = Terminal {
-        input: std::io::stdin().is_terminal(),
+        input: input != Input::Text && std::io::stdin().is_terminal(),
         output: std::io::stdout().is_terminal(),
         errors: std::io::stderr().is_terminal(),
-        keys: reads_input && std::io::stdin().is_terminal(),
+        keys: input == Input::Keys && std::io::stdin().is_terminal(),
         size: size().unwrap_or_default(),
     };
     (terminal.input || terminal.output || terminal.errors).then_some(terminal)
@@ -632,6 +918,16 @@ mod tests {
             &["vm", "screenshot", "a", "../out"],
             &["vm", "find-image", "a", "/lab/out"],
             &["template", "export", "x86_64/demo", "../out"],
+            &["template", "import", "../out"],
+            &["machine", "install-display", "a", "--package", "../out"],
+            &[
+                "machine",
+                "install-window-driver",
+                "a",
+                "--package",
+                "/lab/out",
+            ],
+            &["debug", "a", "dump", "0", "1", "../out"],
             &["record", "start", "a", "-o", "../out"],
             &["script", "run.jrh", "--record", "a=../out"],
             &["up", "--record", "a=/lab/out"],
@@ -644,6 +940,12 @@ mod tests {
             assert!(cli.mount_paths(&client, cwd, false).is_err());
             cli.mount_paths(&client, cwd, true).unwrap();
             let got = match cli.command {
+                Command::Debug(mut args) => args.output_mut().unwrap().clone(),
+                Command::Machine {
+                    cmd:
+                        MachineCmd::InstallDisplay { package, .. }
+                        | MachineCmd::InstallWindowDriver { package, .. },
+                } => package.unwrap(),
                 Command::Cp { src, dest } => {
                     if src == "web/a:C:/guest" {
                         PathBuf::from(dest)
@@ -656,7 +958,7 @@ mod tests {
                     cmd: VmCmd::Screenshot { path, .. } | VmCmd::FindImage { image: path, .. },
                 } => path.into(),
                 Command::Template {
-                    cmd: TemplateCmd::Export { out, .. },
+                    cmd: TemplateCmd::Export { out, .. } | TemplateCmd::Import { archive: out, .. },
                 } => out,
                 Command::Record {
                     cmd: RecordCmd::Start { output, .. },
@@ -691,6 +993,15 @@ mod tests {
             &["vm", "find-image", "a", "../outside/secret"],
             &["vm", "screenshot", "a", "../outside/secret"],
             &["template", "export", "x86_64/demo", "../outside/secret"],
+            &["template", "import", "../outside/secret"],
+            &[
+                "machine",
+                "install-display",
+                "a",
+                "--package",
+                "../outside/secret",
+            ],
+            &["debug", "a", "dump", "0", "1", "../outside/secret"],
             &["script", "../outside/secret"],
             &["record", "start", "a", "-o", "../outside/secret.mp4"],
             &["up", "--record", "a=../outside/secret.mp4"],
@@ -720,7 +1031,7 @@ mod tests {
     }
 
     #[test]
-    fn other_path_commands_are_local_or_explicitly_refused() {
+    fn the_other_commands_are_local_or_say_why_they_are_refused() {
         for args in [
             &["jrhi", "out"][..],
             &["wscripti", "out"],
@@ -728,24 +1039,44 @@ mod tests {
         ] {
             assert_eq!(place(&command(args)), Place::Client);
         }
+        for (args, name, why) in [
+            (
+                &["lab", "move", "lab", "--from", "in"][..],
+                "lab move",
+                "belong to its folder",
+            ),
+            (&["debug", "a", "gdb"], "debug gdb", "on the server"),
+            (
+                &["template", "build", "--file", "in"],
+                "template build --file",
+                "Import the file in the `vmlab.wcl`",
+            ),
+        ] {
+            let place = place(&command(args));
+            assert!(
+                matches!(place, Place::Never { name: it, .. } if it == name),
+                "{args:?}"
+            );
+            let text = place.refusal().unwrap();
+            assert!(
+                text.starts_with(&format!("`{name}` does not work with a server. ")),
+                "{text}"
+            );
+            assert!(text.contains(why) && !text.contains("yet"), "{text}");
+        }
         for args in [
             &["worktree", "import", "in"][..],
             &["worktree", "export", "out"],
-            &["template", "import", "in"],
-            &["template", "build", "--file", "in"],
-            &["lab", "move", "lab", "--from", "in"],
-            &["machine", "install-display", "a", "--package", "in"],
-            &["machine", "install-window-driver", "a", "--package", "in"],
-            &["playbook", "check", "a", "--playbook", "in"],
-            &["playbook", "apply", "a", "--playbook", "in"],
-            &["debug", "a", "dump", "0", "1", "out"],
+            &["app", "run", "a", "--", "x"],
             &["dev", "sync", "diff", "in"],
             &["dev", "sync", "resolve", "in", "--host"],
         ] {
-            let Place::NotYet(name) = place(&command(args)) else {
-                panic!("{args:?}");
-            };
-            assert!(remote_command::not_yet(name).contains(args[0]));
+            let place = place(&command(args));
+            assert!(
+                matches!(place, Place::NotYet(name) if name.starts_with(args[0])),
+                "{args:?}"
+            );
+            assert!(place.refusal().unwrap().ends_with("yet."));
         }
     }
 
@@ -774,6 +1105,17 @@ mod tests {
             (&["logs"], LabOf::Folder),
             (&["logs", "web"], LabOf::Either),
             (&["logs", "web/a"], LabOf::Words),
+            (&["container", "exec", "a", "--", "id"], LabOf::Folder),
+            (&["container", "restart", "web/a"], LabOf::Words),
+            (&["playbook", "list"], LabOf::Folder),
+            (&["playbook", "check", "web/a"], LabOf::Words),
+            (&["usb", "list"], LabOf::Words),
+            (&["usb", "detach", "a", "--all"], LabOf::Folder),
+            (&["debug", "web/a", "status"], LabOf::Words),
+            (&["doctor"], LabOf::IfAny),
+            (&["lab", "restart", "web"], LabOf::Words),
+            (&["template", "list"], LabOf::Words),
+            (&["template", "push", "x86_64/a"], LabOf::Either),
         ] {
             let Place::Server(rule) = place(&command(words)) else {
                 panic!("{words:?} has no way to the server");
@@ -796,10 +1138,30 @@ mod tests {
             &["vm", "start", "web/a"],
             &["snapshot", "create", "s"],
             &["template", "build"],
+            &["template", "stop", "a"],
+            &["vm", "destroy", "a"],
+            &["container", "start", "a"],
+            &["container", "logs", "a"],
+            &["playbook", "apply", "web/a"],
+            &["lab", "restart", "web"],
+            &["doctor"],
+            &["debug", "a", "dump", "0", "1", "out"],
         ] {
             assert!(files(words), "{words:?}");
         }
-        for words in [&["status"][..], &["exec", "a", "--", "id"], &["down"]] {
+        for words in [
+            &["status"][..],
+            &["exec", "a", "--", "id"],
+            &["down"],
+            &["vm", "sendkeys", "a", "ret"],
+            &["container", "stop", "a"],
+            &["container", "shell", "a"],
+            &["tail", "a", "/x"],
+            &["osinfo", "a"],
+            &["debug", "a", "status"],
+            &["usb", "attach", "a", "1d6b:0002"],
+            &["template", "stop", "a", "--arch", "x86_64"],
+        ] {
             assert!(!files(words), "{words:?}");
         }
     }
@@ -832,6 +1194,16 @@ mod tests {
             &["vm", "start", "web/"],
             &["snapshot", "create", "s", "--vm", "$(id)"],
             &["snapshot", "delete", "a;id", "s"],
+            &["vm", "click", "../a"],
+            &["container", "logs", "../../a"],
+            &["machine", "stats", "/a"],
+            &["clipboard", "get", "a/b/c"],
+            &["usb", "detach", "../a", "--all"],
+            &["playbook", "apply", "a b"],
+            &["tail", "../a", "/x"],
+            &["osinfo", ".."],
+            &["debug", "../a", "status"],
+            &["lab", "restart", "../a"],
         ] {
             assert!(bad_reference(&command(words)).is_some(), "{words:?}");
         }
@@ -843,6 +1215,53 @@ mod tests {
             &["snapshot", "create", "any name"],
         ] {
             assert_eq!(bad_reference(&command(words)), None, "{words:?}");
+        }
+    }
+
+    #[test]
+    fn a_command_about_the_host_says_which_machine_it_means() {
+        for words in [
+            &["doctor"][..],
+            &["fastpath"],
+            &["usb", "list", "--json"],
+            &["usb", "attach", "a", "1d6b:0002"],
+        ] {
+            let note = about_host(&command(words), "home").unwrap();
+            assert!(note.contains("the server \"home\""), "{note}");
+            assert!(note.contains("this machine"), "{note}");
+        }
+        for words in [
+            &["status"][..],
+            // An adapter of the machine and no device of a host.
+            &["usb", "attach", "a", "typec0"],
+            &["usb", "detach", "a", "--all"],
+        ] {
+            assert_eq!(about_host(&command(words), "home"), None, "{words:?}");
+        }
+    }
+
+    #[test]
+    fn only_a_command_that_reads_its_input_gets_it() {
+        let input = |words: &[&str]| match place(&command(words)) {
+            Place::Server(rule) => (rule.input, rule.goes_on),
+            _ => panic!("{words:?} has no way to the server"),
+        };
+        for words in [
+            &["template", "login", "r", "-u", "u", "--password-stdin"][..],
+            &["clipboard", "set", "a"],
+        ] {
+            assert_eq!(input(words), (Input::Text, false), "{words:?}");
+        }
+        for words in [&["shell", "a"][..], &["container", "shell", "a"]] {
+            assert_eq!(input(words), (Input::Keys, false), "{words:?}");
+        }
+        for words in [
+            &["template", "login", "r", "-u", "u", "-p", "p"][..],
+            &["clipboard", "set", "a", "text"],
+            &["exec", "a", "--", "cat"],
+            &["container", "exec", "a", "--", "cat"],
+        ] {
+            assert_eq!(input(words).0, Input::None, "{words:?}");
         }
     }
 
@@ -869,8 +1288,9 @@ mod tests {
             assert!(text.contains("Running machines go on"), "{text}");
         }
         // To run it again at once could make two of its program.
-        for started in [true, false] {
-            let text = message(&["exec", "a", "--timeout", "30", "--", "id"], started);
+        for (started, container) in [(true, false), (false, false), (true, true)] {
+            let words = ["container", "exec", "a", "--timeout", "30", "--", "id"];
+            let text = message(&words[usize::from(!container)..], started);
             assert!(text.contains("may go on in the guest"), "{text}");
             assert!(text.contains("the 30 seconds of `--timeout`"), "{text}");
             assert!(text.contains("before you run it again"), "{text}");

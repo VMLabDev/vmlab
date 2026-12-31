@@ -4281,7 +4281,11 @@ m1n1, U-Boot and Linux.
   `sep-session` beside the disk, and go with it into the template, its clones,
   offline snapshots and freezes, and never into an archive. A VM's own file
   takes the place of its template's. Without one that request fails, and one
-  line in the log of vmlab-hv names the setting.
+  line in the log of vmlab-hv names the setting. One line of the file can have
+  the word `password-label` in place of a source (card #3759): its name is a
+  label that the credential manager needs, and no field. Without that line
+  Passwords and Keychain Access stay locked, one line in the log says that the
+  label is missing, and the file is valid.
   **With one `login` and `gpu { mode = "agx" }` the build boots macOS**
   (`template/macos_setup.rs`, card #3275). Before it composes the disk it
   asks the host for a GPU that can draw the login window, for the space and,
@@ -4505,9 +4509,13 @@ user: `pair`, `clients`, `remove <client>`. On the client: `add`, `list`,
 the first match of `--server`, `VMLAB_SERVER` and the choice for the lab folder. The
 choice is in the user's own settings (`~/.config/vmlab/servers/labs.json`) and never in
 `vmlab.wcl`. A command that cannot run on a server yet is refused, and never runs on the
-client without a word. So far `up`, `validate`, `status`, `port`, `down`, `destroy`, `pull`,
-`exec`, `shell`, `logs`, `console`, `vm start`, `vm stop`, `snapshot`, `template build` and
-`lab list`, `info`, `stop` and `destroy` can.
+client without a word. Not yet: `worktree`, `app` and `dev`. Never, with
+the reason in the message: `debug gdb`, `lab move` and `template build --file`. `jrhi` and
+`server` itself run on the client. All other commands run on the server. Section 8.4 of the
+design has the list.
+
+`doctor`, `fastpath` and `usb` mean the server when one is chosen, and say so. `template` means
+the store and the logins of the account on the server.
 
 `new-key` gives the server a new key. It ends all connections, and each client has to pair
 again. With `pair --replace <client>` it keeps its labs.

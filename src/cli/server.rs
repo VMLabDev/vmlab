@@ -263,6 +263,21 @@ async fn new_key(yes: bool) -> Result<()> {
     Ok(())
 }
 
+fn pairing_target(address: &ServerAddress) -> (String, &'static str) {
+    if address
+        .host
+        .parse::<std::net::IpAddr>()
+        .is_ok_and(|ip| ip.is_unspecified())
+    {
+        (
+            format!("SERVER:{}", address.port),
+            "\nReplace SERVER with the server's name or IP address (in brackets for IPv6).",
+        )
+    } else {
+        (address.to_string(), "")
+    }
+}
+
 async fn pair(replace: Option<&str>) -> Result<()> {
     let (offer, waiting) = service().await?.pair(replace).await?;
     if offer.replaced {
@@ -272,12 +287,12 @@ async fn pair(replace: Option<&str>) -> Result<()> {
     }
     // After the service has said that this account may use server mode.
     server_setup::start_for_user();
+    let (target, hint) = pairing_target(&offer.address);
     println!(
-        "Run this on your own machine within {} minutes. It works once.\n\n  \
-         vmlab server add {} --key {} --code {}\n\n\
+        "Run this on your own machine within {} minutes. It works once.{hint}\n\n  \
+         vmlab server add {target} --key {} --code {}\n\n\
          Waiting. Ctrl-C ends only the waiting, and `vmlab server pair --cancel` the pairing.",
         offer.seconds / 60,
-        offer.address,
         offer.key,
         offer.code.reveal()
     );
@@ -515,6 +530,18 @@ mod tests {
     use vmlab_link::accounts::{ClientNumber, LastConnection};
 
     use super::*;
+
+    #[test]
+    fn pairing_names_the_host_to_replace_only_for_wildcard_listeners() {
+        for addr in ["0.0.0.0:1234", "[::]:1234"] {
+            let (target, hint) = pairing_target(&addr.parse().unwrap());
+            assert_eq!(target, "SERVER:1234");
+            assert!(hint.contains("Replace SERVER"));
+        }
+        for addr in ["lab.example:1234", "[2001:db8::1]:1234"] {
+            assert_eq!(pairing_target(&addr.parse().unwrap()), (addr.into(), ""));
+        }
+    }
 
     #[test]
     fn the_list_of_servers_has_its_columns() {
