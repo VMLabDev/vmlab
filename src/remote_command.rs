@@ -183,13 +183,17 @@ impl Request {
         if is_missing || !self.lab.iter().all(is_name) {
             return Err(refused("The client named no lab.".into()));
         }
-        if self.lab.is_some() != self.root.is_some() || !self.root.iter().all(|it| is_plain(it)) {
+        if self.lab.is_some() != self.root.is_some()
+            || !self.root.iter().all(|it| is_plain(it))
+            || !is_plain(&self.folder)
+        {
             return Err(refused(
                 "The folder of the lab is not a full path in UTF-8.".into(),
             ));
         }
         Ok(Checked {
             handed: HandedOver {
+                folder: self.folder.clone(),
                 words: self.words.clone(),
                 lab: self.lab.clone(),
                 root: None,
@@ -560,6 +564,8 @@ struct HandedOver {
     words: Vec<String>,
     /// The lab of the command at the client.
     lab: Option<String>,
+    /// The directory from which the command was run on the client.
+    folder: PathBuf,
     /// Its folder in the mount.
     root: Option<PathBuf>,
     /// The client gives its files to this command.
@@ -598,7 +604,10 @@ pub(crate) fn take_over() -> Result<Cli> {
             rustix::stdio::dup2_stderr(&tty)?;
         }
     }
-    client_paths::serve(client_paths::Client::new(handed.client));
+    let client = client_paths::Client::new(handed.client);
+    client_paths::serve(client.clone());
+    let mut cli = parse(&handed.words)?;
+    cli.mount_paths(&client, &handed.folder, handed.has_files)?;
     if let (Some(name), Some(root)) = (handed.lab, handed.root) {
         crate::cli::lab::set_lab_of_client(LabOfClient {
             name,
@@ -606,7 +615,7 @@ pub(crate) fn take_over() -> Result<Cli> {
             has_files: handed.has_files,
         });
     }
-    Ok(parse(&handed.words)?)
+    Ok(cli)
 }
 
 /// Reads no byte after the line: those belong to the command.
@@ -1096,17 +1105,8 @@ mod tests {
             assert_eq!(checked.root.as_deref(), Some(Path::new("/home/ann/lab")));
         }
         for (words, why) in [
-            (
-                &["up", "--record", "a=/tmp/x.mp4"][..],
-                "`up --record` does not work",
-            ),
-            (&["vm", "restart", "a"], "`vm restart` does not work"),
+            (&["vm", "ip", "a"][..], "`vm ip` does not work"),
             (&["lab", "move", "web"], "`lab move` does not work"),
-            (
-                &["vm", "start", "a", "--record", "a=/tmp/x.mp4"],
-                "`vm start --record` does not work",
-            ),
-            (&["cp", "a", "b:/c"], "`cp` does not work"),
             (
                 &["console", "a", "--clipboard"],
                 "`console --clipboard` does not work",
@@ -1117,6 +1117,7 @@ mod tests {
             (&["__supervisord"], "does not run over the connection"),
             (&["__linkd"], "does not run over the connection"),
             (&["__command"], "does not run over the connection"),
+            (&["__deliver", "/tmp"], "does not run over the connection"),
             (&["daemon", "stop"], "does not run over the connection"),
             (&["--server", "other", "status"], "to another one"),
             (&["status", "--server="], "to another one"),
