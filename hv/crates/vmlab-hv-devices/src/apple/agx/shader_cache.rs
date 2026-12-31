@@ -15,11 +15,13 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use vmlab_hv_agx::isa::Instr;
 use vmlab_hv_agx::program::Program;
+use vmlab_hv_agx::translate::general::{General, forms, lower};
 use vmlab_hv_agx::translate::{
-    self, Bindings, Interface, Stage, TilePlace, TranslateError, Translation, ZsTests,
+    self, Bindings, Computed, Interface, Stage, TilePlace, TranslateError, Translation, ZsTests,
 };
 
 use super::background::{self, Code};
+use super::general;
 use super::prepared::{Origin, Prepared};
 use super::shader_list::{HostHalves, Recipe};
 use super::target::UscList;
@@ -260,6 +262,9 @@ pub struct Counts {
     pub translations: u64,
     /// Of those translated, the ones that were made ahead ([`Ahead`]).
     pub ahead: u64,
+    /// Shaders that the general one ran in the place of a translation (card
+    /// #3736).
+    pub general: u64,
     /// End-of-tile programs translated or refused, and those taken from the
     /// cache.
     pub stores_made: u64,
@@ -272,6 +277,15 @@ pub struct ShaderCache {
     programs: Kept<Decoded>,
     translations: Kept<Translated<Shared>>,
     stores: Kept<Translated<StoreMade>>,
+    /// The programs as data of the general shader, `None` for a refusal.
+    lowered: Kept<Translated<Option<Arc<General>>>>,
+    /// The general shader of the open device (card #3736): `None` without its
+    /// switch.
+    pub general: Option<Arc<general::Set>>,
+    /// The pass whose draws are planned.
+    pub pass: general::PassSize,
+    /// The time of the job for the records of programs.
+    pub records_ns: u64,
     /// What the threads of the shader list made ahead.
     pub ahead: Arc<Ahead>,
     /// The host's device converts halves itself
@@ -450,6 +464,78 @@ impl ShaderCache {
         Ok(made)
     }
 
+    /// The fragment program `program` with `bindings` for the general shader, and
+    /// the module that runs it: a long one that the general shader has, once the
+    /// module is compiled. The first refusal of a program names it.
+    pub fn general(
+        &mut self,
+        program: &Arc<Prepared>,
+        bindings: &Bindings,
+    ) -> Option<(Arc<General>, Shared)> {
+        let set = self.general.clone()?;
+        let instructions = program.main.len();
+        if !set.is_long(instructions) {
+            return None;
+        }
+        let (stage, rest) = (Stage::Fragment, without_read(bindings));
+        let is = |t: &Translated<_>| t.is(program, stage, bindings, &rest);
+        let g = match self.lowered.find(|(_, t)| is(t)) {
+            Some(t) => t.made.clone(),
+            None => {
+                let started = std::time::Instant::now();
+                let made = lower(program, bindings);
+                let took = started.elapsed();
+                self.records_ns += took.as_nanos() as u64;
+                let made = match made {
+                    Ok(g) => {
+                        log::debug!(
+                            "apple/agx: a program of {instructions} instructions and {} jumps back is {} records of the general shader, form {}, made in {} us",
+                            g.loops,
+                            g.records.len() / forms::WORDS,
+                            g.form,
+                            took.as_micros()
+                        );
+                        Some(Arc::new(g))
+                    }
+                    Err(why) => {
+                        log::info!(
+                            "apple/agx: the general shader does not run a program of {instructions} instructions: {why}"
+                        );
+                        None
+                    }
+                };
+                let words = made.as_ref().map_or(0, |g| g.records.len());
+                self.lowered.keep(
+                    MAX_KEPT,
+                    kept_bytes(program) + words * 4,
+                    Translated {
+                        program: program.clone(),
+                        stage,
+                        bindings: rest,
+                        // It reads neither.
+                        read: Read {
+                            tile_place: None,
+                            zs_tests: None,
+                        },
+                        made: made.clone(),
+                    },
+                );
+                made
+            }
+        }?;
+        let probe = bindings.computed == Computed::Probe;
+        if !set.takes(&g, self.pass, probe) {
+            return None;
+        }
+        self.counts.general += 1;
+        let shared = Shared {
+            spirv: general::module(general::number(g.form, probe)),
+            interface: Arc::new(g.interface.clone()),
+            recipe: None,
+        };
+        Some((g, shared))
+    }
+
     /// The translation of the end-of-tile `program` with `bindings`, or its
     /// refusal, which depends on nothing else either.
     pub fn translate_store(&mut self, program: &Arc<Prepared>, bindings: &Bindings) -> StoreMade {
@@ -496,5 +582,6 @@ impl ShaderCache {
         self.programs = Kept::default();
         self.translations = Kept::default();
         self.stores = Kept::default();
+        self.lowered = Kept::default();
     }
 }

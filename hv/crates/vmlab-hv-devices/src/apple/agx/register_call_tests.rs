@@ -23,12 +23,12 @@ use super::vulkan::VulkanRenderer;
 
 /// The offset of the code from the USC base, from which the address of a
 /// function counts.
-const BASE: u32 = (PICK_CODE - fuzzing::UVA) as u32;
+pub(super) const BASE: u32 = (PICK_CODE - fuzzing::UVA) as u32;
 /// The room of each function.
 const EACH: usize = 0x80;
 const STOP: [u8; 2] = [0x88, 0];
 /// `pop_exec r0l, 1`.
-const POP1: [u8; 6] = [0x52, 0x0e, 0, 0, 0, 0];
+pub(super) const POP1: [u8; 6] = [0x52, 0x0e, 0, 0, 0, 0];
 /// `adjust` of the stack by 16 words, by 8, and by -8, and the store of `r1` at
 /// 4 bytes below the top with the load of it.
 const FRAME16: [u8; 8] = stack_adjust(16);
@@ -67,7 +67,7 @@ const fn kept(load: bool) -> [u8; 8] {
     raw.to_le_bytes()
 }
 
-fn mov(d: u8, s: u8) -> Vec<u8> {
+pub(super) fn mov(d: u8, s: u8) -> Vec<u8> {
     vec![0x7e, 1 | (4 * d), 0x40 | (2 * s), 0x0a, 0x80, 0]
 }
 
@@ -81,7 +81,7 @@ fn call_register(r: u8) -> Vec<u8> {
     vec![0x04, 2 * r, 0, 0, 0xfe, 0]
 }
 
-const RET: [u8; 2] = [0x14, 0x02];
+pub(super) const RET: [u8; 2] = [0x14, 0x02];
 
 /// `smpf r4_r5_r6_r7, ts<n>, ss0, r10, 0, 2d, xyzw, auto_lod`, and the return.
 fn sample(n: u8) -> Vec<u8> {
@@ -92,7 +92,7 @@ fn sample(n: u8) -> Vec<u8> {
 
 /// A function that calls the one at `at` through `r14`, with its own return
 /// address on the stack.
-fn calls(at: u32) -> Vec<u8> {
+pub(super) fn calls(at: u32) -> Vec<u8> {
     [
         FRAME8.to_vec(),
         kept(false).to_vec(),
@@ -137,7 +137,7 @@ fn four() -> [Vec<u8>; 4] {
 
 /// The main part: it calls the function at `first` plus `each` times the
 /// pixel's number, and stores `r4` to `r7`.
-fn main(first: u32, each: u32) -> Vec<u8> {
+pub(super) fn main(first: u32, each: u32) -> Vec<u8> {
     [
         FRAME16.to_vec(),
         ldimm(1, 0),
@@ -154,7 +154,7 @@ fn main(first: u32, each: u32) -> Vec<u8> {
 }
 
 /// `functions`, each in its room, and `main` after them, with its place.
-fn program(functions: &[Vec<u8>], main: &[u8]) -> (Vec<u8>, usize) {
+pub(super) fn program(functions: &[Vec<u8>], main: &[u8]) -> (Vec<u8>, usize) {
     let mut code = Vec::new();
     for f in functions {
         assert!(f.len() <= EACH, "{} bytes", f.len());
@@ -168,7 +168,7 @@ fn program(functions: &[Vec<u8>], main: &[u8]) -> (Vec<u8>, usize) {
 
 /// A conversion of [`converts`].
 #[derive(Clone, Copy)]
-enum Convert {
+pub(super) enum Convert {
     /// A half to a float.
     Widen,
     /// A float to a half.
@@ -181,7 +181,7 @@ enum Convert {
 /// gives [`OWN`] in `r4` to `r7` when every result has the bits it should. A
 /// value counts from `r13`, which has the number `n` of the pixel, so no
 /// compiler does the conversion.
-fn converts(n: u32, how: Convert, values: &[u32]) -> Vec<u8> {
+pub(super) fn converts(n: u32, how: Convert, values: &[u32]) -> Vec<u8> {
     let mut code: Vec<u8> = (4..8).flat_map(|r| ldimm(r, 0)).collect();
     // The number of the pixel from `r2` and `r3`, in `r13`.
     let mut of_pixel = NUMBER[8..].to_vec();
