@@ -13,6 +13,7 @@ WCL_EDITOR_UI_SKIP=1 cargo install --root "$tools" --git https://github.com/wilt
     --rev "$rev" --locked wcl
 export PATH="$tools/bin:$PATH"
 wcl --version
+just docs-clean
 just docs-build
 cp install.sh docs/_site/
 

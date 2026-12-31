@@ -9,12 +9,16 @@ import unittest
 class DeployTest(unittest.TestCase):
     def test_deploy(self):
         with tempfile.TemporaryDirectory() as tmp:
+            leftover = Path('docs/_site/removed-page.html')
+            leftover.parent.mkdir(exist_ok=True)
+            leftover.touch()
             upload = Path(tmp, 'npx')
             upload.write_text("""#!/bin/sh
 set -eu
 test "$*" = "--yes wrangler@4.177.0 pages deploy docs/_site --project-name vmlab --branch main --commit-hash $(git rev-parse HEAD)"
 test "$CLOUDFLARE_API_TOKEN" = fixture-token
 test "$CLOUDFLARE_ACCOUNT_ID" = fixture-account
+test ! -e docs/_site/removed-page.html
 test -s docs/_site/index.html
 test -s docs/_site/manual/index.html
 cmp install.sh docs/_site/install.sh
