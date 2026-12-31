@@ -524,7 +524,7 @@ impl ShaderCache {
             }
         }?;
         let probe = bindings.computed == Computed::Probe;
-        if !set.takes(&g, self.pass, instructions, probe) {
+        if !set.takes(&g, self.pass, probe) {
             return None;
         }
         self.counts.general += 1;

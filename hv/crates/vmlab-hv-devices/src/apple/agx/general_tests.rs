@@ -7,7 +7,7 @@ use vm_memory::{Bytes, GuestAddress};
 
 use super::fuzzing::{self, Scene};
 use super::register_call_tests::{self as calls, BASE, Convert, converts};
-use super::register_texture_tests::{SIDE, STORE, ldimm, scene_of, write};
+use super::register_texture_tests::{NUMBER, SIDE, STORE, ldimm, scaled, scene_of, write};
 use super::render_tests::{
     FS_UNIFORMS, FS_WORDS, LINEAR, PICK_CODE, STRIDE, cubic_texture, node, open, pick_buffer,
     pick_filter, pick_filtered_scene, pick_scene, program_words, read, run_job_to,
@@ -332,4 +332,61 @@ fn the_switch_is_off() {
         return;
     };
     assert_eq!(drawn(&scene, &mut renderer).1, 0);
+}
+
+/// A function that adds two floats that count from the number `n` of the pixel into
+/// a half, and gives the two bytes of the half in the first two components.
+fn half_sum(n: u32, a: f32, b: f32) -> Vec<u8> {
+    let mut of_pixel = NUMBER[8..].to_vec();
+    of_pixel[9] = 4 * 13;
+    let code = [
+        // The address of the return.
+        calls::mov(21, 1),
+        ldimm(13, 0),
+        of_pixel,
+        ldimm(8, 1),
+        ldimm(9, a.to_bits().wrapping_sub(n)),
+        scaled(10, 13),
+        ldimm(9, b.to_bits().wrapping_sub(n)),
+        scaled(12, 13),
+        ldimm(11, 0),
+        // `fadd r11l, r10, r12`.
+        vec![0xaa, 0xac, 0x54, 0x82, 0x2d, 0x00],
+        epilogue(11),
+    ]
+    .concat();
+    [
+        &code[..code.len() - STORE.len()],
+        &calls::mov(1, 21),
+        &calls::RET,
+    ]
+    .concat()
+}
+
+/// G3140 (card #3736): a sum of two floats into a half is rounded to a float and
+/// then to a half, as the translated module says it. The driver of the AMD device
+/// makes one operation of the two, so the translated form gives 0x3c01 there. That
+/// is the difference of one unit in 27 pictures of card #3720. Which of the two an
+/// M1 gives is not known.
+#[test]
+fn a_sum_into_a_half_is_rounded_to_a_float_first() {
+    let mut code = Vec::new();
+    for n in 0..4 {
+        code.extend(half_sum(n, 1.0 + 2.0f32.powi(-11), 2.0f32.powi(-30)));
+        code.resize(code.len().next_multiple_of(0x400), 0);
+    }
+    let at = code.len();
+    code.extend(calls::main(BASE, 0x400));
+    for general in [false, true] {
+        let scene = scene_of(&code, at, 4);
+        let Some(mut renderer) = renderer(&scene, general) else {
+            return;
+        };
+        let (bytes, ran) = drawn(&scene, &mut renderer);
+        println!("general {general}: {:x?}", &bytes[..4]);
+        if general {
+            assert!(ran >= 1);
+            assert_eq!(bytes[..4], [0x00, 0x3c, 0, 0]);
+        }
+    }
 }

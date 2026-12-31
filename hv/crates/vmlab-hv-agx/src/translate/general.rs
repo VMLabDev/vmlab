@@ -39,7 +39,9 @@ pub struct General {
     /// How to bind it: of a module of that form, with what the program takes of
     /// the draw.
     pub interface: Interface,
-    /// The backward jumps of the program.
+    /// The instructions of the main part, and the backward jumps of the program: a
+    /// measurement names a program by them.
+    pub instructions: usize,
     pub loops: usize,
 }
 
@@ -1048,6 +1050,7 @@ pub fn lower(program: &Program, bindings: &Bindings) -> Result<General, String> 
         records,
         form,
         interface: iface,
+        instructions: program.main.len(),
         loops: backward,
     })
 }

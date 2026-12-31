@@ -28,7 +28,7 @@ pub(super) const BASE: u32 = (PICK_CODE - fuzzing::UVA) as u32;
 const EACH: usize = 0x80;
 const STOP: [u8; 2] = [0x88, 0];
 /// `pop_exec r0l, 1`.
-const POP1: [u8; 6] = [0x52, 0x0e, 0, 0, 0, 0];
+pub(super) const POP1: [u8; 6] = [0x52, 0x0e, 0, 0, 0, 0];
 /// `adjust` of the stack by 16 words, by 8, and by -8, and the store of `r1` at
 /// 4 bytes below the top with the load of it.
 const FRAME16: [u8; 8] = stack_adjust(16);
@@ -81,7 +81,7 @@ fn call_register(r: u8) -> Vec<u8> {
     vec![0x04, 2 * r, 0, 0, 0xfe, 0]
 }
 
-const RET: [u8; 2] = [0x14, 0x02];
+pub(super) const RET: [u8; 2] = [0x14, 0x02];
 
 /// `smpf r4_r5_r6_r7, ts<n>, ss0, r10, 0, 2d, xyzw, auto_lod`, and the return.
 fn sample(n: u8) -> Vec<u8> {

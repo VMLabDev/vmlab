@@ -1957,8 +1957,15 @@ impl VulkanRenderer {
             let us = |t: &super::cdm::SubmissionTime| {
                 format!("{} ({})", t.host_ns / 1000, t.device_ns.unwrap_or(0) / 1000)
             };
+            // Each program by its instructions and its backward jumps.
+            let programs: std::collections::BTreeSet<_> = (plan.iter())
+                .flat_map(|p| p.draws.iter().map(|d| &p.shaders[d.fs]))
+                .filter_map(|s| s.general.as_ref())
+                .map(|g| (g.instructions, g.loops))
+                .collect();
+            let programs: Vec<String> = programs.iter().map(|(n, l)| format!("{n}/{l}")).collect();
             log::debug!(
-                "apple/agx: a pass of {}x{} with the general shader, {} draw(s): {} us, records {} us, submissions of (on the device) {} us",
+                "apple/agx: a pass of {}x{} with the general shader, {} draw(s): {} us, records {} us, submissions of (on the device) {} us, programs {}",
                 fragment.width,
                 fragment.height,
                 timing.draws,
@@ -1968,7 +1975,8 @@ impl VulkanRenderer {
                     .iter()
                     .map(us)
                     .collect::<Vec<_>>()
-                    .join(", ")
+                    .join(", "),
+                programs.join(" ")
             );
         }
         result

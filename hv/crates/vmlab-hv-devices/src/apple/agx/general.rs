@@ -172,11 +172,11 @@ impl Set {
         instructions >= self.from
     }
 
-    /// Whether the general shader is to run `g`, a program of `instructions`, in a
+    /// Whether the general shader is to run `g` in a
     /// pass of `pass`.
-    pub fn takes(&self, g: &General, pass: PassSize, instructions: usize, probe: bool) -> bool {
+    pub fn takes(&self, g: &General, pass: PassSize, probe: bool) -> bool {
         self.ready(number(g.form, probe))
-            && (self.only.as_ref()).is_none_or(|o| o.takes(pass, instructions, g.loops))
+            && (self.only.as_ref()).is_none_or(|o| o.takes(pass, g.instructions, g.loops))
     }
 }
 
@@ -296,10 +296,10 @@ mod tests {
         };
         let pass = PassSize::default();
         assert!(set.is_long(10) && !set.is_long(9));
-        assert!(!set.takes(&g, pass, 10, false));
+        assert!(!set.takes(&g, pass, false));
         set.is_built(number(1, false));
-        assert!(set.takes(&g, pass, 10, false));
-        assert!(!set.takes(&g, pass, 10, true));
+        assert!(set.takes(&g, pass, false));
+        assert!(!set.takes(&g, pass, true));
         (0..COUNT).for_each(|n| set.is_built(n));
         assert!(set.all_ready());
     }
