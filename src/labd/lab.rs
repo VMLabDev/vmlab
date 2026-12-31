@@ -2635,7 +2635,9 @@ impl LabRuntime {
                 .map_err(|_| anyhow!("{name} did not stop for restart"))?;
             lab.start_machine_at(&name, Some(&output), ticket, StartRefresh::None)
                 .await?;
-            lab.run_owed_first_boot(&name, &output).await
+            lab.run_owed_first_boot(&name, &output).await?;
+            lab.start_mounting(lab.machine(&name)?);
+            Ok(())
         });
         match restart.await {
             Ok(result) => result,
@@ -10166,6 +10168,20 @@ lab "t" {
             seen,
             "an attempt ran after the stop"
         );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn vm_restart_resumes_mounting() {
+        let dir = tempfile::tempdir().unwrap();
+        let (lab, calls) = up_with_a_mount_that_never_succeeds(dir.path()).await;
+        lab.restart_machine("lin", false, &daemon_log("lin"))
+            .await
+            .unwrap();
+        let before = calls.load(Ordering::SeqCst);
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        assert!(calls.load(Ordering::SeqCst) > before);
+        lab.stop_machine("lin", false).await.unwrap();
+        assert_mounting_ended(&lab, &calls).await;
     }
 
     #[tokio::test(start_paused = true)]
