@@ -110,19 +110,6 @@ fn v4() -> Type {
     Type::Vector(Box::new(Type::Float), 4)
 }
 
-/// A vertex shader that writes a position and nothing else, for a pipeline that no
-/// draw uses.
-pub fn position_alone() -> Vec<u32> {
-    let mut m = Module::new();
-    m.capability(num::CAP_SHADER);
-    let position = m.variable(num::SC_OUTPUT, &v4());
-    m.decorate(position, num::DEC_BUILTIN, &[BUILTIN_POSITION]);
-    let zero = m.constant_f32(0.0);
-    let none = m.constant_composite(&v4(), &[zero; 4]);
-    m.emit_void(op::STORE, &[position, none]);
-    m.finish(num::MODEL_VERTEX, &[position], &[])
-}
-
 /// The geometry shader of the planes (module doc).
 pub fn flat_triangles(stage: &PlaneStage) -> Vec<u32> {
     let mut m = Module::new();

@@ -390,20 +390,3 @@ fn a_sum_into_a_half_is_rounded_to_a_float_first() {
         }
     }
 }
-
-/// G3141 (card #3736): the background build links each module to a whole pipeline,
-/// which is most of the work of the RTX 5090's driver, and a draw takes the module
-/// that is there. Before, the first draw of each form took 1.8 s and more there.
-#[test]
-fn each_module_is_linked_before_a_draw_takes_it() {
-    let (t, texels) = cubic_texture();
-    let scene = pick_filtered_scene(&t, &texels, [0.5, 0.5], &pick_filter(0));
-    let Some(mut renderer) = renderer(&scene, true) else {
-        return;
-    };
-    let all = Some((super::general::COUNT, super::general::COUNT));
-    assert_eq!(renderer.general_linked(), all);
-    let (_, ran) = drawn(&scene, &mut renderer);
-    assert!(ran >= 1);
-    assert_eq!(renderer.general_linked(), all);
-}

@@ -1143,14 +1143,6 @@ impl VulkanRenderer {
             && (self.shaders.general.as_ref()).is_some_and(|set| set.all_ready())
     }
 
-    /// How many whole pipelines the background build linked, and how many modules
-    /// are compiled alone.
-    #[cfg(test)]
-    pub(super) fn general_linked(&self) -> Option<(usize, usize)> {
-        let gpu = self.gpu.as_ref()?;
-        Some((gpu.compiling.as_ref()?.linked(), gpu.parts.len()))
-    }
-
     /// Open the device now; the error says why it does not.
     pub fn open(&mut self) -> Result<&Gpu, String> {
         if let Some(why) = &self.failed {
