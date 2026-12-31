@@ -1,1 +1,0 @@
-fn main() { let x = a::b::c::d }

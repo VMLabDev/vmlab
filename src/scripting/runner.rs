@@ -1,6 +1,6 @@
 //! Script execution: provision scripts (`fn main(lab: Lab)`), event
 //! handlers (`fn handle(event: Event, lab: Lab)`), and ad-hoc `vmlab script`.
-//! The wscript VM is synchronous — scripts run on blocking threads; host
+//! The jarrah VM is synchronous — scripts run on blocking threads; host
 //! methods bridge back into tokio via the runtime handle carried in each
 //! script object.
 
@@ -8,25 +8,34 @@ use std::path::Path;
 use std::sync::Arc;
 
 use anyhow::{Context as _, Result, anyhow};
+use jarrah::{CompiledUnit, Context, Vm, VmConfig};
 use tokio_util::sync::CancellationToken;
-use wscript::{CompiledUnit, Context, Vm, VmConfig};
 
 use super::{EventData, LabHandle, ScriptEntry, SegmentHandle};
 use crate::labd::lab::LabRuntime;
 use crate::labd::record::RunId;
 
-/// The instructions a script may run without a host call. It ends a script
-/// that spins and never hands control back to the host, where a cancelled
-/// run stops. The count starts again when a host call returns
+/// The work a script may do without a host call: 1 for each instruction and
+/// 1 for each byte or list element that it copies. It ends a script that
+/// spins and never hands control back to the host, where a cancelled run
+/// stops. The count starts again when a host call returns
 /// ([`super::cancel::alive`]), so it is no limit on the work of a script that
 /// keeps reaching the host (docs/reviews/wscript-2.md F17).
-const SCRIPT_FUEL: u64 = 10_000_000;
+///
+/// The size is between two needs. `exec` returns up to 64 MiB, and a script
+/// has to be able to copy that once before its next host call, which costs
+/// 67 million. And a script that spins has to end in a few seconds: with the
+/// memory limit below, a release build needs 0.2 s for this budget in an
+/// empty loop, and about 7 s in one that makes a small value at each pass.
+/// Only a search is free of this count: a loop that looks for a word in a
+/// long text at each pass takes longer.
+const SCRIPT_FUEL: u64 = 100_000_000;
 
 /// The bytes of values one script run may hold at one time. The instruction
 /// budget does not limit memory: one instruction can allocate any amount, and
 /// a failed allocation ends the lab daemon (docs/reviews/wscript-2.md F13).
 /// `exec` returns up to 64 MiB, so a script can keep several outputs.
-const SCRIPT_MEMORY: u64 = 1024 * 1024 * 1024;
+const SCRIPT_MEMORY: usize = 1024 * 1024 * 1024;
 
 /// Where script log output goes (lab log + live CLI stream, PRD §10.1).
 pub type OutputSink = Arc<dyn Fn(String) + Send + Sync>;
@@ -255,7 +264,7 @@ fn execute(
     source: &str,
     name: &str,
     entry: ScriptEntry,
-    args: impl wscript::IntoArgs,
+    args: impl jarrah::IntoArgs,
     output: OutputSink,
 ) -> Result<()> {
     let ctx = super::context();
@@ -271,7 +280,7 @@ fn execute_unit(
     unit: &CompiledUnit,
     name: &str,
     entry: &str,
-    args: impl wscript::IntoArgs,
+    args: impl jarrah::IntoArgs,
     output: OutputSink,
 ) -> Result<()> {
     super::cancel::check();
@@ -286,7 +295,7 @@ fn execute_unit(
         }),
         fuel: Some(SCRIPT_FUEL),
         refuel: Some(Box::new(super::cancel::alive)),
-        memory: Some(SCRIPT_MEMORY),
+        memory_limit: Some(SCRIPT_MEMORY),
         ..VmConfig::default()
     };
     let mut vm = Vm::with_config(ctx, config);
@@ -304,9 +313,9 @@ fn script_dir(script: &Path) -> std::path::PathBuf {
         .unwrap_or_else(|| std::path::PathBuf::from("."))
 }
 
-pub(super) fn compile_error(e: wscript::Error) -> String {
+pub(super) fn compile_error(e: jarrah::Error) -> String {
     match e {
-        wscript::Error::Compile(diags) => {
+        jarrah::Error::Compile(diags) => {
             let msgs: Vec<String> = diags.iter().map(render_diag).collect();
             msgs.join("; ")
         }
@@ -314,16 +323,16 @@ pub(super) fn compile_error(e: wscript::Error) -> String {
     }
 }
 
-fn render_diag(d: &wscript::Diagnostic) -> String {
+fn render_diag(d: &jarrah::Diagnostic) -> String {
     match &d.help {
         Some(h) => format!("{} [{}] (help: {h})", d.message, d.code),
         None => format!("{} [{}]", d.message, d.code),
     }
 }
 
-fn run_error(e: wscript::Error) -> String {
+fn run_error(e: jarrah::Error) -> String {
     match e {
-        wscript::Error::Runtime(r) => {
+        jarrah::Error::Runtime(r) => {
             // A fault can end in a payload's own newline (an `expect` on an
             // `Err` carrying a command's stderr); the trace stays on its line.
             let mut s = limit_fault(&r.message).unwrap_or_else(|| r.message.trim_end().to_string());
@@ -354,11 +363,12 @@ fn limit_fault(message: &str) -> Option<String> {
     if message == "fuel exhausted" {
         return Some(format!(
             "the script ran {} instructions without a host call, which is vmlab's limit \
-             for a script that does not end (the count starts again at each host call)",
+             for a script that does not end (each byte that it copies counts as one more, \
+             and the count starts again at each host call)",
             grouped(SCRIPT_FUEL)
         ));
     }
-    if message.starts_with("memory limit of ") {
+    if message == "memory limit exceeded" {
         return Some(format!(
             "memory limit exceeded: the script holds more than {} MiB of values, which is \
              vmlab's limit for one script run",
@@ -682,23 +692,37 @@ fn main() {
     /// `a_script_that_allocates_without_end_faults`.
     const GROWING_VALUE_CHILD_ENV: &str = "VMLAB_TEST_GROWING_VALUE_CHILD";
 
-    /// A script that doubles a string in a loop asks for 1 TiB in about 400
-    /// instructions, far inside the instruction budget, and a failed
-    /// allocation is an abort of the lab daemon
-    /// (docs/reviews/wscript-2.md F13, card #1086). The run has to end with
-    /// a fault that names the memory limit. It runs in a child process so
+    /// A script that doubles a string in a loop asks for 1 TiB in 40 passes,
+    /// and a failed allocation is an abort of the lab daemon
+    /// (docs/reviews/wscript-2.md F13, card #1086). Each copied byte costs
+    /// one of the instruction budget, so that ends this script. A script that
+    /// reaches the host between its copies gets its budget again, and there
+    /// the run has to end with a fault that names the memory limit. Both run
+    /// with the token that every script run has, in a child process so
     /// that an abort is an exit status, and under a 4 GiB limit on the
     /// address space so that a run without the fix cannot take the memory
     /// of the host.
     #[test]
     fn a_script_that_allocates_without_end_faults() {
-        const SCRIPT: &str = r#"
+        const DOUBLES: &str = r#"
 fn main() {
     let s = "x"
     let i = 0
     while i < 40 {
         s = s + s
         i = i + 1
+    }
+}
+"#;
+        const KEEPS: &str = r#"
+use vmlab
+
+fn main() {
+    let block = "0123456789abcdef".repeat(2 * 1024 * 1024)
+    let kept = [block]
+    while kept.len() < 1000 {
+        kept.push(block + "x")
+        vmlab::sleep_ms(0)
     }
 }
 "#;
@@ -712,20 +736,19 @@ fn main() {
                 },
             )
             .unwrap();
-            let result = std::thread::Builder::new()
-                .stack_size(2 * 1024 * 1024)
-                .spawn(|| {
-                    let ctx = super::super::context();
-                    let unit = ctx
-                        .compile(SCRIPT)
-                        .unwrap_or_else(|e| panic!("{}", compile_error(e)));
-                    execute_unit(&ctx, &unit, "grow.ws", "main", (), Arc::new(|_| {}))
-                })
-                .unwrap()
-                .join()
-                .unwrap();
-            let error = format!("{:#}", result.expect_err("the script ran to its end"));
-            assert!(error.contains("memory limit"), "{error}");
+            for (script, limit) in [(DOUBLES, "instructions"), (KEEPS, "memory limit")] {
+                let result = std::thread::Builder::new()
+                    .stack_size(2 * 1024 * 1024)
+                    .spawn(move || {
+                        let _entered = super::super::cancel::enter(CancellationToken::new(), None);
+                        run_with_limits(script)
+                    })
+                    .unwrap()
+                    .join()
+                    .unwrap();
+                let error = format!("{:#}", result.expect_err("the script ran to its end"));
+                assert!(error.contains(limit), "{error}");
+            }
             return;
         }
         // libtest names a test without the crate.
@@ -747,31 +770,87 @@ fn main() {
         );
     }
 
+    // -------------------------------------------------- instruction budget
+
+    /// Run `main()` of `src` with the limits of a script run.
+    fn run_with_limits(src: &str) -> Result<()> {
+        let ctx = super::super::context();
+        let unit = ctx
+            .compile(src)
+            .unwrap_or_else(|e| panic!("{}", compile_error(e)));
+        execute_unit(&ctx, &unit, "budget.ws", "main", (), Arc::new(|_| {}))
+    }
+
+    /// Each copied byte costs as much as an instruction (card #3530). A
+    /// script that copies 48 MiB between two host calls does ordinary work on
+    /// a few large command outputs, and it must reach its end.
+    #[test]
+    fn a_script_may_copy_many_megabytes_between_two_host_calls() {
+        run_with_limits(
+            r#"
+use vmlab
+
+fn main() {
+    vmlab::sleep_ms(0)
+    let block = "0123456789abcdef".repeat(65536)
+    let copied = 0
+    while copied < 48 * 1024 * 1024 {
+        let copy = block + "x"
+        copied = copied + copy.bytes_len()
+    }
+    vmlab::sleep_ms(0)
+}
+"#,
+        )
+        .expect("a script that copies 48 MiB ran out of its budget");
+    }
+
+    /// The budget is filled again after every host function, so a loop over a
+    /// cheap one that waits for nothing would never end by it. The standard
+    /// modules of jarrah (`math`, `time` and others) are such functions.
+    /// vmlab registers none of them: a script that names one does not
+    /// compile. Whoever registers one has to keep it from filling the budget.
+    #[test]
+    fn a_script_has_no_standard_module_that_fills_its_budget() {
+        let ctx = super::super::context();
+        let modules: Vec<&str> = ctx
+            .registry()
+            .modules()
+            .iter()
+            .map(|m| m.name.as_str())
+            .collect();
+        assert_eq!(modules, ["vmlab"]);
+        let error = ctx
+            .compile("use math\nfn main() { while true { let x = math::sqrt(2.0) } }")
+            .map(|_| ())
+            .map_err(compile_error)
+            .expect_err("`math` is available to a script");
+        assert!(error.contains("math"), "{error}");
+    }
+
     // -------------------------------------------------------- memory limit
     //
-    // The memory limit of the vendored VM (`vendor/wscript-vm/src/mem.rs`,
-    // card #1086). That crate's own tests need the compiler as a
-    // dev-dependency, which a crate outside the workspace cannot have, so
-    // the limit is tested here. The limits are small so that no test holds
-    // much.
+    // What vmlab needs of the memory limit of jarrah
+    // (`VmConfig::memory_limit`, card #1086). The limits are small so that no
+    // test holds much.
 
-    const MIB: u64 = 1024 * 1024;
+    const MIB: usize = 1024 * 1024;
 
     /// Run `main() -> int` of `src` under a memory limit of `limit` bytes
     /// (none for `None`): its result, or the VM's fault message.
-    fn run_limited(src: &str, limit: Option<u64>) -> Result<i64, String> {
+    fn run_limited(src: &str, limit: Option<usize>) -> Result<i64, String> {
         let ctx = super::super::context();
         let unit = ctx
             .compile(src)
             .unwrap_or_else(|e| panic!("{}", compile_error(e)));
         let config = VmConfig {
-            memory: limit,
+            memory_limit: limit,
             ..VmConfig::default()
         };
         let mut vm = Vm::with_config(&ctx, config);
         vm.call_unit::<_, i64>(&unit, "main", ())
             .map_err(|e| match e {
-                wscript::Error::Runtime(r) => r.message,
+                jarrah::Error::Runtime(r) => r.message,
                 other => other.to_string(),
             })
     }
@@ -779,7 +858,7 @@ fn main() {
     /// `src` must be stopped by a limit of 1 MiB.
     fn stopped_at_one_mib(src: &str) {
         let fault = run_limited(src, Some(MIB)).expect_err("the script ran to its end");
-        assert_eq!(fault, format!("memory limit of {MIB} bytes exceeded"));
+        assert_eq!(fault, "memory limit exceeded");
     }
 
     /// Doubling a string asks for any amount in a few instructions. The
@@ -927,12 +1006,13 @@ fn main() -> int {
         assert_eq!(run_limited(SCRIPT, Some(MIB)), Ok(128000));
     }
 
-    /// A pad to a width the script names is refused before it allocates.
+    /// A pad to a width the script names is refused before it allocates. The
+    /// width is below the 64 MiB at which a pad is refused without a limit.
     #[test]
     fn memory_limit_stops_a_pad_to_any_width() {
         const SCRIPT: &str = r#"
 fn main() -> int {
-    "x".pad_left(1000000000000, " ").bytes_len()
+    "x".pad_left(60000000, " ").bytes_len()
 }
 "#;
         stopped_at_one_mib(SCRIPT);
@@ -1043,9 +1123,6 @@ fn main() -> int {
 }
 "#;
         let fault = run_limited(SCRIPT, Some(64 * MIB)).expect_err("the script ran to its end");
-        assert_eq!(
-            fault,
-            format!("memory limit of {} bytes exceeded", 64 * MIB)
-        );
+        assert_eq!(fault, "memory limit exceeded");
     }
 }
