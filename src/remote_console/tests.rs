@@ -647,6 +647,50 @@ async fn v5_input_and_cursor_do_not_wait_for_a_picture() {
     );
 }
 
+/// Noise does not pack, and the largest cursor is longer than a message may be.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cursor_that_does_not_fit_leaves_the_console_open() {
+    let console = Console::new(64, 64);
+    let viewer = console.viewer().await;
+    let mut state = 1u32;
+    let noise = std::iter::repeat_with(|| {
+        state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        (state >> 24) as u8
+    });
+    let cursor = |side: u32, argb: Vec<u8>, x| Cursor {
+        width: side,
+        height: side,
+        hot_x: 0,
+        hot_y: 0,
+        argb,
+        x,
+        y: 0,
+        visible: true,
+    };
+    let large = cursor(1024, noise.take(1024 * 1024 * 4).collect(), 5);
+    console.display.cursor(large);
+    // Where it is still comes, and then the next shape on the same connection.
+    let is_at = |wanted| move |message: &Message| matches!(message, Message::CursorState { x, .. } if *x == wanted);
+    let until = async |viewer, is_it: Box<dyn Fn(&Message) -> bool + Send>| {
+        with(viewer, move |viewer| {
+            loop {
+                match viewer.next() {
+                    Err(message) if is_it(&message) => return,
+                    Err(Message::CursorShape { width: 1024, .. }) => panic!("it was sent"),
+                    _ => {}
+                }
+            }
+        })
+        .await
+        .0
+    };
+    let viewer = until(viewer, Box::new(is_at(5))).await;
+    console.display.cursor(cursor(8, vec![9; 8 * 8 * 4], 6));
+    let is_small = |message: &Message| matches!(message, Message::CursorShape { width: 8, .. });
+    let viewer = until(viewer, Box::new(is_small)).await;
+    until(viewer, Box::new(is_at(6))).await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn after_a_cut_the_viewer_gets_the_picture_again() {
     let console = Console::new(200, 100);
