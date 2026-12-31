@@ -9,6 +9,7 @@
 mod cancel;
 #[cfg(test)]
 pub(crate) use cancel::{Cancelled, enter};
+pub(crate) mod files;
 mod ocr;
 pub mod record;
 mod runner;
@@ -1565,7 +1566,7 @@ fn region_coordinates(values: [i64; 4]) -> (u32, u32, u32, u32) {
     (x, y, w, h)
 }
 
-/// Write the `.wscripti` interface file for LSP support (PRD §10).
+/// Write the `.jrhi` interface file for LSP support (PRD §10).
 pub fn write_interface(path: &std::path::Path) -> std::io::Result<()> {
     context().write_interface(path)
 }
@@ -2285,7 +2286,10 @@ mod example_tests {
                     if !path.ends_with("playbooks") {
                         stack.push(path);
                     }
-                } else if path.extension().is_some_and(|e| e == "ws") {
+                } else if matches!(
+                    path.extension().and_then(|e| e.to_str()),
+                    Some("jrh" | "ws" | "wscript")
+                ) {
                     let src = std::fs::read_to_string(&path)
                         .unwrap_or_else(|e| panic!("reading {}: {e}", path.display()));
                     check_script_source(&src).unwrap_or_else(|e| panic!("{}: {e}", path.display()));

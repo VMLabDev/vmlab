@@ -13,7 +13,7 @@ Three kinds come out:
 
 The CLI tree comes from the built binary's `--help`, so build first
 (`cargo build`). The wscript surface comes from the interface file the same
-binary writes (`vmlab wscripti`).
+binary writes (`vmlab jrhi`).
 """
 
 import json
@@ -68,8 +68,8 @@ def schema_blocks() -> list[str]:
 
 def wscript_surface() -> list[str]:
     with tempfile.TemporaryDirectory() as tmp:
-        path = Path(tmp) / "vmlab.wscripti"
-        subprocess.run([str(BIN), "wscripti", str(path)], capture_output=True, text=True, check=True)
+        path = Path(tmp) / "vmlab.jrhi"
+        subprocess.run([str(BIN), "jrhi", str(path)], capture_output=True, text=True, check=True)
         text = path.read_text()
     found = []
     owner = None

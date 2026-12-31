@@ -177,6 +177,7 @@ pub(crate) fn place(command: &Command) -> Place {
         } => starts("template build", LabOf::Folder),
 
         Command::Doctor
+        | Command::Jrhi { .. }
         | Command::Wscripti { .. }
         | Command::Server { .. }
         | Command::Daemon { .. }

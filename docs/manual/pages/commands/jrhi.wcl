@@ -1,0 +1,33 @@
+page cmd_jrhi {
+  title = "vmlab jrhi"
+  chapter_header "vmlab jrhi" {
+    kicker       = "Commands · reference"
+    reading_time = "1 min read"
+    updated      = "2026-12-31"
+  }
+
+  p <<DOC
+    Write the Jarrah interface for the installed version of vmlab. The
+    interface describes the types and functions available to lab scripts.
+    Run the command again after upgrading vmlab to refresh the file.
+  DOC
+
+  code sh { source = "vmlab jrhi [OUT]" }
+
+  table {
+    rows:
+      | "Argument or option" | "Meaning" |
+      | "`OUT`" | "Output path. Defaults to `vmlab.jrhi` in the current directory. An existing file is overwritten." |
+      | "`-h`, `--help`" | "Print help." |
+  }
+
+  p <<DOC
+    Run `vmlab jrhi` beside your scripts and add
+    `interfaces = ["vmlab.jrhi"]` to `jarrah.toml` there. Both
+    `jarrah check` and `jarrah lsp` read that manifest. See the
+    [scripting guide](guide_scripting) for tool versions and compatibility.
+
+    The hidden command `vmlab wscripti [OUT]` writes the same interface
+    and defaults to `vmlab.wscripti`.
+  DOC
+}
