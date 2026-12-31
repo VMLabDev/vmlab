@@ -181,6 +181,16 @@ fn cmd_start(
             crate::record::Format::from_path(&p).map_err(|e| anyhow!(e))?;
             Some(abs_path(&p)?.display().to_string())
         }
+        None if super::lab::lab_of_client().is_some() => {
+            let (_, root) = super::lab::current_lab()?;
+            let (_, machine) = split_vm_ref(vm_ref)?;
+            let results = crate::client_paths::resolve(&root, "vmlab-results".as_ref());
+            Some(
+                crate::record::default_output(&results, &machine)
+                    .display()
+                    .to_string(),
+            )
+        }
         None => None,
     };
     rt()?.block_on(async {
@@ -344,7 +354,7 @@ pub fn finished_line(requests: &[RecordRequest]) -> Option<String> {
             r.path.as_deref().unwrap_or("its default path")
         ));
     }
-    Some(lines.join("\n"))
+    Some(crate::client_paths::shown(&lines.join("\n")).into_owned())
 }
 
 /// Refuse `--record` flags that cannot be right before any request is sent.

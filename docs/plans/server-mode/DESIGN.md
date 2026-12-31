@@ -717,7 +717,7 @@ absolute path or an absolute link would leave the mount, and so would enough `..
 | Folders of playbooks and the sources of media | read |
 | `share` and volumes with a host folder | read, and write unless `readonly` or `read_only` |
 | The host folder of a workspace (S5) | read and write |
-| Path arguments of one command (`cp`, `script`, a picture, a recording) | as the command needs it, until the command ends |
+| Paths given to a command | within the rights above, including accepted paths outside the lab |
 
   When entries overlap, the longest path decides. So a read-only share in the lab folder
   cannot be written over the connection at all, also not by a script. A path that is named
@@ -760,7 +760,9 @@ absolute path or an absolute link would leave the mount, and so would enough `..
   know this client any more. The server also sends `release` for a lab in the list that does
   not run there, such as one whose start has failed.
   - **Who makes the list:** each command that starts a machine or a lab daemon: `up`,
-    `pull`, `validate`, `vm start`, all of `snapshot` and `template build`. `vm start
+    `pull`, `validate`, `vm start`, `vm restart`, all of `snapshot` and `template build`.
+    The file commands in section 8.3 also bring the list, except `record stop` and
+    `record status`. `vm start
     <lab>/<vm>` makes it for the lab of the present folder when that has this name. Else it
     takes the folder from `served.json`, which has the name of each lab. For a lab that
     another client has started it makes none, and this client needs none.
@@ -797,7 +799,8 @@ absolute path or an absolute link would leave the mount, and so would enough `..
     read-only path in it any more, that path has the right of the folder.
   - A path that is not there needs no question, because it is not served (F8). When it is
     there at a later command, that command asks.
-  - Path arguments of a command need no question. The user has just typed them.
+  - A command argument grants no access. The client checks it against the lab's
+    accepted list and names a refused path before sending the command.
 - **F11.** The client enforces the list for each request, and read-only with it. A
   request that is not allowed gets `EACCES`. The server's own view of the list is only
   for good messages.
@@ -1157,8 +1160,8 @@ A number has its lowest byte first. The first byte of each message is its kind.
 
 ### 8.2 How a command runs
 
-1. The CLI reads its own arguments with its normal parser. That finds errors early, and
-   the path arguments of F8. It takes `--server` out of the list. The link daemon refuses
+1. The CLI parses its arguments and checks each host path for the required read or
+   write access under F8 and F10. It takes `--server` out of the list. The link daemon refuses
    a list that still has it, so a server never passes a command on to another one.
 2. It sends over a `command` channel: the arguments as a list, the current folder, the
    lab instance that it found (PRD §3.2, the client can see the git worktree and the
@@ -1188,7 +1191,8 @@ A number has its lowest byte first. The first byte of each message is its kind.
 - **X6.** The words are not in the arguments of the program on the server, because each
   account there can read the process list, and `exec --password` has a password in them. The
   link daemon starts `vmlab __command` and writes one line of JSON to its standard input:
-  the words, the name of the lab and its folder, and the path of the pseudo-terminal. The input of the command follows
+  the words, the name of the lab and its folder, the current directory on the client
+  and the path of the pseudo-terminal. The input of the command follows
   that line. On the client the words are in the process list, as with a local command.
 - **X7.** A name of a lab or of a machine in the words has to be made of DNS labels, with at
   most one `/`. Names become parts of paths, and the link daemon refuses any other word at
@@ -1204,7 +1208,7 @@ A number has its lowest byte first. The first byte of each message is its kind.
   (H8). `shell` is the exception, because the programs in the guest have to steer the
   terminal, as they do today.
 
-These commands work with a server so far: `up` and `vm start` without `--record`,
+These commands work with a server so far, along with the file commands in section 8.3. They include `up`, `vm start`, `vm restart`,
 `validate`, `status`, `port`, `down`, `destroy`, `pull`, `exec`, `shell`, `logs`, `vm stop`,
 `console` without `--clipboard`, all of `snapshot`, `template build` without `--file`, and `lab list`, `info`, `stop` and `destroy`.
 
@@ -1234,6 +1238,56 @@ API of PRD §10. A lab can use the network, the processors, the memory and the d
 server. So a paired client is to be trusted like the account itself. The table of
 commands makes the way in narrow and clear. It is no wall against a client that is
 paired and hostile.
+
+### 8.3 Host paths and results (S3, unfinished)
+
+The path of a command starts in the client's current directory. An absolute path starts at
+the client's root. The script itself starts at the lab root. F5 resolves these paths within
+the mount. F8 still hides the client's own state. Passing a path gives no extra access.
+The plan allows only the lab and the paths it names. Also, a recording can outlive its
+command, so a right that ended when the command returned would end too soon. Use a writable
+folder of the lab or an accepted writable share for results. A named lab must be served by
+this client for commands needing its files.
+
+| Command or Jarrah method | Server mode |
+|---|---|
+| `cp` | Reads a client file or tree for a push. Writes a client file for a pull. The guest operand keeps its own spelling. |
+| `vm screenshot`, `vm find-image` | Write the PNG or read the reference on the client. |
+| `template export` | Writes the archive on the client. |
+| `worktree export` | Refused until a client lab can create or import a freeze. |
+| `script` | Reads the script from the client. Log output returns on the command channel. |
+| `record start`, `stop`, `status`, and `--record` on `up`, `vm start`, `vm restart`, `script` | Deliver video and optional timeline to the client. Report client paths. |
+| `copy_to`, `find_image`, `wait_for_image`, `wait_for_image_opts`, `wait_for_any` | Read relative to the script. Bundled template references stay beside their script. |
+| `copy_from`, `screenshot` | Write relative to the client script directory. For a bundled script write relative to the client lab root. |
+| `record`, `Recording.path`, `Recording.stop` | Resolve against the client lab root and return client paths. Recording a template build is refused. |
+| `jrhi`, `wscripti`, `server accept` | Run on the client. |
+| `template build` | Reads the client lab definition. An explicit `--file` is refused. |
+| `template import`, `worktree import`, `lab move --from`, `debug dump` | Refused. |
+| `machine install-display` and `install-window-driver` with `--package`, `playbook check` and `apply` with `--playbook`, `dev sync diff` and `resolve` | Refused. |
+
+**Default results (O4).** The client lab has `vmlab-results/screenshots/` and
+`vmlab-results/recordings/` for unnamed results. They use the usual timestamped names.
+Commands without a server keep their local defaults. Files are made by the client account
+with its umask. A timeline is private to that account.
+
+**A recording over a break.** The lab daemon runs the encoder in a private directory
+beside the mount, with the same 8 GiB video limit and trailer allowance as PRD §11.1.
+The sound track is part of that file. When the encoder ends, the daemon copies each
+finished file to a temporary file on the client, syncs and renames it. The video goes
+last. A failed delivery is reported and left with its destination on the server.
+On each idle check while connected, including after a restart, the link daemon starts
+a separate delivery process for pending files so it never touches its own mount (P2).
+Only the lab awaiting delivery stays served for that reason. A folder that has become
+unwritable must be made writable again. A malformed queue entry is skipped independently.
+
+Each client has eight recording slots, including live recordings and pending deliveries.
+This bounds video storage at eight 8 GiB files plus trailers and separate timelines.
+A full queue refuses new recordings. Completed files wait for delivery without expiry.
+When an encoder reports failure, any nonempty video goes to a distinct
+`name.partial<id>.mp4` or `.webm` path and the command still reports failure.
+After a daemon crash, staging directories without a delivery manifest expire after
+24 hours. Cleanup runs on connection checks and before a new recording and skips
+directories locked by a running daemon.
 
 ## 9. When the connection is lost
 
@@ -1286,9 +1340,10 @@ paired and hostile.
   connection, or it runs to its end. The first kind gets `SIGHUP`, and `SIGKILL` after
   10 s. The message on the client says which one it was: "The connection to the server
   "home" was lost. `down` goes on there. See it with `vmlab --server home status`." When the
-  server had not said yet that the command runs, the message says that it may run. These
-  only show something: `status`, `shell`, `logs`, `console`, `lab list`, `lab info` and
-  `snapshot list`. `exec` ends with the connection too, but its program goes on in the
+  server had not said yet that the command runs, the message says that it may run.
+  The commands that end with the connection include `status`, `shell`, `logs`, `console`,
+  `lab list`, `lab info`, `snapshot list`, `cp`, `script`, `vm screenshot`, `vm find-image`,
+  `template export` and `record status`. `exec` ends with the connection too, but its program goes on in the
   guest until it ends or `--timeout` is over, because the lab daemon does not end it when
   the caller goes away. Ctrl-C does the same, also without a server. So the message of
   `exec` says that the program may go on, and to look before running it again. The others of
@@ -1460,6 +1515,6 @@ have added files, ports, console, clipboard and microphone. The result is in
 | O1 | Decided: no user unit, on WSL and on normal Linux. The first vmlab command starts the client program, also after a restart of the client ([t3-wsl.md](t3-wsl.md)) | T3 |
 | O2 | Decided: the way through the port service stays as it is. It fills 1 Gbit/s, and one stream reaches about 3 GB/s without a limit ([s0-connection.md](s0-connection.md)) | S0, part 3 |
 | O3 | Decided: messages of bytes, with the content after them. Small files do not come with the list, and `fetch` gets one in one round trip (section 6.5) | S1 |
-| O4 | Where results go that vmlab puts below `.vmlab` today, such as pictures without a given path. They must land on the client, and F8 hides its `.vmlab` | S3 |
+| O4 | Resolved in section 8.3. Unnamed results go under `vmlab-results/` in the client lab. | S3 |
 | O5 | Labs in linked git worktrees on a frozen lab (PRD §21). They need the main checkout, which is outside of the lab folder. Refused until a card covers them | after S5 |
 | O6 | Decided for the picture: changed blocks without loss as the base, and VP9 in 4:4:4 for an area that changes all the time. Proposed for the rest: the clipboard only when the user asked for it, sound without a codec, the microphone off until the user turns it on ([t2-console.md](t2-console.md), V1 to V12). S4 confirms the proposals | T2, S4 |
