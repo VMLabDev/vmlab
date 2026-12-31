@@ -255,6 +255,40 @@ pub(super) fn settled(loads: &[f64]) -> bool {
 mod tests {
     use super::*;
 
+    /// Stop G3360: the guest did not show its new settings right after its
+    /// agent answered, and the build threw its boot away.
+    #[test]
+    fn the_sleep_is_turned_off_by_a_later_try() {
+        use std::os::unix::fs::PermissionsExt as _;
+        for (late, code) in [(0, 0), (2, 0), (99, 1)] {
+            let dir = tempfile::tempdir().unwrap();
+            let tool = |name: &str, text: &str| {
+                let path = dir.path().join(name);
+                std::fs::write(&path, format!("#!/bin/sh\n{text}\n")).unwrap();
+                let mode = std::fs::Permissions::from_mode(0o755);
+                std::fs::set_permissions(&path, mode).unwrap();
+            };
+            tool("sleep", "echo waited >> waits");
+            tool(
+                "pmset",
+                &format!(
+                    "[ \"$1\" = -g ] || exit 0\n\
+                     [ $(cat waits 2>/dev/null | wc -l) -ge {late} ] && off=1 || off=0\n\
+                     echo \" SleepDisabled $off\"; echo \" sleep 0\""
+                ),
+            );
+            let path = std::env::var("PATH").unwrap();
+            let argv = AWAKE.argv(&[]);
+            let end = std::process::Command::new(&argv[0])
+                .args(&argv[1..])
+                .current_dir(dir.path())
+                .env("PATH", format!("{}:{path}", dir.path().display()))
+                .status()
+                .unwrap();
+            assert_eq!(end.code(), Some(code), "{late}");
+        }
+    }
+
     /// The samples of the tests of `hv/scripts/macos-m1-base.py`.
     #[test]
     fn a_time_of_ps_is_its_seconds() {
