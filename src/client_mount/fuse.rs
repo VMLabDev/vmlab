@@ -532,7 +532,9 @@ impl Filesystem for Mount {
                 ..How::default()
             };
             let place = (parent.0, own.as_os_str());
-            let (entry, handle) = files.create(place, how, mode.bits() & 0o7777, false).await?;
+            let (entry, handle) = files
+                .create(place, how, mode.bits() & 0o7777, false)
+                .await?;
             files.release(handle);
             Ok(entry)
         };
