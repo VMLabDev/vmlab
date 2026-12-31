@@ -88,7 +88,7 @@ N1 to N9 of the design stay as they are, and N4 matters most here. The review ad
 | R3 | A server can keep the client busy with 16 requests at a time, fill its disk, and hold up to 65,536 files open | The limits hold for each server. Only a paired server can do it, and `vmlab server forget` ends it |
 | R4 | A server learns the times and the size of the folders on the way to an allowed path | The mount needs them, and no names of other files are among them |
 
-## Shared folders of Linux guests (S2)
+## Shared folders of guests (S2)
 
 H8 is a program that swaps a path after the check of vmlab. H9 is a guest that uses its shares
 badly. With a share on the lab folder, one guest can be both.
@@ -96,6 +96,7 @@ badly. With a share on the lab folder, one guest can be both.
 | What a guest can try | What holds | Tests |
 |---|---|---|
 | Swap a part of a path for a link to a folder of the server, while vmlab, vmlab-hv and `smbd` open files by it | The mount shows no program where the link leads (F6). No file of the server was opened, watched with inotify | `server.share.swap` in `e2e/scenarios/server_shares.py`: a real guest swaps a folder for one minute |
+| The same with a Windows guest, whose files `smbd` opens. Swap also the folder above a share, while the guest connects to it | The same (F6) | `server.windows.swap` in `e2e/scenarios/server_shares_windows.py`: a Linux guest and a program of the client swap for one minute |
 | Swap a folder that holds a path which the lab file names, such as an ISO image | The client refuses it, because a read-only path may not leave its place (F8) | the same |
 | Make a link in the share and read through it | The guest follows it in its own tree, and gets a file of its own or none | `server.share`, and `the_guest_gets_what_a_hidden_link_says` in `mount_tests.rs` of the virtio-fs device |
 | Write to a read-only share, also after `mount -o remount,rw` | Refused three times: by the guest, by vmlab-hv and by the client. The last one holds also when the server is hostile | `server.share.readonly` |

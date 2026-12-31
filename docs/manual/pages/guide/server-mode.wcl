@@ -113,10 +113,17 @@ SRC
   h2 "Shared folders"
 
   p <<DOC
-    A `share` of a Linux guest is the folder on your machine. A change that you
-    make is in the guest after about one second, and what a program in the guest
-    has written and closed is on your machine. With `readonly = true` your
-    machine refuses each change itself.
+    A `share` of a Linux or Windows guest is the folder on your machine. A change
+    that you make is in the guest after about one second, and what a program in the
+    guest has written and closed is on your machine. With `readonly = true` your
+    machine refuses each change itself. Several guests can have the same folder.
+  DOC
+
+  p <<DOC
+    In a Windows guest, an open Explorer window does not show a change that you
+    make until you press F5. A link in the folder is an error there. Files with
+    names that Windows does not allow have another name, as in a local
+    [share](guide_shares).
   DOC
 
   p <<DOC
@@ -129,7 +136,8 @@ SRC
     When the connection is lost, a program in the guest waits up to 20 seconds
     and then gets an input/output error. It works again when the client is
     back. A file that was closed or synced without an error is complete on your
-    machine.
+    machine. Windows does not always call it an input/output error: it can also
+    say that access is denied, or that a part of the path was not found.
   DOC
 
   p <<DOC
@@ -199,8 +207,8 @@ SRC
       | "`console`" | "Works with a VNC viewer. Not yet: the native viewer, the clipboard and sound." |
       | "`template build`" | "Works for a template in the `vmlab.wcl` of the lab, without `--file`." |
       | "`lab list`, `lab info`, `lab stop`, `lab destroy`" | "Work." |
-      | "Shared folders of a Linux guest" | "Work." |
-      | "Shared folders of a Windows or macOS guest, and volumes with a folder of the host" | "Not yet. `up` and `validate` refuse such a lab." |
+      | "Shared folders of a Linux or Windows guest" | "Work." |
+      | "Shared folders of a macOS guest, and volumes with a folder of the host" | "Not yet. `up` and `validate` refuse such a lab." |
       | "Dev machines and shared apps" | "Not yet." |
       | "Port forwards on the client" | "Not yet. A forwarded port opens on the server." |
       | "`cp`, screenshots, recordings, `script`" | "Not yet." |

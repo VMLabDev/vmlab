@@ -951,6 +951,10 @@ it. A message says what is there now, and not what has happened.
 - **N5.** While there is no `changes` channel, what the server knows holds for one second,
   and each `open` asks (D1). The second counts from the question. An answer that took longer
   is still good for the program that waits for it, but for no later one.
+- **N6.** The messages end at the mount. FUSE has no way to tell a program that watches a folder
+  with inotify, so `smbd` cannot tell a Windows guest of a change at the client. Each access
+  finds the change, but an open window of Explorer shows it only after F5. In a local share it
+  shows it by itself.
 
 | Message | | Content |
 |---|---|---|
