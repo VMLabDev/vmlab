@@ -265,7 +265,8 @@ mod tests {
             let tool = |name: &str, text: &str| {
                 let path = dir.path().join(name);
                 std::fs::write(&path, format!("#!/bin/sh\n{text}\n")).unwrap();
-                std::fs::set_permissions(&path, PermissionsExt::from_mode(0o755)).unwrap();
+                let mode = std::fs::Permissions::from_mode(0o755);
+                std::fs::set_permissions(&path, mode).unwrap();
             };
             tool("sleep", "echo waited >> waits");
             tool(
