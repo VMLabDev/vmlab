@@ -652,6 +652,11 @@ async fn v5_input_and_cursor_do_not_wait_for_a_picture() {
             qcode: "a".into(),
             down: true,
         },
+        // The guest follows the size of the window.
+        Message::RequestSize {
+            width: 1280,
+            height: 720,
+        },
     ];
     for message in &sent {
         viewer.client.send(message).unwrap();
@@ -666,7 +671,7 @@ async fn v5_input_and_cursor_do_not_wait_for_a_picture() {
         timeout(Duration::from_secs(20), wait).await.unwrap();
         inputs.lock().unwrap().clone()
     };
-    assert_eq!(came(4).await, sent);
+    assert_eq!(came(5).await, sent);
     // The window closes with a key and a button down, and the guest is told.
     drop(viewer);
     let after = came(6).await;

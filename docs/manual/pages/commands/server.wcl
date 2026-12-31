@@ -104,8 +104,8 @@ page cmd_server {
 
   p <<DOC
     `up` and `vm start` without `--record`, `validate`, `status`, `port`,
-    `down`, `destroy`, `pull`, `exec`, `shell`, `logs`, `vm stop`, `console` without
-    `--clipboard`, all of `snapshot`,
+    `down`, `destroy`, `pull`, `exec`, `shell`, `logs`, `vm stop`, `console`,
+    all of `snapshot`,
     `template build` without `--file`, and `lab list`, `lab info`, `lab stop`
     and `lab destroy`. Output, errors, colours and the exit code are those of
     the command on the server, and Ctrl+C reaches it.
@@ -188,6 +188,12 @@ page cmd_server {
     20 seconds, and then gets an error. To change the time, write
     `"file_wait": <seconds>`, at least 8, into
     `~/.config/vmlab/servers/<server>/server.json`.
+  DOC
+
+  p <<DOC
+    `vmlab console --clipboard` shares text with a machine on the server. To never
+    share it with this server, write `"clipboard": false` into the same file. That
+    also stops a window that is open.
   DOC
 
   p <<DOC

@@ -397,10 +397,11 @@ Module map under `src/`:
   (`windows.rs`). `labd/client_ports.rs` is the lab daemon's half: a private socket for each
   forward, the list of them, and what the client said.
 - `remote_console/` — the console of a machine on a server in the native viewer of the
-  client (section 6a of the design, unfinished): the messages of the channels `picture` and
-  `input` (`message.rs`), what changed in a picture and the check of each block before it is
+  client (section 6a of the design, unfinished): the messages of the channels `picture`,
+  `input` and `clipboard` (`message.rs`), what changed in a picture and the check of each block before it is
   unpacked (`picture.rs`), the server's end at the machine's `display.sock` (`server.rs`) and
-  the client's end, which serves a `display.sock` to the viewer (`client.rs`). `measure.rs`
+  the client's end, which serves a `display.sock` to the viewer (`client.rs`), and both ends of
+  the clipboard (`clipboard.rs`). `measure.rs`
   has ignored tests that measure it.
 - `remote_command.rs` — a vmlab command over a `command` channel (section 8.2
   of the design), both ends: the messages, the filter for output on a terminal,
