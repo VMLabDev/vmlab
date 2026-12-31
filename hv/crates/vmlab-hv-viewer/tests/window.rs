@@ -94,6 +94,100 @@ fn click_during_frame_stream() {
     exercise("latency");
 }
 
+/// The release chord with a right click opens the menu, and the guest gets the keys of
+/// the entry and nothing of the mouse.
+fn menu_sends_keys(
+    connection: &impl Connection,
+    root: u32,
+    window: u32,
+    receiver: &mpsc::Receiver<Message>,
+    host_visible: &dyn Fn() -> bool,
+    pixel: &dyn Fn(i16, i16) -> Vec<u8>,
+) {
+    let fake = |kind, detail| {
+        connection
+            .xtest_fake_input(kind, detail, x11rb::CURRENT_TIME, root, 0, 0, 0)
+            .unwrap()
+            .check()
+            .unwrap();
+    };
+    let point = |x, y| {
+        connection
+            .warp_pointer(x11rb::NONE, window, 0, 0, 0, 0, x, y)
+            .unwrap()
+            .check()
+            .unwrap();
+        connection.flush().unwrap();
+    };
+    let click = |button| {
+        fake(BUTTON_PRESS_EVENT, button);
+        fake(BUTTON_RELEASE_EVENT, button);
+        connection.flush().unwrap();
+    };
+    let red = [0, 0, 255];
+    // The second entry is Alt+Tab. Escape and a click beside the menu send nothing.
+    for close in ["escape", "beside", "entry"] {
+        for key in [37, 64] {
+            fake(KEY_PRESS_EVENT, key);
+        }
+        click(3);
+        for key in [64, 37] {
+            fake(KEY_RELEASE_EVENT, key);
+        }
+        connection.flush().unwrap();
+        wait(|| host_visible() && pixel(502, 330)[..3] != red);
+        let ground = pixel(502, 330);
+        point(502, 332);
+        wait(|| pixel(502, 330) != ground);
+        receiver.try_iter().for_each(drop);
+        match close {
+            "escape" => {
+                fake(KEY_PRESS_EVENT, 9);
+                fake(KEY_RELEASE_EVENT, 9);
+                connection.flush().unwrap();
+            }
+            "beside" => {
+                point(300, 300);
+                click(1);
+            }
+            _ => click(1),
+        }
+        wait(|| pixel(502, 330)[..3] == red);
+        // All that the guest gets until a move that it must see.
+        point(500, 300);
+        point(501, 301);
+        let mut messages = Vec::new();
+        wait(|| {
+            messages.extend(receiver.try_iter());
+            messages
+                .iter()
+                .any(|message| matches!(message, Message::PointerAbs { .. }))
+        });
+        // The wish for the size of the window comes a moment after the window, at any time.
+        messages.retain(|message| {
+            !matches!(
+                message,
+                Message::PointerAbs { .. } | Message::RequestSize { .. }
+            )
+        });
+        let key = |name: &str, down| Message::Key {
+            qcode: name.into(),
+            down,
+        };
+        let expected = match close {
+            "entry" => vec![
+                key("alt", true),
+                key("tab", true),
+                key("tab", false),
+                key("alt", false),
+            ],
+            _ => vec![],
+        };
+        assert_eq!(messages, expected, "{close}");
+        wait(|| !host_visible());
+    }
+}
+
 fn exercise(mode: &str) {
     let latency = mode == "latency";
     let mode = if latency { "fifo" } else { mode };
@@ -605,6 +699,9 @@ fn exercise(mode: &str) {
             .check()
             .unwrap();
     }
+    keyboard_free();
+    menu_sends_keys(&connection, root, window, &receiver, &host_visible, &pixel);
+    assert!(ungrabbed(), "the menu cannot capture the keyboard");
     keyboard_free();
     leave();
     connection
@@ -1132,7 +1229,7 @@ fn exercise(mode: &str) {
             .value;
         String::from_utf8(title)
             .unwrap()
-            .contains("click to grab keyboard")
+            .contains("waiting for display")
     });
     wait(|| pixel(500, 300)[..3] == [0, 0, 0]);
     wait(host_visible);

@@ -174,7 +174,7 @@ FEATURES: dict[str, str] = {
     "server.shell": "`vmlab shell` through a server has the size of the window and Ctrl-C, also beside a large output",
     "server.cut": "after a cut the machines and `vm stop` go on, and each command says what goes on at the server",
     "server.console": "`vmlab console` through a server shows a Linux and a Windows machine and takes keys, asks for its password, opens no port on the server, and works again after a cut",
-    "server.console.native": "`vmlab console` through a server shows both machines in the native viewer, which takes keys, keeps its window during a cut and closes with the machine",
+    "server.console.native": "`vmlab console` through a server shows both machines in the native viewer, which takes keys, sends Ctrl+Alt+Delete from its menu, shares text both ways with `--clipboard`, keeps its window during a cut, says that it waits and closes with the machine",
     "server.client": "a lab with a Linux and a Windows machine runs for a client: up, status, exec, shell, logs, a snapshot and its restore, down, destroy",
     "server.client.cut": "the connection is cut during `up`, during `exec` and while the lab only runs: the machines go on, and the client comes back by itself",
     "server.client.second": "a second client of the user controls the lab by its name while the first one is switched off",

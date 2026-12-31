@@ -49,7 +49,7 @@ RUN --mount=type=cache,target=/var/cache/vmlab-build/cargo \
     # The target caches are shared by every checkout's image build, and cargo
     # judges freshness by mtime: stamp this checkout's sources as newest so a
     # build never ships another checkout's binary.
-    find src guest hv -type f -exec touch {} +; \
+    find src guest hv server -type f -exec touch {} +; \
     cargo build --release --locked --bin vmlab --bin vmlab-fastpath; \
     cargo build --release --locked -p vmlab-port; \
     install -D target/release/vmlab-port /out/vmlab-port; \

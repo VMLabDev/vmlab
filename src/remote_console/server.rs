@@ -15,9 +15,10 @@ use std::time::Duration;
 use tokio::io::{AsyncWriteExt as _, split};
 use tokio::sync::mpsc;
 use tokio::time::timeout;
-use tracing::debug;
+use tracing::{debug, warn};
 use vmlab_hv_display::{Capabilities, Client, FrameFlags, Message, Packet};
 use vmlab_link::conn::{Channel, read_message, send_message};
+use vmlab_link::limits::MESSAGE;
 
 use super::message::{CODECS, FromClient, FromServer, bad, decode_input, encode_display, is_state};
 use super::picture::{Marks, Sender, Size};
@@ -305,12 +306,17 @@ pub(crate) async fn serve_input(channel: Channel, machine: Machine) -> io::Resul
     let (messages, mut queue) = mpsc::channel(QUEUE);
     let client = machine.client.clone();
     thread("console-cursor", move || {
+        let mut was_told = false;
         loop {
             let message = client.receive()?.message;
-            if is_state(&message) {
-                messages
-                    .blocking_send(encode_display(&message)?)
-                    .map_err(gone)?;
+            if !is_state(&message) {
+                continue;
+            }
+            let bytes = encode_display(&message)?;
+            if bytes.len() <= MESSAGE {
+                messages.blocking_send(bytes).map_err(gone)?;
+            } else if !std::mem::replace(&mut was_told, true) {
+                warn!("a cursor is too large to be sent, so the client keeps the last one");
             }
         }
     })?;

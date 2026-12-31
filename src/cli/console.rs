@@ -19,6 +19,8 @@
 
 use std::io;
 use std::path::{Path, PathBuf};
+use std::pin::Pin;
+use std::sync::Arc;
 
 use anyhow::{Context, Result, anyhow, bail};
 use tokio::net::UnixStream;
@@ -27,9 +29,13 @@ use super::lab::{current_lab, lab_status, split_vm_ref};
 use crate::cli::daemon;
 use crate::clientd::{self, Want};
 use crate::config::hypervisor::HypervisorKind;
+use crate::proto::server::Server;
 use crate::remote_console;
+use crate::remote_console::clipboard::Shared;
 use crate::status::{MachineKind, PowerState};
 use crate::viewer::{self, ConsoleViewer, Transport};
+
+const CLIPBOARD_NEEDS: &str = "--clipboard requires vmlab-hv-viewer";
 
 pub fn cmd_console(vm_ref: &str, tcp: bool, clipboard: Option<String>) -> Result<()> {
     let rt = tokio::runtime::Runtime::new()?;
@@ -81,7 +87,7 @@ pub fn cmd_console(vm_ref: &str, tcp: bool, clipboard: Option<String>) -> Result
                 return viewer.launch(&lab, &vm);
             }
             ConsoleViewer::Vnc(_) if clipboard.is_some() => {
-                bail!("--clipboard requires vmlab-hv-viewer")
+                bail!(CLIPBOARD_NEEDS)
             }
             ConsoleViewer::Vnc(viewer) => viewer,
         };
@@ -107,10 +113,17 @@ pub fn cmd_console(vm_ref: &str, tcp: bool, clipboard: Option<String>) -> Result
 
 /// The console of a machine that runs on this server, which has said that there
 /// is one.
-pub(super) fn open_from_server(server: &str, lab: &str, vm: &str, tcp: bool) -> Result<()> {
+pub(super) fn open_from_server(
+    server: &str,
+    lab: &str,
+    vm: &str,
+    tcp: bool,
+    clipboard: Option<&str>,
+) -> Result<()> {
     if !tcp {
         match viewer::detect_for(HypervisorKind::Vmlab, false) {
-            ConsoleViewer::Native(_) => return open_native(server, lab, vm),
+            ConsoleViewer::Native(_) => return open_native(server, lab, vm, clipboard),
+            ConsoleViewer::Vnc(_) if clipboard.is_some() => bail!(CLIPBOARD_NEEDS),
             ConsoleViewer::Vnc(Some(_)) => return open_detached(Some(server), lab, vm),
             ConsoleViewer::Vnc(None) => {}
         }
@@ -124,26 +137,46 @@ pub(super) fn open_from_server(server: &str, lab: &str, vm: &str, tcp: bool) -> 
 
 /// The native viewer, from a helper in the background. The helper has nobody to tell
 /// what goes wrong, so the first try is here.
-fn open_native(server: &str, lab: &str, vm: &str) -> Result<()> {
-    let picture = Want::Picture(format!("{lab}/{vm}"));
-    tokio::runtime::Runtime::new()?.block_on(clientd::call(server, picture))?;
-    viewer::spawn_detached_native(server, lab, vm)?;
+fn open_native(server: &str, lab: &str, vm: &str, clipboard: Option<&str>) -> Result<()> {
+    let machine = format!("{lab}/{vm}");
+    tokio::runtime::Runtime::new()?.block_on(async {
+        if clipboard.is_some() {
+            clientd::call(server, Want::Clipboard(machine.clone())).await?;
+        }
+        clientd::call(server, Want::Picture(machine)).await
+    })?;
+    viewer::spawn_detached_native(server, lab, vm, clipboard)?;
     println!("opened {lab}/{vm} in vmlab-hv-viewer");
     Ok(())
 }
 
 /// Shows a machine of a server in the native viewer, until its window closes or the
 /// machine is down. The viewer connects to a socket that is only for it.
-pub fn run_native(server: &str, lab: &str, vm: &str) -> Result<()> {
-    let ConsoleViewer::Native(viewer) = viewer::detect_for(HypervisorKind::Vmlab, false) else {
+pub fn run_native(server: &str, lab: &str, vm: &str, clipboard: Option<String>) -> Result<()> {
+    let ConsoleViewer::Native(mut viewer) = viewer::detect_for(HypervisorKind::Vmlab, false) else {
         bail!("no vmlab-hv-viewer found");
     };
+    viewer.clipboard = clipboard;
     tokio::runtime::Runtime::new()?.block_on(async {
         let folder = socket_folder()?;
         let socket = folder.path().join("display.sock");
         let listener = crate::labd::one_shot::bind_private(&socket)
             .with_context(|| format!("binding {}", socket.display()))?;
-        let mut window = tokio::process::Command::from(viewer.command_at(&socket, lab, vm))
+        let lab_socket = folder.path().join("lab.sock");
+        let _clipboard = match viewer.clipboard {
+            Some(_) => {
+                let server = server.to_owned();
+                let open = move |want| -> Pin<Box<dyn Future<Output = _> + Send>> {
+                    let server = server.clone();
+                    Box::pin(async move { clientd::call(&server, want).await })
+                };
+                let shared = Shared::new(lab, vm, Box::new(open));
+                Some(Server::bind(&lab_socket, Arc::new(shared)).await?)
+            }
+            None => None,
+        };
+        let command = viewer.command_at(&socket, &lab_socket, vm);
+        let mut window = tokio::process::Command::from(command)
             .spawn()
             .context("starting vmlab-hv-viewer")?;
         let machine = format!("{lab}/{vm}");

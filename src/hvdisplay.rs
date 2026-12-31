@@ -185,7 +185,7 @@ impl Surface {
     }
 
     /// The `w`x`h` region at `(x, y)` of buffer `index`, as `B G R x` rows.
-    pub(crate) fn read(&self, index: u32, x: u32, y: u32, w: u32, h: u32) -> io::Result<Vec<u8>> {
+    fn read(&self, index: u32, x: u32, y: u32, w: u32, h: u32) -> io::Result<Vec<u8>> {
         let file = self
             .buffers
             .get(index as usize)
