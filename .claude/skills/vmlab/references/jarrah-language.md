@@ -105,7 +105,7 @@ failed provision that names both the step and its cause, for example
 A value you do not use must still be bound, so a fire-and-forget call reads
 `let k = m.send_keys("enter")`.
 
-```ws
+```jarrah
 // scripts/setup.jrh
 use vmlab
 

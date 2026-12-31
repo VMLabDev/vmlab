@@ -1769,12 +1769,19 @@ async fn shell_on_machine(machine_ref: &str, run_as: As) -> Result<()> {
             })
         })
     };
+    let mut status = tokio::net::UnixStream::connect(path.with_extension("exit")).await?;
     super::tty_attach::attach_tty(
         &path,
         &format!("connected to \"{machine}\" — escape character is ^]"),
         resize,
     )
-    .await
+    .await?;
+    if let Ok(code) = tokio::io::AsyncReadExt::read_i32(&mut status).await
+        && code != 0
+    {
+        std::process::exit(code);
+    }
+    Ok(())
 }
 
 /// A declared machine's **effective** guest OS profile name, resolved
@@ -2068,6 +2075,29 @@ pub fn cmd_exec(vm_ref: &str, timeout: u64, cmd: Vec<String>, run_as: As) -> Res
     )
 }
 
+/// Stream chunks are best effort. Print only a contiguous prefix here,
+/// then take the remainder from the complete reply.
+fn exec_chunk<'a>(
+    chunk: &'a str,
+    stdout: &mut usize,
+    stderr: &mut usize,
+) -> Option<(&'a str, bool)> {
+    let mut fields = chunk.splitn(3, ':');
+    let name = fields.next()?;
+    let offset = fields.next()?.parse::<usize>().ok()?;
+    let text = fields.next()?;
+    let written = match name {
+        "stdout" => stdout,
+        "stderr" => stderr,
+        _ => return None,
+    };
+    if offset != *written {
+        return None;
+    }
+    *written += text.len();
+    Some((text, name == "stderr"))
+}
+
 /// Run a command in one machine's guest and mirror its output and exit code.
 /// Both exec verbs land here; `usage` is the invocation to suggest when the
 /// caller passed nothing to run.
@@ -2086,21 +2116,37 @@ fn exec_on_machine(
     rt()?.block_on(async {
         let (lab, machine) = split_vm_ref(machine_ref)?;
         let (_name, client) = lab_client_for(lab).await?;
+        use std::io::Write;
+        let (mut out, mut err) = (0, 0);
         let result = client
-            .send(LabRequest::MachineExec {
-                machine,
-                cmd: program,
-                args,
-                timeout,
-                user: run_as.user,
-                password: run_as.password,
-            })
+            .send_streaming(
+                LabRequest::MachineExec {
+                    machine,
+                    cmd: program,
+                    args,
+                    timeout,
+                    user: run_as.user,
+                    password: run_as.password,
+                },
+                |chunk| match exec_chunk(&chunk, &mut out, &mut err) {
+                    Some((text, false)) => {
+                        print!("{}", data(text, std::io::stdout()));
+                        let _ = std::io::stdout().flush();
+                    }
+                    Some((text, true)) => {
+                        eprint!("{}", data(text, std::io::stderr()));
+                        let _ = std::io::stderr().flush();
+                    }
+                    None => {}
+                },
+            )
             .await
             .map_err(remote)?;
         let stdout = result["stdout"].as_str().unwrap_or("");
-        print!("{}", data(stdout, std::io::stdout()));
+        print!("{}", data(&stdout[out..], std::io::stdout()));
+        std::io::stdout().flush()?;
         let stderr = result["stderr"].as_str().unwrap_or("");
-        eprint!("{}", data(stderr, std::io::stderr()));
+        eprint!("{}", data(&stderr[err..], std::io::stderr()));
         let code = result["exit_code"].as_i64().unwrap_or(0);
         if code != 0 {
             std::process::exit(code as i32);
@@ -3677,6 +3723,17 @@ mod tests {
             let plain = format_log_line(text, events, LogFormat::Pretty, false);
             assert_eq!(plain, "guest\\u{1b}[2J\\u{9b}31m");
         }
+    }
+
+    #[test]
+    fn exec_stream_keeps_separate_offsets_and_recovers_gaps_from_the_reply() {
+        let (mut out, mut err) = (0, 0);
+        let mut take = |chunk| super::exec_chunk(chunk, &mut out, &mut err);
+        assert_eq!(take("stdout:0:é:"), Some(("é:", false)));
+        assert_eq!(take("stderr:0:x"), Some(("x", true)));
+        assert_eq!(take("stdout:4:z"), None);
+        assert_eq!(&"é:yz"[out..], "yz");
+        assert_eq!(err, 1);
     }
 
     #[test]

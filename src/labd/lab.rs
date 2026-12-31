@@ -588,8 +588,8 @@ async fn abandon_up<T: 'static>(
     held
 }
 
-/// One machine's share-mount task as `up` started it.
-struct ShareMounts {
+/// One machine's share-mount task and its report for a waiting caller.
+pub(super) struct ShareMounts {
     machine: String,
     report: Arc<MountReport>,
     task: tokio::task::JoinHandle<()>,
@@ -2200,6 +2200,30 @@ impl LabRuntime {
         ports.set(wanted);
     }
 
+    /// Start after first boot, which can reboot the guest. The task waits
+    /// for readiness itself, so a single-machine start can return at once.
+    pub(super) fn start_mounting(&self, m: Arc<dyn Machine>) -> ShareMounts {
+        let machine = m.name().to_owned();
+        let report = Arc::new(MountReport::default());
+        let services = self.services();
+        let guard = SettleOnDrop(Arc::clone(&report));
+        let task = tokio::spawn(async move {
+            m.mount_shares(services, Arc::clone(&guard.0)).await;
+        });
+        if let Some(earlier) = self
+            .mount_tasks
+            .lock_recover()
+            .insert(machine.clone(), task.abort_handle())
+        {
+            earlier.abort();
+        }
+        ShareMounts {
+            machine,
+            report,
+            task,
+        }
+    }
+
     /// End `name`'s share-mount task, if one is still running (§7.5). The
     /// abort drops the task's future mid-attempt or mid-sleep, and its
     /// `SettleOnDrop` settles the report, so nothing waiting on the mounts
@@ -3369,31 +3393,8 @@ impl LabRuntime {
                     // wait for readiness, and may reboot the guest under a
                     // mount made before it. A machine whose guest mounts for
                     // itself does nothing here.
-                    let report = Arc::new(MountReport::default());
-                    let task = tokio::spawn({
-                        let m = Arc::clone(&m);
-                        let services = me.services();
-                        let guard = SettleOnDrop(Arc::clone(&report));
-                        let report = Arc::clone(&report);
-                        async move {
-                            let _settle = guard;
-                            m.mount_shares(services, report).await;
-                        }
-                    });
-                    // A task from an earlier `up` still retrying would race
-                    // this one on the same guest: this one replaces it.
-                    if let Some(earlier) = me
-                        .mount_tasks
-                        .lock_recover()
-                        .insert(n.clone(), task.abort_handle())
-                    {
-                        earlier.abort();
-                    }
-                    mounts.lock_recover().push(ShareMounts {
-                        machine: n.clone(),
-                        report,
-                        task,
-                    });
+                    let mount = me.start_mounting(Arc::clone(&m));
+                    mounts.lock_recover().push(mount);
                     // After first-boot, before any provision (§19.4): the
                     // first-boot script is the template's and runs under the
                     // agent the template sealed; every provision after it
@@ -10165,6 +10166,21 @@ lab "t" {
             seen,
             "an attempt ran after the stop"
         );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn vm_start_resumes_mounting_after_a_stop() {
+        let dir = tempfile::tempdir().unwrap();
+        let (lab, calls) = up_with_a_mount_that_never_succeeds(dir.path()).await;
+        lab.stop_machine("lin", false).await.unwrap();
+        let before = calls.load(Ordering::SeqCst);
+        super::super::start_machine_request(&lab, "lin", &daemon_log("lin"))
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        assert!(calls.load(Ordering::SeqCst) > before);
+        lab.stop_machine("lin", false).await.unwrap();
+        assert_mounting_ended(&lab, &calls).await;
     }
 
     #[tokio::test(start_paused = true)]
