@@ -2308,7 +2308,8 @@ mod tests {
         assert_eq!(back, text);
     }
 
-    #[tokio::test]
+    // The link daemon mounts the files, and an access to them can block a thread.
+    #[tokio::test(flavor = "multi_thread")]
     async fn pf4_a_port_stays_open_over_a_cut_and_a_new_start_of_the_machine() {
         let server = server();
         let mut here = here(&server).await;
@@ -2379,7 +2380,8 @@ mod tests {
         .await;
     }
 
-    #[tokio::test]
+    // The link daemon mounts the files, and an access to them can block a thread.
+    #[tokio::test(flavor = "multi_thread")]
     async fn pf6_datagrams_reach_the_guest_and_come_back() {
         let server = server();
         let here = here(&server).await;
@@ -2405,7 +2407,8 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    // The link daemon mounts the files, and an access to them can block a thread.
+    #[tokio::test(flavor = "multi_thread")]
     async fn pf5_a_taken_port_has_a_reason_and_opens_when_it_is_free() {
         let server = server();
         let here = here(&server).await;
