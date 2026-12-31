@@ -4,6 +4,7 @@
 
 mod client;
 mod core;
+pub mod font;
 mod input;
 mod lease;
 pub mod protocol;

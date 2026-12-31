@@ -85,8 +85,30 @@ A video on a slow connection is what the codec of V6 is for.
 
 `e2e/scenarios/server_client.py` shows a Linux and a Windows machine in `vmlab-hv-viewer`, through
 the port service, on a client and a server without a graphics card. Keys that are typed in the
-window reach the guest. During a cut the window stays and is black, and after it the picture
+window reach the guest. During a cut the window stays, is black and says in its title that it waits, and after it the picture
 is back. The window closes when the machine stops.
+
+## Compared with a machine on this computer
+
+| Part | On a server | Remark |
+|---|---|---|
+| Keyboard, layouts | same | The viewer sends the place of each key. The layout is that of the guest |
+| Grab, release chord, menu of keys, title | same | In WSL there is no grab. The menu sends the keys that Windows takes |
+| Lights of the keyboard (Caps Lock and others) | same | |
+| Mouse, absolute | same | |
+| Mouse, relative | missing | Also on this computer |
+| Buttons and vertical wheel | same | |
+| Horizontal wheel | missing | Also on this computer |
+| Cursor | same | The viewer draws it. An image of more than 1 MiB after packing is not shown |
+| The guest follows the size of the window | same | 200 ms after the last change |
+| Several screens | missing | Also on this computer: a window shows one screen |
+| Text of the clipboard, directions, limits | same | `"clipboard": false` in `server.json` turns it off for a server |
+| Files and pictures in the clipboard | missing | Also on this computer |
+| Picture | different | The changed blocks, without loss, in shared memory. On this computer the graphics card can share it without a copy |
+| After a loss | different | The window waits and connects again in both cases. On a server it closes when the machine is down for 5 s |
+| Keys that are down at a loss | same | The guest gets them up when the server sees the loss |
+| Sound and microphone | missing | A later part of S4 |
+| Windows of shared apps (`vmlab app`) | missing | Not a part of S4 |
 
 ## What limits it
 

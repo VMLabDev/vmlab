@@ -177,8 +177,8 @@ server, `x86_64/debian-13@13.20261001.1` and
 `x86_64/windows-server-2025@26100.1742.9`, with an ISO image of its own. The
 connection is cut during `up`, during `exec` and while no command runs. The scenario
 reads both consoles with its own small VNC client (`rfb.py`) and shows them in the native
-viewer on Xvfb, types at one, restores
-a snapshot, and then a second client works on the lab by its name while the first
+viewer on Xvfb, types at one, unlocks Windows from the menu of the viewer, shares the
+clipboard with it both ways, restores a snapshot, and then a second client works on the lab by its name while the first
 one is off. It copies the templates from `VMLAB_E2E_LEGACY_STORE` as the legacy
 scenario does, and fails without them.
 

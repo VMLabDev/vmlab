@@ -48,6 +48,10 @@ struct Entry {
     /// away (W4). The user writes it into the file.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     file_wait: Option<u16>,
+    /// `false`: no text goes to the clipboard of a machine there, or comes from it.
+    /// The user writes it into the file too.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    clipboard: Option<bool>,
 }
 
 /// W4. A shorter one than the least would end before a dead connection is seen.
@@ -85,6 +89,8 @@ pub(crate) struct Known {
     pub account: Option<String>,
     /// How long the server waits for files of this machine (W4).
     pub wait: Duration,
+    /// Whether consoles may share the clipboard of this machine.
+    pub clipboard: bool,
     pub pairing: PairingId,
     client: Client,
 }
@@ -196,6 +202,7 @@ impl Servers {
         );
         Ok(Known {
             wait: Duration::from_secs(wait.into()),
+            clipboard: entry.clipboard.unwrap_or(true),
             pairing,
             address: entry.address,
             account: entry.account,
@@ -324,6 +331,7 @@ impl Servers {
             key,
             account: Some(answer.account),
             file_wait: None,
+            clipboard: None,
         };
         crate::durable_json::save(&new.path().join(ENTRY), &entry)?;
         let (server, renewed) = self.keep(new, &entry, server.as_deref(), &answer.server)?;
@@ -362,6 +370,7 @@ impl Servers {
             key,
             account: seen.account,
             file_wait: None,
+            clipboard: None,
         };
         crate::durable_json::save(&new.path().join(ENTRY), &entry)?;
         let (server, renewed) = self.keep(new, &entry, wanted, &own_name)?;
@@ -394,7 +403,8 @@ impl Servers {
             let old = self.folder.join(&name);
             // The user has written it there.
             let mut entry = entry.clone();
-            entry.file_wait = self.entry(&name)?.file_wait;
+            let old_entry = self.entry(&name)?;
+            (entry.file_wait, entry.clipboard) = (old_entry.file_wait, old_entry.clipboard);
             crate::durable_json::save(&new.path().join(ENTRY), &entry)?;
             for file in [KEY, ENTRY] {
                 std::fs::rename(new.path().join(file), old.join(file))
@@ -526,6 +536,8 @@ pub(crate) enum NoConnection {
     Failed(String),
     /// The connection is there, and the server does not give what was asked for.
     Refused(String),
+    /// The user has turned the clipboard off for this server.
+    ClipboardOff,
 }
 
 impl NoConnection {
@@ -551,6 +563,7 @@ impl NoConnection {
             NoConnection::Version(_) | NoConnection::Service(_) => "another version of vmlab",
             NoConnection::Failed(_) => "the connection failed",
             NoConnection::Refused(_) => "refused",
+            NoConnection::ClipboardOff => "the clipboard is off",
         }
     }
 
@@ -587,6 +600,10 @@ impl NoConnection {
                 format!("The connection to the server \"{server}\" failed: {why}")
             }
             NoConnection::Refused(why) => format!("The server \"{server}\" refused it: {why}"),
+            NoConnection::ClipboardOff => format!(
+                "The clipboard is turned off for the server \"{server}\": {SERVERS}/{server}/{ENTRY} \
+                 in the configuration of vmlab on this machine has `\"clipboard\": false`."
+            ),
         }
     }
 }
@@ -782,6 +799,7 @@ mod tests {
 
         let mut entry = here.entry(&names[1]);
         entry.file_wait = Some(45);
+        entry.clipboard = Some(false);
         let path = here.servers.folder.join(&names[1]).join(ENTRY);
         crate::durable_json::save(&path, &entry).unwrap();
         let (offer, _waiting) = open(&server, BOB).await;
@@ -789,6 +807,8 @@ mod tests {
         assert!(paired.renewed);
         // What the user has set stays.
         assert_eq!(here.entry(&names[1]).file_wait, Some(45));
+        assert!(!here.servers.load(&names[1]).unwrap().clipboard);
+        assert!(here.servers.load(&names[0]).unwrap().clipboard);
         assert_eq!(paired.server, names[1]);
         assert_eq!(key(&names[0]), of_alice);
         assert_ne!(key(&names[1]), of_bob);

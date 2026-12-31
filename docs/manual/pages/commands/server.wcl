@@ -114,7 +114,7 @@ page cmd_server {
       | "`debug gdb`" | "Refused. It opens a port for the debugger, and the server opens none for a client. Run it and the debugger on the server." |
       | "`lab move`" | "Refused. The disks of a lab on a server belong to its folder on your machine. Destroy the lab there and start it from the new folder." |
       | "`template build --file`" | "Refused. Import the file in the `vmlab.wcl` of its folder, and build there without `--file`." |
-      | "`worktree`, `app`, `dev`, `console --clipboard`" | "Not yet." |
+      | "`worktree`, `app`, `dev`" | "Not yet." |
       | "`jrhi`, `server`" | "Always run on your own machine." |
   }
 
@@ -217,6 +217,12 @@ page cmd_server {
     20 seconds, and then gets an error. To change the time, write
     `"file_wait": <seconds>`, at least 8, into
     `~/.config/vmlab/servers/<server>/server.json`.
+  DOC
+
+  p <<DOC
+    `vmlab console --clipboard` shares text with a machine on the server. To never
+    share it with this server, write `"clipboard": false` into the same file. That
+    also stops a window that is open.
   DOC
 
   p <<DOC

@@ -262,6 +262,7 @@ meaning yet, so each must be zero.
 | `ports` | 7 | interactive | S3 | Which forwards run, and which of them are open on the client: section 6.8 |
 | `picture` | 8 | interactive | S4 | The pictures of a machine without loss: section 6a. The data of `OPEN` is as for `vnc` |
 | `input` | 9 | interactive | S4 | Keys, buttons and the pointer to a machine, and its cursor back: section 6a |
+| `clipboard` | 10 | bulk | S4 | One request for the clipboard of a machine: section 6a |
 | `sound` | | interactive | S4 | The sound of a machine: V11 of [t2-console.md](t2-console.md) |
 
 The later cards add the messages of their kinds to this document.
@@ -274,7 +275,7 @@ data. A kind that the link daemon cannot serve yet gets `REFUSE` with the code 2
 directory of the account, and copies bytes both ways until one side ends. It opens no port.
 A name that is not made of two DNS labels, and a machine without a console, get `REFUSE`
 with the code 3. A connection has at most 32 consoles at a time. A `picture` channel counts as
-one, and so many `input` channels may be open beside them.
+one, and so many `input` channels and as many `clipboard` channels may be open beside them.
 
 - **X10.** `vmlab console` runs in two steps. First the command runs on the server like each
   other one, and only looks: which lab the folder means, if the machine is there, runs and
@@ -283,7 +284,8 @@ one, and so many `input` channels may be open beside them.
   it (section 6a). Else the client opens a port on its own `127.0.0.1` with the password of
   PRD §11, or a private socket for a viewer from the user's settings, and each viewer gets a
   `vnc` channel. After a cut the picture ends. The port stays, and a viewer that connects
-  again gets the picture back. The clipboard comes later in S4.
+  again gets the picture back. `--clipboard` needs the native viewer, as on the same computer
+  (I12).
 
 `command`: the client sends one message, JSON with the `words` of the command, the present
 `folder`, the name of the `lab`, the allowed `variables`, if `input` follows, and the
@@ -365,6 +367,7 @@ is found by the missing `PONG` (section 9).
 | Pictures on the way that the viewer has not shown | 2 | the server waits (V2) |
 | One side of a picture, and all of its pixels | 16,384 pixels, 256 MiB | the client ends the channel |
 | One display message in `input`, after unpacking | 4 MiB and 24 bytes | the reader ends the channel |
+| One text in `clipboard` | 16 MiB | the reader ends the channel |
 
 - **C22.** The numbers are constants in one place, and each has a test. A full table of
   unknown connections does not touch the ones that are up. The port service must stay
@@ -1070,7 +1073,8 @@ The speed is in [s3-ports.md](s3-ports.md).
 The rules are V1 to V12 of [t2-console.md](t2-console.md). The measured times are in
 [s4-console.md](s4-console.md).
 
-- **I1.** The native viewer is not changed. It reads a `display.sock` with pictures in shared
+- **I1.** The native viewer is the one for local machines, and it does not know that a machine is
+  on a server. It reads a `display.sock` with pictures in shared
   memory. On the server the link daemon is such a reader of the machine, so it needs no
   graphics card. On the client the hidden command `__vncbridge --native` serves a socket of
   the same kind, in a private folder, and starts the viewer at it. This helper ends with the
@@ -1120,9 +1124,31 @@ A number has its lowest byte first. The first byte of each message is its kind.
   message ends the channel.
 - **I9.** When the `input` channel ends, vmlab-hv lets go of all keys and buttons that are
   down, as it does for a viewer on the same computer.
-- **I10.** While the server is away the window is black, as it is on the same computer while a machine
-  starts again. The first plan was that the viewer says that it waits. That needs a change of the
-  viewer for local machines too, which server mode must not make.
+- **I10.** While the server is away the window is black, and its title says `waiting for display`. The
+  viewer does the same on this computer while a machine starts again. Before, the title kept the
+  state from before the cut, so the user could not see that nothing reaches the machine.
+- **I11.** The release chord together with the right button opens a menu in the window, with
+  Ctrl+Alt+Delete, Alt+Tab, Alt+F4, the Windows key and Windows+Tab (V8). The viewer draws it, so
+  it is there for each machine and each desktop. The title says `keyboard grabbed` only when the
+  viewer has the grab, and in WSL it does not try, because Windows takes the keys first (L3).
+
+`clipboard`:
+
+| From | Kind | Content |
+|---|---|---|
+| Client | 1 get | Nothing. The server answers with a text |
+| Both | 2 text | A part of a text in UTF-8, of at most 256 KiB. It can end inside of a character |
+| Both | 3 end | The text is complete. A server that got a text answers with this message |
+| Server | 4 failed | Why there is no other answer |
+
+- **I12.** The viewer asks the lab daemon for the clipboard of a machine. For a machine on a server
+  the helper serves a socket with only these two requests, for only this machine, and
+  passes each request through a channel of its own. The link daemon asks the lab
+  daemon there. So the directions, the focus and the limits are those of a local machine
+  (V9), and without `--clipboard` the socket is not there.
+- **I13.** Only the client opens the channel, so a server cannot ask for the clipboard of the user.
+  `"clipboard": false` in the `server.json` of a server turns it off (K3). The client program
+  looks at it for each request, so it also holds for a window that is open.
 
 ## 7. Two clients and one lab
 
@@ -1363,8 +1389,8 @@ has that, so it looks for the link and sends it as `--source`.
 | `lab move` | The state of a lab hangs on the client and the path of its folder (F4). | Run the lab from its folder, or destroy it there and start it from the new one. |
 | `template build --file` | The client makes its list from the `vmlab.wcl` of a folder (F8, F10). Another file could name any path, and no question would have been asked for it. | Import the file in the `vmlab.wcl` of its folder and build without `--file`. |
 
-**Not yet:** `worktree` waits for labs of a client that can make a freeze (O5), `console
---clipboard` for S4, and `app` and `dev` for S5.
+**Not yet:** `worktree` waits for labs of a client that can make a freeze (O5), and `app`
+and `dev` for S5.
 
 ## 9. When the connection is lost
 
@@ -1399,7 +1425,7 @@ has that, so it looks for the link and sends it as `--source`.
 | `console` with a VNC viewer | the picture ends. A port that `console --tcp` holds stays open | the viewer connects again | |
 | `up`, `down`, `destroy`, snapshots, pulls, template builds | go on at the server, the command on the client ends | `vmlab status` and `vmlab logs` show the result | `up` stops at the first file that it cannot read, with the name of the client and of the file. `vmlab logs` keeps this message as `client.files_lost` |
 | Port forwards on the client | the port stays open, its connections end with a reset (PF6) | new connections work, on the same port | the port stays open until the client program ends |
-| `console` with the native viewer | the window stays and is black | shows the picture again. When the machine is down for 5 s, the window closes | the window waits until the user closes it |
+| `console` with the native viewer | the window stays, is black and says in its title that it waits | shows the picture again. When the machine is down for 5 s, the window closes | the window waits until the user closes it |
 
 - **W4.** The 20 s count from the last byte that came from the client, or from the mount when
   the client has never opened its `files` channel. The FUSE test
@@ -1594,4 +1620,4 @@ have added files, ports, console, clipboard and microphone. The result is in
 | O3 | Decided: messages of bytes, with the content after them. Small files do not come with the list, and `fetch` gets one in one round trip (section 6.5) | S1 |
 | O4 | Resolved in section 8.3. Unnamed results go under `vmlab-results/` in the client lab. | S3 |
 | O5 | Labs in linked git worktrees on a frozen lab (PRD §21). They need the main checkout, which is outside of the lab folder. Refused until a card covers them | after S5 |
-| O6 | Decided for the picture: changed blocks without loss as the base, and VP9 in 4:4:4 for an area that changes all the time. Proposed for the rest: the clipboard only when the user asked for it, sound without a codec, the microphone off until the user turns it on ([t2-console.md](t2-console.md), V1 to V12). S4 confirms the proposals | T2, S4 |
+| O6 | Decided for the picture: changed blocks without loss as the base, and VP9 in 4:4:4 for an area that changes all the time. Decided for the clipboard: only when the user asked for it (I12, I13). Proposed for the rest: sound without a codec, the microphone off until the user turns it on ([t2-console.md](t2-console.md), V1 to V12). S4 confirms the proposals | T2, S4 |
