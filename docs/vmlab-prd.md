@@ -2,15 +2,15 @@
 
 **Status:** Draft v1
 **Date:** 2026-06-12
-**Depends on:** WCL (spec complete, implemented), wscript (assumed complete before this PRD is executed)
+**Depends on:** WCL (spec complete, implemented), Jarrah (assumed complete before this PRD is executed)
 
 ---
 
 ## 1. Overview
 
-vmlab is a single-host virtual machine lab orchestrator. It defines **labs** — named groups of VMs and virtual networks — declaratively in WCL, builds and manages reusable **templates** (the Vagrant-box analogue), and drives lab automation through **wscript scripts** that can interact with guests at every level: power state, snapshots, keystrokes and mouse input, screenshot capture with image matching and OCR, and command execution and file transfer via the vmlab guest agent (`vmlab-agent`, a virtio-serial channel).
+vmlab is a single-host virtual machine lab orchestrator. It defines **labs** — named groups of VMs and virtual networks — declaratively in WCL, builds and manages reusable **templates** (the Vagrant-box analogue), and drives lab automation through **Jarrah scripts** that can interact with guests at every level: power state, snapshots, keystrokes and mouse input, screenshot capture with image matching and OCR, and command execution and file transfer via the vmlab guest agent (`vmlab-agent`, a virtio-serial channel).
 
-A two-tier daemon system owns all runtime state: a per-user **supervisor** manages lab lifecycle, the template store, and cross-lab/cross-host networking, and spawns one **lab daemon** per running lab that owns that lab's QEMU processes, network fabric, and state — so labs are fault- and contention-isolated from each other. The CLI is a client of both tiers; wscript scripts are written against a clean lab/VM API and are never aware of the daemons' existence.
+A two-tier daemon system owns all runtime state: a per-user **supervisor** manages lab lifecycle, the template store, and cross-lab/cross-host networking, and spawns one **lab daemon** per running lab that owns that lab's QEMU processes, network fabric, and state — so labs are fault- and contention-isolated from each other. The CLI is a client of both tiers; Jarrah scripts are written against a clean lab/VM API and are never aware of the daemons' existence.
 
 vmlab runs machines on QEMU/KVM, driven directly over QMP — no libvirt — and, per machine, on vmlab-hv, its own hypervisor, as that grows (§22). Hosts are Linux, with **WSL2 explicitly supported as a first-class host environment**, which constrains the networking design (see §9).
 
@@ -18,7 +18,7 @@ vmlab runs machines on QEMU/KVM, driven directly over QMP — no libvirt — and
 
 - Reproducible multi-VM labs defined in a single `vmlab.wcl` file, validated by WCL schema before anything touches QEMU.
 - Template building with the same automation machinery used for provisioning — boot an installer ISO, drive it with keystrokes and screen matching, seal, store.
-- A scripting surface (wscript) rich enough to fully automate guests that have no automation hooks of their own — i.e. screen-driven automation as a first-class capability, not a fallback.
+- A scripting surface (Jarrah) rich enough to fully automate guests that have no automation hooks of their own — i.e. screen-driven automation as a first-class capability, not a fallback.
 - A self-contained virtual network stack — switching, DHCP, DNS, routing, NAT, port forwarding, traffic filtering and redirection — that requires no root privileges and no host network configuration, and works identically on bare Linux and WSL2.
 - Sensible zero-config defaults: a lab with no network declarations still gets working networking, addressing, and name resolution.
 
@@ -52,8 +52,8 @@ vmlab runs machines on QEMU/KVM, driven directly over QMP — no libvirt — and
 | **Template** | A reusable, sealed base image (qcow2 + metadata) stored in the local template store, keyed by `arch + name + version`. The Vagrant-box analogue. |
 | **VM** | An instance in a lab, created as a linked clone (qcow2 backing file) of a template. Disposable by default. |
 | **Segment** | A named L2 network. Implemented as a virtual switch inside its owning daemon — the lab daemon for lab segments, the supervisor for global ones. Per-lab by default; declarable as `global` to span labs (and hosts). |
-| **Provision script** | A wscript script listed in `vmlab.wcl`, run during `vmlab up` after its VMs are ready. Receives a lab handle. |
-| **Handler** | A wscript function bound to a daemon event (lifecycle, error, disk-space) for a lab or VM. |
+| **Provision script** | A Jarrah script listed in `vmlab.wcl`, run during `vmlab up` after its VMs are ready. Receives a lab handle. |
+| **Handler** | A Jarrah function bound to a daemon event (lifecycle, error, disk-space) for a lab or VM. |
 | **Guest OS profile** | A named bundle of hardware defaults (firmware, machine type, devices) applied to a VM or template. |
 | **Ready** | A VM is *ready* when its vmlab guest agent answers its handshake. `vmlab up` returns once every machine has started, every machine something waits on (a first-boot, a provision or playbook, a dependent) is ready, and all provision scripts have completed; a machine nothing waits on may still be booting (§7.2). `vmlab up --wait` also waits until every machine it brought up is ready. |
 | **Dev machine** | A machine marked `@dev`: a machine with a synced workspace (§19). VM or container, Windows or Linux — one contract for both. |
@@ -92,7 +92,7 @@ vmlab is a two-tier daemon system: one **supervisor** per user, one **lab daemon
 - **Supervisor (`vmlabd`).** One per user, auto-started by the CLI. Owns: spawning a lab daemon on `up` and reaping it on a full `down` (no machines named, or `vmlab lab stop`) and on `destroy`, which releases the lab's name — a partial `down`, a `vm stop` or a failed `up` leave the daemon up with machines stopped (see §7.1 for how the next `up` keeps it from running a stale lab file); the registry of running labs (name → root, socket, pid, state); **global segments** (§9.2) — shared switches live here, with lab daemons attached as trunk ports; cross-host peering; serialised writes to the template store (pulls, builds, imports — so concurrent labs can't corrupt it; reads are lock-free); host-level watchdogs (`host.disk_low`); and an aggregated event stream across all labs. A lab name — the effective name of §3.2 — is unique within this host registry. `lab.ensure` and `lab.restart` refuse a name already registered at another canonical root with a `conflict` error naming that root and the steps that release the name — a full `vmlab down` there, or `vmlab lab stop <name>` from anywhere (the way out when that directory is gone) — or renaming this lab. The CLI verbs that reach a lab's daemon without `lab.ensure` — `status`, `down`, `destroy`, `console`, `dev sync` — check the registered root first and refuse with the same conflict (exit 5), so a second checkout declaring the same name can neither read nor stop nor destroy the first one's lab. Startup ends at the first successful ping. If the daemon exits before then or fails to answer within 120 seconds, the supervisor reaps it (killing it on timeout), releases the name and reports a startup error without a crash event. If a running lab daemon dies unexpectedly, the supervisor detects it, emits `lab.daemon_crashed`, and marks the lab failed — it does not silently restart it.
 - **Lab daemon.** One per running lab, owning everything lab-scoped: that lab's QEMU processes, QMP and guest-agent channels, lab-local segments and their DHCP/DNS/routing/rules, clones and snapshots, lab state, and lab events (forwarded up to the supervisor's aggregate stream). A lab daemon's failure is contained to its lab; other labs and the supervisor are unaffected.
 - **CLI.** Connects to the supervisor for discovery and host-scoped verbs (template store, `status` across labs, daemon control), then talks **directly** to the relevant lab daemon's socket for lab-scoped operations — no proxying in the hot path. **It drives only daemons of its own build.** The daemons outlive the `vmlab` that started them, so a vmlab installed over a running one meets daemons of the build before; the wire carries no protocol version by which two builds could be judged compatible, so the build is the unit. On connecting, the CLI asks the supervisor and the lab daemon for their build (`version`: the crate version plus the git revision it was built from, `0.31.0+1a2b3c4`, so two developer builds of one version are told apart) and refuses one that differs from its own — naming both builds and the one fix, `vmlab daemon stop` then retry — rather than meeting the difference later as a `vmlab.wcl` digest that "changed" or anything else two builds disagree on. A daemon too old to answer `version` is refused the same way. `vmlab daemon stop` and `daemon status` are exempt, being how an old daemon is stopped and seen; `vmlab lab list` lists a lab of another build from the registry alone.
-- **wscript runtime.** Executes **inside the lab daemon** — it must react to events and co-locating it with the lab's state and event stream keeps everything in one place. The script-facing contract is unchanged: scripts get the lab/VM API (§10) and remain daemon-unaware.
+- **Jarrah runtime.** Executes **inside the lab daemon** — it must react to events and co-locating it with the lab's state and event stream keeps everything in one place. The script-facing contract is unchanged: scripts get the lab/VM API (§10) and remain daemon-unaware.
 - **QEMU.** One process per VM, launched by its lab daemon with `-qmp`, the `vmlab.agent.0` virtio-serial channel, VNC display, and one stream-socket netdev per NIC into the lab daemon's switch.
 
 The supervisor and lab daemon save `labs.json` and `.vmlab/state.json` by
@@ -229,7 +229,7 @@ permitted to inspect QEMU's process arguments can still read it.
 
 ## 5. Configuration model (`vmlab.wcl`)
 
-> **⚠ Binding note — syntax.** All WCL fragments in this document sketch *intent only*. The exact syntax — block forms, attribute names where they collide with WCL conventions, schema declarations — must follow the WCL spec and its native schema system. The implementer should treat the semantics described here as the contract and derive the surface from the WCL spec. The same applies to every wscript fragment: the API binds to the wscript spec's actual function/type/module syntax.
+> **⚠ Binding note — syntax.** All WCL fragments in this document sketch *intent only*. The exact syntax — block forms, attribute names where they collide with WCL conventions, schema declarations — must follow the WCL spec and its native schema system. The implementer should treat the semantics described here as the contract and derive the surface from the WCL spec. The same applies to every Jarrah fragment: the API binds to the Jarrah spec's actual function/type/module syntax.
 
 A lab file declares, at minimum, a lab name and one or more VMs. Everything else has defaults.
 
@@ -274,7 +274,7 @@ lab "ad-lab" {
 
     # Configuration steps live in the machine they configure, and run in the
     # order they appear here once it is ready.
-    provision "scripts/setup.ws" { }
+    provision "scripts/setup.jrh" { }
     playbook "playbooks/baseline" {
       play = "baseline"
       var "tz" { value = "UTC" }       # tz = UTC in the run's --var-file, for this machine only
@@ -297,8 +297,8 @@ lab "ad-lab" {
     nic { segment = "dmz" }
   }
 
-  on "vm.crashed"    run "scripts/collect-dumps.ws"
-  on "host.disk_low" run "scripts/alert.ws"
+  on "vm.crashed"    run "scripts/collect-dumps.jrh"
+  on "host.disk_low" run "scripts/alert.jrh"
 }
 ```
 
@@ -308,7 +308,7 @@ Configuration steps target structurally: `provision {}` and `playbook {}` are de
 
 A playbook run pushes config-weave and the playbook folder into one **guest directory**: the block's `guest_dir`, else the machine's profile's `playbook_dir` (§5.3), else `/var/lib/vmlab/weave` on Linux and `C:\weave` on Windows. The Linux default sits under `/var` because that is writable on read-only-root guests (image-based and verity-rooted systems, NixOS) and persists across reboots; vmlab creates the directory before pushing. The binary lands at `<dir>/config-weave` (`config-weave.exe` on Windows) and each playbook at `<dir>/playbooks/<flattened path>`. vmlab re-pushes the binary when the one last pushed to that machine had a different SHA-256 **or went to a different path**, or when `<binary> version` fails in the guest (a snapshot restore rolled it away). A block naming **`guest_bin`** — the absolute path of a config-weave already in the guest, as an image that converges its own `/etc` ships one — pushes no binary: vmlab probes `<guest_bin> version` and fails naming the path when it is missing or does not answer, and the playbook folder is still pushed to the guest directory. Such a block needs no host-side config-weave binary and is not subject to the x86_64 limit.
 
-`vmlab validate` (and implicitly every other verb) evaluates the lab file against the vmlab WCL schema and fails before any side effect on errors including: unknown attributes, missing templates, undeclared segment references, static IPs outside their segment's subnet, duplicate static IPs/MACs, a `depends_on` or `depends_on_provision` entry naming an undeclared machine or the machine itself, cycles within either key (the two are separate graphs: a loop that crosses them cannot deadlock, because starting a machine never waits for provisioning, and is allowed), missing script files, archless or malformed template references, `scratch` VMs missing `arch`/`profile`/`disk`, `secure_boot = true` on a VM whose firmware resolves to SeaBIOS (§5.2 — either value may have been inherited, so the message names the layer each came from), a `secure_boot_keys`/`secure_boot_vars` key store where secure boot is off (named the same way), both of those set on one block, or a `secure_boot_vars` file that does not exist, playbook variable names that are not WCL identifiers or are set twice on one block, a playbook `guest_dir` or `guest_bin` that is not absolute for the machine's guest family (a drive-letter path on Windows, `/…` on Linux and macOS, either where the family is unknown), a Windows `guest_bin` not ending in `.exe`, a playbook on a macOS guest naming no `guest_bin` (§5.3), and wscript compilation errors in all referenced scripts. The goal mirrors Config Weave: validation catches everything that can be caught without touching QEMU.
+`vmlab validate` (and implicitly every other verb) evaluates the lab file against the vmlab WCL schema and fails before any side effect on errors including: unknown attributes, missing templates, undeclared segment references, static IPs outside their segment's subnet, duplicate static IPs/MACs, a `depends_on` or `depends_on_provision` entry naming an undeclared machine or the machine itself, cycles within either key (the two are separate graphs: a loop that crosses them cannot deadlock, because starting a machine never waits for provisioning, and is allowed), missing script files, archless or malformed template references, `scratch` VMs missing `arch`/`profile`/`disk`, `secure_boot = true` on a VM whose firmware resolves to SeaBIOS (§5.2 — either value may have been inherited, so the message names the layer each came from), a `secure_boot_keys`/`secure_boot_vars` key store where secure boot is off (named the same way), both of those set on one block, or a `secure_boot_vars` file that does not exist, playbook variable names that are not WCL identifiers or are set twice on one block, a playbook `guest_dir` or `guest_bin` that is not absolute for the machine's guest family (a drive-letter path on Windows, `/…` on Linux and macOS, either where the family is unknown), a Windows `guest_bin` not ending in `.exe`, a playbook on a macOS guest naming no `guest_bin` (§5.3), and Jarrah compilation errors in all referenced scripts. The goal mirrors Config Weave: validation catches everything that can be caught without touching QEMU.
 
 Network validation (§9) requires a segment CIDR with zero host bits when
 `subnet` is set. Route gateways must be unicast hosts on the declared subnet.
@@ -486,13 +486,13 @@ The supervisor queries labs concurrently with a three-second timeout per lab. An
 
 Embedded template first-boot scripts cannot call `usb_attach` or `usb_attach_force` successfully on any machine, even with `usb = true`. Both return an error naming the target before selector resolution. Use a lab provision or the CLI to attach host devices.
 
-**Attach** (`machine.usb_attach`; `vmlab usb attach`; wscript `usb_attach`) refuses, in this order:
+**Attach** (`machine.usb_attach`; `vmlab usb attach`; Jarrah `usb_attach`) refuses, in this order:
 
 1. A container — USB passthrough is for VMs.
 2. A VM that is not running (a suspended one is refused as for every other operation that would change it), or one booted without `usb = true`: *"set `usb = true` on <vm> and restart it"*.
 3. A malformed selector, or one matching no device or several.
 4. A device another machine holds, in this lab or any other, naming the holder as `lab/vm`.
-5. A device with a HID boot keyboard or mouse interface (class 03, protocol 01 or 02) unless forced (`--force`, wscript `usb_attach_force`): the host is probably using it as input, and loses it while it is attached. A receiver carrying both is named a keyboard.
+5. A device with a HID boot keyboard or mouse interface (class 03, protocol 01 or 02) unless forced (`--force`, Jarrah `usb_attach_force`): the host is probably using it as input, and loses it while it is attached. A receiver carrying both is named a keyboard.
 6. A device that carries a filesystem the host has mounted, unless forced (the same `--force` and `usb_attach_force`): the attach takes the disk from the host's storage driver at once, so the mount loses its disk and what the host has not written yet. The block devices are those sysfs lists below the USB device, with their partitions and the mappings stacked on them (dm-crypt, LVM), each looked up by `major:minor` in `/proc/self/mountinfo`. The refusal names every block device and mount point and says to unmount first.
 7. A device node, `/dev/bus/usb/BBB/DDD`, the vmlab process cannot open read-write. A stock node is `root:root 0664`, so this is the usual first refusal. It names the node and two fixes, one line each: `sudo setfacl -m u:<user>:rw <node>` for now, and a udev rule (`SUBSYSTEM=="usb", ATTR{idVendor}=="…", ATTR{idProduct}=="…", TAG+="uaccess"`) for good.
 
@@ -502,7 +502,7 @@ The attach sends `device_add` of `usb-host` on `usbx.0` with the id `usbhost-<po
 
 At open, vmlab-hv queries the active configuration even when the device advertises only one. At configuration zero it waits for the guest to select a configuration before claiming interfaces. If reclaiming the original configuration fails, vmlab-hv releases partial claims and attempts to reconnect all drivers displaced at open.
 
-**Detach** (`machine.usb_detach`; `vmlab usb detach`; wscript `usb_detach`/`usb_detach_all`) resolves its selector against what the VM holds, not against the host — the device may already be gone — or takes every one with `--all`. It is QMP `device_del`, waiting for QEMU's `DEVICE_DELETED` naming the device. The tracking is dropped even when QEMU no longer knows the device, so a detach never leaves a phantom attachment.
+**Detach** (`machine.usb_detach`; `vmlab usb detach`; Jarrah `usb_detach`/`usb_detach_all`) resolves its selector against what the VM holds, not against the host — the device may already be gone — or takes every one with `--all`. It is QMP `device_del`, waiting for QEMU's `DEVICE_DELETED` naming the device. The tracking is dropped even when QEMU no longer knows the device, so a detach never leaves a phantom attachment.
 
 **Tracking is runtime only.** The lab daemon tracks attachments per VM in memory; nothing is persisted. A VM stop releases everything it held, with no per-device event — `vm.stopped` says it. Each attach and detach emits `usb.attached` / `usb.detached` carrying `vm`, `port`, `id` (`vid:pid`), `product` and `qdev_id`; a detach vmlab made on its own adds `reason`: `unplugged` or `restore`.
 
@@ -610,10 +610,10 @@ Templates are defined in `template {}` blocks — in a dedicated WCL file or alo
 - **Hardware** — disk size, profile, and any §5.2 attributes; these are recorded into the template's metadata and become the inheritance layer for VMs.
 - **Build GPU** — a `gpu { mode = … host_gpu = … }` block, the same block a lab VM carries (§5.2), for the build VM only. §5.1 validates it as a lab VM's — `passthrough` included, on the same terms — and the build VM gets the host GPU exactly as a lab VM does: `host_gpu` by name, else the host's default, with the render node, the loader filter, the PCI-filter layer and the host config's `qemu_binary`/`qemu_env` that choice entails; a `host_gpu` the host lacks warns and falls back as a lab's does. `vmlab template build` logs the pick (`host_gpu=<name>`). It is **never recorded** in the template's metadata: a clone's GPU is the lab's choice, and the sealed image keeps the profile's plain display for clones that declare none. The case is a variant whose install needs a working paravirtual GPU to complete — a Windows GPU driver package that verifies its kernel driver started.
 - **Media** — additional ISO/floppy attachments for the build, including images built from folders (§6.3) — unattend files, driver media, agent installers.
-- **Provision scripts** — the same wscript machinery as labs (§10): the build boots the source, the script drives the installer with keystrokes/screen matching, configures, and seals. The vmlab guest agent is installed by the guest's own unattended-install hook from the auto-attached VMLAB bootstrap ISO, and the build verifies its handshake before sealing. An `iso` or `scratch` build's provisions are the installer, so the build listens for the handshake for as long as they run, with no deadline of its own; **the deadline starts when they return**. A VM they leave running has two minutes more to answer; one they powered off, or one that has not answered by then, is shut down and booted once more from its disk alone (no media, no provisions), and that boot's agent has fifteen minutes. An install may therefore take as long as its provisions allow and either power off or stay up at the end. A `qcow2` or layered build verifies before its first provision, within ten minutes of boot.
-- **First boot** — `first_boot = "<script>"` embeds a wscript provision in the template's metadata. It runs once on each clone, before the clone is reported ready, by whichever start reaches the clone first — `up`, `vm start`, `vm restart`, or a script's `start()` or `restart()` — with its output on that verb's stream, then the agent refresh §19.4 owes, then readiness. It runs one at a time per machine: a second starter, or a first-boot script restarting its own guest, leaves it to the run under way. A finished run writes `.vmlab/vms/<vm>/firstboot.done`; a failed one does not, so the next start runs it again.
+- **Provision scripts** — the same Jarrah machinery as labs (§10): the build boots the source, the script drives the installer with keystrokes/screen matching, configures, and seals. The vmlab guest agent is installed by the guest's own unattended-install hook from the auto-attached VMLAB bootstrap ISO, and the build verifies its handshake before sealing. An `iso` or `scratch` build's provisions are the installer, so the build listens for the handshake for as long as they run, with no deadline of its own; **the deadline starts when they return**. A VM they leave running has two minutes more to answer; one they powered off, or one that has not answered by then, is shut down and booted once more from its disk alone (no media, no provisions), and that boot's agent has fifteen minutes. An install may therefore take as long as its provisions allow and either power off or stay up at the end. A `qcow2` or layered build verifies before its first provision, within ten minutes of boot.
+- **First boot** — `first_boot = "<script>"` embeds a Jarrah provision in the template's metadata. It runs once on each clone, before the clone is reported ready, by whichever start reaches the clone first — `up`, `vm start`, `vm restart`, or a script's `start()` or `restart()` — with its output on that verb's stream, then the agent refresh §19.4 owes, then readiness. It runs one at a time per machine: a second starter, or a first-boot script restarting its own guest, leaves it to the run under way. A finished run writes `.vmlab/vms/<vm>/firstboot.done`; a failed one does not, so the next start runs it again.
 
-Build flow: create working qcow2 → boot per template hardware → run build provision scripts → graceful shutdown → move qcow2 + metadata into the store under `<arch>/<name>/<version>/`. Metadata records both the baked `agent_version` and the host wscript-surface version used by embedded first-boot scripts. A failed build leaves nothing in the store.
+Build flow: create working qcow2 → boot per template hardware → run build provision scripts → graceful shutdown → move qcow2 + metadata into the store under `<arch>/<name>/<version>/`. Metadata records both the baked `agent_version` and the host Jarrah surface version used by embedded first-boot scripts. A failed build leaves nothing in the store.
 
 During working disk creation and sealing, `vmlab template stop` interrupts
 image conversion and hashing. The build waits for that I/O to stop before
@@ -647,7 +647,7 @@ A failed variant build reports which variant failed and stops; the base and ever
 - Installation syncs staged files and directories before publishing a version or variant. The store syncs the destination directory after rename, including when replacing `template.wcl`. A failed final sync reports an error even though the change can already be visible.
 - Store and archive metadata must import the embedded schema with `import <vmlab-meta.wcl>`. No other imports are allowed. Before publishing a version or replacing overlays during a pull, the store checks that the serialized metadata reads back with every field unchanged.
 - Store key is **arch + name + version**. References take the form **`<arch>/<name>[@<version>][#<variant>]`** — arch is mandatory, always explicit, never inferred from the host; version omitted means highest in the store; the `#<variant>` suffix selects one disk of a version that has variants (§6.6). `vmlab validate` rejects archless references.
-- Each store entry's `template.wcl` records its hardware and provenance, baked agent version, and the wscript-surface version used by embedded scripts. A missing surface version identifies a legacy pre-versioning template and is accepted. A host compiles a band of surfaces, a floor up to its own: a template recording a surface below the floor is refused with one message to rebuild it, and one recording a surface newer than the host's is refused by name with one message to upgrade vmlab — before any embedded script compiles, whether at a clone's first boot or as a layered build's source. Surface 2 adds `boot_id`, `wait_rebooted`, `eject_cdrom`, `logins`, `as_login` and `as_account` on the machine handle. Surface 3 adds host USB passthrough (§5.2.1): `lab.usb_devices()`, and `usb_attach`, `usb_attach_force`, `usb_detach`, `usb_detach_all` and `usb_attached` on the machine handle. Surface 4 adds console recording (§11.1): `record` on the machine handle, and the `Recording` handle it returns with `stop` and `path`. Surface 5 adds OCR options (§10.3): `ocr_opts` and `wait_for_text_opts` on the machine handle.
+- Each store entry's `template.wcl` records its hardware and provenance, baked agent version, and the Jarrah surface version used by embedded scripts. A missing surface version identifies a legacy pre-versioning template and is accepted. A host compiles a band of surfaces, a floor up to its own: a template recording a surface below the floor is refused with one message to rebuild it, and one recording a surface newer than the host's is refused by name with one message to upgrade vmlab — before any embedded script compiles, whether at a clone's first boot or as a layered build's source. Surface 2 adds `boot_id`, `wait_rebooted`, `eject_cdrom`, `logins`, `as_login` and `as_account` on the machine handle. Surface 3 adds host USB passthrough (§5.2.1): `lab.usb_devices()`, and `usb_attach`, `usb_attach_force`, `usb_detach`, `usb_detach_all` and `usb_attached` on the machine handle. Surface 4 adds console recording (§11.1): `record` on the machine handle, and the `Recording` handle it returns with `stop` and `path`. Surface 5 adds OCR options (§10.3): `ocr_opts` and `wait_for_text_opts` on the machine handle.
 - **Authenticity.** vmlab makes no signature over a template and checks none. The `sha256` of a disk, its chunks and its manifests proves that the bytes arrived as the metadata that came with them describes, not who made them. A pulled version is as authentic as the registry repository it came from: the store records that repository in `pulled_from` from the reference the user gave, a registry reference resolves only to versions its own repository installed, and an embedded first-boot script runs only from a repository in `trusted_template_repositories` or an import with `--trust-scripts`. An imported archive is as authentic as the way it reached the host. `origin` records a build's source and is a statement, not evidence. It holds a source URL without its user information, query and fragment, where a download link carries a token: a build records it so, and a push and an export remove them again from metadata sealed before this rule.
 - Store key components must each match `[a-z0-9][a-z0-9._-]*`, contain at most 128 bytes and exclude `..`. This applies to installation, lookup and removal, including `rm --force`.
 - `vmlab template list / rm` manage the store. `list` shows each version's variants beneath it, the default marked and a stale one flagged; `rm <arch>/<name>@<version>` removes the version with all its variants, and `rm …#<variant>` removes that one variant (§6.6).
@@ -673,7 +673,7 @@ Templates are distributable through standard OCI registries (GHCR, Docker Hub, H
 
 - **Artifact identity.** The manifest carries a vmlab-specific `artifactType` (e.g. `application/vnd.vmlab.template.v1`), and all blobs use vmlab media types. A `docker pull`/`docker run` against a vmlab reference must fail fast as "not a container image" rather than half-work — that's the whole point of typing it. Conversely, `vmlab template pull` refuses manifests that aren't vmlab artifacts.
 - **Registry limits.** Template and container pulls refuse a compressed layer total above `u64::MAX` bytes. Automatic versioning refuses a build when the next counter would exceed `u64::MAX`.
-- **Layout.** Config blob = template metadata (the recorded hardware, profile, agent version and wscript-surface version from `template.wcl`). Layers = the qcow2, **chunked**.
+- **Layout.** Config blob = template metadata (the recorded hardware, profile, agent version and Jarrah surface version from `template.wcl`). Layers = the qcow2, **chunked**.
 - **Chunking.** The qcow2 is split into fixed-size chunks — **default 512 MiB, configurable** — each pushed as one ordered layer blob with a chunk media type, compressed (zstd). Manifest annotations record chunk count, chunk size, total size, and the digest of the assembled image; pull reassembles in order and verifies the whole-image digest before installing to the store. Sizing rationale: GHCR (the expected primary home for templates) enforces a 10 GB per-layer limit *and* a 10-minute per-upload timeout — the timeout, not the size cap, is the binding constraint on realistic upstream bandwidth, and 512 MiB clears it with wide margin while keeping parallel transfer and chunk-granularity retry/resume cheap.
 - **Chunk transfers.** Push streams each compressed chunk from disk on every attempt. Pull streams it to disk, refuses chunks over 1 GiB and stops if the response exceeds the declared compressed size. Each chunk must match its declared length and digest before assembly.
 - **Manifest integrity.** Template pulls verify the digest of each manifest fetched by digest and each config blob before parsing it. A base manifest must list each variant name at most once.
@@ -727,7 +727,7 @@ Exactly one variant carries `default = true`; a lone variant is the default with
 
 A variant's overlay holds only its delta from the base. The backing path is relative, so moving the store or importing an export keeps it attached. A version counts as installed only when `template.wcl` exists, as before; a variant counts only when both its block in `template.wcl` and its overlay exist.
 
-**Metadata.** `template_meta` gains `variant "<name>" { … }` child blocks. Each records `created`, its overlay's `sha256`, the `base_sha256` it was built on, optionally `default`, `description`, `first_boot_script`, `wscript_surface` and `agent_version`, and any overrides of the base's hardware fields (`profile`, `cpus`, `memory`, `firmware`, `tpm`, `secure_boot`, `secure_boot_keys`, `display`, `cpu_model`, `accel`). The build's `gpu {}` is not among them — neither the template's nor a variant's is recorded (§6.1). A variant's **effective metadata** is the base's `template_meta` overridden field by field by the variant's own fields. Everything downstream of a resolution — the hardware chain (§5.2, ADR-0008), first boot, the wscript-surface check (§6.2) and agent staleness (§19.4) — reads the effective metadata of whatever the reference resolved to. A variant whose `base_sha256` is not the base's `sha256` is **stale**: it is refused with a message to rebuild the variant, so a rebuilt base never has an old delta replayed on top of it. A base that records no `sha256` vouches for no variant.
+**Metadata.** `template_meta` gains `variant "<name>" { … }` child blocks. Each records `created`, its overlay's `sha256`, the `base_sha256` it was built on, optionally `default`, `description`, `first_boot_script`, `wscript_surface` and `agent_version`, and any overrides of the base's hardware fields (`profile`, `cpus`, `memory`, `firmware`, `tpm`, `secure_boot`, `secure_boot_keys`, `display`, `cpu_model`, `accel`). The build's `gpu {}` is not among them — neither the template's nor a variant's is recorded (§6.1). A variant's **effective metadata** is the base's `template_meta` overridden field by field by the variant's own fields. Everything downstream of a resolution — the hardware chain (§5.2, ADR-0008), first boot, the Jarrah surface check (§6.2) and agent staleness (§19.4) — reads the effective metadata of whatever the reference resolved to. A variant whose `base_sha256` is not the base's `sha256` is **stale**: it is refused with a message to rebuild the variant, so a rebuilt base never has an old delta replayed on top of it. A base that records no `sha256` vouches for no variant.
 
 **Clones.** A VM's primary disk is a linked clone backed by the absolute path of the resolved disk: the variant's overlay, giving the chain clone → variant → base, or the base for a base-only template. `clone-source` records the full reference text including `#<variant>`, so a changed variant refuses reuse exactly as a changed pin does (§7.1). `vmlab status -v` shows the variant each VM runs, including the default a bare reference picked. Removal is guarded per disk: a variant backing a clone cannot be removed, nor the version whose base or any variant backs one, unless `--force`. Removing a version removes all of its variants; removing one variant is refused for the default while others remain and for the last one, either of which would let a bare reference fall through to the unsealed base.
 
@@ -764,7 +764,7 @@ A variant's overlay holds only its delta from the base. The backing path is rela
 
 Without `depends_on_provision`, machines provision in parallel, each running its own steps in file order once it is ready, and their output is prefixed with the machine's name. `up <subset>` pulls in what the subset names through either key, saying so. The first failed step fails `up` and cancels the steps still running; `up` returns once every step has finished. `up` does not wait for a machine nothing waits on to become ready: it returns once that machine has started, so an `exec` straight after it can find the guest still booting and fail with the agent not answered yet. **`up --wait`** closes that gap: before it reports the lab up, it waits, in parallel, until every machine it brought up is ready, each within that machine's own ready timeout, and a machine that is not ready by then fails `up` by name. `up --wait` also prints a line for each restart of a guest, counted from the machine's start and through every wait, such as `t: guest restart #1 after 42s`; a restart does not extend the ready timeout, and a failed wait names the number of restarts. Restarts that vmlab asks for, and those while the machine's own first-boot or provision script runs, are not counted. A guest that can never answer (no agent channel, or a template that sealed no agent) counts as ready once it runs (§7.4), so it never holds the wait. A step that drives another machine through the lab handle (stand up the DC, then join the member) declares the order it needs with `depends_on_provision`.
 
-**A guest can put itself to sleep.** QEMU's q35 machine advertises ACPI S3, and a Windows client edition takes it after an idle timeout: QEMU stays alive holding the guest's memory, the vCPUs stop, and nothing in the guest — the agent included — answers. The lab daemon follows QMP's `SUSPEND` and `WAKEUP` and reports such a VM as **`suspended`**, a power state of its own beside `stopped`, `starting`, `running` and `stopping`, in `vmlab status`, the status projection and wscript's `state()`; `vm.suspended` and `vm.woken` (carrying who woke it) go on the event log. It is never read as stopped. While a VM is suspended:
+**A guest can put itself to sleep.** QEMU's q35 machine advertises ACPI S3, and a Windows client edition takes it after an idle timeout: QEMU stays alive holding the guest's memory, the vCPUs stop, and nothing in the guest — the agent included — answers. The lab daemon follows QMP's `SUSPEND` and `WAKEUP` and reports such a VM as **`suspended`**, a power state of its own beside `stopped`, `starting`, `running` and `stopping`, in `vmlab status`, the status projection and Jarrah's `state()`; `vm.suspended` and `vm.woken` (carrying who woke it) go on the event log. It is never read as stopped. While a VM is suspended:
 
 - `vmlab vm start` **wakes** it (QMP `system_wakeup`) rather than booting a second QEMU, and returns once it runs again;
 - anything that needs the agent (`exec`, `shell`, `cp`, …) fails at once with a `conflict` error that names the state, the wake, and `prevent_sleep` — never a handshake timeout;
@@ -969,7 +969,7 @@ The daemon emits structured events, minimally:
 
 ### 8.2 Handlers
 
-`on "<event>" run "<script.ws>"` in the lab file binds events to wscript handler scripts, which receive the event payload and a lab handle. Handler failures are logged, never fatal to the daemon. Typical uses: collect artefacts on crash, alert on disk pressure, restart policies implemented in script rather than baked into the daemon.
+`on "<event>" run "<script.jrh>"` in the lab file binds events to Jarrah handler scripts, which receive the event payload and a lab handle. Handler failures are logged, never fatal to the daemon. Typical uses: collect artefacts on crash, alert on disk pressure, restart policies implemented in script rather than baked into the daemon.
 
 Handler delivery is best effort. Each lab runs up to eight handlers concurrently. The daemon skips excess runs and repeated matches for the same script, event name and machine while a run is active or in the backlog at its completion. It warns on skipped runs and reports the number of events lost to receiver lag. Handler logs and provisioning output join partial writes per run, split lines longer than 16 KiB at UTF-8 boundaries and flush the last fragment on completion.
 
@@ -1084,7 +1084,7 @@ A UDP forward tracks up to 128 peers, with at most 32 per source IP. Each source
 
 ### 9.9 Filtering and redirection
 
-Two enforcement layers, declared in WCL and **mutable at runtime from wscript scripts** — runtime mutation is a first-class lab scenario ("block the DC, watch the client fail over"). Static filtering and redirection belong in `vmlab.wcl`; there is no `vmlab net` CLI surface:
+Two enforcement layers, declared in WCL and **mutable at runtime from Jarrah scripts** — runtime mutation is a first-class lab scenario ("block the DC, watch the client fail over"). Static filtering and redirection belong in `vmlab.wcl`; there is no `vmlab net` CLI surface:
 
 - **DNS rules** (per segment or lab): sinkhole a name (NXDOMAIN or 0.0.0.0) or override it to a chosen IP. Wildcards supported (`*.telemetry.example.com`). Only effective for guests using the segment DNS.
 - **L3 rules at the switch** (per segment): match on IP/CIDR and optionally protocol/port.
@@ -1099,9 +1099,9 @@ An IP fragment carries no port a rule can trust. A TCP or UDP fragment is droppe
 
 ---
 
-## 10. wscript scripting surface
+## 10. Jarrah scripting surface
 
-> **⚠ Binding note.** Function names, signatures, module/import syntax, and the shape of `Value`/`Result` types below are illustrative. The real surface binds to the wscript spec; vmlab registers its API as a wscript host module and writes the corresponding `.jrhi` interface file with `vmlab jrhi` (the legacy `vmlab wscripti` still writes `vmlab.wscripti`) so script authors get full LSP support (diagnostics, hover, completion), mirroring the Config Weave approach.
+> **⚠ Binding note.** Function names, signatures, module/import syntax, and the shape of `Value`/`Result` types below are illustrative. The real surface binds to the Jarrah spec; vmlab registers its API as a Jarrah host module and writes the corresponding `.jrhi` interface file with `vmlab jrhi` (the legacy `vmlab wscripti` still writes `vmlab.wscripti`) so script authors get full LSP support (diagnostics, hover, completion), mirroring the Config Weave approach.
 
 Scripts are **daemon-unaware**: they receive a lab handle and operate on it. Provision scripts and event handlers use the same API.
 
@@ -1250,7 +1250,7 @@ m.logins() -> [Login]               # the machine's declared logins (§19.2)
 ```
 
 `opts` on `exec` carries `user` (and `password`, for an account the lab file
-never declared), the wscript rung of §19.2's precedence ladder. Reading the
+never declared), the Jarrah rung of §19.2's precedence ladder. Reading the
 declared logins is what lets a provision script create *exactly* the account
 declared, rather than the password existing in two places that drift.
 
@@ -1263,16 +1263,16 @@ m.usb_detach(selector)   m.usb_detach_all()
 m.usb_attached() -> [UsbDevice]
 ```
 
-`UsbDevice` carries `id` (the `port:<path>` selector naming exactly that device), `vendor_id`, `product_id`, `serial`, `port`, `product`, `manufacturer` and `attached_to` (`lab/vm`, or none). `force` is its own verb because wscript has no optional arguments, and `usb_attach(sel, true)` would not say what the `true` overrides.
+`UsbDevice` carries `id` (the `port:<path>` selector naming exactly that device), `vendor_id`, `product_id`, `serial`, `port`, `product`, `manufacturer` and `attached_to` (`lab/vm`, or none). `force` is its own verb because Jarrah has no optional arguments, and `usb_attach(sel, true)` would not say what the `true` overrides.
 
-All blocking calls take timeouts and return wscript `Result`s; an error propagating out of a provision script fails the provision run (and therefore `vmlab up`) with the error attached to the lab log.
+All blocking calls take timeouts and return Jarrah `Result`s; an error propagating out of a provision script fails the provision run (and therefore `vmlab up`) with the error attached to the lab log.
 
 ### 10.4 Execution model
 
 - Each `Term.send` or `Term.send_line` has a 30-second deadline. A timeout closes the session because input may be partial. `Term.expect(pattern, 0)` checks buffered and queued output without waiting. Both `read` and `expect` defer an incomplete UTF-8 character until more bytes arrive or the session ends, replacing invalid sequences with U+FFFD.
 - Cancellation interrupts a script waiting for a terminal to close or a recording to stop. The daemon finishes closing the session or finalising the recording independently.
 - Provision scripts are declared inside the `vm {}`/`container {}` they belong to and run during `up` in declaration order, once that machine is ready, after the provisioning of every machine it names in `depends_on_provision` (§7.2), and in parallel with other machines' provisioning. A script orchestrating multiple machines (stand up DC → wait → join member) is the expected normal case — it reaches the others through the lab handle, and `lab.this_vm()` gives it the machine that declared it, VM or container alike.
-- Any script is also invocable ad hoc: `vmlab script scripts/whatever.ws` (no owning machine, so `this_vm()` is unavailable).
+- Any script is also invocable ad hoc: `vmlab script scripts/whatever.jrh` (no owning machine, so `this_vm()` is unavailable).
 - Event handlers receive `(event: Value, lab)` — the one dynamic escape hatch, consistent with Config Weave's boundary model.
 - Template build scripts get the same API scoped to the single build VM (a lab handle containing one VM).
 
@@ -1311,9 +1311,9 @@ on a separate pass. Only subsequent changes replace host text.
 
 The lab daemon records a VM's console to a video file. It holds one long-lived, shared RFB connection of its own to the VM's existing VNC socket — beside `vmlab console` and the input transport, never through them — receives incremental framebuffer updates and QEMU's cursor shape, composites the pointer and a ripple at each click vmlab sends, and pipes constant-rate frames to host `ffmpeg`.
 
-**Control.** `vmlab record start <vm> [-o path] [--fps N] [--size WxH] [--compress-idle[=secs]] [--timeline] [--max-duration D] [--no-audio]`, `vmlab record stop <vm>` (answers with the finalised path and the video's length) and `vmlab record status [vm]` (path, start time, elapsed time and options of each live recording; `vmlab status` shows the same per machine, in `-v` and `--json` too). `--record <vm>=<path>` (repeatable, with the same option flags applied to every recording named) on `vmlab script` records for exactly the run — finalised when the script returns, success or failure — and on `vmlab up`, `vmlab vm start` and `vmlab vm restart` records from the first frame: QEMU starts paused (`-S`), the recorder attaches, then the VM is continued over QMP. From wscript, `m.record(path, opts)` returns a `Recording` whose `stop()` finalises and returns the path; a recording a script never stops is finalised by the daemon when the run ends.
+**Control.** `vmlab record start <vm> [-o path] [--fps N] [--size WxH] [--compress-idle[=secs]] [--timeline] [--max-duration D] [--no-audio]`, `vmlab record stop <vm>` (answers with the finalised path and the video's length) and `vmlab record status [vm]` (path, start time, elapsed time and options of each live recording; `vmlab status` shows the same per machine, in `-v` and `--json` too). `--record <vm>=<path>` (repeatable, with the same option flags applied to every recording named) on `vmlab script` records for exactly the run — finalised when the script returns, success or failure — and on `vmlab up`, `vmlab vm start` and `vmlab vm restart` records from the first frame: QEMU starts paused (`-S`), the recorder attaches, then the VM is continued over QMP. From Jarrah, `m.record(path, opts)` returns a `Recording` whose `stop()` finalises and returns the path; a recording a script never stops is finalised by the daemon when the run ends.
 
-**Output.** The path's extension picks the format: `.mp4` (H.264, `yuv420p`) or `.webm` (VP9); anything else, `.gif` included, is refused before recording starts — convert afterwards. The CLI resolves a relative path against the caller's working directory and sends an absolute one; wscript resolves against the lab root; no path means `.vmlab/recordings/<vm>-<timestamp>.mp4`. Constant frame rate, 30 fps by default. One output size per file, 1920x1080 by default; every frame is scaled with its aspect preserved and letterboxed, so a recording that starts at a 640x480 boot screen and ends on a larger desktop is one file at one size.
+**Output.** The path's extension picks the format: `.mp4` (H.264, `yuv420p`) or `.webm` (VP9); anything else, `.gif` included, is refused before recording starts — convert afterwards. The CLI resolves a relative path against the caller's working directory and sends an absolute one; Jarrah resolves against the lab root; no path means `.vmlab/recordings/<vm>-<timestamp>.mp4`. Constant frame rate, 30 fps by default. One output size per file, 1920x1080 by default; every frame is scaled with its aspect preserved and letterboxed, so a recording that starts at a 640x480 boot screen and ends on a larger desktop is one file at one size.
 
 The recorder passes the output path to ffmpeg unchanged. MP4 uses fragments with a keyframe at least once per second of video. After an abrupt interruption, completed fragments remain playable. Buffered frames and the unfinished fragment may be lost. An interruption before the first fragment completes can leave no playable video.
 
@@ -1367,7 +1367,7 @@ values stay unchanged. Interactive shell and console sessions remain raw.
 | `vmlab cp <src> <vm>:<dest>` | Copy a host file/tree into a guest via the agent |
 | `vmlab app run [--via waypipe\|x11\|console] [--detach] [--clipboard] <machine> -- cmd` | Show one guest program's windows on the host desktop (§20) |
 | `vmlab osinfo <vm>` | Guest OS identification as JSON |
-| `vmlab script <script.ws> [--record vm=path]` | Ad-hoc script against the current lab; `--record` records a VM for exactly the run (§11.1) |
+| `vmlab script <script.jrh> [--record vm=path]` | Ad-hoc script against the current lab; `--record` records a VM for exactly the run (§11.1) |
 | `vmlab logs [lab/][vm]` | Tail/dump JSON-line logs |
 | `vmlab dev sync status / flush / diff / resolve` | Workspace syncer state and conflict resolution (§19.6) |
 | `vmlab machine capabilities / stats` | Per-machine probed capabilities, including agent features (§19.4); stats: the guest's own metrics from the agent, plus the emulator process's host CPU use |
@@ -1409,7 +1409,7 @@ staging uses `VMLAB_RELEASE_BASE_URL` for a download override and ignores
 ## 15. Suggested milestones
 
 1. **M1 — Core lifecycle:** supervisor + lab daemon split with socket protocol, WCL schema + validate, template store (import existing qcow2 only), linked clones, start/stop, QMP, guest-agent exec/copy, single NAT'd zero-config segment, logs.
-2. **M2 — Automation surface:** wscript host module (lifecycle, exec, keys, screenshot, image match, waits), provision scripts, `run`, snapshots both modes.
+2. **M2 — Automation surface:** Jarrah host module (lifecycle, exec, keys, screenshot, image match, waits), provision scripts, `run`, snapshots both modes.
 3. **M3 — Network fabric:** named segments, DHCP + reservations + option 121, DNS + registration + forwarding, port forwards, console/VNC.
 4. **M4 — Template builds + shares:** ISO sources w/ URL+hash, media building, build scripts, export/import, profiles complete incl. legacy, SMB shared folders (smbd backend acceptable initially per §7.5).
 5. **M5 — Advanced networking + events:** global segments, cross-host attach, inter-segment routing, filtering/redirection + runtime mutation, event handlers, watchdogs, OCR.
@@ -1427,7 +1427,7 @@ Formerly open; all resolved 2026-06-12 and folded into the sections referenced:
 | 4 | Snapshot mechanism | qcow2-internal wherever possible — keeps disk clean; external only where internal can't meet the contract (§7.3) |
 | 5 | Cross-host auth | Pre-shared key, kept deliberately simple (§9.2) |
 | 6 | OCR binding | Implementation detail; §10.3 API binds |
-| 7 | wscript runtime location | Inside the lab daemon — co-located with events and state (§3) |
+| 7 | Jarrah runtime location | Inside the lab daemon — co-located with events and state (§3) |
 | 8 | OCI chunk default | 512 MiB zstd; sized against GHCR's 10 GB/layer limit and 10-minute upload timeout (§6.4) |
 | 9 | OCI media/artifact types | `application/vnd.vmlab.*.v1` family; freeze before first public push |
 | 10 | Lab-daemon crash handling | Supervisor marks failed + emits event; no auto-restart — restart policy belongs to script handlers (§3, §8) |
@@ -1628,7 +1628,7 @@ lab "probe" {
   vm "dc01" {
     template = "x86_64/windows-server-2025"
     nic { segment = "corp" ip = "10.77.0.10" }
-    provision "provision/dc.ws" { }          # creates PROBE\dev, PROBE\admin
+    provision "provision/dc.jrh" { }          # creates PROBE\dev, PROBE\admin
   }
 
   @dev(default = true, workspace = "./src", workspace_guest = "C:\\src")
@@ -1640,7 +1640,7 @@ lab "probe" {
     login "dev"   { user = "PROBE\\dev"   password = "vmlab123!" default = true }
     login "admin" { user = "PROBE\\admin" password = "vmlab123!" }
 
-    provision "provision/join-and-tools.ws" { }
+    provision "provision/join-and-tools.jrh" { }
   }
 
   @dev(workspace = "./src")
@@ -1737,10 +1737,10 @@ declared twice at different elevation.
 
 **The secret goes in the lab file, plainly.** The account exists because the
 lab's own provisioning created it, so the same string is already sitting in
-`provision/dc.ws` in the same repo — in a synthetic lab the password *is*
+`provision/dc.jrh` in the same repo — in a synthetic lab the password *is*
 lab-author-owned, which is exactly how it passes §19.1's third clause. This is a
 decision about what a lab *is*, and it buys the absence of a great deal: **no
-credential store, no login verb, no wscript credential API, and no second WCL
+credential store, no login verb, no Jarrah credential API, and no second WCL
 dependency** (WCL has no environment or file interpolation, so "declare it but
 do not commit it" was never available). Consistent with §1.2 — vmlab is not a
 security boundary.
@@ -1760,9 +1760,9 @@ is the only login or declares `default = true`. `--user <label>` and
 `as_login(label)` may select it explicitly. Otherwise `exec`, `shell`,
 provisions, and the workspace syncer retain the agent identity.
 
-**Precedence: CLI flag → wscript → `login {}` → agent identity.** `vmlab shell
+**Precedence: CLI flag → Jarrah → `login {}` → agent identity.** `vmlab shell
 --user admin dev01`; `--user`/`--password` on `exec`/`shell` for an account the
-lab file never declared; wscript can both *read* the declared login (so a
+lab file never declared; Jarrah can both *read* the declared login (so a
 provision script creates exactly the account declared, rather than the password
 existing in two places that drift) and override it. A second ad-hoc identity is
 a flag, not a schema addition.
@@ -1881,7 +1881,7 @@ the user's registry hive stays mounted for the machine's life. One measured
 logon costs ~97 ms, so logon latency is a non-issue.
 
 This makes **"the file transfer's logon is the shell's logon" true by
-construction rather than by discipline**: `vmlab cp` and wscript push/pull
+construction rather than by discipline**: `vmlab cp` and Jarrah push/pull
 resolve the same (account, secret) as the shell, so they land on the same cached logon, the same `LogonId` and the
 same view of mapped drives. Verified — three processes from one cached token,
 one `LogonId`, one ticket cache.
@@ -1958,10 +1958,10 @@ handshake:**
 
 | Feature | Serves |
 |---|---|
-| `fileops` | the offset-addressed file vocabulary backing `vmlab cp`, wscript push/pull and the workspace syncer |
+| `fileops` | the offset-addressed file vocabulary backing `vmlab cp`, Jarrah push/pull and the workspace syncer |
 | `watch` | the recursive guest tree watch backing the workspace syncer |
 
-Guest-to-host `vmlab cp` and wscript `copy_from` refuse symlinks anywhere
+Guest-to-host `vmlab cp` and Jarrah `copy_from` refuse symlinks anywhere
 in the host destination path, including dangling links. Regular-file pulls
 need a first space measurement and room to stage the entire file alongside
 any old copy. They reserve 5% of filesystem capacity, capped at 1 GiB and
@@ -2152,7 +2152,7 @@ properties §19 fixes:
 
 **One file vocabulary, not two.** The whole-file, path-addressed
 `OpenFilePush`/`OpenFilePull` pair and its `file` feature **retire**; `vmlab
-cp`, the wscript push/pull, tree pushes and provisioning all move
+cp`, the Jarrah push/pull, tree pushes and provisioning all move
 onto `fileops`. Keeping both would hand every future consumer a choice, and the
 syncer — the third consumer — needs `stat`, mtimes and offset writes, so it
 would straddle them; it would also mean two guest-side write paths on each of
@@ -3069,7 +3069,7 @@ Sharing an app is a CLI act on a running machine, not a declaration.
 
 ### 20.5 Non-goals
 
-- **A wscript surface.** Scripts run inside the headless lab daemon, which has
+- **A Jarrah surface.** Scripts run inside the headless lab daemon, which has
   no desktop to put a window on.
 - **Audio, USB and printer redirection.** The window protocols can carry some
   of these, and vmlab does not turn them on.
@@ -3262,7 +3262,7 @@ ports (§9.8) are unchanged.
   forward's status entry. It fails when no installed forward matches, and asks
   for `/tcp` or `/udp` when both do. It reads `status`, so it works for any lab,
   frozen or not.
-- Runtime forwards (wscript `seg.forward(host_port, …)`) follow the same rule.
+- Runtime forwards (Jarrah `seg.forward(host_port, …)`) follow the same rule.
 
 Outside a frozen family nothing here applies, and two instances of one lab file
 declaring one fixed port still collide (§3.2).

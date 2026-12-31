@@ -207,7 +207,7 @@ SH
   code sh { source = "vmlab vm restart win01 --record win01=boot.mp4 --compress-idle=5" }
 
   p "Record two machines for exactly as long as a script runs:"
-  code sh { source = "vmlab script scripts/install.ws --record dc01=dc01.mp4 --record client01=client01.mp4 --timeline" }
+  code sh { source = "vmlab script scripts/install.jrh --record dc01=dc01.mp4 --record client01=client01.mp4 --timeline" }
 
   h2 "Exit status"
 

@@ -2671,7 +2671,7 @@ impl VmInstance {
             PowerState::Suspended => return self.wake(WakeCause::Start).await,
             _ => return Ok(()),
         }
-        // Safety net for paths that don't pull explicitly (restore, wscript):
+        // Safety net for paths that don't pull explicitly (restore, Jarrah):
         // a no-op unless this VM's template download is still pending.
         lab.ensure_pulled(&self.cfg.name).await?;
         self.check_gpu_ram(output).await?;

@@ -72,14 +72,14 @@ pub struct TemplateMeta {
     pub pulled_from: Option<String>,
     /// Hex SHA-256 digest of `disk.qcow2`.
     pub sha256: Option<String>,
-    /// Embedded wscript script (full source text) run the first time a VM is
+    /// Embedded Jarrah script (full source text) run the first time a VM is
     /// instantiated from this template, before it is reported ready (PRD §6.1).
     pub first_boot_script: Option<String>,
     /// Version stamp of the vmlab-agent baked into the image by the template
     /// build (`None` = template predates agent support: no interactive
     /// terminal, no exec/copy).
     pub agent_version: Option<String>,
-    /// Host wscript surface this template's embedded scripts were built
+    /// Host Jarrah surface this template's embedded scripts were built
     /// against. `None` means a legacy, pre-versioning template and is accepted.
     pub wscript_surface: Option<crate::scripting::WscriptSurfaceVersion>,
     /// The base was built from a definition that declares variants, so it is

@@ -392,7 +392,7 @@ fn grouped(n: u64) -> String {
 }
 
 /// Runtime mutation of a segment's L3 rules and forwards (PRD §9.9), bridged
-/// from the wscript `Segment` handle into the lab daemon.
+/// from the Jarrah `Segment` handle into the lab daemon.
 impl SegmentHandle {
     fn with_services<T>(
         &self,
@@ -832,7 +832,7 @@ fn main() {
         let unit = ctx
             .compile(src)
             .unwrap_or_else(|e| panic!("{}", compile_error(e)));
-        execute_unit(&ctx, &unit, "budget.ws", "main", (), Arc::new(|_| {}))
+        execute_unit(&ctx, &unit, "budget.jrh", "main", (), Arc::new(|_| {}))
     }
 
     /// Each copied byte costs as much as an instruction (card #3530). A

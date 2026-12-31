@@ -2124,7 +2124,7 @@ mod tests {
             let name = "build-x86-base";
             let source = format!("import <vmlab.wcl>\nlab \"{name}\" {{ }}\n");
             std::fs::write(root.join("vmlab.wcl"), &source).unwrap();
-            std::fs::write(root.join("probe.ws"), "use vmlab\nfn main(lab: Lab) { }\n")
+            std::fs::write(root.join("probe.jrh"), "use vmlab\nfn main(lab: Lab) { }\n")
                 .unwrap();
             let config = crate::config::load_lab_source(&source, "vmlab.wcl", &root).unwrap();
             let (events, _) = tokio::sync::broadcast::channel(64);
@@ -2242,7 +2242,7 @@ mod tests {
         if std::env::var_os(BUILD_INSPECTION_HELPER).is_none() {
             return;
         }
-        let cli = crate::cli::Cli::parse_from(["vmlab", "script", "probe.ws"]);
+        let cli = crate::cli::Cli::parse_from(["vmlab", "script", "probe.jrh"]);
         let exit = crate::cli::run_parsed(cli);
         assert_eq!(
             exit,

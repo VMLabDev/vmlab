@@ -27,7 +27,7 @@ lab "ad-lab" {
     // Runs once dc01 is ready. `depends_on` does not wait for it; a machine
     // whose own provisions needed the DC promoted would name dc01 in
     // `depends_on_provision`.
-    provision "scripts/setup.ws" { }
+    provision "scripts/setup.jrh" { }
   }
 
   vm "client01" {
@@ -43,7 +43,7 @@ lab "ad-lab" {
   }
 
   // ANCHOR: handlers
-  on "vm.crashed"    { run = "scripts/collect-dumps.ws" }
-  on "host.disk_low" { run = "scripts/alert.ws" }
+  on "vm.crashed"    { run = "scripts/collect-dumps.jrh" }
+  on "host.disk_low" { run = "scripts/alert.jrh" }
   // ANCHOR_END: handlers
 }

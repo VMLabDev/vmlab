@@ -1,18 +1,18 @@
-# The wscript language
+# The Jarrah language
 
-Every script vmlab runs is written in **wscript**, a small statically typed
+Every script vmlab runs is written in **Jarrah**, a small statically typed
 language with Rust-shaped syntax. vmlab registers its lab, machine and segment
-API as a wscript host module, so a provision script, an event handler and an
+API as a Jarrah host module, so a provision script, an event handler and an
 ad-hoc `vmlab script` run all see the same surface. Scripts are daemon-unaware:
 they receive a `Lab` handle and operate on it, and every blocking call takes a
 timeout and returns a `Result`.
 
-Signatures: see wscript-lab-api.md (`Lab`, `Segment`, `Term`, record types, the
-`vmlab` module) and wscript-machine-api.md (`Machine`).
+Signatures: see jarrah-lab-api.md (`Lab`, `Segment`, `Term`, record types, the
+`vmlab` module) and jarrah-machine-api.md (`Machine`).
 
 ## The language in brief
 
-wscript is statically typed with local inference: annotate function signatures
+Jarrah is statically typed with local inference: annotate function signatures
 and nothing else. A type error, including a wrong argument to a vmlab method, is
 reported when the script compiles rather than when it runs. `vmlab validate`
 compiles every script the lab file references, so a typo in a method name fails
@@ -41,7 +41,7 @@ module functions:
 - `vmlab::env(name)` reads a host environment variable, returning an empty string
   when it is unset.
 
-Both are specified in wscript-lab-api.md.
+Both are specified in jarrah-lab-api.md.
 
 The older name `Vm` still compiles as a silent alias for `Machine`, kept so
 first-boot scripts sealed into earlier templates keep compiling. New scripts
@@ -72,7 +72,7 @@ block caches first, unlike `stop_force`, which kills QEMU; for a guest with no
 ACPI it is the only way to seal a consistent disk. Snapshot calls go through the
 lab runtime so the records, events and pin-guarding stay in one place; see
 snapshots-vision.md for what a restore does to a dev machine's workspace. Full
-signatures in wscript-machine-api.md.
+signatures in jarrah-machine-api.md.
 
 `Segment` mutates a segment's network services at runtime: `dns_set`,
 `dns_sinkhole` and `dns_clear` edit the segment's DNS zone, `block`,
@@ -100,13 +100,13 @@ the script. On an `Err`, `expect` reports `message: <err>`, so the error that
 caused the failure appears after your message; on a `None` it reports the
 message alone. The examples use `expect` in `main` to turn a failed setup into a
 failed provision that names both the step and its cause, for example
-`script failed: …/setup.ws: setup failed: exited 3: <stderr> (at main)`.
+`script failed: …/setup.jrh: setup failed: exited 3: <stderr> (at main)`.
 
 A value you do not use must still be bound, so a fire-and-forget call reads
 `let k = m.send_keys("enter")`.
 
 ```ws
-// scripts/setup.ws
+// scripts/setup.jrh
 use vmlab
 
 fn setup(lab: Lab) -> Result[unit, string] {
@@ -127,7 +127,7 @@ fn main(lab: Lab) {
 
 ## Where a script runs from
 
-A **provision script** is declared with a `provision "path.ws" { }` block inside
+A **provision script** is declared with a `provision "path.jrh" { }` block inside
 the `vm {}` or `container {}` it configures. Its entry point is
 `fn main(lab: Lab)`. It runs once during `vmlab up`, after that machine is ready,
 at its position among the machine's steps, interleaved with the machine's
@@ -150,7 +150,7 @@ guest is down or mid-reboot, but it cannot see a reboot that finishes between
 two probes. To watch a reboot the script asked for, read `boot_id` before
 asking and call `wait_rebooted` after.
 
-An **ad-hoc run** is `vmlab script scripts/whatever.ws`, given a path relative to
+An **ad-hoc run** is `vmlab script scripts/whatever.jrh`, given a path relative to
 the lab root. It uses the same `main(lab)` entry point against the running lab,
 with no owning machine. See cli-lab.md.
 
@@ -162,7 +162,7 @@ A **template build script** gets the same API scoped to the single build VM. See
 templates.md.
 
 Relative local paths in a script resolve against the script's own directory, not
-the lab root: a `copy_to("scripts/setup.ps1", …)` from `scripts/join.ws` reads
+the lab root: a `copy_to("scripts/setup.ps1", …)` from `scripts/join.jrh` reads
 `scripts/scripts/setup.ps1`. This is what lets a provision ship reference images
 and payload files beside itself, and it holds for template builds, which run
 from a separate working directory.
@@ -178,15 +178,15 @@ by default. Add `interfaces = ["vmlab.jrhi"]` to `jarrah.toml` there.
 The hidden command `vmlab wscripti [OUT]` still defaults to `vmlab.wscripti`.
 
 Use `jarrah check` and `jarrah lsp` from
-[Jarrah v0.4.0-alpha](https://github.com/Configweave/jarrah/releases/tag/v0.4.0-alpha).
+[Jarrah v0.4.1-alpha](https://github.com/Configweave/jarrah/releases/tag/v0.4.1-alpha).
 The old wscript program cannot read `type Vm = Machine` in the generated
-interface. The Linux binary of this particular release requires glibc 2.39
-or newer and does not start on Debian 12.
+interface. The Linux binary requires glibc 2.34 or newer. Debian 12,
+Ubuntu 22.04 and Red Hat Enterprise Linux 9 meet this requirement.
 
 The documented signatures use the parameter names the host registers; the
 generated interface file spells them `a0`, `a1` and so on.
 
-Note: a template stores the wscript surface version its scripts compiled against.
+Note: a template stores the Jarrah surface version its scripts compiled against.
 This host compiles surfaces from its supported floor up to its own (surface 5;
 surface 2 added `boot_id`, `wait_rebooted`, `eject_cdrom`, `logins`,
 `as_login` and `as_account`, surface 3 added host USB passthrough:

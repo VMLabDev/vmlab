@@ -11,7 +11,7 @@ vmlab template build
 vmlab template list      # → x86_64/arch@20260601
 ```
 
-What happens (`scripts/install.ws` narrates it in the build log):
+What happens (`scripts/install.jrh` narrates it in the build log):
 
 1. The build VM boots the cloud image with `cloudinit/` attached as a
    `CIDATA` volume (NoCloud datasource).

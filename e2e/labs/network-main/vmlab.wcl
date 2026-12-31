@@ -80,7 +80,7 @@ lab "e2e-network" {
       segment = "island"
       ip      = "10.82.2.254"
     }
-    provision "scripts/router-web.ws" { }
+    provision "scripts/router-web.jrh" { }
   }
 
   vm "vm03" {

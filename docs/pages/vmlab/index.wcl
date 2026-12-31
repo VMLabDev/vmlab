@@ -22,7 +22,7 @@ let manual_start_href = "./manual/gs_install.html"
 let ref_cards = [
   {
     name:    "vmlab",
-    summary: "The complete vmlab manual — a guide to labs, templates, networking and dev machines, hands-on tutorials, and the full reference for every block, verb and wscript API.",
+    summary: "The complete vmlab manual — a guide to labs, templates, networking and dev machines, hands-on tutorials, and the full reference for every block, verb and Jarrah API.",
     href:    manual_href,
     icon:    "lucide.square-terminal",
     links:   "",
@@ -55,7 +55,7 @@ page index { sites = [:vmlab]  title = "Declarative VM labs"  start = true
     id      = taste
     eyebrow = "A taste"
     heading = "From a single file to a running lab in one command."
-    body    = "The lab is the file: segments with built-in DHCP, DNS and NAT, VMs booting linked clones of a template — pulled from an OCI registry on first `up` if it isn't local — and OCI containers running as micro-VMs on the same wire. `vmlab validate` type-checks the whole lab (wscript included) before anything boots."
+    body    = "The lab is the file: segments with built-in DHCP, DNS and NAT, VMs booting linked clones of a template — pulled from an OCI registry on first `up` if it isn't local — and OCI containers running as micro-VMs on the same wire. `vmlab validate` type-checks the whole lab (Jarrah included) before anything boots."
     code wcl {
       filename = "vmlab.wcl"
       source = <<'WCL'
@@ -75,7 +75,7 @@ page index { sites = [:vmlab]  title = "Declarative VM labs"  start = true
             memory   = 1GiB
             nic { segment = "lan" }
 
-            provision "scripts/setup.ws" { }   // wscript, typed & checked
+            provision "scripts/setup.jrh" { }   // Jarrah, typed & checked
           }
 
           container "web" {                    // an OCI image, run as a micro-VM
@@ -122,7 +122,7 @@ page index { sites = [:vmlab]  title = "Declarative VM labs"  start = true
       icon = "lucide.mouse-pointer"
       body = "Keystrokes, mouse, screenshots, image matching and OCR — script installers and GUI flows headlessly, even where no agent can run."
     }
-    lp_feature "wscript provisioning" {
+    lp_feature "Jarrah provisioning" {
       icon = "lucide.workflow"
       body = "Provision scripts and event handlers drive guests through a typed API, compiled and type-checked at validate time — handle sysprep, wait for ready, gate the next step on it."
     }

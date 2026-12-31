@@ -502,7 +502,7 @@ vocabulary! {
         PullCancel = "pull.cancel" {
             machine: String,
         },
-        /// Run an ad-hoc wscript against the lab (PRD §12), streaming output.
+        /// Run a Jarrah script against the lab on demand (PRD §12), streaming output.
         #[one_way(
             "cli",
             "A scratch script is a shell verb: it comes from a file the caller \

@@ -128,7 +128,7 @@ mod tests {
 
     fn binding(machine: usize) -> Binding {
         Binding {
-            script: "hook.ws".into(),
+            script: "hook.jrh".into(),
             event: "vm.started".into(),
             machine: machine.to_string(),
         }

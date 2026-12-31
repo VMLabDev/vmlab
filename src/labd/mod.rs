@@ -1432,7 +1432,7 @@ mod tests {
     fn event_handler_target_filter_is_optional_and_exact() {
         let mut handler = Handler {
             event: "vm.ready".into(),
-            run: PathBuf::from("handler.ws"),
+            run: PathBuf::from("handler.jrh"),
             targets: Vec::new(),
             span: (0, 0),
         };

@@ -1,6 +1,6 @@
 page ref_ws_types {
-  title = "wscript API: Term, types and the vmlab module"
-  chapter_header "wscript API: Term, types and the vmlab module" {
+  title = "Jarrah API: Term, types and the vmlab module"
+  chapter_header "Jarrah API: Term, types and the vmlab module" {
     kicker       = "Reference · reference"
     reading_time = "10 min read"
     updated      = "2026-10-21"
@@ -8,14 +8,14 @@ page ref_ws_types {
   }
 
   p <<DOC
-    This chapter covers the rest of the wscript surface: `Term`, the
+    This chapter covers the rest of the Jarrah surface: `Term`, the
     send/expect handle [Machine.terminal](ref_ws_machine) returns;
     `Recording`, the handle [Machine.record](ref_ws_machine) returns; the
     six record types methods return or handlers receive; and the two
     functions on the `vmlab` module itself. The [scripting guide](guide_scripting)
     explains where scripts run. The handles are in
-    [wscript API: Lab and Segment](ref_ws_lab) and
-    [wscript API: Machine](ref_ws_machine).
+    [Jarrah API: Lab and Segment](ref_ws_lab) and
+    [Jarrah API: Machine](ref_ws_machine).
   DOC
 
   p <<DOC
@@ -28,7 +28,7 @@ page ref_ws_types {
 
   h2 "Term.send"
   p "Send raw text to the shell."
-  code wscript { source = "fn send(self, text: string) -> Result[unit, string]" }
+  code jarrah { source = "fn send(self, text: string) -> Result[unit, string]" }
   table {
     rows:
       | "Parameter" | "Type" | "Meaning" |
@@ -41,7 +41,7 @@ page ref_ws_types {
     the write fails. Each send has a 30-second deadline. A timeout closes
     the terminal because the shell may have received part of the input.
   DOC
-  code wscript { source = <<'SRC'
+  code jarrah { source = <<'SRC'
 fn main(lab: Lab) {
     let Ok(vm) = lab.vm("box") else { return }
     let Ok(t) = vm.terminal() else { return }
@@ -53,7 +53,7 @@ SRC
 
   h2 "Term.send_line"
   p "Send a line of input followed by Enter."
-  code wscript { source = "fn send_line(self, text: string) -> Result[unit, string]" }
+  code jarrah { source = "fn send_line(self, text: string) -> Result[unit, string]" }
   table {
     rows:
       | "Parameter" | "Type" | "Meaning" |
@@ -64,7 +64,7 @@ SRC
     Enter and works for POSIX shells and PowerShell alike. The errors are
     those of `Term.send`.
   DOC
-  code wscript { source = <<'SRC'
+  code jarrah { source = <<'SRC'
 fn main(lab: Lab) {
     let Ok(vm) = lab.vm("box") else { return }
     let Ok(t) = vm.terminal() else { return }
@@ -76,7 +76,7 @@ SRC
 
   h2 "Term.read"
   p "Take whatever output the shell has produced so far."
-  code wscript { source = "fn read(self) -> string" }
+  code jarrah { source = "fn read(self) -> string" }
   p <<DOC
     Drains output already queued, waiting at most about 50 milliseconds for
     more, and returns it. An incomplete UTF-8 character stays buffered
@@ -84,7 +84,7 @@ SRC
     prompt; use `Term.expect` for that. It never fails: a closed session
     returns what was left in the buffer, or an empty string.
   DOC
-  code wscript { source = <<'SRC'
+  code jarrah { source = <<'SRC'
 fn main(lab: Lab) {
     let Ok(vm) = lab.vm("box") else { return }
     let Ok(t) = vm.terminal() else { return }
@@ -97,7 +97,7 @@ SRC
 
   h2 "Term.expect"
   p "Wait until the output matches a regular expression and return the text up to the end of the match."
-  code wscript { source = "fn expect(self, pattern: string, timeout_secs: int) -> Result[string, string]" }
+  code jarrah { source = "fn expect(self, pattern: string, timeout_secs: int) -> Result[string, string]" }
   table {
     rows:
       | "Parameter" | "Type" | "Meaning" |
@@ -122,7 +122,7 @@ SRC
     no match and no `read` ends the session, and the `<why>` of that error
     names the limit.
   DOC
-  code wscript { source = <<'SRC'
+  code jarrah { source = <<'SRC'
 fn main(lab: Lab) {
     let Ok(vm) = lab.vm("box") else { return }
     let Ok(t) = vm.terminal() else { return }
@@ -138,7 +138,7 @@ SRC
 
   h2 "Term.resize"
   p "Resize the session's PTY."
-  code wscript { source = "fn resize(self, cols: int, rows: int) -> Result[unit, string]" }
+  code jarrah { source = "fn resize(self, cols: int, rows: int) -> Result[unit, string]" }
   table {
     rows:
       | "Parameter" | "Type" | "Meaning" |
@@ -150,7 +150,7 @@ SRC
     wrap mid-pattern. It fails on a closed session and with the agent's
     error otherwise.
   DOC
-  code wscript { source = <<'SRC'
+  code jarrah { source = <<'SRC'
 fn main(lab: Lab) {
     let Ok(vm) = lab.vm("box") else { return }
     let Ok(t) = vm.terminal() else { return }
@@ -162,7 +162,7 @@ SRC
 
   h2 "Term.close"
   p "End the session and kill the shell."
-  code wscript { source = "fn close(self)" }
+  code jarrah { source = "fn close(self)" }
   p <<DOC
     Closing is deterministic; a handle that goes out of scope without it is
     closed when the script's VM collects it. Closing twice is harmless. It
@@ -170,7 +170,7 @@ SRC
     fail with "terminal session is closed" and `Term.expect` reports the
     session ended with reason "closed".
   DOC
-  code wscript { source = <<'SRC'
+  code jarrah { source = <<'SRC'
 fn main(lab: Lab) {
     let Ok(vm) = lab.vm("box") else { return }
     let Ok(t) = vm.terminal() else { return }
@@ -181,7 +181,7 @@ SRC
 
   h2 "Recording.stop"
   p "Finalise the recording and return the path of the file."
-  code wscript { source = "fn stop(self) -> Result[string, string]" }
+  code jarrah { source = "fn stop(self) -> Result[string, string]" }
   p <<DOC
     Closes ffmpeg's input, lets it write the trailer and waits for it, as
     [vmlab record stop](cmd_record) does, then returns the video's path.
@@ -191,7 +191,7 @@ SRC
     "machine `win01` is not recording". A handle the script drops without
     stopping is finalised by the daemon when the run ends.
   DOC
-  code wscript { source = <<'SRC'
+  code jarrah { source = <<'SRC'
 fn main(lab: Lab) {
     let Ok(vm) = lab.vm("win01") else { return }
     let Ok(r) = vm.record("", #{}) else { return }
@@ -204,13 +204,13 @@ SRC
 
   h2 "Recording.path"
   p "Where the video is being written."
-  code wscript { source = "fn path(self) -> string" }
+  code jarrah { source = "fn path(self) -> string" }
   p <<DOC
     The absolute output path the recording was started with, the default
     under `.vmlab/recordings/` included. It never fails, and it is the same
     string `stop` returns.
   DOC
-  code wscript { source = <<'SRC'
+  code jarrah { source = <<'SRC'
 fn main(lab: Lab) {
     let Ok(vm) = lab.vm("win01") else { return }
     let Ok(r) = vm.record("demo.mp4", #{}) else { return }
@@ -221,7 +221,7 @@ SRC
 
   h2 "Match"
   p "Where a reference image was found on the display."
-  code wscript { source = <<'SRC'
+  code jarrah { source = <<'SRC'
 struct Match {
     x: int,
     y: int,
@@ -257,7 +257,7 @@ SRC
 
   h2 "TextMatch"
   p "The text matched by the regex in `Machine.wait_for_text` or `Machine.wait_for_text_opts`."
-  code wscript { source = <<'SRC'
+  code jarrah { source = <<'SRC'
 struct TextMatch {
     text: string,
 }
@@ -266,7 +266,7 @@ SRC
 
   h2 "ExecResult"
   p "What a guest command produced, returned by `Machine.exec` and `Machine.exec_timeout`."
-  code wscript { source = <<'SRC'
+  code jarrah { source = <<'SRC'
 struct ExecResult {
     exit_code: int,
     stdout: string,
@@ -289,7 +289,7 @@ SRC
 
   h2 "Login"
   p "One identity declared on a machine or inherited from its template, returned by `Machine.logins`."
-  code wscript { source = <<'SRC'
+  code jarrah { source = <<'SRC'
 struct Login {
     label: string,
     user: string,
@@ -321,7 +321,7 @@ SRC
 
   h2 "UsbDevice"
   p "One host USB device, returned by `Lab.usb_devices` and `Machine.usb_attached`."
-  code wscript { source = <<'SRC'
+  code jarrah { source = <<'SRC'
 struct UsbDevice {
     id: string,
     vendor_id: string,
@@ -349,7 +349,7 @@ SRC
 
   h2 "GuestStats"
   p "One sample of guest metrics, returned by `Machine.stats`."
-  code wscript { source = <<'SRC'
+  code jarrah { source = <<'SRC'
 struct GuestStats {
     cpu_pct: float,
     mem_used: int,
@@ -373,7 +373,7 @@ SRC
 
   h2 "DiskStat"
   p "One mounted filesystem inside `GuestStats`."
-  code wscript { source = <<'SRC'
+  code jarrah { source = <<'SRC'
 struct DiskStat {
     mount: string,
     used: int,
@@ -391,7 +391,7 @@ SRC
 
   h2 "Event"
   p "The payload an event handler receives as its first argument."
-  code wscript { source = <<'SRC'
+  code jarrah { source = <<'SRC'
 struct Event {
     name: string,
     vm: string,
@@ -417,7 +417,7 @@ SRC
     empty; the daemons set both keys on such events for that reason. `data`
     carries every other field for a handler to parse.
   DOC
-  code wscript { source = <<'SRC'
+  code jarrah { source = <<'SRC'
 fn handle(event: Event, lab: Lab) {
     lab.log("event " + event.name + " on " + event.vm)
     if event.name == "vm.crashed" {
@@ -430,7 +430,7 @@ SRC
 
   h2 "vmlab::sleep_ms"
   p "Pause the script."
-  code wscript { source = "fn sleep_ms(ms: int)" }
+  code jarrah { source = "fn sleep_ms(ms: int)" }
   table {
     rows:
       | "Parameter" | "Type" | "Meaning" |
@@ -442,7 +442,7 @@ SRC
     `Term.expect`, where one fits, and use this for polling loops around
     `Machine.exec`.
   DOC
-  code wscript { source = <<'SRC'
+  code jarrah { source = <<'SRC'
 fn main(lab: Lab) {
     let vm = lab.this_vm().expect("no target vm")
     for i in 0..10 {
@@ -458,7 +458,7 @@ SRC
 
   h2 "vmlab::templeos_agent_script"
   p "The vmlab agent for TempleOS, as text to type at its shell."
-  code wscript { source = "fn templeos_agent_script() -> Result[string, string]" }
+  code jarrah { source = "fn templeos_agent_script() -> Result[string, string]" }
   p <<DOC
     TempleOS reads no ISO 9660 and has no network, so the bootstrap ISO
     cannot carry the agent in and the screen is the only way. This returns
@@ -475,7 +475,7 @@ SRC
     default: over VNC, TempleOS sees each shift a keystroke late and shifted
     characters land on the wrong key.
   DOC
-  code wscript { source = <<'SRC'
+  code jarrah { source = <<'SRC'
 fn main(lab: Lab) {
     let Ok(vm) = lab.vm("temple") else { return }
     let Ok(script) = vmlab::templeos_agent_script() else { return }
@@ -486,7 +486,7 @@ SRC
 
   h2 "vmlab::env"
   p "Read an environment variable of the lab daemon's process."
-  code wscript { source = "fn env(name: string) -> string" }
+  code jarrah { source = "fn env(name: string) -> string" }
   table {
     rows:
       | "Parameter" | "Type" | "Meaning" |
@@ -501,7 +501,7 @@ SRC
     change, such as a `VMLAB_SKIP_UPDATES=1` that lets a template build
     skip its update pass.
   DOC
-  code wscript { source = <<'SRC'
+  code jarrah { source = <<'SRC'
 fn main(lab: Lab) {
     if vmlab::env("VMLAB_SKIP_UPDATES") == "1" {
         lab.log("skipping updates")

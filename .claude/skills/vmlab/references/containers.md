@@ -52,7 +52,7 @@ lab "mixed-lab" {
     }  # auto-mounted when ready
 
     # Runs once winsrv is ready; nix01 depends on it, so it waits.
-    provision "scripts/setup.ws" { }
+    provision "scripts/setup.jrh" { }
   }
 
   vm "nix01" {
@@ -86,7 +86,7 @@ lab "mixed-lab" {
   }
 
   on "vm.crashed" {
-    run = "scripts/on-crash.ws"
+    run = "scripts/on-crash.jrh"
   }
 }
 ```
@@ -287,7 +287,7 @@ container "<name>" {
 | `port {}` | children | none | Host-to-container port forwards; sugar for a segment `forward` to this container. |
 | `healthcheck {}` | child | none | Health probe gating readiness. Without one the container is ready once its process starts. |
 | `login {}` | children | none | Identities `exec`, `shell` and the workspace syncer run as on this container. Without one they fall to the user cinit resolves. |
-| `provision {}` | children | none | wscript scripts run on `vmlab up` once this container is ready, interleaved with its playbooks in declaration order. |
+| `provision {}` | children | none | Jarrah scripts run on `vmlab up` once this container is ready, interleaved with its playbooks in declaration order. |
 | `playbook {}` | children | none | config-weave playbooks applied on `vmlab up`, interleaved with its provisions in declaration order. |
 
 Validation enforces these rules:
@@ -357,8 +357,8 @@ container "dev01" {
   // the account alone. `elevated` is a validation error on this side.
   login "dev" { user = "dev" default = true }
 
-  provision "scripts/dev-user.ws" { }
-  provision "scripts/home-bits.ws" { }
+  provision "scripts/dev-user.jrh" { }
+  provision "scripts/home-bits.jrh" { }
 }
 ```
 

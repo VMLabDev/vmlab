@@ -482,7 +482,7 @@ mod tests {
 
     #[test]
     fn a_lab_without_a_server_gets_each_path_as_before() {
-        for path in ["a/b.ws", "../x", "/abs/y", "~/z", "./w/../v"] {
+        for path in ["a/b.jrh", "../x", "/abs/y", "~/z", "./w/../v"] {
             let base = Path::new("/home/ann/lab");
             assert_eq!(resolve(base, Path::new(path)), base.join(path));
         }
@@ -616,10 +616,10 @@ mod tests {
         assert_eq!(client.about().unwrap(), about);
         let mount = client.mount().display().to_string();
         let text =
-            format!("cannot read {mount}/home/ann/lab/a b.ws: gone, or {mount} is not there");
+            format!("cannot read {mount}/home/ann/lab/a b.jrh: gone, or {mount} is not there");
         assert_eq!(
             shown_to(&client, &text),
-            "cannot read /home/ann/lab/a b.ws: gone, or / is not there"
+            "cannot read /home/ann/lab/a b.jrh: gone, or / is not there"
         );
         assert_eq!(shown_to(&client, &format!("{mount}/home/x")), "/home/x");
         assert_eq!(shown_to(&client, &mount), "/");
@@ -641,13 +641,13 @@ mod tests {
         };
         client.keep(&about).unwrap();
         let root = client.place(Path::new("/home/ann/lab"));
-        let file = root.join("scripts/my setup.ws");
+        let file = root.join("scripts/my setup.jrh");
         let io = std::io::Error::from_raw_os_error(nix::libc::EIO);
-        let text = format!("{}/a.ws: reading {}: {io}", root.display(), file.display());
+        let text = format!("{}/a.jrh: reading {}: {io}", root.display(), file.display());
         let text = away(&root, &text).unwrap();
         assert!(text.contains("\"laptop\""), "{text}");
         assert!(
-            text.contains(" /home/ann/lab/scripts/my setup.ws was"),
+            text.contains(" /home/ann/lab/scripts/my setup.jrh was"),
             "{text}"
         );
         let of_musl = format!("{}: I/O error", file.display());

@@ -56,7 +56,7 @@ template "<name>" {
   nested      = false
   gui         = false
   qemu_args   = []
-  first_boot  = "scripts/first-boot.ws"
+  first_boot  = "scripts/first-boot.jrh"
   agent       = true
   source "…"  { … }
   gpu         { … }
@@ -99,7 +99,7 @@ SRC
       | "`nested`" | "bool" | "`false`" | "Enable nested virtualisation for the build VM." |
       | "`gui`" | "bool" | "`false`" | "Watch the build VM in a VNC viewer." |
       | "`qemu_args`" | "list<utf8>" | "none" | "Raw QEMU flags for the build VM. The escape hatch." |
-      | "`first_boot`" | "utf8" | "none" | "wscript run on the first instantiation of a clone, before it turns ready." |
+      | "`first_boot`" | "utf8" | "none" | "Jarrah run on the first instantiation of a clone, before it turns ready." |
       | "`agent`" | "bool" | "`true`" | "Bake the vmlab-agent service into the image." |
       | "`source {}`" | "child" | "required" | "What the build starts from. Exactly one of five forms." |
       | "`login {}`" | "children" | "none" | "Accounts the build creates, recorded in template.wcl. Machines with no declared logins inherit these for explicit selection, never as their default identity. Same fields as a machine login; requires surface 6. On the `macos-m1` profile at most one, together with a `gpu {}`; see [Templates](guide_templates)." |
@@ -245,18 +245,18 @@ SRC
   code wcl { source = <<'SRC'
 template "windows-11" {
   …base build: source, provisions ending in a clean shutdown, no sysprep…
-  first_boot = "scripts/firstboot.ws"
+  first_boot = "scripts/firstboot.jrh"
 
   variant "standard" {
     default = true
-    provision "scripts/generalize.ws" { }
+    provision "scripts/generalize.jrh" { }
   }
   variant "win3d" {
     description = "GPU driver installed"
     secure_boot = false
     gpu { mode = "vulkan" }          // the build VM only; host_gpu = "AMD1" to pin
-    provision "scripts/win3d-setup.ws" { }
-    provision "scripts/generalize.ws" { }
+    provision "scripts/win3d-setup.jrh" { }
+    provision "scripts/generalize.jrh" { }
   }
 }
 SRC
@@ -267,7 +267,7 @@ SRC
       | "`name`" | "utf8 (label)" | "required" | "Variant name, `[a-z0-9][a-z0-9-]{0,31}`. `base` is reserved." |
       | "`default`" | "bool" | "see meaning" | "The variant a reference with no `#` selects. Exactly one variant sets it, unless there is only one." |
       | "`description`" | "utf8" | "none" | "One line saying what the variant is for, shown by `vmlab template list`." |
-      | "`first_boot`" | "utf8" | "the template's" | "wscript run on the first instantiation of a clone of this variant, before it turns ready." |
+      | "`first_boot`" | "utf8" | "the template's" | "Jarrah run on the first instantiation of a clone of this variant, before it turns ready." |
       | "`profile`" | "utf8" | "the base's" | "Guest OS profile for this variant." |
       | "`cpus`" | "i64" | "the base's" | "vCPU count." |
       | "`memory`" | "ByteSize" | "the base's" | "RAM, for example `8GiB`." |

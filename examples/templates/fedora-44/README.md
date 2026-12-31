@@ -10,7 +10,7 @@ vmlab template build
 vmlab template list      # → x86_64/fedora-44@44.1.7
 ```
 
-What happens (`scripts/install.ws` narrates it in the build log):
+What happens (`scripts/install.jrh` narrates it in the build log):
 
 1. The build VM boots the cloud image with `cloudinit/` attached as a
    `CIDATA` volume (NoCloud datasource).

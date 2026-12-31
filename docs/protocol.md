@@ -74,7 +74,7 @@ the code is the contract.
 | `pull` | `machines: Vec<String>` | `cli` | Download every pending template and image without starting anything, over the code path `up` runs first. |
 | `lab.reload` | — | `cli` | Read the lab file afresh and apply it machine by machine (PRD §7.1): rebuild what is stopped, leave what runs pending, add and drop, reinstall forwards and swap handlers. A network change refuses the whole reload. Answers with what each machine did. |
 | `pull.cancel` | `machine: String` | `cli` | Abort one machine's running download; whatever waits on it fails with "download cancelled". |
-| `run` | `script: String`, `record: Vec<RecordRequest>` | `cli` | Run an ad-hoc wscript against the lab (PRD §12), streaming output. |
+| `run` | `script: String`, `record: Vec<RecordRequest>` | `cli` | Run a Jarrah script against the lab on demand (PRD §12), streaming output. |
 | `down` | `machines: Vec<String>`, `force: bool` | `cli` | Stop the lab, or just the named machines (empty = all). |
 | `destroy` | `discard: bool` | `cli` | Stop the lab and delete everything it materialised. `discard` is §19.6's discard flag: a destroy deletes a dev machine's guest working copy, so it refuses while a workspace holds guest work the host has not taken until this says so. It defaults to `false`. |
 | `machine.start` | `machine: String`, `record: Vec<RecordRequest>` | `cli` | Start one machine, pulling its template or image first. |

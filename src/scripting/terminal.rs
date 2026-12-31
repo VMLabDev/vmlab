@@ -3,7 +3,7 @@
 //! vmlab-agent shell session (in-process — no unix-socket hop), driven
 //! send/expect style:
 //!
-//! ```wscript
+//! ```jarrah
 //! let t = vm.terminal()?
 //! t.send_line("hostname")
 //! let out = t.expect("myhost", 10)?

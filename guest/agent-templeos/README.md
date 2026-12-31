@@ -51,7 +51,7 @@ in is the screen: `vmlab::templeos_agent_script()` returns the source as
 `A("…")` statements plus the `FileWrite`, the `#include` and
 `VmlabAgentInstall`, and a template's provision types it at the shell:
 
-```wscript
+```jarrah
 vm.type_text_paced(vmlab::templeos_agent_script(), 40)
 ```
 
