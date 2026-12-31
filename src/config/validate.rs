@@ -909,7 +909,11 @@ pub fn validate(file: &LabFile, ctx: &dyn ValidationContext) -> IssueList {
         if !path.is_file() {
             issues.push(Issue::at(
                 span,
-                format!("script {} does not exist", script.display()),
+                format!(
+                    "script {} does not exist{}",
+                    script.display(),
+                    crate::scripting::files::rename_hint(&path)
+                ),
             ));
         } else if let Err(e) = ctx.check_script(&path, entry) {
             issues.push(Issue::at(span, format!("{}: {e}", script.display())));

@@ -300,7 +300,7 @@ localhost port for a Windows-side viewer; and `$XDG_RUNTIME_DIR` is created if
 absent at daemon start.
 
 [wcl]: https://github.com/wiltaylor/wcl
-[wscript]: https://github.com/Configweave/wscript
+[wscript]: https://github.com/Configweave/jarrah
 [config-weave]: https://github.com/Configweave/config-weave
 [just]: https://github.com/casey/just
 # Template trust

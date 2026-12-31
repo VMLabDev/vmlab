@@ -432,6 +432,58 @@ fn lab_of(root: &Path) -> String {
         .unwrap_or_default()
 }
 
+// Report only files the selected builds use, once across all targets.
+// The supervisor remains responsible for errors in the build inputs.
+fn build_script_warnings(
+    root: &Path,
+    path: &Path,
+    targets: &[DeclaredTemplate],
+    variants: Option<&[String]>,
+) -> Vec<String> {
+    let mut lines = Vec::new();
+    let warnings = crate::scripting::files::Warnings::default();
+    let mut check = |script: &Path| {
+        if super::build::assets::file(root, "script", script).is_ok()
+            && let Some(line) = warnings.message(&root.join(script))
+        {
+            lines.push(line);
+        }
+    };
+    let Ok(defs) = crate::supervisor::templates::load_defs(root, Some(path)) else {
+        return lines;
+    };
+    for def in defs {
+        if !targets
+            .iter()
+            .any(|t| t.arch == def.arch && t.name == def.name)
+        {
+            continue;
+        }
+        if variants.is_none() {
+            for p in &def.provisions {
+                check(&p.script);
+            }
+            if def.variants.is_empty()
+                && let Some(path) = &def.first_boot
+            {
+                check(path);
+            }
+        }
+        for v in &def.variants {
+            if variants.is_some_and(|names| !names.contains(&v.name)) {
+                continue;
+            }
+            for p in &v.provisions {
+                check(&p.script);
+            }
+            if let Some(path) = v.first_boot.as_ref().or(def.first_boot.as_ref()) {
+                check(path);
+            }
+        }
+    }
+    lines
+}
+
 async fn build(
     sup: &SupClient,
     file: Option<PathBuf>,
@@ -485,6 +537,10 @@ async fn build(
         bail!("--version needs a single target template; pass a template name too");
     }
 
+    for line in build_script_warnings(&root, &path, &targets, variants.as_deref()) {
+        use std::io::Write;
+        let _ = writeln!(std::io::stderr(), "{line}");
+    }
     for DeclaredTemplate { arch, name } in targets {
         // Subscribe before asking, so no line of the build's output can be
         // emitted between the request and the first thing we listen to.
@@ -1185,6 +1241,66 @@ fn normalize_git_url(raw: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn build_warnings_follow_selected_templates_and_first_boot_overrides() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let path = root.join("vmlab.wcl");
+        std::fs::write(
+            &path,
+            r#"import <vmlab.wcl>
+template "base" {
+  arch = "x86_64" version = "1" disk = 1GiB
+  source "scratch" {}
+  provision "shared.ws" {}
+  first_boot = "inherited.wscript"
+  variant "one" { default = true provision "one.ws" {} }
+  variant "two" { first_boot = "override.ws" provision "two.jrh" {} }
+}
+template "plain" {
+  arch = "x86_64" version = "1" disk = 1GiB
+  source "scratch" {}
+  provision "shared.ws" {}
+  first_boot = "plain.ws"
+}"#,
+        )
+        .unwrap();
+        for file in [
+            "shared.ws",
+            "inherited.wscript",
+            "one.ws",
+            "override.ws",
+            "two.jrh",
+            "plain.ws",
+        ] {
+            std::fs::write(root.join(file), "fn main(lab: Lab) {}").unwrap();
+        }
+        let targets = ["base", "plain"].map(|name| DeclaredTemplate {
+            arch: "x86_64".into(),
+            name: name.into(),
+        });
+        let check = |count, variants: Option<&[String]>, expected: &[&str]| {
+            let lines = build_script_warnings(root, &path, &targets[..count], variants);
+            assert_eq!(lines.len(), expected.len(), "{lines:?}");
+            for name in expected {
+                assert!(lines.iter().any(|line| line.contains(*name)), "{lines:?}");
+            }
+        };
+        check(1, Some(&["one".into()]), &["one.ws", "inherited.wscript"]);
+        check(1, Some(&["two".into()]), &["override.ws"]);
+        check(
+            2,
+            None,
+            &[
+                "shared.ws",
+                "inherited.wscript",
+                "one.ws",
+                "override.ws",
+                "plain.ws",
+            ],
+        );
+    }
+
     #[test]
     fn import_script_consent_is_explicit_and_warns_by_path() {
         use clap::Parser;

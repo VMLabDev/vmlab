@@ -5,6 +5,7 @@
 /tap/target
 /guest/*/target
 /.vmlab
+*.jrhi
 *.wscripti
 examples/**/.vmlab/
 

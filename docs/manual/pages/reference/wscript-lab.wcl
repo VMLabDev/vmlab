@@ -27,7 +27,7 @@ page ref_ws_lab {
     `Result` whose error is a string, and an error that propagates out of
     `main` fails the provision run and therefore `vmlab up`. The signatures
     below use the parameter names the host registers; the generated
-    `vmlab.wscripti` interface file spells them `a0`, `a1` and so on.
+    `vmlab.jrhi` interface file spells them `a0`, `a1` and so on.
   DOC
 
   callout "Vm is an alias" { kind = :note body = <<DOC
