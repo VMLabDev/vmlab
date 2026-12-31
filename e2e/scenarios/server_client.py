@@ -271,10 +271,8 @@ def menu(a: Accounts, wid: str, name: str) -> None:
 def unlock(a: Accounts, wid: str) -> None:
     """Windows takes Ctrl+Alt+Delete from the menu, and asks for a password in another picture."""
     menu(a, wid, "server-console-menu")
-    x(a.h, "xdotool", "click", "1")
-    time.sleep(1)
-    shot(a, wid, "server-console-unlocked")
     before = pixels()
+    x(a.h, "xdotool", "click", "1")
 
     def is_other() -> bool:
         shot(a, wid, "server-console-unlocked")
