@@ -75,9 +75,11 @@ impl Capture {
         let lock = File::open(&dir)?;
         lock.try_lock()?;
         crate::durable_json::save(&dir.join(READY), &delivery)?;
-        delivery
-            .send(&dir)
-            .context("recording saved on server for delivery when client returns")?;
+        let sent = delivery.send(&dir);
+        // A concurrent fork can hold another copy of the descriptor until
+        // exec. Release the lock explicitly so a retry can start at once.
+        lock.unlock()?;
+        sent.context("recording saved on server for delivery when client returns")?;
         done.timeline = delivery.timeline.then(|| timeline_path(&shown));
         done.path = shown;
         Ok(done)
@@ -171,13 +173,20 @@ pub(crate) fn retry(client: &Client) -> Result<HashSet<PathBuf>> {
                 && delivery.video.parent() == Some(dir.as_path()),
             "wrong recording path"
         );
-        if lock.try_lock().is_err() {
-            waiting.insert(delivery.root);
-        } else if ready.try_exists()?
-            && let Err(error) = delivery.send(&dir)
-        {
-            tracing::warn!("recording delivery will retry: {error:#}");
-            waiting.insert(delivery.root);
+        match lock.try_lock() {
+            Err(std::fs::TryLockError::WouldBlock) => {
+                waiting.insert(delivery.root);
+            }
+            Err(std::fs::TryLockError::Error(error)) => return Err(error.into()),
+            Ok(()) => {
+                if ready.try_exists()?
+                    && let Err(error) = delivery.send(&dir)
+                {
+                    tracing::warn!("recording delivery will retry: {error:#}");
+                    waiting.insert(delivery.root);
+                }
+                lock.unlock()?;
+            }
         }
     }
     Ok(waiting)
