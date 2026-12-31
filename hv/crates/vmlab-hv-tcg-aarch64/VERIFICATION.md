@@ -1899,7 +1899,10 @@ the thunk:
 A read of a register that the machine answers ends its block still. The
 thunk asks the hook of the machine for those that `Hooks::thunk_reads` names,
 the counter alias, `APCTL` without a copy and five rows of the Apple cores
-that only store a value, and the run goes on. The
+that only store a value, and the run goes on. The thunk also makes every
+other access of SPRR and GXF that is defined (`guarded_register`, card
+#3784): a write of a permission register, its mask or a configuration goes to
+the MMU as in the loop, and the next block is found under the new rights. The
 loop reads the others, among them the counters of the PMU, which need the
 count of the instructions that ran.
 
@@ -1918,6 +1921,10 @@ other two. `a_dc_zva_over_translated_code_drops_it` zeroes a function that ran
 in compiled code, and the end of the block that runs.
 `the_thunk_reads_the_registers_that_the_machine_names` compares the thunk with
 the loop for a register of the hook, and for its trap at EL0 and in a guest.
+`compiled_code_reads_and_writes_the_registers_of_sprr_and_gxf_as_the_loop_does`
+writes and reads every register of SPRR and GXF at each level, guarded and not,
+under each lock, and compares the state, the controls of the MMU and the
+exceptions of the interpreter, the loop and the thunk.
 
 ### Counts per translated block
 

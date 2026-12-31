@@ -3987,6 +3987,17 @@ unsafe fn serve_terminal<M: Memory>(env: &mut Env<M>, tag: *mut std::ffi::c_void
         Trap::Wfe if hyp_traps_wait(state, true) => Err(Exception::WaitTrapEl2(true)),
         // The event register and the wait are the loop's (card #1607).
         Trap::Wfe | Trap::Sev { .. } => return 0,
+        // SPRR and GXF: the core answers before the hook of the machine, as
+        // in the loop. A name that is undefined here is the loop's.
+        Trap::Mrs { encoding, rt } | Trap::Msr { encoding, rt }
+            if crate::gxf::present(state) && crate::gxf::owns(encoding) =>
+        {
+            let write = matches!(trap, Trap::Msr { .. });
+            match guarded_register(state, env.side, encoding, rt, write) {
+                Some(Ok(())) => Ok(Some(next)),
+                _ => return 0,
+            }
+        }
         Trap::Mrs { encoding, rt } if sysreg::find(encoding).is_none() => {
             // SAFETY: the hooks of the CPU live while it runs, and nothing
             // changes them there.
@@ -4078,12 +4089,10 @@ unsafe fn serve_terminal<M: Memory>(env: &mut Env<M>, tag: *mut std::ffi::c_void
 
 /// What an `MRS` of `encoding`, which has no row, reads from the register
 /// hook of the machine, where the thunk may ask it (`Hooks::thunk_reads`).
-/// `None`: the loop runs the instruction, as it does for a register of SPRR
-/// and GXF, for one that a bit of EL2 traps, and where the hook has no
-/// answer.
+/// `None`: the loop runs the instruction, as it does for one that a bit of
+/// EL2 traps, and where the hook has no answer.
 fn hooked_read(hooks: &Hooks, state: &mut State, encoding: u16) -> Option<u64> {
     if !hooks.thunk_reads.contains(&encoding)
-        || (crate::gxf::present(state) && crate::gxf::owns(encoding))
         || (state.context.guest && sysreg::hyp_traps(encoding, false, state))
     {
         return None;
@@ -7610,23 +7619,17 @@ impl<M: Memory> Cpu<M> {
 
     /// `MRS` or `MSR` at `pc`. `Err`: the exception that it takes.
     fn register(&mut self, encoding: u16, rt: u8, write: bool) -> Result<(), Exception> {
+        // SPRR and GXF (phase asahi N21, N22, card Z18), on a model with
+        // them: the core answers, before the machine's hook.
+        if let Some(done) =
+            guarded_register(&mut self.state, &mut self.side, encoding, rt, write)
+        {
+            return done;
+        }
         let value = match rt {
             31 => 0,
             n => self.state.x(usize::from(n)),
         };
-        // SPRR and GXF (phase asahi N21, N22, card Z18), on a model with
-        // them: the core answers, before the machine's hook.
-        if let Some(done) = crate::gxf::access(&mut self.state, encoding, write.then_some(value)) {
-            let Some(read) = done else {
-                return Err(Exception::Undefined);
-            };
-            if write {
-                self.side.mmu.sync(&self.state);
-            } else if rt != 31 {
-                self.state.set_x(usize::from(rt), read);
-            }
-            return Ok(());
-        }
         let Some(row) = sysreg::find(encoding) else {
             // The bits of EL2 trap an encoding without a row too: TIDCP the
             // registers of the implementation, which the machine's hook
@@ -9374,6 +9377,32 @@ fn counted(row: usize) -> bool {
                 | sysreg::Special::TimerValue(_)
         )
     )
+}
+
+/// An `MRS` or `MSR` of `encoding`, a register of SPRR and GXF, as the loop
+/// and the thunk both run it: a write can change the rights of the
+/// translation, which the TLB then takes. `None`: not one of them, or a model
+/// without them. `Err`: the access is undefined here, and nothing changed.
+fn guarded_register(
+    state: &mut State,
+    side: &mut Side,
+    encoding: u16,
+    rt: u8,
+    write: bool,
+) -> Option<Result<(), Exception>> {
+    let value = match rt {
+        31 => 0,
+        n => state.x(usize::from(n)),
+    };
+    let Some(read) = crate::gxf::access(state, encoding, write.then_some(value))? else {
+        return Some(Err(Exception::Undefined));
+    };
+    if write {
+        side.mmu.sync(state);
+    } else if rt != 31 {
+        state.set_x(usize::from(rt), read);
+    }
+    Some(Ok(()))
 }
 
 /// `MSR` (`write`) or `MRS` of the register of `row`, which `sysreg::check`
@@ -12542,6 +12571,69 @@ mod tests {
             assert_eq!(cpu.run(400), Stop::Budget);
             assert_eq!(cpu.state.x(3), 5, "EL{el}");
         }
+    }
+
+    /// Card #3784: a write and a read of every register of SPRR and GXF, at
+    /// EL0, EL1 and EL2, guarded and not, with SPRR, GXF and the lock bits
+    /// clear, set and random, leave the same state, the same controls of the
+    /// MMU and the same count of exceptions in the interpreter, in the loop
+    /// after compiled code, and in compiled code with its thunk. There no
+    /// access that is defined goes to the loop but the first ones.
+    #[test]
+    fn compiled_code_reads_and_writes_the_registers_of_sprr_and_gxf_as_the_loop_does() {
+        use crate::gxf;
+        let model = &sysreg::APPLE_M1_ICESTORM;
+        let mut random = register_random();
+        let (mut thunk, mut inline, mut undefined) = (0, 0, 0);
+        for (el, round) in (0..=2).flat_map(|el| (0..8).map(move |round| (el, round))) {
+            let mut state = register_state(model, el, round, &mut random);
+            for vbar in [reg::VBAR_EL1, reg::VBAR_EL2] {
+                state.system.regs[vbar] = VECTORS;
+            }
+            state.gxf.banks.iter_mut().for_each(|b| b.vbar = VECTORS);
+            // No lock, every lock, and what `register_state` gave.
+            match round % 3 {
+                0 => state.gxf.sprr_config &= gxf::config::EN,
+                1 => state.gxf.sprr_config |= gxf::config::MASK & !gxf::config::EN,
+                _ => {}
+            }
+            state.refresh();
+            for (name, encoding) in gxf::REGISTERS {
+                let at = format!("{name} at EL{el}, round {round}");
+                let write = 0xd500_0000 | u32::from(encoding) << 5;
+                let read = write | 1 << 21;
+                // msr of x3 ; mrs x4 ; msr of x5 ; mrs x6 ; b -16.
+                let words = [write | 3, read | 4, write | 5, read | 6, 0x17ff_fffc];
+                let mut ends = Vec::new();
+                for terminal in [None, Some(false), Some(true)] {
+                    let mut cpu = terminal_cpu(&words, terminal);
+                    cpu.replace_state(state.clone());
+                    handler(&mut cpu, &[0x1400_0000]);
+                    cpu.count_registers(true);
+                    assert_eq!(cpu.run(500), Stop::Budget, "{at}");
+                    if terminal == Some(true) && cpu.exceptions == 0 {
+                        let lines = cpu.asked().unwrap().sorted();
+                        let sum = |by_loop: bool| -> u64 {
+                            let of = |l: &(What, u8, u64, u64)| if by_loop { l.3 } else { l.2 };
+                            lines.iter().map(of).sum()
+                        };
+                        assert!(sum(true) <= 8, "{at}: {lines:?}");
+                        thunk += u32::from(sum(false) > 100);
+                        inline += u32::from(lines.is_empty());
+                    }
+                    undefined += u32::from(cpu.exceptions != 0);
+                    cpu.state.retired = 0;
+                    let controls = *cpu.side.mmu.controls();
+                    ends.push((cpu.state.clone(), controls, cpu.exceptions));
+                }
+                assert!(ends[0] == ends[1], "{at}: the loop differs");
+                assert!(ends[0] == ends[2], "{at}: compiled code differs");
+            }
+        }
+        assert!(
+            thunk > 50 && inline > 100 && undefined > 100,
+            "{thunk}, {inline}, {undefined}"
+        );
     }
 
     /// Card #3123, G824: the thunk asks the hook of the machine for a
