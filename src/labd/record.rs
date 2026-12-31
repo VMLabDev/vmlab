@@ -361,7 +361,12 @@ impl LabRuntime {
                         .await
                         .unwrap_or_else(|error| Err(error.into()))
                 }
-                (_, result) => result,
+                (Some(capture), Err(error)) => {
+                    Err(tokio::task::spawn_blocking(move || capture.failed(error))
+                        .await
+                        .unwrap_or_else(Into::into))
+                }
+                (None, result) => result,
             };
             drop(slot);
             let result = Self::record_finished(&events, &machine, output, result, why);

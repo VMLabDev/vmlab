@@ -1213,8 +1213,16 @@ last. A failed delivery is reported and left with its destination on the server.
 On each idle check while connected, including after a restart, the link daemon starts
 a separate delivery process for pending files so it never touches its own mount (P2).
 Only the lab awaiting delivery stays served for that reason. A folder that has become
-unwritable must be made writable again. An unfinished file after a daemon crash
-is never sent as a finished video.
+unwritable must be made writable again. A malformed queue entry is skipped independently.
+
+Each client has eight recording slots, including live recordings and pending deliveries.
+This bounds video storage at eight 8 GiB files plus trailers and separate timelines.
+A full queue refuses new recordings. Completed files wait for delivery without expiry.
+When an encoder reports failure, any nonempty video goes to a distinct
+`name.partial<id>.mp4` or `.webm` path and the command still reports failure.
+After a daemon crash, staging directories without a delivery manifest expire after
+24 hours. Cleanup runs on connection checks and before a new recording and skips
+directories locked by a running daemon.
 
 ## 9. When the connection is lost
 

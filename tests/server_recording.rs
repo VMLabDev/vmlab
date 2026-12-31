@@ -16,6 +16,9 @@ fn a_pending_recording_keeps_only_its_own_lab_served() {
         "root": "/lab", "video": video, "target": target, "timeline": false
     });
     fs::write(dir.join("ready.json"), ready.to_string()).unwrap();
+    let broken = client.join("recordings/broken");
+    fs::create_dir(&broken).unwrap();
+    fs::write(broken.join("ready.json"), b"invalid").unwrap();
     let retry = || {
         let reply = Command::new(env!("CARGO_BIN_EXE_vmlab"))
             .arg("__deliver")
