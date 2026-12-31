@@ -3,10 +3,8 @@
 # bar runs the same rustc and clippy as CI; a floating `stable` let a
 # 1.99 clippy lint fail CI after a 1.97 local check passed.
 #
-# ci.yml and deploy-site.yml install this exact version, and
-# scripts/guest-toolchains.sh reads it for the buildbox. ebpf/ keeps its own
-# nightly pin in ebpf/rust-toolchain.toml (the nearest file wins). Bump all
-# of them together.
+# scripts/guest-toolchains.sh reads this version for the buildbox.
+# ebpf/ keeps its own nightly pin in ebpf/rust-toolchain.toml.
 [toolchain]
 channel = "1.99.0"
 profile = "minimal"

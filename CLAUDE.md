@@ -533,6 +533,7 @@ The user manual is a wdoc book at `docs/manual/` (`just manual-build`,
 `just manual-serve`; audited with `/technical-book audit`, whose surface
 extractor is `scripts/manual-surface.py`). The website entry is `docs/main.wcl`
 (`just docs-build` renders the landing page and the manual under `/manual/`).
+The factory runs `just docs-deploy` on helios after each merge into `main`.
 
 `docs/vmlab-prd.md` remains the binding contract; section refs (`§N`) appear
 throughout the code and commit messages.
@@ -542,8 +543,7 @@ throughout the code and commit messages.
 - Changes land on a branch and merge to `main` via a pull request.
 - **just** as command runner: `just build` / `just test`, and `just ci::check`
   for the merge bar — the `ci` module (`.just/ci/mod.just`) is the single
-  definition of what a change must pass, and `ci.yml` calls its recipes rather
-  than inlining equivalents. Justfile follows the norms in the justfile skill
+  definition of what a change must pass. Justfile follows the norms in the justfile skill
   (groups, doc comments, `[private]`, noun-verb naming, the norm-14 gate).
 - Standard Rust toolchain: `cargo build`, `cargo test`, `cargo clippy`,
   `cargo fmt`.

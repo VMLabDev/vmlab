@@ -32,12 +32,7 @@ e2e only after the gate passes. The wrapper waits for a shared heavy-run slot an
 applies the target resource limits. Obey target GPU and
 VFIO reservations. In particular, no GPU use before 14:15 UTC on 2026-11-10.
 
-`hv-nightly.yml` runs the same gate on `next` at 02:30 UTC on GitHub-hosted
-Ubuntu. We chose a scheduled workflow rather than a Terrarium schedule so
-it outlives card agents, retains logs and does not contend for shared helios
-hardware. It has no push/PR/manual trigger and explicitly checks out `next`,
-never a card branch. GitHub activates schedules after this workflow reaches
-the default branch. A missing KVM device fails the run, not a green skip.
+Run `just ci::hv-gate` only for a full release or by hand. There is no scheduled run.
 
 The gate sets `VMLAB_REQUIRE_KVM=1`. Packages with KVM tests probe read/write
 access during their Cargo build. Without KVM, ordinary tests are reported
