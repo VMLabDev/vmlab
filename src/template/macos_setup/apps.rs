@@ -75,10 +75,15 @@ const STILL: usize = 4;
 const CHANGED: usize = 400;
 
 impl Setup<'_> {
-    /// Open each program, wait until its window is drawn, and close it. When
-    /// a place then shows a blank icon, the store of icons is emptied, so
-    /// that the guest draws them anew and no placeholder stays on the disk.
-    pub(super) async fn open_apps(&self, guest: &Guest, account: &Account, until: Instant) {
+    /// Open each program, wait until its window is drawn, and close it.
+    /// Returns whether every icon that it looked at has its picture. With a
+    /// blank one the store of icons must not stay on the disk as it is.
+    pub(super) async fn open_apps(
+        &self,
+        guest: &Guest,
+        account: &Account,
+        until: Instant,
+    ) -> bool {
         let mut blank = Vec::new();
         for app in &APPS {
             if Instant::now() >= until {
@@ -105,11 +110,11 @@ impl Setup<'_> {
         if !blank.is_empty() {
             (self.log)(format!(
                 "warning: macos-m1: icons without a picture in {}: the store of icons is \
-                 emptied\n",
+                 made again\n",
                 blank.join(" and ")
             ));
-            self.empty_icons(guest, "again").await;
         }
+        blank.is_empty()
     }
 
     /// One program. Returns the time to its drawn window.

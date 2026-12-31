@@ -1487,7 +1487,9 @@ const PROGRAMS: [&str; 7] = [
 ];
 
 /// A build with `open_apps`, on this guest.
-async fn build_with_apps(mac: Mac, times: Times) -> Build {
+async fn build_with_apps(mac: Mac, mut times: Times) -> Build {
+    // Time for the Dock after the programs.
+    times.kept = Duration::from_secs(5);
     let rig = Rig { times, ..rig() };
     Build::of(Case {
         version: "27.3.1",
@@ -1523,7 +1525,7 @@ async fn the_programs_are_opened_only_when_the_recipe_asks() {
         .await;
         assert_eq!(build.end, Ok(()));
         let state = build.mac.state();
-        assert!(!state.ran.iter().any(|name| name.starts_with("program")));
+        assert!(!state.ran.iter().any(|name| name.starts_with("program ")));
     }
 }
 
@@ -1556,13 +1558,32 @@ async fn a_program_costs_no_boot_and_its_blank_icons_are_not_kept() {
     assert!(log.contains("\"Safari\" showed no window"), "{log}");
     assert!(log.contains("\"TextEdit\" is drawn after"), "{log}");
 
-    let times = Times {
+    let none = Times {
         apps: Duration::ZERO,
         ..times()
     };
-    let build = build_with_apps(Mac::default(), times).await;
+    let build = build_with_apps(Mac::default(), none).await;
     assert_eq!(build.end, Ok(()));
     assert!(build.mac.state().opened.is_empty() && build.installed());
+
+    // A blank tile of the Dock empties the store, so the programs come after
+    // it, and not at all when it stays.
+    for (blank, opened) in [
+        (vec![Some(vec![1]), Some(vec![])], 7),
+        (vec![Some(vec![1])], 0),
+    ] {
+        let mac = Mac {
+            blank,
+            ..Mac::default()
+        };
+        let build = build_with_apps(mac, times()).await;
+        assert_eq!(build.end, Ok(()));
+        let state = build.mac.state();
+        assert_eq!(state.opened.len(), opened);
+        let last = state.ran.iter().rposition(|name| *name == "icons");
+        let first = state.ran.iter().position(|name| *name == "program open");
+        assert!(first.is_none() || last < first, "{:?}", state.ran);
+    }
 }
 
 /// macOS protects some folders with icons. A store that does not get empty is

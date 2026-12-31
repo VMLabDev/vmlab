@@ -522,13 +522,18 @@ impl Setup<'_> {
                     self.keyboard_type(&guest, account).await?;
                     let until = began + times.limit.saturating_sub(times.kept);
                     if newest {
-                        if self.def.open_apps {
-                            let end = Instant::now() + times.apps;
-                            self.open_apps(&guest, account, end).await;
-                        }
                         self.settle(&guest, Some(until - times.icons)).await?;
                         guest.move_pointer().await;
-                        self.icons(&guest, until).await;
+                        let drawn = self.icons(&guest, until).await;
+                        // After the Dock: a blank tile there empties the
+                        // store, and the icons of the programs with it.
+                        if self.def.open_apps && drawn {
+                            let end = (until - times.dock).min(Instant::now() + times.apps);
+                            if !self.open_apps(&guest, account, end).await {
+                                self.empty_icons(&guest, "again").await;
+                                self.icons(&guest, until).await;
+                            }
+                        }
                     } else {
                         self.settle(&guest, Some(until)).await?;
                     }
@@ -746,7 +751,8 @@ impl Setup<'_> {
     /// icons again while there are some. An icon that was drawn too late
     /// stays blank in the store of icons on the disk, so with a blank tile
     /// at the end the store is left empty: each clone then draws its own.
-    async fn icons(&self, guest: &Guest, until: Instant) {
+    /// Returns whether the Dock has all of its pictures.
+    async fn icons(&self, guest: &Guest, until: Instant) -> bool {
         let times = &self.rig.times;
         for round in 0.. {
             let blank = self.dock(guest).await;
@@ -763,7 +769,7 @@ impl Setup<'_> {
                 None => "macos-m1: the screen shows no Dock that stays the same\n".into(),
             });
             if blank.is_some_and(|blank| blank.is_empty()) {
-                return;
+                return true;
             }
             let time = Instant::now() + times.dock < until;
             let again = round < ICON_ROUNDS && time;
@@ -779,7 +785,7 @@ impl Setup<'_> {
                  blank there\n"
                     .into(),
             );
-            return;
+            return false;
         }
         unreachable!("the last round returns")
     }
