@@ -147,6 +147,7 @@ impl KeyboardGrab {
                 queue.roundtrip(&mut state)?;
                 let manager = state
                     .manager
+                    .take()
                     .context("compositor does not support keyboard shortcuts inhibition")?;
                 ensure!(!state.seats.is_empty(), "compositor has no input seat");
                 // SAFETY: the surface is a live borrowed wl_surface on this connection.

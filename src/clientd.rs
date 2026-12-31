@@ -1667,7 +1667,7 @@ mod tests {
             assert!(error.contains("not for the viewer of a"), "{error}");
         }
 
-        let file = here.folder.path().join("servers/lab/server.json");
+        let file = here.folder.path().join("config/servers/lab/server.json");
         let mut entry: serde_json::Value =
             serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
         entry["clipboard"] = false.into();
