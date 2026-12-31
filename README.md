@@ -252,7 +252,9 @@ tool as a missing tool. It covers clippy, `cargo fmt --check`, the test suite,
 the standalone guest crates, and the committed BPF objects — the last of which
 needs a one-time `just ebpf-tools`. It also checks hypervisor formatting,
 clippy and tests with KVM and host-asset acceptance tests marked ignored.
-The guest-booting `just ci::hv-gate` runs locally once per orchestrator batch.
+[Pre-releases](docs/agents/release-gate.md) add the small vmlab-hv e2e set.
+Full releases add `just ci::hv-gate` and the whole e2e suite. Outside full
+releases, run these full tests only by hand.
 
 Runtime tools expected on the host: `vmlab-hv` and `/dev/kvm` for x86 guests,
 `qemu-system-<arch>` for aarch64 and riscv64 guests, `qemu-img`, `swtpm`,

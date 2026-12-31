@@ -1,8 +1,12 @@
-# Hypervisor release and nightly gate
+# Hypervisor gate
 
-The lead runs `just ci::hv-gate` on every `release/<version>` commit before
-the release e2e. A nonzero exit blocks e2e and publication. This is separate
-from the merge queue's `just ci::check`, whose command is unchanged.
+Run `just ci::hv-gate` only for a full release or by hand. For a full
+release, the lead runs `just ci::check`, then `just ci::hv-gate`, then the
+whole vmlab-hv e2e suite on the exact pushed release commit. A nonzero
+gate exit blocks the full suite and publication.
+
+A pre-release requires only `just ci::check` and the
+[small vmlab-hv e2e set](release-gate.md) on the exact pushed commit.
 
 In the vmlab-owned full copy of the pushed release commit on helios, run:
 
@@ -23,8 +27,8 @@ end of the log, `Test binary counts` gives those counts per package and
 binary. Doctest counts appear in the preceding `test result:` lines.
 The failure summary lists each failed test with its binary and captured
 panic text. The raw libtest stream is in `test-results/hv-gate.json` under
-`VMLAB_TARGET_ROOT` (or `target` when unset). Only then start the release
-e2e. The wrapper waits for a shared heavy-run slot and
+`VMLAB_TARGET_ROOT` (or `target` when unset). For a full release, start
+e2e only after the gate passes. The wrapper waits for a shared heavy-run slot and
 applies the target resource limits. Obey target GPU and
 VFIO reservations. In particular, no GPU use before 14:15 UTC on 2026-11-10.
 
