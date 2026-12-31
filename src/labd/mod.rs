@@ -882,16 +882,23 @@ impl LabdHandler {
                 let agent = m.agent().await?;
                 let mut argv = vec![cmd];
                 argv.extend(args);
+                let display = argv.join(" ");
+                let session = on_machine(
+                    &machine,
+                    agent
+                        .open_exec(argv, vec![], None, logon)
+                        .await
+                        .map_err(CommandError::from),
+                )?;
                 let result = on_machine(
                     &machine,
                     agent
-                        .exec(
-                            argv,
-                            vec![],
-                            None,
+                        .collect_exec(
+                            session,
+                            display,
                             None,
                             std::time::Duration::from_secs(timeout),
-                            logon,
+                            Some(stream),
                         )
                         .await
                         .map_err(CommandError::from),
