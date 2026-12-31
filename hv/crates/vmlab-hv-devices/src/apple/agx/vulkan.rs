@@ -2890,6 +2890,19 @@ impl HostRaster {
     }
 }
 
+/// Name a build of `what` that the host spent on the vertex shader `vs` for longer
+/// than [`kernels::SLOW_BUILD`] (G3141).
+fn slow_vertex(what: &str, vs: &Shader, started: std::time::Instant) {
+    let took = started.elapsed();
+    if took > kernels::SLOW_BUILD {
+        log::info!(
+            "apple/agx: G3141: the host built {what} in {} ms: {} words of the vertex shader",
+            took.as_millis(),
+            vs.spirv.len()
+        );
+    }
+}
+
 /// [`GeneralDraw`] of a draw with the fragment shader `fs`, `None` for a translated
 /// one, whose module says it.
 fn general_draw(fs: &Shader) -> Option<GeneralDraw> {
@@ -12816,6 +12829,7 @@ impl Maker {
                         .map_err(vkerr("vkCreateShaderModule of a draw's geometry shader"))?;
                 }
                 let part = p.part.as_ref().and_then(Held::get);
+                let started = std::time::Instant::now();
                 let made = self.pipeline_of(
                     p.vs,
                     p.gs,
@@ -12833,6 +12847,9 @@ impl Maker {
                     rasterize,
                     part.map_or(Share::Whole, |_| Share::Rest),
                 )?;
+                if part.is_some() {
+                    slow_vertex("a pipeline without its fragment shader", vs, started);
+                }
                 if let Some(part) = part {
                     p.rest = made;
                     p.pipeline = self.link(p.layout, [part.pipeline, made])?;
@@ -12852,6 +12869,7 @@ impl Maker {
                     && !rasterize.discard
                     && let Some(words) = vmlab_hv_agx::spirv::capturing_position(&vs.spirv)
                 {
+                    let started = std::time::Instant::now();
                     // Without it the draw keeps a barrier before each triangle.
                     p.capture = self
                         .capture_pipeline(module(&words)?, p.layout)
@@ -12859,6 +12877,7 @@ impl Maker {
                             log::debug!("apple/agx: G2654: positions are not captured: {why}")
                         })
                         .unwrap_or_default();
+                    slow_vertex("the capture of positions", vs, started);
                 }
                 Ok(())
             })()
