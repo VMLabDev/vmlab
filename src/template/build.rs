@@ -3498,7 +3498,10 @@ template "t" { arch = "x86_64" version = "1" disk = 16MiB source "scratch" {} }"
         std::fs::create_dir(&root).unwrap();
         for (field, block) in [
             ("source path", r#"source "iso" { path = "/installer.iso" }"#),
-            ("provision", r#"source "scratch" {} provision "../p.jrh" {}"#),
+            (
+                "provision",
+                r#"source "scratch" {} provision "../p.jrh" {}"#,
+            ),
             (
                 "disk from",
                 r#"source "scratch" {} disk "d" { from = "../d" }"#,

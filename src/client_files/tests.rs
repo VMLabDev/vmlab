@@ -268,8 +268,18 @@ template "t" {{
         ("lab".to_owned(), Right::Write),
     ];
     for path in [
-        "a.iso", "b.img", "base.iso", "book", "disk", "event.jrh", "first.jrh", "logo.png", "media",
-        "more.wcl", "setup.jrh", "vars.fd",
+        "a.iso",
+        "b.img",
+        "base.iso",
+        "book",
+        "disk",
+        "event.jrh",
+        "first.jrh",
+        "logo.png",
+        "media",
+        "more.wcl",
+        "setup.jrh",
+        "vars.fd",
     ] {
         expected.push((format!("lab/{path}"), Right::Read));
     }
