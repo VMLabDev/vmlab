@@ -103,8 +103,8 @@ page cmd_server {
   h2 "Commands that work with a server"
 
   p <<DOC
-    `up` and `vm start` without `--record`, `validate`, `status`, `down`,
-    `destroy`, `pull`, `exec`, `shell`, `logs`, `vm stop`, `console` without
+    `up` and `vm start` without `--record`, `validate`, `status`, `port`,
+    `down`, `destroy`, `pull`, `exec`, `shell`, `logs`, `vm stop`, `console` without
     `--clipboard`, all of `snapshot`,
     `template build` without `--file`, and `lab list`, `lab info`, `lab stop`
     and `lab destroy`. Output, errors, colours and the exit code are those of
@@ -121,6 +121,12 @@ page cmd_server {
     `console` opens a VNC viewer on your machine, or prints an address there and
     its password. The picture comes through the connection, and the server opens
     no port for it. See [vmlab console](cmd_console).
+  DOC
+
+  p <<DOC
+    Port forwards open on your machine too, on `127.0.0.1` when the lab file has
+    no `bind`, and stay open until the lab is down. `status` and `port` show
+    where. [Labs on a server](guide_server_mode) has the details.
   DOC
 
   p <<DOC
