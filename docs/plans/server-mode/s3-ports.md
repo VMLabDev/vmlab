@@ -6,7 +6,7 @@ server.
 ## Verdict
 
 - **One large transfer fills 1 Gbit/s** in both directions (125 MB/s).
-- **Without a limit of the network it is about as fast as a local forward**: 400 to 560 MB/s. What
+- **Without a limit of the network it is about as fast as a local forward**: about 410 MB/s from the guest and 550 MB/s to it. What
   limits both is the network of the lab.
 - **A short connection costs one round trip more.** 200 of them, 50 at a time, take the same time
   as through a local forward.
@@ -27,8 +27,8 @@ turn. Other work ran on the computer, so differences below 20 % mean nothing.
 | Read 512 MiB from the guest, MB/s | 406 | 415 | 125 |
 | Write 512 MiB to the guest, MB/s | 544 | 546 | 125 |
 | 200 short connections, one after the other, ms for each | 0.44 | 0.51 | 1.8 |
-| 200 short connections, 50 at a time, ms for all | 58 | 55 | 56 |
-| UDP, 1,200 bytes and back, ms | 0.075 | 0.12 | 0.9 |
+| 200 short connections, 50 at a time, ms for all | 58 | 56 | 56 |
+| UDP, 1,200 bytes and back, ms | 0.075 | 0.13 | 0.9 |
 
 A short connection opens, sends 6 bytes, gets them back and closes.
 
