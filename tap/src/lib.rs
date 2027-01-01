@@ -6,6 +6,9 @@
 //! fd. The device disappears when the last fd — including dups held by a
 //! QEMU child — closes, which is exactly the crash-safe lifetime the daemon
 //! wants. Needs CAP_NET_ADMIN; callers treat failure as "fall back".
+//!
+//! Each device belongs to one account, so that the members of a machine-wide
+//! install cannot open a queue of each other's devices by name.
 
 use std::fs::OpenOptions;
 use std::io;
@@ -14,6 +17,7 @@ use std::os::unix::fs::OpenOptionsExt;
 
 /// `_IOW('T', 202, int)` — same value on every Linux arch vmlab targets.
 const TUNSETIFF: libc::c_ulong = 0x4004_54ca;
+const TUNSETOWNER: libc::c_ulong = 0x4004_54cc;
 const TUNSETOFFLOAD: libc::c_ulong = 0x4004_54d0;
 const TUNSETVNETHDRSZ: libc::c_ulong = 0x4004_54d8;
 
@@ -30,9 +34,15 @@ pub struct VnetTap {
 }
 
 /// Create raw AF_XDP queues with the link down, 12-byte headers and no offloads.
-pub fn create_vnet(pattern: &str, mtu: u32, queue_pairs: u16) -> io::Result<VnetTap> {
+///
+/// The device gets its owner right after its first queue. Another account can
+/// still take a queue between these two steps, so the caller compares the
+/// number of queues that the kernel has with `queue_pairs` before it uses the
+/// device. No stranger can take one after that.
+pub fn create_vnet(pattern: &str, mtu: u32, queue_pairs: u16, owner: u32) -> io::Result<VnetTap> {
     create_vnet_with(pattern, queue_pairs, |name| {
-        let tap = create_queue(name, mtu, libc::IFF_MULTI_QUEUE | libc::IFF_VNET_HDR)?;
+        let flags = libc::IFF_MULTI_QUEUE | libc::IFF_VNET_HDR;
+        let tap = create_queue(name, mtu, flags, owner)?;
         configure_vnet(&tap.fd)?;
         Ok(tap)
     })
@@ -100,12 +110,13 @@ fn configure_vnet_with(
 }
 
 /// Create a TAP device from `pattern` (e.g. `"vmfp%d"` — the kernel picks
-/// the number), set `mtu`, and leave the link down.
-pub fn create(pattern: &str, mtu: u32) -> io::Result<Tap> {
-    create_queue(pattern, mtu, 0)
+/// the number) that belongs to the account `owner`, set `mtu`, and leave the
+/// link down. The kernel gives such a device one queue only.
+pub fn create(pattern: &str, mtu: u32, owner: u32) -> io::Result<Tap> {
+    create_queue(pattern, mtu, 0, owner)
 }
 
-fn create_queue(pattern: &str, mtu: u32, extra_flags: libc::c_int) -> io::Result<Tap> {
+fn create_queue(pattern: &str, mtu: u32, extra_flags: libc::c_int, owner: u32) -> io::Result<Tap> {
     let tun = OpenOptions::new()
         .read(true)
         .write(true)
@@ -132,6 +143,13 @@ fn create_queue(pattern: &str, mtu: u32, extra_flags: libc::c_int) -> io::Result
         }
     }
     let name = ifr_name(&ifr);
+
+    // SAFETY: the fd is an open TAP queue, and TUNSETOWNER takes the uid by
+    // value, not a pointer.
+    #[allow(unsafe_code)]
+    if unsafe { libc::ioctl(tun.as_raw_fd(), TUNSETOWNER, libc::c_ulong::from(owner)) } < 0 {
+        return Err(io::Error::last_os_error());
+    }
 
     // The helper raises the link only after all queues and filters are ready.
     let sock = ScratchSocket::new()?;
@@ -285,7 +303,7 @@ mod tests {
         // so /lib/modules has nothing to load), ENOENT with no device node
         // at all. Asserting EPERM alone made this test fail on a host that
         // simply had not rebooted.
-        match create("vmfptest%d", 1500) {
+        match create("vmfptest%d", 1500, 0) {
             Ok(t) => {
                 assert!(t.name.starts_with("vmfptest"));
                 assert!(t.fd.as_raw_fd() >= 0);
@@ -308,6 +326,6 @@ mod tests {
 
     #[test]
     fn overlong_pattern_rejected() {
-        assert!(create("waytoolongtapname%d", 1500).is_err());
+        assert!(create("waytoolongtapname%d", 1500, 0).is_err());
     }
 }

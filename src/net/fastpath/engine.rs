@@ -247,6 +247,13 @@ fn attach_until_the_device_goes(ifindex: u32, prog: BorrowedFd<'_>) -> std::io::
 }
 
 fn route_ack(request: &[u8]) -> std::io::Result<()> {
+    let mut reply = [0u8; 4096];
+    let len = route_exchange(request, &mut reply)?;
+    netlink_ack(&reply[..len])
+}
+
+/// Send one rtnetlink request and read one answer.
+fn route_exchange(request: &[u8], reply: &mut [u8]) -> std::io::Result<usize> {
     use rustix::net::{AddressFamily, SocketFlags, SocketType, socket_with};
     let sock = socket_with(
         AddressFamily::NETLINK,
@@ -255,9 +262,7 @@ fn route_ack(request: &[u8]) -> std::io::Result<()> {
         None,
     )?;
     rustix::io::write(&sock, request)?;
-    let mut reply = [0u8; 4096];
-    let len = rustix::io::read(&sock, &mut reply)?;
-    netlink_ack(&reply[..len])
+    Ok(rustix::io::read(&sock, reply)?)
 }
 
 /// `SOCK_STATE` map value: the BPF side's `SockState` (repr(C): `u64`
@@ -415,22 +420,111 @@ impl SockmapEngine {
 }
 
 /// Create a `vmfp%d` tap: one raw queue, or `queue_pairs` vnet queues.
-pub(super) fn create_tap(queue_pairs: Option<u16>) -> Result<(String, Vec<OwnedFd>)> {
+///
+/// It belongs to the account that started this helper. In a machine-wide
+/// install the helper serves each member of the group `vmlab`, and one member
+/// must not open a tap of another one. The link is down until
+/// [`activate_tap`], and a tap that fails a check here goes with its queues.
+pub(super) fn create_tap(queue_pairs: Option<u16>) -> Result<(String, u32, Vec<OwnedFd>)> {
+    let owner = nix::unistd::getuid().as_raw();
     let opened = match queue_pairs {
-        None => vmlab_tap::create("vmfp%d", MAX_TAP_MTU).map(|tap| (tap.name, vec![tap.fd])),
-        Some(pairs) => {
-            vmlab_tap::create_vnet("vmfp%d", MAX_TAP_MTU, pairs).map(|tap| (tap.name, tap.queues))
-        }
+        None => vmlab_tap::create("vmfp%d", MAX_TAP_MTU, owner).map(|tap| (tap.name, vec![tap.fd])),
+        Some(pairs) => vmlab_tap::create_vnet("vmfp%d", MAX_TAP_MTU, pairs, owner)
+            .map(|tap| (tap.name, tap.queues)),
     };
-    opened.map_err(|error| {
+    let (name, queues) = opened.map_err(|error| {
         anyhow!(
             "creating a tap: {error} — {}",
             diagnose_tap_failure(error.raw_os_error(), &TapEnv::probe())
         )
+    })?;
+    let ifindex = ifindex(&name)?;
+    // A tap of one raw queue has no second one to give away.
+    if let Some(pairs) = queue_pairs {
+        let held = tap_queues(ifindex).with_context(|| format!("counting the queues of {name}"))?;
+        only_our_queues(&name, held, u32::from(pairs))?;
+    }
+    Ok((name, ifindex, queues))
+}
+
+/// Refuse a tap that has a queue beside the ones this helper opened. Another
+/// account can take one in the moment before the tap has its owner, and would
+/// keep it: it would read and send frames of the segment.
+fn only_our_queues(name: &str, held: TapQueues, ours: u32) -> Result<()> {
+    if held.attached != ours || held.detached != 0 {
+        return Err(anyhow!(
+            "{name} has {} queues and {} detached ones, not the {ours} of this helper: another \
+             program opened it",
+            held.attached,
+            held.detached
+        ));
+    }
+    Ok(())
+}
+
+/// How many queues the kernel has for a multi-queue tap. A detached queue
+/// counts too, because its holder can attach it again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct TapQueues {
+    attached: u32,
+    detached: u32,
+}
+
+fn tap_queues(ifindex: u32) -> Result<TapQueues> {
+    const RTM_GETLINK: u16 = 18;
+    let mut request = route_request(RTM_GETLINK, 0, ifindex, 32);
+    // The link itself is the answer, without an acknowledgement after it.
+    request[6..8].copy_from_slice(&NLM_F_REQUEST.to_ne_bytes());
+    // An answer that is cut off fails below, because its length is checked.
+    let mut reply = vec![0u8; 64 * 1024];
+    let len = route_exchange(&request, &mut reply)?;
+    let reply = &reply[..len];
+    if field(reply, 4).map(u16::from_ne_bytes) == Some(NLMSG_ERROR) {
+        netlink_ack(reply)?;
+    }
+    queues_of_link(reply).ok_or_else(|| anyhow!("the kernel names no queues for the tap"))
+}
+
+/// The queue counts in an `RTM_NEWLINK` message: `nlmsghdr`, `ifinfomsg`,
+/// then the attributes, with the tun driver's own ones two levels down.
+fn queues_of_link(message: &[u8]) -> Option<TapQueues> {
+    const RTM_NEWLINK: u16 = 16;
+    const IFLA_LINKINFO: u16 = 18;
+    const IFLA_INFO_DATA: u16 = 2;
+    const IFLA_TUN_NUM_QUEUES: u16 = 8;
+    const IFLA_TUN_NUM_DISABLED_QUEUES: u16 = 9;
+    let len = field(message, 0).map(u32::from_ne_bytes)?;
+    if field(message, 4).map(u16::from_ne_bytes)? != RTM_NEWLINK {
+        return None;
+    }
+    let attributes = message.get(32..usize::try_from(len).ok()?)?;
+    let tun = attribute(attribute(attributes, IFLA_LINKINFO)?, IFLA_INFO_DATA)?;
+    let count = |kind| field(attribute(tun, kind)?, 0).map(u32::from_ne_bytes);
+    Some(TapQueues {
+        attached: count(IFLA_TUN_NUM_QUEUES)?,
+        detached: count(IFLA_TUN_NUM_DISABLED_QUEUES)?,
     })
 }
 
-pub(super) fn ifindex(name: &str) -> Result<u32> {
+/// `N` bytes of `bytes` from `at` on.
+fn field<const N: usize>(bytes: &[u8], at: usize) -> Option<[u8; N]> {
+    bytes.get(at..at + N)?.try_into().ok()
+}
+
+/// The value of the first netlink attribute of `kind`.
+fn attribute(mut attributes: &[u8], kind: u16) -> Option<&[u8]> {
+    loop {
+        let len = usize::from(field(attributes, 0).map(u16::from_ne_bytes)?);
+        let found = field(attributes, 2).map(u16::from_ne_bytes)? & !NLA_F_NESTED;
+        let value = attributes.get(4..len)?;
+        if found == kind {
+            return Some(value);
+        }
+        attributes = attributes.get(len.next_multiple_of(4)..)?;
+    }
+}
+
+fn ifindex(name: &str) -> Result<u32> {
     nix::net::if_::if_nametoindex(name).with_context(|| format!("ifindex of {name}"))
 }
 
@@ -597,6 +691,58 @@ mod tests {
         assert_eq!(&addr[38..40], &0x800au16.to_ne_bytes());
         assert_eq!(&addr[42..44], &8u16.to_ne_bytes());
         assert_eq!(addr[44], 1);
+    }
+
+    /// An `RTM_NEWLINK` answer with the attributes the kernel sends around
+    /// the counts, one of them with a length that needs padding.
+    fn link_answer(tun: &[(u16, &[u8])]) -> Vec<u8> {
+        fn attr(kind: u16, value: &[u8]) -> Vec<u8> {
+            let mut attr = (4 + value.len() as u16).to_ne_bytes().to_vec();
+            attr.extend_from_slice(&kind.to_ne_bytes());
+            attr.extend_from_slice(value);
+            attr.resize(attr.len().next_multiple_of(4), 0);
+            attr
+        }
+        let tun: Vec<u8> = tun.iter().flat_map(|(k, v)| attr(*k, v)).collect();
+        let info = [attr(1, b"tun\0\0"), attr(2 | NLA_F_NESTED, &tun)].concat();
+        let attributes = [attr(3, b"vmfp17\0"), attr(18 | NLA_F_NESTED, &info)].concat();
+        let mut message = route_request(16, 0, 7, 32 + attributes.len() as u32);
+        message.extend_from_slice(&attributes);
+        message
+    }
+
+    #[test]
+    fn the_queue_counts_come_from_the_tun_attributes_of_the_link() {
+        let answer = link_answer(&[
+            (1, &1000u32.to_ne_bytes()),
+            (7, &[1]),
+            (8, &3u32.to_ne_bytes()),
+            (9, &1u32.to_ne_bytes()),
+        ]);
+        let want = TapQueues {
+            attached: 3,
+            detached: 1,
+        };
+        assert_eq!(queues_of_link(&answer), Some(want));
+        // Cut off at any byte, it is no answer.
+        for end in 0..answer.len() {
+            assert_eq!(queues_of_link(&answer[..end]), None, "{end}");
+        }
+        // A tap with one queue names no counts.
+        assert_eq!(queues_of_link(&link_answer(&[(7, &[0])])), None);
+        let mut other = answer;
+        other[4..6].copy_from_slice(&3u16.to_ne_bytes());
+        assert_eq!(queues_of_link(&other), None);
+    }
+
+    #[test]
+    fn a_tap_with_a_queue_of_somebody_else_is_refused() {
+        let held = |attached, detached| TapQueues { attached, detached };
+        assert!(only_our_queues("vmfp0", held(2, 0), 2).is_ok());
+        for strange in [held(3, 0), held(2, 1), held(1, 1), held(1, 0)] {
+            let error = only_our_queues("vmfp0", strange, 2).unwrap_err();
+            assert!(error.to_string().contains("vmfp0"), "{error}");
+        }
     }
 
     #[test]
