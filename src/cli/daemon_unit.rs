@@ -406,7 +406,7 @@ WantedBy=default.target
         let home = folder.join(UNIT);
         std::fs::write(&home, text_for_home("/a", "").unwrap()).unwrap();
         assert_eq!(found(), Unit::Home);
-        assert_eq!(own_files(&folder).unwrap(), [home.clone()]);
+        assert_eq!(own_files(&folder).unwrap(), std::slice::from_ref(&home));
         std::fs::write(&home, "[Service]\n").unwrap();
         assert_eq!(found(), Unit::Foreign(home));
         assert!(own_files(&folder).unwrap().is_empty());

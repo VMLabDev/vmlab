@@ -8,8 +8,8 @@ page cmd_doctor {
 
   p <<DOC
     Run this after [installation](gs_install) or before starting a lab on
-    another host. Each line says `ok`, `warning` or `missing` and gives a
-    remedy when a check fails. The exit code is zero only if every check
+    another host. Each line says `ok`, `warning`, `missing` or `note`, and
+    gives a remedy when a check fails. The exit code is zero only if every check
     passes. The command starts no daemon and downloads nothing.
   DOC
 
@@ -29,6 +29,13 @@ page cmd_doctor {
     Doctor runs `vmlab-hv --probe` there to verify nested virtualization.
     Outside a lab, allow at least 2 GiB of available RAM and 10 GiB of
     free space on the current filesystem.
+  DOC
+
+  p <<DOC
+    Two lines begin with `note`. They say whether the supervisor `vmlabd` runs,
+    whether its systemd unit or a command started it, and whether it starts
+    with the machine, with the reason when it does not. They do not change the
+    exit code. `vmlab daemon status` says the same.
   DOC
 
   h2 "Lab checks"

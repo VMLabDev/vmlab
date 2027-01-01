@@ -218,9 +218,10 @@ SRC
   p <<DOC
     The runtime directory is created private to your user, because a client
     that can reach a control socket can run scripts in the lab and read and
-    write guest files. Where `XDG_RUNTIME_DIR` is unset, which some WSL
-    setups leave it, vmlab falls back to a uid-scoped directory under `/tmp`
-    and refuses one owned by anyone else.
+    write guest files. Where `XDG_RUNTIME_DIR` is unset, as in a shell of `su`
+    or `sudo`, vmlab uses `/run/user/<uid>`. Where that is missing, as in some
+    WSL setups, it falls back to a uid-scoped directory under `/tmp` and
+    refuses one owned by anyone else.
   DOC
 
   callout "Relocating the working data" {

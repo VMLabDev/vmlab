@@ -161,6 +161,13 @@ FEATURES: dict[str, str] = {
     "share.virtiofs": "`share` over virtiofs",
     "share.smb": "`share` over SMB",
     "share.smb.windows": "SMB shares mounted as SYSTEM on a new Windows Server 2025 clone, on a folder and on a drive letter",
+    # -- the daemon of each user as a unit of the machine --------------------
+    "daemon.unit.none": "without systemd 20 first commands give one daemon, and `vmlab daemon status` says what started it",
+    "daemon.unit.boot": "after a start of the machine without a login each member of the group has one daemon, and another account has none",
+    "daemon.unit.race": "20 first commands and the unit at the same moment give one daemon, and all succeed",
+    "daemon.unit.stop": "a stop and a restart of the unit leave the daemon and a running lab as they are",
+    "daemon.unit.group": "a new member gets the daemon with the new group after the printed steps",
+    "daemon.unit.takeover": "`vmlab server pair` replaces the units of an older vmlab with the unit of the machine, and keeps one that the user wrote",
     # -- server mode (PRD §23, unfinished) ----------------------------------
     "server.install": "`vmlab server install` sets the port service up once, names what it makes and the firewall port",
     "server.status": "`vmlab status` against a server gives the server's output, for two commands at once and two accounts",
@@ -305,7 +312,7 @@ _GROUPS: dict[str, list[str]] = {
         "template.registry.login", "template.registry.push", "template.registry.pull",
         "template.registry.search", "template.registry.search-latest", "template.registry.list-remote",
         "template.registry.config", "template.event", "lab.pull",
-        "lab.validate", "lab.validate.reject", "daemon.lifecycle", "usb.list", "net.fastpath",
+        "lab.validate", "lab.validate.reject", "daemon.lifecycle", "daemon.unit.none", "usb.list", "net.fastpath",
     ],
     # Container micro-VMs.
     "1": [
@@ -347,6 +354,7 @@ _GROUPS: dict[str, list[str]] = {
         "vm.hw.disk", "vm.hw.disk-from", "vm.hw.cdrom", "vm.hw.tpm", "vm.hw.firmware", "vm.hw.secure_boot",
         "vm.hw.nested", "vm.scratch", "vm.media.iso", "agent.eventlog", "login.elevated", "console.viewer",
         "net.peer", "net.fastpath.kernel", "share.smb", "share.smb.windows",
+        "daemon.unit.boot", "daemon.unit.race", "daemon.unit.stop", "daemon.unit.group", "daemon.unit.takeover",
         "server.install", "server.status", "server.restart", "server.messages", "server.uninstall",
         "server.up", "server.template", "server.commands", "server.others", "server.shell", "server.cut", "server.away",
         "server.console", "server.console.native", "server.client", "server.client.cut", "server.client.second",

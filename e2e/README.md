@@ -161,6 +161,14 @@ and asks again with nobody logged in, reads the message for each reason that a
 server is not there, and takes the installation back. It copies the template
 from `VMLAB_E2E_LEGACY_STORE` as the legacy scenario does, and fails without it.
 
+The `daemon_unit` scenario lays vmlab out as an installation for a whole machine in a clone of
+`x86_64/debian-13@13.20261001.1`, with two accounts in the group `vmlab` and one outside of it. It
+restarts the machine and looks for the daemon of each account with nobody logged in, starts 20
+first commands together with the unit, stops the unit while a lab runs, adds an account to the group, and lets
+`vmlab server pair` take over the units of an older vmlab. In the suite's own container,
+which has no systemd, it starts 20 first commands too. It copies the template from
+`VMLAB_E2E_LEGACY_STORE` as the legacy scenario does, and fails without it.
+
 The `server_commands` scenario runs the port service, an account of the server
 and a client in the suite's own container, with two container machines and a VM
 without a system. The client starts the lab with its own files: a script behind

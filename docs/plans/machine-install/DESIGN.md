@@ -211,7 +211,8 @@ enough for it. A shared store needs them when a template is used too:
 
 - **A1.** The unit is a user unit, installed once for the machine and turned on for all with
   `systemctl --global enable`. It is the unit that `vmlab server` writes today, with the
-  same name. A system unit with the user as its instance would need root to restart it, and
+  same name. Its text is the file `build/vmlab-daemon.service`. The release has this file, and
+  vmlab makes the unit for a home from it. A system unit with the user as its instance would need root to restart it, and
   would be a second way to start the daemon, outside the user's session manager that
   the command line uses. *Test (4):* VM: two users have one daemon each.
 - **A2.** The unit has `ConditionGroup=vmlab`, so it does nothing for accounts outside the
@@ -222,7 +223,9 @@ enough for it. A shared store needs them when a template is used too:
   *Test (4):* restart of the VM, no login, the daemon answers.
 - **A4.** There is one way to start: the unit runs `vmlab daemon start`, and that is the same
   function that each command uses. Two at the same time both start a supervisor, and the
-  lock beside its socket lets one of them live. *Test (4):* 20 first commands and the unit at
+  lock beside its socket lets one of them live. The one that loses ends with the exit code of
+  a conflict. Then its starter waits for the other one, and does not start a supervisor outside
+  of a scope, which would end with the unit. *Test (4):* 20 first commands and the unit at
   the same time give one supervisor, and all succeed.
 - **A5.** The supervisor runs in a scope of its own. A stop, a restart or an update of the
   unit stops no lab. A restart of `user@<uid>.service` does. *Test (4):* stop of the unit
@@ -246,6 +249,9 @@ enough for it. A shared store needs them when a template is used too:
   turn off and delete a `vmlab-daemon.service` in the home that has the mark of vmlab.
   `Environment=` lines that differ from the default go into a drop-in
   (`vmlab-daemon.service.d/account.conf`), which systemd adds to the unit of the machine.
+  Without an old unit, the first `pair` writes the folders of vmlab that its shell has set
+  differently there, and not its `PATH`. All this is only for members of the group. An account
+  outside of it keeps the unit in its home, because the one of the machine does nothing for it.
   A unit without the mark is named and left. `vmlab-link.service` stays in the home,
   because only accounts with clients need it. It is rewritten when it names another
   program, and restarted only when no lab of a client runs, as today. *Test (4):* an
@@ -257,6 +263,12 @@ enough for it. A shared store needs them when a template is used too:
   *Test (4):* A4 covers it.
 - **A10.** `vmlab daemon status` and `vmlab doctor` say how the daemon was started and whether
   it starts with the machine. *Test (4):* VM, both ways.
+
+- **A11.** A shell of `su` or `sudo` has no `XDG_RUNTIME_DIR`, and vmlab used a folder below `/tmp`
+  then. Beside the unit that would be a second daemon of the same user with the same
+  list of labs. So without the variable vmlab uses `/run/user/<uid>` when it is there. It goes on
+  with the folder below `/tmp` while a daemon runs there. A variable that is set is used as it
+  is. *Test (4):* half of the commands of A4 have no such variable.
 
 The unit gets the `PATH` of the user's systemd, which has `/usr/local/bin` and not
 `~/.local/bin`. Tools in other places need a line in `~/.config/environment.d/`. The manual

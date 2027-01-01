@@ -60,6 +60,11 @@ page cmd_server {
     the server with nobody logged in. The first `pair` writes and starts two
     units in the user's own `~/.config/systemd/user`: `vmlab-link.service`
     speaks with the clients, and `vmlab-daemon.service` starts the supervisor.
+    Where vmlab is installed for the whole machine, that installation has
+    `vmlab-daemon.service` already. `pair` then uses it for members of the group
+    `vmlab`, and deletes the one that an older vmlab wrote into the home. What
+    that one had set differently goes to
+    `~/.config/systemd/user/vmlab-daemon.service.d/account.conf`.
     Machines do not start by themselves after a restart.
   DOC
 
