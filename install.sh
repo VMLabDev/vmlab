@@ -710,10 +710,12 @@ linger() {
 }
 
 # old_session: whether a program of the account does not have the group yet.
+# In a new session too, the helper (sd-pam) of systemd has no groups at all, and
+# the sudo of this installer has those of root.
 old_session() {
   cat /proc/[0-9]*/status 2>/dev/null | awk -v uid="$account_uid" -v gid="$gid" '
-    $1 == "Uid:" {mine = ($2 == uid)}
-    $1 == "Groups:" && mine {has = 0; for (i = 2; i <= NF; i++) if ($i == gid) has = 1; if (!has) old = 1}
+    $1 == "Uid:" {mine = ($2 == uid && $3 == uid)}
+    $1 == "Groups:" && mine && NF > 1 {has = 0; for (i = 2; i <= NF; i++) if ($i == gid) has = 1; if (!has) old = 1}
     END {exit !old}'
 }
 

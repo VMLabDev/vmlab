@@ -385,7 +385,7 @@ class MachineInstall(unittest.TestCase):
                                       .replace('zed:x:0:5', 'zed:x:65534:5')))
         self.assertNotIn('Log in again', said)
         # Programs of uid 0 stand for those of an account that is in no list of the group.
-        text = self.script.read_text().replace('$1 == "Uid:" {mine = ($2 == uid)}', '$1 == "Uid:" {mine = 1}').replace(
+        text = self.script.read_text().replace('$1 == "Uid:" {mine = ($2 == uid && $3 == uid)}', '$1 == "Uid:" {mine = 1}').replace(
             'if ($i == gid) has = 1;', '')
         script = self.m.root / 'other.sh'
         script.write_text(text)
@@ -396,6 +396,16 @@ class MachineInstall(unittest.TestCase):
         said = self.ok(self.m.install())
         self.assertIn('sudo systemctl restart user@1001.service', said)
         self.assertIn('enable-linger ann\nstart user@1001.service\n', self.m.read('etc/systemctl.log'))
+
+    def test_a_new_session_is_not_called_old(self):
+        text = self.script.read_text().replace('cat /proc/[0-9]*/status', 'cat /etc/processes')
+        self.m.script = self.m.root / 'other.sh'
+        self.m.script.write_text(text)
+        manager = 'Uid:\t1001\t1001\nGroups:\t0 1001\nUid:\t1001\t1001\nGroups:\t\nUid:\t1001\t0\nGroups:\t5\n'
+        for processes, is_old in ((manager, False), (manager + 'Uid:\t1001\t1001\nGroups:\t1001\n', True)):
+            (self.m.root / 'etc/processes').write_text(processes)
+            said = self.ok(self.m.install())
+            self.assertEqual('older than that' in said or 'log in again' in said, is_old, said)
 
     def test_the_upgrade_of_the_account_is_the_last_step(self):
         """Root starts it as the account, and only the account itself is asked."""
