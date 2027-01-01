@@ -919,7 +919,7 @@ impl Side {
         let level = usize::from(!user);
         let watch = if write { entry.watch } else { 0 };
         if let Some(fast) = self.mmu.fast_mut() {
-            fast.fill(
+            fast.fill_class(
                 level,
                 write,
                 va,
@@ -928,6 +928,7 @@ impl Side {
                 entry.phys,
                 entry.span,
                 entry.global,
+                mmu::entry_index(entry.flags),
             );
         }
         // An EL1 entry of a page of EL0 (N1, `Mmu::set_pan`). The caller
@@ -2982,10 +2983,10 @@ fn load<M: Memory, const N: usize>(
     // The common case: the TLB holds the page with the permission and its
     // host address, and nothing keeps the accesses.
     if side.log.is_none() {
-        if let Some(&entry) = side.mmu.hit_host(at, N as u64, need)
+        if let Some(entry) = side.mmu.reach_host(memory, at, N as u64, Kind::Read, user)
             && aligned(entry.flags as u8)
         {
-            // SAFETY: `hit_host` found the access inside the page, whose
+            // SAFETY: `reach_host` found the access inside the page, whose
             // host mapping lives while the memory names it (`sync_memory`).
             let value = unsafe { host_load::<N>(entry.host + (at & 0xfff) as usize) };
             // SAFETY: as above.
@@ -3063,6 +3064,25 @@ fn load_pair<M: Memory>(
     let exit = op.imm as u32;
     let user = side.user || op.aux & UNPRIVILEGED != 0;
     if side.log.is_none()
+        && let Some(entry) = side.mmu.reach_host(memory, at, 16, Kind::Read, user)
+        && (entry.flags as u8 & mmu::flag::DEVICE == 0 || at & u64::from(op.aux & DEVICE_MASK) == 0)
+    {
+        let host = entry.host + (at & 0xfff) as usize;
+        // SAFETY: `reach_host` found the 16 bytes inside the page, whose host
+        // mapping lives while the memory names it (`sync_memory`), and the
+        // words are checked as above.
+        unsafe {
+            let (low, high) = (host_load::<8>(host), host_load::<8>(host + 8));
+            block::set_word(frame, usize::from(op.dst), low);
+            block::set_word(frame, usize::from(op.dst) + 1, high);
+        }
+        // Compiled code makes the pair inline from now on (3e J6).
+        if side.mmu.fast().is_some() {
+            side.fill_fast(at, &entry, false, user);
+        }
+        return Ok(());
+    }
+    if side.log.is_none()
         && let Some((phys, flags)) = side.mmu.hit(at, 16, side.mmu.need(Kind::Read, user))
         && (flags & mmu::flag::DEVICE == 0 || at & u64::from(op.aux & DEVICE_MASK) == 0)
     {
@@ -3119,6 +3139,32 @@ fn store_pair<M: Memory>(
     };
     let exit = op.imm as u32;
     let user = side.user || op.aux & UNPRIVILEGED != 0;
+    // As `store` makes a store straight.
+    if side.log.is_none()
+        && let Some(entry) = side.mmu.reach_host(memory, at, 16, Kind::Write, user)
+        && (entry.flags as u8 & mmu::flag::DEVICE == 0 || at & u64::from(op.aux & DEVICE_MASK) == 0)
+        && let Some(watch) = entry_watch(&entry)
+        && !side.holds_code(entry.phys)
+        && watch.load(Ordering::Relaxed) & vmlab_hv_tcg::WATCHED == 0
+    {
+        let offset = at & 0xfff;
+        let host = entry.host + offset as usize;
+        // SAFETY: `reach_host` found the 16 bytes inside the page, whose host
+        // mapping lives while the memory names it, and the page has a watch
+        // word, so it is writable.
+        unsafe {
+            host_store::<8>(host, low);
+            host_store::<8>(host + 8, high);
+        }
+        compiler_fence(Ordering::SeqCst);
+        if watch.load(Ordering::Relaxed) & vmlab_hv_tcg::WATCHED != 0 {
+            side.wrote_watched(memory, entry.phys | offset, 16);
+            side.tell_code(memory);
+        } else if side.mmu.fast().is_some() {
+            side.fill_fast(at, &entry, true, user);
+        }
+        return Ok(());
+    }
     if side.exclusive.is_none()
         && side.log.is_none()
         && let Some((phys, flags)) = side.mmu.hit(at, 16, side.mmu.need(Kind::Write, user))
@@ -3214,14 +3260,14 @@ fn store<M: Memory, const N: usize>(
         // alone (macos-m1 card #3218): a page that shares a bit with a page
         // of code would go on to the memory below, which fills no entry, and
         // each of its stores would miss the fast TLB.
-        if let Some(&entry) = side.mmu.hit_host(at, N as u64, need)
+        if let Some(entry) = side.mmu.reach_host(memory, at, N as u64, Kind::Write, user)
             && aligned(entry.flags as u8)
             && let Some(watch) = entry_watch(&entry)
             && !side.holds_code(entry.phys)
             && watch.load(Ordering::Relaxed) & vmlab_hv_tcg::WATCHED == 0
         {
             let offset = at & 0xfff;
-            // SAFETY: `hit_host` found the access inside the page, whose
+            // SAFETY: `reach_host` found the access inside the page, whose
             // host mapping lives while the memory names it, and the page
             // has a watch word, so it is writable.
             unsafe { host_store::<N>(entry.host + offset as usize, value) };
@@ -7471,6 +7517,11 @@ impl<M: Memory> Cpu<M> {
     /// return do.
     pub fn clear_exclusive(&mut self) {
         self.side.exclusive = None;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn mmu(&mut self) -> &mut Mmu {
+        &mut self.side.mmu
     }
 
     /// Put the CPU into `state` from outside the guest: a reset, a snapshot

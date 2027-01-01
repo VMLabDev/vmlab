@@ -5,6 +5,7 @@ use crate::{
     clipboard::Worker,
     connection::{Connection, Event, X11Queue},
     grab::KeyboardGrab,
+    menu::{Menu, strokes},
     render::{Renderer, TooLarge},
 };
 use anyhow::{Context, Result};
@@ -16,6 +17,7 @@ use winit::{
     application::ApplicationHandler,
     event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent},
     event_loop::{ActiveEventLoop, ControlFlow, EventLoop},
+    keyboard::{KeyCode, PhysicalKey},
     platform::{
         scancode::PhysicalKeyExtScancode,
         wayland::{EventLoopExtWayland, WindowAttributesExtWayland},
@@ -32,6 +34,8 @@ struct App {
     // Renderer, keyboard grab, and all borrowed display handles die before the window.
     renderer: Option<Renderer>,
     keyboard: Option<KeyboardGrab>,
+    /// What the grab said last.
+    holds: bool,
     window: Option<Window>,
     clipboard: Option<Worker>,
     error: Option<anyhow::Error>,
@@ -39,6 +43,8 @@ struct App {
     pointer_inside: bool,
     fallback_cursor: crate::Cursor,
     wheel: f64,
+    /// The menu with the keys that the desktop keeps. It takes the pointer.
+    menu: Option<Menu>,
     last_title: String,
     shown_frame: bool,
     generation: u64,
@@ -105,6 +111,8 @@ impl App {
         let _ = core.client.stream().shutdown(Shutdown::Both);
         self.pending_releases.extend(core.input.focus_lost());
         self.keyboard.take();
+        self.shown_frame = false;
+        self.set_menu(None);
         self.wheel = 0.;
         if let Some(clipboard) = &self.clipboard {
             clipboard.focus(false);
@@ -128,19 +136,19 @@ impl App {
         ]
         .join(" ");
         let title = format!(
-            "{} - {} - release {} - {}",
+            "{} - {} - release {chord}, menu {chord}+right click - {}",
             self.options.machine.as_deref().unwrap_or("vmlab-hv"),
             if !self.shown_frame {
                 "waiting for display"
-            } else if self.keyboard.is_some() {
+            } else if self.keyboard.is_some() && self.holds {
                 "keyboard grabbed"
             } else if self.core.as_ref().is_some_and(|core| core.input.grabbed) {
                 "keyboard active (host shortcuts enabled)"
             } else {
                 "click to grab keyboard"
             },
-            self.options.release_chord,
-            locks.trim()
+            locks.trim(),
+            chord = self.options.release_chord,
         );
         if title != self.last_title {
             if let Some(window) = &self.window {
@@ -173,7 +181,13 @@ impl App {
             return Ok(());
         }
         let window = self.window.as_ref().context("window not ready")?;
-        self.keyboard = enable_keyboard(&mut core.input, KeyboardGrab::new(window));
+        let grab = match self.options.wslg {
+            // X11 would say yes there, and Windows takes its keys all the same.
+            true => Err(anyhow::anyhow!("Windows keeps its own shortcuts")),
+            false => KeyboardGrab::new(window),
+        };
+        self.keyboard = enable_keyboard(&mut core.input, grab);
+        self.holds = self.keyboard.as_mut().is_some_and(KeyboardGrab::holds);
         self.update_cursor();
         self.title();
         Ok(())
@@ -183,11 +197,89 @@ impl App {
         let _ = self.position_fallback();
         if let Some(window) = &self.window {
             window.set_cursor_visible(
-                self.core
-                    .as_ref()
-                    .is_none_or(|core| core.host_cursor_visible(self.pointer_inside)),
+                self.menu.is_some()
+                    || self
+                        .core
+                        .as_ref()
+                        .is_none_or(|core| core.host_cursor_visible(self.pointer_inside)),
             );
         }
+    }
+
+    fn set_menu(&mut self, menu: Option<Menu>) {
+        if self.menu == menu {
+            return;
+        }
+        if let Some(renderer) = &mut self.renderer {
+            renderer.set_overlay(menu.as_ref().map(Menu::picture));
+        }
+        self.menu = menu;
+        self.update_cursor();
+        if let Some(window) = &self.window {
+            window.request_redraw();
+        }
+    }
+
+    /// The release chord with a right click opens the menu. While it is open, the guest
+    /// gets nothing of the mouse, and the end of a left click chooses or closes.
+    fn menu_event(&mut self, event: &WindowEvent) -> Result<bool> {
+        let Some(menu) = &mut self.menu else {
+            let is_asked = matches!(
+                event,
+                WindowEvent::MouseInput {
+                    state: ElementState::Pressed,
+                    button: MouseButton::Right,
+                    ..
+                }
+            ) && self.pointer_inside
+                && self
+                    .core
+                    .as_ref()
+                    .is_some_and(|core| core.input.is_chord_held() && core.input.buttons == 0);
+            if is_asked && let Some(window) = &self.window {
+                let size = window.inner_size();
+                let menu = Menu::open(
+                    self.pointer,
+                    (size.width, size.height),
+                    window.scale_factor(),
+                );
+                self.set_menu(Some(menu));
+            }
+            return Ok(is_asked);
+        };
+        match event {
+            WindowEvent::CursorMoved { position, .. } => {
+                self.pointer = (position.x, position.y);
+                let mut menu = menu.clone();
+                if menu.moved(self.pointer) {
+                    self.set_menu(Some(menu));
+                }
+            }
+            WindowEvent::MouseInput {
+                state: ElementState::Released,
+                button: MouseButton::Left,
+                ..
+            } => {
+                let keys = menu.keys();
+                self.set_menu(None);
+                if let (Some(core), Some(keys)) = (&self.core, keys) {
+                    core.send(strokes(keys))?;
+                }
+            }
+            WindowEvent::MouseInput { .. } | WindowEvent::MouseWheel { .. } => {}
+            WindowEvent::KeyboardInput { event, .. } => {
+                if event.physical_key == PhysicalKey::Code(KeyCode::Escape) {
+                    self.set_menu(None);
+                }
+                return Ok(false);
+            }
+            WindowEvent::Focused(false) | WindowEvent::Resized(_) => {
+                self.set_menu(None);
+                return Ok(false);
+            }
+            _ => return Ok(false),
+        }
+        Ok(true)
     }
 
     fn display(&mut self, packet: Packet, present: bool) -> Result<()> {
@@ -263,6 +355,9 @@ impl App {
                     | WindowEvent::MouseWheel { .. }
             )
         {
+            return Ok(());
+        }
+        if self.menu_event(&event)? {
             return Ok(());
         }
         match event {
@@ -544,6 +639,10 @@ impl ApplicationHandler<Option<Event>> for App {
             let result = core.tick(Instant::now()).map_err(Into::into);
             self.fail(event_loop, result);
         }
+        let holds = self.keyboard.as_mut().is_some_and(KeyboardGrab::holds);
+        if std::mem::replace(&mut self.holds, holds) != holds {
+            self.title();
+        }
         event_loop.set_control_flow(if self.ready {
             ControlFlow::Poll
         } else {
@@ -574,6 +673,7 @@ pub fn run(options: Options) -> Result<()> {
         core: None,
         renderer: None,
         keyboard: None,
+        holds: false,
         window: None,
         clipboard,
         error: None,
@@ -584,6 +684,7 @@ pub fn run(options: Options) -> Result<()> {
             ..crate::Cursor::fallback()
         },
         wheel: 0.,
+        menu: None,
         last_title: String::new(),
         shown_frame: false,
         generation: 0,

@@ -447,6 +447,11 @@ SRC
 
   code sh { source = "vmlab template import [OPTIONS] <ARCHIVE>" }
 
+  p <<DOC
+    When you choose a server, run this command from a lab folder so the
+    server can read the archive through the lab's shared paths.
+  DOC
+
   table {
     rows:
       | "Option" | "Meaning" |

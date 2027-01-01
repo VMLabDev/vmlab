@@ -1292,7 +1292,12 @@ For VNC, an explicit `viewer` in host config connects directly to the VNC unix s
 
 Clicking the native viewer enables keyboard input until the release chord
 or focus loss. If the desktop refuses capture, host shortcuts remain active
-and the guest receives keys delivered to the focused window. When the viewer
+and the guest receives keys delivered to the focused window. The window title
+says `keyboard grabbed` only while the desktop leaves its shortcuts to the
+viewer. Under WSLg the viewer does not grab, because Windows takes its keys
+first. The release chord with the right button opens a menu that sends
+Ctrl+Alt+Delete, Alt+Tab, Alt+F4, the Windows key or Windows+Tab. After the
+display is lost the title says `waiting for display`. When the viewer
 cannot open a pidfd for the display server, it watches the socket alone and
 allows five seconds after disconnect for a replacement server to connect.
 
@@ -4279,8 +4284,9 @@ m1n1, U-Boot and Linux.
   line in the log of vmlab-hv names the setting. One line of the file can have
   the word `password-label` in place of a source (card #3759): its name is a
   label that the credential manager needs, and no field. Without that line
-  Passwords and Keychain Access stay locked, one line in the log says that the
-  label is missing, and the file is valid.
+  Passwords and Keychain Access stay locked, the dialog of System Settings for
+  an administrator refuses the right password (card #3848), one line in the log
+  says that the label is missing, and the file is valid.
   **With one `login` and `gpu { mode = "agx" }` the build boots macOS**
   (`template/macos_setup.rs`, card #3275). Before it composes the disk it
   asks the host for a GPU that can draw the login window, for the space and,
@@ -4432,7 +4438,9 @@ server setting everything works as in the sections before.
   in a VNC viewer when the client has no native one or with `--tcp` (§11). The picture
   goes through the one connection, and the server opens no port for it. The native viewer
   gets only what changed, without loss, never more than two pictures ahead of it, and it
-  draws the cursor itself. The server needs no graphics card for this. The bridge for a
+  draws the cursor itself. The keys, the mouse, the size of the window and
+  `--clipboard` work as for a local machine (§11). Only the client asks for a clipboard,
+  and `"clipboard": false` in the `server.json` of a server turns it off. The server needs no graphics card for this. The bridge for a
   VNC viewer has its password and is on the loopback address of the client.
 - The port service can read the traffic of all its users. Server mode is meant
   for people who trust each other and the administrator.
@@ -4502,7 +4510,7 @@ user: `pair`, `clients`, `remove <client>`. On the client: `add`, `list`,
 the first match of `--server`, `VMLAB_SERVER` and the choice for the lab folder. The
 choice is in the user's own settings (`~/.config/vmlab/servers/labs.json`) and never in
 `vmlab.wcl`. A command that cannot run on a server yet is refused, and never runs on the
-client without a word. Not yet: `worktree`, `app`, `dev` and `console --clipboard`. Never, with
+client without a word. Not yet: `worktree`, `app` and `dev`. Never, with
 the reason in the message: `debug gdb`, `lab move` and `template build --file`. `jrhi` and
 `server` itself run on the client. All other commands run on the server. Section 8.4 of the
 design has the list.

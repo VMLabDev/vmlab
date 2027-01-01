@@ -163,7 +163,7 @@ impl Tlb {
         self.small = 0;
     }
 
-    fn drop_where(&mut self, mut gone: impl FnMut(&Entry) -> bool) {
+    pub fn drop_where(&mut self, mut gone: impl FnMut(&Entry) -> bool) {
         if self.used == 0 {
             return;
         }

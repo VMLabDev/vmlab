@@ -7,6 +7,7 @@ mod connection;
 pub mod dropfiles;
 mod grab;
 pub mod input;
+pub mod menu;
 pub mod render;
 pub mod shell;
 
@@ -24,8 +25,22 @@ pub fn invalid(message: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message)
 }
 
+/// Whether the desktop is that of WSL, where Windows is around it.
+pub fn is_wslg(wslg_exists: bool, wayland: Option<&str>) -> bool {
+    wslg_exists || wayland.is_some_and(|path| path.starts_with("/mnt/wslg/"))
+}
+
 pub fn shm_only(forced: bool, wslg_exists: bool, wayland: Option<&str>) -> bool {
-    forced || wslg_exists || wayland.is_some_and(|path| path.starts_with("/mnt/wslg/"))
+    forced || is_wslg(wslg_exists, wayland)
+}
+
+#[cfg(test)]
+#[test]
+fn shared_memory_that_was_asked_for_is_not_wsl() {
+    assert!(is_wslg(true, None));
+    assert!(is_wslg(false, Some("/mnt/wslg/runtime-dir/wayland-0")));
+    assert!(!is_wslg(false, Some("wayland-0")));
+    assert!(shm_only(true, false, None) && !is_wslg(false, None));
 }
 
 #[derive(Debug, Clone)]
@@ -35,10 +50,12 @@ pub struct Options {
     pub machine: Option<String>,
     pub release_chord: String,
     pub shm: bool,
+    pub wslg: bool,
     /// App mode (W7): the control socket of an app session of the mode
     /// `console`, whose windows this viewer shows, one host window each.
     pub app_control: Option<PathBuf>,
     pub clipboard: Option<clipboard::Mode>,
+    pub clipboard_timeout: Duration,
 }
 
 impl Options {
@@ -50,6 +67,7 @@ impl Options {
         let mut release_chord = "ctrl+alt".to_owned();
         let mut shm = false;
         let (mut app_control, mut clipboard) = (None, None);
+        let mut clipboard_timeout = clipboard::LAB_TIMEOUT;
         while let Some(arg) = args.next() {
             match arg.as_str() {
                 "--display" => {
@@ -82,6 +100,13 @@ impl Options {
                             .ok_or_else(|| invalid("--app-control needs a path"))?,
                     ))
                 }
+                "--clipboard-timeout" => {
+                    let seconds = args
+                        .next()
+                        .ok_or_else(|| invalid("--clipboard-timeout needs seconds"))?
+                        .parse::<std::num::NonZeroU32>()?;
+                    clipboard_timeout = Duration::from_secs(seconds.get().into());
+                }
                 "--clipboard" | "--clipboard=both" => clipboard = Some(clipboard::Mode::Both),
                 "--clipboard=host-to-guest" => clipboard = Some(clipboard::Mode::HostToGuest),
                 "--clipboard=guest-to-host" => clipboard = Some(clipboard::Mode::GuestToHost),
@@ -97,18 +122,18 @@ impl Options {
             clipboard.is_none() || lab_socket.is_some(),
             "--clipboard needs --lab-socket and --machine"
         );
+        let wslg_exists = Path::new("/mnt/wslg").exists();
+        let wayland = std::env::var("WAYLAND_DISPLAY").ok();
         Ok(Self {
             app_control,
             clipboard,
+            clipboard_timeout,
             display: display.ok_or_else(|| invalid(Self::HELP))?,
             lab_socket,
             machine,
             release_chord,
-            shm: shm_only(
-                shm,
-                Path::new("/mnt/wslg").exists(),
-                std::env::var("WAYLAND_DISPLAY").ok().as_deref(),
-            ),
+            shm: shm_only(shm, wslg_exists, wayland.as_deref()),
+            wslg: is_wslg(wslg_exists, wayland.as_deref()),
         })
     }
 }

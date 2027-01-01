@@ -203,7 +203,12 @@ pub(crate) fn remove_machine_runtime_dirs(lab: &str) {
 
 /// Lab daemon control socket.
 pub fn lab_socket(lab: &str) -> PathBuf {
-    lab_runtime_dir(lab).join("control.sock")
+    lab_socket_in(&runtime_dir(), lab)
+}
+
+/// [`lab_socket`] below another runtime directory.
+pub fn lab_socket_in(runtime: &Path, lab: &str) -> PathBuf {
+    lab_runtime_dir_in(runtime, lab).join("control.sock")
 }
 
 /// Where one lab's `smbd` keeps the directories it binds unix sockets in —
