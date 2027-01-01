@@ -29,6 +29,7 @@ mod legacy_agent_tests;
 mod lifecycle_tests;
 pub mod machine;
 mod machine_build;
+mod template_uses;
 pub(crate) use machine_build::local_template;
 pub mod macos_network;
 pub mod mount_report;

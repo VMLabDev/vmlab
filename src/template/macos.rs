@@ -52,6 +52,7 @@ use super::apple_assets::{self, Asset, u16_at, u32_at, u64_at};
 use super::archive_key::{self, APP_CRYPTEX, OS_CRYPTEX, SYSTEM};
 use super::build_manifest;
 use crate::config::host::{AppleHost, HostConfig};
+use vmlab_disk::shared;
 use vmlab_hv_firmware::apple::aea::{self, Aea};
 use vmlab_hv_firmware::apple::apfs::write::{content, disk};
 use vmlab_hv_firmware::apple::apfs::{Source, Window};
@@ -121,6 +122,18 @@ pub const DEVICE_CLASS: &str = "j274ap";
 pub const MONITORS: [(&str, &str); 2] = [
     ("Ap,SecurePageTableMonitor", "macos-sptm.im4p"),
     ("Ap,TrustedExecutionMonitor", "macos-txm.im4p"),
+];
+
+/// Every file that a macOS version can have beside its disk.
+pub(super) const FILES: [&str; 8] = [
+    BOOT_SET[0].file,
+    BOOT_SET[1].file,
+    BOOT_SET[2].file,
+    BOOT_SET[3].file,
+    MONITORS[0].1,
+    MONITORS[1].1,
+    crate::freeze::plan::SEP_STATE,
+    crate::freeze::plan::SEP_SESSION,
 ];
 
 /// The macOS boot set a version directory carries: the paths that the boot
@@ -222,7 +235,7 @@ impl BootSet {
         );
         for from in self.files() {
             let to = staging.join(from.file_name().context("a boot file has a name")?);
-            std::fs::copy(from, &to).with_context(|| {
+            shared::copy(from, &to).with_context(|| {
                 format!(
                     "sealing the boot set's {} as {}",
                     from.display(),
@@ -273,7 +286,7 @@ pub(crate) fn keep_sep_session(from: &Path, to: &Path) -> Result<()> {
 /// there is no `from`.
 pub(super) fn copy_private(from: &Path, to: &Path) -> Result<()> {
     let copy = || -> std::io::Result<()> {
-        let mut source = match std::fs::File::open(from) {
+        let mut source = match shared::open(from) {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                 return match std::fs::remove_file(to) {
                     Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error),

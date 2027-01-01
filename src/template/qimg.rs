@@ -364,7 +364,7 @@ pub async fn commit(top: &Path) -> Result<()> {
 }
 
 fn canonical_backing(backing: &Path) -> Result<PathBuf> {
-    backing.canonicalize().map_err(|e| ImageError::Backing {
+    vmlab_disk::shared::real_path(backing).map_err(|e| ImageError::Backing {
         path: backing.to_path_buf(),
         source: e,
     })
@@ -384,6 +384,7 @@ impl QemuImg {
         use std::process::Stdio;
         use tokio::io::AsyncReadExt;
 
+        Self::checked(src)?;
         let mut child = tokio::process::Command::new("qemu-img")
             .args(["convert", "-O", "qcow2"])
             .arg(src)
@@ -435,6 +436,12 @@ impl QemuImg {
         }
     }
 
+    /// T2 of `docs/plans/machine-install/DESIGN.md`, before `qemu-img` opens
+    /// the image at `path` and those below it.
+    fn checked(path: &Path) -> Result<()> {
+        disk("check", path, vmlab_disk::shared::check_chain(path))
+    }
+
     fn run(args: &[&str]) -> Result<Vec<u8>> {
         let output = Command::new("qemu-img")
             .args(args)
@@ -463,7 +470,9 @@ impl ImageTool for QemuImg {
     }
 
     fn create_linked_clone(&self, backing: &Path, dest: &Path) -> Result<()> {
-        let backing = path_str(&canonical_backing(backing)?);
+        let backing = canonical_backing(backing)?;
+        Self::checked(&backing)?;
+        let backing = path_str(&backing);
         let dest = path_str(dest);
         Self::run(&[
             "create", "-q", "-f", "qcow2", "-b", &backing, "-F", "qcow2", &dest,
@@ -478,6 +487,8 @@ impl ImageTool for QemuImg {
     }
 
     fn rebase_safe(&self, path: &Path, backing: &Path) -> Result<()> {
+        Self::checked(path)?;
+        Self::checked(backing)?;
         let (path, backing) = (path_str(path), path_str(backing));
         Self::run(&["rebase", "-q", "-b", &backing, "-F", "qcow2", &path])?;
         Ok(())
@@ -488,6 +499,7 @@ impl ImageTool for QemuImg {
     /// Without it the in-use check behind `template rm` and `clean` could not
     /// see the clones of running machines — exactly the ones it must protect.
     fn image_info(&self, path: &Path) -> Result<ImageInfo> {
+        disk("check", path, vmlab_disk::shared::check_image(path))?;
         let path_arg = path_str(path);
         let stdout = Self::run(&["info", "-U", "--output=json", &path_arg])?;
         serde_json::from_slice(&stdout).map_err(|e| ImageError::Parse {
@@ -497,18 +509,22 @@ impl ImageTool for QemuImg {
     }
 
     fn resize(&self, path: &Path, new_size: u64) -> Result<()> {
+        Self::checked(path)?;
         let (path, size) = (path_str(path), new_size.to_string());
         Self::run(&["resize", "-q", &path, &size])?;
         Ok(())
     }
 
     fn convert_to_qcow2(&self, src: &Path, dest: &Path) -> Result<()> {
+        Self::checked(src)?;
         let (src, dest) = (path_str(src), path_str(dest));
         Self::run(&["convert", "-O", "qcow2", &src, &dest])?;
         Ok(())
     }
 
     fn convert_layer(&self, src: &Path, backing: &Path, dest: &Path) -> Result<()> {
+        Self::checked(src)?;
+        Self::checked(backing)?;
         let (src, backing, dest) = (path_str(src), path_str(backing), path_str(dest));
         Self::run(&[
             "convert", "-f", "qcow2", "-O", "qcow2", "-B", &backing, "-F", "qcow2", &src, &dest,
@@ -517,16 +533,19 @@ impl ImageTool for QemuImg {
     }
 
     fn snapshot_create(&self, path: &Path, name: &str) -> Result<()> {
+        Self::checked(path)?;
         Self::run(&["snapshot", "-c", name, &path_str(path)])?;
         Ok(())
     }
 
     fn snapshot_apply(&self, path: &Path, name: &str) -> Result<()> {
+        Self::checked(path)?;
         Self::run(&["snapshot", "-a", name, &path_str(path)])?;
         Ok(())
     }
 
     fn snapshot_delete(&self, path: &Path, name: &str) -> Result<()> {
+        Self::checked(path)?;
         Self::run(&["snapshot", "-d", name, &path_str(path)])?;
         Ok(())
     }
@@ -539,6 +558,8 @@ impl ImageTool for QemuImg {
         dest: &Path,
     ) -> Result<()> {
         let opt = format!("snapshot.name={snapshot}");
+        Self::checked(src)?;
+        Self::checked(backing)?;
         let (src, backing, dest) = (path_str(src), path_str(backing), path_str(dest));
         Self::run(&[
             "convert", "-O", "qcow2", "-l", &opt, "-B", &backing, "-F", "qcow2", &src, &dest,
@@ -547,6 +568,7 @@ impl ImageTool for QemuImg {
     }
 
     fn commit(&self, top: &Path) -> Result<()> {
+        Self::checked(top)?;
         Self::run(&["commit", "-q", "-d", &path_str(top)])?;
         Ok(())
     }

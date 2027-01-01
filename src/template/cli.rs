@@ -27,7 +27,8 @@ use crate::proto::{Event, SupRequest};
 use crate::template::catalog::CatalogSearch;
 use crate::template::registries::RegistryEntry;
 use crate::template::store_view::{
-    InstalledVersion, PrunePlan, PushStarted, RunningOp, StoreEntry, StoredVersion,
+    ForgottenUses, InstalledVersion, NeededVersion, PrunePlan, PushStarted, RunningOp, StoreEntry,
+    StoredVersion, TemplateScript, TemplateScripts, TemplateUse,
 };
 
 /// The two fields a build needs from `template.list`: which templates the
@@ -110,6 +111,20 @@ pub enum TemplateCmd {
         /// Remove even if it backs existing clones
         #[arg(long)]
         force: bool,
+        /// With `--force`, also when this account needs it. The refusal
+        /// names the accounts.
+        #[arg(long, value_name = "ACCOUNT", requires = "force")]
+        used_by: Vec<String>,
+    },
+    /// List the templates that disks of your labs need, also of stopped labs
+    Uses {
+        /// Emit a JSON array instead of a table
+        #[arg(long)]
+        json: bool,
+        /// Drop what the lab in this folder needs, after you deleted the
+        /// folder. Not for a folder that you moved
+        #[arg(long, value_name = "LAB FOLDER", conflicts_with = "json")]
+        forget: Option<PathBuf>,
     },
     /// Prune superseded builds, keeping the latest usable builds. Dry-run
     /// unless `--yes`; builds still backing a clone are skipped unless `--force`.
@@ -142,6 +157,15 @@ pub enum TemplateCmd {
         /// Accept embedded host-side scripts from this archive
         #[arg(long)]
         trust_scripts: bool,
+    },
+    /// Show the first-boot scripts of a template that another member put into
+    /// the shared store, and agree to run them on this computer as your account
+    Trust {
+        /// `<arch>/<name>[@<version>]`
+        reference: String,
+        /// Agree without a question
+        #[arg(long, short = 'y')]
+        yes: bool,
     },
     /// Push a template to an OCI registry
     Push {
@@ -264,7 +288,15 @@ pub fn cmd_template(cmd: TemplateCmd) -> Result<()> {
                 kind,
                 json,
             } => search(&sup, query, registry, arch, kind, json).await,
-            TemplateCmd::Rm { reference, force } => rm(&sup, reference, force).await,
+            TemplateCmd::Rm {
+                reference,
+                force,
+                used_by,
+            } => rm(&sup, reference, force, used_by).await,
+            TemplateCmd::Uses { json, forget: None } => uses(&sup, json).await,
+            TemplateCmd::Uses {
+                forget: Some(lab), ..
+            } => forget_uses(&sup, lab).await,
             TemplateCmd::Clean {
                 filter,
                 keep,
@@ -277,6 +309,7 @@ pub fn cmd_template(cmd: TemplateCmd) -> Result<()> {
                 overwrite,
                 trust_scripts,
             } => import(&sup, archive, overwrite, trust_scripts).await,
+            TemplateCmd::Trust { reference, yes } => trust(&sup, reference, yes).await,
             TemplateCmd::Push {
                 reference,
                 target,
@@ -936,9 +969,81 @@ fn unbuilt_note(row: &StoreEntry) -> Option<&'static str> {
     })
 }
 
-async fn rm(sup: &SupClient, reference: String, force: bool) -> Result<()> {
-    let removed: StoredVersion = ask(sup, SupRequest::StoreRemove { reference, force }).await?;
+async fn rm(sup: &SupClient, reference: String, force: bool, used_by: Vec<String>) -> Result<()> {
+    let removed: StoredVersion = ask(
+        sup,
+        SupRequest::StoreRemove {
+            reference,
+            force,
+            used_by,
+        },
+    )
+    .await?;
     println!("removed {removed}");
+    Ok(())
+}
+
+async fn uses(sup: &SupClient, json: bool) -> Result<()> {
+    let rows: Vec<TemplateUse> = ask(sup, SupRequest::StoreUses {}).await?;
+    if json {
+        return crate::cli::print_json(&serde_json::to_value(rows)?);
+    }
+    if rows.is_empty() {
+        println!("no disk of your labs needs a template");
+        return Ok(());
+    }
+    print!("{}", crate::client_paths::shown(&uses_table(&rows)));
+    Ok(())
+}
+
+fn uses_table(rows: &[TemplateUse]) -> String {
+    let lines: Vec<[String; 3]> = rows
+        .iter()
+        .map(|row| {
+            let disk = row.disk.strip_prefix(&row.lab).unwrap_or(&row.disk);
+            let reason = if row.there {
+                format!("disk {}", disk.display())
+            } else {
+                format!(
+                    "disk {}, and the folder cannot be read (deleted? use --forget)",
+                    disk.display()
+                )
+            };
+            [row.template.clone(), row.lab.display().to_string(), reason]
+        })
+        .collect();
+    let width = |column: usize, head: &str| {
+        let widest = lines.iter().map(|line| line[column].len()).max();
+        widest.unwrap_or(0).max(head.len())
+    };
+    let (template, lab) = (width(0, "TEMPLATE"), width(1, "LAB"));
+    let mut out = format!("{:template$}  {:lab$}  REASON\n", "TEMPLATE", "LAB");
+    for [t, l, reason] in &lines {
+        out += &format!("{t:template$}  {l:lab$}  {reason}\n");
+    }
+    out
+}
+
+async fn forget_uses(sup: &SupClient, lab: PathBuf) -> Result<()> {
+    let lab = abs_path(&lab)?;
+    let request = SupRequest::StoreForgetUses { lab: lab.clone() };
+    let done: ForgottenUses = ask(sup, request).await?;
+    for gone in &done.dropped {
+        println!("{} no longer needs {}", gone.disk.display(), gone.template);
+    }
+    if let Some(kept) = done.kept.first() {
+        bail!(
+            "{} is still there and needs {}. To delete the disks of the lab: vmlab destroy",
+            kept.disk.display(),
+            kept.template
+        );
+    }
+    if done.dropped.is_empty() {
+        bail!(
+            "no template is recorded for a lab in {} (`vmlab template uses` lists them)",
+            lab.display()
+        );
+    }
     Ok(())
 }
 
@@ -965,7 +1070,7 @@ async fn clean(
         },
     )
     .await?;
-    if plan.remove.is_empty() && plan.skipped.is_empty() {
+    if plan.remove.is_empty() && plan.skipped.is_empty() && plan.needed.is_empty() {
         println!("nothing to clean — every template is within --keep {keep}");
         return Ok(());
     }
@@ -979,6 +1084,9 @@ async fn clean(
     }
     for t in &plan.skipped {
         println!("skipping {t} — backs a clone (use --force)");
+    }
+    for NeededVersion { version, why } in &plan.needed {
+        println!("skipping {version} — {why}");
     }
 
     let freed = human_size(plan.freed);
@@ -1005,6 +1113,58 @@ async fn export(sup: &SupClient, reference: String, out: PathBuf) -> Result<()> 
         crate::client_paths::shown(&out.display().to_string())
     );
     Ok(())
+}
+
+/// `vmlab template trust`. The agreement is to the texts shown here, so one
+/// that changes while it is read stays refused.
+async fn trust(sup: &SupClient, reference: String, yes: bool) -> Result<()> {
+    let request = |agree| SupRequest::StoreTrust {
+        reference: reference.clone(),
+        agree,
+    };
+    let found: TemplateScripts = ask(sup, request(Vec::new())).await?;
+    let template = &found.template;
+    if found.scripts.is_empty() {
+        println!("{template} has no script that runs on this computer");
+        return Ok(());
+    }
+    if !found.shared {
+        println!("{template} is from a store of your account alone, so its scripts run already");
+        return Ok(());
+    }
+    let new: Vec<_> = found.scripts.iter().filter(|s| !s.agreed).collect();
+    if new.is_empty() {
+        println!("you agreed to each script of {template} already");
+        return Ok(());
+    }
+    for script in &new {
+        print!("{}", script_report(template, script));
+    }
+    let question = "Run this on this computer as your account at the first start of a machine?";
+    if !yes && !crate::cli::confirm(question)? {
+        bail!("no agreement, so the scripts of {template} do not run");
+    }
+    let agree: Vec<String> = new.iter().map(|s| s.sha256.clone()).collect();
+    let now: TemplateScripts = ask(sup, request(agree)).await?;
+    if now.template != *template || now.scripts.iter().any(|s| !s.agreed) {
+        bail!("{template} changed while you read it. Run the command again");
+    }
+    println!("agreed to the scripts of {template}. A changed script asks again");
+    Ok(())
+}
+
+/// One script for reading. Each line has a mark that the script cannot
+/// remove, so no text of it looks like a message of vmlab.
+fn script_report(template: &str, script: &TemplateScript) -> String {
+    let of = match &script.variant {
+        Some(variant) => format!("{template}#{variant}"),
+        None => template.to_owned(),
+    };
+    let mut out = format!("first-boot script of {of}, SHA-256 {}:\n", script.sha256);
+    for line in crate::cli::text::report(&script.text).lines() {
+        out.push_str(&format!("  | {line}\n"));
+    }
+    out
 }
 
 async fn import(
@@ -1337,6 +1497,24 @@ template "plain" {
         let warning = super::script_trust_warning("template.wcl:variant/desktop/first_boot_script");
         assert!(warning.contains("template.wcl:variant/desktop/first_boot_script"));
         assert!(warning.contains("host and lab scripting rights"));
+    }
+
+    #[test]
+    fn a_need_of_another_account_is_passed_over_by_name_and_with_force() {
+        use clap::Parser;
+        #[derive(Parser)]
+        struct Args {
+            #[command(subcommand)]
+            cmd: super::TemplateCmd,
+        }
+        let parse = |line: &str| Args::try_parse_from(line.split(' ')).map(|a| a.cmd);
+        assert!(parse("template rm x86_64/t@1 --used-by ben").is_err());
+        let both = parse("template rm x86_64/t@1 --force --used-by ben --used-by 1005");
+        assert!(
+            matches!(both, Ok(super::TemplateCmd::Rm { force: true, used_by, .. }) if used_by == ["ben", "1005"])
+        );
+        assert!(parse("template uses --json --forget lab").is_err());
+        assert!(parse("template clean --used-by ben").is_err());
     }
 
     #[test]

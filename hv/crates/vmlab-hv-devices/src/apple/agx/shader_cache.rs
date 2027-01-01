@@ -468,12 +468,13 @@ impl ShaderCache {
     }
 
     /// Name a long fragment program of `instructions` whose draw the general shader
-    /// has no geometry shader for: lines, points, and outlines of triangles.
+    /// has no geometry shader for: points, outlines of triangles, and what
+    /// `draw::general_lines` leaves out.
     pub fn of_another_kind(&mut self, instructions: usize) {
         let long = (self.general.as_ref()).is_some_and(|set| set.is_long(instructions, false));
         if long && self.other_kinds.insert(instructions) {
             log::info!(
-                "apple/agx: the general shader does not run a program of {instructions} instructions: its draw is not of filled triangles or rectangles"
+                "apple/agx: the general shader does not run a program of {instructions} instructions: its draw is not of filled triangles, rectangles or plain lines"
             );
         }
     }

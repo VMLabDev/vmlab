@@ -50,10 +50,14 @@ the code is the contract.
 | `template.stop_build` | `lab: String`, `arch: String`, `template: String` | `cli` | Abort a running build. |
 | `template.status` | — | `cli` | Every running template operation, from whichever lab it was filed under, with the build VM's `<lab>/<vm>` reference while the machine verbs can reach it (§6.1). |
 | `store.list` | `remote: bool` | `cli` | Every template in the store, with its size and, on request, whether that exact version is published. |
-| `store.remove` | `reference: String`, `force: bool` | `cli` | Remove one exact store version `<arch>/<name>@<version>`. |
+| `store.remove` | `reference: String`, `force: bool`, `used_by: Vec<String>` | `cli` | Remove one exact store version `<arch>/<name>@<version>`. |
+| `store.uses` | — | `cli` | The store versions that the disks of this account need. |
+| `store.forget_uses` | `lab: std::path::PathBuf` | `cli` | Drop what a lab needs whose disks are gone. |
+| `store.copy_uses` | `from_data: std::path::PathBuf`, `to: std::path::PathBuf`, `to_data: std::path::PathBuf` | `cli` | Record what a lab needs for the place that it moves to. |
 | `store.prune` | `filter: Option<String>`, `keep: usize`, `apply: bool`, `force: bool` | `cli` | Plan a prune of superseded builds, and carry it out when `apply`. |
 | `store.export` | `reference: String`, `out: std::path::PathBuf` | `cli` | Write one store version to a portable archive. |
 | `store.import` | `archive: std::path::PathBuf`, `overwrite: bool`, `trust_scripts: bool` | `cli` | Read a template back out of an archive. |
+| `store.trust` | `reference: String`, `agree: Vec<String>` | `cli` | Show the first-boot scripts of one store version, and agree to those whose SHA-256 is in `agree`. A script from a store that members share runs only after this. |
 | `store.pull` | `target: String`, `arch: Option<String>`, `overwrite: bool`, `all_variants: bool` | `cli` | Download a published template into the store. |
 | `store.push` | `reference: String`, `target: Option<String>`, `source: Option<String>`, `prerelease: bool`, `allow_arch_removal: bool`, `lab: String`, `upload_limit: Option<u64>` | `cli` | Start uploading one store version to an OCI registry. |
 | `store.stop_push` | `lab: String`, `arch: String`, `template: String` | `cli` | Abort a running store push. |
@@ -189,9 +193,13 @@ Deliberate, with the reason recorded beside the declaration:
 - `template.status` — It answers the person at the terminal which build is running and which machine reference reaches its VM; a script runs inside a lab and has no build of its own to look for.
 - `store.list` — The store is host-wide; every template command the console has is scoped to the lab it has open, and it has no view of the store as a whole to hang this on. Giving it one is a separate decision from putting the operations on the protocol, which is what this namespace does.
 - `store.remove` — Store management, for the reason on `store.list`.
+- `store.uses` — Store management, for the reason on `store.list`.
+- `store.forget_uses` — Store management, for the reason on `store.list`.
+- `store.copy_uses` — Store management, for the reason on `store.list`.
 - `store.prune` — Store management, for the reason on `store.list`.
 - `store.export` — Store management, for the reason on `store.list`.
 - `store.import` — Store management, for the reason on `store.list`.
+- `store.trust` — Store management, for the reason on `store.list`.
 - `store.pull` — Store management, for the reason on `store.list`.
 - `store.push` — Store management, for the reason on `store.list`.
 - `store.stop_push` — The other half of `store.push`.

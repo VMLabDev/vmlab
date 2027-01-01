@@ -358,10 +358,18 @@ fn template(command: &TemplateCmd) -> Place {
         TemplateCmd::List { .. } => shows("template list", LabOf::Words),
         TemplateCmd::Search { .. } => shows("template search", LabOf::Words),
         TemplateCmd::Rm { .. } => changes("template rm", LabOf::Words),
+        TemplateCmd::Uses { forget: None, .. } => shows("template uses", LabOf::Words),
+        TemplateCmd::Uses {
+            forget: Some(_), ..
+        } => Place::Never {
+            name: "template uses --forget",
+            why: "It needs the folder of the lab as the server knows it. Run it on the server.",
+        },
         TemplateCmd::Clean { .. } => changes("template clean", LabOf::Words),
         TemplateCmd::Export { .. } => with_files(shows("template export", LabOf::Folder)),
         TemplateCmd::Import { .. } => starts("template import", LabOf::Folder),
         // A push is listed with the lab around the folder.
+        TemplateCmd::Trust { .. } => changes("template trust", LabOf::Words),
         TemplateCmd::Push { .. } => changes("template push", LabOf::Either),
         TemplateCmd::Pull { .. } => changes("template pull", LabOf::Words),
         TemplateCmd::Login {
@@ -1063,6 +1071,11 @@ mod tests {
                 &["template", "build", "--file", "in"],
                 "template build --file",
                 "Import the file in the `vmlab.wcl`",
+            ),
+            (
+                &["template", "uses", "--forget", "lab"],
+                "template uses --forget",
+                "Run it on the server",
             ),
         ] {
             let place = place(&command(args));

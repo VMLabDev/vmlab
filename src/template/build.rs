@@ -198,6 +198,7 @@ pub async fn build_template(
     )
     .await;
     drop(guard); // always clean up the workdir
+    release_workdir(store, &work).await;
     let meta = result?;
     if order.is_empty() {
         return Ok(meta);
@@ -487,6 +488,7 @@ async fn build_variants(
         // against the bytes being replaced: refuse before booting anything.
         let installed = base.variant_disk(&v.name);
         if installed.is_file() {
+            store.refuse_needed("rebuild", &reference, &def.arch, &def.name, version)?;
             refuse_in_use(control, &installed, &base.reference(), &v.name).await?;
         }
         let work = builds_dir().join(&lab);
@@ -508,6 +510,7 @@ async fn build_variants(
         )
         .await;
         drop(guard);
+        release_workdir(store, &work).await;
         built.with_context(|| {
             format!(
                 "variant `{}` failed to build — the base and every variant installed before it \
@@ -518,6 +521,19 @@ async fn build_variants(
         log(format!("installed {reference}\n"));
     }
     Ok(())
+}
+
+/// A build is over and its folder is gone: the version that it was made from is
+/// no longer needed.
+async fn release_workdir(store: &TemplateStore, work: &Path) {
+    let (store, work) = (store.clone(), work.to_path_buf());
+    let forgotten =
+        tokio::task::spawn_blocking(move || store.forget_uses(|entry| entry.lab == work)).await;
+    match forgotten {
+        Ok(Ok(_)) => {}
+        Ok(Err(e)) => tracing::warn!("cannot release the templates of a build: {e:#}"),
+        Err(e) => tracing::warn!("cannot release the templates of a build: {e}"),
+    }
 }
 
 struct VariantRun<'a> {
@@ -648,11 +664,26 @@ async fn build_variant(
 
     let disk0 = vm.dirs.primary_disk();
     std::fs::create_dir_all(disk0.parent().expect("a disk has a parent"))?;
+    let held = {
+        let (store, root) = (store.clone(), runtime.root.clone());
+        let data = runtime.lab_local.clone();
+        let disk = (disk0.clone(), base.disk_path.clone());
+        tokio::task::spawn_blocking(move || {
+            let lab = super::store::uses::Lab {
+                root: &root,
+                data: &data,
+            };
+            store.hold_for(lab, &[disk])
+        })
+        .await
+        .context("template store task")??
+    };
     cancelable(
         &control.cancel,
         super::qimg::create_linked_clone(&base.disk_path, &disk0),
     )
     .await?;
+    drop(held);
 
     log_build_gpu(&spec, &def.arch, vm.hypervisor(), log);
     log(format!("booting variant build VM ({})\n", v.name));
@@ -1767,7 +1798,7 @@ async fn seal_base(
             Some(vars) => assets::file(root, "secure_boot_vars", vars)?,
             None => path.clone(), // Inherited from the store.
         };
-        std::fs::copy(&from, staging.join(super::store::VARS_FILE))
+        vmlab_disk::shared::copy(&from, &staging.join(super::store::VARS_FILE))
             .with_context(|| format!("copying secure_boot_vars {}", from.display()))?;
     }
     // The m1n1 Mach-O the build booted is sealed beside the disk, so a
@@ -1781,7 +1812,7 @@ async fn seal_base(
                 .context("a board = \"j274\" build without an m1n1 Mach-O to seal")?
                 .clone(),
         };
-        std::fs::copy(&from, staging.join(super::store::M1N1_FILE))
+        vmlab_disk::shared::copy(&from, &staging.join(super::store::M1N1_FILE))
             .with_context(|| format!("copying the m1n1 Mach-O {}", from.display()))?;
     }
     // The boot logo is sealed beside the disk as the splash it converts to,
@@ -1793,7 +1824,7 @@ async fn seal_base(
                 let full = assets::file(root, "boot_logo", path)?;
                 crate::qemu::bootsplash::convert_file(&format!("template \"{}\"", def.name), &full)?
             }
-            None => std::fs::read(logo)
+            None => vmlab_disk::shared::read(logo)
                 .with_context(|| format!("reading the source's boot logo {}", logo.display()))?,
         };
         std::fs::write(staging.join(super::store::BOOT_LOGO_FILE), bytes)
@@ -2255,6 +2286,7 @@ fn resolve_layered_source(
             script.surface_version,
         )
         .map_err(anyhow::Error::msg)?;
+        crate::template::trust::Agreed::of_account().check(&resolved.disk_path, &script.source)?;
     }
     Ok(Some(resolved))
 }

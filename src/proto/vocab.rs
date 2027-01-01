@@ -1314,6 +1314,27 @@ vocabulary! {
             reference: String,
             /// Remove even when the build still backs a clone.
             #[serde(default)] force: bool,
+            /// Accounts of a shared store that need the version, whose need
+            /// `force` passes over too.
+            #[serde(default)] used_by: Vec<String>,
+        },
+        /// The store versions that the disks of this account need.
+        #[one_way("cli", "Store management, for the reason on `store.list`.")]
+        StoreUses = "store.uses" {},
+        /// Drop what a lab needs whose disks are gone.
+        #[one_way("cli", "Store management, for the reason on `store.list`.")]
+        StoreForgetUses = "store.forget_uses" {
+            /// The folder of the lab.
+            lab: std::path::PathBuf,
+        },
+        /// Record what a lab needs for the place that it moves to.
+        #[one_way("cli", "Store management, for the reason on `store.list`.")]
+        StoreCopyUses = "store.copy_uses" {
+            /// The working data of the lab where it is now.
+            from_data: std::path::PathBuf,
+            /// The folder that the lab moves to, and its working data there.
+            to: std::path::PathBuf,
+            to_data: std::path::PathBuf,
         },
         /// Plan a prune of superseded builds, and carry it out when `apply`.
         #[one_way("cli", "Store management, for the reason on `store.list`.")]
@@ -1340,6 +1361,14 @@ vocabulary! {
             archive: std::path::PathBuf,
             #[serde(default)] overwrite: bool,
             #[serde(default)] trust_scripts: bool,
+        },
+        /// Show the first-boot scripts of one store version, and agree to
+        /// those whose SHA-256 is in `agree`. A script from a store that
+        /// members share runs only after this.
+        #[one_way("cli", "Store management, for the reason on `store.list`.")]
+        StoreTrust = "store.trust" {
+            reference: String,
+            #[serde(default)] agree: Vec<String>,
         },
         /// Download a published template into the store.
         #[one_way("cli", "Store management, for the reason on `store.list`.")]

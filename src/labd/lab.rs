@@ -991,6 +991,7 @@ impl LabRuntime {
         // Not a download: a store template the store lacked at build time
         // may be there now (#2712).
         self.bind_store_templates(targets)?;
+        self.rebind_refused_templates(targets)?;
         // Cheap common case: nothing pending anywhere.
         if self.pulls.lock_recover().nothing_pending() {
             return Ok(());
@@ -1227,6 +1228,35 @@ impl LabRuntime {
                 .context("a store template resolves to a disk")?;
             vm.set_template(self.template_parts(vm_cfg, &resolved)?);
             tracing::info!("{name}: bound template {} from the store", vm_cfg.template);
+        }
+        Ok(())
+    }
+
+    /// Bind its template again into each VM among `targets` (empty: every VM)
+    /// whose first-boot script the account did not agree to (T4 of
+    /// `docs/plans/machine-install/DESIGN.md`). The template can be another
+    /// one since this lab read it, and the script of now is what counts.
+    fn rebind_refused_templates(&self, targets: &[String]) -> Result<()> {
+        let vms = self.machines.read().expect("machine set lock").vms();
+        let refused = vms.into_iter().filter(|(name, vm)| {
+            (targets.is_empty() || targets.contains(name)) && vm.check_pending_first_boot().is_err()
+        });
+        for (name, vm) in refused {
+            let from = self
+                .machines
+                .read()
+                .expect("machine set lock")
+                .built_from(&name);
+            let vm_cfg = from
+                .as_ref()
+                .and_then(|from| from.lab.vms.iter().find(|v| v.name == name));
+            let Some(vm_cfg) = vm_cfg else { continue };
+            let store = TemplateStore::open(&self.host_cfg)?;
+            if let Some(resolved) = machine_build::local_template(vm_cfg, &store)
+                .with_context(|| format!("vm \"{name}\""))?
+            {
+                vm.set_template(self.template_parts(vm_cfg, &resolved)?);
+            }
         }
         Ok(())
     }
@@ -2045,6 +2075,15 @@ impl LabRuntime {
         Ok(())
     }
 
+    /// How the template store is told what the disks of this lab need.
+    pub(super) fn template_uses(&self) -> super::template_uses::TemplateUses {
+        super::template_uses::TemplateUses {
+            host: self.host_cfg.clone(),
+            root: self.root.clone(),
+            data: self.lab_local.clone(),
+        }
+    }
+
     /// Execute one machine's part of the freeze plan. Its record is merged
     /// into the lab's state before its primary disk exists, because the
     /// primary disk is what marks it built: interrupted anywhere, the next
@@ -2056,6 +2095,9 @@ impl LabRuntime {
         plan: &freeze_clone::FreezePlan,
     ) -> Result<()> {
         let m = self.machine(name)?;
+        let disks = clone.overlays.iter();
+        let disks = disks.map(|o| (o.dest.clone(), o.backing.clone())).collect();
+        let _held = self.template_uses().hold(disks).await?;
         clone.stage().await.with_context(|| {
             format!(
                 "\"{name}\": cloning from freeze generation {} of {}",
@@ -2279,6 +2321,7 @@ impl LabRuntime {
             return Err(error).with_context(|| format!("removing {}", ledger.display()));
         }
         remove_tree(m.local_dir()).await?;
+        self.template_uses().removed(m.local_dir()).await;
         let _ = remove_tree(m.run_dir()).await;
         {
             let mut state = self.state.lock().await;
@@ -3250,6 +3293,7 @@ impl LabRuntime {
         // declares cannot boot it either way — refuse before downloading the
         // new template or starting anything else, so the refusal is the
         // whole of what `up` did.
+        self.rebind_refused_templates(&targets)?;
         for name in &targets {
             self.machine(name)?.check_disks()?;
         }
@@ -4099,6 +4143,8 @@ impl LabRuntime {
             first_boot.script.surface_version,
         )
         .map_err(anyhow::Error::msg)?;
+        // The text in hand, which is the one that runs.
+        m.check_first_boot(&first_boot.script.source)?;
 
         output(format!("first-boot: provisioning {name}...\n"));
         let ready = m
@@ -4326,6 +4372,7 @@ impl LabRuntime {
         // Removes clones, container overlays, AND named volumes — destroy is
         // the lab-scoped volume lifecycle boundary (PRD §12).
         remove_tree(&self.lab_local).await?;
+        self.template_uses().removed(&self.lab_local).await;
         // A worktree lab gives its port slot back to the family (§21.7).
         crate::freeze::ports::release_worktree(&self.root)?;
         // Each machine's run dir, asked for rather than guessed at: the lab's

@@ -201,6 +201,30 @@ impl RemoteStatus {
     }
 }
 
+/// What `store.trust` answers: the scripts of one version that run on the
+/// host as the account that uses it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TemplateScripts {
+    /// `<arch>/<name>@<version>`.
+    pub template: String,
+    /// The version is in a store that members share. Only there does a
+    /// script need an agreement.
+    pub shared: bool,
+    pub scripts: Vec<TemplateScript>,
+}
+
+/// One script of a [`TemplateScripts`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TemplateScript {
+    /// The variant that has it, absent for the base.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub variant: Option<String>,
+    pub sha256: String,
+    /// As the template has it, control characters included.
+    pub text: String,
+    pub agreed: bool,
+}
+
 /// One row of `store.list`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct StoreEntry {
@@ -248,10 +272,42 @@ pub struct PrunePlan {
     pub remove: Vec<StoredVersion>,
     /// Superseded builds held back because a clone still leans on them.
     pub skipped: Vec<StoredVersion>,
+    /// Superseded builds that another account of the shared store needs.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub needed: Vec<NeededVersion>,
     /// Bytes the `remove` list accounts for.
     pub freed: u64,
     /// Whether the removals actually happened.
     pub applied: bool,
+}
+
+/// A version that another account needs, and the text that names the account.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NeededVersion {
+    pub version: StoredVersion,
+    pub why: String,
+}
+
+/// A disk of this account and the template that it needs: one row of
+/// `store.uses`, and of `vmlab template uses --json`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TemplateUse {
+    /// `<arch>/<name>@<version>`.
+    pub template: String,
+    /// The folder of the lab.
+    pub lab: std::path::PathBuf,
+    pub disk: std::path::PathBuf,
+    /// Whether the disk is there. When it is not, the folder of the lab is
+    /// missing or cannot be read.
+    pub there: bool,
+}
+
+/// What `store.forget_uses` did.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ForgottenUses {
+    pub dropped: Vec<TemplateUse>,
+    /// Disks that are still there, so they still need their template.
+    pub kept: Vec<TemplateUse>,
 }
 
 /// What `store.push` answers as soon as the upload is claimed and running —

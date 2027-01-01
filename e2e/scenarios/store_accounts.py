@@ -26,10 +26,12 @@ from harness import E2E, WORK, ScenarioFailed
 from scenarios.template import ensure_base
 
 FEATURES = ["template.shared.modes", "template.shared.together", "template.shared.break",
-            "template.shared.private", "template.shared.refused", "template.shared.lab"]
+            "template.shared.private", "template.shared.refused", "template.shared.lab",
+            "template.shared.link", "template.shared.backing", "template.shared.script",
+            "template.shared.uses", "template.shared.uses.kept"]
 GROUP = "vmlab"
 STORE = pathlib.Path("/var/lib/vmlab/templates")
-USERS = ["anna", "ben", "carl", "dora"]
+USERS = ["anna", "ben", "carl", "dora", "emil"]
 BASE = "x86_64/e2e-alpine@1.0.0"
 REPO = "e2e/store-accounts"
 ARCHIVE = "/tmp/store-accounts.tar.zst"
@@ -37,6 +39,15 @@ LAB = """import <vmlab.wcl>
 
 lab "e2e-shared-store" {
   vm "one" { template = "x86_64/e2e-variants" }
+}
+"""
+NEXT = "x86_64/e2e-alpine@1.0.1"
+VARIANTS = "x86_64/e2e-variants@1.0.0"
+USES_LAB = """import <vmlab.wcl>
+
+lab "hidden-name" {
+  vm "guest-a" { template = "x86_64/e2e-alpine@1.0.0" }
+  vm "guest-b" { template = "x86_64/e2e-variants@1.0.0" }
 }
 """
 
@@ -163,7 +174,7 @@ def run(h):
         h.run(["groupadd", "--system", GROUP])
         for user in USERS:
             h.run(["useradd", "-m", "-s", "/bin/sh", user])
-        for user in ("anna", "ben"):
+        for user in ("anna", "ben", "emil"):
             h.run(["usermod", "-aG", GROUP, user])
         # In the step of anna without a store of the machine.
         members.umask["anna"] = "077"
@@ -172,6 +183,12 @@ def run(h):
         h.check("template.shared.together", lambda: together(h, members))
         h.check("template.shared.break", lambda: a_break(h, members))
         h.check("template.shared.lab", lambda: a_lab(h, members))
+        with Attack(h, members) as attack:
+            h.check("template.shared.link", lambda: a_link(h, members, attack))
+            h.check("template.shared.backing", lambda: a_backing_file(h, members, attack))
+            h.check("template.shared.script", lambda: a_script(h, members, attack))
+        h.check("template.shared.uses", lambda: uses(h, members))
+        h.check("template.shared.uses.kept", lambda: uses_kept(h, members))
         h.check("template.shared.refused", lambda: refused(h, members))
     finally:
         tear_down(h, members)
@@ -324,6 +341,297 @@ def a_lab(h, members) -> None:
         check_modes("a lab of anna")
     finally:
         members.vmlab("anna", "destroy", cwd=lab, check=False, timeout=300)
+
+
+class Attack:
+    """Anna changes the files of a template by hand, and ben has a lab on it
+    and a private file."""
+
+    version = STORE / "x86_64/e2e-variants/1.0.0"
+    lab = pathlib.Path("/home/ben/lab")
+    secret = pathlib.Path("/home/ben/secret")
+    clone = lab / ".vmlab/vms/one"
+
+    def __init__(self, h, members):
+        self.h, self.members = h, members
+
+    def __enter__(self):
+        self.lab.mkdir()
+        (self.lab / "vmlab.wcl").write_text(LAB)
+        self.h.run(["chown", "-R", "ben:ben", str(self.lab)])
+        self.members.run("ben", "sh", "-c", f"umask 077; head -c 1M /dev/urandom > {self.secret}")
+        return self
+
+    def __exit__(self, *_):
+        self.ben("destroy", check=False, timeout=300)
+
+    def ben(self, *words: str, **kw):
+        return self.members.vmlab("ben", *words, cwd=self.lab, **kw)
+
+    def anna(self, script: str) -> None:
+        self.members.run("anna", "sh", "-ec", script)
+
+    def refused(self, said: str, what: str, *words: str) -> None:
+        answer = self.ben(*(words or ("up",)), check=False, timeout=600)
+        # A report with a place in the lab file wraps its lines.
+        text = " ".join(answer.text.replace("\u2502", " ").split())
+        want(answer.code != 0 and said in text, f"{what}: {answer}")
+
+    def no_clone(self, what: str) -> None:
+        disks = list(self.clone.glob("*.qcow2"))
+        want(disks == [], f"{what}: {disks} was made")
+
+    def runs(self) -> None:
+        self.ben("up", timeout=600)
+        self.h.wait_until(lambda: self.ben("exec", "one", "--", "true", check=False).code == 0,
+                          timeout=300, interval=2, what="the machine of ben")
+
+    @contextlib.contextmanager
+    def instead(self, name: str, make: str):
+        """`make` puts something in place of `name` of the version."""
+        path = pathlib.Path(os.path.normpath(self.version / name))
+        self.anna(f"mv {path} /var/lib/vmlab/templates/kept")
+        try:
+            self.anna(make.format(path=path))
+            yield
+        finally:
+            self.anna(f"rm -f {path}; mv /var/lib/vmlab/templates/kept {path}")
+
+
+def a_link(h, members, attack) -> None:
+    """T1."""
+    for name in ("disk.qcow2", "template.wcl", "variants/standard/disk.qcow2"):
+        with attack.instead(name, f"ln -s {attack.secret} {{path}}"):
+            attack.refused("is a link or behind one", name)
+            attack.no_clone(name)
+            attack.refused("is a link or behind one", f"export with {name}",
+                           "template", "export", "x86_64/e2e-variants@1.0.0", "/home/ben/stolen.tar.zst")
+    for name in ("variants/standard", "variants", "."):
+        name = str((attack.version / name).relative_to(attack.version.parent))
+        with attack.instead(f"../{name}", f"ln -s {STORE}/kept {{path}}"):
+            attack.refused("is a link or behind one", name)
+            attack.no_clone(name)
+    # Files that nobody checks for a link unless they are there.
+    for name in ("OVMF_VARS.fd", "bootsplash.jpg"):
+        path = attack.version / name
+        attack.anna(f"ln -s {attack.secret} {path}")
+        try:
+            attack.refused("is a link or behind one", name)
+        finally:
+            attack.anna(f"rm {path}")
+
+
+def a_backing_file(h, members, attack) -> None:
+    """T2."""
+    disk, said = "variants/standard/disk.qcow2", "must have the backing file ../../disk.qcow2"
+    evil = f"qemu-img create -q -u -f qcow2 -b {attack.secret} -F raw {{path}} 10G && chmod 440 {{path}}"
+    def with_tool(tool: str) -> None:
+        # The daemon makes the clone, so it starts again with the tool.
+        attack.ben("down", check=False, timeout=300)
+        attack.ben("daemon", "stop")
+        members.run("ben", "env", f"VMLAB_IMAGE_TOOL={tool}", "vmlab", "daemon", "start")
+    for tool in ("qemu-img", "vmlab-disk"):
+        with_tool(tool)
+        with attack.instead(disk, evil):
+            attack.refused(said, f"before the clone with {tool}")
+            attack.no_clone(tool)
+        attack.runs()
+        attack.ben("down", timeout=300)
+        with attack.instead(disk, evil):
+            attack.refused(said, f"after the clone with {tool}")
+        with attack.instead("disk.qcow2", evil):
+            attack.refused("must not have a backing file", f"the base with {tool}")
+        attack.runs()
+        attack.ben("destroy", timeout=300)
+
+
+def a_script(h, members, attack) -> None:
+    """T4."""
+    reference = "x86_64/e2e-variants@1.0.0"
+    record = attack.version / "template.wcl"
+    before = record.read_text()
+
+    def script(mark: str) -> str:
+        text = ('use vmlab\n\nfn main(lab: Lab) {\n    let vm = lab.this_vm().expect("no machine")\n'
+                f'    vm.exec("/bin/touch", ["/{mark}"]).expect("no mark")\n    lab.log("{mark}")\n}}\n')
+        head, rest = before.split("{\n", 1)
+        changed = pathlib.Path("/tmp/store-accounts.wcl")
+        changed.write_text(f"{head}{{\n  first_boot_script = {json.dumps(text)}\n{rest}")
+        changed.chmod(0o644)
+        return f"cp {changed} {{path}}; chmod 440 {{path}}"
+
+    def ran(mark: str) -> bool:
+        return attack.ben("exec", "one", "--", "test", "-e", f"/{mark}", check=False).code == 0
+
+    refusal = f"vmlab template trust {reference}"
+    with attack.instead("template.wcl", script("mark-one")):
+        attack.refused(refusal, "a script of anna")
+        attack.no_clone("a script of anna")
+        attack.refused("/mark-one", "without an answer", "template", "trust", reference)
+        attack.refused(refusal, "after no answer")
+        attack.ben("template", "trust", reference, "--yes")
+        attack.runs()
+        want(ran("mark-one"), "the script did not run after the agreement")
+        want("already" in attack.ben("template", "trust", reference).out, "an agreement is asked for twice")
+        attack.ben("destroy", timeout=300)
+    with attack.instead("template.wcl", script("mark-two")):
+        attack.refused(refusal, "a changed script")
+        attack.no_clone("a changed script")
+    # The daemon of the lab still runs, and has to read the template again.
+    with attack.instead("template.wcl", script("mark-three")):
+        attack.ben("template", "trust", reference, "--yes")
+        attack.runs()
+        want(ran("mark-three"), "the script did not run after an agreement to the changed one")
+        attack.ben("destroy", timeout=300)
+    attack.runs()
+    attack.ben("destroy", timeout=300)
+
+
+def marks(reference: str) -> list[str]:
+    """The accounts with a mark on this version."""
+    import pwd
+    arch, rest = reference.split("/")
+    folder = STORE / ".uses" / arch / rest.replace("@", "/")
+    uids = [int(mark.name) for mark in folder.iterdir()] if folder.is_dir() else []
+    names = {user.pw_uid: user.pw_name for user in pwd.getpwall()}
+    return sorted(names.get(uid, "gone") for uid in uids)
+
+
+def write_lab(h, user: str, folder: str, text: str) -> pathlib.Path:
+    lab = pathlib.Path(f"/home/{user}/{folder}")
+    lab.mkdir()
+    (lab / "vmlab.wcl").write_text(text)
+    h.run(["chown", "-R", f"{user}:{user}", str(lab)])
+    return lab
+
+
+def refuses(members, user: str, who: str, *words: str, cwd=None) -> str:
+    """`user` may not do this, and learns that `who` needs the template and
+    nothing about the lab."""
+    kw = {"cwd": cwd} if cwd else {}
+    answer = members.vmlab(user, *words, check=False, timeout=900, **kw)
+    want(answer.code != 0 and f"{who} needs it" in answer.text, f"{words}: {answer}")
+    want(not any(name in answer.text for name in ("hidden", "guest-", "/home/anna")), f"{words} names the lab: {answer}")
+    return answer.text
+
+
+def stop_all(members, user: str, lab: pathlib.Path) -> None:
+    members.vmlab(user, "down", cwd=lab, timeout=300)
+    members.vmlab(user, "daemon", "stop")
+
+
+def uses(h, members) -> None:
+    """U1, U5, U6 and U7: anna's lab and her daemon are stopped."""
+    lab = write_lab(h, "anna", "hidden-lab", USES_LAB)
+    members.vmlab("anna", "up", cwd=lab, timeout=600)
+    stop_all(members, "anna", lab)
+    check_modes("the marks of anna")
+    want(marks(BASE) == marks(VARIANTS) == ["anna"], f"the marks are {marks(BASE)} and {marks(VARIANTS)}")
+    texts = [str(path) for path in STORE.rglob("*")]
+    texts += [mark.read_text() for mark in (STORE / ".uses").rglob("*") if mark.is_file()]
+    want(not any("hidden" in text or "guest-" in text for text in texts), "the store has a name of the lab")
+
+    # A newer build of the family, so that 1.0.0 is superseded.
+    old, new = STORE / "x86_64/e2e-alpine/1.0.0", STORE / "x86_64/e2e-alpine/1.0.1"
+    h.run(["cp", "-a", str(old), str(new)])
+    record = new / "template.wcl"
+    text = record.read_text()
+    want(text.count('"1.0.0"') == 1, f"the record of {BASE} has another shape")
+    record.write_text(text.replace('"1.0.0"', '"1.0.1"'))
+
+    anna = "the account anna"
+    for reference in (BASE, VARIANTS, VARIANTS + "#extra"):
+        for force in ([], ["--force"]):
+            answer = refuses(members, "ben", anna, "template", "rm", reference, *force)
+            want(f"vmlab template rm {reference} --force --used-by anna" in answer, f"no command: {answer}")
+    refuses(members, "ben", anna, "template", "import", ARCHIVE, "--overwrite")
+    refuses(members, "ben", anna, "template", "pull", f"localhost:5000/{REPO}:1.0.0", "--overwrite")
+    refuses(members, "ben", anna, "template", "build", "e2e-variants", "--variant", "extra", cwd=pathlib.Path("/home/ben/variants"))
+    for words in (["--yes"], ["--yes", "--force"], []):
+        cleaned = members.vmlab("ben", "template", "clean", "e2e-alpine", "--keep", "1", *words).out
+        want(f"skipping {BASE} — {anna} needs it" in cleaned and "hidden" not in cleaned, f"clean {words}: {cleaned}")
+    want({BASE, NEXT, VARIANTS} <= set(members.refs("ben")), "a version is gone")
+    wrong = members.vmlab("ben", "template", "rm", BASE, "--force", "--used-by", "carl", check=False)
+    want(wrong.code != 0, "another name passes over the mark of anna")
+
+    # Her own stopped lab stops her too, and she learns which one it is.
+    own = members.vmlab("anna", "template", "rm", BASE, check=False)
+    want(own.code != 0 and f"guest-a in the lab at {lab}" in own.text, f"anna removes her own: {own}")
+    rows = json.loads(members.vmlab("anna", "template", "uses", "--json").out)
+    want({row["template"] for row in rows} == {BASE, VARIANTS} and all(row["lab"] == str(lab) and row["there"] for row in rows),
+         f"`template uses` of anna: {rows}")
+    want("no disk of your labs" in members.vmlab("ben", "template", "uses").out, "ben sees what anna needs")
+
+
+def uses_kept(h, members) -> None:
+    """U2, U3, U4 and U8."""
+    lab, away = pathlib.Path("/home/anna/hidden-lab"), pathlib.Path("/home/anna/away")
+    anna = "the account anna"
+
+    def restart() -> None:
+        members.vmlab("anna", "daemon", "stop", check=False)
+        members.vmlab("anna", "template", "uses")
+
+    def up_and_stop() -> None:
+        members.vmlab("anna", "up", cwd=lab, timeout=600)
+        stop_all(members, "anna", lab)
+
+    # A restored snapshot.
+    members.vmlab("anna", "snapshot", "create", "before", cwd=lab, timeout=300)
+    up_and_stop()
+    members.vmlab("anna", "snapshot", "restore", "before", cwd=lab, timeout=300)
+    stop_all(members, "anna", lab)
+    restart()
+    want(marks(BASE) == marks(VARIANTS) == ["anna"], "a restored snapshot loses the marks")
+
+    # A break after the mark and before the clone: the folder of the new
+    # machine takes no disk, and then the daemons die.
+    (lab / "vmlab.wcl").write_text(USES_LAB.replace("\n}\n", f'\n  vm "guest-c" {{ template = "{NEXT}" }}\n}}\n'))
+    members.run("anna", "mkdir", "-m", "555", str(lab / ".vmlab/vms/guest-c"))
+    broken = members.vmlab("anna", "vm", "start", "guest-c", cwd=lab, check=False, timeout=300)
+    want(broken.code != 0 and marks(NEXT) == ["anna"], f"no mark before the clone: {marks(NEXT)}, {broken}")
+    h.run(["pkill", "-KILL", "-u", "anna"], check=False)
+    refuses(members, "ben", anna, "template", "rm", NEXT)
+    restart()
+    want(marks(NEXT) == [] and marks(BASE) == ["anna"], f"after the break: {marks(NEXT)}, {marks(BASE)}")
+    members.run("anna", "rmdir", str(lab / ".vmlab/vms/guest-c"))
+    (lab / "vmlab.wcl").write_text(USES_LAB)
+
+    # A folder that is missing counts. It comes back from a copy after a destroy.
+    members.run("anna", "mv", str(lab), str(away))
+    restart()
+    refuses(members, "ben", anna, "template", "rm", BASE)
+    want("cannot be read" in members.vmlab("anna", "template", "uses").out, "`template uses` does not say why")
+    members.run("anna", "cp", "-a", "--sparse=always", str(away), str(lab))
+    still = members.vmlab("anna", "template", "uses", "--forget", str(lab), check=False)
+    want(still.code != 0 and "still there" in still.text, f"a lab that is there is forgotten: {still}")
+    members.vmlab("anna", "destroy", cwd=lab, timeout=300)
+    want(marks(BASE) == marks(VARIANTS) == [], f"a destroy leaves {marks(BASE)} and {marks(VARIANTS)}")
+    members.run("anna", "mv", str(away / ".vmlab"), str(lab / ".vmlab"))
+    up_and_stop()
+    want(marks(BASE) == marks(VARIANTS) == ["anna"], "the restored lab has no marks")
+
+    # Deleted by hand, and cleared.
+    members.run("anna", "rm", "-rf", "/home/anna/hidden-lab")
+    restart()
+    refuses(members, "ben", anna, "template", "rm", VARIANTS, "--force")
+    members.vmlab("anna", "template", "uses", "--forget", str(lab))
+    want(marks(BASE) == marks(VARIANTS) == [], "--forget leaves a mark")
+
+    # A deleted account.
+    other = write_lab(h, "emil", "lab", USES_LAB.replace(BASE, NEXT).replace(f'  vm "guest-b" {{ template = "{VARIANTS}" }}\n', ""))
+    members.vmlab("emil", "up", cwd=other, timeout=600)
+    stop_all(members, "emil", other)
+    uid = h.run(["id", "-u", "emil"]).out.strip()
+    h.run(["pkill", "-KILL", "-u", "emil"], check=False)
+    time.sleep(0.5)
+    h.run(["userdel", "-r", "emil"], check=False)
+    want(marks(NEXT) == ["gone"], f"the mark of emil: {marks(NEXT)}")
+    refuses(members, "ben", f"an account that no longer exists (uid {uid})", "template", "rm", NEXT)
+    members.vmlab("ben", "template", "rm", NEXT, "--force")
+    want(not (STORE / ".uses/x86_64/e2e-alpine").exists(), "the marks outlive the version")
+    want(BASE in members.refs("ben"), "the removal took another version")
+    check_modes("after the marks")
 
 
 def refused(h, members) -> None:
