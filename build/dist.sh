@@ -100,7 +100,7 @@ build_bundle() {
 
 build_system() {
   local name="vmlab-system-$1.tar.gz"
-  # One text for this file and for `vmlab server` (src/cli/server_setup.rs).
+  # The unit of the machine (docs/plans/machine-install/DESIGN.md, section 7).
   tar -C build --owner=0 --group=0 --numeric-owner --mode=0644 \
     --mtime="@${SOURCE_DATE_EPOCH:-$(git log -1 --format=%ct)}" \
     -cf - vmlab-daemon.service | gzip -9n >"$OUT/$name"
