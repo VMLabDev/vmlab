@@ -1903,7 +1903,7 @@ async fn f16_a_slow_list_of_a_folder_that_is_not_watched_is_read() {
 }
 
 /// The channel for changes makes the mount, and the one for files never comes.
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test(start_paused = true)]
 async fn w4_a_client_that_was_never_there_is_not_waited_for_without_an_end() {
     if !can_mount() {
         return;
@@ -1911,10 +1911,15 @@ async fn w4_a_client_that_was_never_there_is_not_waited_for_without_an_end() {
     let state = tempfile::tempdir().unwrap();
     let mounts = Mounts::open(state.path());
     let mount = mounts.client(ClientNumber([7; 16])).await.unwrap();
+    // The initial wait covers setup too. Skip most of W4 on the runtime clock,
+    // then use real time for the kernel request and the end of the wait.
+    sleep(Duration::from_secs(19)).await;
+    assert_eq!(mount.files.remote.failures(), 0);
+    tokio::time::resume();
     let path = mount.root().join("lab");
-    let look = in_thread(move || (Instant::now(), fs::symlink_metadata(path)));
+    let look = in_thread(move || fs::symlink_metadata(path));
     let look = tokio::time::timeout(Duration::from_secs(20), look).await;
-    let (_, look) = look.expect("it has an end");
+    let look = look.expect("it has an end");
     assert_eq!(code(&look.unwrap_err()), nix::libc::EIO);
     mount.files.remote.remove();
     assert!(mount.unmount(true));

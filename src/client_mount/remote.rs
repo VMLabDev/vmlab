@@ -33,7 +33,7 @@ const PLACES: usize = 256;
 const SPAN: u64 = 1 << 15;
 
 /// Until the client has said its own limit (W4).
-const WAIT: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 20 });
+const WAIT: Duration = Duration::from_secs(20);
 
 /// Files that are opened again at a time, by a new client program.
 const REOPENED: usize = 64;
