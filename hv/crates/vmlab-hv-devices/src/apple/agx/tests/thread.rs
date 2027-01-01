@@ -551,6 +551,46 @@ fn a_halt_stops_the_compute_job_that_runs_and_recover_channel_retires_it() {
     Slow::new(pipe::COMPUTE, RenderError::Stopped).recovers();
 }
 
+/// Stop G3520 (card #3863): the log says what each halt request met, if the job
+/// was told to stop, when the request had its answer, and how long a compute job
+/// ran.
+#[test]
+fn the_log_has_each_halt_request_and_its_answer() {
+    let slow = Slow::new(pipe::COMPUTE, RenderError::Stopped);
+    slow.recovers();
+    let lines = |slow: &Slow| {
+        let mut gpu = slow.gpu.lock();
+        let mut lines = gpu.agx_function().unwrap().halt_lines.clone();
+        // The stop can end the job inside the call of the request.
+        lines.sort();
+        lines
+    };
+    let asked = "G3520: the driver asks for a halt:";
+    assert_eq!(
+        lines(&slow),
+        [
+            "G3520: a compute job ends after 5.000 s, told to stop".into(),
+            format!(
+                "{asked} a compute job of 5.000 s in the air, 0 that wait for a pipeline: told to stop"
+            ),
+            "G3520: the halt request is answered 0.000 s after it came".into(),
+        ]
+    );
+    let slow = Slow::new(pipe::VERTEX, RenderError::Stopped);
+    slow.at(5 * SECOND + HALT_RENDER_NS);
+    slow.recovers();
+    assert_eq!(
+        lines(&slow),
+        [
+            format!(
+                "{asked} a vertex job of 5.000 s in the air, 0 that wait for a pipeline: not told to stop yet, because it is a render"
+            ),
+            "G3520: the halt request is answered 4.000 s after it came".into(),
+            "G3520: the job is told to stop 4.000 s after the request".into(),
+        ]
+    );
+}
+
 /// Stop G1410 (card #3673): a render gets [`HALT_RENDER_NS`] after the request,
 /// and the vCPU does not wait for it. Then it is stopped as a compute job is.
 /// macOS 13.5 panicked when the answer came with the end of a render of 12 s.

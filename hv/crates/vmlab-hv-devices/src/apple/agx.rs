@@ -469,11 +469,17 @@ pub struct Firmware {
     ended: Arc<AtomicU64>,
     /// The last line of a long call, for a test.
     long_call: Option<String>,
+    /// The last lines about a halt request and a long compute job, for a test.
+    halt_lines: Vec<String>,
 }
 
 /// A call that ran a job and held its thread longer than this gets a line
 /// at WARN (GD35, GU32).
 pub const LONG_CALL_NS: u64 = 1_000_000_000;
+
+/// A compute job that ran longer than this gets a line at its end (stop G3520,
+/// card #3863): the driver asks for a halt 5 s after the start of a job.
+pub const LONG_COMPUTE_NS: u64 = 4_000_000_000;
 
 /// How long the job in the air may go on after the driver asked for a halt
 /// (card #3220). A job of a few milliseconds ends by itself in it, so that a
@@ -519,6 +525,15 @@ pub fn long_call_line(took: u64, jobs: u64, thread: &str) -> Option<String> {
     })
 }
 
+/// `ns` in seconds, for a line of the log.
+fn seconds(ns: u64) -> String {
+    format!(
+        "{}.{:03} s",
+        ns / 1_000_000_000,
+        ns % 1_000_000_000 / 1_000_000
+    )
+}
+
 impl Firmware {
     pub fn new(id: impl Into<String>, memory: GuestMemory, regions: Regions) -> Self {
         Self {
@@ -551,6 +566,7 @@ impl Firmware {
             ran: 0,
             ended: Arc::default(),
             long_call: None,
+            halt_lines: Vec::new(),
         }
     }
 
@@ -643,7 +659,9 @@ impl Firmware {
         // A render that waits for a pipeline of the host is the one that takes
         // the driver too long: the answer comes at its end (G2670).
         let builds = self.state.queues.builds();
+        let met = self.met();
         if self.flight.is_none() && !builds {
+            self.halt_line(format!("{met}: answered at once"));
             return self.with_engine(|engine, state, _| {
                 engine.halt_on_request(&mut state.queues, number, false)
             });
@@ -661,9 +679,18 @@ impl Firmware {
         self.halting = Some(number);
         let mut ring =
             self.with_engine(|engine, state, _| engine.halt_is_open(&state.queues, number));
+        let mut told = match &self.flight {
+            None => "nothing to stop",
+            Some(_) if computes => "it ended by itself",
+            Some(_) if builds => "not told to stop, because a render waits for a pipeline",
+            Some(_) => "not told to stop yet, because it is a render",
+        };
         for stop in [false, true] {
             if !computes || self.flight.is_none() {
                 break;
+            }
+            if stop {
+                told = "told to stop";
             }
             self.stop.store(stop, Ordering::SeqCst);
             let thread = self.thread.as_ref().expect("a job in the air");
@@ -671,7 +698,46 @@ impl Firmware {
                 ring |= self.land(landed);
             }
         }
+        self.halt_line(format!("{met}: {told}"));
         ring
+    }
+
+    /// What a halt request meets, for the log: the job in the air with its age,
+    /// and the jobs that wait for a pipeline of the host.
+    fn met(&self) -> String {
+        let now = (self.call_clock)();
+        let job = match &self.flight {
+            None => "no job in the air".into(),
+            Some(flight) => {
+                let pipe = ["vertex", "fragment", "compute"][flight.pipe() as usize];
+                let age = seconds(now.saturating_sub(self.flown));
+                format!("a {pipe} job of {age} in the air")
+            }
+        };
+        let waits = self.state.queues.builds.len();
+        let open = if self.halting.is_some() {
+            ", a request before it has no answer yet"
+        } else {
+            ""
+        };
+        format!("the driver asks for a halt: {job}, {waits} that wait for a pipeline{open}")
+    }
+
+    /// A line about a halt request (stop G3520, card #3863), with the time of
+    /// the call clock.
+    fn halt_line(&mut self, line: String) {
+        let line = format!("G3520: {line}");
+        log::info!("{}: at {}, {line}", self.id, seconds((self.call_clock)()));
+        if cfg!(test) {
+            self.halt_lines.push(line);
+        }
+    }
+
+    /// The jobs of the halt request `number` are over: it gets its answer.
+    fn answer_halt(&mut self, number: u64) -> bool {
+        let took = seconds((self.call_clock)().saturating_sub(self.asked));
+        self.halt_line(format!("the halt request is answered {took} after it came"));
+        self.with_engine(|engine, state, _| engine.halt_on_request(&mut state.queues, number, true))
     }
 
     /// The render that the driver's request for a halt waits for goes on for too
@@ -685,7 +751,11 @@ impl Firmware {
         let limit = self.asked.saturating_add(HALT_RENDER_NS);
         let limit = limit.max(self.flown.saturating_add(HALT_RESTART_NS));
         if self.awaited.contains(&flight.queue()) && (self.call_clock)() >= limit {
-            self.stop.store(true, Ordering::SeqCst);
+            let first = !self.stop.swap(true, Ordering::SeqCst);
+            if first {
+                let after = seconds((self.call_clock)().saturating_sub(self.asked));
+                self.halt_line(format!("the job is told to stop {after} after the request"));
+            }
         }
     }
 
@@ -728,7 +798,15 @@ impl Firmware {
             self.long_call = Some(line);
         }
         // The stop was for this job.
-        self.stop.store(false, Ordering::SeqCst);
+        let told = self.stop.swap(false, Ordering::SeqCst);
+        let computes = |flight: &Flight| flight.pipe() == queue::pipe::COMPUTE;
+        if took > LONG_COMPUTE_NS && self.flight.as_ref().is_some_and(computes) {
+            let told = if told { "" } else { "not " };
+            let took = seconds(took);
+            self.halt_line(format!(
+                "a compute job ends after {took}, {told}told to stop"
+            ));
+        }
         // The driver of 13.5 panics at the event of a job that ran too long, and
         // recovers from the error of a stopped one (card #3220). It asked for a
         // halt, so it gets that one.
@@ -760,9 +838,7 @@ impl Firmware {
             None if !self.awaited.is_empty() => {}
             None => {
                 if let Some(number) = self.halting.take() {
-                    ring |= self.with_engine(|engine, state, _| {
-                        engine.halt_on_request(&mut state.queues, number, true)
-                    });
+                    ring |= self.answer_halt(number);
                 }
             }
         }
@@ -1041,9 +1117,7 @@ impl Firmware {
             && self.awaited.is_empty()
             && let Some(number) = self.halting.take()
         {
-            ring |= self.with_engine(|engine, state, _| {
-                engine.halt_on_request(&mut state.queues, number, true)
-            });
+            ring |= self.answer_halt(number);
         }
         if self.control_waits {
             ring |= self.device_control();
