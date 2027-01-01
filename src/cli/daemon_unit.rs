@@ -128,8 +128,7 @@ pub(super) fn set_up(program: &str, environment: &str) -> Result<()> {
 fn use_unit_of_machine(folder: &Path, unit: &Unit, old: &str, environment: &str) -> Result<()> {
     let drop_in = folder.join(DROP_IN);
     let before = read_if_there(&drop_in)?;
-    let is_first = before.is_none();
-    if *unit != Unit::Home && !is_first {
+    if *unit != Unit::Home && before.is_some() {
         return Ok(());
     }
     let manager = user_units(&["show-environment"])?;
