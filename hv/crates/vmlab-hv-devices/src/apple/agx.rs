@@ -121,7 +121,8 @@
 //!   call does not wait for a render. A job that goes on is stopped before its
 //!   next submission: a compute job at once, a render [`HALT_RENDER_NS`] after
 //!   the request ([`Firmware::request_halt`], stops G2402 and G1410, cards
-//!   #3602 and #3673).
+//!   #3602 and #3673). Until the answer no compute job starts
+//!   ([`HALT_OTHERS_NS`], stop G3520, card #3863).
 //! - **A pause, a snapshot, a restore, a reset, the end of the VM**: the job in
 //!   the air ends and no other starts ([`Firmware::hold`],
 //!   [`Firmware::settle`]). So a saved state holds no job, and nothing writes
@@ -491,6 +492,13 @@ pub const HALT_GRACE: std::time::Duration = std::time::Duration::from_millis(20)
 /// panicked when two pipelines took longer than 18 s and its request had no
 /// answer.
 pub const HALT_BUILDS_NS: u64 = 5_000_000_000;
+/// How long after the driver asked for a halt a render that it did not ask for
+/// may still start, while the answer waits for a pipeline of the host (stop
+/// G3520, card #3863, mark D). The answer needs the GPU free at
+/// [`HALT_BUILDS_NS`], and a render can build its own pipelines for over 3 s
+/// (TR). A compute job does not start at all in that time: one ran for 11 s, the
+/// answer waited behind it, and the guest panicked 7 s after its request.
+pub const HALT_OTHERS_NS: u64 = 2_000_000_000;
 /// How long a render that runs may go on after the driver asked for a halt
 /// (stop G1410, card #3673, mark D). It is then stopped before its next
 /// submission. The driver of 13.5 gives up between 6 and 7 s after its request
@@ -653,7 +661,8 @@ impl Firmware {
     /// one that waits for a build [`HALT_BUILDS_NS`] (G2675). When the build is
     /// there first, that render starts again after the request, and has the
     /// limit of a render from the request on, not from its new start (card
-    /// #3747). A single submission of the host has no limit here (stop G2511).
+    /// #3747). Until the answer no compute job starts, and no other render after
+    /// [`HALT_OTHERS_NS`] (G3520). A single submission of the host has no limit here (stop G2511).
     /// `true` as [`Self::settle`].
     fn request_halt(&mut self, number: u64) -> bool {
         // A render that waits for a pipeline of the host is the one that takes
@@ -736,7 +745,13 @@ impl Firmware {
     /// The jobs of the halt request `number` are over: it gets its answer.
     fn answer_halt(&mut self, number: u64) -> bool {
         let took = seconds((self.call_clock)().saturating_sub(self.asked));
-        self.halt_line(format!("the halt request is answered {took} after it came"));
+        let queues = &mut self.state.queues;
+        let waited = queues.queues.iter().filter(|q| queues.waits_for_halt(q));
+        let waited = waited.count();
+        queues.open_halt = None;
+        self.halt_line(format!(
+            "the halt request is answered {took} after it came, {waited} queue(s) waited for it"
+        ));
         self.with_engine(|engine, state, _| engine.halt_on_request(&mut state.queues, number, true))
     }
 
@@ -1100,6 +1115,11 @@ impl Firmware {
         if queues.no_waits {
             queues.builds.clear();
         }
+        // G3520: nothing that can take long gets in front of the answer.
+        queues.open_halt = self.halting.map(|_| queue::OpenHalt {
+            awaited: self.awaited.clone(),
+            renders: (self.call_clock)() < self.asked.saturating_add(HALT_OTHERS_NS),
+        });
         if !self.state.queues.idle() || waits {
             ring |= self.with_engine(|engine, state, init| {
                 engine.take_pipe_messages(&init.pipes, &mut state.queues);

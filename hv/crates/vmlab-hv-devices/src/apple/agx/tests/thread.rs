@@ -45,7 +45,7 @@ fn ticking() -> Clock {
 }
 
 /// The GPU with `renderer`, on the render thread when `beside`.
-fn gpu_on(renderer: Box<dyn Renderer>, beside: bool) -> (Gpu, Scene) {
+pub(super) fn gpu_on(renderer: Box<dyn Renderer>, beside: bool) -> (Gpu, Scene) {
     let (asc, scene) = gpu_with(renderer, ticking());
     let gpu = Arc::new(parking_lot::Mutex::new(asc));
     if beside {
@@ -71,7 +71,7 @@ fn beside(end: End) -> Beside {
     }
 }
 
-fn eventually(what: &str, mut is: impl FnMut() -> bool) {
+pub(super) fn eventually(what: &str, mut is: impl FnMut() -> bool) {
     let started = Instant::now();
     while !is() {
         assert!(started.elapsed() < Duration::from_secs(10), "{what}");
@@ -573,7 +573,8 @@ fn the_log_has_each_halt_request_and_its_answer() {
             format!(
                 "{asked} a compute job of 5.000 s in the air, 0 that wait for a pipeline: told to stop"
             ),
-            "G3520: the halt request is answered 0.000 s after it came".into(),
+            "G3520: the halt request is answered 0.000 s after it came, 0 queue(s) waited for it"
+                .into(),
         ]
     );
     let slow = Slow::new(pipe::VERTEX, RenderError::Stopped);
@@ -585,7 +586,8 @@ fn the_log_has_each_halt_request_and_its_answer() {
             format!(
                 "{asked} a vertex job of 5.000 s in the air, 0 that wait for a pipeline: not told to stop yet, because it is a render"
             ),
-            "G3520: the halt request is answered 4.000 s after it came".into(),
+            "G3520: the halt request is answered 4.000 s after it came, 1 queue(s) waited for it"
+                .into(),
             "G3520: the job is told to stop 4.000 s after the request".into(),
         ]
     );
