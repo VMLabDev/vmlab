@@ -636,13 +636,7 @@ impl TemplateStore {
         let context = || format!("marking {v} as used in {}", self.root.display());
         for _ in 0..16 {
             self.refuse_links(&dir)?;
-            // Two members can make the same folder at once. One of them wins,
-            // and an empty folder of the other can be replaced.
-            if let Err(e) = self.ensure_folder(&dir)
-                && !dir.is_dir()
-            {
-                return Err(e).with_context(context);
-            }
+            self.ensure_folder(&dir).with_context(context)?;
             let folder = crate::staging::open_folder(&self.root, &dir).with_context(context)?;
             let flags = OFlags::WRONLY
                 | OFlags::CREATE
@@ -657,7 +651,8 @@ impl TemplateStore {
                     return folder.sync_all().with_context(context);
                 }
                 Err(rustix::io::Errno::EXIST) => return Ok(()),
-                // The folder was replaced before the mark was in it.
+                // Another member made the same folder at once, and theirs
+                // replaced this one while it was empty.
                 Err(rustix::io::Errno::NOENT) => {}
                 Err(e) => return Err(e).with_context(context),
             }

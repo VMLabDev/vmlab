@@ -496,7 +496,12 @@ impl TemplateStore {
         self.ensure_folder(parent)?;
         let made = self.staging_dir()?;
         self.share(made.folder(), made.path(), crate::staging::SHARED_MODE)?;
-        fs::rename(made.path(), dir).with_context(|| format!("creating {}", dir.display()))?;
+        // Another member can make the same folder first, with something in it.
+        if let Err(e) = fs::rename(made.path(), dir)
+            && !dir.is_dir()
+        {
+            return Err(e).with_context(|| format!("creating {}", dir.display()));
+        }
         sync_path(parent)
     }
 
