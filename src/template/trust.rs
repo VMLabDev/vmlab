@@ -1,5 +1,9 @@
 //! Checks at the untrusted template boundary, before constructing store paths.
-use anyhow::{Result, ensure};
+use std::os::unix::fs::DirBuilderExt as _;
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context as _, Result, bail, ensure};
+use sha2::{Digest as _, Sha256};
 
 use super::TemplateMeta;
 
@@ -77,9 +81,103 @@ pub(crate) fn script_paths(meta: &TemplateMeta) -> Vec<String> {
     paths
 }
 
+/// The scripts of `meta` that run on the host, each with its variant.
+pub(crate) fn host_scripts(meta: &TemplateMeta) -> Vec<(Option<&str>, &str)> {
+    let base = meta.first_boot_script.as_deref().map(|text| (None, text));
+    let variants = meta.variants.iter().filter_map(|variant| {
+        let text = variant.first_boot_script.as_deref()?;
+        Some((Some(variant.name.as_str()), text))
+    });
+    base.into_iter().chain(variants).collect()
+}
+
+pub(crate) fn script_digest(script: &str) -> String {
+    hex::encode(Sha256::digest(script))
+}
+
+/// The scripts from a shared store that this account agreed to, by the
+/// digest of their text: one empty file for each (T4 of
+/// `docs/plans/machine-install/DESIGN.md`).
+#[derive(Debug, Clone)]
+pub(crate) struct Agreed(PathBuf);
+
+impl Agreed {
+    pub(crate) fn of_account() -> Self {
+        Self::at(crate::paths::state_dir().join("trusted-scripts"))
+    }
+
+    pub(crate) fn at(dir: PathBuf) -> Self {
+        Self(dir)
+    }
+
+    pub(crate) fn has(&self, script: &str) -> bool {
+        self.0.join(script_digest(script)).is_file()
+    }
+
+    pub(crate) fn add(&self, script: &str) -> Result<()> {
+        let file = self.0.join(script_digest(script));
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&self.0)
+            .and_then(|()| std::fs::File::create(&file))
+            .with_context(|| format!("keeping the agreement to a script in {}", file.display()))?;
+        Ok(())
+    }
+
+    /// Fail unless `script`, which came with the template disk `disk`, may
+    /// run on the host as this account: it is from no shared store, or the
+    /// account agreed to this text.
+    pub(crate) fn check(&self, disk: &Path, script: &str) -> Result<()> {
+        let Some(place) = vmlab_disk::shared::locate(disk)? else {
+            return Ok(());
+        };
+        if self.has(script) {
+            return Ok(());
+        }
+        let parts: Vec<_> = place
+            .below()
+            .iter()
+            .map(|part| part.to_string_lossy())
+            .collect();
+        let [arch, name, version, ..] = parts.as_slice() else {
+            bail!("{} is no disk of a template", disk.display());
+        };
+        bail!(
+            "the template {arch}/{name}@{version} is from the store that the members share, and \
+             has a first-boot script that runs on this computer as your account. You did not \
+             agree to this script, so it does not run. Read it and agree to it with: vmlab \
+             template trust {arch}/{name}@{version}"
+        )
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// T4: an agreement is to one text, and a script from no shared store
+    /// needs none.
+    #[test]
+    fn an_agreement_is_to_one_text_of_a_shared_store() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (store, agreed) = (
+            tmp.path().join("store"),
+            Agreed::at(tmp.path().join("state/a")),
+        );
+        std::fs::create_dir(&store).unwrap();
+        vmlab_disk::shared::protect(&store);
+        let disk = store.join("x86_64/t/1/variants/a/disk.qcow2");
+        let why = agreed.check(&disk, "one").unwrap_err().to_string();
+        assert!(why.ends_with("vmlab template trust x86_64/t@1"), "{why}");
+        agreed.add("one").unwrap();
+        agreed.add("one").unwrap();
+        agreed.check(&disk, "one").unwrap();
+        agreed.check(&disk, "one ").unwrap_err();
+        agreed
+            .check(&tmp.path().join("own/disk.qcow2"), "two")
+            .unwrap();
+    }
 
     #[test]
     fn repository_trust_is_exact_and_default_denies() {

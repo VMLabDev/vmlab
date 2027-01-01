@@ -1464,6 +1464,7 @@ impl Handler<SupRequest> for SupervisorHandler {
                 overwrite,
                 trust_scripts,
             } => store::import(archive, overwrite, trust_scripts).await,
+            SupRequest::StoreTrust { reference, agree } => store::trust(reference, agree).await,
             SupRequest::StorePull {
                 target,
                 arch,

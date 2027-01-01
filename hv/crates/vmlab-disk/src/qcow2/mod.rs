@@ -18,6 +18,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::raw::RawImage;
+use crate::shared;
 use crate::{DiskImage, Error, Format, ReadTarget, Result, SnapshotInfo};
 
 pub const QCOW_MAGIC: u32 = 0x5146_49fb;
@@ -197,6 +198,8 @@ pub struct Qcow2Image {
     /// Rewritten from this buffer so unknown fields survive.
     header_cluster: Vec<u8>,
     backing: Option<BackingRef>,
+    /// Where the open file is in a shared template store.
+    place: Option<shared::Place>,
     backing_chain: BackingChain,
 
     /// Active L1 entries (raw values, copied bit included).
@@ -339,11 +342,12 @@ impl Qcow2Image {
     /// (as `qemu-img rebase -u`). Guest data that would read through to a
     /// backing file is not readable from it.
     pub fn open_unchained(path: &Path, read_only: bool) -> Result<Self> {
-        let file = OpenOptions::new().read(true).write(!read_only).open(path)?;
+        let (file, place) = shared::open_image(path, !read_only)?;
         if !read_only {
             crate::lock_writer(&file, path)?;
         }
         let mut img = Self::parse(path, file, read_only)?;
+        img.place = place;
         // v2 has no dirty marker, so never trust its refcounts on writable open.
         if !read_only
             && (img.is_dirty() || img.version == 2)
@@ -361,8 +365,10 @@ impl Qcow2Image {
     /// would read through to a backing file is not. A missing backing file is
     /// no error here (`qemu-img info` without `--backing-chain`).
     pub fn open_header(path: &Path) -> Result<Self> {
-        let file = OpenOptions::new().read(true).open(path)?;
-        Self::parse(path, file, true)
+        let (file, place) = shared::open_image(path, false)?;
+        let mut img = Self::parse(path, file, true)?;
+        img.place = place;
+        Ok(img)
     }
 
     fn parse(path: &Path, mut file: File, read_only: bool) -> Result<Self> {
@@ -612,6 +618,7 @@ impl Qcow2Image {
             snapshots_offset,
             header_cluster,
             backing,
+            place: None,
             backing_chain: BackingChain::default(),
             l1,
             refcount_table,
@@ -651,7 +658,12 @@ impl Qcow2Image {
             )
     }
 
+    /// The backing file and its format, for an open. An image of a shared
+    /// template store is refused here when it has another one than it may.
     pub(crate) fn backing_spec(&self) -> Result<Option<(PathBuf, Format)>> {
+        if let Some(place) = &self.place {
+            place.check_backing(self.backing.as_ref().map(|b| b.name.as_str()))?;
+        }
         let Some(backing) = &self.backing else {
             return Ok(None);
         };
@@ -683,9 +695,10 @@ impl Qcow2Image {
                     break;
                 }
                 Format::Qcow2 => {
-                    let file = File::open(&path)?;
+                    let (file, place) = shared::open_image(&path, false)?;
                     remember_backing_file(&mut seen, &file, &path)?;
-                    let layer = Self::parse(&path, file, true)?;
+                    let mut layer = Self::parse(&path, file, true)?;
+                    layer.place = place;
                     next = layer.backing_spec()?;
                     self.backing_chain.qcow2.push_back(layer);
                 }
@@ -1514,6 +1527,7 @@ impl Qcow2Image {
             snapshots_offset: 0,
             header_cluster: hc.clone(),
             backing,
+            place: None,
             backing_chain: BackingChain::default(),
             l1: vec![0u64; l1_size as usize],
             refcount_table,
@@ -2091,7 +2105,7 @@ pub(crate) fn resolve_backing(image_path: &Path, name: &str) -> PathBuf {
 /// Guess the format of a trusted, unlabelled image. A raw disk can contain
 /// an entire qcow2 header, so always prefer an explicit or recorded format.
 pub fn probe_format(path: &Path) -> Result<Format> {
-    let mut f = File::open(path)?;
+    let mut f = shared::open(path)?;
     let mut magic = [0u8; 4];
     match f.read_exact(&mut magic) {
         Ok(()) if u32::from_be_bytes(magic) == QCOW_MAGIC => {

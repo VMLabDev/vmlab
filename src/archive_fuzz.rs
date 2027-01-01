@@ -32,9 +32,9 @@ fn exercise(data: &[u8], dest: &Path) -> (anyhow::Result<()>, anyhow::Result<()>
     let template = if media == "tar+zstd" {
         zstd::Decoder::new(data)
             .map_err(anyhow::Error::from)
-            .and_then(|reader| unpack_template(reader.take(2 << 20), dest))
+            .and_then(|reader| unpack_template(reader.take(2 << 20), dest).map(drop))
     } else {
-        unpack_template(tar.as_slice(), dest)
+        unpack_template(tar.as_slice(), dest).map(drop)
     };
     (layer, template)
 }

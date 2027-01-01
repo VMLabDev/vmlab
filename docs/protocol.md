@@ -57,6 +57,7 @@ the code is the contract.
 | `store.prune` | `filter: Option<String>`, `keep: usize`, `apply: bool`, `force: bool` | `cli` | Plan a prune of superseded builds, and carry it out when `apply`. |
 | `store.export` | `reference: String`, `out: std::path::PathBuf` | `cli` | Write one store version to a portable archive. |
 | `store.import` | `archive: std::path::PathBuf`, `overwrite: bool`, `trust_scripts: bool` | `cli` | Read a template back out of an archive. |
+| `store.trust` | `reference: String`, `agree: Vec<String>` | `cli` | Show the first-boot scripts of one store version, and agree to those whose SHA-256 is in `agree`. A script from a store that members share runs only after this. |
 | `store.pull` | `target: String`, `arch: Option<String>`, `overwrite: bool`, `all_variants: bool` | `cli` | Download a published template into the store. |
 | `store.push` | `reference: String`, `target: Option<String>`, `source: Option<String>`, `prerelease: bool`, `allow_arch_removal: bool`, `lab: String`, `upload_limit: Option<u64>` | `cli` | Start uploading one store version to an OCI registry. |
 | `store.stop_push` | `lab: String`, `arch: String`, `template: String` | `cli` | Abort a running store push. |
@@ -198,6 +199,7 @@ Deliberate, with the reason recorded beside the declaration:
 - `store.prune` — Store management, for the reason on `store.list`.
 - `store.export` — Store management, for the reason on `store.list`.
 - `store.import` — Store management, for the reason on `store.list`.
+- `store.trust` — Store management, for the reason on `store.list`.
 - `store.pull` — Store management, for the reason on `store.list`.
 - `store.push` — Store management, for the reason on `store.list`.
 - `store.stop_push` — The other half of `store.push`.

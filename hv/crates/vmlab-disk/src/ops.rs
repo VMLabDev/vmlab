@@ -89,8 +89,7 @@ pub fn create_linked_clone(backing: &Path, dest: &Path) -> Result<()> {
 
 /// Clone a known backing format without interpreting raw guest bytes.
 pub fn create_linked_clone_with_format(backing: &Path, format: Format, dest: &Path) -> Result<()> {
-    let canonical = backing
-        .canonicalize()
+    let canonical = crate::shared::real_path(backing)
         .map_err(|e| Error::Unsupported(format!("cannot resolve {}: {e}", backing.display())))?;
     let size = crate::open(&canonical, format, true)?.size();
     create_qcow2(dest, size, Some(&canonical), Some(format_name(format)))
