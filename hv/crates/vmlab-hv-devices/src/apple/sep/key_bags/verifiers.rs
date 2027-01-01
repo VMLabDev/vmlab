@@ -14,6 +14,12 @@
 //! one verifier of each user, with the number of its last block. A new one of
 //! the same user takes its place, and the older block is refused from then on.
 //!
+//! [`CHANGE`] takes a verifier and its password, and a user with a new
+//! password. For the user of the verifier it changes the password. For another
+//! one it makes a verifier that has the same keys: that is how the guest lets a
+//! second user open what the first one opens, and the password of the first is
+//! what it costs.
+//!
 //! **An access token** ([`TOKEN`]) is a key that is sealed under the keys of a
 //! verifier, and only a password of these keys opens it. No command gives it
 //! out.
@@ -28,6 +34,8 @@ use super::*;
 pub const NEW: u8 = 0x42;
 /// Check a password with its verifier.
 pub const CHECK: u8 = 0x41;
+/// Change the password of a verifier.
+pub const CHANGE: u8 = 0x43;
 /// Make an access token.
 pub const TOKEN: u8 = 0x40;
 
@@ -113,6 +121,30 @@ impl KeyBags {
         }
         // No key goes out, and a state of 0.
         Ok(vec![0; 8])
+    }
+
+    pub(super) fn change_verifier(&mut self, request: &Request) -> Result<Vec<u8>, Fail> {
+        let mut fields = Fields::new(request);
+        fields.long()?;
+        let _options = fields.part()?;
+        let (secret, verifier) = (fields.part()?, fields.part()?);
+        let (user, new) = (fields.user()?, fields.part()?);
+        fields.end()?;
+        if new.is_empty() {
+            return Err(Bad::NotBuilt.into());
+        }
+        let block = self.verifier(verifier)?;
+        let keys = self.open_verifier(&block, secret)?;
+        let mut records = self.state.verifiers.iter();
+        let same = records.any(|one| one.name == block.name() && one.user == Some(user));
+        let (name, generation) = match same {
+            true => (block.name(), block.generation() + 1),
+            false => (random(), 1),
+        };
+        let rounds = self.rounds;
+        let new = Block::seal_keys(&self.state, VERIFIER, name, generation, rounds, new, keys);
+        self.set_verifier(name, user, generation)?;
+        Ok(part(&new.0))
     }
 
     pub(super) fn new_token(&mut self, request: &Request) -> Result<Vec<u8>, Fail> {

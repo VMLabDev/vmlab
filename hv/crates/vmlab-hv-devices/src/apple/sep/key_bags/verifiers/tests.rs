@@ -45,6 +45,21 @@ fn check(bags: &mut KeyBags, secret: &[u8], token: &[u8], verifier: &[u8]) -> Re
     run(bags, CHECK, &body(&rest)).map(|answer| assert_eq!(answer, [0; 8]))
 }
 
+fn change(bags: &mut KeyBags, old: &[u8], verifier: &[u8], secret: &[u8]) -> Result<Vec<u8>, Fail> {
+    change_for(bags, old, verifier, &USER_1, secret)
+}
+
+fn change_for(
+    bags: &mut KeyBags,
+    old: &[u8],
+    verifier: &[u8],
+    user: &[u8],
+    secret: &[u8],
+) -> Result<Vec<u8>, Fail> {
+    let rest = [&part(old)[..], &part(verifier), &part(user), &part(secret)];
+    run(bags, CHANGE, &body(&rest)).map(|answer| first(&answer))
+}
+
 fn token(bags: &mut KeyBags, verifier: &[u8], secret: &[u8]) -> Result<Vec<u8>, Fail> {
     let rest = [&part(secret)[..], &part(verifier), &part(&USER_1)];
     run(bags, TOKEN, &body(&rest)).map(|answer| first(&answer))
@@ -120,21 +135,76 @@ fn wrong_passwords_are_counted_for_each_verifier_and_outlive_a_restart() {
         assert_eq!(check(&mut bags, b"no", &[], &one), WRONG);
         assert_eq!(wrong(&bags), [tries, 0]);
     }
+    assert!(change(&mut bags, b"no", &one, OTHER).is_err());
     assert!(token(&mut bags, &one, b"no").is_err());
-    assert_eq!(wrong(&bags), [4, 0]);
+    assert_eq!(wrong(&bags), [5, 0]);
     // No password is no guess.
     assert_eq!(check(&mut bags, &[], &[], &one), WRONG);
-    assert_eq!(wrong(&bags), [4, 0]);
+    assert_eq!(wrong(&bags), [5, 0]);
     drop(bags);
     let mut bags = KeyBags::open(path).unwrap();
-    assert_eq!(wrong(&bags), [4, 0]);
+    assert_eq!(wrong(&bags), [5, 0]);
     assert_eq!(check(&mut bags, OTHER, &[], &two), Ok(()));
-    assert_eq!(wrong(&bags), [4, 0]);
+    assert_eq!(wrong(&bags), [5, 0]);
     assert_eq!(check(&mut bags, SECRET, &[], &one), Ok(()));
     assert_eq!(wrong(&bags), [0, 0]);
     // A restart of the guest alone unloads the bags and keeps the verifiers.
     bags.unload_all();
     assert_eq!(check(&mut bags, SECRET, &[], &one), Ok(()));
+}
+
+/// After a change only the new password and the new block are good.
+#[test]
+fn a_changed_password_replaces_the_old_one() {
+    let mut bags = KeyBags::in_memory();
+    let old = new(&mut bags, SECRET, &USER_1).unwrap();
+    let access = token(&mut bags, &old, SECRET).unwrap();
+    let wrong = Err(Fail::Status(WRONG_SECRET));
+    assert_eq!(change(&mut bags, OTHER, &old, OTHER), wrong);
+    assert_eq!(change(&mut bags, &[], &old, OTHER), wrong);
+    assert_eq!(check(&mut bags, SECRET, &[], &old), Ok(()));
+    let new = change(&mut bags, SECRET, &old, OTHER).unwrap();
+    assert_eq!(check(&mut bags, SECRET, &[], &new), WRONG);
+    assert_eq!(check(&mut bags, OTHER, &[], &new), Ok(()));
+    // The token goes on with the verifier, and the old block does not.
+    assert_eq!(check(&mut bags, OTHER, &access, &new), Ok(()));
+    for secret in [SECRET, OTHER] {
+        assert_eq!(check(&mut bags, secret, &[], &old), REFUSED);
+    }
+    assert!(change(&mut bags, SECRET, &old, SECRET).is_err());
+    assert_eq!(bags.state.verifiers.len(), 1);
+}
+
+/// A second user gets a verifier from the one and the password of the first.
+/// Each has their own password then, and the keys are the same.
+#[test]
+fn a_second_user_needs_the_password_of_the_first_and_gets_one_of_their_own() {
+    let mut bags = KeyBags::in_memory();
+    let one = new(&mut bags, SECRET, &USER_1).unwrap();
+    let access = token(&mut bags, &one, SECRET).unwrap();
+    for wrong in [&b"no"[..], b"", OTHER] {
+        assert!(change_for(&mut bags, wrong, &one, &USER_2, OTHER).is_err());
+    }
+    assert_eq!(bags.state.verifiers.len(), 1);
+    let two = change_for(&mut bags, SECRET, &one, &USER_2, OTHER).unwrap();
+    assert_eq!(check(&mut bags, SECRET, &access, &one), Ok(()));
+    assert_eq!(check(&mut bags, OTHER, &access, &two), Ok(()));
+    assert_eq!(check(&mut bags, OTHER, &access, &one), WRONG);
+    assert_eq!(check(&mut bags, SECRET, &access, &two), WRONG);
+    // Each has a count of their own.
+    let wrong: Vec<u32> = bags.state.verifiers.iter().map(|one| one.wrong).collect();
+    assert_eq!(wrong, [1, 1]);
+    // A new one of the second user ends the older one, and not the first's.
+    let again = change_for(&mut bags, SECRET, &one, &USER_2, b"third").unwrap();
+    assert_eq!(check(&mut bags, OTHER, &access, &two), REFUSED);
+    assert_eq!(check(&mut bags, b"third", &access, &again), Ok(()));
+    assert_eq!(check(&mut bags, SECRET, &access, &one), Ok(()));
+    assert_eq!(bags.state.verifiers.len(), 2);
+    let fresh = new(&mut bags, OTHER, &USER_2).unwrap();
+    assert_eq!(check(&mut bags, b"third", &access, &again), REFUSED);
+    // It has other keys, so it does not open the token of the first user.
+    assert_eq!(check(&mut bags, OTHER, &[], &fresh), Ok(()));
+    assert_eq!(check(&mut bags, OTHER, &access, &fresh), REFUSED);
 }
 
 /// A token is made and opened only with the password of its own verifier.
