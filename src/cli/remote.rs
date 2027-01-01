@@ -362,6 +362,7 @@ fn template(command: &TemplateCmd) -> Place {
         TemplateCmd::Export { .. } => with_files(shows("template export", LabOf::Folder)),
         TemplateCmd::Import { .. } => starts("template import", LabOf::Folder),
         // A push is listed with the lab around the folder.
+        TemplateCmd::Trust { .. } => changes("template trust", LabOf::Words),
         TemplateCmd::Push { .. } => changes("template push", LabOf::Either),
         TemplateCmd::Pull { .. } => changes("template pull", LabOf::Words),
         TemplateCmd::Login {

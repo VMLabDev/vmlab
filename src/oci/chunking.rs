@@ -82,7 +82,7 @@ pub fn chunk_and_compress(qcow2: &Path, chunk_size: u64, out_dir: &Path) -> Resu
         .with_context(|| format!("cannot create chunk dir {}", out_dir.display()))?;
 
     let file =
-        File::open(qcow2).with_context(|| format!("cannot open image {}", qcow2.display()))?;
+        vmlab_disk::shared::open(qcow2).with_context(|| format!("cannot open image {}", qcow2.display()))?;
     let mut reader = BufReader::with_capacity(COPY_BUF, file);
 
     let mut whole = Sha256::new();
@@ -184,7 +184,7 @@ pub fn assemble(chunks: &[(PathBuf, u64)], out: &Path) -> Result<()> {
             path.display()
         );
         let compressed =
-            File::open(path).with_context(|| format!("cannot open chunk {}", path.display()))?;
+            vmlab_disk::shared::open(path).with_context(|| format!("cannot open chunk {}", path.display()))?;
         let mut decoder = zstd::Decoder::new(BufReader::with_capacity(COPY_BUF, compressed))
             .with_context(|| format!("cannot read zstd chunk {}", path.display()))?;
         decoder.window_log_max(27).context("limiting zstd window")?;
@@ -222,7 +222,7 @@ pub fn verify_whole(path: &Path, expected: &str) -> Result<()> {
         .strip_prefix("sha256:")
         .unwrap_or(expected)
         .to_ascii_lowercase();
-    let file = File::open(path).with_context(|| format!("cannot open {}", path.display()))?;
+    let file = vmlab_disk::shared::open(path).with_context(|| format!("cannot open {}", path.display()))?;
     let mut reader = BufReader::with_capacity(COPY_BUF, file);
     let mut hasher = Sha256::new();
     crate::hashing::feed(&mut reader, &mut hasher)

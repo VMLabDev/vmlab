@@ -28,6 +28,7 @@ use crate::template::catalog::CatalogSearch;
 use crate::template::registries::RegistryEntry;
 use crate::template::store_view::{
     InstalledVersion, PrunePlan, PushStarted, RunningOp, StoreEntry, StoredVersion,
+    TemplateScript, TemplateScripts,
 };
 
 /// The two fields a build needs from `template.list`: which templates the
@@ -142,6 +143,15 @@ pub enum TemplateCmd {
         /// Accept embedded host-side scripts from this archive
         #[arg(long)]
         trust_scripts: bool,
+    },
+    /// Show the first-boot scripts of a template that another member put into
+    /// the shared store, and agree to run them on this computer as your account
+    Trust {
+        /// `<arch>/<name>[@<version>]`
+        reference: String,
+        /// Agree without a question
+        #[arg(long, short = 'y')]
+        yes: bool,
     },
     /// Push a template to an OCI registry
     Push {
@@ -277,6 +287,7 @@ pub fn cmd_template(cmd: TemplateCmd) -> Result<()> {
                 overwrite,
                 trust_scripts,
             } => import(&sup, archive, overwrite, trust_scripts).await,
+            TemplateCmd::Trust { reference, yes } => trust(&sup, reference, yes).await,
             TemplateCmd::Push {
                 reference,
                 target,
@@ -1005,6 +1016,58 @@ async fn export(sup: &SupClient, reference: String, out: PathBuf) -> Result<()> 
         crate::client_paths::shown(&out.display().to_string())
     );
     Ok(())
+}
+
+/// `vmlab template trust`. The agreement is to the texts shown here, so one
+/// that changes while it is read stays refused.
+async fn trust(sup: &SupClient, reference: String, yes: bool) -> Result<()> {
+    let request = |agree| SupRequest::StoreTrust {
+        reference: reference.clone(),
+        agree,
+    };
+    let found: TemplateScripts = ask(sup, request(Vec::new())).await?;
+    let template = &found.template;
+    if found.scripts.is_empty() {
+        println!("{template} has no script that runs on this computer");
+        return Ok(());
+    }
+    if !found.shared {
+        println!("{template} is from a store of your account alone, so its scripts run already");
+        return Ok(());
+    }
+    let new: Vec<_> = found.scripts.iter().filter(|s| !s.agreed).collect();
+    if new.is_empty() {
+        println!("you agreed to each script of {template} already");
+        return Ok(());
+    }
+    for script in &new {
+        print!("{}", script_report(template, script));
+    }
+    let question = "Run this on this computer as your account at the first start of a machine?";
+    if !yes && !crate::cli::confirm(question)? {
+        bail!("no agreement, so the scripts of {template} do not run");
+    }
+    let agree: Vec<String> = new.iter().map(|s| s.sha256.clone()).collect();
+    let now: TemplateScripts = ask(sup, request(agree)).await?;
+    if now.template != *template || now.scripts.iter().any(|s| !s.agreed) {
+        bail!("{template} changed while you read it. Run the command again");
+    }
+    println!("agreed to the scripts of {template}. A changed script asks again");
+    Ok(())
+}
+
+/// One script for reading. Each line has a mark that the script cannot
+/// remove, so no text of it looks like a message of vmlab.
+fn script_report(template: &str, script: &TemplateScript) -> String {
+    let of = match &script.variant {
+        Some(variant) => format!("{template}#{variant}"),
+        None => template.to_owned(),
+    };
+    let mut out = format!("first-boot script of {of}, SHA-256 {}:\n", script.sha256);
+    for line in crate::cli::text::report(&script.text).lines() {
+        out.push_str(&format!("  | {line}\n"));
+    }
+    out
 }
 
 async fn import(

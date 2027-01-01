@@ -497,6 +497,7 @@ pub fn launch(spec: &MachineSpec, assets: &Assets) -> Guest {
         apple_dcp_interface: None,
         apple_sep_state: None,
         apple_sep_session: None,
+        template_stores: Vec::new(),
         serial_log_port: Default::default(),
         hyperv: vec![],
         display: None,

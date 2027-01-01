@@ -25,6 +25,7 @@ pub mod validate;
 pub mod worktree;
 
 pub(crate) use remote::{LabOf, Place, bad_reference, place};
+pub(crate) use server_setup::confirm;
 
 use anyhow::Result;
 use clap::{Parser, Subcommand, ValueEnum};

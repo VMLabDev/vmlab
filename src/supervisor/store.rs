@@ -539,6 +539,19 @@ pub async fn export(reference: String, out: PathBuf) -> Result<Value, CommandErr
     Ok(Value::Null)
 }
 
+/// `store.trust`: show the scripts of one version that run on the host, and
+/// agree to those that the caller has read.
+pub async fn trust(reference: String, agree: Vec<String>) -> Result<Value, CommandError> {
+    let scripts = tokio::task::spawn_blocking(move || -> Result<_> {
+        let (arch, name, version) = parse_version_ref(&reference)?;
+        store()?.trust_scripts(&arch, &name, version.as_deref(), &agree)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(|e| format!("{e:#}"))?;
+    answer(scripts)
+}
+
 /// `store` as an install with `overwrite` must see it: refusing to replace
 /// a version while a clone in one of the labs `labs` names, or in the rest
 /// of a lab's worktree family, is backed by one of its disks. Replacing a

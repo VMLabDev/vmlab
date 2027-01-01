@@ -201,6 +201,30 @@ impl RemoteStatus {
     }
 }
 
+/// What `store.trust` answers: the scripts of one version that run on the
+/// host as the account that uses it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TemplateScripts {
+    /// `<arch>/<name>@<version>`.
+    pub template: String,
+    /// The version is in a store that members share. Only there does a
+    /// script need an agreement.
+    pub shared: bool,
+    pub scripts: Vec<TemplateScript>,
+}
+
+/// One script of a [`TemplateScripts`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TemplateScript {
+    /// The variant that has it, absent for the base.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub variant: Option<String>,
+    pub sha256: String,
+    /// As the template has it, control characters included.
+    pub text: String,
+    pub agreed: bool,
+}
+
 /// One row of `store.list`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct StoreEntry {

@@ -48,6 +48,16 @@ struct Folder {
     mode: u32,
 }
 
+impl Folder {
+    fn of(found: &fs::Metadata) -> Self {
+        Self {
+            owner: found.uid(),
+            gid: found.gid(),
+            mode: found.mode() & 0o7777,
+        }
+    }
+}
+
 /// The account that wants to use a shared store.
 #[derive(Debug, Clone)]
 struct Account {
@@ -107,6 +117,7 @@ impl Place {
     /// Open the store. A shared store that the account may not use is an
     /// error and never a reason to use another one (S4).
     pub fn open(&self) -> Result<TemplateStore> {
+        protect_machine_store();
         if self.step == Step::Account {
             return Ok(TemplateStore::new(self.root.clone()));
         }
@@ -114,11 +125,7 @@ impl Place {
             Ok(found) if !found.is_dir() => {
                 bail!("the template store {} is not a folder", self.root.display())
             }
-            Ok(found) => Folder {
-                owner: found.uid(),
-                gid: found.gid(),
-                mode: found.mode() & 0o7777,
-            },
+            Ok(found) => Folder::of(&found),
             // The first template makes it.
             Err(e) if e.kind() == ErrorKind::NotFound && !is_there(&self.root) => {
                 return Ok(TemplateStore::new(self.root.clone()));
@@ -154,6 +161,20 @@ impl Place {
             gid,
             self.private.clone(),
         ))
+    }
+}
+
+/// A disk of this account can be a clone of a template in [`SHARED_STORE`]
+/// while another store is in use, so its rules hold whatever was chosen.
+fn protect_machine_store() {
+    let Some(found) = (!cfg!(test))
+        .then(|| fs::metadata(SHARED_STORE).ok())
+        .flatten()
+    else {
+        return;
+    };
+    if !is_own(Folder::of(&found), Uid::effective().as_raw()) {
+        vmlab_disk::shared::protect(Path::new(SHARED_STORE));
     }
 }
 

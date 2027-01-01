@@ -299,7 +299,8 @@ pub fn file_refusal(path: &Path, entries: &[Asset]) -> Result<Option<String>> {
     if let Some(why) = name.as_deref().and_then(name_refusal) {
         return Ok(Some(why));
     }
-    let mut file = File::open(path).with_context(|| format!("reading {}", path.display()))?;
+    let mut file = vmlab_disk::shared::open(path)
+        .with_context(|| format!("reading {}", path.display()))?;
     let size = file.metadata()?.len();
     let mut head = Vec::with_capacity(HEAD);
     (&mut file).take(HEAD as u64).read_to_end(&mut head)?;

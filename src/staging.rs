@@ -7,13 +7,15 @@
 use std::ffi::{CStr, CString};
 use std::fs::{self, File, Permissions};
 use std::io;
+use std::os::fd::AsRawFd;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
-use std::path::{Component, Path};
+use std::path::{Component, Path, PathBuf};
 
 use anyhow::{Context, Result, ensure};
 use nix::fcntl::{Flock, FlockArg};
 use rustix::fs::{AtFlags, Mode, OFlags};
 use rustix::io::Errno;
+use vmlab_disk::shared;
 
 pub(crate) const STAGING_PREFIX: &str = ".staging-";
 
@@ -36,9 +38,14 @@ pub(crate) fn create_dir_all(dir: &Path) -> io::Result<()> {
         return fs::create_dir_all(dir);
     };
     create_dir_all(parent)?;
-    // Without the right to read it, which making a folder in it does not need.
-    let flags = OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC;
-    let parent = File::from(rustix::fs::open(parent, flags, Mode::empty())?);
+    let parent = if shared::locate(parent)?.is_some() {
+        shared::open_folder(parent)?
+    } else {
+        // Without the right to read it, which making a folder in it does not
+        // need.
+        let flags = OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC;
+        File::from(rustix::fs::open(parent, flags, Mode::empty())?)
+    };
     match rustix::fs::mkdirat(&parent, name, Mode::from_raw_mode(0o777)) {
         Err(Errno::EXIST) if dir.is_dir() => return Ok(()),
         made => made?,
@@ -57,7 +64,12 @@ fn is_shared(folder: &File) -> io::Result<bool> {
 /// a link, no part of the way may be one.
 pub(crate) fn open_folder(root: &Path, dir: &Path) -> io::Result<File> {
     let Ok(below) = dir.strip_prefix(root) else {
-        return open_directory(dir);
+        // A store that members share is open already, or reached by another
+        // way, and its rules hold there too.
+        return match shared::locate(dir)? {
+            Some(_) => shared::open_folder(dir),
+            None => open_directory(dir),
+        };
     };
     let mut folder = File::open(root)?;
     for part in below.components() {
@@ -86,14 +98,92 @@ fn names(folder: &File) -> io::Result<Vec<CString>> {
     Ok(names)
 }
 
-/// Create or replace the file at `path`, and refuse a link there.
+/// Create or replace the file at `path`, and refuse a link there. In a
+/// shared store it also refuses one on the way to it.
 pub(crate) fn create_file(path: &Path) -> io::Result<File> {
     File::options()
         .write(true)
         .create(true)
         .truncate(true)
         .custom_flags(nix::libc::O_NOFOLLOW)
-        .open(path)
+        .open(Held::entry(path)?)
+}
+
+/// A path to change something at. In a shared store its folder is open, and
+/// was opened through no link, so the path leads into this folder whatever
+/// another member puts in its place meanwhile (M7). Only the last name of it
+/// is looked up again. Anywhere else it is the path alone.
+#[derive(Debug, Clone)]
+pub(crate) struct Held {
+    path: PathBuf,
+    _folder: Option<std::sync::Arc<File>>,
+}
+
+impl Held {
+    /// The entry `path` in its folder, which must be there in a shared store.
+    pub(crate) fn entry(path: &Path) -> io::Result<Self> {
+        let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
+            return Err(io::ErrorKind::InvalidInput.into());
+        };
+        if shared::locate(parent)?.is_none() {
+            return Ok(Self {
+                path: path.to_path_buf(),
+                _folder: None,
+            });
+        }
+        Ok(Self::folder(parent)?.at(name))
+    }
+
+    /// The folder `path` itself, for the entries in it ([`HeldFolder::at`]).
+    pub(crate) fn folder(path: &Path) -> io::Result<HeldFolder> {
+        if shared::locate(path)?.is_none() {
+            return Ok(HeldFolder(Self {
+                path: path.to_path_buf(),
+                _folder: None,
+            }));
+        }
+        let folder = shared::open_folder(path)?;
+        Ok(HeldFolder(Self {
+            path: PathBuf::from(format!("/proc/self/fd/{}", folder.as_raw_fd())),
+            _folder: Some(folder.into()),
+        }))
+    }
+}
+
+/// An open folder ([`Held::folder`]).
+#[derive(Debug, Clone)]
+pub(crate) struct HeldFolder(Held);
+
+impl HeldFolder {
+    /// The entry `name` of this folder.
+    pub(crate) fn at(&self, name: impl AsRef<Path>) -> Held {
+        Held {
+            path: self.0.path.join(name),
+            _folder: self.0._folder.clone(),
+        }
+    }
+}
+
+impl std::ops::Deref for HeldFolder {
+    type Target = Path;
+
+    fn deref(&self) -> &Path {
+        &self.0.path
+    }
+}
+
+impl std::ops::Deref for Held {
+    type Target = Path;
+
+    fn deref(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl AsRef<Path> for Held {
+    fn as_ref(&self) -> &Path {
+        &self.path
+    }
 }
 
 /// Give the open `file` to `group` with `mode`.
@@ -152,11 +242,14 @@ pub(crate) fn copy_tree(from: &Path, to: &File) -> io::Result<()> {
     Ok(())
 }
 
-/// Dropping the temporary directory before the flock keeps it protected
-/// through cleanup. Locking the directory itself leaves no lock file behind
-/// when the directory is published by rename.
+/// A folder of its own for something in progress, removed when dropped unless
+/// it was published by a rename. The flock protects it through its cleanup.
+/// Locking the directory itself leaves no lock file behind when the directory
+/// is published.
 pub(crate) struct StagingDir {
-    dir: tempfile::TempDir,
+    path: PathBuf,
+    /// The folder that it is in, without the lock of that folder.
+    parent: File,
     lock: Flock<File>,
 }
 
@@ -174,35 +267,53 @@ impl StagingDir {
         let root_file =
             open_folder(top, root).with_context(|| format!("opening {}", root.display()))?;
         let root_lock = lock_root_file(root_file, root)?;
-        let dir = tempfile::Builder::new()
-            .prefix(prefix)
-            .rand_bytes(16)
-            .permissions(Permissions::from_mode(mode))
-            .tempdir_in(root)?;
-        let name = dir
-            .path()
-            .file_name()
-            .context("a staging folder has a name")?;
-        let file = open_folder_at(&root_lock, name)?;
+        let parent = open_folder_at(&root_lock, ".")?;
+        let name = format!("{prefix}{:032x}", rand::random::<u128>());
+        let path = std::path::absolute(root)?.join(&name);
+        rustix::fs::mkdirat(&root_lock, &name, Mode::from_raw_mode(mode))
+            .with_context(|| format!("creating {}", path.display()))?;
+        let file = open_folder_at(&root_lock, &name)?;
         if mode == SHARED_MODE {
             // Without the umask, and with the bit that mkdir does not set.
             file.set_permissions(Permissions::from_mode(mode))
-                .with_context(|| format!("setting the mode of {}", dir.path().display()))?;
+                .with_context(|| format!("setting the mode of {}", path.display()))?;
         }
         let lock = Flock::lock(file, FlockArg::LockExclusive)
             .map_err(|(_, err)| err)
-            .with_context(|| format!("locking {}", dir.path().display()))?;
-        Ok(Self { dir, lock })
+            .with_context(|| format!("locking {}", path.display()))?;
+        Ok(Self { path, parent, lock })
     }
 
     pub(crate) fn path(&self) -> &Path {
-        self.dir.path()
+        &self.path
     }
 
     /// The folder itself, whatever is at its path by now.
     pub(crate) fn folder(&self) -> &File {
         &self.lock
     }
+}
+
+impl Drop for StagingDir {
+    fn drop(&mut self) {
+        let Some(name) = self.path.file_name() else {
+            return;
+        };
+        let name = CString::new(name.as_encoded_bytes()).expect("a file name has no NUL");
+        // A published folder has another name, and is no longer ours.
+        let same = open_folder_at(&self.parent, &name)
+            .and_then(|found| Ok(identity(&found)? == identity(&self.lock)?));
+        if matches!(same, Ok(true))
+            && let Err(err) = remove_open(&self.parent, &name, &self.lock)
+        {
+            tracing::warn!(path = %self.path.display(), %err, "could not remove staging directory");
+        }
+    }
+}
+
+fn identity(file: &File) -> io::Result<(u64, u64)> {
+    let found = file.metadata()?;
+    Ok((found.dev(), found.ino()))
 }
 
 pub(crate) fn sweep(root: &Path, prefix: &str) -> Result<usize> {
@@ -227,6 +338,12 @@ pub(crate) fn sweep_below(top: &Path, root: &Path, prefix: &str) -> Result<usize
 /// Remove only regular files whose names match a writer's temporary format.
 /// The caller excludes concurrent writers.
 pub(crate) fn sweep_files(root: &Path, matches: impl Fn(&str) -> bool) -> Result<usize> {
+    let root = match Held::folder(root) {
+        Ok(root) => root,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(0),
+        Err(err) => return Err(err).with_context(|| format!("reading {}", root.display())),
+    };
+    let root: &Path = &root;
     let entries = match fs::read_dir(root) {
         Ok(entries) => entries,
         Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(0),

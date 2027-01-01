@@ -934,6 +934,17 @@ impl VmInstance {
         }
     }
 
+    /// Before anything starts, what [`Machine::check_first_boot`] checks again
+    /// when the script runs.
+    fn check_pending_first_boot(&self) -> Result<()> {
+        match &self.template().first_boot {
+            Some(script) if self.first_boot_pending() => {
+                Machine::check_first_boot(self, &script.source)
+            }
+            _ => Ok(()),
+        }
+    }
+
     /// Create disks on first use (PRD §7.1): linked clone of the template,
     /// or a blank qcow2 for scratch; extra disks blank or FAT-from-folder.
     pub async fn ensure_disks(&self) -> Result<()> {
@@ -950,6 +961,7 @@ impl VmInstance {
         }
         std::fs::create_dir_all(&self.dirs.local)?;
         self.check_clone_source()?;
+        self.check_pending_first_boot()?;
         let primary = self.dirs.primary_disk();
         if primary.exists() {
             // A clone made before the source was recorded is taken to be of
@@ -1186,7 +1198,7 @@ impl VmInstance {
         let Some(path) = &t.template_boot_logo else {
             return Ok(None);
         };
-        let sealed = std::fs::read(path).with_context(|| {
+        let sealed = vmlab_disk::shared::read(path).with_context(|| {
             format!(
                 "{owner}: reading its template's boot logo {}",
                 path.display()
@@ -1935,7 +1947,7 @@ impl VmInstance {
                     // Keep failed copies off the path used to detect an existing store.
                     let staged = tempfile::NamedTempFile::new_in(&self.dirs.local)
                         .context("staging OVMF VARS template")?;
-                    std::fs::copy(&fw.vars_template, staged.path())
+                    vmlab_disk::shared::copy(&fw.vars_template, staged.path())
                         .context("copying OVMF VARS template")?;
                     let file = staged.as_file();
                     let mut permissions = file
@@ -3077,7 +3089,8 @@ impl super::machine::Machine for VmInstance {
 
     /// A clone made from a template the lab file no longer declares (§7.1).
     fn check_disks(&self) -> Result<()> {
-        self.check_clone_source()
+        self.check_clone_source()?;
+        self.check_pending_first_boot()
     }
 
     /// vmlab-hv, `qemu-img` for the clone when it is the image tool
@@ -3280,6 +3293,15 @@ impl super::machine::Machine for VmInstance {
             template: self.cfg.template.to_string(),
             script: template.first_boot.clone()?,
         })
+    }
+
+    fn check_first_boot(&self, script: &str) -> Result<()> {
+        match &self.template().backing {
+            Some(disk) => crate::template::trust::Agreed::of_account()
+                .check(disk, script)
+                .with_context(|| format!("vm \"{}\"", self.cfg.name)),
+            None => Ok(()),
+        }
     }
 
     async fn first_boot_done(&self) -> Result<()> {

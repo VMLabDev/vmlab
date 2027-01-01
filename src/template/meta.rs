@@ -646,7 +646,7 @@ impl TemplateMeta {
     /// mark file beside it ([`super::store::APPLE_DERIVED_FILE`]): either
     /// sets it, so a record rewritten without it keeps it.
     pub fn read_from(path: &Path) -> Result<Self> {
-        let source = std::fs::read_to_string(path)
+        let source = vmlab_disk::shared::read_to_string(path)
             .with_context(|| format!("cannot read {}", path.display()))?;
         let mut meta = Self::from_wcl(&source, &path.display().to_string())?;
         if let Some(dir) = path.parent() {

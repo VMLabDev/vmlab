@@ -4099,6 +4099,8 @@ impl LabRuntime {
             first_boot.script.surface_version,
         )
         .map_err(anyhow::Error::msg)?;
+        // The text in hand, which is the one that runs.
+        m.check_first_boot(&first_boot.script.source)?;
 
         output(format!("first-boot: provisioning {name}...\n"));
         let ready = m
