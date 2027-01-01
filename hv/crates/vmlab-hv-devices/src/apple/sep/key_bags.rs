@@ -42,6 +42,9 @@
 
 #[cfg(test)]
 mod tests;
+// The fuzz target takes this file by its path, so the place has to be named.
+#[path = "key_bags/verifiers.rs"]
+pub mod verifiers;
 
 use std::collections::BTreeMap;
 use std::io::Write as _;
@@ -81,6 +84,7 @@ pub fn version(command: u8) -> Option<u32> {
         MAKE => 4,
         SAVE | SESSION_STATE | SET_SESSION | CHECK => 1,
         LOAD | UNLOAD | NAME | WRAP | UNLOCK | EXTENDED_STATE | UNWRAP => 0,
+        verifiers::NEW => 0,
         _ => return None,
     })
 }
@@ -163,6 +167,9 @@ struct Record {
     generation: u64,
     /// Wrong passwords since the last right one.
     wrong: u32,
+    /// The user of a verifier. A bag has none here.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    user: Option<[u8; 16]>,
 }
 
 /// What the machine keeps.
@@ -173,6 +180,10 @@ struct State {
     root_key: [u8; 32],
     /// The bag that was made or unlocked last is the last one.
     bags: Vec<Record>,
+    /// The verifiers of the users' passwords ([`verifiers`]). A file without
+    /// one reads as before, by an older vmlab-hv too.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    verifiers: Vec<Record>,
 }
 
 impl Drop for State {
@@ -189,6 +200,7 @@ impl State {
             version: Self::VERSION,
             root_key: random(),
             bags: Vec::new(),
+            verifiers: Vec::new(),
         }
     }
 
@@ -203,13 +215,16 @@ impl State {
     }
 
     fn record(&mut self, name: &[u8; 16]) -> Option<&mut Record> {
-        self.bags.iter_mut().find(|bag| bag.name == *name)
+        let mut records = self.bags.iter_mut().chain(&mut self.verifiers);
+        records.find(|record| record.name == *name)
     }
 
-    /// Note that the bag `name` was unlocked: no wrong password since then.
+    /// Note that the right password came for `name`: no wrong one since then.
     fn unlocked(&mut self, name: &[u8; 16]) {
+        if let Some(record) = self.record(name) {
+            record.wrong = 0;
+        }
         if let Some(at) = self.bags.iter().position(|bag| bag.name == *name) {
-            self.bags[at].wrong = 0;
             self.bags[at..].rotate_left(1);
         }
     }
@@ -347,7 +362,7 @@ fn mac(key: &[u8; 32], parts: &[&[u8]]) -> HmacSha256 {
 struct Block([u8; Self::SIZE]);
 
 impl Block {
-    /// Names the format and its version.
+    /// Names the format and its version: a bag.
     const MAGIC: [u8; 8] = *b"vmlabKB1";
     const NAME: usize = 8;
     const GENERATION: usize = 24;
@@ -373,6 +388,10 @@ impl Block {
         self.field(Self::NAME)
     }
 
+    fn generation(&self) -> u64 {
+        u64::from_le_bytes(self.field(Self::GENERATION))
+    }
+
     fn cipher(&self, state: &State, secret: &[u8]) -> Aes256Gcm {
         // HMAC fills a short key with zeros, so `x` and `x\0` are one key to
         // it: the hash of the password goes in, which differs.
@@ -393,10 +412,31 @@ impl Block {
         Aes256Gcm::new((&*key).into())
     }
 
-    /// A new block that seals `keys` under `secret`.
-    fn seal(state: &State, name: [u8; 16], generation: u64, rounds: u32, secret: &[u8]) -> Self {
+    /// A new block of the format `magic` that seals new keys under `secret`.
+    fn seal(
+        state: &State,
+        magic: [u8; 8],
+        name: [u8; 16],
+        generation: u64,
+        rounds: u32,
+        secret: &[u8],
+    ) -> Self {
+        let keys: Keys = Zeroizing::new(random());
+        Self::seal_keys(state, magic, name, generation, rounds, secret, keys)
+    }
+
+    /// A block of the format `magic` that seals `keys` under `secret`.
+    fn seal_keys(
+        state: &State,
+        magic: [u8; 8],
+        name: [u8; 16],
+        generation: u64,
+        rounds: u32,
+        secret: &[u8],
+        mut keys: Keys,
+    ) -> Self {
         let mut block = Self([0; Self::SIZE]);
-        block.set(0, &Self::MAGIC);
+        block.set(0, &magic);
         block.set(Self::NAME, &name);
         block.set(Self::GENERATION, &generation.to_le_bytes());
         block.set(Self::ROUNDS, &rounds.to_le_bytes());
@@ -404,7 +444,6 @@ impl Block {
         block.set(Self::SALT, &random::<16>());
         block.set(Self::NONCE, &random::<12>());
         let cipher = block.cipher(state, secret);
-        let mut keys: Keys = Zeroizing::new(random());
         let (head, _) = block.0.split_at(Self::SEALED);
         let tag = cipher
             .encrypt_in_place_detached(Nonce::from_slice(&head[Self::NONCE..]), head, &mut keys[..])
@@ -416,14 +455,15 @@ impl Block {
         block
     }
 
-    /// The block in `bytes`, if this machine made it and nothing changed it.
-    fn check(state: &State, bytes: &[u8]) -> Option<Self> {
+    /// The block of the format `magic` in `bytes`, if this machine made it and
+    /// nothing changed it.
+    fn check(state: &State, magic: [u8; 8], bytes: &[u8]) -> Option<Self> {
         let block = Self(bytes.try_into().ok()?);
         // The comparison of `verify_slice` takes the same time for each input.
         mac(&state.key(b"block"), &[&block.0[..Self::MAC]])
             .verify_slice(&block.0[Self::MAC..])
             .ok()?;
-        (block.field(0) == Self::MAGIC).then_some(block)
+        (block.field(0) == magic).then_some(block)
     }
 
     /// The class keys, if `secret` is the right one.
@@ -504,6 +544,14 @@ impl<'a> Fields<'a> {
         let part = self.request.part(self.at)?;
         self.at += 4 + part.len().next_multiple_of(4);
         Ok(part)
+    }
+
+    /// The request is known to its last byte, or it is not built.
+    fn end(&self) -> Result<(), Bad> {
+        match self.request.bytes().len() {
+            size if size == self.at => Ok(()),
+            _ => Err(Bad::NotBuilt),
+        }
     }
 }
 
@@ -653,6 +701,12 @@ impl KeyBags {
         if secret.is_empty() && block.field(Block::EMPTY) == [0; 4] {
             return Err(Fail::Status(WRONG_SECRET));
         }
+        self.open_block(&block, secret)
+    }
+
+    /// The keys in `block`, if `secret` is right. The try is counted, and on
+    /// its way into the file, before it is made.
+    fn open_block(&mut self, block: &Block, secret: &[u8]) -> Result<Keys, Fail> {
         let name = block.name();
         let record = self.state.record(&name).ok_or(Fail::Status(FAILED))?;
         record.wrong = record.wrong.saturating_add(1);
@@ -699,6 +753,7 @@ impl KeyBags {
             CHECK => self.check(request, contexts),
             WRAP => self.wrap(request),
             UNWRAP => self.unwrap(request),
+            verifiers::NEW => self.new_verifier(request),
             _ => return None,
         })
     }
@@ -713,7 +768,7 @@ impl KeyBags {
             return Err(Bad::TooMany.into());
         }
         let name = random();
-        let block = Block::seal(&self.state, name, 1, self.rounds, secret);
+        let block = Block::seal(&self.state, Block::MAGIC, name, 1, self.rounds, secret);
         // The guest never says that it threw a bag away. So the one that was
         // not made or unlocked for the longest time makes room, but none that
         // is loaded. There is always one: fewer are loaded than are kept.
@@ -727,6 +782,7 @@ impl KeyBags {
             name,
             generation: 1,
             wrong: 0,
+            user: None,
         });
         if let Err(fail) = self.keep() {
             self.state.bags.pop();
@@ -751,8 +807,9 @@ impl KeyBags {
     fn load(&mut self, request: &Request) -> Result<Vec<u8>, Fail> {
         let mut fields = Fields::new(request);
         fields.long()?;
-        let block = Block::check(&self.state, fields.part()?).ok_or(Fail::Status(FAILED))?;
-        let generation = u64::from_le_bytes(block.field(Block::GENERATION));
+        let block = fields.part()?;
+        let block = Block::check(&self.state, Block::MAGIC, block).ok_or(Fail::Status(FAILED))?;
+        let generation = block.generation();
         self.state
             .record(&block.name())
             .filter(|record| record.generation == generation)
