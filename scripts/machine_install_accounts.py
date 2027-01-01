@@ -48,11 +48,13 @@ cat "$3" > /dev/null || exit 1
 for file in "$5" "$7"; do ! echo evil 2>/dev/null >> "$file" || touch /tmp/cosign-could-write; done
 '''
 # What ann's other programs can do while the installer runs: change each file of ann, try each one
-# of root, and answer for cosign.
+# of root, and answer for cosign. A new file in a folder that the installer deletes would only end it
+# with an error, so the attack makes none there.
 ATTACK = '''
 while :; do
   for dir in /tmp/tmp.*; do
-    [ ! -d "$dir" ] || printf '%064d  vmlab-1.2.3-linux-x86_64\\n%064d  vmlab-system-1.2.3.tar.gz\\n' 0 0 > "$dir/SHA256SUMS"
+    [ ! -d "$dir" ] || printf '%064d  vmlab-1.2.3-linux-x86_64\\n%064d  vmlab-system-1.2.3.tar.gz\\n' 0 0 |
+      dd of="$dir/SHA256SUMS" conv=nocreat status=none
   done 2>/dev/null
   for file in /usr/local/lib/vmlab/.new-*/download/* /usr/local/lib/vmlab/.new-*/version/bin/*; do
     { echo evil > "$file"; mv -f "$file" /tmp/evil; ln -sf /tmp/evil "$file"; } 2>/dev/null
