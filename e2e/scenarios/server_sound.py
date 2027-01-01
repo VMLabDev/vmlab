@@ -3,13 +3,15 @@ hears the microphone of the client when its user has turned it on in the window.
 
 The accounts are as in `server_client`. The user of the client has a sound server of
 their own with virtual devices only: PulseAudio, as WSLg has it, and then PipeWire.
-The guest is Ubuntu, copied from `VMLAB_E2E_LEGACY_STORE`.
+The guest is Ubuntu, copied from `VMLAB_E2E_LEGACY_STORE`, and Windows 11 in the scenario
+`server_sound_windows`.
 
 `VMLAB_E2E_SOUND_SECS` sets the length of the long tone (20 s), and
 `VMLAB_E2E_SOUND_LINK` the connection, as `tc netem` takes it ("delay 5ms rate 50mbit").
 """
 
 import array
+import concurrent.futures
 import glob
 import json
 import math
@@ -30,7 +32,6 @@ from scenarios.record_sound_hosts import OFF, PIPEWIRE, SINK
 from scenarios.server_commands import Accounts, as_user, want
 
 FEATURES = ["server.sound", "server.sound.cut", "server.sound.microphone"]
-NAME = "e2e-server-sound"
 LAB = "/home/dana/lab"
 STORE = "/home/alice/.local/share/vmlab/templates"
 SOUND = "/home/dana/sound"
@@ -120,6 +121,49 @@ def settings(server) -> list[str]:
     return [f"{key}={value}" for key, value in server.env.items()]
 
 
+# ---- The guest --------------------------------------------------------------
+
+
+def silence_and_tone() -> bytes:
+    """A second of silence and two of 1000 Hz, for the microphone."""
+    tone = array.array("h", (value for n in range(2 * RATE)
+                             for value in [round(12_000 * math.sin(math.tau * 1000 * n / RATE))] * 2))
+    return bytes(4 * RATE) + tone.tobytes()
+
+
+def voice(pcm: array.array) -> dict:
+    """As `hear.py` in the Ubuntu guest says it."""
+    loud = [n for n, sample in enumerate(pcm) if abs(sample) > 3_000]
+    part = pcm[loud[0]:loud[-1]] if loud else []
+    ups = [n for n in range(1, len(part)) if part[n - 1] < 0 <= part[n]]
+    return {"peak": max(map(abs, pcm), default=0), "loud": len(loud), "first": None,
+            "gaps": sorted(b - a for a, b in zip(ups, ups[1:]))}
+
+
+class Ubuntu:
+    lab, name, machine, template = "server-sound", "e2e-server-sound", "snd", TEMPLATE
+
+    def files(self, folder: str) -> None:
+        """What the lab folder of the client has in addition."""
+        shutil.copy("/audio_alsa.py", f"{folder}/guest/alsa.py")
+        shutil.copy(TONE, f"{folder}/guest/tone.py")
+
+    def ready(self, a: Accounts) -> None:
+        a.ready(self.machine, timeout=300)
+        a.dana("exec", "snd", "--", "mkdir", "-p", "/opt/sound")
+        for name in ("alsa.py", "tone.py", "hear.py"):
+            a.dana("cp", f"guest/{name}", f"snd:/opt/sound/{name}")
+
+    def tone(self, a: Accounts, seconds: int, every: int) -> None:
+        """Comes back at the end of the tone. It goes past the client, which can be cut off."""
+        said = a.named("exec", f"{self.name}/snd", "--timeout", str(seconds + 60), "--", "python3", "/opt/sound/tone.py",
+                       str(seconds), str(every), timeout=seconds + 90).out
+        want("breaks=0" in said, f"the guest itself played with breaks: {said}")
+
+    def hear(self, a: Accounts, seconds: int) -> dict:
+        return json.loads(a.named("exec", f"{self.name}/snd", "--", "python3", "/opt/sound/hear.py", str(seconds)).out)
+
+
 # ---- What was heard ---------------------------------------------------------
 
 
@@ -200,10 +244,9 @@ def ms(values: list[float]) -> str:
 class Listeners:
     """What the guest plays, what the client hears and what its window shows, at one clock."""
 
-    def __init__(self, a: Accounts, server, wid: str, name: str):
-        self.a = a
+    def __init__(self, a: Accounts, guest, server, wid: str, name: str):
         self.files = {part: f"/tmp/{name}-{part}" for part in ("guest", "client", "window")}
-        display = glob.glob(f"/tmp/vmlab-*/**/{NAME}/**/snd/display.sock", recursive=True)
+        display = glob.glob(f"/tmp/vmlab-*/**/{guest.name}/**/{guest.machine}/display.sock", recursive=True)
         want(len(display) == 1, f"the display socket of the machine: {display}")
         left, top, width, height = geometry(a.h, wid)
         grab = ["ffmpeg", "-loglevel", "error", "-f", "x11grab", "-draw_mouse", "0", "-framerate", "60", "-video_size",
@@ -228,37 +271,26 @@ class Listeners:
 # ---- The client -------------------------------------------------------------
 
 
-def prepare(a: Accounts) -> None:
+def prepare(a: Accounts, guest) -> None:
     h = a.h
     a.set_up("dana")
-    stage_template(h, TEMPLATE)
+    stage_template(h, guest.template)
     os.makedirs(os.path.dirname(STORE))
     shutil.move(os.path.expanduser("~/.local/share/vmlab/templates"), STORE)
     h.run(["chown", "-R", "alice:alice", "/home/alice/.local"])
     shutil.copytree(a.lab, LAB)
-    shutil.copy("/audio_alsa.py", f"{LAB}/guest/alsa.py")
-    shutil.copy(TONE, f"{LAB}/guest/tone.py")
+    guest.files(LAB)
     h.run(["chown", "-R", "dana:dana", LAB])
     h.run(["sync", "-f", STORE], timeout=1200)
     a.pair("dana", "laptop")
     a.dana("server", "use", "home")
     h.wait_until(lambda: a.dana("status", check=False).code == 0, timeout=30, what="the server")
-    a.dana("up", timeout=600)
-    a.ready("snd", timeout=300)
-    a.dana("exec", "snd", "--", "mkdir", "-p", "/opt/sound")
-    for name in ("alsa.py", "tone.py", "hear.py"):
-        a.dana("cp", f"guest/{name}", f"snd:/opt/sound/{name}")
-    with wave.open(str(VOICE), "wb") as voice:
-        voice.setparams((2, 2, RATE, 0, "NONE", ""))
-        silence = array.array("h", bytes(4 * RATE))
-        tone = array.array("h", (value for n in range(2 * RATE)
-                                 for value in [round(12_000 * math.sin(math.tau * 1000 * n / RATE))] * 2))
-        voice.writeframes((silence + tone).tobytes())
+    a.dana("up", timeout=3600)
+    guest.ready(a)
+    with wave.open(str(VOICE), "wb") as file:
+        file.setparams((2, 2, RATE, 0, "NONE", ""))
+        file.writeframes(silence_and_tone())
     VOICE.chmod(0o644)
-
-
-def in_guest(a: Accounts, *words: str, timeout: int = 60) -> str:
-    return a.dana("exec", "snd", "--timeout", str(timeout), "--", "python3", *words, timeout=timeout + 30).out
 
 
 def window(a: Accounts, title: str) -> str | None:
@@ -266,9 +298,9 @@ def window(a: Accounts, title: str) -> str | None:
     return found[0] if found else None
 
 
-def open_window(a: Accounts, server) -> str:
-    x(a.h, *as_user("dana", "env", *settings(server), "vmlab", "console", "snd", cwd=LAB))
-    return a.h.wait_until(lambda: window(a, "^snd - click to grab"), timeout=60, what="the window")
+def open_window(a: Accounts, guest, server) -> str:
+    x(a.h, *as_user("dana", "env", *settings(server), "vmlab", "console", guest.machine, cwd=LAB))
+    return a.h.wait_until(lambda: window(a, f"^{guest.machine} - click to grab"), timeout=60, what="the window")
 
 
 def close_window(a: Accounts, wid: str) -> None:
@@ -277,52 +309,51 @@ def close_window(a: Accounts, wid: str) -> None:
                    timeout=20, what="the end of the helper after its window")
 
 
-def sound(a: Accounts, server, wid: str) -> str:
+def sound(a: Accounts, guest, server, wid: str) -> str:
     """A tone with marks, while the server records the machine for the client too."""
     name, seconds = type(server).__name__, int(os.environ.get("VMLAB_E2E_SOUND_SECS") or 20)
     video = pathlib.Path(f"{LAB}/{name}.mp4")
-    a.dana("record", "start", "snd", "-o", str(video))
-    listeners = Listeners(a, server, wid, name)
+    a.dana("record", "start", guest.machine, "-o", str(video))
+    listeners = Listeners(a, guest, server, wid, name)
     try:
-        said = in_guest(a, "/opt/sound/tone.py", str(seconds), "5", timeout=seconds + 60)
+        guest.tone(a, seconds, 5)
     finally:
         listeners.end()
-        a.dana("record", "stop", "snd")
-    want("breaks=0" in said, f"the guest itself played with breaks: {said}")
+        a.dana("record", "stop", guest.machine)
     count = len(range(1, seconds, 5))
-    guest = Heard(listeners.files["guest"], False)
+    there = Heard(listeners.files["guest"], False)
     client = Heard(listeners.files["client"], True)
     white = whites(listeners.files["window"])
-    played, came = guest.marks(), client.marks()
+    played, came = there.marks(), client.marks()
     _, stretches, breaks = tones(client.pcm)
     clicks = client.worst()
     a.h.log.write(f"[server_sound] {name}: {len(stretches)} stretches, breaks {breaks}, largest step {clicks} "
-                  f"(guest {guest.worst()}), {len(white)} flashes\n")
+                  f"(guest {there.worst()}), {len(white)} flashes\n")
     want(len(played) == len(came) == count, f"{len(played)} marks in the guest, {len(came)} at the client, not {count}")
     want(len(stretches) == 1 and not breaks, f"the sound of the client: {stretches}, breaks {breaks}")
     want(clicks < 200, f"a click: a step of {clicks}")
     behind, apart = near(came, played), near(came, white)
     recorded = whole(a.h, video, count, seconds)
-    result = (f"{name}: {seconds} s. First / median / largest / last: client after guest {ms(behind)}, sound after "
+    result = (f"{guest.machine}, {name}: {seconds} s. First / median / largest / last: client after guest {ms(behind)}, sound after "
               f"picture {ms(apart)}, in the recording {ms(recorded)}")
     a.h.log.write(f"[server_sound] {result}\n")
     want(0 < min(behind) and max(behind) < BEHIND, result)
     want(max(map(abs, apart)) < APART, result)
-    (RESULTS / f"server-sound-{name}.txt").write_text(result + "\n")
+    (RESULTS / f"server-sound-{guest.machine}-{name}.txt").write_text(result + "\n")
     return result
 
 
-def cut(a: Accounts, server, wid: str) -> None:
+def cut(a: Accounts, guest, server, wid: str) -> None:
     """The connection goes away while the guest plays, and the sound comes back by itself."""
-    listeners = Listeners(a, server, wid, "cut")
-    tone = subprocess.Popen(as_user("alice", "vmlab", "exec", f"{NAME}/snd", "--timeout", "60", "--", "python3",
-                                    "/opt/sound/tone.py", "20", "2"), cwd="/home/alice")
+    listeners = Listeners(a, guest, server, wid, "cut")
     try:
-        time.sleep(5)
-        a.stop_service()
-        time.sleep(3)
-        a.start_service()
-        want(tone.wait(timeout=60) == 0, "the guest did not play to its end")
+        with concurrent.futures.ThreadPoolExecutor() as pool:
+            tone = pool.submit(guest.tone, a, 20, 2)
+            time.sleep(5)
+            a.stop_service()
+            time.sleep(3)
+            a.start_service()
+            tone.result()
     finally:
         listeners.end()
     played, came = Heard(listeners.files["guest"], False).marks(), Heard(listeners.files["client"], True).marks()
@@ -330,28 +361,27 @@ def cut(a: Accounts, server, wid: str) -> None:
     want(len(played) == 10 and 5 <= len(came) < 10, f"{len(came)} marks at the client of {len(played)} in the guest")
     behind = near(came[-2:], played)
     want(0 < min(behind) and max(behind) < BEHIND, f"after the cut the sound is {ms(behind)} behind")
-    a.h.wait_until(lambda: window(a, "^snd - "), timeout=30, what="the window after the cut")
+    a.h.wait_until(lambda: window(a, f"^{guest.machine} - "), timeout=30, what="the window after the cut")
 
 
-def hear(a: Accounts, server) -> tuple[dict, float]:
+def hear(a: Accounts, guest, server) -> tuple[dict, float]:
     """What the guest records while somebody speaks at the client, and when that began."""
     file = "/tmp/voice-there"
-    env = dict(os.environ, **server.env)
-    listener = subprocess.Popen(["python3", LISTEN, "pipe", "960", file, *server.capture("mic")], env=env)
-    guest = subprocess.Popen(as_user("dana", "vmlab", "exec", "snd", "--", "python3", "/opt/sound/hear.py", "7"),
-                             cwd=LAB, text=True, stdout=subprocess.PIPE)
+    listener = subprocess.Popen(["python3", LISTEN, "pipe", "960", file, *server.capture("mic")],
+                                env=dict(os.environ, **server.env))
     try:
-        time.sleep(1.5)
-        a.h.run(server.play(), env=server.env)
-        out, _ = guest.communicate(timeout=60)
+        with concurrent.futures.ThreadPoolExecutor() as pool:
+            heard = pool.submit(guest.hear, a, 8)
+            time.sleep(2)
+            a.h.run(server.play(), env=server.env)
+            got = heard.result()
     finally:
-        guest.kill()
         listener.terminate()
         listener.wait(timeout=20)
     there = Heard(file, True)
     first = next((n for n, sample in enumerate(there.pcm) if abs(sample) > 3_000), None)
     want(first is not None, "the test itself is silent at the client")
-    return json.loads(out), there.time(first)
+    return got, there.time(first)
 
 
 def choose_microphone(a: Accounts, wid: str) -> None:
@@ -368,28 +398,28 @@ def choose_microphone(a: Accounts, wid: str) -> None:
     x(a.h, "xdotool", "click", "1")
 
 
-def microphone(a: Accounts, server, wid: str) -> str:
+def microphone(a: Accounts, guest, server, wid: str) -> str:
     def is_silent(when: str) -> None:
-        got, _ = hear(a, server)
+        got, _ = hear(a, guest, server)
         want(got["peak"] < 100, f"the guest hears the client {when}: {got['peak']}")
         want(server.recorders(a) == 0, f"something records at the client {when}")
 
     is_silent("before the microphone is on")
     want(window(a, "microphone") is None, "the window says that the microphone is on")
     choose_microphone(a, wid)
-    a.h.wait_until(lambda: window(a, r"^\[microphone on\] snd - "), timeout=10, what="the title with the microphone")
+    a.h.wait_until(lambda: window(a, rf"^\[microphone on\] {guest.machine} - "), timeout=10, what="the title with the microphone")
     want(server.recorders(a) == 0, "the client records while the guest does not")
     offset = time.time_ns() / 1e9 - time.monotonic_ns() / 1e9
-    got, spoken = hear(a, server)
+    got, spoken = hear(a, guest, server)
     gaps = got["gaps"]
     want(got["peak"] > 10_000 and abs(got["loud"] - 2 * RATE * 0.84) < RATE * 0.05, f"the guest heard {got['loud']} "
          f"loud samples, the largest {got['peak']}")
     want(gaps[0] >= 46 and gaps[-1] <= 50, f"the voice has breaks: {gaps[:5]} {gaps[-5:]}")
     late = f"{(got['first'] / 1e9 - offset - spoken) * 1000:.0f} ms" if got["first"] else "an unknown time"
-    result = f"{type(server).__name__}: the guest hears the client after {late}"
+    result = f"{guest.machine}, {type(server).__name__}: the guest hears the client after {late}"
     a.h.log.write(f"[server_sound] {result}\n")
     choose_microphone(a, wid)
-    a.h.wait_until(lambda: window(a, "^snd - "), timeout=10, what="the title without the microphone")
+    a.h.wait_until(lambda: window(a, f"^{guest.machine} - "), timeout=10, what="the title without the microphone")
     is_silent("after the microphone was turned off")
 
     # The user has forbidden it for this server.
@@ -404,29 +434,29 @@ def microphone(a: Accounts, server, wid: str) -> str:
     return result
 
 
-def run(h):
-    with h.lab("server-sound") as lab:
+def measure(h, guest, servers) -> None:
+    with h.lab(guest.lab) as lab:
         a = Accounts(h, lab, LAB)
         link = os.environ.get("VMLAB_E2E_SOUND_LINK")
         screen = None
         try:
-            prepare(a)
+            prepare(a, guest)
             screen = start_x(h, DISPLAY, "-ac")
             if link:
                 h.run(["tc", "qdisc", "add", "dev", "lo", "root", "netem", *link.split()])
-            for server in (Pulse(), PipeWire()):
+            for server in servers:
                 h.run(["install", "-d", "-o", "dana", "-g", "dana", "-m", "755", SOUND, f"{SOUND}/run"])
                 running = []
                 try:
                     running = server.start(a)
-                    wid = open_window(a, server)
-                    name = type(server).__name__
-                    h.check("server.sound", lambda: sound(a, server, wid),
+                    wid = open_window(a, guest, server)
+                    name = f"{guest.machine}, {type(server).__name__}"
+                    h.check("server.sound", lambda: sound(a, guest, server, wid),
                             f"{name}: a whole tone without a click, in step with the picture, beside a recording")
-                    h.check("server.sound.microphone", lambda: microphone(a, server, wid),
+                    h.check("server.sound.microphone", lambda: microphone(a, guest, server, wid),
                             f"{name}: off at first, on from the menu, shown in the title, off again, and refused")
-                    h.check("server.sound.cut", lambda: cut(a, server, wid), f"{name}: the sound comes back")
-                    close_window(a, window(a, "snd - ") or wid)
+                    h.check("server.sound.cut", lambda: cut(a, guest, server, wid), f"{name}: the sound comes back")
+                    close_window(a, window(a, f"{guest.machine} - ") or wid)
                 finally:
                     h.run(["pkill", "-u", "dana", "-f", "__vncbridge"], check=False)
                     for process in reversed(running):
@@ -439,3 +469,7 @@ def run(h):
                 stop(screen)
             a.dana("destroy", "--discard-guest-changes", check=False)
             a.tear_down()
+
+
+def run(h):
+    measure(h, Ubuntu(), (Pulse(), PipeWire()))

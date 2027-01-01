@@ -1,0 +1,19 @@
+import <vmlab.wcl>
+
+// Server mode (PRD §23): `server-sound` with a Windows guest. The scenario puts the
+// tone program and the account script of `record-sound-windows` into this folder.
+lab "e2e-server-sound-windows" {
+  vm "win" {
+    template   = "x86_64/windows-11@26100.1742.11#standard"
+    cpus       = 4
+    memory     = 6GiB
+    audio      = true
+    microphone = true
+    login "dev" {
+      user      = "dev"
+      password  = "E2e-console-1!"
+      autologon = true
+    }
+    provision "scripts/account.jrh" { }
+  }
+}

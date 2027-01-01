@@ -13,6 +13,7 @@ use crate::AudioError;
 
 const START_TIMEOUT: Duration = Duration::from_secs(3);
 const POLL_INTERVAL: Duration = Duration::from_millis(1);
+const RING_FRAMES: usize = 4 * 256;
 
 pub struct PulseHost {
     node_name: String,
@@ -27,7 +28,13 @@ impl PulseHost {
         }
     }
 
-    fn open(&self, format: AudioFormat, capture: bool) -> Result<Endpoint, AudioError> {
+    /// `frames` is what the ring between the threads holds.
+    fn open(
+        &self,
+        format: AudioFormat,
+        capture: bool,
+        frames: usize,
+    ) -> Result<Endpoint, AudioError> {
         if !(1..=2).contains(&format.channels)
             || format.rate == 0
             || self.node_name.contains('\0')
@@ -36,7 +43,7 @@ impl PulseHost {
             return Err(error("invalid PCM format or node metadata"));
         }
         let shared = Arc::new(Shared {
-            ring: SpscRing::with_capacity_bytes(4 * 256 * format.frame_bytes()),
+            ring: SpscRing::with_capacity_bytes(frames * format.frame_bytes()),
             stop: AtomicBool::new(false),
             alive: AtomicBool::new(true),
             host_latency: AtomicUsize::new(0),
@@ -78,11 +85,19 @@ impl HostAudio for PulseHost {
     }
 
     fn open_playback(&self, format: AudioFormat) -> Result<Box<dyn PlaybackSink>, AudioError> {
-        Ok(Box::new(self.open(format, false)?))
+        Ok(Box::new(self.open(format, false, RING_FRAMES)?))
+    }
+
+    fn open_deep(&self, format: AudioFormat) -> Result<Box<dyn PlaybackSink>, AudioError> {
+        Ok(Box::new(self.open(
+            format,
+            false,
+            RING_FRAMES + crate::DEEP_FRAMES,
+        )?))
     }
 
     fn open_capture(&self, format: AudioFormat) -> Result<Box<dyn CaptureSource>, AudioError> {
-        Ok(Box::new(self.open(format, true)?))
+        Ok(Box::new(self.open(format, true, RING_FRAMES)?))
     }
 }
 
@@ -357,7 +372,7 @@ mod tests {
                     channels,
                     rate: 48000,
                 };
-                let mut sink = host.open(format, false).unwrap();
+                let mut sink = host.open(format, false, RING_FRAMES).unwrap();
                 sink.write_period(&vec![0; 256 * format.frame_bytes()]);
                 let deadline = Instant::now() + START_TIMEOUT;
                 while sink.shared.ring.used_bytes() != 0 && Instant::now() < deadline {
@@ -372,7 +387,7 @@ mod tests {
                 let worker = sink.shared.clone();
                 drop(sink);
                 assert!(!worker.alive.load(Ordering::Acquire));
-                let mut source = host.open(format, true).unwrap();
+                let mut source = host.open(format, true, RING_FRAMES).unwrap();
                 let mut captured = vec![1; 256 * format.frame_bytes()];
                 source.read_period(&mut captured);
                 let worker = source.shared.clone();
@@ -393,7 +408,8 @@ mod tests {
                         channels,
                         rate
                     },
-                    false
+                    false,
+                    RING_FRAMES
                 )
                 .is_err()
             );
@@ -406,7 +422,8 @@ mod tests {
                     channels: 2,
                     rate: 48000
                 },
-                false
+                false,
+                RING_FRAMES
             )
             .is_err()
         );

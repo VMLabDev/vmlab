@@ -67,6 +67,7 @@ SCENARIOS = [
     "server_commands",
     "server_client",
     "server_sound",
+    "server_sound_windows",
     "server_ports",
     "server_shares",
     "server_shares_windows",
@@ -144,7 +145,7 @@ def main() -> int:
     try:
         if (h.hypervisor != "qemu" and "template" not in runnable
                 and any(n not in ("legacy", "macos", "raspi", "asahi", "container_workdir", "apps_windows",
-                                "shares_windows", "server", "server_commands", "server_client", "server_sound", "server_ports", "server_shares",
+                                "shares_windows", "server", "server_commands", "server_client", "server_sound", "server_sound_windows", "server_ports", "server_shares",
                                 "server_shares_windows", "record_sound", "record_sound_windows", "record_sound_hosts", "record_sound_virtio") for n in runnable)):
             # Build the e2e template for scenarios that need it without
             # reporting on it.

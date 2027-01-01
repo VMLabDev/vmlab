@@ -155,8 +155,16 @@ pub trait HostAudio: Send + Sync {
     ) -> Result<Box<dyn PlaybackSink>, AudioError> {
         self.open_playback(format)
     }
+    /// As [`HostAudio::open_playback`], for a program that looks itself how deep
+    /// the queue has to be. It takes [`DEEP_FRAMES`] at 48 kHz.
+    fn open_deep(&self, format: AudioFormat) -> Result<Box<dyn PlaybackSink>, AudioError> {
+        self.open_playback(format)
+    }
     fn open_capture(&self, format: AudioFormat) -> Result<Box<dyn CaptureSource>, AudioError>;
 }
+
+/// The queue of [`HostAudio::open_deep`]: 42.7 ms.
+pub const DEEP_FRAMES: usize = 2048;
 
 /// The environment facts the selection order runs on. Split out so the
 /// order is testable without touching process-global environment
