@@ -315,12 +315,16 @@ fn a_link_in_the_shared_store_leads_to_no_change_behind_it() {
     let s = stores();
     let root = s.store.root();
     let home = s.tmp.path().join("ben");
-    for kept in ["op-notes", ".next-1", ".old-1", "1", ".old-2", "t/.old-1", "t/1"] {
+    for kept in [
+        "op-notes", ".next-1", ".old-1", "1", ".old-2", "t/.old-1", "t/1",
+    ] {
         fs::create_dir_all(home.join(kept)).unwrap();
         fs::write(home.join(kept).join("note"), "x").unwrap();
     }
     let untouched = || {
-        for kept in ["op-notes", ".next-1", ".old-1", "1", ".old-2", "t/.old-1", "t/1"] {
+        for kept in [
+            "op-notes", ".next-1", ".old-1", "1", ".old-2", "t/.old-1", "t/1",
+        ] {
             assert!(home.join(kept).join("note").is_file(), "{kept}");
         }
         assert_eq!(fs::read_dir(&home).unwrap().count(), 6);

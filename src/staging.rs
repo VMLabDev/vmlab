@@ -179,7 +179,10 @@ impl StagingDir {
             .rand_bytes(16)
             .permissions(Permissions::from_mode(mode))
             .tempdir_in(root)?;
-        let name = dir.path().file_name().context("a staging folder has a name")?;
+        let name = dir
+            .path()
+            .file_name()
+            .context("a staging folder has a name")?;
         let file = open_folder_at(&root_lock, name)?;
         if mode == SHARED_MODE {
             // Without the umask, and with the bit that mkdir does not set.
