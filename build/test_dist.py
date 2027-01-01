@@ -6,10 +6,12 @@ import os
 import pathlib
 import shutil
 import subprocess
+import tarfile
 import tempfile
 import unittest
 
 DIST = pathlib.Path(__file__).resolve().parent / "dist.sh"
+UNIT = DIST.with_name("vmlab-daemon.service")
 BPF_DIR = "src/net/fastpath/bpf"
 BPF_OBJS = ("fastpath_sockmap.bpf.o", "xdp_switch.bpf.o")
 
@@ -99,6 +101,7 @@ class DistLockedTest(unittest.TestCase):
             path.write_text(text)
         (self.root / "build").mkdir()
         shutil.copy(DIST, self.root / "build/dist.sh")
+        shutil.copy(UNIT, self.root / "build" / UNIT.name)
 
         # The build must land in the scratch tree's own target/, where dist.sh
         # takes the binaries from, whatever the gate's environment redirects.
@@ -135,6 +138,15 @@ class DistLockedTest(unittest.TestCase):
         port = self.must(str(self.root / "target/dist/vmlab-port-9.9.9-linux-x86_64"))
         self.assertIn("9.9.9", port.stdout)
         self.assertEqual(self.tracked(), before, "the stamp was not put back")
+
+        # The system file has the unit, and nothing of who built it.
+        name = "vmlab-system-9.9.9.tar.gz"
+        with tarfile.open(self.root / "target/dist" / name) as system:
+            [unit] = system.getmembers()
+            self.assertEqual((unit.name, unit.uid, unit.gid, unit.mode), (UNIT.name, 0, 0, 0o644))
+            self.assertEqual(system.extractfile(unit).read(), UNIT.read_bytes())
+        check = run(["sha256sum", "--check", f"{name}.sha256"], self.root / "target/dist", self.env)
+        self.assertEqual(check.returncode, 0, check.stderr)
 
     def test_a_stamped_build_refuses_a_lock_that_misses_a_package(self):
         lock = self.root / "Cargo.lock"

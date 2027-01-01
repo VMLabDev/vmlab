@@ -204,9 +204,9 @@ corresponding environment variable.
 
 The runtime directory is created private to the user, because a client that can
 reach a control socket can run scripts in the lab and read and write guest
-files. Where `XDG_RUNTIME_DIR` is unset, which some WSL setups leave it, vmlab
-falls back to a uid-scoped directory under `/tmp` and refuses one owned by
-anyone else.
+files. Where `XDG_RUNTIME_DIR` is unset, as in a shell of `su` or `sudo`, vmlab uses
+`/run/user/<uid>`. Where that is missing, as in some WSL setups, it falls back
+to a uid-scoped directory under `/tmp` and refuses one owned by anyone else.
 
 Set `VMLAB_WORK_DIR` to move every lab's `.vmlab/` under one base directory.
 Each lab gets a subdirectory named after its root plus a short hash, so two
@@ -219,7 +219,7 @@ labs never collide. The lab file stays where it is.
 | Data | `~/.local/share/vmlab` | `XDG_DATA_HOME` | The template store, the container-image cache, guest assets, build caches. |
 | State | `~/.local/state/vmlab` | `XDG_STATE_HOME` | Daemon logs, per-lab logs and event history, the lab registry. |
 | Config | `~/.config/vmlab` | `XDG_CONFIG_HOME` | The host configuration file, registry namespaces, profile overrides. |
-| Runtime | `$XDG_RUNTIME_DIR/vmlab` | `XDG_RUNTIME_DIR` | Every control socket. Falls back to `/tmp/vmlab-<uid>` when the variable is unset, as on some WSL setups. |
+| Runtime | `$XDG_RUNTIME_DIR/vmlab` | `XDG_RUNTIME_DIR` | Every control socket. When the variable is unset: `/run/user/<uid>/vmlab`, or `/tmp/vmlab-<uid>` where there is no such directory, as on some WSL setups. |
 
 An XDG variable that is set but empty is treated as unset. `HOME` unset
 resolves to `/`. The runtime root is created private to the user, mode 0700,

@@ -111,6 +111,21 @@ impl Drop for SocketGuard {
 }
 
 impl SocketGuard {
+    /// Whether a daemon has the guard of the socket at `path`, also before it
+    /// serves. It looks for a moment only, which [`Self::acquire`] waits for.
+    pub(crate) fn is_held(path: &Path) -> bool {
+        use nix::fcntl::{Flock, FlockArg};
+
+        let mut lock_path = path.as_os_str().to_owned();
+        lock_path.push(".lock");
+        std::fs::File::open(lock_path).is_ok_and(|file| {
+            matches!(
+                Flock::lock(file, FlockArg::LockSharedNonblock),
+                Err((_, nix::errno::Errno::EWOULDBLOCK))
+            )
+        })
+    }
+
     /// Take the guard of the socket at `path` (parent directories created),
     /// or fail with [`std::io::ErrorKind::AddrInUse`], naming the holder,
     /// when a live daemon has it. File I/O and retries run off the executor.

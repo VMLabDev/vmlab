@@ -1808,11 +1808,7 @@ impl LabRuntime {
             .filter(|b| !crate::qemu::process::binary_on_path(b))
             .collect();
         if !missing.is_empty() {
-            let hv_binary = self
-                .host_cfg
-                .vmlab_hv
-                .as_deref()
-                .unwrap_or_else(|| std::path::Path::new(super::hypervisor::vmlab_hv::BINARY));
+            let hv_binary = crate::own_parts::hypervisor(&self.host_cfg);
             let install_hint = if missing
                 .iter()
                 .any(|binary| std::path::Path::new(binary) == hv_binary)
@@ -1830,6 +1826,18 @@ impl LabRuntime {
             );
         }
         self.preflight_playbooks(targets)
+    }
+
+    /// Say that `vmlab_hv` names a vmlab-hv of another version: to who asked
+    /// for the start, or into the log of the daemon when nobody listens.
+    async fn warn_of_other_hypervisor(&self, output: Option<&crate::scripting::OutputSink>) {
+        let Some(warning) = crate::own_parts::other_hypervisor(&self.host_cfg).await else {
+            return;
+        };
+        match output {
+            Some(output) => output(format!("warning: {warning}\n")),
+            None => tracing::warn!("{warning}"),
+        }
     }
 
     /// The config-weave guest binaries every playbook-targeted machine in
@@ -1878,6 +1886,7 @@ impl LabRuntime {
         output: Option<&crate::scripting::OutputSink>,
     ) -> Result<()> {
         let ticket = self.starts.ticket()?;
+        self.warn_of_other_hypervisor(output).await;
         self.start_machine_at(name, output, ticket, StartRefresh::None)
             .await?;
         Ok(())
@@ -2378,6 +2387,7 @@ impl LabRuntime {
         output: Option<&crate::scripting::OutputSink>,
     ) -> Result<()> {
         let ticket = self.starts.ticket()?;
+        self.warn_of_other_hypervisor(output).await;
         self.start_machine_at(name, output, ticket, StartRefresh::Deferred)
             .await?;
         Ok(())
@@ -2628,6 +2638,7 @@ impl LabRuntime {
         let name = name.to_owned();
         let output = Arc::clone(output);
         let restart = tokio::spawn(async move {
+            lab.warn_of_other_hypervisor(Some(&output)).await;
             lab.stop_behind_starts(&name, force).await?;
             lab.machine(&name)?
                 .wait_state(PowerState::Stopped, Duration::from_secs(60))
@@ -3295,6 +3306,7 @@ impl LabRuntime {
         }
 
         self.preflight_binaries(&targets)?;
+        self.warn_of_other_hypervisor(Some(&output)).await;
 
         // Start the SMB server before guests boot so shares are reachable
         // during provisioning (PRD §7.5).

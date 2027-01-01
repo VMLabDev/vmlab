@@ -73,9 +73,96 @@ pub fn config_dir() -> PathBuf {
 
 /// `$XDG_RUNTIME_DIR/vmlab` — control sockets. Use a private, uid-scoped
 /// directory under /tmp when XDG_RUNTIME_DIR is absent or too long.
+///
+/// A shell of `su` or `sudo` has no XDG_RUNTIME_DIR, and the unit of the account
+/// has one. Both must find the same daemon, so without the variable this is the
+/// folder that systemd made for the account, when there is one.
 pub fn runtime_dir() -> PathBuf {
-    let xdg = env::var_os("XDG_RUNTIME_DIR").filter(|v| !v.is_empty());
-    runtime_dir_in(xdg.as_deref().map(Path::new))
+    match xdg_runtime_dir() {
+        Some(xdg) => runtime_dir_in(Some(Path::new(&xdg))),
+        // One answer for the life of a process: a daemon keeps its sockets.
+        None => WITHOUT_VARIABLE
+            .get_or_init(|| pick_runtime_dir(session_runtime_dir(), runtime_dir_in(None)))
+            .clone(),
+    }
+}
+
+/// What [`runtime_dir`] answers without XDG_RUNTIME_DIR.
+static WITHOUT_VARIABLE: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+fn xdg_runtime_dir() -> Option<std::ffi::OsString> {
+    env::var_os("XDG_RUNTIME_DIR").filter(|dir| !dir.is_empty())
+}
+
+/// How a supervisor gets the runtime folder that its starter picked and waits
+/// at. The supervisor must not pick again: a lab daemon below /tmp can end
+/// between the two, and then the answers differ.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum RuntimeOfSupervisor {
+    /// From the XDG_RUNTIME_DIR of the starter.
+    Inherited,
+    /// From this XDG_RUNTIME_DIR, which the starter does not have.
+    Session(PathBuf),
+    /// Without XDG_RUNTIME_DIR, with [`stay_below_tmp`].
+    BelowTmp,
+}
+
+pub(crate) fn runtime_of_supervisor() -> RuntimeOfSupervisor {
+    if xdg_runtime_dir().is_some() {
+        return RuntimeOfSupervisor::Inherited;
+    }
+    match session_runtime_dir() {
+        Some(dir) if runtime_dir() == runtime_dir_in(Some(&dir)) => {
+            RuntimeOfSupervisor::Session(dir)
+        }
+        _ => RuntimeOfSupervisor::BelowTmp,
+    }
+}
+
+/// Make this process, which has no XDG_RUNTIME_DIR, use the folder below /tmp.
+/// The lab daemons it starts find it there by its lock.
+pub(crate) fn stay_below_tmp() {
+    let _ = WITHOUT_VARIABLE.set(runtime_dir_in(None));
+}
+
+/// The runtime folder that systemd made for this account: `/run/user/<uid>`.
+pub(crate) fn session_runtime_dir() -> Option<PathBuf> {
+    let uid = nix::unistd::Uid::effective();
+    let dir = PathBuf::from(format!("/run/user/{uid}"));
+    is_own_dir(&dir).then_some(dir)
+}
+
+fn is_own_dir(dir: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt as _;
+
+    let own = nix::unistd::Uid::effective().as_raw();
+    dir.symlink_metadata()
+        .is_ok_and(|meta| meta.is_dir() && meta.uid() == own)
+}
+
+/// `fallback` only without a folder of systemd, or while daemons that were
+/// started there still run.
+fn pick_runtime_dir(of_session: Option<PathBuf>, fallback: PathBuf) -> PathBuf {
+    match of_session {
+        Some(dir) if !has_daemons(&fallback) => runtime_dir_in(Some(&dir)),
+        _ => fallback,
+    }
+}
+
+/// Whether a supervisor or a lab daemon has its sockets in this runtime folder.
+fn has_daemons(runtime: &Path) -> bool {
+    use crate::proto::server::SocketGuard;
+
+    if !is_own_dir(runtime) {
+        return false;
+    }
+    let labs = std::fs::read_dir(runtime.join("labs"));
+    SocketGuard::is_held(&runtime.join("vmlabd.sock"))
+        || labs
+            .into_iter()
+            .flatten()
+            .flatten()
+            .any(|lab| SocketGuard::is_held(&lab.path().join("control.sock")))
 }
 
 /// Select the runtime base for an explicit XDG_RUNTIME_DIR.
@@ -416,6 +503,26 @@ mod tests {
     /// The longest socket any machine binds, for the given names and base.
     fn longest_machine_socket(base: &Path, lab: &str, kind: MachineKind, m: &str) -> PathBuf {
         machine_runtime_dir_in(base, lab, kind, m).join("app-4294967295-conns.sock")
+    }
+
+    /// A shell without XDG_RUNTIME_DIR and the unit of the account find one
+    /// daemon, and a daemon that an older vmlab started below /tmp is not lost.
+    #[test]
+    fn a_shell_without_a_session_finds_the_daemon_of_the_unit() {
+        use crate::proto::server::SocketGuard;
+
+        let root = tempfile::tempdir().unwrap();
+        let session = root.path().join("session");
+        let old = root.path().join("old");
+        let pick = || pick_runtime_dir(Some(session.clone()), old.clone());
+        assert_eq!(pick_runtime_dir(None, old.clone()), old);
+        assert_eq!(pick(), session.join("vmlab"));
+        for socket in ["vmlabd.sock", "labs/web/control.sock"] {
+            let guard = SocketGuard::acquire_blocking(&old.join(socket)).unwrap();
+            assert_eq!(pick(), old, "{socket}");
+            drop(guard);
+            assert_eq!(pick(), session.join("vmlab"), "{socket}");
+        }
     }
 
     #[test]

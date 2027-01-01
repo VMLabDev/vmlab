@@ -37,6 +37,7 @@ mod net;
 pub use net::fastpath::helper::main as fastpath_helper_main;
 mod nocow;
 mod oci;
+mod own_parts;
 pub mod paths;
 pub mod profiles;
 pub mod proto;

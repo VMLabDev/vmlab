@@ -43,7 +43,7 @@ impl Report {
         self.lines.push(format!("warning: {message}"));
     }
 
-    /// Something to know that is no failed check.
+    /// A fact that is no fault.
     fn note(&mut self, message: &str) {
         let line = format!("note: {message}");
         self.lines.push(line.replace(['\r', '\n'], " "));
@@ -394,8 +394,8 @@ pub(super) fn run() -> ExitCode {
     }
     let hv = ctx
         .as_ref()
-        .and_then(|c| c.host.vmlab_hv.as_deref())
-        .unwrap_or(Path::new(vmlab_hv::BINARY));
+        .map(|c| crate::own_parts::hypervisor(&c.host))
+        .unwrap_or_else(|| vmlab_hv::BINARY.into());
     let release = std::fs::read_to_string("/proc/sys/kernel/osrelease").unwrap_or_default();
     let host = platform(std::env::consts::OS, std::env::consts::ARCH, &release);
     let Ok(rt) = super::lab::rt() else {
@@ -408,7 +408,7 @@ pub(super) fn run() -> ExitCode {
     };
     let nested = host == Platform::Wsl2
         && rt
-            .block_on(vmlab_hv::tsc::probe_host(hv))
+            .block_on(vmlab_hv::tsc::probe_host(&hv))
             .ok()
             .and_then(|out| serde_json::from_slice::<vmlab_hv_proto::host::HostFacts>(&out).ok())
             .is_some_and(|facts| facts.kvm);
@@ -445,7 +445,16 @@ pub(super) fn run() -> ExitCode {
         needs.tpm,
         qemu::process::binary_on_path,
     );
+    if let Some(warning) = ctx
+        .as_ref()
+        .and_then(|c| rt.block_on(crate::own_parts::other_hypervisor(&c.host)))
+    {
+        report.warn(&warning);
+    }
     weave(&mut report, &rt.block_on(version(&dir)));
+    for line in rt.block_on(super::daemon::start_report()) {
+        report.note(&line);
+    }
     report.finish()
 }
 

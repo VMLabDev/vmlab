@@ -30,7 +30,7 @@ GitHub builds no version any more: `just release::local --display rebuild` runs
 that rebuild before the build.
 
 A version for publishing is `just release::local`, which wraps `buildbox::dist`:
-it calculates the version, builds here, and puts the five assets with
+it calculates the version, builds here, and puts the six assets with
 `SHA256SUMS`, `provenance.json` and the signature into a release directory.
 `just release::publish` uploads that directory. The image also holds the
 pinned cosign that signs and verifies a release (`scripts/install-cosign.sh`
@@ -53,6 +53,7 @@ to the one in `Cargo.toml`.
 | `vmlab-port-<version>-linux-x86_64` | `cargo build --release -p vmlab-port`: the port service of server mode (unfinished), which `vmlab server install` copies to where root owns it |
 | `vmlab-guest-<version>.tar.gz` and `.sha256` | `just guest-package`, which fails if any target is missing |
 | `vmlab-hv-<version>-linux-x86_64.tar.gz` and `.sha256` | `just ci::hv-package`, using the in-tree `hv/` crates and root `Cargo.lock` |
+| `vmlab-system-<version>.tar.gz` and `.sha256` | `build/dist.sh`, from `build/vmlab-daemon.service`: the systemd unit of the daemon, for an install for the whole machine |
 | `bpf/fastpath_sockmap.bpf.o`, `bpf/xdp_switch.bpf.o` | `just ebpf-build` |
 
 The run leaves tracked files as it found them. If you pass a version other than

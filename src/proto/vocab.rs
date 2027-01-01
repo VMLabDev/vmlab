@@ -1076,6 +1076,14 @@ vocabulary! {
              it."
         )]
         Version = "version" {},
+        /// What started the supervisor: `"unit"`, the systemd unit of the
+        /// account, or `"command"`, the first command that needed it.
+        #[one_way(
+            "cli",
+            "What `vmlab daemon status` and `vmlab doctor` print about this \
+             host. A lab is the same whoever started the supervisor."
+        )]
+        StartedBy = "started_by" {},
         /// Which network fast-path tier this host selected (PRD §9.1), and
         /// why the skipped tiers were unavailable.
         FastPath = "fastpath" {},
