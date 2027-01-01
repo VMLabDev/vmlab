@@ -299,10 +299,9 @@ says how to get around a policy. The script ends with exit code 3.
   this computer). vmlab itself is installed. Use it like this: `wsl -d vmlab --exec vmlab <words>`",
   and ends with exit code 1. It names no way to turn the protection off, and it puts no `.cmd` file
   there in its place, because that changes words and runs what follows an `&`, and would get around
-  a policy for programs. Paths and the current folder are not translated in that line. A signature
-  would end this case. Whether to pay for one is a decision of the operator, and no other rule
-  changes with it. The build signs the file before the checksums are made. *Test (3):* Smart App
-  Control on.
+  a policy for programs. Paths and the current folder are not translated in that line. The first
+  version is built without a signature. A certificate can be added later: the build then signs the
+  file before the checksums are made, and only this rule changes. *Test (3):* Smart App Control on.
 
 ## 10. Update, way back, removal (Q7, Q14)
 
