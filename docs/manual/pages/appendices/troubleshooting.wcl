@@ -770,7 +770,8 @@ MSG
   DOC
   p <<DOC
     Some WSL 2 sessions have no `$XDG_RUNTIME_DIR`. vmlab does not fail on
-    that: it falls back to `/tmp/vmlab-<uid>` for the supervisor socket and
+    that: it uses `/run/user/<uid>` when that directory is there, and else
+    falls back to `/tmp/vmlab-<uid>` for the supervisor socket and
     other runtime files, creates it with mode 0700, tightens an existing
     directory, and refuses one owned by another user. If you see the sockets
     under `/tmp` rather than `/run/user/<uid>`, that is why. Networking on
@@ -969,7 +970,7 @@ MSG
   p <<DOC
     Every `vmlab` verb that needs the [supervisor](guide_architecture)
     connects to `$XDG_RUNTIME_DIR/vmlab/vmlabd.sock`, spawns `vmlabd` if
-    the connection fails, and retries for about ten seconds. This message means
+    the connection fails, and retries for up to a minute. This message means
     the spawned process never answered a ping. The log it names holds
     `vmlabd`'s stdout and stderr. The common causes are a stale socket from a
     previous user session, a runtime directory owned by another user, a

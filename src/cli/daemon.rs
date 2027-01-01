@@ -8,8 +8,11 @@ use anyhow::{Context, Result, bail};
 use tokio::process::{Child, Command};
 use tokio::time::Instant;
 
+use crate::paths::RuntimeOfSupervisor;
 use crate::proto::client::{LabClient, SupClient};
+use crate::proto::server::SocketGuard;
 use crate::proto::{LabRequest, ProtoError, SupRequest};
+use crate::supervisor::StartedBy;
 
 /// A daemon failure as an `anyhow` error that still carries its code, so
 /// [`crate::cli::run`] can pick an exit code a script can branch on.
@@ -43,36 +46,59 @@ pub async fn ensure_supervisor() -> Result<SupClient> {
     crate::config::host::HostConfig::load_default()
         .context("the host config is unreadable, and vmlabd does not start on it")?;
 
-    let mut scoped = match spawn_supervisor(true) {
-        Ok(child) => Some(child),
-        Err(err)
-            if err
-                .downcast_ref::<std::io::Error>()
-                .is_some_and(|err| err.kind() == std::io::ErrorKind::NotFound) =>
-        {
-            spawn_supervisor(false).context("spawning vmlabd")?;
-            None
-        }
-        Err(err) => return Err(err).context("launching the vmlabd scope"),
-    };
+    start_supervisor(&sock).await
+}
 
-    let mut deadline = tokio::time::Instant::now() + SUPERVISOR_WAIT;
-    while tokio::time::Instant::now() < deadline {
+/// Start the supervisor. This is the one way: each command, the unit
+/// `vmlab-daemon.service` and `vmlab server pair` come here. Many can do so at
+/// the same time. Each starts a supervisor, the lock beside the socket lets one
+/// of them live, and all wait for that one.
+async fn start_supervisor(sock: &Path) -> Result<SupClient> {
+    // A busy host, as at its start, can need long.
+    let last = Instant::now() + EXISTING_WAIT;
+    let mut scoped = true;
+    let mut again = 0;
+    let mut child = Some(launch(&mut scoped)?);
+    loop {
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-        if let Ok(client) = SupClient::connect(&sock).await {
-            match tokio::time::timeout_at(deadline, client.send(SupRequest::Ping {})).await {
-                Ok(Ok(_)) => return Ok(client),
+        if let Ok(client) = SupClient::connect(sock).await {
+            match tokio::time::timeout_at(last, client.send(SupRequest::Ping {})).await {
+                Ok(Ok(_)) => {
+                    // The one that won can be of another vmlab.
+                    let version = client.send(SupRequest::Version {});
+                    let answer = tokio::time::timeout_at(last, version).await;
+                    same_build("the running vmlabd", answer.ok().and_then(Result::ok))?;
+                    return Ok(client);
+                }
                 Ok(Err(_)) => {}
                 Err(_) => break,
             }
         }
-        if let Some(child) = &mut scoped
-            && let Some(status) = child.try_wait().context("checking the vmlabd scope")?
-        {
-            tracing::debug!(%status, "scoped vmlabd exited before readiness, trying direct spawn");
-            spawn_supervisor(false).context("spawning vmlabd without a systemd scope")?;
-            scoped = None;
-            deadline = tokio::time::Instant::now() + SUPERVISOR_WAIT;
+        let status = match &mut child {
+            Some(child) => child.try_wait().context("checking on vmlabd")?,
+            None => None,
+        };
+        if let Some(status) = status {
+            child = None;
+            tracing::debug!(%status, scoped, "vmlabd exited before it served");
+            let lost = i32::from(crate::proto::ErrorCode::Conflict.exit_code());
+            if status.code() != Some(lost) {
+                // `systemd-run` itself fails where no systemd runs for the
+                // account. A second failure is that of the supervisor.
+                if !scoped {
+                    break;
+                }
+                scoped = false;
+                child = Some(launch(&mut scoped)?);
+            }
+        }
+        if child.is_none() && !SocketGuard::is_held(sock) {
+            // The one that won is gone again, as at a `vmlab daemon stop`.
+            again += 1;
+            child = Some(launch(&mut scoped)?);
+        }
+        if again > MOST_TRIES || Instant::now() >= last {
+            break;
         }
     }
     bail!(
@@ -81,7 +107,25 @@ pub async fn ensure_supervisor() -> Result<SupClient> {
     )
 }
 
-const SUPERVISOR_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+/// Spawn a supervisor in a scope of its own, or without one where there is no
+/// `systemd-run`.
+fn launch(scoped: &mut bool) -> Result<Child> {
+    match spawn_supervisor(*scoped) {
+        Err(err)
+            if *scoped
+                && err
+                    .downcast_ref::<std::io::Error>()
+                    .is_some_and(|err| err.kind() == std::io::ErrorKind::NotFound) =>
+        {
+            *scoped = false;
+            spawn_supervisor(false).context("spawning vmlabd")
+        }
+        result => result.context("spawning vmlabd"),
+    }
+}
+
+/// How often a start that lost to another one begins again.
+const MOST_TRIES: u32 = 10;
 
 const EXISTING_WAIT: std::time::Duration = std::time::Duration::from_secs(60);
 
@@ -187,6 +231,52 @@ async fn wait_supervisor_gone(sock: &std::path::Path) {
     }
 }
 
+/// Stop the supervisor and its labs. `false` when none runs.
+async fn stop_supervisor() -> bool {
+    let sock = crate::paths::supervisor_socket();
+    let Ok(client) = SupClient::connect(&sock).await else {
+        return false;
+    };
+    let _ = client.send(SupRequest::Shutdown {}).await;
+    // The reply comes before the teardown, so "stopped" waits for the process
+    // to be gone.
+    wait_supervisor_gone(&sock).await;
+    true
+}
+
+/// What started the supervisor that answers, in words. `None` for one of an
+/// older build, which does not know.
+async fn started_by(client: &SupClient) -> Option<&'static str> {
+    let answer = client.send(SupRequest::StartedBy {}).await.ok()?;
+    Some(match serde_json::from_value(answer).ok()? {
+        StartedBy::Unit => "its systemd unit",
+        StartedBy::Command => "a command",
+    })
+}
+
+/// The lines of `vmlab doctor` about the supervisor. It starts none.
+pub(super) async fn start_report() -> Vec<String> {
+    let client = SupClient::connect(&crate::paths::supervisor_socket()).await;
+    let daemon = match &client {
+        Err(_) => "does not run. The next command starts it".to_owned(),
+        Ok(client) => {
+            let wait = std::time::Duration::from_secs(5);
+            match tokio::time::timeout(wait, started_by(client)).await {
+                Ok(Some(by)) => format!("runs, started by {by}"),
+                Ok(None) => "runs".to_owned(),
+                Err(_) => "runs and does not answer".to_owned(),
+            }
+        }
+    };
+    vec![
+        format!("vmlabd {daemon}"),
+        format!(
+            "vmlabd starts with the machine: {}",
+            super::daemon_unit::at_boot()
+        ),
+    ]
+}
+
 fn spawn_supervisor(scoped: bool) -> Result<Child> {
     // The supervisor + lab daemons live in the `vmlab` binary; resolve that
     // rather than assuming the current executable is it.
@@ -199,7 +289,12 @@ fn spawn_supervisor(scoped: bool) -> Result<Child> {
         .open(&log_path)
         .with_context(|| format!("opening {}", log_path.display()))?;
     let log_err = log.try_clone()?;
-    Ok(supervisor_command(&exe, log, log_err, scoped).spawn()?)
+    let runtime = crate::paths::runtime_of_supervisor();
+    let mut command = supervisor_command(&exe, log, log_err, scoped, &runtime);
+    if super::daemon_unit::runs_this_process() {
+        command.arg("--by-unit");
+    }
+    Ok(command.spawn()?)
 }
 
 /// The supervisor's spawn, minus the binary's own location.
@@ -210,12 +305,17 @@ fn spawn_supervisor(scoped: bool) -> Result<Child> {
 /// which inherit that session — outlive the terminal the CLI ran in.
 /// A transient scope also lets the process tree outlive the starter's
 /// cgroup. Scope mode preserves the caller's environment and working directory.
+///
+/// `systemd-run` finds the systemd of the account with XDG_RUNTIME_DIR, also
+/// from a shell of `su` or `sudo`. A supervisor below /tmp must not get it.
 fn supervisor_command(
     exe: &Path,
     log: std::fs::File,
     log_err: std::fs::File,
     scoped: bool,
+    runtime: &RuntimeOfSupervisor,
 ) -> Command {
+    let below_tmp = *runtime == RuntimeOfSupervisor::BelowTmp;
     let mut cmd = if scoped {
         let mut cmd = Command::new("systemd-run");
         cmd.args([
@@ -229,15 +329,29 @@ fn supervisor_command(
         if exe.as_os_str().as_encoded_bytes().contains(&b'$') {
             cmd.arg("--expand-environment=no");
         }
-        cmd.arg("--").arg(exe);
+        cmd.arg("--");
+        if below_tmp {
+            cmd.args(["env", "-u", "XDG_RUNTIME_DIR"]);
+        }
+        cmd.arg(exe);
         cmd
     } else {
         Command::new(exe)
     };
-    cmd.arg("__supervisord")
-        .stdin(Stdio::null())
-        .stdout(log)
-        .stderr(log_err);
+    let session = match runtime {
+        RuntimeOfSupervisor::Inherited => None,
+        RuntimeOfSupervisor::Session(dir) => Some(dir.clone()),
+        RuntimeOfSupervisor::BelowTmp if scoped => crate::paths::session_runtime_dir(),
+        RuntimeOfSupervisor::BelowTmp => None,
+    };
+    if let Some(dir) = session {
+        cmd.env("XDG_RUNTIME_DIR", dir);
+    }
+    cmd.arg("__supervisord");
+    if below_tmp {
+        cmd.arg("--below-tmp");
+    }
+    cmd.stdin(Stdio::null()).stdout(log).stderr(log_err);
     cmd
 }
 
@@ -433,17 +547,13 @@ pub fn cmd_daemon(cmd: DaemonCmd) -> Result<()> {
                 Ok(())
             }
             DaemonCmd::Stop => {
-                let sock = crate::paths::supervisor_socket();
-                match SupClient::connect(&sock).await {
-                    Ok(client) => {
-                        let _ = client.send(SupRequest::Shutdown {}).await;
-                        // The reply comes before the teardown, so "stopped"
-                        // waits for the process to be gone.
-                        wait_supervisor_gone(&sock).await;
-                        println!("vmlabd stopped");
+                println!(
+                    "{}",
+                    match stop_supervisor().await {
+                        true => "vmlabd stopped",
+                        false => "vmlabd is not running",
                     }
-                    Err(_) => println!("vmlabd is not running"),
-                }
+                );
                 Ok(())
             }
             DaemonCmd::Status => {
@@ -463,6 +573,10 @@ pub fn cmd_daemon(cmd: DaemonCmd) -> Result<()> {
                             version.as_str().unwrap_or("?"),
                             sock.display()
                         );
+                        if let Some(by) = started_by(&client).await {
+                            println!("started by {by}");
+                        }
+                        println!("starts with the machine: {}", super::daemon_unit::at_boot());
                         if let Ok(fp) = client.send(SupRequest::FastPath {}).await {
                             println!("network fast path: {}", fp["tier"].as_str().unwrap_or("?"));
                         }
@@ -484,6 +598,7 @@ pub fn cmd_daemon(cmd: DaemonCmd) -> Result<()> {
                     }
                     Err(_) => {
                         println!("vmlabd is not running");
+                        println!("starts with the machine: {}", super::daemon_unit::at_boot());
                         Ok(())
                     }
                 }
@@ -635,7 +750,7 @@ mod tests {
                 .unwrap()
                 .unwrap();
         };
-        let probe = tokio::time::timeout(SUPERVISOR_WAIT, existing_supervisor(&sock));
+        let probe = tokio::time::timeout(EXISTING_WAIT, existing_supervisor(&sock));
         let ((), result) = tokio::join!(disconnect, probe);
         let error = result.unwrap().err().expect("expected a ping failure");
         assert!(error.to_string().contains("ping failed"), "{error}");
@@ -758,7 +873,8 @@ mod tests {
         let log = std::fs::File::create(dir.path().join("log")).unwrap();
         let log_err = log.try_clone().unwrap();
         let exe = std::env::current_exe().unwrap();
-        let mut cmd = supervisor_command(&exe, log, log_err, false);
+        let mut cmd =
+            supervisor_command(&exe, log, log_err, false, &RuntimeOfSupervisor::Inherited);
         cmd.args([
             "--exact",
             "cli::daemon::tests::session_helper",

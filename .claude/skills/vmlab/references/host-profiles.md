@@ -389,8 +389,8 @@ grant KVM needs is `/dev/kvm`. Four things are specific to WSL 2.
 
 - **Nested virtualisation must be enabled** in `.wslconfig` for `/dev/kvm` to exist
   inside the distribution. Without it every VM runs under TCG.
-- **`XDG_RUNTIME_DIR` may be missing.** Some WSL setups do not set it; vmlab falls
-  back to `/tmp/vmlab-<uid>`, created private and refused if owned by anyone else.
+- **`XDG_RUNTIME_DIR` may be missing.** Some WSL setups do not set it; vmlab uses
+  `/run/user/<uid>` when it is there, and else falls back to `/tmp/vmlab-<uid>`, created private and refused if owned by anyone else.
 - **The viewer lives on the Windows side.** Run `vmlab console --tcp` to get a
   localhost address and point a Windows VNC client at it; WSL's localhost forwarding
   carries it across. Host access to guest services works the same way, through port

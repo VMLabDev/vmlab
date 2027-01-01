@@ -110,7 +110,7 @@ A port service and one link daemon per account are added in front of them.
 
 ### 3.1 Sockets and protocols
 
-All control sockets are unix domain sockets under `$XDG_RUNTIME_DIR/vmlab/`: `vmlabd.sock` for the supervisor, `labs/<lab>/control.sock` per lab daemon (plus per-VM QMP/agent/NIC/VNC sockets in the same lab directory). A lab or machine path component whose longest socket would not fit in `sun_path` is replaced by `_` and 12 hex characters of the name's SHA-256; `_` cannot begin a DNS label, so a hashed component never collides with a name. The CLI↔daemon wire protocol (framing, request/response/event shapes) is an implementation detail but must support request/response commands, a subscribable event stream, and streamed output for long operations (template builds, provision runs). Supervisor↔lab-daemon control uses the same protocol.
+All control sockets are unix domain sockets under `$XDG_RUNTIME_DIR/vmlab/` (without the variable under `/run/user/<uid>/vmlab/`, and where that is missing under `/tmp/vmlab-<uid>/`): `vmlabd.sock` for the supervisor, `labs/<lab>/control.sock` per lab daemon (plus per-VM QMP/agent/NIC/VNC sockets in the same lab directory). A lab or machine path component whose longest socket would not fit in `sun_path` is replaced by `_` and 12 hex characters of the name's SHA-256; `_` cannot begin a DNS label, so a hashed component never collides with a name. The CLI↔daemon wire protocol (framing, request/response/event shapes) is an implementation detail but must support request/response commands, a subscribable event stream, and streamed output for long operations (template builds, provision runs). Supervisor↔lab-daemon control uses the same protocol.
 
 *Unfinished, off by default:* with server mode (§23) these sockets stay local
 and private to their user. Clients on other machines do not reach them. They
@@ -120,9 +120,11 @@ protocol of this section does not cross the network.
 
 **Segment trunks.** A lab daemon attaches to a supervisor-hosted global segment over a frame-forwarding trunk connection (unix socket locally). The **same trunk protocol over TCP** is what connects two supervisors for cross-host segments (§9.2) — one mechanism, two transports. A frame on a trunk carries the class of the switch port it entered the segment on (service, guest, or isolated guest), so the switch at the far end applies port isolation (§9.1) to it as to a frame of its own ports.
 
-**Daemon lifetime.** Before auto-starting a supervisor, the CLI checks for an existing one. Once connected, it allows 60 seconds for `ping` and `version` together and reports the wait once on stderr after 10 seconds. While `ping` returns `conflict` during shutdown, the CLI keeps checking without a total teardown deadline. A timeout or broken ping fails the command and names `vmlabd.log`. A newly spawned supervisor still has 10 seconds to answer its first ping.
+**Daemon lifetime.** Before auto-starting a supervisor, the CLI checks for an existing one. Once connected, it allows 60 seconds for `ping` and `version` together and reports the wait once on stderr after 10 seconds. While `ping` returns `conflict` during shutdown, the CLI keeps checking without a total teardown deadline. A timeout or broken ping fails the command and names `vmlabd.log`. A newly spawned supervisor has 60 seconds to answer its first ping. Several commands can start one at the same time: the lock beside the socket lets one supervisor live, and every command waits for that one.
 
 The CLI auto-starts the supervisor in a dedicated transient systemd user scope when it can. Lab daemons and their machines inherit that scope, so stopping the unit that ran `vmlab up` leaves them running. If the scope cannot be started, the CLI starts the supervisor directly. The supervisor still detaches from the terminal session, but the daemons remain in the starter's cgroup and can be stopped with it. A systemd scope lasts only as long as its user manager is running.
+
+The user unit `vmlab-daemon.service` runs `vmlab daemon start`, which is the same start, so a stop or a restart of the unit stops no lab. Its text is `build/vmlab-daemon.service`. Installed once for the machine and enabled for all users, it gives each member of the group `vmlab` a supervisor of their own, at the boot for accounts with lingering and at the login for others. Without systemd, or without the unit, the first command starts the supervisor. `vmlab daemon status` and `vmlab doctor` say what started it and whether it starts with the machine. No lab starts by itself.
 
 SIGTERM, SIGINT or SIGHUP starts orderly shutdown of a lab daemon. The supervisor takes such a signal as a restart: it stops its template builds and exits, and leaves every lab daemon and its machines running for the next supervisor to adopt (issue #2507). Only `vmlab daemon stop` releases every lab before the supervisor exits. A second such signal during teardown forces daemon exit with status 128 plus the signal number. A managed `vmlab-hv` defers the first of these signals while its launching daemon remains its parent, so a scope stop leaves time for guest shutdown. Another termination signal or loss of that parent ends the deferral.
 
@@ -1399,7 +1401,7 @@ values stay unchanged. Interactive shell and console sessions remain raw.
 | `vmlab machine repair-agent <machine>` | Push the shipped agent into a running machine, to iterate on the agent without rebuilding a template, and mark it diverged; `up` runs the same push on a stale agent by default (§19.4) |
 | `vmlab template build / status / list / rm / export / import` | Template store; `status` lists running builds and pushes with the build VM's machine reference (§6.1) |
 | `vmlab template push / pull / login` | OCI registry distribution (§6.4) |
-| `vmlab daemon start / stop / status` | Supervisor control (normally automatic); status lists lab daemons and the supervisor's build. Every other verb refuses a supervisor or lab daemon of another build than the CLI's (§3), and `daemon stop` is the fix it names |
+| `vmlab daemon start / stop / status` | Supervisor control (normally automatic); status lists lab daemons, the supervisor's build, what started it and whether it starts with the machine (§3.1). Every other verb refuses a supervisor or lab daemon of another build than the CLI's (§3), and `daemon stop` is the fix it names |
 | `vmlab server …` | *Unfinished, off by default:* server mode. Set up a server, pair a client, choose the server of a lab (§23.6) |
 
 ---
@@ -4557,7 +4559,7 @@ again. With `pair --replace <client>` it keeps its labs.
 `install` sets the port service up as a system service that starts with the machine, once,
 after it has named each file, account and unit, and changes no firewall. `uninstall` takes
 it back, and run by a user it takes back the units of that account. `allow` lets an
-account start without a login, and the first `pair` writes and starts its user units.
+account start without a login, and the first `pair` writes and starts its user units. Where the unit `vmlab-daemon.service` of the machine is installed (§3.1), `pair` uses it for a member of the group `vmlab`, and it replaces the one that an older version wrote into the home.
 
 ### 23.7 Non-goals
 

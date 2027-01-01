@@ -24,7 +24,7 @@ page ref_paths {
       | "Data" | "`~/.local/share/vmlab`" | "`XDG_DATA_HOME`" | "The template store, the container-image cache, guest assets, build caches." |
       | "State" | "`~/.local/state/vmlab`" | "`XDG_STATE_HOME`" | "Daemon logs, per-lab logs and event history, the lab registry." |
       | "Config" | "`~/.config/vmlab`" | "`XDG_CONFIG_HOME`" | "The host configuration file, registry namespaces, profile overrides." |
-      | "Runtime" | "`$XDG_RUNTIME_DIR/vmlab`" | "`XDG_RUNTIME_DIR`" | "Every control socket. Falls back to `/tmp/vmlab-<uid>` when the variable is unset, as on some WSL setups." |
+      | "Runtime" | "`$XDG_RUNTIME_DIR/vmlab`" | "`XDG_RUNTIME_DIR`" | "Every control socket. When the variable is unset: `/run/user/<uid>/vmlab`, or `/tmp/vmlab-<uid>` where there is no such directory, as on some WSL setups." |
   }
   p <<DOC
     An XDG variable that is set but empty is treated as unset. `HOME` unset
