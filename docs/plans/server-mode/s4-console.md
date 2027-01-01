@@ -107,7 +107,8 @@ is back. The window closes when the machine stops.
 | Picture | different | The changed blocks, without loss, in shared memory. On this computer the graphics card can share it without a copy |
 | After a loss | different | The window waits and connects again in both cases. On a server it closes when the machine is down for 5 s |
 | Keys that are down at a loss | same | The guest gets them up when the server sees the loss |
-| Sound and microphone | missing | A later part of S4 |
+| Sound | different | vmlab-hv plays on the server, and the window plays on the client: [s4-sound.md](s4-sound.md) |
+| Microphone | different | Off until the user turns it on in the menu of the window. On this computer the guest has it all the time |
 | Windows of shared apps (`vmlab app`) | missing | Not a part of S4 |
 
 ## What limits it

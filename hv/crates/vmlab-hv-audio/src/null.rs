@@ -13,14 +13,14 @@ impl HostAudio for NullHost {
     fn open_playback(
         &self,
         _format: AudioFormat,
-    ) -> Result<Box<dyn PlaybackSink>, crate::DeviceError> {
+    ) -> Result<Box<dyn PlaybackSink>, crate::AudioError> {
         Ok(Box::new(NullSink))
     }
 
     fn open_capture(
         &self,
         _format: AudioFormat,
-    ) -> Result<Box<dyn CaptureSource>, crate::DeviceError> {
+    ) -> Result<Box<dyn CaptureSource>, crate::AudioError> {
         Ok(Box::new(SilenceSource))
     }
 }
@@ -53,7 +53,7 @@ mod tests {
 
     fn format() -> AudioFormat {
         AudioFormat {
-            sample_format: super::super::SampleFormat::S16Le,
+            sample_format: crate::SampleFormat::S16Le,
             channels: 2,
             rate: 48000,
         }

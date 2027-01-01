@@ -1,4 +1,5 @@
 use super::*;
+use crate::audio::AudioError;
 use crate::audio::recording::RecordingHost;
 use parking_lot::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -528,14 +529,14 @@ impl HostAudio for BufferedHost {
     fn name(&self) -> &'static str {
         "buffered-test"
     }
-    fn open_playback(&self, _: AudioFormat) -> Result<Box<dyn PlaybackSink>, DeviceError> {
+    fn open_playback(&self, _: AudioFormat) -> Result<Box<dyn PlaybackSink>, AudioError> {
         Ok(Box::new(BufferedSink {
             latency: self.latency.clone(),
             periods: self.periods.clone(),
         }))
     }
-    fn open_capture(&self, _: AudioFormat) -> Result<Box<dyn CaptureSource>, DeviceError> {
-        Err(DeviceError::Other("capture is not enabled".into()))
+    fn open_capture(&self, _: AudioFormat) -> Result<Box<dyn CaptureSource>, AudioError> {
+        Err(AudioError::Other("capture is not enabled".into()))
     }
 }
 
@@ -713,11 +714,11 @@ impl HostAudio for GraphHost {
     fn name(&self) -> &'static str {
         "graph-test"
     }
-    fn open_playback(&self, _: AudioFormat) -> Result<Box<dyn PlaybackSink>, DeviceError> {
+    fn open_playback(&self, _: AudioFormat) -> Result<Box<dyn PlaybackSink>, AudioError> {
         Ok(Box::new(GraphSink(self.0.clone())))
     }
-    fn open_capture(&self, _: AudioFormat) -> Result<Box<dyn CaptureSource>, DeviceError> {
-        Err(DeviceError::Other("no capture".into()))
+    fn open_capture(&self, _: AudioFormat) -> Result<Box<dyn CaptureSource>, AudioError> {
+        Err(AudioError::Other("no capture".into()))
     }
 }
 impl PlaybackSink for GraphSink {
@@ -738,18 +739,18 @@ impl HostAudio for LimitHost {
     fn name(&self) -> &'static str {
         "limit-test"
     }
-    fn open_playback(&self, _: AudioFormat) -> Result<Box<dyn PlaybackSink>, DeviceError> {
+    fn open_playback(&self, _: AudioFormat) -> Result<Box<dyn PlaybackSink>, AudioError> {
         Ok(Box::new(LimitSink(GraphSink(self.0.clone()), self.1)))
     }
     fn open_following(
         &self,
         _: AudioFormat,
         _: usize,
-    ) -> Result<Box<dyn PlaybackSink>, DeviceError> {
+    ) -> Result<Box<dyn PlaybackSink>, AudioError> {
         panic!("the HDA has no clock of its own: it goes by the queue (card #3489)")
     }
-    fn open_capture(&self, _: AudioFormat) -> Result<Box<dyn CaptureSource>, DeviceError> {
-        Err(DeviceError::Other("no capture".into()))
+    fn open_capture(&self, _: AudioFormat) -> Result<Box<dyn CaptureSource>, AudioError> {
+        Err(AudioError::Other("no capture".into()))
     }
 }
 impl PlaybackSink for LimitSink {

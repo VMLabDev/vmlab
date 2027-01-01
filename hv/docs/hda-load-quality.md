@@ -173,10 +173,10 @@ disposable runtime.
 `VMLAB_HV_TEST_AUDIO_BINARY` selects an instrumented baseline binary.
 
 Set `VMLAB_HV_LOG` to
-`info,vmlab_hv_devices::hda::period=debug,vmlab_hv_devices::hda::dma=debug,vmlab_hv_devices::audio::pipewire::pull=debug`
+`info,vmlab_hv_devices::hda::period=debug,vmlab_hv_devices::hda::dma=debug,vmlab_hv_audio::pipewire::pull=debug`
 for BDL entries, DMA offsets, LPIB, IOC and ACK times, frames requested,
 frames available, delivered frames, and silence decisions. Add
-`vmlab_hv_devices::audio::pipewire::dma=debug` for each ring write and its
+`vmlab_hv_audio::pipewire::dma=debug` for each ring write and its
 discard count, or `vmlab_hv_vmm::pci::latency=debug` for slow BAR service.
 The broader `vmlab_hv_devices::hda=trace` also records per-tick deferred time.
 Verbose logging adds overhead.

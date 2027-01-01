@@ -29,8 +29,9 @@ use super::message::{CODECS, FromClient, FromServer, bad, decode_state, encode_d
 use super::picture::{Marks, Receiver, Size};
 use crate::clientd::{Down, Want};
 
-/// What the viewer can have here. Its window device and the sound are not there yet,
-/// and a picture that came over a network is in no graphics memory.
+/// What the viewer can have here. Its window device is not there yet, a picture that
+/// came over a network is in no graphics memory, and sound has a socket of its own
+/// ([`super::sound`]).
 const CAPABILITIES: u32 = Capabilities::FRAMES
     | Capabilities::CURSOR
     | Capabilities::INPUT
@@ -314,7 +315,7 @@ fn show_pictures(viewer: &Viewer, mut messages: mpsc::Receiver<Vec<u8>>) -> io::
     Ok(())
 }
 
-fn monotonic() -> u64 {
+pub(super) fn monotonic() -> u64 {
     let now = rustix::time::clock_gettime(rustix::time::ClockId::Monotonic);
     now.tv_sec as u64 * 1_000_000_000 + now.tv_nsec as u64
 }

@@ -52,6 +52,9 @@ struct Entry {
     /// The user writes it into the file too.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     clipboard: Option<bool>,
+    /// `false`: no window gives the microphone of this machine to a machine there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    microphone: Option<bool>,
 }
 
 /// W4. A shorter one than the least would end before a dead connection is seen.
@@ -91,6 +94,8 @@ pub(crate) struct Known {
     pub wait: Duration,
     /// Whether consoles may share the clipboard of this machine.
     pub clipboard: bool,
+    /// Whether a console may turn on the microphone of this machine.
+    pub microphone: bool,
     pub pairing: PairingId,
     client: Client,
 }
@@ -203,6 +208,7 @@ impl Servers {
         Ok(Known {
             wait: Duration::from_secs(wait.into()),
             clipboard: entry.clipboard.unwrap_or(true),
+            microphone: entry.microphone.unwrap_or(true),
             pairing,
             address: entry.address,
             account: entry.account,
@@ -332,6 +338,7 @@ impl Servers {
             account: Some(answer.account),
             file_wait: None,
             clipboard: None,
+            microphone: None,
         };
         crate::durable_json::save(&new.path().join(ENTRY), &entry)?;
         let (server, renewed) = self.keep(new, &entry, server.as_deref(), &answer.server)?;
@@ -371,6 +378,7 @@ impl Servers {
             account: seen.account,
             file_wait: None,
             clipboard: None,
+            microphone: None,
         };
         crate::durable_json::save(&new.path().join(ENTRY), &entry)?;
         let (server, renewed) = self.keep(new, &entry, wanted, &own_name)?;
@@ -404,7 +412,9 @@ impl Servers {
             // The user has written it there.
             let mut entry = entry.clone();
             let old_entry = self.entry(&name)?;
-            (entry.file_wait, entry.clipboard) = (old_entry.file_wait, old_entry.clipboard);
+            entry.file_wait = old_entry.file_wait;
+            entry.clipboard = old_entry.clipboard;
+            entry.microphone = old_entry.microphone;
             crate::durable_json::save(&new.path().join(ENTRY), &entry)?;
             for file in [KEY, ENTRY] {
                 std::fs::rename(new.path().join(file), old.join(file))
@@ -538,6 +548,8 @@ pub(crate) enum NoConnection {
     Refused(String),
     /// The user has turned the clipboard off for this server.
     ClipboardOff,
+    /// The user has turned the microphone off for this server.
+    MicrophoneOff,
 }
 
 impl NoConnection {
@@ -564,6 +576,7 @@ impl NoConnection {
             NoConnection::Failed(_) => "the connection failed",
             NoConnection::Refused(_) => "refused",
             NoConnection::ClipboardOff => "the clipboard is off",
+            NoConnection::MicrophoneOff => "the microphone is off",
         }
     }
 
@@ -603,6 +616,10 @@ impl NoConnection {
             NoConnection::ClipboardOff => format!(
                 "The clipboard is turned off for the server \"{server}\": {SERVERS}/{server}/{ENTRY} \
                  in the configuration of vmlab on this machine has `\"clipboard\": false`."
+            ),
+            NoConnection::MicrophoneOff => format!(
+                "The microphone is turned off for the server \"{server}\": {SERVERS}/{server}/{ENTRY} \
+                 in the configuration of vmlab on this machine has `\"microphone\": false`."
             ),
         }
     }
@@ -800,6 +817,7 @@ mod tests {
         let mut entry = here.entry(&names[1]);
         entry.file_wait = Some(45);
         entry.clipboard = Some(false);
+        entry.microphone = Some(false);
         let path = here.servers.folder.join(&names[1]).join(ENTRY);
         crate::durable_json::save(&path, &entry).unwrap();
         let (offer, _waiting) = open(&server, BOB).await;
@@ -807,8 +825,12 @@ mod tests {
         assert!(paired.renewed);
         // What the user has set stays.
         assert_eq!(here.entry(&names[1]).file_wait, Some(45));
-        assert!(!here.servers.load(&names[1]).unwrap().clipboard);
-        assert!(here.servers.load(&names[0]).unwrap().clipboard);
+        let may = |name: &str| {
+            let known = here.servers.load(name).unwrap();
+            (known.clipboard, known.microphone)
+        };
+        assert_eq!(may(&names[1]), (false, false));
+        assert_eq!(may(&names[0]), (true, true));
         assert_eq!(paired.server, names[1]);
         assert_eq!(key(&names[0]), of_alice);
         assert_ne!(key(&names[1]), of_bob);
