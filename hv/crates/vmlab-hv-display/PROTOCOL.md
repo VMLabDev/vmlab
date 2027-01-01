@@ -46,7 +46,8 @@ intersection of the requested capabilities and those it implements.
 Unknown capability bits are ignored. A version mismatch closes the connection.
 
 Capability bits are frames=1, cursor=2, input=4, dmabuf_ok=8, cpu_copy=16,
-frame_flags=32, stable_buffers=64, windows=128, pointer_pixels=256, audio=512.
+frame_flags=32, stable_buffers=64, windows=128, pointer_pixels=256, audio=512,
+microphone=1024.
 Frames gates surface and frame delivery. Cursor gates shape and state.
 Input gates input acceptance and LED delivery. Dma-buf delivery requires
 frames and dmabuf_ok. CpuCopy requires cpu_copy and a configured surface.
@@ -281,18 +282,41 @@ Payload: `time_ns: u64 @0`, `stream: u32 @8`, `rate: u32 @12`,
 client. Requires audio.
 
 `audio` is an additive v1 capability for what the guest plays. The server
-grants it only when it is the only capability in the Hello and the machine has
-a sound source, so sound has a connection of its own that no frame delays. In
-every other case the bit is absent from the reply, and a client must check it.
+grants it only when the Hello has no other capability, except microphone, and the
+machine has a sound source, so sound has a connection of its own that no frame
+delays. In every other case the bit is absent from the reply, and a client must
+check it. With microphone beside it the connection is for the sound only, and the
+bit for microphone in the reply says whether the machine has one.
 
 `time_ns` is the CLOCK_MONOTONIC time at which the first frame of the piece is
 played. `stream` is another number for each playback stream that the guest
 opens. Encoding is S16LE=0 or F32LE=1, interleaved. The PCM is a whole number
 of frames. Nothing is sent while nothing plays. The microphone is not in it.
+On a connection for the microphone the client sends this message, see Capture.
 
 The server never holds up the sound device for a client. A client that reads
 too slowly loses the oldest pieces, and the server logs a warning at most once
 per five seconds.
+
+### Capture, kind 20
+
+Payload: `stream: u32 @0`, `rate: u32 @4`, `channels: u32 @8`,
+`encoding: u32 @12`. Total length 24. No fds. Server to client. Requires
+microphone.
+
+`microphone` is an additive v1 capability to be the microphone of the guest.
+The server grants it on a connection with no other capability, when the machine
+has a microphone and no other connection has that place. From then on the guest
+records what this client sends, and not the microphone of the host, until the
+connection ends. A guest that records while no client is there gets the
+microphone of the host, as without this capability.
+
+The server sends Capture when the guest begins to record, when it stops, and at
+the start of the connection if it records already. All numbers are 0 when it
+does not record. The client then sends Sound messages with the same `stream`,
+`rate`, `channels` and `encoding`. Any other piece is dropped. `time_ns` is on a
+clock of the client, and only the differences count. vmlab-hv holds the pieces
+back for some milliseconds and follows the clock of the client.
 
 ## Server and client API
 
@@ -409,6 +433,11 @@ Native connections without the frames capability do not capture the source.
 audio. `SoundTaker::next` gives the next Sound message or None and never
 waits. The server asks it each 5 ms. `SoundTaker::lost` is the number of
 pieces lost since the last call.
+
+`set_microphone(Arc<dyn MicrophoneInput>)` gives the server the microphone of the
+guest, once. `MicrophoneInput::plug` makes the one `MicrophoneFeed`, or None while
+another connection has it. `MicrophoneFeed::wanted` is what the guest records, and
+`MicrophoneFeed::give` takes a Sound message and never waits.
 
 The server limits its connections itself. It holds at most `MAX_SESSIONS` (64)
 at once and refuses one more. At most `MAX_HANDSHAKES` (16) of them may be

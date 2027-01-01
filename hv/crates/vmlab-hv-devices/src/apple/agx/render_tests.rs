@@ -474,7 +474,7 @@ fn the_fragment_parameters_of_g13_at_13_5_match_the_driver() {
 /// first linear, the second GPU-tiled, both of 100 by 70 (partial tiles
 /// on the right and at the bottom).
 const WIDTH: u32 = 100;
-const HEIGHT: u32 = 70;
+pub(super) const HEIGHT: u32 = 70;
 pub(super) const STRIDE: u32 = 512;
 /// The pages of the job past the scene's eight, mapped in reverse order
 /// onto RAM past the scene's, so that each write-back goes page by page.
@@ -6048,7 +6048,7 @@ const COLOURED: u64 = USC_PAGE + 0x2800;
 const DEPTH: u64 = TILED;
 
 /// A vertex of the blended scene: clip-space x and y, and its colour.
-type Vertex = ([f32; 2], [f32; 4]);
+pub(super) type Vertex = ([f32; 2], [f32; 4]);
 
 /// The blended scene's triangles: two of draw A at depth 0.25 that overlap
 /// in the middle, each over the clear colour and the second over the
@@ -6522,11 +6522,42 @@ fn a_triangle_strip_that_reads_the_tile_blends_a_primitive_at_a_time() {
 
 /// The two triangles of a square with its corner at `x`, `y` and sides of
 /// `side`, all in clip space, in the colours of the square's number `n`.
-fn blended_square(n: usize, x: f32, y: f32, side: f32) -> [Vertex; 6] {
+pub(super) fn blended_square(n: usize, x: f32, y: f32, side: f32) -> [Vertex; 6] {
     let k = |m: usize| ((n * 5 + m * 3) % 8) as f32 / 7.0;
     let [a, b, c, d] = [(0.0, 0.0), (side, 0.0), (0.0, side), (side, side)]
         .map(|(dx, dy)| ([x + dx, y + dy], [k(1), k(2) * (dx / side), k(3), 0.6]));
     [a, b, c, b, d, c]
+}
+
+/// The blended scene (card #3851) whose colours are linear on the screen, which is
+/// what the general shader has: `vertices` in `instances` copies, then the
+/// scene's second draw, or as `rectangles` of three corners each alone.
+pub(super) fn linear_blend_scene(vertices: &[Vertex], instances: u64, rectangles: bool) -> Scene {
+    use super::cmdbuf::by_name;
+    use super::vdm_tests::{Stream, pack};
+    let scene = blend_scene_drawn(false, vertices, (6, instances), None, true);
+    // `iter r4_r5_r6_r7, cf1` in the place of that by the W in `cf0`.
+    write(&scene, FS_CODE, &[0x21, 0x91, 0x01, 0, 0, 0, 0, 0]);
+    let at = CF_TABLE + 8;
+    let binding = read(&scene, at, 4);
+    let entry = by_name("CF binding").unpack(&binding).unwrap();
+    let kept = ["Components", "Base slot", "Base coefficient register"];
+    let mut fields: Vec<_> = kept.iter().map(|f| (*f, entry.get(f))).collect();
+    fields.push(("Shade model", 3));
+    write(&scene, at, &pack("CF binding", &fields));
+    if rectangles {
+        let record = rectangle_record(&read(&scene, RECORDS, 4 * 32));
+        let words = 1 + 1 + 2 + 2 + 1 + 6 + 1 + 4;
+        write(&scene, RECORDS, &record[..4 * words]);
+        let mut s = Stream::new();
+        s.barrier(false)
+            .vertex_shader(VS_WORDS - fuzzing::UVA, p_uvs_size())
+            .ppp((RECORDS, words as u64))
+            .draw(13, vertices.len() as u64, 0)
+            .terminate();
+        write(&scene, STREAM, &s.words);
+    }
+    scene
 }
 
 /// G2654 (card #3682) on a device: the picture with a barrier only between

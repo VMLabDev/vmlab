@@ -29,7 +29,11 @@ impl Capabilities {
     /// Version 1 extension: what the guest plays, on a connection that asks
     /// for nothing else.
     pub const AUDIO: u32 = 512;
-    pub const ALL: Self = Self(1023);
+    /// Version 1 extension: the microphone of the guest, on a connection
+    /// that asks for nothing else. Together with [`Self::AUDIO`] it only
+    /// asks whether the machine has one.
+    pub const MICROPHONE: u32 = 1024;
+    pub const ALL: Self = Self(2047);
     pub fn has(self, bit: u32) -> bool {
         self.0 & bit != 0
     }
@@ -51,7 +55,8 @@ pub enum SurfaceKind {
     Dmabuf = 1,
 }
 
-/// The encoding of the samples of a [`Message::Sound`].
+/// The encoding of the samples of a [`Message::Sound`] and a
+/// [`Message::Capture`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SoundEncoding {
     S16Le = 0,
@@ -170,9 +175,11 @@ pub enum Message {
         x: u32,
         y: u32,
     },
-    /// Interleaved PCM that the guest plays.
+    /// Interleaved PCM that the guest plays, or that a client gives to the
+    /// microphone of the guest.
     Sound {
-        /// When its first frame is played, on the host's monotonic clock.
+        /// When its first frame is played, on the host's monotonic clock. For
+        /// the microphone, when it was taken, on a clock of the client.
         time_ns: u64,
         /// Another number for each stream that the guest opens.
         stream: u32,
@@ -181,6 +188,19 @@ pub enum Message {
         encoding: SoundEncoding,
         pcm: Vec<u8>,
     },
+    /// Whether the guest records, and the form in which it wants the PCM of
+    /// its microphone.
+    Capture(Option<Capture>),
+}
+
+/// A stream in which the guest records.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Capture {
+    /// Another number for each stream that the guest opens.
+    pub stream: u32,
+    pub rate: u32,
+    pub channels: u32,
+    pub encoding: SoundEncoding,
 }
 
 fn u32put(out: &mut Vec<u8>, v: u32) {
@@ -212,6 +232,17 @@ fn boolean(input: &mut &[u8]) -> io::Result<bool> {
         1 => Ok(true),
         _ => Err(invalid("invalid boolean")),
     }
+}
+
+fn encoding(input: &mut &[u8]) -> io::Result<SoundEncoding> {
+    match u32get(input)? {
+        0 => Ok(SoundEncoding::S16Le),
+        1 => Ok(SoundEncoding::F32Le),
+        _ => Err(invalid("invalid sound encoding")),
+    }
+}
+fn is_format(rate: u32, channels: u32) -> bool {
+    (1..=768_000).contains(&rate) && (1..=2).contains(&channels)
 }
 
 impl Message {
@@ -390,6 +421,24 @@ impl Message {
                 p.extend(pcm);
                 19
             }
+            Self::Capture(capture) => {
+                let none = Capture {
+                    stream: 0,
+                    rate: 0,
+                    channels: 0,
+                    encoding: SoundEncoding::S16Le,
+                };
+                let capture = capture.unwrap_or(none);
+                for v in [
+                    capture.stream,
+                    capture.rate,
+                    capture.channels,
+                    capture.encoding as u32,
+                ] {
+                    u32put(&mut p, v);
+                }
+                20
+            }
         };
         if p.len() + 8 > MAX_MESSAGE {
             return Err(invalid("message too large"));
@@ -567,13 +616,8 @@ impl Message {
                 let stream = u32get(&mut p)?;
                 let rate = u32get(&mut p)?;
                 let channels = u32get(&mut p)?;
-                let encoding = match u32get(&mut p)? {
-                    0 => SoundEncoding::S16Le,
-                    1 => SoundEncoding::F32Le,
-                    _ => return Err(invalid("invalid sound encoding")),
-                };
-                if !(1..=768_000).contains(&rate)
-                    || !(1..=2).contains(&channels)
+                let encoding = encoding(&mut p)?;
+                if !is_format(rate, channels)
                     || p.is_empty()
                     || !p
                         .len()
@@ -590,6 +634,19 @@ impl Message {
                     channels,
                     encoding,
                     pcm,
+                }
+            }
+            20 => {
+                let capture = Capture {
+                    stream: u32get(&mut p)?,
+                    rate: u32get(&mut p)?,
+                    channels: u32get(&mut p)?,
+                    encoding: encoding(&mut p)?,
+                };
+                match (capture.rate, capture.channels) {
+                    (0, 0) => Self::Capture(None),
+                    (rate, channels) if is_format(rate, channels) => Self::Capture(Some(capture)),
+                    _ => return Err(invalid("invalid sound")),
                 }
             }
             _ => return Err(invalid("unknown message kind or flags")),

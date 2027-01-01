@@ -3028,6 +3028,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "vmlab-hv-audio"
+version = "0.1.0"
+dependencies = [
+ "log",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "vmlab-hv-devices"
 version = "0.1.0"
 dependencies = [
@@ -3057,6 +3065,7 @@ dependencies = [
  "vm-superio",
  "vmlab-disk",
  "vmlab-hv-agx",
+ "vmlab-hv-audio",
  "vmlab-hv-display",
  "vmlab-hv-proto",
  "vmm-sys-util",

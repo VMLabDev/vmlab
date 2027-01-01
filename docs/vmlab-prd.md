@@ -4454,7 +4454,12 @@ server setting everything works as in the sections before.
   gets only what changed, without loss, never more than two pictures ahead of it, and it
   draws the cursor itself. The keys, the mouse, the size of the window and
   `--clipboard` work as for a local machine (§11). Only the client asks for a clipboard,
-  and `"clipboard": false` in the `server.json` of a server turns it off. The server needs no graphics card for this. The bridge for a
+  and `"clipboard": false` in the `server.json` of a server turns it off. What a machine with
+  `audio = true` plays is heard at the client, from the native viewer, without compression
+  and while a recording runs too. A machine with `microphone = true` hears the microphone
+  of the client only after the user has turned it on in the menu of that window. The title
+  of the window then says so, and `"microphone": false` in the `server.json` refuses it
+  for a server. The server needs no graphics card for this. The bridge for a
   VNC viewer has its password and is on the loopback address of the client.
 - The port service can read the traffic of all its users. Server mode is meant
   for people who trust each other and the administrator.

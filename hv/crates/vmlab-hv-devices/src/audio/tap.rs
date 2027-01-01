@@ -4,7 +4,7 @@
 //! [`TapHost`] wraps the backend of a machine, the null backend too, so the
 //! copy is the same on a host with PipeWire, with PulseAudio and with
 //! neither, and the volume of the user does not change it. Capture streams
-//! go past it: the microphone is never copied.
+//! go past it into [`super::microphone`]: the microphone is never copied.
 //!
 //! The copy goes into a ring of [`SLOTS`] records in the [`Tap`]. The device
 //! writes it without a lock, an allocation or a wait, and nobody can hold it
@@ -21,8 +21,8 @@ use std::sync::{Arc, OnceLock};
 
 use vmlab_hv_display::{Message, SoundEncoding, SoundSource, SoundTaker};
 
-use super::{AudioFormat, CaptureSource, HostAudio, PlaybackSink, SampleFormat};
-use crate::DeviceError;
+use super::microphone::Microphone;
+use super::{AudioError, AudioFormat, CaptureSource, HostAudio, PlaybackSink, SampleFormat};
 use crate::virtio::gpu::monotonic_ns;
 
 /// The records of the ring, 8 MB in all: more than one second of sound. The
@@ -195,10 +195,12 @@ impl Drop for Taker {
     }
 }
 
-/// A backend whose playback streams a [`Tap`] hears.
+/// A backend whose playback streams a [`Tap`] hears, and whose microphone a
+/// client can replace.
 pub struct TapHost {
     host: Arc<dyn HostAudio>,
     tap: Arc<Tap>,
+    microphone: Arc<Microphone>,
 }
 
 impl TapHost {
@@ -206,7 +208,12 @@ impl TapHost {
         Self {
             host,
             tap: Arc::default(),
+            microphone: Arc::default(),
         }
+    }
+
+    pub fn microphone(&self) -> Arc<Microphone> {
+        self.microphone.clone()
     }
 
     pub fn tap(&self) -> Arc<Tap> {
@@ -227,18 +234,19 @@ impl HostAudio for TapHost {
     fn name(&self) -> &'static str {
         self.host.name()
     }
-    fn open_playback(&self, format: AudioFormat) -> Result<Box<dyn PlaybackSink>, DeviceError> {
+    fn open_playback(&self, format: AudioFormat) -> Result<Box<dyn PlaybackSink>, AudioError> {
         Ok(self.sink(format, self.host.open_playback(format)?))
     }
     fn open_following(
         &self,
         format: AudioFormat,
         reserve: usize,
-    ) -> Result<Box<dyn PlaybackSink>, DeviceError> {
+    ) -> Result<Box<dyn PlaybackSink>, AudioError> {
         Ok(self.sink(format, self.host.open_following(format, reserve)?))
     }
-    fn open_capture(&self, format: AudioFormat) -> Result<Box<dyn CaptureSource>, DeviceError> {
-        self.host.open_capture(format)
+    fn open_capture(&self, format: AudioFormat) -> Result<Box<dyn CaptureSource>, AudioError> {
+        let host = self.host.open_capture(format)?;
+        Ok(self.microphone.stream(format, host))
     }
 }
 
@@ -267,8 +275,8 @@ impl PlaybackSink for TapSink {
     fn write_period_with(
         &mut self,
         len: usize,
-        fill: &mut dyn FnMut(&mut [u8]) -> Result<(), DeviceError>,
-    ) -> Result<(), DeviceError> {
+        fill: &mut dyn FnMut(&mut [u8]) -> Result<(), AudioError>,
+    ) -> Result<(), AudioError> {
         if !self.tap.heard() {
             return self.sink.write_period_with(len, fill);
         }

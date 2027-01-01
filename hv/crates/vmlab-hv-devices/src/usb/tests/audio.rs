@@ -7,9 +7,9 @@ use std::time::{Duration, Instant};
 use vm_memory::{Bytes, GuestAddress};
 
 use super::{Driver, Trb};
-use crate::audio::{AudioFormat, CaptureSource, HostAudio, PlaybackSink, SampleFormat};
+use crate::audio::{AudioError, AudioFormat, CaptureSource, HostAudio, PlaybackSink, SampleFormat};
 use crate::usb::{SetupPacket, UsbAudio, UsbDevice, UsbTransfer, XhciController};
-use crate::{BusDevice, DeviceError, Snapshot};
+use crate::{BusDevice, Snapshot};
 
 const OUT_RING: u64 = 0x8000;
 const SOUND: u64 = 0x1_0000;
@@ -53,7 +53,7 @@ impl HostAudio for Server {
     fn name(&self) -> &'static str {
         "test"
     }
-    fn open_playback(&self, format: AudioFormat) -> Result<Box<dyn PlaybackSink>, DeviceError> {
+    fn open_playback(&self, format: AudioFormat) -> Result<Box<dyn PlaybackSink>, AudioError> {
         assert_eq!(
             format,
             AudioFormat {
@@ -73,12 +73,12 @@ impl HostAudio for Server {
         state.opening -= 1;
         state.opened += 1;
         if state.refuses {
-            return Err(DeviceError::Other("no server".into()));
+            return Err(AudioError::Other("no server".into()));
         }
         state.sinks += 1;
         Ok(Box::new(Sink(self.clone())))
     }
-    fn open_capture(&self, _: AudioFormat) -> Result<Box<dyn CaptureSource>, DeviceError> {
+    fn open_capture(&self, _: AudioFormat) -> Result<Box<dyn CaptureSource>, AudioError> {
         panic!("the device has no input")
     }
 }
@@ -90,8 +90,8 @@ impl PlaybackSink for Sink {
     fn write_period_with(
         &mut self,
         len: usize,
-        fill: &mut dyn FnMut(&mut [u8]) -> Result<(), DeviceError>,
-    ) -> Result<(), DeviceError> {
+        fill: &mut dyn FnMut(&mut [u8]) -> Result<(), AudioError>,
+    ) -> Result<(), AudioError> {
         let mut state = self.0.0.lock().unwrap();
         let start = state.pcm.len();
         state.pcm.resize(start + len, 0);
@@ -294,10 +294,10 @@ fn a_guest_does_not_wait_for_a_sound_backend_that_panicked() {
         fn name(&self) -> &'static str {
             "broken"
         }
-        fn open_playback(&self, _: AudioFormat) -> Result<Box<dyn PlaybackSink>, DeviceError> {
+        fn open_playback(&self, _: AudioFormat) -> Result<Box<dyn PlaybackSink>, AudioError> {
             panic!("a test of the backend's panic")
         }
-        fn open_capture(&self, _: AudioFormat) -> Result<Box<dyn CaptureSource>, DeviceError> {
+        fn open_capture(&self, _: AudioFormat) -> Result<Box<dyn CaptureSource>, AudioError> {
             unreachable!()
         }
     }

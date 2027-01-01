@@ -6,9 +6,8 @@ use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use crate::DeviceError;
 use crate::audio::follow::{Follow, MAX_SPEED};
-use crate::audio::{AudioFormat, CaptureSource, HostAudio, PlaybackSink};
+use crate::audio::{AudioError, AudioFormat, CaptureSource, HostAudio, PlaybackSink};
 use crate::usb::{SetupPacket, UsbAudio, UsbDevice, UsbTransfer};
 
 const RATE: f64 = 48_000.0;
@@ -46,21 +45,21 @@ impl HostAudio for Server {
     fn name(&self) -> &'static str {
         "clocks"
     }
-    fn open_playback(&self, _: AudioFormat) -> Result<Box<dyn PlaybackSink>, DeviceError> {
+    fn open_playback(&self, _: AudioFormat) -> Result<Box<dyn PlaybackSink>, AudioError> {
         unreachable!("the packets have a clock of their own")
     }
     fn open_following(
         &self,
         _: AudioFormat,
         reserve: usize,
-    ) -> Result<Box<dyn PlaybackSink>, DeviceError> {
+    ) -> Result<Box<dyn PlaybackSink>, AudioError> {
         let queue = Shared::default();
         queue.lock().unwrap().pull = QUANTUM as usize;
         queue.lock().unwrap().reserve = reserve / 4;
         *self.0.lock().unwrap() = queue.clone();
         Ok(Box::new(Sink(queue)))
     }
-    fn open_capture(&self, _: AudioFormat) -> Result<Box<dyn CaptureSource>, DeviceError> {
+    fn open_capture(&self, _: AudioFormat) -> Result<Box<dyn CaptureSource>, AudioError> {
         unreachable!()
     }
 }

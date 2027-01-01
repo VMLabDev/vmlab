@@ -4451,6 +4451,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "vmlab-hv-audio"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "libpulse-binding",
+ "log",
+ "parking_lot",
+ "pipewire",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "vmlab-hv-devices"
 version = "0.1.0"
 dependencies = [
@@ -4463,13 +4477,11 @@ dependencies = [
  "glow",
  "hmac",
  "libc",
- "libpulse-binding",
  "log",
  "magma-gpu",
  "nix 0.31.3",
  "parking_lot",
  "pbkdf2",
- "pipewire",
  "pkg-config",
  "rutabaga_gfx",
  "serde",
@@ -4483,6 +4495,7 @@ dependencies = [
  "vm-superio",
  "vmlab-disk",
  "vmlab-hv-agx",
+ "vmlab-hv-audio",
  "vmlab-hv-display",
  "vmlab-hv-proto",
  "vmm-sys-util",
@@ -4676,6 +4689,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "vmlab-disk",
+ "vmlab-hv-audio",
  "vmlab-hv-display",
  "vmlab-hv-proto",
  "vmlab-hv-tests",

@@ -59,6 +59,14 @@ const SC_PUSH_CONSTANT: u32 = 9;
 pub const PUSH_VIEWPORT: u32 = super::STEPS_PUSH_BYTES;
 /// The bytes of the push constants of such a draw.
 pub const PLANES_PUSH_BYTES: u32 = PUSH_VIEWPORT + 16;
+/// Where a draw with the general shader ([`super::general`]) has the varying of
+/// each plane, a byte for each: its number in [`forms`], and
+/// [`forms::INPUTS`] for a plane that the draw does not have
+/// ([`PlaneStage::by_draw`]).
+pub const PUSH_PLANES: u32 = PLANES_PUSH_BYTES;
+/// The bytes of the push constants of such a draw.
+pub const GENERAL_PUSH_BYTES: u32 = forms::PUSH_BYTES;
+const _: () = assert!(PUSH_PLANES + forms::PLANES.next_multiple_of(16) == forms::PUSH_VERTICES);
 
 /// The components that every host of Vulkan passes from a geometry shader to
 /// a fragment shader. A varying whose plane does not fit is the host's.
@@ -95,6 +103,9 @@ pub struct PlaneStage<'a> {
     /// which declares every place of [`forms`](super::general::forms): one that the
     /// draw does not have is 0.
     pub every_place: bool,
+    /// The planes are those that the draw says at [`PUSH_PLANES`], so that one
+    /// module serves every program (card #3851). It goes with `every_place`.
+    pub by_draw: bool,
     /// The host has 64-bit floats (`shaderFloat64`). Without them no plane
     /// holds, and the fragment shader keeps the host's varyings.
     pub wide: bool,
@@ -138,6 +149,8 @@ pub fn flat_triangles(stage: &PlaneStage) -> Vec<u32> {
         dec
     };
     let builtin = |b: u32| [(num::DEC_BUILTIN, b)];
+
+    let push = (stage.by_draw).then(|| push_floats(&mut m, GENERAL_PUSH_BYTES / 4));
 
     // What passes through, a value for each vertex.
     let mut through = vec![(
@@ -198,19 +211,32 @@ pub fn flat_triangles(stage: &PlaneStage) -> Vec<u32> {
         whole.extend([(layer, high), (viewport, low)]);
     }
 
+    let sources = push.map(|push| values_by_draw(&mut m, stage.varyings, &through, push));
     let base = place((stage.planes.base, 0));
     let mut outs = vec![variable(&mut m, num::SC_OUTPUT, &v4(), &base)];
     let mut varyings = Vec::new();
-    for (n, from) in stage.planes.of.iter().enumerate() {
+    // The draw says them itself.
+    let known = stage.planes.of.iter().filter(|_| !stage.by_draw);
+    for (n, from) in known.enumerate() {
         let out = place((stage.planes.base + 1 + n as u32, 0));
         outs.push(variable(&mut m, num::SC_OUTPUT, &v4(), &out));
         // `None` for a varying that the vertex shader does not write.
         let k = stage.varyings.iter().position(|p| p == from);
         varyings.push(k.map(|k| [0, 1, 2].map(|v| element(&mut m, through[1 + k].0, &float, v))));
     }
+    if let Some(sources) = sources {
+        for (n, values) in sources.into_iter().enumerate() {
+            let out = place((stage.planes.base + 1 + n as u32, 0));
+            outs.push(variable(&mut m, num::SC_OUTPUT, &v4(), &out));
+            varyings.push(Some(values));
+        }
+    }
     let corners = [0, 1, 2].map(|v| element(&mut m, position, &v4(), v));
     if stage.wide {
-        whole.extend(outs.into_iter().zip(planes(&mut m, corners, &varyings)));
+        whole.extend(
+            outs.into_iter()
+                .zip(planes(&mut m, corners, &varyings, push)),
+        );
     } else {
         let zero = m.constant_f32(0.0);
         let none = m.constant_composite(&v4(), &[zero; 4]);
@@ -227,7 +253,11 @@ pub fn flat_triangles(stage: &PlaneStage) -> Vec<u32> {
         {
             whole.push((variable(&mut m, num::SC_OUTPUT, &float, &place(p)), zero));
         }
-        for n in stage.planes.of.len() as u32..forms::PLANES {
+        let there = match stage.by_draw {
+            true => forms::PLANES,
+            false => stage.planes.of.len() as u32,
+        };
+        for n in there..forms::PLANES {
             let out = place((stage.planes.base + 1 + n, 0));
             whole.push((variable(&mut m, num::SC_OUTPUT, &v4(), &out), none));
         }
@@ -256,10 +286,85 @@ pub fn flat_triangles(stage: &PlaneStage) -> Vec<u32> {
     )
 }
 
+/// The push constants, as so many floats.
+fn push_floats(m: &mut Module, words: u32) -> Id {
+    m.variable(
+        SC_PUSH_CONSTANT,
+        &Type::Block(Box::new(Type::Array(Box::new(Type::Float), words))),
+    )
+}
+
+/// The three values of the varying of each plane, which the draw names at
+/// [`PUSH_PLANES`]. `through` has the position and then the varyings at `places`.
+fn values_by_draw(
+    m: &mut Module,
+    places: &[(u32, u32)],
+    through: &[(Id, Id, Type)],
+    push: Id,
+) -> Vec<[Id; 3]> {
+    let (float, u32t) = (Type::Float, u32_type());
+    let private = |t: &Type| Type::Pointer(num::SC_PRIVATE, Box::new(t.clone()));
+    // Each varying by its number, and a zero behind them.
+    let all = Type::Array(Box::new(float.clone()), forms::INPUTS + 1);
+    let zero = m.constant_f32(0.0);
+    let kept = [0, 1, 2].map(|vertex| {
+        let var = m.variable(num::SC_PRIVATE, &all);
+        for n in 0..=forms::INPUTS {
+            let from = places.iter().position(|p| 4 * p.0 + p.1 == n);
+            let value = match from {
+                Some(k) => {
+                    let ptr = Type::Pointer(num::SC_INPUT, Box::new(float.clone()));
+                    let at = m.constant_i32(vertex);
+                    let p = m.emit(op::ACCESS_CHAIN, &ptr, &[through[1 + k].0, at]);
+                    m.emit(op::LOAD, &float, &[p])
+                }
+                None => zero,
+            };
+            let at = m.constant_u32(n);
+            let p = m.emit(op::ACCESS_CHAIN, &private(&float), &[var, at]);
+            m.emit_void(op::STORE, &[p, value]);
+        }
+        var
+    });
+    let words: Vec<Id> = (0..forms::PLANES.div_ceil(4))
+        .map(|n| {
+            let ptr = Type::Pointer(SC_PUSH_CONSTANT, Box::new(float.clone()));
+            let (block, at) = (
+                m.constant_i32(0),
+                m.constant_i32((PUSH_PLANES / 4 + n) as i32),
+            );
+            let p = m.emit(op::ACCESS_CHAIN, &ptr, &[push, block, at]);
+            let v = m.emit(op::LOAD, &float, &[p]);
+            m.emit(op::BITCAST, &u32t, &[v])
+        })
+        .collect();
+    let (low, last) = (m.constant_u32(255), m.constant_u32(forms::INPUTS));
+    (0..forms::PLANES)
+        .map(|n| {
+            let by = m.constant_u32(8 * (n % 4));
+            let word = words[n as usize / 4];
+            let v = m.emit(op::SHIFT_RIGHT_LOGICAL, &u32t, &[word, by]);
+            let v = m.emit(op::BITWISE_AND, &u32t, &[v, low]);
+            let inside = m.emit(op::U_LESS_THAN, &Type::Bool, &[v, last]);
+            let at = m.emit(op::SELECT, &u32t, &[inside, v, last]);
+            kept.map(|var| {
+                let p = m.emit(op::ACCESS_CHAIN, &private(&float), &[var, at]);
+                m.emit(op::LOAD, &float, &[p])
+            })
+        })
+        .collect()
+}
+
 /// The outputs of the planes: the reference corner of the triangle whose
 /// clip positions are `clip`, and the plane of each of the `varyings`, given
-/// as its three values.
-fn planes(m: &mut Module, clip: [Id; 3], varyings: &[Option<[Id; 3]>]) -> Vec<Id> {
+/// as its three values. `push` is the push constants,
+/// when the module has them already.
+fn planes(
+    m: &mut Module,
+    clip: [Id; 3],
+    varyings: &[Option<[Id; 3]>],
+    push: Option<Id>,
+) -> Vec<Id> {
     m.capability(CAP_FLOAT64);
     let (float, double, bool_t) = (Type::Float, Type::Double, Type::Bool);
     let int = Type::Int {
@@ -268,11 +373,7 @@ fn planes(m: &mut Module, clip: [Id; 3], varyings: &[Option<[Id; 3]>]) -> Vec<Id
     };
     // The corners in pixels, in steps of 1/256.
     let glsl = m.glsl();
-    let words = PLANES_PUSH_BYTES / 4;
-    let push = m.variable(
-        SC_PUSH_CONSTANT,
-        &Type::Block(Box::new(Type::Array(Box::new(Type::Float), words))),
-    );
+    let push = push.unwrap_or_else(|| push_floats(m, PLANES_PUSH_BYTES / 4));
     let mut viewport = |at: u32| {
         let ptr = Type::Pointer(SC_PUSH_CONSTANT, Box::new(Type::Float));
         let (zero, at) = (m.constant_i32(0), m.constant_i32(at as i32));

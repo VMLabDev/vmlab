@@ -15,6 +15,14 @@ pub const ENTRIES: [(&str, &[&str]); 5] = [
     ("Windows+Tab", &["meta_l", "tab"]),
 ];
 
+/// What a click on an entry asks for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Choice {
+    Keys(&'static [&'static str]),
+    /// The microphone of this computer shall be on or off for the guest.
+    Microphone(bool),
+}
+
 const GLYPH: (u32, u32) = (8, 16);
 /// Around the text of an entry.
 const PAD: (u32, u32) = (10, 5);
@@ -56,32 +64,52 @@ pub struct Menu {
     scale: u32,
     /// The entry under the pointer.
     chosen: Option<usize>,
+    /// Whether the microphone is on. `None`: the guest has none to turn on.
+    microphone: Option<bool>,
 }
 
 impl Menu {
     /// Opens at the pointer, and is moved to the left and up to fit into the window.
-    pub fn open(pointer: (f64, f64), window: (u32, u32), scale: f64) -> Self {
-        let scale = (scale.round() as u32).clamp(1, 8);
-        let (width, height) = Self::size(scale);
+    pub fn open(
+        pointer: (f64, f64),
+        window: (u32, u32),
+        scale: f64,
+        microphone: Option<bool>,
+    ) -> Self {
         let mut menu = Self {
-            x: (pointer.0 as u32).min(window.0.saturating_sub(width)),
-            y: (pointer.1 as u32).min(window.1.saturating_sub(height)),
-            scale,
+            x: 0,
+            y: 0,
+            scale: (scale.round() as u32).clamp(1, 8),
             chosen: None,
+            microphone,
         };
+        let (width, height) = menu.size();
+        menu.x = (pointer.0 as u32).min(window.0.saturating_sub(width));
+        menu.y = (pointer.1 as u32).min(window.1.saturating_sub(height));
         menu.moved(pointer);
         menu
     }
 
-    fn size(scale: u32) -> (u32, u32) {
-        let longest = ENTRIES.iter().map(|(name, _)| name.len()).max();
+    /// The text of each entry, and what it does.
+    fn entries(&self) -> Vec<(&'static str, Choice)> {
+        let keys = ENTRIES.map(|(name, keys)| (name, Choice::Keys(keys)));
+        let microphone = self.microphone.map(|is_on| match is_on {
+            true => ("Microphone off", Choice::Microphone(false)),
+            false => ("Microphone on", Choice::Microphone(true)),
+        });
+        keys.into_iter().chain(microphone).collect()
+    }
+
+    fn size(&self) -> (u32, u32) {
+        let entries = self.entries();
+        let longest = entries.iter().map(|(name, _)| name.len()).max();
         let width = longest.unwrap_or(0) as u32 * GLYPH.0 + 2 * PAD.0;
-        (width * scale, ENTRIES.len() as u32 * ROW * scale)
+        (width * self.scale, entries.len() as u32 * ROW * self.scale)
     }
 
     /// Whether the picture is another one now.
     pub fn moved(&mut self, pointer: (f64, f64)) -> bool {
-        let (width, height) = Self::size(self.scale);
+        let (width, height) = self.size();
         let (x, y) = (pointer.0 - f64::from(self.x), pointer.1 - f64::from(self.y));
         let is_inside =
             (0. ..f64::from(width)).contains(&x) && (0. ..f64::from(height)).contains(&y);
@@ -89,17 +117,18 @@ impl Menu {
         std::mem::replace(&mut self.chosen, chosen) != chosen
     }
 
-    /// The keys of the entry under the pointer.
-    pub fn keys(&self) -> Option<&'static [&'static str]> {
-        self.chosen.map(|entry| ENTRIES[entry].1)
+    /// What the entry under the pointer does.
+    pub fn choice(&self) -> Option<Choice> {
+        self.chosen.map(|entry| self.entries()[entry].1)
     }
 
     pub fn picture(&self) -> Picture {
-        let (width, height) = Self::size(self.scale);
+        let (width, height) = self.size();
+        let entries = self.entries();
         let mut pixels = Vec::with_capacity((width * height * 4) as usize);
         for y in 0..height / self.scale {
             let entry = (y / ROW) as usize;
-            let name = ENTRIES[entry].0.as_bytes();
+            let name = entries[entry].0.as_bytes();
             let ground = match self.chosen == Some(entry) {
                 true => CHOSEN,
                 false => GROUND,
@@ -169,25 +198,39 @@ mod tests {
     #[test]
     fn the_menu_stays_in_the_window_and_follows_the_pointer() {
         for (scale, factor) in [(1., 1), (1.4, 1), (2., 2), (0., 1)] {
-            let (width, height) = Menu::size(factor);
-            let mut menu = Menu::open((790., 595.), (800, 600), scale);
+            let mut menu = Menu::open((790., 595.), (800, 600), scale, None);
+            let (width, height) = menu.size();
+            assert_eq!(menu.scale, factor);
             assert_eq!((menu.x, menu.y), (800 - width, 600 - height));
             let last = ENTRIES.len() - 1;
-            assert_eq!(menu.keys(), Some(ENTRIES[last].1));
+            assert_eq!(menu.choice(), Some(Choice::Keys(ENTRIES[last].1)));
             assert!(!menu.moved((791., 594.)), "the same entry");
             assert!(menu.moved((790., f64::from(600 - height))));
-            assert_eq!(menu.keys(), Some(ENTRIES[0].1));
+            assert_eq!(menu.choice(), Some(Choice::Keys(ENTRIES[0].1)));
             assert!(menu.moved((10., 10.)));
-            assert_eq!(menu.keys(), None);
+            assert_eq!(menu.choice(), None);
         }
         // A window that is smaller than the menu.
-        let menu = Menu::open((5., 5.), (20, 20), 1.);
+        let menu = Menu::open((5., 5.), (20, 20), 1., None);
         assert_eq!((menu.x, menu.y), (0, 0));
     }
 
     #[test]
+    fn the_microphone_is_the_last_entry_where_the_guest_has_one() {
+        let window = (800, 600);
+        let without = Menu::open((0., 0.), window, 1., None).size().1;
+        for is_on in [false, true] {
+            let mut menu = Menu::open((0., 0.), window, 1., Some(is_on));
+            assert_eq!(menu.size().1, without + ROW);
+            menu.moved((1., f64::from(without + 1)));
+            assert_eq!(menu.choice(), Some(Choice::Microphone(!is_on)));
+            assert_eq!(menu.picture().height, without + ROW);
+        }
+    }
+
+    #[test]
     fn the_picture_shows_the_text_and_the_entry_under_the_pointer() {
-        let mut menu = Menu::open((0., 0.), (800, 600), 2.);
+        let mut menu = Menu::open((0., 0.), (800, 600), 2., None);
         let picture = menu.picture();
         let len = (picture.width * picture.height * 4) as usize;
         assert_eq!(picture.pixels.len(), len);

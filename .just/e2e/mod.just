@@ -50,12 +50,12 @@ run *args: require-legacy-store image-build
 	asahi_gpu="${VMLAB_E2E_ASAHI_GPU_M1N1:+$(realpath "$VMLAB_E2E_ASAHI_GPU_M1N1")}"; \
 	asahi_reference="${VMLAB_E2E_ASAHI_GPU_REFERENCE:+$(realpath "$VMLAB_E2E_ASAHI_GPU_REFERENCE")}"; \
 	asahi_gz20="${VMLAB_E2E_ASAHI_GPU_GZ20_REFERENCE:+$(realpath "$VMLAB_E2E_ASAHI_GPU_GZ20_REFERENCE")}"; \
-	docker run --rm --init --privileged --device /dev/kvm --memory 24g --memory-swap 24g \
+	docker run --rm --init --privileged --device /dev/kvm --memory 24g --memory-swap 24g --shm-size 2g \
 		-e VMLAB_E2E_RENDER_NODE -e VMLAB_E2E_APPLE_SMC_OSK \
 		-v {{cache}}:/root/.local/share/vmlab/cache/artefacts \
 		-v "$PWD/e2e:/e2e:ro" \
 		-v "$PWD/examples:/examples:ro" \
-		-v "$PWD/hv/crates/vmlab-hv-tests/tests/audio_alsa.py:/audio_alsa.py:ro" -e VMLAB_E2E_SOUND_SECS \
+		-v "$PWD/hv/crates/vmlab-hv-tests/tests/audio_alsa.py:/audio_alsa.py:ro" -e VMLAB_E2E_SOUND_SECS -e VMLAB_E2E_SOUND_LINK \
 		-v "$PWD/e2e/results:/results" \
 		$(test -d "$HOME/.local/share/config-weave/bin" && echo "-v $HOME/.local/share/config-weave/bin:/opt/config-weave:ro -e VMLAB_CONFIG_WEAVE_DIR=/opt/config-weave") \
 		${legacy:+-v "$legacy:/legacy-store:ro" -e VMLAB_E2E_LEGACY_STORE=/legacy-store} \

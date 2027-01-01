@@ -182,6 +182,18 @@ clipboard with it both ways, restores a snapshot, and then a second client works
 one is off. It copies the templates from `VMLAB_E2E_LEGACY_STORE` as the legacy
 scenario does, and fails without them.
 
+The `server_sound` scenario listens to an Ubuntu guest on the server at the client, in the
+same kind of setup. The user of the client has a sound server with virtual devices only, first
+PulseAudio and then PipeWire. The guest plays the tone with marks of `record_sound` while the server
+records it. At one clock the scenario takes what the sound card of the guest plays, what the client hears and what
+its window shows, and there must be no break and no click. Then somebody speaks at the client: the
+guest hears nothing before the microphone is on in the menu of the window, and nothing after it is
+off again or refused for the server. It cuts the connection during a tone. `VMLAB_E2E_SOUND_SECS` is the
+length of the tone, and `VMLAB_E2E_SOUND_LINK` makes the connection a slow one, in the words of
+`tc netem`. Other work on the host can make gaps in the sound, so a failure on a busy host
+says little. `server_sound_windows` does the same with `x86_64/windows-11@26100.1742.11#standard` and
+PulseAudio. Both need `VMLAB_E2E_LEGACY_STORE`.
+
 The `server_ports` scenario runs a lab with port forwards for a client, in the same kind of
 setup and with container machines only: TCP, UDP, a free port, a port that a program of the
 client has, one for all addresses, one on a global segment and one of a script. All open on
