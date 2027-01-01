@@ -487,8 +487,24 @@ SRC
   DOC
 
   p <<DOC
+    A user that you make in the running machine needs five more lines, one for
+    each of the sources `block-kind`, `block-name`, `block-user`, `block-zero`
+    and `block-zero-bytes`. They name the fields of the answer about the
+    password of a user. Without all five the machine keeps no password for a
+    new user, who then cannot log in. The user of the template logs in as
+    before. These names can be the same as those of the other fields.
+  DOC
+
+  p <<DOC
+    Keep the five lines once a machine has started with them and a user has
+    logged in. macOS has then stored passwords that it checks with their help,
+    also that of the template's user. If a later file lacks the lines, macOS
+    may refuse each login of that machine until they are back.
+  DOC
+
+  p <<DOC
     The file has no values, so it cannot set what `locked` says. It has at
-    most 4096 bytes and 32 fields. A name has 1 to 32 characters out of
+    most 4096 bytes and 32 fields of each kind. A name has 1 to 32 characters out of
     `A-Z a-z 0-9 _ -` and is there once. Empty lines and lines that begin
     with `#` are left out.
   DOC
@@ -499,8 +515,9 @@ SRC
     keeps the fields beside its disk in the file `sep-session`, which only its
     owner can read, and its clones, their offline snapshots and their worktree
     labs have them too. A `sep_session` on a VM takes the place of the
-    template's. Without one macOS runs as before, and the log of the machine
-    has one line that names the setting. macOS 13.5 does not ask for this
+    template's. Without one the user of the template logs in, the widgets stay
+    empty, a new user cannot log in, and the log of the machine names the
+    setting. macOS 13.5 does not ask for this
     data, and vmlab refuses the setting there.
   DOC
 
