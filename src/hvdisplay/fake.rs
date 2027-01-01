@@ -11,12 +11,12 @@
 use std::io;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use vmlab_hv_display::protocol::XRGB8888;
 use vmlab_hv_display::{
-    Cursor, DisplayServer, Frame, FrameFlags, FrameSource, InputSink, Message, Pixels, Rect,
+    Capture, Cursor, DisplayServer, Frame, FrameFlags, FrameSource, InputSink, Message, MicrophoneFeed, MicrophoneInput, Pixels, Rect,
     SoundEncoding, SoundSource, SoundTaker,
 };
 
@@ -112,6 +112,40 @@ impl FakeSound {
                 .flatten()
                 .collect(),
         });
+    }
+}
+
+/// The microphone of a guest.
+#[derive(Default)]
+pub(crate) struct FakeMicrophone {
+    /// What the guest records.
+    pub wanted: Mutex<Option<Capture>>,
+    /// What came from a client.
+    pub heard: Mutex<Vec<Message>>,
+    pub is_taken: AtomicBool,
+}
+
+struct Feed(Arc<FakeMicrophone>);
+
+impl MicrophoneInput for FakeMicrophone {
+    fn plug(self: Arc<Self>) -> Option<Box<dyn MicrophoneFeed>> {
+        let was_taken = self.is_taken.swap(true, Ordering::SeqCst);
+        (!was_taken).then(|| Box::new(Feed(self)) as Box<dyn MicrophoneFeed>)
+    }
+}
+
+impl MicrophoneFeed for Feed {
+    fn wanted(&self) -> Option<Capture> {
+        *self.0.wanted.lock().unwrap()
+    }
+    fn give(&self, sound: Message) {
+        self.0.heard.lock().unwrap().push(sound);
+    }
+}
+
+impl Drop for Feed {
+    fn drop(&mut self) {
+        self.0.is_taken.store(false, Ordering::SeqCst);
     }
 }
 
@@ -219,6 +253,13 @@ impl FakeDisplay {
             };
         }
         self.server.publish().unwrap();
+    }
+
+    /// Give the machine a microphone.
+    pub(crate) fn microphone(&self) -> Arc<FakeMicrophone> {
+        let microphone = Arc::<FakeMicrophone>::default();
+        self.server.set_microphone(microphone.clone());
+        microphone
     }
 
     /// Give the machine a sound card.

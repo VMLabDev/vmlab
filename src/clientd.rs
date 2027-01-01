@@ -139,6 +139,10 @@ pub(crate) enum Want {
     Input(String),
     /// One question to its clipboard.
     Clipboard(String),
+    /// What it plays.
+    Sound(String),
+    /// The microphone of this machine for it.
+    Microphone(String),
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -742,10 +746,18 @@ impl Program {
             // Again for each try, because the pairing can be another one now.
             let (link, need) = self.need(name)?;
             // The user can change this at any time, also while a window is open.
-            if matches!(want, Want::Clipboard(_))
-                && !self.servers.load(name).is_ok_and(|known| known.clipboard)
-            {
-                return Err(NoConnection::ClipboardOff);
+            match want {
+                Want::Clipboard(_)
+                    if !self.servers.load(name).is_ok_and(|known| known.clipboard) =>
+                {
+                    return Err(NoConnection::ClipboardOff);
+                }
+                Want::Microphone(_)
+                    if !self.servers.load(name).is_ok_and(|known| known.microphone) =>
+                {
+                    return Err(NoConnection::MicrophoneOff);
+                }
+                _ => {}
             }
             let up = match link.up().await {
                 Ok(up) => up,
@@ -763,6 +775,8 @@ impl Program {
                 Want::Picture(machine) => (Kind::Picture, machine.as_str()),
                 Want::Input(machine) => (Kind::Input, machine.as_str()),
                 Want::Clipboard(machine) => (Kind::Clipboard, machine.as_str()),
+                Want::Sound(machine) => (Kind::Sound, machine.as_str()),
+                Want::Microphone(machine) => (Kind::Microphone, machine.as_str()),
             };
             match up.connection.open(kind, data.as_bytes()).await {
                 Ok(channel) => return Ok((link, need, build, Some(channel))),
@@ -1582,6 +1596,98 @@ mod tests {
             inputs.lock().unwrap().contains(&up)
         })
         .await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn sound_and_the_microphone_go_through_the_connection() {
+        use crate::hvdisplay::fake;
+        use crate::remote_console::tests::Helper;
+        use vmlab_hv_display::{Capabilities, Capture, Client, Message, SoundEncoding};
+
+        const SOUND: u32 = Capabilities::AUDIO | Capabilities::MICROPHONE;
+        async fn receive(client: &Arc<Client>) -> io::Result<Message> {
+            let client = client.clone();
+            let received = tokio::task::spawn_blocking(move || client.receive());
+            received.await.unwrap().map(|packet| packet.message)
+        }
+
+        let display = fake::spawn(30, 20);
+        let (sound, guest) = (display.sound(), display.microphone());
+        let server = server();
+        server.link_daemon_with_display(ALICE, &display.path).await;
+        let mut here = here(&server).await;
+        let socket = here.socket();
+        let helper = Helper::new(async move |want| {
+            let start = async |_| bail!("it was started again");
+            Ok(call_at(&socket, "lab", want, start).await?.0)
+        });
+
+        let speaker = helper.sound(SOUND).await.unwrap();
+        assert_eq!(speaker.capabilities, Capabilities(SOUND));
+        // This one is too old to be played, and the next one is not.
+        sound.play_at(fake::now_ns() - 400_000_000, [1; 48].into_iter());
+        sound.play([2; 48].into_iter());
+        let Message::Sound { pcm, .. } = receive(&speaker).await.unwrap() else {
+            panic!("no sound");
+        };
+        assert_eq!(pcm, [2, 0].repeat(96));
+        // Nothing of this has asked for the microphone.
+        assert!(!guest.is_taken.load(Ordering::SeqCst));
+
+        let capture = Capture {
+            stream: 3,
+            rate: 48_000,
+            channels: 1,
+            encoding: SoundEncoding::S16Le,
+        };
+        *guest.wanted.lock().unwrap() = Some(capture);
+        let microphone = helper.sound(Capabilities::MICROPHONE).await.unwrap();
+        assert!(guest.is_taken.load(Ordering::SeqCst));
+        assert_eq!(
+            receive(&microphone).await.unwrap(),
+            Message::Capture(Some(capture))
+        );
+        let said = Message::Sound {
+            time_ns: 5,
+            stream: 3,
+            rate: 48_000,
+            channels: 1,
+            encoding: SoundEncoding::S16Le,
+            pcm: vec![7; 96],
+        };
+        microphone.send(&said).unwrap();
+        wait_for("the voice", || {
+            guest.heard.lock().unwrap().contains(&said)
+        })
+        .await;
+        // The guest has one microphone.
+        assert!(helper.sound(Capabilities::MICROPHONE).await.is_err());
+        // Turned off in the window.
+        drop(microphone);
+        wait_for("the end of the microphone", || {
+            !guest.is_taken.load(Ordering::SeqCst)
+        })
+        .await;
+
+        // After a cut the viewer connects again.
+        here.wire.cut().await;
+        while receive(&speaker).await.is_ok() {}
+        here.wire.mend().await;
+        let speaker = helper.sound(SOUND).await.unwrap();
+        sound.play([3; 48].into_iter());
+        let again = receive(&speaker).await.unwrap();
+        assert!(matches!(again, Message::Sound { .. }), "{again:?}");
+
+        let file = here.folder.path().join("config/servers/lab/server.json");
+        let mut entry: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        entry["microphone"] = false.into();
+        std::fs::write(&file, entry.to_string()).unwrap();
+        let refused = here.call(Want::Microphone("web/a".into())).await;
+        let refused = refused.map(|_| ()).unwrap_err().to_string();
+        assert!(refused.contains("`\"microphone\": false`"), "{refused}");
+        assert!(helper.sound(Capabilities::MICROPHONE).await.is_err());
+        assert!(!guest.is_taken.load(Ordering::SeqCst));
     }
 
     /// The lab daemon of a machine with a clipboard.

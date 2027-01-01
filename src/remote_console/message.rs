@@ -1,4 +1,5 @@
-//! The messages of the channels `picture`, `input` and `clipboard` (section 6a of the design).
+//! The messages of the channels `picture`, `input`, `clipboard`, `sound` and `microphone`
+//! (section 6a of the design).
 //! A number has its lowest byte first, and the first byte of a message is its kind.
 //!
 //! Neither side trusts the other one. What the client gets from a server is
@@ -30,6 +31,10 @@ const PACK_FROM: usize = 4096;
 /// The largest display message of an `input` channel: a cursor with 1024 pixels on
 /// each side.
 const DISPLAY: usize = 24 + 1024 * 1024 * 4;
+
+/// The largest display message of a channel with sound. A piece of vmlab-hv has some
+/// milliseconds and is much shorter.
+const SOUND: usize = 128 * 1024;
 
 const START: u8 = 1;
 const SHOWN: u8 = 2;
@@ -301,19 +306,55 @@ pub fn decode_input(bytes: &[u8]) -> io::Result<Message> {
 pub fn decode_state(bytes: &[u8]) -> io::Result<Message> {
     let message = match bytes {
         [PLAIN, message @ ..] => Message::decode(message)?,
-        [PACKED, packed @ ..] => {
-            let size = unpacked_size(packed)
-                .filter(|size| *size <= DISPLAY)
-                .ok_or_else(|| bad("a cursor is too large"))?;
-            let mut message = vec![0; size];
-            unpack(&mut Decompressor::new()?, packed, &mut message)?;
-            Message::decode(&message)?
-        }
+        [PACKED, packed @ ..] => unpack_display(packed, DISPLAY)?,
         _ => return Err(bad("an unknown message with a cursor")),
     };
     match is_state(&message) {
         true => Ok(message),
         false => Err(bad("a display message that is no cursor")),
+    }
+}
+
+fn unpack_display(packed: &[u8], limit: usize) -> io::Result<Message> {
+    let size = unpacked_size(packed)
+        .filter(|size| *size <= limit)
+        .ok_or_else(|| bad("a display message is too large"))?;
+    let mut message = vec![0; size];
+    unpack(&mut Decompressor::new()?, packed, &mut message)?;
+    Message::decode(&message)
+}
+
+// ---- The channels `sound` and `microphone` -------------------------------
+
+/// Packs the messages of sound. Silence gets very short, and a piece that does not get
+/// shorter goes out as it is, so this loses nothing and holds nothing back.
+pub struct SoundPacker(Compressor<'static>);
+
+impl SoundPacker {
+    pub fn new() -> io::Result<Self> {
+        Ok(Self(Compressor::new(LEVEL)?))
+    }
+
+    pub fn encode(&mut self, message: &Message) -> io::Result<Vec<u8>> {
+        let bytes = message.encode()?;
+        if bytes.len() > SOUND {
+            return Err(bad("a piece of sound is too long"));
+        }
+        let packed = self.0.compress(&bytes)?;
+        Ok(match packed.len() < bytes.len() {
+            true => [&[PACKED][..], &packed].concat(),
+            false => [&[PLAIN][..], &bytes].concat(),
+        })
+    }
+}
+
+/// What the other side sent with sound. Which of these messages it may send there is
+/// for the caller to say.
+pub fn decode_sound(bytes: &[u8]) -> io::Result<Message> {
+    match bytes {
+        [PLAIN, message @ ..] if message.len() <= SOUND => Message::decode(message),
+        [PACKED, packed @ ..] => unpack_display(packed, SOUND),
+        _ => Err(bad("an unknown message with sound")),
     }
 }
 

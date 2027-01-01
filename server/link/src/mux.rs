@@ -118,10 +118,14 @@ pub enum Kind {
     Input,
     /// One question or one text for the clipboard of a machine.
     Clipboard,
+    /// What a machine plays.
+    Sound,
+    /// What the microphone of the client hears, for a machine.
+    Microphone,
 }
 
 impl Kind {
-    pub const ALL: [Kind; 10] = [
+    pub const ALL: [Kind; 12] = [
         Kind::Status,
         Kind::Command,
         Kind::Files,
@@ -132,6 +136,8 @@ impl Kind {
         Kind::Picture,
         Kind::Input,
         Kind::Clipboard,
+        Kind::Sound,
+        Kind::Microphone,
     ];
 
     pub fn code(self) -> u16 {
@@ -146,6 +152,8 @@ impl Kind {
             Kind::Picture => 8,
             Kind::Input => 9,
             Kind::Clipboard => 10,
+            Kind::Sound => 11,
+            Kind::Microphone => 12,
         }
     }
 
@@ -161,7 +169,9 @@ impl Kind {
             | Kind::Vnc
             | Kind::Ports
             | Kind::Picture
-            | Kind::Input => Class::Interactive,
+            | Kind::Input
+            | Kind::Sound
+            | Kind::Microphone => Class::Interactive,
             // A long text must not hold up keys and pictures.
             Kind::Files | Kind::Forward | Kind::Clipboard => Class::Bulk,
         }

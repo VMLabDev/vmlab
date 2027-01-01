@@ -33,18 +33,28 @@ impl NativeViewer {
     fn command(&self, lab: &str, vm: &str) -> Command {
         let display = crate::paths::machine_runtime_dir(lab, crate::paths::MachineKind::Vm, vm)
             .join("display.sock");
-        self.command_at(&display, &crate::paths::lab_socket(lab), vm)
+        self.command_at(&display, &crate::paths::lab_socket(lab), None, vm)
     }
 
     /// The viewer for a display at this socket. The clipboard is asked for at `lab`, the
-    /// control socket of the lab.
-    pub fn command_at(&self, display: &Path, lab: &Path, vm: &str) -> Command {
+    /// control socket of the lab. With a socket for `sound` the window plays the sound of
+    /// the machine and has its microphone. For a machine on this host vmlab-hv does that.
+    pub fn command_at(
+        &self,
+        display: &Path,
+        lab: &Path,
+        sound: Option<&Path>,
+        vm: &str,
+    ) -> Command {
         let mut command = Command::new(&self.binary);
         command
             .arg("--display")
             .arg(display)
             .arg("--machine")
             .arg(vm);
+        if let Some(sound) = sound {
+            command.arg("--sound").arg(sound);
+        }
         if let Some(mode) = &self.clipboard {
             command
                 .arg("--lab-socket")

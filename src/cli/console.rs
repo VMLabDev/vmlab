@@ -162,6 +162,9 @@ pub fn run_native(server: &str, lab: &str, vm: &str, clipboard: Option<String>) 
         let socket = folder.path().join("display.sock");
         let listener = crate::labd::one_shot::bind_private(&socket)
             .with_context(|| format!("binding {}", socket.display()))?;
+        let sound_socket = folder.path().join("sound.sock");
+        let sounds = crate::labd::one_shot::bind_private(&sound_socket)
+            .with_context(|| format!("binding {}", sound_socket.display()))?;
         let lab_socket = folder.path().join("lab.sock");
         let _clipboard = match viewer.clipboard {
             Some(_) => {
@@ -175,7 +178,7 @@ pub fn run_native(server: &str, lab: &str, vm: &str, clipboard: Option<String>) 
             }
             None => None,
         };
-        let command = viewer.command_at(&socket, &lab_socket, vm);
+        let command = viewer.command_at(&socket, &lab_socket, Some(&sound_socket), vm);
         let mut window = tokio::process::Command::from(command)
             .spawn()
             .context("starting vmlab-hv-viewer")?;
@@ -184,7 +187,8 @@ pub fn run_native(server: &str, lab: &str, vm: &str, clipboard: Option<String>) 
         tokio::select! {
             _ = window.wait() => Ok(()),
             // The viewer sees that this program has gone, and closes its window.
-            end = remote_console::client::serve(listener, &machine, open) => end,
+            end = remote_console::client::serve(listener, &machine, &open) => end,
+            end = remote_console::sound::serve(sounds, &machine, &open) => end,
         }
     })
 }

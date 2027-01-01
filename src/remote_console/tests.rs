@@ -8,15 +8,18 @@ use std::time::Duration;
 use tokio::io::AsyncWriteExt as _;
 use tokio::net::{UnixListener, UnixStream};
 use tokio::time::{sleep, timeout};
-use vmlab_hv_display::{Capabilities, Client, Cursor, FrameFlags, Message, Rect};
+use vmlab_hv_display::{
+    Capabilities, Client, Cursor, FrameFlags, Message, Rect, SoundEncoding,
+};
 use vmlab_link::conn::{Connection, send_message};
 use vmlab_link::mux::{Kind, Side};
 
 use super::message::{
-    CODECS, Clip, FromClient, FromServer, Packer, decode_input, decode_state, encode_display,
+    CODECS, Clip, FromClient, FromServer, Packer, SoundPacker, decode_input, decode_sound,
+    decode_state, encode_display,
 };
 use super::picture::{BLOCK, Marks, Receiver, Sender, Size};
-use super::{client, server};
+use super::{client, server, sound};
 use crate::clientd::Want;
 use crate::hvdisplay::Surface;
 use crate::hvdisplay::fake::{self, FakeDisplay, pattern};
@@ -71,6 +74,38 @@ fn a_message_for_the_clipboard_has_these_bytes() {
     }
     for wrong in [&[][..], &[0], &[1, 0], &[3, 0], &[4, 0xc3], &[5]] {
         assert!(Clip::decode(wrong).is_err(), "{wrong:?}");
+    }
+}
+
+#[test]
+fn a_piece_of_sound_goes_out_as_it_is_or_packed() {
+    let sound = |pcm: Vec<u8>| Message::Sound {
+        time_ns: 7,
+        stream: 1,
+        rate: 48_000,
+        channels: 2,
+        encoding: SoundEncoding::S16Le,
+        pcm,
+    };
+    let mut packer = SoundPacker::new().unwrap();
+    // No two of these bytes follow each other twice.
+    let noise = (0..=255u8).flat_map(|n| [n, n.wrapping_mul(73) ^ 0x5a]);
+    let noisy = sound(noise.collect());
+    let bytes = packer.encode(&noisy).unwrap();
+    assert_eq!(bytes, [&[1][..], &noisy.encode().unwrap()].concat());
+    assert_eq!(decode_sound(&bytes).unwrap(), noisy);
+    let silent = sound(vec![0; 1920]);
+    let bytes = packer.encode(&silent).unwrap();
+    assert_eq!(bytes[..5], [2, 0x28, 0xb5, 0x2f, 0xfd], "one zstd frame");
+    assert!(bytes.len() < 64, "{}", bytes.len());
+    assert_eq!(decode_sound(&bytes).unwrap(), silent);
+
+    // V12 holds here too: nobody unpacks more than a piece can have.
+    let large = sound(vec![0; 1 << 20]);
+    assert!(packer.encode(&large).is_err());
+    let bomb = zstd::bulk::compress(&large.encode().unwrap(), 1).unwrap();
+    for wrong in [&[][..], &[0], &[1], &[2], &[2, 1, 2], &[&[2][..], &bomb].concat()] {
+        assert!(decode_sound(wrong).is_err(), "{} bytes", wrong.len());
     }
 }
 
@@ -355,10 +390,12 @@ impl Helper {
         let thread = std::thread::spawn(move || {
             let runtime = tokio::runtime::Runtime::new().unwrap();
             runtime.block_on(async {
-                let listener = UnixListener::bind(socket).unwrap();
+                let listener = UnixListener::bind(&socket).unwrap();
+                let sounds = UnixListener::bind(socket.with_file_name("sound.sock")).unwrap();
                 ready.send(()).unwrap();
                 tokio::select! {
-                    end = client::serve(listener, "web/a", open) => panic!("{end:?}"),
+                    end = client::serve(listener, "web/a", &open) => panic!("{end:?}"),
+                    end = sound::serve(sounds, "web/a", &open) => panic!("{end:?}"),
                     _ = stopped => {}
                 }
             });
@@ -378,6 +415,17 @@ impl Helper {
             .await
             .unwrap()
             .unwrap()
+    }
+
+    /// A connection of the viewer for sound or for the microphone.
+    pub async fn sound(&self, capabilities: u32) -> std::io::Result<Arc<Client>> {
+        let socket = self.folder.path().join("sound.sock");
+        let connect = move || {
+            let stream = StdStream::connect(socket)?;
+            stream.set_read_timeout(Some(Duration::from_secs(20)))?;
+            Client::from_stream(stream, Capabilities(capabilities)).map(Arc::new)
+        };
+        tokio::task::spawn_blocking(connect).await.unwrap()
     }
 }
 
