@@ -45,6 +45,11 @@ fn check(bags: &mut KeyBags, secret: &[u8], token: &[u8], verifier: &[u8]) -> Re
     run(bags, CHECK, &body(&rest)).map(|answer| assert_eq!(answer, [0; 8]))
 }
 
+fn token(bags: &mut KeyBags, verifier: &[u8], secret: &[u8]) -> Result<Vec<u8>, Fail> {
+    let rest = [&part(secret)[..], &part(verifier), &part(&USER_1)];
+    run(bags, TOKEN, &body(&rest)).map(|answer| first(&answer))
+}
+
 const WRONG: Result<(), Fail> = Err(Fail::Status(WRONG_SECRET));
 const REFUSED: Result<(), Fail> = Err(Fail::Status(FAILED));
 
@@ -115,20 +120,45 @@ fn wrong_passwords_are_counted_for_each_verifier_and_outlive_a_restart() {
         assert_eq!(check(&mut bags, b"no", &[], &one), WRONG);
         assert_eq!(wrong(&bags), [tries, 0]);
     }
-    assert_eq!(wrong(&bags), [3, 0]);
+    assert!(token(&mut bags, &one, b"no").is_err());
+    assert_eq!(wrong(&bags), [4, 0]);
     // No password is no guess.
     assert_eq!(check(&mut bags, &[], &[], &one), WRONG);
-    assert_eq!(wrong(&bags), [3, 0]);
+    assert_eq!(wrong(&bags), [4, 0]);
     drop(bags);
     let mut bags = KeyBags::open(path).unwrap();
-    assert_eq!(wrong(&bags), [3, 0]);
+    assert_eq!(wrong(&bags), [4, 0]);
     assert_eq!(check(&mut bags, OTHER, &[], &two), Ok(()));
-    assert_eq!(wrong(&bags), [3, 0]);
+    assert_eq!(wrong(&bags), [4, 0]);
     assert_eq!(check(&mut bags, SECRET, &[], &one), Ok(()));
     assert_eq!(wrong(&bags), [0, 0]);
     // A restart of the guest alone unloads the bags and keeps the verifiers.
     bags.unload_all();
     assert_eq!(check(&mut bags, SECRET, &[], &one), Ok(()));
+}
+
+/// A token is made and opened only with the password of its own verifier.
+#[test]
+fn a_token_needs_the_password_of_its_own_verifier() {
+    let mut bags = KeyBags::in_memory();
+    let one = new(&mut bags, SECRET, &USER_1).unwrap();
+    let two = new(&mut bags, SECRET, &USER_2).unwrap();
+    assert!(token(&mut bags, &one, OTHER).is_err());
+    assert!(token(&mut bags, &one, &[]).is_err());
+    let access = token(&mut bags, &one, SECRET).unwrap();
+    assert_eq!(check(&mut bags, SECRET, &access, &one), Ok(()));
+    assert_eq!(check(&mut bags, OTHER, &access, &one), WRONG);
+    assert_eq!(check(&mut bags, SECRET, &access, &two), REFUSED);
+    for at in 0..access.len() {
+        let mut changed = access.clone();
+        changed[at] ^= 1;
+        assert_eq!(
+            check(&mut bags, SECRET, &changed, &one),
+            REFUSED,
+            "byte {at}"
+        );
+    }
+    assert_eq!(check(&mut bags, SECRET, &access[1..], &one), REFUSED);
 }
 
 /// A request that is not known whole makes nothing, and the number of

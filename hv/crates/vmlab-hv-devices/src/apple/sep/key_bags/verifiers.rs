@@ -13,6 +13,10 @@
 //! counted before it is tried, as for a bag. The machine keeps a record of the
 //! one verifier of each user, with the number of its last block. A new one of
 //! the same user takes its place, and the older block is refused from then on.
+//!
+//! **An access token** ([`TOKEN`]) is a key that is sealed under the keys of a
+//! verifier, and only a password of these keys opens it. No command gives it
+//! out.
 
 #[cfg(test)]
 #[path = "verifiers/tests.rs"]
@@ -24,9 +28,12 @@ use super::*;
 pub const NEW: u8 = 0x42;
 /// Check a password with its verifier.
 pub const CHECK: u8 = 0x41;
+/// Make an access token.
+pub const TOKEN: u8 = 0x40;
 
-/// The format of the block of a verifier.
+/// The format of the block of a verifier, and of a token.
 const VERIFIER: [u8; 8] = *b"vmlabVF1";
+const ACCESS: [u8; 8] = *b"vmlabAT1";
 /// The most verifiers that the file of a machine keeps. Then a new one is
 /// refused: to drop another one would take the password of its user.
 pub const MOST_VERIFIERS: usize = 256;
@@ -100,12 +107,101 @@ impl KeyBags {
         let _last = fields.part()?;
         fields.end()?;
         let block = self.verifier(verifier)?;
+        let keys = self.open_verifier(&block, secret)?;
         if !token.is_empty() {
-            return Err(Bad::NotBuilt.into());
+            self.token(token)?.open(&keys).ok_or(Fail::Status(FAILED))?;
         }
-        self.open_verifier(&block, secret)?;
         // No key goes out, and a state of 0.
         Ok(vec![0; 8])
+    }
+
+    pub(super) fn new_token(&mut self, request: &Request) -> Result<Vec<u8>, Fail> {
+        let mut fields = Fields::new(request);
+        fields.long()?;
+        let _options = fields.part()?;
+        let (secret, verifier) = (fields.part()?, fields.part()?);
+        let user = fields.user()?;
+        fields.end()?;
+        // A token that goes with no verifier is not built.
+        if verifier.is_empty() {
+            return Err(Bad::NotBuilt.into());
+        }
+        let block = self.verifier(verifier)?;
+        let keys = self.open_verifier(&block, secret)?;
+        let token = Token::seal(&self.state, user, &keys);
+        // The token, and a part and a state that are empty.
+        Ok([part(&token.0), vec![0; 8]].concat())
+    }
+
+    /// The token in `bytes`, if this machine made it and nothing changed it.
+    fn token(&self, bytes: &[u8]) -> Result<Token, Fail> {
+        Token::check(&self.state, bytes).ok_or(Fail::Status(FAILED))
+    }
+}
+
+/// The block of an access token: its format, a name, the user that it was made
+/// for, a key that is sealed under the keys of a verifier, and an HMAC under the
+/// root key over all of it.
+struct Token([u8; Self::SIZE]);
+
+impl Token {
+    const NAME: usize = 8;
+    const USER: usize = Self::NAME + 16;
+    const NONCE: usize = Self::USER + USER;
+    const SEALED: usize = Self::NONCE + 12;
+    const TAG: usize = Self::SEALED + 32;
+    const MAC: usize = Self::TAG + 16;
+    const SIZE: usize = Self::MAC + 32;
+
+    fn field<const N: usize>(&self, at: usize) -> [u8; N] {
+        self.0[at..at + N].try_into().expect("a field of the token")
+    }
+
+    fn mac(&self, state: &State) -> HmacSha256 {
+        mac(&state.key(b"access token"), &[&self.0[..Self::MAC]])
+    }
+
+    fn cipher(keys: &Keys) -> Aes256Gcm {
+        let key: Zeroizing<[u8; 32]> = Zeroizing::new(
+            mac(keys[..32].try_into().expect("32 bytes"), &[b"token"])
+                .finalize()
+                .into_bytes()
+                .into(),
+        );
+        Aes256Gcm::new((&*key).into())
+    }
+
+    fn seal(state: &State, user: User, keys: &Keys) -> Self {
+        let mut token = Self([0; Self::SIZE]);
+        let head = [&ACCESS[..], &random::<16>(), &user, &random::<12>()].concat();
+        token.0[..Self::SEALED].copy_from_slice(&head);
+        let mut key: Zeroizing<[u8; 32]> = Zeroizing::new(random());
+        let nonce = Nonce::from_slice(&head[Self::NONCE..]);
+        let tag = Self::cipher(keys)
+            .encrypt_in_place_detached(nonce, &head, &mut key[..])
+            .expect("32 bytes are not too long for AES-GCM");
+        token.0[Self::SEALED..Self::TAG].copy_from_slice(&key[..]);
+        token.0[Self::TAG..Self::MAC].copy_from_slice(&tag);
+        let tag = token.mac(state).finalize().into_bytes();
+        token.0[Self::MAC..].copy_from_slice(&tag);
+        token
+    }
+
+    fn check(state: &State, bytes: &[u8]) -> Option<Self> {
+        let token = Self(bytes.try_into().ok()?);
+        token.mac(state).verify_slice(&token.0[Self::MAC..]).ok()?;
+        (token.field(0) == ACCESS).then_some(token)
+    }
+
+    /// Whether `keys` open it.
+    fn open(&self, keys: &Keys) -> Option<()> {
+        let mut key: Zeroizing<[u8; 32]> = Zeroizing::new(self.field(Self::SEALED));
+        let head = &self.0[..Self::SEALED];
+        let nonce = Nonce::from_slice(&head[Self::NONCE..]);
+        let tag = Tag::from_slice(&self.0[Self::TAG..Self::MAC]);
+        Self::cipher(keys)
+            .decrypt_in_place_detached(nonce, head, &mut key[..], tag)
+            .ok()
     }
 }
 

@@ -84,7 +84,7 @@ pub fn version(command: u8) -> Option<u32> {
         MAKE => 4,
         SAVE | SESSION_STATE | SET_SESSION | CHECK => 1,
         LOAD | UNLOAD | NAME | WRAP | UNLOCK | EXTENDED_STATE | UNWRAP => 0,
-        verifiers::NEW | verifiers::CHECK => 0,
+        verifiers::NEW | verifiers::CHECK | verifiers::TOKEN => 0,
         _ => return None,
     })
 }
@@ -755,6 +755,7 @@ impl KeyBags {
             UNWRAP => self.unwrap(request),
             verifiers::NEW => self.new_verifier(request),
             verifiers::CHECK => self.check_verifier(request),
+            verifiers::TOKEN => self.new_token(request),
             _ => return None,
         })
     }
