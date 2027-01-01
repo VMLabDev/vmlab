@@ -263,7 +263,8 @@ meaning yet, so each must be zero.
 | `picture` | 8 | interactive | S4 | The pictures of a machine without loss: section 6a. The data of `OPEN` is as for `vnc` |
 | `input` | 9 | interactive | S4 | Keys, buttons and the pointer to a machine, and its cursor back: section 6a |
 | `clipboard` | 10 | bulk | S4 | One request for the clipboard of a machine: section 6a |
-| `sound` | | interactive | S4 | The sound of a machine: V11 of [t2-console.md](t2-console.md) |
+| `sound` | 11 | interactive | S4 | What a machine plays: section 6a |
+| `microphone` | 12 | interactive | S4 | The microphone of the client for a machine, when its user turned it on: section 6a |
 
 The later cards add the messages of their kinds to this document.
 
@@ -275,7 +276,8 @@ data. A kind that the link daemon cannot serve yet gets `REFUSE` with the code 2
 directory of the account, and copies bytes both ways until one side ends. It opens no port.
 A name that is not made of two DNS labels, and a machine without a console, get `REFUSE`
 with the code 3. A connection has at most 32 consoles at a time. A `picture` channel counts as
-one, and so many `input` channels and as many `clipboard` channels may be open beside them.
+one, and so many channels of each of the kinds `input`, `clipboard`, `sound` and `microphone`
+may be open beside them.
 
 - **X10.** `vmlab console` runs in two steps. First the command runs on the server like each
   other one, and only looks: which lab the folder means, if the machine is there, runs and
@@ -368,6 +370,10 @@ is found by the missing `PONG` (section 9).
 | One side of a picture, and all of its pixels | 16,384 pixels, 256 MiB | the client ends the channel |
 | One display message in `input`, after unpacking | 4 MiB and 24 bytes | the reader ends the channel |
 | One text in `clipboard` | 16 MiB | the reader ends the channel |
+| One display message in `sound` and `microphone`, after unpacking | 128 KiB | the reader ends the channel |
+| Sound that waits for the connection | 300 ms | the piece is left out |
+| Sound that waits in the client, and in vmlab-hv for the microphone | 250 ms, and 1 s in all | what is too much is cut out |
+| Sound that waits in the PulseAudio server of the client | 21 ms, and twice as much each time that it ran out, up to 250 ms | nothing more is written |
 
 - **C22.** The numbers are constants in one place, and each has a test. A full table of
   unknown connections does not touch the ones that are up. The port service must stay
@@ -1154,6 +1160,44 @@ A number has its lowest byte first. The first byte of each message is its kind.
   `"clipboard": false` in the `server.json` of a server turns it off (K3). The client program
   looks at it for each request, so it also holds for a window that is open.
 
+`sound` and `microphone`:
+
+| From | Kind | Content |
+|---|---|---|
+| Both | 1 plain | One message of the display protocol of vmlab-hv |
+| Both | 2 packed | The same as one zstd frame, when that is shorter |
+
+- **I14.** The first message comes from the server and is the `Hello` of vmlab-hv, with what the
+  machine has. On `sound` only pieces of sound follow, from the server. On `microphone` the
+  server says in which form the guest records, or that it does not, and the client sends
+  pieces in that form. Any other message ends the channel. So the viewer reads the same as from
+  vmlab-hv, on a second socket that the helper has for it (`--sound`), with a connection for
+  the sound and another one for the microphone.
+- **I15.** The link daemon takes the sound at the `display.sock` of the machine, with the same
+  capability as a recording (PRD §11.1). Each of them gets all of it, so both work at the
+  same time. vmlab-hv also plays at the sound server of its own computer, if there is one.
+- **I16.** There is no codec (V11). Without one the sound of a machine is 1.5 Mbit/s. zstd makes
+  silence 24 times smaller, and does nothing for other sound. The numbers and the licences are
+  in [s4-sound.md](s4-sound.md). A piece has the length that the sound card of the guest
+  plays at once, some milliseconds, and nothing waits for a second piece.
+- **I17.** Two clocks are never the same: that of the server, at which the guest plays, and that
+  of the sound card of the client. The viewer holds 10 ms of sound back, and changes the speed
+  of what it plays by at most 0.2 %, slowly, so that this part stays the same. So no
+  delay grows, and nothing is left out or played twice. When pieces come too late, the
+  part that it holds back grows with each of them, up to 250 ms, and gets smaller again after 5 minutes
+  without one. More than that is cut out, with a crossfade of 5 ms. vmlab-hv
+  does the same for the microphone, in the other direction.
+  A sound server that takes much at once, as that of WSLg does, has up to 250 ms of its own.
+- **I18.** A machine has a microphone only when its lab file says so (`microphone = true`). The
+  window of the viewer has it off at first. Its menu (I11) turns it on, for this window and until
+  it is closed or turned off there, and the title then begins with `[microphone on]` (V10). Only after that the
+  viewer makes the connection for it, and only the client opens the channel, so a
+  server cannot ask for it. The sound server of the client records only while the guest
+  does, and the title says that too. `"microphone": false` in the `server.json` of a server
+  refuses each new channel (K3).
+- **I19.** While a client gives its microphone, the guest does not hear one of the server. One
+  window at a time can do that, and another one says that it is not connected.
+
 ## 7. Two clients and one lab
 
 - **F17.** A lab runs from the client that started it. Its root is in the mount of that
@@ -1624,4 +1668,4 @@ have added files, ports, console, clipboard and microphone. The result is in
 | O3 | Decided: messages of bytes, with the content after them. Small files do not come with the list, and `fetch` gets one in one round trip (section 6.5) | S1 |
 | O4 | Resolved in section 8.3. Unnamed results go under `vmlab-results/` in the client lab. | S3 |
 | O5 | Labs in linked git worktrees on a frozen lab (PRD §21). They need the main checkout, which is outside of the lab folder. Refused until a card covers them | after S5 |
-| O6 | Decided for the picture: changed blocks without loss as the base, and VP9 in 4:4:4 for an area that changes all the time. Decided for the clipboard: only when the user asked for it (I12, I13). Proposed for the rest: sound without a codec, the microphone off until the user turns it on ([t2-console.md](t2-console.md), V1 to V12). S4 confirms the proposals | T2, S4 |
+| O6 | Decided for the picture: changed blocks without loss as the base, and VP9 in 4:4:4 for an area that changes all the time. Decided for the clipboard: only when the user asked for it (I12, I13). Decided for the sound: no codec (I16), the microphone off until the user turns it on (I18) | T2, S4 |

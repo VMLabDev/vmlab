@@ -81,6 +81,16 @@ sleep. Playback writes are limited to the server's writable space. Capture
 handles both data and holes, then discards the server fragment. Work per
 iteration is bounded. Neither backend waits on the server in the device path.
 
+`HostAudio::open_deep` is playback for a program that can wait, the viewer of a
+machine on a server. With PulseAudio such a stream keeps 21 ms in the server at
+first and twice as much each time that the server ran out of sound, up to
+250 ms. The next stream of the process begins with that depth. A server that
+takes much at once needs it: the sink of WSLg asks for about 50 ms, and a device
+stream can never have more than 21 ms there. Such a stream writes only what its ring
+has, and no silence in place of what is not there yet. Only what the server has
+already played as silence is written as such, because the server drops it, and
+what a stream needs to fill a new depth.
+
 ## The tap: a way out for what the guest plays
 
 `TapHost` (`tap.rs`) wraps the host backend of the machine, whichever it is,
@@ -174,8 +184,8 @@ machines or endpoints may still use the library.
 
 ## Verification
 
-Run backend checks with `cargo check -p vmlab-hv-devices --all-features --all-targets`.
-Run audio tests with `cargo test -p vmlab-hv-devices --all-features audio:: -- --nocapture`.
+Run backend checks with `cargo check -p vmlab-hv-audio --all-features --all-targets`.
+Run audio tests with `cargo test -p vmlab-hv-audio --all-features -- --nocapture`.
 Real playback tests exercise both encodings and channel counts against the host
 server. They print a named skip reason if the server socket is unavailable.
 The PulseAudio test also opens capture streams and verifies worker joins.

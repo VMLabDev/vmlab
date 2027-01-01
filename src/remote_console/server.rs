@@ -35,13 +35,13 @@ const QUEUE: usize = 4;
 const INPUT_QUEUE: usize = 64;
 
 /// Time for the first message of the client, and for the machine to answer.
-const PATIENCE: Duration = Duration::from_secs(10);
+pub(super) const PATIENCE: Duration = Duration::from_secs(10);
 
 /// More areas than this in one frame count as the whole picture.
 const AREAS: usize = 4096;
 
 /// Connects to the machine for the pictures, or for the input.
-async fn connect(socket: &Path, capabilities: u32) -> anyhow::Result<Machine> {
+pub(super) async fn connect(socket: &Path, capabilities: u32) -> anyhow::Result<Machine> {
     let socket: PathBuf = socket.to_owned();
     let client = tokio::task::spawn_blocking(move || {
         let stream = UnixStream::connect(&socket)?;
@@ -67,7 +67,7 @@ pub(crate) async fn connect_input(socket: &Path) -> anyhow::Result<Machine> {
 /// A connection to the display of a machine. It ends with this value, and with it the
 /// threads that wait for it.
 pub(crate) struct Machine {
-    client: Arc<Client>,
+    pub(super) client: Arc<Client>,
     _end: End,
 }
 
@@ -79,7 +79,7 @@ impl Drop for End {
     }
 }
 
-fn thread(
+pub(super) fn thread(
     name: &str,
     work: impl FnOnce() -> io::Result<()> + Send + 'static,
 ) -> io::Result<std::thread::JoinHandle<()>> {
@@ -93,7 +93,7 @@ fn thread(
         })
 }
 
-fn gone<T>(_: T) -> io::Error {
+pub(super) fn gone<T>(_: T) -> io::Error {
     io::ErrorKind::BrokenPipe.into()
 }
 

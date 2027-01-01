@@ -71,7 +71,7 @@ fn build_tools() -> Result<(), String> {
         &[
             "build",
             "-p",
-            "vmlab-hv-devices",
+            "vmlab-hv-audio",
             "--features",
             "pipewire",
             "--example",

@@ -14,7 +14,8 @@ the file way rests on, and [s0-connection.md](s0-connection.md) those of the enc
 connection. [s1-files.md](s1-files.md) has both together, as they are now, and
 [s1-wsl.md](s1-wsl.md) the same for a client in WSL. [s2-shares.md](s2-shares.md) has the
 shared folders of a guest, [s3-ports.md](s3-ports.md) the port forwards,
-[s4-console.md](s4-console.md) the console in the native viewer, and
+[s4-console.md](s4-console.md) the console in the native viewer,
+[s4-sound.md](s4-sound.md) its sound and the microphone, and
 [s4-wsl.md](s4-wsl.md) how that viewer draws in WSL.
 [s0-review.md](s0-review.md) is the security review of S0, and
 [s1-review.md](s1-review.md) that of the files of the client.

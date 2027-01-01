@@ -123,6 +123,7 @@ cargo fmt --all --check
 cargo clippy -p vmlab-hv-devices -p vmlab-hv-vmm -p vmlab-hv-tests --all-targets --all-features -- -D warnings
 cargo test -p vmlab-hv-devices --all-features hda:: -- --nocapture
 cargo test -p vmlab-hv-devices --all-features audio:: -- --nocapture --test-threads=1
+cargo test -p vmlab-hv-audio --all-features -- --nocapture --test-threads=1
 cargo test -p vmlab-hv-tests --test audio_guest -- --nocapture --test-threads=1
 cargo test -p vmlab-hv-tests --test audio_windows windows_inbox_hda_starts_and_plays_via_s1 -- --nocapture
 cargo test -p vmlab-hv-vmm --features testing audio:: -- --nocapture

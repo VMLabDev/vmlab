@@ -226,6 +226,13 @@ page cmd_server {
   DOC
 
   p <<DOC
+    A machine on the server never hears the microphone of this machine before you
+    turn it on in its window. To refuse it always for this server, write
+    `"microphone": false` into the same file. A microphone that is on already stays
+    on until you turn it off.
+  DOC
+
+  p <<DOC
     When the connection is lost, running machines go on. A command that only
     shows something ends, such as `status`, `shell`, `logs`, `console` and `tail`.
     So does one that reads its input: `template login --password-stdin` and

@@ -5702,7 +5702,11 @@ pub fn assemble(desc: &MachineDescription) -> Result<crate::virt::Assembled, Vmm
         }
     }
 
-    *shared.sound.lock() = sound.map(|host| host.tap());
+    *shared.sound.lock() = desc
+        .audio
+        .as_ref()
+        .zip(sound)
+        .map(|(section, host)| crate::audio::ways(section, &host));
 
     // What the CPUs read and write all the time is on huge pages, which the
     // host does not move under them (card #3695).

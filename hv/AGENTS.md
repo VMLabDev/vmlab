@@ -22,6 +22,7 @@ and say so in your report.
 - `vmlab-hv`: the binary. Parses `--machine`, `--control`, `--paused` and wires the VMM.
 - `vmlab-hv-proto`: the machine description and the control protocol. vmlab depends on it.
 - `vmlab-disk`: the `DiskImage` seam, the raw and qcow2 implementations, and the image operations in `ops`. vmlab depends on it.
+- `vmlab-hv-audio`: the sound servers of the host behind the trait `HostAudio`, and `Line`, the buffer for sound that comes over a network. The device models and the viewer use it.
 - `vmlab-hv-devices`: device models written against the traits in its `lib.rs` (`BusDevice`, `PciDevice`, `VirtioDevice`, `IrqLine`, `MsiSink`, `Snapshot`). They know nothing about KVM.
 - `vmlab-hv-vmm`: KVM, guest memory, vCPUs, the buses, the machine model, the control server, and snapshot orchestration.
 

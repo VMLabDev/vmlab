@@ -8,7 +8,8 @@
 //! channel of their own, and the cursor comes back on it, so neither waits for a
 //! large picture.
 //!
-//! [`clipboard`] carries the text of both clipboards when the user asked for it.
+//! [`sound`] has what the machine plays, and the microphone of the client when the user
+//! has turned it on. [`clipboard`] carries the text of both clipboards when the user asked for it.
 //! [`message`] has the bytes of all these channels, and [`picture`] finds what changed
 //! and puts it together again.
 
@@ -21,5 +22,6 @@ mod measure;
 pub(crate) mod message;
 pub(crate) mod picture;
 pub(crate) mod server;
+pub(crate) mod sound;
 #[cfg(test)]
 pub(crate) mod tests;

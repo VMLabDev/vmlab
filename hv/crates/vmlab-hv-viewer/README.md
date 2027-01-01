@@ -2,7 +2,9 @@
 
 A Linux native viewer for the hypervisor's local display socket. The headless
 `Core` handles the protocol, damage, input, and resize. The shell uses winit and
-Vulkan through ash. Audio stays in the hypervisor.
+Vulkan through ash. The sound of a machine on this computer is played
+by vmlab-hv. `--sound PATH` is for a machine on a server: the window plays what comes
+from this display socket, and its menu has the microphone, which is off at first.
 
 ## Run the viewer
 
