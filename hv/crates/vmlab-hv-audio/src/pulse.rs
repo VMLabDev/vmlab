@@ -21,9 +21,9 @@ const MOST: usize = 12_000;
 /// A stream has to run so long before a server that ran out of sound says something: it
 /// does so at each start, and while it takes over a new depth.
 const SETTLE: Duration = Duration::from_millis(200);
-/// What the deep streams of this process keep in the server, in units of 1/48000 s. A
-/// server that took a lot at once does so for the next stream too.
-static DEPTH: AtomicUsize = AtomicUsize::new(256);
+/// What the deep streams of this process keep in the server, in units of 1/48000 s: 21 ms
+/// at first. A server that took a lot at once does so for the next stream too.
+static DEPTH: AtomicUsize = AtomicUsize::new(1024);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Use {
@@ -439,10 +439,10 @@ mod tests {
 
     #[test]
     fn a_server_that_runs_out_of_sound_gets_more_up_to_a_limit() {
-        let depths: Vec<_> = std::iter::successors(Some(256), |depth| Some(deeper(*depth)))
-            .take(8)
+        let depths: Vec<_> = std::iter::successors(Some(1024), |depth| Some(deeper(*depth)))
+            .take(6)
             .collect();
-        assert_eq!(depths, [256, 512, 1024, 2048, 4096, 8192, MOST, MOST]);
+        assert_eq!(depths, [1024, 2048, 4096, 8192, MOST, MOST]);
     }
 
     #[test]

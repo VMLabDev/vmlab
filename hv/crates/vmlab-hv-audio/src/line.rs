@@ -33,9 +33,10 @@ const STEP: f64 = 0.003;
 /// Parts within this time see the same late piece.
 const SAME: f64 = 0.020;
 /// The buffer shrinks after this time without a late piece, and then by
-/// `SHRINK` seconds in each second.
-const CALM: f64 = 30.0;
-const SHRINK: f64 = 0.000_25;
+/// `SHRINK` seconds in each second. A busy computer is late again after some
+/// minutes, and each time that the buffer is too short then is heard.
+const CALM: f64 = 300.0;
+const SHRINK: f64 = 0.000_1;
 /// More than this over what is needed is left out at once.
 const SURPLUS: f64 = 0.030;
 /// The most that waits here when nobody takes it.
@@ -442,7 +443,7 @@ mod tests {
         assert!((1..=4).contains(&heard.breaks), "{heard:?}");
         assert!(heard.bend < SMOOTH, "{heard:?}");
         assert!(heard.most < 0.15, "{heard:?}");
-        let heard = run(8000, 1200, 100.0, |piece| match piece < 2000 {
+        let heard = run(8000, 2400, 100.0, |piece| match piece < 2000 {
             true => bad(piece),
             false => 0.002,
         });

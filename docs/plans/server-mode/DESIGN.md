@@ -373,6 +373,7 @@ is found by the missing `PONG` (section 9).
 | One display message in `sound` and `microphone`, after unpacking | 128 KiB | the reader ends the channel |
 | Sound that waits for the connection | 300 ms | the piece is left out |
 | Sound that waits in the client, and in vmlab-hv for the microphone | 250 ms, and 1 s in all | what is too much is cut out |
+| Sound that waits in the PulseAudio server of the client | 21 ms, and twice as much each time that it ran out, up to 250 ms | nothing more is written |
 
 - **C22.** The numbers are constants in one place, and each has a test. A full table of
   unknown connections does not touch the ones that are up. The port service must stay
@@ -1179,9 +1180,10 @@ A number has its lowest byte first. The first byte of each message is its kind.
   of the sound card of the client. The viewer holds 10 ms of sound back, and changes the speed
   of what it plays by at most 0.2 %, slowly, so that this part stays the same. So no
   delay grows, and nothing is left out or played twice. When pieces come too late, the
-  part that it holds back grows with each of them, up to 250 ms, and gets smaller again after 30 s
+  part that it holds back grows with each of them, up to 250 ms, and gets smaller again after 5 minutes
   without one. More than that is cut out, with a crossfade of 5 ms. vmlab-hv
   does the same for the microphone, in the other direction.
+  A sound server that takes much at once, as that of WSLg does, has up to 250 ms of its own.
 - **I18.** A machine has a microphone only when its lab file says so (`microphone = true`). The
   window of the viewer has it off at first. Its menu (I11) turns it on, for this window and until
   it is closed or turned off there, and the title then begins with `[microphone on]` (V10). Only after that the
