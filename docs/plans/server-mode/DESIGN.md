@@ -1137,6 +1137,10 @@ A number has its lowest byte first. The first byte of each message is its kind.
   Ctrl+Alt+Delete, Alt+Tab, Alt+F4, the Windows key and Windows+Tab (V8). The viewer draws it, so
   it is there for each machine and each desktop. The title says `keyboard grabbed` only when the
   viewer has the grab, and in WSL it does not try, because Windows takes the keys first (L3).
+- **I14.** In WSL the window is one of X11. The viewer draws with Vulkan when that has a graphics
+  card, and otherwise over X11 with shared memory (V7). When Vulkan fails later, the same window is
+  drawn the other way. `VMLAB_VIEWER_DRAW` chooses by hand, and `viewer.log` in the state directory
+  says which way is used and why ([s4-wsl.md](s4-wsl.md)).
 
 `clipboard`:
 

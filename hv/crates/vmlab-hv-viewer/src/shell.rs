@@ -4,9 +4,10 @@ use crate::{
     Core, Options,
     clipboard::Worker,
     connection::{Connection, Event, X11Queue},
+    draw::{Renderer, Way},
     grab::KeyboardGrab,
     menu::{Choice, Menu, strokes},
-    render::{Renderer, TooLarge},
+    render::TooLarge,
     sound::{Microphone, Sound},
 };
 use anyhow::{Context, Result};
@@ -22,11 +23,13 @@ use winit::{
     platform::{
         scancode::PhysicalKeyExtScancode,
         wayland::{EventLoopExtWayland, WindowAttributesExtWayland},
+        x11::EventLoopBuilderExtX11,
     },
     window::{Icon, Window, WindowId},
 };
 
 struct App {
+    way: Way,
     queue: Arc<Mutex<X11Queue>>,
     ready: bool,
     options: Options,
@@ -487,7 +490,11 @@ impl App {
                     } else {
                         self.core.as_ref().map_or(&empty, |core| &core.cursor)
                     };
-                    renderer.present(window, None, None, cursor)?;
+                    let surface = self.core.as_ref().and_then(|core| {
+                        let frame = core.current.as_ref()?;
+                        core.surfaces.get(&frame.surface)
+                    });
+                    renderer.present(window, surface, None, cursor)?;
                 }
             }
             _ => {}
@@ -603,7 +610,7 @@ impl ApplicationHandler<Option<Event>> for App {
                     .with_title("vmlab-hv-viewer")
                     .with_inner_size(winit::dpi::PhysicalSize::new(1024, 768)),
             )?;
-            let renderer = Renderer::new(&window, !self.options.shm)?;
+            let renderer = Renderer::new(&window, !self.options.shm, self.way)?;
             if !renderer.dmabuf() && !self.options.shm {
                 // The client initially requests dma-buf. CpuCopy is sent after the first
                 // configure/frame when Vulkan cannot import; negotiation uses --shm on WSLg.
@@ -662,8 +669,14 @@ impl ApplicationHandler<Option<Event>> for App {
     }
 }
 
-pub fn run(options: Options) -> Result<()> {
-    let event_loop = EventLoop::<Option<Event>>::with_user_event().build()?;
+pub fn run(mut options: Options) -> Result<()> {
+    let way = Way::find(&options)?;
+    options.shm |= way == Way::X11;
+    let mut builder = EventLoop::<Option<Event>>::with_user_event();
+    if way.needs_x11() {
+        builder.with_x11();
+    }
+    let event_loop = builder.build()?;
     let clipboard = Worker::start(&options)?;
     let sound = options.sound.as_deref().map(|path| {
         let machine = options.machine.as_deref().unwrap_or("vmlab-hv");
@@ -681,6 +694,7 @@ pub fn run(options: Options) -> Result<()> {
         }
     })?;
     let mut app = App {
+        way,
         queue,
         ready: false,
         options,

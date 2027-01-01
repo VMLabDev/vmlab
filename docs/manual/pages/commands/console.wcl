@@ -123,6 +123,15 @@ page cmd_console {
   DOC
 
   p <<DOC
+    The native viewer draws with Vulkan. Under WSL without a graphics card that
+    Vulkan can use, it draws over X11 with shared memory instead, which is much
+    faster there. It also changes to that way when Vulkan fails under WSL. To
+    choose by hand, set `VMLAB_VIEWER_DRAW` to `vulkan` or `x11`. The file
+    `viewer.log` in the [state directory](ref_paths) says for each window which way
+    is used and why.
+  DOC
+
+  p <<DOC
     *Unfinished, do not use yet:* for a lab on a server
     ([Labs on a server](guide_server_mode)) the command uses the native viewer
     on your machine. Without one it uses a VNC viewer, chosen as above, and

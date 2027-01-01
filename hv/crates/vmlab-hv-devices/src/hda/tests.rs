@@ -602,6 +602,50 @@ fn malformed_dma_and_unsupported_formats_report_errors_without_panicking() {
 }
 
 #[test]
+fn snapshot_after_guest_closes_sound_stream() {
+    for (input, base, node) in [(false, 0xa0, 2), (true, 0x80, 4)] {
+        let (mut hda, mem, _) = fixture(Arc::new(RecordingHost::new()), true);
+        setup_stream(&mut hda, &mem, input, 4096);
+        write(&mut hda, base, 0, 1);
+        verb(&mut hda, node, 0x70600);
+        verb(&mut hda, node, 0x20000);
+        let state = hda.save_state().unwrap();
+        let (mut restored, _, _) = fixture(Arc::new(RecordingHost::new()), true);
+        restored.restore_state(&state).unwrap();
+        assert_eq!(verb(&mut restored, node, 0xa0000), 0);
+    }
+}
+
+#[test]
+fn snapshot_preserves_disconnected_converter_and_stopped_stream_formats() {
+    let host = RecordingHost::new();
+    let (mut hda, mem, _) = fixture(Arc::new(host.clone()), false);
+    let pcm = samples(1234, -5678, 4096);
+    mem.write_slice(&pcm, GuestAddress(0x4000)).unwrap();
+    setup_stream(&mut hda, &mem, false, pcm.len() as u32);
+    for raw in [0, 0x31, 0xffff] {
+        verb(&mut hda, 2, 0x20000 | raw);
+        let state = hda.save_state().unwrap();
+        verb(&mut hda, 2, 0x20011);
+        hda.restore_state(&state).unwrap();
+        assert_eq!(verb(&mut hda, 2, 0xa0000), raw);
+        interval(&mut hda);
+        assert_eq!(host.periods().last().unwrap().pcm, vec![0; 192]);
+    }
+    verb(&mut hda, 2, 0x20011);
+    interval(&mut hda);
+    assert_eq!(host.periods().last().unwrap().pcm, pcm[..192]);
+
+    write(&mut hda, 0xb2, 0x31, 2);
+    assert_eq!(read(&mut hda, 0xa0, 1) & 2, 0);
+    let state = hda.save_state().unwrap();
+    hda.restore_state(&state).unwrap();
+    assert_eq!(read(&mut hda, 0xb2, 2), 0x31);
+    write(&mut hda, 0xa0, 0x1e, 1);
+    assert_eq!(read(&mut hda, 0xa0, 1) & 2, 0);
+}
+
+#[test]
 fn snapshots_reject_truncation_version_configuration_and_format_before_mutation() {
     let (mut hda, mem, _) = fixture(Arc::new(RecordingHost::new()), false);
     setup_stream(&mut hda, &mem, false, 4096);
@@ -612,7 +656,8 @@ fn snapshots_reject_truncation_version_configuration_and_format_before_mutation(
         (0, 0),
         (4, 1),
         (6 + 256 + 0xb2, 0x31),
-        (6 + 512 + 2 * 24 + 10, 0x31),
+        (6 + 256 + 0xb2, 0),
+        (6 + 256 + 0x80, 2), // capture RUN with zero format
     ] {
         let mut bad = state.clone();
         bad[offset] = byte;

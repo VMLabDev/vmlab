@@ -4,6 +4,7 @@ pub mod app;
 pub mod app_shell;
 pub mod clipboard;
 mod connection;
+mod draw;
 pub mod dropfiles;
 mod grab;
 pub mod input;
@@ -11,7 +12,9 @@ pub mod menu;
 pub mod render;
 pub mod shell;
 pub mod sound;
+mod x11;
 
+pub use draw::Draw;
 use std::collections::HashMap;
 use std::fs::File;
 use std::io;
@@ -24,6 +27,25 @@ use vmlab_hv_display::{Capabilities, Client, FrameFlags, Message, Packet, Rect, 
 
 pub fn invalid(message: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message)
+}
+
+/// Sends what the viewer says to the file in `VMLAB_VIEWER_LOG`. vmlab starts the viewer
+/// without a terminal and names one.
+pub fn open_log() {
+    let Some(path) = std::env::var_os("VMLAB_VIEWER_LOG") else {
+        return;
+    };
+    match std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)
+    {
+        // SAFETY: both descriptors are open, and this runs before any other thread.
+        Ok(file) => unsafe {
+            libc::dup2(file.as_raw_fd(), libc::STDERR_FILENO);
+        },
+        Err(error) => eprintln!("{}: {error}", Path::new(&path).display()),
+    }
 }
 
 /// Whether the desktop is that of WSL, where Windows is around it.
@@ -52,24 +74,28 @@ pub struct Options {
     pub release_chord: String,
     pub shm: bool,
     pub wslg: bool,
+    /// The way to draw, from `--draw` or `VMLAB_VIEWER_DRAW`.
+    pub draw: Draw,
     /// App mode (W7): the control socket of an app session of the mode
     /// `console`, whose windows this viewer shows, one host window each.
     pub app_control: Option<PathBuf>,
     pub clipboard: Option<clipboard::Mode>,
+    pub clipboard_timeout: Duration,
     /// The display socket whose sound this window plays. vmlab gives it for a
     /// machine on a server. That of a machine here plays by itself.
     pub sound: Option<PathBuf>,
 }
 
 impl Options {
-    pub const HELP: &str = "vmlab-hv-viewer --display PATH [--machine NAME [--lab-socket PATH [--clipboard[=both|host-to-guest|guest-to-host]]]] [--release-chord ctrl+alt] [--shm] [--sound PATH] [--app-control PATH]";
+    pub const HELP: &str = "vmlab-hv-viewer --display PATH [--machine NAME [--lab-socket PATH [--clipboard[=both|host-to-guest|guest-to-host]]]] [--release-chord ctrl+alt] [--shm] [--draw auto|vulkan|x11] [--sound PATH] [--app-control PATH]";
 
     pub fn parse(args: impl IntoIterator<Item = String>) -> anyhow::Result<Self> {
         let mut args = args.into_iter();
         let (mut display, mut lab_socket, mut machine) = (None, None, None);
         let mut release_chord = "ctrl+alt".to_owned();
-        let mut shm = false;
+        let (mut shm, mut draw) = (false, None);
         let (mut app_control, mut clipboard, mut sound) = (None, None, None);
+        let mut clipboard_timeout = clipboard::LAB_TIMEOUT;
         while let Some(arg) = args.next() {
             match arg.as_str() {
                 "--display" => {
@@ -101,11 +127,24 @@ impl Options {
                         args.next().ok_or_else(|| invalid("--sound needs a path"))?,
                     ))
                 }
+                "--draw" => {
+                    draw = Some(
+                        args.next()
+                            .ok_or_else(|| invalid("--draw needs auto, vulkan or x11"))?,
+                    )
+                }
                 "--app-control" => {
                     app_control = Some(PathBuf::from(
                         args.next()
                             .ok_or_else(|| invalid("--app-control needs a path"))?,
                     ))
+                }
+                "--clipboard-timeout" => {
+                    let seconds = args
+                        .next()
+                        .ok_or_else(|| invalid("--clipboard-timeout needs seconds"))?
+                        .parse::<std::num::NonZeroU32>()?;
+                    clipboard_timeout = Duration::from_secs(seconds.get().into());
                 }
                 "--clipboard" | "--clipboard=both" => clipboard = Some(clipboard::Mode::Both),
                 "--clipboard=host-to-guest" => clipboard = Some(clipboard::Mode::HostToGuest),
@@ -122,11 +161,14 @@ impl Options {
             clipboard.is_none() || lab_socket.is_some(),
             "--clipboard needs --lab-socket and --machine"
         );
+        // `vmlab console` and `vmlab app` give the environment on, and not this option.
+        let draw = draw.or_else(|| std::env::var("VMLAB_VIEWER_DRAW").ok());
         let wslg_exists = Path::new("/mnt/wslg").exists();
         let wayland = std::env::var("WAYLAND_DISPLAY").ok();
         Ok(Self {
             app_control,
             clipboard,
+            clipboard_timeout,
             sound,
             display: display.ok_or_else(|| invalid(Self::HELP))?,
             lab_socket,
@@ -134,6 +176,7 @@ impl Options {
             release_chord,
             shm: shm_only(shm, wslg_exists, wayland.as_deref()),
             wslg: is_wslg(wslg_exists, wayland.as_deref()),
+            draw: draw.as_deref().unwrap_or_default().parse()?,
         })
     }
 }

@@ -25,7 +25,7 @@ impl HostClipboard for arboard::Clipboard {
 /// for the guest agent (10 s), so a slow guest's answer, or the daemon's
 /// error naming why there is none, is what the bridge sees, not a timeout of
 /// its own.
-const LAB_TIMEOUT: Duration = Duration::from_secs(12);
+pub(crate) const LAB_TIMEOUT: Duration = Duration::from_secs(12);
 /// The longest wait before the next try after a temporary failure (a
 /// timeout, a busy clipboard): short, so a guest that was slow for one
 /// request syncs again within seconds.
@@ -41,6 +41,12 @@ pub struct LabClipboard {
 }
 
 impl LabClipboard {
+    fn from_options(options: &crate::Options) -> Option<(Mode, Self)> {
+        let mut lab = Self::new(options.lab_socket.as_ref()?, options.machine.clone()?);
+        lab.timeout = options.clipboard_timeout;
+        Some((options.clipboard?, lab))
+    }
+
     pub fn new(socket: impl AsRef<Path>, machine: String) -> Self {
         Self {
             socket: socket.as_ref().to_owned(),
@@ -269,12 +275,9 @@ pub struct Worker {
 
 impl Worker {
     pub fn start(options: &crate::Options) -> io::Result<Option<Self>> {
-        let (Some(mode), Some(socket), Some(machine)) =
-            (options.clipboard, &options.lab_socket, &options.machine)
-        else {
+        let Some((mode, mut lab)) = LabClipboard::from_options(options) else {
             return Ok(None);
         };
-        let mut lab = LabClipboard::new(socket, machine.clone());
         Self::spawn(move |receiver| {
             let mut host = match arboard::Clipboard::new() {
                 Ok(host) => host,
@@ -323,6 +326,43 @@ impl Worker {
 mod tests {
     use super::*;
     use std::os::unix::net::UnixListener;
+
+    #[test]
+    fn slow_server_accepts_a_long_clipboard_text_once() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("lab.sock");
+        let listener = UnixListener::bind(&path).unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut line = String::new();
+            BufReader::new(&stream).read_line(&mut line).unwrap();
+            let request: Value = serde_json::from_str(&line).unwrap();
+            assert_eq!(request["args"]["text"].as_str().unwrap().len(), 3 << 20);
+            // Model a 55 s upload and an 8 s guest reply at ten times speed.
+            std::thread::sleep(Duration::from_millis(6300));
+            writeln!(stream, "{}", json!({"type":"resp","id":1,"ok":true})).unwrap();
+        });
+        let mut args = vec![
+            "--display",
+            "display.sock",
+            "--machine",
+            "vm",
+            "--lab-socket",
+            path.to_str().unwrap(),
+            "--clipboard",
+        ];
+        let parse = |args: &[&str]| {
+            let options = crate::Options::parse(args.iter().map(|s| s.to_string())).unwrap();
+            LabClipboard::from_options(&options).unwrap().1
+        };
+        assert_eq!(parse(&args).timeout, Duration::from_secs(12));
+        args.extend(["--clipboard-timeout", "80"]);
+        let mut lab = parse(&args);
+        assert_eq!(lab.timeout, Duration::from_secs(80));
+        lab.timeout /= 10;
+        lab.set(&"x".repeat(3 << 20)).unwrap();
+        server.join().unwrap();
+    }
 
     #[test]
     fn dropping_worker_does_not_wait_for_an_open_lab_request() {

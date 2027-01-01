@@ -193,7 +193,7 @@ def messages(m: Machines) -> None:
         want(result.code != 0 and all(part in result.text for part in parts), f"{why}: {result.text}")
 
     fails("a server that is not known", "not paired", words="--server other status")
-    fails("a command without a way to the server", "does not work with a server yet", words="usb list")
+    fails("a command without a way to the server", "does not work with a server yet", words="worktree export out")
     alice = "XDG_RUNTIME_DIR=/run/user/$(id -u) systemctl --user"
     m.server(f"{alice} stop vmlab-link", "alice")
     fails("the daemon of the account does not run", "The daemon of your account does not run", "vmlab-link.service")

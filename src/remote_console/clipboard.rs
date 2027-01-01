@@ -35,8 +35,18 @@ const PART: usize = 256 * 1024;
 /// Time for the text of a client on a slow connection.
 const PATIENCE: Duration = Duration::from_secs(60);
 
-/// Time for the lab daemon. It gives up the guest after 10 s, and the viewer waits 12 s.
+/// Time for the lab daemon. It gives up the guest after 10 s.
 const ANSWER: Duration = Duration::from_secs(15);
+
+/// The viewer starts waiting before the server receives the text. Allow time
+/// to open the channel and return the reply after both server waits.
+pub(crate) const VIEWER_TIMEOUT: Duration =
+    Duration::from_secs(PATIENCE.as_secs() + ANSWER.as_secs() + 5);
+
+#[test]
+fn viewer_waits_for_both_the_upload_and_the_lab_reply() {
+    assert!(VIEWER_TIMEOUT > PATIENCE + ANSWER);
+}
 
 /// Opens a channel.
 pub(crate) type Open =

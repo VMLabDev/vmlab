@@ -4,6 +4,7 @@ fn main() -> anyhow::Result<()> {
         println!("{}", vmlab_hv_viewer::Options::HELP);
         return Ok(());
     }
+    vmlab_hv_viewer::open_log();
     let options = vmlab_hv_viewer::Options::parse(args)?;
     if options.app_control.is_some() {
         // App mode exits with the program's code (apps console B3). A code

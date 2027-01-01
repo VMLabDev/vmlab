@@ -33,7 +33,7 @@ const PLACES: usize = 256;
 const SPAN: u64 = 1 << 15;
 
 /// Until the client has said its own limit (W4).
-const WAIT: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 20 });
+const WAIT: Duration = Duration::from_secs(20);
 
 /// Files that are opened again at a time, by a new client program.
 const REOPENED: usize = 64;
@@ -618,28 +618,28 @@ impl Remote {
         let remote = self.clone();
         tokio::spawn(async move {
             sleep_until(end).await;
-            let is_same = {
-                let state = remote.lock();
-                state.loss == loss && state.status == Status::Away
-            };
-            if is_same {
-                warn!("the client is away for too long, so its files give errors now");
-                remote.fail(Status::Failed);
-            }
+            remote.fail(Some(loss));
         });
     }
 
     /// The client was removed, and never comes back.
     pub fn remove(&self) {
-        self.fail(Status::Removed);
+        self.fail(None);
     }
 
-    fn fail(&self, status: Status) {
+    /// A timeout applies only to the loss that started it. Removal is unconditional.
+    fn fail(&self, loss: Option<u64>) {
         let ended = {
             let mut state = self.lock();
-            state.status = status;
+            state.status = match loss {
+                Some(number) if state.loss == number && state.status == Status::Away => {
+                    Status::Failed
+                }
+                Some(_) => return,
+                None => Status::Removed,
+            };
             self.failures.fetch_add(1, Ordering::SeqCst);
-            let is_removed = status == Status::Removed;
+            let is_removed = state.status == Status::Removed;
             let ended: Vec<_> = state
                 .waiting
                 .extract_if(.., |_, waiting| is_removed || waiting.reply.is_some())
@@ -651,11 +651,32 @@ impl Remote {
             }
             ended
         };
+        if loss.is_some() {
+            warn!("the client is away for too long, so its files give errors now");
+        }
         self.room.notify_waiters();
         for (_, waiting) in ended {
             waiting.end(Err(Errno::IO));
         }
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn reconnect_at_the_loss_warning_stays_up() {
+    let remote = Remote::new();
+    // Complete the session handshake as soon as the timeout is reported.
+    let client = remote.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .with_max_level(tracing::Level::WARN)
+        .with_writer(move || {
+            client.lock().status = Status::Up;
+            std::io::sink()
+        })
+        .finish();
+    let _guard = tracing::subscriber::set_default(subscriber);
+    remote.lost(Instant::now());
+    tokio::time::sleep(WAIT + Duration::from_secs(1)).await;
+    assert_eq!(remote.lock().status, Status::Up);
 }
 
 /// Runs this when it is dropped.
