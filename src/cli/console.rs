@@ -177,7 +177,7 @@ pub fn run_native(server: &str, lab: &str, vm: &str, clipboard: Option<String>) 
         };
         let command = viewer.command_at(&socket, &lab_socket, vm);
         let mut window = tokio::process::Command::from(command)
-            .stderr(viewer::native_log(&format!("{server}: {lab}/{vm}")))
+            .envs(viewer::native_log(&format!("{server}: {lab}/{vm}")))
             .spawn()
             .context("starting vmlab-hv-viewer")?;
         let machine = format!("{lab}/{vm}");

@@ -84,6 +84,7 @@ over when Vulkan fails.
 by hand. `vulkan` leaves the kind of window to the desktop, also in WSL. `x11` works on
 each Linux desktop with an X server. The first line that the viewer prints names the
 way and the reason. App mode prints it only in WSL or after a choice by hand.
+`VMLAB_VIEWER_LOG` names a file that gets what the viewer prints. vmlab sets it.
 
 The way over X11 (`src/x11.rs`) compares squares of 64x64 pixels with the last
 picture and copies only the ones that changed. The X server takes them out of a memfd

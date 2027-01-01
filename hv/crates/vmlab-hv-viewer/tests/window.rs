@@ -1400,3 +1400,20 @@ fn exercise(mode: &str) {
     );
     assert!(replacement_peer.wait().unwrap().success());
 }
+
+#[test]
+fn what_the_viewer_says_goes_to_the_log_that_vmlab_names() {
+    let folder = tempfile::tempdir().unwrap();
+    let log = folder.path().join("viewer.log");
+    std::fs::write(&log, "before\n").unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_vmlab-hv-viewer"))
+        .args(["--display", "none", "--draw", "paper"])
+        .env("VMLAB_VIEWER_LOG", &log)
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    assert!(output.stderr.is_empty());
+    let text = std::fs::read_to_string(&log).unwrap();
+    assert!(text.starts_with("before\n"));
+    assert!(text.contains("\"paper\""), "{text}");
+}

@@ -28,6 +28,25 @@ pub fn invalid(message: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message)
 }
 
+/// Sends what the viewer says to the file in `VMLAB_VIEWER_LOG`. vmlab starts the viewer
+/// without a terminal and names one.
+pub fn open_log() {
+    let Some(path) = std::env::var_os("VMLAB_VIEWER_LOG") else {
+        return;
+    };
+    match std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)
+    {
+        // SAFETY: both descriptors are open, and this runs before any other thread.
+        Ok(file) => unsafe {
+            libc::dup2(file.as_raw_fd(), libc::STDERR_FILENO);
+        },
+        Err(error) => eprintln!("{}: {error}", Path::new(&path).display()),
+    }
+}
+
 /// Whether the desktop is that of WSL, where Windows is around it.
 pub fn is_wslg(wslg_exists: bool, wayland: Option<&str>) -> bool {
     wslg_exists || wayland.is_some_and(|path| path.starts_with("/mnt/wslg/"))

@@ -66,7 +66,8 @@ impl NativeViewer {
             .args(viewer.get_args())
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(native_log(&format!("{lab}/{vm}")))
+            .stderr(Stdio::null())
+            .envs(native_log(&format!("{lab}/{vm}")))
             .spawn()
             .with_context(|| format!("launching `{}` via setsid", self.binary.display()))?;
         println!("launched {} for {lab}/{vm}", self.binary.display());
@@ -76,15 +77,17 @@ impl NativeViewer {
 
 /// Where a native viewer in the background says what it does, such as the way in which
 /// it draws: `viewer.log` in the state directory, for all windows.
-pub fn native_log(machine: &str) -> Stdio {
+/// The viewer opens it by this variable. Without a log the viewer works all the same.
+pub fn native_log(machine: &str) -> Option<(&'static str, PathBuf)> {
     let path = crate::paths::state_dir().join("viewer.log");
-    open_log(&path, machine).map_or_else(|_| Stdio::null(), Stdio::from)
+    begin_log(&path, machine).ok()?;
+    Some(("VMLAB_VIEWER_LOG", path))
 }
 
 /// Above this size the log starts again.
 const LOG_LIMIT: u64 = 1 << 20;
 
-fn open_log(path: &Path, machine: &str) -> std::io::Result<std::fs::File> {
+fn begin_log(path: &Path, machine: &str) -> std::io::Result<()> {
     use std::io::Write;
     if let Some(folder) = path.parent() {
         std::fs::create_dir_all(folder)?;
@@ -97,8 +100,7 @@ fn open_log(path: &Path, machine: &str) -> std::io::Result<std::fs::File> {
         .append(true)
         .open(path)?;
     let now = chrono::Local::now().format("%Y-%m-%d %H:%M:%S");
-    writeln!(file, "{now} {machine}")?;
-    Ok(file)
+    writeln!(file, "{now} {machine}")
 }
 
 /// The display client selected for a machine's actual hypervisor.
@@ -684,13 +686,13 @@ mod tests {
         let folder = tempfile::tempdir().unwrap();
         let path = folder.path().join("state/viewer.log");
         for machine in ["lab/one", "lab/two"] {
-            open_log(&path, machine).unwrap();
+            begin_log(&path, machine).unwrap();
         }
         let text = std::fs::read_to_string(&path).unwrap();
         assert_eq!(text.lines().count(), 2);
         assert!(text.lines().next().unwrap().ends_with(" lab/one"));
         std::fs::write(&path, vec![b'x'; LOG_LIMIT as usize + 1]).unwrap();
-        open_log(&path, "lab/three").unwrap();
+        begin_log(&path, "lab/three").unwrap();
         assert!(path.metadata().unwrap().len() < 100);
     }
 
