@@ -674,7 +674,8 @@ mod tests {
             frames: Vec::new(),
             pcm: vec![0; PART * format.frame_bytes()],
         };
-        out.line.push(0, &[[0.5; 2]; 40_000]);
+        // More than is taken, because the line cuts what it has too much of.
+        out.line.push(0, &[[0.5; 2]; 4 * DEEP_FRAMES]);
         assert!(out.fill());
         let frames = || queued.load(Ordering::SeqCst) / 4;
         assert_eq!(frames(), QUEUE);
@@ -684,6 +685,7 @@ mod tests {
         assert_eq!(frames(), QUEUE);
         for round in 1..10 {
             queued.store(0, Ordering::SeqCst);
+            out.line.push(0, &[[0.5; 2]; 2 * DEEP_FRAMES]);
             assert!(out.fill());
             assert_eq!(frames(), (QUEUE + round * DEEPER).min(DEEP_FRAMES));
         }
