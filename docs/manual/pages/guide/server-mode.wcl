@@ -234,7 +234,8 @@ SRC
   DOC
 
   p <<DOC
-    A viewer in WSL opens its window on the Windows desktop. A VNC viewer for
+    A viewer in WSL opens its window on the Windows desktop. The native viewer
+    needs no graphics card there ([vmlab console](cmd_console)). A VNC viewer for
     Windows can use the address that `vmlab console --tcp` prints.
   DOC
 

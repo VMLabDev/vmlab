@@ -175,6 +175,33 @@ impl Gpu {
     }
 }
 
+/// The device that the viewer takes when nobody needs a window of it: its name, and
+/// whether it is only the processor.
+pub(crate) fn device() -> Result<(String, bool)> {
+    let gpu = Gpu::new(None, false)?;
+    // SAFETY: physical belongs to the live instance.
+    let properties = unsafe { gpu.instance.get_physical_device_properties(gpu.physical) };
+    let name = properties.device_name_as_c_str().unwrap_or_default();
+    Ok((
+        name.to_string_lossy().into_owned(),
+        properties.device_type == vk::PhysicalDeviceType::CPU,
+    ))
+}
+
+/// The bytes of a picture without gaps between its rows.
+pub(crate) fn image_size((width, height): (u32, u32)) -> usize {
+    width as usize * height as usize * 4
+}
+
+pub(crate) fn whole((width, height): (u32, u32)) -> Rect {
+    Rect {
+        x: 0,
+        y: 0,
+        width,
+        height,
+    }
+}
+
 impl Drop for Gpu {
     fn drop(&mut self) {
         // SAFETY: all resource owners retain an Rc<Gpu>; they have been destroyed.
