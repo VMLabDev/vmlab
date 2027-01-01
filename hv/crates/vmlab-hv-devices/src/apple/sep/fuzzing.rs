@@ -11,7 +11,7 @@ use vmlab_hv_proto::sep_session::{MOST_BYTES, MOST_FIELDS, MOST_NAME, SepSession
 use super::credentials::{self, Credentials, HANDLE};
 use super::key_bags::{
     CHECK, EXTENDED_STATE, KeyBags, LOAD, MAKE, SAVE, SESSION_STATE, SET_SESSION, UNLOCK, UNWRAP,
-    WRAP, version,
+    WRAP, verifiers, version,
 };
 use super::key_store::{self, Bad, Buffer, PAGE, PARTS};
 
@@ -146,6 +146,148 @@ pub fn key_bags(mut data: &[u8]) {
             .ok();
         let said = said.map(|body| body[3 + usize::from(body[0])] == 0);
         assert_eq!(said, bags.is_unlocked(1));
+    }
+}
+
+/// Run `data` as a life of users with passwords (card #3859): for each step an
+/// action, the user that it is about, the size of a text and the text, which is
+/// the password that is given. Beside the key store stands a list with the
+/// password of each user. A verifier says yes exactly for the password of its
+/// own user, and never when its block is an old one, or has a byte changed.
+/// `data` is a request of each command as it is, too.
+pub fn users(mut data: &[u8]) {
+    let mut bags = KeyBags::in_memory();
+    let fields = b"shut locked\nk block-kind\nn block-name\nu block-user\nz block-zero\n\
+        e block-zero-bytes";
+    bags.give_session_data(SepSession::parse(fields).expect("a good file"));
+    let mut contexts = Credentials::default();
+    let commands = [
+        verifiers::NEW,
+        verifiers::CHECK,
+        verifiers::CHANGE,
+        verifiers::TOKEN,
+        verifiers::SIZE,
+        verifiers::STATE,
+    ];
+    let mut ask = |command: u8, body: &[u8]| -> Option<Vec<u8>> {
+        let answer = bags.run(command, &request(0, body), &mut contexts);
+        answer.expect("a command of the verifiers").ok()
+    };
+    for command in commands {
+        // No verifier is there, so none can say yes. A size needs none.
+        let done = ask(command, data).is_some();
+        assert!(!done || matches!(command, verifiers::NEW | verifiers::SIZE));
+    }
+    let part = |bytes: &[u8]| {
+        let mut part = (bytes.len() as u32).to_le_bytes().to_vec();
+        part.extend(bytes);
+        part.resize(part.len().next_multiple_of(4), 0);
+        part
+    };
+    let body = |rest: &[&[u8]]| [&[0; 8][..], &part(&[0; 36]), &rest.concat()].concat();
+    let first = |answer: &[u8]| {
+        let size = u32::from_le_bytes(answer[..4].try_into().unwrap());
+        answer[4..][..size as usize].to_vec()
+    };
+    struct User {
+        id: [u8; 16],
+        password: Vec<u8>,
+        verifier: Vec<u8>,
+        old: Option<Vec<u8>>,
+        token: Option<Vec<u8>>,
+    }
+    let mut users: Vec<User> = Vec::new();
+    for step in 0..24u8 {
+        let id = [step; 16];
+        let Some(([action, which, size], rest)) = data.split_first_chunk::<3>() else {
+            break;
+        };
+        let (text, rest) = rest.split_at(rest.len().min(usize::from(*size % 20)));
+        data = rest;
+        let check = |password: &[u8], token: &[u8], verifier: &[u8]| {
+            body(&[
+                &[0; 4],
+                &part(password),
+                &part(verifier),
+                &part(token),
+                &[0; 4],
+            ])
+        };
+        let there = users.len().max(1);
+        let Some(user) = users.get_mut(usize::from(*which) % there) else {
+            let made = ask(verifiers::NEW, &body(&[&[0; 4], &part(text), &part(&id)]));
+            assert_eq!(made.is_some(), !text.is_empty());
+            users.extend(made.map(|made| User {
+                id,
+                password: text.to_vec(),
+                verifier: first(&made),
+                old: None,
+                token: None,
+            }));
+            continue;
+        };
+        let right = !text.is_empty() && text == user.password;
+        match action % 8 {
+            0 => {
+                let made = ask(verifiers::NEW, &body(&[&[0; 4], &part(text), &part(&id)]));
+                assert_eq!(made.is_some(), !text.is_empty());
+                users.extend(made.map(|made| User {
+                    id,
+                    password: text.to_vec(),
+                    verifier: first(&made),
+                    old: None,
+                    token: None,
+                }));
+            }
+            // The text is the old password, then the right one is.
+            1 | 2 => {
+                let old = if *action % 8 == 1 {
+                    text
+                } else {
+                    &user.password
+                };
+                let right = right || *action % 8 == 2;
+                let new = [text, b"+"].concat();
+                let parts = [part(old), part(&user.verifier), part(&user.id), part(&new)];
+                let made = ask(verifiers::CHANGE, &body(&[&parts.concat()]));
+                assert_eq!(made.is_some(), right);
+                if let Some(made) = made {
+                    user.old = Some(std::mem::replace(&mut user.verifier, first(&made)));
+                    user.password = new;
+                }
+            }
+            3 => {
+                let parts = [part(text), part(&user.verifier), part(&user.id)];
+                let made = ask(verifiers::TOKEN, &body(&[&parts.concat()]));
+                assert_eq!(made.is_some(), right);
+                user.token = made.map(|made| first(&made)).or(user.token.take());
+            }
+            4 => {
+                let mut changed = user.verifier.clone();
+                let at = usize::from(*which) * 2 % changed.len();
+                changed[at] ^= 1 << (size % 8);
+                let asked = check(&user.password, &[], &changed);
+                assert_eq!(ask(verifiers::CHECK, &asked), None);
+                assert_eq!(ask(verifiers::STATE, &body(&[&part(&changed)])), None);
+            }
+            5 => {
+                if let Some(old) = &user.old {
+                    for password in [&user.password, text] {
+                        let asked = check(password, &[], old);
+                        assert_eq!(ask(verifiers::CHECK, &asked), None);
+                    }
+                }
+            }
+            _ => {
+                let token = user.token.clone().unwrap_or_default();
+                let asked = check(text, &token, &user.verifier);
+                assert_eq!(ask(verifiers::CHECK, &asked).is_some(), right);
+                let asked = check(&user.password, &token, &user.verifier);
+                assert!(ask(verifiers::CHECK, &asked).is_some());
+                let asked = body(&[&part(&user.verifier)]);
+                assert!(ask(verifiers::STATE, &asked).is_some());
+            }
+        }
     }
 }
 
