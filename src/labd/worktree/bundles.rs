@@ -1,12 +1,13 @@
 //! Store half of D7. Keep the lock and undo list together, including
 //! while a blocking worker owns the import.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, ensure};
 
 use crate::freeze::base::{Backing, BaseManifest, check};
 use crate::template::TemplateMeta;
+use crate::template::store::uses::Lab;
 use crate::template::store::{StoreLock, TemplateStore, TemplateVersion};
 
 pub(super) struct Versions {
@@ -36,6 +37,11 @@ impl Versions {
         version: &str,
     ) -> Result<Option<TemplateVersion>> {
         self.store.installed_held(&self.held, arch, name, version)
+    }
+
+    /// Record that disks of `lab` are about to be made on these versions.
+    pub(super) fn record(&self, lab: Lab<'_>, disks: &[(PathBuf, PathBuf)]) -> Result<()> {
+        self.store.record_held(&self.held, lab, disks)
     }
 
     pub(super) fn install(mut self, dir: &Path, base: &BaseManifest) -> Result<Self> {
