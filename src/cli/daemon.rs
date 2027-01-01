@@ -269,7 +269,10 @@ pub(super) async fn start_report() -> Vec<String> {
     };
     vec![
         format!("vmlabd {daemon}"),
-        format!("vmlabd starts with the machine: {}", super::daemon_unit::at_boot()),
+        format!(
+            "vmlabd starts with the machine: {}",
+            super::daemon_unit::at_boot()
+        ),
     ]
 }
 
@@ -559,10 +562,7 @@ pub fn cmd_daemon(cmd: DaemonCmd) -> Result<()> {
                         if let Some(by) = started_by(&client).await {
                             println!("started by {by}");
                         }
-                        println!(
-                            "starts with the machine: {}",
-                            super::daemon_unit::at_boot()
-                        );
+                        println!("starts with the machine: {}", super::daemon_unit::at_boot());
                         if let Ok(fp) = client.send(SupRequest::FastPath {}).await {
                             println!("network fast path: {}", fp["tier"].as_str().unwrap_or("?"));
                         }
@@ -584,10 +584,7 @@ pub fn cmd_daemon(cmd: DaemonCmd) -> Result<()> {
                     }
                     Err(_) => {
                         println!("vmlabd is not running");
-                        println!(
-                            "starts with the machine: {}",
-                            super::daemon_unit::at_boot()
-                        );
+                        println!("starts with the machine: {}", super::daemon_unit::at_boot());
                         Ok(())
                     }
                 }

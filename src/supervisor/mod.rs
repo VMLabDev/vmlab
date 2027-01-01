@@ -3276,7 +3276,7 @@ mod tests {
                 }
             };
             tokio::select! {
-                ended = super::run_async() => {
+                ended = super::run_async(super::StartedBy::Command) => {
                     let error = format!("{:#}", ended.expect_err("the start is refused"));
                     assert!(error.contains("host config"), "{error}");
                     assert!(error.contains("trunk_port"), "{error}");

@@ -88,8 +88,10 @@ fn starter(root: &Path, manager: Option<&Path>) -> Starter {
 fn supervisors(runtime: &Path) -> usize {
     let variable = format!("XDG_RUNTIME_DIR={}", runtime.display());
     let has = |folder: &Path, file: &str, word: &str| {
-        std::fs::read(folder.join(file))
-            .is_ok_and(|text| text.split(|byte| *byte == 0).any(|it| it == word.as_bytes()))
+        std::fs::read(folder.join(file)).is_ok_and(|text| {
+            text.split(|byte| *byte == 0)
+                .any(|it| it == word.as_bytes())
+        })
     };
     std::fs::read_dir("/proc")
         .unwrap()

@@ -159,10 +159,7 @@ fn use_unit_of_machine(folder: &Path, unit: &Unit, old: &str, environment: &str)
         // Its link for the start goes with it. The one for all users stays.
         user_units(&["disable", UNIT])?;
         remove_file(&home)?;
-        println!(
-            "Deleted: {}. {OF_MACHINE} takes its place",
-            home.display()
-        );
+        println!("Deleted: {}. {OF_MACHINE} takes its place", home.display());
         changed = true;
     }
     if changed {
@@ -255,14 +252,18 @@ fn is_member() -> bool {
 /// Whether the unit is turned on, for all users or for this one. The systemd of
 /// the account may not run, so this looks at the links.
 fn is_enabled(folder: &Path) -> bool {
-    ["/etc/systemd/user", "/usr/local/lib/systemd/user", "/usr/lib/systemd/user"]
-        .into_iter()
-        .map(Path::new)
-        .chain([folder])
-        .any(|folder| {
-            let link = folder.join("default.target.wants").join(UNIT);
-            link.symlink_metadata().is_ok()
-        })
+    [
+        "/etc/systemd/user",
+        "/usr/local/lib/systemd/user",
+        "/usr/lib/systemd/user",
+    ]
+    .into_iter()
+    .map(Path::new)
+    .chain([folder])
+    .any(|folder| {
+        let link = folder.join("default.target.wants").join(UNIT);
+        link.symlink_metadata().is_ok()
+    })
 }
 
 /// What decides whether the supervisor of an account starts with the machine.
@@ -300,10 +301,7 @@ impl Facts {
             _ if !self.has_systemd => "systemd does not run here".to_owned(),
             Unit::None => format!("there is no {UNIT}"),
             Unit::Foreign(path) => {
-                return format!(
-                    "not known, because vmlab did not write {}",
-                    path.display()
-                );
+                return format!("not known, because vmlab did not write {}", path.display());
             }
             Unit::Machine if !self.is_member => format!(
                 "{UNIT} is for the group {GROUP}, and {} is not in it",
@@ -333,7 +331,10 @@ mod tests {
     fn l6_a_unit_names_the_link_and_no_version() {
         let of_version = Path::new("/usr/local/lib/vmlab/0.54.0-1a2b3c4d/bin/vmlab");
         assert_eq!(lasting_program(of_version), Path::new(PROGRAM));
-        for other in ["/home/ann/.local/bin/vmlab", "/usr/local/lib/vmlab-old/vmlab"] {
+        for other in [
+            "/home/ann/.local/bin/vmlab",
+            "/usr/local/lib/vmlab-old/vmlab",
+        ] {
             assert_eq!(lasting_program(Path::new(other)), Path::new(other));
         }
         let start = format!("ExecStart={PROGRAM} daemon start");
@@ -438,12 +439,48 @@ WantedBy=default.target
         };
         assert_eq!(home.in_words(), "yes");
         for (facts, part) in [
-            (Facts { has_systemd: false, ..all() }, "systemd does not run"),
-            (Facts { unit: Unit::None, ..all() }, "there is no vmlab-daemon"),
-            (Facts { unit: Unit::Foreign("/x".into()), ..all() }, "did not write /x"),
-            (Facts { is_member: false, ..all() }, "ann is not in it"),
-            (Facts { is_enabled: false, ..all() }, "systemctl --user enable"),
-            (Facts { lingers: false, ..all() }, "enable-linger ann"),
+            (
+                Facts {
+                    has_systemd: false,
+                    ..all()
+                },
+                "systemd does not run",
+            ),
+            (
+                Facts {
+                    unit: Unit::None,
+                    ..all()
+                },
+                "there is no vmlab-daemon",
+            ),
+            (
+                Facts {
+                    unit: Unit::Foreign("/x".into()),
+                    ..all()
+                },
+                "did not write /x",
+            ),
+            (
+                Facts {
+                    is_member: false,
+                    ..all()
+                },
+                "ann is not in it",
+            ),
+            (
+                Facts {
+                    is_enabled: false,
+                    ..all()
+                },
+                "systemctl --user enable",
+            ),
+            (
+                Facts {
+                    lingers: false,
+                    ..all()
+                },
+                "enable-linger ann",
+            ),
         ] {
             let words = facts.in_words();
             assert!(words.starts_with("no") && words.contains(part), "{words}");
