@@ -165,7 +165,8 @@ Members trust each other with the content of guests. A template from a member ca
 anything, and a member can change or delete any template in the store. What a template must
 never do is reach the host account of the one who uses it.
 
-What is checked today, and when:
+A store of one account holds only what this account put there, so checks at the install are
+enough for it. A shared store needs them when a template is used too:
 
 | Part of a template | At install and import | When it is used |
 |---|---|---|
