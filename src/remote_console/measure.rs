@@ -563,7 +563,7 @@ fn sound_sizes() {
         }
         let mut packer = SoundPacker::new().unwrap();
         let pcm = std::fs::read(&path).unwrap();
-        let pieces = pcm.chunks_exact(PIECE).map(|pcm| Message::Sound {
+        let pieces = pcm.as_chunks::<PIECE>().0.iter().map(|pcm| Message::Sound {
             time_ns: 1,
             stream: 1,
             rate: 48_000,
