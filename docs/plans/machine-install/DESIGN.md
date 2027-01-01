@@ -243,7 +243,10 @@ enough for it. A shared store needs them when a template is used too:
     4. Log in again.
   ```
 
-  Without systemd it prints: log out and log in again. *Test (4):* the steps in a VM, with
+  Without systemd it prints: log out and log in again. The scope of a supervisor has the groups
+  of what started it. So after steps 1 and 2 alone, the first command of a new login over SSH or
+  on a console starts a daemon with the group. A terminal of a desktop can be a child of the
+  user's systemd, and its commands do not have the group, so the text keeps step 3. *Test (4):* the steps in a VM, with
   the groups of the daemon read from `/proc`.
 - **A7.** A unit in the home hides the one of the machine. `vmlab server pair` and the upgrade
   turn off and delete a `vmlab-daemon.service` in the home that has the mark of vmlab.

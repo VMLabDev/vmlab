@@ -1389,7 +1389,7 @@ values stay unchanged. Interactive shell and console sessions remain raw.
 | `vmlab machine repair-agent <machine>` | Push the shipped agent into a running machine, to iterate on the agent without rebuilding a template, and mark it diverged; `up` runs the same push on a stale agent by default (§19.4) |
 | `vmlab template build / status / list / rm / export / import` | Template store; `status` lists running builds and pushes with the build VM's machine reference (§6.1) |
 | `vmlab template push / pull / login` | OCI registry distribution (§6.4) |
-| `vmlab daemon start / stop / status` | Supervisor control (normally automatic); status lists lab daemons and the supervisor's build. Every other verb refuses a supervisor or lab daemon of another build than the CLI's (§3), and `daemon stop` is the fix it names |
+| `vmlab daemon start / stop / status` | Supervisor control (normally automatic); status lists lab daemons, the supervisor's build, what started it and whether it starts with the machine (§3.1). Every other verb refuses a supervisor or lab daemon of another build than the CLI's (§3), and `daemon stop` is the fix it names |
 | `vmlab server …` | *Unfinished, off by default:* server mode. Set up a server, pair a client, choose the server of a lab (§23.6) |
 
 ---

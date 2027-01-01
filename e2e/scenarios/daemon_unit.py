@@ -33,9 +33,12 @@ class Server(Machines):
         return self.server(f"pgrep -u {user} -f '[_]_supervisord'", check=False).out.split()
 
     def one(self, user: str) -> str:
-        """The only supervisor of `user`, in a scope of its own."""
-        found = self.h.wait_until(lambda: self.supervisors(user), timeout=60, what=f"the daemon of {user}")
-        want(len(found) == 1, f"{user} has {len(found)} supervisors")
+        """The only supervisor of `user`, in a scope of its own. Those that lost a race take a
+        moment to end."""
+        def found():
+            pids = self.supervisors(user)
+            return pids if len(pids) == 1 else None
+        found = self.h.wait_until(found, timeout=30, what=f"one daemon of {user}")
         group = self.server(f"cat /proc/{found[0]}/cgroup").out.strip()
         want(group.endswith(".scope") and UNIT not in group, f"the daemon of {user} is in {group}")
         return found[0]
@@ -54,7 +57,7 @@ def prepare(m: Server) -> None:
              "ln -s /usr/local/lib/vmlab/current/bin/vmlab /usr/local/bin/vmlab\n"
              "groupadd --system vmlab\n"
              f"systemctl --global enable {UNIT}")
-    m.server(f"systemd-analyze verify --user /usr/local/lib/systemd/user/{UNIT}")
+    m.server(f"XDG_RUNTIME_DIR=/run systemd-analyze verify --user /usr/local/lib/systemd/user/{UNIT}")
     for user in USERS:
         m.server(f"useradd -m -s /bin/bash {user} && loginctl enable-linger {user}")
         m.server(f"mkdir -p ~/web && cat > ~/web/vmlab.wcl <<'END'\n{LAB.replace('web', 'web-' + user, 1)}END\n", user)
@@ -111,6 +114,8 @@ echo failed $failed"""
 def stop(m: Server) -> None:
     """A5: the unit stops, starts and is replaced while a lab runs."""
     before = m.one("ann")
+    # The starts of the race count for the limit of systemd, 5 in 10 seconds.
+    m.units(f"reset-failed {UNIT}", "ann")
     m.server("cd ~/web && vmlab up", "ann")
     lab = m.server("pgrep -u ann -f '[_]_labd'").out
     for words in (f"stop {UNIT}", f"start {UNIT}", f"restart {UNIT}", "daemon-reload"):
@@ -135,8 +140,11 @@ def group(m: Server) -> None:
     m.server("usermod -aG vmlab carl")
     m.units(f"restart {UNIT}", "carl")
     want(not m.supervisors("carl"), "the unit starts before the systemd of the account knows the group")
-    m.server("vmlab daemon start", "carl")
-    want(gid not in groups(), "a scope has the group before the systemd of the account")
+    # A terminal of a desktop can be a child of the systemd of the account. A new login is not.
+    m.server("XDG_RUNTIME_DIR=/run/user/$(id -u) systemd-run --user --quiet vmlab daemon start", "carl")
+    want(gid not in groups(), "a child of the old systemd has the group")
+    m.server("vmlab daemon stop && vmlab daemon start", "carl")
+    want(gid in groups(), "a daemon from a new login does not have the group")
     m.server("vmlab daemon stop", "carl")
     m.server("systemctl restart user@$(id -u carl).service")
     want(gid in groups(), "the daemon does not have the group after the steps")
@@ -154,7 +162,7 @@ def pair(m: Server, user: str) -> str:
 
 def takeover(m: Server) -> None:
     """A7 and L6: the two units of an older vmlab, and a unit of the user."""
-    m.server("vmlab server install --yes && vmlab server allow bea && vmlab server allow ann")
+    m.server("vmlab server install --yes --address 10.78.0.2:8655 && vmlab server allow bea && vmlab server allow ann")
     folder = "~/.config/systemd/user"
     m.server(f"""mkdir -p {folder} ~/old ~/big
 cp /usr/local/bin/vmlab ~/old/vmlab
