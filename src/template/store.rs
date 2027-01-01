@@ -1424,17 +1424,28 @@ impl TemplateStore {
         archive: &Path,
         trust_scripts: bool,
     ) -> Result<(StagingDir, TemplateMeta)> {
+        let file =
+            File::open(archive).with_context(|| format!("cannot open {}", archive.display()))?;
+        self.stage_archive(file, archive, trust_scripts)
+    }
+
+    /// [`Self::stage_import`] of what `reader` gives. `archive` is its name
+    /// for messages.
+    fn stage_archive(
+        &self,
+        reader: impl std::io::Read,
+        archive: &Path,
+        trust_scripts: bool,
+    ) -> Result<(StagingDir, TemplateMeta)> {
         // StagingDir protects itself against the sweeper. Other writers can
         // proceed while we read the archive and hash the staged disks.
         crate::durable_json::ensure_directory(&self.root)?;
         let staging = self.staging_dir()?;
 
-        let file =
-            File::open(archive).with_context(|| format!("cannot open {}", archive.display()))?;
-        let decoder = zstd::Decoder::new(file).context("cannot read zstd stream")?;
-        unpack_template(decoder, staging.path())?;
-
-        let meta = TemplateMeta::read_from(&staging.path().join(META_FILE))
+        let decoder = zstd::Decoder::new(reader).context("cannot read zstd stream")?;
+        let meta = unpack_template(decoder, staging.path())?
+            .with_context(|| format!("it has no {META_FILE}"))
+            .and_then(|source| TemplateMeta::from_wcl(&source, META_FILE))
             .with_context(|| format!("{} is not a vmlab template archive", archive.display()))?;
         super::trust::names(&meta)?;
         super::trust::scripts(&meta, trust_scripts)?;
@@ -1928,6 +1939,7 @@ fn check_files(dir: &Path, meta: &TemplateMeta) -> Result<()> {
     }
     let mut files = vec![DISK_FILE.into(), VARS_FILE.into(), M1N1_FILE.into()];
     files.push(BOOT_LOGO_FILE.into());
+    files.extend(super::macos::FILES.map(PathBuf::from));
     files.extend(meta.variants.iter().map(|v| variant_disk_rel(&v.name)));
     for file in files.iter().map(|file: &PathBuf| dir.join(file)) {
         if file.symlink_metadata().is_ok() {
@@ -2153,7 +2165,12 @@ impl<R: std::io::Read> std::io::Read for TarReader<'_, R> {
     }
 }
 
-pub(crate) fn unpack_template(reader: impl std::io::Read, dest: &Path) -> Result<()> {
+/// Unpack a template archive into `dest`, within the limits of an import.
+///
+/// Returns the text of its `template.wcl`, which is not written to `dest`:
+/// other members write into a folder of a shared store, and the account
+/// agrees to the scripts of this text (T4).
+pub(crate) fn unpack_template(reader: impl std::io::Read, dest: &Path) -> Result<Option<String>> {
     unpack_bounded(reader, dest, MAX_ARCHIVE_BYTES, MAX_TAR_OVERHEAD)
 }
 
@@ -2162,13 +2179,14 @@ fn unpack_bounded(
     dest: &Path,
     mut budget: u64,
     overhead: u64,
-) -> Result<()> {
+) -> Result<Option<String>> {
     let remaining = std::cell::Cell::new(overhead);
     let mut archive = tar::Archive::new(TarReader {
         reader,
         remaining: &remaining,
     });
     let mut seen = std::collections::HashSet::new();
+    let mut meta = None;
     for (index, entry) in archive.entries()?.enumerate() {
         ensure!(index < MAX_ENTRIES, "too many template archive entries");
         let mut entry = entry?;
@@ -2240,6 +2258,13 @@ fn unpack_bounded(
         // holes) must never become credit for later extension records.
         let left = remaining.get();
         remaining.set(size);
+        if text == META_FILE {
+            let source = std::io::read_to_string(&mut entry)
+                .with_context(|| format!("cannot read {META_FILE} of the archive"))?;
+            meta = Some(source);
+            remaining.set(left);
+            continue;
+        }
         // tar makes missing folders with the umask alone, and finds a folder
         // again by its path.
         let folder = dest.join(path.parent().unwrap_or(Path::new("")));
@@ -2248,7 +2273,7 @@ fn unpack_bounded(
         entry.unpack(Held::folder(&folder)?.at(name))?;
         remaining.set(left);
     }
-    Ok(())
+    Ok(meta)
 }
 
 /// Make a variant overlay name its base by [`VARIANT_BACKING`], the store's

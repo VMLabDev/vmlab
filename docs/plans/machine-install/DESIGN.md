@@ -205,7 +205,7 @@ enough for it. A shared store needs them when a template is used too:
 | Backing file of the base and of variants, external data file | Yes | No. Added by T2 |
 | Names in the metadata | Yes | Only the names that the user wrote. Added by T3 |
 | First-boot script | Trusted repository, or `--trust-scripts` | No. Added by T4 |
-| Firmware variables, boot logo, m1n1 and boot files | They exist | They exist. Added by T1 |
+| Firmware variables, boot logo, m1n1, boot files and the SEP's files of macOS | They exist | They exist. Added by T1 |
 
 - **T1.** In the shared store each file of a version is opened from the folder of the
   store down, and a link anywhere on the way is refused (`openat2` with
@@ -231,14 +231,17 @@ enough for it. A shared store needs them when a template is used too:
   each file of the user. So a script from the shared store runs only when the account has
   agreed to exactly this text. An install by the account itself counts as this, after the
   checks of today. A variant that it adds counts for the script of this variant alone,
-  because the base and the other variants can be from another member. For a template that
+  because the base and the other variants can be from another member. An import takes the
+  metadata from the archive itself and writes none into its staging folder, where another
+  member could replace it before the agreement. For a template that
   another member installed, `up` stops before it makes the clone and prints the command
   `vmlab template trust <template>`, which shows the script and keeps its SHA-256 in
   `trusted-scripts/` of the state of the account. vmlab reads the script once, and runs
   the text that it checked. A build on such a template asks too, because it runs the
   script of its source. Without a terminal the command needs `--yes`, so that a program
   can agree only when somebody wrote this down. *Test (2):* two accounts: refused, agreed,
-  and refused again after a change.
+  and refused again after a change. *Test (2):* an import while another member puts other
+  metadata into its staging folder.
 - **T5.** Other settings in the metadata (profile, CPUs, memory, firmware, display, logins)
   only describe the guest. A `login` in a template has its password in plain text, and
   each member can read it. So the manual says: no password in a shared template that is

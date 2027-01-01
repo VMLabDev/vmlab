@@ -14,6 +14,7 @@
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
+use vmlab_disk::shared;
 use vmlab_hv_proto::MachineDescription;
 use vmlab_hv_proto::machine::{
     Accel, AppleDcpEndpoint, AppleSmc, Arch, Audio, AudioDevice, Boot, ComPort, CpuPolicy, Disk,
@@ -1459,14 +1460,12 @@ fn macos_boot(
         let dir = set
             .kernelcache
             .parent()
-            .context("missing macOS boot set directory")?
-            .canonicalize()
+            .context("missing macOS boot set directory")?;
+        let dir = shared::real_path(dir)
             .with_context(|| format!("vm \"{name}\": cannot resolve the boot set directory"))?;
         let file = |field: &str, path: &Path| -> Result<PathBuf> {
             let label = format!("vm \"{name}\": root_ramdisk {field} {}", path.display());
-            let target = dir
-                .join(path)
-                .canonicalize()
+            let target = shared::real_path(&dir.join(path))
                 .with_context(|| format!("{label} cannot be resolved in {}", dir.display()))?;
             if path.is_absolute() || !target.starts_with(&dir) {
                 bail!("{label} must be inside the boot set directory");
@@ -1474,7 +1473,7 @@ fn macos_boot(
             if !target.is_file() {
                 bail!("{label} is not a regular file");
             }
-            std::fs::File::open(&target).with_context(|| format!("{label} is not readable"))?;
+            shared::open(&target).with_context(|| format!("{label} is not readable"))?;
             Ok(target)
         };
         Some(AppleRootRamDisk {

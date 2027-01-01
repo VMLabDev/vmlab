@@ -511,7 +511,7 @@ fn an_import_does_not_unpack_through_a_link() {
     let s = stores();
     let home = Home::new(&s);
     let mut tar = tar::Builder::new(Vec::new());
-    for name in [META_FILE, DISK_FILE] {
+    for name in [DISK_FILE, VARS_FILE] {
         let mut header = tar::Header::new_gnu();
         header.set_size(4);
         header.set_mode(0o644);
@@ -522,7 +522,7 @@ fn an_import_does_not_unpack_through_a_link() {
     let name = staging.path().file_name().unwrap().to_str().unwrap();
     let swap = std::cell::Cell::new(false);
     let when_written = || {
-        if staging.path().join(META_FILE).exists() && !swap.replace(true) {
+        if staging.path().join(DISK_FILE).exists() && !swap.replace(true) {
             home.swap(&s, name);
         }
     };
@@ -633,7 +633,11 @@ fn a_version_with_a_link_in_it_is_not_used() {
     let s = stores();
     let (_, _) = with_variants(&s);
     let dir = s.store.root().join("x86_64/t/1");
-    for name in [VARS_FILE, M1N1_FILE, BOOT_LOGO_FILE] {
+    let macos = crate::template::macos::FILES;
+    for name in [VARS_FILE, M1N1_FILE, BOOT_LOGO_FILE]
+        .into_iter()
+        .chain(macos)
+    {
         fs::write(dir.join(name), "x").unwrap();
     }
     s.store.installed(ARCH, "t", "1").unwrap().unwrap();
@@ -649,8 +653,9 @@ fn a_version_with_a_link_in_it_is_not_used() {
         "variants",
     ];
     for part in files
-        .map(|file| dir.join(file))
         .into_iter()
+        .chain(macos)
+        .map(|file| dir.join(file))
         .chain(WAY.map(|dir| s.store.root().join(dir)))
     {
         fs::rename(&part, &away).unwrap();
@@ -678,6 +683,47 @@ fn a_version_with_a_link_in_it_is_not_used() {
     fs::rename(dir.join(DISK_FILE), &away).unwrap();
     symlink(&away, dir.join(DISK_FILE)).unwrap();
     s.private().installed(ARCH, "t", "1").unwrap_err();
+}
+
+/// T1: the files that a clone of a macOS version gets. A link, and a pipe
+/// that would make the open wait, in place of one that is checked already.
+#[test]
+fn a_clone_gets_no_file_behind_a_link_of_a_macos_version() {
+    use crate::freeze::plan::{SEP_SESSION, SEP_STATE};
+    use crate::template::macos::{BootSet, FILES};
+    let s = stores();
+    let dir = s.store.root().join("aarch64/macos/13.5");
+    fs::create_dir_all(&dir).unwrap();
+    for name in FILES {
+        fs::write(dir.join(name), name).unwrap();
+    }
+    let secret = s.tmp.path().join("secret");
+    fs::write(&secret, "secret").unwrap();
+    let lab = s.tmp.path().join("lab");
+    fs::create_dir(&lab).unwrap();
+    let set = BootSet::in_dir(&dir);
+    set.copy_sep_files(&lab.join(SEP_STATE)).unwrap();
+    for name in [SEP_STATE, SEP_SESSION] {
+        let file = dir.join(name);
+        assert_eq!(fs::read_to_string(lab.join(name)).unwrap(), name);
+        fs::remove_file(&file).unwrap();
+        symlink(&secret, &file).unwrap();
+        let err = set.copy_sep_files(&lab.join(SEP_STATE)).unwrap_err();
+        assert!(format!("{err:#}").contains("is a link"), "{err:#}");
+        fs::remove_file(&file).unwrap();
+        nix::unistd::mkfifo(&file, nix::sys::stat::Mode::S_IRWXU).unwrap();
+        let err = set.copy_sep_files(&lab.join(SEP_STATE)).unwrap_err();
+        assert!(format!("{err:#}").contains("is not a file"), "{err:#}");
+        assert_eq!(fs::read_to_string(lab.join(name)).unwrap(), name);
+        fs::remove_file(&file).unwrap();
+        fs::write(&file, name).unwrap();
+    }
+    let kernel = dir.join(FILES[0]);
+    fs::remove_file(&kernel).unwrap();
+    symlink(&secret, &kernel).unwrap();
+    let err = set.seal_into(&lab).unwrap_err();
+    assert!(format!("{err:#}").contains("is a link"), "{err:#}");
+    assert!(!lab.join(FILES[0]).exists());
 }
 
 /// T3: the metadata names the folder that it is in.
@@ -768,4 +814,65 @@ fn a_script_of_another_member_needs_an_agreement() {
         .trust_scripts(ARCH, "t", Some("2"), &[digest("own")])
         .unwrap();
     assert!(!found.shared && found.scripts[0].agreed && !s.store.agreed.has("own"));
+}
+
+/// T4: another member puts a `template.wcl` of their own into the staging
+/// folder of an import that trusts the scripts of its archive, after the one
+/// of the archive was read.
+#[test]
+fn an_import_agrees_only_to_the_scripts_of_its_archive() {
+    struct Then<F>(F);
+    impl<F: FnMut()> std::io::Read for Then<F> {
+        fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+            (self.0)();
+            Ok(0)
+        }
+    }
+    let mut s = stores();
+    s.store.agreed = crate::template::trust::Agreed::at(s.tmp.path().join("anna"));
+    let with_script = |script: &str| TemplateMeta {
+        first_boot_script: Some(script.into()),
+        sha256: Some(hex::encode(Sha256::digest("disk"))),
+        ..version("1")
+    };
+    let entry = |name: &str, data: &[u8]| {
+        let mut tar = tar::Builder::new(Vec::new());
+        let mut header = tar::Header::new_gnu();
+        header.set_size(data.len() as u64);
+        header.set_mode(0o644);
+        header.set_cksum();
+        tar.append_data(&mut header, name, data).unwrap();
+        tar.into_inner().unwrap()
+    };
+    // Each part is compressed alone, so the disk is not read before the swap.
+    let mut first = entry(META_FILE, with_script("archive").to_wcl().as_bytes());
+    first.truncate(first.len() - 1024); // Without the end of the archive.
+    let first = zstd::encode_all(&first[..], 0).unwrap();
+    let rest = zstd::encode_all(&entry(DISK_FILE, b"disk")[..], 0).unwrap();
+
+    let swapped = std::cell::Cell::new(false);
+    let swap = Then(|| {
+        if swapped.replace(true) {
+            return;
+        }
+        let staging = fs::read_dir(s.store.root())
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .find(|path| path.to_string_lossy().contains("/.staging-"))
+            .unwrap();
+        let theirs = s.tmp.path().join("theirs");
+        fs::write(&theirs, with_script("theirs").to_wcl()).unwrap();
+        fs::rename(theirs, staging.join(META_FILE)).unwrap();
+    });
+    let reader = std::io::Read::chain(std::io::Read::chain(&first[..], swap), &rest[..]);
+    let (staging, meta) = s
+        .store
+        .stage_archive(reader, Path::new("archive"), true)
+        .unwrap();
+    assert!(swapped.get());
+    s.store.install(staging.path(), &meta, false).unwrap();
+    assert!(s.store.agreed.has("archive"));
+    assert!(!s.store.agreed.has("theirs"));
+    let installed = s.store.installed(ARCH, "t", "1").unwrap().unwrap();
+    assert_eq!(installed.meta.first_boot_script.as_deref(), Some("archive"));
 }
