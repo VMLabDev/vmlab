@@ -1362,6 +1362,14 @@ vocabulary! {
             #[serde(default)] overwrite: bool,
             #[serde(default)] trust_scripts: bool,
         },
+        /// Show the first-boot scripts of one store version, and agree to
+        /// those whose SHA-256 is in `agree`. A script from a store that
+        /// members share runs only after this.
+        #[one_way("cli", "Store management, for the reason on `store.list`.")]
+        StoreTrust = "store.trust" {
+            reference: String,
+            #[serde(default)] agree: Vec<String>,
+        },
         /// Download a published template into the store.
         #[one_way("cli", "Store management, for the reason on `store.list`.")]
         StorePull = "store.pull" {

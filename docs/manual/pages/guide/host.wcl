@@ -791,7 +791,9 @@ DOC
   p <<'DOC'
 The scratch disk and offline snapshots are made by vmlab's linked image tool,
 so neither hypervisor needs `qemu-img` unless `VMLAB_IMAGE_TOOL=qemu-img`
-selects it. The [hypervisor {}](ref_host) reference lists the host
+selects it. Do not select it where you share a template store: vmlab checks the
+disks before `qemu-img` opens them, and not on the files that it has open, so a
+member who changes one between the two is not stopped. The [hypervisor {}](ref_host) reference lists the host
 defaults and the rules that check them.
 DOC
 

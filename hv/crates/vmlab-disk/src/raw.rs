@@ -1,6 +1,6 @@
 //! Raw images: the file is the disk. No snapshots.
 
-use std::fs::{File, OpenOptions};
+use std::fs::File;
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
@@ -17,7 +17,7 @@ pub struct RawImage {
 
 impl RawImage {
     pub fn open(path: &Path, read_only: bool) -> Result<Self> {
-        let file = OpenOptions::new().read(true).write(!read_only).open(path)?;
+        let (file, _) = crate::shared::open_image(path, !read_only)?;
         if !read_only {
             crate::lock_writer(&file, path)?;
         }

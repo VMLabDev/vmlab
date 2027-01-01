@@ -125,6 +125,10 @@ impl ValidationContext for HostContext {
             .map(|t| t.meta)
     }
 
+    fn template_refused(&self, arch: &str, name: &str, version: Option<&str>) -> Option<String> {
+        self.store.refusal(arch, name, version)
+    }
+
     fn profile(&self, name: &str) -> Option<crate::profiles::Profile> {
         self.profiles.get(name).cloned()
     }

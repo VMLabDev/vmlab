@@ -533,6 +533,32 @@ SRC
 
   p "Exit status is 0 on success and `failed` (1) when the archive cannot be read, a variant fails its checks, or the version already exists."
 
+  h2 "vmlab template trust"
+
+  code sh { source = "vmlab template trust [OPTIONS] <REFERENCE>" }
+
+  table {
+    rows:
+      | "Option" | "Meaning" |
+      | "`<REFERENCE>`" | "The version, `<arch>/<name>[@<version>]`." |
+      | "`-y`, `--yes`" | "Agree without a question. Needed where no terminal can answer." |
+      | "`-h`, `--help`" | "Print help." |
+  }
+
+  p <<DOC
+    A first-boot script of a template runs on your computer as your account.
+    When another member put the template into a store that you
+    [share](guide_templates), `up` and a build on it stop until you agree.
+    `trust` prints each script that you did not agree to, with `  | ` before
+    every line, and asks. It keeps the SHA-256 of the text, so a script that
+    changes later asks again. You agree to the scripts of what you build,
+    import or pull yourself by doing so.
+  DOC
+
+  code sh { source = "vmlab template trust x86_64/win11@26100.1" }
+
+  p "Exit status is 0 when you agreed or nothing needs it, and `failed` (1) when you did not agree, the reference does not resolve, or the template changed while you read it."
+
   h2 "vmlab template push"
 
   code sh { source = "vmlab template push [OPTIONS] <REFERENCE> [TARGET]" }

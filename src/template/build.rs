@@ -1798,7 +1798,7 @@ async fn seal_base(
             Some(vars) => assets::file(root, "secure_boot_vars", vars)?,
             None => path.clone(), // Inherited from the store.
         };
-        std::fs::copy(&from, staging.join(super::store::VARS_FILE))
+        vmlab_disk::shared::copy(&from, &staging.join(super::store::VARS_FILE))
             .with_context(|| format!("copying secure_boot_vars {}", from.display()))?;
     }
     // The m1n1 Mach-O the build booted is sealed beside the disk, so a
@@ -1812,7 +1812,7 @@ async fn seal_base(
                 .context("a board = \"j274\" build without an m1n1 Mach-O to seal")?
                 .clone(),
         };
-        std::fs::copy(&from, staging.join(super::store::M1N1_FILE))
+        vmlab_disk::shared::copy(&from, &staging.join(super::store::M1N1_FILE))
             .with_context(|| format!("copying the m1n1 Mach-O {}", from.display()))?;
     }
     // The boot logo is sealed beside the disk as the splash it converts to,
@@ -1824,7 +1824,7 @@ async fn seal_base(
                 let full = assets::file(root, "boot_logo", path)?;
                 crate::qemu::bootsplash::convert_file(&format!("template \"{}\"", def.name), &full)?
             }
-            None => std::fs::read(logo)
+            None => vmlab_disk::shared::read(logo)
                 .with_context(|| format!("reading the source's boot logo {}", logo.display()))?,
         };
         std::fs::write(staging.join(super::store::BOOT_LOGO_FILE), bytes)
@@ -2286,6 +2286,7 @@ fn resolve_layered_source(
             script.surface_version,
         )
         .map_err(anyhow::Error::msg)?;
+        crate::template::trust::Agreed::of_account().check(&resolved.disk_path, &script.source)?;
     }
     Ok(Some(resolved))
 }
