@@ -307,7 +307,8 @@ Module map under `src/`:
   session runs `vmlab-hv-viewer`.
   `cli/app.rs` is the `vmlab app` verb over it.
 - `template/` — store (`place.rs` decides which one: the shared one of a group with
-  the account's private one beside it, or the private one alone, ADR-0024), qemu-img, builds, artefact cache, registry catalog
+  the account's private one beside it, or the private one alone, ADR-0024;
+  `trust.rs` keeps which scripts of a shared one the account agreed to), qemu-img, builds, artefact cache, registry catalog
   search; `cli.rs` is the `vmlab template` surface, a pure protocol client
   since the supervisor took ownership of the store (ADR-0010).
 - `oci/image/` — standard container-image pull: docker/OCI manifests,

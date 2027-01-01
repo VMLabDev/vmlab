@@ -27,8 +27,8 @@ use crate::proto::{Event, SupRequest};
 use crate::template::catalog::CatalogSearch;
 use crate::template::registries::RegistryEntry;
 use crate::template::store_view::{
-    InstalledVersion, PrunePlan, PushStarted, RunningOp, StoreEntry, StoredVersion,
-    TemplateScript, TemplateScripts,
+    InstalledVersion, PrunePlan, PushStarted, RunningOp, StoreEntry, StoredVersion, TemplateScript,
+    TemplateScripts,
 };
 
 /// The two fields a build needs from `template.list`: which templates the

@@ -1,7 +1,7 @@
 # Machine install: the design
 
 > **Partly built.** This is the design for installing vmlab once for the whole machine.
-> Sections 3 and 4, L3, L4, T6 and the release file of I1 are in the code. No installer
+> Sections 3, 4 and 6, L3, L4 and the release file of I1 are in the code. No installer
 > makes the shared store yet.
 > Until it is released, [the manual](../../manual/) describes the install that exists.
 
@@ -143,8 +143,11 @@ where they are, private to the account.
   file that is written in such a folder is never written through a link. The same holds for
   `.oci-pull`, `<arch>` and `<name>`: where one is a link, a pull, an install, a removal and
   the recovery of an interrupted swap do nothing behind it. Only the store folder itself may
-  be one (S6). *Test (2):* unit tests with a link in place of each of these folders, in a
-  staging folder and on the way to it, and with a swap after the folder was opened. Two
+  be one (S6). Each write, rename and removal goes to a name in a folder that is open
+  (`Held` in `src/staging.rs`), so the result is in the folder that was checked whatever has
+  its name by then. *Test (2):* unit tests with a link in place of each of these folders, in
+  a staging folder and on the way to it, and with a swap after the folder was opened, for
+  `<arch>`, `<name>` and the version and for a write, a rename and a removal. Two
   accounts: a link at `.oci-pull`.
 
 ## 5. Protection of templates in use (Q3)
@@ -204,26 +207,38 @@ enough for it. A shared store needs them when a template is used too:
 | First-boot script | Trusted repository, or `--trust-scripts` | No. Added by T4 |
 | Firmware variables, boot logo, m1n1 and boot files | They exist | They exist. Added by T1 |
 
-- **T1.** In the shared store each file of a version is opened below the folder of the
-  version, and a link anywhere on the way is refused (`openat2` with
-  `RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS`). It must be a regular file. *Test (2):* a link
-  in place of each file in the table.
+- **T1.** In the shared store each file of a version is opened from the folder of the
+  store down, and a link anywhere on the way is refused (`openat2` with
+  `RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS`). It must be a regular file. The first design
+  said from the folder of the version down. That folder is itself found through `<arch>`
+  and `<name>`, which each member can replace, so the way starts where only root writes.
+  The code is `vmlab_disk::shared`. A process names the stores once, and each open there
+  asks it, so that no caller can forget the rule. A path that leads into the store
+  through a link outside of it (V3) gets the rules too. vmlab-hv gets the stores in the
+  machine description. *Test (2):* a link in place of each file in the table and of each
+  folder above it, and two accounts.
 - **T2.** The base has no backing file, a variant has exactly `../../disk.qcow2`, and none
   has an external data file. The check belongs to the code that opens the chain
   (`vmlab-disk`, so also vmlab-hv), on the file that it has open, at each start and not
   only at the clone. A check before the start could be passed by a change after it.
   The fallback `qemu-img` opens files itself, so there the check comes before it, and the
   manual says that this is weaker. *Test (2):* a variant that names a private file, put
-  there before the clone, and after the clone before a second start.
-- **T3.** Architecture, name and version in the metadata are those of the folder. *Test
-  (2):* unit test.
+  there before the clone, and after the clone before a second start, with both image
+  tools.
+- **T3.** Architecture, name and version in the metadata are those of the folder. A list
+  leaves a version out that says something else. *Test (2):* unit test.
 - **T4.** A script of a template runs on the host with the rights of the user, and can read
   each file of the user. So a script from the shared store runs only when the account has
   agreed to exactly this text. An install by the account itself counts as this, after the
-  checks of today. For a template that another member installed, `up` stops and prints the
-  command `vmlab template trust <template>`, which shows the script and keeps its SHA-256
-  in the state of the account. vmlab reads the script once, and runs the text that it
-  checked. *Test (2):* two accounts: refused, agreed, and refused again after a change.
+  checks of today. A variant that it adds counts for the script of this variant alone,
+  because the base and the other variants can be from another member. For a template that
+  another member installed, `up` stops before it makes the clone and prints the command
+  `vmlab template trust <template>`, which shows the script and keeps its SHA-256 in
+  `trusted-scripts/` of the state of the account. vmlab reads the script once, and runs
+  the text that it checked. A build on such a template asks too, because it runs the
+  script of its source. Without a terminal the command needs `--yes`, so that a program
+  can agree only when somebody wrote this down. *Test (2):* two accounts: refused, agreed,
+  and refused again after a change.
 - **T5.** Other settings in the metadata (profile, CPUs, memory, firmware, display, logins)
   only describe the guest. A `login` in a template has its password in plain text, and
   each member can read it. So the manual says: no password in a shared template that is
@@ -400,6 +415,9 @@ same command without root. The command does these steps, and can be run again at
   - On two: copy into a staging folder of the shared store, compare the bytes, rename it
     into place, rename the old version to `.old-<version>`, put the link in its place,
     delete `.old-<version>`.
+
+  The account agreed to the scripts of its own templates when it installed them, so the
+  upgrade keeps this agreement (T4) for each version that it moves.
 
   One folder link for the whole store was not taken. It cannot be put in place while the
   folder is there, it fails as a whole, and it leaves no private store (S3). *Test (7):* a lab

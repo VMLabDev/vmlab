@@ -31,6 +31,9 @@ FEATURES: dict[str, str] = {
     "template.shared.private": "without a store of the machine the store is as before, and with one the private template of an account stays beside it and is marked",
     "template.shared.refused": "an account outside the group, a daemon older than the membership and wrong modes each get their own text",
     "template.shared.lab": "a member runs a machine on a template that belongs to another member",
+    "template.shared.link": "a link that another member puts in place of a file or a folder of a template is refused, by `up` and by an export",
+    "template.shared.backing": "a template disk that names a private file is refused, before the clone and after it at the next start, with both image tools",
+    "template.shared.script": "a first-boot script of another member runs only after `vmlab template trust`, and asks again after a change",
     # -- lab lifecycle -----------------------------------------------------
     "lab.validate": "`vmlab validate` accepts a good lab",
     "lab.validate.reject": "`vmlab validate` rejects a bad lab with a named error",
@@ -347,6 +350,7 @@ _GROUPS: dict[str, list[str]] = {
         "template.variant.build", "template.variant.select", "template.variant.rebuild", "lab.up",
         "template.shared.modes", "template.shared.together", "template.shared.break",
         "template.shared.private", "template.shared.refused", "template.shared.lab",
+        "template.shared.link", "template.shared.backing", "template.shared.script",
         "lab.up.partial", "lab.depends_on", "lab.depends_on_provision", "lab.provision.parallel",
         "lab.status", "lab.down", "lab.up.reload", "lab.reload.stopped", "lab.reload.network",
         "lab.up.template-changed", "lab.destroy", "lab.list", "lab.info", "lab.stop", "lab.down.release",

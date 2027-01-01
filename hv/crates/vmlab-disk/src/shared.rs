@@ -389,7 +389,10 @@ mod tests {
         files.write_variant(files.home.join("secret").to_str().unwrap(), "raw");
         let clone = files.home.join("clone.qcow2");
         let said = why(create_linked_clone(&files.variant(), &clone));
-        assert!(said.contains("must have the backing file ../../disk.qcow2"), "{said}");
+        assert!(
+            said.contains("must have the backing file ../../disk.qcow2"),
+            "{said}"
+        );
         assert!(!clone.exists());
     }
 
@@ -408,10 +411,31 @@ mod tests {
         ] {
             files.write_variant(backing, format);
             let said = why(starts(&clone));
-            assert!(said.contains("must have the backing file"), "{backing}: {said}");
+            assert!(
+                said.contains("must have the backing file"),
+                "{backing}: {said}"
+            );
         }
         files.write_variant(VARIANT_BACKING, "qcow2");
         starts(&clone).unwrap();
+    }
+
+    /// T2: the check before a program that opens the chain by itself.
+    #[test]
+    fn the_chain_is_checked_for_another_program() {
+        let files = Files::new();
+        let clone = files.clone_of(&files.variant());
+        check_chain(&clone).unwrap();
+        check_image(&files.variant()).unwrap();
+        files.write_variant(files.home.join("secret").to_str().unwrap(), "raw");
+        for said in [why(check_chain(&clone)), why(check_image(&files.variant()))] {
+            assert!(said.contains("must have the backing file"), "{said}");
+        }
+        // One image alone says nothing about those below it.
+        check_image(&clone).unwrap();
+        fs::rename(files.variant(), files.home.join("away")).unwrap();
+        symlink(files.home.join("secret"), files.variant()).unwrap();
+        assert!(why(check_chain(&clone)).contains("is a link or behind one"));
     }
 
     /// T2: a base has no backing file, and none has a second data file.
@@ -426,8 +450,12 @@ mod tests {
         ];
         create_linked_clone(&files.variant(), &clones[1]).unwrap();
         let good = fs::read(files.base()).unwrap();
-        rebase_unsafe(&files.base(), files.home.join("secret").to_str().unwrap(), Some("raw"))
-            .unwrap();
+        rebase_unsafe(
+            &files.base(),
+            files.home.join("secret").to_str().unwrap(),
+            Some("raw"),
+        )
+        .unwrap();
         for clone in &clones {
             let said = why(starts(clone));
             assert!(said.contains("must not have a backing file"), "{said}");
@@ -439,7 +467,9 @@ mod tests {
         let base = File::options().write(true).open(files.base()).unwrap();
         base.write_all_at(&4u64.to_be_bytes(), 72).unwrap();
         for clone in &clones {
-            starts(clone).err().expect("an external data file is refused");
+            starts(clone)
+                .err()
+                .expect("an external data file is refused");
         }
     }
 
@@ -483,13 +513,18 @@ mod tests {
             files.base(),
             moved.join("disk.qcow2"),
             link.join(VERSION).join("disk.qcow2"),
-            files.home.join("../store/x86_64/./t/1/variants/../disk.qcow2"),
+            files
+                .home
+                .join("../store/x86_64/./t/1/variants/../disk.qcow2"),
         ] {
             let place = locate(&path).unwrap().unwrap();
             assert_eq!(place.below(), Path::new("x86_64/t/1/disk.qcow2"));
             open(&path).unwrap_err();
         }
-        for outside in [files.home.join("secret"), files.store.join("../home/secret")] {
+        for outside in [
+            files.home.join("secret"),
+            files.store.join("../home/secret"),
+        ] {
             match locate(&outside) {
                 Ok(place) => {
                     assert_eq!(place, None);

@@ -135,7 +135,11 @@ impl Agreed {
         if self.has(script) {
             return Ok(());
         }
-        let parts: Vec<_> = place.below().iter().map(|part| part.to_string_lossy()).collect();
+        let parts: Vec<_> = place
+            .below()
+            .iter()
+            .map(|part| part.to_string_lossy())
+            .collect();
         let [arch, name, version, ..] = parts.as_slice() else {
             bail!("{} is no disk of a template", disk.display());
         };
@@ -157,7 +161,10 @@ mod tests {
     #[test]
     fn an_agreement_is_to_one_text_of_a_shared_store() {
         let tmp = tempfile::tempdir().unwrap();
-        let (store, agreed) = (tmp.path().join("store"), Agreed::at(tmp.path().join("state/a")));
+        let (store, agreed) = (
+            tmp.path().join("store"),
+            Agreed::at(tmp.path().join("state/a")),
+        );
         std::fs::create_dir(&store).unwrap();
         vmlab_disk::shared::protect(&store);
         let disk = store.join("x86_64/t/1/variants/a/disk.qcow2");
@@ -167,7 +174,9 @@ mod tests {
         agreed.add("one").unwrap();
         agreed.check(&disk, "one").unwrap();
         agreed.check(&disk, "one ").unwrap_err();
-        agreed.check(&tmp.path().join("own/disk.qcow2"), "two").unwrap();
+        agreed
+            .check(&tmp.path().join("own/disk.qcow2"), "two")
+            .unwrap();
     }
 
     #[test]

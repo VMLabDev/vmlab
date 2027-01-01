@@ -371,3 +371,397 @@ fn a_private_store_may_have_links() {
     s.put(&own, &version("1"), b"mine");
     own.remove(ARCH, "t", "1", None, false, &|_| None).unwrap();
 }
+
+/// The folders on the way to the files of a version.
+const WAY: [&str; 3] = [ARCH, "x86_64/t", "x86_64/t/1"];
+
+/// A home that nothing may reach, laid out like the store so that a change
+/// behind a link would find something to change.
+struct Home {
+    dir: PathBuf,
+    files: Vec<PathBuf>,
+}
+
+impl Home {
+    fn new(s: &Stores) -> Self {
+        let dir = s.tmp.path().join("victim");
+        let mut files = Vec::new();
+        for at in [
+            "",
+            "t",
+            "t/1",
+            "1",
+            "1/variants/a",
+            "variants/a",
+            "t/1/variants/a",
+        ] {
+            fs::create_dir_all(dir.join(at)).unwrap();
+            for name in [DISK_FILE, META_FILE, "note"] {
+                fs::write(dir.join(at).join(name), "mine").unwrap();
+                files.push(dir.join(at).join(name));
+            }
+        }
+        Self { dir, files }
+    }
+
+    /// Put a link to this home in place of `part`, as another member can.
+    /// Returns where the folder went.
+    fn swap(&self, s: &Stores, part: &str) -> PathBuf {
+        let (part, away) = (s.store.root().join(part), s.store.root().join("away"));
+        fs::rename(&part, &away).unwrap();
+        symlink(&self.dir, &part).unwrap();
+        away
+    }
+
+    fn assert_untouched(&self, what: &str) {
+        let count = |dir: &Path| walk(dir).len();
+        for file in &self.files {
+            assert_eq!(
+                fs::read(file).unwrap(),
+                b"mine",
+                "{what}: {}",
+                file.display()
+            );
+        }
+        assert_eq!(count(&self.dir), self.files.len(), "{what}");
+    }
+}
+
+fn walk(dir: &Path) -> Vec<PathBuf> {
+    let mut files = Vec::new();
+    for entry in fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        match path.is_dir() {
+            true => files.extend(walk(&path)),
+            false => files.push(path),
+        }
+    }
+    files
+}
+
+/// A base `1` with the variants `a` (the default) and `b`.
+fn with_variants(s: &Stores) -> (Vec<u8>, String) {
+    let image = tempfile::tempdir().unwrap();
+    super::tests::blank_base(image.path(), 1 << 20);
+    let image = fs::read(image.path().join(DISK_FILE)).unwrap();
+    let base = hex::encode(Sha256::digest(&image));
+    let mut meta = version("1");
+    meta.sha256 = Some(base.clone());
+    s.put(&s.store, &meta, &image);
+    add(s, &image, &base, &["a", "b"], None, &|_| Ok(())).unwrap();
+    (image, base)
+}
+
+fn add(
+    s: &Stores,
+    image: &[u8],
+    base: &str,
+    names: &[&str],
+    script: Option<&str>,
+    before_publish: &dyn Fn(&TemplateMeta) -> Result<()>,
+) -> Result<TemplateMeta> {
+    let dir = tempfile::tempdir_in(s.tmp.path()).unwrap();
+    fs::write(dir.path().join(DISK_FILE), image).unwrap();
+    let mut blocks: Vec<_> = names
+        .iter()
+        .map(|name| staged_variant(dir.path(), name, base))
+        .collect();
+    for block in &mut blocks {
+        block.first_boot_script = script.map(str::to_owned);
+    }
+    let none = |_: &[PathBuf]| None;
+    s.store
+        .add_variants_checked(ARCH, "t", "1", dir.path(), &blocks, &none, before_publish)
+}
+
+/// M7, the writes of an import, a pull and the metadata: a file goes into
+/// the folder that was opened, and not behind a link that came later.
+#[test]
+fn a_write_stays_in_the_folder_that_was_opened() {
+    for part in WAY {
+        let s = stores();
+        s.put(&s.store, &version("1"), b"disk");
+        let home = Home::new(&s);
+        let dir = s.store.root().join("x86_64/t/1");
+        let open = Held::folder(&dir).unwrap();
+        let away = home.swap(&s, part);
+        crate::staging::create_file(&open.at("new")).unwrap();
+        fs::rename(open.at("new"), open.at("moved")).unwrap();
+        let real = away.join(Path::new("x86_64/t/1").strip_prefix(part).unwrap());
+        assert!(real.join("moved").is_file(), "{part}");
+        // And by the path there is no way in.
+        crate::staging::create_file(&dir.join("new")).unwrap_err();
+        crate::staging::create_dir_all(&dir.join("x/y")).unwrap_err();
+        s.store.write_meta_atomic(&dir, &version("1")).unwrap_err();
+        home.assert_untouched(part);
+    }
+}
+
+/// M7: the staging folder of an import becomes a link while the archive is
+/// unpacked.
+#[test]
+fn an_import_does_not_unpack_through_a_link() {
+    struct Swapping<'a, R>(R, &'a dyn Fn());
+    impl<R: std::io::Read> std::io::Read for Swapping<'_, R> {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            (self.1)();
+            self.0.read(buf)
+        }
+    }
+    let s = stores();
+    let home = Home::new(&s);
+    let mut tar = tar::Builder::new(Vec::new());
+    for name in [META_FILE, DISK_FILE] {
+        let mut header = tar::Header::new_gnu();
+        header.set_size(4);
+        header.set_mode(0o644);
+        header.set_cksum();
+        tar.append_data(&mut header, name, &b"evil"[..]).unwrap();
+    }
+    let staging = s.store.staging_dir().unwrap();
+    let name = staging.path().file_name().unwrap().to_str().unwrap();
+    let swap = std::cell::Cell::new(false);
+    let when_written = || {
+        if staging.path().join(META_FILE).exists() && !swap.replace(true) {
+            home.swap(&s, name);
+        }
+    };
+    let archive = tar.into_inner().unwrap();
+    unpack_template(Swapping(&archive[..], &when_written), staging.path()).unwrap_err();
+    assert!(swap.get());
+    home.assert_untouched("unpack");
+}
+
+/// M7, the renames of an install and of an overwrite: a link that comes
+/// after the folder was opened changes nothing behind it.
+#[test]
+fn a_rename_stays_in_the_folder_that_was_opened() {
+    for (part, overwrite) in WAY
+        .into_iter()
+        .flat_map(|part| [(part, false), (part, true)])
+    {
+        let s = stores();
+        let what = format!("{part}, overwrite {overwrite}");
+        s.put(&s.store, &version("0"), b"zero");
+        if overwrite {
+            s.put(&s.store, &version("1"), b"old");
+        } else if part == WAY[2] {
+            continue; // Nothing is there yet.
+        }
+        let home = Home::new(&s);
+        let away = std::cell::RefCell::new(None);
+        let rename = |from: &Path, to: &Path| {
+            if away.borrow().is_none() {
+                away.replace(Some(home.swap(&s, part)));
+            }
+            fs::rename(from, to)
+        };
+        let ops = InstallOps {
+            rename: &rename,
+            ..InstallOps::REAL
+        };
+        let staging = staged(s.tmp.path(), b"new");
+        let done = s
+            .store
+            .install_with(&staging, &version("1"), overwrite, &ops);
+        home.assert_untouched(&what);
+        let away = away.take().unwrap();
+        if part == WAY[2] {
+            // The link itself is what is set aside and removed.
+            assert!(fs::read_link(s.store.root().join(part)).is_err(), "{what}");
+            continue;
+        }
+        done.unwrap();
+        let real = away.join(Path::new("x86_64/t/1").strip_prefix(part).unwrap());
+        assert_eq!(fs::read(real.join(DISK_FILE)).unwrap(), b"new", "{what}");
+    }
+}
+
+/// M7, the removals of a version and of a variant.
+#[test]
+fn a_removal_stays_in_the_folder_that_was_opened() {
+    for (part, variant) in WAY
+        .into_iter()
+        .flat_map(|part| [(part, None), (part, Some("b"))])
+    {
+        let s = stores();
+        with_variants(&s);
+        let home = Home::new(&s);
+        let swapped = |_: &[PathBuf]| {
+            home.swap(&s, part);
+            None
+        };
+        let _ = s.store.remove(ARCH, "t", "1", variant, false, &swapped);
+        assert!(s.store.root().join("away").is_dir(), "the link was made");
+        home.assert_untouched(&format!("{part} {variant:?}"));
+    }
+}
+
+/// M7: a variant that is added, when the link comes after the checks.
+#[test]
+fn a_variant_is_not_added_behind_a_link() {
+    for part in WAY.into_iter().chain(["x86_64/t/1/variants"]) {
+        let s = stores();
+        let (image, base) = with_variants(&s);
+        let home = Home::new(&s);
+        let swap = |_: &TemplateMeta| {
+            home.swap(&s, part);
+            Ok(())
+        };
+        add(&s, &image, &base, &["a"], None, &swap).unwrap_err();
+        home.assert_untouched(part);
+    }
+}
+
+/// A link in the place of a version goes by force, and its target stays.
+#[test]
+fn a_link_in_the_place_of_a_version_can_be_removed() {
+    let s = stores();
+    s.put(&s.store, &version("1"), b"disk");
+    let home = Home::new(&s);
+    home.swap(&s, WAY[2]);
+    let remove = |force| s.store.remove(ARCH, "t", "1", None, force, &|_| None);
+    remove(false).unwrap_err();
+    remove(true).unwrap();
+    assert!(!s.store.root().join(WAY[2]).is_symlink());
+    home.assert_untouched("remove");
+}
+
+/// T1: a link in place of each file of a version, and of each folder above.
+#[test]
+fn a_version_with_a_link_in_it_is_not_used() {
+    let s = stores();
+    let (_, _) = with_variants(&s);
+    let dir = s.store.root().join("x86_64/t/1");
+    for name in [VARS_FILE, M1N1_FILE, BOOT_LOGO_FILE] {
+        fs::write(dir.join(name), "x").unwrap();
+    }
+    s.store.installed(ARCH, "t", "1").unwrap().unwrap();
+    let away = s.tmp.path().join("away");
+    let files = [
+        DISK_FILE,
+        META_FILE,
+        VARS_FILE,
+        M1N1_FILE,
+        BOOT_LOGO_FILE,
+        "variants/a/disk.qcow2",
+        "variants/a",
+        "variants",
+    ];
+    for part in files
+        .map(|file| dir.join(file))
+        .into_iter()
+        .chain(WAY.map(|dir| s.store.root().join(dir)))
+    {
+        fs::rename(&part, &away).unwrap();
+        symlink(&away, &part).unwrap();
+        let err = s.store.installed(ARCH, "t", "1").unwrap_err();
+        assert!(
+            format!("{err:#}").contains("is a link or behind one"),
+            "{}: {err:#}",
+            part.display()
+        );
+        fs::remove_file(&part).unwrap();
+        fs::rename(&away, &part).unwrap();
+    }
+    s.store.installed(ARCH, "t", "1").unwrap().unwrap();
+
+    // Also by a link of the private store that leads there (V3).
+    let own = s.store.private_root().join("x86_64/t");
+    fs::create_dir_all(&own).unwrap();
+    symlink(&dir, own.join("1")).unwrap();
+    s.store.installed(ARCH, "t", "1").unwrap().unwrap();
+    fs::rename(dir.join(DISK_FILE), &away).unwrap();
+    symlink(&away, dir.join(DISK_FILE)).unwrap();
+    s.private().installed(ARCH, "t", "1").unwrap_err();
+}
+
+/// T3: the metadata names the folder that it is in.
+#[test]
+fn metadata_of_another_template_is_refused() {
+    let s = stores();
+    s.put(&s.store, &version("1"), b"disk");
+    s.put(&s.private(), &version("2"), b"disk");
+    let wrong = [
+        meta("aarch64", "t", "1"),
+        meta(ARCH, "other", "1"),
+        meta(ARCH, "t", "9"),
+    ];
+    for (store, v, refused) in [(s.store.clone(), "1", true), (s.private(), "2", false)] {
+        let file = store.root().join("x86_64/t").join(v).join(META_FILE);
+        for meta in &wrong {
+            fs::remove_file(&file).unwrap();
+            meta.write_to(&file).unwrap();
+            let found = store.installed(ARCH, "t", v);
+            assert_eq!(found.is_err(), refused, "{v} {meta:?}");
+            if let Err(err) = found {
+                assert!(
+                    err.to_string().contains("not the template of its folder"),
+                    "{err:#}"
+                );
+            }
+        }
+    }
+    // The listing goes on without it.
+    assert_eq!(s.versions().len(), 1);
+}
+
+/// T4: what the account installs itself it agreed to, and nothing else.
+#[test]
+fn a_script_of_another_member_needs_an_agreement() {
+    let mut s = stores();
+    let (anna, ben) = (s.tmp.path().join("anna"), s.tmp.path().join("ben"));
+    s.store.agreed = crate::template::trust::Agreed::at(anna);
+    let (image, base) = with_variants(&s);
+    let mut with_script = version("1");
+    with_script.sha256 = Some(base.clone());
+    with_script.first_boot_script = Some("base".into());
+    let staging = staged(s.tmp.path(), &image);
+    s.store.install(&staging, &with_script, true).unwrap();
+    let agreed = |s: &Stores, agree: &[String]| {
+        let found = s.store.trust_scripts(ARCH, "t", None, agree).unwrap();
+        assert_eq!(
+            (found.template.as_str(), found.shared),
+            ("x86_64/t@1", true)
+        );
+        let scripts = found.scripts.into_iter();
+        scripts.map(|s| (s.text, s.agreed)).collect::<Vec<_>>()
+    };
+    let is = |list: &[(&str, bool)]| {
+        list.iter()
+            .map(|(text, agreed)| (text.to_string(), *agreed))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(agreed(&s, &[]), is(&[("base", true)]));
+
+    // Ben adds a variant: he agreed to that script and not to the other.
+    s.store.agreed = crate::template::trust::Agreed::at(ben);
+    add(&s, &image, &base, &["a"], Some("variant"), &|_| Ok(())).unwrap();
+    assert_eq!(agreed(&s, &[]), is(&[("base", false), ("variant", true)]));
+    // An agreement to a text that is not there is none.
+    let digest = crate::template::trust::script_digest;
+    assert_eq!(
+        agreed(&s, &[digest("other")]),
+        is(&[("base", false), ("variant", true)])
+    );
+    assert!(!s.store.agreed.has("other"));
+    assert_eq!(
+        agreed(&s, &[digest("base")]),
+        is(&[("base", true), ("variant", true)])
+    );
+
+    // A store of the account alone asks for none and keeps none.
+    s.put(
+        &s.private(),
+        &TemplateMeta {
+            first_boot_script: Some("own".into()),
+            ..version("2")
+        },
+        b"x",
+    );
+    let found = s
+        .store
+        .trust_scripts(ARCH, "t", Some("2"), &[digest("own")])
+        .unwrap();
+    assert!(!found.shared && found.scripts[0].agreed && !s.store.agreed.has("own"));
+}

@@ -26,7 +26,8 @@ from harness import E2E, WORK, ScenarioFailed
 from scenarios.template import ensure_base
 
 FEATURES = ["template.shared.modes", "template.shared.together", "template.shared.break",
-            "template.shared.private", "template.shared.refused", "template.shared.lab"]
+            "template.shared.private", "template.shared.refused", "template.shared.lab",
+            "template.shared.link", "template.shared.backing", "template.shared.script"]
 GROUP = "vmlab"
 STORE = pathlib.Path("/var/lib/vmlab/templates")
 USERS = ["anna", "ben", "carl", "dora"]
@@ -172,6 +173,10 @@ def run(h):
         h.check("template.shared.together", lambda: together(h, members))
         h.check("template.shared.break", lambda: a_break(h, members))
         h.check("template.shared.lab", lambda: a_lab(h, members))
+        with Attack(h, members) as attack:
+            h.check("template.shared.link", lambda: a_link(h, members, attack))
+            h.check("template.shared.backing", lambda: a_backing_file(h, members, attack))
+            h.check("template.shared.script", lambda: a_script(h, members, attack))
         h.check("template.shared.refused", lambda: refused(h, members))
     finally:
         tear_down(h, members)
@@ -324,6 +329,139 @@ def a_lab(h, members) -> None:
         check_modes("a lab of anna")
     finally:
         members.vmlab("anna", "destroy", cwd=lab, check=False, timeout=300)
+
+
+class Attack:
+    """Anna changes the files of a template by hand, and ben has a lab on it
+    and a private file."""
+
+    version = STORE / "x86_64/e2e-variants/1.0.0"
+    lab = pathlib.Path("/home/ben/lab")
+    secret = pathlib.Path("/home/ben/secret")
+    clone = lab / ".vmlab/vms/one"
+
+    def __init__(self, h, members):
+        self.h, self.members = h, members
+
+    def __enter__(self):
+        self.lab.mkdir()
+        (self.lab / "vmlab.wcl").write_text(LAB)
+        self.h.run(["chown", "-R", "ben:ben", str(self.lab)])
+        self.members.run("ben", "sh", "-c", f"umask 077; head -c 1M /dev/urandom > {self.secret}")
+        return self
+
+    def __exit__(self, *_):
+        self.ben("destroy", check=False, timeout=300)
+
+    def ben(self, *words: str, **kw):
+        return self.members.vmlab("ben", *words, cwd=self.lab, **kw)
+
+    def anna(self, script: str) -> None:
+        self.members.run("anna", "sh", "-ec", script)
+
+    def refused(self, said: str, what: str, *words: str) -> None:
+        answer = self.ben(*(words or ("up",)), check=False, timeout=600)
+        want(answer.code != 0 and said in answer.text, f"{what}: {answer}")
+
+    def no_clone(self, what: str) -> None:
+        disks = list(self.clone.glob("*.qcow2"))
+        want(disks == [], f"{what}: {disks} was made")
+
+    def runs(self) -> None:
+        self.ben("up", timeout=600)
+        self.h.wait_until(lambda: self.ben("exec", "one", "--", "true", check=False).code == 0,
+                          timeout=300, interval=2, what="the machine of ben")
+
+    @contextlib.contextmanager
+    def instead(self, name: str, make: str):
+        """`make` puts something in place of `name` of the version."""
+        path = pathlib.Path(os.path.normpath(self.version / name))
+        self.anna(f"mv {path} /var/lib/vmlab/templates/kept")
+        try:
+            self.anna(make.format(path=path))
+            yield
+        finally:
+            self.anna(f"rm -f {path}; mv /var/lib/vmlab/templates/kept {path}")
+
+
+def a_link(h, members, attack) -> None:
+    """T1."""
+    for name in ("disk.qcow2", "template.wcl", "variants/standard/disk.qcow2"):
+        with attack.instead(name, f"ln -s {attack.secret} {{path}}"):
+            attack.refused("is a link or behind one", name)
+            attack.no_clone(name)
+            attack.refused("is a link or behind one", f"export with {name}",
+                           "template", "export", "x86_64/e2e-variants@1.0.0", "/home/ben/stolen.tar.zst")
+    for name in ("variants/standard", "variants", "."):
+        name = str((attack.version / name).relative_to(attack.version.parent))
+        with attack.instead(f"../{name}", f"ln -s {STORE}/kept {{path}}"):
+            attack.refused("is a link or behind one", name)
+            attack.no_clone(name)
+    # Files that nobody checks for a link unless they are there.
+    for name in ("OVMF_VARS.fd", "bootsplash.jpg"):
+        path = attack.version / name
+        attack.anna(f"ln -s {attack.secret} {path}")
+        attack.refused("is a link or behind one", name)
+        attack.anna(f"rm {path}")
+
+
+def a_backing_file(h, members, attack) -> None:
+    """T2."""
+    disk, said = "variants/standard/disk.qcow2", "must have the backing file ../../disk.qcow2"
+    evil = f"qemu-img create -q -u -f qcow2 -b {attack.secret} -F raw {{path}} 10G && chmod 440 {{path}}"
+    def with_tool(tool: str) -> None:
+        # The daemon makes the clone, so it starts again with the tool.
+        attack.ben("down", check=False, timeout=300)
+        attack.ben("daemon", "stop")
+        members.run("ben", "env", f"VMLAB_IMAGE_TOOL={tool}", "vmlab", "daemon", "start")
+    for tool in ("qemu-img", "vmlab-disk"):
+        with_tool(tool)
+        with attack.instead(disk, evil):
+            attack.refused(said, f"before the clone with {tool}")
+            attack.no_clone(tool)
+        attack.runs()
+        attack.ben("down", timeout=300)
+        with attack.instead(disk, evil):
+            attack.refused(said, f"after the clone with {tool}")
+        with attack.instead("disk.qcow2", evil):
+            attack.refused("must not have a backing file", f"the base with {tool}")
+        attack.runs()
+        attack.ben("destroy", timeout=300)
+
+
+def a_script(h, members, attack) -> None:
+    """T4."""
+    reference = "x86_64/e2e-variants@1.0.0"
+    record = attack.version / "template.wcl"
+    before = record.read_text()
+
+    def script(mark: str) -> str:
+        text = f'use vmlab\nfn main(lab: Lab) {{ lab.this_vm().expect("no machine").exec("touch", ["/{mark}"]) }}\n'
+        head, rest = before.split("{\n", 1)
+        changed = pathlib.Path("/tmp/store-accounts.wcl")
+        changed.write_text(f"{head}{{\n  first_boot_script = {json.dumps(text)}\n{rest}")
+        changed.chmod(0o644)
+        return f"cp {changed} {{path}}; chmod 440 {{path}}"
+
+    def ran(mark: str) -> bool:
+        return attack.ben("exec", "one", "--", "test", "-e", f"/{mark}", check=False).code == 0
+
+    refusal = f"vmlab template trust {reference}"
+    with attack.instead("template.wcl", script("mark-one")):
+        attack.refused(refusal, "a script of anna")
+        attack.no_clone("a script of anna")
+        attack.refused("/mark-one", "without an answer", "template", "trust", reference)
+        attack.refused(refusal, "after no answer")
+        attack.ben("template", "trust", reference, "--yes")
+        attack.runs()
+        want(ran("mark-one"), "the script did not run after the agreement")
+        want("already" in attack.ben("template", "trust", reference).out, "an agreement is asked for twice")
+        attack.ben("destroy", timeout=300)
+    with attack.instead("template.wcl", script("mark-two")):
+        attack.refused(refusal, "a changed script")
+        attack.no_clone("a changed script")
+    attack.runs()
+    attack.ben("destroy", timeout=300)
 
 
 def refused(h, members) -> None:

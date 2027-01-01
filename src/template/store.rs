@@ -544,7 +544,9 @@ impl TemplateStore {
         self.ensure_folder(parent)?;
         let made = self.staging_dir()?;
         self.share(made.folder(), made.path(), crate::staging::SHARED_MODE)?;
-        let target = self.hold_present(parent)?.at(dir.file_name().context("a folder has a name")?);
+        let target = self
+            .hold_present(parent)?
+            .at(dir.file_name().context("a folder has a name")?);
         fs::rename(Held::entry(made.path())?, &target)
             .with_context(|| format!("creating {}", dir.display()))?;
         sync_path(parent)
@@ -993,8 +995,8 @@ impl TemplateStore {
             .collect();
         // From here on the folders that were checked, whatever gets their
         // names.
-        let inside = Held::folder(staging)
-            .with_context(|| format!("cannot open {}", staging.display()))?;
+        let inside =
+            Held::folder(staging).with_context(|| format!("cannot open {}", staging.display()))?;
         let path = inside.at(META_FILE);
         (ops.write_meta)(meta, &path)?;
         verify_metadata(meta, &shared::read_to_string(&path)?)?;
@@ -1064,8 +1066,9 @@ impl TemplateStore {
             let restored = (ops.rename)(&old, dest);
             let _ = fs::remove_dir_all(&next);
             return match restored {
-                Ok(()) => Err(e)
-                    .with_context(|| format!("cannot move new version into {}", shown(dest))),
+                Ok(()) => {
+                    Err(e).with_context(|| format!("cannot move new version into {}", shown(dest)))
+                }
                 Err(back) => Err(e).with_context(|| {
                     format!(
                         "cannot move new version into {}, and cannot restore the old version \
@@ -1089,7 +1092,11 @@ impl TemplateStore {
     fn move_in(&self, staging: &Path, dest: &Path, ops: &InstallOps<'_>) -> Result<()> {
         let moving = || format!("cannot move staged template into {}", shown(dest));
         let held = || -> std::io::Result<_> {
-            Ok((Held::folder(staging)?, Held::entry(staging)?, Held::entry(dest)?))
+            Ok((
+                Held::folder(staging)?,
+                Held::entry(staging)?,
+                Held::entry(dest)?,
+            ))
         };
         let (inside, staging, dest) = held().with_context(moving)?;
         self.share_tree(&inside)?;
@@ -1624,7 +1631,11 @@ impl TemplateStore {
         }
         // Only to what comes in: the base and the other variants can be from
         // another member.
-        self.agree(variants.iter().filter_map(|v| v.first_boot_script.as_deref()))?;
+        self.agree(
+            variants
+                .iter()
+                .filter_map(|v| v.first_boot_script.as_deref()),
+        )?;
         if !variants.is_empty() {
             let dir = found.dir.join(VARIANTS_DIR);
             self.ensure_folder(&dir)?;
@@ -1736,7 +1747,11 @@ impl TemplateStore {
                 .create(create)
                 .truncate(false)
                 .write(true)
-                .custom_flags(if self.is_shared() { nix::libc::O_NOFOLLOW } else { 0 })
+                .custom_flags(if self.is_shared() {
+                    nix::libc::O_NOFOLLOW
+                } else {
+                    0
+                })
                 .open(&path)
         };
         if !self.is_shared() {
@@ -1868,7 +1883,11 @@ fn read_record(dir: &Path) -> Result<TemplateMeta> {
     let Some(place) = shared::locate(dir)? else {
         return Ok(meta);
     };
-    let parts: Vec<_> = place.below().iter().map(|part| part.to_string_lossy()).collect();
+    let parts: Vec<_> = place
+        .below()
+        .iter()
+        .map(|part| part.to_string_lossy())
+        .collect();
     if let [arch, name, version] = parts.as_slice()
         && !arch.starts_with('.')
     {
@@ -1935,8 +1954,7 @@ pub(super) fn sha256_file_checked(
     path: &Path,
     check: impl FnMut() -> std::io::Result<()>,
 ) -> Result<String> {
-    let mut file =
-        shared::open(path).with_context(|| format!("cannot open {}", path.display()))?;
+    let mut file = shared::open(path).with_context(|| format!("cannot open {}", path.display()))?;
     let mut hasher = Sha256::new();
     crate::hashing::feed_checked(&mut file, &mut hasher, check)
         .with_context(|| format!("cannot hash {}", path.display()))?;

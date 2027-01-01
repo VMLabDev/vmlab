@@ -1035,6 +1035,98 @@ fn quote(s: &str) -> String {
 mod tests {
     use super::*;
 
+    /// T5 of `docs/plans/machine-install/DESIGN.md`: the metadata of a
+    /// template describes the guest. In a shared store another member writes
+    /// it, so a field that names a file of the host, or that the host runs,
+    /// needs a rule there before it is added here. `origin` is a text for
+    /// people, and the two scripts have rule T4.
+    #[test]
+    fn each_field_of_the_metadata_is_known_to_be_safe_in_a_shared_store() {
+        let mut found = Vec::new();
+        for line in META_SCHEMA.lines().map(str::trim) {
+            if let Some(name) = line.strip_prefix("type ") {
+                found.push((name.trim_end_matches(" {"), Vec::new()));
+            } else if let Some((left, _)) = line.split("//").next().unwrap().split_once(": ")
+                && let Some((_, fields)) = found.last_mut()
+            {
+                fields.push(left.rsplit(' ').next().unwrap());
+            }
+        }
+        let known = [
+            ("MetaDoc", vec!["metas"]),
+            (
+                "TemplateMeta",
+                vec![
+                    "name",
+                    "arch",
+                    "version",
+                    "profile",
+                    "cpus",
+                    "memory",
+                    "disk",
+                    "firmware",
+                    "tpm",
+                    "secure_boot",
+                    "secure_boot_keys",
+                    "display",
+                    "cpu_model",
+                    "hyperv",
+                    "apple_smc",
+                    "input",
+                    "tsc",
+                    "accel",
+                    "board",
+                    "created",
+                    "origin",
+                    "registry",
+                    "pulled_from",
+                    "sha256",
+                    "first_boot_script",
+                    "agent_version",
+                    "wscript_surface",
+                    "variants_expected",
+                    "apple_derived",
+                    "logins",
+                    "variants",
+                ],
+            ),
+            (
+                "Login",
+                vec!["label", "user", "password", "elevated", "default"],
+            ),
+            (
+                "VariantMeta",
+                vec![
+                    "name",
+                    "default",
+                    "created",
+                    "sha256",
+                    "base_sha256",
+                    "description",
+                    "replace_fields",
+                    "first_boot_script",
+                    "agent_version",
+                    "wscript_surface",
+                    "profile",
+                    "cpus",
+                    "memory",
+                    "firmware",
+                    "tpm",
+                    "secure_boot",
+                    "secure_boot_keys",
+                    "display",
+                    "cpu_model",
+                    "hyperv",
+                    "apple_smc",
+                    "input",
+                    "tsc",
+                    "accel",
+                ],
+            ),
+        ];
+        assert_eq!(found, known);
+    }
+
     /// template-build N2: what `origin` keeps of a URL and of anything else.
     #[test]
     fn public_origin_drops_the_parts_that_carry_a_token() {

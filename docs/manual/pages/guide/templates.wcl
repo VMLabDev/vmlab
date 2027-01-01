@@ -177,6 +177,17 @@ page guide_templates {
   DOC
 
   p <<DOC
+    A template of another member decides what runs in your machine, and never
+    reaches your account on this computer. vmlab follows no link in a shared
+    store and refuses a disk there that names another file, each time that it
+    opens one. A first-boot script, which runs on this computer as your
+    account, waits until you agree to it with
+    [`vmlab template trust`](cmd_template). Each member can read the
+    `login {}` of a shared template with its password, so give it none that
+    you use elsewhere.
+  DOC
+
+  p <<DOC
     Since the supervisor became the store's owner, every `vmlab template`
     verb is a protocol client: the CLI reads its own surroundings, such as a
     relative path or the git remote of the current directory, and sends them

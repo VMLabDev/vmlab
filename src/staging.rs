@@ -270,7 +270,7 @@ impl StagingDir {
         let parent = open_folder_at(&root_lock, ".")?;
         let name = format!("{prefix}{:032x}", rand::random::<u128>());
         let path = std::path::absolute(root)?.join(&name);
-        rustix::fs::mkdirat(&root_lock, &name, Mode::from_raw_mode(mode))
+        rustix::fs::mkdirat(&*root_lock, &name, Mode::from_raw_mode(mode))
             .with_context(|| format!("creating {}", path.display()))?;
         let file = open_folder_at(&root_lock, &name)?;
         if mode == SHARED_MODE {
