@@ -705,6 +705,8 @@ linger() {
   [ -n "$account" ] && systemd_runs || return 0
   loginctl enable-linger "$account" \
     || warn "the daemon of $account starts at its first login and not with the machine, because this failed: loginctl enable-linger $account"
+  # enable-linger does not wait for it, and the upgrade of the account asks it.
+  systemctl start "user@$account_uid.service" 2>/dev/null || true
 }
 
 # old_session: whether a program of the account does not have the group yet.

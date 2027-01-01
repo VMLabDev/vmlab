@@ -395,7 +395,7 @@ class MachineInstall(unittest.TestCase):
         (self.m.root / 'run/systemd/system').mkdir(parents=True)
         said = self.ok(self.m.install())
         self.assertIn('sudo systemctl restart user@1001.service', said)
-        self.assertIn('enable-linger ann', self.m.read('etc/systemctl.log'))
+        self.assertIn('enable-linger ann\nstart user@1001.service\n', self.m.read('etc/systemctl.log'))
 
     def test_the_upgrade_of_the_account_is_the_last_step(self):
         """Root starts it as the account, and only the account itself is asked."""
