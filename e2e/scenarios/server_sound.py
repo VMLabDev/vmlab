@@ -71,6 +71,9 @@ class Pulse:
 
 
 class PipeWire:
+    """Its socket is in the runtime folder of a session, which vmlab does not get here
+    because its own sockets would move there. So a script stands for the viewer."""
+
     env = {"PIPEWIRE_RUNTIME_DIR": SOUND}
 
     def start(self, a: Accounts) -> list[subprocess.Popen]:
@@ -86,6 +89,11 @@ class PipeWire:
             servers.append(a.h.background(as_user("dana", "env", *settings(self), name)))
             a.h.wait_until(lambda: os.path.exists(f"{SOUND}/pipewire-0"), timeout=30, what="the socket of PipeWire")
         a.h.wait_until(lambda: {SINK, "mic"} <= set(self.nodes(a)), timeout=30, what="the devices of PipeWire")
+        viewer = pathlib.Path(f"{SOUND}/vmlab-hv-viewer")
+        viewer.write_text(f'#!/bin/sh\nXDG_RUNTIME_DIR={SOUND} exec /usr/local/bin/vmlab-hv-viewer "$@"\n')
+        viewer.chmod(0o755)
+        (config / "vmlab/config.wcl").write_text(
+            f'import <vmlab-host.wcl>\n\nhost {{\n  vmlab_hv_viewer = "{viewer}"\n}}\n')
         return servers
 
     def nodes(self, a: Accounts) -> dict[str, dict]:
@@ -99,7 +107,9 @@ class PipeWire:
                 "--channels", "2", "--format", "s16", "-"]
 
     def play(self) -> list[str]:
-        return ["pw-play", "--target", "mic", str(VOICE)]
+        # No session manager connects a player to a source. The file begins with a second of silence.
+        link = "; ".join(f"pw-link pw-play:output_{side} mic:input_{side}" for side in ("FL", "FR"))
+        return ["sh", "-c", f"pw-play --target 0 {VOICE} & sleep 0.5; {link}; wait"]
 
     def recorders(self, a: Accounts) -> int:
         return sum(props.get("media.class") == "Stream/Input/Audio" and name.startswith("vmlab")
@@ -270,7 +280,7 @@ def close_window(a: Accounts, wid: str) -> None:
 def sound(a: Accounts, server, wid: str) -> str:
     """A tone with marks, while the server records the machine for the client too."""
     name, seconds = type(server).__name__, int(os.environ.get("VMLAB_E2E_SOUND_SECS") or 20)
-    video = pathlib.Path(f"/home/dana/{name}.mp4")
+    video = pathlib.Path(f"{LAB}/{name}.mp4")
     a.dana("record", "start", "snd", "-o", str(video))
     listeners = Listeners(a, server, wid, name)
     try:
