@@ -174,8 +174,8 @@ machines or endpoints may still use the library.
 
 ## Verification
 
-Run backend checks with `cargo check -p vmlab-hv-devices --all-features --all-targets`.
-Run audio tests with `cargo test -p vmlab-hv-devices --all-features audio:: -- --nocapture`.
+Run backend checks with `cargo check -p vmlab-hv-audio --all-features --all-targets`.
+Run audio tests with `cargo test -p vmlab-hv-audio --all-features -- --nocapture`.
 Real playback tests exercise both encodings and channel counts against the host
 server. They print a named skip reason if the server socket is unavailable.
 The PulseAudio test also opens capture streams and verifies worker joins.
