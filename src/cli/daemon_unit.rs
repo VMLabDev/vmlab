@@ -22,8 +22,8 @@ const OF_MACHINE: &str = "/usr/local/lib/systemd/user/vmlab-daemon.service";
 const GROUP: &str = "vmlab";
 
 /// The versions that are installed for the machine, one folder for each.
-const VERSIONS: &str = "/usr/local/lib/vmlab";
-const PROGRAM: &str = "/usr/local/bin/vmlab";
+pub(super) const VERSIONS: &str = "/usr/local/lib/vmlab";
+pub(super) const PROGRAM: &str = "/usr/local/bin/vmlab";
 
 /// What an account has changed for the unit of the machine, below the folder
 /// of its units.
@@ -92,6 +92,32 @@ fn find(folder: &Path, of_machine: &Path) -> Result<(Unit, String)> {
 /// Puts the unit of this account in place and starts it. The unit of the
 /// machine takes the place of one that vmlab wrote into the home.
 pub(super) fn set_up(program: &str, environment: &str) -> Result<()> {
+    if put_in_place(program, environment)? {
+        start()?;
+    }
+    Ok(())
+}
+
+/// Start the supervisor through the unit.
+pub(super) fn start() -> Result<()> {
+    // Not `start`: systemd counts a unit that has run once as started, also
+    // after `vmlab daemon stop`. It stops no lab.
+    user_units(&["restart", "--no-block", UNIT])?;
+    Ok(())
+}
+
+/// The unit of this account that vmlab wrote into the home: its `Environment=`
+/// lines, each with its end.
+pub(super) fn environment_of_home() -> Result<Option<String>> {
+    let (unit, text) = find(&user_unit_folder(), Path::new(OF_MACHINE))?;
+    let lines = text
+        .split_inclusive('\n')
+        .filter(|line| line.starts_with("Environment="));
+    Ok((unit == Unit::Home).then(|| lines.collect()))
+}
+
+/// `false` when a unit of somebody else is there.
+pub(super) fn put_in_place(program: &str, environment: &str) -> Result<bool> {
     let folder = user_unit_folder();
     let (unit, text) = find(&folder, Path::new(OF_MACHINE))?;
     if let Unit::Foreign(path) = &unit {
@@ -100,7 +126,7 @@ pub(super) fn set_up(program: &str, environment: &str) -> Result<()> {
              starts",
             path.display()
         );
-        return Ok(());
+        return Ok(false);
     }
     if Path::new(OF_MACHINE).exists() && is_member() {
         use_unit_of_machine(&folder, &unit, &text, environment)?;
@@ -117,10 +143,7 @@ pub(super) fn set_up(program: &str, environment: &str) -> Result<()> {
     if !is_enabled(&folder) {
         user_units(&["enable", UNIT])?;
     }
-    // Not `start`: systemd counts a unit that has run once as started, also
-    // after `vmlab daemon stop`. It stops no lab.
-    user_units(&["restart", "--no-block", UNIT])?;
-    Ok(())
+    Ok(true)
 }
 
 /// Turns to the unit of the machine (A7). What the old unit, or this shell, has

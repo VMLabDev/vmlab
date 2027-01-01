@@ -219,7 +219,7 @@ const SHUTDOWN_NOTICE: std::time::Duration = std::time::Duration::from_secs(10);
 /// each lab's release by the stop wait that lab's daemon reports and kills
 /// what outlives it, so a fixed wait here could only call a teardown still
 /// in order a failure.
-async fn wait_supervisor_gone(sock: &std::path::Path) {
+pub(super) async fn wait_supervisor_gone(sock: &std::path::Path) {
     let notice = std::time::Instant::now() + SHUTDOWN_NOTICE;
     let mut noticed = false;
     while SupClient::connect(sock).await.is_ok() {

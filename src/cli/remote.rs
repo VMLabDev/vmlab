@@ -236,6 +236,7 @@ pub(crate) fn place(command: &Command) -> Place {
 
         Command::Jrhi { .. }
         | Command::Wscripti { .. }
+        | Command::Account { .. }
         | Command::Server { .. }
         | Command::Daemon { .. }
         | Command::Vncbridge { .. }

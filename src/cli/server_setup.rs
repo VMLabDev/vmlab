@@ -658,7 +658,7 @@ const VARIABLES: [&str; 5] = [
 ];
 
 /// The `Environment=` lines for the units of an account (B3).
-fn environment_lines(variable: impl Fn(&str) -> Option<String>) -> Result<String> {
+pub(super) fn environment_lines(variable: impl Fn(&str) -> Option<String>) -> Result<String> {
     let mut environment = String::new();
     for name in VARIABLES {
         if let Some(value) = variable(name).filter(|value| !value.is_empty()) {
@@ -767,6 +767,92 @@ fn start_user_units() -> Result<()> {
         in_use.join(", ")
     );
     Ok(())
+}
+
+/// Turn the units of this account to the program of the machine (V9). `is_stopped`
+/// says that no older daemon runs. Answers with what is left to do.
+pub(super) fn upgrade_units(environment: &str, is_stopped: bool) -> Vec<String> {
+    if !has_systemd() {
+        return Vec::new();
+    }
+    let mut left = Vec::new();
+    for done in [
+        upgrade_link_unit(&user_unit_folder(), is_stopped),
+        upgrade_daemon_unit(environment, is_stopped),
+    ] {
+        match done {
+            Ok(None) => {}
+            Ok(Some(what)) => left.push(what),
+            Err(error) => left.push(format!(
+                "The unit of your account was not changed: {error:#}. Run this again after a new \
+                 login"
+            )),
+        }
+    }
+    left
+}
+
+fn upgrade_daemon_unit(environment: &str, is_stopped: bool) -> Result<Option<String>> {
+    let of_home = daemon_unit::environment_of_home()?;
+    if of_home.is_none() && !daemon_unit::is_of_machine() {
+        return Ok(None);
+    }
+    let environment = of_home.as_deref().unwrap_or(environment);
+    if daemon_unit::put_in_place(daemon_unit::PROGRAM, environment)? && is_stopped {
+        daemon_unit::start()?;
+    }
+    Ok(None)
+}
+
+fn upgrade_link_unit(folder: &Path, is_stopped: bool) -> Result<Option<String>> {
+    let path = folder.join(LINK_UNIT);
+    let Some(old) = read_if_there(&path)? else {
+        return Ok(None);
+    };
+    let Some(new) = with_program_of_machine(&old)? else {
+        return Ok(Some(format!(
+            "{} is there and vmlab did not write it, so it stays as it is. It decides which \
+             vmlab answers your clients",
+            path.display()
+        )));
+    };
+    if new == old {
+        return Ok(None);
+    }
+    place(&path, new.as_bytes(), 0o644)?;
+    println!("Written: {}", path.display());
+    user_units(&["daemon-reload"])?;
+    let in_use = labs_of_clients(&crate::supervisor::registry::Registry::load()?);
+    if is_stopped && in_use.is_empty() {
+        // Not when it is off: the account turned it off.
+        user_units(&["try-restart", LINK_UNIT])?;
+        return Ok(None);
+    }
+    Ok(Some(format!(
+        "The link daemon of the older vmlab still runs. After the labs are stopped, restart it: \
+         systemctl --user restart {LINK_UNIT}"
+    )))
+}
+
+/// The unit of the link daemon with the program of the machine in it. The rest
+/// stays. `None` when vmlab did not write it.
+fn with_program_of_machine(unit: &str) -> Result<Option<String>> {
+    if !unit.starts_with(MARK) {
+        return Ok(None);
+    }
+    let start = format!(
+        "ExecStart={} __linkd\n",
+        quoted(daemon_unit::PROGRAM, true)?
+    );
+    let lines = unit.split_inclusive('\n');
+    Ok(Some(
+        lines
+            .map(|line| match line.starts_with("ExecStart=") {
+                true => start.as_str(),
+                false => line,
+            })
+            .collect(),
+    ))
 }
 
 /// The labs of clients that have a daemon on this server.
@@ -894,6 +980,26 @@ pub(super) async fn state() -> Vec<(&'static str, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// V9: the program changes, and what the account has in the unit stays.
+    #[test]
+    fn v9_the_link_unit_turns_to_the_program_of_the_machine() {
+        let environment = "Environment=\"VMLAB_WORK_DIR=/big\"\nEnvironment=EDITOR=vi\n";
+        let old = link_unit("/home/ann/.local/bin/vmlab", environment).unwrap();
+        let new = link_unit(daemon_unit::PROGRAM, environment).unwrap();
+        assert_eq!(with_program_of_machine(&old).unwrap(), Some(new.clone()));
+        assert_eq!(with_program_of_machine(&new).unwrap(), Some(new));
+        let other = "[Service]\nExecStart=/opt/vmlab __linkd\n";
+        assert_eq!(with_program_of_machine(other).unwrap(), None);
+
+        let folder = tempfile::tempdir().unwrap();
+        assert_eq!(upgrade_link_unit(folder.path(), true).unwrap(), None);
+        std::fs::write(folder.path().join(LINK_UNIT), other).unwrap();
+        let said = upgrade_link_unit(folder.path(), true).unwrap().unwrap();
+        assert!(said.contains("stays as it is"), "{said}");
+        let now = std::fs::read_to_string(folder.path().join(LINK_UNIT)).unwrap();
+        assert_eq!(now, other);
+    }
 
     #[test]
     fn a_second_install_keeps_the_choices() {
