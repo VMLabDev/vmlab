@@ -177,6 +177,14 @@ page guide_templates {
   DOC
 
   p <<DOC
+    A template that a lab of another member needs is not removed, pruned,
+    replaced or built again, also while that lab is stopped. The refusal
+    names the account, and says nothing about its labs. Ask that person, or
+    pass `--force --used-by <account>` to `vmlab template rm`. The machines
+    of that account no longer start after it.
+  DOC
+
+  p <<DOC
     Since the supervisor became the store's owner, every `vmlab template`
     verb is a protocol client: the CLI reads its own surroundings, such as a
     relative path or the git remote of the current directory, and sends them
@@ -189,7 +197,8 @@ page guide_templates {
   p <<DOC
     `vmlab template list` shows what is installed. `rm` removes one version
     and refuses, without `--force`, when that disk still backs a linked clone
-    in some lab. `clean` prunes superseded builds per family, keeping the
+    in one of your labs, running or stopped. `uses` lists which disks need
+    which template. `clean` prunes superseded builds per family, keeping the
     newest by default, and is a dry run until you pass `--yes`.
   DOC
 

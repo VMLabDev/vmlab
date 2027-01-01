@@ -2045,6 +2045,15 @@ impl LabRuntime {
         Ok(())
     }
 
+    /// How the template store is told what the disks of this lab need.
+    pub(super) fn template_uses(&self) -> super::template_uses::TemplateUses {
+        super::template_uses::TemplateUses {
+            host: self.host_cfg.clone(),
+            root: self.root.clone(),
+            data: self.lab_local.clone(),
+        }
+    }
+
     /// Execute one machine's part of the freeze plan. Its record is merged
     /// into the lab's state before its primary disk exists, because the
     /// primary disk is what marks it built: interrupted anywhere, the next
@@ -2056,6 +2065,9 @@ impl LabRuntime {
         plan: &freeze_clone::FreezePlan,
     ) -> Result<()> {
         let m = self.machine(name)?;
+        let disks = clone.overlays.iter();
+        let disks = disks.map(|o| (o.dest.clone(), o.backing.clone())).collect();
+        let _held = self.template_uses().hold(disks).await?;
         clone.stage().await.with_context(|| {
             format!(
                 "\"{name}\": cloning from freeze generation {} of {}",
@@ -2279,6 +2291,7 @@ impl LabRuntime {
             return Err(error).with_context(|| format!("removing {}", ledger.display()));
         }
         remove_tree(m.local_dir()).await?;
+        self.template_uses().removed(m.local_dir()).await;
         let _ = remove_tree(m.run_dir()).await;
         {
             let mut state = self.state.lock().await;
@@ -4326,6 +4339,7 @@ impl LabRuntime {
         // Removes clones, container overlays, AND named volumes — destroy is
         // the lab-scoped volume lifecycle boundary (PRD §12).
         remove_tree(&self.lab_local).await?;
+        self.template_uses().removed(&self.lab_local).await;
         // A worktree lab gives its port slot back to the family (§21.7).
         crate::freeze::ports::release_worktree(&self.root)?;
         // Each machine's run dir, asked for rather than guessed at: the lab's

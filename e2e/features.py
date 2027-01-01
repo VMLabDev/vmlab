@@ -31,6 +31,8 @@ FEATURES: dict[str, str] = {
     "template.shared.private": "without a store of the machine the store is as before, and with one the private template of an account stays beside it and is marked",
     "template.shared.refused": "an account outside the group, a daemon older than the membership and wrong modes each get their own text",
     "template.shared.lab": "a member runs a machine on a template that belongs to another member",
+    "template.shared.uses": "a template that a stopped lab of another account needs is not removed, pruned, replaced or built again, and the refusal names the account only",
+    "template.shared.uses.kept": "a break before the clone, a lab that was moved, deleted or restored by hand, a restored snapshot and a deleted account lose no protection, and each mark can be cleared",
     # -- lab lifecycle -----------------------------------------------------
     "lab.validate": "`vmlab validate` accepts a good lab",
     "lab.validate.reject": "`vmlab validate` rejects a bad lab with a named error",
@@ -354,6 +356,7 @@ _GROUPS: dict[str, list[str]] = {
         "template.variant.build", "template.variant.select", "template.variant.rebuild", "lab.up",
         "template.shared.modes", "template.shared.together", "template.shared.break",
         "template.shared.private", "template.shared.refused", "template.shared.lab",
+        "template.shared.uses", "template.shared.uses.kept",
         "lab.up.partial", "lab.depends_on", "lab.depends_on_provision", "lab.provision.parallel",
         "lab.status", "lab.down", "lab.up.reload", "lab.reload.stopped", "lab.reload.network",
         "lab.up.template-changed", "lab.destroy", "lab.list", "lab.info", "lab.stop", "lab.down.release",
