@@ -27,8 +27,8 @@ use crate::proto::{Event, SupRequest};
 use crate::template::catalog::CatalogSearch;
 use crate::template::registries::RegistryEntry;
 use crate::template::store_view::{
-    ForgottenUses, InstalledVersion, NeededVersion, PrunePlan, PushStarted, RunningOp, ScannedUses, StoreEntry,
-    StoredVersion, TemplateScript, TemplateScripts, TemplateUse,
+    ForgottenUses, InstalledVersion, NeededVersion, PrunePlan, PushStarted, RunningOp, ScannedUses,
+    StoreEntry, StoredVersion, TemplateScript, TemplateScripts, TemplateUse,
 };
 
 /// The two fields a build needs from `template.list`: which templates the
@@ -1088,7 +1088,10 @@ async fn scan_uses(sup: &SupClient, folder: PathBuf, yes: bool) -> Result<()> {
         return Ok(());
     }
     let dropped: Vec<StoredVersion> = ask(sup, SupRequest::StoreForgetMoved {}).await?;
-    println!("dropped the reason \"moved\" from {} version(s)", dropped.len());
+    println!(
+        "dropped the reason \"moved\" from {} version(s)",
+        dropped.len()
+    );
     Ok(())
 }
 

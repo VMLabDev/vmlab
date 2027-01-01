@@ -123,13 +123,7 @@ fn entries(dir: &Path, owner: Option<u32>) -> Result<Vec<Entry>> {
                     (found.dev(), found.ino(), 0, 0, 0)
                 } else {
                     let changed = (found.mtime(), found.mtime_nsec());
-                    (
-                        found.dev(),
-                        found.ino(),
-                        found.len(),
-                        changed.0,
-                        changed.1,
-                    )
+                    (found.dev(), found.ino(), found.len(), changed.0, changed.1)
                 },
             });
             if found.is_dir() {
@@ -230,7 +224,11 @@ impl TemplateStore {
             names.extend(subdirs(&arch)?);
         }
         private.recover_swaps(&names);
-        for dir in names.iter().map(|name| subdirs(name)).collect::<Result<Vec<_>>>()? {
+        for dir in names
+            .iter()
+            .map(|name| subdirs(name))
+            .collect::<Result<Vec<_>>>()?
+        {
             for dir in dir {
                 let Some(version) = version_of(&dir).filter(|_| private.is_mine(&dir)) else {
                     continue;
@@ -427,7 +425,11 @@ impl TemplateStore {
     /// Before the move: who needs the version, and the agreement to its scripts,
     /// which the account gave when it installed them (T4).
     fn record_move(&self, held: &StoreLock, v: &StoredVersion, meta: &TemplateMeta) -> Result<()> {
-        self.agree(super::super::trust::host_scripts(meta).into_iter().map(|s| s.1))?;
+        self.agree(
+            super::super::trust::host_scripts(meta)
+                .into_iter()
+                .map(|s| s.1),
+        )?;
         self.note_moved(held, v)
     }
 
@@ -485,8 +487,7 @@ fn look(dir: &Path, version: &StoredVersion) -> Result<Seen> {
     let meta = read_meta(dir)?;
     super::super::trust::names(&meta)?;
     ensure!(
-        [&meta.arch, &meta.name, &meta.version]
-            == [&version.arch, &version.name, &version.version],
+        [&meta.arch, &meta.name, &meta.version] == [&version.arch, &version.name, &version.version],
         "its {META_FILE} says that it is {}/{}@{}",
         meta.arch,
         meta.name,

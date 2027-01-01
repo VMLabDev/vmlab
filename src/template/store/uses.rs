@@ -68,8 +68,7 @@ impl List {
     fn wants(&self, store: &Path, version: &StoredVersion) -> bool {
         let uses = self.uses.iter().map(|u| (&u.store, &u.version));
         let moved = self.moved.iter().map(|m| (&m.store, &m.version));
-        uses.chain(moved)
-            .any(|(at, v)| at == store && v == version)
+        uses.chain(moved).any(|(at, v)| at == store && v == version)
     }
 
     /// Each version of the store at `store` that needs a mark.

@@ -33,8 +33,8 @@ use crate::template::TemplateStore;
 use crate::template::meta::TemplateMeta;
 use crate::template::store::uses;
 use crate::template::store_view::{
-    ForgottenUses, InstalledVersion, NeededVersion, PrunePlan, PushStarted, RemoteStatus, ScannedUses,
-    StoreEntry, StoredVersion, TemplateSummary, TemplateUse, VariantSummary,
+    ForgottenUses, InstalledVersion, NeededVersion, PrunePlan, PushStarted, RemoteStatus,
+    ScannedUses, StoreEntry, StoredVersion, TemplateSummary, TemplateUse, VariantSummary,
 };
 
 /// Serialise a typed answer, which cannot realistically fail — every view in

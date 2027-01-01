@@ -327,7 +327,9 @@ async fn starts(report: &mut Report, hv: &Path) {
     let name = format!("{} starts", hv.display());
     let problem = match run(false).await {
         // 2 is the answer of one from before it knew `--version`.
-        Ok(out) if matches!(out.status.code(), Some(0 | 2)) => return report.check(true, &name, ""),
+        Ok(out) if matches!(out.status.code(), Some(0 | 2)) => {
+            return report.check(true, &name, "");
+        }
         Ok(out) => {
             let said = String::from_utf8_lossy(&out.stderr).into_owned();
             format!("{}: {}", out.status, said.trim())
@@ -545,7 +547,11 @@ mod tests {
         let mut report = Report::default();
         starts(&mut report, &program).await;
         assert!(report.failed);
-        assert!(report.lines[0].contains("not on this computer: libq.so.6."), "{:?}", report.lines);
+        assert!(
+            report.lines[0].contains("not on this computer: libq.so.6."),
+            "{:?}",
+            report.lines
+        );
 
         let mut report = Report::default();
         starts(&mut report, Path::new("/bin/true")).await;

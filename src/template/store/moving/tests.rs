@@ -194,9 +194,7 @@ fn a_known_lab_keeps_the_version_and_its_link() {
         root: &lab,
         data: &lab,
     };
-    f.store
-        .note_disks(lab, &[(f.clone(), f.clone())])
-        .unwrap();
+    f.store.note_disks(lab, &[(f.clone(), f.clone())]).unwrap();
     f.store.forget_moved().unwrap();
     assert!(f.store.is_marked(&v("1")));
     f.clone_works();

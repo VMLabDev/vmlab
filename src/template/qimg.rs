@@ -853,7 +853,10 @@ mod tests {
         tool().create_linked_clone(&other, &image).unwrap();
         tool().image_info(&image).unwrap();
         vmlab_disk::shared::protect(&root);
-        let said = format!("{:#}", anyhow::Error::from(tool().image_info(&image).unwrap_err()));
+        let said = format!(
+            "{:#}",
+            anyhow::Error::from(tool().image_info(&image).unwrap_err())
+        );
         assert!(said.contains("must have the backing file"), "{said}");
     }
 

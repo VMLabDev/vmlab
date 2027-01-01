@@ -264,9 +264,9 @@ async fn run_async(started_by: StartedBy) -> Result<()> {
                 tracing::warn!("looking at the templates: {error:#}");
             }
             match store.correct_uses() {
-            Ok(0) => {}
-            Ok(count) => tracing::info!(count, "corrected which templates this account needs"),
-            Err(error) => tracing::warn!("which templates this account needs: {error:#}"),
+                Ok(0) => {}
+                Ok(count) => tracing::info!(count, "corrected which templates this account needs"),
+                Err(error) => tracing::warn!("which templates this account needs: {error:#}"),
             }
         }
     });
