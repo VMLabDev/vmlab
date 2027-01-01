@@ -1,0 +1,13 @@
+import <vmlab.wcl>
+
+// Server mode (PRD §23): the sound of a machine on a server plays at the client,
+// and the machine hears the microphone of the client.
+lab "e2e-server-sound" {
+  vm "snd" {
+    template   = "x86_64/ubuntu-26.04@26.04.3"
+    cpus       = 2
+    memory     = 1GiB
+    audio      = true
+    microphone = true
+  }
+}

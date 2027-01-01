@@ -12,7 +12,8 @@ regular expression after `/`. Levels are `off`, `error`, `warn`, `info`,
 `debug`, and `trace`. Targets are Rust module paths with underscores.
 
 For example, `VMLAB_HV_LOG=info,vmlab_hv_devices=debug` includes device debug
-messages. Invalid startup filters fail with exit code 2.
+messages. Those of the host's sound (PipeWire and PulseAudio) need
+`vmlab_hv_audio=debug`. Invalid startup filters fail with exit code 2.
 
 Normal log records contain `unix_ns`, `level`, `thread`, `vcpu`, `target`, and
 `message`. `vcpu` is populated for threads named `vcpu-N`. The logger retains

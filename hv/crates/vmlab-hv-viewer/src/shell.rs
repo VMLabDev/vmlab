@@ -6,8 +6,9 @@ use crate::{
     connection::{Connection, Event, X11Queue},
     draw::{Renderer, Way},
     grab::KeyboardGrab,
-    menu::{Menu, strokes},
+    menu::{Choice, Menu, strokes},
     render::TooLarge,
+    sound::{Microphone, Sound},
 };
 use anyhow::{Context, Result};
 use std::net::Shutdown;
@@ -41,6 +42,9 @@ struct App {
     holds: bool,
     window: Option<Window>,
     clipboard: Option<Worker>,
+    sound: Option<Sound>,
+    /// What the title says about the microphone.
+    microphone: Microphone,
     error: Option<anyhow::Error>,
     pointer: (f64, f64),
     pointer_inside: bool,
@@ -139,7 +143,8 @@ impl App {
         ]
         .join(" ");
         let title = format!(
-            "{} - {} - release {chord}, menu {chord}+right click - {}",
+            "{}{} - {} - release {chord}, menu {chord}+right click - {}",
+            self.microphone.title(),
             self.options.machine.as_deref().unwrap_or("vmlab-hv"),
             if !self.shown_frame {
                 "waiting for display"
@@ -245,6 +250,7 @@ impl App {
                     self.pointer,
                     (size.width, size.height),
                     window.scale_factor(),
+                    self.microphone.is_on(),
                 );
                 self.set_menu(Some(menu));
             }
@@ -263,10 +269,12 @@ impl App {
                 button: MouseButton::Left,
                 ..
             } => {
-                let keys = menu.keys();
+                let choice = menu.choice();
                 self.set_menu(None);
-                if let (Some(core), Some(keys)) = (&self.core, keys) {
-                    core.send(strokes(keys))?;
+                match (choice, &self.core, &self.sound) {
+                    (Some(Choice::Keys(keys)), Some(core), _) => core.send(strokes(keys))?,
+                    (Some(Choice::Microphone(on)), _, Some(sound)) => sound.set_microphone(on),
+                    _ => {}
                 }
             }
             WindowEvent::MouseInput { .. } | WindowEvent::MouseWheel { .. } => {}
@@ -647,7 +655,10 @@ impl ApplicationHandler<Option<Event>> for App {
             self.fail(event_loop, result);
         }
         let holds = self.keyboard.as_mut().is_some_and(KeyboardGrab::holds);
-        if std::mem::replace(&mut self.holds, holds) != holds {
+        let microphone = self.sound.as_ref().map(Sound::microphone);
+        let microphone = microphone.unwrap_or_default();
+        let is_other = std::mem::replace(&mut self.microphone, microphone) != microphone;
+        if std::mem::replace(&mut self.holds, holds) != holds || is_other {
             self.title();
         }
         event_loop.set_control_flow(if self.ready {
@@ -667,6 +678,10 @@ pub fn run(mut options: Options) -> Result<()> {
     }
     let event_loop = builder.build()?;
     let clipboard = Worker::start(&options)?;
+    let sound = options.sound.as_deref().map(|path| {
+        let machine = options.machine.as_deref().unwrap_or("vmlab-hv");
+        Sound::start(path, machine)
+    });
     let proxy = event_loop.create_proxy();
     let wayland = event_loop.is_wayland();
     let queue = Arc::new(Mutex::new(X11Queue::default()));
@@ -690,6 +705,8 @@ pub fn run(mut options: Options) -> Result<()> {
         holds: false,
         window: None,
         clipboard,
+        sound: sound.transpose()?,
+        microphone: Microphone::default(),
         error: None,
         pointer: (0., 0.),
         pointer_inside: false,

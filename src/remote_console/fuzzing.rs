@@ -9,7 +9,10 @@ use std::cell::RefCell;
 
 use vmlab_hv_display::{FrameFlags, Rect};
 
-use super::message::{Clip, FromClient, FromServer, decode_input, decode_state, encode_display};
+use super::message::{
+    Clip, FromClient, FromServer, SoundPacker, decode_input, decode_sound, decode_state,
+    encode_display,
+};
 use super::picture::{BLOCK, Marks, Receiver, Sender, Size};
 
 /// A picture of the fuzzer has this many pixels at most, so that a run stays fast.
@@ -70,6 +73,14 @@ fn messages(data: &[u8]) {
         assert_eq!(
             decode_input(&encode_display(&message).unwrap()).unwrap(),
             message
+        );
+    }
+    if let Ok(message) = decode_sound(data) {
+        let bytes = SoundPacker::new().unwrap().encode(&message).unwrap();
+        // Two numbers that are no number are not equal, so this compares the bytes.
+        assert_eq!(
+            decode_sound(&bytes).unwrap().encode().unwrap(),
+            message.encode().unwrap()
         );
     }
     if let Ok(message) = decode_state(data) {
@@ -182,7 +193,17 @@ fn the_fuzz_body_holds_over_a_seeded_mutator() {
         hot_y: 2,
         argb: vec![9; 64 * 64 * 4],
     };
-    for message in [key, cursor] {
+    let sound = vmlab_hv_display::Message::Sound {
+        time_ns: 1,
+        stream: 2,
+        rate: 48_000,
+        channels: 2,
+        encoding: vmlab_hv_display::SoundEncoding::S16Le,
+        pcm: vec![0; 512],
+    };
+    let packed = SoundPacker::new().unwrap().encode(&sound).unwrap();
+    seeds.push([&[1][..], &packed].concat());
+    for message in [key, cursor, sound] {
         seeds.push([&[1][..], &encode_display(&message).unwrap()].concat());
     }
     seeds.push((0..137).map(|n| (n * 37 + 2) as u8).collect());

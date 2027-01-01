@@ -1352,7 +1352,7 @@ pub fn assemble(
     let mut sound = None;
     if let Some(section) = &desc.audio {
         let host = crate::audio::host(section);
-        sound = Some(host.tap());
+        sound = Some(crate::audio::ways(section, &host));
         let (slot, function, wiring) = place(section.pci, 5)?;
         let (snd, device) = vmlab_hv_devices::virtio::sound::VirtioSnd::new_shared(
             "virtio-snd",

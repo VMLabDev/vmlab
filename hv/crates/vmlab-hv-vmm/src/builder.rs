@@ -1759,7 +1759,7 @@ pub fn build(
         // The host backend is picked per machine from the description's
         // node identity; capture opens only when the microphone is on.
         let host = crate::audio::host(section);
-        sound = Some(host.tap());
+        sound = Some(crate::audio::ways(section, &host));
         match section.device {
             vmlab_hv_proto::machine::AudioDevice::Hda => {
                 let interrupt = wiring(section.pci, 1, false)?;

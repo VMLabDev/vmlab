@@ -17,11 +17,11 @@ use super::VirtioSnd;
 use crate::Snapshot;
 use crate::audio::recording::RecordingHost;
 use crate::audio::ring::SpscRing;
-use crate::audio::{AudioClock, CaptureSource, HostAudio, PlaybackSink};
+use crate::audio::{AudioClock, AudioError, CaptureSource, HostAudio, PlaybackSink};
 use crate::virtio::pci::VirtioPciDevice;
 use crate::virtio::sound::SoundPci;
 use crate::virtio::testing::{RecIrq, RecMsi};
-use crate::{DeviceError, GuestMemory, PciDevice, VirtioDevice};
+use crate::{GuestMemory, PciDevice, VirtioDevice};
 
 // Driver-side constants mirrored from the transport's BAR layout
 // (VIRTIO 1.2 §4.1.4-4.1.5): one 64-bit BAR carries everything.
@@ -176,14 +176,14 @@ impl HostAudio for PacedHost {
     fn open_playback(
         &self,
         _: crate::audio::AudioFormat,
-    ) -> Result<Box<dyn PlaybackSink>, DeviceError> {
+    ) -> Result<Box<dyn PlaybackSink>, AudioError> {
         self.0.lock().playback_opens += 1;
         Ok(Box::new(PacedSink(self.0.clone())))
     }
     fn open_capture(
         &self,
         _: crate::audio::AudioFormat,
-    ) -> Result<Box<dyn CaptureSource>, DeviceError> {
+    ) -> Result<Box<dyn CaptureSource>, AudioError> {
         self.0.lock().capture_opens += 1;
         Ok(Box::new(PacedSource(self.0.clone())))
     }
@@ -1354,14 +1354,14 @@ impl HostAudio for RingHost {
     fn open_playback(
         &self,
         _: crate::audio::AudioFormat,
-    ) -> Result<Box<dyn PlaybackSink>, DeviceError> {
+    ) -> Result<Box<dyn PlaybackSink>, AudioError> {
         Ok(Box::new(RingSink(self.clone())))
     }
     fn open_capture(
         &self,
         _: crate::audio::AudioFormat,
-    ) -> Result<Box<dyn CaptureSource>, DeviceError> {
-        Err(DeviceError::State("no capture".into()))
+    ) -> Result<Box<dyn CaptureSource>, AudioError> {
+        Err(AudioError::Other("no capture".into()))
     }
 }
 

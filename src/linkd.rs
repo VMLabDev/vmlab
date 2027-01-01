@@ -36,7 +36,7 @@ use crate::config::validate::is_dns_label;
 use crate::paths::{MachineKind, lab_socket_in, machine_runtime_dir_in};
 use crate::proto::client::LabClient;
 use crate::remote_command;
-use crate::remote_console::{clipboard, server};
+use crate::remote_console::{clipboard, server, sound};
 use crate::supervisor::registry::Registry;
 use crate::version::BUILD;
 use crate::{client_paths, client_ports};
@@ -292,6 +292,8 @@ async fn connection(client: ClientName, stream: UnixStream, account: Arc<str>, w
     let consoles = Arc::new(Semaphore::new(CONSOLES));
     let inputs = Arc::new(Semaphore::new(CONSOLES));
     let clipboards = Arc::new(Semaphore::new(CONSOLES));
+    let sounds = Arc::new(Semaphore::new(CONSOLES));
+    let microphones = Arc::new(Semaphore::new(CONSOLES));
     let forwards = Arc::new(Semaphore::new(FORWARDS));
     // It ends with this connection.
     let mut house = JoinSet::new();
@@ -327,11 +329,18 @@ async fn connection(client: ClientName, stream: UnixStream, account: Arc<str>, w
                 // To mount takes a moment, and the commands do not wait for it.
                 tokio::spawn(async move { files(incoming, &work, number).await });
             }
-            Kind::Vnc | Kind::Picture | Kind::Input | Kind::Clipboard => {
+            Kind::Vnc
+            | Kind::Picture
+            | Kind::Input
+            | Kind::Clipboard
+            | Kind::Sound
+            | Kind::Microphone => {
                 let places = match incoming.kind() {
                     Kind::Clipboard => &clipboards,
-                    // It belongs to a console that is counted already.
+                    // These belong to a console that is counted already.
                     Kind::Input => &inputs,
+                    Kind::Sound => &sounds,
+                    Kind::Microphone => &microphones,
                     _ => &consoles,
                 };
                 let Ok(place) = places.clone().try_acquire_owned() else {
@@ -462,6 +471,18 @@ async fn console(incoming: Incoming, runtime: &Path) {
         },
         Kind::Input => match server::connect_input(&display).await {
             Ok(machine) => server::serve_input(incoming.accept(), machine).await,
+            Err(error) => return incoming.refuse(RefuseCode::NotAllowed, &has_none(error)),
+        },
+        Kind::Sound => match sound::connect_sound(&display).await {
+            Ok(machine) => sound::serve_sound(incoming.accept(), machine).await,
+            Err(error) => return incoming.refuse(RefuseCode::NotAllowed, &has_none(error)),
+        },
+        Kind::Microphone => match sound::connect_microphone(&display).await {
+            Ok(Some(machine)) => sound::serve_microphone(incoming.accept(), machine).await,
+            Ok(None) => {
+                let text = format!("{lab}/{machine} takes no microphone now");
+                return incoming.refuse(RefuseCode::NotAllowed, &text);
+            }
             Err(error) => return incoming.refuse(RefuseCode::NotAllowed, &has_none(error)),
         },
         Kind::Clipboard => match LabClient::connect(&lab_socket_in(runtime, lab)).await {

@@ -21,7 +21,7 @@ use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
 struct Padded(AtomicUsize);
 
 /// One SPSC ring. Both sides hold `&SpscRing`.
-pub(crate) struct SpscRing {
+pub struct SpscRing {
     buf: Box<[AtomicU8]>,
     period_end: Box<[AtomicUsize]>,
     mask: usize,

@@ -23,7 +23,7 @@ const BANDWIDTH: f64 = 0.2;
 const SMOOTHING: f64 = 0.5;
 /// The most that the rate is changed: 2,000 millionths, 3.5 cents. Clocks of
 /// sound cards differ by some hundred.
-pub(crate) const MAX_SPEED: f64 = 0.002;
+pub const MAX_SPEED: f64 = 0.002;
 /// A callback that leaves less than this, in seconds, says that the source
 /// is late. The aim is then longer by `STEP`, and by `MOST` in all.
 const NEAR: f64 = 0.0015;
@@ -41,13 +41,13 @@ const WAITS: u8 = 2;
 /// What one callback gets: silence, then frames of the queue. The rest of
 /// it, if there is one, is silence too.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct Take {
+pub struct Take {
     pub silence: usize,
     pub frames: usize,
 }
 
 #[derive(Default)]
-pub(crate) struct Follow {
+pub struct Follow {
     playing: bool,
     waits: u8,
     /// The filtered distance of the fill from its aim, in frames.
@@ -127,7 +127,19 @@ impl Follow {
         Take { silence: 0, frames }
     }
 
-    fn steer(&mut self, distance: f64, rate: f64, frames: f64) {
+    /// The filtered distance of the fill from its aim, in frames.
+    pub(crate) fn distance(&self) -> f64 {
+        self.distance
+    }
+
+    /// The fill was put back to its aim at once.
+    pub(crate) fn forget_distance(&mut self) {
+        self.distance = 0.0;
+    }
+
+    /// `distance` is that of the fill from its aim, and `frames` what was
+    /// taken since the last call.
+    pub(crate) fn steer(&mut self, distance: f64, rate: f64, frames: f64) {
         let seconds = frames / rate;
         self.distance += (distance - self.distance) * (seconds / SMOOTHING).min(1.0);
         let answer = 2.0 * BANDWIDTH / rate * self.distance;
