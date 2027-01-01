@@ -160,11 +160,7 @@ pub fn cmd_lab_move(name: &str, from: Option<PathBuf>) -> Result<()> {
         let supervisor = daemon::ensure_supervisor().await?;
         supervisor.send(copy.clone()).await.map_err(remote)?;
         let how = move_tree(&source_data, &target_data)?;
-        // The data has moved, so the rest must follow. The next start of a
-        // machine records its templates too.
-        if let Err(warning) = recorded(supervisor.send(copy).await, &target) {
-            eprintln!("{warning}");
-        }
+        supervisor.send(copy).await.map_err(remote)?;
         super::lab::forget_templates(&source).await;
         println!(
             "moved {} to {} ({how})",
@@ -534,28 +530,9 @@ fn missing_host_paths(file: &LabFile) -> Vec<(String, &'static str, PathBuf)> {
     missing
 }
 
-/// The answer to the second [`SupRequest::StoreCopyUses`], as a warning at most.
-fn recorded<T, E: std::fmt::Display>(answer: Result<T, E>, target: &Path) -> Result<(), String> {
-    answer.map(drop).map_err(|error| {
-        format!(
-            "warning: the templates that the lab needs are not recorded for {} yet: {error}. The \
-             next start of each machine records its own",
-            target.display()
-        )
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// The data is at its new place already, so this stops nothing.
-    #[test]
-    fn a_failed_second_record_is_a_warning() {
-        let said = recorded(Err::<(), _>("store is busy"), Path::new("/b")).unwrap_err();
-        assert!(said.starts_with("warning: ") && said.contains("for /b yet: store is busy"));
-        recorded(Ok::<_, String>(()), Path::new("/b")).unwrap();
-    }
 
     const LAB: &str = r#"import <vmlab.wcl>
 

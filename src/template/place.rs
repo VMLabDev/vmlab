@@ -264,8 +264,8 @@ fn refusal(
 
 /// How an account starts to use a group that it was added to (A6).
 fn new_group_steps(uid: u32, systemd: bool) -> String {
-    // The one command that also works with a daemon of an older vmlab.
-    let stop = "  1. Run: vmlab daemon stop. It also stops your labs.\n";
+    let stop = "  1. Stop your labs (vmlab down in the folder of each lab) and run: vmlab daemon \
+                stop\n";
     if systemd {
         format!(
             "To use the group, restart the computer.\nWithout a restart:\n{stop}  2. Save your \
@@ -348,8 +348,6 @@ mod tests {
         let old = why(0o2770, ours, account(false, true), false).unwrap();
         assert!(old.contains("bob is in the group vmlab, but this session or its vmlab daemon"));
         assert!(!old.contains("usermod") && !old.contains("systemctl"));
-        // `vmlab down` refuses a daemon of an older vmlab, as after an update.
-        assert!(!old.contains("vmlab down"));
         assert!(old.contains("vmlab daemon stop") && old.contains("Log out and log in"));
 
         for (mode, group) in [

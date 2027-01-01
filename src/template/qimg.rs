@@ -629,7 +629,6 @@ impl ImageTool for VmlabDisk {
     }
 
     fn image_info(&self, path: &Path) -> Result<ImageInfo> {
-        disk("check", path, vmlab_disk::shared::check_image(path))?;
         let i = disk("info", path, vmlab_disk::ops::info_header(path))?;
         Ok(ImageInfo {
             virtual_size: i.virtual_size,
@@ -833,31 +832,6 @@ mod tests {
         .unwrap();
         assert_eq!(status.unwrap().signal(), Some(nix::libc::SIGKILL));
         assert!(child.id().is_none());
-    }
-
-    /// A variant names the disk beside it and nothing else (T2).
-    #[test]
-    fn info_checks_the_image() {
-        let _tool = select(Backend::VmlabDisk);
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().join("store");
-        let version = root.join("x86_64/t/1");
-        let variant = version.join("variants/v");
-        std::fs::create_dir_all(&variant).unwrap();
-        let other = dir.path().join("other.qcow2");
-        tool().create_blank(&other, 1 << 20).unwrap();
-        tool()
-            .create_blank(&version.join("disk.qcow2"), 1 << 20)
-            .unwrap();
-        let image = variant.join("disk.qcow2");
-        tool().create_linked_clone(&other, &image).unwrap();
-        tool().image_info(&image).unwrap();
-        vmlab_disk::shared::protect(&root);
-        let said = format!(
-            "{:#}",
-            anyhow::Error::from(tool().image_info(&image).unwrap_err())
-        );
-        assert!(said.contains("must have the backing file"), "{said}");
     }
 
     async fn blank_create_and_info() {
