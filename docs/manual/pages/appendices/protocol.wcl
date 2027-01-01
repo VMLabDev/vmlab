@@ -75,7 +75,7 @@ SRC
   table {
     rows:
       | "Group" | "Commands" | "Called by" |
-      | "Liveness" | "`ping`, `version`, `fastpath`, `status`, `shutdown`" | "CLI, and daemons for `ping` and `shutdown`" |
+      | "Liveness" | "`ping`, `version`, `fastpath`, `host.devices`, `status`, `shutdown`" | "CLI, and daemons for `ping` and `shutdown`" |
       | "Lab daemons" | "`lab.ensure`, `lab.release`, `lab.restart`" | "CLI" |
       | "Global segments" | "`global.attach`, `global.detach`, `global.list`, `global.lease`" | "Lab daemons only" |
       | "Host USB" | "`usb.list`" | "CLI, and lab daemons for a script's `lab.usb_devices()`" |

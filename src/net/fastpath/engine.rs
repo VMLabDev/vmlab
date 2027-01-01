@@ -247,6 +247,13 @@ fn attach_until_the_device_goes(ifindex: u32, prog: BorrowedFd<'_>) -> std::io::
 }
 
 fn route_ack(request: &[u8]) -> std::io::Result<()> {
+    let mut reply = [0u8; 4096];
+    let len = route_exchange(request, &mut reply)?;
+    netlink_ack(&reply[..len])
+}
+
+/// Send one rtnetlink request and read one answer.
+fn route_exchange(request: &[u8], reply: &mut [u8]) -> std::io::Result<usize> {
     use rustix::net::{AddressFamily, SocketFlags, SocketType, socket_with};
     let sock = socket_with(
         AddressFamily::NETLINK,
@@ -255,9 +262,7 @@ fn route_ack(request: &[u8]) -> std::io::Result<()> {
         None,
     )?;
     rustix::io::write(&sock, request)?;
-    let mut reply = [0u8; 4096];
-    let len = rustix::io::read(&sock, &mut reply)?;
-    netlink_ack(&reply[..len])
+    Ok(rustix::io::read(&sock, reply)?)
 }
 
 /// `SOCK_STATE` map value: the BPF side's `SockState` (repr(C): `u64`
@@ -415,22 +420,134 @@ impl SockmapEngine {
 }
 
 /// Create a `vmfp%d` tap: one raw queue, or `queue_pairs` vnet queues.
-pub(super) fn create_tap(queue_pairs: Option<u16>) -> Result<(String, Vec<OwnedFd>)> {
+///
+/// It belongs to the account that started this helper. In a machine-wide
+/// install the helper serves each member of the group `vmlab`, and one member
+/// must not open a tap of another one. The link is down until
+/// [`activate_tap`], and a tap that fails a check here goes with its queues.
+pub(super) fn create_tap(queue_pairs: Option<u16>) -> Result<(String, u32, Vec<OwnedFd>)> {
+    let owner = nix::unistd::getuid().as_raw();
     let opened = match queue_pairs {
-        None => vmlab_tap::create("vmfp%d", MAX_TAP_MTU).map(|tap| (tap.name, vec![tap.fd])),
-        Some(pairs) => {
-            vmlab_tap::create_vnet("vmfp%d", MAX_TAP_MTU, pairs).map(|tap| (tap.name, tap.queues))
-        }
+        None => vmlab_tap::create("vmfp%d", MAX_TAP_MTU, owner).map(|tap| (tap.name, vec![tap.fd])),
+        Some(pairs) => vmlab_tap::create_vnet("vmfp%d", MAX_TAP_MTU, pairs, owner)
+            .map(|tap| (tap.name, tap.queues)),
     };
-    opened.map_err(|error| {
+    let (name, queues) = opened.map_err(|error| {
         anyhow!(
             "creating a tap: {error} — {}",
             diagnose_tap_failure(error.raw_os_error(), &TapEnv::probe())
         )
+    })?;
+    let ifindex = ifindex(&name)?;
+    // A tap of one raw queue has no second one to give away.
+    if let Some(pairs) = queue_pairs {
+        let state = tap_state(ifindex).with_context(|| format!("asking what {name} is"))?;
+        only_ours(&name, state, owner, u32::from(pairs))?;
+        // From here on nobody else can set anything, but somebody can have
+        // done it before: a packet filter would drop frames of the segment.
+        let queue = queues.first().context("a tap without a queue")?;
+        vmlab_tap::reset_settings(queue)
+            .with_context(|| format!("putting back the settings of {name}"))?;
+    }
+    Ok((name, ifindex, queues))
+}
+
+/// Refuse a tap that another account has a hold on. It can take a queue in
+/// the moment before the tap has its owner. While it holds the queue it reads
+/// and sends frames of the segment, and the kernel lets it set the owner,
+/// which opens the tap to it later, a group, which closes it to the owner, and
+/// the flag that keeps the tap for ever. The facts are of one moment: without
+/// a strange queue nobody can change the others any more.
+fn only_ours(name: &str, state: TapState, owner: u32, queues: u32) -> Result<()> {
+    let want = TapState {
+        owner: Some(owner),
+        group: None,
+        persistent: false,
+        attached: queues,
+        detached: 0,
+    };
+    if state != want {
+        return Err(anyhow!(
+            "{name} is not as this helper made it: another program opened it ({state:?}, not \
+             {want:?})"
+        ));
+    }
+    Ok(())
+}
+
+/// What the kernel says about a multi-queue tap. A detached queue counts too,
+/// because its holder can attach it again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct TapState {
+    owner: Option<u32>,
+    group: Option<u32>,
+    persistent: bool,
+    attached: u32,
+    detached: u32,
+}
+
+fn tap_state(ifindex: u32) -> Result<TapState> {
+    const RTM_GETLINK: u16 = 18;
+    let mut request = route_request(RTM_GETLINK, 0, ifindex, 32);
+    // The link itself is the answer, without an acknowledgement after it.
+    request[6..8].copy_from_slice(&NLM_F_REQUEST.to_ne_bytes());
+    // An answer that is cut off fails below, because its length is checked.
+    let mut reply = vec![0u8; 64 * 1024];
+    let len = route_exchange(&request, &mut reply)?;
+    let reply = &reply[..len];
+    if field(reply, 4).map(u16::from_ne_bytes) == Some(NLMSG_ERROR) {
+        netlink_ack(reply)?;
+    }
+    state_of_link(reply).ok_or_else(|| anyhow!("the kernel does not describe the tap"))
+}
+
+/// The state of a tap in an `RTM_NEWLINK` message: `nlmsghdr`, `ifinfomsg`,
+/// then the attributes, with the tun driver's own ones two levels down.
+fn state_of_link(message: &[u8]) -> Option<TapState> {
+    const RTM_NEWLINK: u16 = 16;
+    const IFLA_LINKINFO: u16 = 18;
+    const IFLA_INFO_DATA: u16 = 2;
+    const IFLA_TUN_OWNER: u16 = 1;
+    const IFLA_TUN_GROUP: u16 = 2;
+    const IFLA_TUN_PERSIST: u16 = 6;
+    const IFLA_TUN_NUM_QUEUES: u16 = 8;
+    const IFLA_TUN_NUM_DISABLED_QUEUES: u16 = 9;
+    let len = field(message, 0).map(u32::from_ne_bytes)?;
+    if field(message, 4).map(u16::from_ne_bytes)? != RTM_NEWLINK {
+        return None;
+    }
+    let attributes = message.get(32..usize::try_from(len).ok()?)?;
+    let tun = attribute(attribute(attributes, IFLA_LINKINFO)?, IFLA_INFO_DATA)?;
+    let number = |kind| field(attribute(tun, kind)?, 0).map(u32::from_ne_bytes);
+    Some(TapState {
+        // The kernel leaves these two out for a tap that has none.
+        owner: number(IFLA_TUN_OWNER),
+        group: number(IFLA_TUN_GROUP),
+        persistent: *attribute(tun, IFLA_TUN_PERSIST)?.first()? != 0,
+        attached: number(IFLA_TUN_NUM_QUEUES)?,
+        detached: number(IFLA_TUN_NUM_DISABLED_QUEUES)?,
     })
 }
 
-pub(super) fn ifindex(name: &str) -> Result<u32> {
+/// `N` bytes of `bytes` from `at` on.
+fn field<const N: usize>(bytes: &[u8], at: usize) -> Option<[u8; N]> {
+    bytes.get(at..at + N)?.try_into().ok()
+}
+
+/// The value of the first netlink attribute of `kind`.
+fn attribute(mut attributes: &[u8], kind: u16) -> Option<&[u8]> {
+    loop {
+        let len = usize::from(field(attributes, 0).map(u16::from_ne_bytes)?);
+        let found = field(attributes, 2).map(u16::from_ne_bytes)? & !NLA_F_NESTED;
+        let value = attributes.get(4..len)?;
+        if found == kind {
+            return Some(value);
+        }
+        attributes = attributes.get(len.next_multiple_of(4)..)?;
+    }
+}
+
+fn ifindex(name: &str) -> Result<u32> {
     nix::net::if_::if_nametoindex(name).with_context(|| format!("ifindex of {name}"))
 }
 
@@ -597,6 +714,110 @@ mod tests {
         assert_eq!(&addr[38..40], &0x800au16.to_ne_bytes());
         assert_eq!(&addr[42..44], &8u16.to_ne_bytes());
         assert_eq!(addr[44], 1);
+    }
+
+    /// An `RTM_NEWLINK` answer with the attributes the kernel sends around
+    /// the state of a tap, one of them with a length that needs padding.
+    fn link_answer(tun: &[(u16, &[u8])]) -> Vec<u8> {
+        fn attr(kind: u16, value: &[u8]) -> Vec<u8> {
+            let mut attr = (4 + value.len() as u16).to_ne_bytes().to_vec();
+            attr.extend_from_slice(&kind.to_ne_bytes());
+            attr.extend_from_slice(value);
+            attr.resize(attr.len().next_multiple_of(4), 0);
+            attr
+        }
+        let tun: Vec<u8> = tun.iter().flat_map(|(k, v)| attr(*k, v)).collect();
+        let info = [attr(1, b"tun\0\0"), attr(2 | NLA_F_NESTED, &tun)].concat();
+        let attributes = [attr(3, b"vmfp17\0"), attr(18 | NLA_F_NESTED, &info)].concat();
+        let mut message = route_request(16, 0, 7, 32 + attributes.len() as u32);
+        message.extend_from_slice(&attributes);
+        message
+    }
+
+    #[test]
+    fn the_state_of_a_tap_comes_from_the_tun_attributes_of_the_link() {
+        let (owner, queues) = (1000u32.to_ne_bytes(), 3u32.to_ne_bytes());
+        let detached = 1u32.to_ne_bytes();
+        let counts: [(u16, &[u8]); 3] = [(7, &[1]), (8, &queues), (9, &detached)];
+        let with = |more: &[(u16, &[u8])]| link_answer(&[more, &counts].concat());
+        let answer = with(&[(1, &owner), (6, &[0])]);
+        let want = TapState {
+            owner: Some(1000),
+            group: None,
+            persistent: false,
+            attached: 3,
+            detached: 1,
+        };
+        assert_eq!(state_of_link(&answer), Some(want));
+        let persistent = TapState {
+            persistent: true,
+            ..want
+        };
+        let kept = with(&[(1, &owner), (6, &[1])]);
+        assert_eq!(state_of_link(&kept), Some(persistent));
+        let group = with(&[(1, &owner), (2, &[7, 0, 0, 0]), (6, &[0])]);
+        let grouped = TapState {
+            group: Some(7),
+            ..want
+        };
+        assert_eq!(state_of_link(&group), Some(grouped));
+        let nobody = TapState {
+            owner: None,
+            ..want
+        };
+        assert_eq!(state_of_link(&with(&[(6, &[0])])), Some(nobody));
+        // No word about the flag is no answer.
+        assert_eq!(state_of_link(&with(&[(1, &owner)])), None);
+        // Cut off at any byte, it is no answer.
+        for end in 0..answer.len() {
+            assert_eq!(state_of_link(&answer[..end]), None, "{end}");
+        }
+        // A tap with one queue names no counts.
+        let raw = link_answer(&[(1, &owner), (6, &[0]), (7, &[0])]);
+        assert_eq!(state_of_link(&raw), None);
+        let mut other = answer;
+        other[4..6].copy_from_slice(&3u16.to_ne_bytes());
+        assert_eq!(state_of_link(&other), None);
+    }
+
+    #[test]
+    fn a_tap_that_somebody_else_has_a_hold_on_is_refused() {
+        let ours = TapState {
+            owner: Some(1000),
+            group: None,
+            persistent: false,
+            attached: 2,
+            detached: 0,
+        };
+        assert!(only_ours("vmfp0", ours, 1000, 2).is_ok());
+        let queues = |attached, detached| TapState {
+            attached,
+            detached,
+            ..ours
+        };
+        let owner = |owner| TapState { owner, ..ours };
+        let persistent = TapState {
+            persistent: true,
+            ..ours
+        };
+        let grouped = TapState {
+            group: Some(1000),
+            ..ours
+        };
+        for strange in [
+            queues(3, 0),
+            queues(2, 1),
+            queues(1, 1),
+            queues(1, 0),
+            owner(Some(1001)),
+            owner(Some(0)),
+            owner(None),
+            persistent,
+            grouped,
+        ] {
+            let error = only_ours("vmfp0", strange, 1000, 2).unwrap_err();
+            assert!(error.to_string().contains("vmfp0"), "{error}");
+        }
     }
 
     #[test]

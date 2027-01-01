@@ -324,8 +324,25 @@ says so.
   outside the group, and the helper serves every caller when root owns its file. The copy of
   an old install still serves only its owner. *Test (5):* two accounts, both files.
 - **G2.** Each tap belongs to the account that asked for it (`TUNSETOWNER` with the real uid,
-  before the tap is up). The helper passes no name, map or program of one connection to
-  another. *Test (5):* a second account cannot open a tap of the first one by its name.
+  right after the first queue, before the tap is up). The kernel has no call that makes a tap
+  with its owner in one step, and another member can take a queue between the two. So the
+  helper then asks the kernel about the tap, and gives it up when it has a queue that the
+  helper did not open, another owner, a group, or the flag that keeps it without a queue. The
+  owner set once is not enough: whoever holds a queue can set these too, without any right,
+  and then close the queue. All the facts come from one answer of the kernel. When they are
+  right, no stranger holds a queue, so none can change the owner, and the owner keeps
+  strangers from taking one later. Whoever held a queue can also have left a setting that no
+  such answer shows: a packet filter, an address filter, an eBPF program that filters or
+  picks the queue, the send buffer, the size and byte order of the header, the offloads, the
+  link type, the carrier. So after this check, and before the tap is up, the helper sets each
+  of them as it was, and gives the tap up when one cannot be set. Only the MAC address of the
+  device stays as it is, because nothing reads it. The helper passes no name, map or program
+  of one connection to another. *Test (5):* a second account cannot open a tap of the first
+  one by its name. While it takes queues all the time, and also makes itself the owner or
+  sets the flag and leaves, each tap that the helper hands out belongs to the first account,
+  has no strange queue, loses no frame though the second account leaves filters, and is gone
+  after its release. Each filter, the header and the carrier lose frames before the reset and
+  none after.
 - **G3.** The rights of the devices come from the groups of the distribution:
 
   | | `/dev/kvm`, `/dev/vhost-net` | Render nodes | `/dev/net/tun` | `/dev/udmabuf` | Groups to add |
@@ -342,10 +359,26 @@ says so.
   module is loaded. *Test (5):* a VM of each family: a daemon without a login starts a VM
   with KVM and with a GPU where there is one.
 - **G4.** `vmlab doctor` opens each device in the daemon and not in the shell, because the two
-  can have different groups. It names the missing right and the command. *Test (5):* an
-  account without `kvm`.
+  can have different groups. It names the missing right and the command. When the account is in
+  the group already, it says that the daemon is older than that, with the steps of A6. It
+  starts no daemon: without one it opens the devices itself and says so. Only `/dev/kvm` is a
+  failed check. The others are a note, because only some machines need them. *Test (5):* an
+  account without `kvm`, before and after it joins, with the old daemon and with a new one.
 
 Devices for USB and GPU passthrough keep the rules that they have today.
+
+What a member reaches through the helper, from a review of its code:
+
+| | What a member can do | What stops the rest |
+|---|---|---|
+| Programs | Load the two BPF programs that are built into the helper | No request has a program, an object file or the name of an interface. An unknown request or field is refused before any kernel call |
+| Maps | Write the maps of an own connection: slots that lead to own taps, and unicast MACs | Each start of the helper is a process with one connection. It pins no map, gives out no descriptor of one, and opens none by its number |
+| Taps | Make taps, and do to them what the holder of a queue can, such as keep one after the helper ends. Hold a queue of a new tap of another member until the helper has asked the kernel about it | G2: the helper gives up a tap with a strange queue, another owner, a group or the permanent flag, and takes back every setting that a closed queue can have left, before the tap is up. A slot or a release takes only a tap that this connection made |
+| Sockets | Put own unix sockets into an own map | The caller must hold the socket, and its kind is checked |
+| Network of the host | Nothing | The tap gets its program and the blackhole qdisc before it is up, and keeps both until it is gone. The program drops what it does not know. When the caller ends the helper too early, the tap stays down, and only `CAP_NET_ADMIN` can change that |
+| The helper of another member | Nothing | It runs with the uid of that member, so the kernel refuses signals and tracing. |
+| Names and numbers | Read the name, the owner and the counters of each tap in `/sys/class/net`, as every account can | Accepted: there is no name of a lab or a machine in them |
+| Amount | Make many connections, taps and maps | Accepted (W1). The memory counts for the account. A member who takes queues of new taps all the time makes the helper of another one give them up, and the lab then uses the slower path |
 
 ## 9. The installer (Q7, Q11, Q12)
 

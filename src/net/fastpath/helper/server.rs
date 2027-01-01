@@ -24,7 +24,8 @@ pub(crate) trait Kernel {
     type Xdp;
     type Sockmap;
     fn xdp_load(&mut self) -> Result<Self::Xdp, String>;
-    /// Create a tap with the link down and return its name, ifindex and queues.
+    /// Create a tap with the link down, which belongs to the account that
+    /// started this helper and has no queue of anybody else, and return its name, ifindex and queues.
     fn tap_create(
         &mut self,
         queue_pairs: Option<u16>,
@@ -412,10 +413,7 @@ impl Kernel for Aya {
         &mut self,
         queue_pairs: Option<u16>,
     ) -> Result<(String, u32, Vec<OwnedFd>), String> {
-        use super::super::engine::{create_tap, ifindex};
-        let (name, queues) = create_tap(queue_pairs).map_err(|e| format!("{e:#}"))?;
-        let ifindex = ifindex(&name).map_err(|e| format!("{e:#}"))?;
-        Ok((name, ifindex, queues))
+        super::super::engine::create_tap(queue_pairs).map_err(|e| format!("{e:#}"))
     }
 
     fn xdp_attach(&mut self, xdp: &mut Self::Xdp, ifname: &str) -> Result<(), String> {
