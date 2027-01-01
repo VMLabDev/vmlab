@@ -1,8 +1,8 @@
 # Machine install: the design
 
 > **Partly built.** This is the design for installing vmlab once for the whole machine.
-> Sections 3 to 6, L3, L4 and the release file of I1 are in the code. No installer
-> makes the shared store yet.
+> Sections 2 to 6 and 9 are in the code. No release has the new layout yet, so
+> `install.sh` installs each released version per user, as before.
 > Until it is released, [the manual](../../manual/) describes the install that exists.
 
 vmlab is installed for the machine and not for one account. Each user still has an own
@@ -20,7 +20,7 @@ that a rule is wrong, the part that finds it changes the rule here and says why.
 
 | Path | Owner, mode | Content |
 |---|---|---|
-| `/usr/local/lib/vmlab/<build>/` | `root:root` 0755 | One complete version: `bin/`, `hv/`, `guest/`, `config-weave/`, `share/` |
+| `/usr/local/lib/vmlab/<build>/` | `root:root` 0755 | One complete version: `bin/`, `hv/`, `guest/`, `config-weave/`, `share/`, and `system/` with the unit |
 | `/usr/local/lib/vmlab/<build>/bin/vmlab-fastpath` | `root:vmlab` 0750, two capabilities | The helper of the fast path |
 | `/usr/local/lib/vmlab/current` | `root:root` | Link to the version in use |
 | `/usr/local/bin/vmlab`, `vmlab-hv`, `vmlab-hv-viewer`, `config-weave` | `root:root` | Links through `current` |
@@ -44,8 +44,10 @@ where they are, private to the account.
   that run afterwards name one build.
 - **L2.** An install fills a new folder beside the others, checks it, sets the modes and
   the capabilities, and then renames a new link over `current`. Nothing in a folder
-  changes after that. *Test (6):* as L1, and a second install of the same build changes no
-  file.
+  changes after that. When a folder of the same build is damaged, or `--no-fastpath`
+  changes the rights of its helper, the repaired one is a new folder, `<build>-2`, and
+  the link turns to it. *Test (6):* as L1, and a second install of the same build changes
+  no file.
 - **L3.** vmlab finds its own parts from its own real path: `../guest`, `../hv/bin`,
   `../config-weave` and `vmlab-fastpath` beside it. `VMLAB_GUEST_ASSET_DIR` comes before
   that, and the places of today come after it. What somebody wrote for config-weave and
@@ -417,7 +419,10 @@ What a member reaches through the helper, from a review of its code:
   downloads into a folder that only root can write, and checks and installs from there. It
   takes no file, no path of a program and no variable from the account. `cosign` runs as
   root only when root owns it and its folder. Otherwise it runs as the account, on files
-  that the account can only read. *Test (6):* an account that replaces each file it can
+  that the account can only read. Root resolves a path that somebody can have put a link in
+  one time, checks the real path and uses only that one. The variables of the script count only when root gets
+  them (`sudo NAME=... sh install.sh`), and the file of `--release-key` must be one that
+  only root can change. *Test (6):* an account that replaces each file it can
   reach during the install changes nothing that is installed.
 - **I3.** It creates the group as a system group, and adds the account that called `sudo`, or
   the one of `--user <name>`: the groups of G3 and lingering. Started by root without
@@ -428,13 +433,17 @@ What a member reaches through the helper, from a review of its code:
   `setcap` gives a warning, and the install goes on. *Test (6):* an install on a `nosuid`
   mount ends with exit code 0 and the warning.
 - **I5.** An update stops no daemon and no lab. It names the accounts whose daemons still run
-  the old version, and what each has to do: stop the labs, `vmlab daemon stop`, and the next
-  command starts the new one. *Test (6):* as L5.
+  the old version, and what each has to do: `vmlab daemon stop`, which stops the labs, and the
+  next command starts the new one. The new `vmlab` refuses to manage the labs of an older
+  daemon, also with `vmlab down`, so the text names the program of the old folder for that. *Test (6):* as L5.
 - **I6.** `--uninstall` stops when daemons run, and names their accounts. With a yes for each
   account it stops them, which stops their labs. Then it removes the links, all version
   folders and the unit. It asks for each of these by itself: the shared templates, with the
   accounts that have marks. The group, only when the templates are gone, because its number
-  could go to another group. It never touches labs, private stores or configurations, and says
+  could go to another group. Root deletes nothing in the store: each owner of something in
+  it does, with the rights of that account (M7). While the port service of server mode is
+  installed it stops, because only `vmlab server uninstall` removes that. In a VM made by
+  vmlab the guest agent, a file beside the version folders, stays. It never touches labs, private stores or configurations, and says
   where they are. It names lingering and the groups `kvm` and `render`, which stay. *Test
   (6):* VM: removal with no to all, and with yes to all.
 - **I7.** Each question has the answer no by default, and without a terminal the answer is no.

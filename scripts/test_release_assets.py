@@ -79,7 +79,13 @@ if [ "${FAIL_DOWNLOAD:-}" = "$name" ] || [ ! -f "$FIXTURES/$name" ]; then
   printf 404
   exit 22
 fi
-cat "$FIXTURES/$name" > "$3"
+if [ "$name" = SHA256SUMS ]; then
+  # These tests are about a release from before the install for the whole
+  # machine: its list has no system file (scripts/test_machine_install.py).
+  sed '/ vmlab-system-/d' "$FIXTURES/$name" > "$3"
+else
+  cat "$FIXTURES/$name" > "$3"
+fi
 ''')
         self.tool('cosign', '''#!/bin/sh
 set -eu
@@ -218,33 +224,11 @@ printf '%s\\n' "$2" >> "$COSIGN_LOG"
                 self.assertEqual(oct((installed / 'vmlab-fastpath').stat().st_mode & 0o777), '0o700')
                 self.assertEqual(oct((installed / 'vmlab-port').stat().st_mode & 0o777), '0o755')
 
-    def test_the_system_file_changes_nothing_for_this_installer(self):
-        """An installer that does not know vmlab-system-<version>.tar.gz does
-        not ask for it, and installs the same files as without it."""
-        self.guest_bundle()
+    def without_the_system_file(self):
+        """The list itself as an older release has it, for what signs or serves the file."""
         manifest = self.dist / 'SHA256SUMS'
-        with_it = manifest.read_text()
-        without = ''.join(line for line in with_it.splitlines(keepends=True) if self.system not in line)
-        self.assertNotEqual(with_it, without)
-        self.env['HOME'] = str(self.root / 'home')
-        curl = self.bin / 'curl'
-        self.tool('curl', curl.read_text().replace('set -eu\n', 'set -eu\necho "$4" >> "$MARKER.urls"\n'))
-
-        def installed(name, text):
-            manifest.write_text(text)
-            home = self.root / name
-            home.mkdir()
-            self.env.update(VMLAB_INSTALL_DIR=str(home / 'bin'), XDG_DATA_HOME=str(home / 'data'),
-                            VMLAB_GUEST_DIR=str(home / 'data/vmlab/guest'))
-            result = self.install()
-            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-            return {str(p.relative_to(home)): (oct(p.stat().st_mode), p.read_bytes())
-                    for p in home.rglob('*') if p.is_file()}
-
-        files = installed('with', with_it)
-        self.assertIn('data/vmlab/guest/agent/new', files)
-        self.assertEqual(files, installed('without', without))
-        self.assertNotIn(self.system, Path(self.env['MARKER'] + '.urls').read_text())
+        manifest.write_text(''.join(line for line in manifest.read_text().splitlines(keepends=True)
+                                    if self.system not in line))
 
     def test_a_release_needs_the_system_file(self):
         self.assertIn(f'  {self.system}\n', (self.dist / 'SHA256SUMS').read_text())
@@ -513,6 +497,7 @@ printf '%s\\n' "$2" >> "$COSIGN_LOG"
                 self.assertNotIn(unexpected, result.stderr)
 
     def test_latest_redirect_after_api_failure(self):
+        self.without_the_system_file()
         self.tool('curl', '''#!/bin/sh
 set -eu
 case "$*" in
@@ -916,7 +901,7 @@ fi
         # Do not accidentally find a host-installed cosign or sha256sum.
         if not cosign:
             (self.bin / 'cosign').unlink()
-        for name in ['sh', 'uname', 'cat', 'mktemp', 'awk', 'cut', 'chmod',
+        for name in ['sh', 'env', 'uname', 'cat', 'mktemp', 'awk', 'cut', 'chmod',
                      'mkdir', 'cp', 'mv', 'rm', 'rmdir', 'id', 'sed', 'head']:
             (self.bin / name).symlink_to(shutil.which(name))
         if sha256sum:
@@ -1183,6 +1168,7 @@ esac
 
     def test_sign_with_a_key_signs_then_verifies(self):
         env = self.signer()
+        self.without_the_system_file()
         for args, extra in ([['key'], {}], [[], {'VMLAB_RELEASE_SIGNING': 'key'}]):
             result = self.sign(*args, **env, **extra)
             self.assertEqual(result.returncode, 0, result.stderr)
