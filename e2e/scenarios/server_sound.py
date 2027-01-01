@@ -329,10 +329,12 @@ def sound(a: Accounts, guest, server, wid: str) -> str:
     played, came = there.marks(), client.marks()
     _, stretches, breaks = tones(client.pcm)
     clicks = client.worst()
-    a.h.log.write(f"[server_sound] {name}: {len(stretches)} stretches, breaks {breaks}, largest step {clicks} "
-                  f"(guest {there.worst()}), {len(white)} flashes\n")
+    lost = tones(there.pcm)[2]
+    a.h.log.write(f"[server_sound] {name}: {len(stretches)} stretches, {len(breaks)} breaks (guest {len(lost)}), largest "
+                  f"step {clicks} (guest {there.worst()}), {len(white)} flashes\n")
+    want(not lost, f"the guest itself played with {len(lost)} breaks, as on a busy host")
     want(len(played) == len(came) == count, f"{len(played)} marks in the guest, {len(came)} at the client, not {count}")
-    want(len(stretches) == 1 and not breaks, f"the sound of the client: {stretches}, breaks {breaks}")
+    want(len(stretches) == 1 and not breaks, f"the sound of the client: {stretches}, {len(breaks)} breaks: {breaks[:9]}")
     want(clicks < 200, f"a click: a step of {clicks}")
     behind, apart = near(came, played), near(came, white)
     recorded = whole(a.h, video, count, seconds)
@@ -414,7 +416,10 @@ def microphone(a: Accounts, guest, server, wid: str) -> str:
     offset = time.time_ns() / 1e9 - time.monotonic_ns() / 1e9
     got, spoken = hear(a, guest, server)
     gaps = got["gaps"]
-    want(got["peak"] > 10_000 and abs(got["loud"] - 2 * RATE * 0.84) < RATE * 0.05, f"the guest heard {got['loud']} "
+    want(got["peak"] > 5_000, f"the guest heard almost nothing: {got['peak']}")
+    # How much of a whole tone is loud. Windows records it at half of its height.
+    whole_tone = 2 * RATE * (1 - math.asin(3_000 / got["peak"]) * 2 / math.pi)
+    want(abs(got["loud"] - whole_tone) < RATE * 0.05, f"the guest heard {got['loud']} of {whole_tone:.0f} "
          f"loud samples, the largest {got['peak']}")
     want(gaps[0] >= 46 and gaps[-1] <= 50, f"the voice has breaks: {gaps[:5]} {gaps[-5:]}")
     late = f"{(got['first'] / 1e9 - offset - spoken) * 1000:.0f} ms" if got["first"] else "an unknown time"

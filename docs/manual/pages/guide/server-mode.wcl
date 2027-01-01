@@ -88,6 +88,14 @@ SRC
   DOC
 
   p <<DOC
+    A VM with `audio = true` plays on the client while its window is open. With
+    `microphone = true` the guest can also hear the microphone of the client. It is
+    off at first. To turn it on, open the menu of the window (the release chord with
+    the right button, normally Ctrl+Alt) and choose `Microphone on`. The title of the window then begins with
+    `[microphone on]`, until you turn it off or close the window.
+  DOC
+
+  p <<DOC
     Else the command looks for `remote-viewer`, `gvncviewer` and
     `vncviewer` on the client, or takes the `viewer` of your
     [host configuration](guide_host). Without one, or with `--tcp`, it prints an
@@ -244,7 +252,8 @@ SRC
     rows:
       | "Part" | "State" |
       | "Commands" | "Work, except the ones that [vmlab server](cmd_server) names." |
-      | "`console`" | "Works with the native viewer, also with `--clipboard`, and with a VNC viewer. Not yet: sound." |
+      | "`console`" | "Works with the native viewer, also with `--clipboard`, and with a VNC viewer." |
+      | "Sound and microphone" | "Work in the native viewer, not in a VNC viewer." |
       | "`template build`" | "Works for a template in the `vmlab.wcl` of the lab, without `--file`." |
       | "Shared folders of a Linux or Windows guest" | "Work." |
       | "Shared folders of a macOS guest, and volumes with a folder of the host" | "Not yet. `up` and `validate` refuse such a lab." |

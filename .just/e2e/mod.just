@@ -55,7 +55,7 @@ run *args: require-legacy-store image-build
 		-v {{cache}}:/root/.local/share/vmlab/cache/artefacts \
 		-v "$PWD/e2e:/e2e:ro" \
 		-v "$PWD/examples:/examples:ro" \
-		-v "$PWD/hv/crates/vmlab-hv-tests/tests/audio_alsa.py:/audio_alsa.py:ro" -e VMLAB_E2E_SOUND_SECS \
+		-v "$PWD/hv/crates/vmlab-hv-tests/tests/audio_alsa.py:/audio_alsa.py:ro" -e VMLAB_E2E_SOUND_SECS -e VMLAB_E2E_SOUND_LINK \
 		-v "$PWD/e2e/results:/results" \
 		$(test -d "$HOME/.local/share/config-weave/bin" && echo "-v $HOME/.local/share/config-weave/bin:/opt/config-weave:ro -e VMLAB_CONFIG_WEAVE_DIR=/opt/config-weave") \
 		${legacy:+-v "$legacy:/legacy-store:ro" -e VMLAB_E2E_LEGACY_STORE=/legacy-store} \
