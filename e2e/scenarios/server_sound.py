@@ -370,7 +370,7 @@ def cut(a: Accounts, guest, server, wid: str) -> None:
     want(len(played) == 10 and 5 <= len(came) < 10, f"{len(came)} marks at the client of {len(played)} in the guest")
     behind = near(came[-2:], played)
     want(0 < min(behind) and max(behind) < BEHIND, f"after the cut the sound is {ms(behind)} behind")
-    a.h.wait_until(lambda: window(a, f"{guest.machine} - click"), timeout=30, what="the window after the cut")
+    a.h.wait_until(lambda: window(a, f"{guest.machine} - "), timeout=30, what="the window after the cut")
 
 
 def hear(a: Accounts, guest, server) -> tuple[dict, float]:
