@@ -156,6 +156,17 @@ server-accounts-test image='archlinux:latest': require-cargo
 	fusermount=$(command -v fusermount3) || { echo "the package fuse3 is missing" >&2; exit 1; }
 	docker run --rm --network none --sysctl net.ipv6.bindv6only=1 --init --device /dev/fuse --cap-add SYS_ADMIN --security-opt apparmor=unconfined -v "$fusermount:/usr/bin/fusermount3:ro" -v "$target:$target:ro" -e VMLAB_PORT_BIN="$target/debug/vmlab-port" {{quote(image)}} "$tests" --ignored --nocapture
 
+# Test the fast-path helper and the device rights with real accounts: two members of the group vmlab and one account outside it, as root in a container without a network that is thrown away (outside the bar: it needs docker, /dev/net/tun and an image with a glibc as new as the host's)
+[group('ci')]
+fastpath-accounts-test image='archlinux:latest': require-cargo
+	#!/usr/bin/env bash
+	set -euo pipefail
+	{{host_target_env}}cargo build -p vmlab --bins
+	tests=$({{host_target_env}}cargo test -p vmlab --test fastpath_accounts --no-run --message-format=json | python3 -c 'import json, sys; print([m["executable"] for m in map(json.loads, sys.stdin) if m.get("executable") and m["target"]["name"] == "fastpath_accounts"][-1])')
+	[ -n "$tests" ] && [ -x "$tests" ] || exit 1
+	target={{ if _target_root == '' { quote(justfile_directory() / 'target') } else { quote(_target_root / 'host') } }}
+	docker run --rm --network none --init --device /dev/net/tun --cap-add NET_ADMIN --cap-add BPF -v "$target:$target:ro" {{quote(image)}} "$tests" --ignored --nocapture --test-threads=1
+
 # Format check, lint and test one guest-side crate
 [group('ci')]
 guest-crate-check crate: require-cargo

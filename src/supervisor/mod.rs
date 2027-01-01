@@ -1298,6 +1298,7 @@ impl Handler<SupRequest> for SupervisorHandler {
             // Which network fast-path tier this daemon selected (PRD §9.1),
             // plus why the skipped kernel tiers were unavailable.
             SupRequest::FastPath {} => Ok(crate::net::fastpath::status_json()),
+            SupRequest::HostDevices {} => Ok(json!(crate::host_devices::inspect())),
             SupRequest::Status {} => {
                 let reg = sup.registry.lock().await;
                 serde_json::to_value(reg.labs()).map_err(|e| CommandError::internal(e.to_string()))
