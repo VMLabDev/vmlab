@@ -1,6 +1,7 @@
 # Machine install: the design
 
-> **Not built.** This is the design for installing vmlab once for the whole machine.
+> **Partly built.** This is the design for installing vmlab once for the whole machine.
+> Sections 3 and 4 and T6 are in the code. No installer makes the shared store yet.
 > Until it is released, [the manual](../../manual/) describes the install that exists.
 
 vmlab is installed for the machine and not for one account. Each user still has an own
@@ -11,7 +12,7 @@ group `vmlab`. The decision is recorded in
 Each rule has a code, and each rule names its test. The number in brackets is the part of
 the work that builds the rule and the test: 2 store, 3 protection, 4 unit, 5 helper and
 devices, 6 installer, 7 upgrade, 8 manual, 9 proof in virtual machines. "Two accounts" is
-the e2e scenario with two members and one account outside the group. When the code shows
+the e2e scenario `store_accounts`, with two members and one account outside the group. When the code shows
 that a rule is wrong, the part that finds it changes the rule here and says why.
 
 ## 1. What goes where
@@ -71,7 +72,10 @@ where they are, private to the account.
 
   It is a setting in the file and no environment variable, because the command line, the
   supervisor and the lab daemons must all use the same store, and a unit does not have
-  the variables of a shell. *Test (2):* unit test of all cases.
+  the variables of a shell. It is an absolute path. A folder that the account owns and that
+  has no setgid bit is the account's own store in another place: it replaces the private
+  store and has none of the rules below. Each other folder is a shared store, with its own
+  group in place of `vmlab`. *Test (2):* unit test of all cases.
 - **S2.** No test reaches the shared store. Tests that start the program set
   `XDG_DATA_HOME`, which rules out step 2. Test builds of the crate have no step 2.
   *Test (2):* a run of the program with `XDG_DATA_HOME` set, in a container that has a
@@ -80,7 +84,10 @@ where they are, private to the account.
   beside it. It has the templates that must not be shared (T6) and the ones that the
   upgrade could not move (V5). Listing and lookup see both. The highest version wins, and
   the private one when both have the same version. A link in the private store that leads
-  into the shared one is not listed again. `template list` marks private templates.
+  into the shared one is not listed again. `template list` marks private templates. A
+  change goes to the store that holds the version, so an overwrite, a variant or a removal
+  never leaves the version that was in use in front of the changed one. When the private
+  folder as a whole leads into the shared one, there is no private store.
   *Test (2):* unit tests, one for each sentence.
 - **S4.** An existing shared store that the account may not open is an error, not a reason
   to use another store. The text says which of these it is: the account is not in the
@@ -94,7 +101,7 @@ where they are, private to the account.
   administrator can put it on a large disk. *Test (2):* unit test with a link.
 - **S7.** The OCI image cache stays private to the account. Its content is public data
   that can be fetched again, and sharing it would need the rules of sections 4 to 6 a
-  second time. *Test (2):* two accounts: each has its own cache.
+  second time. *Test (2):* unit test of its place.
 
 ## 4. Owner, group and modes (Q2)
 
@@ -105,7 +112,10 @@ where they are, private to the account.
   accounts, each with umask 077 and 022: pull, build, import, variant, metadata.
 - **M2.** Folders in progress (`.staging-*`, `.oci-pull/op-*`, `.next-*`, `.old-*`) are
   2770 from their creation, and so are the folders in them. Files in them may be private
-  until M3. So another member can remove what a break left behind. The lock on the folder
+  until M3. Linux has no call that makes a folder with this mode under each umask, so a
+  break between the two calls leaves an empty closed folder. The sweep removes an empty
+  folder without opening it, and a folder that stays in the store (`<arch>`, `<name>`,
+  `variants`) gets its mode under another name and is then renamed. So another member can remove what a break left behind. The lock on the folder
   that exists today tells a live one from a dead one. *Test (2):* one account is killed in
   the middle of a pull, and the daemon of the other one removes the rest.
 - **M3.** Modes and group are set before the rename that makes a version visible. A rename
@@ -205,7 +215,8 @@ enough for it. A shared store needs them when a template is used too:
   the disk it has the key bags and, with `sep_session`, the fields that the user gave for a
   session. vmlab keeps both files at mode 0600 today. The disk has the account of the
   build. So each version with the mark `apple-derived` is installed in the private store.
-  *Test (2):* unit test of the install, and the upgrade leaves such a version in place (7).
+  Where the private folder leads into the shared store, the install of such a version is
+  refused. *Test (2):* unit test of the install, and the upgrade leaves such a version in place (7).
 
 ## 7. The daemon (Q5, Q7)
 
@@ -240,7 +251,8 @@ enough for it. A shared store needs them when a template is used too:
     4. Log in again.
   ```
 
-  Without systemd it prints: log out and log in again. *Test (4):* the steps in a VM, with
+  Without systemd it prints step 1 and then: log out and log in again. Step 1 is needed
+  there too, because the daemon goes on after a logout. *Test (4):* the steps in a VM, with
   the groups of the daemon read from `/proc`.
 - **A7.** A unit in the home hides the one of the machine. `vmlab server pair` and the upgrade
   turn off and delete a `vmlab-daemon.service` in the home that has the mark of vmlab.

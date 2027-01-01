@@ -423,6 +423,30 @@ mod tests {
     }
 
     #[test]
+    fn the_template_store_and_what_chose_it() {
+        use crate::template::place::Place;
+        let tmp = tempfile::tempdir().unwrap();
+
+        let mut r = Report::default();
+        template_store(&mut r, &Place::find(None));
+        assert!(!r.failed, "{:?}", r.lines);
+        assert!(r.lines[0].contains("the data folder of the account"));
+
+        let mut r = Report::default();
+        template_store(&mut r, &Place::find(Some(tmp.path())));
+        assert!(!r.failed, "{:?}", r.lines);
+        assert!(r.lines[0].contains(&tmp.path().display().to_string()));
+        assert!(r.lines[0].contains("template_store in the host configuration"));
+
+        let file = tmp.path().join("file");
+        std::fs::write(&file, "").unwrap();
+        let mut r = Report::default();
+        template_store(&mut r, &Place::find(Some(&file)));
+        assert!(r.failed);
+        assert!(r.lines[0].contains("is not a folder"), "{:?}", r.lines);
+    }
+
+    #[test]
     fn available_resources_and_exit() {
         assert_eq!(
             available_memory("MemTotal: 4096 kB\nMemAvailable: 1024 kB"),

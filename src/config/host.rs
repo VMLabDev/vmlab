@@ -1257,6 +1257,21 @@ host {
     }
 
     #[test]
+    fn the_template_store_is_an_absolute_path() {
+        let parse = |dir: &str| {
+            let text = format!("import <vmlab-host.wcl>\nhost {{ template_store = \"{dir}\" }}\n");
+            HostConfig::parse(&text, "<test>")
+        };
+        assert_eq!(HostConfig::default().template_store, None);
+        assert_eq!(
+            parse("/srv/templates").unwrap().template_store.as_deref(),
+            Some(Path::new("/srv/templates"))
+        );
+        let err = parse("templates").unwrap_err();
+        assert!(format!("{err:?}").contains("absolute path"), "{err:?}");
+    }
+
+    #[test]
     fn parses_overrides() {
         let cfg = HostConfig::parse(
             r#"import <vmlab-host.wcl>
