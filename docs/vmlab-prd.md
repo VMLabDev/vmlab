@@ -171,6 +171,24 @@ the viewer) and `config-weave/`. Only an explicit setting comes before that:
 vmlab-hv, `~/.local/share/config-weave/bin` for config-weave. Only an install
 for the whole machine (ADR-0024, unfinished) has these folders.
 
+**Install for the whole machine** (ADR-0024, unfinished: no release has it yet).
+When the signed `SHA256SUMS` of a version lists `vmlab-system-<version>.tar.gz`,
+`install.sh` installs that version once for all accounts, as root, which it
+becomes through `sudo`. Each version is one folder below `/usr/local/lib/vmlab`
+with vmlab, vmlab-hv, the guest files and config-weave, and one link there
+chooses the version in use. Root downloads and checks everything again itself
+and takes no file, path or variable from the account. The script makes the
+group `vmlab` and the shared template store, adds the calling account (or the
+one of `--user NAME`, which also works alone), enables the daemon's unit for the
+members, and gives the helper of the fast path its two capabilities without a
+question (`--no-fastpath` leaves them off). Where the host cannot do that (WSL
+2, a `nosuid` mount, no `setcap`) it warns and goes on. An update stops no
+daemon: each goes on with its own version until its account restarts it.
+`--uninstall` removes the programs, and the shared templates and the group only
+after a yes for each. `--bin-dir`, `--guest-dir` and `--no-guest` are refused.
+Every older version is installed per user, as the next paragraphs say. The
+rules are in `docs/plans/machine-install/DESIGN.md`, section 9.
+
 `install.sh --fetch ASSET` saves the verified asset under its own name in the
 current directory and refuses any existing entry. During installation, a
 separate process cleans up the binary and fast-path staging directories if
@@ -1025,7 +1043,7 @@ The substitution seam above is exercised by two opt-in eBPF fast-path tiers, sel
 - **sockmap** — the stream-socket attachment is kept, but sk_skb programs splice known guest-to-guest unicast between the QEMU sockets in-kernel; everything else passes to the daemon's readers unchanged. Functionally validated but *measured slower* than the userspace fabric (af_unix redirects ride the kernel's psock backlog workqueue), so `auto` never selects it — it exists for explicit evaluation via `fastpath = "sockmap"`.
 - **userspace** — the fabric exactly as specified above; always the fallback.
 
-The rootless guarantee is untouched: both kernel tiers need CAP_BPF + CAP_NET_ADMIN, and each daemon *proves* a tier works on its host (loading the programs and pushing frames through throwaway taps/sockets) before using it — a daemon without a privileged helper, or on WSL2, degrades to `userspace` silently. The daemons never hold those capabilities: every privileged step (creating a tap, loading and attaching vmlab's embedded BPF objects, writing their maps) is a request to `vmlab-fastpath`, a helper installed beside `vmlab` that each daemon starts on a socket of its own and that exits with it. A tap keeps its XDP program until the tap itself is destroyed: the program is attached to the device, not held by the helper, so a tap that outlives the helper or the daemon in a hypervisor's descriptor still passes no guest frame to the host's network stack. Its request vocabulary is closed — those steps and nothing else; a devmap slot may only point at a tap the helper created, MACs must be unicast, passed descriptors must be the unix sockets the sockmap tier expects — and it refuses anything else. Installed as an ordinary user from a terminal, `install.sh` asks whether to grant the helper, and only the helper, those two capabilities as file capabilities (`sudo setcap cap_bpf,cap_net_admin+ep`), defaulting to no; `--fastpath`/`--no-fastpath` decide without asking, and with no terminal it prints the command. It offers nothing to root, on WSL2, or on a `nosuid` mount. `install.sh` sets mode 0755 on `vmlab` and 0700 on `vmlab-fastpath` regardless of umask. The `vmlab` binary itself has no file capabilities. Lab semantics are tier-invariant by construction: only frames the daemon provably doesn't need to see (known unicast between two non-isolated guest ports of one segment) are ever forwarded in-kernel; the gateway MAC and service/trunk ports never enter the kernel forwarding tables. Selection can be forced with the `fastpath` host-config field (`auto`/`off`/`sockmap`/`afxdp`) or `VMLAB_FASTPATH`.
+The rootless guarantee is untouched: both kernel tiers need CAP_BPF + CAP_NET_ADMIN, and each daemon *proves* a tier works on its host (loading the programs and pushing frames through throwaway taps/sockets) before using it — a daemon without a privileged helper, or on WSL2, degrades to `userspace` silently. The daemons never hold those capabilities: every privileged step (creating a tap, loading and attaching vmlab's embedded BPF objects, writing their maps) is a request to `vmlab-fastpath`, a helper installed beside `vmlab` that each daemon starts on a socket of its own and that exits with it. A tap keeps its XDP program until the tap itself is destroyed: the program is attached to the device, not held by the helper, so a tap that outlives the helper or the daemon in a hypervisor's descriptor still passes no guest frame to the host's network stack. Its request vocabulary is closed — those steps and nothing else; a devmap slot may only point at a tap the helper created, MACs must be unicast, passed descriptors must be the unix sockets the sockmap tier expects — and it refuses anything else. In an install for the whole machine `install.sh` grants the helper, and only the helper, those two capabilities without a question, and its group is `vmlab` with mode 0750. In an install per user from a terminal, `install.sh` asks whether to grant the helper, and only the helper, those two capabilities as file capabilities (`sudo setcap cap_bpf,cap_net_admin+ep`), defaulting to no; `--fastpath`/`--no-fastpath` decide without asking, and with no terminal it prints the command. It offers nothing to root, on WSL2, or on a `nosuid` mount. There `install.sh` sets mode 0755 on `vmlab` and 0700 on `vmlab-fastpath` regardless of umask. The `vmlab` binary itself has no file capabilities. Lab semantics are tier-invariant by construction: only frames the daemon provably doesn't need to see (known unicast between two non-isolated guest ports of one segment) are ever forwarded in-kernel; the gateway MAC and service/trunk ports never enter the kernel forwarding tables. Selection can be forced with the `fastpath` host-config field (`auto`/`off`/`sockmap`/`afxdp`) or `VMLAB_FASTPATH`.
 
 ### 9.2 Segments and namespacing
 
@@ -3522,7 +3540,7 @@ has ICH9 UHCI and EHCI controllers instead — vmlab-hv's one approved hardware
 difference. CD-ROMs sit on AHCI ports after the AHCI disks, and SeaBIOS boots
 in `bootindex` order: install media, then disks. SeaBIOS, SeaVGABIOS and the
 iPXE ROM are found under the host config's `firmware_dir/x86_64/`, then the
-distro's `/usr/share/qemu` and `/usr/share/seabios`. CPU policy is the host's
+distro's `/usr/share/qemu`, `/usr/share/seabios` and `/usr/share/seavgabios`. CPU policy is the host's
 CPU with VMX and SVM masked unless `nested`.
 
 **GPUs.** A `virgl` or `vulkan` GPU is the VM's one display adapter, a

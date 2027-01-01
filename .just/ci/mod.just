@@ -109,9 +109,9 @@ release-version:
 
 # Offline dry-run of the local release: the public key of the repo against the one of install.sh, manifest, provenance, both signing ways and the installer through a cosign stub, the key recipes, the upload command
 [group('ci')]
-release-dry-run: require-uv
+release-dry-run: require-uv require-bwrap
 	./scripts/release-trust.sh --check
-	uv run --no-project --with pytest==8.4.2 python -m pytest -p no:cacheprovider scripts/test_release_assets.py scripts/test_release_workflow.py scripts/test_release_display.py scripts/test_release_key.py --junitxml={{quote(release_report)}}
+	uv run --no-project --with pytest==8.4.2 python -m pytest -p no:cacheprovider scripts/test_machine_install.py scripts/test_release_assets.py scripts/test_release_workflow.py scripts/test_release_display.py scripts/test_release_key.py --junitxml={{quote(release_report)}}
 
 # Test source installation with prebuilt guest assets
 [group('ci')]
@@ -166,6 +166,11 @@ fastpath-accounts-test image='archlinux:latest': require-cargo
 	[ -n "$tests" ] && [ -x "$tests" ] || exit 1
 	target={{ if _target_root == '' { quote(justfile_directory() / 'target') } else { quote(_target_root / 'host') } }}
 	docker run --rm --network none --init --device /dev/net/tun --cap-add NET_ADMIN --cap-add BPF -v "$target:$target:ro" {{quote(image)}} "$tests" --ignored --nocapture --test-threads=1
+
+# Test the install for the whole machine with real accounts, sudo and capabilities, in a container of each distribution that is thrown away (outside the bar: it needs docker and a network)
+[group('ci')]
+install-accounts-test *images:
+	python3 scripts/machine_install_accounts.py {{images}}
 
 # Format check, lint and test one guest-side crate
 [group('ci')]

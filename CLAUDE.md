@@ -268,7 +268,7 @@ Module map under `src/`:
   hostile input and its target.
 - `own_parts.rs` — the parts of this vmlab's own install (§4): `guest/`,
   `hv/bin/` and `config-weave/` beside the `bin/` of its real path, which come
-  before the places outside of it, and the warning when `vmlab_hv` names a
+  before the places outside of it, the text for a vmlab-hv that is missing, and the warning when `vmlab_hv` names a
   vmlab-hv of another version. Every lookup of vmlab-hv goes through its
   `hypervisor`.
 - `instance.rs` — lab instances (ADR-0011's amendment, PRD §3.2): the
@@ -591,6 +591,13 @@ throughout the code and commit messages.
   feature past the phase vmlab-hv has delivered (its tag in `features.py`).
   QEMU runs no machine (§22.8), so `--hypervisor qemu` has nothing left to
   run.
+- `install.sh` has two layouts. The signed list of a release decides: with
+  `vmlab-system-<version>.tar.gz` in it, one install for the whole machine
+  (`docs/plans/machine-install/DESIGN.md`, section 9), else the install per user.
+  What root runs is one text in the script (`root_text`), which gets no file, path or
+  variable from the account. `scripts/test_machine_install.py` runs it in `bwrap`
+  in the merge bar, and `just ci::install-accounts-test` with real accounts on five
+  distributions, outside of it.
 - `just release::local` builds one version on the build host (helios) into a
   release directory — the six assets, `SHA256SUMS`, `provenance.json` and the
   signature of `scripts/release-sign.sh` — and `just release::publish` uploads

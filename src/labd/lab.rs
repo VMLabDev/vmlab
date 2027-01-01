@@ -1843,9 +1843,7 @@ impl LabRuntime {
                 .iter()
                 .any(|binary| std::path::Path::new(binary) == hv_binary)
             {
-                "Install vmlab-hv-<version>-linux-x86_64.tar.gz from the same vmlab \
-                 GitHub release; keep its directories together and add bin/ to PATH, \
-                 or set host.vmlab_hv in ~/.config/vmlab/config.wcl to bin/vmlab-hv."
+                crate::own_parts::OwnParts::of_this_vmlab().missing_hypervisor(&self.host_cfg)
             } else {
                 "Install the QEMU/swtpm packages (PRD §14 lists the runtime dependencies)."
             };
