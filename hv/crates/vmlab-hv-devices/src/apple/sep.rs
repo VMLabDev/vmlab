@@ -1247,6 +1247,12 @@ impl Sep {
                              setting `sep_session` of the VM or of its template gives"
                                 .into()
                         }
+                        key_store::Bad::NoBlockData => {
+                            "the setting `sep_session` of the VM or of its template gives no \
+                             line for each of the sources `block-...`, so no new user gets a \
+                             password"
+                                .into()
+                        }
                         bad => format!("{bad:?}"),
                     };
                     log::warn!(
