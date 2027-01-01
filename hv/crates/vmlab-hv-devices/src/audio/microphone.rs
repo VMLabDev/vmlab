@@ -181,12 +181,16 @@ impl Stream {
                 return;
             }
             self.frames.clear();
-            let frames = self.bytes[..length].as_chunks::<FRAME>().0.iter().map(|frame| {
-                let sample = |at: usize| {
-                    f32::from_le_bytes([frame[at], frame[at + 1], frame[at + 2], frame[at + 3]])
-                };
-                [sample(0), sample(4)]
-            });
+            let frames = self.bytes[..length]
+                .as_chunks::<FRAME>()
+                .0
+                .iter()
+                .map(|frame| {
+                    let sample = |at: usize| {
+                        f32::from_le_bytes([frame[at], frame[at + 1], frame[at + 2], frame[at + 3]])
+                    };
+                    [sample(0), sample(4)]
+                });
             self.frames.extend(frames);
             self.line.push(self.time_ns, &self.frames);
             let bytes = self.frames.len() * self.format.frame_bytes();

@@ -353,9 +353,7 @@ fn run(
                         // Without sound the server waits for it: silence would only make
                         // what comes later.
                         let n = match silence.min(scratch.len()) {
-                            0 => shared
-                                .ring
-                                .pop_max(&mut scratch[..remaining.min(period)]),
+                            0 => shared.ring.pop_max(&mut scratch[..remaining.min(period)]),
                             n => {
                                 scratch[..n].fill(0);
                                 silence -= n;
@@ -512,7 +510,7 @@ mod tests {
                     channels: 2,
                     rate: 48000
                 },
-                    Use::Playback
+                Use::Playback
             )
             .is_err()
         );

@@ -345,9 +345,7 @@ impl Speaker<'_> {
         let host = (self.select)();
         let sink = match host.name() {
             "null" => Err("no sound server of this computer can be reached".to_owned()),
-            _ => host
-                .open_deep(format)
-                .map_err(|error| error.to_string()),
+            _ => host.open_deep(format).map_err(|error| error.to_string()),
         };
         match sink {
             Ok(sink) => {
