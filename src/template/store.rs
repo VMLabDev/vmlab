@@ -1457,17 +1457,6 @@ impl TemplateStore {
         }
 
         let mut on_disk = TemplateMeta::read_from(&found.dir.join(META_FILE))?;
-        // Into the store first, which copies when they come from another file
-        // system, so that the moves below are renames.
-        let local = self.staging_dir()?;
-        for v in variants {
-            let to = local.path().join(&v.name);
-            self.move_in(
-                &staging_dir.join(VARIANTS_DIR).join(&v.name),
-                &to,
-                &InstallOps::REAL,
-            )?;
-        }
         for v in variants {
             if v.default {
                 for other in &mut on_disk.variants {
@@ -1484,6 +1473,17 @@ impl TemplateStore {
         on_disk.variants_expected = true;
         verify_metadata(&on_disk, &on_disk.to_wcl())?;
         before_publish(&found.meta)?;
+        // Into the store first, which copies when they come from another file
+        // system, so that the moves below are renames.
+        let local = self.staging_dir()?;
+        for v in variants {
+            let to = local.path().join(&v.name);
+            self.move_in(
+                &staging_dir.join(VARIANTS_DIR).join(&v.name),
+                &to,
+                &InstallOps::REAL,
+            )?;
+        }
         for v in variants {
             let vdir = found.dir.join(VARIANTS_DIR).join(&v.name);
             if vdir.exists() {
