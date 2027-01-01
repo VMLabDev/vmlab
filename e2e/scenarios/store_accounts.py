@@ -269,9 +269,21 @@ def a_break(h, members) -> None:
         want(work.exists(), "the daemon of ben removed a pull that runs")
         os.kill(members.daemon("anna"), signal.SIGKILL)
         pull.wait(timeout=60)
+        # What a break between making a folder and opening it to the group
+        # leaves, and a link to the home of ben, which the sweep must not follow.
+        members.run("anna", "mkdir", "-m", "700", str(STORE / ".staging-closed"))
+        members.run("anna", "mkdir", "-m", "2770", str(STORE / ".staging-deep"))
+        members.run("anna", "mkdir", "-m", "700", str(STORE / ".staging-deep/closed"))
+        members.run("anna", "ln", "-s", "/home/ben", str(STORE / ".staging-deep/home"))
+        members.run("anna", "ln", "-s", "/home/ben", str(STORE / ".staging-link"))
+        home = sorted(os.listdir("/home/ben"))
         members.vmlab("ben", "daemon", "stop")
         members.vmlab("ben", "daemon", "start")
         h.wait_until(lambda: not work.exists(), timeout=20, what="the daemon of ben to remove the rest")
+        h.wait_until(lambda: not list(STORE.glob(".staging-[cd]*")), timeout=20, what="the daemon of ben to remove the closed folders")
+        want(sorted(os.listdir("/home/ben")) == home, "the sweep followed a link into the home of ben")
+        want(stat.S_IMODE(os.stat("/home/ben").st_mode) & 0o2070 == 0, "the home of ben is open to a group")
+        (STORE / ".staging-link").unlink()
     finally:
         registry.go.set()
         registry.shutdown()

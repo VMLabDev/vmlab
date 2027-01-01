@@ -411,27 +411,26 @@ impl TemplateStore {
         if self.group.is_none() {
             return Ok(());
         }
-        for entry in fs::read_dir(dir)? {
-            let entry = entry?;
-            let (kind, path) = (entry.file_type()?, entry.path());
-            if kind.is_dir() {
-                self.share_tree(&path)?;
-            } else {
-                ensure!(kind.is_file(), "unexpected staged file {}", path.display());
-                self.share(&path, SHARED_FILE_MODE)?;
-            }
-        }
-        self.share(dir, crate::staging::SHARED_MODE)
+        crate::staging::open_folder(&self.root, dir)
+            .map_err(Into::into)
+            .and_then(|folder| self.share_open_tree(&folder))
+            .with_context(|| cannot_share(dir))
     }
 
-    fn share(&self, path: &Path, mode: u32) -> Result<()> {
-        use std::os::unix::fs::PermissionsExt as _;
-        let Some(group) = self.group else {
-            return Ok(());
-        };
-        std::os::unix::fs::chown(path, None, Some(group.as_raw()))
-            .and_then(|()| fs::set_permissions(path, fs::Permissions::from_mode(mode)))
-            .with_context(|| format!("cannot give {} to the group of the store", path.display()))
+    fn share_open_tree(&self, folder: &File) -> Result<()> {
+        match self.group {
+            None => Ok(()),
+            Some(group) => crate::staging::share_tree(folder, group.as_raw(), SHARED_FILE_MODE),
+        }
+    }
+
+    /// Give the open `file`, which was made at `path`, the group and `mode`.
+    fn share(&self, file: &File, path: &Path, mode: u32) -> Result<()> {
+        match self.group {
+            None => Ok(()),
+            Some(group) => crate::staging::share(file, group.as_raw(), mode)
+                .with_context(|| cannot_share(path)),
+        }
     }
 
     /// Make the folder `dir` of the store and those above it. In a shared
@@ -447,7 +446,7 @@ impl TemplateStore {
         let parent = dir.parent().context("a folder of the store has a parent")?;
         self.ensure_folder(parent)?;
         let made = self.staging_dir()?;
-        self.share(made.path(), crate::staging::SHARED_MODE)?;
+        self.share(made.folder(), made.path(), crate::staging::SHARED_MODE)?;
         fs::rename(made.path(), dir).with_context(|| format!("creating {}", dir.display()))?;
         sync_path(parent)
     }
@@ -894,7 +893,10 @@ impl TemplateStore {
         let mut needed = needed;
         if meta.apple_derived {
             let mark = staging.join(APPLE_DERIVED_FILE);
-            fs::write(&mark, APPLE_DERIVED_TEXT)
+            crate::staging::create_file(&mark)
+                .and_then(|mut file| {
+                    std::io::Write::write_all(&mut file, APPLE_DERIVED_TEXT.as_ref())
+                })
                 .with_context(|| format!("cannot write {}", mark.display()))?;
             needed.push(PathBuf::from(APPLE_DERIVED_FILE));
         }
@@ -981,13 +983,14 @@ impl TemplateStore {
             Ok(()) => Ok(()),
             Err(e) if e.kind() == std::io::ErrorKind::CrossesDevices => {
                 let local = self.staging_dir()?;
-                copy_tree(staging, local.path()).with_context(|| {
+                crate::staging::copy_tree(staging, local.folder()).with_context(|| {
                     format!(
                         "cannot copy staged template {} into the store",
                         staging.display()
                     )
                 })?;
-                self.share_tree(local.path())?;
+                self.share_open_tree(local.folder())
+                    .with_context(|| cannot_share(local.path()))?;
                 sync_tree(local.path(), ops.sync)?;
                 (ops.rename)(local.path(), dest).with_context(moving)?;
                 let _ = fs::remove_dir_all(staging);
@@ -1609,7 +1612,7 @@ impl TemplateStore {
         let new = tempfile::Builder::new()
             .prefix(".lock-")
             .tempfile_in(&self.root)?;
-        self.share(new.path(), SHARED_LOCK_MODE)?;
+        self.share(new.as_file(), new.path(), SHARED_LOCK_MODE)?;
         match new.persist_noclobber(&path) {
             Err(e) if e.error.kind() != std::io::ErrorKind::AlreadyExists => Err(e.error.into()),
             _ => Ok(open(false)?),
@@ -1655,12 +1658,19 @@ impl TemplateStore {
     /// over, so a reader never sees half a file.
     fn write_meta_atomic(&self, dir: &Path, meta: &TemplateMeta) -> Result<()> {
         let tmp = dir.join(format!(".{META_FILE}.{:08x}", rand::random::<u32>()));
-        meta.write_to(&tmp)
-            .and_then(|()| self.share(&tmp, SHARED_FILE_MODE))
-            .and_then(|()| sync_path(&tmp))
-            .inspect_err(|_| {
-                let _ = fs::remove_file(&tmp);
-            })?;
+        let write = || -> Result<()> {
+            let mut file = File::options()
+                .write(true)
+                .create_new(true)
+                .open(&tmp)
+                .with_context(|| format!("cannot write {}", tmp.display()))?;
+            std::io::Write::write_all(&mut file, meta.to_wcl().as_bytes())?;
+            self.share(&file, &tmp, SHARED_FILE_MODE)?;
+            Ok(file.sync_all()?)
+        };
+        write().inspect_err(|_| {
+            let _ = fs::remove_file(&tmp);
+        })?;
         fs::rename(&tmp, dir.join(META_FILE)).with_context(|| {
             let _ = fs::remove_file(&tmp);
             format!("cannot replace {}", dir.join(META_FILE).display())
@@ -2256,21 +2266,8 @@ fn subdirs(dir: &Path) -> Result<Vec<PathBuf>> {
     Ok(out)
 }
 
-/// Staging directory inside the store root, removed on drop unless the
-/// install rename already consumed it.
-/// Copy the directory tree at `from` into the existing directory `to`.
-fn copy_tree(from: &Path, to: &Path) -> std::io::Result<()> {
-    for entry in fs::read_dir(from)? {
-        let entry = entry?;
-        let target = to.join(entry.file_name());
-        if entry.file_type()?.is_dir() {
-            crate::staging::create_dir_all(&target)?;
-            copy_tree(&entry.path(), &target)?;
-        } else {
-            fs::copy(entry.path(), &target)?;
-        }
-    }
-    Ok(())
+fn cannot_share(path: &Path) -> String {
+    format!("cannot give {} to the group of the store", path.display())
 }
 
 /// Fail unless `dir` holds every file in `needed`, paths relative to it.

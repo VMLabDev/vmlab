@@ -1326,7 +1326,9 @@ impl Registry {
                     let disk = staging.join(DISK_FILE);
                     chunking::assemble(&base_paths, &disk)?;
                     if let Some(vars) = &vars {
-                        std::fs::write(staging.join(crate::template::store::VARS_FILE), vars)
+                        let path = staging.join(crate::template::store::VARS_FILE);
+                        crate::staging::create_file(&path)
+                            .and_then(|mut file| std::io::Write::write_all(&mut file, vars))
                             .context("writing the template's UEFI VARS")?;
                     }
                     chunking::verify_whole(&disk, &whole)?;
@@ -2354,8 +2356,8 @@ impl Transport for HttpTransport {
         if resp.content_length().is_some_and(|len| len > limit) {
             bail!("registry blob exceeds {limit} bytes");
         }
-        let mut file = tokio::fs::File::create(dest)
-            .await
+        let mut file = crate::staging::create_file(dest)
+            .map(tokio::fs::File::from_std)
             .with_context(|| format!("cannot create {}", dest.display()))?;
         let mut hasher = Sha256::new();
         let mut done: u64 = 0;

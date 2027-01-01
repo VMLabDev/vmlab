@@ -115,9 +115,10 @@ where they are, private to the account.
   until M3. Linux has no call that makes a folder with this mode under each umask, so a
   break between the two calls leaves an empty closed folder. The sweep removes an empty
   folder without opening it, and a folder that stays in the store (`<arch>`, `<name>`,
-  `variants`) gets its mode under another name and is then renamed. So another member can remove what a break left behind. The lock on the folder
-  that exists today tells a live one from a dead one. *Test (2):* one account is killed in
-  the middle of a pull, and the daemon of the other one removes the rest.
+  `variants`) gets its mode under another name and is then renamed. So another
+  member can remove what a break left behind. The lock on the folder that exists today
+  tells a live one from a dead one. *Test (2):* one account is killed in the middle of a
+  pull, and the daemon of the other one removes the rest, with closed folders in it.
 - **M3.** Modes and group are set before the rename that makes a version visible. A rename
   from a home folder keeps the group that the files had. The same holds for metadata that
   is rewritten. *Test (2):* install from a folder in the home, on the same file system.
@@ -128,6 +129,13 @@ where they are, private to the account.
   and nothing in it. *Test (2):* two accounts.
 - **M6.** In a private store nothing of this applies. Modes are as today. *Test (2):* the
   tests for one account stay as they are.
+- **M7.** Each member can rename a folder in progress and put a link to the home of another
+  one in its place. So vmlab sets modes, copies into a staging folder and removes leftovers
+  through folders that it has open, from the folder of the store down, and follows no link
+  there. A file with a second name is refused, because its mode would change for both. A
+  file that is written in such a folder is never written through a link. *Test (2):* unit
+  tests with a link in place of a staging folder, in it and on the way to it, and with a
+  swap after the folder was opened.
 
 ## 5. Protection of templates in use (Q3)
 

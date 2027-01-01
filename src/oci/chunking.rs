@@ -173,7 +173,8 @@ pub fn assemble(chunks: &[(PathBuf, u64)], out: &Path) -> Result<()> {
         crate::staging::create_dir_all(parent)
             .with_context(|| format!("cannot create {}", parent.display()))?;
     }
-    let out_file = File::create(out).with_context(|| format!("cannot create {}", out.display()))?;
+    let out_file = crate::staging::create_file(out)
+        .with_context(|| format!("cannot create {}", out.display()))?;
     let mut writer = BufWriter::with_capacity(COPY_BUF, out_file);
 
     for (path, size) in chunks {
