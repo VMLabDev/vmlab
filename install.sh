@@ -927,6 +927,7 @@ install_unit() {
   if [ "$(cat "$LIB/current/system/$UNIT")" != "$(cat "$UNITS/$UNIT" 2>/dev/null)" ]; then
     mkdir -p "$UNITS"
     cp -- "${LIB:?}/current/system/$UNIT" "${work:?}/unit"
+    sync -- "${work:?}/unit" 2>/dev/null || sync
     mv -fT -- "${work:?}/unit" "${UNITS:?}/$UNIT"
   fi
   if have systemctl; then
