@@ -2,7 +2,6 @@
 
 use std::cell::RefCell;
 use std::os::unix::fs::{PermissionsExt as _, symlink};
-use std::os::unix::process::CommandExt as _;
 use std::process::Command;
 
 use super::find::{Places, Program};
@@ -244,12 +243,13 @@ async fn a_lab_daemon_without_a_supervisor_is_stopped() {
     let folders = [crate::paths::runtime_dir_in(Some(tmp.path()))];
     // `sh` reads this as its script, so the process has the words of a daemon.
     std::fs::write(tmp.path().join("__labd"), "exec 2>&-\nread _\n").unwrap();
-    let mut child = Command::new("/bin/sh")
+    let mut child = tokio::process::Command::new("/bin/sh")
         .arg0("/home/a/.local/bin/vmlab")
         .args(["__labd", "--lab", "web", "--root", "/srv/web"])
         .current_dir(tmp.path())
         .env("XDG_RUNTIME_DIR", tmp.path())
         .stdin(std::process::Stdio::piped())
+        .kill_on_drop(true)
         .spawn()
         .unwrap();
     let socket = crate::paths::lab_socket_in(&folders[0], "web");
@@ -271,7 +271,7 @@ async fn a_lab_daemon_without_a_supervisor_is_stopped() {
                         .await
                         .unwrap();
                     drop(child.stdin.take());
-                    child.wait().unwrap();
+                    child.wait().await.unwrap();
                     return;
                 }
             }
