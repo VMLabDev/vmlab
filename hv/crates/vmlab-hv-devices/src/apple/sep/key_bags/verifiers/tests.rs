@@ -329,3 +329,19 @@ fn a_state_file_without_a_verifier_is_as_before() {
     assert!(!text.contains("verifiers"));
     assert!(serde_json::from_str::<State>(&text).is_ok());
 }
+
+#[test]
+fn the_fuzz_body_of_the_users_holds_on_seeded_requests() {
+    let mut mutator = crate::apple::agx::fuzzing::Mutator::new(0x3859);
+    for _ in 0..3_000 {
+        let mut input = Vec::new();
+        while input.len() < 300 {
+            let step = mutator.step();
+            // Three short passwords, so that the right one comes often.
+            let text = vec![b'a' + (step >> 24) as u8 % 3; (step >> 32) as usize % 3];
+            input.extend([step as u8, (step >> 8) as u8 % 4, text.len() as u8]);
+            input.extend(text);
+        }
+        super::super::super::fuzzing::users(&input);
+    }
+}
