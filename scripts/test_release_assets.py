@@ -1006,7 +1006,7 @@ fi
 
     def test_provenance_and_checksums(self):
         data = json.loads((self.dist / 'provenance.json').read_text())
-        self.assertEqual(len(data['subject']), 5)
+        self.assertEqual(len(data['subject']), 6)
         self.assertEqual(data['predicateType'], 'https://slsa.dev/provenance/v1')
         # Built on a named host from a named commit, not by a GitHub workflow.
         builder = data['predicate']['runDetails']['builder']['id']
