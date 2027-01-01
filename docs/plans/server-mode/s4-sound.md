@@ -94,6 +94,20 @@ had waited 50 ms for a processor then.
 A client that holds 20 ms back in place of 10 ms had as many pauses as the other in 20 minutes at the same time, two
 each. So it stays at 10 ms. It holds more by itself after the first piece that is late.
 
+## What stays open
+
+- **Short pauses.** No real run of 30 minutes was without one: there were 2 to 10 in each. Only the unit test
+  of the buffer shows 30 minutes without a click. The delay did not grow with the difference of the clocks.
+- **Their causes are not all known.** Of the six pauses in the two runs of 15 minutes, four came together with threads
+  that waited for a processor, one came from the machine, and one is not explained.
+- **vmlab-hv sometimes gives out its sound 90 to 200 ms late** on a busy computer. This is not repaired.
+
+These tests also found that an online snapshot could not be restored when the guest had closed its sound
+stream before it. To see it on a version without the repair: start a Linux guest with `audio = true`, play a tone in it and let it end,
+then `vmlab snapshot create --vm <vm> after-tone` and `vmlab snapshot restore --vm <vm> after-tone`. The HDA
+refused the format 0 that Linux writes when it closes the stream. It is repaired, and
+`snapshot_after_guest_closes_sound_stream` and the scenario `record_sound` test it.
+
 ## A codec or none
 
 30 s of sound in pieces of 5 ms, as a guest plays them. Without a codec they are 1536 kbit/s.
