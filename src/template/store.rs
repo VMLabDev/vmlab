@@ -553,16 +553,22 @@ impl TemplateStore {
         self.ensure_folder(parent)?;
         let made = self.staging_dir()?;
         self.share(made.folder(), made.path(), crate::staging::SHARED_MODE)?;
-        let target = self
-            .hold_present(parent)?
-            .at(dir.file_name().context("a folder has a name")?);
-        // Another member can make the same folder first, with something in it.
-        if let Err(e) = fs::rename(Held::entry(made.path())?, &target)
-            && !target.symlink_metadata().is_ok_and(|found| found.is_dir())
-        {
-            return Err(e).with_context(|| format!("creating {}", dir.display()));
+        let name = dir.file_name().context("a folder has a name")?;
+        for _ in 0..16 {
+            let target = self.hold_present(parent)?.at(name);
+            match fs::rename(Held::entry(made.path())?, &target) {
+                Ok(()) => return sync_path(parent),
+                // Another member made the same folder first, with something in it.
+                Err(_) if target.symlink_metadata().is_ok_and(|f| f.is_dir()) => {
+                    return sync_path(parent);
+                }
+                // Or the folder above it, which replaced the empty one that is
+                // open here.
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(e).with_context(|| format!("creating {}", dir.display())),
+            }
         }
-        sync_path(parent)
+        bail!("creating {}: the folder above it changes all the time", dir.display())
     }
 
     /// This store, with every overwriting install — an import or a pull with
