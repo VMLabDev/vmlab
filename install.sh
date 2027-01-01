@@ -918,11 +918,11 @@ install_store() {
   [ "${facts#* }" != "$gid 2770" ] || return 0
   # A new disk that is mounted there, which only root can write so far.
   if disk="$(root_only "$STORE")" && [ -z "$(ls -A -I lost+found -- "$disk/")" ]; then
-    : > "$disk/.lock"
-    chown "0:$gid" "$disk/.lock"
-    chmod 0660 "$disk/.lock"
-    chown "0:$gid" "$disk/"
-    chmod 2770 "$disk/"
+    : > "${disk:?}/.lock"
+    chown "0:$gid" "${disk:?}/.lock"
+    chmod 0660 "${disk:?}/.lock"
+    chown "0:$gid" "${disk:?}/"
+    chmod 2770 "${disk:?}/"
     return 0
   fi
   warn "the template store $STORE has the wrong group or mode, and nobody can use it so. As root: chgrp $GROUP $STORE/ && chmod 2770 $STORE/"
