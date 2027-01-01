@@ -430,8 +430,8 @@ SRC
     has a line of its own here. `--scan` looks for labs below a folder, also
     in worktrees, and prints each one and each folder that it could not read.
     Say yes only when your account has no lab in another place. From then on
-    only the disks that vmlab knows hold the template. Without a terminal and
-    without `--yes` the reason stays.
+    only the disks that vmlab knows hold the template. Without a terminal
+    the command needs `--yes`, and fails otherwise.
   DOC
 
   code sh { source = <<'SRC'
