@@ -17,6 +17,7 @@
 //! twice. A flat varying is one vertex's in all four, and so are the layer
 //! and the viewport, which are the first vertex's.
 
+use super::general::forms;
 use crate::spirv::{Id, Module, Type, num, op};
 
 const MODEL_GEOMETRY: u32 = 3;
@@ -48,6 +49,9 @@ pub struct RectStage<'a> {
     /// ([`super::Interface::layer_varying`]), when the vertex shader
     /// writes them.
     pub layer: Option<(u32, u32)>,
+    /// The fragment module is one of the general shader ([`super::general`]), as
+    /// [`super::PlaneStage::every_place`]. No plane holds.
+    pub every_place: bool,
 }
 
 /// The geometry shader of a draw of rectangles (module doc).
@@ -119,6 +123,23 @@ pub fn rectangles(stage: &RectStage) -> Vec<u32> {
         let high = m.emit(op::SHIFT_RIGHT_ARITHMETIC, &int, &[value, four]);
         let low = m.emit(op::BITWISE_AND, &int, &[value, fifteen]);
         chosen = vec![(layer, high), (viewport, low)];
+    }
+    if stage.every_place {
+        let zero = m.constant_f32(0.0);
+        let vector = Type::Vector(Box::new(Type::Float), 4);
+        let none = m.constant_composite(&vector, &[zero; 4]);
+        let places = (0..forms::INPUTS).map(|n| (n / 4, n % 4));
+        for p in places.filter(|p| !stage.varyings.contains(p)) {
+            let mut dec = vec![(num::DEC_LOCATION, p.0)];
+            if p.1 != 0 {
+                dec.push((num::DEC_COMPONENT, p.1));
+            }
+            chosen.push((variable(&mut m, num::SC_OUTPUT, &float, &dec), zero));
+        }
+        for n in 0..=forms::PLANES {
+            let dec = [(num::DEC_LOCATION, forms::PLANES_BASE + n)];
+            chosen.push((variable(&mut m, num::SC_OUTPUT, &vector, &dec), none));
+        }
     }
     let (next, last) = ((JOINT + 1) % 3, (JOINT + 2) % 3);
     let provoking = if stage.provoking_last { 2 } else { 0 };

@@ -235,6 +235,7 @@ fn a_draw_that_reads_its_pixel_is_measured() {
         draw: 0,
         at: 0,
         bytes: 24 * 48,
+        vertex: 16,
     };
     assert_eq!(captured.draws, [whole]);
     // A memory barrier alone changes no memory (G2650).

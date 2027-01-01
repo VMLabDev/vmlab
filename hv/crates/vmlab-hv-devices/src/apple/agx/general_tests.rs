@@ -9,8 +9,9 @@ use super::fuzzing::{self, Scene};
 use super::register_call_tests::{self as calls, BASE, Convert, converts};
 use super::register_texture_tests::{NUMBER, SIDE, STORE, ldimm, scaled, scene_of, write};
 use super::render_tests::{
-    FS_UNIFORMS, FS_WORDS, LINEAR, PICK_CODE, STRIDE, cubic_texture, node, open, pick_buffer,
-    pick_filter, pick_filtered_scene, pick_scene, program_words, read, run_job_to,
+    FS_UNIFORMS, FS_WORDS, HEIGHT, LINEAR, PICK_CODE, STRIDE, Vertex, blended_square,
+    cubic_texture, linear_blend_scene, node, open, pick_buffer, pick_filter, pick_filtered_scene,
+    pick_scene, program_words, read, run_job_to,
 };
 use super::target;
 use super::vulkan::VulkanRenderer;
@@ -321,6 +322,62 @@ fn functions_called_through_a_register_are_those_of_the_translator() {
     let at = code.len();
     code.extend(calls::main(BASE, 0x400));
     same("functions", || scene_of(&code, at, 4));
+}
+
+/// The whole target of a scene of [`linear_blend_scene`], the groups of its
+/// triangles, and how many programs the general shader ran.
+fn blended(scene: &Scene, general: bool, few: u32) -> Option<(Vec<u8>, Option<usize>, u64)> {
+    let mut renderer = renderer(scene, general)?;
+    renderer.set_few_triangles(few);
+    let notes = run_job_to(scene, &mut renderer, true);
+    assert!(notes.is_empty(), "{notes:?}");
+    let bytes = read(scene, LINEAR, (STRIDE * HEIGHT) as usize);
+    let groups = renderer.last_groups().flatten().map(|(groups, _)| groups);
+    Some((bytes, groups, renderer.shader_counts().general))
+}
+
+/// Card #3851: a general vertex shader gives each vertex that the translated one
+/// gives, where each triangle has a barrier before it, and where the groups draw
+/// the vertices again that were captured. Triangles and rectangles, whose
+/// fragment shader reads the tile.
+#[test]
+fn a_draw_with_the_general_vertex_shader_is_that_of_the_translator() {
+    let squares: Vec<Vertex> = (0..16)
+        .flat_map(|n| {
+            let at = |n: usize| -0.9 + 0.2 * n as f32;
+            blended_square(n, at(n % 4), at(n / 4), 0.4)
+        })
+        .collect();
+    // The first three vertices of a square are the corners of a rectangle.
+    let corners: Vec<Vertex> = (squares.chunks(6).flat_map(|s| &s[..3])).copied().collect();
+    for (what, vertices, instances, rectangles) in [
+        ("triangles", &squares, 1, false),
+        ("three instances", &squares, 3, false),
+        ("rectangles", &corners, 1, true),
+    ] {
+        let mut pictures = Vec::new();
+        for (general, few) in [(false, 0), (true, 0), (true, u32::MAX)] {
+            let scene = linear_blend_scene(vertices, instances, rectangles);
+            let Some((picture, groups, ran)) = blended(&scene, general, few) else {
+                return;
+            };
+            eprintln!("{what}: general {general}, groups {groups:?}, {ran} programs");
+            // The fragment program, and the vertex program with the uniforms of
+            // each draw: the triangles have two draws.
+            let programs = if rectangles { 2 } else { 3 };
+            assert_eq!(ran, if general { programs } else { 0 }, "{what}");
+            assert_eq!(groups.is_some(), few == 0, "{what}: {groups:?}");
+            pictures.push(picture);
+        }
+        for got in &pictures[1..] {
+            assert_eq!(first_difference(&pictures[0], got), None, "{what}");
+        }
+        let first = pictures[0][..4].to_vec();
+        assert!(
+            pictures[0].chunks(4).any(|p| p != first),
+            "{what}: one value"
+        );
+    }
 }
 
 /// Without the switch nothing of the general shader is made.
