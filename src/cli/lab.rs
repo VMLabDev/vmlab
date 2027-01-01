@@ -677,8 +677,22 @@ async fn destroy_offline(name: &str, root: &std::path::Path, discard: bool) -> R
     if materialised {
         std::fs::remove_dir_all(&lab_local)
             .with_context(|| format!("removing {}", lab_local.display()))?;
+        forget_templates(root).await;
     }
     crate::freeze::ports::release_worktree(root)
+}
+
+/// The disks of the lab at `root` are gone, so they need no template any more.
+/// What fails here is corrected when the supervisor starts.
+pub(super) async fn forget_templates(root: &std::path::Path) {
+    let asked = async {
+        let request = SupRequest::StoreForgetUses { lab: root.into() };
+        let supervisor = daemon::ensure_supervisor().await?;
+        supervisor.send(request).await.map_err(remote)
+    };
+    if let Err(e) = asked.await {
+        eprintln!("warning: the templates of the lab still count as used: {e:#}");
+    }
 }
 
 /// The release a destroy asks of the supervisor, which reaps the lab's daemon

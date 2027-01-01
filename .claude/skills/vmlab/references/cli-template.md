@@ -233,6 +233,7 @@ vmlab template rm [OPTIONS] <REFERENCE>
 | --- | --- |
 | `<REFERENCE>` | The version to remove, `<arch>/<name>@<version>`, or one variant, `…#<variant>`. |
 | `--force` | Remove even if it backs existing clones. |
+| `--used-by <ACCOUNT>` | With `--force`, also when this account of a shared store needs it. Once for each account that the refusal names. |
 | `-h`, `--help` | Print help. |
 
 `rm` removes one exact store version, with all its variants, and prints
@@ -241,7 +242,10 @@ machine's clone is refused unless `--force` is given, naming the machines,
 because the clone reads its image from the store. The in-use check walks every lab
 disk's whole backing chain, so a frozen file of a worktree lab freeze, and an
 unregistered worktree's clone of one, count too (worktrees.md). Removing such a
-version with `--force` breaks every machine cloned from it.
+version with `--force` breaks every machine cloned from it. Stopped labs count too.
+In a store that a group shares, a version that another account needs is refused
+and the account named; `--force` needs `--used-by <ACCOUNT>` then. Never add it
+without the user asking for it. An account that no longer exists needs `--force` only.
 
 With `#<variant>` it removes that variant's overlay and metadata block alone.
 That is refused while a clone is backed by the variant (unless `--force`), and
@@ -253,8 +257,25 @@ vmlab template rm x86_64/win2022@1.1.0
 ```
 
 Exit status is 0 on success and `failed` (1) when the reference does not
-resolve, the version or variant backs a clone, or the variant cannot be removed on
-its own (remove the version instead).
+resolve, the version or variant backs a clone or is needed by another account, or
+the variant cannot be removed on its own (remove the version instead).
+
+## vmlab template uses
+
+```sh
+vmlab template uses [OPTIONS]
+```
+
+| Option | Meaning |
+| --- | --- |
+| `--json` | Print `template`, `lab`, `disk` and `there` for each disk. |
+| `--forget <LAB FOLDER>` | Drop what the lab in this folder needs, after the folder was deleted. |
+| `-h`, `--help` | Print help. |
+
+Lists the templates that disks of the account's labs need, stopped labs included. A
+lab folder that was deleted by hand stays in the list, because it can be on a disk
+that is not mounted: `--forget` drops it, and fails while a disk is still there. Not for
+a folder that was moved. Where labs run on a server, `--forget` runs on the server.
 
 ## vmlab template clean
 
@@ -275,7 +296,8 @@ of each, and lists the rest. Without `--yes` it is a dry run: each line reads
 `would remove ...` and the summary says to re-run with `--yes`. With `--yes`
 each line reads `removing ...` and the summary reports the count and the space
 freed. A build that backs a clone is listed as `skipping ... backs a clone (use
---force)` and left alone unless `--force` is given. A store with nothing past
+--force)` and left alone unless `--force` is given. A build that another account
+needs is listed with the account, and `--force` does not remove it. A store with nothing past
 the keep count prints `nothing to clean`.
 
 `--keep 0` is refused locally: use `rm` to remove a specific version.

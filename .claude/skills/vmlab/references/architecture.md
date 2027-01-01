@@ -392,7 +392,7 @@ catalogue and global segments.
 | Global segments | `global.attach`, `global.detach`, `global.list`, `global.lease` | Lab daemons only |
 | Host USB | `usb.list` | CLI, and lab daemons for a script's `lab.usb_devices()` |
 | Template builds | `template.list`, `template.build`, `template.stop_build`, `template.status` | CLI |
-| The store | `store.list`, `store.remove`, `store.prune`, `store.export`, `store.import`, `store.pull`, `store.push`, `store.stop_push` | CLI |
+| The store | `store.list`, `store.remove`, `store.uses`, `store.forget_uses`, `store.copy_uses`, `store.prune`, `store.export`, `store.import`, `store.pull`, `store.push`, `store.stop_push` | CLI |
 | Registries | `registry.search`, `registry.login`, `registry.namespaces`, `registry.namespace_add`, `registry.namespace_remove` | CLI |
 
 ### A lab daemon's socket
