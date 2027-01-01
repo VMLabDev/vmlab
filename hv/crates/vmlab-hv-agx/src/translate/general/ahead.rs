@@ -95,7 +95,11 @@ pub(super) fn split(preamble: &[Instr]) -> Option<Split> {
         if !is_exact(i) && !is_plain(i) {
             return None;
         }
-        from.push(registers(&i.srcs).filter_map(|h| register.get(&h).copied()).collect());
+        from.push(
+            registers(&i.srcs)
+                .filter_map(|h| register.get(&h).copied())
+                .collect(),
+        );
         late[n] = !is_exact(i)
             || from[n].iter().any(|d| late[*d])
             || uniforms(&i.srcs).any(|h| uniform.get(&h).is_some_and(|d| late[*d]));
