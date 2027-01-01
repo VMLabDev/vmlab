@@ -162,16 +162,25 @@ pub(crate) struct StagingDir {
 
 impl StagingDir {
     pub(crate) fn create(root: &Path, prefix: &str, mode: u32) -> Result<Self> {
+        Self::create_below(root, root, prefix, mode)
+    }
+
+    /// [`Self::create`] in `root`, where nothing between `top` and `root` may
+    /// be a link (see [`open_folder`]).
+    pub(crate) fn create_below(top: &Path, root: &Path, prefix: &str, mode: u32) -> Result<Self> {
         create_dir_all(root).with_context(|| format!("creating {}", root.display()))?;
         // The root lock closes the gap between creating the directory and
         // taking its lifetime lock. The sweep holds the same root lock.
-        let _root_lock = lock_root(root)?;
+        let root_file =
+            open_folder(top, root).with_context(|| format!("opening {}", root.display()))?;
+        let root_lock = lock_root_file(root_file, root)?;
         let dir = tempfile::Builder::new()
             .prefix(prefix)
             .rand_bytes(16)
             .permissions(Permissions::from_mode(mode))
             .tempdir_in(root)?;
-        let file = open_directory(dir.path())?;
+        let name = dir.path().file_name().context("a staging folder has a name")?;
+        let file = open_folder_at(&root_lock, name)?;
         if mode == SHARED_MODE {
             // Without the umask, and with the bit that mkdir does not set.
             file.set_permissions(Permissions::from_mode(mode))
@@ -194,7 +203,13 @@ impl StagingDir {
 }
 
 pub(crate) fn sweep(root: &Path, prefix: &str) -> Result<usize> {
-    let root_lock = match File::open(root) {
+    sweep_below(root, root, prefix)
+}
+
+/// [`sweep`] of `root`, where nothing between `top` and `root` may be a link
+/// (see [`open_folder`]).
+pub(crate) fn sweep_below(top: &Path, root: &Path, prefix: &str) -> Result<usize> {
+    let root_lock = match open_folder(top, root) {
         Ok(file) => lock_root_file(file, root)?,
         Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(0),
         Err(err) => return Err(err).with_context(|| format!("opening {}", root.display())),
@@ -276,11 +291,6 @@ fn open_directory(path: &Path) -> io::Result<File> {
         .open(path)
 }
 
-fn lock_root(root: &Path) -> Result<Flock<File>> {
-    let file = File::open(root).with_context(|| format!("opening {}", root.display()))?;
-    lock_root_file(file, root)
-}
-
 fn lock_root_file(file: File, root: &Path) -> Result<Flock<File>> {
     Flock::lock(file, FlockArg::LockExclusive)
         .map_err(|(_, err)| err)
@@ -349,6 +359,27 @@ mod tests {
         assert_eq!(sweep(&root, STAGING_PREFIX).unwrap(), 1);
         assert!(!root.join(".staging-a").exists());
         assert_untouched(&home);
+    }
+
+    /// The folder that is swept is itself in the shared store.
+    #[test]
+    fn a_link_in_place_of_the_swept_folder_is_not_followed() {
+        let (tmp, _, root) = home_and_root();
+        let (other, pulls) = (tmp.path().join("other"), root.join("pulls"));
+        fs::create_dir_all(other.join("op-notes")).unwrap();
+        symlink(&other, &pulls).unwrap();
+        sweep_below(&root, &pulls, "op-").unwrap_err();
+        StagingDir::create_below(&root, &pulls, "op-", SHARED_MODE)
+            .err()
+            .unwrap();
+        assert!(other.join("op-notes").is_dir());
+        assert_eq!(fs::read_dir(&other).unwrap().count(), 1);
+
+        fs::remove_file(&pulls).unwrap();
+        assert_eq!(sweep_below(&root, &pulls, "op-").unwrap(), 0);
+        drop(StagingDir::create_below(&root, &pulls, "op-", SHARED_MODE).unwrap());
+        make(&pulls.join("op-left"), SHARED_MODE);
+        assert_eq!(sweep_below(&root, &pulls, "op-").unwrap(), 1);
     }
 
     /// The folder is swapped for a link after the sweep opened it.

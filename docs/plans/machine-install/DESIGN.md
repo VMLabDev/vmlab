@@ -133,9 +133,12 @@ where they are, private to the account.
   one in its place. So vmlab sets modes, copies into a staging folder and removes leftovers
   through folders that it has open, from the folder of the store down, and follows no link
   there. A file with a second name is refused, because its mode would change for both. A
-  file that is written in such a folder is never written through a link. *Test (2):* unit
-  tests with a link in place of a staging folder, in it and on the way to it, and with a
-  swap after the folder was opened.
+  file that is written in such a folder is never written through a link. The same holds for
+  `.oci-pull`, `<arch>` and `<name>`: where one is a link, a pull, an install, a removal and
+  the recovery of an interrupted swap do nothing behind it. Only the store folder itself may
+  be one (S6). *Test (2):* unit tests with a link in place of each of these folders, in a
+  staging folder and on the way to it, and with a swap after the folder was opened. Two
+  accounts: a link at `.oci-pull`.
 
 ## 5. Protection of templates in use (Q3)
 

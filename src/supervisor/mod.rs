@@ -319,8 +319,8 @@ fn sweep_leftover_staging(
     image_cache: &Path,
     artefact_cache: &Path,
 ) {
-    use crate::staging::{STAGING_PREFIX, sweep};
-    use crate::template::oci_bridge::{PULL_WORK_SUBDIR, WORK_PREFIX};
+    use crate::staging::{STAGING_PREFIX, sweep, sweep_below};
+    use crate::template::oci_bridge::WORK_PREFIX;
 
     let mut roots = vec![
         (push_work.to_path_buf(), WORK_PREFIX),
@@ -328,10 +328,15 @@ fn sweep_leftover_staging(
     ];
     for root in store.roots() {
         roots.push((root.to_path_buf(), STAGING_PREFIX));
-        roots.push((root.join(PULL_WORK_SUBDIR), WORK_PREFIX));
     }
-    for (root, prefix) in &roots {
-        match sweep(root, prefix) {
+    let swept = roots
+        .iter()
+        .map(|(root, prefix)| (root.clone(), sweep(root, prefix)));
+    let pulls = store
+        .pull_roots()
+        .map(|(top, root)| (root.clone(), sweep_below(&top, &root, WORK_PREFIX)));
+    for (root, result) in swept.chain(pulls) {
+        match result {
             Ok(0) => {}
             Ok(count) => {
                 tracing::info!(path = %root.display(), count, "cleared abandoned staging directories")

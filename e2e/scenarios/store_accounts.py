@@ -283,6 +283,21 @@ def a_break(h, members) -> None:
         h.wait_until(lambda: not list(STORE.glob(".staging-[cd]*")), timeout=20, what="the daemon of ben to remove the closed folders")
         want([os.stat("/home/ben").st_mode, sorted(os.listdir("/home/ben"))] == home, "the sweep followed a link into the home of ben")
         (STORE / ".staging-link").unlink()
+
+        # The same link in place of the folder for pulls.
+        members.run("ben", "mkdir", "/home/ben/op-notes")
+        members.run("ben", "touch", "/home/ben/op-notes/note")
+        members.run("anna", "mv", str(STORE / ".oci-pull"), str(STORE / "away"))
+        members.run("anna", "ln", "-s", "/home/ben", str(STORE / ".oci-pull"))
+        members.run("anna", "mkdir", "-m", "2770", str(STORE / ".staging-last"))
+        members.vmlab("ben", "daemon", "stop")
+        members.vmlab("ben", "daemon", "start")
+        h.wait_until(lambda: not (STORE / ".staging-last").exists(), timeout=20, what="the sweep of the daemon of ben")
+        pulled = members.vmlab("ben", "template", "pull", f"localhost:5000/{REPO}:1.0.0", check=False, timeout=900)
+        want(pulled.code != 0, "ben pulls through a link of anna")
+        want(pathlib.Path("/home/ben/op-notes/note").is_file(), "the sweep deleted a folder in the home of ben")
+        members.run("anna", "rm", str(STORE / ".oci-pull"))
+        members.run("anna", "mv", str(STORE / "away"), str(STORE / ".oci-pull"))
     finally:
         registry.go.set()
         registry.shutdown()

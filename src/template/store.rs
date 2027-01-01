@@ -389,11 +389,51 @@ impl TemplateStore {
 
     /// A folder of its own for one pull, on the file system of the store.
     pub(crate) fn pull_work_dir(&self) -> Result<StagingDir> {
-        StagingDir::create(
-            &self.root.join(super::oci_bridge::PULL_WORK_SUBDIR),
+        let (top, root) = self.pull_root();
+        StagingDir::create_below(
+            &top,
+            &root,
             super::oci_bridge::WORK_PREFIX,
             self.staging_mode(0o700),
         )
+    }
+
+    /// The folder for pulls of this store, and the one from which down no
+    /// link is followed to it: in a shared store each member can put one
+    /// there, in a store of one account only the account.
+    fn pull_root(&self) -> (PathBuf, PathBuf) {
+        let root = self.root.join(super::oci_bridge::PULL_WORK_SUBDIR);
+        let top = if self.is_shared() { &self.root } else { &root };
+        (top.clone(), root)
+    }
+
+    /// [`Self::pull_root`] of each store.
+    pub(crate) fn pull_roots(&self) -> impl Iterator<Item = (PathBuf, PathBuf)> + '_ {
+        self.halves().map(Self::pull_root)
+    }
+
+    /// Fail when `dir` of a shared store, or a folder on the way to it, is a
+    /// link: a change there would reach whatever the link leads to (M7).
+    /// What is not there passes.
+    fn refuse_links(&self, dir: &Path) -> Result<()> {
+        if !self.is_shared() {
+            return Ok(());
+        }
+        match crate::staging::open_folder(&self.root, dir) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e).with_context(|| {
+                format!(
+                    "cannot use {} of the shared store, where no part may be a link",
+                    dir.display()
+                )
+            }),
+            _ => Ok(()),
+        }
+    }
+
+    /// [`recover_swap`] of the version folder `dest` of this store.
+    fn recover(&self, dest: &Path) -> Result<()> {
+        self.refuse_links(dest.parent().context("a version has a parent folder")?)?;
+        recover_swap(dest)
     }
 
     fn staging_mode(&self, own: u32) -> u32 {
@@ -680,7 +720,7 @@ impl TemplateStore {
         version: &str,
     ) -> Result<Option<TemplateVersion>> {
         super::trust::store_key(arch, name, Some(version))?;
-        recover_swap(&self.version_dir(arch, name, version))?;
+        self.recover(&self.version_dir(arch, name, version))?;
         self.installed_as_is(arch, name, version)
     }
 
@@ -745,13 +785,17 @@ impl TemplateStore {
     /// A read must not fail because of it: what cannot be recovered is
     /// logged, and the read sees the store as it is.
     fn recover_swaps(&self, name_dirs: &[PathBuf]) {
-        let leftovers: Vec<PathBuf> = name_dirs.iter().flat_map(|d| swap_leftovers(d)).collect();
+        let leftovers: Vec<PathBuf> = name_dirs
+            .iter()
+            .filter(|dir| self.refuse_links(dir).is_ok())
+            .flat_map(|dir| swap_leftovers(dir))
+            .collect();
         if leftovers.is_empty() {
             return;
         }
         let recovered = self
             .lock()
-            .and_then(|_lock| leftovers.iter().try_for_each(|dest| recover_swap(dest)));
+            .and_then(|_lock| leftovers.iter().try_for_each(|dest| self.recover(dest)));
         if let Err(e) = recovered {
             tracing::warn!("cannot recover an interrupted template swap: {e:#}");
         }
@@ -855,7 +899,7 @@ impl TemplateStore {
         }
         let dest = self.version_dir(&meta.arch, &meta.name, &meta.version);
         // An install interrupted mid-swap left the old version beside `dest`.
-        recover_swap(&dest)?;
+        self.recover(&dest)?;
         if dest.exists() && !overwrite {
             return Err(anyhow::Error::new(AlreadyInstalled {
                 arch: meta.arch.clone(),
@@ -1068,6 +1112,7 @@ impl TemplateStore {
             return self.remove_variant_locked(arch, name, version, variant, force, in_use);
         }
         let dir = self.version_dir(arch, name, version);
+        self.refuse_links(&self.root.join(arch).join(name))?;
         if !dir.is_dir() {
             bail!("template {arch}/{name}@{version} not found in the store");
         }
@@ -1115,6 +1160,7 @@ impl TemplateStore {
         let found = self
             .installed_locked(arch, name, version)?
             .ok_or_else(|| anyhow!("template {arch}/{name}@{version} not found in the store"))?;
+        self.refuse_links(&found.dir.join(VARIANTS_DIR))?;
         let reference = format!("{arch}/{name}@{version}#{variant}");
         if variant == BASE_VARIANT {
             bail!(
@@ -1348,7 +1394,7 @@ impl TemplateStore {
         if held.exclusive {
             super::trust::store_key(arch, name, Some(version))?;
             if let Some(private) = &self.private {
-                recover_swap(&private.version_dir(arch, name, version))?;
+                private.recover(&private.version_dir(arch, name, version))?;
             }
             return self.installed_locked(arch, name, version);
         }
@@ -1438,6 +1484,7 @@ impl TemplateStore {
         let found = self
             .installed_locked(arch, name, version)?
             .ok_or_else(|| anyhow!("template {arch}/{name}@{version} not found in the store"))?;
+        self.refuse_links(&found.dir.join(VARIANTS_DIR))?;
         let mut incoming = found.meta.clone();
         incoming.variants = variants.to_vec();
         verify_variants(staging_dir, &incoming, found.meta.sha256.as_deref())?;
@@ -1516,7 +1563,7 @@ impl TemplateStore {
         let holder = self.half(arch, name, version);
         let _lock = holder.lock()?;
         let dir = holder.version_dir(arch, name, version);
-        recover_swap(&dir)?;
+        holder.recover(&dir)?;
         let file = File::open(&dir).with_context(|| format!("opening {}", dir.display()))?;
         Flock::lock(file, FlockArg::LockSharedNonblock)
             .map_err(|(_, errno)| anyhow!("cannot reserve {}: {errno}", dir.display()))

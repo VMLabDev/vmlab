@@ -307,3 +307,63 @@ fn the_image_cache_is_not_in_the_shared_store() {
         crate::paths::data_dir().join("oci")
     );
 }
+
+/// M7: a link in place of the folder for pulls, of `<arch>` or of `<name>`
+/// leads no read, sweep or change to the folder behind it.
+#[test]
+fn a_link_in_the_shared_store_leads_to_no_change_behind_it() {
+    let s = stores();
+    let root = s.store.root();
+    let home = s.tmp.path().join("ben");
+    for kept in ["op-notes", ".next-1", ".old-1", "1", ".old-2", "t/.old-1", "t/1"] {
+        fs::create_dir_all(home.join(kept)).unwrap();
+        fs::write(home.join(kept).join("note"), "x").unwrap();
+    }
+    let untouched = || {
+        for kept in ["op-notes", ".next-1", ".old-1", "1", ".old-2", "t/.old-1", "t/1"] {
+            assert!(home.join(kept).join("note").is_file(), "{kept}");
+        }
+        assert_eq!(fs::read_dir(&home).unwrap().count(), 6);
+        assert_eq!(fs::read_dir(home.join("t")).unwrap().count(), 2);
+    };
+    symlink(&home, root.join(".oci-pull")).unwrap();
+    assert!(s.store.pull_work_dir().is_err());
+    for (top, pulls) in s.store.pull_roots() {
+        let _ = crate::staging::sweep_below(&top, &pulls, "op-");
+    }
+    untouched();
+
+    fs::create_dir(root.join("other")).unwrap();
+    symlink(&home, root.join("other/t")).unwrap();
+    symlink(&home, root.join(ARCH)).unwrap();
+    for arch in ["other", ARCH] {
+        s.store.list().unwrap();
+        s.store.versions_of(arch, "t").unwrap();
+        s.store.installed(arch, "t", "1").unwrap();
+        let staging = staged(s.tmp.path(), b"disk");
+        let err = s.store.install(&staging, &meta(arch, "t", "1"), true);
+        assert!(format!("{:#}", err.unwrap_err()).contains("may be a link"));
+        fs::remove_dir_all(staging).unwrap();
+        for variant in [None, Some("a")] {
+            s.store
+                .remove(arch, "t", "1", variant, true, &|_| None)
+                .unwrap_err();
+        }
+        untouched();
+    }
+}
+
+/// A store of one account may have links, as before (M6).
+#[test]
+fn a_private_store_may_have_links() {
+    let s = stores();
+    let (own, disk) = (s.private(), s.tmp.path().join("large"));
+    for (link, to) in [(".oci-pull", "pulls"), (ARCH, "arch")] {
+        fs::create_dir_all(disk.join(to)).unwrap();
+        fs::create_dir_all(own.root()).unwrap();
+        symlink(disk.join(to), own.root().join(link)).unwrap();
+    }
+    own.pull_work_dir().unwrap();
+    s.put(&own, &version("1"), b"mine");
+    own.remove(ARCH, "t", "1", None, false, &|_| None).unwrap();
+}
