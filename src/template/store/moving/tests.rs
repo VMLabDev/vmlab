@@ -368,7 +368,9 @@ fn a_break_at_each_step() {
             let partial: Vec<_> = partial.map(|entry| entry.file_name()).collect();
             let prefix = crate::staging::STAGING_PREFIX;
             assert!(
-                !partial.iter().any(|name| name.to_string_lossy().starts_with(prefix)),
+                !partial
+                    .iter()
+                    .any(|name| name.to_string_lossy().starts_with(prefix)),
                 "{step}: {partial:?}"
             );
             if !f.old().is_symlink() {

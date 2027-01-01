@@ -259,7 +259,11 @@ mod tests {
         ] {
             std::fs::create_dir_all(at(folder)).unwrap();
         }
-        for file in ["a/vmlab.wcl", "a/.worktrees/b/vmlab.wcl", "src/.git/x/vmlab.wcl"] {
+        for file in [
+            "a/vmlab.wcl",
+            "a/.worktrees/b/vmlab.wcl",
+            "src/.git/x/vmlab.wcl",
+        ] {
             std::fs::write(at(file), "").unwrap();
         }
         std::fs::create_dir(tmp.path().join("other")).unwrap();
