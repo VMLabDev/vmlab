@@ -1290,6 +1290,13 @@ For VNC, an explicit `viewer` in host config connects directly to the VNC unix s
 
 **Native viewer for vmlab-hv.** Machine status reports `hypervisor` as `qemu` or `vmlab`. For a vmlab-hv VM, `vmlab console` and `gui = true` on `up` and template builds prefer `vmlab-hv-viewer`, passing `--display <display.sock>` and `--machine <name>`. The binary comes from `host.vmlab_hv_viewer`, else beside the configured `host.vmlab_hv`, then on `PATH`. A missing binary prints an installation notice and falls back to the VNC selection above. `host.viewer_release_chord` optionally supplies `--release-chord`; otherwise the viewer keeps its default left Ctrl+Alt. The viewer waits for the display socket, reconnects across guest reboots, and selects shared memory under WSLg itself. QEMU viewers are unchanged, and `--tcp` explicitly selects the VNC bridge on either hypervisor. Screenshots and recording keep their existing shared-memory consumers.
 
+The native viewer draws with Vulkan. Under WSL it opens an X11 window, and when
+Vulkan offers only a processor as its device, or fails at the start or later, it
+draws over X11 with shared memory, where only changed areas are copied to the
+window. Without an X server it keeps Vulkan. `--draw auto|vulkan|x11` of the
+viewer, or `VMLAB_VIEWER_DRAW`, chooses by hand. `viewer.log` in the state
+directory names the way and the reason for each console window.
+
 Clicking the native viewer enables keyboard input until the release chord
 or focus loss. If the desktop refuses capture, host shortcuts remain active
 and the guest receives keys delivered to the focused window. The window title
