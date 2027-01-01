@@ -127,7 +127,7 @@ page cmd_console {
     Vulkan can use, it draws over X11 with shared memory instead, which is much
     faster there. It also changes to that way when Vulkan fails under WSL. To
     choose by hand, set `VMLAB_VIEWER_DRAW` to `vulkan` or `x11`. The file
-    `viewer.log` in the [state directory](apx_paths) says for each window which way
+    `viewer.log` in the [state directory](ref_paths) says for each window which way
     is used and why.
   DOC
 
