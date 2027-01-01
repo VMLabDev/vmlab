@@ -88,7 +88,8 @@ first and twice as much each time that the server ran out of sound, up to
 takes much at once needs it: the sink of WSLg asks for about 50 ms, and a device
 stream can never have more than 21 ms there. Such a stream writes only what its ring
 has, and no silence in place of what is not there yet. Only what the server has
-already played as silence is written as such, because the server drops it.
+already played as silence is written as such, because the server drops it, and
+what a stream needs to fill a new depth.
 
 ## The tap: a way out for what the guest plays
 

@@ -348,8 +348,14 @@ impl Speaker<'_> {
             _ => host.open_deep(format).map_err(|error| error.to_string()),
         };
         match sink {
-            Ok(sink) => {
+            Ok(mut sink) => {
                 self.silent_until = None;
+                // The queue is filled before the sound comes. Else the sound that came
+                // so far goes into it at once, and the line is empty.
+                let queue = sink
+                    .queue_limit_bytes()
+                    .unwrap_or(QUEUE * format.frame_bytes());
+                sink.write_period(&vec![0; queue]);
                 Some(Out {
                     format,
                     sink,

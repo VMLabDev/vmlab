@@ -190,11 +190,14 @@ fn iterate(mainloop: &mut pa::mainloop::standard::Mainloop) -> Result<(), AudioE
     }
 }
 
-/// A server that asks for `asked` bytes, of `depth` that it keeps, has already played
-/// what it asks for beyond that, as silence. How much of it that is, so that the
-/// sound goes on behind it.
-fn lost(asked: usize, depth: usize) -> usize {
-    asked.saturating_sub(depth)
+/// How much silence a server gets that asks for `asked` bytes, of `depth` that it keeps,
+/// and how much is still due after that. It has already played what it asks for
+/// beyond its depth, so the sound goes on behind it. `due` is for a depth that is new:
+/// taken from the sound that waits, it would be missing there.
+fn silence(asked: usize, depth: usize, due: usize) -> (usize, usize) {
+    let all = asked.saturating_sub(depth) + due;
+    let now = all.min(asked);
+    (now, all - now)
 }
 
 /// The next depth after the server ran out of sound.
@@ -291,6 +294,8 @@ fn run(
     let mut scratch = vec![0u8; period];
     // Where the server ran out of sound last, and when that counts.
     let mut dry = None;
+    // The silence for a depth that is new.
+    let mut due = None;
     let mut settled = Instant::now() + SETTLE;
     while !shared.stop.load(Ordering::Acquire) {
         iterate(&mut mainloop)?;
@@ -337,8 +342,10 @@ fn run(
                     if Instant::now() < settled {
                         dry = index;
                     } else if index != dry {
-                        let depth = deeper(DEPTH.load(Ordering::Relaxed));
+                        let before = DEPTH.load(Ordering::Relaxed);
+                        let depth = deeper(before);
                         DEPTH.store(depth, Ordering::Relaxed);
+                        due = due.map(|due| due + bytes(depth - before));
                         stream.set_buffer_attr(&attr_of(depth, 2 * MOST), |_| {});
                         (dry, settled) = (index, Instant::now() + SETTLE);
                     }
@@ -346,9 +353,12 @@ fn run(
                         .get_buffer_attr()
                         .map_or(attr.tlength, |attr| attr.tlength);
                     let asked = stream.writable_size().unwrap_or(0);
-                    let mut silence = lost(asked, depth as usize);
                     let mut remaining = asked / format.frame_bytes() * format.frame_bytes();
-                    silence -= silence % format.frame_bytes();
+                    let (mut silence, rest) =
+                        silence(remaining, depth as usize, due.unwrap_or(remaining));
+                    if remaining > 0 {
+                        due = Some(rest);
+                    }
                     while remaining > 0 {
                         // Without sound the server waits for it: silence would only make
                         // what comes later.
@@ -432,9 +442,16 @@ mod tests {
 
     #[test]
     fn what_the_server_has_played_as_silence_is_not_made_late() {
-        assert_eq!(lost(1024, 1024), 0);
-        assert_eq!(lost(96, 1024), 0);
-        assert_eq!(lost(1500, 1024), 476);
+        assert_eq!(silence(1024, 1024, 0), (0, 0));
+        assert_eq!(silence(96, 1024, 0), (0, 0));
+        assert_eq!(silence(1500, 1024, 0), (476, 0));
+    }
+
+    #[test]
+    fn a_new_depth_is_filled_with_silence_and_not_with_the_sound_that_waits() {
+        assert_eq!(silence(1024, 1024, 1024), (1024, 0));
+        assert_eq!(silence(300, 2048, 1024), (300, 724));
+        assert_eq!(silence(1000, 2048, 724), (724, 0));
     }
 
     #[test]
