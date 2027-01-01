@@ -568,7 +568,10 @@ impl TemplateStore {
                 Err(e) => return Err(e).with_context(|| format!("creating {}", dir.display())),
             }
         }
-        bail!("creating {}: the folder above it changes all the time", dir.display())
+        bail!(
+            "creating {}: the folder above it changes all the time",
+            dir.display()
+        )
     }
 
     /// This store, with every overwriting install — an import or a pull with
