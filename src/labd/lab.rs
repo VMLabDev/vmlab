@@ -756,7 +756,7 @@ impl LabRuntime {
             &freeze_declared,
             &freeze_clone::observe(&root, &lab_local, &freeze_declared)?,
         );
-        let store = TemplateStore::new(crate::paths::template_store_dir());
+        let store = TemplateStore::open(&host_cfg)?;
         let mut network = LabNetwork::build(&config.lab, host_cfg.subnet_pool)?;
         // Before any gateway is wired: isolation changes what each NAT
         // engine admits and which global segments the lab joins (§21.4).
@@ -1082,7 +1082,7 @@ impl LabRuntime {
         batch: &PullBatch,
         output: Option<&crate::scripting::OutputSink>,
     ) -> Result<()> {
-        let store = TemplateStore::new(crate::paths::template_store_dir());
+        let store = TemplateStore::open(&self.host_cfg)?;
         let reference = batch.job.reference().to_string();
         let arch = batch.job.arch().to_string();
         if let Some(out) = output {
@@ -1193,7 +1193,7 @@ impl LabRuntime {
     /// refuse naming the template when the store still holds none.
     fn bind_store_templates(&self, targets: &[String]) -> Result<()> {
         let vms = self.machines.read().expect("machine set lock").vms();
-        let store = TemplateStore::new(crate::paths::template_store_dir());
+        let store = TemplateStore::open(&self.host_cfg)?;
         for (name, vm) in vms {
             if !targets.is_empty() && !targets.contains(&name) {
                 continue;

@@ -32,13 +32,14 @@ impl HostContext {
 
     pub(super) fn at(root: &Path) -> Result<Self> {
         let lab_local = crate::paths::lab_local_dir(root);
+        let host = host_config(crate::config::host::HostConfig::load_default())?;
         Ok(Self {
             scripts: Default::default(),
             profiles: crate::profiles::ProfileSet::load_default()?,
-            store: crate::template::TemplateStore::new(crate::paths::template_store_dir()),
+            store: crate::template::TemplateStore::open(&host)?,
             state: crate::labd::state::LabState::load(&lab_local)?,
             lab_local,
-            host: host_config(crate::config::host::HostConfig::load_default())?,
+            host,
         })
     }
 }

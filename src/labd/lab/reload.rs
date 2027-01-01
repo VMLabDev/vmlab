@@ -215,7 +215,7 @@ impl LabRuntime {
             }
         }
         let mtus = self.network.lock().await.mtus();
-        let store = TemplateStore::new(crate::paths::template_store_dir());
+        let store = TemplateStore::open(&self.host_cfg)?;
         let home = std::env::var_os("HOME").map(PathBuf::from);
         // The freeze before the state, the order a clone from the freeze
         // takes them in.

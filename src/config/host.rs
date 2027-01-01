@@ -217,6 +217,10 @@ pub struct HostConfig {
     /// Directory holding config-weave guest binaries; `None` = env var /
     /// XDG default (see `labd::playbook::resolve_bin_dir`).
     pub config_weave_bin_dir: Option<std::path::PathBuf>,
+    /// The folder of the template store (PRD §6.2); `None` = the shared store
+    /// of the machine where there is one, else the data folder of the account
+    /// (see `template::place`).
+    pub template_store: Option<std::path::PathBuf>,
     /// The workspace syncer's per-file size guard (PRD §19.6). Host config
     /// rather than a `@dev` argument: the cap is about this developer's link
     /// to this guest, not about the lab everyone shares — and the refusal
@@ -340,6 +344,7 @@ impl Default for HostConfig {
             fastpath: crate::net::fastpath::FastpathMode::Auto,
             config_weave_bin_dir: None,
             workspace_max_file: DEFAULT_WORKSPACE_MAX_FILE,
+            template_store: None,
             firmware_dir: None,
             vmlab_hv: None,
             vmlab_hv_viewer: None,
@@ -605,6 +610,13 @@ impl HostConfig {
             }
             cfg.config_weave_bin_dir = r.path("config_weave_bin_dir").unspan();
             cfg.firmware_dir = r.path("firmware_dir").unspan();
+            if let Some(dir) = r.path("template_store") {
+                if dir.value.is_absolute() {
+                    cfg.template_store = Some(dir.value);
+                } else {
+                    r.issue_at(dir.span, "`template_store` must be an absolute path");
+                }
+            }
             cfg.vmlab_hv = r.path("vmlab_hv").unspan();
             cfg.vmlab_hv_viewer = r.path("vmlab_hv_viewer").unspan();
             cfg.viewer_release_chord = r.string("viewer_release_chord").unspan();
@@ -1244,6 +1256,21 @@ host {
         )
         .unwrap_err();
         assert!(format!("{err:?}").contains("xen"), "{err:?}");
+    }
+
+    #[test]
+    fn the_template_store_is_an_absolute_path() {
+        let parse = |dir: &str| {
+            let text = format!("import <vmlab-host.wcl>\nhost {{ template_store = \"{dir}\" }}\n");
+            HostConfig::parse(&text, "<test>")
+        };
+        assert_eq!(HostConfig::default().template_store, None);
+        assert_eq!(
+            parse("/srv/templates").unwrap().template_store.as_deref(),
+            Some(Path::new("/srv/templates"))
+        );
+        let err = parse("templates").unwrap_err();
+        assert!(format!("{err:?}").contains("absolute path"), "{err:?}");
     }
 
     #[test]

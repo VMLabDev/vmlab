@@ -2,7 +2,8 @@
 //!
 //! - [`meta`] — `template.wcl` metadata read/written beside each disk image.
 //! - [`qimg`] — image operations behind one trait: `vmlab-disk`, or `qemu-img`.
-//! - [`store`] — the on-disk store at `~/.local/share/vmlab/templates`.
+//! - [`place`] — which store is in use: the shared one of the machine or the account's own.
+//! - [`store`] — the store on disk.
 
 pub mod agent_install;
 pub mod apple_assets;
@@ -18,6 +19,7 @@ pub mod macos;
 mod macos_setup;
 pub mod meta;
 pub mod oci_bridge;
+pub mod place;
 pub mod qimg;
 pub mod registries;
 pub mod sdcard;

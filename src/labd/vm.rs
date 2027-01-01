@@ -966,7 +966,7 @@ impl VmInstance {
             match (&t.backing, t.disk_size) {
                 (Some(backing), _) => {
                     clone_template_disk(
-                        crate::paths::template_store_dir(),
+                        crate::template::TemplateStore::open_default()?,
                         backing.clone(),
                         primary.clone(),
                     )
@@ -4023,22 +4023,20 @@ fn check_vmlab_ovmf_layout(fw: &qemu::firmware::UefiFirmware) -> Result<()> {
 }
 
 /// Make `dest` a linked clone of `backing`. A backing in the template store
-/// at `store_root` is cloned under the store's shared lock, from before the
+/// is cloned under the store's shared lock, from before the
 /// backing is read until the overlay is on disk, so a `template remove` or
 /// `prune` either waits for the clone and sees it in its scan, or finishes
 /// first and the clone fails on the missing disk (review templates-registry
 /// N7).
-async fn clone_template_disk(store_root: PathBuf, backing: PathBuf, dest: PathBuf) -> Result<()> {
-    let held = if backing.starts_with(&store_root) {
-        let store = crate::template::store::TemplateStore::new(store_root);
-        Some(
-            tokio::task::spawn_blocking(move || store.lock_for_clone())
-                .await
-                .context("template store lock task")??,
-        )
-    } else {
-        None
-    };
+async fn clone_template_disk(
+    store: crate::template::TemplateStore,
+    backing: PathBuf,
+    dest: PathBuf,
+) -> Result<()> {
+    let locking = backing.clone();
+    let held = tokio::task::spawn_blocking(move || store.lock_for_clone_of(&locking))
+        .await
+        .context("template store lock task")??;
     let made = crate::template::qimg::create_linked_clone(&backing, &dest).await;
     drop(held);
     Ok(made?)
@@ -4096,7 +4094,7 @@ mod tests {
 
         let removing = store.lock_exclusive().unwrap();
         let mut clone = tokio::spawn(super::clone_template_disk(
-            root.clone(),
+            store.clone(),
             disk.clone(),
             dest.clone(),
         ));
@@ -4116,7 +4114,7 @@ mod tests {
         let other = dir.path().join("other.qcow2");
         tokio::time::timeout(
             std::time::Duration::from_secs(30),
-            super::clone_template_disk(root, outside, other.clone()),
+            super::clone_template_disk(store.clone(), outside, other.clone()),
         )
         .await
         .expect("no store lock for a backing outside the store")

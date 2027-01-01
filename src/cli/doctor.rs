@@ -245,6 +245,28 @@ fn binaries(report: &mut Report, hv: &str, tpm: bool, found: impl Fn(&str) -> bo
     }
 }
 
+/// The template store in use, and what chose it (S5 of the design in
+/// `docs/plans/machine-install/`).
+fn template_store(report: &mut Report, place: &crate::template::place::Place) {
+    let name = format!(
+        "template store {} ({})",
+        place.root.display(),
+        place.reason()
+    );
+    match place.open() {
+        Ok(store) if store.is_shared() => report.check(
+            true,
+            &format!(
+                "{name}, shared by its group, with the private store {}",
+                store.private_root().display()
+            ),
+            "",
+        ),
+        Ok(_) => report.check(true, &name, ""),
+        Err(error) => report.check(false, &name, &format!("{error:#}")),
+    }
+}
+
 async fn version(dir: &Path) -> String {
     let binary = playbook::weave_binary(dir, GuestOs::Linux, "x86_64")
         .unwrap_or_else(|_| "config-weave".into());
@@ -269,6 +291,14 @@ pub(super) fn run() -> ExitCode {
         "host configuration, profiles and state",
         "check ~/.config/vmlab and run vmlab validate",
     );
+    // Before anything that needs the store, because the context above fails
+    // with it and cannot say why in one line.
+    if let Ok(host) = crate::config::host::HostConfig::load_default() {
+        template_store(
+            &mut report,
+            &crate::template::place::Place::find(host.template_store.as_deref()),
+        );
+    }
     let dir = playbook::default_bin_dir(
         ctx.as_ref()
             .and_then(|c| c.host.config_weave_bin_dir.as_deref()),
@@ -396,6 +426,30 @@ mod tests {
             virtualization(&mut r, host, device, access, nested);
             assert_eq!(!r.failed, ok, "{:?}", r.lines);
         }
+    }
+
+    #[test]
+    fn the_template_store_and_what_chose_it() {
+        use crate::template::place::Place;
+        let tmp = tempfile::tempdir().unwrap();
+
+        let mut r = Report::default();
+        template_store(&mut r, &Place::find(None));
+        assert!(!r.failed, "{:?}", r.lines);
+        assert!(r.lines[0].contains("the data folder of the account"));
+
+        let mut r = Report::default();
+        template_store(&mut r, &Place::find(Some(tmp.path())));
+        assert!(!r.failed, "{:?}", r.lines);
+        assert!(r.lines[0].contains(&tmp.path().display().to_string()));
+        assert!(r.lines[0].contains("template_store in the host configuration"));
+
+        let file = tmp.path().join("file");
+        std::fs::write(&file, "").unwrap();
+        let mut r = Report::default();
+        template_store(&mut r, &Place::find(Some(&file)));
+        assert!(r.failed);
+        assert!(r.lines[0].contains("is not a folder"), "{:?}", r.lines);
     }
 
     #[test]
