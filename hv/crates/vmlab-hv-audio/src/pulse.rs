@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use libpulse_binding as pa;
 
 use super::{AudioFormat, CaptureSource, HostAudio, PlaybackSink, SampleFormat, ring::SpscRing};
-use crate::DeviceError;
+use crate::AudioError;
 
 const START_TIMEOUT: Duration = Duration::from_secs(3);
 const POLL_INTERVAL: Duration = Duration::from_millis(1);
@@ -27,7 +27,7 @@ impl PulseHost {
         }
     }
 
-    fn open(&self, format: AudioFormat, capture: bool) -> Result<Endpoint, DeviceError> {
+    fn open(&self, format: AudioFormat, capture: bool) -> Result<Endpoint, AudioError> {
         if !(1..=2).contains(&format.channels)
             || format.rate == 0
             || self.node_name.contains('\0')
@@ -77,17 +77,17 @@ impl HostAudio for PulseHost {
         "pulse"
     }
 
-    fn open_playback(&self, format: AudioFormat) -> Result<Box<dyn PlaybackSink>, DeviceError> {
+    fn open_playback(&self, format: AudioFormat) -> Result<Box<dyn PlaybackSink>, AudioError> {
         Ok(Box::new(self.open(format, false)?))
     }
 
-    fn open_capture(&self, format: AudioFormat) -> Result<Box<dyn CaptureSource>, DeviceError> {
+    fn open_capture(&self, format: AudioFormat) -> Result<Box<dyn CaptureSource>, AudioError> {
         Ok(Box::new(self.open(format, true)?))
     }
 }
 
-fn error(e: impl std::fmt::Display) -> DeviceError {
-    DeviceError::Other(format!("PulseAudio: {e}"))
+fn error(e: impl std::fmt::Display) -> AudioError {
+    AudioError::Other(format!("PulseAudio: {e}"))
 }
 
 struct Shared {
@@ -155,7 +155,7 @@ impl CaptureSource for Endpoint {
     }
 }
 
-fn iterate(mainloop: &mut pa::mainloop::standard::Mainloop) -> Result<(), DeviceError> {
+fn iterate(mainloop: &mut pa::mainloop::standard::Mainloop) -> Result<(), AudioError> {
     match mainloop.iterate(false) {
         pa::mainloop::standard::IterateResult::Success(_) => Ok(()),
         other => Err(error(format!("mainloop ended: {other:?}"))),
@@ -169,7 +169,7 @@ fn run(
     capture: bool,
     shared: &Shared,
     ready: &Sender<Result<(), String>>,
-) -> Result<(), DeviceError> {
+) -> Result<(), AudioError> {
     let mut mainloop =
         pa::mainloop::standard::Mainloop::new().ok_or_else(|| error("create mainloop"))?;
     let mut props = pa::proplist::Proplist::new().ok_or_else(|| error("create properties"))?;
@@ -346,7 +346,7 @@ mod tests {
     #[test]
     #[cfg_attr(vmlab_ci_no_host_assets, ignore = "requires a live PulseAudio session")]
     fn real_pulse_streams() {
-        if !super::super::test_session::available("real_pulse_streams", false) {
+        if !crate::test_session::available("real_pulse_streams", false) {
             return;
         }
         let host = PulseHost::new("vmlab.test.pulse", "vmlab PulseAudio smoke");

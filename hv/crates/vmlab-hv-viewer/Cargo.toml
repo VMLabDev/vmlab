@@ -7,6 +7,7 @@ rust-version.workspace = true
 
 [dependencies]
 vmlab-hv-display = { path = "../vmlab-hv-display" }
+vmlab-hv-audio = { path = "../vmlab-hv-audio" }
 anyhow.workspace = true
 libc.workspace = true
 serde.workspace = true
@@ -20,6 +21,11 @@ x11-dl = "2.21"
 wayland-client = { version = "0.31", features = ["system"] }
 wayland-backend = { version = "0.3", features = ["client_system"] }
 wayland-protocols = { version = "0.32", features = ["client", "unstable"] }
+
+[features]
+default = ["pipewire", "pulse"]
+pipewire = ["vmlab-hv-audio/pipewire"]
+pulse = ["vmlab-hv-audio/pulse"]
 
 [dev-dependencies]
 tempfile = "3"

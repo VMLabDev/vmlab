@@ -1095,14 +1095,14 @@ mod tests {
         fn open_playback(
             &self,
             _: vmlab_hv_devices::audio::AudioFormat,
-        ) -> Result<Box<dyn vmlab_hv_devices::audio::PlaybackSink>, vmlab_hv_devices::DeviceError>
+        ) -> Result<Box<dyn vmlab_hv_devices::audio::PlaybackSink>, vmlab_hv_devices::audio::AudioError>
         {
             Ok(Box::new(SilentSink))
         }
         fn open_capture(
             &self,
             _: vmlab_hv_devices::audio::AudioFormat,
-        ) -> Result<Box<dyn vmlab_hv_devices::audio::CaptureSource>, vmlab_hv_devices::DeviceError>
+        ) -> Result<Box<dyn vmlab_hv_devices::audio::CaptureSource>, vmlab_hv_devices::audio::AudioError>
         {
             Ok(Box::new(SilentSource))
         }

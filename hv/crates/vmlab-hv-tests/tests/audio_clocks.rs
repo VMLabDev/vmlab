@@ -17,9 +17,8 @@ use std::process::{Command, Stdio};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use vmlab_hv_devices::DeviceError;
 use vmlab_hv_devices::audio::pipewire::PipeWireHost;
-use vmlab_hv_devices::audio::{AudioFormat, CaptureSource, HostAudio, PlaybackSink};
+use vmlab_hv_devices::audio::{AudioError, AudioFormat, CaptureSource, HostAudio, PlaybackSink};
 use vmlab_hv_devices::usb::{SetupPacket, UsbAudio, UsbDevice, UsbTransfer};
 
 #[path = "support/audio_pipewire.rs"]
@@ -65,10 +64,10 @@ impl HostAudio for Plain {
     fn name(&self) -> &'static str {
         "plain"
     }
-    fn open_playback(&self, format: AudioFormat) -> Result<Box<dyn PlaybackSink>, DeviceError> {
+    fn open_playback(&self, format: AudioFormat) -> Result<Box<dyn PlaybackSink>, AudioError> {
         Ok(Box::new(PlainSink(self.0.open_playback(format)?)))
     }
-    fn open_capture(&self, format: AudioFormat) -> Result<Box<dyn CaptureSource>, DeviceError> {
+    fn open_capture(&self, format: AudioFormat) -> Result<Box<dyn CaptureSource>, AudioError> {
         self.0.open_capture(format)
     }
 }

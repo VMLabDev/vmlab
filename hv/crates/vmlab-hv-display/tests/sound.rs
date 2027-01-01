@@ -3,10 +3,13 @@
 mod common;
 
 use common::*;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use std::time::Instant;
-use vmlab_hv_display::{Capabilities as C, Message, SoundEncoding, SoundSource, SoundTaker};
+use vmlab_hv_display::{
+    Capabilities as C, Capture, Message, MicrophoneFeed, MicrophoneInput, SoundEncoding,
+    SoundSource, SoundTaker,
+};
 
 /// A guest that has played `written` periods. A taker holds the last 100.
 #[derive(Default)]
@@ -122,4 +125,87 @@ fn a_client_that_does_not_read_loses_sound_and_goes_on() {
     until(|| (guest.lost.load(Ordering::SeqCst) > 0).then_some(()));
     drop(client);
     worker.join().unwrap().unwrap();
+}
+
+/// The microphone of a guest. One connection can have it.
+#[derive(Default)]
+struct Ear {
+    plugged: AtomicUsize,
+    wanted: Mutex<Option<Capture>>,
+    heard: Mutex<Vec<Message>>,
+}
+struct Plug(Arc<Ear>);
+impl MicrophoneInput for Ear {
+    fn plug(self: Arc<Self>) -> Option<Box<dyn MicrophoneFeed>> {
+        let is_free = self.plugged.swap(1, Ordering::SeqCst) == 0;
+        is_free.then(|| Box::new(Plug(self)) as Box<dyn MicrophoneFeed>)
+    }
+}
+impl MicrophoneFeed for Plug {
+    fn wanted(&self) -> Option<Capture> {
+        *self.0.wanted.lock().unwrap()
+    }
+    fn give(&self, sound: Message) {
+        self.0.heard.lock().unwrap().push(sound);
+    }
+}
+impl Drop for Plug {
+    fn drop(&mut self) {
+        self.0.plugged.store(0, Ordering::SeqCst);
+    }
+}
+
+#[test]
+fn one_connection_can_be_the_microphone_of_the_guest() {
+    const BOTH: u32 = C::AUDIO | C::MICROPHONE;
+    let (server, ..) = server();
+    let (none, worker) = client(&server, C::MICROPHONE);
+    assert_eq!(none.capabilities, C(0), "a machine without a microphone");
+    drop(none);
+    worker.join().unwrap().unwrap();
+
+    server.set_sound(Arc::new(Guest::default()));
+    let (asks, worker) = client(&server, BOTH);
+    assert_eq!(asks.capabilities, C(C::AUDIO));
+    drop(asks);
+    worker.join().unwrap().unwrap();
+    let ear = Arc::new(Ear::default());
+    server.set_microphone(ear.clone());
+    // The one for the sound only says that there is a microphone.
+    let (asks, worker) = client(&server, BOTH);
+    assert_eq!(asks.capabilities, C(BOTH));
+    assert_eq!(ear.plugged.load(Ordering::SeqCst), 0);
+    drop(asks);
+    worker.join().unwrap().unwrap();
+
+    let (one, first) = client(&server, C::MICROPHONE);
+    let (two, second) = client(&server, C::MICROPHONE);
+    assert_eq!(one.capabilities, C(C::MICROPHONE));
+    assert_eq!(two.capabilities, C(0), "another one has it");
+    drop(two);
+    second.join().unwrap().unwrap();
+    assert_eq!(one.receive().unwrap().message, Message::Capture(None));
+    let capture = Capture {
+        stream: 1,
+        rate: 48_000,
+        channels: 1,
+        encoding: SoundEncoding::S16Le,
+    };
+    *ear.wanted.lock().unwrap() = Some(capture);
+    let told = one.receive().unwrap().message;
+    assert_eq!(told, Message::Capture(Some(capture)));
+    let sound = Message::Sound {
+        time_ns: 0,
+        stream: 1,
+        rate: 48_000,
+        channels: 1,
+        encoding: SoundEncoding::S16Le,
+        pcm: vec![1, 2],
+    };
+    one.send(&sound).unwrap();
+    until(|| (*ear.heard.lock().unwrap() == [sound.clone()]).then_some(()));
+    // Nothing else may come there.
+    one.send(&Message::Buttons { mask: 1 }).unwrap();
+    assert!(first.join().unwrap().is_err());
+    assert_eq!(ear.plugged.load(Ordering::SeqCst), 0);
 }

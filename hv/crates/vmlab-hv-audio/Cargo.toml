@@ -1,0 +1,36 @@
+[package]
+name = "vmlab-hv-audio"
+description = "Sound servers of the host for vmlab-hv and its viewer"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+libpulse-binding = { version = "2.30.1", optional = true }
+log = "0.4"
+parking_lot = { workspace = true, optional = true }
+pipewire = { version = "=0.10.1", optional = true, features = ["v0_3_50"] }
+thiserror.workspace = true
+
+[dev-dependencies]
+parking_lot.workspace = true
+serde_json.workspace = true
+tempfile = "3"
+
+[lints]
+workspace = true
+
+[features]
+default = []
+pipewire = ["dep:pipewire"]
+pulse = ["dep:libpulse-binding"]
+testing = ["dep:parking_lot"]
+
+[[example]]
+name = "monitor_tap"
+required-features = ["pipewire"]
+
+[[example]]
+name = "click_source"
+required-features = ["pipewire"]

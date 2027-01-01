@@ -14,7 +14,7 @@ use super::{
     AudioFormat, CaptureSource, HostAudio, PlaybackSink, SampleFormat, follow::Follow,
     ring::SpscRing,
 };
-use crate::DeviceError;
+use crate::AudioError;
 
 const START_TIMEOUT: Duration = Duration::from_secs(3);
 const LOOP_TIMEOUT: Duration = Duration::from_millis(5);
@@ -125,9 +125,9 @@ pub struct PipeWireHost {
 }
 
 impl PipeWireHost {
-    pub fn new(node_name: &str, node_description: &str) -> Result<Self, DeviceError> {
+    pub fn new(node_name: &str, node_description: &str) -> Result<Self, AudioError> {
         if node_name.contains('\0') || node_description.contains('\0') {
-            return Err(DeviceError::Other(
+            return Err(AudioError::Other(
                 "PipeWire node metadata contains NUL".into(),
             ));
         }
@@ -150,7 +150,7 @@ impl PipeWireHost {
         format: AudioFormat,
         capture: bool,
         reserve: usize,
-    ) -> Result<Endpoint, DeviceError> {
+    ) -> Result<Endpoint, AudioError> {
         if !(1..=2).contains(&format.channels) || format.rate == 0 {
             return Err(error("invalid PCM format"));
         }
@@ -199,7 +199,7 @@ impl HostAudio for PipeWireHost {
         "pipewire"
     }
 
-    fn open_playback(&self, format: AudioFormat) -> Result<Box<dyn PlaybackSink>, DeviceError> {
+    fn open_playback(&self, format: AudioFormat) -> Result<Box<dyn PlaybackSink>, AudioError> {
         Ok(Box::new(self.open(format, false, 0)?))
     }
 
@@ -207,18 +207,18 @@ impl HostAudio for PipeWireHost {
         &self,
         format: AudioFormat,
         reserve: usize,
-    ) -> Result<Box<dyn PlaybackSink>, DeviceError> {
+    ) -> Result<Box<dyn PlaybackSink>, AudioError> {
         let reserve = reserve / format.frame_bytes().max(1);
         Ok(Box::new(self.open(format, false, reserve)?))
     }
 
-    fn open_capture(&self, format: AudioFormat) -> Result<Box<dyn CaptureSource>, DeviceError> {
+    fn open_capture(&self, format: AudioFormat) -> Result<Box<dyn CaptureSource>, AudioError> {
         Ok(Box::new(self.open(format, true, 0)?))
     }
 }
 
-fn error(e: impl std::fmt::Display) -> DeviceError {
-    DeviceError::Other(format!("PipeWire: {e}"))
+fn error(e: impl std::fmt::Display) -> AudioError {
+    AudioError::Other(format!("PipeWire: {e}"))
 }
 
 struct Shared {
@@ -469,8 +469,8 @@ impl PlaybackSink for Endpoint {
     fn write_period_with(
         &mut self,
         len: usize,
-        fill: &mut dyn FnMut(&mut [u8]) -> Result<(), DeviceError>,
-    ) -> Result<(), DeviceError> {
+        fill: &mut dyn FnMut(&mut [u8]) -> Result<(), AudioError>,
+    ) -> Result<(), AudioError> {
         if self.dropped || !self.shared.alive.load(Ordering::Acquire) {
             let mut pcm = vec![0; len];
             fill(&mut pcm)?;
@@ -520,7 +520,7 @@ fn run(
     capture: bool,
     shared: &Arc<Shared>,
     ready: &Sender<Result<(), String>>,
-) -> Result<(), DeviceError> {
+) -> Result<(), AudioError> {
     let mainloop = pw::main_loop::MainLoopRc::new(None).map_err(error)?;
     let context = pw::context::ContextRc::new(&mainloop, None).map_err(error)?;
     let core = context.connect_rc(None).map_err(error)?;
@@ -934,7 +934,7 @@ mod tests {
         ignore = "requires a live PipeWire session and default sink"
     )]
     fn real_pipewire_playback_smoke() {
-        if !super::super::probe_environment().pipewire_socket_reachable {
+        if !crate::probe_environment().pipewire_socket_reachable {
             eprintln!(
                 "SKIP real_pipewire_playback_smoke: PipeWire socket unavailable under XDG_RUNTIME_DIR"
             );
@@ -974,7 +974,7 @@ mod tests {
         ignore = "requires a live PipeWire session and default sink"
     )]
     fn real_pipewire_formats() {
-        if !super::super::test_session::available("real_pipewire_formats", true) {
+        if !crate::test_session::available("real_pipewire_formats", true) {
             return;
         }
         let host = PipeWireHost::new("vmlab.test.formats", "vmlab format smoke").unwrap();
@@ -1078,7 +1078,7 @@ mod tests {
         let mut client = Child(
             Command::new(std::env::current_exe().unwrap())
                 .args([
-                    "audio::pipewire::tests::daemon_disconnect_joins_worker",
+                    "pipewire::tests::daemon_disconnect_joins_worker",
                     "--exact",
                     "--nocapture",
                 ])

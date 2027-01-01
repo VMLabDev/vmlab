@@ -10,6 +10,7 @@ pub mod input;
 pub mod menu;
 pub mod render;
 pub mod shell;
+pub mod sound;
 
 use std::collections::HashMap;
 use std::fs::File;
@@ -55,17 +56,20 @@ pub struct Options {
     /// `console`, whose windows this viewer shows, one host window each.
     pub app_control: Option<PathBuf>,
     pub clipboard: Option<clipboard::Mode>,
+    /// The display socket whose sound this window plays. vmlab gives it for a
+    /// machine on a server. That of a machine here plays by itself.
+    pub sound: Option<PathBuf>,
 }
 
 impl Options {
-    pub const HELP: &str = "vmlab-hv-viewer --display PATH [--machine NAME [--lab-socket PATH [--clipboard[=both|host-to-guest|guest-to-host]]]] [--release-chord ctrl+alt] [--shm] [--app-control PATH]";
+    pub const HELP: &str = "vmlab-hv-viewer --display PATH [--machine NAME [--lab-socket PATH [--clipboard[=both|host-to-guest|guest-to-host]]]] [--release-chord ctrl+alt] [--shm] [--sound PATH] [--app-control PATH]";
 
     pub fn parse(args: impl IntoIterator<Item = String>) -> anyhow::Result<Self> {
         let mut args = args.into_iter();
         let (mut display, mut lab_socket, mut machine) = (None, None, None);
         let mut release_chord = "ctrl+alt".to_owned();
         let mut shm = false;
-        let (mut app_control, mut clipboard) = (None, None);
+        let (mut app_control, mut clipboard, mut sound) = (None, None, None);
         while let Some(arg) = args.next() {
             match arg.as_str() {
                 "--display" => {
@@ -92,6 +96,11 @@ impl Options {
                     })?
                 }
                 "--shm" => shm = true,
+                "--sound" => {
+                    sound = Some(PathBuf::from(
+                        args.next().ok_or_else(|| invalid("--sound needs a path"))?,
+                    ))
+                }
                 "--app-control" => {
                     app_control = Some(PathBuf::from(
                         args.next()
@@ -118,6 +127,7 @@ impl Options {
         Ok(Self {
             app_control,
             clipboard,
+            sound,
             display: display.ok_or_else(|| invalid(Self::HELP))?,
             lab_socket,
             machine,
