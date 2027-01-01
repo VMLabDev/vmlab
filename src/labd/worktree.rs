@@ -133,7 +133,10 @@ impl LabRuntime {
             .collect();
         drop(uses.hold(frozen.clone()).await?);
         let applied = execute(plan).await?;
-        if let Err(e) = uses.note(frozen.into_iter().map(|(disk, _)| disk).collect()).await {
+        if let Err(e) = uses
+            .note(frozen.into_iter().map(|(disk, _)| disk).collect())
+            .await
+        {
             let failed = applied.rollback().await;
             return Err(rolled_back(e, &failed));
         }

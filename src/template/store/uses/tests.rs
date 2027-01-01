@@ -244,7 +244,7 @@ fn only_a_disk_that_is_known_to_be_gone_drops_its_entry() {
 
     if !Uid::effective().is_root() {
         let machine = lab.data.join("vms/one");
-        fs::set_permissions(&machine, fs::Permissions::from_mode(0)).unwrap();
+        fs::set_permissions(&machine, fs::Permissions::from_mode(0o000)).unwrap();
         stays("a closed folder");
         fs::set_permissions(&machine, fs::Permissions::from_mode(0o700)).unwrap();
     }
@@ -358,10 +358,15 @@ fn a_chain_is_followed_to_the_template() {
     // the registered labs has seen.
     let clones = f.store.listed_clones(&HashSet::new()).unwrap();
     let who = |image: &Path| {
-        let found = clones.iter().find(|(i, _)| *i == image.canonicalize().unwrap());
+        let found = clones
+            .iter()
+            .find(|(i, _)| *i == image.canonicalize().unwrap());
         found.map(|(_, who)| who.clone()).unwrap()
     };
-    let text = format!("one (freeze generation 1) in the lab at {}", lab.root.display());
+    let text = format!(
+        "one (freeze generation 1) in the lab at {}",
+        lab.root.display()
+    );
     assert_eq!(who(&base), text);
     let scanned = HashSet::from([frozen.canonicalize().unwrap()]);
     assert!(f.store.listed_clones(&scanned).unwrap().is_empty());
@@ -372,6 +377,23 @@ fn a_chain_is_followed_to_the_template() {
     let clones = f.store.listed_clones(&HashSet::new()).unwrap();
     assert_eq!(clones[0].0, base.canonicalize().unwrap());
     assert!(clones[0].1.contains("vmlab template uses --forget"));
+}
+
+/// The sealed disk of a variant build does not stop the change of the variant
+/// that it replaces, and the base stays needed.
+#[test]
+fn a_sealed_build_needs_the_base_only() {
+    let f = fixture();
+    let base = f.install("1");
+    f.add_variant("a", false).unwrap();
+    let (builds, build) = (f.tmp.path().join("builds"), f.lab("builds/one"));
+    f.clone_for(&build, &base);
+    crate::template::qimg::tool()
+        .rebase_unsafe(&build.disk(), super::super::VARIANT_BACKING)
+        .unwrap();
+    let clones = f.store.listed_clones_in(&HashSet::new(), &builds).unwrap();
+    let images: Vec<_> = clones.into_iter().map(|(image, _)| image).collect();
+    assert_eq!(images, [base.canonicalize().unwrap()]);
 }
 
 /// U5 and U7: each change that deletes a disk stops at the mark of another
@@ -388,7 +410,10 @@ fn a_mark_of_another_account_stops_each_change() {
     let refused = |done: Result<()>, verb: &str| {
         let text = format!("{:#}", done.unwrap_err());
         assert!(text.contains(&format!("refusing to {verb}")), "{text}");
-        assert!(text.contains(&format!("the account {name} needs it")), "{text}");
+        assert!(
+            text.contains(&format!("the account {name} needs it")),
+            "{text}"
+        );
         text
     };
     let by_name = format!("vmlab template rm x86_64/t@1 --force --used-by {name}");
@@ -414,7 +439,11 @@ fn a_mark_of_another_account_stops_each_change() {
     assert_eq!(account_number("12345678").unwrap(), 12_345_678);
     assert!(account_number("no such account").is_err());
     let named = f.store.clone().passing_marks_of(vec![uid]);
-    assert!(named.remove(ARCH, "t", "1", None, false, &|_| None).is_err());
+    assert!(
+        named
+            .remove(ARCH, "t", "1", None, false, &|_| None)
+            .is_err()
+    );
     named.remove(ARCH, "t", "1", None, true, &|_| None).unwrap();
     // U9
     assert!(!f.mark("1", uid).exists() && !f.store.root().join(".uses/x86_64").exists());

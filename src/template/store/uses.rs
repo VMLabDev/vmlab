@@ -353,7 +353,11 @@ impl TemplateStore {
     /// Record the versions that disks of `lab` need, and take the lock under
     /// which the disks are made. `disks` has each disk with the image that it is or
     /// will be a clone of. `None` when none of them needs a version.
-    pub fn hold_for(&self, lab: Lab<'_>, disks: &[(PathBuf, PathBuf)]) -> Result<Option<StoreLock>> {
+    pub fn hold_for(
+        &self,
+        lab: Lab<'_>,
+        disks: &[(PathBuf, PathBuf)],
+    ) -> Result<Option<StoreLock>> {
         let Some(lock) = self.lock_for_chains(disks)? else {
             return Ok(None);
         };
@@ -373,7 +377,10 @@ impl TemplateStore {
         }
         let known = read_list(list)?.uses;
         let recorded = |new: &Use| {
-            known.contains(new) && self.shared_store(&new.store).is_none_or(|s| s.is_marked(new))
+            known.contains(new)
+                && self
+                    .shared_store(&new.store)
+                    .is_none_or(|s| s.is_marked(new))
         };
         if !needed.iter().all(recorded) {
             self.hold_for(lab, disks)?;
@@ -588,16 +595,23 @@ impl TemplateStore {
         &self,
         scanned: &std::collections::HashSet<PathBuf>,
     ) -> Result<Vec<(PathBuf, String)>> {
+        self.listed_clones_in(scanned, &crate::template::build::builds_dir())
+    }
+
+    fn listed_clones_in(
+        &self,
+        scanned: &std::collections::HashSet<PathBuf>,
+        builds: &Path,
+    ) -> Result<Vec<(PathBuf, String)>> {
         let Some(path) = &self.uses else {
             return Ok(Vec::new());
         };
-        let builds = crate::template::build::builds_dir();
         let mut out = Vec::new();
         for entry in read_list(path)?.uses {
             if scanned.contains(&real(&entry.disk)) {
                 continue;
             }
-            let chain = match entry.disk_state(&builds) {
+            let chain = match entry.disk_state(builds) {
                 Disk::Gone => continue,
                 Disk::There => Some(Chain::of(&entry.disk)),
                 Disk::Unknown => None,
@@ -609,6 +623,13 @@ impl TemplateStore {
                 None => {
                     let v = &entry.version;
                     let dir = entry.store.join(&v.arch).join(&v.name).join(&v.version);
+                    // A variant is built on the base alone, and a sealed one
+                    // names it by its place in the store. So a build does not
+                    // stand in the way of the variant that it replaces.
+                    if entry.lab.starts_with(builds) {
+                        out.push((real(&dir.join(DISK_FILE)), who));
+                        continue;
+                    }
                     out.extend(disks_in(&dir).into_iter().map(|i| (real(&i), who.clone())));
                 }
             }
@@ -638,11 +659,8 @@ impl TemplateStore {
             self.refuse_links(&dir)?;
             self.ensure_folder(&dir).with_context(context)?;
             let folder = crate::staging::open_folder(&self.root, &dir).with_context(context)?;
-            let flags = OFlags::WRONLY
-                | OFlags::CREATE
-                | OFlags::EXCL
-                | OFlags::NOFOLLOW
-                | OFlags::CLOEXEC;
+            let flags =
+                OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC;
             match rustix::fs::openat(&folder, my_mark(), flags, Mode::from_raw_mode(0o440)) {
                 Ok(mark) => {
                     let mark = File::from(mark);
@@ -704,7 +722,8 @@ impl TemplateStore {
         let mut changed = 0;
         for half in self.halves().filter(|half| half.is_shared()) {
             for entry in uses {
-                if entry.store == half.root && half.holds(&entry.version) && !half.is_marked(entry) {
+                if entry.store == half.root && half.holds(&entry.version) && !half.is_marked(entry)
+                {
                     half.set_mark(&entry.version)?;
                     changed += 1;
                 }

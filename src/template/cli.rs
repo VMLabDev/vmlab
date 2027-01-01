@@ -959,12 +959,7 @@ fn unbuilt_note(row: &StoreEntry) -> Option<&'static str> {
     })
 }
 
-async fn rm(
-    sup: &SupClient,
-    reference: String,
-    force: bool,
-    used_by: Vec<String>,
-) -> Result<()> {
+async fn rm(sup: &SupClient, reference: String, force: bool, used_by: Vec<String>) -> Result<()> {
     let removed: StoredVersion = ask(
         sup,
         SupRequest::StoreRemove {
@@ -1004,11 +999,7 @@ fn uses_table(rows: &[TemplateUse]) -> String {
                     disk.display()
                 )
             };
-            [
-                row.template.clone(),
-                row.lab.display().to_string(),
-                reason,
-            ]
+            [row.template.clone(), row.lab.display().to_string(), reason]
         })
         .collect();
     let width = |column: usize, head: &str| {
@@ -1444,6 +1435,24 @@ template "plain" {
         let warning = super::script_trust_warning("template.wcl:variant/desktop/first_boot_script");
         assert!(warning.contains("template.wcl:variant/desktop/first_boot_script"));
         assert!(warning.contains("host and lab scripting rights"));
+    }
+
+    #[test]
+    fn a_need_of_another_account_is_passed_over_by_name_and_with_force() {
+        use clap::Parser;
+        #[derive(Parser)]
+        struct Args {
+            #[command(subcommand)]
+            cmd: super::TemplateCmd,
+        }
+        let parse = |line: &str| Args::try_parse_from(line.split(' ')).map(|a| a.cmd);
+        assert!(parse("template rm x86_64/t@1 --used-by ben").is_err());
+        let both = parse("template rm x86_64/t@1 --force --used-by ben --used-by 1005");
+        assert!(
+            matches!(both, Ok(super::TemplateCmd::Rm { force: true, used_by, .. }) if used_by == ["ben", "1005"])
+        );
+        assert!(parse("template uses --json --forget lab").is_err());
+        assert!(parse("template clean --used-by ben").is_err());
     }
 
     #[test]

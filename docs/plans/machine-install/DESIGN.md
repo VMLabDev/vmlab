@@ -171,7 +171,8 @@ labs, and it says nothing about other accounts.
   and working data that is empty: the folder of a file system that is not mounted looks like
   that. Where the working data is not in the lab folder (`VMLAB_WORK_DIR`), only a destroy
   or U4 drops the entries of a folder that is missing. The daemon is the supervisor at its
-  start. A build drops its own entry at its end. *Test (3):* unit test for each
+  start. A build drops its own entry at its end. It
+  counts for the base alone, so that it can replace the variant that it builds again. *Test (3):* unit test for each
   case, and a lab folder that was deleted by hand.
 - **U4.** `vmlab template uses` lists the versions that the account holds, with the lab and
   the reason. `vmlab template uses --forget <lab folder>` drops the entries of a folder

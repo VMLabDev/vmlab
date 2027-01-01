@@ -1071,6 +1071,11 @@ mod tests {
                 "template build --file",
                 "Import the file in the `vmlab.wcl`",
             ),
+            (
+                &["template", "uses", "--forget", "lab"],
+                "template uses --forget",
+                "Run it on the server",
+            ),
         ] {
             let place = place(&command(args));
             assert!(
