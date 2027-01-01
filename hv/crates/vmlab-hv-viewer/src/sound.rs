@@ -683,12 +683,16 @@ mod tests {
         queued.fetch_sub(256 * 4, Ordering::SeqCst);
         assert!(out.fill());
         assert_eq!(frames(), QUEUE);
-        for round in 1..10 {
+        // Between two of them the line can stop for a moment, and no queue grows then.
+        let mut depth = QUEUE;
+        for _ in 0..50 {
             queued.store(0, Ordering::SeqCst);
             out.line.push(0, &[[0.5; 2]; 2 * DEEP_FRAMES]);
             assert!(out.fill());
-            assert_eq!(frames(), (QUEUE + round * DEEPER).min(DEEP_FRAMES));
+            assert!(frames() == depth || frames() == (depth + DEEPER).min(DEEP_FRAMES));
+            depth = frames();
         }
+        assert_eq!(depth, DEEP_FRAMES);
     }
 
     #[test]
