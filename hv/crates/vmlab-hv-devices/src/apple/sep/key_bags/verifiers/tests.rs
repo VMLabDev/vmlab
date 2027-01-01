@@ -6,6 +6,7 @@ use super::super::super::fuzzing::request;
 use super::*;
 
 const SECRET: &[u8] = b"correct horse";
+const OTHER: &[u8] = b"battery staple";
 const USER_1: [u8; USER] = [1; USER];
 const USER_2: [u8; USER] = [2; USER];
 /// The size of the options in the requests of our boots.
@@ -33,6 +34,103 @@ fn new(bags: &mut KeyBags, secret: &[u8], user: &[u8]) -> Result<Vec<u8>, Fail> 
     run(bags, NEW, &body).map(|answer| first(&answer))
 }
 
+fn check(bags: &mut KeyBags, secret: &[u8], token: &[u8], verifier: &[u8]) -> Result<(), Fail> {
+    let rest = [
+        &[0; 4][..],
+        &part(secret),
+        &part(verifier),
+        &part(token),
+        &[0; 4],
+    ];
+    run(bags, CHECK, &body(&rest)).map(|answer| assert_eq!(answer, [0; 8]))
+}
+
+const WRONG: Result<(), Fail> = Err(Fail::Status(WRONG_SECRET));
+const REFUSED: Result<(), Fail> = Err(Fail::Status(FAILED));
+
+/// A yes comes only for the right password of its own user.
+#[test]
+fn only_the_right_password_of_its_own_user_passes() {
+    let mut bags = KeyBags::in_memory();
+    let one = new(&mut bags, SECRET, &USER_1).unwrap();
+    let two = new(&mut bags, OTHER, &USER_2).unwrap();
+    assert_eq!(check(&mut bags, SECRET, &[], &one), Ok(()));
+    assert_eq!(check(&mut bags, OTHER, &[], &two), Ok(()));
+    assert_eq!(check(&mut bags, OTHER, &[], &one), WRONG);
+    assert_eq!(check(&mut bags, SECRET, &[], &two), WRONG);
+    for secret in [
+        &b""[..],
+        b"correct hors",
+        b"correct horse\0",
+        b"Correct horse",
+    ] {
+        assert_eq!(check(&mut bags, secret, &[], &one), WRONG);
+    }
+    // Two users with one password have nothing in common that shows it.
+    let same = new(&mut bags, SECRET, &[3; USER]).unwrap();
+    assert_ne!(one[Block::SALT..], same[Block::SALT..]);
+}
+
+/// The block has no password, and with a byte changed, of another size, of
+/// another machine or of a bag it is refused, with the right password too.
+#[test]
+fn a_changed_or_a_foreign_verifier_is_refused() {
+    let mut bags = KeyBags::in_memory();
+    let verifier = new(&mut bags, SECRET, &USER_1).unwrap();
+    assert!(!verifier.windows(SECRET.len()).any(|bytes| bytes == SECRET));
+    for at in 0..verifier.len() {
+        let mut changed = verifier.clone();
+        changed[at] ^= 1;
+        assert_eq!(
+            check(&mut bags, SECRET, &[], &changed),
+            REFUSED,
+            "byte {at}"
+        );
+    }
+    assert_eq!(check(&mut bags, SECRET, &[], &verifier[1..]), REFUSED);
+    assert_eq!(check(&mut bags, SECRET, &[], &[]), REFUSED);
+    let mut other = KeyBags::in_memory();
+    assert_eq!(check(&mut other, SECRET, &[], &verifier), REFUSED);
+    // A bag with the same password is no verifier, and the other way round.
+    let bag = Block::seal(&bags.state, Block::MAGIC, random(), 1, 2, SECRET);
+    assert_eq!(check(&mut bags, SECRET, &[], &bag.0), REFUSED);
+    let load = [&[0; 8][..], &part(&verifier)].concat();
+    assert_eq!(run(&mut bags, LOAD, &load), Err(Fail::Status(FAILED)));
+    // None of these was a guess.
+    assert_eq!(bags.state.verifiers[0].wrong, 0);
+}
+
+/// Each wrong password is counted for its own verifier, in the file before the
+/// answer is used, and a restart does not forget it.
+#[test]
+fn wrong_passwords_are_counted_for_each_verifier_and_outlive_a_restart() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("sep-state");
+    let mut bags = KeyBags::open(path.clone()).unwrap();
+    bags.rounds = 2;
+    let one = new(&mut bags, SECRET, &USER_1).unwrap();
+    let two = new(&mut bags, OTHER, &USER_2).unwrap();
+    let wrong = |bags: &KeyBags| [0, 1].map(|at| bags.state.verifiers[at].wrong);
+    for tries in 1..=3 {
+        assert_eq!(check(&mut bags, b"no", &[], &one), WRONG);
+        assert_eq!(wrong(&bags), [tries, 0]);
+    }
+    assert_eq!(wrong(&bags), [3, 0]);
+    // No password is no guess.
+    assert_eq!(check(&mut bags, &[], &[], &one), WRONG);
+    assert_eq!(wrong(&bags), [3, 0]);
+    drop(bags);
+    let mut bags = KeyBags::open(path).unwrap();
+    assert_eq!(wrong(&bags), [3, 0]);
+    assert_eq!(check(&mut bags, OTHER, &[], &two), Ok(()));
+    assert_eq!(wrong(&bags), [3, 0]);
+    assert_eq!(check(&mut bags, SECRET, &[], &one), Ok(()));
+    assert_eq!(wrong(&bags), [0, 0]);
+    // A restart of the guest alone unloads the bags and keeps the verifiers.
+    bags.unload_all();
+    assert_eq!(check(&mut bags, SECRET, &[], &one), Ok(()));
+}
+
 /// A request that is not known whole makes nothing, and the number of
 /// verifiers has a limit that takes none of another user.
 #[test]
@@ -51,7 +149,7 @@ fn a_verifier_is_made_only_from_a_request_that_is_known_whole() {
     );
     assert!(run(&mut bags, NEW, &good[..good.len() - 4]).is_err());
     assert!(bags.state.verifiers.is_empty());
-    assert!(run(&mut bags, NEW, &good).is_ok());
+    let verifier = first(&run(&mut bags, NEW, &good).unwrap());
     let record = bags.state.verifiers[0].clone();
     bags.state.verifiers.resize(MOST_VERIFIERS, record);
     bags.state.verifiers[1..]
@@ -59,6 +157,7 @@ fn a_verifier_is_made_only_from_a_request_that_is_known_whole() {
         .for_each(|one| one.user = None);
     let full = Err(Fail::Bad(Bad::TooMany));
     assert_eq!(new(&mut bags, SECRET, &USER_2), full);
+    assert_eq!(check(&mut bags, SECRET, &[], &verifier), Ok(()));
 }
 
 /// A state file without a verifier is the one that an older vmlab-hv wrote,
