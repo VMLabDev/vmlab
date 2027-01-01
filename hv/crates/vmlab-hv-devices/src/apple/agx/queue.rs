@@ -560,6 +560,19 @@ pub struct QueueState {
     /// for a halt and waits no longer (G2675).
     #[serde(skip)]
     pub no_waits: bool,
+    /// The driver waits for the answer to its request for a halt.
+    #[serde(skip)]
+    pub open_halt: Option<OpenHalt>,
+}
+
+/// Which jobs may start before the answer to the driver's request for a halt
+/// (stop G3520, card #3863).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OpenHalt {
+    /// The queues of the jobs that the answer waits for.
+    pub awaited: Vec<u64>,
+    /// Another render may start too. Another compute job may not.
+    pub renders: bool,
 }
 
 impl QueueState {
@@ -591,6 +604,15 @@ impl QueueState {
             }
         }
         self.stream_of(queue, vm_slot)
+    }
+
+    /// Whether the jobs of `queue` start only after the answer to the driver's
+    /// request for a halt.
+    pub fn waits_for_halt(&self, queue: &Queue) -> bool {
+        self.open_halt.as_ref().is_some_and(|halt| {
+            let other = !halt.awaited.contains(&queue.info);
+            other && (queue.pipe == pipe::COMPUTE || !halt.renders)
+        })
     }
 
     /// Whether a job waits for a pipeline of the host.
@@ -1231,6 +1253,7 @@ impl Engine<'_> {
                 if !self.starts(state)
                     || state.errored.iter().any(|e| e.queue == queue.info)
                     || state.builds.iter().any(|(info, _)| *info == queue.info)
+                    || state.waits_for_halt(&queue)
                 {
                     keep.push(queue);
                     continue;
