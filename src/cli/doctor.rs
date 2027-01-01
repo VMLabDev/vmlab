@@ -245,6 +245,24 @@ fn binaries(report: &mut Report, hv: &str, tpm: bool, found: impl Fn(&str) -> bo
     }
 }
 
+/// The template store in use, and what chose it (S5 of the design in
+/// `docs/plans/machine-install/`).
+fn template_store(report: &mut Report, place: &crate::template::place::Place) {
+    let name = format!("template store {} ({})", place.root.display(), place.reason());
+    match place.open() {
+        Ok(store) if store.is_shared() => report.check(
+            true,
+            &format!(
+                "{name}, shared by its group, with the private store {}",
+                store.private_root().display()
+            ),
+            "",
+        ),
+        Ok(_) => report.check(true, &name, ""),
+        Err(error) => report.check(false, &name, &format!("{error:#}")),
+    }
+}
+
 async fn version(dir: &Path) -> String {
     let binary = playbook::weave_binary(dir, GuestOs::Linux, "x86_64")
         .unwrap_or_else(|_| "config-weave".into());
@@ -269,6 +287,14 @@ pub(super) fn run() -> ExitCode {
         "host configuration, profiles and state",
         "check ~/.config/vmlab and run vmlab validate",
     );
+    // Before anything that needs the store, because the context above fails
+    // with it and cannot say why in one line.
+    if let Ok(host) = crate::config::host::HostConfig::load_default() {
+        template_store(
+            &mut report,
+            &crate::template::place::Place::find(host.template_store.as_deref()),
+        );
+    }
     let dir = playbook::default_bin_dir(
         ctx.as_ref()
             .and_then(|c| c.host.config_weave_bin_dir.as_deref()),

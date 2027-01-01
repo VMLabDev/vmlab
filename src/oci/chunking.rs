@@ -170,7 +170,7 @@ pub fn chunk_and_compress(qcow2: &Path, chunk_size: u64, out_dir: &Path) -> Resu
 /// installing — assembly itself does not validate content.
 pub fn assemble(chunks: &[(PathBuf, u64)], out: &Path) -> Result<()> {
     if let Some(parent) = out.parent() {
-        std::fs::create_dir_all(parent)
+        crate::staging::create_dir_all(parent)
             .with_context(|| format!("cannot create {}", parent.display()))?;
     }
     let out_file = File::create(out).with_context(|| format!("cannot create {}", out.display()))?;

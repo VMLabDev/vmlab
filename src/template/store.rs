@@ -9,6 +9,11 @@
 //! cannot corrupt the store (PRD §3). The only way content enters the
 //! store is an atomic `rename(2)` of a fully staged directory, so a
 //! failed build or import leaves nothing behind (PRD §6.1).
+//!
+//! A store that the members of a group share ([`super::place`]) is one value
+//! with the private store of the account beside it. Reads see both. A change
+//! goes to the one that holds the version, and a template made from the
+//! user's Apple files goes to the private one only.
 
 use std::cmp::Ordering;
 use std::fs::{self, File};
@@ -16,6 +21,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use nix::fcntl::{Flock, FlockArg};
+use nix::unistd::Gid;
 use sha2::{Digest, Sha256};
 
 use super::meta::{META_FILE, TemplateMeta, VARIANTS_DIR, variant_disk_rel};
@@ -113,9 +119,11 @@ const LOCK_FILE: &str = ".lock";
 /// decides under it, shared for a clone that makes its overlay under it
 /// (review templates-registry N7).
 pub struct StoreLock {
-    _flock: Flock<File>,
+    /// One for each store in `roots`, always taken in this order: the shared
+    /// one, then the private one.
+    _flocks: Vec<Flock<File>>,
     exclusive: bool,
-    root: PathBuf,
+    roots: Vec<PathBuf>,
 }
 
 /// One installed template version, as stored: its directory, its base disk,
@@ -217,11 +225,24 @@ impl TemplateVersion {
     }
 }
 
-/// Handle on a template store root. Callers normally pass
-/// [`crate::paths::template_store_dir()`]; tests pass temp dirs.
+/// The mode of each file in a shared store (M1).
+const SHARED_FILE_MODE: u32 = 0o440;
+/// The mode of the lock file of a shared store (M1).
+const SHARED_LOCK_MODE: u32 = 0o660;
+
+/// The template store in use ([`Self::open_default`]); tests open their own
+/// folders with [`Self::new`].
 #[derive(Debug, Clone)]
 pub struct TemplateStore {
     root: PathBuf,
+    /// The group of a shared store. `None`: a store of one account, where
+    /// modes are what the umask makes them (M6).
+    group: Option<Gid>,
+    /// The private store of the account beside a shared one (S3).
+    private: Option<Box<TemplateStore>>,
+    /// Set on a private store: the real folder of the shared one. A version
+    /// that leads into it is one of the shared store, not of this one.
+    beside: Option<PathBuf>,
     /// Asked before an overwriting install replaces a version (see
     /// [`Self::refusing_replace`]). `None` replaces unasked.
     replace_guard: Option<ReplaceGuard>,
@@ -245,8 +266,190 @@ impl TemplateStore {
     pub fn new(root: PathBuf) -> Self {
         Self {
             root,
+            group: None,
+            private: None,
+            beside: None,
             replace_guard: None,
         }
+    }
+
+    /// The store that the host configuration and this machine choose (S1).
+    pub fn open_default() -> Result<Self> {
+        Self::open(&crate::config::host::HostConfig::load_default()?)
+    }
+
+    /// [`Self::open_default`] with a host configuration in hand.
+    pub fn open(host: &crate::config::host::HostConfig) -> Result<Self> {
+        super::place::Place::find(host.template_store.as_deref()).open()
+    }
+
+    /// The store at `root` that the members of `group` share, with the store
+    /// of this account alone at `private` beside it.
+    pub(super) fn shared(root: PathBuf, group: Gid, private: PathBuf) -> Self {
+        let real = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+        let beside = real(&root);
+        // One folder is not a second store, and its lock is the same lock.
+        let private = (!real(&private).starts_with(&beside)).then(|| {
+            Box::new(Self {
+                beside: Some(beside),
+                ..Self::new(private)
+            })
+        });
+        Self {
+            group: Some(group),
+            private,
+            ..Self::new(root)
+        }
+    }
+
+    /// Whether the members of a group share this store.
+    pub fn is_shared(&self) -> bool {
+        self.group.is_some()
+    }
+
+    /// The folders of the store: the one in use, then the private one beside
+    /// it.
+    pub fn roots(&self) -> Vec<&Path> {
+        self.halves().map(|half| half.root.as_path()).collect()
+    }
+
+    fn halves(&self) -> impl Iterator<Item = &TemplateStore> {
+        std::iter::once(self).chain(self.private.as_deref())
+    }
+
+    /// The store that only this account can read: where a template made from
+    /// its Apple files goes (T6).
+    pub fn private_root(&self) -> &Path {
+        self.private.as_ref().map_or(&self.root, |p| &p.root)
+    }
+
+    /// The store that holds this version, the private one when both do. This
+    /// one when neither does: a new version goes there.
+    fn half(&self, arch: &str, name: &str, version: &str) -> &TemplateStore {
+        let Some(private) = self.private.as_deref() else {
+            return self;
+        };
+        let dir = private.version_dir(arch, name, version);
+        let whole = dir.join(META_FILE).is_file() || swap_paths(&dir).1.exists();
+        // A broken version can still be removed by its name.
+        let broken = || dir.is_dir() && !self.version_dir(arch, name, version).is_dir();
+        if private.is_mine(&dir) && (whole || broken()) {
+            private
+        } else {
+            self
+        }
+    }
+
+    /// The folder of a version in the store that holds it.
+    pub fn version_path(&self, arch: &str, name: &str, version: &str) -> PathBuf {
+        self.half(arch, name, version)
+            .version_dir(arch, name, version)
+    }
+
+    /// Whether a version is in the private store beside a shared one.
+    pub fn is_private_version(&self, arch: &str, name: &str, version: &str) -> bool {
+        self.half(arch, name, version).beside.is_some()
+    }
+
+    /// Whether the version folder `dir` is of this store, and no link into
+    /// the shared one (S3).
+    fn is_mine(&self, dir: &Path) -> bool {
+        self.beside.as_ref().is_none_or(|shared| {
+            !dir.canonicalize()
+                .is_ok_and(|real| real.starts_with(shared))
+        })
+    }
+
+    /// Where the staged version `meta` goes.
+    fn destination(&self, staging: &Path, meta: &TemplateMeta) -> Result<&TemplateStore> {
+        super::trust::names(meta)?;
+        if !is_apple_derived(staging, meta) {
+            return Ok(self.half(&meta.arch, &meta.name, &meta.version));
+        }
+        let private = self.private.as_deref();
+        private
+            .or((!self.is_shared()).then_some(self))
+            .ok_or_else(|| {
+                anyhow!(
+                    "{}/{}@{} was made from the user's Apple files, which never go into the \
+                     shared store {}, and the template folder of this account leads there",
+                    meta.arch,
+                    meta.name,
+                    meta.version,
+                    self.root.display()
+                )
+            })
+    }
+
+    /// A staging folder in this store. In a shared one the group can remove
+    /// what a break leaves of it (M2).
+    fn staging_dir(&self) -> Result<StagingDir> {
+        StagingDir::create(&self.root, STAGING_PREFIX, self.staging_mode(0o777))
+    }
+
+    /// A folder of its own for one pull, on the file system of the store.
+    pub(crate) fn pull_work_dir(&self) -> Result<StagingDir> {
+        StagingDir::create(
+            &self.root.join(super::oci_bridge::PULL_WORK_SUBDIR),
+            super::oci_bridge::WORK_PREFIX,
+            self.staging_mode(0o700),
+        )
+    }
+
+    fn staging_mode(&self, own: u32) -> u32 {
+        if self.is_shared() {
+            crate::staging::SHARED_MODE
+        } else {
+            own
+        }
+    }
+
+    /// Give everything below and at `dir` the group and the modes of a shared
+    /// store (M1), before the rename that makes it visible. Nothing in a
+    /// store of one account (M6).
+    fn share_tree(&self, dir: &Path) -> Result<()> {
+        if self.group.is_none() {
+            return Ok(());
+        }
+        for entry in fs::read_dir(dir)? {
+            let entry = entry?;
+            let (kind, path) = (entry.file_type()?, entry.path());
+            if kind.is_dir() {
+                self.share_tree(&path)?;
+            } else {
+                ensure!(kind.is_file(), "unexpected staged file {}", path.display());
+                self.share(&path, SHARED_FILE_MODE)?;
+            }
+        }
+        self.share(dir, crate::staging::SHARED_MODE)
+    }
+
+    fn share(&self, path: &Path, mode: u32) -> Result<()> {
+        use std::os::unix::fs::PermissionsExt as _;
+        let Some(group) = self.group else {
+            return Ok(());
+        };
+        std::os::unix::fs::chown(path, None, Some(group.as_raw()))
+            .and_then(|()| fs::set_permissions(path, fs::Permissions::from_mode(mode)))
+            .with_context(|| format!("cannot give {} to the group of the store", path.display()))
+    }
+
+    /// Make the folder `dir` of the store and those above it. In a shared
+    /// store each one appears with its group and mode already, so that a
+    /// break never leaves one that the other members cannot write into.
+    fn ensure_folder(&self, dir: &Path) -> Result<()> {
+        if !self.is_shared() {
+            return crate::durable_json::ensure_directory(dir);
+        }
+        if dir.is_dir() {
+            return Ok(());
+        }
+        let parent = dir.parent().context("a folder of the store has a parent")?;
+        self.ensure_folder(parent)?;
+        let made = self.staging_dir()?;
+        self.share(made.path(), crate::staging::SHARED_MODE)?;
+        fs::rename(made.path(), dir).with_context(|| format!("creating {}", dir.display()))?;
+        sync_path(parent)
     }
 
     /// This store, with every overwriting install — an import or a pull with
@@ -258,7 +461,11 @@ impl TemplateStore {
         mut self,
         in_use: impl Fn(&[PathBuf]) -> Option<String> + Send + Sync + 'static,
     ) -> Self {
-        self.replace_guard = Some(ReplaceGuard(std::sync::Arc::new(in_use)));
+        let guard = ReplaceGuard(std::sync::Arc::new(in_use));
+        if let Some(private) = &mut self.private {
+            private.replace_guard = Some(guard.clone());
+        }
+        self.replace_guard = Some(guard);
         self
     }
 
@@ -271,7 +478,7 @@ impl TemplateStore {
         let Some(guard) = &self.replace_guard else {
             return Ok(());
         };
-        let dir = self.version_dir(arch, name, version);
+        let dir = self.version_path(arch, name, version);
         // Read from the directory rather than `template.wcl`: an overlay
         // whose block is gone is deleted with the version all the same.
         let mut doomed = vec![dir.join(DISK_FILE)];
@@ -314,7 +521,28 @@ impl TemplateStore {
     /// (natural order), each with the variants whose disks are installed.
     /// Entries with unreadable metadata — invalid variant blocks included —
     /// are skipped with a warning rather than failing the whole listing.
+    ///
+    /// With a private store beside a shared one it lists both, and a version
+    /// that is in both once: the private one, which is the one in use.
     pub fn list(&self) -> Result<Vec<TemplateMeta>> {
+        let key = |m: &TemplateMeta| (m.arch.clone(), m.name.clone(), m.version.clone());
+        let mut out = match &self.private {
+            Some(private) => private.list_own()?,
+            None => Vec::new(),
+        };
+        let private: std::collections::HashSet<_> = out.iter().map(key).collect();
+        let own = self.list_own()?;
+        out.extend(own.into_iter().filter(|m| !private.contains(&key(m))));
+        out.sort_by(|a, b| {
+            a.arch
+                .cmp(&b.arch)
+                .then_with(|| a.name.cmp(&b.name))
+                .then_with(|| compare_versions(&a.version, &b.version))
+        });
+        Ok(out)
+    }
+
+    fn list_own(&self) -> Result<Vec<TemplateMeta>> {
         let mut names = Vec::new();
         for arch in subdirs(&self.root)? {
             names.extend(subdirs(&arch)?);
@@ -325,7 +553,7 @@ impl TemplateStore {
             for name in subdirs(&arch)? {
                 for version in subdirs(&name)? {
                     let meta_path = version.join(META_FILE);
-                    if !meta_path.is_file() {
+                    if !meta_path.is_file() || !self.is_mine(&version) {
                         continue;
                     }
                     match read_meta(&version) {
@@ -338,12 +566,6 @@ impl TemplateStore {
                 }
             }
         }
-        out.sort_by(|a, b| {
-            a.arch
-                .cmp(&b.arch)
-                .then_with(|| a.name.cmp(&b.name))
-                .then_with(|| compare_versions(&a.version, &b.version))
-        });
         Ok(out)
     }
 
@@ -355,8 +577,8 @@ impl TemplateStore {
                 if super::trust::store_key(arch, name, version).is_err() {
                     return false;
                 }
-                self.recover_swaps(&[self.root.join(arch).join(name)]);
-                self.version_dir(arch, name, v).join(META_FILE).is_file()
+                self.recover_swaps_of(arch, name);
+                self.version_path(arch, name, v).join(META_FILE).is_file()
             }
             None => !self.versions_of(arch, name).unwrap_or_default().is_empty(),
         }
@@ -444,7 +666,7 @@ impl TemplateStore {
         version: &str,
     ) -> Result<Option<TemplateVersion>> {
         super::trust::store_key(arch, name, Some(version))?;
-        self.recover_swaps(&[self.root.join(arch).join(name)]);
+        self.recover_swaps_of(arch, name);
         self.installed_as_is(arch, name, version)
     }
 
@@ -470,7 +692,7 @@ impl TemplateStore {
         name: &str,
         version: &str,
     ) -> Result<Option<TemplateVersion>> {
-        let dir = self.version_dir(arch, name, version);
+        let dir = self.version_path(arch, name, version);
         if !dir.join(META_FILE).is_file() {
             return Ok(None);
         }
@@ -491,17 +713,27 @@ impl TemplateStore {
     /// metadata), unsorted.
     pub(crate) fn versions_of(&self, arch: &str, name: &str) -> Result<Vec<String>> {
         super::trust::store_key(arch, name, None)?;
-        let name_dir = self.root.join(arch).join(name);
-        self.recover_swaps(std::slice::from_ref(&name_dir));
+        self.recover_swaps_of(arch, name);
         let mut versions = Vec::new();
-        for dir in subdirs(&name_dir)? {
-            if dir.join(META_FILE).is_file()
-                && let Some(v) = dir.file_name().and_then(|n| n.to_str())
-            {
-                versions.push(v.to_string());
+        for half in self.halves() {
+            for dir in subdirs(&half.root.join(arch).join(name))? {
+                if dir.join(META_FILE).is_file()
+                    && half.is_mine(&dir)
+                    && let Some(v) = dir.file_name().and_then(|n| n.to_str())
+                    && !versions.iter().any(|known| known == v)
+                {
+                    versions.push(v.to_string());
+                }
             }
         }
         Ok(versions)
+    }
+
+    /// [`Self::recover_swaps`] of one template, in each store.
+    fn recover_swaps_of(&self, arch: &str, name: &str) {
+        for half in self.halves() {
+            half.recover_swaps(&[half.root.join(arch).join(name)]);
+        }
     }
 
     /// Finish every swap a crash interrupted in the `<arch>/<name>`
@@ -537,8 +769,9 @@ impl TemplateStore {
     /// unless `overwrite` is set; a replaced version stays in place until
     /// its replacement is complete (see `swap_in`).
     pub fn install(&self, staging_dir: &Path, meta: &TemplateMeta, overwrite: bool) -> Result<()> {
-        let _lock = self.lock()?;
-        self.install_locked(staging_dir, meta, overwrite)
+        let to = self.destination(staging_dir, meta)?;
+        let _lock = to.lock()?;
+        to.install_with(staging_dir, meta, overwrite, &InstallOps::REAL)
     }
 
     /// Publish a new build only if it is still running at the final rename.
@@ -548,7 +781,8 @@ impl TemplateStore {
         meta: &TemplateMeta,
         cancel: &tokio_util::sync::CancellationToken,
     ) -> Result<()> {
-        let _lock = self.lock()?;
+        let to = self.destination(staging, meta)?;
+        let _lock = to.lock()?;
         let rename = |from: &Path, to: &Path| {
             if cancel.is_cancelled() {
                 return Err(std::io::Error::new(
@@ -558,7 +792,7 @@ impl TemplateStore {
             }
             fs::rename(from, to)
         };
-        self.install_with(
+        to.install_with(
             staging,
             meta,
             false,
@@ -569,12 +803,8 @@ impl TemplateStore {
         )
     }
 
-    fn install_locked(&self, staging: &Path, meta: &TemplateMeta, overwrite: bool) -> Result<()> {
-        self.install_with(staging, meta, overwrite, &InstallOps::REAL)
-    }
-
-    /// [`Self::install_locked`] with its filesystem steps in `ops`, so tests
-    /// can fail each one.
+    /// Install into this store and no other, under its lock, with the
+    /// filesystem steps in `ops`, so tests can fail each one.
     fn install_with(
         &self,
         staging: &Path,
@@ -670,7 +900,7 @@ impl TemplateStore {
         }
         still_staged(staging, &needed)?;
         let parent = dest.parent().expect("version dir always has a parent");
-        crate::durable_json::ensure_directory(parent)?;
+        self.ensure_folder(parent)?;
         if dest.exists() {
             self.swap_in(staging, &dest, &needed, ops)
         } else {
@@ -745,17 +975,19 @@ impl TemplateStore {
     /// version still appears in one step; the original is removed after.
     fn move_in(&self, staging: &Path, dest: &Path, ops: &InstallOps<'_>) -> Result<()> {
         let moving = || format!("cannot move staged template into {}", dest.display());
+        self.share_tree(staging)?;
         sync_tree(staging, ops.sync)?;
         match (ops.rename)(staging, dest) {
             Ok(()) => Ok(()),
             Err(e) if e.kind() == std::io::ErrorKind::CrossesDevices => {
-                let local = StagingDir::create(&self.root, STAGING_PREFIX, 0o777)?;
+                let local = self.staging_dir()?;
                 copy_tree(staging, local.path()).with_context(|| {
                     format!(
                         "cannot copy staged template {} into the store",
                         staging.display()
                     )
                 })?;
+                self.share_tree(local.path())?;
                 sync_tree(local.path(), ops.sync)?;
                 (ops.rename)(local.path(), dest).with_context(moving)?;
                 let _ = fs::remove_dir_all(staging);
@@ -810,10 +1042,24 @@ impl TemplateStore {
         in_use: &dyn Fn(&[PathBuf]) -> Option<String>,
     ) -> Result<()> {
         ensure!(
-            held.exclusive && held.root == self.root,
+            held.exclusive && held.covers(self),
             "removing from the template store needs its exclusive lock"
         );
         super::trust::store_key(arch, name, Some(version))?;
+        self.half(arch, name, version)
+            .remove_own(arch, name, version, variant, force, in_use)
+    }
+
+    /// Remove from this store and no other.
+    fn remove_own(
+        &self,
+        arch: &str,
+        name: &str,
+        version: &str,
+        variant: Option<&str>,
+        force: bool,
+        in_use: &dyn Fn(&[PathBuf]) -> Option<String>,
+    ) -> Result<()> {
         if let Some(variant) = variant {
             super::trust::component(variant)?;
             return self.remove_variant_locked(arch, name, version, variant, force, in_use);
@@ -916,7 +1162,7 @@ impl TemplateStore {
         let mut on_disk = TemplateMeta::read_from(&found.dir.join(META_FILE))?;
         on_disk.variants.retain(|o| o.name != variant);
         on_disk.variants_expected = true;
-        write_meta_atomic(&found.dir, &on_disk)?;
+        self.write_meta_atomic(&found.dir, &on_disk)?;
         let vdir = found.dir.join(VARIANTS_DIR).join(variant);
         fs::remove_dir_all(&vdir).with_context(|| format!("cannot remove {}", vdir.display()))?;
         let _ = fs::remove_dir(found.dir.join(VARIANTS_DIR));
@@ -1021,7 +1267,7 @@ impl TemplateStore {
         // StagingDir protects itself against the sweeper. Other writers can
         // proceed while we read the archive and hash the staged disks.
         crate::durable_json::ensure_directory(&self.root)?;
-        let staging = StagingDir::create(&self.root, STAGING_PREFIX, 0o777)?;
+        let staging = self.staging_dir()?;
 
         let file =
             File::open(archive).with_context(|| format!("cannot open {}", archive.display()))?;
@@ -1068,7 +1314,7 @@ impl TemplateStore {
         archive: &Path,
         check: impl FnOnce(&TemplateMeta) -> Result<()>,
     ) -> Result<Option<TemplateMeta>> {
-        ensure!(held.exclusive && held.root == self.root, "need store lock");
+        ensure!(held.exclusive && held.covers(self), "need store lock");
         let (staging, meta) = self
             .stage_import(archive, false)
             .map_err(|_| anyhow!("bundled template failed store verification or script policy"))?;
@@ -1079,7 +1325,12 @@ impl TemplateStore {
         {
             return Ok(None);
         }
-        self.install_locked(staging.path(), &meta, false)?;
+        self.destination(staging.path(), &meta)?.install_with(
+            staging.path(),
+            &meta,
+            false,
+            &InstallOps::REAL,
+        )?;
         Ok(Some(meta))
     }
 
@@ -1090,8 +1341,12 @@ impl TemplateStore {
         name: &str,
         version: &str,
     ) -> Result<Option<TemplateVersion>> {
-        ensure!(held.root == self.root, "wrong store lock");
+        ensure!(held.covers(self), "wrong store lock");
         if held.exclusive {
+            super::trust::store_key(arch, name, Some(version))?;
+            if let Some(private) = &self.private {
+                recover_swap(&private.version_dir(arch, name, version))?;
+            }
             return self.installed_locked(arch, name, version);
         }
         super::trust::store_key(arch, name, Some(version))?;
@@ -1163,6 +1418,19 @@ impl TemplateStore {
         in_use: &dyn Fn(&[PathBuf]) -> Option<String>,
         before_publish: &dyn Fn(&TemplateMeta) -> Result<()>,
     ) -> Result<TemplateMeta> {
+        super::trust::store_key(arch, name, Some(version))?;
+        let holder = self.half(arch, name, version);
+        if !std::ptr::eq(holder, self) {
+            return holder.add_variants_checked(
+                arch,
+                name,
+                version,
+                staging_dir,
+                variants,
+                in_use,
+                before_publish,
+            );
+        }
         let _lock = self.lock()?;
         let found = self
             .installed_locked(arch, name, version)?
@@ -1189,8 +1457,16 @@ impl TemplateStore {
         }
 
         let mut on_disk = TemplateMeta::read_from(&found.dir.join(META_FILE))?;
+        // Into the store first, which copies when they come from another file
+        // system, so that the moves below are renames.
+        let local = self.staging_dir()?;
         for v in variants {
-            sync_tree(&staging_dir.join(VARIANTS_DIR).join(&v.name), &sync_path)?;
+            let to = local.path().join(&v.name);
+            self.move_in(
+                &staging_dir.join(VARIANTS_DIR).join(&v.name),
+                &to,
+                &InstallOps::REAL,
+            )?;
         }
         for v in variants {
             if v.default {
@@ -1214,14 +1490,14 @@ impl TemplateStore {
                 fs::remove_dir_all(&vdir)
                     .with_context(|| format!("cannot replace {}", vdir.display()))?;
             }
-            crate::durable_json::ensure_directory(&found.dir.join(VARIANTS_DIR))?;
-            fs::rename(staging_dir.join(VARIANTS_DIR).join(&v.name), &vdir)
+            self.ensure_folder(&found.dir.join(VARIANTS_DIR))?;
+            fs::rename(local.path().join(&v.name), &vdir)
                 .with_context(|| format!("cannot move variant `{}` into the store", v.name))?;
         }
         if !variants.is_empty() {
             sync_path(&found.dir.join(VARIANTS_DIR))?;
         }
-        write_meta_atomic(&found.dir, &on_disk)?;
+        self.write_meta_atomic(&found.dir, &on_disk)?;
         read_meta(&found.dir)
     }
 
@@ -1234,8 +1510,9 @@ impl TemplateStore {
         version: &str,
     ) -> Result<Flock<File>> {
         super::trust::store_key(arch, name, Some(version))?;
-        let _lock = self.lock()?;
-        let dir = self.version_dir(arch, name, version);
+        let holder = self.half(arch, name, version);
+        let _lock = holder.lock()?;
+        let dir = holder.version_dir(arch, name, version);
         recover_swap(&dir)?;
         let file = File::open(&dir).with_context(|| format!("opening {}", dir.display()))?;
         Flock::lock(file, FlockArg::LockSharedNonblock)
@@ -1258,10 +1535,17 @@ impl TemplateStore {
     /// removes under it ([`Self::remove_held`]). Blocks while a mutation
     /// or a clone ([`Self::lock_for_clone`]) holds the lock.
     pub fn lock_exclusive(&self) -> Result<StoreLock> {
+        self.lock_halves(FlockArg::LockExclusive)
+    }
+
+    fn lock_halves(&self, kind: FlockArg) -> Result<StoreLock> {
         Ok(StoreLock {
-            _flock: self.lock()?,
-            exclusive: true,
-            root: self.root.clone(),
+            exclusive: matches!(kind, FlockArg::LockExclusive),
+            _flocks: self
+                .halves()
+                .map(|half| half.lock_as(kind))
+                .collect::<Result<_>>()?,
+            roots: self.halves().map(|half| half.root.clone()).collect(),
         })
     }
 
@@ -1270,11 +1554,20 @@ impl TemplateStore {
     /// disk where the clone scan finds it. Clones run side by side, and a
     /// removal waits for them, then sees them (review templates-registry N7).
     pub fn lock_for_clone(&self) -> Result<StoreLock> {
-        Ok(StoreLock {
-            _flock: self.lock_as(FlockArg::LockShared)?,
+        self.lock_halves(FlockArg::LockShared)
+    }
+
+    /// [`Self::lock_for_clone`] of the one store that `backing` is in, `None`
+    /// when it is in neither.
+    pub fn lock_for_clone_of(&self, backing: &Path) -> Result<Option<StoreLock>> {
+        let Some(holder) = self.halves().find(|half| backing.starts_with(&half.root)) else {
+            return Ok(None);
+        };
+        Ok(Some(StoreLock {
+            _flocks: vec![holder.lock_as(FlockArg::LockShared)?],
             exclusive: false,
-            root: self.root.clone(),
-        })
+            roots: vec![holder.root.clone()],
+        }))
     }
 
     /// Exclusive advisory lock on the store. Held for the lifetime of
@@ -1286,17 +1579,48 @@ impl TemplateStore {
     fn lock_as(&self, kind: FlockArg) -> Result<Flock<File>> {
         crate::durable_json::ensure_directory(&self.root)
             .with_context(|| format!("cannot create store root {}", self.root.display()))?;
-        let path = self.root.join(LOCK_FILE);
-        let file = File::options()
-            .create(true)
-            .truncate(false)
-            .write(true)
-            .open(&path)
-            .with_context(|| format!("cannot open lock file {}", path.display()))?;
+        let file = self.lock_file().with_context(|| {
+            format!(
+                "cannot open lock file {}",
+                self.root.join(LOCK_FILE).display()
+            )
+        })?;
         Flock::lock(file, kind).map_err(|(_, errno)| anyhow!("cannot lock template store: {errno}"))
     }
 
+    fn lock_file(&self) -> Result<File> {
+        let path = self.root.join(LOCK_FILE);
+        let open = |create| {
+            File::options()
+                .create(create)
+                .truncate(false)
+                .write(true)
+                .open(&path)
+        };
+        if !self.is_shared() {
+            return Ok(open(true)?);
+        }
+        match open(false) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            opened => return Ok(opened?),
+        }
+        // The installer makes it. Where it is gone, it appears with its group
+        // and mode, for the next member to open.
+        let new = tempfile::Builder::new()
+            .prefix(".lock-")
+            .tempfile_in(&self.root)?;
+        self.share(new.path(), SHARED_LOCK_MODE)?;
+        match new.persist_noclobber(&path) {
+            Err(e) if e.error.kind() != std::io::ErrorKind::AlreadyExists => Err(e.error.into()),
+            _ => Ok(open(false)?),
+        }
+    }
+
     pub(crate) fn sweep_abandoned_metadata(&self) -> Result<usize> {
+        self.halves().map(Self::sweep_own_metadata).sum()
+    }
+
+    fn sweep_own_metadata(&self) -> Result<usize> {
         if !self.root.try_exists()? {
             return Ok(0);
         }
@@ -1325,6 +1649,33 @@ impl TemplateStore {
             }
         }
         Ok(removed)
+    }
+
+    /// Replace `template.wcl` in `dir` by writing a sibling and renaming it
+    /// over, so a reader never sees half a file.
+    fn write_meta_atomic(&self, dir: &Path, meta: &TemplateMeta) -> Result<()> {
+        let tmp = dir.join(format!(".{META_FILE}.{:08x}", rand::random::<u32>()));
+        meta.write_to(&tmp)
+            .and_then(|()| self.share(&tmp, SHARED_FILE_MODE))
+            .and_then(|()| sync_path(&tmp))
+            .inspect_err(|_| {
+                let _ = fs::remove_file(&tmp);
+            })?;
+        fs::rename(&tmp, dir.join(META_FILE)).with_context(|| {
+            let _ = fs::remove_file(&tmp);
+            format!("cannot replace {}", dir.join(META_FILE).display())
+        })?;
+        sync_path(dir)
+    }
+}
+
+impl StoreLock {
+    /// Whether this is the lock of every folder of `store`.
+    fn covers(&self, store: &TemplateStore) -> bool {
+        store
+            .roots()
+            .iter()
+            .all(|root| self.roots.iter().any(|held| held == root))
     }
 }
 
@@ -1377,22 +1728,6 @@ fn verify_metadata(expected: &TemplateMeta, source: &str) -> Result<()> {
         "{META_FILE} changed on read-back"
     );
     Ok(())
-}
-
-/// Replace `template.wcl` in `dir` by writing a sibling and renaming it over,
-/// so a reader never sees half a file.
-fn write_meta_atomic(dir: &Path, meta: &TemplateMeta) -> Result<()> {
-    let tmp = dir.join(format!(".{META_FILE}.{:08x}", rand::random::<u32>()));
-    meta.write_to(&tmp)
-        .and_then(|()| sync_path(&tmp))
-        .inspect_err(|_| {
-            let _ = fs::remove_file(&tmp);
-        })?;
-    fs::rename(&tmp, dir.join(META_FILE)).with_context(|| {
-        let _ = fs::remove_file(&tmp);
-        format!("cannot replace {}", dir.join(META_FILE).display())
-    })?;
-    sync_path(dir)
 }
 
 /// Streaming hex SHA-256 of a file.
@@ -1675,6 +2010,10 @@ fn unpack_bounded(
         // holes) must never become credit for later extension records.
         let left = remaining.get();
         remaining.set(size);
+        // tar makes missing folders with the umask alone.
+        if let Some(parent) = path.parent() {
+            crate::staging::create_dir_all(&dest.join(parent))?;
+        }
         ensure!(entry.unpack_in(dest)?, "archive entry escaped staging");
         remaining.set(left);
     }
@@ -1925,7 +2264,7 @@ fn copy_tree(from: &Path, to: &Path) -> std::io::Result<()> {
         let entry = entry?;
         let target = to.join(entry.file_name());
         if entry.file_type()?.is_dir() {
-            fs::create_dir(&target)?;
+            crate::staging::create_dir_all(&target)?;
             copy_tree(&entry.path(), &target)?;
         } else {
             fs::copy(entry.path(), &target)?;
@@ -2131,7 +2470,7 @@ mod tests {
         let mut rebuilt = TemplateMeta::read_from(&dir.join(META_FILE)).unwrap();
         assert!(rebuilt.apple_derived);
         rebuilt.apple_derived = false;
-        write_meta_atomic(&dir, &rebuilt).unwrap();
+        store.write_meta_atomic(&dir, &rebuilt).unwrap();
         assert!(
             !fs::read_to_string(dir.join(META_FILE))
                 .unwrap()

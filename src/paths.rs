@@ -34,8 +34,10 @@ pub fn data_dir() -> PathBuf {
     xdg("XDG_DATA_HOME", ".local/share").join("vmlab")
 }
 
-/// `~/.local/share/vmlab/templates`
-pub fn template_store_dir() -> PathBuf {
+/// `~/.local/share/vmlab/templates`, the template store of the account
+/// alone. Which store is in use is [`crate::template::place::Place`]'s
+/// answer.
+pub fn private_template_store_dir() -> PathBuf {
     data_dir().join("templates")
 }
 
@@ -554,7 +556,7 @@ mod tests {
     fn xdg_overrides_respected() {
         // Pure function check without mutating process env: xdg() reads env,
         // so just sanity-check shape of derived paths.
-        assert!(template_store_dir().ends_with("vmlab/templates"));
+        assert!(private_template_store_dir().ends_with("vmlab/templates"));
         assert!(
             supervisor_socket().ends_with("vmlab/vmlabd.sock")
                 || supervisor_socket()

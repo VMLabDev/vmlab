@@ -324,7 +324,7 @@ pub async fn list(
 ) -> Result<Value, CommandError> {
     let entries = tokio::task::spawn_blocking(move || -> Result<Vec<Value>, CommandError> {
         let defs = load_defs(&root, file.as_deref())?;
-        let store = TemplateStore::new(crate::paths::template_store_dir());
+        let store = TemplateStore::open_default()?;
         Ok(defs
             .iter()
             .map(|def| {
@@ -420,6 +420,7 @@ pub async fn start_build(
         .map_err(|e| e.to_string())??
     };
     let arch = def.arch.clone();
+    let store = TemplateStore::open_default()?;
 
     let guard = sup
         .template_ops
@@ -447,7 +448,6 @@ pub async fn start_build(
         // after the claim is released.
         let _finished = finished.drop_guard();
         let _guard = guard;
-        let store = TemplateStore::new(crate::paths::template_store_dir());
         let ready_sup = sup.clone();
         let ready_lab = lab.clone();
         let ready_arch = arch.clone();

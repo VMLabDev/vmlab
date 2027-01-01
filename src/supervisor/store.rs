@@ -42,8 +42,8 @@ fn answer<T: serde::Serialize>(value: T) -> Result<Value, CommandError> {
     serde_json::to_value(value).map_err(|e| CommandError::internal(e.to_string()))
 }
 
-fn store() -> TemplateStore {
-    TemplateStore::new(crate::paths::template_store_dir())
+fn store() -> Result<TemplateStore> {
+    TemplateStore::open_default()
 }
 
 /// A local store reference, split.
@@ -87,10 +87,7 @@ fn parse_version_ref(reference: &str) -> Result<(String, String, Option<String>)
 
 fn disk_path(store: &TemplateStore, t: &TemplateMeta) -> PathBuf {
     store
-        .root()
-        .join(&t.arch)
-        .join(&t.name)
-        .join(&t.version)
+        .version_path(&t.arch, &t.name, &t.version)
         .join(crate::template::store::DISK_FILE)
 }
 
@@ -141,8 +138,8 @@ fn variant_rows(store: &TemplateStore, t: &TemplateMeta) -> Vec<VariantSummary> 
 /// `store.list`: every template in the store with its disk size, and — when
 /// asked — whether that exact version and architecture is already published.
 pub async fn list(remote: bool) -> Result<Value, CommandError> {
-    let (templates, sizes, variants) = tokio::task::spawn_blocking(move || -> Result<_> {
-        let store = store();
+    let (templates, sizes, variants, private) = tokio::task::spawn_blocking(move || -> Result<_> {
+        let store = store()?;
         let templates = store.list()?;
         let sizes: Vec<u64> = templates
             .iter()
@@ -150,7 +147,11 @@ pub async fn list(remote: bool) -> Result<Value, CommandError> {
             .collect();
         let variants: Vec<Vec<VariantSummary>> =
             templates.iter().map(|t| variant_rows(&store, t)).collect();
-        Ok((templates, sizes, variants))
+        let private: Vec<bool> = templates
+            .iter()
+            .map(|t| store.is_private_version(&t.arch, &t.name, &t.version))
+            .collect();
+        Ok((templates, sizes, variants, private))
     })
     .await
     .map_err(|e| e.to_string())??;
@@ -181,6 +182,7 @@ pub async fn list(remote: bool) -> Result<Value, CommandError> {
             meta: TemplateSummary::from(t),
             size: sizes[i],
             remote: statuses.get(i).copied(),
+            private: private[i],
             variants: variants[i].clone(),
         })
         .collect();
@@ -209,7 +211,7 @@ async fn registry_status(registry: Option<String>, version: String, arch: String
 /// disk the removal would delete: the base or a variant overlay for a
 /// version, the overlay alone for a variant.
 pub async fn remove(reference: String, force: bool) -> Result<Value, CommandError> {
-    let removed = remove_from(store(), registered_labs, reference, force)
+    let removed = remove_from(store()?, registered_labs, reference, force)
         .await
         .map_err(|e| format!("{e:#}"))?;
     answer(removed)
@@ -312,7 +314,7 @@ pub async fn prune(
             "keep must be >= 1 (use `store.remove` to remove specific versions)",
         ));
     }
-    let plan = prune_in(store(), registered_labs, filter, keep, apply, force)
+    let plan = prune_in(store()?, registered_labs, filter, keep, apply, force)
         .await
         .map_err(|e| format!("{e:#}"))?;
     answer(plan)
@@ -528,7 +530,7 @@ pub(crate) fn in_use_check() -> crate::template::build::InUse {
 pub async fn export(reference: String, out: PathBuf) -> Result<Value, CommandError> {
     tokio::task::spawn_blocking(move || -> Result<()> {
         let (arch, name, version) = parse_version_ref(&reference)?;
-        store().export(&arch, &name, version.as_deref(), &out)?;
+        store()?.export(&arch, &name, version.as_deref(), &out)?;
         Ok(())
     })
     .await
@@ -590,7 +592,7 @@ pub async fn import(
     overwrite: bool,
     trust_scripts: bool,
 ) -> Result<Value, CommandError> {
-    let meta = import_into(store(), registered_labs, archive, overwrite, trust_scripts)
+    let meta = import_into(store()?, registered_labs, archive, overwrite, trust_scripts)
         .await
         .map_err(|e| format!("{e:#}"))?;
     let mut result = answer(InstalledVersion::of(&meta))?;
@@ -624,7 +626,7 @@ pub async fn pull(
     overwrite: bool,
     all_variants: bool,
 ) -> Result<Value, CommandError> {
-    let store = guarding_replace(store(), overwrite, registered_labs);
+    let store = guarding_replace(store()?, overwrite, registered_labs);
     let meta = crate::template::oci_bridge::pull(
         &target,
         arch.as_deref(),
@@ -654,7 +656,7 @@ pub async fn push(
 ) -> Result<Value, CommandError> {
     let resolved = tokio::task::spawn_blocking(move || -> Result<_> {
         let (arch, name, version) = parse_version_ref(&reference)?;
-        let resolved = store().resolve_version(&arch, &name, version.as_deref())?;
+        let resolved = store()?.resolve_version(&arch, &name, version.as_deref())?;
         Ok(resolved)
     })
     .await

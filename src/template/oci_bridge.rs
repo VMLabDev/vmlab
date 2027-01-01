@@ -71,7 +71,7 @@ pub async fn pull(
     // Pull staging must share the store's filesystem for the atomic install
     // rename (the OCI module documents this), and each pull gets its own
     // directory so a concurrent one cannot delete it.
-    let work = fresh_work_dir(&store.root().join(PULL_WORK_SUBDIR))?;
+    let work = store.pull_work_dir()?;
     let work = std::sync::Arc::new(work);
     registry
         .guarding(in_use)
