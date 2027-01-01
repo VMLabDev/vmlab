@@ -23,7 +23,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use vmlab_hv_audio::line::{Frame, Line, decode, encode};
-use vmlab_hv_audio::{AudioFormat, CaptureSource, DEEP_FRAMES, HostAudio, PlaybackSink, SampleFormat};
+use vmlab_hv_audio::{AudioFormat, CaptureSource, HostAudio, PlaybackSink, SampleFormat};
 use vmlab_hv_display::{Capabilities, Capture, Client, Message, SoundEncoding};
 
 /// The pauses between two tries to connect: doubled up to the last one.
@@ -39,10 +39,8 @@ const TICK: Duration = Duration::from_millis(2);
 const IDLE: Duration = Duration::from_secs(10);
 /// What goes to the sound server at once, in frames.
 const PART: usize = 64;
-/// What waits there when it does not say what it wants, in frames: the first value, and
-/// what comes to it each time that all of it was taken. A busy computer needs more.
+/// What waits there when it does not say what it wants, in frames.
 const QUEUE: usize = 512;
-const DEEPER: usize = 256;
 /// Pieces of sound that wait for the thread which plays them.
 const PIECES: usize = 1024;
 
@@ -271,8 +269,6 @@ struct Out {
     format: AudioFormat,
     sink: Box<dyn PlaybackSink>,
     line: Line,
-    /// What waits in the sound server now, in frames.
-    queue: usize,
     /// When the line has last played something.
     used: Instant,
     frames: Vec<Frame>,
@@ -360,7 +356,6 @@ impl Speaker<'_> {
                     format,
                     sink,
                     line: Line::new(format.rate),
-                    queue: QUEUE,
                     used: Instant::now(),
                     frames: Vec::new(),
                     pcm: vec![0; PART * format.frame_bytes()],
@@ -381,12 +376,7 @@ impl Out {
     /// Fills the queue of the sound server. `false` when it has gone.
     fn fill(&mut self) -> bool {
         let size = self.format.frame_bytes();
-        let limit = self.sink.queue_limit_bytes().unwrap_or_else(|| {
-            if self.line.is_playing() && self.sink.queued_bytes() == 0 {
-                self.queue = (self.queue + DEEPER).min(DEEP_FRAMES);
-            }
-            self.queue * size
-        });
+        let limit = self.sink.queue_limit_bytes().unwrap_or(QUEUE * size);
         // It does not ask for more than fits, whatever it says.
         for _ in 0..=limit / self.pcm.len() {
             let Some(room) = self.sink.room_bytes() else {
@@ -643,56 +633,6 @@ mod tests {
             });
             assert_eq!(window.microphone(), Microphone::None);
         }
-    }
-
-    #[test]
-    fn a_queue_that_was_emptied_gets_deeper() {
-        /// It says nothing about its queue.
-        struct Sink(Arc<AtomicUsize>);
-        impl PlaybackSink for Sink {
-            fn write_period(&mut self, pcm: &[u8]) {
-                self.0.fetch_add(pcm.len(), Ordering::SeqCst);
-            }
-            fn latency_bytes(&self) -> usize {
-                0
-            }
-            fn queued_bytes(&self) -> usize {
-                self.0.load(Ordering::SeqCst)
-            }
-            fn room_bytes(&self) -> Option<usize> {
-                Some(1 << 20)
-            }
-        }
-        let format = format(SoundEncoding::S16Le, 2, 48_000);
-        let queued = Arc::new(AtomicUsize::new(0));
-        let mut out = Out {
-            format,
-            sink: Box::new(Sink(queued.clone())),
-            line: Line::new(format.rate),
-            queue: QUEUE,
-            used: Instant::now(),
-            frames: Vec::new(),
-            pcm: vec![0; PART * format.frame_bytes()],
-        };
-        // More than is taken, because the line cuts what it has too much of.
-        out.line.push(0, &[[0.5; 2]; 4 * DEEP_FRAMES]);
-        assert!(out.fill());
-        let frames = || queued.load(Ordering::SeqCst) / 4;
-        assert_eq!(frames(), QUEUE);
-        // The sound server takes a part as it should, and then more than there is.
-        queued.fetch_sub(256 * 4, Ordering::SeqCst);
-        assert!(out.fill());
-        assert_eq!(frames(), QUEUE);
-        // Between two of them the line can stop for a moment, and no queue grows then.
-        let mut depth = QUEUE;
-        for _ in 0..50 {
-            queued.store(0, Ordering::SeqCst);
-            out.line.push(0, &[[0.5; 2]; 2 * DEEP_FRAMES]);
-            assert!(out.fill());
-            assert!(frames() == depth || frames() == (depth + DEEPER).min(DEEP_FRAMES));
-            depth = frames();
-        }
-        assert_eq!(depth, DEEP_FRAMES);
     }
 
     #[test]

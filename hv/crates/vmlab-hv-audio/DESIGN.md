@@ -81,6 +81,15 @@ sleep. Playback writes are limited to the server's writable space. Capture
 handles both data and holes, then discards the server fragment. Work per
 iteration is bounded. Neither backend waits on the server in the device path.
 
+`HostAudio::open_deep` is playback for a program that can wait, the viewer of a
+machine on a server. With PulseAudio such a stream keeps 5.3 ms in the server at
+first and twice as much each time that the server ran out of sound, up to
+250 ms. The next stream of the process begins with that depth. A server that
+takes much at once needs it: the sink of WSLg asks for about 50 ms, which the
+21 ms of a device stream cannot hold. Such a stream writes only what its ring
+has, and no silence in place of what is not there yet. Only what the server has
+already played as silence is written as such, because the server drops it.
+
 ## The tap: a way out for what the guest plays
 
 `TapHost` (`tap.rs`) wraps the host backend of the machine, whichever it is,
