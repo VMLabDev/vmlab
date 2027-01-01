@@ -19,6 +19,7 @@ use crate::apple::mailbox;
 use crate::apple::rtkit::*;
 use crate::{IrqLine, Resettable, Snapshot};
 
+mod halts;
 mod jobs_27;
 mod sleep;
 mod thread;
