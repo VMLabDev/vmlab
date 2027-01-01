@@ -308,6 +308,25 @@ fn a_deleted_lab_is_forgotten_on_request() {
     assert!(f.mine("1"), "the other lab needs it");
 }
 
+/// A disk that cannot be looked at can be there, so its entry stays.
+#[test]
+fn a_disk_that_cannot_be_looked_at_is_not_forgotten() {
+    let f = fixture();
+    let base = f.install("1");
+    let lab = f.lab("lab");
+    f.clone_for(&lab, &base);
+    fs::remove_dir_all(&lab.root).unwrap();
+    symlink(&lab.root, &lab.root).unwrap();
+    let said = f.store.forget_uses(|e| e.lab == lab.root).unwrap_err();
+    let said = format!("{said:#}");
+    assert!(
+        said.contains("nobody knows whether it is gone") && said.contains("symbolic links"),
+        "{said}"
+    );
+    assert_eq!(f.entries(), 1);
+    assert!(f.mine("1"));
+}
+
 /// A lab folder that came back from a copy, and one that moves.
 #[test]
 fn a_lab_in_a_new_place_keeps_its_template() {
@@ -536,7 +555,7 @@ fn a_link_in_place_of_a_folder_has_no_marks_and_no_disks() {
     fs::rename(&marks, f.tmp.path().join("marks")).unwrap();
     symlink(&home, &marks).unwrap();
     let (entry, _) = f.store.listed_uses().unwrap().remove(0);
-    assert!(!f.store.is_marked(&entry));
+    assert!(!f.store.is_marked(&entry.version));
     assert!(f.store.correct_uses().is_err());
     assert_eq!(fs::read(&note).unwrap(), b"mine");
 

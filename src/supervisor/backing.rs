@@ -86,6 +86,34 @@ pub struct LabDisk {
     pub generation: Option<u32>,
 }
 
+/// The folders below `folder` that are labs, or have the working data of one,
+/// and those that could not be read. No link is followed.
+pub fn labs_below(folder: &Path) -> (Vec<PathBuf>, Vec<PathBuf>) {
+    let (mut labs, mut unread, mut left) = (Vec::new(), Vec::new(), vec![folder.to_path_buf()]);
+    while let Some(dir) = left.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            unread.push(dir);
+            continue;
+        };
+        let mut is_lab = false;
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let is_dir = entry.file_type().is_ok_and(|kind| kind.is_dir());
+            if name == crate::paths::LAB_FILE || name == crate::paths::LAB_DIR && is_dir {
+                is_lab = true;
+            } else if is_dir && name != ".git" {
+                left.push(entry.path());
+            }
+        }
+        if is_lab {
+            labs.push(dir);
+        }
+    }
+    labs.sort();
+    unread.sort();
+    (labs, unread)
+}
+
 /// Every qcow2 in the working data `lab_local`: a VM's disks
 /// (`vms/<machine>/*.qcow2`: `disk0.qcow2` and each `disk-<name>.qcow2`), a
 /// container's (`containers/<machine>/*.qcow2`), and every frozen disk

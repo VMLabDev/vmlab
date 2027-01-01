@@ -300,6 +300,21 @@ pub struct TemplateUse {
     /// Whether the disk is there. When it is not, the folder of the lab is
     /// missing or cannot be read.
     pub there: bool,
+    /// The account moved the version into the shared store, and labs from
+    /// before can need it. `lab` and `disk` are empty then.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub moved: bool,
+}
+
+/// What `store.scan_uses` found.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ScannedUses {
+    /// Each lab, with how many of its disks were looked at.
+    pub labs: Vec<(std::path::PathBuf, usize)>,
+    /// Folders that could not be read, so a lab can be in them.
+    pub unread: Vec<std::path::PathBuf>,
+    /// The versions that are held for labs which nobody knows of.
+    pub moved: Vec<StoredVersion>,
 }
 
 /// What `store.forget_uses` did.
