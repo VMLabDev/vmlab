@@ -338,7 +338,8 @@ mod tests {
             BufReader::new(&stream).read_line(&mut line).unwrap();
             let request: Value = serde_json::from_str(&line).unwrap();
             assert_eq!(request["args"]["text"].as_str().unwrap().len(), 3 << 20);
-            std::thread::sleep(Duration::from_secs(14));
+            // Model a 55 s upload and an 8 s guest reply at ten times speed.
+            std::thread::sleep(Duration::from_millis(6300));
             writeln!(stream, "{}", json!({"type":"resp","id":1,"ok":true})).unwrap();
         });
         let mut args = vec![
@@ -355,9 +356,10 @@ mod tests {
             LabClipboard::from_options(&options).unwrap().1
         };
         assert_eq!(parse(&args).timeout, Duration::from_secs(12));
-        args.extend(["--clipboard-timeout", "60"]);
+        args.extend(["--clipboard-timeout", "80"]);
         let mut lab = parse(&args);
-        assert_eq!(lab.timeout, Duration::from_secs(60));
+        assert_eq!(lab.timeout, Duration::from_secs(80));
+        lab.timeout /= 10;
         lab.set(&"x".repeat(3 << 20)).unwrap();
         server.join().unwrap();
     }
