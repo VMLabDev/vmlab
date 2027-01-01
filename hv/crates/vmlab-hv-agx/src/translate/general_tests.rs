@@ -248,7 +248,16 @@ fn a_preamble_that_cannot_be_split_stays_with_the_threads() {
 fn the_host_runs_each_operation_of_a_preamble() {
     const A: u64 = 0x2_0000_1000;
     // Uniform words: 5, -16, a pattern, the address `A`, and two for the result.
-    let words = [5, 0xffff_fff0, 0x1234_8765, A as u32, (A >> 32) as u32, 0, 0, 0];
+    let words = [
+        5,
+        0xffff_fff0,
+        0x1234_8765,
+        A as u32,
+        (A >> 32) as u32,
+        0,
+        0,
+        0,
+    ];
     let mut memory = |va: u64| match va.wrapping_sub(A) as i64 {
         -16 => 0xa7,
         0 => 0x4433_2211,
@@ -302,7 +311,16 @@ fn the_host_runs_each_operation_of_a_preamble() {
         ),
         (
             "icsel, signed",
-            [o::ICSEL | four | less, r32, five | SX, minus | SX, 1, 2, 0, 0],
+            [
+                o::ICSEL | four | less,
+                r32,
+                five | SX,
+                minus | SX,
+                1,
+                2,
+                0,
+                0,
+            ],
             2,
         ),
         (
@@ -381,10 +399,23 @@ fn the_host_runs_each_operation_of_a_preamble() {
             [o::SHL | three, r32, 0, bits, 8, 0, 0, 0xff],
             0x6500,
         ),
-        ("shl by 40", [o::SHL | three, r32, 0, bits, 40, 0, 0, all], 0),
+        (
+            "shl by 40",
+            [o::SHL | three, r32, 0, bits, 40, 0, 0, all],
+            0,
+        ),
         (
             "a load of two words",
-            [o::LOAD | 2 << 12 | 2 << 16 | 3 << 20, r32, at, 0, 0, 0, 1, 0],
+            [
+                o::LOAD | 2 << 12 | 2 << 16 | 3 << 20,
+                r32,
+                at,
+                0,
+                0,
+                0,
+                1,
+                0,
+            ],
             0xccbb_aa99_8877_6655,
         ),
         (
