@@ -7,7 +7,7 @@ Vulkan through ash. Audio stays in the hypervisor.
 ## Run the viewer
 
 Build with `cargo build -p vmlab-hv-viewer`. The host needs a Vulkan loader and
-graphics ICD, libwayland-client, libxkbcommon, and the X11 libraries. Hardware
+graphics ICD (not in WSL, see "Two ways to draw"), libwayland-client, libxkbcommon, and the X11 libraries. Hardware
 import tests also link libgbm, already used by the device crate.
 
 ```sh
@@ -64,7 +64,32 @@ reserved by the compositor may remain unavailable.
 
 Use `--shm` to disable dma-buf negotiation. WSLg detection also selects this
 mode when `/mnt/wslg` exists or `WAYLAND_DISPLAY` is under that directory.
-Vulkan is still required for shared-memory presentation.
+
+## Two ways to draw
+
+The viewer draws with Vulkan, or over X11 with shared memory and without Vulkan.
+Outside of WSL it is always Vulkan. In WSL the viewer looks at the Vulkan device
+before it opens the window:
+
+| Vulkan in WSL | Way |
+|---|---|
+| Its device is a graphics card | Vulkan, in an X11 window |
+| Its device is only the processor, or it does not start | X11 with shared memory |
+| It fails later | X11 with shared memory from then on, in the same window |
+
+Without an X server (`DISPLAY`) WSL gets Vulkan in a Wayland window, and nothing takes
+over when Vulkan fails.
+
+`--draw auto|vulkan|x11`, or `VMLAB_VIEWER_DRAW` for a viewer that vmlab starts, chooses
+by hand. `vulkan` leaves the kind of window to the desktop, also in WSL. `x11` works on
+each Linux desktop with an X server. The first line that the viewer prints names the
+way and the reason. App mode prints it only in WSL or after a choice by hand.
+
+The way over X11 (`src/x11.rs`) compares squares of 64x64 pixels with the last
+picture and copies only the ones that changed. The X server takes them out of a memfd
+(MIT-SHM 1.2). A server that cannot do that gets the pixels through its connection.
+A guest that has not the size of the window is scaled with the same filter as in
+Vulkan. A dma-buf cannot be shown this way.
 
 Resize requests follow the window after 200 ms without another size change.
 Guests decide whether to apply them. Guests with fixed VGA modes are letterboxed.
@@ -158,7 +183,8 @@ below. No timing claim is inferred from a passing unit test.
 
 Run `cargo test -p vmlab-hv-viewer -- --nocapture` for fake-server tests, an
 offscreen Vulkan damage test, a private-Xvfb executable test, and the S1 guest
-test. The window test never uses the owner's display or clipboard. Missing
+test. The window test runs with Vulkan and over X11 without it, and never uses the owner's
+display or clipboard. Missing
 Vulkan, Xvfb, KVM, firmware, or guest assets produce named skips where relevant.
 S1 uses the Ubuntu template discovered by the existing template convention, or
 `VMLAB_HV_UBUNTU_26_04`. `VMLAB_HV_BINARY` selects an already-built hypervisor.
@@ -202,6 +228,11 @@ only render-node allocations, without modesetting or driver changes. Without
 `VMLAB_VIEWER_DRM_NODE`, it prints a skip. The test allocates a GBM buffer using
 a one-plane modifier advertised by Vulkan, imports it once, and checks bytes
 through three GPU write/read and release/reacquire cycles.
+
+`tests/speed.rs` measures pictures per second and the time from a click to the changed
+picture in a window of 1920x1080 on the desktop of `DISPLAY`. For a desktop in a VM,
+`on_the_screen` counts on the screen of the VM at the same time. Both run only when asked
+for (`docs/plans/server-mode/s4-wsl.md`).
 
 The workspace gate is `just ci::check`. To regenerate the committed shaders,
 run `glslangValidator -V` on `src/quad.vert` and `src/quad.frag`, with `-o` set

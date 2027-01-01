@@ -94,6 +94,18 @@ fn click_during_frame_stream() {
     exercise("latency");
 }
 
+/// All of the above without Vulkan.
+#[test]
+fn executable_draws_over_x11_on_private_display() {
+    exercise("x11");
+}
+
+/// In WSL a viewer without a Vulkan driver finds the way over X11 by itself.
+#[test]
+fn executable_in_wsl_without_vulkan_draws_over_x11() {
+    exercise("wsl");
+}
+
 /// The release chord with a right click opens the menu, and the guest gets the keys of
 /// the entry and nothing of the mouse.
 fn menu_sends_keys(
@@ -205,7 +217,8 @@ fn exercise(mode: &str) {
             Ok(!devices?.is_empty())
         })()
     };
-    if !available.unwrap_or(false) {
+    let without_vulkan = matches!(mode, "x11" | "wsl");
+    if !without_vulkan && !available.unwrap_or(false) {
         eprintln!("SKIP viewer window: no Vulkan physical device");
         return;
     }
@@ -250,21 +263,32 @@ fn exercise(mode: &str) {
         drop(UnixListener::bind(&socket).unwrap());
     }
     let stderr = directory.path().join("viewer.log");
-    let mut viewer = ManagedChild::helper(
-        Command::new(
-            std::env::var_os("VMLAB_VIEWER_TEST_BINARY")
-                .unwrap_or_else(|| env!("CARGO_BIN_EXE_vmlab-hv-viewer").into()),
-        )
+    let mut command = Command::new(
+        std::env::var_os("VMLAB_VIEWER_TEST_BINARY")
+            .unwrap_or_else(|| env!("CARGO_BIN_EXE_vmlab-hv-viewer").into()),
+    );
+    command
         .args(["--display"])
         .arg(&socket)
         .env("DISPLAY", &display)
         .env_remove("WAYLAND_DISPLAY")
+        .env_remove("VMLAB_VIEWER_DRAW")
         .env("WINIT_UNIX_BACKEND", "x11")
         .env("VMLAB_VIEWER_PRESENT_MODE", mode)
         .stdout(Stdio::null())
-        .stderr(File::create(&stderr).unwrap()),
-    )
-    .unwrap();
+        .stderr(File::create(&stderr).unwrap());
+    match mode {
+        "x11" => {
+            command.args(["--draw", "x11"]);
+        }
+        "wsl" => {
+            command
+                .env("WAYLAND_DISPLAY", "/mnt/wslg/runtime-dir/wayland-0")
+                .env("VK_DRIVER_FILES", "/dev/null");
+        }
+        _ => {}
+    }
+    let mut viewer = ManagedChild::helper(&mut command).unwrap();
     let mut startup_window = 0;
     wait(|| {
         assert!(
@@ -368,6 +392,14 @@ fn exercise(mode: &str) {
             .lines()
             .all(|line| !line.contains("Connection refused") && !line.contains("No such file"))
     );
+    let way = match mode {
+        "x11" => "drawing over X11 with shared memory: it was asked for",
+        "wsl" => "drawing over X11 with shared memory: Vulkan failed: ",
+        _ => "drawing with Vulkan: ",
+    };
+    let log = std::fs::read_to_string(&stderr).unwrap();
+    assert!(log.contains(way), "{log}");
+    assert!(!log.contains("does not take shared memory"), "{log}");
     if mode == "fifo" {
         std::fs::remove_file(&socket).unwrap();
     }
@@ -1186,6 +1218,14 @@ fn exercise(mode: &str) {
     connection.map_window(window).unwrap().check().unwrap();
     connection.flush().unwrap();
     wait(|| pixel(500, 300)[..3] == [255, 0, 255]);
+    if mode == "wsl" {
+        // Without a grab the keys go to the focus, which the window lost.
+        connection
+            .set_input_focus(InputFocus::PARENT, window, x11rb::CURRENT_TIME)
+            .unwrap()
+            .check()
+            .unwrap();
+    }
     for (kind, key) in [(BUTTON_PRESS_EVENT, 1), (KEY_PRESS_EVENT, 38)] {
         connection
             .xtest_fake_input(kind, key, x11rb::CURRENT_TIME, root, 0, 0, 0)
