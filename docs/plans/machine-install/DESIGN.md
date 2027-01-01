@@ -293,11 +293,16 @@ says so.
 - **G2.** Each tap belongs to the account that asked for it (`TUNSETOWNER` with the real uid,
   right after the first queue, before the tap is up). The kernel has no call that makes a tap
   with its owner in one step, and another member can take a queue between the two. So the
-  helper then asks the kernel for the number of queues, and gives up a tap that has one it did
-  not open. After the owner is set nobody else can take one. The helper passes no name, map or
-  program of one connection to another. *Test (5):* a second account cannot open a tap of the
-  first one by its name, and gets no queue of a tap that the helper hands out while it tries
-  all the time.
+  helper then asks the kernel about the tap, and gives it up when it has a queue that the
+  helper did not open, another owner, or the flag that keeps it without a queue. The owner set
+  once is not enough: whoever holds a queue can set the owner and the flag too, without any
+  right, and then close the queue. All three facts come from one answer of the kernel. When
+  they are right, no stranger holds a queue, so none can change the owner, and the owner keeps
+  strangers from taking one later. The helper passes no name, map or program of one connection
+  to another. *Test (5):* a second account cannot open a tap of the first one by its name.
+  While it takes queues all the time, and also makes itself the owner or sets the flag and
+  leaves, each tap that the helper hands out belongs to the first account, has no strange
+  queue, and is gone after its release.
 - **G3.** The rights of the devices come from the groups of the distribution:
 
   | | `/dev/kvm`, `/dev/vhost-net` | Render nodes | `/dev/net/tun` | `/dev/udmabuf` | Groups to add |
@@ -328,7 +333,7 @@ What a member reaches through the helper, from a review of its code:
 |---|---|---|
 | Programs | Load the two BPF programs that are built into the helper | No request has a program, an object file or the name of an interface. An unknown request or field is refused before any kernel call |
 | Maps | Write the maps of an own connection: slots that lead to own taps, and unicast MACs | Each start of the helper is a process with one connection. It pins no map, gives out no descriptor of one, and opens none by its number |
-| Taps | Make taps, and do to them what the holder of a queue can, such as keep one after the helper ends | G2. A slot or a release takes only a tap that this connection made |
+| Taps | Make taps, and do to them what the holder of a queue can, such as keep one after the helper ends. Hold a queue of a new tap of another member until the helper has asked the kernel about it | G2: the helper gives up a tap with a strange queue, another owner or the permanent flag, before it is up. A slot or a release takes only a tap that this connection made |
 | Sockets | Put own unix sockets into an own map | The caller must hold the socket, and its kind is checked |
 | Network of the host | Nothing | The tap gets its program and the blackhole qdisc before it is up, and keeps both until it is gone. The program drops what it does not know. When the caller ends the helper too early, the tap stays down, and only `CAP_NET_ADMIN` can change that |
 | The helper of another member | Nothing | It runs with the uid of that member, so the kernel refuses signals and tracing. |

@@ -36,9 +36,11 @@ pub struct VnetTap {
 /// Create raw AF_XDP queues with the link down, 12-byte headers and no offloads.
 ///
 /// The device gets its owner right after its first queue. Another account can
-/// still take a queue between these two steps, so the caller compares the
-/// number of queues that the kernel has with `queue_pairs` before it uses the
-/// device. No stranger can take one after that.
+/// still take a queue between these two steps. Who holds a queue can also set
+/// the owner and make the device permanent, at any time until it closes the
+/// queue. So before the caller uses the device, it asks the kernel in one
+/// question for the number of queues, the owner and the permanent flag. Only
+/// when all three are as made here can no stranger take a queue after that.
 pub fn create_vnet(pattern: &str, mtu: u32, queue_pairs: u16, owner: u32) -> io::Result<VnetTap> {
     create_vnet_with(pattern, queue_pairs, |name| {
         let flags = libc::IFF_MULTI_QUEUE | libc::IFF_VNET_HDR;

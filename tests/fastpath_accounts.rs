@@ -170,6 +170,17 @@ fn take_queue(name: &str, flags: i32) -> std::io::Result<std::fs::File> {
     }
 }
 
+/// Calls that set something of a tap, for who holds a queue of it.
+const TUNSETPERSIST: nix::libc::c_ulong = 0x4004_54cb;
+const TUNSETOWNER: nix::libc::c_ulong = 0x4004_54cc;
+
+fn set(queue: &std::fs::File, what: nix::libc::c_ulong, value: u32) -> bool {
+    // SAFETY: the file is open, and both calls take a number, not a pointer.
+    #[allow(unsafe_code)]
+    let result = unsafe { nix::libc::ioctl(queue.as_raw_fd(), what, u64::from(value)) };
+    result == 0
+}
+
 const MULTI_QUEUE: i32 = nix::libc::IFF_MULTI_QUEUE | nix::libc::IFF_VNET_HDR;
 
 /// What a copy of this program does as another account: one try for a named
@@ -196,20 +207,37 @@ fn role() {
         seen.store(true, std::sync::atomic::Ordering::Relaxed);
     });
     println!("\nready");
-    let (mut held, mut taken) = (std::collections::VecDeque::new(), 0);
+    let me = nix::unistd::getuid().as_raw();
+    let (mut held, mut taken, mut left) = (std::collections::VecDeque::new(), 0u32, 0);
     while !end.load(std::sync::atomic::Ordering::Relaxed) {
         for number in 0..4 {
-            if let Ok(queue) = take_queue(&format!("vmfp{number}"), MULTI_QUEUE) {
-                taken += 1;
+            let Ok(queue) = take_queue(&format!("vmfp{number}"), MULTI_QUEUE) else {
+                continue;
+            };
+            taken += 1;
+            if taken.is_multiple_of(4) {
                 held.push_back(queue);
+                continue;
             }
+            // Let the helper set its owner, each time a little longer, then
+            // set the own one and leave before the helper counts the queues.
+            let wait = Duration::from_micros(u64::from(taken % 50) * 2);
+            let start = Instant::now();
+            while start.elapsed() < wait {
+                std::hint::spin_loop();
+            }
+            let mut done = set(&queue, TUNSETOWNER, me);
+            if taken.is_multiple_of(3) {
+                done &= set(&queue, TUNSETPERSIST, 1);
+            }
+            left += u32::from(done);
         }
         // Keep one for a while, so that the other side sees what it means.
         if held.len() > 2 {
             held.pop_front();
         }
     }
-    println!("\ntaken {taken}");
+    println!("\ntaken {taken}, {left} of them left with another owner");
 }
 
 fn as_role(user: &str, program: &Path, what: &str) -> Command {
@@ -258,9 +286,23 @@ fn taps_belong_to_who_asked(program: &Path) {
     }
 }
 
+const IFF_PERSIST: u32 = 0x0800;
+
+/// Removes the refused taps that the other account made permanent, or they
+/// would take the few names that it tries.
+fn remove_kept_taps() {
+    for number in 0..4 {
+        if let Ok(queue) = take_queue(&format!("vmfp{number}"), MULTI_QUEUE) {
+            assert!(set(&queue, TUNSETPERSIST, 0));
+        }
+    }
+}
+
 /// Bob tries all the time to take a queue of each new tap of Alice. A tap that
 /// the helper hands out must have none of his: it is gone once Alice has
-/// released it, and a queue of his would keep it.
+/// released it, and a queue of his would keep it. He also makes himself the
+/// owner or keeps the tap for ever, and leaves, so what is handed out must
+/// belong to Alice and end with her.
 fn no_queue_is_taken_while_a_tap_is_made(program: &Path) {
     let mut racer = as_role("bob", program, "race")
         .stdin(Stdio::piped())
@@ -272,17 +314,29 @@ fn no_queue_is_taken_while_a_tap_is_made(program: &Path) {
 
     let alice = Helper::start("alice", MACHINE);
     let engine = alice.load();
-    let (mut made, mut refused) = (0, 0);
+    let (mut made, mut refused, mut owned, mut kept) = (0, 0, 0, 0);
+    let (alices, bobs) = (uid("alice"), uid("bob"));
     let end = Instant::now() + Duration::from_secs(15);
     while Instant::now() < end {
+        remove_kept_taps();
         let tap = alice.tap(engine, Some(2));
         let Some(name) = tap["name"].as_str() else {
             let reason = tap["reason"].as_str().unwrap_or_default();
             assert!(reason.contains("another program opened it"), "{tap}");
             refused += 1;
+            // Only the count of queues was wrong in the other ones.
+            if reason.contains("attached: 2, detached: 0 }, not") {
+                owned += u32::from(reason.contains(&format!("owner: Some({bobs})")));
+                kept += u32::from(reason.contains("persistent: true"));
+            }
             continue;
         };
         made += 1;
+        let read = |what: &str| std::fs::read_to_string(device(name).join(what)).unwrap();
+        assert_eq!(read("owner").trim(), alices, "{name} belongs to another one");
+        let flags = read("tun_flags");
+        let flags = u32::from_str_radix(flags.trim().trim_start_matches("0x"), 16).unwrap();
+        assert_eq!(flags & IFF_PERSIST, 0, "{name} stays for ever");
         let release = json!({"op": "xdp_release", "engine": engine, "ifindex": tap["ifindex"]});
         assert_eq!(alice.ask(&release).unwrap()["reply"], "done");
         let gone = Instant::now() + Duration::from_secs(1);
@@ -297,8 +351,13 @@ fn no_queue_is_taken_while_a_tap_is_made(program: &Path) {
         .find(|line| line.starts_with("taken"))
         .expect("the other account ended early");
     racer.wait().unwrap();
-    println!("taps made {made}, refused {refused}; the other account: {taken}");
+    println!(
+        "taps made {made}, refused {refused}, of these with no strange queue but his owner \
+         {owned}, his flag {kept}; the other account: {taken}"
+    );
     assert!(made > 20, "only {made} taps");
+    // Else the run says nothing about an account that came and left.
+    assert!(owned > 0, "he never left a tap with himself as the owner");
 }
 
 fn vmlab(user: &str, words: &[&str]) -> String {
