@@ -276,13 +276,12 @@ def a_break(h, members) -> None:
         members.run("anna", "mkdir", "-m", "700", str(STORE / ".staging-deep/closed"))
         members.run("anna", "ln", "-s", "/home/ben", str(STORE / ".staging-deep/home"))
         members.run("anna", "ln", "-s", "/home/ben", str(STORE / ".staging-link"))
-        home = sorted(os.listdir("/home/ben"))
+        home = [os.stat("/home/ben").st_mode, sorted(os.listdir("/home/ben"))]
         members.vmlab("ben", "daemon", "stop")
         members.vmlab("ben", "daemon", "start")
         h.wait_until(lambda: not work.exists(), timeout=20, what="the daemon of ben to remove the rest")
         h.wait_until(lambda: not list(STORE.glob(".staging-[cd]*")), timeout=20, what="the daemon of ben to remove the closed folders")
-        want(sorted(os.listdir("/home/ben")) == home, "the sweep followed a link into the home of ben")
-        want(stat.S_IMODE(os.stat("/home/ben").st_mode) & 0o2070 == 0, "the home of ben is open to a group")
+        want([os.stat("/home/ben").st_mode, sorted(os.listdir("/home/ben"))] == home, "the sweep followed a link into the home of ben")
         (STORE / ".staging-link").unlink()
     finally:
         registry.go.set()

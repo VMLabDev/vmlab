@@ -382,7 +382,11 @@ mod tests {
         copy_tree(&from, staging.folder()).unwrap();
         share_tree(staging.folder(), group(), 0o440).unwrap();
         assert_untouched(&home);
-        for (path, is) in [("", SHARED_MODE), ("variants/a", SHARED_MODE), ("disk", 0o440)] {
+        for (path, is) in [
+            ("", SHARED_MODE),
+            ("variants/a", SHARED_MODE),
+            ("disk", 0o440),
+        ] {
             assert_eq!(mode(&away.join(path)), is, "{path}");
         }
         assert_eq!(fs::read(away.join("variants/a/disk")).unwrap(), b"overlay");
