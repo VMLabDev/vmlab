@@ -266,8 +266,8 @@ Both kernel tiers need `CAP_BPF` and `CAP_NET_ADMIN`, held only by the
 every privileged step. Each daemon proves a tier works on its host, loading the
 programs and pushing frames through throwaway taps or sockets, before using it.
 Without the helper's capabilities, or on WSL 2, a daemon degrades to userspace
-silently. The installer offers to grant the helper both capabilities with
-`setcap`. The gateway MAC and the service and trunk ports
+silently. Machine installs and updates grant both capabilities to the
+helper automatically unless given `--no-fastpath`. The gateway MAC and the service and trunk ports
 never enter the kernel forwarding tables, so DHCP, DNS, NAT, rules and forwards
 behave identically on every tier. Force a tier with `fastpath` in the host
 configuration or the `VMLAB_FASTPATH` environment variable.

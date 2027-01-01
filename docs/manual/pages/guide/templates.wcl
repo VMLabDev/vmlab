@@ -157,7 +157,7 @@ page guide_templates {
   h2 "The store"
 
   p <<DOC
-    The store lives at `~/.local/share/vmlab/templates/`, laid out as
+    The private store at `~/.local/share/vmlab/templates/` and the shared store at `/var/lib/vmlab/templates/` both use
     `<arch>/<name>/<version>/`. Reads are lock-free. Every mutation, whether
     an install, a removal or an import, holds an exclusive lock on the store,
     and content only ever enters it by an atomic rename of a fully staged
@@ -177,9 +177,11 @@ page guide_templates {
   DOC
 
   p <<DOC
-    A template of another member decides what runs in your machine, and never
-    reaches your account on this computer. vmlab follows no link in a shared
-    store and refuses a disk there that names another file, each time that it
+    An absolute `template_store` setting takes priority. A non-default
+    `XDG_DATA_HOME` skips automatic selection of the shared store. With both
+    stores, the newest version wins and the private copy wins ties.
+    Members control guest content. The built-in reader checks shared disks
+    as it opens them. The `qemu-img` fallback checks before the tool
     opens one. A first-boot script, which runs on this computer as your
     account, waits until you agree to it with
     [`vmlab template trust`](cmd_template). Each member can read the

@@ -61,7 +61,11 @@ case $GPU in
 esac
 # WIN3D_ISO=1 goes through the isolated supervisor.
 if [ "${WIN3D_ISO:-0}" = 1 ]; then ISO=1; export VMLAB=$REPO/labs/zeus/vmlab-iso.sh
-else ISO=0; export VMLAB=$HOME/.local/bin/vmlab; fi
+else
+    ISO=0
+    VMLAB=$(command -v vmlab)
+    export VMLAB
+fi
 vmlab() { "$VMLAB" "$@"; }
 vmlab_state() { # the XDG_STATE_HOME the lab's supervisor uses
     if [ "$ISO" = 1 ]; then "$VMLAB" --state-home; else echo "${XDG_STATE_HOME:-$HOME/.local/state}"; fi

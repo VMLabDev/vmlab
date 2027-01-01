@@ -21,13 +21,12 @@ fn steamos_venus_vulkan_device_and_frames() {
         return;
     };
     let node = PathBuf::from(node);
-    let home = PathBuf::from(std::env::var_os("HOME").unwrap());
     let template = std::env::var_os("VMLAB_HV_TEST_VENUS_DISK")
         .map(PathBuf::from)
         .unwrap_or_else(|| {
-            home.join(".local/share/vmlab/templates/x86_64/steamos/3.8.14.3/disk.qcow2")
+            vmlab_hv_tests::installed("templates/x86_64/steamos/3.8.14.3/disk.qcow2")
         });
-    let firmware = home.join(".local/share/vmlab/guest/firmware/x86_64");
+    let firmware = vmlab_hv_tests::installed("guest/firmware/x86_64");
     if !Path::new("/dev/kvm").exists()
         || !template.is_file()
         || !firmware.join("OVMF_CODE_4M.fd").is_file()

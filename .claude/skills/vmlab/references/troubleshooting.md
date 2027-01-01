@@ -48,7 +48,7 @@ A `secure_boot = true` machine whose firmware lookup fails is refused earlier, a
 no micro-VM guest asset for {arch} (need vmlinuz + initramfs.img); searched: {dirs}. Build one with `guest/build-asset.sh {arch}` and install it into one of those directories (or point VMLAB_GUEST_ASSET_DIR at guest/dist).
 ```
 
-A lab container boots a micro-VM from a kernel and initramfs that ship with vmlab, not with the image. vmlab looks for them under `$VMLAB_GUEST_ASSET_DIR/<arch>/`, then `/usr/share/vmlab/guest/<arch>/`, then `~/.local/share/vmlab/guest/<arch>/`. None of those held both files.
+A lab container boots a micro-VM from a kernel and initramfs that ship with vmlab, not with the image. vmlab looks for them under `$VMLAB_GUEST_ASSET_DIR/<arch>/`, then the running build's `../guest/<arch>/`, then `/usr/share/vmlab/guest/<arch>/`, then `~/.local/share/vmlab/guest/<arch>/`. None of those held both files.
 
 A packaged install puts the asset under `/usr/share/vmlab/guest`. From a source checkout, build it with `guest/build-asset.sh <arch>` and either copy `guest/dist` into one of the searched directories or export `VMLAB_GUEST_ASSET_DIR=guest/dist` for the daemons. The agent binary a template bake needs has the same search path and the same shape of message, naming `guest/build-agent.sh <os>-<arch>` instead.
 
@@ -449,7 +449,7 @@ network fast path: userspace (mode auto)
 
 | Reason | Fix |
 | --- | --- |
-| `… — grant the vmlab-fastpath helper CAP_BPF + CAP_NET_ADMIN to enable …` | Grant both capabilities to the helper beside `vmlab` (`install.sh --fastpath`, or `sudo setcap cap_bpf,cap_net_admin+ep` on it), then restart the daemons. The `vmlab` binary itself needs none. |
+| `… — grant the vmlab-fastpath helper CAP_BPF + CAP_NET_ADMIN to enable …` | Rerun the machine install without `--no-fastpath`, check for warnings and restart the daemons. For a per-user release use `--fastpath`. The `vmlab` binary itself needs none. |
 | `the fast-path helper {path} is not installed (vmlab looks for it beside its own binary)` | Install `vmlab-fastpath` beside `vmlab`; `install.sh` does, and `cargo build` puts it in the same target directory. `VMLAB_FASTPATH_HELPER` names another path. |
 | `creating a tap needs CAP_NET_ADMIN on the vmlab-fastpath helper. …` | Grant the helper its capabilities; in a container, add `--cap-add NET_ADMIN --cap-add BPF`. |
 | ``the tun driver is not loaded. Run `modprobe tun` on the host (not inside the container) and restart vmlab`` | As it says. If the kernel was upgraded in place, the longer variant of this message tells you to reboot first. |

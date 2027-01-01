@@ -30,15 +30,19 @@ RUN_DIR = os.path.join(BENCH_DIR, "run")
 
 # VMLAB_BENCH_TEMPLATE_ROOT names another root, for a guest made for one
 # card (phase-aarch64-v8x K6: `measure/disk16k.py` writes `debian-13-16k`).
-TEMPLATE_ROOT = os.environ.get(
-    "VMLAB_BENCH_TEMPLATE_ROOT", os.path.expanduser("~/.local/share/vmlab/templates")
-)
+TEMPLATE_ROOT = os.environ.get("VMLAB_BENCH_TEMPLATE_ROOT")
+DEFAULT_DATA = os.path.expanduser("~/.local/share")
+DATA = os.environ.get("XDG_DATA_HOME") or DEFAULT_DATA
+GUEST = "/usr/local/lib/vmlab/current/guest"
+if not os.path.isdir(GUEST):
+    GUEST = os.path.join(DATA, "vmlab/guest")
+
 # What vmlab's firmware::Sources::installed picks on this host (notes/03).
 # VMLAB_HV_FIRMWARE_DIR_AARCH64 names another directory of the AAVMF pair,
 # as for the virt tests of vmlab-hv (guest/build-firmware.sh aarch64).
 AARCH64_FIRMWARE_DIR = os.environ.get(
     "VMLAB_HV_FIRMWARE_DIR_AARCH64",
-    os.path.expanduser("~/.local/share/vmlab/guest/firmware/aarch64"),
+    os.path.join(GUEST, "firmware/aarch64"),
 )
 FIRMWARE = {
     "aarch64": (
@@ -101,9 +105,7 @@ SEABIOS = "/usr/share/qemu/bios-256k.bin"
 # plain pairing) — the highest-priority source on this host.
 # VMLAB_BENCH_OVMF_DIR names another directory holding the same two files,
 # for a host where the bundle is not installed.
-OVMF_DIR = os.environ.get("VMLAB_BENCH_OVMF_DIR") or os.path.expanduser(
-    "~/.local/share/vmlab/guest/firmware/x86_64"
-)
+OVMF_DIR = os.environ.get("VMLAB_BENCH_OVMF_DIR") or os.path.join(GUEST, "firmware/x86_64")
 OVMF_CODE = os.path.join(OVMF_DIR, "OVMF_CODE_4M.fd")
 OVMF_VARS = os.path.join(OVMF_DIR, "OVMF_VARS_4M.fd")
 # The iPXE ROM the hv NIC carries (just firmware-ipxe-build). QEMU's NIC
@@ -765,18 +767,27 @@ class HvControlClient:
 # ---------------------------------------------------------------------------
 
 
+def template_dirs(arch, guest):
+    if TEMPLATE_ROOT:
+        yield os.path.join(TEMPLATE_ROOT, arch, guest)
+        return
+    yield os.path.join(DATA, "vmlab/templates", arch, guest)
+    if DATA == DEFAULT_DATA:
+        yield os.path.join("/var/lib/vmlab/templates", arch, guest)
+
+
 def latest_template(arch, guest):
-    """The newest version dir of a template; templates are never written."""
-    guest_dir = os.path.join(TEMPLATE_ROOT, arch, guest)
-    if not os.path.isdir(guest_dir):
-        raise BenchError(f"no template for {arch}/{guest}: {guest_dir} missing")
+    """The newest version across the private and shared stores."""
     versions = []
-    for name in os.listdir(guest_dir):
-        disk = os.path.join(guest_dir, name, "disk.qcow2")
-        if os.path.isfile(disk):
-            versions.append((_version_key(name), name))
+    for guest_dir in template_dirs(arch, guest):
+        if not os.path.isdir(guest_dir):
+            continue
+        for name in os.listdir(guest_dir):
+            disk = os.path.join(guest_dir, name, "disk.qcow2")
+            if os.path.isfile(disk):
+                versions.append((_version_key(name), name))
     if not versions:
-        raise BenchError(f"no disk.qcow2 under {guest_dir}")
+        raise BenchError(f"no disk.qcow2 for {arch}/{guest} in the template store")
     return max(versions)[1]
 
 
@@ -804,7 +815,10 @@ def template_disk(arch, guest, version):
     """The template's backing disk. The windows-10 template boots its
     sysprep-generalized `standard` variant when one is present — the disk
     vmlab itself picks (labd template resolution, acceptance::template)."""
-    base = os.path.join(TEMPLATE_ROOT, arch, guest, version)
+    for directory in template_dirs(arch, guest):
+        base = os.path.join(directory, version)
+        if os.path.isfile(os.path.join(base, "disk.qcow2")):
+            break
     disk = os.path.join(base, "disk.qcow2")
     if guest == "windows-10":
         standard = os.path.join(base, "variants", "standard", "disk.qcow2")

@@ -65,8 +65,7 @@ fn linux_bar2_publisher_native_vnc_and_stale_fallback() {
         .tempdir_in("/tmp")
         .unwrap();
     let path = dir.path();
-    let firmware = PathBuf::from(std::env::var_os("HOME").unwrap())
-        .join(".local/share/vmlab/guest/firmware/x86_64");
+    let firmware = vmlab_hv_tests::installed("guest/firmware/x86_64");
     let disk_dir = tempfile::tempdir().unwrap();
     let disk = disk_dir.path().join("disk.qcow2");
     vmlab_disk::ops::create_linked_clone(&PathBuf::from(template), &disk).unwrap();

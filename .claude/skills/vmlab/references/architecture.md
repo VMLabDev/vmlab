@@ -9,8 +9,7 @@ directly over QMP with no libvirt in between.
 vmlab is a two-tier daemon system with a thin client in front of it. The
 `vmlab` command is a client. It never runs a VM itself.
 
-- **The supervisor, `vmlabd`.** One per user, started automatically by the CLI
-  the first time it is needed. It keeps the registry of running labs, owns the
+- **The supervisor, `vmlabd`.** One per user, started by the systemd user unit or on demand. It keeps the registry of running labs, owns the
   global segments that span labs (see networking.md), serialises every write to
   the template store (see templates.md), runs host-level watchdogs such as
   `host.disk_low`, and aggregates the event stream of every lab on the host.
@@ -196,7 +195,7 @@ corresponding environment variable.
 | --- | --- |
 | `<lab>/vmlab.wcl` | The lab definition. The CLI finds it by walking up from the current directory, the way git finds a repository. |
 | `<lab>/.vmlab/` | Lab-local working data: linked-clone disks, snapshot data, built ISO and floppy images, TPM state, persisted lab state, the workspace sync ledger. Safe to delete when the lab is down. Gitignore it. |
-| `~/.local/share/vmlab/templates/` | The template store, laid out as `<arch>/<name>/<version>/`. |
+| `/var/lib/vmlab/templates/` (shared), `~/.local/share/vmlab/templates/` (private) | The template store, laid out as `<arch>/<name>/<version>/`. |
 | `~/.local/share/vmlab/oci/` | The digest-addressed cache of pulled container images. |
 | `~/.local/state/vmlab/` | Daemon state, per-lab and per-machine logs as JSON lines, event history. |
 | `~/.config/vmlab/` | The host configuration file and user profile overrides (see host-profiles.md). |
@@ -216,7 +215,7 @@ labs never collide. The lab file stays where it is.
 
 | Root | Default | Override | Holds |
 | --- | --- | --- | --- |
-| Data | `~/.local/share/vmlab` | `XDG_DATA_HOME` | The template store, the container-image cache, guest assets, build caches. |
+| Data | `~/.local/share/vmlab` | `XDG_DATA_HOME` | Private templates, the container-image cache, guest assets, build caches. |
 | State | `~/.local/state/vmlab` | `XDG_STATE_HOME` | Daemon logs, per-lab logs and event history, the lab registry. |
 | Config | `~/.config/vmlab` | `XDG_CONFIG_HOME` | The host configuration file, registry namespaces, profile overrides. |
 | Runtime | `$XDG_RUNTIME_DIR/vmlab` | `XDG_RUNTIME_DIR` | Every control socket. When the variable is unset: `/run/user/<uid>/vmlab`, or `/tmp/vmlab-<uid>` where there is no such directory, as on some WSL setups. |
@@ -237,11 +236,11 @@ deployments.
 | `templates/.lock` | The advisory lock every store mutation holds. |
 | `templates/.oci-pull/` | Staging for a registry pull in progress. |
 | `oci/` | The digest-addressed container-image cache: `blobs/sha256/`, `images/sha256/<manifest>/` with `manifest.json`, `config.json` and `rootfs.sqfs`, and `refs/<host>/<repo>/<tag>` recording the last digest a tag resolved to. See containers.md. |
-| `guest/<arch>/` | The container micro-VM kernel and initramfs, `guest/agent/<os>-<arch>/` the guest agent binaries, and `guest/firmware/<arch>/` the UEFI firmware vmlab boots its VMs with, when installed here rather than under `/usr/share/vmlab/guest`. |
+| `guest/<arch>/` | The container micro-VM kernel and initramfs, `guest/agent/<os>-<arch>/` the guest agent binaries, and `guest/firmware/<arch>/` the UEFI firmware vmlab boots its VMs with, for a per-user install. |
 | `cache/artefacts/` | Content-addressed downloads a template build's `source {}` fetched. |
 | `cache/builds/` | Working directories of template builds. |
 | `cache/oci-push/` | Working directory of a registry push. |
-| `~/.local/share/config-weave/bin` | Where the playbook engine's guest binaries are looked for, unless `VMLAB_CONFIG_WEAVE_DIR` says otherwise. See automation.md. |
+| `~/.local/share/config-weave/bin` | Fallback after host and environment overrides and the running build's `../config-weave`. See automation.md. |
 
 ### State root
 
@@ -319,8 +318,8 @@ keeps disk clones off a slow filesystem such as a bind mount.
 | `XDG_DATA_HOME`, `XDG_STATE_HOME`, `XDG_CONFIG_HOME`, `XDG_RUNTIME_DIR` | Move the four roots above. |
 | `HOME` | The base of every default root. |
 | `VMLAB_WORK_DIR` | Relocates every lab's `.vmlab/` under one base, as described above. |
-| `VMLAB_GUEST_ASSET_DIR` | Searched first for the micro-VM kernel and initramfs (`<arch>/`), the agent binaries (`agent/<os>-<arch>/`) and the bundled UEFI firmware (`firmware/<arch>/`), before `/usr/share/vmlab/guest` and the data root's `guest/`. |
-| `VMLAB_CONFIG_WEAVE_DIR` | Where the playbook engine's guest binaries are, instead of `~/.local/share/config-weave/bin`. |
+| `VMLAB_GUEST_ASSET_DIR` | Searched first for the micro-VM kernel and initramfs (`<arch>/`), the agent binaries (`agent/<os>-<arch>/`) and the bundled UEFI firmware (`firmware/<arch>/`), before the running build's `../guest`, `/usr/share/vmlab/guest` and the data root's `guest/`. |
+| `VMLAB_CONFIG_WEAVE_DIR` | Where the playbook engine's guest binaries are, before the bundled and per-user directories. |
 | `VMLAB_VIRTIOFSD` | The `virtiofsd` binary to use, before searching `PATH` and the distribution helper directories (`/usr/lib`, `/usr/libexec`, `/usr/lib/qemu`). |
 | `VMLAB_FASTPATH` | Overrides the host config's `fastpath`: `auto`, `off`, `sockmap` or `afxdp`. A malformed value is ignored with a warning. See host-profiles.md. |
 | `VMLAB_INSTANCE` | The instance this directory's lab runs as, named `<declared>-<instance>`, when `--instance` is not given. Set but empty means none, which also overrides a linked git worktree's name. See "Lab instances" above. |

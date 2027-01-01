@@ -5,7 +5,7 @@
 #
 # The tarball's top level is the guest directory itself — exactly the layout
 # src/guest_asset.rs and src/agent_asset.rs look up under
-# ~/.local/share/vmlab/guest (or /usr/share/vmlab/guest):
+# /usr/local/lib/vmlab/current/guest, ~/.local/share/vmlab/guest or /usr/share/vmlab/guest:
 #
 #   x86_64/{vmlinuz,initramfs.img,VERSION}      container micro-VM asset
 #   aarch64/{vmlinuz,initramfs.img,VERSION}
