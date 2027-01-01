@@ -207,6 +207,21 @@ fn a_second_user_needs_the_password_of_the_first_and_gets_one_of_their_own() {
     assert_eq!(check(&mut bags, OTHER, &access, &fresh), REFUSED);
 }
 
+/// The guest keeps room for a block by this answer (stop G3540).
+#[test]
+fn the_size_of_a_block_is_the_one_that_is_made() {
+    let mut bags = KeyBags::in_memory();
+    let one = new(&mut bags, SECRET, &USER_1).unwrap();
+    let access = token(&mut bags, &one, SECRET).unwrap();
+    let mut ask = |kind: u32| run(&mut bags, SIZE, &body(&[&kind.to_le_bytes()]));
+    for (kind, block) in [(KIND_TOKEN, &access), (KIND_VERIFIER, &one)] {
+        assert_eq!(ask(kind), Ok((block.len() as u64).to_le_bytes().to_vec()));
+    }
+    for kind in [0, 3, u32::MAX] {
+        assert_eq!(ask(kind), Err(Fail::Bad(Bad::NotBuilt)));
+    }
+}
+
 /// A token is made and opened only with the password of its own verifier.
 #[test]
 fn a_token_needs_the_password_of_its_own_verifier() {

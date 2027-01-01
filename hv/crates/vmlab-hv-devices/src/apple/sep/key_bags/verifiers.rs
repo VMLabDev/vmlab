@@ -38,6 +38,9 @@ pub const CHECK: u8 = 0x41;
 pub const CHANGE: u8 = 0x43;
 /// Make an access token.
 pub const TOKEN: u8 = 0x40;
+/// How many bytes a block has: the guest asks before it makes one, and keeps
+/// room for so many (TR, stop G3540).
+pub const SIZE: u8 = 0x44;
 
 /// The format of the block of a verifier, and of a token.
 const VERIFIER: [u8; 8] = *b"vmlabVF1";
@@ -49,6 +52,10 @@ pub const MOST_VERIFIERS: usize = 256;
 /// The bytes with which the guest names a user.
 const USER: usize = 16;
 type User = [u8; USER];
+/// What a block is, in the numbers of the guest (TR: the last word of its
+/// requests [`SIZE`]).
+const KIND_TOKEN: u32 = 1;
+const KIND_VERIFIER: u32 = 2;
 
 impl KeyBags {
     /// The block of a verifier in `bytes`: made by this machine, unchanged,
@@ -168,6 +175,20 @@ impl KeyBags {
     /// The token in `bytes`, if this machine made it and nothing changed it.
     fn token(&self, bytes: &[u8]) -> Result<Token, Fail> {
         Token::check(&self.state, bytes).ok_or(Fail::Status(FAILED))
+    }
+
+    /// The size of the blocks of a kind.
+    pub(super) fn block_size(&mut self, request: &Request) -> Result<Vec<u8>, Fail> {
+        let mut fields = Fields::new(request);
+        fields.long()?;
+        let (_options, kind) = (fields.part()?, fields.word()?);
+        fields.end()?;
+        let size = match kind {
+            KIND_TOKEN => Token::SIZE,
+            KIND_VERIFIER => Block::SIZE,
+            _ => return Err(Bad::NotBuilt.into()),
+        };
+        Ok((size as u64).to_le_bytes().to_vec())
     }
 }
 
