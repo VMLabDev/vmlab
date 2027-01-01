@@ -66,6 +66,12 @@ pub fn state_dir() -> PathBuf {
     xdg("XDG_STATE_HOME", ".local/state").join("vmlab")
 }
 
+/// `~/.local/state/vmlab/template-uses.json`, the templates that the disks of this
+/// account need ([`crate::template::store::uses`]).
+pub fn template_uses_file() -> PathBuf {
+    state_dir().join("template-uses.json")
+}
+
 /// `~/.config/vmlab` — host daemon config, user profile overrides.
 pub fn config_dir() -> PathBuf {
     xdg("XDG_CONFIG_HOME", ".config").join("vmlab")

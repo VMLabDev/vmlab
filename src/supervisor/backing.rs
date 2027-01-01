@@ -188,7 +188,8 @@ where
         let Some(backing) = backing else {
             break;
         };
-        let Ok(next) = resolve_backing(&image, &backing).canonicalize() else {
+        // In a shared store no link is followed.
+        let Ok(next) = vmlab_disk::shared::real_path(&resolve_backing(&image, &backing)) else {
             break;
         };
         if !seen.insert(next.clone()) {

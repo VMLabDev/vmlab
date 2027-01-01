@@ -27,8 +27,8 @@ use crate::proto::{Event, SupRequest};
 use crate::template::catalog::CatalogSearch;
 use crate::template::registries::RegistryEntry;
 use crate::template::store_view::{
-    InstalledVersion, PrunePlan, PushStarted, RunningOp, StoreEntry, StoredVersion, TemplateScript,
-    TemplateScripts,
+    ForgottenUses, InstalledVersion, NeededVersion, PrunePlan, PushStarted, RunningOp, StoreEntry,
+    StoredVersion, TemplateScript, TemplateScripts, TemplateUse,
 };
 
 /// The two fields a build needs from `template.list`: which templates the
@@ -111,6 +111,20 @@ pub enum TemplateCmd {
         /// Remove even if it backs existing clones
         #[arg(long)]
         force: bool,
+        /// With `--force`, also when this account needs it. The refusal
+        /// names the accounts.
+        #[arg(long, value_name = "ACCOUNT", requires = "force")]
+        used_by: Vec<String>,
+    },
+    /// List the templates that disks of your labs need, also of stopped labs
+    Uses {
+        /// Emit a JSON array instead of a table
+        #[arg(long)]
+        json: bool,
+        /// Drop what the lab in this folder needs, after you deleted the
+        /// folder. Not for a folder that you moved
+        #[arg(long, value_name = "LAB FOLDER", conflicts_with = "json")]
+        forget: Option<PathBuf>,
     },
     /// Prune superseded builds, keeping the latest usable builds. Dry-run
     /// unless `--yes`; builds still backing a clone are skipped unless `--force`.
@@ -274,7 +288,15 @@ pub fn cmd_template(cmd: TemplateCmd) -> Result<()> {
                 kind,
                 json,
             } => search(&sup, query, registry, arch, kind, json).await,
-            TemplateCmd::Rm { reference, force } => rm(&sup, reference, force).await,
+            TemplateCmd::Rm {
+                reference,
+                force,
+                used_by,
+            } => rm(&sup, reference, force, used_by).await,
+            TemplateCmd::Uses { json, forget: None } => uses(&sup, json).await,
+            TemplateCmd::Uses {
+                forget: Some(lab), ..
+            } => forget_uses(&sup, lab).await,
             TemplateCmd::Clean {
                 filter,
                 keep,
@@ -947,9 +969,81 @@ fn unbuilt_note(row: &StoreEntry) -> Option<&'static str> {
     })
 }
 
-async fn rm(sup: &SupClient, reference: String, force: bool) -> Result<()> {
-    let removed: StoredVersion = ask(sup, SupRequest::StoreRemove { reference, force }).await?;
+async fn rm(sup: &SupClient, reference: String, force: bool, used_by: Vec<String>) -> Result<()> {
+    let removed: StoredVersion = ask(
+        sup,
+        SupRequest::StoreRemove {
+            reference,
+            force,
+            used_by,
+        },
+    )
+    .await?;
     println!("removed {removed}");
+    Ok(())
+}
+
+async fn uses(sup: &SupClient, json: bool) -> Result<()> {
+    let rows: Vec<TemplateUse> = ask(sup, SupRequest::StoreUses {}).await?;
+    if json {
+        return crate::cli::print_json(&serde_json::to_value(rows)?);
+    }
+    if rows.is_empty() {
+        println!("no disk of your labs needs a template");
+        return Ok(());
+    }
+    print!("{}", crate::client_paths::shown(&uses_table(&rows)));
+    Ok(())
+}
+
+fn uses_table(rows: &[TemplateUse]) -> String {
+    let lines: Vec<[String; 3]> = rows
+        .iter()
+        .map(|row| {
+            let disk = row.disk.strip_prefix(&row.lab).unwrap_or(&row.disk);
+            let reason = if row.there {
+                format!("disk {}", disk.display())
+            } else {
+                format!(
+                    "disk {}, and the folder cannot be read (deleted? use --forget)",
+                    disk.display()
+                )
+            };
+            [row.template.clone(), row.lab.display().to_string(), reason]
+        })
+        .collect();
+    let width = |column: usize, head: &str| {
+        let widest = lines.iter().map(|line| line[column].len()).max();
+        widest.unwrap_or(0).max(head.len())
+    };
+    let (template, lab) = (width(0, "TEMPLATE"), width(1, "LAB"));
+    let mut out = format!("{:template$}  {:lab$}  REASON\n", "TEMPLATE", "LAB");
+    for [t, l, reason] in &lines {
+        out += &format!("{t:template$}  {l:lab$}  {reason}\n");
+    }
+    out
+}
+
+async fn forget_uses(sup: &SupClient, lab: PathBuf) -> Result<()> {
+    let lab = abs_path(&lab)?;
+    let request = SupRequest::StoreForgetUses { lab: lab.clone() };
+    let done: ForgottenUses = ask(sup, request).await?;
+    for gone in &done.dropped {
+        println!("{} no longer needs {}", gone.disk.display(), gone.template);
+    }
+    if let Some(kept) = done.kept.first() {
+        bail!(
+            "{} is still there and needs {}. To delete the disks of the lab: vmlab destroy",
+            kept.disk.display(),
+            kept.template
+        );
+    }
+    if done.dropped.is_empty() {
+        bail!(
+            "no template is recorded for a lab in {} (`vmlab template uses` lists them)",
+            lab.display()
+        );
+    }
     Ok(())
 }
 
@@ -976,7 +1070,7 @@ async fn clean(
         },
     )
     .await?;
-    if plan.remove.is_empty() && plan.skipped.is_empty() {
+    if plan.remove.is_empty() && plan.skipped.is_empty() && plan.needed.is_empty() {
         println!("nothing to clean — every template is within --keep {keep}");
         return Ok(());
     }
@@ -990,6 +1084,9 @@ async fn clean(
     }
     for t in &plan.skipped {
         println!("skipping {t} — backs a clone (use --force)");
+    }
+    for NeededVersion { version, why } in &plan.needed {
+        println!("skipping {version} — {why}");
     }
 
     let freed = human_size(plan.freed);
@@ -1400,6 +1497,24 @@ template "plain" {
         let warning = super::script_trust_warning("template.wcl:variant/desktop/first_boot_script");
         assert!(warning.contains("template.wcl:variant/desktop/first_boot_script"));
         assert!(warning.contains("host and lab scripting rights"));
+    }
+
+    #[test]
+    fn a_need_of_another_account_is_passed_over_by_name_and_with_force() {
+        use clap::Parser;
+        #[derive(Parser)]
+        struct Args {
+            #[command(subcommand)]
+            cmd: super::TemplateCmd,
+        }
+        let parse = |line: &str| Args::try_parse_from(line.split(' ')).map(|a| a.cmd);
+        assert!(parse("template rm x86_64/t@1 --used-by ben").is_err());
+        let both = parse("template rm x86_64/t@1 --force --used-by ben --used-by 1005");
+        assert!(
+            matches!(both, Ok(super::TemplateCmd::Rm { force: true, used_by, .. }) if used_by == ["ben", "1005"])
+        );
+        assert!(parse("template uses --json --forget lab").is_err());
+        assert!(parse("template clean --used-by ben").is_err());
     }
 
     #[test]

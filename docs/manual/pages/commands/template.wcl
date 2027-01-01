@@ -358,6 +358,7 @@ SRC
       | "Option" | "Meaning" |
       | "`<REFERENCE>`" | "The version to remove, `<arch>/<name>@<version>`, or one variant of it, `<arch>/<name>@<version>#<variant>`." |
       | "`--force`" | "Remove even if it backs existing clones." |
+      | "`--used-by <ACCOUNT>`" | "With `--force`, also when this account of a shared store needs it. Give it once for each account that the refusal names." |
       | "`-h`, `--help`" | "Print help." |
   }
 
@@ -366,8 +367,17 @@ SRC
     prints `removed <arch>/<name>@<version>`. A version whose base or any
     variant backs a machine's clone is refused unless `--force` is given,
     because the clone reads its image from the store; the refusal names the
-    machines. Removing such a version with `--force` breaks every machine
-    cloned from it.
+    machines. Labs that are stopped count too. Removing such a version with
+    `--force` breaks every machine cloned from it.
+  DOC
+
+  p <<DOC
+    In a [store that a group shares](guide_templates), a version that
+    another account needs is refused too, and the refusal names the account.
+    `--force` alone is not enough then: add `--used-by <ACCOUNT>`, as the
+    refusal prints it. It is a guard against a mistake, and the machines of
+    that account no longer start afterwards. For an account that no longer
+    exists, `--force` is enough.
   DOC
 
   p <<DOC
@@ -382,7 +392,43 @@ SRC
 
   code sh { source = "vmlab template rm x86_64/win2022@1.1.0" }
 
-  p "Exit status is 0 on success and `failed` (1) when the reference does not resolve, the version or variant backs a clone, or the variant cannot be removed on its own."
+  p "Exit status is 0 on success and `failed` (1) when the reference does not resolve, the version or variant backs a clone or is needed by another account, or the variant cannot be removed on its own."
+
+  h2 "vmlab template uses"
+
+  code sh { source = "vmlab template uses [OPTIONS]" }
+
+  table {
+    rows:
+      | "Option" | "Meaning" |
+      | "`--json`" | "Print a JSON array with `template`, `lab`, `disk` and `there` for each disk. `there` is false when the disk cannot be found." |
+      | "`--forget <LAB FOLDER>`" | "Drop what the lab in this folder needs, after you deleted the folder. Not with `--json`." |
+      | "`-h`, `--help`" | "Print help." |
+  }
+
+  p <<DOC
+    `uses` lists the templates that disks of your labs need, with the folder
+    of the lab and the disk. It covers labs that are stopped, and none of
+    other accounts.
+  DOC
+
+  p <<DOC
+    `vmlab destroy` and `vmlab lab move` keep the list right. A folder that
+    you deleted by hand stays in it, because vmlab cannot tell it from a
+    folder on a disk that is not mounted. `--forget` drops it. It fails while
+    a disk of the lab is still there. Do not use it for a folder that you
+    moved: its disks still need the template, and count again only after
+    `vmlab up` in the new place. Where the labs run on a server, run
+    `--forget` on the server.
+  DOC
+
+  code sh { source = <<'SRC'
+vmlab template uses
+vmlab template uses --forget ~/labs/old
+SRC
+  }
+
+  p "Exit status is 0 on success and `failed` (1) when the list cannot be read, when nothing is recorded for the folder, or when a disk of it is still there."
 
   h2 "vmlab template clean"
 
@@ -405,8 +451,9 @@ SRC
     `--yes`. With `--yes` each line reads `removing ...` and the summary
     reports the count and the space freed. A build that backs a clone is
     listed as `skipping ... backs a clone (use --force)` and left alone unless
-    `--force` is given. A store with nothing past the keep count prints
-    `nothing to clean`.
+    `--force` is given. A build that another account of a shared store needs
+    is listed with the name of the account, and `--force` does not remove
+    it. A store with nothing past the keep count prints `nothing to clean`.
   DOC
 
   p <<DOC

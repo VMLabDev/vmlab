@@ -254,6 +254,16 @@ async fn run_async(started_by: StartedBy) -> Result<()> {
         &crate::paths::oci_cache_dir(),
         &crate::template::artefact::cache_dir(),
     );
+    // A lab on a file system that hangs, or a member who holds the lock of the
+    // store, must not keep the daemon from running or from ending.
+    std::thread::spawn({
+        let store = store.clone();
+        move || match store.correct_uses() {
+            Ok(0) => {}
+            Ok(count) => tracing::info!(count, "corrected which templates this account needs"),
+            Err(error) => tracing::warn!("which templates this account needs: {error:#}"),
+        }
+    });
     let supervisor = Arc::new(Supervisor {
         registry: Mutex::new(registry),
         events: events_tx.clone(),
@@ -1430,7 +1440,18 @@ impl Handler<SupRequest> for SupervisorHandler {
             // The template store and its registries (PRD §3, §6): the
             // supervisor is the only thing that opens either.
             SupRequest::StoreList { remote } => store::list(remote).await,
-            SupRequest::StoreRemove { reference, force } => store::remove(reference, force).await,
+            SupRequest::StoreRemove {
+                reference,
+                force,
+                used_by,
+            } => store::remove(reference, force, used_by).await,
+            SupRequest::StoreUses {} => store::uses().await,
+            SupRequest::StoreForgetUses { lab } => store::forget_uses(lab).await,
+            SupRequest::StoreCopyUses {
+                from_data,
+                to,
+                to_data,
+            } => store::copy_uses(from_data, to, to_data).await,
             SupRequest::StorePrune {
                 filter,
                 keep,

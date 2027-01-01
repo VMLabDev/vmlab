@@ -1,7 +1,7 @@
 # Machine install: the design
 
 > **Partly built.** This is the design for installing vmlab once for the whole machine.
-> Sections 3, 4 and 6, L3, L4 and the release file of I1 are in the code. No installer
+> Sections 3 to 6, L3, L4 and the release file of I1 are in the code. No installer
 > makes the shared store yet.
 > Until it is released, [the manual](../../manual/) describes the install that exists.
 
@@ -162,24 +162,34 @@ labs, and it says nothing about other accounts.
   that need it. Before a clone, a build or a freeze uses a version, vmlab adds to the list
   and then sets the mark, under the shared lock that a clone takes today, and then makes
   the disk. Each start of a machine does the same for the chain of its disks, which covers
-  a lab that came back from a backup. *Test (3):* kill between mark and clone, and a
+  a lab that came back from a backup. `vmlab lab move` copies the entries to the new place
+  before it moves the disks. The list is `template-uses.json`, and it also has the disks on
+  templates of the private store and of a store of one account, where no mark is needed.
+  Built in `src/template/store/uses.rs`. *Test (3):* kill between mark and clone, and a
   restored lab folder.
 - **U3.** A daemon corrects the marks of its account at its start and after a destroy. It
   drops an entry only when the folder of the lab can be read and the disk is not in it, or
   no longer needs the version. A lab folder that is missing or cannot be read counts as
-  used, because it can be on a disk that is not mounted. *Test (3):* unit test for each
+  used, because it can be on a disk that is not mounted. So does one without its lab file,
+  and working data that is empty: the folder of a file system that is not mounted looks like
+  that. Where the working data is not in the lab folder (`VMLAB_WORK_DIR`), only a destroy
+  or U4 drops the entries of a folder that is missing. The daemon is the supervisor at its
+  start. A build drops its own entry at its end. It
+  counts for the base alone, so that it can replace the variant that it builds again. *Test (3):* unit test for each
   case, and a lab folder that was deleted by hand.
 - **U4.** `vmlab template uses` lists the versions that the account holds, with the lab and
   the reason. `vmlab template uses --forget <lab folder>` drops the entries of a folder
-  that is gone. So no mark stays for ever without a way to clear it. *Test (3):* the
-  deleted lab of U3.
+  that is gone, and refuses while a disk is still there. So no mark stays for ever without
+  a way to clear it. A client of a server runs `--forget` on the server, which knows the
+  folder by another path. *Test (3):* the deleted lab of U3.
 - **U5.** Remove, prune, `template clean`, an install that replaces a version, and a variant
   that is built again look for marks under the exclusive lock. A mark of another account
   stops them. The text names the account and nothing else. When the marks cannot be read,
-  the version counts as used. *Test (3):* two accounts, each of the five ways, with the
+  the version counts as used, also against `--force`. A mark counts for the version with all
+  its variants, because it does not say which disk is needed. *Test (3):* two accounts, each of the five ways, with the
   lab and the daemon of the other one stopped.
 - **U6.** The labs of the own account are checked with the scan of today and with the
-  private list. *Test (3):* the tests for one account are green without a change.
+  private list, which adds the stopped ones. That holds in a store of one account too. *Test (3):* the tests for one account are green without a change.
 - **U7.** `--force` passes over the labs of the own account, as today, and over marks of a
   uid that has no account any more. For an account that exists it is not enough: the
   command needs `--used-by <account>` too, which the refusal prints. It is a guard against
@@ -215,7 +225,8 @@ enough for it. A shared store needs them when a template is used too:
   The code is `vmlab_disk::shared`. A process names the stores once, and each open there
   asks it, so that no caller can forget the rule. A path that leads into the store
   through a link outside of it (V3) gets the rules too. vmlab-hv gets the stores in the
-  machine description. *Test (2):* a link in place of each file in the table and of each
+  machine description. The marks of section 5 and the chains that the private list follows
+  have the rules too. *Test (2):* a link in place of each file in the table and of each
   folder above it, and two accounts.
 - **T2.** The base has no backing file, a variant has exactly `../../disk.qcow2`, and none
   has an external data file. The check belongs to the code that opens the chain

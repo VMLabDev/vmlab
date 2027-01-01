@@ -260,6 +260,8 @@ already holds the store open — a lab daemon binding a clone — still reads it
 directly. See ADR-0010.
 A **shared store** is one that the members of a group use together, and the
 **private store** is the account's own one beside it (ADR-0024).
+A **mark** in a shared store says that an account needs a version. The **uses** of
+an account are its private list of the disks that need one.
 _Avoid_: cache, registry (a registry is remote)
 
 **OCI artifact**:
