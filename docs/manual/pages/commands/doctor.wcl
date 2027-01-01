@@ -3,14 +3,15 @@ page cmd_doctor {
   chapter_header "vmlab doctor" {
     kicker       = "Commands · reference"
     reading_time = "2 min read"
-    updated      = "2026-12-31"
+    updated      = "2027-01-01"
   }
 
   p <<DOC
     Run this after [installation](gs_install) or before starting a lab on
-    another host. Each line says `ok`, `warning` or `missing` and gives a
-    remedy when a check fails. The exit code is zero only if every check
-    passes. The command starts no daemon and downloads nothing.
+    another host. Each line says `ok`, `warning`, `missing` or `note`, and
+    gives a remedy when a check fails. The exit code is zero only if every check
+    passes, and a `note` does not change it. The command starts no daemon and
+    downloads nothing.
   DOC
 
   code sh { source = "vmlab doctor" }
@@ -27,10 +28,45 @@ page cmd_doctor {
     hypervisor and image tools, and config-weave with support for
     `--secret-var-file` (0.12.2 or later). On Windows, use WSL2.
     Doctor runs `vmlab-hv --probe` there to verify nested virtualization.
+    When `vmlab_hv` in the [host configuration](ref_host) names a vmlab-hv of
+    another version than vmlab, doctor warns and names the setting. Each
+    start of a machine gives the same warning.
     It names the [template store](guide_templates) in use and what chose it,
     and says what to do when your account cannot open it.
     Outside a lab, allow at least 2 GiB of available RAM and 10 GiB of
     free space on the current filesystem.
+  DOC
+
+  h2 "Access to devices"
+
+  p <<DOC
+    The daemon starts the machines, and it can have other groups than your
+    shell. So doctor asks the running daemon which devices it may open.
+    When no daemon runs, doctor opens them itself and says so. A device
+    that refuses the daemon is listed with its group and the command that
+    adds your account to it. `/dev/kvm` is a check, because every x86_64
+    machine needs it. The other devices are notes:
+  DOC
+
+  table {
+    rows:
+      | "Device" | "Needed by" |
+      | "`/dev/dri/renderD*`" | "A machine with a GPU" |
+      | "`/dev/net/tun`, `/dev/vhost-net`" | "The [network fast path](cmd_fastpath)" |
+      | "`/dev/udmabuf`" | "The GPU of an Apple M1 machine" |
+  }
+
+  p <<DOC
+    A new group applies to new sessions only. Restart the computer after
+    you join one. When your account is in the group and the daemon is older
+    than that, doctor prints the steps that work without a restart.
+  DOC
+
+  p <<DOC
+    Two more notes say whether the supervisor `vmlabd` runs, whether its
+    systemd unit or a command started it, and whether it starts
+    with the machine, with the reason when it does not. `vmlab daemon status`
+    says the same.
   DOC
 
   h2 "Lab checks"

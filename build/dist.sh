@@ -15,6 +15,10 @@
 #   vmlab-hv-<version>-linux-x86_64.tar.gz    hypervisor, viewer, desktop icons,
 #                                             icon installer and virglrenderer
 #     (+ .sha256)                             from in-tree hv/ via `just ci::hv-package`
+#   vmlab-system-<version>.tar.gz (+ .sha256) what an install for the whole
+#                                             machine needs beside the others:
+#                                             the unit of the daemon,
+#                                             build/vmlab-daemon.service
 #   bpf/{fastpath_sockmap,xdp_switch}.bpf.o   the BPF objects rebuilt from
 #                                             ebpf/ by `just ebpf-build`
 #
@@ -94,6 +98,15 @@ build_bundle() {
   cp "target/guest-package/$name" "target/guest-package/$name.sha256" "$OUT/"
 }
 
+build_system() {
+  local name="vmlab-system-$1.tar.gz"
+  # The unit of the machine (docs/plans/machine-install/DESIGN.md, section 7).
+  tar -C build --owner=0 --group=0 --numeric-owner --mode=0644 \
+    --mtime="@${SOURCE_DATE_EPOCH:-$(git log -1 --format=%ct)}" \
+    -cf - vmlab-daemon.service | gzip -9n >"$OUT/$name"
+  (cd "$OUT" && sha256sum "$name" >"$name.sha256")
+}
+
 # 0 when every rebuilt object matches the committed one.
 build_bpf() {
   local f differ=()
@@ -125,6 +138,7 @@ main() {
   mkdir -p "$OUT"
   build_binary "$version"
   build_bundle "$version"
+  build_system "$version"
   # The bundle takes its virglrenderer from a build of this run, never from
   # .ci-cache/ in the checkout: nothing proves what an earlier build left there.
   VMLAB_HV_VIRGL=fresh just ci::hv-package "$version"

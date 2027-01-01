@@ -29,7 +29,9 @@ the code is the contract.
 |---|---|---|---|
 | `ping` | — | `cli`, `daemon` | Liveness check; answers `"pong"`. |
 | `version` | — | `cli` | The supervisor's own build version. |
+| `started_by` | — | `cli` | What started the supervisor: `"unit"`, the systemd unit of the account, or `"command"`, the first command that needed it. |
 | `fastpath` | — | `cli` | Which network fast-path tier this host selected (PRD §9.1), and why the skipped tiers were unavailable. |
+| `host.devices` | — | `cli` | Which device nodes the daemon may open (`/dev/kvm`, the render nodes and others), and the mode and group of each that refuses it. |
 | `status` | — | `cli` | Every lab in the registry. |
 | `lab.ensure` | `name: String`, `root: std::path::PathBuf` | `cli` | Spawn (or find) a lab's daemon; answers with its socket path, and `ended`: each orphaned guest it ended first, by name and reason. |
 | `lab.release` | `name: String` | `cli` | Stop a lab's daemon, after `down` or `destroy`. |
@@ -180,6 +182,8 @@ Deliberate, with the reason recorded beside the declaration:
 - `workspace.resolve` — §19.6 states it outright: the console reads the halt and does not act on it. Resolution is a per-path judgement about a developer's own working copy, made beside the two directories in question, and the copy that loses is not recoverable from vmlab — which is a decision for a terminal in the lab directory, not a button.
 - `workspace.diff` — It answers with the guest's bytes for a host-side `diff`, whose audience is a terminal. A console showing two versions of a source file is a diff viewer, which is the editor's job — and the editor is already attached into the guest.
 - `version` — What `vmlab daemon status` prints: which build of the supervisor is running on this host, asked by whoever is standing in front of it.
+- `started_by` — What `vmlab daemon status` and `vmlab doctor` print about this host. A lab is the same whoever started the supervisor.
+- `host.devices` — What `vmlab doctor` asks: the daemon can have other groups than the shell, and it is the one that starts machines.
 - `lab.ensure` — Spawning-or-finding a lab daemon belongs in one place, and that place is the helper in `src/cli/daemon.rs` — the web layer calls it rather than asking the supervisor itself. One call site is the decision; the scan reports it as the CLI because that is where the helper lives.
 - `lab.release` — The other half of `lab.ensure`, and a shell's alone: a command finishes and gives the daemon back. The console does not finish, and leaves it up for the next request.
 - `template.status` — It answers the person at the terminal which build is running and which machine reference reaches its VM; a script runs inside a lab and has no build of its own to look for.

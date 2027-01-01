@@ -1,0 +1,14 @@
+import <vmlab.wcl>
+
+// vmlab installed for a whole machine: the unit that starts the daemon of each
+// user needs systemd.
+lab "e2e-daemon-unit" {
+  segment "lan" { subnet = "10.78.0.0/24" }
+
+  vm "server" {
+    template = "x86_64/debian-13@13.20261001.1"
+    cpus     = 2
+    memory   = 1GiB
+    nic { segment = "lan" }
+  }
+}

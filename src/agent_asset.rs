@@ -8,11 +8,12 @@
 //!     builds point it at `guest/dist/`; on the build host the agents the
 //!     merge bar builds are under `$VMLAB_TARGET_ROOT/ci-agent-dist/`, in
 //!     the same layout).
-//!  2. `/usr/share/vmlab/guest/agent/<os>-<arch>/` — system-wide install.
-//!  3. `~/.local/share/vmlab/guest/agent/<os>-<arch>/` — the per-user data
+//!  2. `../guest/agent/<os>-<arch>/` from the folder of this vmlab — an
+//!     install for the whole machine.
+//!  3. `/usr/share/vmlab/guest/agent/<os>-<arch>/` — system-wide install.
+//!  4. `~/.local/share/vmlab/guest/agent/<os>-<arch>/` — the per-user data
 //!     dir ([`crate::paths::data_dir`]).
 
-use std::env;
 use std::fs;
 use std::path::PathBuf;
 
@@ -131,13 +132,7 @@ pub(crate) fn ensure_agent_asset_in(
 /// The base directories searched, in priority order (same roots as the
 /// micro-VM boot asset).
 pub(crate) fn candidate_dirs() -> Vec<PathBuf> {
-    let mut dirs = Vec::new();
-    if let Some(dir) = env::var_os("VMLAB_GUEST_ASSET_DIR").filter(|d| !d.is_empty()) {
-        dirs.push(PathBuf::from(dir));
-    }
-    dirs.push(PathBuf::from("/usr/share/vmlab/guest"));
-    dirs.push(crate::paths::data_dir().join("guest"));
-    dirs
+    crate::guest_asset::candidate_dirs()
 }
 
 /// Bootstrap can omit an absent flavour, but must report a broken installation.

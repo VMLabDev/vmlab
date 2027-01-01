@@ -17,9 +17,11 @@ def release_dir(tmp_path, version):
     dist.mkdir()
     for name in [f'vmlab-{version}-linux-x86_64', f'vmlab-fastpath-{version}-linux-x86_64',
                  f'vmlab-port-{version}-linux-x86_64',
-                 f'vmlab-guest-{version}.tar.gz', f'vmlab-hv-{version}-linux-x86_64.tar.gz']:
+                 f'vmlab-guest-{version}.tar.gz', f'vmlab-hv-{version}-linux-x86_64.tar.gz',
+                 f'vmlab-system-{version}.tar.gz']:
         (dist / name).write_bytes(b'fixture ' + name.encode())
-    for name in [f'vmlab-guest-{version}.tar.gz', f'vmlab-hv-{version}-linux-x86_64.tar.gz']:
+    for name in [f'vmlab-guest-{version}.tar.gz', f'vmlab-hv-{version}-linux-x86_64.tar.gz',
+                 f'vmlab-system-{version}.tar.gz']:
         digest = hashlib.sha256((dist / name).read_bytes()).hexdigest()
         (dist / (name + '.sha256')).write_text(f'{digest}  {name}\n')
     subprocess.run(['python3', str(ROOT / 'scripts/release-assets.py'), 'prepare', str(dist),
@@ -170,7 +172,8 @@ def test_publish_requires_explicit_unsigned_choice(tmp_path):
     signing.refused(release_dir(tmp_path, '1.2.3-alpha'), '--allow-unsigned')
 
 
-@pytest.mark.parametrize('archive', ['vmlab-guest-1.2.3.tar.gz', 'vmlab-hv-1.2.3-linux-x86_64.tar.gz'])
+@pytest.mark.parametrize('archive', ['vmlab-guest-1.2.3.tar.gz', 'vmlab-hv-1.2.3-linux-x86_64.tar.gz',
+                                     'vmlab-system-1.2.3.tar.gz'])
 def test_publish_checks_archive_sidecars(tmp_path, archive):
     signing = Signing(tmp_path)
     dist = release_dir(tmp_path, '1.2.3')
@@ -198,6 +201,8 @@ def test_publish_only_uploads(tmp_path):
     assert '--prerelease' in arguments
     assert '--generate-notes' in arguments
     assert not any(argument.endswith('.bundle') for argument in arguments)
+    # Everything of the directory goes up, the system file with its checksum too.
+    assert {Path(a).name for a in arguments if a.startswith(str(dist))} == set(before)
     assert {path.name: path.read_bytes() for path in dist.iterdir()} == before
 
 
@@ -504,7 +509,7 @@ IMAGE_B = 'sha256:' + 'b' * 64
 # makes the image A and points the tag at it. With STUB_RETAG set, the first
 # `docker run` moves the tag to the image B: another checkout on the same host
 # ran `just buildbox::image` while the release built. Every `run` logs the
-# image that it names. The run of build/dist.sh leaves the five assets, and the
+# image that it names. The run of build/dist.sh leaves the six assets, and the
 # cosign runs sign and verify by contract, as the stub of test_release_key.py.
 STUB_DOCKER_IMAGES = r"""#!/usr/bin/env python3
 import hashlib, json, os, sys
@@ -547,7 +552,8 @@ elif args[:1] == ['run']:
         cli.chmod(0o755)
         (dist / f'vmlab-fastpath-{version}-linux-x86_64').write_text('helper\n')
         (dist / f'vmlab-port-{version}-linux-x86_64').write_text('port service\n')
-        for name in (f'vmlab-guest-{version}.tar.gz', f'vmlab-hv-{version}-linux-x86_64.tar.gz'):
+        for name in (f'vmlab-guest-{version}.tar.gz', f'vmlab-hv-{version}-linux-x86_64.tar.gz',
+                     f'vmlab-system-{version}.tar.gz'):
             (dist / name).write_text(name)
             (dist / (name + '.sha256')).write_text(f'{digest(dist / name)}  {name}\n')
     elif 'cosign' in args:
@@ -598,6 +604,8 @@ def test_unsigned_build_previews_publish_without_a_bundle(tmp_path):
     assert 'release-publish: UNSIGNED release' in result.stderr
     assert 'gh release create v9.9.9 ' in result.stdout
     assert 'SHA256SUMS.key.bundle' not in result.stdout
+    assert 'vmlab-system-9.9.9.tar.gz ' in result.stdout
+    assert '  vmlab-system-9.9.9.tar.gz\n' in (out / 'SHA256SUMS').read_text()
     assert not (out / 'SHA256SUMS.key.bundle').exists()
 
 

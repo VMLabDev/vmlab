@@ -1076,9 +1076,25 @@ vocabulary! {
              it."
         )]
         Version = "version" {},
+        /// What started the supervisor: `"unit"`, the systemd unit of the
+        /// account, or `"command"`, the first command that needed it.
+        #[one_way(
+            "cli",
+            "What `vmlab daemon status` and `vmlab doctor` print about this \
+             host. A lab is the same whoever started the supervisor."
+        )]
+        StartedBy = "started_by" {},
         /// Which network fast-path tier this host selected (PRD §9.1), and
         /// why the skipped tiers were unavailable.
         FastPath = "fastpath" {},
+        /// Which device nodes the daemon may open (`/dev/kvm`, the render
+        /// nodes and others), and the mode and group of each that refuses it.
+        #[one_way(
+            "cli",
+            "What `vmlab doctor` asks: the daemon can have other groups than \
+             the shell, and it is the one that starts machines."
+        )]
+        HostDevices = "host.devices" {},
         /// Every lab in the registry.
         Status = "status" {},
 

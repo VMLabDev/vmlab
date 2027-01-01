@@ -266,6 +266,11 @@ Module map under `src/`:
   reach private modules (guest frames, registry documents), compiled under
   `--cfg fuzzing` only; `docs/reviews/fuzz-coverage.md` lists every parser of
   hostile input and its target.
+- `own_parts.rs` — the parts of this vmlab's own install (§4): `guest/`,
+  `hv/bin/` and `config-weave/` beside the `bin/` of its real path, which come
+  before the places outside of it, and the warning when `vmlab_hv` names a
+  vmlab-hv of another version. Every lookup of vmlab-hv goes through its
+  `hypervisor`.
 - `instance.rs` — lab instances (ADR-0011's amendment, PRD §3.2): the
   effective name `<declared>-<instance>` a directory runs its lab under, from
   `--instance`, `VMLAB_INSTANCE` or the linked git worktree, slugged to a DNS
@@ -366,6 +371,10 @@ Module map under `src/`:
   of `command` channels, mounts the files of `files` channels (`client_mount/`) and
   carries the VNC socket of a machine over `vnc` channels (`cli/console.rs` is the
   client's end).
+  `cli/daemon_unit.rs` is `vmlab-daemon.service`, the unit of the machine that
+  starts the supervisor of each user (`docs/plans/machine-install/DESIGN.md`
+  section 7; its text is `build/vmlab-daemon.service`), and whether it starts
+  with the machine.
   `cli/server.rs` is `vmlab server`; `cli/server_setup.rs` its `install` and
   `uninstall` (section 10), the units of each account and the server half of
   `status`.
@@ -380,6 +389,11 @@ Module map under `src/`:
   path (`tree.rs`), the messages (`message.rs`) and the file server, which walks
   each path itself, follows no link and keeps the open files and answers of a session
   over a cut (`server.rs`). `watch.rs` tells the server about changes.
+- `host_devices.rs` — which device nodes this process may open (`/dev/kvm`, the render nodes
+  and others) and the command that gives a missing right. The supervisor answers
+  `host.devices` with it, and `vmlab doctor` asks, because the daemon can have other groups
+  than the shell. `just ci::fastpath-accounts-test` tests it and the owners of taps with real
+  accounts in a throwaway container.
 - `client_paths.rs` — the paths of a client on its server (§23.4, section 6.2 of the
   design, unfinished): whose lab a root is, by its text alone, the one resolver that turns
   a path which a user wrote into the real one in the mount, where the state of such a lab is,
@@ -574,7 +588,7 @@ throughout the code and commit messages.
   QEMU runs no machine (§22.8), so `--hypervisor qemu` has nothing left to
   run.
 - `just release::local` builds one version on the build host (helios) into a
-  release directory — the five assets, `SHA256SUMS`, `provenance.json` and the
+  release directory — the six assets, `SHA256SUMS`, `provenance.json` and the
   signature of `scripts/release-sign.sh` — and `just release::publish` uploads
   it with `gh release create`. GitHub Actions builds and publishes no version
   (`docs/agents/release-gate.md`). cosign runs in the `vmlab-build` image

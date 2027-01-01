@@ -21,7 +21,14 @@ use crate::devices::DeviceSet;
 #[global_allocator]
 static HEAP: vmlab_hv_vmm::VcpuHeap = vmlab_hv_vmm::VcpuHeap;
 
-const USAGE: &str = "usage: vmlab-hv --machine <machine.json> --control <control.sock> [--paused] [--trace <spec>]\n       vmlab-hv --probe\n       vmlab-hv --probe-gpu-ram <render node>";
+const USAGE: &str = "usage: vmlab-hv --machine <machine.json> --control <control.sock> [--paused] [--trace <spec>]\n       vmlab-hv --version\n       vmlab-hv --probe\n       vmlab-hv --probe-gpu-ram <render node>";
+
+/// The version of the release that this build is for, which `build/hv.py`
+/// gives: it is the one of vmlab. vmlab compares the two (card #3891).
+const VERSION: &str = match option_env!("VMLAB_HV_BUILD") {
+    Some(version) => version,
+    None => env!("CARGO_PKG_VERSION"),
+};
 
 enum Invocation {
     Run(Args),
@@ -59,6 +66,10 @@ fn parse_args(argv: impl Iterator<Item = String>) -> Result<Invocation, String> 
                 let parsed: vmlab_hv_vmm::guest_trace::Spec =
                     spec.parse().map_err(|e| format!("--trace {spec:?}: {e}"))?;
                 trace = Some(Box::new(parsed));
+            }
+            "--version" => {
+                println!("vmlab-hv {VERSION}");
+                std::process::exit(0);
             }
             "--help" | "-h" => {
                 println!("{USAGE}");
@@ -349,7 +360,7 @@ fn run(desc: MachineDescription, args: Args) -> Result<ExitReason, String> {
     block_termination_signals()?;
     log::info!(
         "vmlab-hv {}: building machine {:?}, {} vCPUs, {} MiB",
-        env!("CARGO_PKG_VERSION"),
+        VERSION,
         desc.name,
         desc.vcpus,
         desc.memory_mib

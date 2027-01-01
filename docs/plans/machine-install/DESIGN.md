@@ -1,7 +1,8 @@
 # Machine install: the design
 
 > **Partly built.** This is the design for installing vmlab once for the whole machine.
-> Sections 3 and 4 and T6 are in the code. No installer makes the shared store yet.
+> Sections 3 and 4, L3, L4, T6 and the release file of I1 are in the code. No installer
+> makes the shared store yet.
 > Until it is released, [the manual](../../manual/) describes the install that exists.
 
 vmlab is installed for the machine and not for one account. Each user still has an own
@@ -47,12 +48,18 @@ where they are, private to the account.
   file.
 - **L3.** vmlab finds its own parts from its own real path: `../guest`, `../hv/bin`,
   `../config-weave` and `vmlab-fastpath` beside it. `VMLAB_GUEST_ASSET_DIR` comes before
-  that, and the places of today come after it. A build from source has no such folders
-  and sees no change. *Test (6):* unit test of the order. In the VM, an old bundle on
-  `PATH` and in `~/.local/share/vmlab/guest` is not used.
+  that, and the places of today come after it. What somebody wrote for config-weave and
+  for the viewer also comes before it, as in L4: `config_weave_bin_dir` and
+  `VMLAB_CONFIG_WEAVE_DIR`, and `vmlab_hv_viewer` or the viewer beside `vmlab_hv`.
+  `config-weave/` has the binaries directly in it. A build from source has no such folders
+  and sees no change. Built in `src/own_parts.rs`. *Test (6):* unit test of the order. In
+  the VM, an old bundle on `PATH` and in `~/.local/share/vmlab/guest` is not used.
 - **L4.** `vmlab_hv` in the host configuration still wins, because somebody wrote it. When
   its version is not the one of vmlab, `vmlab doctor` and each start warn and name the
-  setting. *Test (6):* unit test of the warning.
+  setting. `vmlab-hv --version` gives the version, which a release sets to the one of
+  vmlab. A vmlab-hv from before that option ends with exit code 2 and counts as older. Two
+  builds from source have the same version, so there is no warning between them. Built.
+  *Test (6):* unit test of the warning.
 - **L5.** A running daemon goes on with its own folder: `/proc/self/exe` is the real path,
   so it starts lab daemons, vmlab-hv and the helper of its own version after an update
   too. The installer deletes an old folder only when no process runs from it. Otherwise
@@ -233,7 +240,8 @@ enough for it. A shared store needs them when a template is used too:
 
 - **A1.** The unit is a user unit, installed once for the machine and turned on for all with
   `systemctl --global enable`. It is the unit that `vmlab server` writes today, with the
-  same name. A system unit with the user as its instance would need root to restart it, and
+  same name. Its text is the file `build/vmlab-daemon.service`. The release has this file, and
+  vmlab makes the unit for a home from it. A system unit with the user as its instance would need root to restart it, and
   would be a second way to start the daemon, outside the user's session manager that
   the command line uses. *Test (4):* VM: two users have one daemon each.
 - **A2.** The unit has `ConditionGroup=vmlab`, so it does nothing for accounts outside the
@@ -244,7 +252,9 @@ enough for it. A shared store needs them when a template is used too:
   *Test (4):* restart of the VM, no login, the daemon answers.
 - **A4.** There is one way to start: the unit runs `vmlab daemon start`, and that is the same
   function that each command uses. Two at the same time both start a supervisor, and the
-  lock beside its socket lets one of them live. *Test (4):* 20 first commands and the unit at
+  lock beside its socket lets one of them live. The one that loses ends with the exit code of
+  a conflict. Then its starter waits for the other one, and does not start a supervisor outside
+  of a scope, which would end with the unit. *Test (4):* 20 first commands and the unit at
   the same time give one supervisor, and all succeed.
 - **A5.** The supervisor runs in a scope of its own. A stop, a restart or an update of the
   unit stops no lab. A restart of `user@<uid>.service` does. *Test (4):* stop of the unit
@@ -263,12 +273,18 @@ enough for it. A shared store needs them when a template is used too:
   ```
 
   Without systemd it prints step 1 and then: log out and log in again. Step 1 is needed
-  there too, because the daemon goes on after a logout. *Test (4):* the steps in a VM, with
+  there too, because the daemon goes on after a logout. The scope of a supervisor has the groups
+  of what started it. So after steps 1 and 2 alone, the first command of a new login over SSH or
+  on a console starts a daemon with the group. A terminal of a desktop can be a child of the
+  user's systemd, and its commands do not have the group, so the text keeps step 3. *Test (4):* the steps in a VM, with
   the groups of the daemon read from `/proc`.
 - **A7.** A unit in the home hides the one of the machine. `vmlab server pair` and the upgrade
   turn off and delete a `vmlab-daemon.service` in the home that has the mark of vmlab.
   `Environment=` lines that differ from the default go into a drop-in
   (`vmlab-daemon.service.d/account.conf`), which systemd adds to the unit of the machine.
+  Without an old unit, the first `pair` writes the folders of vmlab that its shell has set
+  differently there, and not its `PATH`. All this is only for members of the group. An account
+  outside of it keeps the unit in its home, because the one of the machine does nothing for it.
   A unit without the mark is named and left. `vmlab-link.service` stays in the home,
   because only accounts with clients need it. It is rewritten when it names another
   program, and restarted only when no lab of a client runs, as today. *Test (4):* an
@@ -281,6 +297,13 @@ enough for it. A shared store needs them when a template is used too:
 - **A10.** `vmlab daemon status` and `vmlab doctor` say how the daemon was started and whether
   it starts with the machine. *Test (4):* VM, both ways.
 
+- **A11.** A shell of `su` or `sudo` has no `XDG_RUNTIME_DIR`, and vmlab used a folder below `/tmp`
+  then. Beside the unit that would be a second daemon of the same user with the same
+  list of labs. So without the variable vmlab uses `/run/user/<uid>` when it is there. It goes on
+  with the folder below `/tmp` while a daemon runs there, also when that is only the daemon of
+  a lab. The command that starts a supervisor tells it which folder it picked. A variable that is set is used as it
+  is. *Test (4):* half of the commands of A4 have no such variable.
+
 The unit gets the `PATH` of the user's systemd, which has `/usr/local/bin` and not
 `~/.local/bin`. Tools in other places need a line in `~/.config/environment.d/`. The manual
 says so.
@@ -291,8 +314,25 @@ says so.
   outside the group, and the helper serves every caller when root owns its file. The copy of
   an old install still serves only its owner. *Test (5):* two accounts, both files.
 - **G2.** Each tap belongs to the account that asked for it (`TUNSETOWNER` with the real uid,
-  before the tap is up). The helper passes no name, map or program of one connection to
-  another. *Test (5):* a second account cannot open a tap of the first one by its name.
+  right after the first queue, before the tap is up). The kernel has no call that makes a tap
+  with its owner in one step, and another member can take a queue between the two. So the
+  helper then asks the kernel about the tap, and gives it up when it has a queue that the
+  helper did not open, another owner, a group, or the flag that keeps it without a queue. The
+  owner set once is not enough: whoever holds a queue can set these too, without any right,
+  and then close the queue. All the facts come from one answer of the kernel. When they are
+  right, no stranger holds a queue, so none can change the owner, and the owner keeps
+  strangers from taking one later. Whoever held a queue can also have left a setting that no
+  such answer shows: a packet filter, an address filter, an eBPF program that filters or
+  picks the queue, the send buffer, the size and byte order of the header, the offloads, the
+  link type, the carrier. So after this check, and before the tap is up, the helper sets each
+  of them as it was, and gives the tap up when one cannot be set. Only the MAC address of the
+  device stays as it is, because nothing reads it. The helper passes no name, map or program
+  of one connection to another. *Test (5):* a second account cannot open a tap of the first
+  one by its name. While it takes queues all the time, and also makes itself the owner or
+  sets the flag and leaves, each tap that the helper hands out belongs to the first account,
+  has no strange queue, loses no frame though the second account leaves filters, and is gone
+  after its release. Each filter, the header and the carrier lose frames before the reset and
+  none after.
 - **G3.** The rights of the devices come from the groups of the distribution:
 
   | | `/dev/kvm`, `/dev/vhost-net` | Render nodes | `/dev/net/tun` | `/dev/udmabuf` | Groups to add |
@@ -309,16 +349,32 @@ says so.
   module is loaded. *Test (5):* a VM of each family: a daemon without a login starts a VM
   with KVM and with a GPU where there is one.
 - **G4.** `vmlab doctor` opens each device in the daemon and not in the shell, because the two
-  can have different groups. It names the missing right and the command. *Test (5):* an
-  account without `kvm`.
+  can have different groups. It names the missing right and the command. When the account is in
+  the group already, it says that the daemon is older than that, with the steps of A6. It
+  starts no daemon: without one it opens the devices itself and says so. Only `/dev/kvm` is a
+  failed check. The others are a note, because only some machines need them. *Test (5):* an
+  account without `kvm`, before and after it joins, with the old daemon and with a new one.
 
 Devices for USB and GPU passthrough keep the rules that they have today.
 
+What a member reaches through the helper, from a review of its code:
+
+| | What a member can do | What stops the rest |
+|---|---|---|
+| Programs | Load the two BPF programs that are built into the helper | No request has a program, an object file or the name of an interface. An unknown request or field is refused before any kernel call |
+| Maps | Write the maps of an own connection: slots that lead to own taps, and unicast MACs | Each start of the helper is a process with one connection. It pins no map, gives out no descriptor of one, and opens none by its number |
+| Taps | Make taps, and do to them what the holder of a queue can, such as keep one after the helper ends. Hold a queue of a new tap of another member until the helper has asked the kernel about it | G2: the helper gives up a tap with a strange queue, another owner, a group or the permanent flag, and takes back every setting that a closed queue can have left, before the tap is up. A slot or a release takes only a tap that this connection made |
+| Sockets | Put own unix sockets into an own map | The caller must hold the socket, and its kind is checked |
+| Network of the host | Nothing | The tap gets its program and the blackhole qdisc before it is up, and keeps both until it is gone. The program drops what it does not know. When the caller ends the helper too early, the tap stays down, and only `CAP_NET_ADMIN` can change that |
+| The helper of another member | Nothing | It runs with the uid of that member, so the kernel refuses signals and tracing. |
+| Names and numbers | Read the name, the owner and the counters of each tap in `/sys/class/net`, as every account can | Accepted: there is no name of a lab or a machine in them |
+| Amount | Make many connections, taps and maps | Accepted (W1). The memory counts for the account. A member who takes queues of new taps all the time makes the helper of another one give them up, and the lab then uses the slower path |
+
 ## 9. The installer (Q7, Q11, Q12)
 
-- **I1.** A signed `SHA256SUMS` that lists `vmlab-system-<version>.tar.gz` (the unit) means
-  the layout of this document. Without it the script does exactly what it does today, per
-  user, for all older versions. The signed list decides and not a comparison of versions,
+- **I1.** A signed `SHA256SUMS` that lists `vmlab-system-<version>.tar.gz` (the one file
+  `vmlab-daemon.service`, from `build/`) means the layout of this document. Without it the
+  script does exactly what it does today, per user, for all older versions. The signed list decides and not a comparison of versions,
   so a local build works too. `install.sh` is public after each merge, before a release
   with the new layout exists, so this rule comes with the first change of the script. On a
   machine with the new layout, and when started with `sudo` from an account, an older version
