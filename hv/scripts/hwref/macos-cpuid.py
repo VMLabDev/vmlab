@@ -25,7 +25,9 @@ def main():
     spec.loader.exec_module(capture)
     cpu = ("Skylake-Client-v4,-hle,-rtm,kvm=on,vendor=GenuineIntel,"
            f"vmware-cpuid-freq=on,+invtsc,tsc-frequency={args.tsc_khz * 1000}")
-    kernel = Path.home() / ".local/share/vmlab/guest/x86_64/vmlinuz"
+    kernel = Path("/usr/local/lib/vmlab/current/guest/x86_64/vmlinuz")
+    if not kernel.is_file():
+        kernel = Path.home() / ".local/share/vmlab/guest/x86_64/vmlinuz"
     slots = Path(f"/tmp/vmlab-hv-vm-slots-{os.geteuid()}")
     slots.mkdir(exist_ok=True)
     deadline = time.monotonic() + 1800

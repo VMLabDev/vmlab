@@ -44,6 +44,9 @@ require-legacy-store:
 [group('e2e')]
 run *args: require-legacy-store image-build
 	mkdir -p e2e/results
+	weave="${VMLAB_CONFIG_WEAVE_DIR:-/usr/local/lib/vmlab/current/config-weave}"; \
+	if [ -z "${VMLAB_CONFIG_WEAVE_DIR:-}" ] && [ ! -d "$weave" ]; then weave="${XDG_DATA_HOME:-$HOME/.local/share}/config-weave/bin"; fi; \
+	if [ ! -d "$weave" ]; then weave=""; fi; \
 	legacy="${VMLAB_E2E_LEGACY_STORE:+$(realpath "$VMLAB_E2E_LEGACY_STORE")}"; \
 	macos="${VMLAB_E2E_MACOS_STORE:+$(realpath "$VMLAB_E2E_MACOS_STORE")}"; \
 	asahi="${VMLAB_E2E_ASAHI_M1N1:+$(realpath "$VMLAB_E2E_ASAHI_M1N1")}"; \
@@ -57,7 +60,7 @@ run *args: require-legacy-store image-build
 		-v "$PWD/examples:/examples:ro" \
 		-v "$PWD/hv/crates/vmlab-hv-tests/tests/audio_alsa.py:/audio_alsa.py:ro" -e VMLAB_E2E_SOUND_SECS -e VMLAB_E2E_SOUND_LINK \
 		-v "$PWD/e2e/results:/results" \
-		$(test -d "$HOME/.local/share/config-weave/bin" && echo "-v $HOME/.local/share/config-weave/bin:/opt/config-weave:ro -e VMLAB_CONFIG_WEAVE_DIR=/opt/config-weave") \
+		${weave:+-v "$weave:/opt/config-weave:ro" -e VMLAB_CONFIG_WEAVE_DIR=/opt/config-weave} \
 		${legacy:+-v "$legacy:/legacy-store:ro" -e VMLAB_E2E_LEGACY_STORE=/legacy-store} \
 		${macos:+-v "$macos:/macos-store:ro" -e VMLAB_E2E_MACOS_STORE=/macos-store} \
 		${asahi:+-v "$asahi:/asahi/m1n1.macho:ro" -e VMLAB_E2E_ASAHI_M1N1=/asahi/m1n1.macho} \

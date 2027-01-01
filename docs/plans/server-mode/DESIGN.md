@@ -1260,8 +1260,11 @@ A number has its lowest byte first. The first byte of each message is its kind.
 - **X4.** The environment on the server is that of the account. From the client come only
   `TERM`, `COLORTERM`, `NO_COLOR`, `LANG`, `LC_ALL` and `VMLAB_DEV_MACHINE`, with a limit
   of 256 bytes each, and the link daemon checks this list itself.
-- **X5.** The host config, the guest profiles, the templates and the logins for
-  registries are those of the account on the server.
+- **X5.** The host config, guest profiles and registry logins belong to the server
+  account. Its supervisor uses the server's store selection (ADR-0024).
+  Members of `vmlab` share `/var/lib/vmlab/templates` and must trust each
+  other with their guests. Private templates and first-boot script approvals
+  stay with the account. A client sees the same templates as a local session.
 
 - **X6.** The words are not in the arguments of the program on the server, because each
   account there can read the process list, and `exec --password` has a password in them. The
@@ -1423,7 +1426,7 @@ the client are not planned (PRD §23.7). The client says so in one line on its s
 the name of the server, before the output of the command. So JSON on the standard output stays
 clean. `doctor` was a command of the client before. It then checked a machine that runs no lab.
 
-**The store.** All of `template` is about the store and the logins of the account on the server
+**The store.** All of `template` is about the stores visible to the server account and its own logins
 (X5). `template push` links the package to the git repository around the folder. Only the client
 has that, so it looks for the link and sends it as `--source`.
 

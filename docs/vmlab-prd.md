@@ -26,7 +26,7 @@ vmlab runs machines on QEMU/KVM, driven directly over QMP — no libvirt — and
 
 - **Performance.** The userspace network fabric will not approach tap/bridge throughput. Acceptable for v1; vhost-user or tap backends are future optimisations.
 - **Multi-host scheduling.** vmlab runs VMs on one host. The only cross-host feature is attaching a network segment to a peer daemon (§9.4); placing or migrating VMs across hosts is out of scope.
-- **Multi-tenancy.** vmlab is a lab tool for a single trusted host user, not a multi-tenant service. Guest input and pulled templates are untrusted.
+- **Multi-tenancy.** Members of `vmlab` trust each other with their guests. Each can read, replace and delete shared templates. Shared login passwords must be unique to the template. Guest input and pulled templates are untrusted.
 
   *Unfinished, off by default:* server mode (§23) amends this. A server may
   have a few users who trust each other, each with their own account and their
@@ -89,7 +89,7 @@ vmlab is a two-tier daemon system: one **supervisor** per user, one **lab daemon
  └──────────┘   └──────────┘
 ```
 
-- **Supervisor (`vmlabd`).** One per user, auto-started by the CLI. Owns: spawning a lab daemon on `up` and reaping it on a full `down` (no machines named, or `vmlab lab stop`) and on `destroy`, which releases the lab's name — a partial `down`, a `vm stop` or a failed `up` leave the daemon up with machines stopped (see §7.1 for how the next `up` keeps it from running a stale lab file); the registry of running labs (name → root, socket, pid, state); **global segments** (§9.2) — shared switches live here, with lab daemons attached as trunk ports; cross-host peering; serialised writes to the template store (pulls, builds, imports — so concurrent labs can't corrupt it; reads are lock-free); host-level watchdogs (`host.disk_low`); and an aggregated event stream across all labs. A lab name — the effective name of §3.2 — is unique within this host registry. `lab.ensure` and `lab.restart` refuse a name already registered at another canonical root with a `conflict` error naming that root and the steps that release the name — a full `vmlab down` there, or `vmlab lab stop <name>` from anywhere (the way out when that directory is gone) — or renaming this lab. The CLI verbs that reach a lab's daemon without `lab.ensure` — `status`, `down`, `destroy`, `console`, `dev sync` — check the registered root first and refuse with the same conflict (exit 5), so a second checkout declaring the same name can neither read nor stop nor destroy the first one's lab. Startup ends at the first successful ping. If the daemon exits before then or fails to answer within 120 seconds, the supervisor reaps it (killing it on timeout), releases the name and reports a startup error without a crash event. If a running lab daemon dies unexpectedly, the supervisor detects it, emits `lab.daemon_crashed`, and marks the lab failed — it does not silently restart it.
+- **Supervisor (`vmlabd`).** One per user, started by systemd or on demand. Owns: spawning a lab daemon on `up` and reaping it on a full `down` (no machines named, or `vmlab lab stop`) and on `destroy`, which releases the lab's name — a partial `down`, a `vm stop` or a failed `up` leave the daemon up with machines stopped (see §7.1 for how the next `up` keeps it from running a stale lab file); the registry of running labs (name → root, socket, pid, state); **global segments** (§9.2) — shared switches live here, with lab daemons attached as trunk ports; cross-host peering; serialised writes to the template store (pulls, builds, imports — so concurrent labs can't corrupt it; reads are lock-free); host-level watchdogs (`host.disk_low`); and an aggregated event stream across all labs. A lab name — the effective name of §3.2 — is unique within this host registry. `lab.ensure` and `lab.restart` refuse a name already registered at another canonical root with a `conflict` error naming that root and the steps that release the name — a full `vmlab down` there, or `vmlab lab stop <name>` from anywhere (the way out when that directory is gone) — or renaming this lab. The CLI verbs that reach a lab's daemon without `lab.ensure` — `status`, `down`, `destroy`, `console`, `dev sync` — check the registered root first and refuse with the same conflict (exit 5), so a second checkout declaring the same name can neither read nor stop nor destroy the first one's lab. Startup ends at the first successful ping. If the daemon exits before then or fails to answer within 120 seconds, the supervisor reaps it (killing it on timeout), releases the name and reports a startup error without a crash event. If a running lab daemon dies unexpectedly, the supervisor detects it, emits `lab.daemon_crashed`, and marks the lab failed — it does not silently restart it.
 - **Lab daemon.** One per running lab, owning everything lab-scoped: that lab's QEMU processes, QMP and guest-agent channels, lab-local segments and their DHCP/DNS/routing/rules, clones and snapshots, lab state, and lab events (forwarded up to the supervisor's aggregate stream). A lab daemon's failure is contained to its lab; other labs and the supervisor are unaffected.
 - **CLI.** Connects to the supervisor for discovery and host-scoped verbs (template store, `status` across labs, daemon control), then talks **directly** to the relevant lab daemon's socket for lab-scoped operations — no proxying in the hot path. **It drives only daemons of its own build.** The daemons outlive the `vmlab` that started them, so a vmlab installed over a running one meets daemons of the build before; the wire carries no protocol version by which two builds could be judged compatible, so the build is the unit. On connecting, the CLI asks the supervisor and the lab daemon for their build (`version`: the crate version plus the git revision it was built from, `0.31.0+1a2b3c4`, so two developer builds of one version are told apart) and refuses one that differs from its own — naming both builds and the one fix, `vmlab daemon stop` then retry — rather than meeting the difference later as a `vmlab.wcl` digest that "changed" or anything else two builds disagree on. A daemon too old to answer `version` is refused the same way. `vmlab daemon stop` and `daemon status` are exempt, being how an old daemon is stopped and seen; `vmlab lab list` lists a lab of another build from the registry alone.
 - **Jarrah runtime.** Executes **inside the lab daemon** — it must react to events and co-locating it with the lab's state and event stream keeps everything in one place. The script-facing contract is unchanged: scripts get the lab/VM API (§10) and remain daemon-unaware.
@@ -109,6 +109,9 @@ drives the supervisor and the lab daemons of its own build as described here.
 A port service and one link daemon per account are added in front of them.
 
 ### 3.1 Sockets and protocols
+
+The machine install shares templates. Control sockets, state and lab
+registries remain private to each account, including members of `vmlab`.
 
 All control sockets are unix domain sockets under `$XDG_RUNTIME_DIR/vmlab/` (without the variable under `/run/user/<uid>/vmlab/`, and where that is missing under `/tmp/vmlab-<uid>/`): `vmlabd.sock` for the supervisor, `labs/<lab>/control.sock` per lab daemon (plus per-VM QMP/agent/NIC/VNC sockets in the same lab directory). A lab or machine path component whose longest socket would not fit in `sun_path` is replaced by `_` and 12 hex characters of the name's SHA-256; `_` cannot begin a DNS label, so a hashed component never collides with a name. The CLI↔daemon wire protocol (framing, request/response/event shapes) is an implementation detail but must support request/response commands, a subscribable event stream, and streamed output for long operations (template builds, provision runs). Supervisor↔lab-daemon control uses the same protocol.
 
@@ -147,6 +150,8 @@ An instance renames the lab, not its file: a fixed `host_port` (§9.8, §18) —
 | `<repo>/vmlab.wcl` | The lab definition. Located by walking up from cwd, like git. |
 | `<repo>/.vmlab/` | Lab-local working data: linked-clone qcow2s, snapshot data, built floppy/ISO images, screenshots, downloaded artefacts cache, and in a main checkout any freeze (`freeze/`, `worktree.json`, §21). Safe to delete when the lab is down, unless a worktree lab backs onto its freeze. Should be gitignored. |
 | `~/.local/share/vmlab/templates/<arch>/<name>/<version>/` | Template store: sealed qcow2 + `template.wcl` metadata. The private one of the account where the machine has a shared store (§6.2). |
+| `/usr/local/bin/` | Links through `/usr/local/lib/vmlab/current` to the CLI, hypervisor, viewer and config-weave. |
+| `/usr/local/lib/systemd/user/vmlab-daemon.service` | Supervisor user unit for members. |
 | `/var/lib/vmlab/templates/` | The template store that the members of the group `vmlab` share, where it exists (§6.2, ADR-0024). `root:vmlab`, 2770. |
 | `~/.local/state/vmlab/` | Daemon state, per-lab and per-VM logs (JSON lines), event history. |
 | `$XDG_RUNTIME_DIR/vmlab/` | `vmlabd.sock` (supervisor) and `labs/<lab>/` directories holding each lab daemon's control socket and per-VM QMP/agent/NIC/VNC sockets. |
@@ -157,16 +162,15 @@ An instance renames the lab, not its file: a fixed `host_port` (§9.8, §18) —
 `install.sh` requires cosign v2.6.1 and a release key signature over
 `SHA256SUMS` by default. Legacy CI signatures are ignored. The explicit
 `--insecure-skip-signature` opt-out retains asset checksum checks.
-Publication checks the guest and hypervisor archive checksum files and
-requires a valid release signature unless the bundle is absent and the
-publisher explicitly passes `--allow-unsigned`.
+Publication checks the guest, hypervisor and system archive checksum files.
+Every new release requires the overseer's signature.
 
 All XDG paths respect the corresponding environment variables.
 
 vmlab looks for its parts in its own install first: beside the folder `bin` of
 its real path, in `guest/` (kernels, agents, firmware), `hv/bin/` (vmlab-hv and
 the viewer) and `config-weave/`. Only an explicit setting comes before that:
-`VMLAB_GUEST_ASSET_DIR`, or the host config. The places outside come after it:
+`VMLAB_GUEST_ASSET_DIR`, `VMLAB_CONFIG_WEAVE_DIR` or the host config. The places outside come after it:
 `/usr/share/vmlab/guest` and the data folder for the guest files, `PATH` for
 vmlab-hv, `~/.local/share/config-weave/bin` for config-weave. Only an install
 for the whole machine (ADR-0024, unfinished) has these folders.
@@ -186,7 +190,7 @@ question (`--no-fastpath` leaves them off). Where the host cannot do that (WSL
 daemon: each goes on with its own version until its account restarts it.
 `--uninstall` removes the programs, and the shared templates and the group only
 after a yes for each. `--bin-dir`, `--guest-dir` and `--no-guest` are refused.
-Every older version is installed per user, as the next paragraphs say. The
+Older releases default to `~/.local/bin` and `~/.local/share/vmlab/guest`. The
 rules are in `docs/plans/machine-install/DESIGN.md`, section 9.
 
 `install.sh --fetch ASSET` saves the verified asset under its own name in the
@@ -773,6 +777,11 @@ A variant's overlay holds only its delta from the base. The backing path is rela
 
 ### 7.1 Clones
 
+Before creating a linked clone, vmlab records its dependency in the account's
+`template-uses.json` and marks shared versions by uid under `.uses` (§6.2).
+These marks protect stopped labs too. Overriding another existing account's
+mark requires both `--force` and `--used-by <account>`.
+
 `vmlab up` creates each VM's disk as a qcow2 **linked clone** backed by the template image in the store (for a template with variants, the selected variant's overlay, itself backed by the base, §6.6; `scratch` VMs get a blank qcow2 instead, §6.5). Clones live in `.vmlab/` and are disposable: `destroy` deletes them; `down` powers off but keeps them. Templates are never written to by labs; deleting a template that backs existing clones must be refused (or require `--force` with a clear warning). A clone is made under the store's shared lock, and a removal or a prune checks for clones under its exclusive lock and deletes under the same hold, so a clone made while a removal runs is either seen by it or fails on the missing disk.
 
 **Disk directories on btrfs are NOCOW.** A qcow2 on a copy-on-write btrfs gains an extent with every guest write and every online snapshot, which writes the guest's RAM into the same file (§7.3); tens of thousands of extents slow a snapshot of a large guest to minutes. So when a machine's disk directory (`.vmlab/vms/<vm>/`, `.vmlab/containers/<name>/`) is on btrfs, the lab daemon sets NOCOW (`chattr +C`) on that directory before its first disk is created — at `up`, `vm start` and a worktree's freeze clone (§21.2) — and says so in one line. The decision is a value over a filesystem probe (ADR-0003). btrfs applies the flag only to files created after it is set, and vmlab never changes an existing file's attributes: disks already in the directory keep copy-on-write, and the line names them. NOCOW files lose btrfs's data checksums and compression, and a btrfs snapshot of the subvolume still shares their extents until the next write; the host config's `btrfs_nocow = false` opts out. `vmlab validate` says what `up` will do. Off btrfs nothing changes.
@@ -1027,7 +1036,7 @@ The daemon's IPv4 parser rejects packets with an invalid header checksum. The ch
 
 Each segment is a virtual L2 switch inside its owning daemon (lab daemon for lab-scoped segments, supervisor for global ones — §3). Every VM NIC connects via a QEMU **stream-socket netdev** over a unix socket in `$XDG_RUNTIME_DIR/vmlab/`; the owning daemon does MAC-learning frame forwarding between ports of the same segment. Consequences, all deliberate:
 
-- **No privileges required.** No tap devices, no bridges, no macvlan, no CAP_NET_ADMIN — which is precisely what makes WSL2 a first-class host.
+- **No privileges required.** The userspace path needs no tap or capabilities, including on WSL 2. The optional kernel path uses the helper (§9.1.1), which assigns each tap to the requesting uid and checks ownership and queues before use.
 - If the daemon temporarily runs out of file descriptors or otherwise fails to accept a NIC connection, it waits 100 ms and retries on the same Unix socket until it succeeds or the listener is stopped.
 - The daemon sees every frame, which is what makes DHCP, DNS, routing, filtering, and redirection (below) implementable as switch participants rather than external services.
 - **Port isolation:** any NIC may set `isolated = true`. The switch then drops guest-to-guest frames for that port (the private-VLAN model) — the NIC can reach the daemon's gateway services (DHCP/DNS), the segment's NAT port, port-forwards, and daemon routing, but never neighbouring guests. Works on any segment, built-in or declared. On a global segment (§9.2) that covers the guests of every other lab and host on it: the NIC reaches the segment's shared gateway behind the trunk, and no guest there.
@@ -1322,7 +1331,7 @@ Every VM gets a VNC display served on a unix socket (TCP optional, off by defaul
 
 For VNC, an explicit `viewer` in host config connects directly to the VNC unix socket. Otherwise vmlab uses the first of `remote-viewer` (virt-viewer), `gvncviewer`, and `vncviewer` found on `PATH` and bridges the socket to a localhost display port. Neither `vmlab console` nor the `gui = true` auto-open ties up the terminal: a TCP viewer's bridge runs in a detached helper (`vmlab __vncbridge`, in its own session) that exits when the viewer window closes. With no viewer at all, `vmlab console` falls back to bridging and printing the address to attach to manually (the WSL2 path, also forced with `--tcp`). A localhost port is open to every user of the host and `vnc.sock` asks its clients for nothing, so every bridge asks each TCP connection for a password of its own with VNC authentication (RFB security type 2) before it connects it to the socket: vmlab hands the password to the viewer it starts (a connection file for `remote-viewer`, a password file for `vncviewer`, both owner-only) and prints it for a viewer that asks or that the user starts. A close on either side of a bridged connection closes the other.
 
-**Native viewer for vmlab-hv.** Machine status reports `hypervisor` as `qemu` or `vmlab`. For a vmlab-hv VM, `vmlab console` and `gui = true` on `up` and template builds prefer `vmlab-hv-viewer`, passing `--display <display.sock>` and `--machine <name>`. The binary comes from `host.vmlab_hv_viewer`, else beside the configured `host.vmlab_hv`, then on `PATH`. A missing binary prints an installation notice and falls back to the VNC selection above. `host.viewer_release_chord` optionally supplies `--release-chord`; otherwise the viewer keeps its default left Ctrl+Alt. The viewer waits for the display socket, reconnects across guest reboots, and selects shared memory under WSLg itself. QEMU viewers are unchanged, and `--tcp` explicitly selects the VNC bridge on either hypervisor. Screenshots and recording keep their existing shared-memory consumers.
+**Native viewer for vmlab-hv.** Machine status reports `hypervisor` as `qemu` or `vmlab`. For a vmlab-hv VM, `vmlab console` and `gui = true` on `up` and template builds prefer `vmlab-hv-viewer`, passing `--display <display.sock>` and `--machine <name>`. The binary comes from `host.vmlab_hv_viewer`, else beside the configured `host.vmlab_hv`, then in the running build's `../hv/bin`, then on `PATH`. A missing binary prints an installation notice and falls back to the VNC selection above. `host.viewer_release_chord` optionally supplies `--release-chord`; otherwise the viewer keeps its default left Ctrl+Alt. The viewer waits for the display socket, reconnects across guest reboots, and selects shared memory under WSLg itself. QEMU viewers are unchanged, and `--tcp` explicitly selects the VNC bridge on either hypervisor. Screenshots and recording keep their existing shared-memory consumers.
 
 The native viewer draws with Vulkan. Under WSL it opens an X11 window, and when
 Vulkan offers only a processor as its device, or fails at the start or later, it

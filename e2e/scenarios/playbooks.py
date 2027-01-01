@@ -19,7 +19,10 @@ def guest_file(h, lab) -> str:
 
 
 def run(h):
-    bin_dir = pathlib.Path(os.environ.get("VMLAB_CONFIG_WEAVE_DIR", pathlib.Path.home() / ".local/share/config-weave/bin"))
+    bundled = pathlib.Path("/usr/local/lib/vmlab/current/config-weave")
+    data = pathlib.Path(os.environ.get("XDG_DATA_HOME") or pathlib.Path.home() / ".local/share")
+    default = bundled if bundled.is_dir() else data / "config-weave/bin"
+    bin_dir = pathlib.Path(os.environ.get("VMLAB_CONFIG_WEAVE_DIR") or default)
     if not (bin_dir / "config-weave-linux-x86_64").exists():
         reason = f"no config-weave-linux-x86_64 in {bin_dir}: mount the host's config-weave bin and set VMLAB_CONFIG_WEAVE_DIR"
         for f in ("playbook.up", "playbook.list", "playbook.check-apply", "playbook.timeout"):

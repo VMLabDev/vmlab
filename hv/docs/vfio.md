@@ -55,7 +55,7 @@ needs 4 GiB.
 Install matching 4 MiB OVMF CODE and VARS files in the system firmware
 directory or set `VMLAB_HV_FIRMWARE_DIR` to the directory containing them.
 Provide the Ubuntu 26.04 template under
-`~/.local/share/vmlab/templates/x86_64/ubuntu-26.04/`, or set
+`/var/lib/vmlab/templates/x86_64/ubuntu-26.04/` or the private `~/.local/share/vmlab/templates/x86_64/ubuntu-26.04/`, or set
 `VMLAB_HV_TEST_VM_DISK` to its `disk.qcow2`. The test writes to a disk overlay
 and makes a private copy of the VARS file for each VM start.
 

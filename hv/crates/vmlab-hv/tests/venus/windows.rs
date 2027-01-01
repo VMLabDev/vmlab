@@ -541,8 +541,13 @@ fn windows_win3d_venus_context_cleanup() {
         return;
     };
     let home = PathBuf::from(std::env::var_os("HOME").unwrap());
-    let template = std::env::var_os("VMLAB_HV_TEST_WIN3D_DISK").map(PathBuf::from)
-        .unwrap_or_else(|| home.join(".local/share/vmlab/templates/x86_64/windows-11/26100.1742.6/variants/win3d/disk.qcow2"));
+    let template = std::env::var_os("VMLAB_HV_TEST_WIN3D_DISK")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            vmlab_hv_tests::installed(
+                "templates/x86_64/windows-11/26100.1742.6/variants/win3d/disk.qcow2",
+            )
+        });
     let verify = std::env::var_os("VMLAB_HV_TEST_WIN3D_VERIFY")
         .map(PathBuf::from)
         .unwrap_or_else(|| home.join("dev/vmlab-templates/windows-11/scripts/win3d-verify.ps1"));
@@ -586,7 +591,7 @@ fn windows_win3d_venus_context_cleanup() {
             probe.display()
         );
     }
-    let firmware = home.join(".local/share/vmlab/guest/firmware/x86_64");
+    let firmware = vmlab_hv_tests::installed("guest/firmware/x86_64");
     if !template.is_file()
         || !verify.is_file()
         || !Path::new("/dev/kvm").exists()

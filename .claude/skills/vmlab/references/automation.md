@@ -453,13 +453,14 @@ masks one a step writes into a guest file.
 
 ### Where the binary comes from
 
-config-weave is not bundled with vmlab. It cross-builds exactly two guest
+The machine install bundles config-weave for two guest
 targets, both x86_64: one for Linux and one for Windows. vmlab looks for them in
 a directory resolved in this order:
 
 1. `config_weave_bin_dir` in the host configuration file (host-profiles.md).
 2. The `VMLAB_CONFIG_WEAVE_DIR` environment variable.
-3. `~/.local/share/config-weave/bin`, which is where config-weave's own
+3. `../config-weave` relative to the real executable directory.
+4. `~/.local/share/config-weave/bin`, which is where config-weave's own
    `just install` puts them.
 
 Before anything boots, `vmlab up` checks that the binary each targeted machine
