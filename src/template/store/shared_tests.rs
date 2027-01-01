@@ -90,6 +90,7 @@ fn assert_modes(dir: &Path) {
 
 fn staged_variant(staging: &Path, name: &str, base: &str) -> VariantMeta {
     let disk = staging.join(variant_disk_rel(name));
+    fs::create_dir_all(disk.parent().unwrap()).unwrap();
     super::tests::variant_overlay(disk.parent().unwrap());
     VariantMeta {
         sha256: sha256_file(&disk).unwrap(),
@@ -106,16 +107,20 @@ fn every_change_leaves_the_modes_of_a_shared_store() {
     s.put(&s.store, &version("1"), b"one");
     assert_modes(&root);
 
-    let base = hex::encode(Sha256::digest(b"two"));
+    let image = tempfile::tempdir().unwrap();
+    super::tests::blank_base(image.path(), 1 << 20);
+    let image = fs::read(image.path().join(DISK_FILE)).unwrap();
+    let base = hex::encode(Sha256::digest(&image));
     let mut two = version("1");
     two.sha256 = Some(base.clone());
-    let staging = staged(s.tmp.path(), b"two");
+    let staging = staged(s.tmp.path(), &image);
     s.store.install(&staging, &two, true).unwrap();
-    assert_eq!(s.disk_of(Some("1")), b"two");
+    assert_eq!(s.disk_of(Some("1")), image);
     assert_modes(&root);
 
     for names in [&["a", "b"][..], &["b"]] {
         let dir = tempfile::tempdir_in(s.tmp.path()).unwrap();
+        fs::write(dir.path().join(DISK_FILE), &image).unwrap();
         let blocks: Vec<_> = names
             .iter()
             .map(|name| staged_variant(dir.path(), name, &base))

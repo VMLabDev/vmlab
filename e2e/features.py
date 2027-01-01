@@ -25,6 +25,12 @@ FEATURES: dict[str, str] = {
     "template.variant.build": "build a template definition with variants: the base, then each variant on it",
     "template.variant.select": "lab VMs select the default variant, a named `#variant`, and are refused `#base`",
     "template.variant.rebuild": "`vmlab template build <name> --variant <v>` rebuilds one variant, leaving the others",
+    "template.shared.modes": "what one member of the group puts into the shared store has the owner, group and modes of the design with each umask, and the other member reads and removes it",
+    "template.shared.together": "two members pull one version at once, and a removal does not disturb a build of another member",
+    "template.shared.break": "a pull that is killed halfway shows no half template, and the daemon of another member removes its rest",
+    "template.shared.private": "without a store of the machine the store is as before, and with one the private template of an account stays beside it and is marked",
+    "template.shared.refused": "an account outside the group, a daemon older than the membership and wrong modes each get their own text",
+    "template.shared.lab": "a member runs a machine on a template that belongs to another member",
     # -- lab lifecycle -----------------------------------------------------
     "lab.validate": "`vmlab validate` accepts a good lab",
     "lab.validate.reject": "`vmlab validate` rejects a bad lab with a named error",
@@ -335,6 +341,8 @@ _GROUPS: dict[str, list[str]] = {
     "2c": [
         "template.build.qcow2", "template.build.layered", "template.registry.lab-ref",
         "template.variant.build", "template.variant.select", "template.variant.rebuild", "lab.up",
+        "template.shared.modes", "template.shared.together", "template.shared.break",
+        "template.shared.private", "template.shared.refused", "template.shared.lab",
         "lab.up.partial", "lab.depends_on", "lab.depends_on_provision", "lab.provision.parallel",
         "lab.status", "lab.down", "lab.up.reload", "lab.reload.stopped", "lab.reload.network",
         "lab.up.template-changed", "lab.destroy", "lab.list", "lab.info", "lab.stop", "lab.down.release",

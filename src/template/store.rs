@@ -3755,7 +3755,7 @@ mod tests {
     use crate::template::qimg::{self, testing::on_both_tools};
 
     /// A blank base `disk.qcow2` of `size` bytes in `dir`.
-    fn blank_base(dir: &Path, size: u64) {
+    pub(super) fn blank_base(dir: &Path, size: u64) {
         qimg::tool()
             .create_blank(&dir.join(DISK_FILE), size)
             .unwrap();
