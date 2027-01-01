@@ -119,7 +119,8 @@
 //!   last job (card #3602).
 //! - **A halt on request**: the end of the job in the air answers it, and the
 //!   call does not wait for a render. A job that goes on is stopped before its
-//!   next submission: a compute job at once, a render [`HALT_RENDER_NS`] after
+//!   next submission: a compute job at once, or [`HALT_COMPUTE_NS`] after the
+//!   request when that can be for a render that waits, a render [`HALT_RENDER_NS`] after
 //!   the request ([`Firmware::request_halt`], stops G2402 and G1410, cards
 //!   #3602 and #3673). Until the answer no compute job starts
 //!   ([`HALT_OTHERS_NS`], stop G3520, card #3863).
@@ -447,6 +448,9 @@ pub struct Firmware {
     halting: Option<u64>,
     /// When that request came, by [`Self::call_clock`].
     asked: u64,
+    /// The request is for the compute job in the air, or can only be for it: the
+    /// job stops at once.
+    hurries: bool,
     /// The queues whose job was in the air or waited for a pipeline at that
     /// request, each until its job is over.
     awaited: Vec<u64>,
@@ -499,6 +503,11 @@ pub const HALT_BUILDS_NS: u64 = 5_000_000_000;
 /// (TR). A compute job does not start at all in that time: one ran for 11 s, the
 /// answer waited behind it, and the guest panicked 7 s after its request.
 pub const HALT_OTHERS_NS: u64 = 2_000_000_000;
+/// How long a compute job may go on after the driver asked for a halt, when a
+/// render waits for a pipeline of the host and the request can be for that one
+/// (stop G3520, mark D). The stop comes before the next submission, and a job can
+/// be in the build of a kernel, which took up to 3 s (TR).
+pub const HALT_COMPUTE_NS: u64 = 2_000_000_000;
 /// How long a render that runs may go on after the driver asked for a halt
 /// (stop G1410, card #3673, mark D). It is then stopped before its next
 /// submission. The driver of 13.5 gives up between 6 and 7 s after its request
@@ -565,6 +574,7 @@ impl Firmware {
             stop: Stop::default(),
             halting: None,
             asked: 0,
+            hurries: false,
             awaited: Vec::new(),
             control_waits: false,
             falls_asleep: None,
@@ -657,7 +667,9 @@ impl Firmware {
     /// this model that another vCPU has (stop G2402, card #3602). A compute job
     /// gets [`HALT_GRACE`] to end by itself, is then told to stop, and mostly
     /// ends in the same time again. The jobs behind it wait for the answer
-    /// alone. A render gets [`HALT_RENDER_NS`] ([`Self::stop_late_render`]), and
+    /// alone. When a render waits for a build too, only a compute job as old as
+    /// one that the driver asks for stops at once, and a younger one after
+    /// [`HALT_COMPUTE_NS`] (G3520). A render gets [`HALT_RENDER_NS`] ([`Self::stop_late_job`]), and
     /// one that waits for a build [`HALT_BUILDS_NS`] (G2675). When the build is
     /// there first, that render starts again after the request, and has the
     /// limit of a render from the request on, not from its new start (card
@@ -676,7 +688,11 @@ impl Firmware {
             });
         }
         let in_air = self.flight.as_ref();
-        let computes = !builds && in_air.is_some_and(|f| f.pipe() == queue::pipe::COMPUTE);
+        // The driver asks 5 s after the start of a job. So a compute job of that
+        // age is the one that it means, whatever else waits (G3520).
+        let age = (self.call_clock)().saturating_sub(self.flown);
+        let computes = in_air.is_some_and(|f| f.pipe() == queue::pipe::COMPUTE)
+            && (!builds || age >= LONG_COMPUTE_NS);
         // A second request before the answer changes neither the limit nor the
         // jobs that it is for.
         if self.halting.is_none() {
@@ -684,14 +700,16 @@ impl Firmware {
             let in_air = in_air.map(|flight| flight.queue());
             let waits = self.state.queues.builds.iter().map(|(queue, _)| *queue);
             self.awaited = in_air.into_iter().chain(waits).collect();
+            self.hurries = false;
         }
+        self.hurries |= computes;
         self.halting = Some(number);
         let mut ring =
             self.with_engine(|engine, state, _| engine.halt_is_open(&state.queues, number));
         let mut told = match &self.flight {
             None => "nothing to stop",
             Some(_) if computes => "it ended by itself",
-            Some(_) if builds => "not told to stop, because a render waits for a pipeline",
+            Some(_) if builds => "not told to stop yet, because a render waits for a pipeline",
             Some(_) => "not told to stop yet, because it is a render",
         };
         for stop in [false, true] {
@@ -755,16 +773,22 @@ impl Firmware {
         self.with_engine(|engine, state, _| engine.halt_on_request(&mut state.queues, number, true))
     }
 
-    /// The render that the driver's request for a halt waits for goes on for too
-    /// long: it stops before its next submission (stop G1410). It can have
-    /// started again after the request, when its pipeline was there (card
-    /// #3747). Any other job that started after the request goes on.
-    fn stop_late_render(&mut self) {
+    /// The job that the driver's request for a halt waits for goes on for too
+    /// long: it stops before its next submission (stops G1410 and G3520). A
+    /// render can have started again after the request, when its pipeline was
+    /// there (card #3747). Any other job that started after the request goes on.
+    fn stop_late_job(&mut self) {
         let Some(flight) = self.flight.as_ref().filter(|_| self.halting.is_some()) else {
             return;
         };
-        let limit = self.asked.saturating_add(HALT_RENDER_NS);
-        let limit = limit.max(self.flown.saturating_add(HALT_RESTART_NS));
+        let limit = if flight.pipe() != queue::pipe::COMPUTE {
+            let limit = self.asked.saturating_add(HALT_RENDER_NS);
+            limit.max(self.flown.saturating_add(HALT_RESTART_NS))
+        } else if self.hurries {
+            self.asked
+        } else {
+            self.asked.saturating_add(HALT_COMPUTE_NS)
+        };
         if self.awaited.contains(&flight.queue()) && (self.call_clock)() >= limit {
             let first = !self.stop.swap(true, Ordering::SeqCst);
             if first {
@@ -842,12 +866,7 @@ impl Firmware {
         }
         match &self.flight {
             // A second start operation of the same command.
-            Some(flight) if self.halting.is_some() && !self.state.queues.builds() => {
-                let computes = flight.pipe() == queue::pipe::COMPUTE;
-                self.stop.store(computes, Ordering::SeqCst);
-                self.stop_late_render();
-            }
-            Some(_) => {}
+            Some(_) => self.stop_late_job(),
             // A job that the request is for is not over: it waits for a pipeline
             // (G2670), or for the end of this one to start again (card #3747).
             None if !self.awaited.is_empty() => {}
@@ -1089,7 +1108,7 @@ impl Firmware {
         {
             ring = self.land(landed);
         }
-        self.stop_late_render();
+        self.stop_late_job();
         if self.state.magic_pending {
             let handoff = Handoff::new(self.vm.memory(), self.regions.handoff);
             if handoff.write_magic(self.version().table().magic) {

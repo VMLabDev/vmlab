@@ -191,3 +191,21 @@ fn a_late_render_waits_for_the_answer_to_a_halt_request() {
     assert_eq!(late.started.len(), 1);
     assert!(late.started[0] >= asked + HALT_BUILDS_NS);
 }
+
+/// A render waits for its pipeline when the driver asks for the compute job that
+/// runs for 5 s. That job stops before its next submission, and a younger one
+/// [`HALT_COMPUTE_NS`] later, because the driver can mean the render.
+#[test]
+fn a_halt_request_stops_the_compute_job_beside_a_render_that_waits() {
+    for (start, asked, most) in [
+        (STEP, 5 * SECOND + STEP, 0),
+        (3 * SECOND, 5 * SECOND, HALT_COMPUTE_NS),
+    ] {
+        let outcome = answer_of(pipe::COMPUTE, start, asked);
+        let (end, stopped) = outcome.computed.expect("the compute job ended");
+        assert!(stopped);
+        let most = asked + most + BUILD + 2 * STEP;
+        assert!((asked..=most).contains(&end), "{start}: ended at {end}");
+        assert!(outcome.answered <= asked + HALT_BUILDS_NS + 2 * STEP);
+    }
+}
