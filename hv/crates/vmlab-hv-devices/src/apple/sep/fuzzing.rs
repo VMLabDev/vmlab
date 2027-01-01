@@ -157,6 +157,8 @@ pub fn key_bags(mut data: &[u8]) {
 /// `data` is a request of each command as it is, too.
 pub fn users(mut data: &[u8]) {
     let mut bags = KeyBags::in_memory();
+    let fields = b"shut locked\nkind block-kind\nname block-name";
+    bags.give_session_data(SepSession::parse(fields).expect("a good file"));
     let mut contexts = Credentials::default();
     let commands = [
         verifiers::NEW,
@@ -171,9 +173,9 @@ pub fn users(mut data: &[u8]) {
         answer.expect("a command of the verifiers").ok()
     };
     for command in commands {
-        // No verifier is there, so none can say yes.
+        // No verifier is there, so none can say yes. A size needs none.
         let done = ask(command, data).is_some();
-        assert!(!done || command == verifiers::NEW);
+        assert!(!done || matches!(command, verifiers::NEW | verifiers::SIZE));
     }
     let part = |bytes: &[u8]| {
         let mut part = (bytes.len() as u32).to_le_bytes().to_vec();
@@ -265,6 +267,7 @@ pub fn users(mut data: &[u8]) {
                 changed[at] ^= 1 << (size % 8);
                 let asked = check(&user.password, &[], &changed);
                 assert_eq!(ask(verifiers::CHECK, &asked), None);
+                assert_eq!(ask(verifiers::STATE, &body(&[&part(&changed)])), None);
             }
             5 => {
                 if let Some(old) = &user.old {
@@ -280,6 +283,8 @@ pub fn users(mut data: &[u8]) {
                 assert_eq!(ask(verifiers::CHECK, &asked).is_some(), right);
                 let asked = check(&user.password, &token, &user.verifier);
                 assert!(ask(verifiers::CHECK, &asked).is_some());
+                let asked = body(&[&part(&user.verifier)]);
+                assert!(ask(verifiers::STATE, &asked).is_some());
             }
         }
     }
