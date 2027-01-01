@@ -84,8 +84,7 @@ fn template() -> Option<PathBuf> {
         assert!(path.is_file(), "VMLAB_HV_TEST_VM_DISK={path:?} is missing");
         return Some(path);
     }
-    let root = PathBuf::from(std::env::var_os("HOME")?)
-        .join(".local/share/vmlab/templates/x86_64/ubuntu-26.04");
+    let root = vmlab_hv_tests::installed("templates/x86_64/ubuntu-26.04");
     let mut versions: Vec<_> = std::fs::read_dir(root)
         .ok()?
         .flatten()

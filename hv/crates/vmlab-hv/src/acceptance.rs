@@ -24,9 +24,7 @@ pub(super) fn template(name: &str, variable: &str) -> Option<PathBuf> {
     if let Some(path) = std::env::var_os(variable) {
         return Some(path.into());
     }
-    let root = PathBuf::from(std::env::var_os("HOME")?)
-        .join(".local/share/vmlab/templates/x86_64")
-        .join(name);
+    let root = vmlab_hv_tests::installed(&format!("templates/x86_64/{name}"));
     let mut versions: Vec<_> = std::fs::read_dir(root)
         .ok()?
         .filter_map(Result::ok)

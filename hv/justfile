@@ -154,7 +154,10 @@ tcg-a64-k4 keep template='' firmware='../guest/dist/firmware/aarch64' ram_mib='2
 	mkdir -p -- "$keep"
 	template="{{template}}"
 	if [ -z "$template" ]; then
-		store="$HOME/.local/share/vmlab/templates/aarch64/debian-13"
+		store="${XDG_DATA_HOME:-$HOME/.local/share}/vmlab/templates/aarch64/debian-13"
+		if [ "${XDG_DATA_HOME:-$HOME/.local/share}" = "$HOME/.local/share" ] && [ -d /var/lib/vmlab/templates/aarch64/debian-13 ]; then
+			store=/var/lib/vmlab/templates/aarch64/debian-13
+		fi
 		version=$(ls -1 "$store" | sort -V | tail -n 1)
 		template="$store/$version/disk.qcow2"
 	fi

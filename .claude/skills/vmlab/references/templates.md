@@ -120,13 +120,19 @@ template "windows-11" {
 
 ## The store
 
-The store lives at `~/.local/share/vmlab/templates/`, laid out as
+The private store at `~/.local/share/vmlab/templates/` and the shared store at `/var/lib/vmlab/templates/` both use
 `<arch>/<name>/<version>/`. Reads are lock-free. Every mutation — install,
 removal, import — holds an exclusive lock on the store, and content only ever
 enters it by an atomic rename of a fully staged directory. A build or import
 that fails part way leaves nothing behind.
 
-The supervisor owns the store. Every `vmlab template` verb is a protocol
+Check `vmlab doctor` for the selected store. An absolute `template_store`
+in the host config takes priority. A non-default XDG_DATA_HOME skips
+automatic shared store selection. With both stores, the highest version
+wins and the private one wins ties. Apple-derived builds stay private.
+Members can replace or remove each other's shared templates. Review
+first-boot scripts before using `vmlab template trust`. Check dependencies
+with `vmlab template uses`. Every `vmlab template` verb is a protocol
 client: the CLI reads its own surroundings, such as a relative path or the git
 remote of the current directory, and sends them to the supervisor, which is the
 only process that opens the store or dials a registry. Consequences: a build

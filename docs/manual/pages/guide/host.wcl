@@ -58,7 +58,7 @@ SRC
       | "`fastpath`" | "The network fast path: `auto`, `off`, `sockmap` or `afxdp`. See [vmlab fastpath](cmd_fastpath)." | "`auto`" |
       | "`oci_chunk_size`" | "The layer chunk size a template push uses. See [Distributing templates over registries](guide_registries)." | "`512MiB`" |
       | "`oci_upload_limit`" | "The speed limit of template pushes, such as `50Mbit` (50 Mbit/s) or `6MiB` (6 MiB/s). See [Distributing templates over registries](guide_registries)." | "no limit" |
-      | "`config_weave_bin_dir`" | "The directory holding the config-weave guest binaries. See [Playbooks](guide_playbooks)." | "`~/.local/share/config-weave/bin`" |
+      | "`config_weave_bin_dir`" | "The directory holding the config-weave guest binaries. See [Playbooks](guide_playbooks)." | "bundled `../config-weave`, then `~/.local/share/config-weave/bin`" |
       | "`workspace_max_file`" | "The workspace syncer's per-file size guard; a larger file is refused by name." | "`256MiB`" |
       | "`firmware_dir`" | "A UEFI firmware override, laid out `<dir>/<arch>/`. See the UEFI firmware section below." | "vmlab's bundled firmware" |
       | "`btrfs_nocow`" | "Whether a machine's disk directory on btrfs gets NOCOW before its first disk. See Disks on btrfs below." | "`true`" |
@@ -362,7 +362,7 @@ DOC
   list {
     style = :numbered
     li "`firmware_dir` from the host config, as `<dir>/<arch>/` with the file names above. A directory there is authoritative for that architecture; a missing pair is an error."
-    li "The bundled set, under each guest asset directory in turn: `$VMLAB_GUEST_ASSET_DIR`, `/usr/share/vmlab/guest`, `~/.local/share/vmlab/guest`."
+    li "The bundled set, under each guest asset directory in turn: `$VMLAB_GUEST_ASSET_DIR`, the running build's `../guest`, `/usr/share/vmlab/guest`, `~/.local/share/vmlab/guest`."
     li "The host's distribution firmware at its well-known paths."
   }
 
@@ -509,7 +509,7 @@ DOC
     rows:
       | "Path" | "Holds" |
       | "`~/.config/vmlab/`" | "`config.wcl` and the `profiles/` directory of user [profiles](guide_profiles)." |
-      | "`~/.local/share/vmlab/`" | "The template store under `templates/` and the container image cache under `oci/`." |
+      | "`~/.local/share/vmlab/`" | "Private templates under `templates/` and the container image cache under `oci/`." |
       | "`~/.local/share/config-weave/bin/`" | "Where config-weave's own install puts its guest binaries." |
       | "`~/.local/state/vmlab/`" | "Daemon state, per-lab logs and event history." |
       | "`$XDG_RUNTIME_DIR/vmlab/`" | "Control sockets: the supervisor's, each lab's, and per-VM QMP, agent and VNC sockets." |
@@ -781,8 +781,9 @@ work on a vmlab-hv VM through its own frame protocol on `display.sock`, and
 socket QEMU's display uses. A profile's `input_transport = "vnc"` also uses
 the native input path on vmlab-hv; QEMU continues to use VNC for that setting.
 Online and offline snapshots work as on QEMU, but
-an online snapshot only restores on the hypervisor that took it. vmlab finds the binary as
-`vmlab-hv` on `PATH`, or at the host config's `vmlab_hv`. `vmlab status -v`
+an online snapshot only restores on the hypervisor that took it. vmlab checks the host config's
+`vmlab_hv`, then `../hv/bin/vmlab-hv` relative to the real executable
+directory, then `vmlab-hv` on `PATH`. `vmlab status -v`
 shows `hypervisor=` on every machine, and its log is `vmlab-hv.log` beside the
 console log, where QEMU's is `qemu.log`. PRD §22 and ADR-0021 record the
 design.

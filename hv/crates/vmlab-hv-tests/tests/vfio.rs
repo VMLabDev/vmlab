@@ -20,8 +20,7 @@ fn ubuntu_vfio_enumeration_reset_and_second_start() {
     let template = std::env::var_os("VMLAB_HV_TEST_VM_DISK")
         .map(PathBuf::from)
         .or_else(|| {
-            let root = PathBuf::from(std::env::var_os("HOME")?)
-                .join(".local/share/vmlab/templates/x86_64/ubuntu-26.04");
+            let root = vmlab_hv_tests::installed("templates/x86_64/ubuntu-26.04");
             let mut paths: Vec<_> = std::fs::read_dir(root)
                 .ok()?
                 .flatten()

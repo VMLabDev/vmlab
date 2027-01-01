@@ -8,50 +8,43 @@ script.
 
 ### Prerequisites
 
-- A Linux host, or Windows with WSL 2. There is no macOS build, because vmlab
-  drives QEMU/KVM.
-- `/dev/kvm` present and writable by your user. Without it every guest is
-  emulated, which is far slower. On WSL 2 this needs the nested-virtualisation
-  setting below.
-- A package manager that can install QEMU. The package names below are Debian
-  and Ubuntu names. Other distributions ship the same tools under different
-  names.
-- `curl` or `wget` for the installer, and a Rust toolchain only if you build
-  from source.
-
-### Install the CLI
-
-The installer downloads a prebuilt Linux x86_64 binary from the GitHub release
-and places it in `~/.local/bin`. vmlab publishes pre-releases only, so pass
-`--pre`. Without it the installer looks for a stable release, finds none, and
-stops with a message telling you to add the flag.
+Use x86_64 Linux or WSL 2, curl and cosign v2.6.1. x86 machines and
+containers require access to /dev/kvm.
 
 ```sh
 curl -fsSL https://vmlab.io/install.sh | sh -s -- --pre
 ```
 
-To pin a version, pass `--version <X>` with a release tag instead of `--pre`,
-or set `VMLAB_VERSION`. To install somewhere other than `~/.local/bin`, pass
-`--bin-dir <dir>` or set `VMLAB_INSTALL_DIR`. If the target directory is not on
-your `PATH`, the installer prints the `export` line to add.
+Run the installer again to update. The signed `SHA256SUMS` selects the
+layout. Releases with `vmlab-system-<version>.tar.gz` use sudo to install
+vmlab, the matching vmlab-hv and viewer, guest files and config-weave
+together. The commands in `/usr/local/bin` point through
+`/usr/local/lib/vmlab/current`. Check with `vmlab --version` and `vmlab doctor`.
 
-The network fabric needs no privilege. Its optional eBPF fast path needs
-`CAP_BPF` and `CAP_NET_ADMIN`, and only one small helper holds them:
-`vmlab-fastpath`, which the installer puts beside `vmlab`. Each daemon that
-selects a kernel tier starts its own helper and asks it to create taps and to
-load, attach and update vmlab's own XDP and sockmap programs; the helper
-refuses every other request and exits with its daemon. The `vmlab` binary never
-gets a capability. Installed as an ordinary user from a terminal, the installer
-asks whether to grant the helper those two capabilities, and on yes runs `sudo
-setcap cap_bpf,cap_net_admin+ep` on it; any program running as the user can
-then start the helper and make those requests. `--fastpath` grants them without
-asking, `--no-fastpath` never offers, and `VMLAB_FASTPATH_CAPS=yes|no|ask` sets
-the same choice. With no terminal to ask on, the installer prints the `setcap`
-command instead. It offers nothing when run as root, or on WSL 2, which cannot
-run the fast path, and it says so when the helper sits on a `nosuid` mount,
-where the kernel ignores file capabilities. Replacing the helper drops its
-capabilities, so every install asks again. Daemons already running keep the
-helpers they started: run `vmlab daemon stop` before `vmlab fastpath`.
+The installer adds your account to `vmlab` and available device groups
+(`kvm` and, where needed, `render`). Reboot to apply membership. Run labs
+without sudo. Each member has a systemd user service with lingering for
+boot startup. Without systemd, including on WSL 2 without systemd, the
+daemon starts on demand. Add a second account with `--user NAME` alone.
+Use `--uninstall` to remove the programs and unit. Shared templates and
+the group each require separate confirmation.
+
+Members must trust each other with their guests. They can read, replace
+and delete templates under `/var/lib/vmlab/templates`. Never reuse a
+password from a shared template. Labs, settings and private templates
+under `~/.local/share/vmlab/templates` remain per user.
+
+Older releases through v0.53.0-alpha install into `~/.local/bin` with
+guest files in `~/.local/share/vmlab/guest` by default. Only those
+releases need a separate hypervisor download. Use `--version X --fetch
+vmlab-hv-X-linux-x86_64.tar.gz` with the matching version in both places.
+
+Machine installs and updates grant CAP_BPF and CAP_NET_ADMIN to
+`vmlab-fastpath` automatically unless given `--no-fastpath`. If the host
+cannot grant them, networking runs in userspace. Only older per-user
+installs ask for consent. After updates, `vmlab daemon stop` stops your
+labs so the next start can use the new build. For extra tools on the
+user unit's PATH, put a PATH assignment in `~/.config/environment.d/60-vmlab.conf`.
 
 ### Build from source instead
 
@@ -99,7 +92,7 @@ shell.
 
 ### Install the runtime tools
 
-vmlab does not bundle QEMU. It finds the emulators and helper tools on your
+vmlab-hv runs the guests. The daemon needs helper tools on its
 `PATH`. UEFI firmware is the exception: the guest assets carry vmlab's own OVMF
 and AAVMF, secure boot included, so the distro firmware packages are optional
 on x86_64 and aarch64. The package list below covers every guest architecture
@@ -108,7 +101,7 @@ and every documented feature.
 ```sh
 sudo apt-get update
 sudo apt-get install -y --no-install-recommends \
-  qemu-system-x86 qemu-system-arm qemu-system-misc qemu-utils \
+  squashfs-tools qemu-utils \
   seabios swtpm \
   qemu-efi-riscv64 \
   tesseract-ocr passt \
@@ -117,8 +110,7 @@ sudo apt-get install -y --no-install-recommends \
 
 | Package | Provides | Needed for |
 | --- | --- | --- |
-| `qemu-system-x86`, `qemu-system-arm`, `qemu-system-misc` | `qemu-system-x86_64`, `qemu-system-aarch64`, `qemu-system-riscv64` | Running guests. Install only the architectures you use. |
-| `qemu-utils` | `qemu-img` | Every disk operation: clones, snapshots, template builds |
+| `qemu-utils` | `qemu-img` | Optional disk tool fallback |
 | `seabios` | BIOS firmware | Booting `firmware = "seabios"` guests; usually pulled in by QEMU itself |
 | `qemu-efi-riscv64` | UEFI firmware for riscv64 | riscv64 guests; vmlab bundles no riscv64 firmware |
 | `ovmf`, `qemu-efi-aarch64` | The distro's UEFI firmware | Optional: vmlab boots its bundled firmware first and falls back to these only when the guest assets are missing |
@@ -163,7 +155,8 @@ vmlab looks for both under one directory tree, in this order.
 | Location | When it is used |
 | --- | --- |
 | `$VMLAB_GUEST_ASSET_DIR/` | An explicit override, when the variable is set |
-| `/usr/share/vmlab/guest/` | A system-wide install |
+| `../guest/` relative to the real executable directory | Machine install |
+| `/usr/share/vmlab/guest/` | Distribution fallback |
 | `~/.local/share/vmlab/guest/` | The per-user data directory |
 
 Inside that tree the micro-VM asset lives at `<arch>/vmlinuz`,
@@ -175,14 +168,8 @@ The release installer places them. Every release carries
 the Rust agent for Linux x86_64/aarch64/riscv64/x86 and Windows x86_64/x86,
 and the legacy agents (Windows NT, Windows 9x, DOS, old 32-bit Linux,
 TempleOS) — and `install.sh` downloads it from the same release as the binary,
-verifies it against its `.sha256`, and swaps it into
-`~/.local/share/vmlab/guest/` whole, so nothing from an older version
-survives. `--no-guest` skips it; `--guest-dir <dir>` (or `VMLAB_GUEST_DIR`)
-puts it elsewhere; vmlab does not search an arbitrary directory, so the
-installer then prints the `VMLAB_GUEST_ASSET_DIR` setting that points vmlab at
-it. A failed download, a checksum mismatch, or a release published before the
-bundle existed costs only the guest assets: the installer keeps the binary,
-warns, and names the source build below as the fallback.
+checks it against the signed SHA256SUMS and installs it with the build.
+Only older releases accept `--no-guest` or `--guest-dir`.
 
 Build them from source when working on vmlab, running a source-built binary,
 or after `--no-guest`: one recipe runs the three build scripts and copies the
@@ -285,7 +272,7 @@ small micro-VM with vmlab's own init (containers.md).
 
 - vmlab is installed and `vmlab --version` works.
 - The micro-VM guest asset for x86_64 is in place under
-  `~/.local/share/vmlab/guest/x86_64/`. Containers boot from it.
+  `/usr/local/lib/vmlab/current/guest/x86_64/` (per user, `~/.local/share/vmlab/guest/x86_64/`). Containers boot from it.
 - `sqfstar` from `squashfs-tools` is on your `PATH`. vmlab flattens the pulled
   image with it.
 - Internet access from the host, to pull the `nginx:1.27` image from Docker Hub.
@@ -694,7 +681,7 @@ Server.
   here, because the build packs two ISOs: the cloud-init folder and vmlab's own
   bootstrap ISO.
 - The agent binary for Linux x86_64 is installed under
-  `~/.local/share/vmlab/guest/agent/linux-x86_64/`. The build stages it on the
+  `/usr/local/lib/vmlab/current/guest/agent/linux-x86_64/` (per user, `~/.local/share/vmlab/guest/agent/linux-x86_64/`). The build stages it on the
   bootstrap ISO and refuses to start without it.
 - `/dev/kvm` is available. The install takes several minutes under KVM and far
   longer under emulation.

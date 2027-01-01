@@ -62,7 +62,11 @@ gpu_attr() { # gpu_attr ATTR: a string attribute of the host config's gpu "$HOST
 GPU_ADDR=$(gpu_attr address)
 [ -n "$GPU_ADDR" ] || { echo "no gpu \"$HOST_GPU\" with an address in $HOSTCFG" >&2; exit 2; }
 
-TDIR=$HOME/.local/share/vmlab/templates/x86_64/$TEMPLATE
+DATA=${XDG_DATA_HOME:-$HOME/.local/share}
+TDIR=$DATA/vmlab/templates/x86_64/$TEMPLATE
+if [ "$DATA" = "$HOME/.local/share" ] && [ -d "/var/lib/vmlab/templates/x86_64/$TEMPLATE" ]; then
+    TDIR=/var/lib/vmlab/templates/x86_64/$TEMPLATE
+fi
 VER=$(ls "$TDIR" 2>/dev/null | sort -V | tail -1)
 [ -n "$VER" ] || { echo "no local template $TEMPLATE in $TDIR" >&2; exit 2; }
 SUFFIX=; [ "$HOST_GPU" = AMD1 ] || SUFFIX=-${HOST_GPU,,}
