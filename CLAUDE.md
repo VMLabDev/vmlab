@@ -152,7 +152,8 @@ file of the fields that the SEP gives for a session
 (`vmlab_hv_proto::sep_session`); it stays beside the disk as `sep-session`,
 no error or log quotes it, and vmlab ships none. Its line with the word
 `password-label` (card #3759) is what Passwords and Keychain Access need
-(`apple/sep/credentials.rs`).
+(`apple/sep/credentials.rs`), and its lines with the words `block-...` (card
+#3859) what the password of a new user needs (`apple/sep/key_bags/verifiers.rs`).
 The host driver's compiled shaders are in `shaders/<gpu>[-<NVIDIA version>]` of
 the data directory, and vmlab-hv fills them in the background from
 `shader-list`, the programs that guests needed there (card #3698, `agx/shader_list.rs`,

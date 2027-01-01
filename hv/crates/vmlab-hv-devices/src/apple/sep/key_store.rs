@@ -81,6 +81,9 @@ pub enum Bad {
     TooMany,
     /// The state of a session, for which the user gave no data (card #3694).
     NoSessionData,
+    /// A block for the password of a user, whose fields the user's data does
+    /// not name, or not all of them (card #3859).
+    NoBlockData,
 }
 
 /// The commands whose request has a part at a place that is known: the
