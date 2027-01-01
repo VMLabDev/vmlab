@@ -425,6 +425,65 @@ SRC
     body = "`ls ~/.local/share/vmlab/guest/` lists `aarch64`, `agent` and `x86_64`. `cat ~/.local/share/vmlab/guest/x86_64/VERSION` prints a version stamp."
   }
 
+  h2 "Upgrade of an older install"
+
+  p <<DOC
+    Releases after 0.53.0-alpha install vmlab once for the whole machine:
+    the programs in `/usr/local/bin`, and the templates in a store that the
+    members of the group `vmlab` share. Your labs, snapshots, settings and
+    your own daemon stay yours. The command that installs is also the one that
+    upgrades an install in your home, from 0.51.0-alpha on.
+  DOC
+
+  code sh { source = "curl -fsSL https://vmlab.io/install.sh | sh -s -- --pre" }
+
+  p <<DOC
+    It asks for the password of `sudo` once. When the new version is in
+    place, it runs [vmlab account upgrade](cmd_account) as your account, which
+    asks two things: whether to move your templates into the shared store,
+    and whether to remove the older programs and guest files. You can say no
+    to both. Then the older files stay, your labs go on using your own
+    templates, and you can run the command again later.
+  DOC
+
+  p <<DOC
+    Nothing is moved or removed while a lab runs. The command asks for each
+    running lab whether to stop it. Labs of the older version start with the
+    new one as they are, with their snapshots, before and after the move.
+  DOC
+
+  p <<DOC
+    `--bin-dir`, `--guest-dir` and `--no-guest` are for older releases. If you
+    used them, leave them out now. If the upgrade does not find the older
+    vmlab, name its folders with `--old-bin-dir` and `--old-guest-dir`.
+  DOC
+
+  p <<DOC
+    Each other user of the machine has to be in the group, and then runs the
+    upgrade for the own account once, without `sudo`.
+  DOC
+
+  code sh { source = <<'SRC'
+curl -fsSL https://vmlab.io/install.sh | sh -s -- --user bea   # an administrator
+vmlab account upgrade                                          # bea, after a new login
+SRC
+  }
+
+  p <<DOC
+    Open a new shell and check which vmlab runs. When `~/.local/bin` comes
+    before `/usr/local/bin` in your `PATH` and the older program is still
+    there, that one runs. The upgrade prints the line that changes this.
+  DOC
+
+  code sh { source = "command -v vmlab && vmlab --version" }
+
+  p <<DOC
+    An install that is older than 0.51.0-alpha needs a step in between. The
+    installer then changes nothing and prints the steps: install 0.53.0-alpha
+    in the same place, start each lab once with it, stop its daemon, and run
+    the installer again.
+  DOC
+
   h2 "On WSL 2"
 
   p <<DOC

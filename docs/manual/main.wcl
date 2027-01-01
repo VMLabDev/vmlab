@@ -91,6 +91,7 @@ import "./pages/commands/osinfo.wcl"
 import "./pages/commands/logs.wcl"
 import "./pages/commands/fastpath.wcl"
 import "./pages/commands/server.wcl"
+import "./pages/commands/account.wcl"
 
 // Part V — Appendices.
 import "./pages/appendices/troubleshooting.wcl"
