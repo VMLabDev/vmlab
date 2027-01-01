@@ -48,6 +48,29 @@ fn wait_for(program: &mut Program, what: &str, mut is_there: impl FnMut() -> boo
 }
 
 #[test]
+fn server_doctor_still_contacts_the_server_for_a_broken_lab() {
+    let folder = tempfile::tempdir().unwrap();
+    std::fs::write(folder.path().join("vmlab.wcl"), "lab {").unwrap();
+    let result = Command::new(env!("CARGO_BIN_EXE_vmlab"))
+        .current_dir(folder.path())
+        .args(["--server", "other", "doctor"])
+        .env("XDG_CONFIG_HOME", folder.path())
+        .env("XDG_RUNTIME_DIR", folder.path())
+        .env("XDG_DATA_HOME", folder.path())
+        .output()
+        .unwrap();
+    assert!(!result.status.success());
+    let out = String::from_utf8_lossy(&result.stdout);
+    let err = String::from_utf8_lossy(&result.stderr);
+    assert_eq!(
+        out.matches("missing: lab configuration").count(),
+        1,
+        "{out}"
+    );
+    assert!(err.contains("not paired"), "{err}");
+}
+
+#[test]
 fn it_works_when_nobody_reads_its_log() {
     let folder = tempfile::tempdir().unwrap();
     let mut program = start(folder.path(), &[]);

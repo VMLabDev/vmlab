@@ -1019,7 +1019,13 @@ instruction aborts of the guest itself, and runs `SYS`.
   of the guest mapping that an invalidation by address takes whole. It knows
   no architecture, so riscv 3b can use it. A CPU has one for each regime. A
   fault is never kept. A new table base or ASID drops nothing. A write of
-  SCTLR_EL1, TCR_EL1 or MAIR_EL1 drops everything.
+  SCTLR_EL1, TCR_EL1 or MAIR_EL1 drops everything. New permission registers of
+  SPRR drop the entries whose rights they change, and a `TLBI` of a long range
+  drops the range (macos-m1 card #3836). `mmu/pages_tests.rs` runs random
+  programs under random mappings, rights, permission registers and `TLBI`s in
+  steps, in the loop and in compiled code against a CPU that keeps nothing
+  from one round to the next, at EL1 and at EL2. It has a case for each event
+  that drops an entry, also one of another CPU.
 - **Every access goes through it, also with the MMU off**: the identity
   mapping is an entry like another, of Device memory. The fast path of a
   load or a store is one lookup, a permission bit and the read or write.

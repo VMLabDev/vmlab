@@ -19,7 +19,9 @@
 //!   Only a write entry needs it.
 //! - `phys`: the physical address of the page, which compiled code does not
 //!   read: the owner drops the write entries of a page that gets
-//!   translated code by it (H11a).
+//!   translated code by it (H11a). Its low bits hold the class of the entry,
+//!   by which the owner drops the entries whose rights changed
+//!   (`drop_classes`, macos-m1 card #3836).
 //!
 //! The inlined lookup takes the entry at the place of the page of the
 //! first byte of the access and compares the page of its last byte
@@ -38,20 +40,22 @@
 //! address space (a global mapping of aarch64): a set given to a new space
 //! keeps those, and an invalidation of a space drops only the others.
 //!
-//! A flush, and the search of the write entries of a page that gets code,
-//! visit the places filled since the last flush while there are at most
-//! `TRACKED`, and sweep the tables only past that: their cost follows what
-//! the TLB holds and not its size. A boot flushes about a million times
-//! (card J12: a sweep of the whole tables each time took 2.9 s of a boot at
-//! 4,096 entries and 55 s at 65,536).
+//! A set knows which places are filled, one bit for each, and for each 64
+//! places the classes that they can have. A flush, a drop and the search of
+//! the write entries of a page that gets code visit filled places alone, so
+//! that their cost follows what the TLB holds and not its size, and an
+//! invalidation by address reads no entry where none is. Each takes the
+//! entries that it names and no other (macos-m1 card #3836). A boot flushes
+//! about a million times (card J12: a sweep of the whole tables each time took
+//! 2.9 s of a boot at 4,096 entries and 55 s at 65,536).
 
-/// The entries of one table: 4 MiB of guest pages, the four tables 128 KiB.
-/// With 256 a boot of macOS and a Linux guest that runs many processes found
-/// another page in the place in nine of ten misses that the main TLB held,
-/// and 1,024 miss half as often (card #3048). The curve of card J12 (3e
-/// DESIGN.md J12a, J12d) is of one process at a time, which gains little:
-/// there `xz` ran 1 to 3 % slower.
-pub const ENTRIES: usize = 1024;
+/// The entries of one table: 16 MiB of guest pages, the four tables 512 KiB.
+/// Of the misses of a login of macOS 27.3.1 at 1,024 entries, 45 % of the reads
+/// at EL0 and 32 % of those at EL1 are hits at this size (macos-m1 card #3836).
+/// With 256 nine of ten misses that the main TLB held found another page in the
+/// place (card #3048). The curve of card J12 (3e DESIGN.md J12a, J12d) is of one
+/// process at a time, which gains little.
+pub const ENTRIES: usize = 4096;
 /// Log2 of the bytes of one entry.
 pub const ENTRY_BITS: u32 = 5;
 /// The tag of an empty entry. A page number has no bit set above bit 51,
@@ -70,11 +74,20 @@ const LARGE: usize = 64;
 /// them: kept in `large`, they made every invalidation drop everything.
 const SMALL: u32 = 4;
 
-/// The most places that the TLB remembers as filled since the last flush
-/// of everything. Up to that many, a flush and the search for the write
-/// entries of a page visit those places and not the tables, so that their
-/// cost follows what the TLB holds and not its size (3e DESIGN.md J12).
-const TRACKED: usize = ENTRIES / 4;
+/// The classes that an entry can have (`FastTlb::fill_class`).
+pub const CLASSES: u32 = 16;
+
+/// Log2 of the pages of a region (32 MiB) and the most regions that a set
+/// remembers. A drop of a long range visits no set without a region in it.
+const REGION: u32 = 13;
+const REGIONS: usize = 32;
+
+/// The words of a bitmap with a bit for each place of the four tables.
+const WORDS: usize = 4 * ENTRIES / 64;
+
+/// The words of the filter of the physical pages that write entries name,
+/// one bit for a page by its low bits. An entry that went leaves its bit.
+const WRITTEN: usize = 512;
 
 /// The most places that the TLB remembers as marked (`FastTlb::mark`). With
 /// more, a drop of the marked entries drops everything.
@@ -91,6 +104,14 @@ pub struct Entry {
 }
 
 const _: () = assert!(std::mem::size_of::<Entry>() == 1 << ENTRY_BITS);
+
+impl Entry {
+    /// The class of the entry (`FastTlb::fill_class`).
+    #[inline(always)]
+    fn class(&self) -> u32 {
+        self.phys as u32 % CLASSES
+    }
+}
 
 const NOTHING: Entry = Entry {
     tag: EMPTY,
@@ -121,14 +142,85 @@ const EMPTY_LINE: Line = Line([NOTHING; 2]);
 /// its entries. A kernel with page tables apart from its processes (KPTI)
 /// changes its address space at every entry and every exit, and a process
 /// switch brings two more.
-pub const SETS: usize = 4;
+/// macOS runs more than four processes in turn: with four sets one of eight
+/// misses at EL0 was of a set that had gone to another space (macos-m1 card
+/// #3836).
+pub const SETS: usize = 8;
+
+/// What the entries of a set can be, so that a drop that names none of them
+/// visits no entry (macos-m1 card #3836). An entry that went can still be in
+/// it, until a drop visits every entry.
+struct Summary {
+    /// The regions of the virtual pages. `None`: more than `REGIONS`.
+    regions: Option<Vec<u64>>,
+    /// The filter of the physical pages of the write entries.
+    written: Box<[u64; WRITTEN]>,
+}
+
+impl Summary {
+    fn new() -> Self {
+        Self {
+            regions: Some(Vec::with_capacity(REGIONS)),
+            written: Box::new([0; WRITTEN]),
+        }
+    }
+
+    fn clear(&mut self) {
+        *self.written = [0; WRITTEN];
+        match &mut self.regions {
+            Some(regions) => regions.clear(),
+            None => self.regions = Some(Vec::with_capacity(REGIONS)),
+        }
+    }
+
+    /// The word and the bit of the filter for the physical page of `phys`.
+    #[inline]
+    fn place(phys: u64) -> (usize, u64) {
+        let page = phys >> 12;
+        let page = page ^ (page >> 15);
+        ((page >> 6) as usize % WRITTEN, 1 << (page % 64))
+    }
+
+    /// Whether a write entry can name the physical page of `phys`.
+    fn writes(&self, phys: u64) -> bool {
+        let (word, bit) = Self::place(phys);
+        self.written[word] & bit != 0
+    }
+
+    #[inline]
+    fn add(&mut self, entry: &Entry, write: bool) {
+        if write {
+            let (word, bit) = Self::place(entry.phys);
+            self.written[word] |= bit;
+        }
+        let region = entry.tag >> REGION;
+        if let Some(regions) = &mut self.regions
+            && !regions.contains(&region)
+        {
+            if regions.len() < REGIONS {
+                regions.push(region);
+            } else {
+                self.regions = None;
+            }
+        }
+    }
+}
 
 /// The four tables of one address space, one after the other: table
 /// `2 * level + write`. Level 0 serves a block of the lower level of the
 /// guest (EL0 of aarch64), level 1 the upper one. On the heap: at a larger
 /// `ENTRIES` the tables are more than a stack holds.
 struct Set {
+    /// No line until the set is used the first time (`Set::ready`).
     lines: Box<[Line]>,
+    /// One bit a place, table after table: the entry there holds something.
+    held: Box<[u64; WORDS]>,
+    /// One bit a place: the entry there was filled from a mapping that holds
+    /// for every address space.
+    global: Box<[u64; WORDS]>,
+    /// For each word of `held` the classes that its entries can have, a bit
+    /// for each.
+    classes: Box<[u16; WORDS]>,
     /// Entries that hold something, so that a flush of an empty set costs
     /// nothing.
     used: usize,
@@ -140,14 +232,7 @@ struct Set {
     /// page that entries were filled from since the last flush of
     /// everything: bit `n` for a mapping of `1 << n` pages.
     small: u32,
-    /// The places filled since the last flush of everything, as indices
-    /// of the tables taken one after the other, while there are at most
-    /// `TRACKED`. A place can be in it twice, or be empty again. `None`:
-    /// more, and every entry may hold something.
-    filled: Option<Vec<u32>>,
-    /// One bit a place, table after table: the entry there was filled
-    /// from a mapping that holds for every address space.
-    global: [u64; 4 * ENTRIES / 64],
+    summary: Summary,
     /// The address space whose entries the set holds, beside the global
     /// ones. `None`: none yet.
     space: Option<u16>,
@@ -156,17 +241,28 @@ struct Set {
     used_at: u64,
 }
 
+const _: () = assert!(CLASSES == u16::BITS);
+
 impl Set {
     fn new() -> Self {
         Self {
-            lines: vec![EMPTY_LINE; 2 * ENTRIES].into_boxed_slice(),
+            lines: Box::default(),
+            held: Box::new([0; WORDS]),
+            global: Box::new([0; WORDS]),
+            classes: Box::new([0; WORDS]),
             used: 0,
             large: Some(Vec::new()),
             small: 0,
-            filled: Some(Vec::with_capacity(TRACKED)),
-            global: [0; 4 * ENTRIES / 64],
+            summary: Summary::new(),
             space: None,
             used_at: 0,
+        }
+    }
+
+    /// Have the tables: compiled code reads them from now on.
+    fn ready(&mut self) {
+        if self.lines.is_empty() {
+            self.lines = vec![EMPTY_LINE; 2 * ENTRIES].into_boxed_slice();
         }
     }
 
@@ -181,6 +277,14 @@ impl Set {
         &mut self.lines[at / 2].0[at % 2]
     }
 
+    /// Drop the entry at `at`, which holds something.
+    #[inline]
+    fn clear(&mut self, at: usize) {
+        *self.entry_mut(at) = NOTHING;
+        self.held[at / 64] &= !(1 << (at % 64));
+        self.used -= 1;
+    }
+
     /// Drop every entry. Whether it held one.
     fn flush(&mut self) -> bool {
         self.large = Some(Vec::new());
@@ -188,113 +292,141 @@ impl Set {
         if self.used == 0 {
             return false;
         }
-        match &mut self.filled {
-            Some(filled) => {
-                for &at in filled.iter() {
-                    let at = at as usize;
-                    self.lines[at / 2].0[at % 2] = NOTHING;
+        if self.used > ENTRIES {
+            self.lines.fill(EMPTY_LINE);
+            self.held.fill(0);
+        } else {
+            for word in 0..WORDS {
+                let mut held = std::mem::take(&mut self.held[word]);
+                while held != 0 {
+                    *self.entry_mut(word * 64 + held.trailing_zeros() as usize) = NOTHING;
+                    held &= held - 1;
                 }
-                filled.clear();
-            }
-            None => {
-                self.lines.fill(EMPTY_LINE);
-                self.filled = Some(Vec::with_capacity(TRACKED));
             }
         }
+        self.classes.fill(0);
         self.used = 0;
+        self.summary.clear();
         true
     }
 
-    /// Drop every entry that is not global, visiting the places of
-    /// `flush`. A sweep remembers the places that stay when they are few,
-    /// so that the next drop visits only those. Whether it held one.
+    /// Drop every entry that is `gone`, by its place and what it holds. The
+    /// summary is of those that stay from then on.
+    fn drop_where(&mut self, gone: impl Fn(usize, &Entry) -> bool) {
+        self.summary.clear();
+        for word in 0..WORDS {
+            let mut held = self.held[word];
+            let mut classes = 0;
+            while held != 0 {
+                let at = word * 64 + held.trailing_zeros() as usize;
+                held &= held - 1;
+                let entry = *self.entry(at);
+                if gone(at, &entry) {
+                    self.clear(at);
+                } else {
+                    classes |= 1 << entry.class();
+                    self.summary.add(&entry, Self::writes(at));
+                }
+            }
+            self.classes[word] = classes;
+        }
+    }
+
+    /// Whether the place `at` is in a table for writes.
+    #[inline(always)]
+    fn writes(at: usize) -> bool {
+        at / ENTRIES % 2 == 1
+    }
+
+    /// Drop the entries of `classes`. Whether it visited one.
+    fn drop_classes(&mut self, classes: u16) -> bool {
+        if self.used == 0 {
+            return false;
+        }
+        let mut visited = false;
+        for word in 0..WORDS {
+            if self.classes[word] & classes == 0 {
+                continue;
+            }
+            let mut held = self.held[word];
+            while held != 0 {
+                let at = word * 64 + held.trailing_zeros() as usize;
+                held &= held - 1;
+                visited = true;
+                if classes >> self.entry(at).class() & 1 != 0 {
+                    self.clear(at);
+                }
+            }
+            self.classes[word] &= !classes;
+        }
+        visited
+    }
+
+    /// Drop the entries of the mappings that hold one of the `count` pages
+    /// from `first`, compared in the `significant` bits. Whether there can
+    /// have been one.
+    fn flush_range(&mut self, first: u64, count: u64, significant: u64) -> bool {
+        // Whether `pages` pages from `start` have one in the range.
+        let meets = |start: u64, pages: u64, first: u64, count: u64| {
+            start.wrapping_sub(first) & significant < count
+                || first.wrapping_sub(start) & significant < pages
+        };
+        if self.used == 0 {
+            return false;
+        }
+        // An entry of a larger mapping goes with all of it, wherever its
+        // page is.
+        let in_large = self.large.as_ref().is_none_or(|large| {
+            large.iter().any(|&(page, within)| {
+                meets(page & !((1 << within) - 1), 1 << within, first, count)
+            })
+        });
+        if in_large {
+            return self.flush();
+        }
+        // The range out to the ends of the largest of the small mappings.
+        let more = (1u64 << SMALL) - 1;
+        let start = first & !more;
+        let count = (first - start + count + more) & !more;
+        let near = self.summary.regions.as_ref().is_none_or(|regions| {
+            regions
+                .iter()
+                .any(|&region| meets(region << REGION, 1 << REGION, start, count))
+        });
+        if near {
+            self.drop_where(|_, entry| entry.tag.wrapping_sub(start) & significant < count);
+        }
+        near
+    }
+
+    /// Drop every entry that is not global. Whether it held one.
     fn drop_local(&mut self) -> bool {
         if self.used == 0 {
             return false;
         }
-        let mut used = self.used;
-        let global = &self.global;
-        let is_global = |at: usize| global[at / 64] >> (at % 64) & 1 != 0;
-        let lines = &mut self.lines;
-        match &mut self.filled {
-            Some(filled) => filled.retain(|&at| {
-                let at = at as usize;
-                let entry = &mut lines[at / 2].0[at % 2];
-                if entry.tag == EMPTY {
-                    return false;
-                }
-                if is_global(at) {
-                    return true;
-                }
-                *entry = NOTHING;
-                used -= 1;
-                false
-            }),
-            None => {
-                let mut kept = Vec::with_capacity(TRACKED);
-                let mut few = true;
-                for at in 0..4 * ENTRIES {
-                    let entry = &mut lines[at / 2].0[at % 2];
-                    if entry.tag == EMPTY {
-                        continue;
-                    }
-                    if !is_global(at) {
-                        *entry = NOTHING;
-                        used -= 1;
-                    } else if few && kept.len() < TRACKED {
-                        kept.push(at as u32);
-                    } else {
-                        few = false;
-                    }
-                }
-                if few {
-                    self.filled = Some(kept);
-                }
+        for word in 0..WORDS {
+            let mut local = self.held[word] & !self.global[word];
+            while local != 0 {
+                self.clear(word * 64 + local.trailing_zeros() as usize);
+                local &= local - 1;
             }
         }
-        self.used = used;
         true
     }
 
-    /// Drop every entry of the two tables of `level`, visiting the places
-    /// of `flush`. Whether it held one.
+    /// Drop every entry of the two tables of `level`. Whether it held one.
     fn drop_level(&mut self, level: usize) -> bool {
         if self.used == 0 {
             return false;
         }
-        let level = level & 1;
-        let in_level = |at: usize| at / (2 * ENTRIES) == level;
-        let mut used = self.used;
-        let lines = &mut self.lines;
-        match &mut self.filled {
-            Some(filled) => filled.retain(|&at| {
-                let at = at as usize;
-                let entry = &mut lines[at / 2].0[at % 2];
-                if entry.tag == EMPTY {
-                    return false;
-                }
-                if !in_level(at) {
-                    return true;
-                }
-                *entry = NOTHING;
-                used -= 1;
-                false
-            }),
-            None => {
-                for line in &mut lines[level * ENTRIES..(level + 1) * ENTRIES] {
-                    for entry in &mut line.0 {
-                        if entry.tag != EMPTY {
-                            *entry = NOTHING;
-                            used -= 1;
-                        }
-                    }
-                }
-                if used == 0 {
-                    self.filled = Some(Vec::with_capacity(TRACKED));
-                }
+        let first = (level & 1) * WORDS / 2;
+        for word in first..first + WORDS / 2 {
+            let mut held = self.held[word];
+            while held != 0 {
+                self.clear(word * 64 + held.trailing_zeros() as usize);
+                held &= held - 1;
             }
         }
-        self.used = used;
         true
     }
 
@@ -313,73 +445,56 @@ impl Set {
             self.flush();
             return;
         }
-        self.drop_place(page as usize & (ENTRIES - 1));
-        // Each page of a small mapping that holds the page has its own
-        // place: every one of them, whatever it holds now.
-        let mut sizes = self.small;
-        while sizes != 0 {
-            let within = sizes.trailing_zeros();
-            sizes &= sizes - 1;
-            let first = page & !((1 << within) - 1);
-            for other in 0..1u64 << within {
-                self.drop_place((first | other) as usize & (ENTRIES - 1));
-            }
-        }
-    }
-
-    /// Drop the entries at the place `index` of the four tables.
-    fn drop_place(&mut self, index: usize) {
+        // The pages of the largest of the small mappings that holds the page
+        // are next to each other. The size of the mapping of an entry is not
+        // known: the pages of the largest go, more than must. Another page
+        // that has one of these places stays.
+        let within = u32::BITS - self.small.leading_zeros();
+        let within = within.saturating_sub(1).min(SMALL);
+        let index = page as usize & (ENTRIES - 1) & !((1 << within) - 1);
+        let places = ((1u64 << (1 << within)) - 1) << (index % 64);
         for table in 0..4 {
-            self.drop_at(table * ENTRIES + index);
+            let word = (table * ENTRIES + index) / 64;
+            let mut held = self.held[word] & places;
+            while held != 0 {
+                let at = word * 64 + held.trailing_zeros() as usize;
+                held &= held - 1;
+                if ((self.entry(at).tag ^ page) & significant) >> within == 0 {
+                    self.clear(at);
+                }
+            }
         }
     }
 
     /// Drop the entry at `at` of the tables, table after table. Whether it
     /// held one.
     fn drop_at(&mut self, at: usize) -> bool {
-        let entry = self.entry_mut(at);
-        if entry.tag == EMPTY {
-            return false;
+        let held = self.held[at / 64] >> (at % 64) & 1 != 0;
+        if held {
+            self.clear(at);
         }
-        *entry = NOTHING;
-        self.used -= 1;
-        true
+        held
     }
 
-    /// Drop the write entries of the physical page `page`. Whether it held
-    /// an entry.
+    /// Drop the write entries of the physical page `page`. Whether it
+    /// visited an entry.
     fn drop_writes(&mut self, page: u64) -> bool {
-        if self.used == 0 {
+        if self.used == 0 || !self.summary.writes(page) {
             return false;
         }
-        let mut dropped = 0;
-        let mut clear = |entry: &mut Entry| {
-            if entry.tag != EMPTY && entry.phys == page {
-                *entry = NOTHING;
-                dropped += 1;
-            }
-        };
-        match &self.filled {
-            // A write table is an odd one.
-            Some(filled) => {
-                for &at in filled
-                    .iter()
-                    .filter(|&&at| (at as usize / ENTRIES) & 1 == 1)
-                {
-                    let at = at as usize;
-                    clear(&mut self.lines[at / 2].0[at % 2]);
-                }
-            }
-            None => {
-                for level in 0..2 {
-                    let from = FastTlb::place(level, true, 0) / 2;
-                    for line in &mut self.lines[from..from + ENTRIES / 2] {
-                        line.0.iter_mut().for_each(&mut clear);
+        for level in 0..2 {
+            let first = FastTlb::place(level, true, 0) / 64;
+            for word in first..first + ENTRIES / 64 {
+                let mut held = self.held[word];
+                while held != 0 {
+                    let at = word * 64 + held.trailing_zeros() as usize;
+                    held &= held - 1;
+                    if self.entry(at).phys & !0xfff == page {
+                        self.clear(at);
                     }
                 }
             }
         }
-        self.used -= dropped;
         true
     }
 }
@@ -419,8 +534,11 @@ pub struct FastTlb {
 
 impl FastTlb {
     pub fn new() -> Box<Self> {
+        let mut sets = Box::new(std::array::from_fn(|_| Set::new()));
+        let first: &mut [Set; SETS] = &mut sets;
+        first[0].ready();
         Box::new(Self {
-            sets: Box::new(std::array::from_fn(|_| Set::new())),
+            sets,
             active: 0,
             clock: 0,
             marked: Some(Vec::with_capacity(MARKED)),
@@ -495,7 +613,9 @@ impl FastTlb {
             self.active = at;
             self.taken += 1;
         }
-        self.set_mut().used_at = clock;
+        let set = self.set_mut();
+        set.used_at = clock;
+        set.ready();
     }
 
     /// The entry that an access of `bytes` bytes at `va` hits, as the
@@ -523,25 +643,39 @@ impl FastTlb {
         span: u8,
         global: bool,
     ) {
+        self.fill_class(level, write, va, host, watch, phys, span, global, 0);
+    }
+
+    /// `fill` with the class of the entry, below `CLASSES`: what
+    /// `drop_classes` names.
+    #[allow(clippy::too_many_arguments)]
+    pub fn fill_class(
+        &mut self,
+        level: usize,
+        write: bool,
+        va: u64,
+        host: usize,
+        watch: usize,
+        phys: u64,
+        span: u8,
+        global: bool,
+        class: u8,
+    ) {
+        let class = u32::from(class) % CLASSES;
         let at = Self::place(level, write, Self::index(va));
         let set = &mut self.sets[self.active];
-        if set.entry(at).tag == EMPTY {
-            set.used += 1;
-            if let Some(filled) = &mut set.filled {
-                if filled.len() < TRACKED {
-                    filled.push(at as u32);
-                } else {
-                    set.filled = None;
-                }
-            }
-        }
-        *set.entry_mut(at) = Entry {
+        let bit = 1u64 << (at % 64);
+        set.used += usize::from(set.held[at / 64] & bit == 0);
+        set.held[at / 64] |= bit;
+        set.classes[at / 64] |= 1 << class;
+        let entry = Entry {
             tag: va >> 12,
             addend: (host as u64).wrapping_sub(va & !0xfff),
             watch: watch as u64,
-            phys: phys & !0xfff,
+            phys: phys & !0xfff | u64::from(class),
         };
-        let bit = 1u64 << (at % 64);
+        *set.entry_mut(at) = entry;
+        set.summary.add(&entry, write);
         if global {
             set.global[at / 64] |= bit;
         } else {
@@ -660,12 +794,40 @@ impl FastTlb {
     }
 
     /// Drop what an invalidation of the virtual page number `page` names,
-    /// compared in its `significant` bits, in every set: the entries at
-    /// its place in every table, or everything of a set when an entry of
+    /// compared in its `significant` bits, in every set: the entries of the
+    /// page and of those that can share its mapping, or everything of a set when an entry of
     /// it may come from a larger mapping that holds the page.
     pub fn flush_page(&mut self, page: u64, significant: u64) {
         for set in self.sets.iter_mut() {
             set.flush_page(page, significant);
+        }
+    }
+
+    /// Drop the entries of the mappings that hold one of the `count` pages
+    /// from the page number `first`, compared in the `significant` bits, in
+    /// every set (macos-m1 card #3836).
+    pub fn flush_range(&mut self, first: u64, count: u64, significant: u64) {
+        let start = std::time::Instant::now();
+        let mut dropped = false;
+        for set in self.sets.iter_mut() {
+            dropped |= set.flush_range(first, count, significant);
+        }
+        if dropped {
+            self.flush_ns += start.elapsed().as_nanos() as u64;
+        }
+    }
+
+    /// Drop the entries of `classes`, a bit for each, in every set: the
+    /// rights that the owner filled them under changed (macos-m1 card
+    /// #3836).
+    pub fn drop_classes(&mut self, classes: u16) {
+        let start = std::time::Instant::now();
+        let mut dropped = false;
+        for set in self.sets.iter_mut() {
+            dropped |= set.drop_classes(classes);
+        }
+        if dropped {
+            self.flush_ns += start.elapsed().as_nanos() as u64;
         }
     }
 
@@ -682,12 +844,6 @@ impl FastTlb {
             self.scans += 1;
             self.flush_ns += start.elapsed().as_nanos() as u64;
         }
-    }
-
-    /// Whether the set of now remembers the places that it filled.
-    #[cfg(test)]
-    fn tracking(&self) -> bool {
-        self.set().filled.is_some()
     }
 
     /// The entries that hold something, in every set.
@@ -749,6 +905,103 @@ mod tests {
         assert!(tlb.drop_marked());
         assert!(tlb.is_empty());
         assert!(!tlb.drop_marked());
+    }
+
+    /// macos-m1 card #3836: a drop by class, by range, by address, or of the
+    /// writes of a physical page takes the entries that it names in every set, and no
+    /// other, however many the TLB holds. A page of 16K goes as a whole.
+    #[test]
+    fn a_drop_takes_what_it_names_and_leaves_the_rest() {
+        /// Whether the entry at a place must have gone.
+        type Gone = Box<dyn Fn(usize, &Entry) -> bool>;
+        const BITS: u64 = (1 << 44) - 1;
+        let mut seed = 0x3836_u64;
+        let mut random = move |limit: u64| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed >> 11) % limit
+        };
+        let entries = |tlb: &FastTlb| -> Vec<(usize, usize, Entry)> {
+            let sets = tlb.sets.iter().enumerate();
+            sets.flat_map(|(set, is)| {
+                (0..2 * is.lines.len()).map(move |at| (set, at, *is.entry(at)))
+            })
+            .filter(|(.., entry)| entry.tag != EMPTY)
+            .collect()
+        };
+        let mut tlb = FastTlb::new();
+        let mut dropped = [0; 4];
+        for round in 0..600 {
+            tlb.switch(random(6) as u16);
+            // Few entries, which the set remembers, and more than those.
+            for _ in 0..[3, 40, 600][round % 3] {
+                let half = [0, 0xffff_ff80_0000_0000][random(2) as usize];
+                let va = half | random(12) << 25 | random(0x2000) << 12 & !0x3fff;
+                let class = random(16) as u8;
+                let phys = random(0x400) << 14;
+                let level = random(2) as usize;
+                let write = random(2) == 1;
+                for part in 0..4 {
+                    let at = part << 12;
+                    tlb.fill_class(
+                        level,
+                        write,
+                        va | at,
+                        0x7000,
+                        0,
+                        phys | at,
+                        14,
+                        false,
+                        class,
+                    );
+                }
+            }
+            let before = entries(&tlb);
+            let some = before[random(before.len() as u64) as usize].2;
+            let kind = random(4) as usize;
+            let gone: Gone = match kind {
+                0 => {
+                    let classes = 1 << random(16) | 1 << random(16);
+                    tlb.drop_classes(classes);
+                    Box::new(move |_, entry| classes >> (entry.phys & 15) & 1 != 0)
+                }
+                1 => {
+                    let (first, count) = (some.tag & BITS, 1 + random(1 << [4, 11, 16][round % 3]));
+                    tlb.flush_range(first, count, BITS);
+                    // Out to the ends of a mapping of 64K.
+                    let (from, to) = (first & !15, (first + count + 15) & !15);
+                    Box::new(move |_, entry| (from..to).contains(&(entry.tag & BITS)))
+                }
+                2 => {
+                    tlb.flush_page(some.tag & BITS, BITS);
+                    Box::new(move |_, entry| (entry.tag ^ some.tag) & BITS & !3 == 0)
+                }
+                _ => {
+                    let phys = some.phys & !0xfff;
+                    tlb.drop_writes(phys | 0x123);
+                    Box::new(move |at, entry| at / ENTRIES % 2 == 1 && entry.phys & !0xfff == phys)
+                }
+            };
+            let after = entries(&tlb);
+            let left: Vec<_> = before
+                .iter()
+                .filter(|(_, at, entry)| !gone(*at, entry))
+                .copied()
+                .collect();
+            assert!(after == left, "round {round}, kind {kind}");
+            assert_eq!(tlb.len(), after.len());
+            dropped[kind] += before.len() - after.len();
+        }
+        assert!(dropped.iter().all(|count| *count > 100), "{dropped:?}");
+        // A mapping larger than 64K goes with the whole set.
+        tlb.flush();
+        tlb.fill(1, false, 0x4000_0000, 0x7000, 0, 0x9000, 25, false);
+        tlb.fill(1, false, 0x1_0000_1000, 0x7000, 0, 0x9000, 12, false);
+        tlb.flush_range(0x4_2000, 0x4000, BITS);
+        assert_eq!(tlb.len(), 2);
+        tlb.flush_range(0x4_1fff, 1, BITS);
+        assert_eq!(tlb.len(), 0);
     }
 
     #[test]
@@ -829,12 +1082,12 @@ mod tests {
         assert_eq!(entry, tlb.table(1, true) as usize + size - 32);
     }
 
-    /// Card #3048: the pages of 4 MiB next to each other hit together, at both
-    /// levels and for reads and writes at once.
+    /// Cards #3048 and #3836: the pages of 16 MiB next to each other hit
+    /// together, at both levels and for reads and writes at once.
     #[test]
-    fn a_table_reaches_four_mebibytes() {
+    fn a_table_reaches_sixteen_mebibytes() {
         let mut tlb = FastTlb::new();
-        let pages = || (0x7f_1234_5000u64..).step_by(1 << 12).take(1024);
+        let pages = || (0x7f_1234_5000u64..).step_by(1 << 12).take(4096);
         let tables = [(0, false), (0, true), (1, false), (1, true)];
         for (level, write) in tables {
             for va in pages() {
@@ -848,9 +1101,8 @@ mod tests {
 
     #[test]
     fn flushes_and_searches_find_every_entry_with_few_or_many_filled() {
-        // Few: the places are remembered. Many: past `TRACKED`, the tables
-        // are swept. Each with a place filled twice and one dropped between.
-        for pages in [3u64, TRACKED as u64 + 5] {
+        // Few and many, each with a place filled twice and one dropped between.
+        for pages in [3u64, 1000] {
             let mut tlb = FastTlb::new();
             for page in 0..pages {
                 let write = page % 2 == 1;
@@ -859,7 +1111,6 @@ mod tests {
             tlb.fill(0, true, 0x1000, 0x2000_0000, 0x56, 0xa000, 12, false);
             tlb.flush_page(0, u64::MAX);
             tlb.fill(1, false, 0, 0x1000_0000, 0, 0x9000, 12, false);
-            assert_eq!(tlb.tracking(), pages < TRACKED as u64);
             // Every write entry of the page 0x9000 goes, and only those.
             tlb.drop_writes(0x9000);
             let writes = pages / 2;
@@ -874,7 +1125,6 @@ mod tests {
                 let entries = unsafe { std::slice::from_raw_parts(first, ENTRIES) };
                 assert!(entries.iter().all(|entry| *entry == NOTHING));
             }
-            assert!(tlb.tracking());
         }
     }
 
@@ -998,9 +1248,7 @@ mod tests {
 
     #[test]
     fn a_drop_of_a_space_keeps_its_global_entries_only() {
-        // Few: the places are remembered. Many: past `TRACKED`, the tables
-        // are swept, and the places that stay are remembered again.
-        for pages in [6u64, 3 * TRACKED as u64] {
+        for pages in [6u64, 768] {
             let mut tlb = FastTlb::new();
             for page in 0..pages {
                 let (level, write) = ((page % 2) as usize, page % 3 == 0);
@@ -1019,7 +1267,6 @@ mod tests {
             // A global entry replaced by one that is not, and the reverse.
             tlb.fill(0, true, 0, 0x1000_0000, 0x55, 0x9000, 12, false);
             tlb.fill(1, false, 1 << 12, 0x1000_0000, 0, 0x9000, 12, true);
-            assert_eq!(tlb.tracking(), pages < TRACKED as u64);
             tlb.drop_local();
             for page in 0..pages {
                 let (level, write) = ((page % 2) as usize, page % 3 == 0);
@@ -1032,7 +1279,6 @@ mod tests {
             }
             let kept = (1..pages).filter(|page| page % 4 == 0).count() + 1;
             assert_eq!(tlb.len(), kept);
-            assert_eq!(tlb.tracking(), kept <= TRACKED);
             assert_eq!(tlb.local_drops, 1);
             // The next drop finds them again, and a flush drops them.
             tlb.drop_local();
@@ -1107,8 +1353,7 @@ mod tests {
 
     #[test]
     fn a_level_drop_keeps_the_other_level_in_every_set() {
-        // A few entries (the tracked places) and then enough that the set
-        // forgets its places and sweeps.
+        // A few entries, and then enough to fill the tables.
         for count in [2u64, ENTRIES as u64] {
             let mut tlb = FastTlb::new();
             tlb.switch(1);
@@ -1121,7 +1366,6 @@ mod tests {
             tlb.switch(2);
             tlb.fill(1, false, 0x5000, 0x10_0000, 0, 0x9000, 12, false);
             tlb.fill(0, true, 0x6000, 0x10_0000, 0x77, 0x9000, 12, false);
-            assert!(tlb.tracking());
             tlb.flush_level(1);
             assert_eq!(tlb.level_drops, 1);
             assert!(tlb.lookup(1, false, 0x5000, 8).is_none());

@@ -79,6 +79,7 @@ pub struct Options {
     /// `console`, whose windows this viewer shows, one host window each.
     pub app_control: Option<PathBuf>,
     pub clipboard: Option<clipboard::Mode>,
+    pub clipboard_timeout: Duration,
 }
 
 impl Options {
@@ -90,6 +91,7 @@ impl Options {
         let mut release_chord = "ctrl+alt".to_owned();
         let (mut shm, mut draw) = (false, None);
         let (mut app_control, mut clipboard) = (None, None);
+        let mut clipboard_timeout = clipboard::LAB_TIMEOUT;
         while let Some(arg) = args.next() {
             match arg.as_str() {
                 "--display" => {
@@ -128,6 +130,13 @@ impl Options {
                             .ok_or_else(|| invalid("--app-control needs a path"))?,
                     ))
                 }
+                "--clipboard-timeout" => {
+                    let seconds = args
+                        .next()
+                        .ok_or_else(|| invalid("--clipboard-timeout needs seconds"))?
+                        .parse::<std::num::NonZeroU32>()?;
+                    clipboard_timeout = Duration::from_secs(seconds.get().into());
+                }
                 "--clipboard" | "--clipboard=both" => clipboard = Some(clipboard::Mode::Both),
                 "--clipboard=host-to-guest" => clipboard = Some(clipboard::Mode::HostToGuest),
                 "--clipboard=guest-to-host" => clipboard = Some(clipboard::Mode::GuestToHost),
@@ -150,6 +159,7 @@ impl Options {
         Ok(Self {
             app_control,
             clipboard,
+            clipboard_timeout,
             display: display.ok_or_else(|| invalid(Self::HELP))?,
             lab_socket,
             machine,

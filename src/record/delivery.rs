@@ -129,8 +129,8 @@ impl Capture {
     }
 }
 
-/// Only uncommitted staging directories from a dead encoder expire. The
-/// directory lock spans the recording and the creation of its manifest.
+/// The directory lock spans recording, manifest creation and delivery.
+/// A readable, complete delivery never expires, even if the client stays away.
 fn reap_abandoned(queue: &Path) -> Result<()> {
     for entry in fs::read_dir(queue)? {
         let entry = entry?;
@@ -146,7 +146,27 @@ fn reap_abandoned(queue: &Path) -> Result<()> {
             continue;
         }
         let lock = File::open(&dir)?;
-        if lock.try_lock().is_ok() && !dir.join(READY).try_exists()? {
+        if lock.try_lock().is_err() {
+            continue;
+        }
+        let ready = dir.join(READY);
+        if ready.try_exists()? {
+            // A read error may be temporary. Only discard known bad data.
+            let Ok(bytes) = fs::read(&ready) else {
+                continue;
+            };
+            if serde_json::from_slice::<Delivery>(&bytes).is_ok()
+                || !ready
+                    .metadata()?
+                    .modified()?
+                    .elapsed()
+                    .is_ok_and(|age| age >= ABANDONED)
+            {
+                continue;
+            }
+            fs::remove_dir_all(&dir)?;
+            tracing::warn!(path = %dir.display(), "expired recording with damaged ready.json");
+        } else {
             fs::remove_dir_all(dir)?;
         }
     }
@@ -273,6 +293,26 @@ mod tests {
     use super::*;
 
     #[test]
+    fn damaged_manifest_expires_after_a_day() {
+        let queue = tempfile::tempdir().unwrap();
+        let dir = tempfile::tempdir_in(queue.path()).unwrap();
+        let ready = dir.path().join(READY);
+        fs::write(&ready, b"{").unwrap();
+        reap_abandoned(queue.path()).unwrap();
+        assert!(ready.exists());
+        let old = std::time::SystemTime::now() - ABANDONED;
+        let lock = File::open(dir.path()).unwrap();
+        lock.lock().unwrap();
+        File::open(&ready).unwrap().set_modified(old).unwrap();
+        lock.set_modified(old).unwrap();
+        reap_abandoned(queue.path()).unwrap();
+        assert!(ready.exists());
+        lock.unlock().unwrap();
+        reap_abandoned(queue.path()).unwrap();
+        assert!(!dir.path().exists());
+    }
+
+    #[test]
     fn a_full_queue_refuses_starts_and_only_abandoned_staging_expires() {
         let state = tempfile::tempdir().unwrap();
         let client = Client::new(state.path().to_owned());
@@ -288,7 +328,15 @@ mod tests {
 
         let abandoned = tempfile::tempdir_in(&queue).unwrap().keep();
         let pending = tempfile::tempdir_in(&queue).unwrap();
-        fs::write(pending.path().join(READY), b"{}").unwrap();
+        let delivery = Delivery {
+            root: root.clone(),
+            target: root.join("clip.mp4"),
+            video: pending.path().join("clip.mp4"),
+            timeline: false,
+        };
+        let ready = pending.path().join(READY);
+        fs::write(&ready, serde_json::to_vec(&delivery).unwrap()).unwrap();
+        File::open(ready).unwrap().set_modified(old).unwrap();
         for path in [abandoned.as_path(), pending.path()] {
             File::open(path).unwrap().set_modified(old).unwrap();
         }
