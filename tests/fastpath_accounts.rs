@@ -333,7 +333,11 @@ fn no_queue_is_taken_while_a_tap_is_made(program: &Path) {
         };
         made += 1;
         let read = |what: &str| std::fs::read_to_string(device(name).join(what)).unwrap();
-        assert_eq!(read("owner").trim(), alices, "{name} belongs to another one");
+        assert_eq!(
+            read("owner").trim(),
+            alices,
+            "{name} belongs to another one"
+        );
         let flags = read("tun_flags");
         let flags = u32::from_str_radix(flags.trim().trim_start_matches("0x"), 16).unwrap();
         assert_eq!(flags & IFF_PERSIST, 0, "{name} stays for ever");
