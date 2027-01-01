@@ -74,7 +74,8 @@ impl Microphone {
 
 impl MicrophoneInput for Microphone {
     fn plug(self: Arc<Self>) -> Option<Box<dyn MicrophoneFeed>> {
-        self.ring.get_or_init(|| SpscRing::with_capacity_bytes(RING));
+        self.ring
+            .get_or_init(|| SpscRing::with_capacity_bytes(RING));
         let is_free = !self.plugged.swap(true, Ordering::AcqRel);
         is_free.then(|| {
             Box::new(Feed {
@@ -285,7 +286,11 @@ mod tests {
             feed.give(sound(wanted, 1000, 48));
             heard.extend(read(&mut *source, 48));
         }
-        assert!(heard[2400..].iter().all(|value| (999..=1001).contains(value)));
+        assert!(
+            heard[2400..]
+                .iter()
+                .all(|value| (999..=1001).contains(value))
+        );
 
         drop(feed);
         let rest: Vec<i16> = (0..50).flat_map(|_| read(&mut *source, 48)).collect();

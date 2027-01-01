@@ -8,9 +8,7 @@ use std::time::Duration;
 use tokio::io::AsyncWriteExt as _;
 use tokio::net::{UnixListener, UnixStream};
 use tokio::time::{sleep, timeout};
-use vmlab_hv_display::{
-    Capabilities, Client, Cursor, FrameFlags, Message, Rect, SoundEncoding,
-};
+use vmlab_hv_display::{Capabilities, Client, Cursor, FrameFlags, Message, Rect, SoundEncoding};
 use vmlab_link::conn::{Connection, send_message};
 use vmlab_link::mux::{Kind, Side};
 
@@ -104,7 +102,14 @@ fn a_piece_of_sound_goes_out_as_it_is_or_packed() {
     let large = sound(vec![0; 1 << 20]);
     assert!(packer.encode(&large).is_err());
     let bomb = zstd::bulk::compress(&large.encode().unwrap(), 1).unwrap();
-    for wrong in [&[][..], &[0], &[1], &[2], &[2, 1, 2], &[&[2][..], &bomb].concat()] {
+    for wrong in [
+        &[][..],
+        &[0],
+        &[1],
+        &[2],
+        &[2, 1, 2],
+        &[&[2][..], &bomb].concat(),
+    ] {
         assert!(decode_sound(wrong).is_err(), "{} bytes", wrong.len());
     }
 }

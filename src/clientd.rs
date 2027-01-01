@@ -1658,10 +1658,7 @@ mod tests {
             pcm: vec![7; 96],
         };
         microphone.send(&said).unwrap();
-        wait_for("the voice", || {
-            guest.heard.lock().unwrap().contains(&said)
-        })
-        .await;
+        wait_for("the voice", || guest.heard.lock().unwrap().contains(&said)).await;
         // The guest has one microphone.
         assert!(helper.sound(Capabilities::MICROPHONE).await.is_err());
         // Turned off in the window.

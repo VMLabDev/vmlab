@@ -522,9 +522,7 @@ mod tests {
                     .iter()
                     .flat_map(|value| match sample_format {
                         SampleFormat::S16Le => value.to_le_bytes().to_vec(),
-                        SampleFormat::F32Le => {
-                            (f32::from(*value) / 32768.0).to_le_bytes().to_vec()
-                        }
+                        SampleFormat::F32Le => (f32::from(*value) / 32768.0).to_le_bytes().to_vec(),
                     })
                     .collect();
                 let mut frames = Vec::new();

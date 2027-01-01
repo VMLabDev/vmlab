@@ -134,8 +134,8 @@ impl CaptureSource for ScriptedSource {
 
 #[cfg(test)]
 mod tests {
-    use crate::SampleFormat;
     use super::*;
+    use crate::SampleFormat;
 
     fn format() -> AudioFormat {
         AudioFormat {

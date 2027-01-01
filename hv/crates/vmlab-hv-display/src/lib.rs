@@ -15,7 +15,8 @@ mod transport;
 pub use client::Client;
 pub use core::{
     Cursor, Desktop, DisplayServer, Frame, FrameSource, HANDSHAKE_TIMEOUT, InputSink,
-    MAX_HANDSHAKES, MAX_SESSIONS, MAX_SUBSCRIPTIONS, MAX_WINDOWS, Pixels, SoundSource, SoundTaker, MicrophoneFeed, MicrophoneInput,
+    MAX_HANDSHAKES, MAX_SESSIONS, MAX_SUBSCRIPTIONS, MAX_WINDOWS, MicrophoneFeed, MicrophoneInput,
+    Pixels, SoundSource, SoundTaker,
 };
 pub use lease::{BufferGuard, BufferLease, REVOKE_AFTER};
 pub use protocol::{Capabilities, Capture, FrameFlags, Message, Rect, SoundEncoding, SurfaceKind};

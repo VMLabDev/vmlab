@@ -336,13 +336,18 @@ impl Speaker<'_> {
     }
 
     fn open(&mut self, format: AudioFormat) -> Option<Out> {
-        if self.silent_until.is_some_and(|until| Instant::now() < until) {
+        if self
+            .silent_until
+            .is_some_and(|until| Instant::now() < until)
+        {
             return None;
         }
         let host = (self.select)();
         let sink = match host.name() {
             "null" => Err("no sound server of this computer can be reached".to_owned()),
-            _ => host.open_playback(format).map_err(|error| error.to_string()),
+            _ => host
+                .open_playback(format)
+                .map_err(|error| error.to_string()),
         };
         match sink {
             Ok(sink) => {

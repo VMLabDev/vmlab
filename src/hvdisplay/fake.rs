@@ -16,8 +16,8 @@ use std::sync::{Arc, Mutex};
 
 use vmlab_hv_display::protocol::XRGB8888;
 use vmlab_hv_display::{
-    Capture, Cursor, DisplayServer, Frame, FrameFlags, FrameSource, InputSink, Message, MicrophoneFeed, MicrophoneInput, Pixels, Rect,
-    SoundEncoding, SoundSource, SoundTaker,
+    Capture, Cursor, DisplayServer, Frame, FrameFlags, FrameSource, InputSink, Message,
+    MicrophoneFeed, MicrophoneInput, Pixels, Rect, SoundEncoding, SoundSource, SoundTaker,
 };
 
 /// The picture the source currently shows.

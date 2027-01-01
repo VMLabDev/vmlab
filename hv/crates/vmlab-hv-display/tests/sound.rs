@@ -3,8 +3,8 @@
 mod common;
 
 use common::*;
-use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 use vmlab_hv_display::{
     Capabilities as C, Capture, Message, MicrophoneFeed, MicrophoneInput, SoundEncoding,
