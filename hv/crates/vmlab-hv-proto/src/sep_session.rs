@@ -12,6 +12,10 @@
 //! #3759). It is no field: its name is the text that goes into the key with
 //! which the guest packs a password for the credential manager.
 //!
+//! A line can also name a field of another answer, the one about a block of a
+//! user's password (card #3859), with one of the words of [`BlockSource`]. Such
+//! a name can be the same as one of a session.
+//!
 //! vmlab checks the file when it reads the lab, and vmlab-hv when it starts
 //! the machine. No error, `Debug` text or log shows a word of the file: an
 //! error names the line and the rule.
@@ -58,10 +62,43 @@ impl Source {
     }
 }
 
+/// Where the value of a field comes from in the answer about a block that the
+/// key store made for the password of a user: a verifier or an access token.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BlockSource {
+    /// Which of the two it is.
+    Kind,
+    /// The 16 bytes that name the block.
+    Name,
+    /// The 16 bytes of the user that it was made for.
+    User,
+    /// The number 0.
+    Zero,
+    /// 8 zero bytes.
+    ZeroBytes,
+}
+
+impl BlockSource {
+    /// Each source and its word in the file.
+    pub const WORDS: [(&str, BlockSource); 5] = [
+        ("block-kind", BlockSource::Kind),
+        ("block-name", BlockSource::Name),
+        ("block-user", BlockSource::User),
+        ("block-zero", BlockSource::Zero),
+        ("block-zero-bytes", BlockSource::ZeroBytes),
+    ];
+
+    fn word(self) -> &'static str {
+        let (word, _) = Self::WORDS[self as usize];
+        word
+    }
+}
+
 /// The checked content of the file. Its `Debug` shows nothing of it.
 #[derive(Clone, PartialEq, Eq)]
 pub struct SepSession {
     fields: Vec<(String, Source)>,
+    block_fields: Vec<(String, BlockSource)>,
     password_label: Option<String>,
 }
 
@@ -110,7 +147,8 @@ impl fmt::Display for Bad {
             Rule::LabelTwice => write!(f, "`{PASSWORD_LABEL}` is there only once"),
             Rule::Source => {
                 let words = Source::WORDS.map(|(word, _)| word).join(", ");
-                write!(f, "a source is one of {words}, {PASSWORD_LABEL}")
+                let blocks = BlockSource::WORDS.map(|(word, _)| word).join(", ");
+                write!(f, "a source is one of {words}, {blocks}, {PASSWORD_LABEL}")
             }
             Rule::Fields => write!(f, "the file has at most {MOST_FIELDS} fields"),
             Rule::NoField => f.write_str("the file has at least one field"),
@@ -129,6 +167,7 @@ impl SepSession {
             return Err(whole(Rule::Size));
         }
         let mut fields: Vec<(String, Source)> = Vec::new();
+        let mut block_fields: Vec<(String, BlockSource)> = Vec::new();
         let mut password_label = None;
         for (index, line) in bytes.split(|byte| *byte == b'\n').enumerate() {
             let bad = |rule| Bad {
@@ -161,6 +200,17 @@ impl SepSession {
                 }
                 continue;
             }
+            let mut words = BlockSource::WORDS.into_iter();
+            if let Some((_, source)) = words.find(|(word, _)| *word == source) {
+                if block_fields.iter().any(|(other, _)| other == name) {
+                    return Err(bad(Rule::NameTwice));
+                }
+                if block_fields.len() == MOST_FIELDS {
+                    return Err(bad(Rule::Fields));
+                }
+                block_fields.push((name.to_string(), source));
+                continue;
+            }
             if fields.iter().any(|(other, _)| other == name) {
                 return Err(bad(Rule::NameTwice));
             }
@@ -181,6 +231,7 @@ impl SepSession {
         }
         Ok(Self {
             fields,
+            block_fields,
             password_label,
         })
     }
@@ -205,6 +256,20 @@ impl SepSession {
             .map(|(name, source)| (name.as_str(), *source))
     }
 
+    /// The fields of the answer about a block, in their order.
+    pub fn block_fields(&self) -> impl Iterator<Item = (&str, BlockSource)> {
+        self.block_fields
+            .iter()
+            .map(|(name, source)| (name.as_str(), *source))
+    }
+
+    /// Whether the file names a field for each [`BlockSource`]. With fewer of
+    /// them the key store makes no block.
+    pub fn has_block_fields(&self) -> bool {
+        let mut words = BlockSource::WORDS.iter();
+        words.all(|(_, source)| self.block_fields.iter().any(|(_, one)| one == source))
+    }
+
     /// The label of a packed password, if the file has one.
     pub fn password_label(&self) -> Option<&str> {
         self.password_label.as_deref()
@@ -214,8 +279,10 @@ impl SepSession {
     /// vmlab keeps beside a disk.
     pub fn text(&self) -> String {
         let label = self.password_label.iter();
+        let blocks = self.block_fields();
         self.fields()
             .map(|(name, source)| format!("{name} {}\n", source.word()))
+            .chain(blocks.map(|(name, source)| format!("{name} {}\n", source.word())))
             .chain(label.map(|name| format!("{name} {PASSWORD_LABEL}\n")))
             .collect()
     }
@@ -322,6 +389,49 @@ mod tests {
         );
     }
 
+    /// The fields of a block are no fields of a session, and may have their
+    /// names. A file can be without them.
+    #[test]
+    fn a_file_can_name_the_fields_of_a_block() {
+        let text = "a locked\na block-kind\nb block-zero-bytes\n";
+        let session = SepSession::parse(text.as_bytes()).unwrap();
+        let fields: Vec<_> = session.block_fields().collect();
+        let both = [("a", BlockSource::Kind), ("b", BlockSource::ZeroBytes)];
+        assert_eq!(fields, both);
+        assert_eq!(session.fields().count(), 1);
+        assert_eq!(session.text(), text);
+        assert!(!session.has_block_fields());
+        let all: Vec<_> = BlockSource::WORDS
+            .iter()
+            .map(|(word, _)| format!("n-{word} {word}\n"))
+            .collect();
+        let has = |lines: &[String]| {
+            let text = lines.concat() + "a locked\n";
+            SepSession::parse(text.as_bytes())
+                .unwrap()
+                .has_block_fields()
+        };
+        assert!(has(&all));
+        for at in 0..all.len() {
+            let mut some = all.clone();
+            some.remove(at);
+            assert!(!has(&some), "without line {at}");
+        }
+        let without = SepSession::parse(b"a locked").unwrap();
+        assert_eq!(without.block_fields().count(), 0);
+        for (at, (word, source)) in BlockSource::WORDS.into_iter().enumerate() {
+            assert_eq!((source as usize, source.word()), (at, word));
+        }
+        let twice = "a locked\nb block-kind\nb block-name";
+        assert_eq!(refused(twice), (Some(3), Rule::NameTwice));
+        assert_eq!(refused("b block-kind"), (None, Rule::NoField));
+        let names = (0..MOST_FIELDS).map(|n| format!("n{n} block-zero\n"));
+        let many = names.collect::<String>() + "a locked\n";
+        assert!(SepSession::parse(many.as_bytes()).is_ok());
+        let line = Some(MOST_FIELDS + 2);
+        assert_eq!(refused(&(many + "b block-zero")), (line, Rule::Fields));
+    }
+
     /// No error and no `Debug` text has a word of the file.
     #[test]
     fn nothing_of_the_file_is_shown() {
@@ -346,7 +456,8 @@ mod tests {
         std::fs::write(&path, "a zero\nb never").unwrap();
         assert_eq!(
             error(&path),
-            "line 2: a source is one of zero, locked, state, zero-bytes, password-label"
+            "line 2: a source is one of zero, locked, state, zero-bytes, block-kind, block-name, \
+             block-user, block-zero, block-zero-bytes, password-label"
         );
         std::fs::write(&path, "a locked\n".repeat(MOST_BYTES)).unwrap();
         assert_eq!(error(&path), "the file has at most 4096 bytes");

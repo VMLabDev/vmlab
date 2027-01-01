@@ -1905,6 +1905,40 @@ fn the_key_bags_answer_a_27_3_1_guest_through_its_buffers() {
     assert_eq!(key_bag(&mut sep, &memory, SAVE, &save(1)), no_session);
 }
 
+/// Card #3859: without the fields of a block the guest gets the statuses that
+/// it had before the key store made blocks: a refused verifier and token, and
+/// a size command that is done and has no size. With them it gets both.
+#[test]
+fn a_guest_without_the_fields_of_a_block_gets_no_verifier() {
+    use key_bags::{KeyBags, verifiers};
+    let part = |bytes: &[u8]| [&(bytes.len() as u32).to_le_bytes(), bytes].concat();
+    let body = |rest: &[&[u8]]| [&[0; 8][..], &part(&[0; 36]), &rest.concat()].concat();
+    let new = body(&[&[0; 4], &part(b"made"), &part(&[1; 16])]);
+    let size = body(&[&2u32.to_le_bytes()]);
+    let old = "shut locked\n";
+    let whole = old.to_owned()
+        + "k block-kind\nn block-name\nu block-user\nz block-zero\ne block-zero-bytes\n";
+    for (file, made) in [(None, false), (Some(old), false), (Some(&whole[..]), true)] {
+        let mut sep = Sep::new("apple/sep");
+        let mut bags = KeyBags::in_memory();
+        if let Some(text) = file {
+            let data = vmlab_hv_proto::sep_session::SepSession::parse(text.as_bytes());
+            bags.give_session_data(data.unwrap());
+        }
+        sep.set_key_bags(bags);
+        let memory = with_memory(&mut sep);
+        boot(&mut sep);
+        set_up_key_store(&mut sep, (INPUT, 4096), (OUTPUT, 4096));
+        let (status, room) = key_bag(&mut sep, &memory, verifiers::SIZE, &size);
+        assert_eq!((status, room.len()), (0, if made { 8 } else { 0 }));
+        let (status, block) = key_bag(&mut sep, &memory, verifiers::NEW, &new);
+        let want = if made { 0 } else { SKS_FAILED };
+        assert_eq!((status, block.is_empty()), (want, !made));
+        let no_data = (verifiers::NEW, key_store::Bad::NoBlockData);
+        assert_eq!(sep.refused().contains(&no_data), !made);
+    }
+}
+
 /// Card #3759: the credential manager reads the request of macOS 27.3.1 from
 /// the buffer that the guest set up, and answers into the other one: the size
 /// in the two bytes of the message's type and parameter, and 0 as the error.
