@@ -63,12 +63,17 @@ GPU_ADDR=$(gpu_attr address)
 [ -n "$GPU_ADDR" ] || { echo "no gpu \"$HOST_GPU\" with an address in $HOSTCFG" >&2; exit 2; }
 
 DATA=${XDG_DATA_HOME:-$HOME/.local/share}
-TDIR=$DATA/vmlab/templates/x86_64/$TEMPLATE
-if [ "$DATA" = "$HOME/.local/share" ] && [ -d "/var/lib/vmlab/templates/x86_64/$TEMPLATE" ]; then
-    TDIR=/var/lib/vmlab/templates/x86_64/$TEMPLATE
+stores=("$DATA/vmlab/templates/x86_64/$TEMPLATE")
+if [ "$DATA" = "$HOME/.local/share" ]; then
+    stores+=("/var/lib/vmlab/templates/x86_64/$TEMPLATE")
 fi
-VER=$(ls "$TDIR" 2>/dev/null | sort -V | tail -1)
-[ -n "$VER" ] || { echo "no local template $TEMPLATE in $TDIR" >&2; exit 2; }
+VER=$(for store in "${stores[@]}"; do
+    for dir in "$store"/*; do
+        [ -f "$dir/disk.qcow2" ] || continue
+        printf '%s\n' "${dir##*/}"
+    done
+done | sort -V | tail -n 1)
+[ -n "$VER" ] || { echo "no local template $TEMPLATE in ${stores[*]}" >&2; exit 2; }
 SUFFIX=; [ "$HOST_GPU" = AMD1 ] || SUFFIX=-${HOST_GPU,,}
 [ -z "$VARIANT" ] || SUFFIX=$SUFFIX-$VARIANT
 TREF=x86_64/$TEMPLATE@$VER${VARIANT:+#$VARIANT}

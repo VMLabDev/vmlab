@@ -777,11 +777,10 @@ A variant's overlay holds only its delta from the base. The backing path is rela
 
 ### 7.1 Clones
 
-Before creating a linked clone, record its dependency in the account's
-`template-uses.json` and mark shared versions by uid under `.uses` (§6.2).
+Before creating a linked clone, vmlab records its dependency in the account's
+`template-uses.json` and marks shared versions by uid under `.uses` (§6.2).
 These marks protect stopped labs too. Overriding another existing account's
 mark requires both `--force` and `--used-by <account>`.
-
 
 `vmlab up` creates each VM's disk as a qcow2 **linked clone** backed by the template image in the store (for a template with variants, the selected variant's overlay, itself backed by the base, §6.6; `scratch` VMs get a blank qcow2 instead, §6.5). Clones live in `.vmlab/` and are disposable: `destroy` deletes them; `down` powers off but keeps them. Templates are never written to by labs; deleting a template that backs existing clones must be refused (or require `--force` with a clear warning). A clone is made under the store's shared lock, and a removal or a prune checks for clones under its exclusive lock and deletes under the same hold, so a clone made while a removal runs is either seen by it or fails on the missing disk.
 

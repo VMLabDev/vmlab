@@ -123,7 +123,7 @@ release directory `target/release-local/v<version>/` (or `--out DIR`):
 | `vmlab-port-<version>-linux-x86_64` | the port service of server mode (unfinished) |
 | `vmlab-guest-<version>.tar.gz`, `.sha256` | the strict guest bundle |
 | `vmlab-hv-<version>-linux-x86_64.tar.gz`, `.sha256` | the hypervisor bundle |
-| `vmlab-system-<version>.tar.gz`, `.sha256` | the systemd unit of the daemon, for an install for the whole machine. its presence in signed `SHA256SUMS` selects this layout |
+| `vmlab-system-<version>.tar.gz`, `.sha256` | The systemd user unit. Its presence in signed `SHA256SUMS` selects the machine install. |
 | `provenance.json` | SLSA v1 statement. The builder id names the host and the commit (`.../scripts/release-local.sh@<commit>#host=helios`). `startedOn` records UTC just before the image build. |
 | `SHA256SUMS` | the six assets and `provenance.json` |
 | `SHA256SUMS.key.bundle` | added by the overseer after the build, the signature of `SHA256SUMS`, made by cosign in the container |
@@ -167,7 +167,9 @@ start it with less than 15 GiB free: the disk is shared with the e2e runs.
 B2. Sign, check the installer and publish. Complete R1 to R3 and A1 to A3
 for the selected version kind, including the pre-release disclosure in A2
 when applicable. The overseer runs `just release::sign <dir> key` with the
-existing release key, then `just release::verify <dir>`. Require
+existing release key. The signing command alone needs the encrypted key
+in `VMLAB_RELEASE_COSIGN_KEY` and its password in `COSIGN_PASSWORD` in the
+environment. The overseer then runs `just release::verify <dir>`. Require
 `SHA256SUMS.key.bundle` and the system archive in the signed manifest.
 
 Run `just ci::install-accounts-test` for the installer fixtures. Check
@@ -302,9 +304,39 @@ Both the installer and display package staging ignore legacy keyless
 signatures from `ci.yml`. Use `--release-key FILE` with the installer to
 test a local build signed with another key.
 
-The release signature uses no transparency log. The installer's cosign
-warning about this is expected. `just ci::release-dry-run` checks agreement
-between the public key and the installer with `release-trust.sh --check`.
+### Signing decision
+
+The operator made these decisions on 2026-11-26 (card 1021).
+
+- D1. A cosign key pair is the trust root for releases built outside GitHub.
+- D2. The operator alone creates and safeguards the private key and its
+  password. No agent generates, reads, prints or stores either secret.
+- D3. Alpha releases may use signatures without a transparency log.
+  Signing uploads nothing to Rekor. The cosign warning is expected.
+- D4. For alpha releases, `install.sh` trusts one release key. A lost or
+  leaked key requires a new pair and a new installer. Old installers will
+  refuse releases signed with the replacement.
+
+### Creating or replacing the release key
+
+Use these steps for initial setup or replacement under D4. Routine
+releases use the existing key and follow B1 and B2.
+
+- K1. The operator runs `just release::keygen <dir>` at a trusted terminal
+  outside any checkout and enters the password twice. The command creates
+  encrypted `cosign.key` (0600) and public `cosign.pub` (0644) and refuses
+  to overwrite a key. The operator created the current pair on 2026-11-26.
+- K2. The operator arranges for the two environment variables in B2 to
+  reach only the signing command. Never commit either secret or put its
+  value on a command line.
+- K3. Run `just release::trust <dir>/cosign.pub`. It refuses private keys,
+  updates `build/release-signing.pub` and `RELEASE_KEY` in `install.sh`,
+  and checks they match. Commit both files together as in card 1030.
+  `just ci::release-dry-run` repeats the check with `release-trust.sh --check`.
+- K4. Done for the current key. Deploy the updated `install.sh` to
+  vmlab.io before publishing the first release signed with a new key.
+- K5. Done for the current key with v0.53.0-alpha. The overseer signs
+  and verifies the prepared directory as in B2 before uploading it.
 
 ## A new build machine
 
@@ -322,8 +354,8 @@ Prepare the build on Linux x86_64. Signing remains with the overseer.
 - M3. `just release::doctor none`. It prints one line per check (`ok`, `MISSING`, `note`), exits 1
   when something is missing, and changes nothing. It checks the host commands,
   docker, the image and its cosign, 15 GiB of free space, the checkout, the
-  staged display package, the public key of the repo, and whether the two
-  variables are set. It never reads or prints their values. It warns about
+  staged display package, the public key of the repo, and whether the signing
+  variables in B2 are set. It never reads or prints their values. It warns about
   tracked changes and untracked files that the release build refuses.
 - M4. The signed Windows display package, as on helios: see "Windows display
   driver" above. `scripts/release-display-from.sh <tag>` stages the package of

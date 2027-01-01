@@ -154,12 +154,23 @@ tcg-a64-k4 keep template='' firmware='../guest/dist/firmware/aarch64' ram_mib='2
 	mkdir -p -- "$keep"
 	template="{{template}}"
 	if [ -z "$template" ]; then
-		store="${XDG_DATA_HOME:-$HOME/.local/share}/vmlab/templates/aarch64/debian-13"
-		if [ "${XDG_DATA_HOME:-$HOME/.local/share}" = "$HOME/.local/share" ] && [ -d /var/lib/vmlab/templates/aarch64/debian-13 ]; then
-			store=/var/lib/vmlab/templates/aarch64/debian-13
+		data="${XDG_DATA_HOME:-$HOME/.local/share}"
+		stores=("$data/vmlab/templates/aarch64/debian-13")
+		if [ "$data" = "$HOME/.local/share" ]; then
+			stores+=(/var/lib/vmlab/templates/aarch64/debian-13)
 		fi
-		version=$(ls -1 "$store" | sort -V | tail -n 1)
-		template="$store/$version/disk.qcow2"
+		version=$(for store in "${stores[@]}"; do
+			for dir in "$store"/*; do
+				[ -f "$dir/disk.qcow2" ] || continue
+				printf '%s\n' "${dir##*/}"
+			done
+		done | sort -V | tail -n 1)
+		[ -n "$version" ] || { echo "no Debian 13 template in ${stores[*]}" >&2; exit 2; }
+		# The private copy wins ties.
+		for store in "${stores[@]}"; do
+			template="$store/$version/disk.qcow2"
+			[ -f "$template" ] && break
+		done
 	fi
 	[ -f "$template" ] || { echo "no template disk at $template" >&2; exit 2; }
 	dir=$(mktemp -d "${TMPDIR:-/tmp}/a64k4.XXXXXX")

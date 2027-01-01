@@ -367,6 +367,7 @@ vmlab follows the XDG layout and honours each variable that overrides it.
 | Path | Holds |
 | --- | --- |
 | `~/.config/vmlab/` | `config.wcl` and the `profiles/` directory of user profiles. |
+| `/var/lib/vmlab/templates/` | The shared store for members of `vmlab`. See templates.md. |
 | `~/.local/share/vmlab/` | Private templates under `templates/` and the container image cache under `oci/`. |
 | `~/.local/share/config-weave/bin/` | Where config-weave's own install puts its guest binaries. |
 | `~/.local/state/vmlab/` | Daemon state, per-lab logs and event history. |

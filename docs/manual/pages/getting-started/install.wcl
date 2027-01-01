@@ -171,14 +171,13 @@ SRC
   DOC
 
   code sh { source = <<'SRC'
-set -eu
 VERSION=0.53.0-alpha
 ASSET="vmlab-hv-$VERSION-linux-x86_64.tar.gz"
-mkdir -p "$HOME/.local/opt"
-curl -fsSL https://vmlab.io/install.sh | sh -s -- --version "$VERSION" --fetch "$ASSET"
-tar -xzf "$ASSET" -C "$HOME/.local/opt"
-"$HOME/.local/opt/vmlab-hv-$VERSION-linux-x86_64/install-viewer-icons.sh"
-export PATH="$HOME/.local/opt/vmlab-hv-$VERSION-linux-x86_64/bin:$PATH"
+mkdir -p "$HOME/.local/opt" &&
+  curl -fsSL https://vmlab.io/install.sh | sh -s -- --version "$VERSION" --fetch "$ASSET" &&
+  tar -xzf "$ASSET" -C "$HOME/.local/opt" &&
+  "$HOME/.local/opt/vmlab-hv-$VERSION-linux-x86_64/install-viewer-icons.sh" &&
+  export PATH="$HOME/.local/opt/vmlab-hv-$VERSION-linux-x86_64/bin:$PATH"
 SRC
   }
 

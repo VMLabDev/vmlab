@@ -351,7 +351,8 @@ Failures are logged, never fatal.
 ### Runtime and orchestration
 
 **Supervisor**:
-The per-user daemon `vmlabd`, auto-started by the CLI. Owns the lab registry,
+The per-user daemon `vmlabd`, started by the systemd user unit or on demand
+by the CLI. Owns the lab registry,
 global segments, store writes and host watchdogs.
 _Avoid_: daemon (ambiguous with the lab daemon), server, master
 
