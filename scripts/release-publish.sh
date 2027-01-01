@@ -68,6 +68,7 @@ files=("$dir/vmlab-$version-linux-x86_64" "$dir/vmlab-fastpath-$version-linux-x8
        "$dir/vmlab-port-$version-linux-x86_64"
        "$dir/vmlab-guest-$version.tar.gz" "$dir/vmlab-guest-$version.tar.gz.sha256"
        "$dir/vmlab-hv-$version-linux-x86_64.tar.gz" "$dir/vmlab-hv-$version-linux-x86_64.tar.gz.sha256"
+       "$dir/vmlab-system-$version.tar.gz" "$dir/vmlab-system-$version.tar.gz.sha256"
        "$dir/SHA256SUMS" "$dir/provenance.json")
 for file in "${files[@]}"; do
   [ -s "$file" ] || die "missing release file: $file"

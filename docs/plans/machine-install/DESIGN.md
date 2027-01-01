@@ -1,7 +1,8 @@
 # Machine install: the design
 
 > **Partly built.** This is the design for installing vmlab once for the whole machine.
-> Sections 3 and 4 and T6 are in the code. No installer makes the shared store yet.
+> Sections 3 and 4, L3, L4, T6 and the release file of I1 are in the code. No installer
+> makes the shared store yet.
 > Until it is released, [the manual](../../manual/) describes the install that exists.
 
 vmlab is installed for the machine and not for one account. Each user still has an own
@@ -47,12 +48,18 @@ where they are, private to the account.
   file.
 - **L3.** vmlab finds its own parts from its own real path: `../guest`, `../hv/bin`,
   `../config-weave` and `vmlab-fastpath` beside it. `VMLAB_GUEST_ASSET_DIR` comes before
-  that, and the places of today come after it. A build from source has no such folders
-  and sees no change. *Test (6):* unit test of the order. In the VM, an old bundle on
-  `PATH` and in `~/.local/share/vmlab/guest` is not used.
+  that, and the places of today come after it. What somebody wrote for config-weave and
+  for the viewer also comes before it, as in L4: `config_weave_bin_dir` and
+  `VMLAB_CONFIG_WEAVE_DIR`, and `vmlab_hv_viewer` or the viewer beside `vmlab_hv`.
+  `config-weave/` has the binaries directly in it. A build from source has no such folders
+  and sees no change. Built in `src/own_parts.rs`. *Test (6):* unit test of the order. In
+  the VM, an old bundle on `PATH` and in `~/.local/share/vmlab/guest` is not used.
 - **L4.** `vmlab_hv` in the host configuration still wins, because somebody wrote it. When
   its version is not the one of vmlab, `vmlab doctor` and each start warn and name the
-  setting. *Test (6):* unit test of the warning.
+  setting. `vmlab-hv --version` gives the version, which a release sets to the one of
+  vmlab. A vmlab-hv from before that option ends with exit code 2 and counts as older. Two
+  builds from source have the same version, so there is no warning between them. Built.
+  *Test (6):* unit test of the warning.
 - **L5.** A running daemon goes on with its own folder: `/proc/self/exe` is the real path,
   so it starts lab daemons, vmlab-hv and the helper of its own version after an update
   too. The installer deletes an old folder only when no process runs from it. Otherwise
@@ -316,9 +323,9 @@ Devices for USB and GPU passthrough keep the rules that they have today.
 
 ## 9. The installer (Q7, Q11, Q12)
 
-- **I1.** A signed `SHA256SUMS` that lists `vmlab-system-<version>.tar.gz` (the unit) means
-  the layout of this document. Without it the script does exactly what it does today, per
-  user, for all older versions. The signed list decides and not a comparison of versions,
+- **I1.** A signed `SHA256SUMS` that lists `vmlab-system-<version>.tar.gz` (the one file
+  `vmlab-daemon.service`, from `build/`) means the layout of this document. Without it the
+  script does exactly what it does today, per user, for all older versions. The signed list decides and not a comparison of versions,
   so a local build works too. `install.sh` is public after each merge, before a release
   with the new layout exists, so this rule comes with the first change of the script. On a
   machine with the new layout, and when started with `sudo` from an account, an older version

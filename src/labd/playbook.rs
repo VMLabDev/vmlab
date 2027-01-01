@@ -39,22 +39,24 @@ pub use super::guest_os::GuestOs;
 pub const ENV_BIN_DIR: &str = "VMLAB_CONFIG_WEAVE_DIR";
 
 /// Where the config-weave guest binaries live. Precedence: host config
-/// `config_weave_bin_dir` → `$VMLAB_CONFIG_WEAVE_DIR` → where config-weave's
-/// `just install` puts them. Pure on its inputs so tests need no real env.
-pub fn resolve_bin_dir(cfg: Option<&Path>, env: Option<&str>) -> PathBuf {
+/// `config_weave_bin_dir` → `$VMLAB_CONFIG_WEAVE_DIR` → `own`, those of this vmlab's
+/// install ([`crate::own_parts`]) → where config-weave's `just install` puts
+/// them. Pure on its inputs so tests need no real env.
+fn resolve_bin_dir(cfg: Option<&Path>, env: Option<&str>, own: Option<PathBuf>) -> PathBuf {
     if let Some(d) = cfg {
         return d.to_path_buf();
     }
     if let Some(d) = env.filter(|s| !s.is_empty()) {
         return PathBuf::from(d);
     }
-    crate::paths::config_weave_bin_dir()
+    own.unwrap_or_else(crate::paths::config_weave_bin_dir)
 }
 
 /// [`resolve_bin_dir`] with the real environment.
 pub fn default_bin_dir(cfg: Option<&Path>) -> PathBuf {
     let env = std::env::var(ENV_BIN_DIR).ok();
-    resolve_bin_dir(cfg, env.as_deref())
+    let own = crate::own_parts::OwnParts::of_this_vmlab().config_weave();
+    resolve_bin_dir(cfg, env.as_deref(), own)
 }
 
 /// The host-side config-weave binary for one guest (OS, arch). config-weave
@@ -1274,20 +1276,21 @@ mod tests {
     #[test]
     fn bin_dir_precedence() {
         let cfg = PathBuf::from("/from/config");
+        let own = || Some(PathBuf::from("/own"));
         assert_eq!(
-            resolve_bin_dir(Some(&cfg), Some("/from/env")),
+            resolve_bin_dir(Some(&cfg), Some("/from/env"), own()),
             PathBuf::from("/from/config")
         );
         assert_eq!(
-            resolve_bin_dir(None, Some("/from/env")),
+            resolve_bin_dir(None, Some("/from/env"), own()),
             PathBuf::from("/from/env")
         );
         assert_eq!(
-            resolve_bin_dir(None, Some("")),
-            crate::paths::config_weave_bin_dir()
+            resolve_bin_dir(None, Some(""), own()),
+            PathBuf::from("/own")
         );
         assert_eq!(
-            resolve_bin_dir(None, None),
+            resolve_bin_dir(None, None, None),
             crate::paths::config_weave_bin_dir()
         );
     }

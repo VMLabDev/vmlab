@@ -1,0 +1,12 @@
+# The daemon of each user in the group vmlab. Installed with vmlab, which replaces it.
+[Unit]
+Description=The supervisor of vmlab
+ConditionGroup=vmlab
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/bin/vmlab daemon start
+
+[Install]
+WantedBy=default.target

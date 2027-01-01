@@ -3,7 +3,7 @@
 
   release-assets.py prepare DIR VERSION --commit SHA --builder HOST [--image ID] [--started UTC]
       Pass the UTC build start (YYYY-MM-DDTHH:MM:SSZ) when known.
-      Refuse a directory that lacks one of the five release assets, or whose
+      Refuse a directory that lacks one of the six release assets, or whose
       assets are or carry an Apple file (scripts/apple_assets.py, PRD §22.9
       rule C2), then write provenance.json and SHA256SUMS into it. Signing comes after
       (scripts/release-sign.sh).
@@ -34,7 +34,8 @@ def asset_names(version):
             f'vmlab-fastpath-{version}-linux-x86_64',
             f'vmlab-port-{version}-linux-x86_64',
             f'vmlab-guest-{version}.tar.gz',
-            f'vmlab-hv-{version}-linux-x86_64.tar.gz']
+            f'vmlab-hv-{version}-linux-x86_64.tar.gz',
+            f'vmlab-system-{version}.tar.gz']
 
 
 def release_dir(directory):

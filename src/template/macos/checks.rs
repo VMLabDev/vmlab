@@ -78,12 +78,11 @@ impl Boot {
     /// This host's answers for the build VM `gpu` with `memory` bytes.
     pub fn of_host(gpu: &Gpu, memory: u64, host: &HostConfig) -> Boot {
         let sysfs = hostgpu::Sysfs::host();
-        let binary = host.vmlab_hv.as_deref();
-        let binary = binary.unwrap_or(Path::new(crate::labd::hypervisor::vmlab_hv::BINARY));
+        let binary = crate::own_parts::hypervisor(host);
         let meminfo = std::fs::read_to_string("/proc/meminfo").unwrap_or_default();
         Boot {
             gpu: gpu_of(gpu, memory, host, &sysfs, &Udmabuf::read(), |plan| {
-                gpu_ram::ask(binary, plan)
+                gpu_ram::ask(&binary, plan)
             }),
             memory: crate::config::host::available_memory(&meminfo),
             pmp_name: host.apple.pmp_clpc_name.is_some(),
