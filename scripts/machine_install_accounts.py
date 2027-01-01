@@ -24,9 +24,9 @@ if command -v apt-get >/dev/null; then
   export DEBIAN_FRONTEND=noninteractive
   apt-get -qq update && apt-get -qq install -y --no-install-recommends sudo libcap2-bin >/dev/null 2>&1
 elif command -v dnf >/dev/null; then
-  dnf -q -y install sudo libcap util-linux util-linux-script findutils diffutils >/dev/null 2>&1
+  dnf -q -y install sudo libcap util-linux util-linux-script findutils diffutils systemd-udev >/dev/null 2>&1
 else
-  pacman -Syq --noconfirm --needed sudo >/dev/null 2>&1
+  pacman -Syu --noconfirm --needed sudo diffutils >/dev/null 2>&1
 fi
 getent group kvm >/dev/null || groupadd --system kvm
 for name in ann bea eve; do useradd -m -s /bin/sh $name; done
@@ -44,6 +44,7 @@ COSIGN = '''#!/bin/sh
 [ "$1" != version ] || { echo "GitVersion: v2.6.1"; exit 0; }
 [ "$(id -u)" -ne 0 ] || touch /root/cosign-ran-as-root
 id -u > /tmp/cosign-uid-$$
+cat "$3" > /dev/null || exit 1
 for file in "$5" "$7"; do ! echo evil 2>/dev/null >> "$file" || touch /tmp/cosign-could-write; done
 '''
 # What ann's other programs can do while the installer runs: change each file of ann, try each one
@@ -51,21 +52,23 @@ for file in "$5" "$7"; do ! echo evil 2>/dev/null >> "$file" || touch /tmp/cosig
 ATTACK = '''
 while :; do
   for dir in /tmp/tmp.*; do
-    [ ! -d "$dir" ] || { echo "$(printf %064d 0)  vmlab-1.2.3-linux-x86_64" > "$dir/SHA256SUMS"; }
+    [ ! -d "$dir" ] || printf '%064d  vmlab-1.2.3-linux-x86_64\\n%064d  vmlab-system-1.2.3.tar.gz\\n' 0 0 > "$dir/SHA256SUMS"
   done 2>/dev/null
   for file in /usr/local/lib/vmlab/.new-*/download/* /usr/local/lib/vmlab/.new-*/version/bin/*; do
     { echo evil > "$file"; mv -f "$file" /tmp/evil; ln -sf /tmp/evil "$file"; } 2>/dev/null
   done
-  printf '#!/bin/sh\\n[ "$1" != version ] || echo "GitVersion: v2.6.1"\\n' > ~/.local/bin/cosign
+  printf '#!/bin/sh\\n[ "$1" != version ] || echo "GitVersion: v2.6.1"\\n' > ~/.local/bin/new
+  chmod 0755 ~/.local/bin/new && mv -f ~/.local/bin/new ~/.local/bin/cosign
 done
 '''
 
 
 class Box:
     def __init__(self, image: str, fixtures: Path, *options: str):
+        # Root of a machine may see what others run, and root of a container only with SYS_PTRACE.
         self.name = f'vmlab-install-{uuid.uuid4().hex[:12]}'
-        subprocess.run(['docker', 'run', '-d', '--rm', '--init', '--name', self.name, *options, '-v', f'{fixtures}/release:/release:ro',
-                        '-v', f'{fixtures}:/fixture:ro', image, 'sleep', '600'], check=True, capture_output=True)
+        subprocess.run(['docker', 'run', '-d', '--rm', '--init', '--cap-add', 'SYS_PTRACE', '--name', self.name, *options, '-v', f'{fixtures}/release:/release:ro',
+                        '-v', f'{fixtures}:/fixture:ro', image, 'sleep', '900'], check=True, capture_output=True)
 
     def __enter__(self):
         self.ok(PREPARE, timeout=300)
@@ -127,7 +130,9 @@ def cosign(box: Box) -> None:
     """I2: a cosign of the account runs as the account, and can only read."""
     box.ok('cp /fixture/cosign /home/ann/.local/bin/cosign; rm -f /tmp/cosign-uid-*')
     # Started with sudo, so root has to find it in the home.
-    box.ok(f'sudo sh /fixture/install.sh --version {NEW} --skip-checks', 'ann')
+    # Only root can read the key where it is.
+    box.ok('chmod 0700 /root && echo key > /root/test.pub')
+    box.ok(f'sudo sh /fixture/install.sh --version {NEW} --skip-checks --release-key /root/test.pub', 'ann')
     uids = set(box.ok('cat /tmp/cosign-uid-*').split())
     want(uids == {box.ok('id -u ann').strip()}, f'cosign ran as {uids}')
     want(not box.can('root', 'ls /root/cosign-ran-as-root /tmp/cosign-could-write'), 'cosign had the rights of root')

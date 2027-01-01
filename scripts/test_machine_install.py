@@ -305,6 +305,14 @@ class MachineInstall(unittest.TestCase):
         self.assertNotIn('restart the computer', said)
         self.assertEqual(self.m.root.joinpath('tmp').stat().st_nlink, 2)
 
+    def test_it_names_what_is_missing(self):
+        # /usr/share is not there, so the VGA ROMs are not.
+        said = self.ok(self.m.run(f'sh /install.sh --version {NEW}', SUDO_USER='ann', SUDO_UID='1001'))
+        self.assertIn('seavgabios ', said)
+
+    def test_root_without_a_home_can_install(self):
+        self.ok(self.m.install(before='unset HOME'))
+
     def test_a_umask_of_the_caller_changes_no_mode(self):
         self.ok(self.m.install(before='umask 077'))
         self.assertEqual(self.mode('usr/local/lib/vmlab'), '0o755')
@@ -391,6 +399,7 @@ class MachineInstall(unittest.TestCase):
         self.assertIn(old, self.m.versions())
         self.assertIn('It still runs for: root', said)
         self.assertIn('vmlab daemon stop', said)
+        self.assertIn(f'/{LIB}/{old}/bin/vmlab\n', said)
         said = self.ok(self.m.install(NEXT))
         self.assertEqual([name[:5] for name in self.m.versions()], [NEXT])
         self.assertNotIn('still runs', said)
@@ -680,6 +689,17 @@ class MachineInstall(unittest.TestCase):
         self.assertEqual(code, 0, said)
         self.assertIn('Stopping the labs and the daemon of root', said)
         self.assertFalse((self.m.root / LIB).exists())
+
+    def test_a_removal_leaves_the_agent_of_a_vm_of_vmlab(self):
+        agent = self.m.root / LIB / 'vmlab-agent'
+        agent.parent.mkdir()
+        shutil.copy('/usr/bin/sleep', agent)
+        runs = f'/{LIB}/vmlab-agent 50 & '
+        self.refused(self.m.install('', '--uninstall', before=runs), 'nothing to remove')
+        self.ok(self.m.install(before=runs))
+        self.assertNotIn('still runs', self.ok(self.m.install(NEXT, before=runs)))
+        self.ok(self.m.install('', '--uninstall', before=runs))
+        self.assertEqual([path.name for path in (self.m.root / LIB).iterdir()], ['vmlab-agent'])
 
 
 if __name__ == '__main__':

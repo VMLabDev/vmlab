@@ -102,6 +102,8 @@ i7p71qR5nuN4Kci629Qf9sz2FIm3LIaHNbIQm2JHDJBkMLgM+K2O/M0l7Q==
 -----END PUBLIC KEY-----'
 
 VERSION="${VMLAB_VERSION:-}"
+# A service or cloud-init has no HOME.
+[ -n "${HOME:-}" ] || HOME="$(getent passwd "$(id -u)" | cut -d: -f6)"
 BIN_DIR="${VMLAB_INSTALL_DIR:-$HOME/.local/bin}"
 GUEST_DIR="${VMLAB_GUEST_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/vmlab/guest}"
 BASE_URL="${VMLAB_RELEASE_BASE_URL:-https://github.com/$REPO/releases/download}"
@@ -201,7 +203,10 @@ release_key() {
   if [ -n "$RELEASE_KEY_FILE" ]; then
     [ -s "$RELEASE_KEY_FILE" ] || err "no release key at $RELEASE_KEY_FILE"
     warn "verifying with the release key $RELEASE_KEY_FILE, not the one of this installer."
-    printf '%s\n' "$RELEASE_KEY_FILE"
+    # A copy, because cosign can run as an account that may not look into the
+    # folder of root.
+    cat -- "$RELEASE_KEY_FILE" > "$verify_dir/release-key.pub" || err "cannot read $RELEASE_KEY_FILE"
+    printf '%s\n' "$verify_dir/release-key.pub"
   elif [ -n "$RELEASE_KEY" ]; then
     printf '%s\n' "$RELEASE_KEY" > "$verify_dir/release-key.pub"
     printf '%s\n' "$verify_dir/release-key.pub"
@@ -340,6 +345,7 @@ pkg_for() {
     tesseract)          apt=tesseract-ocr;   dnf=tesseract;         pac=tesseract ;;
     sqfstar)            apt=squashfs-tools;  dnf=squashfs-tools;    pac=squashfs-tools ;;
     virtiofsd)          apt=virtiofsd;       dnf=virtiofsd;         pac=virtiofsd ;;
+    seavgabios)         apt=seabios;         dnf=seavgabios-bin;    pac=seabios ;;
     remote-viewer)      apt=virt-viewer;     dnf=virt-viewer;       pac=virt-viewer ;;
     *)                  apt="$1";            dnf="$1";              pac="$1" ;;
   esac
@@ -364,6 +370,12 @@ report_tools() {
   fi
 
   missing=''   # newline-separated "<cmd>\t<what it is for>"
+  # The folders of rom_dirs in src/labd/hypervisor/vmlab_hv/mod.rs.
+  if [ "$1" = machine ] && ! ls /usr/share/qemu/vgabios-virtio.bin /usr/share/seabios/vgabios-virtio.bin \
+      /usr/share/seavgabios/vgabios-virtio.bin 2>/dev/null | grep -q .; then
+    missing="seavgabios	the screen of x86 VMs, which most of them need to start
+"
+  fi
   # Per feature. Each is only needed by the labs that use it.
   want qemu-img           "optional disk tool fallback (VMLAB_IMAGE_TOOL=qemu-img)"
   want xorriso            "build ISO media and the bootstrap ISO every template build attaches" genisoimage mkisofs
@@ -546,9 +558,10 @@ find_cosign() {
 
 # ── What runs ───────────────────────────────────────────────────────────────
 # running: each process that runs from the folder of a version, as
-# "<pid> <uid> <folder>".
+# "<pid> <uid> <folder>". The agent of a VM of vmlab is a file in the same
+# folder as the versions, and is no part of any.
 running() {
-  { find /proc -maxdepth 2 -name exe -lname "$LIB/*" -printf '%h %l\n' 2>/dev/null || true; } |
+  { find /proc -maxdepth 2 -name exe -lname "$LIB/*/*" -printf '%h %l\n' 2>/dev/null || true; } |
     while read -r process program; do
       owner="$(sed -n 's/^Uid:[[:space:]]*\([0-9]*\).*/\1/p' "$process/status" 2>/dev/null)" || continue
       [ -n "$owner" ] || continue
@@ -692,13 +705,13 @@ The account $account is in the group $GROUP${joined:+ (added now: $joined)}."
   if systemd_runs; then
     say "Its programs of now are older than that. To use vmlab, restart the computer.
 Without a restart:
-  1. Stop your labs (vmlab down in the folder of each lab) and run: vmlab daemon stop
+  1. Run: vmlab daemon stop. It also stops your labs.
   2. Save your work and log out. The next step ends every program of your account.
   3. As another user or as root: sudo systemctl restart user@$account_uid.service
   4. Log in again."
   else
     say "Its programs of now are older than that. To use vmlab:
-  1. Stop your labs (vmlab down in the folder of each lab) and run: vmlab daemon stop
+  1. Run: vmlab daemon stop. It also stops your labs.
   2. Log out and log in again."
   fi
 }
@@ -873,7 +886,7 @@ icon_cache() {
 }
 
 install_unit() {
-  if ! cmp -s "$LIB/current/system/$UNIT" "$UNITS/$UNIT"; then
+  if [ "$(cat "$LIB/current/system/$UNIT")" != "$(cat "$UNITS/$UNIT" 2>/dev/null)" ]; then
     mkdir -p "$UNITS"
     cp -- "${LIB:?}/current/system/$UNIT" "${work:?}/unit"
     mv -fT -- "${work:?}/unit" "${UNITS:?}/$UNIT"
@@ -938,9 +951,11 @@ say_old_daemons() {
   who="$(running | awk -v now="$folder" '$3 != now {print $2}' | names)"
   [ -z "$who" ] || say "
 The labs that run go on with the older vmlab. It still runs for: $who
-Each of them changes to the new one, when it suits, by stopping the labs
-(vmlab down in the folder of each lab) and running: vmlab daemon stop
-The next command starts the new daemon."
+The new one cannot manage them. Each of these accounts changes to it, when it
+suits, with: vmlab daemon stop
+That stops all its labs, and the next command starts the new daemon. Until then
+the older program manages them:
+$(running | awk -v now="$folder" '$3 != now {print $3}' | sort -u | sed "s|.*|  $LIB/&/bin/vmlab|")"
 }
 
 # Libraries of the system that vmlab-hv needs and that no release has.
@@ -961,7 +976,7 @@ It needs libraries of the system. To install them:"
 
 # ── install ─────────────────────────────────────────────────────────────────
 install_machine() {
-  need_tools awk cmp cut dirname env find flock getent gpasswd grep groupadd gzip head id mktemp paste \
+  need_tools awk cut dirname env find flock getent gpasswd grep groupadd gzip head id mktemp paste \
     readlink realpath sed setpriv setsid sha256sum sort stat tar tr
   take_lock
   case "$VERSION" in ''|*[!0-9A-Za-z.-]*) err "invalid release version" ;; esac
@@ -1080,7 +1095,7 @@ stop_daemons() {
     name="$(printf '%s\n' "$number" | names)"
     ask "Stop vmlab for $name? This stops the labs of that account." \
       || err "nothing was removed, because vmlab still runs for: $(printf '%s\n' "$uids" | names)
-Each of them stops its labs (vmlab down in the folder of each lab) and runs: vmlab daemon stop
+Each of them runs: vmlab daemon stop. That also stops its labs.
 Then run this again. At a terminal this can also stop them, after a yes for each."
   done
   for number in $uids; do
@@ -1185,15 +1200,20 @@ remove_programs() {
     rm -f -- /usr/local/lib/systemd/user/vmlab-daemon.service
     rmdir --ignore-fail-on-non-empty "$UNITS" /usr/local/lib/systemd 2>/dev/null || true
   fi
-  rm -rf -- /usr/local/lib/vmlab
+  rm -f -- /usr/local/lib/vmlab/current
+  for old in "$LIB"/*; do
+    if [ -d "$old" ] && [ ! -L "$old" ]; then rm -rf -- "/usr/local/lib/vmlab/${old##*/}"; fi
+  done
   sweep
+  # In a VM of vmlab the agent stays there.
+  rmdir --ignore-fail-on-non-empty /usr/local/lib/vmlab 2>/dev/null || true
   say "Removed the programs, the unit and the files of vmlab."
 }
 
 uninstall_machine() {
   need_tools awk cut dirname env find flock getent grep id paste readlink sed setpriv setsid sort stat tr
   take_lock
-  if [ ! -e "$LIB" ] && [ ! -e "$UNITS/$UNIT" ] && [ ! -e "$STORE" ] && [ ! -L "$STORE" ] && ! ours "$BIN/vmlab"; then
+  if [ -z "$(find "$LIB" -mindepth 1 -maxdepth 1 -type d 2>/dev/null)" ] && [ ! -e "$UNITS/$UNIT" ] && [ ! -e "$STORE" ] && [ ! -L "$STORE" ] && ! ours "$BIN/vmlab"; then
     err "vmlab is not installed for the whole machine here. There is nothing to remove."
   fi
   [ ! -e /etc/systemd/system/vmlab-port.service ] \
