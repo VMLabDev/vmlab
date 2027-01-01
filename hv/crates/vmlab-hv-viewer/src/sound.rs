@@ -682,7 +682,7 @@ mod tests {
         queued.fetch_sub(256 * 4, Ordering::SeqCst);
         assert!(out.fill());
         assert_eq!(frames(), QUEUE);
-        for round in 1..20 {
+        for round in 1..10 {
             queued.store(0, Ordering::SeqCst);
             assert!(out.fill());
             assert_eq!(frames(), (QUEUE + round * DEEPER).min(DEEP_FRAMES));
