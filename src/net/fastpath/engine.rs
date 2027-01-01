@@ -443,6 +443,11 @@ pub(super) fn create_tap(queue_pairs: Option<u16>) -> Result<(String, u32, Vec<O
     if let Some(pairs) = queue_pairs {
         let state = tap_state(ifindex).with_context(|| format!("asking what {name} is"))?;
         only_ours(&name, state, owner, u32::from(pairs))?;
+        // From here on nobody else can set anything, but somebody can have
+        // done it before: a packet filter would drop frames of the segment.
+        let queue = queues.first().context("a tap without a queue")?;
+        vmlab_tap::reset_settings(queue)
+            .with_context(|| format!("putting back the settings of {name}"))?;
     }
     Ok((name, ifindex, queues))
 }
@@ -450,12 +455,13 @@ pub(super) fn create_tap(queue_pairs: Option<u16>) -> Result<(String, u32, Vec<O
 /// Refuse a tap that another account has a hold on. It can take a queue in
 /// the moment before the tap has its owner. While it holds the queue it reads
 /// and sends frames of the segment, and the kernel lets it set the owner,
-/// which opens the tap to it later, and the flag that keeps the tap for ever.
-/// The facts are of one moment: without a strange queue nobody can change the
-/// other two any more.
+/// which opens the tap to it later, a group, which closes it to the owner, and
+/// the flag that keeps the tap for ever. The facts are of one moment: without
+/// a strange queue nobody can change the others any more.
 fn only_ours(name: &str, state: TapState, owner: u32, queues: u32) -> Result<()> {
     let want = TapState {
         owner: Some(owner),
+        group: None,
         persistent: false,
         attached: queues,
         detached: 0,
@@ -474,6 +480,7 @@ fn only_ours(name: &str, state: TapState, owner: u32, queues: u32) -> Result<()>
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct TapState {
     owner: Option<u32>,
+    group: Option<u32>,
     persistent: bool,
     attached: u32,
     detached: u32,
@@ -501,6 +508,7 @@ fn state_of_link(message: &[u8]) -> Option<TapState> {
     const IFLA_LINKINFO: u16 = 18;
     const IFLA_INFO_DATA: u16 = 2;
     const IFLA_TUN_OWNER: u16 = 1;
+    const IFLA_TUN_GROUP: u16 = 2;
     const IFLA_TUN_PERSIST: u16 = 6;
     const IFLA_TUN_NUM_QUEUES: u16 = 8;
     const IFLA_TUN_NUM_DISABLED_QUEUES: u16 = 9;
@@ -512,8 +520,9 @@ fn state_of_link(message: &[u8]) -> Option<TapState> {
     let tun = attribute(attribute(attributes, IFLA_LINKINFO)?, IFLA_INFO_DATA)?;
     let number = |kind| field(attribute(tun, kind)?, 0).map(u32::from_ne_bytes);
     Some(TapState {
-        // The kernel leaves it out for a tap without an owner.
+        // The kernel leaves these two out for a tap that has none.
         owner: number(IFLA_TUN_OWNER),
+        group: number(IFLA_TUN_GROUP),
         persistent: *attribute(tun, IFLA_TUN_PERSIST)?.first()? != 0,
         attached: number(IFLA_TUN_NUM_QUEUES)?,
         detached: number(IFLA_TUN_NUM_DISABLED_QUEUES)?,
@@ -734,6 +743,7 @@ mod tests {
         let answer = with(&[(1, &owner), (6, &[0])]);
         let want = TapState {
             owner: Some(1000),
+            group: None,
             persistent: false,
             attached: 3,
             detached: 1,
@@ -745,6 +755,12 @@ mod tests {
         };
         let kept = with(&[(1, &owner), (6, &[1])]);
         assert_eq!(state_of_link(&kept), Some(persistent));
+        let group = with(&[(1, &owner), (2, &[7, 0, 0, 0]), (6, &[0])]);
+        let grouped = TapState {
+            group: Some(7),
+            ..want
+        };
+        assert_eq!(state_of_link(&group), Some(grouped));
         let nobody = TapState {
             owner: None,
             ..want
@@ -768,6 +784,7 @@ mod tests {
     fn a_tap_that_somebody_else_has_a_hold_on_is_refused() {
         let ours = TapState {
             owner: Some(1000),
+            group: None,
             persistent: false,
             attached: 2,
             detached: 0,
@@ -783,6 +800,10 @@ mod tests {
             persistent: true,
             ..ours
         };
+        let grouped = TapState {
+            group: Some(1000),
+            ..ours
+        };
         for strange in [
             queues(3, 0),
             queues(2, 1),
@@ -792,6 +813,7 @@ mod tests {
             owner(Some(0)),
             owner(None),
             persistent,
+            grouped,
         ] {
             let error = only_ours("vmfp0", strange, 1000, 2).unwrap_err();
             assert!(error.to_string().contains("vmfp0"), "{error}");

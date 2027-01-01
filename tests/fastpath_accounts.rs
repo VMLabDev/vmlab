@@ -90,6 +90,11 @@ impl Helper {
     /// One request. The queues that ride an answer are closed unread, so a
     /// tap lives by the queue that the helper keeps. `None` when it ended.
     fn ask(&self, request: &Value) -> Option<Value> {
+        self.ask_for_queues(request).map(|(answer, _)| answer)
+    }
+
+    fn ask_for_queues(&self, request: &Value) -> Option<(Value, Vec<OwnedFd>)> {
+        use rustix::net::{RecvAncillaryBuffer, RecvAncillaryMessage, RecvFlags};
         let sent = rustix::net::send(
             &self.sock,
             request.to_string().as_bytes(),
@@ -97,8 +102,19 @@ impl Helper {
         );
         sent.ok()?;
         let mut answer = vec![0; 64 * 1024];
-        let len = rustix::io::read(&self.sock, &mut answer).ok()?;
-        (len > 0).then(|| serde_json::from_slice(&answer[..len]).unwrap())
+        let mut space = [std::mem::MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(32))];
+        let mut control = RecvAncillaryBuffer::new(&mut space);
+        let mut parts = [std::io::IoSliceMut::new(&mut answer)];
+        let flags = RecvFlags::CMSG_CLOEXEC;
+        let len = rustix::net::recvmsg(&self.sock, &mut parts, &mut control, flags);
+        let len = len.ok()?.bytes;
+        let mut queues = Vec::new();
+        for message in control.drain() {
+            if let RecvAncillaryMessage::ScmRights(sent) = message {
+                queues.extend(sent);
+            }
+        }
+        (len > 0).then(|| (serde_json::from_slice(&answer[..len]).unwrap(), queues))
     }
 
     fn load(&self) -> u64 {
@@ -174,11 +190,47 @@ fn take_queue(name: &str, flags: i32) -> std::io::Result<std::fs::File> {
 const TUNSETPERSIST: nix::libc::c_ulong = 0x4004_54cb;
 const TUNSETOWNER: nix::libc::c_ulong = 0x4004_54cc;
 
-fn set(queue: &std::fs::File, what: nix::libc::c_ulong, value: u32) -> bool {
+fn set(queue: &impl AsRawFd, what: nix::libc::c_ulong, value: u32) -> bool {
     // SAFETY: the file is open, and both calls take a number, not a pointer.
     #[allow(unsafe_code)]
     let result = unsafe { nix::libc::ioctl(queue.as_raw_fd(), what, u64::from(value)) };
     result == 0
+}
+
+/// The same for a call that takes the address of `value`, or fills it.
+fn exchange<T>(queue: &impl AsRawFd, what: nix::libc::c_ulong, value: &mut T) -> bool {
+    // SAFETY: the file is open, and each caller gives the type of its call.
+    #[allow(unsafe_code)]
+    let result = unsafe { nix::libc::ioctl(queue.as_raw_fd(), what, std::ptr::from_mut(value)) };
+    result == 0
+}
+
+/// Leaves a classic packet filter on a tap that drops every frame.
+fn drop_all(queue: &impl AsRawFd) -> bool {
+    const TUNATTACHFILTER: nix::libc::c_ulong = 0x4010_54d5;
+    let mut nothing = nix::libc::sock_filter {
+        code: 0x06, // BPF_RET | BPF_K
+        jt: 0,
+        jf: 0,
+        k: 0,
+    };
+    let mut program = nix::libc::sock_fprog {
+        len: 1,
+        filter: &mut nothing,
+    };
+    exchange(queue, TUNATTACHFILTER, &mut program)
+}
+
+/// Whether the tap had such a filter at any time. The kernel still gives the
+/// length of the program after the filter is gone.
+fn had_a_filter(queue: &impl AsRawFd) -> bool {
+    const TUNGETFILTER: nix::libc::c_ulong = 0x8010_54db;
+    let mut program = nix::libc::sock_fprog {
+        len: 0,
+        filter: std::ptr::null_mut(),
+    };
+    assert!(exchange(queue, TUNGETFILTER, &mut program));
+    program.len != 0
 }
 
 const MULTI_QUEUE: i32 = nix::libc::IFF_MULTI_QUEUE | nix::libc::IFF_VNET_HDR;
@@ -208,7 +260,8 @@ fn role() {
     });
     println!("\nready");
     let me = nix::unistd::getuid().as_raw();
-    let (mut held, mut taken, mut left) = (std::collections::VecDeque::new(), 0u32, 0);
+    let mut held = std::collections::VecDeque::new();
+    let (mut taken, mut left, mut filters) = (0u32, 0, 0);
     while !end.load(std::sync::atomic::Ordering::Relaxed) {
         for number in 0..4 {
             let Ok(queue) = take_queue(&format!("vmfp{number}"), MULTI_QUEUE) else {
@@ -217,6 +270,10 @@ fn role() {
             taken += 1;
             if taken.is_multiple_of(4) {
                 held.push_back(queue);
+                continue;
+            }
+            if taken % 4 == 1 {
+                filters += u32::from(drop_all(&queue));
                 continue;
             }
             // Let the helper set its owner, each time a little longer, then
@@ -237,7 +294,7 @@ fn role() {
             held.pop_front();
         }
     }
-    println!("\ntaken {taken}, {left} of them left with another owner");
+    println!("\ntaken {taken}, {left} of them left with another owner, {filters} with a filter");
 }
 
 fn as_role(user: &str, program: &Path, what: &str) -> Command {
@@ -298,11 +355,163 @@ fn remove_kept_taps() {
     }
 }
 
+const FRAMES: usize = 16;
+
+/// Sends frames of different flows to a tap, as the kernel does for the
+/// segment, and counts the ones that arrive whole in its queues.
+fn frames_that_arrive(name: &str, queues: &[OwnedFd], wait: Duration) -> usize {
+    use nix::libc;
+    const TO: [u8; 6] = [2, 0, 0, 0, 0, 1];
+    let sent: Vec<Vec<u8>> = (0..FRAMES as u8)
+        .map(|flow| {
+            let mut frame = [&TO[..], &[2, 0, 0, 0, 0, 2], &[8, 0]].concat();
+            // IPv4 and UDP: the kernel picks the queue by the flow.
+            frame.extend([0x45, 0, 0, 28, 0, 0, 0, 0, 64, 17, 0, 0]);
+            frame.extend([10, 0, 0, flow, 10, 0, 0, 200, 9, flow, 9, 9, 0, 8, 0, 0]);
+            frame.resize(60, flow);
+            frame
+        })
+        .collect();
+    let index = nix::net::if_::if_nametoindex(name).unwrap();
+    // SAFETY: plain socket calls on an own descriptor. The address and the
+    // frame live through the call that reads them.
+    #[allow(unsafe_code)]
+    unsafe {
+        use std::os::fd::FromRawFd as _;
+        let socket = libc::socket(libc::AF_PACKET, libc::SOCK_RAW | libc::SOCK_CLOEXEC, 0);
+        assert!(socket >= 0, "{}", std::io::Error::last_os_error());
+        let socket = OwnedFd::from_raw_fd(socket);
+        let mut to: libc::sockaddr_ll = std::mem::zeroed();
+        to.sll_family = libc::AF_PACKET as u16;
+        to.sll_protocol = 0x0800u16.to_be();
+        to.sll_ifindex = index as i32;
+        for frame in &sent {
+            // An error is a lost frame, which the count shows.
+            libc::sendto(
+                socket.as_raw_fd(),
+                frame.as_ptr().cast(),
+                frame.len(),
+                0,
+                std::ptr::from_ref(&to).cast(),
+                size_of_val(&to) as u32,
+            );
+        }
+    }
+    let (mut arrived, end) = (0, Instant::now() + wait);
+    while arrived < FRAMES && Instant::now() < end {
+        for queue in queues {
+            let mut buffer = [0u8; 2048];
+            while let Ok(len) = rustix::io::read(queue, &mut buffer) {
+                // The kernel sends frames of its own too.
+                let frame = buffer[..len].get(12..).unwrap_or_default();
+                arrived += usize::from(sent.iter().any(|sent| sent == frame));
+            }
+        }
+        std::thread::sleep(Duration::from_micros(200));
+    }
+    arrived
+}
+
+fn raise(name: &str, up: bool) {
+    let socket = std::net::UdpSocket::bind("0.0.0.0:0").unwrap();
+    // struct ifreq: the name, then the flags.
+    let mut request = [0u8; 40];
+    request[..name.len()].copy_from_slice(name.as_bytes());
+    let flags = if up { nix::libc::IFF_UP as u16 } else { 0 };
+    request[16..18].copy_from_slice(&flags.to_ne_bytes());
+    let done = exchange(&socket, nix::libc::SIOCSIFFLAGS as _, &mut request);
+    assert!(done, "{}", std::io::Error::last_os_error());
+}
+
+/// An eBPF program that answers 0: no byte of the frame is kept.
+fn empty_program() -> OwnedFd {
+    use nix::libc;
+    const BPF_PROG_LOAD: libc::c_long = 5;
+    // r0 = 0, exit
+    let code: [u64; 2] = [0xb7u64.to_le(), 0x95u64.to_le()];
+    let license = c"GPL";
+    // union bpf_attr: the type (a socket filter) and the count, then the
+    // addresses of the code and the license.
+    let attributes: [u64; 16] = {
+        let mut attributes = [0; 16];
+        attributes[0] = 1 | (2 << 32);
+        attributes[1] = code.as_ptr() as u64;
+        attributes[2] = license.as_ptr() as u64;
+        attributes
+    };
+    // SAFETY: the attributes, the code and the license live through the call,
+    // and the answer is a new descriptor.
+    #[allow(unsafe_code)]
+    unsafe {
+        use std::os::fd::FromRawFd as _;
+        let size = size_of_val(&attributes);
+        let fd = libc::syscall(libc::SYS_bpf, BPF_PROG_LOAD, attributes.as_ptr(), size);
+        assert!(fd >= 0, "{}", std::io::Error::last_os_error());
+        OwnedFd::from_raw_fd(fd as i32)
+    }
+}
+
+/// Each setting that loses frames and that the holder of a queue can leave on
+/// a tap does so, and is gone after the reset.
+fn the_reset_takes_back_what_a_queue_can_set() {
+    const TUNSETTXFILTER: nix::libc::c_ulong = 0x4004_54d1;
+    const TUNGETSNDBUF: nix::libc::c_ulong = 0x8004_54d3;
+    const TUNSETSNDBUF: nix::libc::c_ulong = 0x4004_54d4;
+    const TUNSETVNETHDRSZ: nix::libc::c_ulong = 0x4004_54d8;
+    const TUNSETLINK: nix::libc::c_ulong = 0x4004_54cd;
+    const TUNSETFILTEREBPF: nix::libc::c_ulong = 0x8004_54e1;
+    const TUNSETCARRIER: nix::libc::c_ulong = 0x4004_54e2;
+    type Leave = fn(&OwnedFd) -> bool;
+    let settings: [(&str, Leave); 5] = [
+        ("a packet filter", |queue| drop_all(queue)),
+        ("an address filter", |queue| {
+            // struct tun_filter: no flags, one address, and it is another one.
+            let mut only = [0u8; 10];
+            only[2..4].copy_from_slice(&1u16.to_ne_bytes());
+            only[4..].copy_from_slice(&[2, 0, 0, 0, 0, 9]);
+            exchange(queue, TUNSETTXFILTER, &mut only)
+        }),
+        ("an eBPF filter", |queue| {
+            exchange(queue, TUNSETFILTEREBPF, &mut empty_program().as_raw_fd())
+        }),
+        ("a longer header", |queue| {
+            exchange(queue, TUNSETVNETHDRSZ, &mut 20)
+        }),
+        ("no carrier", |queue| exchange(queue, TUNSETCARRIER, &mut 0)),
+    ];
+    let make = || vmlab_tap::create_vnet("vmts%d", 1500, 1, 0).unwrap();
+    for (what, leave) in settings {
+        let tap = make();
+        assert!(leave(&tap.queues[0]), "{what}");
+        raise(&tap.name, true);
+        let arrived = frames_that_arrive(&tap.name, &tap.queues, Duration::from_millis(100));
+        assert_eq!(arrived, 0, "{what} loses no frame");
+        raise(&tap.name, false);
+        vmlab_tap::reset_settings(&tap.queues[0]).unwrap();
+        raise(&tap.name, true);
+        let arrived = frames_that_arrive(&tap.name, &tap.queues, Duration::from_secs(1));
+        assert_eq!(arrived, FRAMES, "{what} is still there");
+    }
+
+    let tap = make();
+    let (queue, mut size) = (&tap.queues[0], 0);
+    assert!(exchange(queue, TUNGETSNDBUF, &mut size));
+    let before = size;
+    assert!(exchange(queue, TUNSETSNDBUF, &mut 1));
+    assert!(set(queue, TUNSETLINK, 772)); // ARPHRD_LOOPBACK
+    vmlab_tap::reset_settings(queue).unwrap();
+    assert!(exchange(queue, TUNGETSNDBUF, &mut size));
+    assert_eq!(size, before);
+    let kind = std::fs::read_to_string(device(&tap.name).join("type")).unwrap();
+    assert_eq!(kind.trim(), "1");
+}
+
 /// Bob tries all the time to take a queue of each new tap of Alice. A tap that
 /// the helper hands out must have none of his: it is gone once Alice has
 /// released it, and a queue of his would keep it. He also makes himself the
 /// owner or keeps the tap for ever, and leaves, so what is handed out must
-/// belong to Alice and end with her.
+/// belong to Alice and end with her. Or he leaves a filter that drops all, so
+/// each frame that is sent to a tap handed out must arrive.
 fn no_queue_is_taken_while_a_tap_is_made(program: &Path) {
     let mut racer = as_role("bob", program, "race")
         .stdin(Stdio::piped())
@@ -314,12 +523,13 @@ fn no_queue_is_taken_while_a_tap_is_made(program: &Path) {
 
     let alice = Helper::start("alice", MACHINE);
     let engine = alice.load();
-    let (mut made, mut refused, mut owned, mut kept) = (0, 0, 0, 0);
+    let (mut made, mut refused, mut owned, mut kept, mut filtered) = (0, 0, 0, 0, 0);
     let (alices, bobs) = (uid("alice"), uid("bob"));
     let end = Instant::now() + Duration::from_secs(15);
     while Instant::now() < end {
         remove_kept_taps();
-        let tap = alice.tap(engine, Some(2));
+        let request = json!({"op": "xdp_tap", "engine": engine, "queue_pairs": 2});
+        let (tap, queues) = alice.ask_for_queues(&request).expect("no answer");
         let Some(name) = tap["name"].as_str() else {
             let reason = tap["reason"].as_str().unwrap_or_default();
             assert!(reason.contains("another program opened it"), "{tap}");
@@ -341,6 +551,12 @@ fn no_queue_is_taken_while_a_tap_is_made(program: &Path) {
         let flags = read("tun_flags");
         let flags = u32::from_str_radix(flags.trim().trim_start_matches("0x"), 16).unwrap();
         assert_eq!(flags & IFF_PERSIST, 0, "{name} stays for ever");
+        assert_eq!(queues.len(), 2);
+        filtered += u32::from(had_a_filter(&queues[0]));
+        raise(name, true);
+        let arrived = frames_that_arrive(name, &queues, Duration::from_secs(1));
+        assert_eq!(arrived, FRAMES, "{name} loses frames");
+        drop(queues);
         let release = json!({"op": "xdp_release", "engine": engine, "ifindex": tap["ifindex"]});
         assert_eq!(alice.ask(&release).unwrap()["reply"], "done");
         let gone = Instant::now() + Duration::from_secs(1);
@@ -356,11 +572,12 @@ fn no_queue_is_taken_while_a_tap_is_made(program: &Path) {
         .expect("the other account ended early");
     racer.wait().unwrap();
     println!(
-        "taps made {made}, refused {refused}, of these with no strange queue but his owner \
+        "taps made {made}, {filtered} of them after a filter of his was taken off, refused {refused}, of these with no strange queue but his owner \
          {owned}, his flag {kept}; the other account: {taken}"
     );
     assert!(made > 20, "only {made} taps");
     // Else the run says nothing about an account that came and left.
+    assert!(filtered > 0, "he never left a filter on a tap");
     assert!(owned > 0, "he never left a tap with himself as the owner");
 }
 
@@ -443,6 +660,8 @@ fn the_helper_and_the_devices_with_real_accounts() {
     println!("the helper serves members, and a private one its owner");
     taps_belong_to_who_asked(program);
     println!("a tap belongs to who asked for it");
+    the_reset_takes_back_what_a_queue_can_set();
+    println!("the reset takes back what the holder of a queue can set");
     no_queue_is_taken_while_a_tap_is_made(program);
     the_daemon_of_a_member_has_the_fast_path();
     println!("the daemons of the members have the fast path");

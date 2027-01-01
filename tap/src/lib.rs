@@ -39,8 +39,9 @@ pub struct VnetTap {
 /// still take a queue between these two steps. Who holds a queue can also set
 /// the owner and make the device permanent, at any time until it closes the
 /// queue. So before the caller uses the device, it asks the kernel in one
-/// question for the number of queues, the owner and the permanent flag. Only
-/// when all three are as made here can no stranger take a queue after that.
+/// question for the number of queues, the owner, the group and the permanent
+/// flag. Only when all of them are as made here can no stranger take a queue
+/// after that. Then the caller takes back the rest with [`reset_settings`].
 pub fn create_vnet(pattern: &str, mtu: u32, queue_pairs: u16, owner: u32) -> io::Result<VnetTap> {
     create_vnet_with(pattern, queue_pairs, |name| {
         let flags = libc::IFF_MULTI_QUEUE | libc::IFF_VNET_HDR;
@@ -76,6 +77,105 @@ fn create_vnet_with(
         queues.push(queue.fd);
     }
     Ok(VnetTap { name, queues })
+}
+
+/// What an ioctl of the tun driver takes: a number, or the address of one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Argument {
+    Value(libc::c_ulong),
+    Int(libc::c_int),
+}
+
+struct Setting {
+    name: &'static str,
+    call: libc::c_ulong,
+    argument: Argument,
+    /// Some kernels are built without it, and then nobody can have set it.
+    optional: bool,
+}
+
+const fn setting(name: &'static str, call: libc::c_ulong, argument: Argument) -> Setting {
+    Setting {
+        name,
+        call,
+        argument,
+        optional: false,
+    }
+}
+
+const fn optional(setting: Setting) -> Setting {
+    Setting {
+        optional: true,
+        ..setting
+    }
+}
+
+/// Everything that the holder of a queue can set for the whole device without
+/// any right, and that stays after the queue is closed, as `create_vnet` has
+/// it. The owner, the group and the permanent flag are not here, because a
+/// device with a wrong one is given up. The MAC address is not here either:
+/// nothing reads the one of a fast-path TAP.
+const SETTINGS: [Setting; 12] = [
+    setting("TUNDETACHFILTER", 0x4010_54d6, Argument::Value(0)),
+    // A `struct tun_filter` with no flags and no addresses is four zero bytes.
+    setting("TUNSETTXFILTER", 0x4004_54d1, Argument::Int(0)),
+    setting("TUNSETSTEERINGEBPF", 0x8004_54e0, Argument::Int(-1)),
+    setting("TUNSETFILTEREBPF", 0x8004_54e1, Argument::Int(-1)),
+    setting("TUNSETSNDBUF", 0x4004_54d4, Argument::Int(libc::c_int::MAX)),
+    setting("TUNSETVNETHDRSZ", TUNSETVNETHDRSZ, Argument::Int(12)),
+    setting("TUNSETVNETLE", 0x4004_54dc, Argument::Int(0)),
+    optional(setting("TUNSETVNETBE", 0x4004_54de, Argument::Int(0))),
+    setting("TUNSETOFFLOAD", TUNSETOFFLOAD, Argument::Value(0)),
+    setting(
+        "TUNSETLINK",
+        0x4004_54cd,
+        Argument::Value(libc::ARPHRD_ETHER as libc::c_ulong),
+    ),
+    setting("TUNSETCARRIER", 0x4004_54e2, Argument::Int(1)),
+    optional(setting("TUNSETDEBUG", 0x4004_54c9, Argument::Value(0))),
+];
+
+/// Put back every setting that a stranger can have left on a device of
+/// [`create_vnet`] through a queue that is closed again, such as a packet
+/// filter. Call it while the link is down, and only when no stranger can have
+/// a queue any more. `queue` is any queue of the device. After an error the
+/// device must not be used.
+pub fn reset_settings(queue: &OwnedFd) -> io::Result<()> {
+    reset_settings_with(|call, argument| {
+        let fd = queue.as_raw_fd();
+        // SAFETY: the fd is an open TAP queue. Each call takes its argument
+        // in the form that the table gives, and an address lives through it.
+        #[allow(unsafe_code)]
+        let result = unsafe {
+            match argument {
+                Argument::Value(value) => libc::ioctl(fd, call, value),
+                Argument::Int(value) => libc::ioctl(fd, call, &value),
+            }
+        };
+        if result < 0 {
+            Err(io::Error::last_os_error())
+        } else {
+            Ok(())
+        }
+    })
+}
+
+fn reset_settings_with(
+    mut ioctl: impl FnMut(libc::c_ulong, Argument) -> io::Result<()>,
+) -> io::Result<()> {
+    for setting in &SETTINGS {
+        match ioctl(setting.call, setting.argument) {
+            Err(error) if setting.optional && error.raw_os_error() == Some(libc::EINVAL) => {}
+            Err(error) => {
+                return Err(io::Error::new(
+                    error.kind(),
+                    format!("{}: {error}", setting.name),
+                ));
+            }
+            Ok(()) => {}
+        }
+    }
+    Ok(())
 }
 
 fn configure_vnet(fd: &OwnedFd) -> io::Result<()> {
@@ -247,6 +347,30 @@ mod tests {
         .unwrap();
         assert_eq!(sizes, [12]);
         assert_eq!(masks, [0]);
+    }
+
+    #[test]
+    fn a_setting_that_cannot_be_put_back_is_an_error() {
+        for (at, setting) in SETTINGS.iter().enumerate() {
+            for code in [libc::EINVAL, libc::EBUSY] {
+                let mut calls = 0;
+                let result = reset_settings_with(|call, _| {
+                    calls += 1;
+                    if call == setting.call {
+                        return Err(io::Error::from_raw_os_error(code));
+                    }
+                    Ok(())
+                });
+                if setting.optional && code == libc::EINVAL {
+                    result.unwrap();
+                    assert_eq!(calls, SETTINGS.len());
+                } else {
+                    let error = result.unwrap_err().to_string();
+                    assert!(error.starts_with(setting.name), "{error}");
+                    assert_eq!(calls, at + 1);
+                }
+            }
+        }
     }
 
     #[test]
