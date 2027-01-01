@@ -248,7 +248,11 @@ fn binaries(report: &mut Report, hv: &str, tpm: bool, found: impl Fn(&str) -> bo
 /// The template store in use, and what chose it (S5 of the design in
 /// `docs/plans/machine-install/`).
 fn template_store(report: &mut Report, place: &crate::template::place::Place) {
-    let name = format!("template store {} ({})", place.root.display(), place.reason());
+    let name = format!(
+        "template store {} ({})",
+        place.root.display(),
+        place.reason()
+    );
     match place.open() {
         Ok(store) if store.is_shared() => report.check(
             true,

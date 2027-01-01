@@ -272,9 +272,15 @@ fn a_lock_covers_both_stores() {
     drop(held);
     assert!(s.versions().is_empty());
 
-    let one = s.store.lock_for_clone_of(&s.store.root().join("x")).unwrap();
+    let one = s
+        .store
+        .lock_for_clone_of(&s.store.root().join("x"))
+        .unwrap();
     assert!(one.is_some_and(|held| !held.covers(&s.store)));
-    let none = s.store.lock_for_clone_of(Path::new("/elsewhere/x")).unwrap();
+    let none = s
+        .store
+        .lock_for_clone_of(Path::new("/elsewhere/x"))
+        .unwrap();
     assert!(none.is_none());
 }
 

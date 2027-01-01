@@ -138,23 +138,24 @@ fn variant_rows(store: &TemplateStore, t: &TemplateMeta) -> Vec<VariantSummary> 
 /// `store.list`: every template in the store with its disk size, and — when
 /// asked — whether that exact version and architecture is already published.
 pub async fn list(remote: bool) -> Result<Value, CommandError> {
-    let (templates, sizes, variants, private) = tokio::task::spawn_blocking(move || -> Result<_> {
-        let store = store()?;
-        let templates = store.list()?;
-        let sizes: Vec<u64> = templates
-            .iter()
-            .map(|t| file_size(&disk_path(&store, t)))
-            .collect();
-        let variants: Vec<Vec<VariantSummary>> =
-            templates.iter().map(|t| variant_rows(&store, t)).collect();
-        let private: Vec<bool> = templates
-            .iter()
-            .map(|t| store.is_private_version(&t.arch, &t.name, &t.version))
-            .collect();
-        Ok((templates, sizes, variants, private))
-    })
-    .await
-    .map_err(|e| e.to_string())??;
+    let (templates, sizes, variants, private) =
+        tokio::task::spawn_blocking(move || -> Result<_> {
+            let store = store()?;
+            let templates = store.list()?;
+            let sizes: Vec<u64> = templates
+                .iter()
+                .map(|t| file_size(&disk_path(&store, t)))
+                .collect();
+            let variants: Vec<Vec<VariantSummary>> =
+                templates.iter().map(|t| variant_rows(&store, t)).collect();
+            let private: Vec<bool> = templates
+                .iter()
+                .map(|t| store.is_private_version(&t.arch, &t.name, &t.version))
+                .collect();
+            Ok((templates, sizes, variants, private))
+        })
+        .await
+        .map_err(|e| e.to_string())??;
 
     let statuses: Vec<RemoteStatus> = if remote {
         use futures::StreamExt as _;
