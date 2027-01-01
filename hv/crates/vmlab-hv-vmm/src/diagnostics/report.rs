@@ -972,10 +972,12 @@ mod tests {
             logs.iter()
                 .any(|entry| entry["message"] == "retained debug record")
         );
-        assert!(
-            logs.iter()
-                .any(|entry| entry["target"].as_str().unwrap().starts_with("vmlab_hv_audio"))
-        );
+        assert!(logs.iter().any(|entry| {
+            entry["target"]
+                .as_str()
+                .unwrap()
+                .starts_with("vmlab_hv_audio")
+        }));
         let last: Value = serde_json::from_str(stderr.lines().last().unwrap()).unwrap();
         assert_eq!(last["level"], "ERROR");
         assert!(
