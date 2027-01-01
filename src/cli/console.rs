@@ -182,6 +182,7 @@ pub fn run_native(server: &str, lab: &str, vm: &str, clipboard: Option<String>) 
                 .arg(VIEWER_TIMEOUT.as_secs().to_string());
         }
         let mut window = tokio::process::Command::from(command)
+            .envs(viewer::native_log(&format!("{server}: {lab}/{vm}")))
             .spawn()
             .context("starting vmlab-hv-viewer")?;
         let machine = format!("{lab}/{vm}");
