@@ -601,6 +601,21 @@ fn malformed_dma_and_unsupported_formats_report_errors_without_panicking() {
 }
 
 #[test]
+fn snapshot_after_guest_closes_sound_stream() {
+    for (input, base, node) in [(false, 0xa0, 2), (true, 0x80, 4)] {
+        let (mut hda, mem, _) = fixture(Arc::new(RecordingHost::new()), true);
+        setup_stream(&mut hda, &mem, input, 4096);
+        write(&mut hda, base, 0, 1);
+        verb(&mut hda, node, 0x70600);
+        verb(&mut hda, node, 0x20000);
+        let state = hda.save_state().unwrap();
+        let (mut restored, _, _) = fixture(Arc::new(RecordingHost::new()), true);
+        restored.restore_state(&state).unwrap();
+        assert_eq!(verb(&mut restored, node, 0xa0000), 0);
+    }
+}
+
+#[test]
 fn snapshots_reject_truncation_version_configuration_and_format_before_mutation() {
     let (mut hda, mem, _) = fixture(Arc::new(RecordingHost::new()), false);
     setup_stream(&mut hda, &mem, false, 4096);
