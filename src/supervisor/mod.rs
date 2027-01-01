@@ -156,10 +156,20 @@ pub(crate) fn blocking_lab_io<T>(work: impl FnOnce() -> T) -> T {
 }
 
 /// Entry point for `vmlab __supervisord`.
-pub fn run() -> Result<()> {
+pub fn run(started_by: StartedBy) -> Result<()> {
     start_session();
     let rt = tokio::runtime::Runtime::new()?;
-    rt.block_on(run_async())
+    rt.block_on(run_async(started_by))
+}
+
+/// What started this supervisor, for `vmlab daemon status` and `vmlab doctor`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum StartedBy {
+    /// `vmlab-daemon.service`.
+    Unit,
+    /// The first command that needed it.
+    Command,
 }
 
 /// Leave the session of whoever started us, before anything else runs.
@@ -181,7 +191,7 @@ pub fn start_session() {
     }
 }
 
-async fn run_async() -> Result<()> {
+async fn run_async(started_by: StartedBy) -> Result<()> {
     let runtime_dir = crate::paths::runtime_dir();
     // Private: this directory holds every control and VNC socket on the host.
     crate::paths::ensure_private_dir(&runtime_dir)?;
@@ -191,9 +201,15 @@ async fn run_async() -> Result<()> {
     // start one; the second ends here, before it loads a registry the first
     // also writes or spawns a lab daemon the first already has.
     let sock = crate::paths::supervisor_socket();
+    // Its exit code tells the one that started it that another one has won.
     let guard = crate::proto::server::SocketGuard::acquire(&sock)
         .await
-        .context("a supervisor is already running")?;
+        .map_err(|error| match error.kind() {
+            std::io::ErrorKind::AddrInUse => anyhow::Error::new(CommandError::conflict(format!(
+                "a supervisor is already running: {error}"
+            ))),
+            _ => anyhow::Error::new(error).context("taking the lock of the supervisor"),
+        })?;
 
     // An unreadable host config is not the defaults: this process reads it
     // one time and outlives every lab, so it would serve the global segments
@@ -249,6 +265,7 @@ async fn run_async() -> Result<()> {
     let handler: Arc<dyn Handler<SupRequest>> = Arc::new(SupervisorHandler {
         sup: supervisor.clone(),
         tasks: tasks.clone(),
+        started_by,
     });
     let server = Server::bind_guarded(guard, handler, events_tx)
         .with_context(|| format!("binding {}", sock.display()))?;
@@ -1241,6 +1258,7 @@ struct SupervisorHandler {
     sup: Arc<Supervisor>,
     /// The daemon's background tasks, cancelled + joined on `shutdown`.
     tasks: Arc<crate::lifecycle::TaskGroup>,
+    started_by: StartedBy,
 }
 
 #[async_trait::async_trait]
@@ -1256,6 +1274,7 @@ impl Handler<SupRequest> for SupervisorHandler {
         match req {
             SupRequest::Ping {} => Ok(json!("pong")),
             SupRequest::Version {} => Ok(json!(crate::version::BUILD)),
+            SupRequest::StartedBy {} => Ok(json!(self.started_by)),
             // Which network fast-path tier this daemon selected (PRD §9.1),
             // plus why the skipped kernel tiers were unavailable.
             SupRequest::FastPath {} => Ok(crate::net::fastpath::status_json()),
@@ -1499,6 +1518,7 @@ pub(crate) async fn serve_for_test(
         Arc::new(SupervisorHandler {
             sup,
             tasks: Arc::new(crate::lifecycle::TaskGroup::new()),
+            started_by: StartedBy::Command,
         }),
     )
     .await
@@ -2157,6 +2177,7 @@ mod tests {
             let handler = Arc::new(super::SupervisorHandler {
                 sup: supervisor.clone(),
                 tasks: Arc::new(crate::lifecycle::TaskGroup::new()),
+                started_by: super::StartedBy::Command,
             });
             let _server = Server::<SupRequest>::bind(&crate::paths::supervisor_socket(), handler)
                 .await
@@ -2692,6 +2713,7 @@ mod tests {
             let handler = Arc::new(super::SupervisorHandler {
                 sup: supervisor.clone(),
                 tasks: tasks.clone(),
+                started_by: super::StartedBy::Command,
             });
             let _server = Server::<SupRequest>::bind(&crate::paths::supervisor_socket(), handler)
                 .await
@@ -2919,6 +2941,7 @@ mod tests {
             let handler = Arc::new(super::SupervisorHandler {
                 sup: supervisor.clone(),
                 tasks: Arc::new(crate::lifecycle::TaskGroup::new()),
+                started_by: super::StartedBy::Command,
             });
             let _server = Server::<SupRequest>::bind(&crate::paths::supervisor_socket(), handler)
                 .await
@@ -3141,6 +3164,7 @@ mod tests {
             Arc::new(super::SupervisorHandler {
                 sup: supervisor,
                 tasks: Arc::new(crate::lifecycle::TaskGroup::new()),
+                started_by: super::StartedBy::Command,
             }),
         )
         .await
@@ -3324,6 +3348,7 @@ mod tests {
         let handler = super::SupervisorHandler {
             sup: sup.clone(),
             tasks: Arc::new(crate::lifecycle::TaskGroup::new()),
+            started_by: super::StartedBy::Command,
         };
         let _server = Server::<SupRequest>::bind(&socket, Arc::new(handler))
             .await
@@ -3615,6 +3640,7 @@ mod tests {
             let handler = super::SupervisorHandler {
                 sup: supervisor.clone(),
                 tasks: Arc::new(crate::lifecycle::TaskGroup::new()),
+                started_by: super::StartedBy::Command,
             };
 
             let ensure = tokio::spawn({

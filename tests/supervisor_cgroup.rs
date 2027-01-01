@@ -1,8 +1,8 @@
 //! The CLI's auto-started daemons survive teardown of the unit running up.
 
 use std::os::unix::fs::symlink;
-use std::path::PathBuf;
-use std::process::{Command, Output};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output, Stdio};
 
 use vmlab::proto::{LabRequest, client::LabClient};
 
@@ -51,20 +51,21 @@ fn checked(output: Output) -> String {
     String::from_utf8(output.stdout).unwrap()
 }
 
-#[test]
-fn lab_survives_stopping_the_unit_that_ran_up() {
-    let manager_runtime = PathBuf::from(format!("/run/user/{}", nix::unistd::Uid::effective()));
+/// The runtime folder of the systemd of this account, when it runs.
+fn user_manager() -> Option<PathBuf> {
+    let runtime = PathBuf::from(format!("/run/user/{}", nix::unistd::Uid::effective()));
     let manager = Command::new("systemctl")
         .args(["--user", "show-environment"])
-        .env("XDG_RUNTIME_DIR", &manager_runtime)
+        .env("XDG_RUNTIME_DIR", &runtime)
         .output();
-    if !manager.is_ok_and(|output| output.status.success()) {
-        eprintln!("skipping cgroup survival test: systemd user manager unavailable");
-        return;
-    }
+    manager
+        .is_ok_and(|output| output.status.success())
+        .then_some(runtime)
+}
 
-    let dir = tempfile::tempdir().unwrap();
-    let root = dir.path();
+/// Folders below `root` for a supervisor of its own. With the `manager` it can
+/// start in a scope.
+fn starter(root: &Path, manager: Option<&Path>) -> Starter {
     let starter = Starter {
         unit: format!(
             "vmlab-test-{}.service",
@@ -77,9 +78,75 @@ fn lab_survives_stopping_the_unit_that_ran_up() {
     };
     std::fs::create_dir(&starter.runtime).unwrap();
     // Isolate vmlab's sockets while retaining access to the real user manager.
-    for entry in ["systemd", "bus"] {
-        symlink(manager_runtime.join(entry), starter.runtime.join(entry)).unwrap();
+    for entry in manager.iter().flat_map(|_| ["systemd", "bus"]) {
+        symlink(manager.unwrap().join(entry), starter.runtime.join(entry)).unwrap();
     }
+    starter
+}
+
+/// The supervisors that run with this runtime folder.
+fn supervisors(runtime: &Path) -> usize {
+    let variable = format!("XDG_RUNTIME_DIR={}", runtime.display());
+    let has = |folder: &Path, file: &str, word: &str| {
+        std::fs::read(folder.join(file))
+            .is_ok_and(|text| text.split(|byte| *byte == 0).any(|it| it == word.as_bytes()))
+    };
+    std::fs::read_dir("/proc")
+        .unwrap()
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| has(path, "cmdline", "__supervisord") && has(path, "environ", &variable))
+        .count()
+}
+
+/// A4 and A8 of docs/plans/machine-install/DESIGN.md.
+fn twenty_first_commands(manager: Option<&Path>) {
+    let dir = tempfile::tempdir().unwrap();
+    let starter = starter(dir.path(), manager);
+    let commands: Vec<_> = (0..20)
+        .map(|_| {
+            starter
+                .vmlab()
+                // The systemd of the account answers there too.
+                .env_remove("DBUS_SESSION_BUS_ADDRESS")
+                .args(["daemon", "start"])
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap()
+        })
+        .collect();
+    for command in commands {
+        checked(command.wait_with_output().unwrap());
+    }
+    assert_eq!(supervisors(&starter.runtime), 1);
+    let status = checked(starter.vmlab().args(["daemon", "status"]).output().unwrap());
+    assert!(status.contains("started by a command"), "{status}");
+}
+
+#[test]
+fn twenty_first_commands_give_one_supervisor() {
+    match user_manager() {
+        Some(manager) => twenty_first_commands(Some(&manager)),
+        None => eprintln!("skipping the race in scopes: systemd user manager unavailable"),
+    }
+}
+
+#[test]
+fn twenty_first_commands_give_one_supervisor_without_systemd() {
+    twenty_first_commands(None);
+}
+
+#[test]
+fn lab_survives_stopping_the_unit_that_ran_up() {
+    let Some(manager) = user_manager() else {
+        eprintln!("skipping cgroup survival test: systemd user manager unavailable");
+        return;
+    };
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let starter = starter(root, Some(&manager));
     std::fs::write(
         root.join("vmlab.wcl"),
         "import <vmlab.wcl>\nlab \"cgroup-test\" {}\n",
