@@ -518,12 +518,14 @@ mod tests {
                 "no one is logged on to the desktop",
                 "agent answered earlier but does not now",
             ] {
+                eprintln!("waiting for {error}");
                 let (mut stream, _) = listener.accept().unwrap();
                 let mut line = String::new();
                 BufReader::new(stream.try_clone().unwrap())
                     .read_line(&mut line)
                     .unwrap();
                 let request: Value = serde_json::from_str(&line).unwrap();
+                std::thread::sleep(Duration::from_millis(250));
                 writeln!(
                     stream,
                     "{}",
@@ -571,6 +573,7 @@ mod tests {
         let listener = UnixListener::bind(&path).unwrap();
         let server = std::thread::spawn(move || {
             for attempt in 0..4 {
+                eprintln!("waiting for attempt {attempt}");
                 let (mut stream, _) = listener.accept().unwrap();
                 let mut line = String::new();
                 BufReader::new(stream.try_clone().unwrap())
@@ -582,6 +585,7 @@ mod tests {
                     continue;
                 }
                 let reply = if attempt == 1 {
+                    std::thread::sleep(Duration::from_millis(250));
                     json!({"type":"resp", "id":request["id"], "err":"no one is logged on to the desktop"})
                 } else {
                     json!({"type":"resp", "id":request["id"], "ok":if attempt == 3 { json!("host") } else { Value::Null }})
