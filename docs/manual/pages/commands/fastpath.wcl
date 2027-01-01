@@ -11,7 +11,9 @@ page cmd_fastpath {
     `vmlab fastpath` shows which network fast-path tier the supervisor
     selected for switch traffic, and why the tiers it skipped were
     unavailable. The tiers are the substitutable backends of the userspace
-    fabric described in [Networking](guide_networking).
+    fabric described in [Networking](guide_networking). When you choose a
+    server, the command reports the tier on that server. Use
+    `vmlab --server= fastpath` to check this machine.
   DOC
 
   code sh { source = "vmlab fastpath" }
