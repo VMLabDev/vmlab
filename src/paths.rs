@@ -78,14 +78,51 @@ pub fn config_dir() -> PathBuf {
 /// has one. Both must find the same daemon, so without the variable this is the
 /// folder that systemd made for the account, when there is one.
 pub fn runtime_dir() -> PathBuf {
-    static WITHOUT_VARIABLE: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
-    match env::var_os("XDG_RUNTIME_DIR").filter(|v| !v.is_empty()) {
+    match xdg_runtime_dir() {
         Some(xdg) => runtime_dir_in(Some(Path::new(&xdg))),
         // One answer for the life of a process: a daemon keeps its sockets.
         None => WITHOUT_VARIABLE
             .get_or_init(|| pick_runtime_dir(session_runtime_dir(), runtime_dir_in(None)))
             .clone(),
     }
+}
+
+/// What [`runtime_dir`] answers without XDG_RUNTIME_DIR.
+static WITHOUT_VARIABLE: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+fn xdg_runtime_dir() -> Option<std::ffi::OsString> {
+    env::var_os("XDG_RUNTIME_DIR").filter(|dir| !dir.is_empty())
+}
+
+/// How a supervisor gets the runtime folder that its starter picked and waits
+/// at. The supervisor must not pick again: a lab daemon below /tmp can end
+/// between the two, and then the answers differ.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum RuntimeOfSupervisor {
+    /// From the XDG_RUNTIME_DIR of the starter.
+    Inherited,
+    /// From this XDG_RUNTIME_DIR, which the starter does not have.
+    Session(PathBuf),
+    /// Without XDG_RUNTIME_DIR, with [`stay_below_tmp`].
+    BelowTmp,
+}
+
+pub(crate) fn runtime_of_supervisor() -> RuntimeOfSupervisor {
+    if xdg_runtime_dir().is_some() {
+        return RuntimeOfSupervisor::Inherited;
+    }
+    match session_runtime_dir() {
+        Some(dir) if runtime_dir() == runtime_dir_in(Some(&dir)) => {
+            RuntimeOfSupervisor::Session(dir)
+        }
+        _ => RuntimeOfSupervisor::BelowTmp,
+    }
+}
+
+/// Make this process, which has no XDG_RUNTIME_DIR, use the folder below /tmp.
+/// The lab daemons it starts find it there by its lock.
+pub(crate) fn stay_below_tmp() {
+    let _ = WITHOUT_VARIABLE.set(runtime_dir_in(None));
 }
 
 /// The runtime folder that systemd made for this account: `/run/user/<uid>`.

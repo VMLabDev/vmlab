@@ -8,6 +8,7 @@ use anyhow::{Context, Result, bail};
 use tokio::process::{Child, Command};
 use tokio::time::Instant;
 
+use crate::paths::RuntimeOfSupervisor;
 use crate::proto::client::{LabClient, SupClient};
 use crate::proto::server::SocketGuard;
 use crate::proto::{LabRequest, ProtoError, SupRequest};
@@ -288,16 +289,10 @@ fn spawn_supervisor(scoped: bool) -> Result<Child> {
         .open(&log_path)
         .with_context(|| format!("opening {}", log_path.display()))?;
     let log_err = log.try_clone()?;
-    let mut command = supervisor_command(&exe, log, log_err, scoped);
+    let runtime = crate::paths::runtime_of_supervisor();
+    let mut command = supervisor_command(&exe, log, log_err, scoped, &runtime);
     if super::daemon_unit::runs_this_process() {
         command.arg("--by-unit");
-    }
-    // `systemd-run` finds the systemd of the account with it, and the
-    // supervisor its sockets, also from a shell of `su` or `sudo`.
-    if std::env::var_os("XDG_RUNTIME_DIR").is_none_or(|dir| dir.is_empty())
-        && let Some(dir) = crate::paths::session_runtime_dir()
-    {
-        command.env("XDG_RUNTIME_DIR", dir);
     }
     Ok(command.spawn()?)
 }
@@ -310,12 +305,17 @@ fn spawn_supervisor(scoped: bool) -> Result<Child> {
 /// which inherit that session — outlive the terminal the CLI ran in.
 /// A transient scope also lets the process tree outlive the starter's
 /// cgroup. Scope mode preserves the caller's environment and working directory.
+///
+/// `systemd-run` finds the systemd of the account with XDG_RUNTIME_DIR, also
+/// from a shell of `su` or `sudo`. A supervisor below /tmp must not get it.
 fn supervisor_command(
     exe: &Path,
     log: std::fs::File,
     log_err: std::fs::File,
     scoped: bool,
+    runtime: &RuntimeOfSupervisor,
 ) -> Command {
+    let below_tmp = *runtime == RuntimeOfSupervisor::BelowTmp;
     let mut cmd = if scoped {
         let mut cmd = Command::new("systemd-run");
         cmd.args([
@@ -329,15 +329,29 @@ fn supervisor_command(
         if exe.as_os_str().as_encoded_bytes().contains(&b'$') {
             cmd.arg("--expand-environment=no");
         }
-        cmd.arg("--").arg(exe);
+        cmd.arg("--");
+        if below_tmp {
+            cmd.args(["env", "-u", "XDG_RUNTIME_DIR"]);
+        }
+        cmd.arg(exe);
         cmd
     } else {
         Command::new(exe)
     };
-    cmd.arg("__supervisord")
-        .stdin(Stdio::null())
-        .stdout(log)
-        .stderr(log_err);
+    let session = match runtime {
+        RuntimeOfSupervisor::Inherited => None,
+        RuntimeOfSupervisor::Session(dir) => Some(dir.clone()),
+        RuntimeOfSupervisor::BelowTmp if scoped => crate::paths::session_runtime_dir(),
+        RuntimeOfSupervisor::BelowTmp => None,
+    };
+    if let Some(dir) = session {
+        cmd.env("XDG_RUNTIME_DIR", dir);
+    }
+    cmd.arg("__supervisord");
+    if below_tmp {
+        cmd.arg("--below-tmp");
+    }
+    cmd.stdin(Stdio::null()).stdout(log).stderr(log_err);
     cmd
 }
 
@@ -859,7 +873,8 @@ mod tests {
         let log = std::fs::File::create(dir.path().join("log")).unwrap();
         let log_err = log.try_clone().unwrap();
         let exe = std::env::current_exe().unwrap();
-        let mut cmd = supervisor_command(&exe, log, log_err, false);
+        let mut cmd =
+            supervisor_command(&exe, log, log_err, false, &RuntimeOfSupervisor::Inherited);
         cmd.args([
             "--exact",
             "cli::daemon::tests::session_helper",

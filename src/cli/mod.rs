@@ -374,6 +374,9 @@ pub enum Command {
         /// The systemd unit of the account starts it, and not a command
         #[arg(long)]
         by_unit: bool,
+        /// Keep the sockets below /tmp, where the starter waits
+        #[arg(long)]
+        below_tmp: bool,
     },
     /// Internal: run a lab daemon in the foreground
     #[command(name = "__labd", hide = true)]
@@ -1076,7 +1079,10 @@ fn run_here(cli: Cli, person_facing: bool) -> ExitCode {
         Command::Fastpath => daemon::cmd_fastpath(),
         Command::Server { cmd } => server::cmd_server(cmd),
         Command::Daemon { cmd } => daemon::cmd_daemon(cmd),
-        Command::Supervisord { by_unit } => {
+        Command::Supervisord { by_unit, below_tmp } => {
+            if below_tmp {
+                crate::paths::stay_below_tmp();
+            }
             init_daemon_tracing();
             crate::supervisor::run(match by_unit {
                 true => crate::supervisor::StartedBy::Unit,

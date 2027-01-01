@@ -293,7 +293,8 @@ enough for it. A shared store needs them when a template is used too:
 - **A11.** A shell of `su` or `sudo` has no `XDG_RUNTIME_DIR`, and vmlab used a folder below `/tmp`
   then. Beside the unit that would be a second daemon of the same user with the same
   list of labs. So without the variable vmlab uses `/run/user/<uid>` when it is there. It goes on
-  with the folder below `/tmp` while a daemon runs there. A variable that is set is used as it
+  with the folder below `/tmp` while a daemon runs there, also when that is only the daemon of
+  a lab. The command that starts a supervisor tells it which folder it picked. A variable that is set is used as it
   is. *Test (4):* half of the commands of A4 have no such variable.
 
 The unit gets the `PATH` of the user's systemd, which has `/usr/local/bin` and not

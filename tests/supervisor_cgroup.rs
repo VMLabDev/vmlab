@@ -203,3 +203,127 @@ fn lab_survives_stopping_the_unit_that_ran_up() {
         client.send(LabRequest::Ping {}).await.unwrap();
     });
 }
+
+/// Run with a /tmp of its own and a runtime folder of the account that has only
+/// its systemd. So real supervisors run there, and no other one is seen.
+const BELOW_TMP: &str = r#"
+set -eu
+session=/run/user/$(id -u)
+mkdir -p "$ROOT/session" "$ROOT/tmp"
+if [ "$MANAGER" = yes ]; then
+    mkdir "$ROOT/session/systemd"
+    touch "$ROOT/session/bus"
+    mount --rbind "$session/systemd" "$ROOT/session/systemd"
+    mount --bind "$session/bus" "$ROOT/session/bus"
+fi
+mount --rbind "$ROOT/session" "$session"
+mount --bind "$ROOT/tmp" /tmp
+unset XDG_RUNTIME_DIR DBUS_SESSION_BUS_ADDRESS
+
+supervisors() {
+    for folder in $(grep -lzx __supervisord /proc/[0-9]*/cmdline 2>/dev/null); do
+        folder=${folder%/cmdline}
+        if grep -qzxF "XDG_STATE_HOME=$XDG_STATE_HOME" "$folder/environ" 2>/dev/null; then
+            echo "${folder#/proc/}"
+        fi
+    done
+}
+finish() {
+    "$VMLAB" daemon stop || true
+    for pid in $(supervisors); do kill "$pid" || true; done
+}
+trap finish EXIT
+
+# The lock of a lab daemon that runs there.
+below=/tmp/vmlab-$(id -u)
+mkdir -m 700 -p "$below/labs/other"
+exec 9>"$below/labs/other/control.sock.lock"
+flock -n 9
+"$VMLAB" --instance "" up 9>&-
+"$VMLAB" daemon status 9>&-
+
+# Only the daemon of the lab is left, as after a SIGTERM of the supervisor.
+exec 9>&-
+kill $(supervisors)
+for try in $(seq 100); do
+    [ -z "$(supervisors)" ] && break
+    sleep 0.1
+done
+[ -z "$(supervisors)" ]
+echo AFTER
+"$VMLAB" daemon start
+"$VMLAB" daemon status
+[ "$(supervisors | wc -l)" = 1 ]
+if [ "$(cat "/proc/$(supervisors)/cgroup")" = "$(cat "/proc/$$/cgroup")" ]; then
+    echo "scope: no"
+else
+    echo "scope: yes"
+fi
+[ ! -e "$session/vmlab" ]
+"#;
+
+/// A11 of docs/plans/machine-install/DESIGN.md: without XDG_RUNTIME_DIR, and
+/// with a runtime folder of systemd, the supervisor serves below /tmp while only
+/// the daemon of a lab is left there, and takes that lab over.
+fn a_lab_below_tmp(manager: bool) {
+    let session = format!("/run/user/{}", nix::unistd::Uid::effective());
+    let private = |script: &str| {
+        let mut command = Command::new("unshare");
+        command
+            .args(["-Um", "--map-current-user", "--keep-caps", "sh", "-c"])
+            .arg(script);
+        command
+    };
+    let works = private("mount -t tmpfs none /tmp").output();
+    if !Path::new(&session).is_dir() || !works.is_ok_and(|output| output.status.success()) {
+        eprintln!("skipping the lab below /tmp: no {session} or no private mounts");
+        return;
+    }
+    // Not below /tmp, which the script hides.
+    let dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let root = dir.path();
+    std::fs::write(
+        root.join("vmlab.wcl"),
+        "import <vmlab.wcl>\nlab \"below-tmp\" {}\n",
+    )
+    .unwrap();
+    let out = checked(
+        private(BELOW_TMP)
+            .current_dir(root)
+            .env("ROOT", root)
+            .env("VMLAB", VMLAB)
+            .env("MANAGER", if manager { "yes" } else { "no" })
+            .env("XDG_STATE_HOME", root.join("state"))
+            .env("XDG_CONFIG_HOME", root.join("config"))
+            .env("XDG_DATA_HOME", root.join("data"))
+            .env("XDG_CACHE_HOME", root.join("cache"))
+            .output()
+            .unwrap(),
+    );
+    let (before, after) = out.split_once("AFTER").unwrap();
+    let lab = |text: &str| {
+        text.lines()
+            .find(|line| line.contains("below-tmp [running]"))
+            .unwrap_or_else(|| panic!("missing running lab in {out}"))
+            .to_owned()
+    };
+    // The line has the process of the lab daemon.
+    assert_eq!(lab(before), lab(after));
+    let socket = format!("/tmp/vmlab-{}/vmlabd.sock", nix::unistd::Uid::effective());
+    assert!(after.contains(&socket), "{after}");
+    assert_eq!(after.contains("scope: yes"), manager, "{after}");
+}
+
+#[test]
+fn a_supervisor_joins_the_lab_that_is_left_below_tmp() {
+    if user_manager().is_none() {
+        eprintln!("skipping the lab below /tmp in scopes: systemd user manager unavailable");
+        return;
+    }
+    a_lab_below_tmp(true);
+}
+
+#[test]
+fn a_supervisor_joins_the_lab_that_is_left_below_tmp_without_systemd() {
+    a_lab_below_tmp(false);
+}
