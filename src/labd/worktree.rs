@@ -189,7 +189,7 @@ impl LabRuntime {
     pub async fn worktree_import(&self, archive: &Path) -> Result<Value> {
         self.worktree_import_with(
             archive,
-            TemplateStore::new(crate::paths::template_store_dir()),
+            TemplateStore::open(&self.host_cfg)?,
             crate::oci::image::ImageCache::open_default(),
             crate::config::hypervisor::HostFacts::probe(),
         )

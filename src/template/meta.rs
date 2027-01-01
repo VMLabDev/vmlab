@@ -633,9 +633,10 @@ impl TemplateMeta {
         Ok(())
     }
 
-    /// Write to a file (overwriting).
+    /// Write to a file (overwriting), and refuse a link there.
     pub fn write_to(&self, path: &Path) -> Result<()> {
-        std::fs::write(path, self.to_wcl())
+        crate::staging::create_file(path)
+            .and_then(|mut file| std::io::Write::write_all(&mut file, self.to_wcl().as_bytes()))
             .with_context(|| format!("cannot write {}", path.display()))
     }
 

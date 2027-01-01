@@ -815,6 +815,9 @@ async fn list(sup: &SupClient, json: bool, check_remote: bool) -> Result<()> {
             .map(|row| {
                 let mut meta = serde_json::to_value(&row.meta).unwrap_or(Value::Null);
                 meta["variants"] = serde_json::to_value(&row.variants).unwrap_or(Value::Null);
+                if row.private {
+                    meta["private"] = Value::Bool(true);
+                }
                 if let Some(status) = row.remote {
                     meta["remote"] = Value::String(status.as_str().into());
                 }
@@ -870,6 +873,9 @@ async fn list(sup: &SupClient, json: bool, check_remote: bool) -> Result<()> {
         let size = human_size(row.size);
         // The wire carries RFC 3339; the table has always shown the date.
         let mut created: String = meta.created.chars().take(10).collect();
+        if row.private {
+            created.push_str("  private");
+        }
         if let Some(note) = unbuilt_note(row) {
             created.push_str("  ");
             created.push_str(note);

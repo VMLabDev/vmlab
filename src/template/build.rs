@@ -1240,7 +1240,8 @@ pub(super) async fn run_build(
             profile.memory
         });
         let target = super::macos::Target {
-            store: store.root().to_path_buf(),
+            // A template from Apple files goes to the private store only.
+            store: store.private_root().to_path_buf(),
             memory: memory.unwrap_or(8 << 30),
         };
         let (prepared, agent_version) = cancelable(&run.control.cancel, async move {
