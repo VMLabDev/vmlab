@@ -52,6 +52,9 @@ pub struct Upgrade {
     /// the installer is not that of the account
     #[arg(long, hide = true)]
     from_installer: bool,
+    /// Internal: print nothing when the account never had another vmlab
+    #[arg(long, hide = true)]
+    quiet_if_new: bool,
 }
 
 pub fn cmd_account(AccountCmd::Upgrade(args): AccountCmd) -> Result<()> {
@@ -77,7 +80,7 @@ pub fn cmd_account(AccountCmd::Upgrade(args): AccountCmd) -> Result<()> {
         "{COMMAND} is for a vmlab that is installed for the whole machine, and this one is not. \
          Install it first: curl -fsSL https://vmlab.io/install.sh | sh -s -- --pre"
     );
-    tokio::runtime::Runtime::new()?.block_on(upgrade(&old, &shell))
+    tokio::runtime::Runtime::new()?.block_on(upgrade(&old, &shell, args.quiet_if_new))
 }
 
 /// This command again, with the variables of a login shell of the account.
@@ -95,6 +98,8 @@ fn run_as_login(args: &Upgrade, shell: &Shell) -> Result<()> {
     }
     if args.check {
         command.arg("--check");
+    } else {
+        command.arg("--quiet-if-new");
     }
     command.envs(shell.taken_over());
     Err(command.exec()).context("starting vmlab again")
@@ -133,11 +138,14 @@ impl Left {
     }
 }
 
-async fn upgrade(old: &Old, shell: &Shell) -> Result<()> {
+async fn upgrade(old: &Old, shell: &Shell, quiet_if_new: bool) -> Result<()> {
     let mut left = Left::default();
     let mut failed = Vec::new();
-    for line in old.said() {
-        println!("{line}");
+    let is_new = quiet_if_new && old.is_empty();
+    if !is_new {
+        for line in old.said() {
+            println!("{line}");
+        }
     }
 
     // Both questions come before anything happens (V2).
@@ -198,8 +206,11 @@ async fn upgrade(old: &Old, shell: &Shell) -> Result<()> {
             program.display()
         ));
     }
-    say_program(shell, old, &mut left);
-    left.say();
+    let program = first_program(shell, old, &mut left);
+    if !is_new || !left.0.is_empty() {
+        println!("\n{program} A shell that is open can know the old place still. Open a new one.");
+        left.say();
+    }
     ensure!(failed.is_empty(), "{}", failed.join("\n"));
     Ok(())
 }
@@ -368,37 +379,30 @@ fn ask_to_remove(old: &Old, left: &mut Left) -> Result<bool> {
     Ok(is_removing)
 }
 
-/// V10: which vmlab a new login shell runs, and how to get the new one.
-fn say_program(shell: &Shell, old: &Old, left: &mut Left) {
-    let first = shell.find("vmlab");
-    println!();
-    match &first {
-        Some(program) if is_of_machine(program) => {
-            println!("A new login shell runs {}.", program.display());
+/// V10: which vmlab a new login shell runs, and in `left` how to get the new one.
+fn first_program(shell: &Shell, old: &Old, left: &mut Left) -> String {
+    let said = match shell.find("vmlab") {
+        Some(program) if is_of_machine(&program) => {
+            format!("A new login shell runs {}.", program.display())
         }
         Some(program) => {
-            println!(
-                "A new login shell still runs {}, and not {PROGRAM}.",
-                program.display()
-            );
-            left.add(path_line(
-                shell,
-                &format!("{} runs first", program.display()),
-            ));
+            let program = program.display();
+            left.add(path_line(shell, &format!("{program} runs first")));
+            format!("A new login shell still runs {program}, and not {PROGRAM}.")
         }
         None => {
-            println!("A new login shell finds no vmlab.");
             left.add(path_line(shell, "/usr/local/bin is not in your PATH"));
+            "A new login shell finds no vmlab.".to_owned()
         }
-    }
-    for folder in old.named_by_variable() {
+    };
+    if let Some(folder) = old.named_by_variable() {
         left.add(format!(
             "The variable VMLAB_GUEST_ASSET_DIR of your shell names {}. vmlab then uses the guest \
              files there and not its own. Remove the line that sets it",
             folder.display()
         ));
     }
-    println!("A shell that is open can know the old place still. Open a new one.");
+    said
 }
 
 fn path_line(shell: &Shell, why: &str) -> String {

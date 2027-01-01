@@ -125,7 +125,7 @@ fn an_install_from_before_the_oldest_gets_steps() {
         steps.contains("--version 0.53.0-alpha --bin-dir "),
         "{steps}"
     );
-    assert!(steps.contains("vmlab daemon stop"), "{steps}");
+    assert!(steps.contains("bin/vmlab daemon stop"), "{steps}");
     program(&vmlab, "vmlab 0.51.0-alpha");
     assert_eq!(Old::find(&place).too_old(&[]), None);
     assert_eq!(Old::default().too_old(&[]), None);
@@ -225,7 +225,7 @@ fn v10_the_first_program_in_the_path() {
     let shell = Shell::with("bash", &[("PATH", &path), ("XDG_DATA_HOME", "")]);
     assert_eq!(shell.find("vmlab"), Some(two.join("vmlab")));
     let mut left = Left::default();
-    say_program(&shell, &Old::default(), &mut left);
+    first_program(&shell, &Old::default(), &mut left);
     assert!(left.0[0].contains(r#"export PATH="/usr/local/bin:$PATH""#));
     assert!(left.0[0].contains(two.to_str().unwrap()));
     assert_eq!(shell.taken_over().count(), 1);

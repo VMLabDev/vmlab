@@ -118,6 +118,10 @@ impl Old {
         old
     }
 
+    pub(super) fn is_empty(&self) -> bool {
+        self.programs.is_empty() && self.guests.is_empty() && self.others.is_empty()
+    }
+
     pub(super) fn said(&self) -> Vec<String> {
         let found = self.programs.iter().map(|program| {
             format!(
@@ -159,11 +163,13 @@ impl Old {
              Nothing was changed. As your account, without sudo:\n  \
              1. Install the version in between, in the same place:\n     curl -fsSL \
              https://vmlab.io/install.sh | sh -s -- --version 0.53.0-alpha{place}\n  \
-             2. Start each of your labs once with it: vmlab up, and then vmlab down\n  \
-             3. Run: vmlab daemon stop\n  \
-             4. Install the new version as before. It upgrades 0.53.0-alpha.",
+             2. Start each of your labs once with it. In the folder of each: {word} up, and then \
+             {word} down\n  \
+             3. Run: {word} daemon stop\n  \
+             4. Run again what you ran now. It upgrades 0.53.0-alpha.",
             program.version,
-            program.path.display()
+            program.path.display(),
+            word = shell_word(&program.path),
         ))
     }
 
