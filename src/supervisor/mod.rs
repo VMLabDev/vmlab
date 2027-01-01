@@ -258,10 +258,16 @@ async fn run_async(started_by: StartedBy) -> Result<()> {
     // store, must not keep the daemon from running or from ending.
     std::thread::spawn({
         let store = store.clone();
-        move || match store.correct_uses() {
-            Ok(0) => {}
-            Ok(count) => tracing::info!(count, "corrected which templates this account needs"),
-            Err(error) => tracing::warn!("which templates this account needs: {error:#}"),
+        move || {
+            // A look at each version finishes a move that a break ended (V4).
+            if let Err(error) = store.list() {
+                tracing::warn!("looking at the templates: {error:#}");
+            }
+            match store.correct_uses() {
+                Ok(0) => {}
+                Ok(count) => tracing::info!(count, "corrected which templates this account needs"),
+                Err(error) => tracing::warn!("which templates this account needs: {error:#}"),
+            }
         }
     });
     let supervisor = Arc::new(Supervisor {
@@ -1447,6 +1453,8 @@ impl Handler<SupRequest> for SupervisorHandler {
             } => store::remove(reference, force, used_by).await,
             SupRequest::StoreUses {} => store::uses().await,
             SupRequest::StoreForgetUses { lab } => store::forget_uses(lab).await,
+            SupRequest::StoreScanUses { folder } => store::scan_uses(folder).await,
+            SupRequest::StoreForgetMoved {} => store::forget_moved().await,
             SupRequest::StoreCopyUses {
                 from_data,
                 to,

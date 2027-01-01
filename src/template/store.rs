@@ -30,6 +30,7 @@ use super::meta::{META_FILE, TemplateMeta, VARIANTS_DIR, variant_disk_rel};
 use crate::config::model::{BASE_VARIANT, VariantRef};
 use crate::staging::{Held, HeldFolder, STAGING_PREFIX, StagingDir};
 
+pub mod moving;
 pub mod uses;
 
 /// Disk image file name inside a version directory.
@@ -497,7 +498,10 @@ impl TemplateStore {
         let parent = dest.parent().context("a version has a parent folder")?;
         let version = dest.file_name().context("a version has a name")?;
         match self.hold(parent)? {
-            Some(folder) => recover_swap(&folder.at(version)),
+            Some(folder) => {
+                self.recover_move(dest)?;
+                recover_swap(&folder.at(version))
+            }
             None => Ok(()),
         }
     }
@@ -884,7 +888,7 @@ impl TemplateStore {
         let leftovers: Vec<PathBuf> = name_dirs
             .iter()
             .filter(|dir| matches!(self.hold(dir), Ok(Some(_))))
-            .flat_map(|dir| swap_leftovers(dir))
+            .flat_map(|dir| swap_leftovers(dir, self.beside.is_some()))
             .collect();
         if leftovers.is_empty() {
             return;
@@ -2634,6 +2638,9 @@ fn recover_swap(dest: &Path) -> Result<()> {
     if old.exists() {
         if dest.exists() {
             remove_if_present(&old)?;
+        } else if dest.is_symlink() {
+            // The link of a moved version, and the shared store cannot be read
+            // now. So nobody knows whether it has the version.
         } else {
             fs::rename(&old, dest).with_context(|| {
                 format!(
@@ -2648,8 +2655,9 @@ fn recover_swap(dest: &Path) -> Result<()> {
 }
 
 /// The version dirs under `name_dir` that an interrupted swap left a
-/// `.next-<version>` or `.old-<version>` beside, once each.
-fn swap_leftovers(name_dir: &Path) -> Vec<PathBuf> {
+/// `.next-<version>` or `.old-<version>` beside, once each. With `moves` also
+/// those with the link of an interrupted [`TemplateStore::move_version`].
+fn swap_leftovers(name_dir: &Path, moves: bool) -> Vec<PathBuf> {
     let Ok(entries) = fs::read_dir(name_dir) else {
         return Vec::new();
     };
@@ -2660,7 +2668,8 @@ fn swap_leftovers(name_dir: &Path) -> Vec<PathBuf> {
             let name = name.to_str()?;
             let version = name
                 .strip_prefix(".next-")
-                .or_else(|| name.strip_prefix(".old-"))?;
+                .or_else(|| name.strip_prefix(".old-"))
+                .or_else(|| moving::moved_version(name).filter(|_| moves))?;
             (!version.is_empty()).then(|| name_dir.join(version))
         })
         .collect();

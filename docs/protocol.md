@@ -53,6 +53,8 @@ the code is the contract.
 | `store.remove` | `reference: String`, `force: bool`, `used_by: Vec<String>` | `cli` | Remove one exact store version `<arch>/<name>@<version>`. |
 | `store.uses` | — | `cli` | The store versions that the disks of this account need. |
 | `store.forget_uses` | `lab: std::path::PathBuf` | `cli` | Drop what a lab needs whose disks are gone. |
+| `store.scan_uses` | `folder: std::path::PathBuf` | `cli` | Find the labs below a folder and record what their disks need. |
+| `store.forget_moved` | — | `cli` | Stop holding versions for labs that the account does not know of, which it does since it moved them into a shared store. |
 | `store.copy_uses` | `from_data: std::path::PathBuf`, `to: std::path::PathBuf`, `to_data: std::path::PathBuf` | `cli` | Record what a lab needs for the place that it moves to. |
 | `store.prune` | `filter: Option<String>`, `keep: usize`, `apply: bool`, `force: bool` | `cli` | Plan a prune of superseded builds, and carry it out when `apply`. |
 | `store.export` | `reference: String`, `out: std::path::PathBuf` | `cli` | Write one store version to a portable archive. |
@@ -195,6 +197,8 @@ Deliberate, with the reason recorded beside the declaration:
 - `store.remove` — Store management, for the reason on `store.list`.
 - `store.uses` — Store management, for the reason on `store.list`.
 - `store.forget_uses` — Store management, for the reason on `store.list`.
+- `store.scan_uses` — Store management, for the reason on `store.list`.
+- `store.forget_moved` — Store management, for the reason on `store.list`.
 - `store.copy_uses` — Store management, for the reason on `store.list`.
 - `store.prune` — Store management, for the reason on `store.list`.
 - `store.export` — Store management, for the reason on `store.list`.

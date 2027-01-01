@@ -47,7 +47,7 @@ impl OwnParts {
     }
 
     /// Whether `install.sh` put this vmlab there for the whole machine.
-    fn is_of_the_machine(&self) -> bool {
+    pub(crate) fn is_of_the_machine(&self) -> bool {
         self.root.as_deref().and_then(Path::parent) == Some(Path::new(MACHINE))
     }
 

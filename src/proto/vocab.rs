@@ -1327,6 +1327,15 @@ vocabulary! {
             /// The folder of the lab.
             lab: std::path::PathBuf,
         },
+        /// Find the labs below a folder and record what their disks need.
+        #[one_way("cli", "Store management, for the reason on `store.list`.")]
+        StoreScanUses = "store.scan_uses" {
+            folder: std::path::PathBuf,
+        },
+        /// Stop holding versions for labs that the account does not know of,
+        /// which it does since it moved them into a shared store.
+        #[one_way("cli", "Store management, for the reason on `store.list`.")]
+        StoreForgetMoved = "store.forget_moved" {},
         /// Record what a lab needs for the place that it moves to.
         #[one_way("cli", "Store management, for the reason on `store.list`.")]
         StoreCopyUses = "store.copy_uses" {

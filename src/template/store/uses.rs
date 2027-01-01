@@ -42,9 +42,43 @@ pub struct Use {
     pub disk: PathBuf,
 }
 
+/// A version that the account moved into a shared store. Labs from before can
+/// need it without being in the list, so the account holds it until
+/// [`TemplateStore::forget_moved`] (V8).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MovedVersion {
+    pub store: PathBuf,
+    #[serde(flatten)]
+    pub version: StoredVersion,
+}
+
+/// How a refusal names the reason of a [`MovedVersion`].
+pub const UNKNOWN_LABS: &str = "labs from before the move to the shared store can need it, and \
+                                vmlab does not know them (to find them: vmlab template uses \
+                                --scan <folder>)";
+
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct List {
     uses: Vec<Use>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    moved: Vec<MovedVersion>,
+}
+
+impl List {
+    fn wants(&self, store: &Path, version: &StoredVersion) -> bool {
+        let uses = self.uses.iter().map(|u| (&u.store, &u.version));
+        let moved = self.moved.iter().map(|m| (&m.store, &m.version));
+        uses.chain(moved).any(|(at, v)| at == store && v == version)
+    }
+
+    /// Each version of the store at `store` that needs a mark.
+    fn versions<'a>(&'a self, store: &'a Path) -> impl Iterator<Item = &'a StoredVersion> {
+        let uses = self.uses.iter().map(|u| (&u.store, &u.version));
+        let moved = self.moved.iter().map(|m| (&m.store, &m.version));
+        uses.chain(moved)
+            .filter(move |(at, _)| *at == store)
+            .map(|(_, version)| version)
+    }
 }
 
 /// A lab whose disks are about to be made or started.
@@ -391,7 +425,7 @@ impl TemplateStore {
             known.contains(new)
                 && self
                     .shared_store(&new.store)
-                    .is_none_or(|s| s.is_marked(new))
+                    .is_none_or(|s| s.is_marked(&new.version))
         };
         if !needed.iter().all(recorded) {
             self.hold_for(lab, disks)?;
@@ -502,27 +536,34 @@ impl TemplateStore {
             return Ok(0);
         };
         let builds = crate::template::build::builds_dir();
-        let known = read_list(path)?.uses;
+        let known = read_list(path)?;
         let over: Vec<Use> = known
+            .uses
             .iter()
             .filter(|entry| entry.is_over(&builds))
             .cloned()
             .collect();
-        if over.is_empty() && self.marks_match(&known)? {
+        let is_gone = |moved: &MovedVersion| {
+            self.shared_store(&moved.store)
+                .is_some_and(|shared| shared.lacks(&moved.version))
+        };
+        if over.is_empty() && !known.moved.iter().any(is_gone) && self.marks_match(&known)? {
             return Ok(0);
         }
         // Looked at again under the lock: a disk can have been made since.
         let held = self.lock_exclusive()?;
         let mut list = HeldList::open(path)?;
-        let before = list.list.uses.len();
+        let count = |list: &List| list.uses.len() + list.moved.len();
+        let before = count(&list.list);
         list.list
             .uses
             .retain(|entry| !(over.contains(entry) && entry.is_over(&builds)));
-        let dropped = before - list.list.uses.len();
+        list.list.moved.retain(|moved| !is_gone(moved));
+        let dropped = before - count(&list.list);
         if dropped != 0 {
             list.save()?;
         }
-        Ok(dropped + self.correct_marks(&held, &list.list.uses)?)
+        Ok(dropped + self.correct_marks(&held, &list.list)?)
     }
 
     /// Drop the entries that `of` chooses and whose disks are not there, also
@@ -540,16 +581,29 @@ impl TemplateStore {
         for entry in std::mem::take(&mut list.list.uses) {
             if !of(&entry) {
                 list.list.uses.push(entry);
-            } else if entry.disk.symlink_metadata().is_ok() {
-                list.list.uses.push(entry.clone());
-                done.kept.push(entry);
             } else {
-                done.dropped.push(entry);
+                match entry.disk.symlink_metadata() {
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => done.dropped.push(entry),
+                    Ok(_) => {
+                        list.list.uses.push(entry.clone());
+                        done.kept.push(entry);
+                    }
+                    // It can be there. Nothing is saved yet.
+                    Err(e) => {
+                        return Err(e).with_context(|| {
+                            format!(
+                                "{} cannot be looked at, so nobody knows whether it is gone. \
+                                 Nothing was changed",
+                                entry.disk.display()
+                            )
+                        });
+                    }
+                }
             }
         }
         if !done.dropped.is_empty() {
             list.save()?;
-            self.correct_marks(&held, &list.list.uses)?;
+            self.correct_marks(&held, &list.list)?;
         }
         Ok(done)
     }
@@ -581,6 +635,77 @@ impl TemplateStore {
             }
         }
         list.save()
+    }
+
+    /// Hold `version`, which is about to move from the private store into this
+    /// shared one: as moved, for the labs that the list does not have, and for
+    /// each disk that the list has. The entries of the old place stay until a
+    /// correction finds that they are over.
+    pub(super) fn note_moved(&self, held: &StoreLock, version: &StoredVersion) -> Result<()> {
+        ensure!(
+            held.exclusive && held.covers(self),
+            "recording a move needs the exclusive lock of both stores"
+        );
+        if let Some(path) = &self.uses {
+            let mut list = HeldList::open(path)?;
+            let moved = MovedVersion {
+                store: self.root.clone(),
+                version: version.clone(),
+            };
+            let old = self.private.as_ref().map(|private| private.root.clone());
+            let here = |entry: &Use| Use {
+                store: self.root.clone(),
+                ..entry.clone()
+            };
+            let uses = &list.list.uses;
+            let new: Vec<Use> = uses
+                .iter()
+                .filter(|entry| Some(&entry.store) == old.as_ref() && entry.version == *version)
+                .map(here)
+                .filter(|entry| !uses.contains(entry))
+                .collect();
+            if !new.is_empty() || !list.list.moved.contains(&moved) {
+                list.list.uses.extend(new);
+                if !list.list.moved.contains(&moved) {
+                    list.list.moved.push(moved);
+                }
+                list.save()?;
+            }
+        }
+        self.set_mark(version)
+    }
+
+    /// The versions that are held because of their move alone, or beside other
+    /// reasons.
+    pub fn moved_versions(&self) -> Result<Vec<MovedVersion>> {
+        match &self.uses {
+            Some(path) => Ok(read_list(path)?.moved),
+            None => Ok(Vec::new()),
+        }
+    }
+
+    /// Drop the reason "moved", because the list has all labs now. The link of a
+    /// version that no disk needs goes too. Returns the versions.
+    pub fn forget_moved(&self) -> Result<Vec<MovedVersion>> {
+        let Some(path) = &self.uses else {
+            return Ok(Vec::new());
+        };
+        let held = self.lock_exclusive()?;
+        let mut list = HeldList::open(path)?;
+        let moved = std::mem::take(&mut list.list.moved);
+        if moved.is_empty() {
+            return Ok(moved);
+        }
+        list.save()?;
+        self.correct_marks(&held, &list.list)?;
+        for MovedVersion { version: v, .. } in &moved {
+            let Some(private) = &self.private else { break };
+            let link = private.version_dir(&v.arch, &v.name, &v.version);
+            if link.is_symlink() && !private.is_mine(&link) && !list.list.wants(&self.root, v) {
+                fs::remove_file(&link).with_context(|| format!("deleting {}", link.display()))?;
+            }
+        }
+        Ok(moved)
     }
 
     /// What the account holds, each entry with whether its disk is there.
@@ -618,7 +743,14 @@ impl TemplateStore {
             return Ok(Vec::new());
         };
         let mut out = Vec::new();
-        for entry in read_list(path)?.uses {
+        let list = read_list(path)?;
+        for moved in &list.moved {
+            let v = &moved.version;
+            let dir = moved.store.join(&v.arch).join(&v.name).join(&v.version);
+            let disks = disks_in(&dir).into_iter();
+            out.extend(disks.map(|disk| (real(&disk), UNKNOWN_LABS.to_owned())));
+        }
+        for entry in list.uses {
             if scanned.contains(&real(&entry.disk)) {
                 continue;
             }
@@ -657,8 +789,17 @@ impl TemplateStore {
         marks.join(&v.arch).join(&v.name).join(&v.version)
     }
 
-    fn is_marked(&self, entry: &Use) -> bool {
-        found_at(&self.marks_dir(&entry.version).join(my_mark())).is_some()
+    /// Whether this store can be read and does not have the version.
+    fn lacks(&self, v: &StoredVersion) -> bool {
+        let dir = self.version_dir(&v.arch, &v.name, &v.version);
+        let found = Held::entry(&dir).and_then(|dir| dir.symlink_metadata());
+        // The installer makes the lock. An empty folder is not mounted.
+        found_at(&self.root.join(LOCK_FILE)).is_some()
+            && matches!(found, Err(e) if e.kind() == std::io::ErrorKind::NotFound)
+    }
+
+    pub(super) fn is_marked(&self, version: &StoredVersion) -> bool {
+        found_at(&self.marks_dir(version).join(my_mark())).is_some()
     }
 
     /// Set the mark of this account. The caller holds the lock of the store.
@@ -722,40 +863,33 @@ impl TemplateStore {
         Ok(out)
     }
 
-    fn marks_match(&self, uses: &[Use]) -> Result<bool> {
+    fn marks_match(&self, list: &List) -> Result<bool> {
         for half in self.halves().filter(|half| half.is_shared()) {
-            let needed = |entry: &&Use| entry.store == half.root && half.holds(&entry.version);
-            let marked = |entry: &Use| half.is_marked(entry);
-            let wanted = |v: &StoredVersion| half.is_wanted(uses, v);
-            if !uses.iter().filter(needed).all(marked) || !half.my_marks()?.iter().all(wanted) {
+            let marked = |v: &StoredVersion| !half.holds(v) || half.is_marked(v);
+            let wanted = |v: &StoredVersion| list.wants(&half.root, v);
+            if !list.versions(&half.root).all(marked) || !half.my_marks()?.iter().all(wanted) {
                 return Ok(false);
             }
         }
         Ok(true)
     }
 
-    fn is_wanted(&self, uses: &[Use], version: &StoredVersion) -> bool {
-        uses.iter()
-            .any(|entry| entry.store == self.root && entry.version == *version)
-    }
-
-    /// Set the marks that `uses` needs, and remove the others of this account.
-    fn correct_marks(&self, held: &StoreLock, uses: &[Use]) -> Result<usize> {
+    /// Set the marks that `list` needs, and remove the others of this account.
+    fn correct_marks(&self, held: &StoreLock, list: &List) -> Result<usize> {
         ensure!(
             held.exclusive && held.covers(self),
             "correcting the marks needs the exclusive lock of the store"
         );
         let mut changed = 0;
         for half in self.halves().filter(|half| half.is_shared()) {
-            for entry in uses {
-                if entry.store == half.root && half.holds(&entry.version) && !half.is_marked(entry)
-                {
-                    half.set_mark(&entry.version)?;
+            for version in list.versions(&half.root) {
+                if half.holds(version) && !half.is_marked(version) {
+                    half.set_mark(version)?;
                     changed += 1;
                 }
             }
             for version in half.my_marks()? {
-                if !half.is_wanted(uses, &version) {
+                if !list.wants(&half.root, &version) {
                     half.remove_marks(&version, |name| name == OsStr::new(&my_mark()))?;
                     changed += 1;
                 }
@@ -918,7 +1052,7 @@ fn names_in(folder: &File) -> std::io::Result<Vec<std::ffi::OsString>> {
 
 /// What is at `path`, without following a link there. In a shared store a link
 /// on the way is not followed either.
-fn found_at(path: &Path) -> Option<fs::Metadata> {
+pub(super) fn found_at(path: &Path) -> Option<fs::Metadata> {
     Held::entry(path).ok()?.symlink_metadata().ok()
 }
 

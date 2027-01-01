@@ -19,6 +19,29 @@ your guests. Labs, host settings and private templates stay per account.
 After updates, `vmlab daemon stop` stops your labs so the next command
 can start the new build. Use `--uninstall` for removal.
 
+## Upgrade of an older install
+
+The same command also upgrades an install in your home, from 0.51.0-alpha on.
+Nothing of yours is moved or removed, and no lab is stopped, without a yes.
+
+- The installer ends with `vmlab account upgrade`, which runs as your account.
+  It asks whether to move your templates into the shared store, and whether to
+  remove the older programs and guest files. Each other user with an older
+  vmlab runs it once, without `sudo`, after you added the account.
+- Labs, snapshots and worktree labs of the older version start before and after
+  the move. Each moved template leaves a link at its old place.
+- Without a terminal the upgrade moves and removes nothing, and prints what is
+  left to do.
+- If `vmlab_hv` or `vmlab_hv_viewer` in your host configuration names another
+  vmlab-hv than the installed one, the upgrade asks whether to delete that line.
+- `vmlab template uses --scan <folder>` finds the labs that you had before the
+  upgrade. Until then vmlab keeps each moved template from removal by other
+  users.
+- From a version before 0.51.0-alpha, install 0.53.0-alpha first. The installer
+  prints the steps.
+- `vmlab doctor` starts vmlab-hv once and names each shared library that the
+  computer does not have.
+
 ## Jarrah scripts and editor support
 
 Use `.jrh` for new scripts. vmlab still runs the exact `.ws` or `.wscript`

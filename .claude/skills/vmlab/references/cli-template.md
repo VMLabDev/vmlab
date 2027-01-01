@@ -270,6 +270,8 @@ vmlab template uses [OPTIONS]
 | --- | --- |
 | `--json` | Print `template`, `lab`, `disk` and `there` for each disk. |
 | `--forget <LAB FOLDER>` | Drop what the lab in this folder needs, after the folder was deleted. |
+| `--scan <FOLDER>` | Find the labs below this folder and record what they need. Then ask whether to drop the reason "moved", with which `vmlab account upgrade` holds each template that it moved. |
+| `--yes` | With `--scan`, drop that reason without a question. |
 | `-h`, `--help` | Print help. |
 
 Lists the templates that disks of the account's labs need, stopped labs included. A

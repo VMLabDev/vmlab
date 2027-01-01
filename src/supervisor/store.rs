@@ -34,7 +34,7 @@ use crate::template::meta::TemplateMeta;
 use crate::template::store::uses;
 use crate::template::store_view::{
     ForgottenUses, InstalledVersion, NeededVersion, PrunePlan, PushStarted, RemoteStatus,
-    StoreEntry, StoredVersion, TemplateSummary, TemplateUse, VariantSummary,
+    ScannedUses, StoreEntry, StoredVersion, TemplateSummary, TemplateUse, VariantSummary,
 };
 
 /// Serialise a typed answer, which cannot realistically fail — every view in
@@ -295,14 +295,16 @@ pub(super) fn backed_clones_reason(
     // A machine reaches a doomed disk through several of its own disks, or
     // a base through its variant: name it once.
     let mut named = HashSet::new();
-    let users: Vec<&str> = clones
+    let mut users: Vec<&str> = clones
         .iter()
         .filter(|(backing, _)| doomed.contains(backing))
         .map(|(_, who)| who.as_str())
         .filter(|who| named.insert(*who))
         .collect();
+    let all = users.len();
+    users.retain(|who| *who != uses::UNKNOWN_LABS);
     match users.as_slice() {
-        [] => None,
+        [] => (all != 0).then(|| uses::UNKNOWN_LABS.to_owned()),
         [one] => Some(format!("the clone of machine {one} is backed by it")),
         many => Some(format!(
             "the clones of machines {} are backed by it",
@@ -571,13 +573,65 @@ pub(crate) fn in_use_check() -> crate::template::build::InUse {
 /// `store.uses`: the versions that the disks of this account need, once the
 /// list is in line with the disks.
 pub async fn uses() -> Result<Value, CommandError> {
-    let uses = on_store(|store| {
+    let (uses, moved) = on_store(|store| {
         store.correct_uses()?;
-        Ok(store.listed_uses()?.into_iter())
+        Ok((store.listed_uses()?, store.moved_versions()?))
     })
     .await?;
-    let rows: Vec<TemplateUse> = uses.map(|(entry, there)| view(entry, there)).collect();
-    answer(rows)
+    let uses = uses.into_iter().map(|(entry, there)| view(entry, there));
+    let moved = moved.into_iter().map(|moved| TemplateUse {
+        template: moved.version.to_string(),
+        lab: PathBuf::new(),
+        disk: PathBuf::new(),
+        there: true,
+        moved: true,
+    });
+    answer(uses.chain(moved).collect::<Vec<_>>())
+}
+
+/// `store.scan_uses`: record what the labs below `folder` need (V8).
+pub async fn scan_uses(folder: PathBuf) -> Result<Value, CommandError> {
+    let found = on_store(move |store| {
+        let folder = folder
+            .canonicalize()
+            .with_context(|| format!("reading {}", folder.display()))?;
+        let (labs, unread) = backing::labs_below(&folder);
+        let mut found = ScannedUses {
+            unread,
+            ..Default::default()
+        };
+        for root in labs {
+            let mut count = 0;
+            // The data can also be from before `VMLAB_WORK_DIR` was set.
+            let beside = root.join(crate::paths::LAB_DIR);
+            let mut places = vec![crate::paths::lab_local_dir(&root), beside];
+            places.dedup();
+            for data in places {
+                let disks: Vec<_> = backing::lab_disks(&data)
+                    .into_iter()
+                    .map(|disk| (disk.path.clone(), disk.path))
+                    .collect();
+                count += disks.len();
+                let lab = uses::Lab {
+                    root: &root,
+                    data: &data,
+                };
+                store.note_disks(lab, &disks)?;
+            }
+            found.labs.push((root, count));
+        }
+        let moved = store.moved_versions()?.into_iter();
+        found.moved = moved.map(|moved| moved.version).collect();
+        Ok(found)
+    })
+    .await?;
+    answer(found)
+}
+
+/// `store.forget_moved`: the caller says that the list has all labs now.
+pub async fn forget_moved() -> Result<Value, CommandError> {
+    let moved = on_store(|store| store.forget_moved()).await?;
+    answer(moved.into_iter().map(|m| m.version).collect::<Vec<_>>())
 }
 
 fn view(entry: uses::Use, there: bool) -> TemplateUse {
@@ -586,6 +640,7 @@ fn view(entry: uses::Use, there: bool) -> TemplateUse {
         lab: entry.lab,
         disk: entry.disk,
         there,
+        moved: false,
     }
 }
 
