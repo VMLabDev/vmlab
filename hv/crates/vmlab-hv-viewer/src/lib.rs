@@ -11,6 +11,7 @@ pub mod input;
 pub mod menu;
 pub mod render;
 pub mod shell;
+pub mod sound;
 mod x11;
 
 pub use draw::Draw;
@@ -80,17 +81,20 @@ pub struct Options {
     pub app_control: Option<PathBuf>,
     pub clipboard: Option<clipboard::Mode>,
     pub clipboard_timeout: Duration,
+    /// The display socket whose sound this window plays. vmlab gives it for a
+    /// machine on a server. That of a machine here plays by itself.
+    pub sound: Option<PathBuf>,
 }
 
 impl Options {
-    pub const HELP: &str = "vmlab-hv-viewer --display PATH [--machine NAME [--lab-socket PATH [--clipboard[=both|host-to-guest|guest-to-host]]]] [--release-chord ctrl+alt] [--shm] [--draw auto|vulkan|x11] [--app-control PATH]";
+    pub const HELP: &str = "vmlab-hv-viewer --display PATH [--machine NAME [--lab-socket PATH [--clipboard[=both|host-to-guest|guest-to-host]]]] [--release-chord ctrl+alt] [--shm] [--draw auto|vulkan|x11] [--sound PATH] [--app-control PATH]";
 
     pub fn parse(args: impl IntoIterator<Item = String>) -> anyhow::Result<Self> {
         let mut args = args.into_iter();
         let (mut display, mut lab_socket, mut machine) = (None, None, None);
         let mut release_chord = "ctrl+alt".to_owned();
         let (mut shm, mut draw) = (false, None);
-        let (mut app_control, mut clipboard) = (None, None);
+        let (mut app_control, mut clipboard, mut sound) = (None, None, None);
         let mut clipboard_timeout = clipboard::LAB_TIMEOUT;
         while let Some(arg) = args.next() {
             match arg.as_str() {
@@ -118,6 +122,11 @@ impl Options {
                     })?
                 }
                 "--shm" => shm = true,
+                "--sound" => {
+                    sound = Some(PathBuf::from(
+                        args.next().ok_or_else(|| invalid("--sound needs a path"))?,
+                    ))
+                }
                 "--draw" => {
                     draw = Some(
                         args.next()
@@ -160,6 +169,7 @@ impl Options {
             app_control,
             clipboard,
             clipboard_timeout,
+            sound,
             display: display.ok_or_else(|| invalid(Self::HELP))?,
             lab_socket,
             machine,

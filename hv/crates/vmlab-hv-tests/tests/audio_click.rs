@@ -43,7 +43,7 @@ fn now_ns() -> u64 {
 /// Its output goes to `<name>.log` there.
 fn example(name: &str, directory: &Path, args: &[&str]) -> ManagedChild {
     let built = Command::new(std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into()))
-        .args(["build", "-q", "-p", "vmlab-hv-devices"])
+        .args(["build", "-q", "-p", "vmlab-hv-audio"])
         .args(["--features", "pipewire", "--example", name])
         .current_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.."))
         .status()

@@ -282,6 +282,9 @@ pub struct ShaderCache {
     /// The general shader of the open device (card #3736): `None` without its
     /// switch.
     pub general: Option<Arc<general::Set>>,
+    /// The instructions of the long fragment programs that were refused for the
+    /// kind of their draw, each named once.
+    other_kinds: std::collections::BTreeSet<usize>,
     /// The pass whose draws are planned.
     pub pass: general::PassSize,
     /// The time of the job for the records of programs.
@@ -464,26 +467,38 @@ impl ShaderCache {
         Ok(made)
     }
 
-    /// The fragment program `program` with `bindings` for the general shader, and
+    /// Name a long fragment program of `instructions` whose draw the general shader
+    /// has no geometry shader for: lines, points, and outlines of triangles.
+    pub fn of_another_kind(&mut self, instructions: usize) {
+        let long = (self.general.as_ref()).is_some_and(|set| set.is_long(instructions, false));
+        if long && self.other_kinds.insert(instructions) {
+            log::info!(
+                "apple/agx: the general shader does not run a program of {instructions} instructions: its draw is not of filled triangles or rectangles"
+            );
+        }
+    }
+
+    /// The program `program` of `stage` with `bindings` for the general shader, and
     /// the module that runs it: a long one that the general shader has, once the
     /// module is compiled. The first refusal of a program names it.
     pub fn general(
         &mut self,
         program: &Arc<Prepared>,
+        stage: Stage,
         bindings: &Bindings,
     ) -> Option<(Arc<General>, Shared)> {
         let set = self.general.clone()?;
         let instructions = program.main.len();
-        if !set.is_long(instructions) {
+        if !set.is_long(instructions, stage == Stage::Vertex) {
             return None;
         }
-        let (stage, rest) = (Stage::Fragment, without_read(bindings));
+        let rest = without_read(bindings);
         let is = |t: &Translated<_>| t.is(program, stage, bindings, &rest);
         let g = match self.lowered.find(|(_, t)| is(t)) {
             Some(t) => t.made.clone(),
             None => {
                 let started = std::time::Instant::now();
-                let made = lower(program, bindings);
+                let made = lower(program, stage, bindings);
                 let took = started.elapsed();
                 self.records_ns += took.as_nanos() as u64;
                 let made = match made {
@@ -529,7 +544,10 @@ impl ShaderCache {
         }
         self.counts.general += 1;
         let shared = Shared {
-            spirv: general::module(general::number(g.form, probe)),
+            spirv: match g.vertex {
+                true => general::Stages::Triangles.vertex(),
+                false => general::module(general::number(g.form, probe)),
+            },
             interface: Arc::new(g.interface.clone()),
             recipe: None,
         };

@@ -540,3 +540,53 @@ fn console() {
         }
     }
 }
+
+/// What the packer of the sound saves, for files with 48 kHz stereo 16 bit samples in
+/// the folder `VMLAB_SOUND_FILES`:
+///
+/// ```text
+/// cargo test --release --lib remote_console::measure::sound_sizes -- --ignored --exact --nocapture
+/// ```
+#[test]
+#[ignore = "a measurement"]
+fn sound_sizes() {
+    use super::message::{SoundPacker, decode_sound};
+
+    /// 5 ms, which is near to what the sound cards of vmlab-hv play at once.
+    const PIECE: usize = 240 * 4;
+    let folder = std::env::var_os("VMLAB_SOUND_FILES").expect("VMLAB_SOUND_FILES");
+    println!("| Sound | kbit/s | To pack, µs | To unpack, µs |\n|---|---:|---:|---:|");
+    for file in std::fs::read_dir(folder).unwrap() {
+        let path = file.unwrap().path();
+        if path.extension().is_none_or(|extension| extension != "pcm") {
+            continue;
+        }
+        let mut packer = SoundPacker::new().unwrap();
+        let pcm = std::fs::read(&path).unwrap();
+        let pieces = pcm.as_chunks::<PIECE>().0.iter().map(|pcm| Message::Sound {
+            time_ns: 1,
+            stream: 1,
+            rate: 48_000,
+            channels: 2,
+            encoding: vmlab_hv_display::SoundEncoding::S16Le,
+            pcm: pcm.to_vec(),
+        });
+        let pieces: Vec<_> = pieces.collect();
+        let start = Instant::now();
+        let packed: Vec<_> = pieces.iter().map(|p| packer.encode(p).unwrap()).collect();
+        let to_pack = start.elapsed() / pieces.len() as u32;
+        let start = Instant::now();
+        for (bytes, piece) in packed.iter().zip(&pieces) {
+            assert_eq!(decode_sound(bytes).unwrap(), *piece);
+        }
+        let to_unpack = start.elapsed() / pieces.len() as u32;
+        let bits = packed.iter().map(|bytes| bytes.len() * 8).sum::<usize>();
+        println!(
+            "| {} | {:.0} | {:.1} | {:.1} |",
+            path.file_stem().unwrap().display(),
+            bits as f64 / (pieces.len() as f64 * 0.005) / 1000.0,
+            to_pack.as_secs_f64() * 1e6,
+            to_unpack.as_secs_f64() * 1e6,
+        );
+    }
+}

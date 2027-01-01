@@ -1,4 +1,4 @@
-use vmlab_hv_display::{Capabilities, Message, Rect, SoundEncoding, SurfaceKind};
+use vmlab_hv_display::{Capabilities, Capture, Message, Rect, SoundEncoding, SurfaceKind};
 
 fn hex(s: &str) -> Vec<u8> {
     s.split_whitespace()
@@ -157,6 +157,19 @@ fn every_message_has_a_pinned_wire_layout() {
             },
             "24 00 00 00 13 00 00 00 02 00 00 00 01 00 00 00 03 00 00 00 80 bb 00 00 02 00 00 00 00 00 00 00 05 06 07 08",
         ),
+        (
+            Message::Capture(Some(Capture {
+                stream: 3,
+                rate: 48_000,
+                channels: 1,
+                encoding: SoundEncoding::F32Le,
+            })),
+            "18 00 00 00 14 00 00 00 03 00 00 00 80 bb 00 00 01 00 00 00 01 00 00 00",
+        ),
+        (
+            Message::Capture(None),
+            "18 00 00 00 14 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00",
+        ),
     ];
     for (message, fixture) in fixtures {
         let bytes = hex(fixture);
@@ -227,6 +240,19 @@ fn malformed_sound_is_rejected() {
             "00 00 00 00 13 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 {fields}"
         ));
         bytes[0] = bytes.len() as u8;
+        assert!(Message::decode(&bytes).is_err(), "{fields}");
+    }
+}
+
+#[test]
+fn a_record_with_half_a_format_is_rejected() {
+    for fields in [
+        "00 00 00 00 01 00 00 00 00 00 00 00",
+        "80 bb 00 00 00 00 00 00 00 00 00 00",
+        "80 bb 00 00 03 00 00 00 00 00 00 00",
+        "80 bb 00 00 01 00 00 00 02 00 00 00",
+    ] {
+        let bytes = hex(&format!("18 00 00 00 14 00 00 00 01 00 00 00 {fields}"));
         assert!(Message::decode(&bytes).is_err(), "{fields}");
     }
 }

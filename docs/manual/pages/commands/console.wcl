@@ -135,8 +135,10 @@ page cmd_console {
     *Unfinished, do not use yet:* for a lab on a server
     ([Labs on a server](guide_server_mode)) the command uses the native viewer
     on your machine. Without one it uses a VNC viewer, chosen as above, and
-    prints an address and a password when it finds none. Sound does not work
-    there yet. `--clipboard` works with the native viewer, and
+    prints an address and a password when it finds none. The native viewer also
+    plays the sound of the machine on your machine, and its menu turns your
+    microphone on for a guest with `microphone = true`. It needs PipeWire, or a
+    PulseAudio server that `PULSE_SERVER` names, as in WSL. `--clipboard` works with the native viewer, and
     [a setting](cmd_server) turns it off for a server. The server needs no graphics card. After a cut
     connection the native viewer keeps its window, which is black and says `waiting for display`, and shows the
     machine again when the server is back. It closes when the machine stops. A

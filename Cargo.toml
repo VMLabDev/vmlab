@@ -169,6 +169,10 @@ dbg_macro = "warn"
 [profile.test.package.vmlab-hv-agx]
 opt-level = 2
 
+# The tests of the buffer for sound go through 30 minutes of it.
+[profile.test.package.vmlab-hv-audio]
+opt-level = 2
+
 # Each fresh RISC-V hart analyzes the full model and interprets its reset
 # code. Optimize both steps without sharing mutable state between cases.
 [profile.test.package.vmlab-hv-tcg-ir]

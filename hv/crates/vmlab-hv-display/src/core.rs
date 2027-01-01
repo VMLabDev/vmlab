@@ -1,5 +1,5 @@
 use crate::{
-    Capabilities, FrameFlags, Message, Rect, SurfaceKind, invalid, protocol, receive, send,
+    Capabilities, Capture, FrameFlags, Message, Rect, SurfaceKind, invalid, protocol, receive, send,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
@@ -151,6 +151,15 @@ impl Frame {
     }
 }
 
+/// Take what a client gives to the microphone, until it ends.
+fn take_microphone(stream: &UnixStream, feed: &dyn MicrophoneFeed) -> io::Result<()> {
+    loop {
+        match receive(stream)?.message {
+            sound @ Message::Sound { .. } => feed.give(sound),
+            _ => return Err(invalid("unexpected message for the microphone")),
+        }
+    }
+}
 /// Whether an error of `accept` says that the listener itself is unusable.
 /// Every other error is about one connection or about a resource that can
 /// come back (`EMFILE`, `ENFILE`, `ENOBUFS`, `ENOMEM`, `ECONNABORTED`).
@@ -180,6 +189,21 @@ pub trait SoundTaker: Send {
     fn next(&mut self) -> Option<Message>;
     /// How many messages it has lost since the last call.
     fn lost(&mut self) -> u64;
+}
+/// The microphone of the guest, for the connections with the microphone
+/// capability.
+pub trait MicrophoneInput: Send + Sync + 'static {
+    /// Takes the place of the host's microphone until the end of the feed.
+    /// `None` while another connection has it.
+    fn plug(self: Arc<Self>) -> Option<Box<dyn MicrophoneFeed>>;
+}
+/// The place of one connection at the microphone of the guest.
+pub trait MicrophoneFeed: Send + Sync {
+    /// The stream in which the guest records now.
+    fn wanted(&self) -> Option<Capture>;
+    /// Gives the guest a [`Message::Sound`]. It never waits, and drops what
+    /// is not for the present stream.
+    fn give(&self, sound: Message);
 }
 pub trait InputSink: Send + Sync + 'static {
     fn input(&self, message: Message);
@@ -289,6 +313,7 @@ struct Shared {
     changed: Condvar,
     source: Arc<dyn FrameSource>,
     sound: std::sync::OnceLock<Arc<dyn SoundSource>>,
+    microphone: std::sync::OnceLock<Arc<dyn MicrophoneInput>>,
     cpu_clients: AtomicUsize,
     viewers: AtomicUsize,
     accept_failures: AtomicU64,
@@ -439,6 +464,7 @@ impl DisplayServer {
                 changed: Condvar::new(),
                 source,
                 sound: std::sync::OnceLock::new(),
+                microphone: std::sync::OnceLock::new(),
                 cpu_clients: AtomicUsize::new(0),
                 viewers: AtomicUsize::new(0),
                 accept_failures: AtomicU64::new(0),
@@ -451,6 +477,10 @@ impl DisplayServer {
     /// Offer the audio capability. The first source stays.
     pub fn set_sound(&self, source: Arc<dyn SoundSource>) {
         let _ = self.shared.sound.set(source);
+    }
+    /// Offer the microphone capability. The first input stays.
+    pub fn set_microphone(&self, input: Arc<dyn MicrophoneInput>) {
+        let _ = self.shared.microphone.set(input);
     }
     /// Interrupt all sessions, including unfinished handshakes and blocked writes.
     pub fn shutdown(&self) {
@@ -904,12 +934,26 @@ impl DisplayServer {
         session.established()?;
         let mut caps = Capabilities(capabilities.0 & Capabilities::ALL.0);
         // Sound has a connection of its own, so that no frame delays it.
+        const BOTH: u32 = Capabilities::AUDIO | Capabilities::MICROPHONE;
+        let microphone = self.shared.microphone.get();
         let mut sound = None;
-        if caps.0 == Capabilities::AUDIO {
-            sound = self.shared.sound.get().map(|s| s.clone().listen());
-        }
-        if sound.is_none() {
-            caps.0 &= !Capabilities::AUDIO;
+        let mut feed: Option<Arc<dyn MicrophoneFeed>> = None;
+        match caps.0 {
+            Capabilities::AUDIO | BOTH => {
+                sound = self.shared.sound.get().map(|s| s.clone().listen());
+                if sound.is_none() {
+                    caps.0 = 0;
+                } else if microphone.is_none() {
+                    caps.0 = Capabilities::AUDIO;
+                }
+            }
+            Capabilities::MICROPHONE => {
+                feed = microphone.and_then(|m| m.clone().plug()).map(Arc::from);
+                if feed.is_none() {
+                    caps.0 = 0;
+                }
+            }
+            _ => caps.0 &= !BOTH,
         }
         let _cpu = (caps.has(Capabilities::FRAMES) && !caps.has(Capabilities::DMABUF_OK))
             .then(|| self.cpu_client());
@@ -932,9 +976,13 @@ impl DisplayServer {
         let reader = stream.try_clone()?;
         let state = local.clone();
         let server = self.clone();
+        let given = feed.clone();
         let handle = std::thread::Builder::new().spawn(move || {
             let input = server.input_client();
-            let result = server.native_input(&reader, caps, &state, &input);
+            let result = match given {
+                Some(feed) => take_microphone(&reader, &*feed),
+                None => server.native_input(&reader, caps, &state, &input),
+            };
             // The end of the connection, whatever ended it: release what it
             // held down in the guest.
             drop(input);
@@ -948,9 +996,10 @@ impl DisplayServer {
             let _ = reader.shutdown(Shutdown::Both);
             result
         })?;
-        let result = match sound {
-            Some(sound) => self.native_sound(&stream, &local, sound),
-            None => self.native_frames(&stream, caps, &local, &session.stream),
+        let result = match (sound, feed) {
+            (Some(sound), _) => self.native_sound(&stream, &local, sound),
+            (None, Some(feed)) => self.native_microphone(&stream, &local, &*feed),
+            _ => self.native_frames(&stream, caps, &local, &session.stream),
         };
         let _ = stream.shutdown(Shutdown::Both);
         let input = handle
@@ -1000,6 +1049,24 @@ impl DisplayServer {
                     "display: a client was too slow for the sound of the guest and lost \
                      {lost} pieces of it"
                 ));
+            }
+            std::thread::sleep(SOUND_POLL);
+        }
+        Ok(())
+    }
+    /// Tell the client whether the guest records.
+    fn native_microphone(
+        &self,
+        stream: &UnixStream,
+        local: &Mutex<ClientState>,
+        feed: &dyn MicrophoneFeed,
+    ) -> io::Result<()> {
+        let mut told = None;
+        while !local.lock().unwrap().closed && !self.shared.closed.load(Ordering::SeqCst) {
+            let wanted = feed.wanted();
+            if told != Some(wanted) {
+                send(stream, &Message::Capture(wanted), &[])?;
+                told = Some(wanted);
             }
             std::thread::sleep(SOUND_POLL);
         }

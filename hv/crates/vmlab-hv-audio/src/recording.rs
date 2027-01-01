@@ -81,7 +81,7 @@ impl HostAudio for RecordingHost {
     fn open_playback(
         &self,
         _format: AudioFormat,
-    ) -> Result<Box<dyn PlaybackSink>, crate::DeviceError> {
+    ) -> Result<Box<dyn PlaybackSink>, crate::AudioError> {
         let mut shared = self.0.lock();
         shared.playback_opened = true;
         Ok(Box::new(RecordingSink(self.0.clone())))
@@ -90,7 +90,7 @@ impl HostAudio for RecordingHost {
     fn open_capture(
         &self,
         _format: AudioFormat,
-    ) -> Result<Box<dyn CaptureSource>, crate::DeviceError> {
+    ) -> Result<Box<dyn CaptureSource>, crate::AudioError> {
         let mut shared = self.0.lock();
         shared.capture_opened = true;
         Ok(Box::new(ScriptedSource(self.0.clone())))
@@ -134,8 +134,8 @@ impl CaptureSource for ScriptedSource {
 
 #[cfg(test)]
 mod tests {
-    use super::super::SampleFormat;
     use super::*;
+    use crate::SampleFormat;
 
     fn format() -> AudioFormat {
         AudioFormat {

@@ -9,10 +9,29 @@ use std::time::{Duration, Instant};
 use libpulse_binding as pa;
 
 use super::{AudioFormat, CaptureSource, HostAudio, PlaybackSink, SampleFormat, ring::SpscRing};
-use crate::DeviceError;
+use crate::AudioError;
 
 const START_TIMEOUT: Duration = Duration::from_secs(3);
 const POLL_INTERVAL: Duration = Duration::from_millis(1);
+const RING_FRAMES: usize = 4 * 256;
+/// What the ring of a deep stream is filled up to. The rest of its depth is in the server.
+const DEEP_QUEUE_FRAMES: usize = 512;
+/// The most that a deep stream keeps in the server: 250 ms, in units of 1/48000 s.
+const MOST: usize = 12_000;
+/// A stream has to run so long before a server that ran out of sound says something: it
+/// does so at each start, and while it takes over a new depth.
+const SETTLE: Duration = Duration::from_millis(200);
+/// What the deep streams of this process keep in the server, in units of 1/48000 s: 21 ms
+/// at first. A server that took a lot at once does so for the next stream too.
+static DEPTH: AtomicUsize = AtomicUsize::new(1024);
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Use {
+    Playback,
+    /// Playback with as much in the server as it turns out to need.
+    Deep,
+    Capture,
+}
 
 pub struct PulseHost {
     node_name: String,
@@ -27,7 +46,7 @@ impl PulseHost {
         }
     }
 
-    fn open(&self, format: AudioFormat, capture: bool) -> Result<Endpoint, DeviceError> {
+    fn open(&self, format: AudioFormat, usage: Use) -> Result<Endpoint, AudioError> {
         if !(1..=2).contains(&format.channels)
             || format.rate == 0
             || self.node_name.contains('\0')
@@ -36,7 +55,7 @@ impl PulseHost {
             return Err(error("invalid PCM format or node metadata"));
         }
         let shared = Arc::new(Shared {
-            ring: SpscRing::with_capacity_bytes(4 * 256 * format.frame_bytes()),
+            ring: SpscRing::with_capacity_bytes(RING_FRAMES * format.frame_bytes()),
             stop: AtomicBool::new(false),
             alive: AtomicBool::new(true),
             host_latency: AtomicUsize::new(0),
@@ -47,15 +66,14 @@ impl PulseHost {
         let worker = shared.clone();
         let join = thread::Builder::new()
             .name(
-                if capture {
-                    "pulse-capture"
-                } else {
-                    "pulse-playback"
+                match usage {
+                    Use::Capture => "pulse-capture",
+                    Use::Playback | Use::Deep => "pulse-playback",
                 }
                 .into(),
             )
             .spawn(move || {
-                if let Err(e) = run(&name, &description, format, capture, &worker, &tx) {
+                if let Err(e) = run(&name, &description, format, usage, &worker, &tx) {
                     let _ = tx.send(Err(e.to_string()));
                 }
                 worker.alive.store(false, Ordering::Release);
@@ -63,6 +81,7 @@ impl PulseHost {
         let endpoint = Endpoint {
             shared,
             join: Some(join),
+            queue_limit: (usage == Use::Deep).then(|| DEEP_QUEUE_FRAMES * format.frame_bytes()),
         };
         match rx.recv_timeout(START_TIMEOUT + POLL_INTERVAL) {
             Ok(Ok(())) => Ok(endpoint),
@@ -77,17 +96,21 @@ impl HostAudio for PulseHost {
         "pulse"
     }
 
-    fn open_playback(&self, format: AudioFormat) -> Result<Box<dyn PlaybackSink>, DeviceError> {
-        Ok(Box::new(self.open(format, false)?))
+    fn open_playback(&self, format: AudioFormat) -> Result<Box<dyn PlaybackSink>, AudioError> {
+        Ok(Box::new(self.open(format, Use::Playback)?))
     }
 
-    fn open_capture(&self, format: AudioFormat) -> Result<Box<dyn CaptureSource>, DeviceError> {
-        Ok(Box::new(self.open(format, true)?))
+    fn open_deep(&self, format: AudioFormat) -> Result<Box<dyn PlaybackSink>, AudioError> {
+        Ok(Box::new(self.open(format, Use::Deep)?))
+    }
+
+    fn open_capture(&self, format: AudioFormat) -> Result<Box<dyn CaptureSource>, AudioError> {
+        Ok(Box::new(self.open(format, Use::Capture)?))
     }
 }
 
-fn error(e: impl std::fmt::Display) -> DeviceError {
-    DeviceError::Other(format!("PulseAudio: {e}"))
+fn error(e: impl std::fmt::Display) -> AudioError {
+    AudioError::Other(format!("PulseAudio: {e}"))
 }
 
 struct Shared {
@@ -100,6 +123,7 @@ struct Shared {
 struct Endpoint {
     shared: Arc<Shared>,
     join: Option<JoinHandle<()>>,
+    queue_limit: Option<usize>,
 }
 
 impl Drop for Endpoint {
@@ -125,6 +149,10 @@ impl PlaybackSink for Endpoint {
             .alive
             .load(Ordering::Acquire)
             .then(|| self.shared.ring.free_bytes())
+    }
+
+    fn queue_limit_bytes(&self) -> Option<usize> {
+        self.queue_limit
     }
 
     fn write_period(&mut self, pcm: &[u8]) {
@@ -155,21 +183,36 @@ impl CaptureSource for Endpoint {
     }
 }
 
-fn iterate(mainloop: &mut pa::mainloop::standard::Mainloop) -> Result<(), DeviceError> {
+fn iterate(mainloop: &mut pa::mainloop::standard::Mainloop) -> Result<(), AudioError> {
     match mainloop.iterate(false) {
         pa::mainloop::standard::IterateResult::Success(_) => Ok(()),
         other => Err(error(format!("mainloop ended: {other:?}"))),
     }
 }
 
+/// How much silence a server gets that asks for `asked` bytes, of `depth` that it keeps,
+/// and how much is still due after that. It has already played what it asks for
+/// beyond its depth, so the sound goes on behind it. `due` is for a depth that is new:
+/// taken from the sound that waits, it would be missing there.
+fn silence(asked: usize, depth: usize, due: usize) -> (usize, usize) {
+    let all = asked.saturating_sub(depth) + due;
+    let now = all.min(asked);
+    (now, all - now)
+}
+
+/// The next depth after the server ran out of sound.
+fn deeper(depth: usize) -> usize {
+    (2 * depth).min(MOST)
+}
+
 fn run(
     name: &str,
     description: &str,
     format: AudioFormat,
-    capture: bool,
+    usage: Use,
     shared: &Shared,
     ready: &Sender<Result<(), String>>,
-) -> Result<(), DeviceError> {
+) -> Result<(), AudioError> {
     let mut mainloop =
         pa::mainloop::standard::Mainloop::new().ok_or_else(|| error("create mainloop"))?;
     let mut props = pa::proplist::Proplist::new().ok_or_else(|| error("create properties"))?;
@@ -219,20 +262,26 @@ fn run(
     let mut stream =
         pa::stream::Stream::new_with_proplist(&mut context, description, &spec, None, &mut props)
             .ok_or_else(|| error("create stream"))?;
-    // Express the fixed 256/48000 target in this stream's sample rate.
-    let frames = (u64::from(format.rate) * 256).div_ceil(48000) as usize;
-    let period = frames * format.frame_bytes();
-    let attr = pa::def::BufferAttr {
-        maxlength: (period * 4) as u32,
-        tlength: period as u32,
+    // A target in units of 1/48000 s in this stream's sample rate.
+    let bytes = |target: usize| {
+        (u64::from(format.rate) * target as u64).div_ceil(48000) as usize * format.frame_bytes()
+    };
+    let period = bytes(256);
+    let attr_of = |target: usize, most: usize| pa::def::BufferAttr {
+        maxlength: bytes(most) as u32,
+        tlength: bytes(target) as u32,
         prebuf: 0,
         minreq: period as u32,
         fragsize: period as u32,
     };
+    let attr = match usage {
+        Use::Deep => attr_of(DEPTH.load(Ordering::Relaxed), 2 * MOST),
+        Use::Playback | Use::Capture => attr_of(256, 4 * 256),
+    };
     let flags = pa::stream::FlagSet::ADJUST_LATENCY
         | pa::stream::FlagSet::AUTO_TIMING_UPDATE
         | pa::stream::FlagSet::INTERPOLATE_TIMING;
-    if capture {
+    if usage == Use::Capture {
         stream
             .connect_record(None, Some(&attr), flags)
             .map_err(error)?;
@@ -243,6 +292,11 @@ fn run(
     }
     let mut started = false;
     let mut scratch = vec![0u8; period];
+    // Where the server ran out of sound last, and when that counts.
+    let mut dry = None;
+    // The silence for a depth that is new.
+    let mut due = None;
+    let mut settled = Instant::now() + SETTLE;
     while !shared.stop.load(Ordering::Acquire) {
         iterate(&mut mainloop)?;
         if matches!(
@@ -259,8 +313,9 @@ fn run(
                 if !started {
                     let _ = ready.send(Ok(()));
                     started = true;
+                    settled = Instant::now() + SETTLE;
                 }
-                if capture {
+                if usage == Use::Capture {
                     // Bound work per iteration so stop cannot starve under a busy source.
                     for _ in 0..16 {
                         match stream.peek().map_err(error)? {
@@ -281,6 +336,47 @@ fn run(
                             }
                         }
                         stream.discard().map_err(error)?;
+                    }
+                } else if usage == Use::Deep {
+                    let index = stream.get_underflow_index();
+                    if Instant::now() < settled {
+                        dry = index;
+                    } else if index != dry {
+                        let before = DEPTH.load(Ordering::Relaxed);
+                        let depth = deeper(before);
+                        DEPTH.store(depth, Ordering::Relaxed);
+                        due = due.map(|due| due + bytes(depth - before));
+                        stream.set_buffer_attr(&attr_of(depth, 2 * MOST), |_| {});
+                        (dry, settled) = (index, Instant::now() + SETTLE);
+                    }
+                    let depth = stream
+                        .get_buffer_attr()
+                        .map_or(attr.tlength, |attr| attr.tlength);
+                    let asked = stream.writable_size().unwrap_or(0);
+                    let mut remaining = asked / format.frame_bytes() * format.frame_bytes();
+                    let (mut silence, rest) =
+                        silence(remaining, depth as usize, due.unwrap_or(remaining));
+                    if remaining > 0 {
+                        due = Some(rest);
+                    }
+                    while remaining > 0 {
+                        // Without sound the server waits for it: silence would only make
+                        // what comes later.
+                        let n = match silence.min(scratch.len()) {
+                            0 => shared.ring.pop_max(&mut scratch[..remaining.min(period)]),
+                            n => {
+                                scratch[..n].fill(0);
+                                silence -= n;
+                                n
+                            }
+                        };
+                        if n == 0 {
+                            break;
+                        }
+                        stream
+                            .write_copy(&scratch[..n], 0, pa::stream::SeekMode::Relative)
+                            .map_err(error)?;
+                        remaining -= n;
                     }
                 } else {
                     let writable = stream.writable_size().unwrap_or(0).min(period * 4);
@@ -332,6 +428,7 @@ mod tests {
                 host_latency: AtomicUsize::new(8192),
             }),
             join: None,
+            queue_limit: None,
         };
         assert_eq!(sink.queued_bytes(), 0);
         assert_eq!(PlaybackSink::latency_bytes(&sink), 8192);
@@ -344,9 +441,31 @@ mod tests {
     }
 
     #[test]
+    fn what_the_server_has_played_as_silence_is_not_made_late() {
+        assert_eq!(silence(1024, 1024, 0), (0, 0));
+        assert_eq!(silence(96, 1024, 0), (0, 0));
+        assert_eq!(silence(1500, 1024, 0), (476, 0));
+    }
+
+    #[test]
+    fn a_new_depth_is_filled_with_silence_and_not_with_the_sound_that_waits() {
+        assert_eq!(silence(1024, 1024, 1024), (1024, 0));
+        assert_eq!(silence(300, 2048, 1024), (300, 724));
+        assert_eq!(silence(1000, 2048, 724), (724, 0));
+    }
+
+    #[test]
+    fn a_server_that_runs_out_of_sound_gets_more_up_to_a_limit() {
+        let depths: Vec<_> = std::iter::successors(Some(1024), |depth| Some(deeper(*depth)))
+            .take(6)
+            .collect();
+        assert_eq!(depths, [1024, 2048, 4096, 8192, MOST, MOST]);
+    }
+
+    #[test]
     #[cfg_attr(vmlab_ci_no_host_assets, ignore = "requires a live PulseAudio session")]
     fn real_pulse_streams() {
-        if !super::super::test_session::available("real_pulse_streams", false) {
+        if !crate::test_session::available("real_pulse_streams", false) {
             return;
         }
         let host = PulseHost::new("vmlab.test.pulse", "vmlab PulseAudio smoke");
@@ -357,22 +476,24 @@ mod tests {
                     channels,
                     rate: 48000,
                 };
-                let mut sink = host.open(format, false).unwrap();
-                sink.write_period(&vec![0; 256 * format.frame_bytes()]);
-                let deadline = Instant::now() + START_TIMEOUT;
-                while sink.shared.ring.used_bytes() != 0 && Instant::now() < deadline {
-                    thread::sleep(POLL_INTERVAL);
+                for usage in [Use::Playback, Use::Deep] {
+                    let mut sink = host.open(format, usage).unwrap();
+                    sink.write_period(&vec![0; 256 * format.frame_bytes()]);
+                    let deadline = Instant::now() + START_TIMEOUT;
+                    while sink.shared.ring.used_bytes() != 0 && Instant::now() < deadline {
+                        thread::sleep(POLL_INTERVAL);
+                    }
+                    assert!(sink.shared.alive.load(Ordering::Acquire));
+                    assert_eq!(
+                        sink.shared.ring.used_bytes(),
+                        0,
+                        "PulseAudio did not consume PCM"
+                    );
+                    let worker = sink.shared.clone();
+                    drop(sink);
+                    assert!(!worker.alive.load(Ordering::Acquire));
                 }
-                assert!(sink.shared.alive.load(Ordering::Acquire));
-                assert_eq!(
-                    sink.shared.ring.used_bytes(),
-                    0,
-                    "PulseAudio did not consume PCM"
-                );
-                let worker = sink.shared.clone();
-                drop(sink);
-                assert!(!worker.alive.load(Ordering::Acquire));
-                let mut source = host.open(format, true).unwrap();
+                let mut source = host.open(format, Use::Capture).unwrap();
                 let mut captured = vec![1; 256 * format.frame_bytes()];
                 source.read_period(&mut captured);
                 let worker = source.shared.clone();
@@ -393,7 +514,7 @@ mod tests {
                         channels,
                         rate
                     },
-                    false
+                    Use::Playback
                 )
                 .is_err()
             );
@@ -406,7 +527,7 @@ mod tests {
                     channels: 2,
                     rate: 48000
                 },
-                false
+                Use::Playback
             )
             .is_err()
         );

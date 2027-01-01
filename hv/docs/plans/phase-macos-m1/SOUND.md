@@ -203,7 +203,7 @@ The time of a frame is the start of the cycle in which the null sink takes it, a
 
 - **The host side** is one call each 5.3 ms, of 2 KiB, with at most 3 translations, and one timer event for each descriptor. That is under 0.1 % of one CPU **[G]**. The
   callback runs on our own thread of PipeWire's main loop, as for HDA, and that thread has no real-time priority. **Real-time priority was never tested.** Card #447 moved the callback to PipeWire's
-  data thread on a host where that thread had no such priority either, and got more silent quanta (22 against 1 in 60 s) **[D: `hv/crates/vmlab-hv-devices/src/audio/DESIGN.md`]**.
+  data thread on a host where that thread had no such priority either, and got more silent quanta (22 against 1 in 60 s) **[D: `hv/crates/vmlab-hv-audio/DESIGN.md`]**.
   In this design the callback does the whole copy, so a late callback is a gap at once. Step B4 therefore measures three forms under load: our thread as it is, the data thread, and the data
   thread with real-time priority on a host that gives it.
 - **The guest side** costs more: `coreaudiod` runs on emulated CPUs and must fill a buffer each 10.7 ms. Doom at 24.7 pictures a second kept 5.2 of the 32 CPUs of

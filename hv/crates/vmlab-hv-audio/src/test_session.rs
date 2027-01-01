@@ -4,7 +4,7 @@ use serde_json::Value;
 use std::io::Write;
 use std::process::Command;
 
-pub(super) fn available(test: &str, pipewire: bool) -> bool {
+pub(crate) fn available(test: &str, pipewire: bool) -> bool {
     let (program, args): (&str, &[&str]) = if pipewire {
         ("pw-dump", &[])
     } else {

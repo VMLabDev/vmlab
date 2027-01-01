@@ -17,6 +17,7 @@ fn the_geometry_shader_of_planes_gives_out_one_triangle() {
         primitive_id: false,
         layer: None,
         every_place: false,
+        by_draw: false,
         wide: true,
     };
     let full = PlaneStage {
@@ -39,11 +40,16 @@ fn the_geometry_shader_of_planes_gives_out_one_triangle() {
         every_place: true,
         ..bare
     };
+    let by_draw = PlaneStage {
+        by_draw: true,
+        ..every
+    };
     for (stage, name) in [
         (bare, "bare"),
         (full, "full"),
         (narrow, "narrow"),
         (every, "every"),
+        (by_draw, "by-draw"),
     ] {
         let words = flat_triangles(&stage);
         spirv_valid(&words, &format!("planes-{name}"));

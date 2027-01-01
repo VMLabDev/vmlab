@@ -920,7 +920,7 @@ mod tests {
         .unwrap();
         log::debug!("retained debug record");
         log::error!("os error 24");
-        // Exercise the devices crate's real logging path with its null backend.
+        // Exercise the real logging path of a device crate with the null sound backend.
         let audio = vmlab_hv_devices::audio::select_backend("diagnostic-test", "diagnostic test");
         assert_eq!(audio.name(), "null");
         let _locked_log_ring =
@@ -976,7 +976,7 @@ mod tests {
             entry["target"]
                 .as_str()
                 .unwrap()
-                .starts_with("vmlab_hv_devices")
+                .starts_with("vmlab_hv_audio")
         }));
         let last: Value = serde_json::from_str(stderr.lines().last().unwrap()).unwrap();
         assert_eq!(last["level"], "ERROR");

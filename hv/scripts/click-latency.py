@@ -6,7 +6,7 @@
 
 `record` drives hv/scripts/macos-m1-click/click.c, which is in the guest at PATH, over the socket of the agent. It plays N
 clicks with each size of the program's buffer and writes what the guest says to LOG. Meanwhile the example `monitor_tap`
-of vmlab-hv-devices listens to the null sink, and its output is TAP.
+of vmlab-hv-audio listens to the null sink, and its output is TAP.
 
 `report` gives the least, the median and the largest latency for each size, and its parts in the guest. The clocks of the
 guest and of the host are set against each other by the shortest round trip: the answer is taken to be from its middle, so
