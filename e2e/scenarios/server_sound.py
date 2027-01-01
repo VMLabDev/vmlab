@@ -247,7 +247,8 @@ class Listeners:
     """What the guest plays, what the client hears and what its window shows, at one clock."""
 
     def __init__(self, a: Accounts, guest, server, wid: str, name: str):
-        self.files = {part: f"/tmp/{name}-{part}" for part in ("guest", "client", "window")}
+        # In memory: vmlab-hv leaves out the sound that a listener does not take while it waits for a disk.
+        self.files = {part: f"/dev/shm/{name}-{part}" for part in ("guest", "client", "window")}
         display = glob.glob(f"/tmp/vmlab-*/**/{guest.name}/**/{guest.machine}/display.sock", recursive=True)
         want(len(display) == 1, f"the display socket of the machine: {display}")
         left, top, width, height = geometry(a.h, wid)
@@ -370,7 +371,7 @@ def cut(a: Accounts, guest, server, wid: str) -> None:
 
 def hear(a: Accounts, guest, server) -> tuple[dict, float]:
     """What the guest records while somebody speaks at the client, and when that began."""
-    file = "/tmp/voice-there"
+    file = "/dev/shm/voice-there"
     listener = subprocess.Popen(["python3", LISTEN, "pipe", "960", file, *server.capture("mic")],
                                 env=dict(os.environ, **server.env))
     try:

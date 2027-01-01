@@ -50,7 +50,7 @@ run *args: require-legacy-store image-build
 	asahi_gpu="${VMLAB_E2E_ASAHI_GPU_M1N1:+$(realpath "$VMLAB_E2E_ASAHI_GPU_M1N1")}"; \
 	asahi_reference="${VMLAB_E2E_ASAHI_GPU_REFERENCE:+$(realpath "$VMLAB_E2E_ASAHI_GPU_REFERENCE")}"; \
 	asahi_gz20="${VMLAB_E2E_ASAHI_GPU_GZ20_REFERENCE:+$(realpath "$VMLAB_E2E_ASAHI_GPU_GZ20_REFERENCE")}"; \
-	docker run --rm --init --privileged --device /dev/kvm --memory 24g --memory-swap 24g \
+	docker run --rm --init --privileged --device /dev/kvm --memory 24g --memory-swap 24g --shm-size 2g \
 		-e VMLAB_E2E_RENDER_NODE -e VMLAB_E2E_APPLE_SMC_OSK \
 		-v {{cache}}:/root/.local/share/vmlab/cache/artefacts \
 		-v "$PWD/e2e:/e2e:ro" \
