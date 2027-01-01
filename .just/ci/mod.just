@@ -31,8 +31,13 @@ main:
 
 # Everything a change must pass before it can merge
 [group('ci')]
-check: path-check apple-assets shell-paths firmware-fetch-test ci-runner-test release-version release-dry-run guest-install-test guest-apk-test kvm-policy-test e2e-unit-test asahi-proxy-test fmt-check hv-fmt-check lint test tap-test guest-check guest-windows-check guest-macos-check guest-macos-cross-build ebpf-verify agent-conformance hv-desktop-test hv-lint (hv-test 'fast') win3d-check
+check: path-check apple-assets shell-paths docs firmware-fetch-test ci-runner-test release-version release-dry-run guest-install-test guest-apk-test kvm-policy-test e2e-unit-test asahi-proxy-test fmt-check hv-fmt-check lint test tap-test guest-check guest-windows-check guest-macos-check guest-macos-cross-build ebpf-verify agent-conformance hv-desktop-test hv-lint (hv-test 'fast') win3d-check
 	@python3 -c 'import pathlib, sys; root = pathlib.Path(sys.argv[1]); [print("Test results:", root / "test-results" / (name + ".json")) for name in sys.argv[2:]]' {{quote(test_result_root)}} main hv tap guest-cinit-proto guest-cinit guest-agent-proto guest-agent agent-conformance
+
+# Render the website and manual with the same wcl as publishing
+[group('ci')]
+docs: require-cargo
+	bash scripts/docs-build-pinned.sh
 
 # Run the long emulator differential and stress suites in the full group test
 [group('ci')]
