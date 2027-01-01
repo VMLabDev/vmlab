@@ -40,6 +40,9 @@ use vmlab_hv_tcg::tlb::{Entry, PAGE_BITS, Tlb};
 use vmlab_hv_tcg::{Error, Memory};
 use vmlab_hv_tcg_jit::tlb::FastTlb;
 
+#[cfg(test)]
+mod pages_tests;
+
 /// A translation regime (DESIGN.md G4). EL2&0 comes with a CPU that has
 /// EL2 (E6 of phase asahi), whose HCR_EL2.E2H is always set: no CPU here
 /// has the regime of EL2 alone.
@@ -489,11 +492,22 @@ pub struct Translation {
     /// The GP bit of the descriptor on a CPU with BTI (N16): the first
     /// instruction after an indirect branch is checked here.
     pub guarded: bool,
+    /// The index of SPRR of the leaf (`gxf::index`): the field of the
+    /// permission registers that gives its rights.
+    pub index: u8,
 }
 
 /// The bit of the flags of a TLB entry, above the level, that says that
 /// the page is guarded (`Translation::guarded`).
 pub const GUARDED_ENTRY: u16 = 1 << 15;
+/// The place of `Translation::index` in the flags of a TLB entry.
+const INDEX_SHIFT: u32 = 10;
+
+/// `Translation::index` from the flags of a TLB entry: the class of the page
+/// in the fast TLB (`Mmu::rights_changed`).
+pub fn entry_index(flags: u16) -> u8 {
+    (flags >> INDEX_SHIFT) as u8 & 15
+}
 
 const fn fault(kind: FaultKind, level: u8) -> Fault {
     Fault::new(kind, level)
@@ -554,6 +568,7 @@ fn walk_stage1(
             shareability: 0,
             // With stage 1 off no page is guarded.
             guarded: false,
+            index: 0,
         });
     }
     let half = controls.half(va);
@@ -648,6 +663,7 @@ fn walk_stage1(
                 attributes,
                 shareability: (descriptor >> 8) as u8 & 3,
                 guarded: controls.bti && descriptor & (1 << 50) != 0,
+                index: leaf as u8,
             })
         };
         // SPRR (N21): the four bits of the leaf are an index into the
@@ -929,6 +945,7 @@ pub fn walk_stages(
         attributes: combine_attributes(s1.attributes, s2.memattr),
         shareability: combine_shareability(s1.shareability, s2.shareability),
         guarded: s1.guarded,
+        index: s1.index,
     })
 }
 
@@ -1047,7 +1064,33 @@ struct Twin {
     made: Controls,
 }
 
+/// Drop the entries of `classes` (`entry_index`), a bit for each.
+fn drop_classes(tlb: &mut Tlb, classes: u16) {
+    if classes != 0 {
+        tlb.drop_where(|entry| classes >> entry_index(entry.flags) & 1 != 0);
+    }
+}
+
+/// Drop the entries of the mappings that hold one of the `count` pages of 4K
+/// from `first`, in the bits that a `TLBI` names.
+fn drop_range(tlb: &mut Tlb, first: u64, count: u64) {
+    tlb.drop_where(|entry| {
+        let pages = 1u64 << (u32::from(entry.span) - PAGE_BITS);
+        let start = entry.page & !(pages - 1);
+        start.wrapping_sub(first) & TLBI_PAGE_BITS < count
+            || first.wrapping_sub(start) & TLBI_PAGE_BITS < pages
+    });
+}
+
 impl Twin {
+    /// `Mmu::drop_rights` for this state.
+    fn drop_rights(&mut self, classes: u16) {
+        drop_classes(&mut self.tlb, classes);
+        if let Some(fast) = &mut self.fast {
+            fast.drop_classes(classes);
+        }
+    }
+
     fn flush(&mut self) {
         self.tlb.flush();
         if let Some(fast) = &mut self.fast {
@@ -1376,14 +1419,12 @@ impl Mmu {
             })
         });
         // The entries of the state that comes back were made under `made`:
-        // a new table base keeps them, as in `take`, anything else drops
-        // them.
-        if (Controls {
-            ttbr: new.ttbr,
-            ..twin.made
-        }) != new
-        {
-            twin.flush();
+        // a new table base keeps them, as in `take`, new permission registers
+        // keep those whose rights are the same, anything else drops them.
+        match Self::rights_changed(&twin.made, &new) {
+            Some(0) => (),
+            Some(classes) => twin.drop_rights(classes),
+            None => twin.flush(),
         }
         std::mem::swap(&mut self.tlbs[0], &mut twin.tlb);
         std::mem::swap(&mut self.fast, &mut twin.fast);
@@ -1414,11 +1455,16 @@ impl Mmu {
         if keeps_jumps {
             self.spaces += 1;
         }
+        let rights = Self::rights_changed(&self.controls, &new);
+        let new_base = self.controls.ttbr != new.ttbr;
         let old = self.asid;
         self.controls = new;
         self.asid = new.asid();
         if !tables_only {
-            self.drop_entries();
+            match rights {
+                Some(classes) => self.drop_rights(classes),
+                None => self.drop_entries(),
+            }
         }
         if let Some(fast) = &mut self.fast {
             // The fast TLB keeps a set of tables for each of the ASIDs used
@@ -1428,11 +1474,11 @@ impl Mmu {
             // not global, more than the TLB drops.
             if self.asid != old {
                 fast.switch(self.asid);
-            } else if tables_only {
+            } else if new_base {
                 fast.drop_local();
             }
         }
-        if tables_only
+        if new_base
             && self.asid == old
             && let Some(twin) = &mut self.twin
             && let Some(fast) = &mut twin.fast
@@ -1535,6 +1581,42 @@ impl Mmu {
             .then_some(entry)
     }
 
+    /// The entry of the page of an access of `bytes` bytes at `va` that the
+    /// host reaches straight, from the TLB or from a walk. `None`: the page is
+    /// not RAM that the host reaches straight, the access does not stay
+    /// inside it, or it faults. The general path then finds out which.
+    #[inline]
+    pub fn reach_host<M: Memory>(
+        &mut self,
+        memory: &mut M,
+        va: u64,
+        bytes: u64,
+        kind: Kind,
+        user: bool,
+    ) -> Option<Entry> {
+        if let Some(entry) = self.hit_host(va, bytes, self.need(kind, user)) {
+            return Some(*entry);
+        }
+        self.walk_host(memory, va, bytes, kind, user)
+    }
+
+    #[inline(never)]
+    fn walk_host<M: Memory>(
+        &mut self,
+        memory: &mut M,
+        va: u64,
+        bytes: u64,
+        kind: Kind,
+        user: bool,
+    ) -> Option<Entry> {
+        // A page that the TLB has is refused for another reason.
+        if (va & 0xfff) + bytes > 0x1000 || self.entry(va).is_some() {
+            return None;
+        }
+        self.translate(memory, va, kind, user).ok()?;
+        self.hit_host(va, bytes, self.need(kind, user)).copied()
+    }
+
     /// The translation of the page of `va`, from the TLB or from a walk,
     /// without a permission check. A walk that succeeds fills the TLB.
     /// `kind` says whether `va` is an instruction address.
@@ -1552,16 +1634,7 @@ impl Mmu {
         if !tagged && let Some(entry) = self.tlbs[0].lookup(va >> PAGE_BITS, self.asid) {
             // The entry keeps what an access needs, not the attributes of an
             // address translation instruction: those walk again.
-            return Ok(Translation {
-                page: entry.phys,
-                flags: entry.flags as u8,
-                span: entry.span,
-                level: (entry.flags >> 8) as u8 & 0xf,
-                global: entry.global,
-                attributes: 0,
-                shareability: 0,
-                guarded: entry.flags & GUARDED_ENTRY != 0,
-            });
+            return Ok(Self::entered(entry));
         }
         let mut translation = self.walk(memory, va, execute)?;
         // Under E0PD (N15) the half gives EL0 nothing, and an access of EL0
@@ -1591,10 +1664,11 @@ impl Mmu {
             watch: host.map_or(0, |page| page.watch),
             asid: self.asid,
             span: translation.span,
-            // The level of the descriptor rides above the permissions, and
-            // GP above the level.
+            // The level of the descriptor rides above the permissions, the
+            // index of SPRR above the level, and GP above that.
             flags: u16::from(translation.flags)
                 | u16::from(translation.level) << 8
+                | u16::from(translation.index) << INDEX_SHIFT
                 | if translation.guarded {
                     GUARDED_ENTRY
                 } else {
@@ -1603,6 +1677,22 @@ impl Mmu {
             global: translation.global,
         });
         Ok(translation)
+    }
+
+    /// The translation that an entry of the TLB holds: what an access needs,
+    /// not the attributes of an address translation instruction.
+    fn entered(entry: &Entry) -> Translation {
+        Translation {
+            page: entry.phys,
+            flags: entry.flags as u8,
+            span: entry.span,
+            level: (entry.flags >> 8) as u8 & 3,
+            global: entry.global,
+            attributes: 0,
+            shareability: 0,
+            guarded: entry.flags & GUARDED_ENTRY != 0,
+            index: entry_index(entry.flags),
+        }
     }
 
     /// Walk the tables for `va` and keep nothing: the descriptors that the
@@ -1794,6 +1884,41 @@ impl Mmu {
         self.drop_entries();
     }
 
+    /// The classes (`entry_index`) whose rights are others under `new` than
+    /// under `old`, a bit for each. `None`: the controls differ in more than
+    /// the table bases and the permission registers of SPRR, or the guarded
+    /// state changed, so no entry stays.
+    fn rights_changed(old: &Controls, new: &Controls) -> Option<u16> {
+        let same = Controls {
+            ttbr: new.ttbr,
+            sprr: new.sprr,
+            ..*old
+        } == *new;
+        match (&old.sprr, &new.sprr) {
+            _ if !same => None,
+            (None, None) => Some(0),
+            (Some(was), Some(is)) if was.guarded == is.guarded => Some(
+                (0..16)
+                    .filter(|&index| was.flags(index) != is.flags(index))
+                    .fold(0, |classes, index| classes | 1 << index),
+            ),
+            _ => None,
+        }
+    }
+
+    /// New permission registers: the TLB and the fast TLB lose the entries of
+    /// `classes`, whose rights are others now, and keep the rest (macos-m1
+    /// card #3836). Half of the writes of macOS change one of the sixteen
+    /// fields. The entries of the other guarded state are looked at when it
+    /// comes back (`flip`).
+    fn drop_rights(&mut self, classes: u16) {
+        self.flushes += 1;
+        drop_classes(&mut self.tlbs[0], classes);
+        if let Some(fast) = &mut self.fast {
+            fast.drop_classes(classes);
+        }
+    }
+
     /// `flush` for the TLBs, without the change that the jump cache hears
     /// of.
     fn drop_entries(&mut self) {
@@ -1867,16 +1992,30 @@ impl Mmu {
     /// 46), SCALE (45 and 44), NUM (43 to 39) and the base address in
     /// pages of that granule (36 to 0), sign-extended from its top bit for
     /// the upper half. The range is (NUM + 1) * 2^(5 * SCALE + 1) pages.
-    /// A range of more than `RANGE_PAGES` pages of 4K, and a TG of 0, drop
-    /// every entry: more goes than must, which is always allowed. The jump
-    /// cache drops no more than the range, however long it is (card #3048).
+    /// A range of more than `RANGE_PAGES` pages of 4K is looked for in every
+    /// entry, and takes those of every ASID (macos-m1 card #3836). A TG of 0
+    /// drops every entry. More goes than must, which is always allowed. The
+    /// jump cache drops no more than the range, however long it is (card #3048).
     /// `asid`: only the global entries and those of this ASID.
     pub fn flush_range(&mut self, regime: Regime, argument: u64, asid: Option<u16>) {
         let Some((first, pages)) = range_of(argument) else {
             self.flush();
             return;
         };
-        if pages > RANGE_PAGES {
+        if pages > RANGE_PAGES && self.slot(regime) == 0 {
+            self.flushes += 1;
+            let first = (first >> PAGE_BITS) & TLBI_PAGE_BITS;
+            drop_range(&mut self.tlbs[0], first, pages);
+            if let Some(fast) = &mut self.fast {
+                fast.flush_range(first, pages, TLBI_PAGE_BITS);
+            }
+            if let Some(twin) = &mut self.twin {
+                drop_range(&mut twin.tlb, first, pages);
+                if let Some(fast) = &mut twin.fast {
+                    fast.flush_range(first, pages, TLBI_PAGE_BITS);
+                }
+            }
+        } else if pages > RANGE_PAGES {
             self.drop_entries();
         } else {
             for page in 0..pages {
@@ -2548,6 +2687,7 @@ mod tests {
             attributes: 0xff,
             shareability: 3,
             guarded: false,
+            index: 0,
         };
         assert_eq!(par_of(&page), 0xff00_0040_1234_5b80);
         // Device memory, and memory that is not cached, read as outer
@@ -2816,19 +2956,129 @@ mod tests {
         assert_eq!(mmu.changes(), changes + 7);
         assert_eq!((mmu.flushes(), mmu.jump_changes()), (flushes, jumps));
         // Another value of the permission register, without the right to
-        // execute, drops both.
+        // execute, drops both. The entry of the other state waits for the
+        // way back.
         state.gxf.perm[crate::gxf::perm::EL1] = 0x2;
         mmu.sync(&state);
-        assert_eq!((rights(&mmu), mmu.entries()), (None, 0));
+        assert_eq!((rights(&mmu), mmu.entries()), (None, 1));
         assert!(mmu.jump_changes() > jumps);
         // One that changes with the guarded state in one step does too.
         mmu.page(&mut memory, va, Kind::Read).unwrap();
-        state.gxf.perm[crate::gxf::perm::EL1] = 0xd;
+        state.gxf.perm[crate::gxf::perm::EL1] = 0x9;
         state.gxf.guarded = false;
         mmu.sync(&state);
         assert_eq!((rights(&mmu), mmu.entries()), (None, 0));
         mmu.page(&mut memory, va, Kind::Read).unwrap();
-        assert_eq!(rights(&mmu), Some(normal));
+        assert_eq!(rights(&mmu), Some(flag::PX));
+    }
+
+    /// A long range takes the entries of each mapping that has a page in it,
+    /// also of a block that begins before the range or ends after it.
+    #[test]
+    fn a_long_range_takes_the_mappings_with_a_page_in_it() {
+        // The page 0x2805 of a block of the pages 0x2000 to 0x3fff.
+        for (first, count, left) in [
+            (0x1000, 0x1000, true),
+            (0x1000, 0x1001, false),
+            (0x2100, 0x300, false),
+            (0x3fff, 0x800, false),
+            (0x4000, 0x800, true),
+        ] {
+            let mut tlb = Tlb::new(TLB_BITS);
+            tlb.insert(Entry {
+                page: 0x2805,
+                phys: 0x4000_0000,
+                host: 0,
+                watch: 0,
+                asid: 7,
+                flags: 0,
+                span: 25,
+                global: false,
+            });
+            drop_range(&mut tlb, first, count);
+            assert_eq!(tlb.len(), usize::from(left), "{first:#x} {count:#x}");
+        }
+    }
+
+    /// Card #3836: a write of a permission register of SPRR takes from the
+    /// fast TLB the pages whose rights changed, also from the entries of the
+    /// other guarded state, and leaves the others.
+    #[test]
+    fn new_rights_drop_the_pages_that_have_them_from_the_fast_tlb() {
+        use crate::gxf::perm;
+        let va = 0x7f_0000_3000u64;
+        // Two pages, of the index 0 and of the index 5.
+        let fill = |mmu: &mut Mmu| {
+            let fast = mmu.fast_mut().unwrap();
+            fast.fill_class(1, false, va, 0x10_0000, 0, 0x4008_0000, 14, false, 0);
+            fast.fill_class(
+                1,
+                false,
+                va + 0x4000,
+                0x10_4000,
+                0,
+                0x4008_4000,
+                14,
+                false,
+                5,
+            );
+        };
+        let held = |mmu: &Mmu| {
+            let fast = mmu.fast().unwrap();
+            [va, va + 0x4000].map(|va| fast.lookup(1, false, va, 8).is_some())
+        };
+        // The register of EL1: both fields r-x at EL1, and nothing at GL1.
+        for (register, value, normal, guarded) in [
+            // The field 5 to r-- at EL1, and nothing at GL1.
+            (perm::EL1, 0x20_0001u64, [true, false], [true, true]),
+            // The field 0 to r-x at EL1 and rw- at GL1.
+            (perm::EL1, 0x10_000d, [true, true], [false, true]),
+            // Both.
+            (perm::EL1, 0, [false, false], [true, true]),
+            // A field that neither page has.
+            (perm::EL1, 0x10_0301, [true, true], [true, true]),
+            // The right of EL0 of the index 5, which both states have.
+            (perm::EL0, 0x20_0000, [true, false], [true, false]),
+        ] {
+            let case = format!("{register} {value:#x}");
+            let (_, mut state) = mapped_sprr(va);
+            state.gxf.perm[perm::EL1] = 0x10_0001;
+            let mut mmu = Mmu::new(&state);
+            mmu.set_fast(true);
+            fill(&mut mmu);
+            state.gxf.guarded = true;
+            mmu.sync(&state);
+            fill(&mut mmu);
+            state.gxf.guarded = false;
+            mmu.sync(&state);
+            assert_eq!(held(&mmu), [true; 2], "{case}");
+            state.gxf.perm[register] = value;
+            mmu.sync(&state);
+            assert_eq!(held(&mmu), normal, "{case}");
+            state.gxf.guarded = true;
+            mmu.sync(&state);
+            assert_eq!(held(&mmu), guarded, "{case}: the guarded state");
+            // Another control too: nothing stays.
+            state.gxf.guarded = false;
+            mmu.sync(&state);
+            state.gxf.perm[register] ^= 0x100;
+            state.system.regs[reg::MAIR_EL1] = 0x44;
+            mmu.sync(&state);
+            assert_eq!(held(&mmu), [false; 2], "{case}");
+            state.gxf.guarded = true;
+            mmu.sync(&state);
+            assert_eq!(held(&mmu), [false; 2], "{case}: the guarded state");
+        }
+        // A new table base under the same ASID in the same step as a right
+        // that neither page has: the pages are not global, and go.
+        let (_, mut state) = mapped_sprr(va);
+        let mut mmu = Mmu::new(&state);
+        mmu.set_fast(true);
+        fill(&mut mmu);
+        state.gxf.perm[perm::EL1] ^= 0x100;
+        state.system.regs[reg::TTBR0_EL1] += 0x1000;
+        mmu.sync(&state);
+        assert_eq!(held(&mmu), [false; 2]);
     }
 
     /// Card #3048: a write of a permission register of SPRR drops the TLB,
@@ -2858,12 +3108,15 @@ mod tests {
                 state.gxf.guarded = guarded;
                 state.gxf.perm[register] = before;
                 let mut mmu = Mmu::new(&state);
-                let _ = mmu.page(&mut memory, va, Kind::Read);
+                let was = mmu.page(&mut memory, va, Kind::Read).unwrap();
                 let (changes, jumps) = (mmu.changes(), mmu.jump_changes());
                 state.gxf.perm[register] = after;
                 mmu.sync(&state);
                 let case = format!("{register} {before:#x} {after:#x} guarded {guarded}");
-                assert_eq!(mmu.entries(), 0, "{case}");
+                // An entry whose rights are the same stays.
+                let is = Mmu::new(&state).page(&mut memory, va, Kind::Read);
+                let same = is.unwrap().flags == was.flags;
+                assert_eq!(mmu.entries(), usize::from(same), "{case}");
                 assert_eq!(mmu.changes(), changes + 1, "{case}");
                 assert_eq!(mmu.jump_changes(), jumps + u64::from(empties), "{case}");
             }
@@ -2882,10 +3135,12 @@ mod tests {
     #[test]
     fn an_invalidation_reaches_the_entries_of_both_guarded_states() {
         type Drop = fn(&mut Mmu, &mut State);
+        /// A range of 2,048 pages of 4K: TG 1, SCALE 2, NUM 0.
+        const LONG: u64 = 1 << 46 | 2 << 44;
         let va = 0x7f_0000_3000u64;
         // What drops the entry of the TLB, and those of the fast TLB for
         // reads and for writes.
-        let cases: [(&str, Drop, [bool; 3]); 9] = [
+        let cases: [(&str, Drop, [bool; 3]); 11] = [
             ("nothing", |_, _| (), [false; 3]),
             ("all", |mmu, _| mmu.flush(), [true; 3]),
             ("regime", |mmu, _| mmu.flush_regime(Regime::El10), [true; 3]),
@@ -2893,6 +3148,16 @@ mod tests {
                 "page",
                 |mmu, _| mmu.flush_page(Regime::El10, 0x7f_0000_3000 >> 12, Some(7)),
                 [true; 3],
+            ),
+            (
+                "a long range",
+                |mmu, _| mmu.flush_range(Regime::El10, LONG | 0x7f_0000_0000 >> 12, Some(7)),
+                [true; 3],
+            ),
+            (
+                "a long range after the page",
+                |mmu, _| mmu.flush_range(Regime::El10, LONG | 0x7f_0001_0000 >> 12, Some(7)),
+                [false; 3],
             ),
             ("asid", |mmu, _| mmu.flush_asid(Regime::El10, 7), [true; 3]),
             (

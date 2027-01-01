@@ -481,8 +481,9 @@ SRC
   p <<DOC
     One more line can have the word `password-label` in place of a source: its
     name is a label, and no field. Without this line the Passwords app and
-    Keychain Access stay locked, also after the right password. A file without
-    it is valid.
+    Keychain Access stay locked, also after the right password, and System
+    Settings refuses the password of an administrator. A file without it is
+    valid.
   DOC
 
   p <<DOC
