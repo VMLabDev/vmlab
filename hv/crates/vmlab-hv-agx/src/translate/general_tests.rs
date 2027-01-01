@@ -241,3 +241,173 @@ fn a_preamble_that_cannot_be_split_stays_with_the_threads() {
     assert!(whole(|code| code[2].op = Op::JmpNone));
     assert!(whole(|code| drop(code.pop())));
 }
+
+/// Card #3851: each operation that the host runs for a preamble, with results
+/// that are worked out by hand.
+#[test]
+fn the_host_runs_each_operation_of_a_preamble() {
+    const A: u64 = 0x2_0000_1000;
+    // Uniform words: 5, -16, a pattern, the address `A`, and two for the result.
+    let words = [5, 0xffff_fff0, 0x1234_8765, A as u32, (A >> 32) as u32, 0, 0, 0];
+    let mut memory = |va: u64| match va.wrapping_sub(A) as i64 {
+        -16 => 0xa7,
+        0 => 0x4433_2211,
+        4 => 0x8877_6655,
+        8 => 0xccbb_aa99,
+        _ => 0,
+    };
+    let end = [o::END, 0, 0, 0, 0, 0, 0, 0];
+    let mut run = |record: [u32; WORDS]| -> Option<u64> {
+        let mut uniforms: Vec<u8> = words.iter().flat_map(|w: &u32| w.to_le_bytes()).collect();
+        // `r0` to `r1` into the uniform words 6 and 7.
+        let copy = [o::COPY, 12 | 3 << 16, 1 << 16, 0, 0, 0, 4, 0];
+        let records = [record, copy, end].concat();
+        run_preamble(&records, &mut uniforms, &mut memory)?;
+        Some(u64::from_le_bytes(uniforms[24..32].try_into().unwrap()))
+    };
+    // A source is an immediate, or a uniform of 16, 32 or 64 bits by its half.
+    const SX: u32 = 1 << 23;
+    let (half, word, pair) = (
+        |at: u32| at | 2 << 16,
+        |n: u32| (2 * n) | 2 << 16 | 1 << 18,
+        |n: u32| (2 * n) | 2 << 16 | 2 << 18,
+    );
+    let (r16, r32, r64) = (1 << 16, 1 << 16 | 1 << 18, 1 << 16 | 2 << 18);
+    let (five, minus, bits, at) = (word(0), word(1), word(2), pair(3));
+    let (one, two, three, four) = (1 << 28, 2 << 28, 3 << 28, 4 << 28);
+    let all = u32::MAX;
+    let less = 1 << 12;
+    let not = 8 << 12;
+    for (what, record, want) in [
+        ("mov", [o::MOV | one, r32, 7, 0, 0, 0, 0, 0], 7),
+        (
+            "mov of a signed half",
+            [o::MOV | one, r32, half(4) | SX, 0, 0, 0, 0, 0],
+            0xffff_8765,
+        ),
+        (
+            "ldimm",
+            [o::LDIMM, r32, 0, 0, 0, 0, 0xdead_beef, 0],
+            0xdead_beef,
+        ),
+        (
+            "icsel, unsigned",
+            [o::ICSEL | four | less, r32, five, minus, 1, 2, 0, 0],
+            1,
+        ),
+        (
+            "icsel, not less",
+            [o::ICSEL | four | less | not, r32, five, minus, 1, 2, 0, 0],
+            2,
+        ),
+        (
+            "icsel, signed",
+            [o::ICSEL | four | less, r32, five | SX, minus | SX, 1, 2, 0, 0],
+            2,
+        ),
+        (
+            "and",
+            [o::BITOP | two, r32, bits, minus, 0, 0, 0, 0],
+            0x1234_8760,
+        ),
+        ("and not", [o::BITOP | two, r32, bits, minus, 0, 0, 1, 0], 5),
+        (
+            "not and",
+            [o::BITOP | two, r32, bits, minus, 0, 0, 2, 0],
+            0xedcb_7890,
+        ),
+        (
+            "or",
+            [o::BITOP | two, r32, bits, minus, 0, 0, 3, 0],
+            0xffff_fff5,
+        ),
+        (
+            "xor",
+            [o::BITOP | two, r32, bits, minus, 0, 0, 4, 0],
+            0xedcb_7895,
+        ),
+        (
+            "5 * 7 - (3 << 2)",
+            [o::I32 | three | 2 << 16, r32, five, 7, 3, 0, 7, 0],
+            23,
+        ),
+        (
+            "A + (-16 << 1)",
+            [o::I64 | 1 << 16, r64, at, 0, minus | SX, 0, 2, 0],
+            A - 32,
+        ),
+        (
+            "a product of 64 bits",
+            [o::I64, r64, minus, minus, 0, 0, 1, 0],
+            0xffff_ffe0_0000_0100,
+        ),
+        (
+            "u32 to a float, to the nearest",
+            [o::TOFLOAT | one, r32, minus, 0, 0, 0, 0, 0],
+            0x4f80_0000,
+        ),
+        (
+            "s32 to a float",
+            [o::TOFLOAT | one, r32, minus, 0, 0, 0, 1, 0],
+            0xc180_0000,
+        ),
+        (
+            "u16 to a half",
+            [o::TOFLOAT | one, r16, five, 0, 0, 0, 2, 0],
+            0x4500,
+        ),
+        (
+            "s16 to a float",
+            [o::TOFLOAT | one, r32, bits, 0, 0, 0, 3, 0],
+            u64::from((-30875f32).to_bits()),
+        ),
+        (
+            "a field into another word",
+            [o::BFEIL | three, r32, minus, bits, 4, 0, 0, 0xff],
+            0xffff_ff76,
+        ),
+        (
+            "shr by 32",
+            [o::BFEIL | three, r32, 0, bits, 32, 0, 0, all],
+            0,
+        ),
+        (
+            "extr over two words",
+            [o::EXTR | three, r32, bits, five, 16, 0, 0, all],
+            0x5_1234,
+        ),
+        (
+            "shl of a field",
+            [o::SHL | three, r32, 0, bits, 8, 0, 0, 0xff],
+            0x6500,
+        ),
+        ("shl by 40", [o::SHL | three, r32, 0, bits, 40, 0, 0, all], 0),
+        (
+            "a load of two words",
+            [o::LOAD | 2 << 12 | 2 << 16 | 3 << 20, r32, at, 0, 0, 0, 1, 0],
+            0xccbb_aa99_8877_6655,
+        ),
+        (
+            "a load of the first and the third byte",
+            [o::LOAD | 5 << 20, r16, at, 0, 0, 0, 0, 0],
+            0x33_0011,
+        ),
+        (
+            "a load over the end of a word",
+            [o::LOAD | 1 << 12 | 1 << 20, r16, at, 0, 0, 0, 3, 0],
+            0x5544,
+        ),
+        (
+            "a load at a signed index",
+            [o::LOAD | 1 << 20, r16, at, minus | SX, 0, 0, 0, 2],
+            0xa7,
+        ),
+    ] {
+        assert_eq!(run(record), Some(want), "{what}");
+    }
+    // What the threads keep, and a uniform that there is not.
+    assert_eq!(run([o::FMUL | two, r32, five, five, 0, 0, 0, 0]), None);
+    assert_eq!(run([o::MOV | one, r32, word(8), 0, 0, 0, 0, 0]), None);
+    // Records without an end.
+    assert_eq!(run_preamble(&[], &mut [], &mut |_| 0), None);
+}
