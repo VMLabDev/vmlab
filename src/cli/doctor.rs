@@ -295,12 +295,12 @@ fn weave(report: &mut Report, version: &str) {
     );
 }
 
-fn binaries(report: &mut Report, hv: &str, tpm: bool, found: impl Fn(&str) -> bool) {
+fn binaries(report: &mut Report, hv: &str, hv_fix: &str, tpm: bool, found: impl Fn(&str) -> bool) {
     for bin in labd::machine::boot_binaries(hv.to_owned(), tpm) {
         let fix = match bin.as_str() {
             "swtpm" => "run sudo apt install swtpm",
             "qemu-img" => "run sudo apt install qemu-utils",
-            _ => "install the matching vmlab-hv bundle and add bin/ to PATH or set host.vmlab_hv",
+            _ => hv_fix,
         };
         report.check(found(&bin), &bin, fix);
     }
@@ -442,6 +442,8 @@ pub(super) fn run() -> ExitCode {
     binaries(
         &mut report,
         &hv.to_string_lossy(),
+        crate::own_parts::OwnParts::of_this_vmlab()
+            .missing_hypervisor(&ctx.as_ref().map(|c| c.host.clone()).unwrap_or_default()),
         needs.tpm,
         qemu::process::binary_on_path,
     );
@@ -586,10 +588,14 @@ mod tests {
             assert_eq!(!r.failed, ok);
         }
         let mut r = Report::default();
-        binaries(&mut r, "/custom/hv", false, |b| b != "swtpm");
+        binaries(&mut r, "/custom/hv", "fix", false, |b| b != "swtpm");
         assert!(!r.failed);
-        binaries(&mut r, "/custom/hv", true, |_| false);
-        assert!(r.lines.iter().any(|l| l.starts_with("missing: /custom/hv")));
+        binaries(&mut r, "/custom/hv", "install it", true, |_| false);
+        assert!(
+            r.lines
+                .iter()
+                .any(|l| l.starts_with("missing: /custom/hv") && l.contains("install it"))
+        );
         assert!(r.lines.iter().any(|l| l.starts_with("missing: swtpm")));
     }
 

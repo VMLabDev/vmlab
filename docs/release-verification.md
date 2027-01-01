@@ -18,6 +18,10 @@ sh install.sh --insecure-skip-signature
 # Equivalent: VMLAB_INSECURE_SKIP_SIGNATURE=1 sh install.sh
 ```
 
+When the install for the whole machine is started with `sudo`, the variable has to be
+given to root (`sudo VMLAB_INSECURE_SKIP_SIGNATURE=1 sh install.sh`), as `VMLAB_RELEASE_KEY`
+too, and a file for `--release-key` must be one that only root can change.
+
 This prints a warning and skips cosign signature authentication only. The
 installer still downloads `SHA256SUMS` and verifies each asset digest before
 using it. An attacker who replaces both an asset and its checksum can execute

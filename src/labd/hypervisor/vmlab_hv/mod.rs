@@ -135,6 +135,8 @@ fn rom_dirs(firmware_dir: Option<&Path>) -> Vec<PathBuf> {
         [
             "/usr/share/qemu",
             "/usr/share/seabios",
+            // Fedora has the VGA ROMs by themselves.
+            "/usr/share/seavgabios",
             "/usr/share/vmlab-hv",
         ]
         .into_iter()
