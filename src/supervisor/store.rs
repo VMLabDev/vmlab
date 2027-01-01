@@ -31,9 +31,10 @@ use crate::config::model::{TemplateRef, VariantRef, parse_template_ref};
 use crate::proto::{CommandError, Event};
 use crate::template::TemplateStore;
 use crate::template::meta::TemplateMeta;
+use crate::template::store::uses;
 use crate::template::store_view::{
-    InstalledVersion, PrunePlan, PushStarted, RemoteStatus, StoreEntry, StoredVersion,
-    TemplateSummary, VariantSummary,
+    ForgottenUses, InstalledVersion, NeededVersion, PrunePlan, PushStarted, RemoteStatus,
+    StoreEntry, StoredVersion, TemplateSummary, TemplateUse, VariantSummary,
 };
 
 /// Serialise a typed answer, which cannot realistically fail — every view in
@@ -211,8 +212,24 @@ async fn registry_status(registry: Option<String>, version: String, arch: String
 /// Refused, unless forced, while a clone in a registered lab is backed by a
 /// disk the removal would delete: the base or a variant overlay for a
 /// version, the overlay alone for a variant.
-pub async fn remove(reference: String, force: bool) -> Result<Value, CommandError> {
-    let removed = remove_from(store()?, registered_labs, reference, force)
+///
+/// In a shared store another account can need the version too. `used_by` names
+/// the accounts that a forced removal passes over (U7).
+pub async fn remove(
+    reference: String,
+    force: bool,
+    used_by: Vec<String>,
+) -> Result<Value, CommandError> {
+    if !force && !used_by.is_empty() {
+        return Err(CommandError::invalid("used_by needs force"));
+    }
+    let passed: Vec<u32> = used_by
+        .iter()
+        .map(|account| uses::account_number(account))
+        .collect::<Result<_>>()
+        .map_err(|e| format!("{e:#}"))?;
+    let store = store()?.passing_marks_of(passed);
+    let removed = remove_from(store, registered_labs, reference, force)
         .await
         .map_err(|e| format!("{e:#}"))?;
     answer(removed)
@@ -251,7 +268,7 @@ async fn remove_from(
                 if force {
                     return None;
                 }
-                match clones_now(&labs()) {
+                match clones_now(&store, &labs()) {
                     Ok(in_use) => backed_clones_reason(&in_use, doomed),
                     Err(reason) => Some(reason),
                 }
@@ -349,8 +366,9 @@ async fn prune_in(
         let in_use: HashSet<PathBuf> = if force || candidates.is_empty() {
             HashSet::new()
         } else {
-            clones_of(&labs())
+            clones_of(&store, &labs())
                 .await
+                .map_err(|reason| anyhow!(reason))?
                 .into_iter()
                 .map(|(backing, _)| backing)
                 .collect()
@@ -363,7 +381,7 @@ async fn prune_in(
         let in_use: HashSet<PathBuf> = if force || candidates.is_empty() {
             HashSet::new()
         } else {
-            clones_now(&labs())
+            clones_now(&store, &labs())
                 .map_err(|reason| anyhow!(reason))?
                 .into_iter()
                 .map(|(backing, _)| backing)
@@ -391,7 +409,14 @@ fn prune_plan(
 ) -> (PrunePlan, Vec<TemplateMeta>) {
     let mut to_remove = Vec::new();
     let mut skipped = Vec::new();
+    let mut needed = Vec::new();
     for t in candidates {
+        // Forced or not, a prune never passes over another account (U7).
+        let version = StoredVersion::of(&t);
+        if let Some(why) = store.needed_by_others(&version) {
+            needed.push(NeededVersion { version, why });
+            continue;
+        }
         // A version is held back while a clone leans on its base or on any
         // of its variants (§6.6).
         let held = disks(store, &t).into_iter().any(|disk| {
@@ -408,6 +433,7 @@ fn prune_plan(
         freed: to_remove.iter().map(|t| disk_size(store, t)).sum(),
         remove: to_remove.iter().map(StoredVersion::of).collect(),
         skipped: skipped.iter().map(StoredVersion::of).collect(),
+        needed,
         applied,
     };
     (plan, to_remove)
@@ -469,8 +495,18 @@ fn family_matches(filter: Option<&str>, arch: &str, name: &str) -> bool {
 /// `lab/vm`, a frozen file carrying its generation (see [`backing::owner`]).
 /// Best-effort: unreadable labs and images end a chain early rather than
 /// failing, so a scan hiccup never blocks a prune.
-pub(super) async fn clones_by_backing() -> Vec<(PathBuf, String)> {
-    clones_of(&registered_labs()).await
+///
+/// The registry has the labs with a daemon only. The stopped ones come from the
+/// list that the account keeps ([`uses`]), where what cannot be read counts as
+/// used, and a list that cannot be read is the reason to refuse.
+async fn clones_of(
+    store: &TemplateStore,
+    registered: &[(String, PathBuf)],
+) -> Result<Vec<(PathBuf, String)>, String> {
+    let (mut clones, scanned) = scan(registered).await;
+    let listed = store.listed_clones(&scanned);
+    clones.extend(listed.map_err(|e| format!("{e:#}"))?);
+    Ok(clones)
 }
 
 /// Every registered lab, as (name, root).
@@ -488,8 +524,9 @@ fn registered_labs() -> Vec<(String, PathBuf)> {
         .collect()
 }
 
-/// [`clones_by_backing`] over the labs `registered` names.
-async fn clones_of(registered: &[(String, PathBuf)]) -> Vec<(PathBuf, String)> {
+/// The labs `registered` names and their families: the clones, and every disk
+/// that was looked at.
+async fn scan(registered: &[(String, PathBuf)]) -> (Vec<(PathBuf, String)>, HashSet<PathBuf>) {
     let roots = backing::scan_roots(
         registered,
         crate::freeze::main_lab_root,
@@ -503,15 +540,17 @@ async fn clones_of(registered: &[(String, PathBuf)]) -> Vec<(PathBuf, String)> {
     };
     let mut headers = backing::Headers::new();
     let mut out = Vec::new();
+    let mut scanned = HashSet::new();
     for scan in roots {
         for disk in backing::lab_disks(&crate::paths::lab_local_dir(&scan.root)) {
             let who = backing::owner(&scan.label, &disk);
             for image in backing::backing_chain(&disk.path, &mut headers, &read).await {
                 out.push((image, who.clone()));
             }
+            scanned.extend(disk.path.canonicalize());
         }
     }
-    out
+    (out, scanned)
 }
 
 /// The in-use check a variant rebuild and a pull ask before they replace a
@@ -521,10 +560,75 @@ async fn clones_of(registered: &[(String, PathBuf)]) -> Vec<(PathBuf, String)> {
 pub(crate) fn in_use_check() -> crate::template::build::InUse {
     Arc::new(|disks| {
         Box::pin(async move {
-            let clones = clones_by_backing().await;
-            backed_clones_reason(&clones, &disks)
+            let store = match store() {
+                Ok(store) => store,
+                Err(e) => return Some(format!("{e:#}")),
+            };
+            match clones_of(&store, &registered_labs()).await {
+                Ok(clones) => backed_clones_reason(&clones, &disks),
+                Err(reason) => Some(reason),
+            }
         })
     })
+}
+
+/// `store.uses`: the versions that the disks of this account need, once the
+/// list is in line with the disks.
+pub async fn uses() -> Result<Value, CommandError> {
+    let uses = on_store(|store| {
+        store.correct_uses()?;
+        Ok(store.listed_uses()?.into_iter())
+    })
+    .await?;
+    let rows: Vec<TemplateUse> = uses.map(|(entry, there)| view(entry, there)).collect();
+    answer(rows)
+}
+
+fn view(entry: uses::Use, there: bool) -> TemplateUse {
+    TemplateUse {
+        template: entry.version.to_string(),
+        lab: entry.lab,
+        disk: entry.disk,
+        there,
+    }
+}
+
+/// `store.forget_uses`: drop what the lab at `lab` needs, except for disks that
+/// are still there.
+pub async fn forget_uses(lab: PathBuf) -> Result<Value, CommandError> {
+    let lab = uses::real(&lab);
+    let done = on_store(move |store| store.forget_uses(|entry| uses::real(&entry.lab) == lab));
+    let done = done.await?;
+    answer(ForgottenUses {
+        dropped: done.dropped.into_iter().map(|e| view(e, false)).collect(),
+        kept: done.kept.into_iter().map(|e| view(e, true)).collect(),
+    })
+}
+
+/// `store.copy_uses`: the lab with the working data `from_data` moves to `to`.
+pub async fn copy_uses(
+    from_data: PathBuf,
+    to: PathBuf,
+    to_data: PathBuf,
+) -> Result<Value, CommandError> {
+    on_store(move |store| {
+        let to = uses::Lab {
+            root: &to,
+            data: &to_data,
+        };
+        store.copy_uses(&from_data, to)
+    })
+    .await?;
+    Ok(Value::Null)
+}
+
+async fn on_store<T: Send + 'static>(
+    run: impl FnOnce(&TemplateStore) -> Result<T> + Send + 'static,
+) -> Result<T, CommandError> {
+    tokio::task::spawn_blocking(move || run(&store()?))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| CommandError::failed(format!("{e:#}")))
 }
 
 /// `store.export`: write one template to a portable archive.
@@ -559,7 +663,8 @@ fn guarding_replace(
     if !overwrite {
         return store;
     }
-    store.refusing_replace(move |doomed| match clones_now(&labs()) {
+    let listed = store.clone();
+    store.refusing_replace(move |doomed| match clones_now(&listed, &labs()) {
         Ok(in_use) => backed_clones_reason(&in_use, doomed),
         Err(reason) => Some(reason),
     })
@@ -570,15 +675,18 @@ fn guarding_replace(
 /// pull's task before the download. The scan runs on a thread of its own
 /// with its own runtime, so it neither needs nor blocks on the caller's. A
 /// scan that cannot run is the reason the replace is refused.
-fn clones_now(labs: &[(String, PathBuf)]) -> Result<Vec<(PathBuf, String)>, String> {
+fn clones_now(
+    store: &TemplateStore,
+    labs: &[(String, PathBuf)],
+) -> Result<Vec<(PathBuf, String)>, String> {
     std::thread::scope(|scope| {
         scope
             .spawn(|| {
                 tokio::runtime::Builder::new_current_thread()
                     .enable_all()
                     .build()
-                    .map(|runtime| runtime.block_on(clones_of(labs)))
-                    .map_err(|e| format!("cannot scan the labs for clones: {e}"))
+                    .map_err(|e| format!("cannot scan the labs for clones: {e}"))?
+                    .block_on(clones_of(store, labs))
             })
             .join()
             .unwrap_or_else(|_| Err("the scan of the labs for clones failed".to_string()))

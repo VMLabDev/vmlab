@@ -118,7 +118,28 @@ impl LabRuntime {
             volumes,
         };
         let plan = plan::plan_freeze(&input, &carried)?;
+        // The frozen files go on needing the templates when the machines are
+        // destroyed. Recorded before they are there, and again after it, for
+        // a correction of the list that ran in between.
+        let uses = self.template_uses();
+        let frozen: Vec<(PathBuf, PathBuf)> = input
+            .machines
+            .iter()
+            .flat_map(|m| m.disks.iter().map(move |(disk, _)| (&m.name, disk)))
+            .filter_map(|(name, disk)| {
+                let dir = fz::machine_dir(&self.lab_local, generation, name);
+                Some((dir.join(disk.file_name()?), disk.clone()))
+            })
+            .collect();
+        drop(uses.hold(frozen.clone()).await?);
         let applied = execute(plan).await?;
+        if let Err(e) = uses
+            .note(frozen.into_iter().map(|(disk, _)| disk).collect())
+            .await
+        {
+            let failed = applied.rollback().await;
+            return Err(rolled_back(e, &failed));
+        }
 
         // The records, then `worktree.json` last: its presence is what makes
         // the family frozen, so it appears only once everything under it is.
@@ -319,6 +340,28 @@ impl LabRuntime {
             disks: unpack::disk_paths(&manifest),
         })?;
         freeze_clone::install_steps(&built, &mut steps);
+        // The frozen disk of each VM and the disk that is cloned from it.
+        let disks: Vec<(PathBuf, PathBuf)> = template_disks
+            .iter()
+            .flat_map(|(name, template)| {
+                let disk = crate::freeze::base::VM_PRIMARY_DISK;
+                [
+                    fz::machine_dir(&self.lab_local, config.generation, name),
+                    self.lab_local.join("vms").join(name),
+                ]
+                .map(|dir| (dir.join(disk), template.clone()))
+            })
+            .collect();
+        let (root, data) = (self.root.clone(), self.lab_local.clone());
+        versions = blocking(move || {
+            let lab = crate::template::store::uses::Lab {
+                root: &root,
+                data: &data,
+            };
+            versions.record(lab, &disks)?;
+            Ok(versions)
+        })
+        .await?;
         let applied = execute(steps).await?;
 
         // The records, the ports and the ledgers, then `worktree.json` last,

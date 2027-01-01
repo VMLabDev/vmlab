@@ -107,6 +107,16 @@ impl Place {
     /// Open the store. A shared store that the account may not use is an
     /// error and never a reason to use another one (S4).
     pub fn open(&self) -> Result<TemplateStore> {
+        let store = self.open_store()?;
+        // Tests of the crate never write the list of the account.
+        Ok(if cfg!(test) {
+            store
+        } else {
+            store.keeping_uses(crate::paths::template_uses_file())
+        })
+    }
+
+    fn open_store(&self) -> Result<TemplateStore> {
         if self.step == Step::Account {
             return Ok(TemplateStore::new(self.root.clone()));
         }
