@@ -160,9 +160,6 @@ def run(h):
 
         h.vmlab("up", cwd=lab, timeout=600)
         ready()
-        # Before the first sound: vmlab-hv does not restore a snapshot of a
-        # sound card that the guest has used and closed.
-        h.vmlab("snapshot", "create", "--vm", "snd", "ready", cwd=lab, timeout=300)
 
         def sound(name, seconds, video, audio):
             record(name)
@@ -176,6 +173,8 @@ def run(h):
 
         h.check("record.sound", lambda: sound("tone.mp4", secs, "h264", "aac"),
                 f"AAC in .mp4: a tone of {secs} s without a break, within 80 ms of the picture")
+        # Linux clears the HDA converter format when the tone closes the stream.
+        h.vmlab("snapshot", "create", "--vm", "snd", "after-tone", cwd=lab, timeout=300)
         h.check("record.sound", lambda: sound("tone.webm", 7, "vp9", "opus"),
                 "Opus in .webm: the same for 7 s")
 
@@ -217,7 +216,7 @@ def run(h):
             h.vmlab("vm", "restart", "snd", cwd=lab, timeout=300)
             ready()
             count += tone(4)
-            h.vmlab("snapshot", "restore", "--vm", "snd", "ready", cwd=lab, timeout=300)
+            h.vmlab("snapshot", "restore", "--vm", "snd", "after-tone", cwd=lab, timeout=300)
             ready()
             count += tone(4)
             stop()
