@@ -9,9 +9,9 @@ use super::fuzzing::{self, Scene};
 use super::register_call_tests::{self as calls, BASE, Convert, converts};
 use super::register_texture_tests::{NUMBER, SIDE, STORE, ldimm, scaled, scene_of, write};
 use super::render_tests::{
-    FS_UNIFORMS, FS_WORDS, HEIGHT, LINEAR, PICK_CODE, STRIDE, Vertex, blended_square,
-    cubic_texture, linear_blend_scene, node, open, pick_buffer, pick_filter, pick_filtered_scene,
-    pick_scene, program_words, read, run_job_to,
+    FS_UNIFORMS, FS_WORDS, HEIGHT, LINEAR, LineColours, PICK_CODE, STRIDE, Vertex, blended_lines,
+    blended_square, cubic_texture, linear_blend_scene, node, open, pick_buffer, pick_filter,
+    pick_filtered_scene, pick_scene, program_words, read, run_job_to,
 };
 use super::target;
 use super::vulkan::VulkanRenderer;
@@ -377,6 +377,77 @@ fn a_draw_with_the_general_vertex_shader_is_that_of_the_translator() {
             pictures[0].chunks(4).any(|p| p != first),
             "{what}: one value"
         );
+    }
+}
+
+/// The lines from `ends`, in clip space, each vertex in a colour of its own.
+fn coloured(ends: &[[f32; 2]]) -> Vec<Vertex> {
+    let k = |n: usize| (n % 8) as f32 / 7.0;
+    let colour = |n: usize| [k(3 * n + 1), k(5 * n + 2), k(7 * n + 4), 0.3 + 0.4 * k(n)];
+    let ends = ends.iter().enumerate();
+    ends.map(|(n, at)| (*at, colour(n))).collect()
+}
+
+/// Card #3864: a draw of lines gives the same bytes with the general shader as
+/// with the translated modules: which pixels are covered, and every varying there.
+/// The general shader runs both programs where the varyings are linear, and none
+/// where they are of another kind, which it refuses for every draw.
+#[test]
+fn a_draw_of_lines_with_the_general_shader_is_that_of_the_translator() {
+    use LineColours::{Flat, Linear, Perspective, Stored};
+    // One pixel is 0.02 wide and 0.0286 high.
+    let steep = [[-0.5, -0.9], [-0.43, 0.9], [0.31, 0.87], [0.3, -0.93]];
+    let flat = [[-0.9, -0.5], [0.9, -0.44], [0.93, 0.33], [-0.91, 0.33]];
+    let pixel = [[0.105, 0.11], [0.125, 0.112], [-0.3, -0.31], [-0.3, -0.283]];
+    let clipped = [[-3.0, -0.4], [2.0, 0.7], [0.2, -9.0], [-0.1, 7.0]];
+    let outside = [[-3.0, 2.0], [3.0, 2.5]];
+    let place = [[-0.8, -0.7], [0.75, 0.6]].repeat(6);
+    // 48 lines in every direction, through each other.
+    let star: Vec<[f32; 2]> = (0..96)
+        .map(|n| {
+            let (turn, far) = (n as f32 * 1.7, 0.2 + (n * 7 % 11) as f32 / 12.0);
+            [far * turn.cos(), far * turn.sin()]
+        })
+        .collect();
+    let cases = [
+        ("steep", &steep[..], false, 1, 16, Linear),
+        ("flat", &flat, false, 1, 16, Linear),
+        ("one pixel", &pixel, false, 1, 16, Linear),
+        ("clipped", &clipped, false, 1, 16, Linear),
+        ("one place", &place, false, 1, 16, Linear),
+        ("star", &star, false, 1, 16, Linear),
+        ("two instances", &star, false, 2, 16, Linear),
+        ("a strip", &star, true, 1, 16, Linear),
+        ("a strip that reads no tile", &star, true, 1, 16, Stored),
+        ("lines that read no tile", &star, false, 1, 16, Stored),
+        ("2.5 wide", &star, false, 1, 40, Linear),
+        ("7.9375 wide", &star, false, 1, 127, Linear),
+        ("8 wide", &star, false, 1, 128, Linear),
+        ("perspective", &star, false, 1, 16, Perspective),
+        ("flat colours", &star, false, 1, 16, Flat),
+    ];
+    let run = |ends: &[[f32; 2]], how, colours, general| {
+        let scene = blended_lines(&coloured(ends), how, colours);
+        blended(&scene, general, u32::MAX)
+    };
+    let Some((empty, ..)) = run(&outside, (false, 1, 16), Linear, false) else {
+        return;
+    };
+    for (what, ends, strip, instances, width, colours) in cases {
+        let how = (strip, instances, width);
+        let (want, _, none) = run(ends, how, colours, false).unwrap();
+        let (got, _, ran) = run(ends, how, colours, true).unwrap();
+        let drawn = want.chunks(4).zip(empty.chunks(4)).filter(|(a, b)| a != b);
+        println!("{what}: {} pixels, {ran} programs", drawn.count());
+        assert_eq!(none, 0, "{what}: the switch is off");
+        assert_ne!(want, empty, "{what}: no line is drawn");
+        assert_eq!(first_difference(&want, &got), None, "{what}");
+        // Both programs of the lines and of the triangle that is drawn after them.
+        // Of lines that are too wide only the triangle's are left. Of varyings of
+        // another kind the two vertex programs are counted, which are made before the
+        // fragment program is refused and then not used.
+        let lines = matches!(colours, Linear | Stored) && width < 128;
+        assert_eq!(ran, if lines { 4 } else { 2 }, "{what}");
     }
 }
 
