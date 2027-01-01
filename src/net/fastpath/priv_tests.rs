@@ -539,7 +539,9 @@ fn fastpath_afxdp_queues_start_down() {
         return;
     }
     for pairs in [None, Some(2)] {
-        let (name, _queues) = super::engine::create_tap(pairs).unwrap();
+        let (name, _, _queues) = super::engine::create_tap(pairs).unwrap();
+        let owner = std::fs::read_to_string(format!("/sys/class/net/{name}/owner")).unwrap();
+        assert_eq!(owner.trim(), nix::unistd::getuid().to_string());
         let flags = std::fs::read_to_string(format!("/sys/class/net/{name}/flags")).unwrap();
         let bits = u32::from_str_radix(flags.trim().trim_start_matches("0x"), 16).unwrap();
         assert_eq!(bits & nix::libc::IFF_UP as u32, 0);

@@ -372,6 +372,10 @@ Module map under `src/`:
   of `command` channels, mounts the files of `files` channels (`client_mount/`) and
   carries the VNC socket of a machine over `vnc` channels (`cli/console.rs` is the
   client's end).
+  `cli/daemon_unit.rs` is `vmlab-daemon.service`, the unit of the machine that
+  starts the supervisor of each user (`docs/plans/machine-install/DESIGN.md`
+  section 7; its text is `build/vmlab-daemon.service`), and whether it starts
+  with the machine.
   `cli/server.rs` is `vmlab server`; `cli/server_setup.rs` its `install` and
   `uninstall` (section 10), the units of each account and the server half of
   `status`.
@@ -386,6 +390,11 @@ Module map under `src/`:
   path (`tree.rs`), the messages (`message.rs`) and the file server, which walks
   each path itself, follows no link and keeps the open files and answers of a session
   over a cut (`server.rs`). `watch.rs` tells the server about changes.
+- `host_devices.rs` — which device nodes this process may open (`/dev/kvm`, the render nodes
+  and others) and the command that gives a missing right. The supervisor answers
+  `host.devices` with it, and `vmlab doctor` asks, because the daemon can have other groups
+  than the shell. `just ci::fastpath-accounts-test` tests it and the owners of taps with real
+  accounts in a throwaway container.
 - `client_paths.rs` — the paths of a client on its server (§23.4, section 6.2 of the
   design, unfinished): whose lab a root is, by its text alone, the one resolver that turns
   a path which a user wrote into the real one in the mount, where the state of such a lab is,

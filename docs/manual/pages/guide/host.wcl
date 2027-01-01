@@ -566,7 +566,7 @@ DOC
 
   list {
     li "**Nested virtualisation must be enabled** in `.wslconfig` for `/dev/kvm` to exist inside the distribution. Without it no x86 guest runs, and an aarch64 or riscv64 guest runs under TCG."
-    li "**`XDG_RUNTIME_DIR` may be missing.** Some WSL setups do not set it; vmlab falls back to `/tmp/vmlab-<uid>`, created private and refused if owned by anyone else."
+    li "**`XDG_RUNTIME_DIR` may be missing.** Some WSL setups do not set it; vmlab uses `/run/user/<uid>` when it is there, and else falls back to `/tmp/vmlab-<uid>`, created private and refused if owned by anyone else."
     li "**The viewer lives on the Windows side.** Run `vmlab console --tcp` to get a localhost address and point a Windows VNC client at it; WSL's localhost forwarding carries it across. Host access to guest services works the same way, through [port forwards](guide_networking) and localhost forwarding."
     li "**The disk-space watchdog matters more.** WSL 2's ext4 VHDX grows and does not shrink, and linked clones grow with use, so `disk_low_percent` and the `host.disk_low` event are worth handling."
   }

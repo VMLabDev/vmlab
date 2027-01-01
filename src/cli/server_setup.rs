@@ -15,6 +15,7 @@ use nix::unistd::{Uid, User};
 use vmlab_link::accounts::{Caller, FOLDER};
 use vmlab_link::pairing::ServerAddress;
 
+use super::daemon_unit;
 use crate::linkd::UNIT as LINK_UNIT;
 use crate::version::BUILD;
 
@@ -30,9 +31,8 @@ const STATE: &str = "/var/lib/vmlab-port";
 const ACCOUNT: &str = "vmlab-port";
 /// How an account that vmlab made is told from another one of this name.
 const ACCOUNT_COMMENT: &str = "vmlab port service";
-const DAEMON_UNIT: &str = "vmlab-daemon.service";
 /// The first line of each unit that vmlab writes. Others are not touched.
-const MARK: &str = "# Written by `vmlab server`, which replaces it. Unfinished.";
+pub(super) const MARK: &str = "# Written by `vmlab server`, which replaces it. Unfinished.";
 
 /// Time for the port service to answer after its start.
 const START: Duration = Duration::from_secs(15);
@@ -54,7 +54,7 @@ enum Step {
     Start,
 }
 
-fn has_systemd() -> bool {
+pub(super) fn has_systemd() -> bool {
     Path::new("/run/systemd/system").is_dir()
 }
 
@@ -65,7 +65,8 @@ fn is_root() -> bool {
 /// How to run this program as root: it is not in the path of root.
 fn as_root(words: &str) -> String {
     let program = crate::paths::vmlab_exe().unwrap_or_else(|_| "vmlab".into());
-    format!("sudo {} server {words}", program.display())
+    let program = daemon_unit::lasting_program(&program).display();
+    format!("sudo {program} server {words}")
 }
 
 /// Runs a program of the system. Its own words are the reason when it fails.
@@ -92,10 +93,10 @@ fn system(program: &str, words: &[&str]) -> Result<String> {
 
 /// `systemctl --user`. A shell of `su` or `sudo` does not know the runtime
 /// folder of the account, which is there when the account has a session.
-fn user_units(words: &[&str]) -> Result<String> {
+pub(super) fn user_units(words: &[&str]) -> Result<String> {
     let mut command = Command::new("systemctl");
     command.arg("--user").args(words);
-    if std::env::var_os("XDG_RUNTIME_DIR").is_none() {
+    if std::env::var_os("XDG_RUNTIME_DIR").is_none_or(|folder| folder.is_empty()) {
         command.env("XDG_RUNTIME_DIR", format!("/run/user/{}", Uid::effective()));
     }
     run(&mut command)
@@ -114,7 +115,7 @@ pub(crate) fn confirm(question: &str) -> Result<bool> {
     Ok(matches!(answer.trim(), "y" | "Y" | "yes"))
 }
 
-fn read_if_there(path: &Path) -> Result<Option<String>> {
+pub(super) fn read_if_there(path: &Path) -> Result<Option<String>> {
     match std::fs::read_to_string(path) {
         Ok(text) => Ok(Some(text)),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
@@ -136,7 +137,7 @@ fn own_unit(path: &Path) -> Result<Option<String>> {
 }
 
 /// Writes a file in one step, so nobody ever sees a part of it.
-fn place(path: &Path, content: &[u8], mode: u32) -> Result<()> {
+pub(super) fn place(path: &Path, content: &[u8], mode: u32) -> Result<()> {
     let folder = path.parent().context("a file has a folder")?;
     let write = || -> std::io::Result<()> {
         let mut file = tempfile::Builder::new()
@@ -153,7 +154,7 @@ fn place(path: &Path, content: &[u8], mode: u32) -> Result<()> {
     write().with_context(|| format!("writing {}", path.display()))
 }
 
-fn remove_file(path: &Path) -> Result<()> {
+pub(super) fn remove_file(path: &Path) -> Result<()> {
     match std::fs::remove_file(path) {
         Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
             Err(error).with_context(|| format!("deleting {}", path.display()))
@@ -187,7 +188,7 @@ fn check_place(folder: &Path, owner: u32) -> Result<()> {
 }
 
 /// A word for `ExecStart` or `Environment`, as systemd reads it.
-fn quoted(word: &str, is_command: bool) -> Result<String> {
+pub(super) fn quoted(word: &str, is_command: bool) -> Result<String> {
     ensure!(
         !word.chars().any(char::is_control),
         "a control character cannot be in a unit"
@@ -613,7 +614,7 @@ fn allowed_accounts() -> Vec<String> {
 }
 
 /// Whether an account starts with the machine (B5).
-fn lingers(account: &str) -> bool {
+pub(super) fn lingers(account: &str) -> bool {
     !account.contains('/') && Path::new("/var/lib/systemd/linger").join(account).exists()
 }
 
@@ -656,12 +657,8 @@ const VARIABLES: [&str; 5] = [
     "VMLAB_WORK_DIR",
 ];
 
-/// The units of an account (B3, B4), by name.
-fn user_unit_texts(
-    program: &str,
-    variable: impl Fn(&str) -> Option<String>,
-) -> Result<[(&'static str, String); 2]> {
-    let program = quoted(program, true)?;
+/// The `Environment=` lines for the units of an account (B3).
+fn environment_lines(variable: impl Fn(&str) -> Option<String>) -> Result<String> {
     let mut environment = String::new();
     for name in VARIABLES {
         if let Some(value) = variable(name).filter(|value| !value.is_empty()) {
@@ -669,6 +666,12 @@ fn user_unit_texts(
             let _ = writeln!(environment, "Environment={line}");
         }
     }
+    Ok(environment)
+}
+
+/// The unit of the link daemon of an account (B3).
+fn link_unit(program: &str, environment: &str) -> Result<String> {
+    let program = quoted(program, true)?;
     // None of the hardening of the port service: it would hide the mount of
     // the files from the labs, and break `fusermount3`.
     let link = format!(
@@ -686,27 +689,11 @@ RestartSec=10
 WantedBy=default.target
 "
     );
-    // The supervisor goes into a scope of its own, so a stop of this unit stops
-    // no lab.
-    let daemon = format!(
-        "{MARK}
-[Unit]
-Description=The supervisor of vmlab
-
-[Service]
-Type=oneshot
-RemainAfterExit=yes
-ExecStart={program} daemon start
-{environment}
-[Install]
-WantedBy=default.target
-"
-    );
-    Ok([(LINK_UNIT, link), (DAEMON_UNIT, daemon)])
+    Ok(link)
 }
 
 /// Where the systemd of the account looks for its units.
-fn user_unit_folder() -> PathBuf {
+pub(super) fn user_unit_folder() -> PathBuf {
     let of_shell = crate::paths::config_dir().with_file_name("systemd/user");
     let home = std::env::var_os("HOME").filter(|home| !home.is_empty());
     let Some(home) = home else { return of_shell };
@@ -730,7 +717,7 @@ fn pick_unit_folder(of_shell: PathBuf, usual: PathBuf, looked: &str) -> PathBuf 
 /// Whether two units differ in more than the environment. The shell of each
 /// `pair` can have another `PATH`, and a restart of the link daemon ends what
 /// the clients do (W8).
-fn is_other_unit(old: &str, new: &str) -> bool {
+pub(super) fn is_other_unit(old: &str, new: &str) -> bool {
     let rest = |unit: &str| -> Vec<String> {
         let lines = unit
             .lines()
@@ -745,24 +732,22 @@ fn is_other_unit(old: &str, new: &str) -> bool {
 fn start_user_units() -> Result<()> {
     ensure!(has_systemd(), "systemd does not run here");
     let program = crate::paths::vmlab_exe().context("finding vmlab")?;
-    let program = program.to_str().context("the path of vmlab is no text")?;
-    let units = user_unit_texts(program, |name| std::env::var(name).ok())?;
+    let program = daemon_unit::lasting_program(&program)
+        .to_str()
+        .context("the path of vmlab is no text")?;
+    let environment = environment_lines(|name| std::env::var(name).ok())?;
     let folder = user_unit_folder();
-    let mut changed = false;
-    for (name, text) in &units {
-        let path = folder.join(name);
-        if own_unit(&path)?.is_none_or(|old| is_other_unit(&old, text)) {
-            crate::durable_json::ensure_directory(&folder)?;
-            place(&path, text.as_bytes(), 0o644)?;
-            println!("Written: {}", path.display());
-            changed = true;
-        }
-    }
+    let path = folder.join(LINK_UNIT);
+    let text = link_unit(program, &environment)?;
+    let changed = own_unit(&path)?.is_none_or(|old| is_other_unit(&old, &text));
     if changed {
+        crate::durable_json::ensure_directory(&folder)?;
+        place(&path, text.as_bytes(), 0o644)?;
+        println!("Written: {}", path.display());
         user_units(&["daemon-reload"])?;
     }
-    user_units(&["enable", LINK_UNIT, DAEMON_UNIT])?;
-    user_units(&["start", "--no-block", DAEMON_UNIT])?;
+    user_units(&["enable", LINK_UNIT])?;
+    daemon_unit::set_up(program, &environment)?;
     let in_use = if changed {
         labs_of_clients(&crate::supervisor::registry::Registry::load()?)
     } else {
@@ -818,13 +803,13 @@ fn own_account() -> Option<String> {
 
 fn uninstall_for_user(yes: bool) -> Result<()> {
     let folder = user_unit_folder();
-    let mut units = Vec::new();
-    for name in [LINK_UNIT, DAEMON_UNIT] {
-        if own_unit(&folder.join(name))?.is_some() {
-            units.push(name);
-        }
+    let mut files = daemon_unit::own_files(&folder)?;
+    let has_daemon = files.contains(&folder.join(daemon_unit::UNIT));
+    let has_link = own_unit(&folder.join(LINK_UNIT))?.is_some();
+    if has_link {
+        files.insert(0, folder.join(LINK_UNIT));
     }
-    if units.is_empty() {
+    if files.is_empty() {
         println!(
             "Your account has no units of server mode. For the port service of this machine, run: \
              {}",
@@ -833,18 +818,27 @@ fn uninstall_for_user(yes: bool) -> Result<()> {
         return Ok(());
     }
     println!("`vmlab server uninstall` will stop these units of your account and delete them:");
-    for name in &units {
-        println!("  - {}", folder.join(name).display());
+    for file in &files {
+        println!("  - {}", file.display());
     }
     println!("Labs and running machines stay. The clients stay in the list of the port service.");
     if !yes && !confirm("Go on?")? {
         bail!("Nothing was changed.");
     }
-    user_units(&[&["disable", "--now"], &units[..]].concat())?;
-    for name in &units {
-        remove_file(&folder.join(name))?;
+    for (unit, is_there) in [(LINK_UNIT, has_link), (daemon_unit::UNIT, has_daemon)] {
+        if is_there {
+            user_units(&["disable", "--now", unit])?;
+        }
+    }
+    for file in &files {
+        remove_file(file)?;
+        // Left empty by a drop-in. Other folders have more in them.
+        let _ = file.parent().map(std::fs::remove_dir);
     }
     user_units(&["daemon-reload"])?;
+    if daemon_unit::is_of_machine() {
+        println!("The unit of this machine still starts vmlabd for your account.");
+    }
     println!("No client reaches your account any more. `vmlab server pair` turns it on again.");
     Ok(())
 }
@@ -1023,7 +1017,9 @@ mod tests {
     #[test]
     fn values_stay_whole_in_a_unit() {
         let variable = |name: &str| (name == "PATH").then(|| "/a b:/$c:/100%:/q\"\\".to_owned());
-        let [(_, link), (_, daemon)] = user_unit_texts("/home/a b/$x/vmlab", variable).unwrap();
+        let lines = environment_lines(variable).unwrap();
+        let link = link_unit("/home/a b/$x/vmlab", &lines).unwrap();
+        let daemon = daemon_unit::text_for_home("/home/a b/$x/vmlab", &lines).unwrap();
         for unit in [&link, &daemon] {
             assert!(
                 unit.contains("ExecStart=\"/home/a b/$$x/vmlab\" "),
@@ -1033,11 +1029,12 @@ mod tests {
             assert!(unit.lines().any(|found| found == line), "{unit}");
         }
         // The shell of a later `pair` changes nothing, another vmlab does.
-        let [(_, other_path), _] = user_unit_texts("/home/a b/$x/vmlab", |_| None).unwrap();
+        let other_path = link_unit("/home/a b/$x/vmlab", "").unwrap();
         assert!(link != other_path && !is_other_unit(&link, &other_path));
-        let [(_, other_vmlab), _] = user_unit_texts("/b/vmlab", variable).unwrap();
+        let other_vmlab = link_unit("/b/vmlab", &lines).unwrap();
         assert!(is_other_unit(&link, &other_vmlab));
-        assert!(user_unit_texts("/a\nExecStartPre=/b", |_| None).is_err());
+        assert!(link_unit("/a\nExecStartPre=/b", "").is_err());
+        assert!(daemon_unit::text_for_home("/a\nExecStartPre=/b", "").is_err());
         // The rules of the port service would break this one (B3).
         assert!(!link.contains("NoNewPrivileges") && !link.contains("Protect"));
     }

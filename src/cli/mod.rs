@@ -6,6 +6,7 @@ pub mod app;
 mod broken_pipe;
 pub mod console;
 pub mod daemon;
+mod daemon_unit;
 pub mod debug;
 pub mod dev;
 mod display_install;
@@ -370,7 +371,14 @@ pub enum Command {
     Appsession(app::HelperArgs),
     /// Internal: run the supervisor daemon in the foreground
     #[command(name = "__supervisord", hide = true)]
-    Supervisord,
+    Supervisord {
+        /// The systemd unit of the account starts it, and not a command
+        #[arg(long)]
+        by_unit: bool,
+        /// Keep the sockets below /tmp, where the starter waits
+        #[arg(long)]
+        below_tmp: bool,
+    },
     /// Internal: run a lab daemon in the foreground
     #[command(name = "__labd", hide = true)]
     Labd {
@@ -858,7 +866,7 @@ pub(crate) fn run_parsed(cli: Cli) -> ExitCode {
     // has gone must not die of it.
     let person_facing = !matches!(
         cli.command,
-        Command::Supervisord
+        Command::Supervisord { .. }
             | Command::Labd { .. }
             | Command::Linkd
             | Command::Deliver { .. }
@@ -1072,9 +1080,15 @@ fn run_here(cli: Cli, person_facing: bool) -> ExitCode {
         Command::Fastpath => daemon::cmd_fastpath(),
         Command::Server { cmd } => server::cmd_server(cmd),
         Command::Daemon { cmd } => daemon::cmd_daemon(cmd),
-        Command::Supervisord => {
+        Command::Supervisord { by_unit, below_tmp } => {
+            if below_tmp {
+                crate::paths::stay_below_tmp();
+            }
             init_daemon_tracing();
-            crate::supervisor::run()
+            crate::supervisor::run(match by_unit {
+                true => crate::supervisor::StartedBy::Unit,
+                false => crate::supervisor::StartedBy::Command,
+            })
         }
         Command::Labd { lab, root } => {
             init_daemon_tracing();

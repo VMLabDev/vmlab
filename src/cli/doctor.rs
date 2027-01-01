@@ -7,12 +7,15 @@ use std::time::Duration;
 use super::validate::HostContext;
 use crate::config::host::available_memory;
 use crate::config::{self, model::TemplateRef};
+use crate::host_devices::{self, Access, Devices};
 use crate::labd::hypervisor::vmlab_hv;
 use crate::labd::playbook_vars::{
     SECRET_VAR_FILE_SINCE, SecretVarFile, secret_var_file_by_version,
 };
 use crate::labd::{self, playbook};
 use crate::profiles::GuestOs;
+use crate::proto::SupRequest;
+use crate::proto::client::SupClient;
 use crate::{paths, qemu};
 
 const MIB: u64 = 1 << 20;
@@ -38,6 +41,12 @@ impl Report {
     fn warn(&mut self, message: &str) {
         self.failed = true;
         self.lines.push(format!("warning: {message}"));
+    }
+
+    /// A fact that is no fault.
+    fn note(&mut self, message: &str) {
+        let line = format!("note: {message}");
+        self.lines.push(line.replace(['\r', '\n'], " "));
     }
 
     fn finish(self) -> ExitCode {
@@ -200,7 +209,7 @@ fn platform(os: &str, arch: &str, release: &str) -> Platform {
     }
 }
 
-fn virtualization(report: &mut Report, host: Platform, device: bool, access: bool, nested: bool) {
+fn virtualization(report: &mut Report, host: Platform, nested: bool) {
     match host {
         Platform::Linux => report.check(true, "Linux x86_64", ""),
         Platform::Unsupported => report.check(false, "Linux x86_64", "use Linux x86_64 or WSL2"),
@@ -214,15 +223,67 @@ fn virtualization(report: &mut Report, host: Platform, device: bool, access: boo
             report.check(nested, "WSL2 nested virtualization", "set nestedVirtualization=true under [wsl2] in %UserProfile%\\.wslconfig, run wsl --shutdown and retry vmlab-hv --probe");
         }
     }
-    report.check(
-        device && access,
-        "/dev/kvm read/write",
-        if device {
-            "run sudo usermod -aG kvm $USER and log in again"
-        } else {
-            "enable hardware virtualization and load kvm_intel or kvm_amd with sudo modprobe"
+}
+
+/// The devices as the daemon may open them. Without a daemon that answers,
+/// this process opens them, and a line says so. None is started for it.
+async fn devices(report: &mut Report) -> Devices {
+    const WAIT: Duration = Duration::from_secs(5);
+    let ask = async {
+        let client = SupClient::connect(&paths::supervisor_socket()).await.ok()?;
+        Some(client.send(SupRequest::HostDevices {}).await)
+    };
+    let why = match tokio::time::timeout(WAIT, ask).await {
+        Ok(None) => "the daemon does not run",
+        Err(_) => "the daemon does not answer",
+        Ok(Some(Err(_))) => "the daemon is of an older version",
+        Ok(Some(Ok(answer))) => match serde_json::from_value(answer) {
+            Ok(devices) => return devices,
+            Err(_) => "the daemon is of another version",
         },
-    );
+    };
+    report.note(&format!(
+        "{why}, so this shell opened the devices. The daemon can have other groups"
+    ));
+    host_devices::inspect()
+}
+
+/// KVM is needed by each x86_64 machine. What only some machines need is a
+/// note, which changes no exit code.
+fn device_rights(report: &mut Report, found: &Devices) {
+    for device in &found.devices {
+        let name = format!("{} read/write", device.path.display());
+        let kvm = device.path == Path::new(host_devices::KVM);
+        let problem = match &device.access {
+            Access::Usable => {
+                report.check(true, &name, "");
+                continue;
+            }
+            Access::Absent if kvm => "enable hardware virtualization and load kvm_intel or \
+                                      kvm_amd with sudo modprobe"
+                .into(),
+            Access::Absent => continue,
+            Access::Denied(denied) => found.remedy(&device.path, denied),
+            Access::Failed { error } => error.clone(),
+        };
+        if kvm {
+            report.check(false, &name, &problem);
+        } else {
+            let user = used_by(&device.path);
+            report.note(&format!("no {name}, which {user} needs — {problem}"));
+        }
+    }
+    if let Some(steps) = found.new_groups() {
+        report.note(&steps);
+    }
+}
+
+fn used_by(path: &Path) -> &'static str {
+    match path.to_str() {
+        Some("/dev/vhost-net" | "/dev/net/tun") => "the network fast path",
+        Some("/dev/udmabuf") => "the GPU of an Apple M1 machine",
+        _ => "a machine with a GPU",
+    }
 }
 
 fn weave(report: &mut Report, version: &str) {
@@ -351,13 +412,9 @@ pub(super) fn run() -> ExitCode {
             .ok()
             .and_then(|out| serde_json::from_slice::<vmlab_hv_proto::host::HostFacts>(&out).ok())
             .is_some_and(|facts| facts.kvm);
-    virtualization(
-        &mut report,
-        host,
-        Path::new("/dev/kvm").exists(),
-        qemu::cmdline::kvm_available(),
-        nested,
-    );
+    virtualization(&mut report, host, nested);
+    let found = rt.block_on(devices(&mut report));
+    device_rights(&mut report, &found);
     if needs.nested
         && let Some(problem) = qemu::cmdline::host_nested_problem()
     {
@@ -395,12 +452,16 @@ pub(super) fn run() -> ExitCode {
         report.warn(&warning);
     }
     weave(&mut report, &rt.block_on(version(&dir)));
+    for line in rt.block_on(super::daemon::start_report()) {
+        report.note(&line);
+    }
     report.finish()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::host_devices::Device;
 
     #[test]
     fn linux_wsl_and_kvm() {
@@ -413,19 +474,63 @@ mod tests {
             assert_eq!(platform("linux", "x86_64", release), expected);
         }
         assert_eq!(platform("macos", "x86_64", ""), Platform::Unsupported);
-        for (host, device, access, nested, ok) in [
-            (Platform::Linux, true, true, false, true),
-            (Platform::Linux, true, false, false, false),
-            (Platform::Linux, false, false, false, false),
-            (Platform::Unsupported, true, true, true, false),
-            (Platform::Wsl1, true, true, true, false),
-            (Platform::Wsl2, true, true, false, false),
-            (Platform::Wsl2, true, true, true, true),
+        for (host, nested, ok) in [
+            (Platform::Linux, false, true),
+            (Platform::Unsupported, true, false),
+            (Platform::Wsl1, true, false),
+            (Platform::Wsl2, false, false),
+            (Platform::Wsl2, true, true),
         ] {
             let mut r = Report::default();
-            virtualization(&mut r, host, device, access, nested);
+            virtualization(&mut r, host, nested);
             assert_eq!(!r.failed, ok, "{:?}", r.lines);
         }
+    }
+
+    #[test]
+    fn only_kvm_fails_and_each_refused_device_names_its_command() {
+        let denied = |group: &str| {
+            Access::Denied(crate::host_devices::Denied {
+                mode: 0o660,
+                group: group.into(),
+                in_group: false,
+                member: false,
+            })
+        };
+        let run = |devices: &[(&str, Access)]| {
+            let mut report = Report::default();
+            let devices = devices.iter().map(|(path, access)| Device {
+                path: path.into(),
+                access: access.clone(),
+            });
+            let found = Devices {
+                account: "alice".into(),
+                uid: 1001,
+                devices: devices.collect(),
+            };
+            device_rights(&mut report, &found);
+            (report.failed, report.lines)
+        };
+        let (failed, lines) = run(&[("/dev/kvm", denied("kvm"))]);
+        assert!(failed);
+        assert!(lines[0].starts_with("missing: /dev/kvm"), "{lines:?}");
+        assert!(lines[0].contains("sudo usermod -aG kvm alice"), "{lines:?}");
+        assert!(run(&[("/dev/kvm", Access::Absent)]).0);
+
+        let (failed, lines) = run(&[
+            ("/dev/kvm", Access::Usable),
+            ("/dev/vhost-net", Access::Absent),
+            ("/dev/dri/renderD128", denied("render")),
+        ]);
+        assert!(!failed, "{lines:?}");
+        assert_eq!(lines[0], "ok: /dev/kvm read/write");
+        // The device, and the steps for the new group.
+        assert_eq!(lines.len(), 3, "an absent device is no problem: {lines:?}");
+        assert!(lines[1].starts_with("note: no /dev/dri/renderD128"));
+        assert!(
+            lines[1].contains("sudo usermod -aG render alice"),
+            "{lines:?}"
+        );
     }
 
     #[test]

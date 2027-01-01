@@ -21,6 +21,7 @@ mod freeze;
 pub mod fuzzing;
 pub mod guest_asset;
 mod hashing;
+mod host_devices;
 mod hvdisplay;
 mod instance;
 mod known_servers;
