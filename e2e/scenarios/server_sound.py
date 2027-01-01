@@ -142,6 +142,8 @@ def voice(pcm: array.array) -> dict:
 
 class Ubuntu:
     lab, name, machine, template = "server-sound", "e2e-server-sound", "snd", TEMPLATE
+    # For the sound, the microphone and the cut.
+    features = ("server.sound", "server.sound.microphone", "server.sound.cut")
 
     def files(self, folder: str) -> None:
         """What the lab folder of the client has in addition."""
@@ -451,11 +453,11 @@ def measure(h, guest, servers) -> None:
                     running = server.start(a)
                     wid = open_window(a, guest, server)
                     name = f"{guest.machine}, {type(server).__name__}"
-                    h.check("server.sound", lambda: sound(a, guest, server, wid),
+                    h.check(guest.features[0], lambda: sound(a, guest, server, wid),
                             f"{name}: a whole tone without a click, in step with the picture, beside a recording")
-                    h.check("server.sound.microphone", lambda: microphone(a, guest, server, wid),
+                    h.check(guest.features[1], lambda: microphone(a, guest, server, wid),
                             f"{name}: off at first, on from the menu, shown in the title, off again, and refused")
-                    h.check("server.sound.cut", lambda: cut(a, guest, server, wid), f"{name}: the sound comes back")
+                    h.check(guest.features[2], lambda: cut(a, guest, server, wid), f"{name}: the sound comes back")
                     close_window(a, window(a, f"{guest.machine} - ") or wid)
                 finally:
                     h.run(["pkill", "-u", "dana", "-f", "__vncbridge"], check=False)

@@ -13,11 +13,13 @@ from scenarios.record_sound_windows import GUEST, TEMPLATE
 from scenarios.server_sound import LAB, Pulse, measure, voice
 from scenarios.server_commands import want
 
+FEATURE = "server.sound.windows"
 RECORDER = E2E / "labs/record-sound-windows"
 
 
 class Windows:
     lab, name, machine, template = "server-sound-windows", "e2e-server-sound-windows", "win", TEMPLATE
+    features = (FEATURE,) * 3
 
     def files(self, folder: str) -> None:
         shutil.copytree(RECORDER / "scripts", f"{folder}/scripts")
