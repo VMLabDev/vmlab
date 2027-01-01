@@ -86,6 +86,34 @@ pub struct LabDisk {
     pub generation: Option<u32>,
 }
 
+/// The folders below `folder` that are labs, or have the working data of one,
+/// and those that could not be read. No link is followed.
+pub fn labs_below(folder: &Path) -> (Vec<PathBuf>, Vec<PathBuf>) {
+    let (mut labs, mut unread, mut left) = (Vec::new(), Vec::new(), vec![folder.to_path_buf()]);
+    while let Some(dir) = left.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            unread.push(dir);
+            continue;
+        };
+        let mut is_lab = false;
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let is_dir = entry.file_type().is_ok_and(|kind| kind.is_dir());
+            if name == crate::paths::LAB_FILE || name == crate::paths::LAB_DIR && is_dir {
+                is_lab = true;
+            } else if is_dir && name != ".git" {
+                left.push(entry.path());
+            }
+        }
+        if is_lab {
+            labs.push(dir);
+        }
+    }
+    labs.sort();
+    unread.sort();
+    (labs, unread)
+}
+
 /// Every qcow2 in the working data `lab_local`: a VM's disks
 /// (`vms/<machine>/*.qcow2`: `disk0.qcow2` and each `disk-<name>.qcow2`), a
 /// container's (`containers/<machine>/*.qcow2`), and every frozen disk
@@ -216,6 +244,38 @@ impl fmt::Display for LabLabel {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// V8: labs are found in worktrees and without a lab file, and no link leads
+    /// out of the folder.
+    #[test]
+    fn a_scan_finds_each_lab_below_a_folder() {
+        let tmp = tempfile::tempdir().unwrap();
+        let at = |path: &str| tmp.path().join("home").join(path);
+        for folder in [
+            "a/.vmlab/vms/one",
+            "a/.worktrees/b",
+            "deleted/.vmlab",
+            "src/.git/x",
+        ] {
+            std::fs::create_dir_all(at(folder)).unwrap();
+        }
+        for file in [
+            "a/vmlab.wcl",
+            "a/.worktrees/b/vmlab.wcl",
+            "src/.git/x/vmlab.wcl",
+        ] {
+            std::fs::write(at(file), "").unwrap();
+        }
+        std::fs::create_dir(tmp.path().join("other")).unwrap();
+        std::fs::write(tmp.path().join("other/vmlab.wcl"), "").unwrap();
+        std::os::unix::fs::symlink(tmp.path().join("other"), at("link")).unwrap();
+        let (labs, unread) = labs_below(&at(""));
+        assert_eq!(labs, [at("a"), at("a/.worktrees/b"), at("deleted")]);
+        assert!(unread.is_empty());
+
+        let missing = at("missing");
+        assert_eq!(labs_below(&missing), (Vec::new(), vec![missing.clone()]));
+    }
 
     fn touch(p: &Path) -> PathBuf {
         std::fs::create_dir_all(p.parent().unwrap()).unwrap();

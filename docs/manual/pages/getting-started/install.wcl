@@ -130,8 +130,48 @@ SRC
   h2 "Upgrade of an older install"
 
   p <<DOC
-    If `command -v vmlab` still shows your old copy, put `/usr/local/bin`
-    first on your `PATH` and open a new shell.
+    The install command also upgrades a vmlab in your home, from
+    0.51.0-alpha on. Labs, snapshots, settings and your daemon stay yours.
+    When the new version is in place, the installer runs
+    [vmlab account upgrade](cmd_account) as your account. It asks two
+    things: whether to move your templates into the shared store, and
+    whether to remove the older programs and guest files. You can say no to
+    both. Then the older files stay, your labs go on using your own
+    templates, and you can run the command again later.
+  DOC
+
+  p <<DOC
+    Nothing is moved or removed while a lab runs. The command asks for each
+    running lab whether to stop it. Labs of the older version start with the
+    new one as they are, with their snapshots, before and after the move.
+  DOC
+
+  p <<DOC
+    Leave out `--bin-dir`, `--guest-dir` and `--no-guest` if you used them
+    for the older install. If the upgrade does not find the older vmlab,
+    name its folders with `--old-bin-dir` and `--old-guest-dir`.
+  DOC
+
+  p <<DOC
+    Each other user with an older vmlab runs the upgrade once, without
+    `sudo`, after you added the account as above and its groups apply.
+  DOC
+
+  code sh { source = "vmlab account upgrade" }
+
+  p <<DOC
+    Open a new shell and check which vmlab runs. If `command -v vmlab` still
+    shows your old copy, `~/.local/bin` comes before `/usr/local/bin` in your
+    `PATH`. The upgrade prints the line that changes this.
+  DOC
+
+  code sh { source = "command -v vmlab && vmlab --version" }
+
+  p <<DOC
+    An install that is older than 0.51.0-alpha needs a step in between. The
+    installer then changes nothing and prints the steps: install 0.53.0-alpha
+    in the same place, start each lab once with it, stop its daemon, and run
+    the installer again.
   DOC
 
   h2 "Remove the machine install"

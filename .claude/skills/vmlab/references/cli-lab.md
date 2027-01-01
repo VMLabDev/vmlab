@@ -1230,6 +1230,17 @@ vmlab dns --json | jq '.segments[].zone.records[]'
 not be started or answered with a failure, exits 1 (`failed`). Exit 5 (`conflict`) means the
 supervisor tracks a lab with this name from another directory. A usage error exits 2.
 
+## vmlab account upgrade
+
+Turns an account from a vmlab in its home to the one installed for the whole
+machine. `install.sh` runs it for the account that installs, and each other user
+runs it once, without `sudo`. It asks whether to move the templates into the
+shared store, whether to remove the older programs and guest files, and for each
+running lab whether to stop it. Without a terminal each answer is no, and it
+lists what is left. Labs and snapshots keep working: a moved version leaves a
+link at its old place. `--old-bin-dir <DIR>` and `--old-guest-dir <DIR>` name an
+older install in another place.
+
 ## vmlab fastpath
 
 Shows which network fast-path tier the supervisor selected for switch traffic, and why the

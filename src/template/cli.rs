@@ -27,8 +27,8 @@ use crate::proto::{Event, SupRequest};
 use crate::template::catalog::CatalogSearch;
 use crate::template::registries::RegistryEntry;
 use crate::template::store_view::{
-    ForgottenUses, InstalledVersion, NeededVersion, PrunePlan, PushStarted, RunningOp, StoreEntry,
-    StoredVersion, TemplateScript, TemplateScripts, TemplateUse,
+    ForgottenUses, InstalledVersion, NeededVersion, PrunePlan, PushStarted, RunningOp, ScannedUses,
+    StoreEntry, StoredVersion, TemplateScript, TemplateScripts, TemplateUse,
 };
 
 /// The two fields a build needs from `template.list`: which templates the
@@ -125,6 +125,13 @@ pub enum TemplateCmd {
         /// folder. Not for a folder that you moved
         #[arg(long, value_name = "LAB FOLDER", conflicts_with = "json")]
         forget: Option<PathBuf>,
+        /// Find the labs below this folder, and then ask whether to drop the
+        /// reason "moved", which a move to the shared store leaves
+        #[arg(long, value_name = "FOLDER", conflicts_with_all = ["json", "forget"])]
+        scan: Option<PathBuf>,
+        /// With `--scan`, drop it without a question
+        #[arg(long, requires = "scan")]
+        yes: bool,
     },
     /// Prune superseded builds, keeping the latest usable builds. Dry-run
     /// unless `--yes`; builds still backing a clone are skipped unless `--force`.
@@ -293,10 +300,15 @@ pub fn cmd_template(cmd: TemplateCmd) -> Result<()> {
                 force,
                 used_by,
             } => rm(&sup, reference, force, used_by).await,
-            TemplateCmd::Uses { json, forget: None } => uses(&sup, json).await,
             TemplateCmd::Uses {
                 forget: Some(lab), ..
             } => forget_uses(&sup, lab).await,
+            TemplateCmd::Uses {
+                scan: Some(folder),
+                yes,
+                ..
+            } => scan_uses(&sup, folder, yes).await,
+            TemplateCmd::Uses { json, .. } => uses(&sup, json).await,
             TemplateCmd::Clean {
                 filter,
                 keep,
@@ -1000,6 +1012,10 @@ fn uses_table(rows: &[TemplateUse]) -> String {
     let lines: Vec<[String; 3]> = rows
         .iter()
         .map(|row| {
+            if row.moved {
+                let reason = "moved to the shared store, use not known (--scan finds the labs)";
+                return [row.template.clone(), "-".into(), reason.into()];
+            }
             let disk = row.disk.strip_prefix(&row.lab).unwrap_or(&row.disk);
             let reason = if row.there {
                 format!("disk {}", disk.display())
@@ -1044,6 +1060,38 @@ async fn forget_uses(sup: &SupClient, lab: PathBuf) -> Result<()> {
             lab.display()
         );
     }
+    Ok(())
+}
+
+/// `vmlab template uses --scan` (V8).
+async fn scan_uses(sup: &SupClient, folder: PathBuf, yes: bool) -> Result<()> {
+    let folder = abs_path(&folder)?;
+    let found: ScannedUses = ask(sup, SupRequest::StoreScanUses { folder }).await?;
+    for (lab, disks) in &found.labs {
+        println!("{}: {disks} disk(s)", lab.display());
+    }
+    println!("{} lab(s) found", found.labs.len());
+    for folder in &found.unread {
+        println!("not read: {}", folder.display());
+    }
+    if found.moved.is_empty() {
+        return Ok(());
+    }
+    println!("\nHeld because of their move alone, or for the labs above too:");
+    for version in &found.moved {
+        println!("  {version}");
+    }
+    let question = "Does your account have no other lab from before the move? With yes, only the \
+                    labs that vmlab knows hold these templates from now on.";
+    if !yes && !crate::cli::confirm(question)? {
+        println!("They stay held.");
+        return Ok(());
+    }
+    let dropped: Vec<StoredVersion> = ask(sup, SupRequest::StoreForgetMoved {}).await?;
+    println!(
+        "dropped the reason \"moved\" from {} version(s)",
+        dropped.len()
+    );
     Ok(())
 }
 
@@ -1356,7 +1404,7 @@ async fn registry_command(sup: &SupClient, command: RegistryCmd) -> Result<()> {
 // ---------------------------------------------------------------------------
 
 /// Round a byte count to a short human string (`1.8G`, `456M`, `512B`).
-fn human_size(bytes: u64) -> String {
+pub(crate) fn human_size(bytes: u64) -> String {
     const UNITS: [&str; 5] = ["B", "K", "M", "G", "T"];
     if bytes == 0 {
         return "-".to_string();

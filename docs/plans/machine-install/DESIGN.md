@@ -1,7 +1,7 @@
 # Machine install: the design
 
 > **Partly built.** This is the design for installing vmlab once for the whole machine.
-> Sections 2 to 6 and 9 are in the code. No release has the new layout yet, so
+> Sections 2 to 6, 9 and 10 are in the code. No release has the new layout yet, so
 > `install.sh` installs each released version per user, as before.
 > [The manual](../../manual/) describes both layouts and how the signed list selects one.
 
@@ -297,7 +297,7 @@ enough for it. A shared store needs them when a template is used too:
   ```
   Your account is in the group vmlab now. To use it, restart the computer.
   Without a restart:
-    1. Stop your labs (vmlab down in the folder of each lab) and run: vmlab daemon stop
+    1. Run: vmlab daemon stop. It also stops your labs.
     2. Save your work and log out. The next step ends every program of your account.
     3. As another user or as root: sudo systemctl restart user@<uid>.service
     4. Log in again.
@@ -456,22 +456,29 @@ The upgrade works from **v0.51.0-alpha**. An older install is left as it is. The
 to install v0.53.0-alpha with the same script first (`--version 0.53.0-alpha`, per user as
 before), to start each lab once, and to run the upgrade after that.
 
-v0.53.0-alpha is signed. Verify it with the existing release key.
-Versions v0.50 through v0.52 remain unsigned. *Test (7):* start with an
-install older than v0.51.0-alpha and follow the printed steps to the end.
+v0.53.0-alpha is signed, so this step verifies it with the existing release key, as each
+install does. Versions v0.50 through v0.52 remain unsigned. The installer asks the new vmlab
+(`vmlab account upgrade --check`) before it changes anything, also before it adds a member.
+The step in between is allowed on a machine that has the new layout already. *Test (7):*
+start with an install older than v0.51.0-alpha and follow the printed steps to the end.
 
-The installer never works in a home as root. It runs `vmlab account upgrade` as the
-account, which gets its new groups at once that way. Each other user of the machine runs the
+The installer never works in a home as root. Its last step is `vmlab account upgrade` as the
+account, which gets its new groups at once that way. It hands over the terminal only when this
+account sits at it: with `--user` for another account nobody is asked. The variables come from
+a login shell of the account, because those of the installer are of root. Each other user of the machine runs the
 same command without root. The command does these steps, and can be run again at any time:
 
 - **V1. Find.** It looks for vmlab in `~/.local/bin`, in the `PATH` of a login shell, and at the
   program of the running supervisor. It looks for guest files in the data folder and in
   `VMLAB_GUEST_ASSET_DIR`. `--old-bin-dir` and `--old-guest-dir` name other places. A file
   counts as an old install only when it says so itself (`--version`, the layout of the guest
-  files). *Test (7):* installs with each option of the old script, with `HOME` of root.
+  files). An account that cannot open the shared store is asked nothing and keeps all,
+  because the new vmlab does not work for it yet. *Test (7):* installs with each option of the old script, with `HOME` of root.
 - **V2. Wait for labs.** Templates and programs are moved or removed only when no daemon and no
   machine of the account runs. Otherwise it asks, for each lab by name, whether to stop it.
-  Without a yes the new version is installed, and the rest is listed as left to do. *Test
+  Without a yes the new version is installed, and the rest is listed as left to do. Daemons can
+  be below `/run/user/<uid>` and below `/tmp` (A11), and a lab daemon can be there without a
+  supervisor. Both places are looked at. A supervisor without a lab stops without a question. *Test
   (7):* a running lab, with yes, with no, and without a terminal.
 - **V3. Move templates, one version at a time.** At the old place stays a link for each version,
   because disks of labs, snapshots and frozen generations name the old path. The links
@@ -491,8 +498,10 @@ same command without root. The command does these steps, and can be run again at
   with a snapshot, a variant and a frozen generation starts before and after the move, on one
   file system and on two.
 - **V4. A break.** `.moved-<version>` without the version: when the shared store has the
-  version, the link goes into place, and otherwise it is deleted. `.old-<version>` without
+  version, the link goes into place, and otherwise it is deleted. When the shared store cannot
+  be read, or is not mounted, both links stay until it can. `.old-<version>` without
   the version goes back, which each older version of vmlab does too. With it, it is deleted.
+  A partial copy goes before the free space is measured.
   This runs at each start of the daemon and of the command. *Test (7):* kill after each step,
   then run again. No version is lost, and the lab starts.
 - **V5. The same version is there already.** When the disks have the same bytes and the metadata
@@ -500,7 +509,7 @@ same command without root. The command does these steps, and can be run again at
   in the private store and goes on being used by this account (S3). The text names it. *Test
   (7):* two users, equal and different.
 - **V6. Too little room.** On two file systems it prints the size and the free space before the
-  question. It moves a version only when it fits with 5 % to spare, and lists the rest. What
+  question. It moves a version only when the free space is its size and 5 % more, and lists the rest. What
   is left works from the private store. S6 is the way to a larger disk. *Test (7):* a small
   file system.
 - **V7. A store that is a link.** The command follows it and names the real folder in the

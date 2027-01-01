@@ -403,6 +403,8 @@ SRC
       | "Option" | "Meaning" |
       | "`--json`" | "Print a JSON array with `template`, `lab`, `disk` and `there` for each disk. `there` is false when the disk cannot be found." |
       | "`--forget <LAB FOLDER>`" | "Drop what the lab in this folder needs, after you deleted the folder. Not with `--json`." |
+      | "`--scan <FOLDER>`" | "Find the labs below this folder and record what their disks need. Then ask whether to drop the reason \"moved\". Not with `--json` or `--forget`." |
+      | "`--yes`" | "With `--scan`, drop that reason without a question." |
       | "`-h`, `--help`" | "Print help." |
   }
 
@@ -422,9 +424,20 @@ SRC
     `--forget` on the server.
   DOC
 
+  p <<DOC
+    [vmlab account upgrade](cmd_account) holds each template that it moves,
+    because labs from before can need it and are in no list. Such a template
+    has a line of its own here. `--scan` looks for labs below a folder, also
+    in worktrees, and prints each one and each folder that it could not read.
+    Say yes only when your account has no lab in another place. From then on
+    only the disks that vmlab knows hold the template. Without a terminal
+    the command needs `--yes`, and fails otherwise.
+  DOC
+
   code sh { source = <<'SRC'
 vmlab template uses
 vmlab template uses --forget ~/labs/old
+vmlab template uses --scan ~
 SRC
   }
 
