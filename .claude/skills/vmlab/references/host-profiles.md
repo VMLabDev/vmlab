@@ -87,9 +87,9 @@ host {
 | `ffmpeg` | utf8 | `ffmpeg` on `PATH` | Path to the ffmpeg that encodes console recordings (cli-machine.md, `vmlab record`); needs `libx264` for `.mp4`, `libvpx-vp9` for `.webm`. Read by the lab daemon when a recording starts and checked then (`-encoders`); never looked for at `up` without `--record`. |
 | `fastpath` | utf8 | `auto` | Network fast path: `auto` probes, `off` forces userspace, `sockmap` and `afxdp` force a kernel tier. |
 | `oci_chunk_size` | ByteSize | `512MiB` | OCI layer chunk size for `vmlab template push` (see templates.md). |
-| `config_weave_bin_dir` | utf8 | `~/.local/share/config-weave/bin` | Directory holding the config-weave guest binaries playbooks push (see automation.md). |
+| `config_weave_bin_dir` | utf8 | bundled `../config-weave`, then `~/.local/share/config-weave/bin` | Directory holding the config-weave guest binaries playbooks push (see automation.md). |
 | `workspace_max_file` | ByteSize | `256MiB` | Workspace syncer per-file size guard. A larger file is refused by name (see dev-machines.md). |
-| `vmlab_hv` | utf8 | `vmlab-hv` on PATH | The vmlab-hv binary machines on `hypervisor = "vmlab"` run (PRD §22). |
+| `vmlab_hv` | utf8 | bundled `../hv/bin/vmlab-hv`, then PATH | The vmlab-hv binary machines on `hypervisor = "vmlab"` run (PRD §22). |
 | `apple {}` | child | none | Apple's values that vmlab cannot ship: `smc_osk`, `pmp_clpc_name`, `dcp_interface` and the `image_key` blocks (see "`apple {}`" below). |
 | `apple_smc_osk` | utf8 | none | Deprecated: the old place of `apple { smc_osk }`. Still read, with a warning; an error when both are set. |
 | `hypervisor {}` | child | `qemu` for both | Default hypervisor per machine kind, `container` and `vm`, each `qemu` or `vmlab`; a machine's own `hypervisor` wins. |
@@ -185,7 +185,7 @@ Pick it for a container to try it on one machine inside an otherwise-QEMU lab.
 Keep QEMU for VMs, for `qemu_args`, and for any container that must also run
 on a host without KVM. What differs on a vmlab-hv machine:
 
-- `up` checks for the binary (`vmlab_hv`, else `vmlab-hv` on `PATH`) before it
+- `up` checks for the binary (`vmlab_hv`, then the bundle, then `vmlab-hv` on `PATH`) before it
   starts anything, as it does `qemu-system-<arch>`.
 - Its log is `vmlab-hv.log` beside the console log, where QEMU's is `qemu.log`.
 - `vmlab status -v` shows `hypervisor=vmlab` (every machine shows its value).
@@ -315,7 +315,7 @@ and secure boot alike:
 
 1. `firmware_dir` from the host config, `<dir>/<arch>/`. Authoritative for an
    arch it has a directory for: a missing pair is an error, not a fall-through.
-2. The bundled set, under `$VMLAB_GUEST_ASSET_DIR`, `/usr/share/vmlab/guest`,
+2. The bundled set, under `$VMLAB_GUEST_ASSET_DIR`, the running build's `../guest`, `/usr/share/vmlab/guest`,
    `~/.local/share/vmlab/guest`, in that order.
 3. The host's distro firmware at its well-known paths (riscv64 always lands
    here — nothing is bundled for it).
@@ -367,7 +367,8 @@ vmlab follows the XDG layout and honours each variable that overrides it.
 | Path | Holds |
 | --- | --- |
 | `~/.config/vmlab/` | `config.wcl` and the `profiles/` directory of user profiles. |
-| `~/.local/share/vmlab/` | The template store under `templates/` and the container image cache under `oci/`. |
+| `/var/lib/vmlab/templates/` | The shared store for members of `vmlab`. See templates.md. |
+| `~/.local/share/vmlab/` | Private templates under `templates/` and the container image cache under `oci/`. |
 | `~/.local/share/config-weave/bin/` | Where config-weave's own install puts its guest binaries. |
 | `~/.local/state/vmlab/` | Daemon state, per-lab logs and event history. |
 | `$XDG_RUNTIME_DIR/vmlab/` | Control sockets: the supervisor's, each lab's, and per-VM QMP, agent and VNC sockets. |

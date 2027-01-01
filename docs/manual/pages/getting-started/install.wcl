@@ -4,160 +4,220 @@ page gs_install {
   chapter_header "Install" {
     kicker       = "Getting started · tutorial"
     reading_time = "7 min read"
-    updated      = "2026-10-05"
-    version      = "vmlab 0.9"
+    updated      = "2027-01-01"
+    version      = "Development"
   }
 
   p <<DOC
-    This tutorial puts the `vmlab` binary and its guest-side assets on your
-    host, installs the tools it drives, and explains what those assets are. At the end
-    `vmlab --version` prints a version and your host is ready for
+    Install vmlab and its guest assets, then use your package manager
+    to add the runtime tools your labs need. Check the installation with
+    `vmlab doctor` before you start
     [Your first lab](gs_first_lab).
   DOC
 
   h2 "Before you start"
 
   list {
-    li "A Linux host, or Windows with WSL 2. There is no macOS build, because vmlab drives QEMU/KVM."
-    li "For x86 guests and lab containers, vmlab-hv and `/dev/kvm` present and writable by your user. On WSL 2 this needs the nested-virtualisation setting described at the end of this chapter."
+    li "An x86_64 Linux host or Windows with WSL 2, and sudo access to install for the machine."
+    li "For x86 guests and lab containers, `/dev/kvm` present and writable by your user. On WSL 2 this needs the nested-virtualisation setting described at the end of this chapter."
     li "A package manager for the tools your guests need. The package names below are Debian and Ubuntu names. Other distributions ship the same tools under different names."
     li "`curl` or `wget` for the installer, and a Rust toolchain only if you build from source."
     li "For release downloads, cosign v2.6.1 (exact version) to verify the release key signature and `sha256sum` to check the assets."
   }
 
-  h2 "Install the CLI"
+  h2 "Install on a clean machine"
 
   p <<DOC
-    The installer downloads a prebuilt Linux x86_64 binary from the GitHub
-    release and installs it as `~/.local/bin/vmlab` with mode 0755.
-    From the same release it then
-    installs the guest assets into `~/.local/share/vmlab/guest/`, which the
-    section on guest assets below describes. vmlab publishes pre-releases only,
-    so pass `--pre`. Without it the installer looks for a stable release, finds
-    none, and stops with a message telling you to add the flag. If `--pre`
-    reports that it could not fetch releases from the GitHub API, retry
-    later or pin a known version to skip the lookup.
+    Run this as the account that will use vmlab. Use `--pre` for the latest
+    pre-release or `--version <X>` for a specific version. The signed list
+    of files decides the layout. The machine install below applies to
+    releases with `vmlab-system-<version>.tar.gz` in `SHA256SUMS`.
+    Through v0.53.0-alpha, follow "Older releases" below.
   DOC
 
   code sh { source = "curl -fsSL https://vmlab.io/install.sh | sh -s -- --pre" }
 
   p <<DOC
-    To pin a version, pass `--version <X>` with a release tag instead of
-    `--pre`, or set `VMLAB_VERSION`. To
-    install somewhere other than `~/.local/bin`, pass `--bin-dir <dir>` or set
-    `VMLAB_INSTALL_DIR`. If the target directory is not on your `PATH`, the
-    installer prints the `export` line to add.
+    The installer uses sudo. It verifies the signature and checksums and
+    installs vmlab, the matching vmlab-hv and viewer, guest assets, config-weave
+    and helpers together under `/usr/local/lib/vmlab/<build>/`. Commands in
+    `/usr/local/bin` link through `/usr/local/lib/vmlab/current`. The viewer
+    icons are installed too. The port service stays inactive unless you set
+    up [server mode](cmd_server).
   DOC
 
   p <<DOC
-    `--no-guest` installs the binary alone. `--guest-dir <dir>`, or
-    `VMLAB_GUEST_DIR`, puts the guest assets somewhere other than
-    `~/.local/share/vmlab/guest/`; vmlab does not search an arbitrary
-    directory, so the installer then prints the `VMLAB_GUEST_ASSET_DIR`
-    setting that points vmlab at it.
+    The installer adds you to `vmlab`, and to the device groups `kvm` and,
+    where needed, `render` when available. Restart the computer so both your
+    login and your daemon get the new groups. Run these checks without sudo.
+  DOC
+
+  code sh { source = <<'SRC'
+command -v vmlab
+vmlab --version
+vmlab-hv --version
+vmlab doctor
+vmlab daemon status
+SRC
+  }
+
+  p <<DOC
+    With systemd, `vmlab-daemon.service` starts one supervisor per member
+    as that user. The installer enables lingering so it can start at boot.
+    If lingering fails, log in to start it. The unit uses the systemd user
+    manager's `PATH`, which normally includes `/usr/local/bin` and may omit
+    `~/.local/bin`. For extra tools put a line such as
+    `PATH=/usr/local/bin:/usr/bin:/bin:$HOME/.local/bin` in
+    `~/.config/environment.d/60-vmlab.conf` before restarting.
+    Without systemd the first command that needs the daemon starts it.
   DOC
 
   p <<DOC
-    The network fabric needs no privilege. Its optional eBPF fast path, which
-    [vmlab fastpath](cmd_fastpath) reports on, needs `CAP_BPF` and
-    `CAP_NET_ADMIN`, and only one small helper holds them: `vmlab-fastpath`,
-    which the installer puts beside `vmlab`. Each daemon that selects a kernel
-    tier starts its own helper and asks it to create taps and to load, attach
-    and update vmlab's own XDP and sockmap programs. The helper refuses every
-    other request, will not point the forwarding table at an interface it did
-    not create, and exits with its daemon. The `vmlab` binary never gets a
-    capability. Installed as an ordinary user from a terminal, the installer
-    asks whether to grant the helper those two capabilities, and on yes runs
-    `sudo setcap cap_bpf,cap_net_admin+ep` on it. Any program running as you
-    can then start the helper and make those requests. No other user can:
-    the installer leaves the helper executable by its owner alone (mode
-    0700), and a helper that holds file capabilities refuses a caller who
-    is neither the owner of its file nor root. A helper that root owns
-    serves every user, because only the administrator can have granted
-    it. `--fastpath` grants
-    them without asking, `--no-fastpath` never offers, and
-    `VMLAB_FASTPATH_CAPS=yes|no|ask` sets the same choice. With no terminal to
-    ask on, the installer prints the `setcap` command instead. It offers
-    nothing when run as root, whose helpers hold every capability already, or
-    on WSL 2, which cannot run the fast path, and it says so when the helper
-    sits on a `nosuid` mount, where the kernel ignores file capabilities.
-    Replacing the helper drops its capabilities, so every install asks again.
-    The helper is checked before `vmlab` is replaced, so a helper that fails
-    its checksum leaves the earlier install whole. When the installer cannot
-    download the helper of the release, it removes the helper of the earlier
-    install and says so: the fast path is off until an install brings one.
-    Daemons already running keep the helpers they started: run `vmlab daemon
-    stop` before `vmlab fastpath`.
+    Each machine install and update sets `CAP_BPF` and `CAP_NET_ADMIN` on
+    `vmlab-fastpath` automatically. Any program running as a member can ask
+    this helper to create taps and run vmlab's BPF programs. Use
+    `--no-fastpath` to skip the grant. If the capability probe fails, the
+    installer warns and continues. Networking works in userspace.
+    Check the active tier with [vmlab fastpath](cmd_fastpath).
+  DOC
+
+  h2 "Add another user"
+
+  p <<DOC
+    Members of `vmlab` must trust each other with their guests. Every
+    member can read, replace or delete another member's templates in
+    `/var/lib/vmlab/templates`. Template login passwords are readable in
+    plain text. Never put a password you use elsewhere in a shared template.
+    The fallback `qemu-img` check is weaker because it checks the disk chain
+    before the tool opens it. The built-in reader checks the open files.
+    Review a first-boot script before accepting it with `vmlab template trust`.
   DOC
 
   p <<DOC
-    The installer also puts `vmlab-port` beside `vmlab`, the port service of
-    the unfinished [server mode](cmd_server). Nothing starts it unless you
-    install it as a service.
+    Replace `alex` with the existing account name. On an installed machine
+    this only adds the user. Leave out `--pre` and `--version`.
+  DOC
+
+  code sh { source = "curl -fsSL https://vmlab.io/install.sh | sh -s -- --user alex" }
+
+  p <<DOC
+    Restart as above, then run the checks as the new user. To avoid a
+    reboot on systemd, first run `vmlab daemon stop` as the affected user
+    (this stops their labs), save all work and log out. From another
+    administrator account run `sudo systemctl restart user@1001.service`,
+    replacing 1001 with the result of `id -u alex`. This ends all that
+    user's processes. Log in again. Without systemd, stop the daemon and
+    log out and back in.
+  DOC
+
+  p <<DOC
+    Labs, sockets, state, registry credentials and host settings including
+    Apple image keys stay private to each account. Private templates in
+    `~/.local/share/vmlab/templates` remain visible to their owner.
+    See [Templates and the store](guide_templates) for store selection.
+  DOC
+
+  h2 "Update the machine"
+
+  p <<DOC
+    Run the install command again. Running labs keep their original build.
+    When ready, each user runs `vmlab daemon stop` (stops all their labs)
+    and then `vmlab up` in each lab they want back. To manage a lab before
+    switching, use the old executable named by the installer. Explicit
+    `vmlab_hv` and `vmlab_hv_viewer` settings still override the bundle.
+  DOC
+
+  h2 "Upgrade of an older install"
+
+  p <<DOC
+    The install command also upgrades a vmlab in your home, from
+    0.51.0-alpha on. Labs, snapshots, settings and your daemon stay yours.
+    When the new version is in place, the installer runs
+    [vmlab account upgrade](cmd_account) as your account. It asks two
+    things: whether to move your templates into the shared store, and
+    whether to remove the older programs and guest files. You can say no to
+    both. Then the older files stay, your labs go on using your own
+    templates, and you can run the command again later.
+  DOC
+
+  p <<DOC
+    Nothing is moved or removed while a lab runs. The command asks for each
+    running lab whether to stop it. Labs of the older version start with the
+    new one as they are, with their snapshots, before and after the move.
+  DOC
+
+  p <<DOC
+    Leave out `--bin-dir`, `--guest-dir` and `--no-guest` if you used them
+    for the older install. If the upgrade does not find the older vmlab,
+    name its folders with `--old-bin-dir` and `--old-guest-dir`.
+  DOC
+
+  p <<DOC
+    Each other user with an older vmlab runs the upgrade once, without
+    `sudo`, after you added the account as above and its groups apply.
+  DOC
+
+  code sh { source = "vmlab account upgrade" }
+
+  p <<DOC
+    Open a new shell and check which vmlab runs. If `command -v vmlab` still
+    shows your old copy, `~/.local/bin` comes before `/usr/local/bin` in your
+    `PATH`. The upgrade prints the line that changes this.
+  DOC
+
+  code sh { source = "command -v vmlab && vmlab --version" }
+
+  p <<DOC
+    An install that is older than 0.51.0-alpha needs a step in between. The
+    installer then changes nothing and prints the steps: install 0.53.0-alpha
+    in the same place, start each lab once with it, stop its daemon, and run
+    the installer again.
+  DOC
+
+  h2 "Remove the machine install"
+
+  code sh { source = "curl -fsSL https://vmlab.io/install.sh | sh -s -- --uninstall" }
+
+  p <<DOC
+    Remove an installed server port service with `vmlab server uninstall`
+    first. Stopping a running daemon requires confirmation and stops its
+    labs. Removal takes out all installed builds including vmlab-hv and
+    the user unit. Deleting shared templates and removing the group are
+    separate questions. Keep the templates if any lab depends on them.
+    The group stays while the store remains. Without a terminal each
+    answer defaults to no. Private data, device groups and lingering stay.
+  DOC
+
+  h2 "Older releases"
+
+  p <<DOC
+    A release without the system archive installs per user on a host
+    without the machine install. Add `~/.local/bin` to `PATH`. Guest files
+    go in `~/.local/share/vmlab/guest` by default. Only this layout accepts
+    `--bin-dir`, `--guest-dir` and `--no-guest` and asks before granting
+    capabilities to the private helper. Use `--fastpath` to grant them
+    without a prompt. For a custom guest directory set
+    `VMLAB_GUEST_ASSET_DIR` for the daemon. These releases use the
+    private store at `~/.local/share/vmlab/templates` by default.
   DOC
 
   h3 "Install vmlab-hv"
 
   p <<DOC
-    x86 guests and lab containers on x86_64 hosts use vmlab-hv. The CLI installer does not
-    install it, but its `--fetch` option downloads the bundle,
-    `vmlab-hv-<version>-linux-x86_64.tar.gz`, from the same release as your
-    CLI and checks it the way it checks the CLI: the cosign signature of the
-    release's `SHA256SUMS`, then the bundle against its line in that file.
-    The bundle reaches the current directory only when both checks pass and
-    its name is unused. If a file, directory or symlink already has that name,
-    `--fetch` fails. Run the commands below in a fresh directory to keep an
-    earlier download. Do not check the bundle against
-    the `.sha256` file published beside it. No signature covers that file,
-    so whoever can replace the bundle can replace it too. Set `VERSION`
-    below to the version of your CLI without the leading `v`.
+    Skip this step for a machine install. For older releases, fetch the
+    matching hypervisor separately in an empty directory. Set VERSION to your CLI version. The installer
+    verifies the signature and checksum with `--fetch`. Keep the extracted
+    directory together and add its bin directory to the daemon's PATH.
   DOC
 
   code sh { source = <<'SRC'
-VERSION=0.9.0-alpha
+VERSION=0.53.0-alpha
 ASSET="vmlab-hv-$VERSION-linux-x86_64.tar.gz"
-rm -f "$ASSET"
-mkdir -p "$HOME/.local/opt"
-curl -fsSL https://vmlab.io/install.sh | sh -s -- --version "$VERSION" --fetch "$ASSET" &&
+mkdir -p "$HOME/.local/opt" &&
+  curl -fsSL https://vmlab.io/install.sh | sh -s -- --version "$VERSION" --fetch "$ASSET" &&
   tar -xzf "$ASSET" -C "$HOME/.local/opt" &&
-  "$HOME/.local/opt/vmlab-hv-$VERSION-linux-x86_64/install-viewer-icons.sh"
-export PATH="$HOME/.local/opt/vmlab-hv-$VERSION-linux-x86_64/bin:$PATH"
-SRC
-  }
-
-  p <<DOC
-    Run the icon installer as your desktop user. It installs a hidden
-    `dev.vmlab.viewer.desktop` into `~/.local/share/applications` and the
-    matching PNG and SVG icons into `~/.local/share/icons/hicolor`.
-    If you set `XDG_DATA_HOME`, it uses that directory instead.
-    Wayland uses the viewer's app ID to find this icon; X11 also receives
-    an embedded icon. The desktop entry adds no application-menu item.
-    Run the helper again when the bundle's icons change.
-  DOC
-
-  p <<DOC
-    Keep the extracted `bin/`, `lib/` and `libexec/` directories together.
-    The bundle includes `vmlab-hv-viewer`, virglrenderer 1.3.0 and its Venus
-    render server. Relative RUNPATHs find the bundled libraries without
-    `LD_LIBRARY_PATH`. The `vmlab-hv` launcher sets `RENDER_SERVER_EXEC_PATH`
-    to the bundled server unless you already set it.
-    The bundle's `README` records the vmlab commit and lists the host
-    libraries it still needs, including EGL, GBM, the Vulkan loader, PipeWire,
-    PulseAudio and the viewer's Wayland or X11 client libraries. Install your
-    GPU driver separately. Firmware comes from the existing guest assets.
-  DOC
-
-  p <<DOC
-    Instead of adding the bundle to `PATH`, set its launcher path in your
-    host config. vmlab finds the viewer beside it. If the supervisor is
-    already running, stop your labs and restart it to load the new config.
-  DOC
-
-  code wcl { filename = "~/.config/vmlab/config.wcl" source = <<'SRC'
-import <vmlab-host.wcl>
-host {
-  vmlab_hv = "/absolute/path/to/vmlab-hv-0.9.0-alpha-linux-x86_64/bin/vmlab-hv"
-}
+  "$HOME/.local/opt/vmlab-hv-$VERSION-linux-x86_64/install-viewer-icons.sh" &&
+  export PATH="$HOME/.local/opt/vmlab-hv-$VERSION-linux-x86_64/bin:$PATH"
 SRC
   }
 
@@ -199,7 +259,7 @@ SRC
   p <<DOC
     `target/dist/` then holds the release binary
     `vmlab-<version>-linux-x86_64`, the guest bundle
-    `vmlab-guest-<version>.tar.gz` and
+    `vmlab-guest-<version>.tar.gz`, `vmlab-system-<version>.tar.gz` and
     `vmlab-hv-<version>-linux-x86_64.tar.gz` with their `.sha256` files, and the BPF objects
     rebuilt under `bpf/`. The first run builds the image and every target
     from cold. Later runs are incremental, because cargo's caches and target
@@ -220,18 +280,16 @@ SRC
   h2 "Install the runtime tools"
 
   p <<DOC
-    vmlab does not bundle QEMU. It finds the emulators and helper tools on
-    your `PATH`. UEFI firmware is the exception: the guest assets carry
-    vmlab's own OVMF and AAVMF, secure boot included, so the distribution's
-    firmware packages are optional on x86_64 and aarch64. The package list
-    below covers every guest architecture and every feature described in this
+    vmlab-hv runs the guests. Install the tools your labs need on the
+    daemon's PATH. The guest bundle includes UEFI firmware. Install your
+    graphics driver separately. The list below covers common labs in this
     manual.
   DOC
 
   code sh { source = <<'SRC'
 sudo apt-get update
 sudo apt-get install -y --no-install-recommends \
-  qemu-system-arm qemu-system-misc qemu-utils \
+  squashfs-tools qemu-utils \
   seabios swtpm \
   tesseract-ocr passt \
   xorriso mtools dosfstools samba
@@ -241,7 +299,6 @@ SRC
   table {
     rows:
       | "Package" | "Provides" | "Needed for" |
-      | "`qemu-system-arm`, `qemu-system-misc`" | "`qemu-system-aarch64`, `qemu-system-riscv64`" | "Optional: aarch64 and riscv64 guests on QEMU, to troubleshoot. vmlab-hv runs both. Install only the architectures you use." |
       | "`qemu-utils`" | "`qemu-img`" | "Optional. vmlab makes clones, snapshots and template disks itself; `qemu-img` runs them only when `VMLAB_IMAGE_TOOL=qemu-img` selects it as a fallback" |
       | "`seabios`" | "BIOS firmware" | "Booting `firmware = \"seabios\"` guests; usually pulled in by QEMU itself" |
       | "`ovmf`, `qemu-efi-aarch64`, `qemu-efi-riscv64`" | "The distribution's UEFI firmware" | "Optional. vmlab boots its bundled firmware first and falls back to these only when the guest assets are missing" |
@@ -255,8 +312,8 @@ SRC
   p <<DOC
     Two more tools are optional. `sqfstar` from `squashfs-tools` is required
     the first time you run a container, because vmlab flattens the image's
-    layers into a squashfs. A VNC viewer is required for `vmlab console` and
-    `gui = true`; `remote-viewer` from `virt-viewer` is preferred because it
+    layers into a squashfs. The native viewer ships with the machine install.
+    For VNC fallback, `remote-viewer` from `virt-viewer` is preferred because it
     dials the display's unix socket directly, and `gvncviewer` or `vncviewer`
     work over a local TCP bridge. Shared folders use `virtiofsd` when the host
     and guest both support it and fall back to the bundled `smbd` otherwise,
@@ -269,8 +326,8 @@ SRC
   p <<DOC
     vmlab checks for a missing tool when it first needs it, not at install
     time. `vmlab validate` probes the host only for `virtiofsd`, when a share
-    demands virtiofs and the installed one cannot serve it. A missing emulator is
-    reported by `vmlab up`, a missing `sqfstar` by the first container start,
+    demands virtiofs and the installed one cannot serve it. The first
+    container start reports a missing `sqfstar`,
     and a missing viewer by `vmlab console`.
   DOC
 
@@ -295,7 +352,8 @@ SRC
     rows:
       | "Location" | "When it is used" |
       | "`$VMLAB_GUEST_ASSET_DIR/`" | "An explicit override, when the variable is set" |
-      | "`/usr/share/vmlab/guest/`" | "A system-wide install" |
+      | "`../guest/` relative to the real executable directory" | "`/usr/local/lib/vmlab/current/guest/` for a new machine install" |
+      | "`/usr/share/vmlab/guest/`" | "Distribution fallback" |
       | "`~/.local/share/vmlab/guest/`" | "The per-user data directory" |
   }
 
@@ -308,30 +366,12 @@ SRC
 
   p <<DOC
     The installer places them for you. Every release carries
-    `vmlab-guest-<version>.tar.gz`, built on helios with every target: the
+    `vmlab-guest-<version>.tar.gz`, built on the release host with every target: the
     micro-VM asset for x86_64 and aarch64, the Rust agent for Linux x86_64,
     aarch64, riscv64 and x86, for Windows x86_64 and x86 and for Intel macOS, and the legacy
     agents for Windows NT, Windows 9x, DOS, old 32-bit Linux and TempleOS.
-    The installer downloads it from the same release as the binary, checks it
-    against the signed `SHA256SUMS` manifest, unpacks it next to the target
-    directory and renames it into place. The previous contents move aside
-    whole and are deleted, so nothing from an older version survives an
-    upgrade.
-  DOC
-
-  p <<DOC
-    If the guest download fails and the guest directory exists, the installer
-    stops before replacing either binary. With no guest directory it warns
-    and continues without the bundle. A checksum mismatch always stops the
-    install. An existing directory must belong to you and have the guest
-    bundle layout. Use `--no-guest` to manage guest assets separately.
-  DOC
-
-  p <<DOC
-    An interrupted upgrade can leave the CLI without guest assets or the
-    fast-path helper. Run the installer again to finish. If the CLI changed,
-    the installer keeps the previous guest directory out of the search path
-    and prints its backup location when it can perform cleanup.
+    A machine install checks the guest archive before switching builds.
+    A failed download leaves the previous build active.
   DOC
 
   h3 "Build the guest assets from source"
@@ -422,74 +462,15 @@ SRC
 
   callout "Guest assets are in place" {
     kind = :success
-    body = "`ls ~/.local/share/vmlab/guest/` lists `aarch64`, `agent` and `x86_64`. `cat ~/.local/share/vmlab/guest/x86_64/VERSION` prints a version stamp."
+    body = "Check `x86_64/VERSION` under `/usr/local/lib/vmlab/current/guest/` for a machine install or `~/.local/share/vmlab/guest/` after `just guest-install`."
   }
-
-  h2 "Upgrade of an older install"
-
-  p <<DOC
-    Releases after 0.53.0-alpha install vmlab once for the whole machine:
-    the programs in `/usr/local/bin`, and the templates in a store that the
-    members of the group `vmlab` share. Your labs, snapshots, settings and
-    your own daemon stay yours. The command that installs is also the one that
-    upgrades an install in your home, from 0.51.0-alpha on.
-  DOC
-
-  code sh { source = "curl -fsSL https://vmlab.io/install.sh | sh -s -- --pre" }
-
-  p <<DOC
-    It asks for the password of `sudo` once. When the new version is in
-    place, it runs [vmlab account upgrade](cmd_account) as your account, which
-    asks two things: whether to move your templates into the shared store,
-    and whether to remove the older programs and guest files. You can say no
-    to both. Then the older files stay, your labs go on using your own
-    templates, and you can run the command again later.
-  DOC
-
-  p <<DOC
-    Nothing is moved or removed while a lab runs. The command asks for each
-    running lab whether to stop it. Labs of the older version start with the
-    new one as they are, with their snapshots, before and after the move.
-  DOC
-
-  p <<DOC
-    `--bin-dir`, `--guest-dir` and `--no-guest` are for older releases. If you
-    used them, leave them out now. If the upgrade does not find the older
-    vmlab, name its folders with `--old-bin-dir` and `--old-guest-dir`.
-  DOC
-
-  p <<DOC
-    Each other user of the machine has to be in the group, and then runs the
-    upgrade for the own account once, without `sudo`.
-  DOC
-
-  code sh { source = <<'SRC'
-curl -fsSL https://vmlab.io/install.sh | sh -s -- --user bea   # an administrator
-vmlab account upgrade                                          # bea, after a new login
-SRC
-  }
-
-  p <<DOC
-    Open a new shell and check which vmlab runs. When `~/.local/bin` comes
-    before `/usr/local/bin` in your `PATH` and the older program is still
-    there, that one runs. The upgrade prints the line that changes this.
-  DOC
-
-  code sh { source = "command -v vmlab && vmlab --version" }
-
-  p <<DOC
-    An install that is older than 0.51.0-alpha needs a step in between. The
-    installer then changes nothing and prints the steps: install 0.53.0-alpha
-    in the same place, start each lab once with it, stop its daemon, and run
-    the installer again.
-  DOC
 
   h2 "On WSL 2"
 
   p <<DOC
-    vmlab treats WSL 2 as a first-class host. Its network fabric creates no
-    tap or bridge devices and needs no privileges, which is what makes the
-    Windows kernel a non-issue. Two things are specific to WSL 2.
+    Run the install command inside your Linux distribution. WSL 2 uses
+    userspace networking. Without systemd the daemon starts on demand.
+    Save work in all distributions before restarting WSL to apply groups.
   DOC
 
   p <<'DOC'
@@ -506,7 +487,7 @@ SRC
   }
 
   p <<DOC
-    **Viewers live on the Windows side.** `vmlab console --tcp` bridges a
+    **Using a Windows viewer.** `vmlab console --tcp` bridges a
     VM's VNC display to a localhost port and prints the address and the
     bridge's password, so a Windows
     VNC client can attach through WSL's localhost forwarding. Port forwards
@@ -514,8 +495,8 @@ SRC
   DOC
 
   p <<DOC
-    vmlab creates `$XDG_RUNTIME_DIR` at daemon start when a WSL session lacks
-    it. The full list of host settings, including the viewer choice and the
+    Without `$XDG_RUNTIME_DIR`, vmlab uses `/run/user/<uid>` if present,
+    otherwise a private runtime directory under `/tmp`. The full list of host settings, including the viewer choice and the
     template store location, is in [Host configuration and WSL 2](guide_host).
   DOC
 

@@ -97,7 +97,7 @@ DOC
 
   p <<'DOC'
 On the host, install what the table names for the guests you use. vmlab finds
-`waypipe` on `PATH`, and `vmlab-hv-viewer` beside vmlab-hv or on `PATH`. To
+`waypipe` on `PATH`, and `vmlab-hv-viewer` beside the configured hypervisor, in the running build's `../hv/bin` or on `PATH`. To
 use a binary somewhere else, set `waypipe` or `vmlab_hv_viewer` in the
 [host configuration file](ref_host). The CLI reads that file itself, so the
 change applies to the next `vmlab app run` with no daemon restart.

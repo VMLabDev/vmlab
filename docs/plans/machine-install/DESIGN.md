@@ -3,7 +3,7 @@
 > **Partly built.** This is the design for installing vmlab once for the whole machine.
 > Sections 2 to 6, 9 and 10 are in the code. No release has the new layout yet, so
 > `install.sh` installs each released version per user, as before.
-> Until it is released, [the manual](../../manual/) describes the install that exists.
+> [The manual](../../manual/) describes both layouts and how the signed list selects one.
 
 vmlab is installed for the machine and not for one account. Each user still has an own
 daemon, own labs and an own configuration. Templates are shared by the members of the
@@ -409,10 +409,8 @@ What a member reaches through the helper, from a review of its code:
   so a local build works too. `install.sh` is public after each merge, before a release
   with the new layout exists, so this rule comes with the first change of the script. On a
   machine with the new layout, and when started with `sudo` from an account, an older version
-  is refused, and the text has the right command. *Test (6):* the new script with `--version
-  0.53.0-alpha --insecure-skip-signature` gives the same files as the old script with the
-  same options. The option is not needed for this version, which has a signature since 2027. Without it
-  both scripts stop with the same text, which names the option. A build of our own is tested
+  is refused, and the text has the right command. *Test (6):* compare the files installed with `--version 0.53.0-alpha`
+  by the old and new scripts. This release is signed. A build of our own is tested
   with a throwaway key and `--release-key`.
 - **I2.** The script can be started with `sudo`, or without it, when it asks for it once. The
   work of root is one text inside the script, as the text for the helper is today. Root
@@ -458,10 +456,11 @@ The upgrade works from **v0.51.0-alpha**. An older install is left as it is. The
 to install v0.53.0-alpha with the same script first (`--version 0.53.0-alpha`, per user as
 before), to start each lab once, and to run the upgrade after that.
 
-v0.53.0-alpha has a signature, so this step checks it as each install does. The installer asks
-the new vmlab (`vmlab account upgrade --check`) before it changes anything, also before it adds
-a member. The step in between is allowed on a machine that has the new layout already.
-*Test (7):* an install older than v0.51.0-alpha follows the printed steps to the end.
+v0.53.0-alpha is signed, so this step verifies it with the existing release key, as each
+install does. Versions v0.50 through v0.52 remain unsigned. The installer asks the new vmlab
+(`vmlab account upgrade --check`) before it changes anything, also before it adds a member.
+The step in between is allowed on a machine that has the new layout already. *Test (7):*
+start with an install older than v0.51.0-alpha and follow the printed steps to the end.
 
 The installer never works in a home as root. Its last step is `vmlab account upgrade` as the
 account, which gets its new groups at once that way. It hands over the terminal only when this

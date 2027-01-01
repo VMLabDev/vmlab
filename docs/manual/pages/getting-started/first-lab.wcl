@@ -25,7 +25,7 @@ page gs_first_lab {
 
   list {
     li "vmlab is installed and `vmlab --version` works. See [Install](gs_install)."
-    li "The micro-VM guest asset for x86_64 is in place under `~/.local/share/vmlab/guest/x86_64/`. Containers boot from it."
+    li "The micro-VM guest asset for x86_64 is in place under `/usr/local/lib/vmlab/current/guest/x86_64/` (per user, `~/.local/share/vmlab/guest/x86_64/`). Containers boot from it."
     li "`sqfstar` from `squashfs-tools` is on your `PATH`. vmlab flattens the pulled image with it."
     li "Internet access from the host, to pull the `nginx:1.27` image from Docker Hub."
     li "Host port 18081 is free."

@@ -13,6 +13,14 @@
 # vmlab (docs/plans/machine-install/DESIGN.md). Each older release is installed
 # into the home of the account, as it always was.
 #
+# Machine installs and updates verify the same release signature and checksums
+# for vmlab, vmlab-hv (including the viewer) and guest files. /usr/local/bin
+# links through /usr/local/lib/vmlab/current. Members share /var/lib/vmlab/templates
+# and run a systemd user service each, or start on demand without systemd.
+# Each install and update sets CAP_BPF and CAP_NET_ADMIN on vmlab-fastpath
+# without asking unless --no-fastpath is given. An unsupported host gets a
+# warning and userspace networking. --uninstall removes both vmlab and vmlab-hv.
+#
 # Options / environment:
 #   --version <X>     install version X (e.g. 0.2.0-alpha); or set VMLAB_VERSION
 #   --pre             install the newest pre-release
@@ -89,8 +97,7 @@
 #
 # The prebuilt binary runs on Linux x86_64, including Windows via WSL 2.
 # x86 guests and lab containers require vmlab-hv and /dev/kvm. vmlab-hv
-# emulates aarch64 and riscv64 guests; QEMU runs them only when a setting
-# names it. The installer reports missing runtime tools.
+# emulates aarch64 and riscv64 guests. The installer reports missing runtime tools.
 
 set -eu
 

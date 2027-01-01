@@ -213,16 +213,8 @@ impl Running {
             );
             path
         } else {
-            let Some(home) = std::env::var_os("HOME") else {
-                eprintln!("skipping pc {name}: HOME is unset; set {variable}");
-                return None;
-            };
-            let path = PathBuf::from(home)
-                .join(".local/share/vmlab/templates")
-                .join(arch)
-                .join(name)
-                .join(version)
-                .join("disk.qcow2");
+            let path =
+                vmlab_hv_tests::installed(&format!("templates/{arch}/{name}/{version}/disk.qcow2"));
             if !path.is_file() {
                 eprintln!("skipping pc {name}: template {version} is missing; set {variable}");
                 return None;

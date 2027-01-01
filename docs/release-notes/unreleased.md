@@ -1,5 +1,47 @@
 # Unreleased
 
+## One install for the machine
+
+Run `curl -fsSL https://vmlab.io/install.sh | sh -s -- --pre` as your
+normal account. The installer uses sudo and installs, updates and removes
+vmlab and the matching vmlab-hv bundle together. Both use the same signed
+checksum list. Each install and update sets CAP_BPF and CAP_NET_ADMIN on
+vmlab-fastpath automatically unless you pass `--no-fastpath`. If the
+host lacks support the installer warns and networking uses the userspace
+path. Each tap belongs to the account that requested it.
+
+Restart to apply membership in `vmlab` and the device groups. Run
+`vmlab doctor` without sudo. Each user has a systemd user service or,
+without systemd, a daemon started on demand. To add another account use
+`--user NAME` alone. Members can read, replace and delete each other's
+templates in `/var/lib/vmlab/templates`. Add only people you trust with
+your guests. Labs, host settings and private templates stay per account.
+After updates, `vmlab daemon stop` stops your labs so the next command
+can start the new build. Use `--uninstall` for removal.
+
+## Upgrade of an older install
+
+The same command also upgrades an install in your home, from 0.51.0-alpha on.
+Nothing of yours is moved or removed, and no lab is stopped, without a yes.
+
+- The installer ends with `vmlab account upgrade`, which runs as your account.
+  It asks whether to move your templates into the shared store, and whether to
+  remove the older programs and guest files. Each other user with an older
+  vmlab runs it once, without `sudo`, after you added the account.
+- Labs, snapshots and worktree labs of the older version start before and after
+  the move. Each moved template leaves a link at its old place.
+- Without a terminal the upgrade moves and removes nothing, and prints what is
+  left to do.
+- If `vmlab_hv` or `vmlab_hv_viewer` in your host configuration names another
+  vmlab-hv than the installed one, the upgrade asks whether to delete that line.
+- `vmlab template uses --scan <folder>` finds the labs that you had before the
+  upgrade. Until then vmlab keeps each moved template from removal by other
+  users.
+- From a version before 0.51.0-alpha, install 0.53.0-alpha first. The installer
+  prints the steps.
+- `vmlab doctor` starts vmlab-hv once and names each shared library that the
+  computer does not have.
+
 ## Jarrah scripts and editor support
 
 Use `.jrh` for new scripts. vmlab still runs the exact `.ws` or `.wscript`
@@ -27,28 +69,3 @@ Check existing scripts for these changes in Jarrah 0.4.
   65,535 members. Build large literals in a loop. For E0281, simplify
   a complex `match` or add a catch-all arm.
 - `pad_left` and `pad_right` fail above 64 MiB of output.
-
-## Upgrade to the install for the whole machine
-
-The next install with `install.sh` puts vmlab into `/usr/local` for all users.
-It also upgrades an install in your home, from 0.51.0-alpha on. Nothing of
-yours is moved, removed or stopped without a yes.
-
-- The installer ends with `vmlab account upgrade`, which runs as your account.
-  It asks whether to move your templates into the store that the members of the
-  group `vmlab` share, and whether to remove the older programs and guest
-  files. Each other user runs the same command once, without `sudo`.
-- Labs, snapshots and worktree labs of the older version start before and after
-  the move. Each moved template leaves a link at its old place.
-- Without a terminal the upgrade moves and removes nothing, and prints what is
-  left to do.
-- vmlab now brings its own vmlab-hv. If `vmlab_hv` or `vmlab_hv_viewer` in your
-  host configuration names another one, the upgrade asks whether to delete that
-  line.
-- `vmlab template uses --scan <folder>` finds the labs that you had before the
-  upgrade. Until then vmlab keeps each moved template from removal by other
-  users.
-- From a version before 0.51.0-alpha, install 0.53.0-alpha first. The installer
-  prints the steps.
-- `vmlab doctor` starts vmlab-hv once and names each shared library that the
-  computer does not have.

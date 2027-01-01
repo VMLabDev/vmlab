@@ -82,7 +82,7 @@ shared folders of a guest, [s3-ports.md](s3-ports.md) the port forwards,
   paths.
 - A small vmlab program stays in the background on the client, serves files and
   ports, and starts by itself.
-- Templates stay on the server, which pulls and builds them. Each user has their own.
+- Templates stay on the server, which pulls and builds them. Members of `vmlab` share `/var/lib/vmlab/templates` alongside their private templates. Account settings and registry credentials stay private.
 - Shared folders use the same way. The guest works on the folder of the client, in
   both directions, and there is no synced copy. The client enforces read-only. A
   change on the client can show up about one second later.
@@ -150,6 +150,5 @@ Three short tests come before the steps that depend on them:
 - A folder of the server or of a guest that opens on the client. `vmlab cp` does this.
 - A synced copy of shared folders.
 - Roles, and a lab that a team shares.
-- A shared template store.
 - A native client for Windows or macOS.
 - One lab over several servers.
