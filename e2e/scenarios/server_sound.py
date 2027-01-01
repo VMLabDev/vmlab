@@ -71,11 +71,11 @@ class Pulse:
 
 
 class PipeWire:
-    env = {"PIPEWIRE_RUNTIME_DIR": SOUND, "XDG_CONFIG_HOME": f"{SOUND}/config"}
+    env = {"PIPEWIRE_RUNTIME_DIR": SOUND}
 
     def start(self, a: Accounts) -> list[subprocess.Popen]:
         microphone = PIPEWIRE.replace(SINK, "mic").replace("Audio/Sink", "Audio/Source/Virtual")
-        config = pathlib.Path(self.env["XDG_CONFIG_HOME"])
+        config = pathlib.Path("/home/dana/.config")
         for name, text in (("pipewire/pipewire.conf.d/speaker.conf", PIPEWIRE),
                            ("pipewire/pipewire.conf.d/microphone.conf", microphone),
                            ("wireplumber/wireplumber.conf.d/e2e.conf", "wireplumber.profiles = { main = { %s } }\n" % OFF)):
@@ -268,16 +268,16 @@ def close_window(a: Accounts, wid: str) -> None:
 
 
 def sound(a: Accounts, server, wid: str) -> str:
-    """A tone with marks, while the server records the machine too."""
+    """A tone with marks, while the server records the machine for the client too."""
     name, seconds = type(server).__name__, int(os.environ.get("VMLAB_E2E_SOUND_SECS") or 20)
-    video = pathlib.Path(f"/home/alice/{name}.mp4")
-    a.named("record", "start", f"{NAME}/snd", "-o", str(video))
+    video = pathlib.Path(f"/home/dana/{name}.mp4")
+    a.dana("record", "start", "snd", "-o", str(video))
     listeners = Listeners(a, server, wid, name)
     try:
         said = in_guest(a, "/opt/sound/tone.py", str(seconds), "5", timeout=seconds + 60)
     finally:
         listeners.end()
-        a.named("record", "stop", f"{NAME}/snd")
+        a.dana("record", "stop", "snd")
     want("breaks=0" in said, f"the guest itself played with breaks: {said}")
     count = len(range(1, seconds, 5))
     guest = Heard(listeners.files["guest"], False)
