@@ -40,6 +40,11 @@ impl Report {
         self.lines.push(format!("warning: {message}"));
     }
 
+    /// A fact that is no fault.
+    fn note(&mut self, message: &str) {
+        self.lines.push(format!("note: {message}"));
+    }
+
     fn finish(self) -> ExitCode {
         for line in self.lines {
             println!("{line}");
@@ -395,6 +400,9 @@ pub(super) fn run() -> ExitCode {
         report.warn(&warning);
     }
     weave(&mut report, &rt.block_on(version(&dir)));
+    for line in rt.block_on(super::daemon::start_report()) {
+        report.note(&line);
+    }
     report.finish()
 }
 

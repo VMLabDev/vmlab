@@ -240,7 +240,7 @@ pub(crate) fn place(command: &Command) -> Place {
         | Command::Daemon { .. }
         | Command::Vncbridge { .. }
         | Command::Appsession(_)
-        | Command::Supervisord
+        | Command::Supervisord { .. }
         | Command::Labd { .. }
         | Command::Linkd
         | Command::HandedOver

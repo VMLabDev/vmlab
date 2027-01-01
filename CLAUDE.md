@@ -371,6 +371,10 @@ Module map under `src/`:
   of `command` channels, mounts the files of `files` channels (`client_mount/`) and
   carries the VNC socket of a machine over `vnc` channels (`cli/console.rs` is the
   client's end).
+  `cli/daemon_unit.rs` is `vmlab-daemon.service`, the unit of the machine that
+  starts the supervisor of each user (`docs/plans/machine-install/DESIGN.md`
+  section 7; its text is `build/vmlab-daemon.service`), and whether it starts
+  with the machine.
   `cli/server.rs` is `vmlab server`; `cli/server_setup.rs` its `install` and
   `uninstall` (section 10), the units of each account and the server half of
   `status`.
