@@ -29,6 +29,8 @@ STORE = 'var/lib/vmlab/templates'
 UNIT = 'usr/local/lib/systemd/user/vmlab-daemon.service'
 LINKS = ('vmlab', 'vmlab-hv', 'vmlab-hv-viewer', 'config-weave')
 NEW, NEXT, OLD = '1.2.3', '1.3.0', '1.1.0'
+# The one that an install from before the upgrade takes first.
+BETWEEN = '0.53.0-alpha'
 
 # The group vmlab gets the number 0, the only one that the namespace has. Root has another one.
 TOOLS = {
@@ -77,12 +79,26 @@ def program(words: str) -> bytes:
     return f'#!/bin/sh\necho "{words}"\n'.encode()
 
 
+def vmlab(version: str) -> bytes:
+    """It says its version, and writes down how the installer starts the upgrade of an account."""
+    return f'''#!/bin/sh
+[ "$1" = account ] || {{ echo "vmlab {version}+abc"; exit; }}
+echo "$*" >> "$HOME/account.log"
+case "$*" in
+  *--check*) [ ! -e /etc/too-old ] || {{ echo "Error: too old. Nothing was changed." >&2; exit 1; }} ;;
+  *) [ ! -t 0 ] || {{ printf 'Move? [y/N] '; read -r answer; echo "moved: $answer"; }}
+     [ ! -e /etc/bad-upgrade ] || exit 1
+     echo "upgrade of $USER in $HOME with $XDG_DATA_HOME." ;;
+esac
+'''.encode()
+
+
 def make_release(folder: Path, version: str, system=True) -> None:
     hv = f'vmlab-hv-{version}-linux-x86_64'
     icon = 'share/icons/hicolor/16x16/apps/dev.vmlab.viewer.png'
     # The port service is a real program, so that a process can run from the folder of a version.
     files = {
-        f'vmlab-{version}-linux-x86_64': program(f'vmlab {version}+abc'),
+        f'vmlab-{version}-linux-x86_64': vmlab(version),
         f'vmlab-fastpath-{version}-linux-x86_64': program(f'helper {version}'),
         f'vmlab-port-{version}-linux-x86_64': Path(shutil.which('sleep')).resolve().read_bytes(),
         f'vmlab-guest-{version}.tar.gz': archive({'agent/BUILD': (version.encode(), 0o600),
@@ -106,7 +122,8 @@ def make_fixtures(folder: Path) -> Path:
     """The releases, and the installer with the checksums of their config-weave."""
     for version in (NEW, NEXT):
         make_release(folder / 'release' / version, version)
-    make_release(folder / 'release' / OLD, OLD, system=False)
+    for version in (OLD, BETWEEN):
+        make_release(folder / 'release' / version, version, system=False)
     weave = folder / 'release/weave'
     weave.mkdir()
     text = INSTALL.read_text()
@@ -380,14 +397,42 @@ class MachineInstall(unittest.TestCase):
         self.assertIn('sudo systemctl restart user@1001.service', said)
         self.assertIn('enable-linger ann', self.m.read('etc/systemctl.log'))
 
-    def test_an_older_vmlab_in_the_home_is_named(self):
-        self.m.write('home/ann/.local/bin/vmlab', 'old')
-        said = self.ok(self.m.install())
-        self.assertIn('/home/ann/.local/bin/vmlab', said)
-        self.assertIn('Rename the old file', said)
-        # Root does not look there itself.
-        self.assertIn('--reuid 1001', self.m.read('etc/setpriv.log'))
-        self.assertEqual(self.m.read('home/ann/.local/bin/vmlab'), 'old')
+    def test_the_upgrade_of_the_account_is_the_last_step(self):
+        """Root starts it as the account, and only the account itself is asked."""
+        said = self.ok(self.m.install(NEW, '--old-bin-dir', 'opt/old', '--old-guest-dir=/opt/guest', XDG_DATA_HOME='/of/root'))
+        self.assertTrue(said.rstrip().endswith('upgrade of ann in /home/ann with .'), said)
+        self.assertEqual(self.m.read('home/ann/account.log').splitlines(), [
+            'account upgrade --check --from-installer --old-bin-dir /opt/old',
+            'account upgrade --from-installer --old-bin-dir /opt/old --old-guest-dir /opt/guest'])
+        self.assertFalse((self.m.root / 'root/account.log').exists())
+        self.assertRegex(self.m.read('etc/setpriv.log'), r'--reuid 1001 .* account upgrade --from-installer')
+        start = f'sh /install.sh --version {NEW} --skip-checks'
+        for before, asked in (('SUDO_USER=ann SUDO_UID=1001', True), ('SUDO_USER=bea SUDO_UID=1002', False), ('', False)):
+            code, said = self.m.at_terminal(f'{before} {start} --user ann', 'y')
+            self.assertEqual(code, 0, said)
+            self.assertEqual('moved: y' in said, asked, said)
+        # What fails there does not undo the install.
+        self.m.write('etc/bad-upgrade', '')
+        self.assertIn('as ann: vmlab account upgrade', self.ok(self.m.install()))
+
+    def test_an_account_with_a_too_old_vmlab_changes_nothing(self):
+        self.m.write('etc/too-old', '')
+        self.refused(self.m.install(), 'too old')
+        self.untouched()
+        (self.m.root / 'etc/too-old').unlink()
+        self.ok(self.m.install())
+        self.m.write('etc/too-old', '')
+        groups = self.m.read('etc/group')
+        self.refused(self.m.install(None, '--user', 'bea'), 'too old')
+        self.assertEqual(self.m.read('etc/group'), groups)
+        # The step in between goes into the home, also beside an install of the machine.
+        old = self.m.root / 'home/ann/.local/bin/vmlab'
+        for version, taken in (('0.50.0-alpha', True), ('0.9.1', True), ('0.51.0-alpha', False), ('0.53.0-alpha', False)):
+            old.write_bytes(program(f'vmlab {version}'))
+            old.chmod(0o755)
+            result = self.m.install(BETWEEN, '--no-fastpath --no-guest', uid=1001)
+            self.assertEqual(result.returncode == 0, taken, f'{version}: {result.stderr}')
+        self.refused(self.m.install(OLD, uid=1001), '--uninstall')
 
     # ── Updates and breaks ───────────────────────────────────────────────────
 

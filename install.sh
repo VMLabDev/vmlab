@@ -37,6 +37,9 @@
 #   --user <name>     add this account to the group, not the one that calls
 #                     sudo. Without a version, on a machine that has vmlab, it
 #                     adds the account and installs nothing
+#   --old-bin-dir <dir>, --old-guest-dir <dir>
+#                     where the older vmlab of the account is, when --bin-dir or
+#                     --guest-dir put it there and the upgrade does not find it
 #   --uninstall       remove vmlab from the machine. Templates and the group
 #                     go only after a yes to each
 #
@@ -52,6 +55,10 @@
 #                     <base>/v<version>/<asset> (default:
 #                     https://github.com/VMLabDev/vmlab/releases/download);
 #                     point it at a local server to test the installer
+#
+# The older vmlab of an account goes on working until the account says yes to the
+# questions of `vmlab account upgrade`, which the installer starts at its end,
+# as the account. Each other account runs it itself.
 #
 # An install for the whole machine takes no variable of an account. Give them
 # to root instead: sudo VMLAB_RELEASE_BASE_URL=... sh install.sh ...
@@ -118,6 +125,8 @@ FASTPATH="${VMLAB_FASTPATH_CAPS:-ask}"
 MACHINE=/usr/local/lib/vmlab
 ACCOUNT=""
 UNINSTALL=0
+OLD_BIN_DIR=""
+OLD_GUEST_DIR=""
 # What was given that only an install in a home takes.
 HOME_ONLY="${VMLAB_INSTALL_DIR:+VMLAB_INSTALL_DIR }${VMLAB_GUEST_DIR:+VMLAB_GUEST_DIR }"
 
@@ -259,6 +268,8 @@ usage() {
     '  --help              show this help' \
     'For the whole machine:' \
     '  --user NAME         add this account to the group vmlab' \
+    '  --old-bin-dir DIR   where the older vmlab of the account is' \
+    '  --old-guest-dir DIR where its guest files are' \
     '  --uninstall         remove vmlab from the machine' \
     'Only for a release that installs into a home:' \
     '  --bin-dir DIR       binary destination (default ~/.local/bin)' \
@@ -267,6 +278,9 @@ usage() {
     '  --fastpath          request eBPF capabilities (privileged)'
   exit "${1:-0}"
 }
+
+# Root has another folder of now.
+full_path() { case "$1" in /*) printf '%s\n' "$1" ;; *) printf '%s\n' "${PWD%/}/$1" ;; esac; }
 
 # ── Parse args ──────────────────────────────────────────────────────────────
 while [ $# -gt 0 ]; do
@@ -283,6 +297,10 @@ while [ $# -gt 0 ]; do
     --no-fastpath) FASTPATH=no; shift ;;
     --user) [ $# -ge 2 ] && [ -n "$2" ] || err "--user needs the name of an account"; ACCOUNT="$2"; shift 2 ;;
     --user=*) ACCOUNT="${1#--user=}"; [ -n "$ACCOUNT" ] || err "--user needs the name of an account"; shift ;;
+    --old-bin-dir) [ $# -ge 2 ] && [ -n "$2" ] || err "--old-bin-dir needs an argument"; OLD_BIN_DIR="$(full_path "$2")"; shift 2 ;;
+    --old-bin-dir=*) [ -n "${1#*=}" ] || err "--old-bin-dir needs an argument"; OLD_BIN_DIR="$(full_path "${1#*=}")"; shift ;;
+    --old-guest-dir) [ $# -ge 2 ] && [ -n "$2" ] || err "--old-guest-dir needs an argument"; OLD_GUEST_DIR="$(full_path "$2")"; shift 2 ;;
+    --old-guest-dir=*) [ -n "${1#*=}" ] || err "--old-guest-dir needs an argument"; OLD_GUEST_DIR="$(full_path "${1#*=}")"; shift ;;
     --uninstall) UNINSTALL=1; shift ;;
     --skip-checks) SKIP_CHECKS=1; shift ;;
     --insecure-skip-signature) INSECURE_SKIP_SIGNATURE=1; shift ;;
@@ -509,15 +527,18 @@ find_account() {
   account_home="$(printf '%s\n' "$entry" | cut -d: -f6)"
 }
 
-# as_account <command...>: as the account that find_account found, with its
-# groups of now, without a terminal and without anything of this process.
-as_account() {
+# of_account <command...>: as the account that find_account found, with its
+# groups of now and without a variable of this process.
+of_account() {
   runtime=""
   [ ! -d "/run/user/$account_uid" ] || runtime="/run/user/$account_uid"
-  setsid -w setpriv --reuid "$account_uid" --regid "$account_gid" --init-groups \
+  setpriv --reuid "$account_uid" --regid "$account_gid" --init-groups \
     env -i HOME="$account_home" USER="$account" LOGNAME="$account" PATH=/usr/local/bin:/usr/bin:/bin \
-    LC_ALL=C ${runtime:+"XDG_RUNTIME_DIR=$runtime"} "$@" </dev/null 9>&-
+    LC_ALL=C ${runtime:+"XDG_RUNTIME_DIR=$runtime"} "$@" 9>&-
 }
+
+# as_account <command...>: the same, without a terminal.
+as_account() { of_account setsid -w "$@" </dev/null; }
 
 in_group() { id -nG -- "$account" | tr ' ' '\n' | grep -qxF -- "$1"; }
 
@@ -719,18 +740,32 @@ Without a restart:
   fi
 }
 
-# An older vmlab in the home, which the account looks for itself.
-say_hidden() {
+# ── The older vmlab in the home of the account (section 10) ─────────────────
+# Root does nothing in a home. The new vmlab does it, as the account.
+# can_upgrade <vmlab>: ends the install when the older one is from before the
+# upgrade, and prints the steps for that.
+can_upgrade() {
   [ -n "$account" ] || return 0
-  hidden="$(as_account sh -c 'for dir in "$HOME/.local/bin" "$HOME/bin" "$HOME/.cargo/bin"; do
-    if [ -e "$dir/vmlab" ] || [ -L "$dir/vmlab" ]; then printf "  %s\n" "$dir/vmlab"; fi
-  done')" || return 0
-  [ -z "$hidden" ] || say "
-$account also has an older vmlab at:
-$hidden
-It runs instead of the new one where its folder comes before $BIN in PATH.
-\`command -v vmlab\` in a new shell says which one runs. Rename the old file to
-use the new one: mv <file> <file>.old"
+  said="$(as_account "$1" account upgrade --check --from-installer ${OLD_BIN_DIR:+--old-bin-dir "$OLD_BIN_DIR"} 2>&1)" && return 0
+  printf '%s\n' "$said" >&2
+  exit 1
+}
+
+# upgrade_account: only the account itself is asked, when it sits at this
+# terminal. Otherwise the upgrade waits for nobody and says what is left.
+upgrade_account() {
+  [ -n "$account" ] || return 0
+  # The next installer does not wait for an answer.
+  exec 9>&-
+  set -- "$LIB/current/bin/vmlab" account upgrade --from-installer \
+    ${OLD_BIN_DIR:+--old-bin-dir "$OLD_BIN_DIR"} ${OLD_GUEST_DIR:+--old-guest-dir "$OLD_GUEST_DIR"}
+  if [ "$account" = "$CALLER" ] && terminal; then
+    of_account "$@" </dev/tty && return 0
+  else
+    as_account "$@" && return 0
+  fi
+  warn "vmlab is installed, but the upgrade of the account $account did not come to its end.
+It can run again at any time, as $account: vmlab account upgrade"
 }
 
 # ── The fast path ───────────────────────────────────────────────────────────
@@ -1028,10 +1063,12 @@ install_machine() {
   if can_have_caps; then caps=yes; fi
   if pick_folder; then
     say "The files of vmlab $VERSION are in place already."
+    can_upgrade "$LIB/$folder/bin/vmlab"
     make_group
     join_group
   else
     fill
+    can_upgrade "$new/bin/vmlab"
     make_group
     join_group
     seal
@@ -1073,8 +1110,8 @@ vmlab $VERSION is installed for the whole machine.
   fi
   say_hypervisor
   say_account
-  say_hidden
   say_old_daemons
+  upgrade_account
 }
 
 # ── --user alone ────────────────────────────────────────────────────────────
@@ -1085,11 +1122,12 @@ add_member() {
   [ -L "$LIB/current" ] || err "vmlab is not installed for the whole machine"
   check_group
   [ -n "$gid" ] || err "the group $GROUP is gone. Install vmlab again: $INSTALLER --pre --user $account"
+  can_upgrade "$LIB/current/bin/vmlab"
   join_group
   join_devices
   linger
   say_account
-  say_hidden
+  upgrade_account
 }
 
 # ── --uninstall ─────────────────────────────────────────────────────────────
@@ -1270,6 +1308,8 @@ ROOT_TEXT
 as_root() {
   work="$1"
   who="$ACCOUNT"
+  # Who sits at the terminal.
+  caller="${SUDO_USER:-}"
   if [ "$(id -u)" -eq 0 ]; then
     [ -n "$who" ] || who="${SUDO_USER:-}"
     if [ "$who" = root ] && [ -z "$ACCOUNT" ]; then who=""; fi
@@ -1278,7 +1318,8 @@ as_root() {
       eval "value=\${$name:-}"
       case "$value" in ''|0) ;; *) err "root takes no variable of an account, and $name is set. Unset it, or give it to root: sudo $name=... sh install.sh ..." ;; esac
     done
-    [ -n "$who" ] || who="$(id -un)"
+    caller="$(id -un)"
+    [ -n "$who" ] || who="$caller"
     again="--user $who"
     case "$work" in
       install) again="$again --version $ver"; printf 'vmlab %s is installed for the whole machine, which needs root. sudo may ask for your password.\n' "$ver" ;;
@@ -1291,7 +1332,8 @@ as_root() {
   capabilities=yes
   [ "$FASTPATH" != no ] || capabilities=no
   set -- PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C \
-    DO="$work" VERSION="${ver:-}" ACCOUNT="$who" COSIGN="${COSIGN:-}" FASTPATH="$capabilities" \
+    DO="$work" VERSION="${ver:-}" ACCOUNT="$who" CALLER="$caller" \
+    OLD_BIN_DIR="$OLD_BIN_DIR" OLD_GUEST_DIR="$OLD_GUEST_DIR" COSIGN="${COSIGN:-}" FASTPATH="$capabilities" \
     BASE_URL="${BASE_URL%/}" RELEASE_KEY="$RELEASE_KEY" RELEASE_KEY_FILE="$RELEASE_KEY_FILE" \
     INSECURE_SKIP_SIGNATURE="$INSECURE_SKIP_SIGNATURE" \
     sh -c "$(shared_text)
@@ -1388,7 +1430,8 @@ COSIGN="$(command -v cosign || true)"
 if [ -z "$FETCH" ]; then
   if lists "vmlab-system-${ver}.tar.gz"; then
     [ -z "$HOME_ONLY" ] || err "vmlab $ver is installed for the whole machine, in fixed places that each user finds and with the guest files of the same version. So it does not take: $HOME_ONLY
-Run this again without it."
+Run this again without it. If an older vmlab is in such a folder, name the folder with
+--old-bin-dir or --old-guest-dir."
     # Root asks for cosign itself. An account hears about it before sudo does.
     if [ "$(id -u)" -ne 0 ] && [ "$INSECURE_SKIP_SIGNATURE" -eq 0 ]; then need_cosign; fi
     as_root install
@@ -1396,7 +1439,13 @@ Run this again without it."
     exit 0
   fi
   [ -z "$ACCOUNT" ] || err "--user is for an install for the whole machine, and vmlab $ver installs into the home of one account"
-  if [ -L "$MACHINE/current" ]; then
+  # The step in between that `vmlab account upgrade` asks for: an account whose
+  # vmlab is older than the upgrade knows gets this version in its place.
+  case "$ver $("$BIN_DIR/vmlab" --version 2>/dev/null </dev/null || true)" in
+    "0.53.0-alpha vmlab 0."[0-9].*|"0.53.0-alpha vmlab 0."[1-4][0-9].*|"0.53.0-alpha vmlab 0.50."*) between=1 ;;
+    *) between=0 ;;
+  esac
+  if [ -L "$MACHINE/current" ] && [ "$between" -eq 0 ]; then
     err "vmlab is installed for the whole machine here, and vmlab $ver installs into the home of one account. Take a newer version, or remove the install of the machine first:
   curl -fsSL https://vmlab.io/install.sh | sh -s -- --uninstall"
   fi
