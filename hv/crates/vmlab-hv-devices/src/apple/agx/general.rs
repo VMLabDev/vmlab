@@ -69,6 +69,8 @@ pub const PARTS: usize = COUNT + Stages::ALL.len();
 pub enum Stages {
     Triangles,
     Rectangles,
+    /// Card #3864: lines, one by one or in a strip.
+    Lines,
     /// It captures the vertices and draws nothing.
     Capture,
     /// Those of a capture, which no thread computes again.
@@ -77,9 +79,10 @@ pub enum Stages {
 }
 
 impl Stages {
-    pub const ALL: [Stages; 5] = [
+    pub const ALL: [Stages; 6] = [
         Stages::Triangles,
         Stages::Rectangles,
+        Stages::Lines,
         Stages::Capture,
         Stages::KeptTriangles,
         Stages::KeptRectangles,
@@ -90,7 +93,7 @@ impl Stages {
         static WORDS: OnceLock<[Arc<Vec<u32>>; 3]> = OnceLock::new();
         let all = WORDS.get_or_init(|| VERTEX.map(|m| words(&m)));
         let n = match self {
-            Stages::Triangles | Stages::Rectangles => 0,
+            Stages::Triangles | Stages::Rectangles | Stages::Lines => 0,
             Stages::Capture => 1,
             Stages::KeptTriangles | Stages::KeptRectangles => 2,
         };
@@ -123,6 +126,7 @@ impl Stages {
                     ..RectStage::default()
                 }))
             }
+            Stages::Lines => Some(translate::general_lines(&places)),
             Stages::Capture => None,
         }
     }
