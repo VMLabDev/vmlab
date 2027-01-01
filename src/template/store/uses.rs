@@ -15,7 +15,6 @@
 use std::collections::BTreeSet;
 use std::ffi::OsStr;
 use std::os::fd::AsFd as _;
-use std::os::unix::fs::OpenOptionsExt as _;
 
 use nix::unistd::{Uid, User};
 use rustix::fs::{AtFlags, Mode, OFlags};

@@ -18,7 +18,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, anyhow, bail};
 
-use super::daemon;
+use super::daemon::{self, remote};
 use super::lab::{lab_status, registry_labs, release, root_for, rt};
 use crate::config::LabFile;
 use crate::config::model::{MachineCfg, VolumeSource};
