@@ -799,7 +799,7 @@ impl TemplateStore {
             && matches!(found, Err(e) if e.kind() == std::io::ErrorKind::NotFound)
     }
 
-    fn is_marked(&self, version: &StoredVersion) -> bool {
+    pub(super) fn is_marked(&self, version: &StoredVersion) -> bool {
         found_at(&self.marks_dir(version).join(my_mark())).is_some()
     }
 

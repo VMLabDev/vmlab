@@ -119,14 +119,26 @@ impl Fixture {
             self.old().join(variant_disk_rel("a")),
             "the disk of a lab never changes"
         );
-        vmlab_disk::ops::check(&self.clone(), None).unwrap();
+        qimg::tool().image_info(&self.clone()).unwrap();
         fs::read(&backing).unwrap();
+    }
+
+    /// Another account installed the same.
+    fn copy_to_shared(&self) {
+        let parent = self.new_place().parent().unwrap().to_path_buf();
+        self.store.ensure_folder(&parent).unwrap();
+        let done = Command::new("cp")
+            .arg("-r")
+            .args([self.old(), self.new_place()])
+            .status();
+        assert!(done.unwrap().success());
     }
 
     fn is_found_once(&self) {
         let found = self.store.list().unwrap();
         assert_eq!(found.len(), 1, "{found:?}");
-        assert!(found[0].disk_path.is_file());
+        let found = self.store.installed(ARCH, "t", "1").unwrap().unwrap();
+        assert!(found.disk_path.is_file());
     }
 
     fn is_moved(&self) {
@@ -197,14 +209,14 @@ fn the_same_version_in_both_stores() {
         let Some(f) = f.map(Fixture::ready) else {
             continue;
         };
-        crate::staging::copy_tree(&f.old(), &f.new_place()).unwrap();
+        f.copy_to_shared();
         f.store.share_tree(&f.new_place()).unwrap();
         assert_eq!(f.store.move_version(&v("1")).unwrap(), Moved::Linked);
         f.is_moved();
     }
 
     let f = Fixture::installed();
-    crate::staging::copy_tree(&f.old(), &f.new_place()).unwrap();
+    f.copy_to_shared();
     let disk = f.new_place().join(variant_disk_rel("a"));
     let mut bytes = fs::read(&disk).unwrap();
     *bytes.last_mut().unwrap() ^= 1;
@@ -308,7 +320,7 @@ fn the_process_that_ends() {
 #[test]
 fn a_break_at_each_step() {
     let same = |f: &Fixture| {
-        crate::staging::copy_tree(&f.old(), &f.new_place()).unwrap();
+        f.copy_to_shared();
         f.store.share_tree(&f.new_place()).unwrap();
     };
     type Make = fn() -> Option<Fixture>;
