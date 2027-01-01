@@ -22,6 +22,7 @@ fn main() {
         "vmlab-disk",
         "vmlab-hv",
         "vmlab-hv-agx",
+        "vmlab-hv-audio",
         "vmlab-hv-devices",
         "vmlab-hv-display",
         "vmlab-hv-firmware",
