@@ -210,6 +210,10 @@ pub struct StoreEntry {
     /// Absent unless the caller asked for the registry check.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub remote: Option<RemoteStatus>,
+    /// The version is in the private store of the account, beside the store
+    /// that the group shares. False where there is no shared store.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub private: bool,
     /// The version's installed variants (§6.6), in metadata order; empty for
     /// a base-only template.
     #[serde(default)]

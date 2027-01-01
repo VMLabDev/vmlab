@@ -270,7 +270,9 @@ SRC
     The table has columns `ARCH`, `TEMPLATE`, `VERSION`, `SIZE`, and
     `CREATED`. The `TEMPLATE` column shows the template's full registry path
     when its metadata names one, and the bare store name otherwise. An empty
-    store prints `no templates in the store`. With `--remote` the extra
+    store prints `no templates in the store`. Beside a shared store, a version of
+    your own store has `private` after its `CREATED` date, and `"private": true`
+    under `--json`. With `--remote` the extra
     column reads `yes` when the version is published, `no` when the registry
     is reachable and does not have it, `local` when the template names no
     registry, and `?` when the registry reference could not be asked. Under
