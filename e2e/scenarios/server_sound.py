@@ -339,8 +339,11 @@ def sound(a: Accounts, guest, server, wid: str) -> str:
     want(clicks < 200, f"a click: a step of {clicks}")
     behind, apart = near(came, played), near(came, white)
     recorded = whole(a.h, video, count, seconds)
+    # The viewer opens the sound server at the first sound, and what that takes too long is not heard.
+    (begin, end), (first, last) = tones(there.pcm)[1][0], stretches[0]
+    missing = (end - begin) - (last - first)
     result = (f"{guest.machine}, {name}: {seconds} s. First / median / largest / last: client after guest {ms(behind)}, sound after "
-              f"picture {ms(apart)}, in the recording {ms(recorded)}")
+              f"picture {ms(apart)}, in the recording {ms(recorded)}. Not heard at the start: {max(0, missing) * 1000:.0f} ms")
     a.h.log.write(f"[server_sound] {result}\n")
     want(0 < min(behind) and max(behind) < BEHIND, result)
     want(max(map(abs, apart)) < APART, result)
