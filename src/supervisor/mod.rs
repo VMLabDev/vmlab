@@ -242,8 +242,14 @@ async fn run_async(started_by: StartedBy) -> Result<()> {
     if swept != 0 {
         tracing::info!("cleared {swept} build working director(y|ies) left by a previous run");
     }
+    // A store that the account may not open yet does not keep the daemon from
+    // running: each command that needs it says why.
+    let store = crate::template::TemplateStore::open(&host_cfg).unwrap_or_else(|error| {
+        tracing::warn!("{error:#}");
+        crate::template::TemplateStore::new(crate::paths::private_template_store_dir())
+    });
     sweep_leftover_staging(
-        &crate::paths::template_store_dir(),
+        &store,
         &crate::paths::data_dir().join(crate::template::oci_bridge::PUSH_WORK_SUBDIR),
         &crate::paths::oci_cache_dir(),
         &crate::template::artefact::cache_dir(),
@@ -286,24 +292,33 @@ async fn run_async(started_by: StartedBy) -> Result<()> {
     tracing::info!("vmlabd listening on {}", sock.display());
     supervisor.adopt_existing_labs().await;
 
-    // Disk-space watchdog on the template store's filesystem (PRD §8.1).
-    let store_dir = crate::paths::data_dir();
-    crate::paths::ensure_dir(&store_dir)?;
-    let sup_wd = supervisor.clone();
-    let watchdog = crate::config::host::spawn_disk_watchdog(
-        store_dir.clone(),
-        host_cfg.disk_low_percent,
-        std::time::Duration::from_secs(60),
-        tasks.cancel_token(),
-        move |free| {
-            sup_wd.emit(Event::new(
-                "host.disk_low",
-                "",
-                serde_json::json!({"path": store_dir, "free_percent": free}),
-            ));
-        },
-    );
-    tasks.adopt("disk-watchdog", watchdog);
+    // Disk-space watchdog on the filesystem of the template store (PRD §8.1):
+    // the data folder's, and that of a store on another one.
+    let data_dir = crate::paths::data_dir();
+    crate::paths::ensure_dir(&data_dir)?;
+    let device = |path: &Path| {
+        use std::os::unix::fs::MetadataExt as _;
+        std::fs::metadata(path).ok().map(|found| found.dev())
+    };
+    let store_dir = Some(store.root().to_path_buf())
+        .filter(|root| device(root).is_some_and(|dev| Some(dev) != device(&data_dir)));
+    for watched in std::iter::once(data_dir).chain(store_dir) {
+        let sup_wd = supervisor.clone();
+        let watchdog = crate::config::host::spawn_disk_watchdog(
+            watched.clone(),
+            host_cfg.disk_low_percent,
+            std::time::Duration::from_secs(60),
+            tasks.cancel_token(),
+            move |free| {
+                sup_wd.emit(Event::new(
+                    "host.disk_low",
+                    "",
+                    serde_json::json!({"path": watched, "free_percent": free}),
+                ));
+            },
+        );
+        tasks.adopt("disk-watchdog", watchdog);
+    }
 
     // A termination signal ends this process and leaves every lab running,
     // for the next supervisor to adopt (issue #2507). `vmlab daemon stop`
@@ -316,21 +331,29 @@ async fn run_async(started_by: StartedBy) -> Result<()> {
 }
 
 fn sweep_leftover_staging(
-    store: &Path,
+    store: &crate::template::TemplateStore,
     push_work: &Path,
     image_cache: &Path,
     artefact_cache: &Path,
 ) {
-    use crate::staging::{STAGING_PREFIX, sweep};
-    use crate::template::oci_bridge::{PULL_WORK_SUBDIR, WORK_PREFIX};
+    use crate::staging::{STAGING_PREFIX, sweep, sweep_below};
+    use crate::template::oci_bridge::WORK_PREFIX;
 
-    for (root, prefix) in [
-        (store, STAGING_PREFIX),
-        (&store.join(PULL_WORK_SUBDIR), WORK_PREFIX),
-        (push_work, WORK_PREFIX),
-        (image_cache, STAGING_PREFIX),
-    ] {
-        match sweep(root, prefix) {
+    let mut roots = vec![
+        (push_work.to_path_buf(), WORK_PREFIX),
+        (image_cache.to_path_buf(), STAGING_PREFIX),
+    ];
+    for root in store.roots() {
+        roots.push((root.to_path_buf(), STAGING_PREFIX));
+    }
+    let swept = roots
+        .iter()
+        .map(|(root, prefix)| (root.clone(), sweep(root, prefix)));
+    let pulls = store
+        .pull_roots()
+        .map(|(top, root)| (root.clone(), sweep_below(&top, &root, WORK_PREFIX)));
+    for (root, result) in swept.chain(pulls) {
+        match result {
             Ok(0) => {}
             Ok(count) => {
                 tracing::info!(path = %root.display(), count, "cleared abandoned staging directories")
@@ -345,10 +368,7 @@ fn sweep_leftover_staging(
             artefact_cache,
             crate::template::artefact::sweep_abandoned_downloads(artefact_cache),
         ),
-        (
-            store,
-            crate::template::store::TemplateStore::new(store.to_owned()).sweep_abandoned_metadata(),
-        ),
+        (store.root(), store.sweep_abandoned_metadata()),
     ] {
         match result {
             Ok(0) => {}
@@ -1792,7 +1812,7 @@ mod tests {
         }
 
         super::sweep_leftover_staging(
-            &store,
+            &crate::template::TemplateStore::new(store.clone()),
             &push_work,
             &image_cache,
             &dir.path().join("artefacts"),
@@ -1826,7 +1846,7 @@ mod tests {
         std::fs::write(&unrelated, b"unrelated").unwrap();
 
         super::sweep_leftover_staging(
-            &data.path().join("templates"),
+            &crate::template::TemplateStore::new(data.path().join("templates")),
             &data.path().join("oci-push"),
             &data.path().join("oci"),
             &cache,
@@ -1851,7 +1871,7 @@ mod tests {
         std::fs::write(&unrelated, b"unrelated").unwrap();
 
         super::sweep_leftover_staging(
-            &store,
+            &crate::template::TemplateStore::new(store.clone()),
             &data.path().join("oci-push"),
             &data.path().join("oci"),
             &data.path().join("artefacts"),

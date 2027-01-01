@@ -1807,14 +1807,16 @@ pub(super) fn effective_profile_name(
                     name,
                     version,
                     variant,
-                } => crate::template::TemplateStore::new(crate::paths::template_store_dir())
-                    .resolve(
-                        arch,
-                        name,
-                        version.as_deref(),
-                        variant.as_ref(),
-                        crate::template::store::Purpose::Lab,
-                    )
+                } => crate::template::TemplateStore::open_default()
+                    .and_then(|store| {
+                        store.resolve(
+                            arch,
+                            name,
+                            version.as_deref(),
+                            variant.as_ref(),
+                            crate::template::store::Purpose::Lab,
+                        )
+                    })
                     .ok()
                     .map(|t| t.meta),
                 // A registry reference not yet pulled, and `scratch`, have no

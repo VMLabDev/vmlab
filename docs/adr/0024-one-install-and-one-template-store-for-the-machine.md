@@ -1,6 +1,6 @@
 # ADR-0024: One install and one template store for the machine, one daemon for each user
 
-- **Status**: Accepted, not built
+- **Status**: Accepted, partly built (the template store)
 - **Date**: 2027-01-01
 - **Amends**: PRD §1.2 (one trusted host user) and §4 (the template store in the home)
 - **Related**: [ADR-0010](0010-the-supervisor-owns-the-template-store.md),

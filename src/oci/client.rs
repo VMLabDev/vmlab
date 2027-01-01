@@ -1271,7 +1271,7 @@ impl Registry {
         // caller's whole runtime: for a lab daemon that means the network
         // fabric, QMP and agent channels frozen for the length of the install.
         let staging = work_dir.join("staging");
-        std::fs::create_dir_all(&staging)
+        crate::staging::create_dir_all(&staging)
             .with_context(|| format!("cannot create {}", staging.display()))?;
         let store = dest_store.clone();
         // The store asks again under its lock, at the moment it replaces an
@@ -1326,7 +1326,9 @@ impl Registry {
                     let disk = staging.join(DISK_FILE);
                     chunking::assemble(&base_paths, &disk)?;
                     if let Some(vars) = &vars {
-                        std::fs::write(staging.join(crate::template::store::VARS_FILE), vars)
+                        let path = staging.join(crate::template::store::VARS_FILE);
+                        crate::staging::create_file(&path)
+                            .and_then(|mut file| std::io::Write::write_all(&mut file, vars))
                             .context("writing the template's UEFI VARS")?;
                     }
                     chunking::verify_whole(&disk, &whole)?;
@@ -1385,7 +1387,8 @@ impl Registry {
         dir: &Path,
         download: &mut Download<'_>,
     ) -> Result<Vec<(std::path::PathBuf, u64)>> {
-        std::fs::create_dir_all(dir).with_context(|| format!("cannot create {}", dir.display()))?;
+        crate::staging::create_dir_all(dir)
+            .with_context(|| format!("cannot create {}", dir.display()))?;
         let mut paths = Vec::with_capacity(chunks.layers.len());
         for (i, (layer, size)) in chunks.layers.iter().zip(&chunks.sizes).enumerate() {
             let chunk = download.chunk;
@@ -1748,10 +1751,7 @@ pub async fn ensure_registry_template(
     }
     // Its own staging directory, on the store's filesystem: two labs pulling
     // at once must not share (and then delete) one.
-    let pull_work = store
-        .root()
-        .join(crate::template::oci_bridge::PULL_WORK_SUBDIR);
-    let work = std::sync::Arc::new(crate::template::oci_bridge::fresh_work_dir(&pull_work)?);
+    let work = std::sync::Arc::new(store.pull_work_dir()?);
     let meta = registry
         .guarding(in_use)
         .holding(work.clone())
@@ -2356,8 +2356,8 @@ impl Transport for HttpTransport {
         if resp.content_length().is_some_and(|len| len > limit) {
             bail!("registry blob exceeds {limit} bytes");
         }
-        let mut file = tokio::fs::File::create(dest)
-            .await
+        let mut file = crate::staging::create_file(dest)
+            .map(tokio::fs::File::from_std)
             .with_context(|| format!("cannot create {}", dest.display()))?;
         let mut hasher = Sha256::new();
         let mut done: u64 = 0;

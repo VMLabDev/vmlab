@@ -42,7 +42,7 @@ impl LabRuntime {
             let config = selected(&lab.root, &lab.lab_local)?;
             let declared = crate::config::load_lab_root(&lab.root)
                 .map_err(|_| anyhow!("cannot read the declared lab name from vmlab.wcl"))?;
-            let store = TemplateStore::new(crate::paths::template_store_dir());
+            let store = TemplateStore::open(&lab.host_cfg)?;
             let _store = store.lock_for_clone()?;
             let plan = Plan::read(&lab.lab_local, config, declared.lab.name, &store)?;
             plan.write(
@@ -357,10 +357,14 @@ fn identity(
     path: &Path,
     hashes: &mut BTreeMap<PathBuf, String>,
 ) -> Result<(String, TemplateBacking)> {
-    let root = store.root().canonicalize()?;
+    let root = store
+        .roots()
+        .into_iter()
+        .filter_map(|root| root.canonicalize().ok())
+        .find(|root| path.starts_with(root))
+        .context("backing is outside the template store")?;
     let parts = path
-        .strip_prefix(&root)
-        .context("backing is outside the template store")?
+        .strip_prefix(&root)?
         .iter()
         .map(|p| p.to_str().context("invalid template path"))
         .collect::<Result<Vec<_>>>()?;
