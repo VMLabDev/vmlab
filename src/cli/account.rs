@@ -149,13 +149,9 @@ async fn upgrade(old: &Old, shell: &Shell, quiet_if_new: bool) -> Result<()> {
     }
 
     // Both questions come before anything happens (V2).
-    let moving = match plan_move(&mut left) {
-        Ok(plan) => plan,
-        Err(error) => {
-            failed.push(format!("the templates were not looked at: {error:#}"));
-            None
-        }
-    };
+    // An account that cannot open the store cannot use the new vmlab, so it is
+    // not asked to give the old one away.
+    let moving = plan_move(&mut left).context("nothing was changed for your account")?;
     let moving = match moving {
         Some((store, plan)) => ask_to_move(&plan, &mut left)?.then_some((store, plan)),
         None => None,
@@ -285,9 +281,9 @@ fn ask_to_move(plan: &MovePlan, left: &mut Left) -> Result<bool> {
         .map(|one| one.size)
         .sum();
     println!(
-        "\nYour templates are in {} ({} versions, {}):",
+        "\nYour templates are in {} ({}, {}):",
         plan.from.display(),
-        plan.versions.len(),
+        count(plan.versions.len(), "version"),
         human_size(size)
     );
     for one in &plan.versions {
@@ -309,12 +305,16 @@ fn ask_to_move(plan: &MovePlan, left: &mut Left) -> Result<bool> {
     let is_moving = ask("Move your templates into the shared store?")?;
     if !is_moving {
         left.add(format!(
-            "{} templates stay in {}, where your labs go on using them. To move them: {COMMAND}",
-            plan.versions.len(),
+            "Not moved: {} in {}. Your labs go on using what is there. To move: {COMMAND}",
+            count(plan.versions.len(), "template"),
             plan.from.display()
         ));
     }
     Ok(is_moving)
+}
+
+fn count(number: usize, what: &str) -> String {
+    format!("{number} {what}{}", if number == 1 { "" } else { "s" })
 }
 
 fn move_templates(

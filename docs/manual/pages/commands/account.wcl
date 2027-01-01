@@ -40,13 +40,18 @@ page cmd_account {
     layout of the guest files. A build from source is named and stays.
   DOC
 
+  p <<DOC
+    An account that is not in the group `vmlab` cannot use the installed vmlab
+    yet. The command prints how to add it, and asks and changes nothing.
+  DOC
+
   p "Then it asks. Each question is its own, and no to one changes nothing for the others."
 
   list {
     li "**Move the templates?** Each version moves into the shared store and leaves a link at its old place. Your labs, snapshots and frozen generations name the old place, so they go on working and none of their disks changes."
     li "**Remove the older programs and guest files?** The command lists each of them first."
     li "**Stop a running lab?** Only when something moves or goes, or when the daemon of the older vmlab runs. It asks for each lab by name. One no stops none of them, and then nothing is moved or removed."
-    li "**Delete the line `vmlab_hv` or `vmlab_hv_viewer` from your host configuration?** The installed vmlab has its own vmlab-hv. The command shows this line and nothing else of the file. A vmlab-hv that you unpacked yourself is named and stays."
+    li "**Delete the line `vmlab_hv` or `vmlab_hv_viewer` from your host configuration?** The installed vmlab has its own vmlab-hv. The command shows this line and nothing else of the file. Your machines can fail to start with a vmlab-hv of another version. A vmlab-hv that you unpacked yourself is named and stays."
   }
 
   p <<DOC
@@ -72,7 +77,8 @@ page cmd_account {
   p <<DOC
     If the computer stops in the middle of a move, no template is lost. The
     next start of the daemon, or the next run of this command, ends the move
-    of that version. Run the command again for the rest.
+    of that version and removes a partial copy. Run the command again for the
+    rest.
   DOC
 
   p <<DOC
@@ -84,7 +90,7 @@ page cmd_account {
 $ vmlab account upgrade
 Found vmlab 0.53.0-alpha at /home/ann/.local/bin/vmlab.
 
-Your templates are in /home/ann/.local/share/vmlab/templates (1 versions, 412.0M):
+Your templates are in /home/ann/.local/share/vmlab/templates (1 version, 412.0M):
   x86_64/alpine@0.3.1  412.0M
 The shared store is /var/lib/vmlab/templates. Each member of the group vmlab can read, change and delete what is there.
 Your labs and snapshots go on working: each version leaves a link at its old place.
@@ -98,5 +104,5 @@ SRC
     `failed` (1).
   DOC
 
-  p "Exit status is 0 on success, also when something is left to do, and `failed` (1) when a version could not be moved, when a lab did not stop, or when the older vmlab is too old."
+  p "Exit status is 0 on success, also when something is left to do, and `failed` (1) when a version could not be moved, when a lab did not stop, when the account is not in the group, or when the older vmlab is too old."
 }

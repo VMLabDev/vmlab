@@ -363,6 +363,14 @@ fn a_break_at_each_step() {
             let store = open(f.store.root(), f.home.path());
             assert_eq!(store.list().unwrap().len(), 1, "{step}");
             f.clone_works();
+            store.move_plan().unwrap();
+            let partial = fs::read_dir(store.root()).unwrap().flatten();
+            let partial: Vec<_> = partial.map(|entry| entry.file_name()).collect();
+            let prefix = crate::staging::STAGING_PREFIX;
+            assert!(
+                !partial.iter().any(|name| name.to_string_lossy().starts_with(prefix)),
+                "{step}: {partial:?}"
+            );
             if !f.old().is_symlink() {
                 let done = store.move_version(&v("1")).unwrap();
                 assert!(!matches!(done, Moved::Stays(_)), "{step}: {done:?}");

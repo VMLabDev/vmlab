@@ -473,7 +473,8 @@ same command without root. The command does these steps, and can be run again at
   program of the running supervisor. It looks for guest files in the data folder and in
   `VMLAB_GUEST_ASSET_DIR`. `--old-bin-dir` and `--old-guest-dir` name other places. A file
   counts as an old install only when it says so itself (`--version`, the layout of the guest
-  files). *Test (7):* installs with each option of the old script, with `HOME` of root.
+  files). An account that cannot open the shared store is asked nothing and keeps all,
+  because the new vmlab does not work for it yet. *Test (7):* installs with each option of the old script, with `HOME` of root.
 - **V2. Wait for labs.** Templates and programs are moved or removed only when no daemon and no
   machine of the account runs. Otherwise it asks, for each lab by name, whether to stop it.
   Without a yes the new version is installed, and the rest is listed as left to do. Daemons can
@@ -501,6 +502,7 @@ same command without root. The command does these steps, and can be run again at
   version, the link goes into place, and otherwise it is deleted. When the shared store cannot
   be read, or is not mounted, both links stay until it can. `.old-<version>` without
   the version goes back, which each older version of vmlab does too. With it, it is deleted.
+  A partial copy goes before the free space is measured.
   This runs at each start of the daemon and of the command. *Test (7):* kill after each step,
   then run again. No version is lost, and the lab starts.
 - **V5. The same version is there already.** When the disks have the same bytes and the metadata

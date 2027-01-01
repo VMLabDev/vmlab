@@ -210,6 +210,10 @@ impl TemplateStore {
         let Some(private) = self.private.as_deref().filter(|_| self.is_shared()) else {
             return Ok(None);
         };
+        // A copy that a break ended needs the room of the next one.
+        if let Err(err) = crate::staging::sweep(&self.root, crate::staging::STAGING_PREFIX) {
+            tracing::warn!(store = %self.root.display(), %err, "could not remove partial copies");
+        }
         let mut plan = MovePlan {
             from: uses::real(&private.root),
             to: self.root.clone(),

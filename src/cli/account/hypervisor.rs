@@ -41,8 +41,9 @@ pub(super) fn settings_in(
         };
         let Some(value) = value else { continue };
         let stays = format!(
-            "{name} in {} names {}, so vmlab uses that one and not its own. To change that, \
-             delete this setting",
+            "{name} in {} names {}, so vmlab uses that one and not its own. Your machines \
+             can fail to start with a vmlab-hv of another version. To use vmlab's own one, delete \
+             this setting",
             path.display(),
             value.display()
         );
