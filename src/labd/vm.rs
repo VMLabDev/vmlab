@@ -1507,10 +1507,7 @@ impl VmInstance {
             .as_ref()
             .is_some_and(|g| g.mode == crate::config::model::GpuMode::Vulkan);
         if venus && self.hypervisor() == HypervisorKind::Vmlab {
-            let binary = host
-                .vmlab_hv
-                .clone()
-                .unwrap_or_else(|| PathBuf::from(super::hypervisor::vmlab_hv::BINARY));
+            let binary = crate::own_parts::hypervisor(host);
             let inherited = std::env::var(qemu::hostgpu::RENDER_SERVER_VAR).ok();
             if let Some(warning) =
                 qemu::hostgpu::find_binary(&binary, std::env::var_os("PATH").as_deref())

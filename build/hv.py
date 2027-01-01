@@ -395,6 +395,8 @@ def package_from(virgl, version):
     env = os.environ.copy()
     env["PKG_CONFIG_PATH"] = f"{virgl}/lib/pkgconfig"
     env["CARGO_TARGET_DIR"] = str(target)
+    # The crates have the version of the workspace: `vmlab-hv --version` names this one.
+    env["VMLAB_HV_BUILD"] = version
     run("cargo", "build", "--release", "--locked", "-p", "vmlab-hv", "-p", "vmlab-hv-viewer", "--bin", "vmlab-hv",
         "--bin", "vmlab-hv-viewer", cwd=ROOT, env=env)
     out = ROOT / "target/dist"

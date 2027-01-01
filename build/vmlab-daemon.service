@@ -1,0 +1,11 @@
+# Written by `vmlab server`, which replaces it. Unfinished.
+[Unit]
+Description=The supervisor of vmlab
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart="/usr/local/bin/vmlab" daemon start
+
+[Install]
+WantedBy=default.target

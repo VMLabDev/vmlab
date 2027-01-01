@@ -31,6 +31,11 @@ const ACCOUNT: &str = "vmlab-port";
 /// How an account that vmlab made is told from another one of this name.
 const ACCOUNT_COMMENT: &str = "vmlab port service";
 const DAEMON_UNIT: &str = "vmlab-daemon.service";
+/// The unit that starts the daemon. A release has this file in
+/// `vmlab-system-<version>.tar.gz` (`build/dist.sh`), for the whole machine. In
+/// the unit of one account the program and the environment are its own.
+const DAEMON_UNIT_TEXT: &str = include_str!("../../build/vmlab-daemon.service");
+const DAEMON_START: &str = "ExecStart=\"/usr/local/bin/vmlab\" daemon start\n";
 /// The first line of each unit that vmlab writes. Others are not touched.
 const MARK: &str = "# Written by `vmlab server`, which replaces it. Unfinished.";
 
@@ -688,19 +693,9 @@ WantedBy=default.target
     );
     // The supervisor goes into a scope of its own, so a stop of this unit stops
     // no lab.
-    let daemon = format!(
-        "{MARK}
-[Unit]
-Description=The supervisor of vmlab
-
-[Service]
-Type=oneshot
-RemainAfterExit=yes
-ExecStart={program} daemon start
-{environment}
-[Install]
-WantedBy=default.target
-"
+    let daemon = DAEMON_UNIT_TEXT.replace(
+        DAEMON_START,
+        &format!("ExecStart={program} daemon start\n{environment}"),
     );
     Ok([(LINK_UNIT, link), (DAEMON_UNIT, daemon)])
 }
@@ -1018,6 +1013,14 @@ mod tests {
         );
         assert_eq!(pick("/x/systemd/user.control"), "/h/systemd/user");
         assert_eq!(pick(""), "/h/systemd/user");
+    }
+
+    #[test]
+    fn the_unit_of_the_machine_and_of_an_account_have_one_source() {
+        assert!(DAEMON_UNIT_TEXT.starts_with(MARK));
+        assert_eq!(DAEMON_UNIT_TEXT.matches(DAEMON_START).count(), 1);
+        let [_, (name, daemon)] = user_unit_texts("/usr/local/bin/vmlab", |_| None).unwrap();
+        assert_eq!((name, daemon.as_str()), (DAEMON_UNIT, DAEMON_UNIT_TEXT));
     }
 
     #[test]

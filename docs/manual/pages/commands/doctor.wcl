@@ -3,7 +3,7 @@ page cmd_doctor {
   chapter_header "vmlab doctor" {
     kicker       = "Commands · reference"
     reading_time = "2 min read"
-    updated      = "2026-12-31"
+    updated      = "2027-01-01"
   }
 
   p <<DOC
@@ -27,6 +27,9 @@ page cmd_doctor {
     hypervisor and image tools, and config-weave with support for
     `--secret-var-file` (0.12.2 or later). On Windows, use WSL2.
     Doctor runs `vmlab-hv --probe` there to verify nested virtualization.
+    When `vmlab_hv` in the [host configuration](ref_host) names a vmlab-hv of
+    another version than vmlab, doctor warns and names the setting. Each
+    start of a machine gives the same warning.
     Outside a lab, allow at least 2 GiB of available RAM and 10 GiB of
     free space on the current filesystem.
   DOC

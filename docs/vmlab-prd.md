@@ -160,6 +160,14 @@ publisher explicitly passes `--allow-unsigned`.
 
 All XDG paths respect the corresponding environment variables.
 
+vmlab looks for its parts in its own install first: beside the folder `bin` of
+its real path, in `guest/` (kernels, agents, firmware), `hv/bin/` (vmlab-hv and
+the viewer) and `config-weave/`. Only an explicit setting comes before that:
+`VMLAB_GUEST_ASSET_DIR`, or the host config. The places outside come after it:
+`/usr/share/vmlab/guest` and the data folder for the guest files, `PATH` for
+vmlab-hv, `~/.local/share/config-weave/bin` for config-weave. Only an install
+for the whole machine (ADR-0024, unfinished) has these folders.
+
 `install.sh --fetch ASSET` saves the verified asset under its own name in the
 current directory and refuses any existing entry. During installation, a
 separate process cleans up the binary and fast-path staging directories if
@@ -3075,7 +3083,8 @@ inside the container's root filesystem, where the program can reach them.
 The host config (`config.wcl`, like `viewer` in §11 and `ffmpeg` in §11.1)
 can name the host-side binaries: `waypipe` for the waypipe client, and
 `vmlab_hv_viewer` for the viewer of a console session. Unset, the CLI finds
-`waypipe` on `PATH`, and the viewer beside `vmlab_hv` and then on `PATH`. The
+`waypipe` on `PATH`, and the viewer beside `vmlab_hv`, then in vmlab's own
+install (§4), then on `PATH`. The
 lab file needs nothing beyond the window device a Windows VM has by default.
 Sharing an app is a CLI act on a running machine, not a declaration.
 
@@ -3368,9 +3377,10 @@ hypervisor { container = …  vm = … } }`, which is automatic for both kinds.
 Automatic selection is vmlab-hv for every machine, an existing QEMU identity
 included, which moves at its next start (§22.3, §22.5, §22.7, §22.8), and
 vmlab-hv's refusals are errors. The field is declared on the machine only and
-never resolves through template or profile. vmlab finds the binary as
-`vmlab-hv` on `PATH`, or at the host config's `vmlab_hv`; `up` checks it is
-there before it starts anything.
+never resolves through template or profile. vmlab finds the binary at the
+host config's `vmlab_hv`, else in its own install (§4), else as `vmlab-hv` on
+`PATH`; `up` checks it is there before it starts anything. When `vmlab_hv`
+names a vmlab-hv of another version, `vmlab doctor` and each start say so.
 `vmlab status -v` shows `hypervisor=` on every machine.
 
 **Debug feature.** A running x86 KVM machine whose hypervisor advertises `debug`
