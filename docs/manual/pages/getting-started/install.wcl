@@ -9,9 +9,9 @@ page gs_install {
   }
 
   p <<DOC
-    This tutorial puts the `vmlab` binary and its guest-side assets on your
-    host, installs the tools it drives, and explains what those assets are. At the end
-    `vmlab --version` prints a version and your host is ready for
+    Install vmlab and its guest assets, then use your package manager
+    to add the runtime tools your labs need. Check the installation with
+    `vmlab doctor` before you start
     [Your first lab](gs_first_lab).
   DOC
 
@@ -155,15 +155,17 @@ SRC
     without the machine install. Add `~/.local/bin` to `PATH`. Guest files
     go in `~/.local/share/vmlab/guest` by default. Only this layout accepts
     `--bin-dir`, `--guest-dir` and `--no-guest` and asks before granting
-    capabilities to the private helper. For a custom guest directory set
-    `VMLAB_GUEST_ASSET_DIR` for the daemon.
+    capabilities to the private helper. Use `--fastpath` to grant them
+    without a prompt. For a custom guest directory set
+    `VMLAB_GUEST_ASSET_DIR` for the daemon. These releases use the
+    private store at `~/.local/share/vmlab/templates` by default.
   DOC
 
   h3 "Install vmlab-hv"
 
   p <<DOC
-    For these releases only, fetch the matching hypervisor separately in
-    an empty directory. Set VERSION to your CLI version. The installer
+    Skip this step for a machine install. For older releases, fetch the
+    matching hypervisor separately in an empty directory. Set VERSION to your CLI version. The installer
     verifies the signature and checksum with `--fetch`. Keep the extracted
     directory together and add its bin directory to the daemon's PATH.
   DOC
@@ -421,7 +423,7 @@ SRC
 
   callout "Guest assets are in place" {
     kind = :success
-    body = "`ls ~/.local/share/vmlab/guest/` lists `aarch64`, `agent` and `x86_64`. `cat ~/.local/share/vmlab/guest/x86_64/VERSION` prints a version stamp."
+    body = "Check `x86_64/VERSION` under `/usr/local/lib/vmlab/current/guest/` for a machine install or `~/.local/share/vmlab/guest/` after `just guest-install`."
   }
 
   h2 "On WSL 2"
@@ -432,7 +434,7 @@ SRC
     Save work in all distributions before restarting WSL to apply groups.
   DOC
 
-  p <<DOC
+  p <<'DOC'
     **Nested virtualisation must be on.** `/dev/kvm` appears inside the WSL
     distribution only when the WSL VM itself exposes virtualisation. Add the
     setting to `%UserProfile%\.wslconfig` on the Windows side, then restart
@@ -446,7 +448,7 @@ SRC
   }
 
   p <<DOC
-    **Viewers live on the Windows side.** `vmlab console --tcp` bridges a
+    **Using a Windows viewer.** `vmlab console --tcp` bridges a
     VM's VNC display to a localhost port and prints the address and the
     bridge's password, so a Windows
     VNC client can attach through WSL's localhost forwarding. Port forwards
@@ -454,8 +456,8 @@ SRC
   DOC
 
   p <<DOC
-    vmlab creates `$XDG_RUNTIME_DIR` at daemon start when a WSL session lacks
-    it. The full list of host settings, including the viewer choice and the
+    Without `$XDG_RUNTIME_DIR`, vmlab uses `/run/user/<uid>` if present,
+    otherwise a private runtime directory under `/tmp`. The full list of host settings, including the viewer choice and the
     template store location, is in [Host configuration and WSL 2](guide_host).
   DOC
 

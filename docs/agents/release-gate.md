@@ -86,7 +86,7 @@ edit source files between this comparison and the merge.
 
 GitHub builds, signs and publishes no version (operator, 2026-11-22, card 423).
 A trailer on a commit starts nothing. Build the version on helios in the
-`vmlab-build` container and upload it with a second command.
+`vmlab-build` container. The overseer signs it before upload.
 
 After each merge into `main`, the factory runs `just docs-deploy` on helios
 from the merged checkout with `CLOUDFLARE_API_TOKEN` and

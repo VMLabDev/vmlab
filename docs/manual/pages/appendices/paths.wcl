@@ -17,6 +17,17 @@ page ref_paths {
     `vmlab destroy` removes.
   DOC
 
+  h2 "Machine install"
+
+  table {
+    rows:
+      | "Path" | "Contents" |
+      | "`/usr/local/bin/`" | "Links to vmlab, vmlab-hv, the viewer and config-weave through `current`." |
+      | "`/usr/local/lib/vmlab/current`" | "Link to the active build. Each build contains `bin/`, `hv/`, `guest/`, `config-weave/`, `share/` and `system/`. A running daemon keeps using its own build." |
+      | "`/usr/local/lib/systemd/user/vmlab-daemon.service`" | "The systemd user unit that starts each member's supervisor." |
+      | "`/var/lib/vmlab/templates/`" | "Templates shared by the `vmlab` group. See [Install](gs_install) before adding a member." |
+  }
+
   h2 "The four roots"
   table {
     rows:
@@ -40,8 +51,7 @@ page ref_paths {
   table {
     rows:
       | "Path" | "Holds" |
-      | "`templates/`" | "The template store, laid out as `<arch>/<name>/<version>/` with `disk.qcow2` and `template.wcl` in each, plus `variants/<variant>/disk.qcow2` per variant. See [Templates and the store](guide_templates)." |
-      | "`/var/lib/vmlab/templates/`" | "Not in the data root: the store that the group `vmlab` shares, where the machine has one. It has the same layout." |
+      | "`templates/`" | "The private template store, laid out as `<arch>/<name>/<version>/` with `disk.qcow2` and `template.wcl` in each, plus `variants/<variant>/disk.qcow2` per variant. See [Templates and the store](guide_templates)." |
       | "`templates/.lock`" | "The advisory lock every store mutation holds." |
       | "`templates/.oci-pull/`" | "Staging for a registry pull in progress." |
       | "`oci/`" | "The digest-addressed container-image cache: `blobs/sha256/`, `images/sha256/<manifest>/` with `manifest.json`, `config.json` and `rootfs.sqfs`, and `refs/<host>/<repo>/<tag>` recording the last digest a tag resolved to. See [Lab containers](guide_containers)." |

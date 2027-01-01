@@ -910,11 +910,11 @@ class NoiseControlTests(unittest.TestCase):
     def test_shared_and_private_template_versions(self):
         with tempfile.TemporaryDirectory() as tmp:
             private, shared = [os.path.join(tmp, name) for name in ("private", "shared")]
-            for directory, version in ((private, "1"), (shared, "2"), (private, "2")):
+            for directory, version in ((private, "1"), (shared, "2"), (private, "2"), (shared, "3")):
                 os.makedirs(os.path.join(directory, version))
                 open(os.path.join(directory, version, "disk.qcow2"), "w").close()
             with mock.patch.object(lib, "template_dirs", return_value=[private, shared]):
-                self.assertEqual(lib.latest_template("x86_64", "guest"), "2")
+                self.assertEqual(lib.latest_template("x86_64", "guest"), "3")
                 self.assertEqual(
                     lib.template_disk("x86_64", "guest", "2"),
                     os.path.join(private, "2", "disk.qcow2"),

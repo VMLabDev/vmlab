@@ -110,10 +110,8 @@ A port service and one link daemon per account are added in front of them.
 
 ### 3.1 Sockets and protocols
 
-`vmlab-daemon.service` runs as each member, with lingering for boot startup.
-A CLI start and a unit start share the same supervisor lock. Without systemd
-the CLI starts the supervisor on demand. Only templates are shared by default.
-
+The machine install shares templates. Control sockets, state and lab
+registries remain private to each account, including members of `vmlab`.
 
 All control sockets are unix domain sockets under `$XDG_RUNTIME_DIR/vmlab/` (without the variable under `/run/user/<uid>/vmlab/`, and where that is missing under `/tmp/vmlab-<uid>/`): `vmlabd.sock` for the supervisor, `labs/<lab>/control.sock` per lab daemon (plus per-VM QMP/agent/NIC/VNC sockets in the same lab directory). A lab or machine path component whose longest socket would not fit in `sun_path` is replaced by `_` and 12 hex characters of the name's SHA-256; `_` cannot begin a DNS label, so a hashed component never collides with a name. The CLI↔daemon wire protocol (framing, request/response/event shapes) is an implementation detail but must support request/response commands, a subscribable event stream, and streamed output for long operations (template builds, provision runs). Supervisor↔lab-daemon control uses the same protocol.
 
@@ -164,16 +162,15 @@ An instance renames the lab, not its file: a fixed `host_port` (§9.8, §18) —
 `install.sh` requires cosign v2.6.1 and a release key signature over
 `SHA256SUMS` by default. Legacy CI signatures are ignored. The explicit
 `--insecure-skip-signature` opt-out retains asset checksum checks.
-Publication checks the guest and hypervisor archive checksum files and
-requires a valid release signature unless the bundle is absent and the
-publisher explicitly passes `--allow-unsigned`.
+Publication checks the guest, hypervisor and system archive checksum files.
+Every new release requires the overseer's signature.
 
 All XDG paths respect the corresponding environment variables.
 
 vmlab looks for its parts in its own install first: beside the folder `bin` of
 its real path, in `guest/` (kernels, agents, firmware), `hv/bin/` (vmlab-hv and
 the viewer) and `config-weave/`. Only an explicit setting comes before that:
-`VMLAB_GUEST_ASSET_DIR`, or the host config. The places outside come after it:
+`VMLAB_GUEST_ASSET_DIR`, `VMLAB_CONFIG_WEAVE_DIR` or the host config. The places outside come after it:
 `/usr/share/vmlab/guest` and the data folder for the guest files, `PATH` for
 vmlab-hv, `~/.local/share/config-weave/bin` for config-weave. Only an install
 for the whole machine (ADR-0024, unfinished) has these folders.

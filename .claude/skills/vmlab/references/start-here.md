@@ -112,7 +112,7 @@ sudo apt-get install -y --no-install-recommends \
 | --- | --- | --- |
 | `qemu-utils` | `qemu-img` | Optional disk tool fallback |
 | `seabios` | BIOS firmware | Booting `firmware = "seabios"` guests; usually pulled in by QEMU itself |
-| `qemu-efi-riscv64` | UEFI firmware for riscv64 | riscv64 guests; vmlab bundles no riscv64 firmware |
+| `qemu-efi-riscv64` | UEFI firmware for riscv64 | Optional fallback for riscv64 guests |
 | `ovmf`, `qemu-efi-aarch64` | The distro's UEFI firmware | Optional: vmlab boots its bundled firmware first and falls back to these only when the guest assets are missing |
 | `swtpm` | A software TPM 2.0 | Guests with `tpm = true`, which Windows 11 and Server 2025 require |
 | `passt` | Userspace networking helper | The network fabric |
@@ -122,7 +122,7 @@ sudo apt-get install -y --no-install-recommends \
 
 Two more tools are optional. `sqfstar` from `squashfs-tools` is required the
 first time you run a container, because vmlab flattens the image's layers into
-a squashfs. A VNC viewer is required for `vmlab console` and `gui = true`;
+a squashfs. Machine installs include the native viewer. For VNC fallback,
 `remote-viewer` from `virt-viewer` is preferred because it dials the display's
 unix socket directly, and `gvncviewer` or `vncviewer` work over a local TCP
 bridge. Shared folders use `virtiofsd` when the host and guest both support it
@@ -224,7 +224,7 @@ Assets are not needed for every workflow:
   architecture, unless the template sets `agent = false`. Without it the build
   fails before booting anything, with the same kind of message.
 
-Success: `ls ~/.local/share/vmlab/guest/` lists `aarch64`, `agent` and `x86_64`.
+After `just guest-install`, `ls ~/.local/share/vmlab/guest/` lists `aarch64`, `agent` and `x86_64`.
 `cat ~/.local/share/vmlab/guest/x86_64/VERSION` prints a version stamp.
 
 ### On WSL 2
