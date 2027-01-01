@@ -3018,16 +3018,18 @@ pub fn boot_stage(
 
 /// Read a file of the boot of `desc`, at most `limit` bytes.
 fn read_boot_file(name: &str, path: &std::path::Path, limit: u64) -> Result<Vec<u8>, VmmError> {
-    let length = std::fs::metadata(path)
-        .map_err(|e| invalid(format!("{name} {}: {e}", path.display())))?
-        .len();
-    if length > limit {
+    // The m1n1 of a template can be in a shared store.
+    let unread = |e| invalid(format!("{name} {}: {e}", path.display()));
+    let mut file = vmlab_disk::shared::open(path).map_err(unread)?;
+    if file.metadata().map_err(unread)?.len() > limit {
         return Err(invalid(format!(
             "{name} {} is larger than {limit} bytes",
             path.display()
         )));
     }
-    std::fs::read(path).map_err(|e| invalid(format!("{name} {}: {e}", path.display())))
+    let mut bytes = Vec::new();
+    std::io::Read::read_to_end(&mut file, &mut bytes).map_err(unread)?;
+    Ok(bytes)
 }
 
 /// Boot images, named ranges (HM2) and optional DockChannel AIC input (DI3).

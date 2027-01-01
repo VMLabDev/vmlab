@@ -579,6 +579,13 @@ pub trait Machine: Send + Sync + 'static {
         None
     }
 
+    /// Fail unless the account agreed to run this script on the host, when it
+    /// is from a template store that members share (T4 of
+    /// `docs/plans/machine-install/DESIGN.md`).
+    fn check_first_boot(&self, _script: &str) -> Result<()> {
+        Ok(())
+    }
+
     /// Record that the first-boot provision completed and report ready.
     async fn first_boot_done(&self) -> Result<()> {
         Ok(())

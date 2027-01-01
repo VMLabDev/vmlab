@@ -300,9 +300,11 @@ fn the_files_of_the_sep_are_no_part_of_a_snapshot() {
     let mut machine = sample_machine();
     let json = serde_json::to_value(&machine).unwrap();
     assert!(json.get("apple_sep_session").is_none());
+    assert!(json.get("template_stores").is_none());
     let digest = machine.snapshot_digest();
     machine.apple_sep_state = Some("sep-state".into());
     machine.apple_sep_session = Some("sep-session".into());
+    machine.template_stores = vec!["/var/lib/vmlab/templates".into()];
     let json = serde_json::to_value(&machine).unwrap();
     let parsed: MachineDescription = serde_json::from_value(json).unwrap();
     assert_eq!(parsed, machine);
@@ -407,6 +409,7 @@ fn sample_machine() -> MachineDescription {
         apple_dcp_interface: None,
         apple_sep_state: None,
         apple_sep_session: None,
+        template_stores: Vec::new(),
         serial_log_port: Default::default(),
         hyperv: vec![],
         display: None,

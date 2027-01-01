@@ -6560,6 +6560,62 @@ pub(super) fn linear_blend_scene(vertices: &[Vertex], instances: u64, rectangles
     scene
 }
 
+/// Card #3864: how the draw of [`blended_lines`] takes its varyings.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum LineColours {
+    /// Linear on the screen, blended over the tile.
+    Linear,
+    /// The same, stored without a read of the tile.
+    Stored,
+    /// By the W of the vertices, blended.
+    Perspective,
+    /// Of the first vertex alone, stored.
+    Flat,
+}
+
+/// The blended scene (card #3864) with `vertices` as lines, one by one or as a
+/// `strip`, in `instances` copies and `width` sixteenths of a pixel wide, then the
+/// scene's second draw.
+pub(super) fn blended_lines(
+    vertices: &[Vertex],
+    (strip, instances, width): (bool, u64, u64),
+    colours: LineColours,
+) -> Scene {
+    use super::cmdbuf::by_name;
+    use super::vdm_tests::pack;
+    let primitive = if strip { 3 } else { 1 };
+    let scene = blend_scene_drawn(false, vertices, (primitive, instances), None, true);
+    // Both faces, after the header and the fragment control.
+    let face = [("Depth function", 3), ("Line width", width - 1)];
+    write(&scene, RECORDS + 8, &pack("Fragment face", &face).repeat(2));
+    // `iter r4_r5_r6_r7, cf1`, as in `linear_blend_scene`.
+    let linear = [0x21, 0x91, 0x01, 0, 0, 0, 0, 0];
+    let store = super::register_texture_tests::STORE;
+    let (code, shade) = match colours {
+        LineColours::Perspective => return scene,
+        LineColours::Linear => (linear.to_vec(), 3),
+        LineColours::Stored => ([&linear[..], &store].concat(), 3),
+        LineColours::Flat => {
+            // `ldcf r0_r1_r2, cf<1 + n>`, and the last of them as component `n`.
+            let one = |n: u8| {
+                let mov = super::register_call_tests::mov(4 + n, 2);
+                [&[0xa1, 0x81, 1 + n, 0x40, 0, 0, 0, 0][..], &mov].concat()
+            };
+            let all = (0..4).flat_map(one).chain(store).collect();
+            (all, 0)
+        }
+    };
+    write(&scene, FS_CODE, &code);
+    let at = CF_TABLE + 8;
+    let binding = read(&scene, at, 4);
+    let entry = by_name("CF binding").unpack(&binding).unwrap();
+    let kept = ["Components", "Base slot", "Base coefficient register"];
+    let mut fields: Vec<_> = kept.iter().map(|f| (*f, entry.get(f))).collect();
+    fields.push(("Shade model", shade));
+    write(&scene, at, &pack("CF binding", &fields));
+    scene
+}
+
 /// G2654 (card #3682) on a device: the picture with a barrier only between
 /// triangles that may touch is that with one before each triangle, for
 /// triangles that lie apart, on each other, along a shared edge, at a shared

@@ -103,7 +103,7 @@ pub(super) fn user_units(words: &[&str]) -> Result<String> {
 }
 
 /// Asks on the terminal. Without one, only `--yes` answers.
-pub(super) fn confirm(question: &str) -> Result<bool> {
+pub(crate) fn confirm(question: &str) -> Result<bool> {
     ensure!(
         std::io::stdin().is_terminal(),
         "nobody can answer here. Run it on a terminal, or add --yes"

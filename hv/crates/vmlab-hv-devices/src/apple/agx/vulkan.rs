@@ -12877,6 +12877,10 @@ impl Maker {
                     None
                 };
                 let rectangles = topology == Topology::Rectangles;
+                let lines = matches!(topology, Topology::Lines | Topology::LineStrip);
+                if rasterize.lines.is_some() && fs.general.is_some() {
+                    return Err("lines in parts with the general shader".into());
+                }
                 let given = topology;
                 let topology = match topology {
                     Topology::Points => vk::PrimitiveTopology::POINT_LIST,
@@ -12901,6 +12905,9 @@ impl Maker {
                         },
                         &parts,
                     ))
+                } else if lines && fs.general.is_some() {
+                    // Card #3864: what its module takes beside the varyings.
+                    Some(vmlab_hv_agx::translate::general_lines(&vs.varyings))
                 } else if let Some(planes) = fs.planes.as_ref().filter(|_| !rectangles) {
                     // G1180: the planes of the varyings.
                     Some(vmlab_hv_agx::translate::flat_triangles(&PlaneStage {
@@ -12938,9 +12945,10 @@ impl Maker {
                 let part = p.part.as_ref().and_then(Held::get);
                 let mut stages = None;
                 if ready {
-                    let of = match rectangles {
-                        true => Stages::Rectangles,
-                        false => Stages::Triangles,
+                    let of = match given {
+                        Topology::Rectangles => Stages::Rectangles,
+                        Topology::Lines | Topology::LineStrip => Stages::Lines,
+                        _ => Stages::Triangles,
                     };
                     let made = self.general_stages(of, rasterize)?;
                     stages = made.get().map(|s| s.pipeline);

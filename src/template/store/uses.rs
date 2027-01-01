@@ -238,7 +238,7 @@ impl Chain {
                 };
             }
             images.push(next.clone());
-            match qcow2_backing_file(&next) {
+            match checked_backing(&next) {
                 Ok(Some(backing)) => {
                     let dir = next.parent().unwrap_or(Path::new("/"));
                     next = real(&dir.join(backing));
@@ -254,10 +254,21 @@ impl Chain {
     }
 }
 
-/// `path` without links, as far as it exists.
+/// The backing file of `image`. In a shared store it must be the one that a
+/// template may have (T2), so that no other file is opened for it.
+fn checked_backing(image: &Path) -> Result<Option<String>> {
+    let backing = qcow2_backing_file(image)?;
+    if let Some(place) = shared::locate(image)? {
+        place.check_backing(backing.as_deref())?;
+    }
+    Ok(backing)
+}
+
+/// `path` without links, as far as it exists. In a shared store it is the
+/// path as it is, because a link there is never followed (T1).
 pub fn real(path: &Path) -> PathBuf {
     for above in path.ancestors() {
-        if let Ok(found) = above.canonicalize() {
+        if let Ok(found) = shared::real_path(above) {
             let rest = path.strip_prefix(above).unwrap_or(Path::new(""));
             return if rest.as_os_str().is_empty() {
                 found
@@ -638,7 +649,7 @@ impl TemplateStore {
     }
 
     fn holds(&self, v: &StoredVersion) -> bool {
-        self.version_dir(&v.arch, &v.name, &v.version).is_dir()
+        found_at(&self.version_dir(&v.arch, &v.name, &v.version)).is_some_and(|f| f.is_dir())
     }
 
     fn marks_dir(&self, v: &StoredVersion) -> PathBuf {
@@ -647,8 +658,7 @@ impl TemplateStore {
     }
 
     fn is_marked(&self, entry: &Use) -> bool {
-        let mark = self.marks_dir(&entry.version).join(my_mark());
-        mark.symlink_metadata().is_ok()
+        found_at(&self.marks_dir(&entry.version).join(my_mark())).is_some()
     }
 
     /// Set the mark of this account. The caller holds the lock of the store.
@@ -656,7 +666,7 @@ impl TemplateStore {
         let dir = self.marks_dir(v);
         let context = || format!("marking {v} as used in {}", self.root.display());
         for _ in 0..16 {
-            self.refuse_links(&dir)?;
+            self.hold(&dir)?;
             self.ensure_folder(&dir).with_context(context)?;
             let folder = crate::staging::open_folder(&self.root, &dir).with_context(context)?;
             let flags =
@@ -681,16 +691,32 @@ impl TemplateStore {
     /// The versions that this account has a mark for.
     fn my_marks(&self) -> Result<Vec<StoredVersion>> {
         let mut out = Vec::new();
-        for arch in subdirs(&self.root.join(MARKS))? {
-            for name in subdirs(&arch)? {
-                for version in subdirs(&name)? {
-                    if version.join(my_mark()).symlink_metadata().is_ok() {
+        for arch in self.mark_folders(&self.root.join(MARKS))? {
+            for name in self.mark_folders(&arch)? {
+                for version in self.mark_folders(&name)? {
+                    if found_at(&version.join(my_mark())).is_some() {
                         // The mark is a file of the folder, as an image is.
                         let below = version.strip_prefix(self.root.join(MARKS));
                         let path = self.root.join(below.unwrap_or(&version)).join(DISK_FILE);
                         out.extend(version_in(&self.root, &path));
                     }
                 }
+            }
+        }
+        Ok(out)
+    }
+
+    /// The folders in the folder `dir` of the marks. A link is none.
+    fn mark_folders(&self, dir: &Path) -> Result<Vec<PathBuf>> {
+        let Some(folder) = self.hold(dir)? else {
+            return Ok(Vec::new());
+        };
+        let context = || format!("cannot read {}", dir.display());
+        let mut out = Vec::new();
+        for entry in fs::read_dir(&*folder).with_context(context)? {
+            let entry = entry.with_context(context)?;
+            if entry.file_type().with_context(context)?.is_dir() {
+                out.push(dir.join(entry.file_name()));
             }
         }
         Ok(out)
@@ -890,17 +916,26 @@ fn names_in(folder: &File) -> std::io::Result<Vec<std::ffi::OsString>> {
     Ok(out)
 }
 
+/// What is at `path`, without following a link there. In a shared store a link
+/// on the way is not followed either.
+fn found_at(path: &Path) -> Option<fs::Metadata> {
+    Held::entry(path).ok()?.symlink_metadata().ok()
+}
+
 /// The disks in the folder of a version, whatever its metadata says.
 pub(super) fn disks_in(dir: &Path) -> Vec<PathBuf> {
+    let variants = dir.join(VARIANTS_DIR);
     let mut disks = vec![dir.join(DISK_FILE)];
-    disks.extend(
-        fs::read_dir(dir.join(VARIANTS_DIR))
-            .into_iter()
-            .flatten()
-            .flatten()
-            .map(|e| e.path().join(DISK_FILE)),
-    );
-    disks.retain(|disk| disk.is_file());
+    if let Ok(folder) = Held::folder(&variants) {
+        disks.extend(
+            fs::read_dir(&*folder)
+                .into_iter()
+                .flatten()
+                .flatten()
+                .map(|e| variants.join(e.file_name()).join(DISK_FILE)),
+        );
+    }
+    disks.retain(|disk| found_at(disk).is_some_and(|found| !found.is_dir()));
     disks
 }
 

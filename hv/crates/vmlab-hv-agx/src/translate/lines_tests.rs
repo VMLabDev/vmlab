@@ -275,3 +275,26 @@ fn the_geometry_shader_of_the_parts_carries_the_layer_and_the_viewport() {
                 && i[2..] == [num::DEC_BUILTIN, BUILTIN_LAYER])
     );
 }
+
+/// Card #3864: the geometry shader of lines with the general shader is valid, gives
+/// out one line, and writes every input of the fragment module: the varyings of the
+/// vertex shader from it, the others and every plane as 0.
+#[test]
+fn a_line_with_the_general_shader_has_every_input_of_its_module() {
+    let places = [(0, 0), (1, 1), (7, 3)];
+    for varyings in [&[][..], &places] {
+        let words = general_lines(varyings);
+        spirv_valid(&words, &format!("lines-general-{}", varyings.len()));
+        let all = crate::spirv::instructions(&words).unwrap();
+        let count = |wanted: u16| {
+            let is = |i: &&&[u32]| (i[0] & 0xffff) as u16 == wanted;
+            all.iter().filter(is).count()
+        };
+        assert_eq!((count(OP_EMIT_VERTEX), count(OP_END_PRIMITIVE)), (2, 1));
+        // For each end: the position, every place, the corner and every plane.
+        let outputs = 1 + forms::INPUTS + 1 + forms::PLANES;
+        assert_eq!(count(op::STORE), 2 * outputs as usize);
+        // The ends of the position and of what the vertex shader writes.
+        assert_eq!(count(op::LOAD), 2 * (1 + varyings.len()));
+    }
+}

@@ -291,10 +291,7 @@ pub(super) fn backed_clones_reason(
     clones: &[(PathBuf, String)],
     doomed: &[PathBuf],
 ) -> Option<String> {
-    let doomed: HashSet<PathBuf> = doomed
-        .iter()
-        .map(|d| d.canonicalize().unwrap_or_else(|_| d.clone()))
-        .collect();
+    let doomed: HashSet<PathBuf> = doomed.iter().map(|d| uses::real(d)).collect();
     // A machine reaches a doomed disk through several of its own disks, or
     // a base through its variant: name it once.
     let mut named = HashSet::new();
@@ -419,10 +416,9 @@ fn prune_plan(
         }
         // A version is held back while a clone leans on its base or on any
         // of its variants (§6.6).
-        let held = disks(store, &t).into_iter().any(|disk| {
-            let canon = disk.canonicalize().unwrap_or(disk);
-            in_use.contains(&canon)
-        });
+        let held = disks(store, &t)
+            .into_iter()
+            .any(|disk| in_use.contains(&uses::real(&disk)));
         if held {
             skipped.push(t);
         } else {
@@ -641,6 +637,19 @@ pub async fn export(reference: String, out: PathBuf) -> Result<Value, CommandErr
     .await
     .map_err(|e| e.to_string())??;
     Ok(Value::Null)
+}
+
+/// `store.trust`: show the scripts of one version that run on the host, and
+/// agree to those that the caller has read.
+pub async fn trust(reference: String, agree: Vec<String>) -> Result<Value, CommandError> {
+    let scripts = tokio::task::spawn_blocking(move || -> Result<_> {
+        let (arch, name, version) = parse_version_ref(&reference)?;
+        store()?.trust_scripts(&arch, &name, version.as_deref(), &agree)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(|e| format!("{e:#}"))?;
+    answer(scripts)
 }
 
 /// `store` as an install with `overwrite` must see it: refusing to replace

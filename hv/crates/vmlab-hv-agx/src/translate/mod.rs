@@ -114,7 +114,7 @@ pub use kernel::{
     RENDER_REPORT_CHUNKS, SAVED, STATUS_SAVED, STEPS_PUSH_BYTES, UNCALLED,
 };
 pub use kernel::{LEVEL_STATUS_BLOCK, STATUS_LEVEL, STATUS_TEXTURE};
-pub use lines::{LineParts, LineStage, MAX_LINE_VIEWS, wide_lines};
+pub use lines::{LineParts, LineStage, MAX_LINE_VIEWS, general_lines, wide_lines};
 pub use memory::DEVICE_SEQUENCE;
 pub use own_pixel::own_pixel;
 pub use places::{Halves, Places};

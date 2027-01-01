@@ -398,6 +398,7 @@ impl Hypervisor for VmlabHv {
             }
         };
         description.ksm = spec.ksm;
+        description.template_stores = vmlab_disk::shared::stores();
         if let Some(warning) = description.ksm_warning() {
             tracing::warn!("{warning}");
         }

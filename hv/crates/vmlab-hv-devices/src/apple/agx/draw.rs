@@ -1443,6 +1443,21 @@ pub fn primitive_vertices(topology: Topology) -> Option<u32> {
     }
 }
 
+/// Below this width every host with `wideLines` draws a line whole: Vulkan asks for
+/// a `lineWidthRange` up to 8 less the last place of a float.
+const WHOLE_LINE: f32 = 8.0;
+
+/// Card #3864: whether the general shader has a geometry shader for a draw of
+/// `topology`, as one of lines (`translate::general_lines`). Left to the translator:
+/// lines that the host may draw in parts ([`translate::LineParts`]), and those
+/// with a `layer` and viewport word or with `clip` distances.
+pub fn general_lines(topology: Topology, raster: &Raster, layer: bool, clip: bool) -> bool {
+    matches!(topology, Topology::Lines | Topology::LineStrip)
+        && raster.line_width < WHOLE_LINE
+        && !layer
+        && !clip
+}
+
 /// The host viewport of a guest one.
 pub fn viewport(v: &vdm::Viewport) -> Result<Viewport, String> {
     let [tx, ty, tz] = v.translate;
@@ -2288,14 +2303,15 @@ fn one(
     // the fragment program binds.
     // Card #3851: only then its geometry shader gives the general fragment shader
     // each of its inputs.
-    let filled = raster.polygon == PolygonMode::Fill
+    let general = raster.polygon == PolygonMode::Fill
         && matches!(
             topology,
             Topology::Triangles
                 | Topology::TriangleStrip
                 | Topology::TriangleFan
                 | Topology::Rectangles
-        );
+        )
+        || general_lines(topology, &raster, layered, clip.is_some());
     let varying_places = match &fs {
         Some(fs) if fs.cf_binding_count != 0 => {
             let at = fragment.usc_base.wrapping_add(fs.cf_bindings);
@@ -2322,7 +2338,7 @@ fn one(
             halves,
             position,
             places: varying_places,
-            general: filled,
+            general,
         },
         vs_extended,
         shaders,
@@ -2368,7 +2384,7 @@ fn one(
                     Topology::Triangles | Topology::TriangleStrip | Topology::TriangleFan
                 ),
                 places: varying_places,
-                general: filled,
+                general,
             },
             extended(fs.counts.samplers),
             shaders,
@@ -2811,7 +2827,7 @@ enum Link {
         /// G1181: where the draw's varyings are ([`translate::Places`]).
         places: Option<translate::Places>,
         /// Card #3736: the general shader may run it, as the draw fills triangles
-        /// or rectangles.
+        /// or rectangles, or is of plain lines ([`general_lines`]).
         general: bool,
     },
 }

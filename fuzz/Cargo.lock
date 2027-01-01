@@ -2979,6 +2979,7 @@ name = "vmlab-disk"
 version = "0.1.0"
 dependencies = [
  "flate2",
+ "rustix",
  "serde",
  "serde_json",
  "tempfile",

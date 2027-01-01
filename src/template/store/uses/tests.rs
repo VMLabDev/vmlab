@@ -481,6 +481,77 @@ fn marks_behind_a_link_count_and_are_not_followed() {
     assert_eq!(fs::read_dir(&home).unwrap().count(), 0);
 }
 
+/// T1 and T2: another member puts a link, or an image that names a private
+/// file, in place of a template disk. The chain does not leave the store, and
+/// the clone goes on counting.
+#[test]
+fn a_changed_template_disk_does_not_end_its_use() {
+    let f = fixture();
+    f.install("1");
+    f.add_variant("a", false).unwrap();
+    let variant = f.store.root().join("x86_64/t/1/variants/a/disk.qcow2");
+    let lab = f.lab("lab");
+    f.clone_for(&lab, &variant);
+
+    let tool = crate::template::qimg::tool();
+    let private = f.tmp.path().join("private.qcow2");
+    tool.create_blank(&private, 1 << 20).unwrap();
+    let naming = f.tmp.path().join("naming.qcow2");
+    tool.create_linked_clone(&private, &naming).unwrap();
+    let link = f.tmp.path().join("link");
+    symlink(&private, &link).unwrap();
+    for (what, evil) in [("a link", link), ("a private backing file", naming)] {
+        fs::rename(evil, &variant).unwrap();
+        let chain = Chain::of(&lab.disk());
+        assert_eq!(chain.images, [real(&lab.disk()), real(&variant)], "{what}");
+        assert!(!chain.whole, "{what}");
+        f.store.correct_uses().unwrap();
+        assert!(f.mine("1") && f.entries() == 1, "{what}");
+        let clones = f.store.listed_clones(&HashSet::new()).unwrap();
+        assert!(clones.iter().any(|(i, _)| *i == real(&variant)), "{what}");
+    }
+}
+
+/// T1: a link in place of a folder of the marks or of a version is not
+/// followed, also where vmlab only looks.
+#[test]
+fn a_link_in_place_of_a_folder_has_no_marks_and_no_disks() {
+    let f = fixture();
+    let base = f.install("1");
+    f.add_variant("a", false).unwrap();
+    let lab = f.lab("lab");
+    f.clone_for(&lab, &base);
+    let home = f.tmp.path().join("their-home");
+    let note = home.join("t/1").join(my_mark());
+    fs::create_dir_all(note.parent().unwrap()).unwrap();
+    fs::write(&note, "mine").unwrap();
+    fs::create_dir_all(home.join("a")).unwrap();
+    fs::write(home.join("a").join(DISK_FILE), "mine").unwrap();
+
+    // A folder of marks that says that this account needs a version.
+    symlink(&home, f.store.root().join(".uses/aarch64")).unwrap();
+    assert_eq!(f.store.my_marks().unwrap(), [stored(ARCH, "t", "1")]);
+    assert_eq!(f.store.correct_uses().unwrap(), 0);
+    let marks = f.store.root().join(".uses/x86_64");
+    fs::rename(&marks, f.tmp.path().join("marks")).unwrap();
+    symlink(&home, &marks).unwrap();
+    let (entry, _) = f.store.listed_uses().unwrap().remove(0);
+    assert!(!f.store.is_marked(&entry));
+    assert!(f.store.correct_uses().is_err());
+    assert_eq!(fs::read(&note).unwrap(), b"mine");
+
+    // The folder of the variants, and the version itself.
+    let version = f.store.root().join("x86_64/t/1");
+    assert_eq!(disks_in(&version).len(), 2);
+    fs::rename(version.join("variants"), f.tmp.path().join("variants")).unwrap();
+    symlink(&home, version.join("variants")).unwrap();
+    assert_eq!(disks_in(&version), [version.join(DISK_FILE)]);
+    assert!(f.store.holds(&entry.version));
+    fs::rename(&version, f.tmp.path().join("version")).unwrap();
+    symlink(f.tmp.path().join("version"), &version).unwrap();
+    assert!(!f.store.holds(&entry.version) && disks_in(&version).is_empty());
+}
+
 /// A list that cannot be read is never taken for an empty one.
 #[test]
 fn a_broken_list_changes_no_mark() {

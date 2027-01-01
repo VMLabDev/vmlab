@@ -69,7 +69,7 @@ The `example_macos_lines` scenario takes the `sinkhole` and `block` lines out of
 
 ## Legacy PC gate
 
-The `store_accounts` scenario makes the group `vmlab`, its shared template store and four accounts inside the container. Two members pull, build, remove and break off at the same time, and a third account outside the group is refused. The fourth joins the group while its daemon runs. A fifth one is deleted while the store still has its mark. It runs last and removes the accounts, the group and the store at its end.
+The `store_accounts` scenario makes the group `vmlab`, its shared template store and four accounts inside the container. Two members pull, build, remove and break off at the same time, and a third account outside the group is refused. The fourth joins the group while its daemon runs. One member also puts links, a disk that names a private file and a first-boot script into a template that the other one uses. A fifth account is deleted while the store still has its mark. It runs last and removes the accounts, the group and the store at its end.
 
 The `legacy` scenario boots FreeDOS 1.3, Windows 98 SE, Windows 7 7600.0.1 and
 TempleOS sequentially. It checks agent readiness, exec, a disk write/read,

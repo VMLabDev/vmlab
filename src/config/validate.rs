@@ -42,6 +42,11 @@ pub trait ValidationContext {
     /// with its installed variants (§6.6). Validation selects the variant a
     /// reference names itself, through [`TemplateMeta::select_variant`].
     fn template_meta(&self, arch: &str, name: &str, version: Option<&str>) -> Option<TemplateMeta>;
+    /// Why a version that a shared store has cannot be used, when it is there
+    /// and [`Self::template_meta`] gives nothing.
+    fn template_refused(&self, _arch: &str, _name: &str, _version: Option<&str>) -> Option<String> {
+        None
+    }
     /// A named guest OS profile, if it is known.
     fn profile(&self, name: &str) -> Option<Profile>;
     /// Run a container's micro-VM hardware through the real resolver
@@ -1025,10 +1030,14 @@ pub fn validate(file: &LabFile, ctx: &dyn ValidationContext) -> IssueList {
                         }
                     }
                 } else {
+                    let why = match ctx.template_refused(arch, name, version.as_deref()) {
+                        Some(why) => format!("cannot be used: {why}"),
+                        None => "not in the template store".into(),
+                    };
                     issues.push(Issue::at(
                         *span,
                         format!(
-                            "layered build source {arch}/{name}{} not in the template store",
+                            "layered build source {arch}/{name}{} {why}",
                             version
                                 .as_ref()
                                 .map(|v| format!("@{v}"))
@@ -1380,10 +1389,14 @@ fn check_vm_template(file: &LabFile, vm: &Vm, ctx: &dyn ValidationContext, issue
                 } else {
                     ""
                 };
+                let why = match ctx.template_refused(arch, name, version.as_deref()) {
+                    Some(why) => format!("cannot be used: {why}"),
+                    None => format!("not in the template store{hint}"),
+                };
                 issues.push(Issue::at(
                     vm.template_span,
                     format!(
-                        "template {arch}/{name}{} not in the template store{hint}",
+                        "template {arch}/{name}{} {why}",
                         version
                             .as_ref()
                             .map(|v| format!("@{v}"))

@@ -177,6 +177,17 @@ page guide_templates {
   DOC
 
   p <<DOC
+    A template of another member decides what runs in your machine, and never
+    reaches your account on this computer. vmlab follows no link in a shared
+    store and refuses a disk there that names another file, each time that it
+    opens one. A first-boot script, which runs on this computer as your
+    account, waits until you agree to it with
+    [`vmlab template trust`](cmd_template). Each member can read the
+    `login {}` of a shared template with its password, so give it none that
+    you use elsewhere.
+  DOC
+
+  p <<DOC
     A template that a lab of another member needs is not removed, pruned,
     replaced or built again, also while that lab is stopped. The refusal
     names the account, and says nothing about its labs. Ask that person, or
