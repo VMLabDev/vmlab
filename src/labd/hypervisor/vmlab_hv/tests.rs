@@ -127,7 +127,6 @@ async fn tap_descriptors_are_not_inherited_and_attach_precedes_resume() {
     let argv = run.join("argv");
     let (fd, peer) = std::os::unix::net::UnixDatagram::pair().unwrap();
     peer.send(b"TAP0").unwrap();
-    rustix::io::fcntl_setfd(&fd, rustix::io::FdFlags::empty()).unwrap();
     // Another test may own 117. Compare the socket itself at every child
     // descriptor while the parent still holds it for NetAttach.
     let tap = format!("/proc/{}/fd/{}", std::process::id(), fd.as_raw_fd());
