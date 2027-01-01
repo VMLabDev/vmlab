@@ -242,6 +242,8 @@ without a change of the rest.
   second. S4 measures and sets the times.
 - **V7.** In WSL the viewer uses X11 and shared memory when Vulkan offers only a
   processor as its device. When Vulkan fails, it does the same instead of ending.
+  For that its window in WSL is one of X11 also while Vulkan draws, because a window of
+  Wayland cannot change to X11. Built and measured in [s4-wsl.md](s4-wsl.md).
 - **V8.** The viewer has a menu for the keys that Windows takes (L3), and does not say
   that the keyboard is grabbed when it is not.
 - **V9.** Text of the clipboard works in WSL. As today, the viewer shares it only while
