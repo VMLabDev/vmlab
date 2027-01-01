@@ -362,9 +362,10 @@ pub fn wide_lines(stage: &LineStage, parts: &LineParts) -> Vec<u32> {
 /// behind a vertex shader that writes the scalars at the places `varyings`.
 ///
 /// The host weighs a varying of a line by its two ends, as it does without this
-/// shader for a translated module: a line has no plane ([`super::planes`]), so
-/// every plane here is 0, which the fragment module reads as one that does not
-/// hold. A place that the vertex shader does not write is 0.
+/// shader for a translated module. A line has no plane ([`super::planes`]), so no
+/// varying of its program names one, and the planes here are only 0 so that each
+/// input of the module has a value. So is a place that the vertex shader does not
+/// write.
 pub fn general_lines(varyings: &[(u32, u32)]) -> Vec<u32> {
     let mut m = Module::new();
     m.capability(num::CAP_SHADER);
