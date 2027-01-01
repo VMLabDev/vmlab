@@ -313,6 +313,7 @@ pub(super) async fn build_vm(
         },
     )
     .with_lab_host(cx.host.clone())
+    .with_lab_root(cx.root)
     .on_hypervisor(hypervisor, super::hypervisor::for_machine(cx.host, true));
     // No media folder is hashed or built here: a folder that cannot be built
     // fails the start of its machine, not the load of the lab. What the lab

@@ -28,6 +28,8 @@ use super::meta::{META_FILE, TemplateMeta, VARIANTS_DIR, variant_disk_rel};
 use crate::config::model::{BASE_VARIANT, VariantRef};
 use crate::staging::{STAGING_PREFIX, StagingDir};
 
+pub mod uses;
+
 /// Disk image file name inside a version directory.
 pub const DISK_FILE: &str = "disk.qcow2";
 /// The pre-enrolled UEFI VARS file a version built with `secure_boot_vars`
@@ -246,6 +248,11 @@ pub struct TemplateStore {
     /// Asked before an overwriting install replaces a version (see
     /// [`Self::refusing_replace`]). `None` replaces unasked.
     replace_guard: Option<ReplaceGuard>,
+    /// The private list of the versions that disks of this account need
+    /// ([`uses`]).
+    uses: Option<PathBuf>,
+    /// The accounts whose marks a forced removal passes over (U7).
+    passing: Vec<u32>,
 }
 
 /// The in-use check of an overwriting install: handed the disks the
@@ -270,6 +277,8 @@ impl TemplateStore {
             private: None,
             beside: None,
             replace_guard: None,
+            uses: None,
+            passing: Vec::new(),
         }
     }
 
@@ -509,26 +518,22 @@ impl TemplateStore {
     }
 
     /// Refuse when an overwriting install of `<arch>/<name>@<version>` would
-    /// delete a disk the store's replace guard reports in use. Passes when
-    /// the store has no guard or holds no such version. An install runs this
+    /// delete a disk the store's replace guard reports in use, or a version
+    /// that another account needs. Passes when the store holds no such version. An install runs this
     /// itself; a pull calls it before it downloads anything.
     pub fn check_replace(&self, arch: &str, name: &str, version: &str) -> Result<()> {
         super::trust::store_key(arch, name, Some(version))?;
+        let dir = self.version_path(arch, name, version);
+        if dir.is_dir() {
+            let reference = format!("template {arch}/{name}@{version}");
+            self.refuse_needed("replace", &reference, arch, name, version)?;
+        }
         let Some(guard) = &self.replace_guard else {
             return Ok(());
         };
-        let dir = self.version_path(arch, name, version);
         // Read from the directory rather than `template.wcl`: an overlay
         // whose block is gone is deleted with the version all the same.
-        let mut doomed = vec![dir.join(DISK_FILE)];
-        doomed.extend(
-            fs::read_dir(dir.join(VARIANTS_DIR))
-                .into_iter()
-                .flatten()
-                .flatten()
-                .map(|e| e.path().join(DISK_FILE)),
-        );
-        doomed.retain(|disk| disk.is_file());
+        let doomed = uses::disks_in(&dir);
         if let Some(reason) = (guard.0)(&doomed) {
             bail!(
                 "refusing to replace template {arch}/{name}@{version}: {reason} — replacing its \
@@ -1141,7 +1146,10 @@ impl TemplateStore {
             }
             Err(_) => {} // forced: remove the corrupt entry regardless
         }
+        let stored = uses::stored(arch, name, version);
+        self.refuse_removal(&stored.to_string(), &stored, force)?;
         fs::remove_dir_all(&dir).with_context(|| format!("cannot remove {}", dir.display()))?;
+        self.drop_marks(arch, name, version);
         // Tidy now-empty parents; ignore failures (non-empty is fine).
         let _ = fs::remove_dir(self.root.join(arch).join(name));
         let _ = fs::remove_dir(self.root.join(arch));
@@ -1205,6 +1213,7 @@ impl TemplateStore {
         {
             bail!("refusing to remove {reference}: {reason} (use --force to remove anyway)");
         }
+        self.refuse_removal(&reference, &uses::stored(arch, name, version), force)?;
         // The block goes first: a crash between the two steps leaves an
         // overlay with no block, which counts as not installed, rather than a
         // block naming a disk that is gone.
@@ -1495,6 +1504,10 @@ impl TemplateStore {
             .filter(|n| found.variant_disk(n).exists())
             .collect();
         let doomed: Vec<PathBuf> = replaced.iter().map(|n| found.variant_disk(n)).collect();
+        if !doomed.is_empty() {
+            let reference = format!("{arch}/{name}@{version}#{}", replaced.join(", #"));
+            self.refuse_needed("replace", &reference, arch, name, version)?;
+        }
         if !doomed.is_empty()
             && let Some(reason) = in_use(&doomed)
         {

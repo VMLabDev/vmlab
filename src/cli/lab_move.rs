@@ -22,7 +22,7 @@ use super::daemon;
 use super::lab::{lab_status, registry_labs, release, root_for, rt};
 use crate::config::LabFile;
 use crate::config::model::{MachineCfg, VolumeSource};
-use crate::proto::CommandError;
+use crate::proto::{CommandError, SupRequest};
 
 /// The directories of a lab's working data that hold a machine's state —
 /// disks, snapshots, firmware variables, TPM state, named volumes. Everything
@@ -149,7 +149,19 @@ pub fn cmd_lab_move(name: &str, from: Option<PathBuf>) -> Result<()> {
         if let Some(parent) = target_data.parent() {
             crate::paths::ensure_dir(parent)?;
         }
+        // The disks go on needing their templates, so the new place is known
+        // before the move. Again after it: a correction of the list that ran in
+        // between finds no disk there yet.
+        let copy = SupRequest::StoreCopyUses {
+            from_data: source_data.clone(),
+            to: target.clone(),
+            to_data: target_data.clone(),
+        };
+        let supervisor = daemon::ensure_supervisor().await?;
+        supervisor.send(copy.clone()).await.map_err(remote)?;
         let how = move_tree(&source_data, &target_data)?;
+        supervisor.send(copy).await.map_err(remote)?;
+        super::lab::forget_templates(&source).await;
         println!(
             "moved {} to {} ({how})",
             source_data.display(),
