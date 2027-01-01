@@ -45,7 +45,7 @@ fn ticking() -> Clock {
 }
 
 /// The GPU with `renderer`, on the render thread when `beside`.
-fn gpu_on(renderer: Box<dyn Renderer>, beside: bool) -> (Gpu, Scene) {
+pub(super) fn gpu_on(renderer: Box<dyn Renderer>, beside: bool) -> (Gpu, Scene) {
     let (asc, scene) = gpu_with(renderer, ticking());
     let gpu = Arc::new(parking_lot::Mutex::new(asc));
     if beside {
@@ -71,7 +71,7 @@ fn beside(end: End) -> Beside {
     }
 }
 
-fn eventually(what: &str, mut is: impl FnMut() -> bool) {
+pub(super) fn eventually(what: &str, mut is: impl FnMut() -> bool) {
     let started = Instant::now();
     while !is() {
         assert!(started.elapsed() < Duration::from_secs(10), "{what}");
@@ -549,6 +549,48 @@ impl Slow {
 #[test]
 fn a_halt_stops_the_compute_job_that_runs_and_recover_channel_retires_it() {
     Slow::new(pipe::COMPUTE, RenderError::Stopped).recovers();
+}
+
+/// Stop G3520 (card #3863): the log says what each halt request met, if the job
+/// was told to stop, when the request had its answer, and how long a compute job
+/// ran.
+#[test]
+fn the_log_has_each_halt_request_and_its_answer() {
+    let slow = Slow::new(pipe::COMPUTE, RenderError::Stopped);
+    slow.recovers();
+    let lines = |slow: &Slow| {
+        let mut gpu = slow.gpu.lock();
+        let mut lines = gpu.agx_function().unwrap().halt_lines.clone();
+        // The stop can end the job inside the call of the request.
+        lines.sort();
+        lines
+    };
+    let asked = "G3520: the driver asks for a halt:";
+    assert_eq!(
+        lines(&slow),
+        [
+            "G3520: a compute job ends after 5.000 s, told to stop".into(),
+            format!(
+                "{asked} a compute job of 5.000 s in the air, 0 that wait for a pipeline: told to stop"
+            ),
+            "G3520: the halt request is answered 0.000 s after it came, 0 queue(s) waited for it"
+                .into(),
+        ]
+    );
+    let slow = Slow::new(pipe::VERTEX, RenderError::Stopped);
+    slow.at(5 * SECOND + HALT_RENDER_NS);
+    slow.recovers();
+    assert_eq!(
+        lines(&slow),
+        [
+            format!(
+                "{asked} a vertex job of 5.000 s in the air, 0 that wait for a pipeline: not told to stop yet, because it is a render"
+            ),
+            "G3520: the halt request is answered 4.000 s after it came, 1 queue(s) waited for it"
+                .into(),
+            "G3520: the job is told to stop 4.000 s after the request".into(),
+        ]
+    );
 }
 
 /// Stop G1410 (card #3673): a render gets [`HALT_RENDER_NS`] after the request,
