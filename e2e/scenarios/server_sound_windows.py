@@ -57,6 +57,9 @@ class Windows:
     def tone(self, a, seconds: int, every: int) -> None:
         self.count += 1
         result = f"{self.count}.txt"
+        # The Start menu opens by itself after the first logon, and covers the white screen.
+        a.named("vm", "sendkeys", f"{self.name}/win", "esc")
+        time.sleep(1)
         # Renamed in the guest, so that the program reads it whole.
         self.system(a, "cmd.exe", "/c", rf"echo {seconds} {every} {result}> {GUEST}\new& "
                                         rf"ren {GUEST}\new request.txt")

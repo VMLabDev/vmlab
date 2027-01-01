@@ -337,6 +337,7 @@ def sound(a: Accounts, guest, server, wid: str) -> str:
     want(len(played) == len(came) == count, f"{len(played)} marks in the guest, {len(came)} at the client, not {count}")
     want(len(stretches) == 1 and not breaks, f"the sound of the client: {stretches}, {len(breaks)} breaks: {breaks[:9]}")
     want(clicks < 200, f"a click: a step of {clicks}")
+    want(white, "the window never turned white")
     behind, apart = near(came, played), near(came, white)
     recorded = whole(a.h, video, count, seconds)
     # The viewer opens the sound server at the first sound, and what that takes too long is not heard.
