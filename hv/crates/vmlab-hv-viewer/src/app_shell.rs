@@ -19,8 +19,8 @@ use crate::{
     app::{AppCore, AppEvent, AppRequest, Change, DropPlan, HostCursor, Received, RecordDecoder},
     clipboard::Worker,
     connection::{Connection, Event, X11Queue},
+    draw::{Renderer, Way},
     dropfiles::Pusher,
-    render::Renderer,
 };
 use anyhow::{Context, Result, anyhow};
 use std::collections::BTreeMap;
@@ -38,6 +38,7 @@ use winit::{
     platform::{
         scancode::PhysicalKeyExtScancode,
         wayland::{EventLoopExtWayland, WindowAttributesExtWayland},
+        x11::EventLoopBuilderExtX11,
     },
     window::{CustomCursor, Icon, Window, WindowId},
 };
@@ -62,6 +63,7 @@ struct HostWindow {
 }
 
 struct App {
+    way: Way,
     queue: Arc<Mutex<X11Queue>>,
     ready: bool,
     connected: Option<mpsc::Sender<()>>,
@@ -242,7 +244,7 @@ impl App {
                 .with_position(position);
         }
         let window = event_loop.create_window(attributes)?;
-        let renderer = Renderer::new(&window, false)?;
+        let renderer = Renderer::new(&window, false, self.way)?;
         self.ids.insert(window.id(), id);
         let host = HostWindow {
             renderer,
@@ -541,8 +543,13 @@ impl App {
             }
             WindowEvent::RedrawRequested => {
                 if let Some(host) = self.windows.get_mut(&id) {
-                    host.renderer
-                        .present(&host.window, None, None, &crate::Cursor::default())?;
+                    let entry = self.core.as_ref().and_then(|core| core.windows.get(&id));
+                    host.renderer.present(
+                        &host.window,
+                        entry.and_then(|entry| entry.surface()),
+                        None,
+                        &crate::Cursor::default(),
+                    )?;
                 }
             }
             _ => {}
@@ -699,7 +706,12 @@ pub fn run(options: Options) -> Result<i32> {
         .context("app mode needs --app-control")?;
     let control =
         UnixStream::connect(&path).with_context(|| format!("connecting to {}", path.display()))?;
-    let event_loop = EventLoop::<UserEvent>::with_user_event().build()?;
+    let way = Way::find(&options)?;
+    let mut builder = EventLoop::<UserEvent>::with_user_event();
+    if way.needs_x11() {
+        builder.with_x11();
+    }
+    let event_loop = builder.build()?;
     let clipboard = Worker::start(&options)?;
     let pusher = match (&options.lab_socket, &options.machine) {
         (Some(socket), Some(machine)) => {
@@ -737,6 +749,7 @@ pub fn run(options: Options) -> Result<i32> {
         },
     )?;
     let mut app = App {
+        way,
         queue,
         ready: false,
         connected: Some(connected_tx),
