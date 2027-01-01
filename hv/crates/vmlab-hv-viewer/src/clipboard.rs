@@ -327,16 +327,41 @@ mod tests {
     use super::*;
     use std::os::unix::net::UnixListener;
 
+    fn request(listener: &UnixListener, expected: &str) -> (UnixStream, Value) {
+        listener.set_nonblocking(true).unwrap();
+        let deadline = Instant::now() + LAB_TIMEOUT;
+        let stream = loop {
+            match listener.accept() {
+                Ok((stream, _)) => break stream,
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                    assert!(
+                        Instant::now() < deadline,
+                        "missing clipboard connection for {expected}"
+                    );
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                Err(error) => panic!("accepting {expected}: {error}"),
+            }
+        };
+        stream.set_nonblocking(false).unwrap();
+        stream.set_read_timeout(Some(LAB_TIMEOUT)).unwrap();
+        stream.set_write_timeout(Some(LAB_TIMEOUT)).unwrap();
+        let mut line = String::new();
+        BufReader::new(&stream)
+            .read_line(&mut line)
+            .unwrap_or_else(|error| panic!("reading {expected}: {error}"));
+        let request = serde_json::from_str(&line)
+            .unwrap_or_else(|error| panic!("invalid {expected} request: {error}"));
+        (stream, request)
+    }
+
     #[test]
     fn slow_server_accepts_a_long_clipboard_text_once() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("lab.sock");
         let listener = UnixListener::bind(&path).unwrap();
         let server = std::thread::spawn(move || {
-            let (mut stream, _) = listener.accept().unwrap();
-            let mut line = String::new();
-            BufReader::new(&stream).read_line(&mut line).unwrap();
-            let request: Value = serde_json::from_str(&line).unwrap();
+            let (mut stream, request) = request(&listener, "long text upload");
             assert_eq!(request["args"]["text"].as_str().unwrap().len(), 3 << 20);
             // Model a 55 s upload and an 8 s guest reply at ten times speed.
             std::thread::sleep(Duration::from_millis(6300));
@@ -370,19 +395,22 @@ mod tests {
         let (reply, wait_for_reply) = mpsc::channel();
         let (finished, worker_finished) = mpsc::channel();
         let worker = Worker::spawn(move |focus| {
-            assert!(focus.recv().unwrap());
+            assert!(focus.recv_timeout(LAB_TIMEOUT).unwrap());
             request_started.send(()).unwrap();
-            wait_for_reply.recv().unwrap();
-            assert_eq!(focus.recv(), Err(mpsc::RecvError));
+            wait_for_reply.recv_timeout(LAB_TIMEOUT).unwrap();
+            assert_eq!(
+                focus.recv_timeout(LAB_TIMEOUT),
+                Err(mpsc::RecvTimeoutError::Disconnected)
+            );
             finished.send(()).unwrap();
         })
         .unwrap();
 
         worker.focus(true);
-        request_open.recv().unwrap();
+        request_open.recv_timeout(LAB_TIMEOUT).unwrap();
         drop(worker);
         reply.send(()).unwrap();
-        worker_finished.recv().unwrap();
+        worker_finished.recv_timeout(LAB_TIMEOUT).unwrap();
     }
 
     #[test]
@@ -405,10 +433,7 @@ mod tests {
         let path = directory.path().join("lab.sock");
         let listener = UnixListener::bind(&path).unwrap();
         let server = std::thread::spawn(move || {
-            let (mut stream, _) = listener.accept().unwrap();
-            let mut line = String::new();
-            BufReader::new(&stream).read_line(&mut line).unwrap();
-            let request: Value = serde_json::from_str(&line).unwrap();
+            let (mut stream, request) = request(&listener, "guest text on focus");
             assert_eq!(request["cmd"], "machine.clipboard_get");
             writeln!(
                 stream,
@@ -451,10 +476,8 @@ mod tests {
             let listener = UnixListener::bind(&path).unwrap();
             let server = std::thread::spawn(move || {
                 for text in ["old", "new"] {
-                    let (mut stream, _) = listener.accept().unwrap();
-                    let mut line = String::new();
-                    BufReader::new(&stream).read_line(&mut line).unwrap();
-                    let request: Value = serde_json::from_str(&line).unwrap();
+                    let expected = format!("{mode:?} reply {text}");
+                    let (mut stream, request) = request(&listener, &expected);
                     if mode == Mode::HostToGuest {
                         assert_eq!(request["cmd"], "machine.clipboard_set");
                         assert_eq!(request["args"]["text"], "host");
@@ -518,12 +541,7 @@ mod tests {
                 "no one is logged on to the desktop",
                 "agent answered earlier but does not now",
             ] {
-                let (mut stream, _) = listener.accept().unwrap();
-                let mut line = String::new();
-                BufReader::new(stream.try_clone().unwrap())
-                    .read_line(&mut line)
-                    .unwrap();
-                let request: Value = serde_json::from_str(&line).unwrap();
+                let (mut stream, request) = request(&listener, error);
                 writeln!(
                     stream,
                     "{}",
@@ -541,16 +559,14 @@ mod tests {
         bridge.focus(true);
         let now = Instant::now();
         assert!(bridge.tick(now, &mut host, &mut lab).is_err());
-        assert!(
-            bridge
-                .tick(now + Duration::from_millis(100), &mut host, &mut lab)
-                .is_ok()
-        );
-        assert!(
-            bridge
-                .tick(now + Duration::from_millis(1100), &mut host, &mut lab)
-                .is_ok()
-        );
+        assert_eq!(bridge.retry_delay, Duration::from_secs(1));
+        // The retry delay starts when the reply arrives, however long it took.
+        let retry = bridge.retry_at.unwrap();
+        bridge
+            .tick(retry - Duration::from_millis(1), &mut host, &mut lab)
+            .unwrap();
+        assert_eq!(lab.id, 1);
+        bridge.tick(retry, &mut host, &mut lab).unwrap();
         server.join().unwrap();
         assert_eq!(bridge.retry_delay, Duration::from_secs(2));
         for delay in [4, 8, 16, 30, 30] {
@@ -569,26 +585,6 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("lab.sock");
         let listener = UnixListener::bind(&path).unwrap();
-        let server = std::thread::spawn(move || {
-            for attempt in 0..4 {
-                let (mut stream, _) = listener.accept().unwrap();
-                let mut line = String::new();
-                BufReader::new(stream.try_clone().unwrap())
-                    .read_line(&mut line)
-                    .unwrap();
-                let request: Value = serde_json::from_str(&line).unwrap();
-                if attempt == 0 {
-                    std::thread::sleep(Duration::from_millis(300));
-                    continue;
-                }
-                let reply = if attempt == 1 {
-                    json!({"type":"resp", "id":request["id"], "err":"no one is logged on to the desktop"})
-                } else {
-                    json!({"type":"resp", "id":request["id"], "ok":if attempt == 3 { json!("host") } else { Value::Null }})
-                };
-                writeln!(stream, "{reply}").unwrap();
-            }
-        });
         let mut lab = LabClipboard::new(path, "vm".into());
         lab.timeout = Duration::from_millis(100);
         let mut bridge = Bridge::default();
@@ -597,9 +593,27 @@ mod tests {
             text: "host".into(),
             blocked: false,
         };
+        // Leave the first request queued until the client times out.
         assert!(bridge.tick(Instant::now(), &mut host, &mut lab).is_ok());
         assert!(!bridge.reported);
-        std::thread::sleep(Duration::from_millis(310));
+        let (_, first) = request(&listener, "timed-out set");
+        assert_eq!(first["cmd"], "machine.clipboard_set");
+        lab.timeout = LAB_TIMEOUT;
+        let server = std::thread::spawn(move || {
+            for (expected, mut reply) in [
+                (
+                    "failed set",
+                    json!({"err":"no one is logged on to the desktop"}),
+                ),
+                ("successful set", json!({"ok":null})),
+                ("guest poll", json!({"ok":"host"})),
+            ] {
+                let (mut stream, request) = request(&listener, expected);
+                reply["type"] = json!("resp");
+                reply["id"] = request["id"].clone();
+                writeln!(stream, "{reply}").unwrap();
+            }
+        });
         assert!(
             bridge
                 .tick(
@@ -609,21 +623,15 @@ mod tests {
                 )
                 .is_err()
         );
-        assert!(
-            bridge
-                .tick(
-                    bridge.retry_at.unwrap() + Duration::from_millis(1),
-                    &mut host,
-                    &mut lab
-                )
-                .is_ok()
-        );
+        let retry = bridge.retry_at.unwrap();
+        bridge.tick(retry, &mut host, &mut lab).unwrap();
         assert!(bridge.take_recovery());
         assert!(!bridge.take_recovery());
         assert!(bridge.retry_at.is_none());
         assert_eq!(lab.id, 3, "a successful set must end the pass");
-        bridge.tick(Instant::now(), &mut host, &mut lab).unwrap();
+        bridge.tick(retry, &mut host, &mut lab).unwrap();
         server.join().unwrap();
+        assert_eq!(bridge.last_guest.as_deref(), Some("host"));
         assert!(temporary(&anyhow::Error::from(arboard::Error::Unknown {
             description: io::Error::from_raw_os_error(libc::EAGAIN).to_string()
         })));
