@@ -181,7 +181,7 @@ impl Stream {
                 return;
             }
             self.frames.clear();
-            let frames = self.bytes[..length].chunks_exact(FRAME).map(|frame| {
+            let frames = self.bytes[..length].as_chunks::<FRAME>().0.iter().map(|frame| {
                 let sample = |at: usize| {
                     f32::from_le_bytes([frame[at], frame[at + 1], frame[at + 2], frame[at + 3]])
                 };

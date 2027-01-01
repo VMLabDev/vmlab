@@ -490,7 +490,7 @@ mod tests {
         line.push(0, &sound[..first]);
         let mut all = Vec::new();
         let mut out = [[0.0; 2]; 64];
-        for piece in sound[first..].chunks_exact(64) {
+        for piece in sound[first..].as_chunks::<64>().0 {
             line.pull(&mut out);
             // The loop would answer to the fill that the test sets.
             line.follow = Follow::default();
