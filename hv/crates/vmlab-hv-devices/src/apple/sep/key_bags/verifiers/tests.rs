@@ -12,6 +12,15 @@ const USER_2: [u8; USER] = [2; USER];
 /// The size of the options in the requests of our boots.
 const OPTIONS: [u8; 36] = [0; 36];
 
+/// A file with a field for each source of a block. The names are made up.
+const FILE: &str =
+    "shut locked\nk block-kind\nu block-user\nz block-zero\ne block-zero-bytes\nn block-name\n";
+
+fn with_data(mut bags: KeyBags) -> KeyBags {
+    bags.give_session_data(SepSession::parse(FILE.as_bytes()).unwrap());
+    bags
+}
+
 /// A body: eight bytes, the options, and `rest`.
 fn body(rest: &[&[u8]]) -> Vec<u8> {
     [&[0; 8][..], &part(&OPTIONS), &rest.concat()].concat()
@@ -71,7 +80,7 @@ const REFUSED: Result<(), Fail> = Err(Fail::Status(FAILED));
 /// A yes comes only for the right password of its own user.
 #[test]
 fn only_the_right_password_of_its_own_user_passes() {
-    let mut bags = KeyBags::in_memory();
+    let mut bags = with_data(KeyBags::in_memory());
     let one = new(&mut bags, SECRET, &USER_1).unwrap();
     let two = new(&mut bags, OTHER, &USER_2).unwrap();
     assert_eq!(check(&mut bags, SECRET, &[], &one), Ok(()));
@@ -95,7 +104,7 @@ fn only_the_right_password_of_its_own_user_passes() {
 /// another machine or of a bag it is refused, with the right password too.
 #[test]
 fn a_changed_or_a_foreign_verifier_is_refused() {
-    let mut bags = KeyBags::in_memory();
+    let mut bags = with_data(KeyBags::in_memory());
     let verifier = new(&mut bags, SECRET, &USER_1).unwrap();
     assert!(!verifier.windows(SECRET.len()).any(|bytes| bytes == SECRET));
     for at in 0..verifier.len() {
@@ -109,7 +118,7 @@ fn a_changed_or_a_foreign_verifier_is_refused() {
     }
     assert_eq!(check(&mut bags, SECRET, &[], &verifier[1..]), REFUSED);
     assert_eq!(check(&mut bags, SECRET, &[], &[]), REFUSED);
-    let mut other = KeyBags::in_memory();
+    let mut other = with_data(KeyBags::in_memory());
     assert_eq!(check(&mut other, SECRET, &[], &verifier), REFUSED);
     // A bag with the same password is no verifier, and the other way round.
     let bag = Block::seal(&bags.state, Block::MAGIC, random(), 1, 2, SECRET);
@@ -126,7 +135,7 @@ fn a_changed_or_a_foreign_verifier_is_refused() {
 fn wrong_passwords_are_counted_for_each_verifier_and_outlive_a_restart() {
     let folder = tempfile::tempdir().unwrap();
     let path = folder.path().join("sep-state");
-    let mut bags = KeyBags::open(path.clone()).unwrap();
+    let mut bags = with_data(KeyBags::open(path.clone()).unwrap());
     bags.rounds = 2;
     let one = new(&mut bags, SECRET, &USER_1).unwrap();
     let two = new(&mut bags, OTHER, &USER_2).unwrap();
@@ -142,7 +151,7 @@ fn wrong_passwords_are_counted_for_each_verifier_and_outlive_a_restart() {
     assert_eq!(check(&mut bags, &[], &[], &one), WRONG);
     assert_eq!(wrong(&bags), [5, 0]);
     drop(bags);
-    let mut bags = KeyBags::open(path).unwrap();
+    let mut bags = with_data(KeyBags::open(path).unwrap());
     assert_eq!(wrong(&bags), [5, 0]);
     assert_eq!(check(&mut bags, OTHER, &[], &two), Ok(()));
     assert_eq!(wrong(&bags), [5, 0]);
@@ -156,7 +165,7 @@ fn wrong_passwords_are_counted_for_each_verifier_and_outlive_a_restart() {
 /// After a change only the new password and the new block are good.
 #[test]
 fn a_changed_password_replaces_the_old_one() {
-    let mut bags = KeyBags::in_memory();
+    let mut bags = with_data(KeyBags::in_memory());
     let old = new(&mut bags, SECRET, &USER_1).unwrap();
     let access = token(&mut bags, &old, SECRET).unwrap();
     let wrong = Err(Fail::Status(WRONG_SECRET));
@@ -179,7 +188,7 @@ fn a_changed_password_replaces_the_old_one() {
 /// Each has their own password then, and the keys are the same.
 #[test]
 fn a_second_user_needs_the_password_of_the_first_and_gets_one_of_their_own() {
-    let mut bags = KeyBags::in_memory();
+    let mut bags = with_data(KeyBags::in_memory());
     let one = new(&mut bags, SECRET, &USER_1).unwrap();
     let access = token(&mut bags, &one, SECRET).unwrap();
     for wrong in [&b"no"[..], b"", OTHER] {
@@ -210,7 +219,7 @@ fn a_second_user_needs_the_password_of_the_first_and_gets_one_of_their_own() {
 /// The guest keeps room for a block by this answer (stop G3540).
 #[test]
 fn the_size_of_a_block_is_the_one_that_is_made() {
-    let mut bags = KeyBags::in_memory();
+    let mut bags = with_data(KeyBags::in_memory());
     let one = new(&mut bags, SECRET, &USER_1).unwrap();
     let access = token(&mut bags, &one, SECRET).unwrap();
     let mut ask = |kind: u32| run(&mut bags, SIZE, &body(&[&kind.to_le_bytes()]));
@@ -223,22 +232,15 @@ fn the_size_of_a_block_is_the_one_that_is_made() {
 }
 
 /// The state of a block says what it is and whose, and nothing of a changed
-/// one. Without the fields of the user's file there is no answer.
+/// one.
 #[test]
 fn the_state_of_a_block_has_the_fields_of_the_users_file() {
-    let mut bags = KeyBags::in_memory();
+    let mut bags = with_data(KeyBags::in_memory());
     let one = new(&mut bags, SECRET, &USER_1).unwrap();
     let access = token(&mut bags, &one, SECRET).unwrap();
     let ask = |bags: &mut KeyBags, block: &[u8]| {
         run(bags, STATE, &body(&[&part(block)])).map(|answer| first(&answer))
     };
-    let none = Err(Fail::Bad(Bad::NoSessionData));
-    assert_eq!(ask(&mut bags, &one), none);
-    bags.give_session_data(SepSession::parse(b"shut locked").unwrap());
-    assert_eq!(ask(&mut bags, &one), none);
-    let file =
-        b"shut locked\nk block-kind\nu block-user\nz block-zero\ne block-zero-bytes\nn block-name";
-    bags.give_session_data(SepSession::parse(file).unwrap());
     let field = |name: &str, value: Vec<u8>| {
         der(
             DER_SEQUENCE,
@@ -267,10 +269,43 @@ fn the_state_of_a_block_has_the_fields_of_the_users_file() {
     }
 }
 
+/// Without a field for each source the guest could not ask what a block is, and
+/// it asks before each check of a password, of the first user too. So it gets no
+/// block, and no size for one: the answers from before card #3859.
+#[test]
+fn a_file_without_each_field_of_a_block_makes_no_block() {
+    let lines: Vec<&str> = FILE.lines().collect();
+    let mut files = vec![None, Some("shut locked\nx zero\nl password-label".into())];
+    files.extend((1..lines.len()).map(|at| {
+        let mut some = lines.clone();
+        some.remove(at);
+        Some(some.join("\n"))
+    }));
+    files.push(Some(lines[..2].join("\n")));
+    let none = Err(Fail::Bad(Bad::NoBlockData));
+    for file in files {
+        // A machine that made blocks with the whole file, and then lost it.
+        let mut bags = with_data(KeyBags::in_memory());
+        let one = new(&mut bags, SECRET, &USER_1).unwrap();
+        bags.session_data = file.map(|text: String| SepSession::parse(text.as_bytes()).unwrap());
+        assert_eq!(new(&mut bags, SECRET, &USER_2), none);
+        assert_eq!(token(&mut bags, &one, SECRET), none);
+        assert_eq!(change(&mut bags, SECRET, &one, OTHER), none);
+        assert_eq!(change_for(&mut bags, SECRET, &one, &USER_2, OTHER), none);
+        assert_eq!(run(&mut bags, STATE, &body(&[&part(&one)])), none);
+        let size = request(0, &body(&[&KIND_VERIFIER.to_le_bytes()]));
+        assert_eq!(bags.run(SIZE, &size, &mut Credentials::default()), None);
+        // Nothing was made, and a check is as strict as ever.
+        assert_eq!(bags.state.verifiers.len(), 1);
+        assert_eq!(check(&mut bags, OTHER, &[], &one), WRONG);
+        assert_eq!(check(&mut bags, SECRET, &[], &one), Ok(()));
+    }
+}
+
 /// A token is made and opened only with the password of its own verifier.
 #[test]
 fn a_token_needs_the_password_of_its_own_verifier() {
-    let mut bags = KeyBags::in_memory();
+    let mut bags = with_data(KeyBags::in_memory());
     let one = new(&mut bags, SECRET, &USER_1).unwrap();
     let two = new(&mut bags, SECRET, &USER_2).unwrap();
     assert!(token(&mut bags, &one, OTHER).is_err());
@@ -295,7 +330,7 @@ fn a_token_needs_the_password_of_its_own_verifier() {
 /// verifiers has a limit that takes none of another user.
 #[test]
 fn a_verifier_is_made_only_from_a_request_that_is_known_whole() {
-    let mut bags = KeyBags::in_memory();
+    let mut bags = with_data(KeyBags::in_memory());
     let not_built = Err(Fail::Bad(Bad::NotBuilt));
     assert_eq!(new(&mut bags, &[], &USER_1), not_built);
     assert_eq!(new(&mut bags, SECRET, &USER_1[1..]), not_built);

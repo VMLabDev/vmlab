@@ -263,6 +263,13 @@ impl SepSession {
             .map(|(name, source)| (name.as_str(), *source))
     }
 
+    /// Whether the file names a field for each [`BlockSource`]. With fewer of
+    /// them the key store makes no block.
+    pub fn has_block_fields(&self) -> bool {
+        let mut words = BlockSource::WORDS.iter();
+        words.all(|(_, source)| self.block_fields.iter().any(|(_, one)| one == source))
+    }
+
     /// The label of a packed password, if the file has one.
     pub fn password_label(&self) -> Option<&str> {
         self.password_label.as_deref()
@@ -393,6 +400,23 @@ mod tests {
         assert_eq!(fields, both);
         assert_eq!(session.fields().count(), 1);
         assert_eq!(session.text(), text);
+        assert!(!session.has_block_fields());
+        let all: Vec<_> = BlockSource::WORDS
+            .iter()
+            .map(|(word, _)| format!("n-{word} {word}\n"))
+            .collect();
+        let has = |lines: &[String]| {
+            let text = lines.concat() + "a locked\n";
+            SepSession::parse(text.as_bytes())
+                .unwrap()
+                .has_block_fields()
+        };
+        assert!(has(&all));
+        for at in 0..all.len() {
+            let mut some = all.clone();
+            some.remove(at);
+            assert!(!has(&some), "without line {at}");
+        }
         let without = SepSession::parse(b"a locked").unwrap();
         assert_eq!(without.block_fields().count(), 0);
         for (at, (word, source)) in BlockSource::WORDS.into_iter().enumerate() {

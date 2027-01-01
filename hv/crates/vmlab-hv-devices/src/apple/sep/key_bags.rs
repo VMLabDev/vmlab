@@ -762,6 +762,9 @@ impl KeyBags {
             verifiers::CHECK => self.check_verifier(request),
             verifiers::CHANGE => self.change_verifier(request),
             verifiers::TOKEN => self.new_token(request),
+            // Without the fields of a block the guest gets the answer from before
+            // card #3859, which has no size.
+            verifiers::SIZE if self.block_data().is_err() => return None,
             verifiers::SIZE => self.block_size(request),
             verifiers::STATE => self.block_state(request),
             _ => return None,

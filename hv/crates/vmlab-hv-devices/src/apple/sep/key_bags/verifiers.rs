@@ -23,6 +23,11 @@
 //! **An access token** ([`TOKEN`]) is a key that is sealed under the keys of a
 //! verifier, and only a password of these keys opens it. No command gives it
 //! out.
+//!
+//! **Without the fields of a block** in the user's file [`STATE`] has no answer.
+//! The guest asks it before each check of a password once it has a block, and
+//! also for the first user. So no block is made then, and the guest goes on as
+//! it does on a machine that refuses [`NEW`].
 
 #[cfg(test)]
 #[path = "verifiers/tests.rs"]
@@ -60,6 +65,13 @@ const KIND_TOKEN: u32 = 1;
 const KIND_VERIFIER: u32 = 2;
 
 impl KeyBags {
+    /// The user's file, if it names each field of the answer about a block.
+    pub(super) fn block_data(&self) -> Result<&SepSession, Bad> {
+        let data = self.session_data.as_ref();
+        data.filter(|data| data.has_block_fields())
+            .ok_or(Bad::NoBlockData)
+    }
+
     /// The block of a verifier in `bytes`: made by this machine, unchanged,
     /// the last one of its verifier, and of one that is not deleted.
     fn verifier(&mut self, bytes: &[u8]) -> Result<Block, Fail> {
@@ -109,6 +121,7 @@ impl KeyBags {
         if zero != 0 || secret.is_empty() {
             return Err(Bad::NotBuilt.into());
         }
+        self.block_data()?;
         let name = random();
         let block = Block::seal(&self.state, VERIFIER, name, 1, self.rounds, secret);
         self.set_verifier(name, user, 1)?;
@@ -142,6 +155,7 @@ impl KeyBags {
         if new.is_empty() {
             return Err(Bad::NotBuilt.into());
         }
+        self.block_data()?;
         let block = self.verifier(verifier)?;
         let keys = self.open_verifier(&block, secret)?;
         let mut records = self.state.verifiers.iter();
@@ -167,6 +181,7 @@ impl KeyBags {
         if verifier.is_empty() {
             return Err(Bad::NotBuilt.into());
         }
+        self.block_data()?;
         let block = self.verifier(verifier)?;
         let keys = self.open_verifier(&block, secret)?;
         let token = Token::seal(&self.state, user, &keys);
@@ -212,7 +227,7 @@ impl KeyBags {
                 (KIND_VERIFIER, name, user.ok_or(Fail::Status(FAILED))?)
             }
         };
-        let data = self.session_data.as_ref().ok_or(Bad::NoSessionData)?;
+        let data = self.block_data()?;
         let mut set = Vec::new();
         for (label, source) in data.block_fields() {
             let value = match source {
@@ -224,9 +239,6 @@ impl KeyBags {
             };
             let field = [der(DER_TEXT, label.as_bytes()), value].concat();
             set.extend(der(DER_SEQUENCE, &field));
-        }
-        if set.is_empty() {
-            return Err(Bad::NoSessionData.into());
         }
         Ok(part(&der(DER_SET, &set)))
     }

@@ -4289,9 +4289,11 @@ m1n1, U-Boot and Linux.
   says that the label is missing, and the file is valid. A line with one of the
   words `block-kind`, `block-name`, `block-user`, `block-zero` and
   `block-zero-bytes` names a field of the answer about the password of a user
-  that was made in the machine (card #3859). Without these lines that question
-  fails, one line in the log names the setting, and such a user may be unable
-  to log in.
+  (card #3859). Without a line for each of the five the key store makes no
+  block for a password and answers as before that card: a user made in the
+  machine cannot log in, the template's user can, and one line in the log
+  names the setting. A machine that has such blocks on its disk needs the
+  lines from then on, also for the login of the template's user.
   **With one `login` and `gpu { mode = "agx" }` the build boots macOS**
   (`template/macos_setup.rs`, card #3275). Before it composes the disk it
   asks the host for a GPU that can draw the login window, for the space and,

@@ -157,7 +157,8 @@ pub fn key_bags(mut data: &[u8]) {
 /// `data` is a request of each command as it is, too.
 pub fn users(mut data: &[u8]) {
     let mut bags = KeyBags::in_memory();
-    let fields = b"shut locked\nkind block-kind\nname block-name";
+    let fields = b"shut locked\nk block-kind\nn block-name\nu block-user\nz block-zero\n\
+        e block-zero-bytes";
     bags.give_session_data(SepSession::parse(fields).expect("a good file"));
     let mut contexts = Credentials::default();
     let commands = [
