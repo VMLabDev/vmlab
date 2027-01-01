@@ -142,7 +142,7 @@ fn select_for(
 ) -> ConsoleViewer {
     if hypervisor == HypervisorKind::Vmlab
         && !tcp
-        && let Some(binary) = native_binary_with(host, find)
+        && let Some(binary) = native_binary_with(host, own_viewer(), find)
     {
         return ConsoleViewer::Native(NativeViewer {
             binary,
@@ -154,14 +154,20 @@ fn select_for(
 }
 
 /// The native viewer binary: the host config's `vmlab_hv_viewer`, else the
-/// one beside `vmlab_hv`, else `vmlab-hv-viewer` on `PATH`. A shared app of
+/// one beside `vmlab_hv`, else the one of this vmlab's install, else
+/// `vmlab-hv-viewer` on `PATH`. A shared app of
 /// the mode `console` runs it in app mode (apps console B2).
 pub fn native_binary(host: &HostConfig) -> Option<PathBuf> {
-    native_binary_with(host, &find_binary)
+    native_binary_with(host, own_viewer(), &find_binary)
+}
+
+fn own_viewer() -> Option<PathBuf> {
+    crate::own_parts::OwnParts::of_this_vmlab().hv_program("vmlab-hv-viewer")
 }
 
 fn native_binary_with(
     host: &HostConfig,
+    own: Option<PathBuf>,
     find: &impl Fn(&Path) -> Option<PathBuf>,
 ) -> Option<PathBuf> {
     match &host.vmlab_hv_viewer {
@@ -171,6 +177,7 @@ fn native_binary_with(
             .as_deref()
             .and_then(find)
             .and_then(|hv| find(&hv.with_file_name("vmlab-hv-viewer")))
+            .or(own)
             .or_else(|| find(Path::new("vmlab-hv-viewer"))),
     }
 }
@@ -626,7 +633,13 @@ mod tests {
         assert_eq!(selected(&host), Path::new("/custom/viewer"));
         host.vmlab_hv_viewer = None;
         assert_eq!(selected(&host), Path::new("/opt/hv/vmlab-hv-viewer"));
+        let own = || Some(PathBuf::from("/v/hv/bin/vmlab-hv-viewer"));
+        assert_eq!(
+            native_binary_with(&host, own(), &find).unwrap(),
+            Path::new("/opt/hv/vmlab-hv-viewer")
+        );
         host.vmlab_hv = None;
+        assert_eq!(native_binary_with(&host, own(), &find), own());
         assert_eq!(selected(&host), Path::new("vmlab-hv-viewer"));
     }
 

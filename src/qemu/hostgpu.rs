@@ -950,10 +950,7 @@ pub fn vmlab_hv_warnings<'a>(
         }
     }
     if venus {
-        let binary = host
-            .vmlab_hv
-            .clone()
-            .unwrap_or_else(|| PathBuf::from("vmlab-hv"));
+        let binary = crate::own_parts::hypervisor(host);
         out.extend(
             find_binary(&binary, path).and_then(|found| render_server_warning(&found, inherited)),
         );

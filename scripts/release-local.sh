@@ -7,12 +7,13 @@
 #      (--pre-release | --release) and the bump from the command line.
 #   2. The Windows display driver package (--display, below).
 #   3. `build/run.sh build/dist.sh <version>`: the CLI, the fast-path helper,
-#      the strict guest bundle, the hypervisor bundle and the BPF objects.
+#      the strict guest bundle, the hypervisor bundle, the system file (the
+#      unit of the daemon) and the BPF objects.
 #      Every container of a release gets docker volumes of this run alone (the
 #      cargo home and the target dirs), new and empty, and removed at the end:
 #      an earlier build on this host cannot leave crate sources or build
 #      outputs for a release to compile in.
-#   4. The five assets and the two bundle .sha256 files go to the release
+#   4. The six assets and the three archive .sha256 files go to the release
 #      directory. scripts/release-assets.py writes provenance.json (the
 #      builder id names this host and the commit) and SHA256SUMS.
 #   5. scripts/release-sign.sh signs SHA256SUMS: key or none. cosign runs in
@@ -84,7 +85,7 @@ while [ $# -gt 0 ]; do
         --display) display="$2" ;;
       esac
       shift 2 ;;
-    -h|--help) sed -n '2,56p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) sed -n '2,57p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) die "unknown argument: $1 (try --help)" ;;
   esac
 done
@@ -236,14 +237,15 @@ fi
 dist="$ROOT/target/dist"
 assets=("vmlab-$version-linux-x86_64" "vmlab-fastpath-$version-linux-x86_64"
         "vmlab-port-$version-linux-x86_64"
-        "vmlab-guest-$version.tar.gz" "vmlab-hv-$version-linux-x86_64.tar.gz")
+        "vmlab-guest-$version.tar.gz" "vmlab-hv-$version-linux-x86_64.tar.gz"
+        "vmlab-system-$version.tar.gz")
 [ -n "$out" ] && [ "$out" != / ] || die "the release directory is empty or /"
 mkdir -p "$out"
 out="$(cd "$out" && pwd)"
 [ -n "$out" ] && [ "$out" != / ] || die "the release directory is empty or /"
 # Only what a release holds is replaced: nothing else in --out is touched.
 for name in "${assets[@]}" "vmlab-guest-$version.tar.gz.sha256" \
-  "vmlab-hv-$version-linux-x86_64.tar.gz.sha256" SHA256SUMS SHA256SUMS.bundle \
+  "vmlab-hv-$version-linux-x86_64.tar.gz.sha256" "vmlab-system-$version.tar.gz.sha256" SHA256SUMS SHA256SUMS.bundle \
   SHA256SUMS.key.bundle provenance.json; do
   rm -f "$out/$name"
 done
@@ -251,7 +253,8 @@ for name in "${assets[@]}"; do
   [ -s "$dist/$name" ] || die "the build left no $name in $dist"
   cp -p "$dist/$name" "$out/$name"
 done
-for name in "vmlab-guest-$version.tar.gz" "vmlab-hv-$version-linux-x86_64.tar.gz"; do
+for name in "vmlab-guest-$version.tar.gz" "vmlab-hv-$version-linux-x86_64.tar.gz" \
+  "vmlab-system-$version.tar.gz"; do
   [ -s "$dist/$name.sha256" ] || die "the build left no $name.sha256 in $dist"
   cp -p "$dist/$name.sha256" "$out/$name.sha256"
   (cd "$out" && sha256sum --check --quiet "$name.sha256")

@@ -230,9 +230,11 @@ pub struct HostConfig {
     /// bundled `firmware/` set. `None` = vmlab's bundled firmware, then the
     /// host's (see `qemu::firmware`).
     pub firmware_dir: Option<std::path::PathBuf>,
-    /// The vmlab-hv binary (PRD §22); `None` = `vmlab-hv` on `PATH`.
+    /// The vmlab-hv binary (PRD §22); `None` = the one of this vmlab's
+    /// install, then `vmlab-hv` on `PATH` (`own_parts::hypervisor`).
     pub vmlab_hv: Option<std::path::PathBuf>,
-    /// Native console viewer (PRD §11); otherwise beside `vmlab_hv`, then PATH.
+    /// Native console viewer (PRD §11); otherwise beside `vmlab_hv`, then
+    /// in this vmlab's install, then PATH.
     pub vmlab_hv_viewer: Option<std::path::PathBuf>,
     /// Native viewer grab release chord; `None` keeps the viewer's default.
     pub viewer_release_chord: Option<String>,

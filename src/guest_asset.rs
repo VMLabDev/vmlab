@@ -5,14 +5,17 @@
 //! Lookup order:
 //!  1. `$VMLAB_GUEST_ASSET_DIR/<arch>/` — explicit override (dev builds point
 //!     it at `guest/dist/`).
-//!  2. `/usr/share/vmlab/guest/<arch>/` — system-wide install (packages, the
+//!  2. `../guest/<arch>/` from the folder of this vmlab — an install for the
+//!     whole machine ([`crate::own_parts`]).
+//!  3. `/usr/share/vmlab/guest/<arch>/` — system-wide install (packages, the
 //!     container image).
-//!  3. `~/.local/share/vmlab/guest/<arch>/` — the per-user data dir
+//!  4. `~/.local/share/vmlab/guest/<arch>/` — the per-user data dir
 //!     ([`crate::paths::data_dir`]).
 //!
 //! No OCI pull yet — that arrives with container orchestration.
 
 use std::env;
+use std::ffi::OsString;
 use std::fs;
 use std::path::PathBuf;
 
@@ -42,10 +45,18 @@ pub fn ensure_guest_asset(arch: &str) -> Result<GuestAsset> {
 /// bundled UEFI firmware lookup ([`crate::qemu::firmware`]), which lives
 /// beside the boot asset in the same install.
 pub(crate) fn candidate_dirs() -> Vec<PathBuf> {
+    candidates(
+        env::var_os("VMLAB_GUEST_ASSET_DIR"),
+        crate::own_parts::OwnParts::of_this_vmlab().guest(),
+    )
+}
+
+fn candidates(set: Option<OsString>, own: Option<PathBuf>) -> Vec<PathBuf> {
     let mut dirs = Vec::new();
-    if let Some(dir) = env::var_os("VMLAB_GUEST_ASSET_DIR").filter(|d| !d.is_empty()) {
+    if let Some(dir) = set.filter(|d| !d.is_empty()) {
         dirs.push(PathBuf::from(dir));
     }
+    dirs.extend(own);
     dirs.push(PathBuf::from("/usr/share/vmlab/guest"));
     dirs.push(crate::paths::data_dir().join("guest"));
     dirs
@@ -112,6 +123,20 @@ mod tests {
         assert_eq!(got.kernel, b.join("x86_64").join(KERNEL_FILE));
         assert_eq!(got.initrd, b.join("x86_64").join(INITRD_FILE));
         assert_eq!(got.version, "alpine=3.22 kernel=k cinit=r");
+    }
+
+    #[test]
+    fn the_own_guest_files_come_after_the_variable_and_before_the_rest() {
+        let rest = [
+            PathBuf::from("/usr/share/vmlab/guest"),
+            crate::paths::data_dir().join("guest"),
+        ];
+        let own = || Some(PathBuf::from("/v/guest"));
+        let all = candidates(Some("/set".into()), own());
+        assert_eq!(all[..2], [PathBuf::from("/set"), "/v/guest".into()]);
+        assert_eq!(all[2..], rest);
+        assert_eq!(candidates(Some("".into()), own())[1..], rest);
+        assert_eq!(candidates(None, None), rest);
     }
 
     #[test]

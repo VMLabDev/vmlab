@@ -42,7 +42,8 @@ class ReleaseDryRun(unittest.TestCase):
         (self.dist / self.helper).write_text('#!/bin/sh\nexit 2\n')
         self.port = 'vmlab-port-1.2.3-linux-x86_64'
         (self.dist / self.port).write_text('#!/bin/sh\nexit 3\n')
-        for name in ['vmlab-guest-1.2.3.tar.gz', 'vmlab-hv-1.2.3-linux-x86_64.tar.gz']:
+        self.system = 'vmlab-system-1.2.3.tar.gz'
+        for name in ['vmlab-guest-1.2.3.tar.gz', 'vmlab-hv-1.2.3-linux-x86_64.tar.gz', self.system]:
             (self.dist / name).write_bytes(b'fixture')
             (self.dist / f'{name}.sha256').write_text(f'{ASSETS.digest(self.dist / name)}  {name}\n')
         self.env = dict(os.environ,
@@ -216,6 +217,44 @@ printf '%s\\n' "$2" >> "$COSIGN_LOG"
                 self.assertEqual(oct((installed / 'vmlab').stat().st_mode & 0o777), '0o755')
                 self.assertEqual(oct((installed / 'vmlab-fastpath').stat().st_mode & 0o777), '0o700')
                 self.assertEqual(oct((installed / 'vmlab-port').stat().st_mode & 0o777), '0o755')
+
+    def test_the_system_file_changes_nothing_for_this_installer(self):
+        """An installer that does not know vmlab-system-<version>.tar.gz does
+        not ask for it, and installs the same files as without it."""
+        self.guest_bundle()
+        manifest = self.dist / 'SHA256SUMS'
+        with_it = manifest.read_text()
+        without = ''.join(line for line in with_it.splitlines(keepends=True) if self.system not in line)
+        self.assertNotEqual(with_it, without)
+        self.env['HOME'] = str(self.root / 'home')
+        curl = self.bin / 'curl'
+        self.tool('curl', curl.read_text().replace('set -eu\n', 'set -eu\necho "$4" >> "$MARKER.urls"\n'))
+
+        def installed(name, text):
+            manifest.write_text(text)
+            home = self.root / name
+            home.mkdir()
+            self.env.update(VMLAB_INSTALL_DIR=str(home / 'bin'), XDG_DATA_HOME=str(home / 'data'),
+                            VMLAB_GUEST_DIR=str(home / 'data/vmlab/guest'))
+            result = self.install()
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            return {str(p.relative_to(home)): (oct(p.stat().st_mode), p.read_bytes())
+                    for p in home.rglob('*') if p.is_file()}
+
+        files = installed('with', with_it)
+        self.assertIn('data/vmlab/guest/agent/new', files)
+        self.assertEqual(files, installed('without', without))
+        self.assertNotIn(self.system, Path(self.env['MARKER'] + '.urls').read_text())
+
+    def test_a_release_needs_the_system_file(self):
+        self.assertIn(f'  {self.system}\n', (self.dist / 'SHA256SUMS').read_text())
+        ASSETS.verify(self.dist)
+        (self.dist / self.system).write_bytes(b'other')
+        with self.assertRaisesRegex(ValueError, 'does not describe'):
+            ASSETS.verify(self.dist)
+        (self.dist / self.system).unlink()
+        with self.assertRaisesRegex(ValueError, self.system):
+            ASSETS.verify(self.dist)
 
     def test_a_release_without_the_port_service_installs(self):
         manifest = self.dist / 'SHA256SUMS'
@@ -967,7 +1006,7 @@ fi
 
     def test_provenance_and_checksums(self):
         data = json.loads((self.dist / 'provenance.json').read_text())
-        self.assertEqual(len(data['subject']), 5)
+        self.assertEqual(len(data['subject']), 6)
         self.assertEqual(data['predicateType'], 'https://slsa.dev/provenance/v1')
         # Built on a named host from a named commit, not by a GitHub workflow.
         builder = data['predicate']['runDetails']['builder']['id']
