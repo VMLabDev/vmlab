@@ -17,8 +17,7 @@ aes-kw = "0.2"
 hmac = "0.12"
 pbkdf2 = { version = "0.12", default-features = false, features = ["hmac"] }
 zeroize = "1"
-pipewire = { version = "=0.10.1", optional = true, features = ["v0_3_50"] }
-libpulse-binding = { version = "2.30.1", optional = true }
+vmlab-hv-audio = { path = "../vmlab-hv-audio" }
 arc-swap = "1"
 bitflags = "2"
 libc = "0.2"
@@ -43,6 +42,7 @@ vmlab-hv-agx = { path = "../vmlab-hv-agx" }
 tempfile = "3"
 
 [dev-dependencies]
+vmlab-hv-audio = { path = "../vmlab-hv-audio", features = ["testing"] }
 # A mount of another program under a share (`virtio/fs/mount_tests.rs`).
 fuser = "=0.23.0"
 
@@ -54,14 +54,6 @@ workspace = true
 
 [features]
 default = []
-pipewire = ["dep:pipewire"]
-pulse = ["dep:libpulse-binding"]
-testing = []
-
-[[example]]
-name = "monitor_tap"
-required-features = ["pipewire"]
-
-[[example]]
-name = "click_source"
-required-features = ["pipewire"]
+pipewire = ["vmlab-hv-audio/pipewire"]
+pulse = ["vmlab-hv-audio/pulse"]
+testing = ["vmlab-hv-audio/testing"]

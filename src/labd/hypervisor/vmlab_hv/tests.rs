@@ -3,7 +3,7 @@
 //! own `Server` standing in for its control socket: what is spawned, with
 //! what, and how its control socket is reached.
 
-use std::os::fd::OwnedFd;
+use std::os::fd::{AsRawFd, OwnedFd};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
@@ -125,10 +125,20 @@ async fn tap_descriptors_are_not_inherited_and_attach_precedes_resume() {
     let dir = tempfile::tempdir().unwrap();
     let run = dir.path();
     let argv = run.join("argv");
+    let (fd, peer) = std::os::unix::net::UnixDatagram::pair().unwrap();
+    peer.send(b"TAP0").unwrap();
+    // Another test may own 117. Compare the socket itself at every child
+    // descriptor while the parent still holds it for NetAttach.
+    let tap = format!("/proc/{}/fd/{}", std::process::id(), fd.as_raw_fd());
     let bin = fake_binary(
         run,
         &format!(
-            "test ! -e /proc/self/fd/117 || exit 3\necho started > {}\nexec sleep 30",
+            r#"test -e {tap} || exit 2
+for fd in /proc/self/fd/*; do
+    test "$fd" -ef {tap} && exit 3
+done
+echo started > {}
+exec sleep 30"#,
             argv.display()
         ),
     );
@@ -182,8 +192,6 @@ async fn tap_descriptors_are_not_inherited_and_attach_precedes_resume() {
         let _ = server.serve(listener);
     });
     let mut launch_spec = spec(run, launch);
-    let (fd, peer) = std::os::unix::net::UnixDatagram::pair().unwrap();
-    peer.send(b"TAP0").unwrap();
     launch_spec.fds.push(crate::qemu::process::ChildFd {
         parent: fd.into(),
         child: 117,

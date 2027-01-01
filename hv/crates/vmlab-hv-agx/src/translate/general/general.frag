@@ -2,7 +2,8 @@
 // runs the records of a guest fragment program (`general.rs`). The threads of a
 // subgroup are at the same instruction at all times, as those of a SIMD group of
 // the M1 are: a thread that is not active waits. `forms.rs` writes the
-// declarations in the place of the line INTERFACE.
+// declarations in the place of the line INTERFACE. With VERTEX it is a vertex
+// shader (card #3851), whose threads run each by itself.
 #version 460
 #extension GL_EXT_buffer_reference : require
 #extension GL_EXT_buffer_reference_uvec2 : require
@@ -21,8 +22,8 @@ spirv_execution_mode(extensions=["SPV_KHR_float_controls"],capabilities=[4464],4
 spirv_execution_mode(extensions=["SPV_KHR_float_controls"],capabilities=[4467],4462,16);
 INTERFACE
 
-layout(set=0,binding=0,scalar) uniform Words { uint w[UNIFORM_WORDS]; } ubo;
-layout(set=0,binding=RECORDS,scalar) readonly buffer Records { uvec4 r[]; } rec;
+layout(set=SET,binding=0,scalar) uniform Words { uint w[UNIFORM_WORDS]; } ubo;
+layout(set=SET,binding=RECORDS,scalar) readonly buffer Records { uvec4 r[]; } rec;
 layout(push_constant,scalar) uniform Push { uint64_t table, zero, keys, probe, budget, status; } push;
 layout(buffer_reference,scalar,buffer_reference_align=4) buffer U1 { volatile uint v; };
 layout(buffer_reference,scalar,buffer_reference_align=4) buffer U3 { volatile uvec3 v; };
@@ -34,7 +35,12 @@ uint R[64];      // the registers
 uint P[256];     // the uniforms that the program writes
 uint S[64];      // the stack
 uint64_t K[4];   // the keys that the preamble keeps
+#ifdef VERTEX
+vec4 place;      // the position
+float V[INPUTS]; // the varyings, by their place
+#else
 uvec4 T[8];      // the tile, by render target
+#endif
 bool ex;         // whether this thread is active
 uint64_t steps;
 uint reported;
@@ -201,6 +207,7 @@ vec2 add(vec2 s, float t) {
     return vec2(n.x, r);
 }
 vec2 add4(vec2 s, vec4 t) { return add(add(add(add(s, t.x), t.y), t.z), t.w); }
+#ifndef VERTEX
 float varyingOf(uint n, uint plane_) {
     float h = host(n);
     if (plane_ == 0u) return h;
@@ -219,6 +226,7 @@ float varyingOf(uint n, uint plane_) {
     float v = uintBitsToFloat(floatBitsToUint(s.x) - (past ? 1u : 0u));
     return c.z != 0.0 ? v : h;
 }
+#endif
 
 float power(float x, float y, float z) {
     uint xb = floatBitsToUint(x), yb = floatBitsToUint(y);
@@ -253,7 +261,7 @@ bool cmpI(uint c, uint a, uint b, bool sign) {
     return r != ((c & 8u) != 0u);
 }
 
-#ifndef PROBE
+#if !defined(PROBE) && !defined(VERTEX)
 // The texel of the image that holds `key`, and zero where none does.
 uint find(uint64_t key, out bool hit) {
     uint at = 0u;
@@ -286,15 +294,40 @@ void stackPut(uint h, uint v) {
 // alone leaves the helpers out, so that a branch which only a helper takes was
 // jumped over, and the gradients of its quad were wrong.
 bool anyThread() {
+#ifdef VERTEX
+    return ex;
+#else
     uint e = ex ? 1u : 0u;
     e |= subgroupQuadSwapHorizontal(e);
     e |= subgroupQuadSwapVertical(e);
     return subgroupAny(e != 0u);
+#endif
 }
+
+#ifdef VERTEX
+// The position as the draw's `Cull` word takes it (`Tx::position_form` of the
+// translator).
+vec4 formed(vec4 p) {
+    bool screen = ubo.w[14] != 0u;
+    if (ubo.w[13] != 0u) {
+        float least = uintBitsToFloat(ubo.w[13]);
+        if (p.w < least && (screen || p.w >= 0.0)) p.w = least;
+    }
+    if (screen) {
+        precise float scale = 2.0 / float(ubo.w[14]);
+        p.w = p.w > 0.0 ? p.w : 1.0;
+        precise vec2 a = p.xy * scale;
+        precise vec2 b = a - 1.0;
+        precise vec3 c = vec3(b, p.z) * p.w;
+        p.xyz = c;
+    }
+    return p;
+}
+#endif
 
 void main() {
     TILE_START
-    [[dont_unroll]] for (uint i = 0u; i < ubo.w[0]; i++) P[i] = ubo.w[16u + i];
+    [[dont_unroll]] for (uint i = ubo.w[15]; i < ubo.w[0]; i++) P[i] = ubo.w[16u + i];
     steps = 0ul; reported = 0u; pageKey = ~0ul; pageAt = 0ul; pageMaps = false;
     ex = true;
     R[0] = 0u;
@@ -340,7 +373,9 @@ void main() {
             case 12u: f = log2(x); break;
             case 13u: f = floor(x); break;
             case 14u: f = trunc(x); break;
+#ifndef VERTEX
             default: { float dx = dFdx(x), dy = dFdy(x); f = B.z == 0u ? dx : dy; break; }
+#endif
             }
             break;
         }
@@ -359,9 +394,11 @@ void main() {
                 default: r = a ^ b; break;
                 }
                 break;
+#ifndef VERTEX
             case 21u:
                 r = B.z == 0u ? uint(gl_FragCoord.x) : (B.z == 1u ? uint(gl_FragCoord.y) : (gl_FrontFacing ? 0u : 1u));
                 break;
+#endif
             case 22u: r = ubo.w[B.z]; break;
             default: // halves into uniforms
                 [[dont_unroll]] for (uint i = 0u; i < B.z; i++) {
@@ -392,6 +429,7 @@ void main() {
             case 27u: w = v >= B.z ? v - B.z : 0u; break;
             case 28u: if (ex) w = 0x8000u; break;
             case 29u: break;
+#ifndef VERTEX
             case 30u: { // a call through a register: the functions of the neighbours
                 if (B.z == 0u) break;
 #ifdef PROBE
@@ -413,7 +451,9 @@ void main() {
                 }
                 break;
             }
+#endif
             default:
+#ifndef VERTEX
                 if (ex) {
 #ifdef PROBE
                     putKey(uint64_t(a) | (1ul << 61) | (1ul << 32));
@@ -422,11 +462,16 @@ void main() {
 #endif
                     w = 0x4000u;
                 }
+#endif
                 break;
             }
             if (op == 29u) {
                 if (B.z != 0u) break;
                 w = 0u; // the main part begins
+#ifdef VERTEX
+                R[5] = uint(gl_VertexIndex);
+                R[6] = uint(gl_InstanceIndex);
+#endif
             }
             if (op != 25u && op != 30u) {
                 R[0] = (R[0] & 0xffff0000u) | (w & 0xffffu);
@@ -489,11 +534,12 @@ void main() {
                 r = s < 64u ? uint(packUint2x32(uvec2(a, b)) >> s) & B.w : 0u;
                 break;
             }
-            default: {
+            case 38u: {
                 uint s = c & 0x7fu;
                 r = s < 32u ? (b & B.w) << s : 0u;
                 break;
             }
+            default: r = uint(int(b) >> min(c & 0x7fu, 31u)); break;
             }
             break;
         case 5u:
@@ -518,6 +564,7 @@ void main() {
                 }
                 break;
             }
+#ifndef VERTEX
             case 41u: {
                 uint at = (A.w & 0xffffu) >> 1;
                 vec2 uv = uintBitsToFloat(uvec2(R[at], R[at + 1u]));
@@ -590,6 +637,7 @@ void main() {
 #endif
                 break;
             }
+#endif
             case 45u:
             case 46u: {
                 uint o = A.z, h = (B.w != 0u ? raw(A.w) + B.z : B.z) >> 1, top = ubo.w[3];
@@ -616,6 +664,18 @@ void main() {
             }
             break;
         default:
+#ifdef VERTEX
+            if (op == 49u) { // a word of the varyings
+                if (!ex) break;
+                if (B.z < 4u) place[B.z] = uintBitsToFloat(a);
+                else if (B.w == 0u) V[B.z - 4u] = uintBitsToFloat(a);
+                else {
+                    V[B.z - 4u] = halfOf(a & 0xffffu);
+                    V[B.w - 1u] = halfOf(a >> 16);
+                }
+                break;
+            }
+#endif
             memoryBarrierBuffer();
             break;
         }

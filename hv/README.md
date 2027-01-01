@@ -58,6 +58,7 @@ The work is organised in four phases. Where they stand:
 | `vmlab-hv-proto` | The machine description and the control protocol. vmlab depends on it. |
 | `vmlab-disk` | The `DiskImage` seam, the raw and qcow2 implementations, and the image operations in `ops`. vmlab depends on it. |
 | `vmlab-hv-vmm` | KVM, guest memory, vCPUs, the buses, the `microvm` and `q35` machine models, the control server, and snapshot orchestration. |
+| `vmlab-hv-audio` | The sound servers of the host (PipeWire, PulseAudio, a null one), and the buffer for sound from a network. The viewer uses it too. |
 | `vmlab-hv-devices` | Device models written against the traits in its `lib.rs`. They know nothing about KVM. |
 | `vmlab-hv-firmware` | q35 firmware inputs: fw_cfg, ACPI tables, SMBIOS, and the loaders. |
 | `vmlab-hv-display` | The shared-memory frame protocol, the display server core, a client, and the RFB server. |

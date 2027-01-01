@@ -14,8 +14,15 @@ fn the_geometry_shader_of_rectangles_gives_out_four_corners() {
         provoking_last: true,
         primitive_id: true,
         layer: Some((3, 1)),
+        every_place: false,
     });
     spirv_valid(&full, "rects-full");
+    let every = rectangles(&RectStage {
+        varyings: &[(1, 0)],
+        every_place: true,
+        ..RectStage::default()
+    });
+    spirv_valid(&every, "rects-every");
     let count = |words: &[u32], wanted: u16| {
         crate::spirv::instructions(words)
             .unwrap()
@@ -23,7 +30,7 @@ fn the_geometry_shader_of_rectangles_gives_out_four_corners() {
             .filter(|i| (i[0] & 0xffff) as u16 == wanted)
             .count()
     };
-    for words in [&bare, &full] {
+    for words in [&bare, &full, &every] {
         assert_eq!(count(words, OP_EMIT_VERTEX), 4);
         assert_eq!(count(words, OP_END_PRIMITIVE), 1);
     }

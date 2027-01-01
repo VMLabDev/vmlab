@@ -26,7 +26,7 @@ use super::{
     OutData, SetupPacket, UsbDevice, UsbSpeed, UsbTransfer,
     state::{Reader, Writer, invalid},
 };
-use crate::audio::{AudioFormat, HostAudio, PlaybackSink, SampleFormat};
+use crate::audio::{AudioError, AudioFormat, HostAudio, PlaybackSink, SampleFormat};
 use crate::{DeviceError, Snapshot};
 
 const RATE: u32 = 48_000;
@@ -101,7 +101,7 @@ enum Output {
 /// How many streams may still play their end while another one opens.
 const DRAINS: usize = 1;
 
-type Opened = Result<Box<dyn PlaybackSink>, DeviceError>;
+type Opened = Result<Box<dyn PlaybackSink>, AudioError>;
 
 /// The threads of a device, which a guest that starts and stops without end
 /// must not multiply: one that opens a stream, and at most `DRAINS + 1` that
@@ -163,7 +163,7 @@ impl Drop for OpenThread {
             let mut state = self.0.state.lock().unwrap_or_else(|e| e.into_inner());
             state.opening = false;
             if state.wanted {
-                let e = DeviceError::Other("the sound backend panicked".into());
+                let e = AudioError::Other("the sound backend panicked".into());
                 state.answer = Some(Err(e));
             }
         }
@@ -459,7 +459,9 @@ impl UsbDevice for UsbAudio {
             && self.takes(whole)
             && let Output::Open(sink) = &mut self.output
         {
-            sink.write_period_with(whole, &mut |out| data.read(out))?;
+            sink.write_period_with(whole, &mut |out| {
+                data.read(out).map_err(|e| AudioError::Other(e.to_string()))
+            })?;
         }
         Ok(UsbTransfer::Out(length))
     }

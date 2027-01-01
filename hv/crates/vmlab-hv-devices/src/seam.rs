@@ -356,5 +356,7 @@ pub enum DeviceError {
     #[error("snapshot state: {0}")]
     State(String),
     #[error("{0}")]
+    Audio(#[from] vmlab_hv_audio::AudioError),
+    #[error("{0}")]
     Other(String),
 }

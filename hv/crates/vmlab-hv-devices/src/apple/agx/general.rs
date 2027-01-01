@@ -7,6 +7,11 @@
 //! nothing to do for it. A program that the general shader does not run is named
 //! in the log, and keeps its translated module.
 //!
+//! Card #3851: a long vertex program of such a draw runs in the same way, in a
+//! module of its own ([`VERTEX`]), as the host's compiler takes over a second for
+//! one too. A draw takes it only beside the general fragment shader, whose
+//! geometry shaders are the same for every program ([`Stages`]).
+//!
 //! The switch is [`GENERAL_ENV`], for tests. Without it nothing of this runs and
 //! no module is compiled.
 
@@ -14,8 +19,8 @@ use std::collections::HashSet;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, OnceLock};
 
-use vmlab_hv_agx::translate::general::{General, forms};
-use vmlab_hv_agx::translate::{self, Class};
+use vmlab_hv_agx::translate::general::{General, forms, run_preamble};
+use vmlab_hv_agx::translate::{self, Class, PlaneStage, RectStage};
 
 use super::draw::Shader;
 use super::sampling;
@@ -29,6 +34,8 @@ pub const GENERAL_ENV: &str = "VMLAB_HV_AGX_GENERAL";
 /// From how many instructions on a program is long. The host's compiler takes a
 /// tenth of a second for a shorter one.
 pub const LONG_PROGRAM: usize = 1500;
+/// And a vertex program, which each pipeline and each capture compiles again.
+pub const LONG_VERTEX: usize = 1000;
 
 macro_rules! module {
     ($name:literal) => {
@@ -36,23 +43,105 @@ macro_rules! module {
     };
 }
 
+/// How many of the forms a device compiles: the last is for tests alone.
+const USED: usize = forms::FORMS.len() - if cfg!(test) { 0 } else { 1 };
+
 /// The module of each form for a draw and for its probe.
-static MODULES: [[&[u8]; 2]; forms::FORMS.len()] = [
+static MODULES: [[&[u8]; 2]; USED] = [
     [module!("0-draw"), module!("0-probe")],
     [module!("1-draw"), module!("1-probe")],
     [module!("2-draw"), module!("2-probe")],
+    #[cfg(test)]
+    [module!("3-draw"), module!("3-probe")],
 ];
 
-/// How many modules there are.
-pub const COUNT: usize = 2 * forms::FORMS.len();
+/// The vertex shader, the one that captures its vertices, and the one that draws
+/// those again.
+static VERTEX: [&[u8]; 3] = [module!("vertex"), module!("capture"), module!("kept")];
+
+/// How many fragment modules there are.
+pub const COUNT: usize = 2 * USED;
+/// What is compiled in advance: those, and each of [`Stages`] after them.
+pub const PARTS: usize = COUNT + Stages::ALL.len();
+
+/// What a draw with the general vertex shader does ahead of its pixels.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stages {
+    Triangles,
+    Rectangles,
+    /// It captures the vertices and draws nothing.
+    Capture,
+    /// Those of a capture, which no thread computes again.
+    KeptTriangles,
+    KeptRectangles,
+}
+
+impl Stages {
+    pub const ALL: [Stages; 5] = [
+        Stages::Triangles,
+        Stages::Rectangles,
+        Stages::Capture,
+        Stages::KeptTriangles,
+        Stages::KeptRectangles,
+    ];
+
+    /// The words of the vertex shader.
+    pub fn vertex(self) -> Arc<Vec<u32>> {
+        static WORDS: OnceLock<[Arc<Vec<u32>>; 3]> = OnceLock::new();
+        let all = WORDS.get_or_init(|| VERTEX.map(|m| words(&m)));
+        let n = match self {
+            Stages::Triangles | Stages::Rectangles => 0,
+            Stages::Capture => 1,
+            Stages::KeptTriangles | Stages::KeptRectangles => 2,
+        };
+        all[n].clone()
+    }
+
+    /// The words of the geometry shader for a host with 64-bit floats (`wide`).
+    pub fn geometry(self, wide: bool) -> Option<Vec<u32>> {
+        let places: Vec<(u32, u32)> = (0..forms::INPUTS).map(|n| (n / 4, n % 4)).collect();
+        match self {
+            Stages::Triangles | Stages::KeptTriangles => {
+                Some(translate::flat_triangles(&PlaneStage {
+                    varyings: &places,
+                    planes: &translate::Planes {
+                        base: forms::PLANES_BASE,
+                        of: Vec::new(),
+                    },
+                    clip_distances: 0,
+                    primitive_id: false,
+                    layer: None,
+                    every_place: true,
+                    by_draw: true,
+                    wide,
+                }))
+            }
+            Stages::Rectangles | Stages::KeptRectangles => {
+                Some(translate::rectangles(&RectStage {
+                    varyings: &places,
+                    every_place: true,
+                    ..RectStage::default()
+                }))
+            }
+            Stages::Capture => None,
+        }
+    }
+}
+
+/// Whether this process may use the general shader.
+pub fn is_wanted() -> bool {
+    cfg!(test) || std::env::var_os(GENERAL_ENV).is_some()
+}
+
+/// The words of a module.
+fn words(bytes: &&[u8]) -> Arc<Vec<u32>> {
+    let words = bytes.as_chunks::<4>().0.iter();
+    Arc::new(words.map(|b| u32::from_le_bytes(*b)).collect())
+}
 
 /// The words of module `n`: of form `n / 2`, for its probe when `n` is odd.
 pub fn module(n: usize) -> Arc<Vec<u32>> {
     static WORDS: OnceLock<Vec<Arc<Vec<u32>>>> = OnceLock::new();
-    let words = |bytes: &&[u8]| {
-        let words = bytes.as_chunks::<4>().0.iter();
-        Arc::new(words.map(|b| u32::from_le_bytes(*b)).collect())
-    };
     WORDS.get_or_init(|| MODULES.iter().flatten().map(words).collect())[n].clone()
 }
 
@@ -118,15 +207,15 @@ impl Only {
 /// The modules of one device.
 #[derive(Debug)]
 pub struct Set {
-    /// Which are compiled, bit `n` for module `n`.
+    /// Which of [`PARTS`] are compiled, bit `n` for part `n`.
     ready: AtomicU32,
     only: Option<Only>,
-    /// [`LONG_PROGRAM`], less in a test.
-    from: usize,
+    /// [`LONG_PROGRAM`] and [`LONG_VERTEX`], less in a test.
+    from: [usize; 2],
 }
 
 impl Set {
-    pub fn new(only: Option<Only>, from: usize) -> Self {
+    pub fn new(only: Option<Only>, from: [usize; 2]) -> Self {
         Self {
             ready: AtomicU32::new(0),
             only,
@@ -151,10 +240,10 @@ impl Set {
                 }
             }
         };
-        Some(Self::new(only, LONG_PROGRAM))
+        Some(Self::new(only, [LONG_PROGRAM, LONG_VERTEX]))
     }
 
-    /// Module `n` is compiled.
+    /// Part `n` is compiled.
     pub fn is_built(&self, n: usize) {
         self.ready.fetch_or(1 << n, Ordering::Release);
     }
@@ -164,19 +253,23 @@ impl Set {
     }
 
     pub fn all_ready(&self) -> bool {
-        (0..COUNT).all(|n| self.ready(n))
+        (0..PARTS).all(|n| self.ready(n))
     }
 
-    /// Whether a program of `instructions` in its main part is long enough.
-    pub fn is_long(&self, instructions: usize) -> bool {
-        instructions >= self.from
+    /// Whether a fragment program, or a `vertex` one, of `instructions` in its
+    /// main part is long enough.
+    pub fn is_long(&self, instructions: usize, vertex: bool) -> bool {
+        instructions >= self.from[usize::from(vertex)]
     }
 
     /// Whether the general shader is to run `g` in a
     /// pass of `pass`.
     pub fn takes(&self, g: &General, pass: PassSize, probe: bool) -> bool {
-        self.ready(number(g.form, probe))
-            && (self.only.as_ref()).is_none_or(|o| o.takes(pass, g.instructions, g.loops))
+        let ready = match g.vertex {
+            true => (COUNT..PARTS).all(|n| self.ready(n)),
+            false => g.form < USED && self.ready(number(g.form, probe)),
+        };
+        ready && (self.only.as_ref()).is_none_or(|o| o.takes(pass, g.instructions, g.loops))
     }
 }
 
@@ -189,7 +282,7 @@ impl Switch {
     /// The modules for a device that opened, none of them compiled yet.
     pub fn make(self) -> Option<Set> {
         match self.0 {
-            Some(from) => Some(Set::new(None, from)),
+            Some(from) => Some(Set::new(None, [from; 2])),
             None => Set::from_env(),
         }
     }
@@ -227,9 +320,28 @@ pub fn slots(n: usize) -> Slots {
     }
 }
 
+/// The vertex shader, as [`blank`].
+pub fn blank_vertex() -> Shader {
+    Shader {
+        spirv: Stages::Triangles.vertex(),
+        general: Some(Arc::default()),
+        ..Shader::none()
+    }
+}
+
 /// Give `shader`, made of the interface of `g`, the descriptors and the uniform
-/// buffer that the modules of the general shader have.
-pub fn fit(shader: &mut Shader, g: &Arc<General>, probe: bool) -> Result<(), String> {
+/// buffer that the modules of the general shader have. `word` gives a word of
+/// the guest's memory, as [`run_preamble`] takes it.
+pub fn fit(
+    shader: &mut Shader,
+    g: &Arc<General>,
+    probe: bool,
+    word: &mut dyn FnMut(u64) -> u32,
+) -> Result<(), String> {
+    if !g.preamble.is_empty() {
+        run_preamble(&g.preamble, &mut shader.uniforms, word)
+            .ok_or("a preamble that the host does not run")?;
+    }
     let head = g.head.iter().flat_map(|w| w.to_le_bytes());
     let mut uniforms: Vec<u8> = head.chain(shader.uniforms.iter().copied()).collect();
     let bytes = 4 * forms::UNIFORM_WORDS as usize;
@@ -240,7 +352,7 @@ pub fn fit(shader: &mut Shader, g: &Arc<General>, probe: bool) -> Result<(), Str
     shader.uniforms = uniforms;
     shader.probe_word = shader.probe_word.map(|w| w + forms::HEAD as u32);
     shader.general = Some(g.clone());
-    if probe {
+    if probe || g.vertex {
         return Ok(());
     }
     let own = std::mem::take(&mut shader.samplers);
@@ -289,19 +401,23 @@ mod tests {
 
     #[test]
     fn a_module_that_is_not_compiled_runs_nothing() {
-        let set = Set::new(None, 10);
+        let set = Set::new(None, [10, 5]);
         let g = General {
             form: 1,
             ..General::default()
         };
         let pass = PassSize::default();
-        assert!(set.is_long(10) && !set.is_long(9));
+        assert!(set.is_long(10, false) && !set.is_long(9, false));
+        assert!(set.is_long(5, true) && !set.is_long(4, true));
         assert!(!set.takes(&g, pass, false));
         set.is_built(number(1, false));
         assert!(set.takes(&g, pass, false));
         assert!(!set.takes(&g, pass, true));
         (0..COUNT).for_each(|n| set.is_built(n));
-        assert!(set.all_ready());
+        let vertex = General { vertex: true, ..g };
+        assert!(!set.all_ready() && !set.takes(&vertex, pass, false));
+        (COUNT..PARTS).for_each(|n| set.is_built(n));
+        assert!(set.all_ready() && set.takes(&vertex, pass, false));
     }
 
     /// A draw binds the descriptors of the layout that its module was compiled with.
@@ -325,7 +441,7 @@ mod tests {
                 ..General::default()
             });
             let mut shader = blank(n);
-            fit(&mut shader, &g, probe).unwrap();
+            fit(&mut shader, &g, probe, &mut |_| 0).unwrap();
             assert_eq!(shader.slots(), slots(n), "module {n}");
         }
     }
@@ -339,6 +455,9 @@ mod tests {
         assert_eq!(forms::TILE_COPY, translate::TILE_COPY_BINDING);
         for n in 0..COUNT {
             assert_eq!(module(n)[0], 0x0723_0203, "module {n}");
+        }
+        for stages in Stages::ALL {
+            assert_eq!(stages.vertex()[0], 0x0723_0203, "{stages:?}");
         }
     }
 }

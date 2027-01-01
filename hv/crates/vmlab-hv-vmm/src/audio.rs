@@ -13,13 +13,31 @@
 
 use std::sync::Arc;
 
-use vmlab_hv_devices::audio::{select_backend, tap::TapHost};
+use vmlab_hv_devices::audio::microphone::Microphone;
+use vmlab_hv_devices::audio::select_backend;
+use vmlab_hv_devices::audio::tap::{Tap, TapHost};
 use vmlab_hv_proto::machine::Audio;
 
 /// The host backend for one machine's audio device, with the tap that the
 /// display server gives to who records the sound.
 pub fn host(section: &Audio) -> Arc<TapHost> {
     Arc::new(TapHost::new(backend(section)))
+}
+
+/// What the display server needs for the sound of a machine.
+#[derive(Clone)]
+pub struct Ways {
+    pub tap: Arc<Tap>,
+    /// Only when the machine description has a microphone.
+    pub microphone: Option<Arc<Microphone>>,
+}
+
+/// The ways out of and into the audio device that plays into `host`.
+pub fn ways(section: &Audio, host: &TapHost) -> Ways {
+    Ways {
+        tap: host.tap(),
+        microphone: section.microphone.then(|| host.microphone()),
+    }
 }
 
 fn backend(section: &Audio) -> Arc<dyn HostAudio> {
@@ -64,9 +82,8 @@ mod file_recording {
 
     use parking_lot::Mutex;
 
-    use vmlab_hv_devices::DeviceError;
     use vmlab_hv_devices::audio::{
-        AudioFormat, CaptureSource, HostAudio, PlaybackSink, SampleFormat,
+        AudioError, AudioFormat, CaptureSource, HostAudio, PlaybackSink, SampleFormat,
     };
 
     pub struct FileRecordingHost {
@@ -79,7 +96,7 @@ mod file_recording {
         fn name(&self) -> &'static str {
             "recording"
         }
-        fn open_playback(&self, format: AudioFormat) -> Result<Box<dyn PlaybackSink>, DeviceError> {
+        fn open_playback(&self, format: AudioFormat) -> Result<Box<dyn PlaybackSink>, AudioError> {
             if let Some(path) = &self.playback {
                 log_event(path, "playback", format);
             }
@@ -93,11 +110,11 @@ mod file_recording {
                 .transpose()?;
             Ok(Box::new(sink))
         }
-        fn open_capture(&self, format: AudioFormat) -> Result<Box<dyn CaptureSource>, DeviceError> {
+        fn open_capture(&self, format: AudioFormat) -> Result<Box<dyn CaptureSource>, AudioError> {
             let mut script = Vec::new();
             if let Some(path) = &self.capture {
                 script = std::fs::read(path)
-                    .map_err(|e| DeviceError::Other(format!("capture script {path:?}: {e}")))?;
+                    .map_err(|e| AudioError::Other(format!("capture script {path:?}: {e}")))?;
             }
             if let Some(path) = &self.playback {
                 log_event(path, "capture", format);
@@ -124,7 +141,7 @@ mod file_recording {
             path: Option<PathBuf>,
             format: AudioFormat,
             paced: bool,
-        ) -> Result<Self, DeviceError> {
+        ) -> Result<Self, AudioError> {
             let open =
                 |path: &std::path::Path| OpenOptions::new().create(true).append(true).open(path);
             let file = path.as_deref().map(open).transpose()?;
@@ -140,7 +157,7 @@ mod file_recording {
                     &path
                         .as_ref()
                         .ok_or_else(|| {
-                            DeviceError::Other("paced recording requires a playback file".into())
+                            AudioError::Other("paced recording requires a playback file".into())
                         })?
                         .with_extension("rendered"),
                 )?)
