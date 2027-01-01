@@ -2397,10 +2397,13 @@ fn remove_if_present(dir: &Path) -> Result<()> {
 }
 
 #[cfg(test)]
+mod shared_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
-    fn meta(arch: &str, name: &str, version: &str) -> TemplateMeta {
+    pub(super) fn meta(arch: &str, name: &str, version: &str) -> TemplateMeta {
         TemplateMeta {
             name: name.into(),
             arch: arch.into(),
@@ -3760,7 +3763,7 @@ mod tests {
 
     /// An overlay `disk.qcow2` in `vdir` on the base two directories up,
     /// named by [`VARIANT_BACKING`] as the store lays variants out (§6.6).
-    fn variant_overlay(vdir: &Path) {
+    pub(super) fn variant_overlay(vdir: &Path) {
         let overlay = vdir.join(DISK_FILE);
         let base = vdir.join(VARIANT_BACKING);
         qimg::tool().create_linked_clone(&base, &overlay).unwrap();
@@ -3773,7 +3776,7 @@ mod tests {
         qimg::tool().image_info(path).unwrap()
     }
 
-    fn variant_meta(name: &str, default: bool, base_sha256: &str) -> VariantMeta {
+    pub(super) fn variant_meta(name: &str, default: bool, base_sha256: &str) -> VariantMeta {
         VariantMeta {
             name: name.into(),
             default,
