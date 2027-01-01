@@ -1600,6 +1600,8 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn sound_and_the_microphone_go_through_the_connection() {
+        use std::sync::atomic::Ordering;
+
         use crate::hvdisplay::fake;
         use crate::remote_console::tests::Helper;
         use vmlab_hv_display::{Capabilities, Capture, Client, Message, SoundEncoding};
