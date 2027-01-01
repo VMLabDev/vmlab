@@ -458,10 +458,10 @@ impl PlaybackSink for Endpoint {
                 self.dropped = true;
                 log::warn!("PipeWire overrun dma_offset={offset} dropped_bytes={dropped}");
             }
-            log::debug!(target: "vmlab_hv_devices::audio::pipewire::dma",
+            log::debug!(target: "vmlab_hv_audio::pipewire::dma",
                 "PipeWire write dma_offset={offset} bytes={} available_bytes={available} dropped_bytes={dropped}", pcm.len());
         } else {
-            log::debug!(target: "vmlab_hv_devices::audio::pipewire::dma",
+            log::debug!(target: "vmlab_hv_audio::pipewire::dma",
                 "PipeWire discard bytes={} reason=worker_stopped", pcm.len());
         }
     }
@@ -644,7 +644,7 @@ fn run(
                         );
                     }
                     shared.queue_frames.fetch_max(queue, Ordering::Relaxed);
-                    log::debug!(target: "vmlab_hv_devices::audio::pipewire::pull",
+                    log::debug!(target: "vmlab_hv_audio::pipewire::pull",
                         "PipeWire pull requested_frames={frames} available_frames={} delivered_frames={} pcm_offset={offset} dma_submitted={} queued_bytes={} silence_frames={} priming={} speed_ppm={:.1}",
                         available / stride,
                         n / stride,

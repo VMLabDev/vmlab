@@ -51,11 +51,15 @@ def flashes(video: pathlib.Path) -> list[float]:
 
 
 def heard(video: pathlib.Path):
+    """What [`tones`] finds in the sound of this file."""
+    return tones(array.array("h", decoded(video, "-map", "0:a", "-af", "aresample=async=1:first_pts=0", "-ac", "1",
+                                          "-ar", str(RATE), "-f", "s16le")))
+
+
+def tones(pcm: array.array):
     """(starts of the marks, stretches of sound, breaks inside them), each in
     seconds, from the distance of the upward zero crossings: 109 samples for
     440 Hz, 48 for 1000 Hz."""
-    pcm = array.array("h", decoded(video, "-map", "0:a", "-af", "aresample=async=1:first_pts=0", "-ac", "1",
-                                   "-ar", str(RATE), "-f", "s16le"))
     ups = [i for i in range(1, len(pcm)) if pcm[i - 1] < 0 <= pcm[i] and max(pcm[i:i + 30]) > 2000]
     marks, stretches, breaks = [], [], []
     start = None
