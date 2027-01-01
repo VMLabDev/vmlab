@@ -268,8 +268,13 @@ says so.
   outside the group, and the helper serves every caller when root owns its file. The copy of
   an old install still serves only its owner. *Test (5):* two accounts, both files.
 - **G2.** Each tap belongs to the account that asked for it (`TUNSETOWNER` with the real uid,
-  before the tap is up). The helper passes no name, map or program of one connection to
-  another. *Test (5):* a second account cannot open a tap of the first one by its name.
+  right after the first queue, before the tap is up). The kernel has no call that makes a tap
+  with its owner in one step, and another member can take a queue between the two. So the
+  helper then asks the kernel for the number of queues, and gives up a tap that has one it did
+  not open. After the owner is set nobody else can take one. The helper passes no name, map or
+  program of one connection to another. *Test (5):* a second account cannot open a tap of the
+  first one by its name, and gets no queue of a tap that the helper hands out while it tries
+  all the time.
 - **G3.** The rights of the devices come from the groups of the distribution:
 
   | | `/dev/kvm`, `/dev/vhost-net` | Render nodes | `/dev/net/tun` | `/dev/udmabuf` | Groups to add |
@@ -286,10 +291,26 @@ says so.
   module is loaded. *Test (5):* a VM of each family: a daemon without a login starts a VM
   with KVM and with a GPU where there is one.
 - **G4.** `vmlab doctor` opens each device in the daemon and not in the shell, because the two
-  can have different groups. It names the missing right and the command. *Test (5):* an
-  account without `kvm`.
+  can have different groups. It names the missing right and the command. When the account is in
+  the group already, it says that the daemon is older than that, with the steps of A6. It
+  starts no daemon: without one it opens the devices itself and says so. Only `/dev/kvm` is a
+  failed check. The others are a note, because only some machines need them. *Test (5):* an
+  account without `kvm`, before and after it joins, with the old daemon and with a new one.
 
 Devices for USB and GPU passthrough keep the rules that they have today.
+
+What a member reaches through the helper, from a review of its code:
+
+| | What a member can do | What stops the rest |
+|---|---|---|
+| Programs | Load the two BPF programs that are built into the helper | No request has a program, an object file or the name of an interface. An unknown request or field is refused before any kernel call |
+| Maps | Write the maps of an own connection: slots that lead to own taps, and unicast MACs | Each start of the helper is a process with one connection. It pins no map, gives out no descriptor of one, and opens none by its number |
+| Taps | Make taps, and do to them what the holder of a queue can, such as keep one after the helper ends | G2. A slot or a release takes only a tap that this connection made |
+| Sockets | Put own unix sockets into an own map | The caller must hold the socket, and its kind is checked |
+| Network of the host | Nothing | The tap gets its program and the blackhole qdisc before it is up, and keeps both until it is gone. The program drops what it does not know. When the caller ends the helper too early, the tap stays down, and only `CAP_NET_ADMIN` can change that |
+| The helper of another member | Nothing | It runs with the uid of that member, so the kernel refuses signals and tracing. |
+| Names and numbers | Read the name, the owner and the counters of each tap in `/sys/class/net`, as every account can | Accepted: there is no name of a lab or a machine in them |
+| Amount | Make many connections, taps and maps | Accepted (W1). The memory counts for the account. A member who takes queues of new taps all the time makes the helper of another one give them up, and the lab then uses the slower path |
 
 ## 9. The installer (Q7, Q11, Q12)
 
