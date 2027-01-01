@@ -71,9 +71,8 @@ impl HostContext {
         let Ok(render) = render else {
             return Verdict::Imports;
         };
-        let binary = self.host.vmlab_hv.as_deref();
-        let binary = binary.unwrap_or(Path::new(crate::labd::hypervisor::vmlab_hv::BINARY));
-        judge_on_host(&machine, binary, &render)
+        let binary = crate::own_parts::hypervisor(&self.host);
+        judge_on_host(&machine, &binary, &render)
     }
 }
 

@@ -450,7 +450,7 @@ pub trait Hypervisor: Send + Sync + 'static {
 }
 
 /// The adapter for a machine (PRD §22): vmlab-hv at the host config's
-/// `vmlab_hv` path (else on `PATH`). `vm` says the machine is a VM rather
+/// `vmlab_hv` path (else the own one, else on `PATH`). `vm` says the machine is a VM rather
 /// than a container, which vmlab-hv runs differently. QEMU runs no machine
 /// (phase 3d C16), so there is no other production adapter.
 pub fn for_machine(host: &crate::config::host::HostConfig, vm: bool) -> Arc<dyn Hypervisor> {
@@ -458,13 +458,11 @@ pub fn for_machine(host: &crate::config::host::HostConfig, vm: bool) -> Arc<dyn 
     if let Some(fake) = testing::selected() {
         return fake;
     }
+    let binary = Some(crate::own_parts::hypervisor(host));
     if vm {
-        Arc::new(VmlabHv::for_vm(
-            host.vmlab_hv.clone(),
-            host.firmware_dir.clone(),
-        ))
+        Arc::new(VmlabHv::for_vm(binary, host.firmware_dir.clone()))
     } else {
-        Arc::new(VmlabHv::new(host.vmlab_hv.clone()))
+        Arc::new(VmlabHv::new(binary))
     }
 }
 
