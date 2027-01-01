@@ -41,6 +41,8 @@ pub const TOKEN: u8 = 0x40;
 /// How many bytes a block has: the guest asks before it makes one, and keeps
 /// room for so many (TR, stop G3540).
 pub const SIZE: u8 = 0x44;
+/// What a block is: a question that needs no password and gives no key.
+pub const STATE: u8 = 0x48;
 
 /// The format of the block of a verifier, and of a token.
 const VERIFIER: [u8; 8] = *b"vmlabVF1";
@@ -189,6 +191,44 @@ impl KeyBags {
             _ => return Err(Bad::NotBuilt.into()),
         };
         Ok((size as u64).to_le_bytes().to_vec())
+    }
+
+    /// The fields that the user's file names, for a block that is good. Without
+    /// them there is no answer.
+    pub(super) fn block_state(&mut self, request: &Request) -> Result<Vec<u8>, Fail> {
+        let mut fields = Fields::new(request);
+        fields.long()?;
+        let (_options, block) = (fields.part()?, fields.part()?);
+        fields.end()?;
+        let (kind, name, user) = match self.token(block) {
+            Ok(token) => (
+                KIND_TOKEN,
+                token.field(Token::NAME),
+                token.field(Token::USER),
+            ),
+            Err(_) => {
+                let name = self.verifier(block)?.name();
+                let user = self.state.record(&name).and_then(|record| record.user);
+                (KIND_VERIFIER, name, user.ok_or(Fail::Status(FAILED))?)
+            }
+        };
+        let data = self.session_data.as_ref().ok_or(Bad::NoSessionData)?;
+        let mut set = Vec::new();
+        for (label, source) in data.block_fields() {
+            let value = match source {
+                BlockSource::Kind => der_number(kind),
+                BlockSource::Name => der(DER_BYTES, &name),
+                BlockSource::User => der(DER_BYTES, &user),
+                BlockSource::Zero => der_number(0),
+                BlockSource::ZeroBytes => der(DER_BYTES, &[0; 8]),
+            };
+            let field = [der(DER_TEXT, label.as_bytes()), value].concat();
+            set.extend(der(DER_SEQUENCE, &field));
+        }
+        if set.is_empty() {
+            return Err(Bad::NoSessionData.into());
+        }
+        Ok(part(&der(DER_SET, &set)))
     }
 }
 

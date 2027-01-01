@@ -4286,7 +4286,12 @@ m1n1, U-Boot and Linux.
   label that the credential manager needs, and no field. Without that line
   Passwords and Keychain Access stay locked, the dialog of System Settings for
   an administrator refuses the right password (card #3848), one line in the log
-  says that the label is missing, and the file is valid.
+  says that the label is missing, and the file is valid. A line with one of the
+  words `block-kind`, `block-name`, `block-user`, `block-zero` and
+  `block-zero-bytes` names a field of the answer about the password of a user
+  that was made in the machine (card #3859). Without these lines that question
+  fails, one line in the log names the setting, and such a user may be unable
+  to log in.
   **With one `login` and `gpu { mode = "agx" }` the build boots macOS**
   (`template/macos_setup.rs`, card #3275). Before it composes the disk it
   asks the host for a GPU that can draw the login window, for the space and,

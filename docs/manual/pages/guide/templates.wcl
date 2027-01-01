@@ -487,8 +487,16 @@ SRC
   DOC
 
   p <<DOC
+    A user that you make in the running machine needs more lines. They name the
+    fields of the answer about the password of such a user, and their sources
+    are `block-kind`, `block-name`, `block-user`, `block-zero` and
+    `block-zero-bytes`. Without them that user may be unable to log in. These
+    names can be the same as those of the other fields.
+  DOC
+
+  p <<DOC
     The file has no values, so it cannot set what `locked` says. It has at
-    most 4096 bytes and 32 fields. A name has 1 to 32 characters out of
+    most 4096 bytes and 32 fields of each kind. A name has 1 to 32 characters out of
     `A-Z a-z 0-9 _ -` and is there once. Empty lines and lines that begin
     with `#` are left out.
   DOC

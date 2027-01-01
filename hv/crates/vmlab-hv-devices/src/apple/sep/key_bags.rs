@@ -57,7 +57,7 @@ use aes_gcm::{Aes256Gcm, KeyInit as _, Nonce, Tag};
 use aes_kw::KekAes256;
 use hmac::{Hmac, Mac as _};
 use sha2::{Digest as _, Sha256};
-use vmlab_hv_proto::sep_session::{SepSession, Source};
+use vmlab_hv_proto::sep_session::{BlockSource, SepSession, Source};
 use zeroize::{Zeroize as _, Zeroizing};
 
 use super::credentials::{Credentials, Handle};
@@ -88,7 +88,8 @@ pub fn version(command: u8) -> Option<u32> {
         | verifiers::CHECK
         | verifiers::CHANGE
         | verifiers::TOKEN
-        | verifiers::SIZE => 0,
+        | verifiers::SIZE
+        | verifiers::STATE => 0,
         _ => return None,
     })
 }
@@ -762,6 +763,7 @@ impl KeyBags {
             verifiers::CHANGE => self.change_verifier(request),
             verifiers::TOKEN => self.new_token(request),
             verifiers::SIZE => self.block_size(request),
+            verifiers::STATE => self.block_state(request),
             _ => return None,
         })
     }

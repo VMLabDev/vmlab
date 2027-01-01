@@ -222,6 +222,51 @@ fn the_size_of_a_block_is_the_one_that_is_made() {
     }
 }
 
+/// The state of a block says what it is and whose, and nothing of a changed
+/// one. Without the fields of the user's file there is no answer.
+#[test]
+fn the_state_of_a_block_has_the_fields_of_the_users_file() {
+    let mut bags = KeyBags::in_memory();
+    let one = new(&mut bags, SECRET, &USER_1).unwrap();
+    let access = token(&mut bags, &one, SECRET).unwrap();
+    let ask = |bags: &mut KeyBags, block: &[u8]| {
+        run(bags, STATE, &body(&[&part(block)])).map(|answer| first(&answer))
+    };
+    let none = Err(Fail::Bad(Bad::NoSessionData));
+    assert_eq!(ask(&mut bags, &one), none);
+    bags.give_session_data(SepSession::parse(b"shut locked").unwrap());
+    assert_eq!(ask(&mut bags, &one), none);
+    let file =
+        b"shut locked\nk block-kind\nu block-user\nz block-zero\ne block-zero-bytes\nn block-name";
+    bags.give_session_data(SepSession::parse(file).unwrap());
+    let field = |name: &str, value: Vec<u8>| {
+        der(
+            DER_SEQUENCE,
+            &[der(DER_TEXT, name.as_bytes()), value].concat(),
+        )
+    };
+    let set = |kind: u32, name: &[u8]| {
+        let fields = [
+            field("k", der_number(kind)),
+            field("u", der(DER_BYTES, &USER_1)),
+            field("z", der_number(0)),
+            field("e", der(DER_BYTES, &[0; 8])),
+            field("n", der(DER_BYTES, name)),
+        ];
+        der(DER_SET, &fields.concat())
+    };
+    assert_eq!(ask(&mut bags, &one), Ok(set(KIND_VERIFIER, &one[8..24])));
+    assert_eq!(ask(&mut bags, &access), Ok(set(KIND_TOKEN, &access[8..24])));
+    for block in [&one, &access] {
+        for at in 0..block.len() {
+            let mut changed = block.clone();
+            changed[at] ^= 1;
+            let refused = Err(Fail::Status(FAILED));
+            assert_eq!(ask(&mut bags, &changed), refused, "byte {at}");
+        }
+    }
+}
+
 /// A token is made and opened only with the password of its own verifier.
 #[test]
 fn a_token_needs_the_password_of_its_own_verifier() {
