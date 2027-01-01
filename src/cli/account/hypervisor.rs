@@ -82,7 +82,9 @@ fn without_line<'a>(text: &'a str, name: &str) -> Option<(&'a str, String)> {
         let inner = value.strip_prefix('"')?.strip_suffix('"')?;
         (!inner.contains('"')).then_some(())
     };
-    let mut found = text.split_inclusive('\n').filter(|line| sets(line).is_some());
+    let mut found = text
+        .split_inclusive('\n')
+        .filter(|line| sets(line).is_some());
     let line = found.next()?;
     if found.next().is_some() {
         return None;

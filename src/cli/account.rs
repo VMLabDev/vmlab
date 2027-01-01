@@ -356,7 +356,10 @@ fn ask_to_remove(old: &Old, left: &mut Left) -> Result<bool> {
     }
     let is_removing = ask("Remove them?")?;
     if !is_removing {
-        let files: Vec<_> = files.iter().map(|file| file.display().to_string()).collect();
+        let files: Vec<_> = files
+            .iter()
+            .map(|file| file.display().to_string())
+            .collect();
         left.add(format!(
             "The older vmlab stays: {}. To remove it: {COMMAND}",
             files.join(", ")
@@ -378,7 +381,10 @@ fn say_program(shell: &Shell, old: &Old, left: &mut Left) {
                 "A new login shell still runs {}, and not {PROGRAM}.",
                 program.display()
             );
-            left.add(path_line(shell, &format!("{} runs first", program.display())));
+            left.add(path_line(
+                shell,
+                &format!("{} runs first", program.display()),
+            ));
         }
         None => {
             println!("A new login shell finds no vmlab.");

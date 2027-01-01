@@ -86,8 +86,10 @@ impl Old {
             // Cargo makes this folder. Such a vmlab is no install.
             let real = path.canonicalize().unwrap_or_else(|_| path.clone());
             if real.with_file_name(".fingerprint").is_dir() {
-                old.others
-                    .push(format!("{} is a build from source and stays.", path.display()));
+                old.others.push(format!(
+                    "{} is a build from source and stays.",
+                    path.display()
+                ));
                 continue;
             }
             let Some(version) = version(&path) else {
@@ -95,7 +97,8 @@ impl Old {
             };
             let beside = |name: &str| path.with_file_name(name);
             for name in ["vmlab-fastpath", "vmlab-port"] {
-                old.beside.extend(Some(beside(name)).filter(|path| path.is_file()));
+                old.beside
+                    .extend(Some(beside(name)).filter(|path| path.is_file()));
             }
             let weave = beside("config-weave");
             if std::fs::read_link(&weave).is_ok_and(|to| is_weave(&to, &places.weave)) {

@@ -87,16 +87,27 @@ fn v1_only_what_is_of_vmlab_is_found() {
             home.join("other"),
         ]
     );
-    assert!(old.said().iter().any(|line| line.contains("build from source")));
+    assert!(
+        old.said()
+            .iter()
+            .any(|line| line.contains("build from source"))
+    );
 
     // V10: these and nothing else. A file of the user keeps the folder.
     std::fs::write(home.join("other/notes"), "mine").unwrap();
     let mut left = Vec::new();
     old.remove(&mut |what| left.push(what));
-    for gone in old.removable().iter().filter(|path| !path.ends_with("other")) {
+    for gone in old
+        .removable()
+        .iter()
+        .filter(|path| !path.ends_with("other"))
+    {
         assert!(gone.symlink_metadata().is_err(), "{}", gone.display());
     }
-    assert!(matches!(&left[..], [one] if one.contains("not of vmlab")), "{left:?}");
+    assert!(
+        matches!(&left[..], [one] if one.contains("not of vmlab")),
+        "{left:?}"
+    );
     assert!(home.join("other/notes").is_file());
     assert!(home.join("data/config-weave/bin/weave").is_file());
     assert!(home.join("else/vmlab").is_file());
@@ -110,7 +121,10 @@ fn an_install_from_before_the_oldest_gets_steps() {
     let vmlab = tmp.path().join("bin/vmlab");
     program(&vmlab, "vmlab 0.50.0-alpha");
     let steps = Old::find(&place).too_old(&[]).unwrap();
-    assert!(steps.contains("--version 0.53.0-alpha --bin-dir "), "{steps}");
+    assert!(
+        steps.contains("--version 0.53.0-alpha --bin-dir "),
+        "{steps}"
+    );
     assert!(steps.contains("vmlab daemon stop"), "{steps}");
     program(&vmlab, "vmlab 0.51.0-alpha");
     assert_eq!(Old::find(&place).too_old(&[]), None);
@@ -252,7 +266,10 @@ async fn a_lab_daemon_without_a_supervisor_is_stopped() {
                     let reply = serde_json::json!({
                         "id": request["id"], "ok": true, "result": true, "data": true
                     });
-                    write.write_all(format!("{reply}\n").as_bytes()).await.unwrap();
+                    write
+                        .write_all(format!("{reply}\n").as_bytes())
+                        .await
+                        .unwrap();
                     drop(child.stdin.take());
                     child.wait().unwrap();
                     return;

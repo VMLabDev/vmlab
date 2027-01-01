@@ -89,7 +89,9 @@ fn environment(process: &Path) -> Vec<(String, OsString)> {
 }
 
 fn variable_of(process: &Path, name: &str) -> Option<OsString> {
-    let found = environment(process).into_iter().find(|(key, _)| key == name);
+    let found = environment(process)
+        .into_iter()
+        .find(|(key, _)| key == name);
     Some(found?.1)
 }
 
@@ -229,7 +231,11 @@ impl Running {
     pub(super) fn in_words(&self) -> String {
         let mut what = Vec::new();
         for lab in &self.labs {
-            what.push(format!("the lab \"{}\" in {}", lab.name, lab.root.display()));
+            what.push(format!(
+                "the lab \"{}\" in {}",
+                lab.name,
+                lab.root.display()
+            ));
         }
         if self.builds > 0 {
             what.push(format!("{} template builds or transfers", self.builds));
