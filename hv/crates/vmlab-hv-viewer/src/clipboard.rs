@@ -476,7 +476,8 @@ mod tests {
             let listener = UnixListener::bind(&path).unwrap();
             let server = std::thread::spawn(move || {
                 for text in ["old", "new"] {
-                    let (mut stream, request) = request(&listener, text);
+                    let expected = format!("{mode:?} reply {text}");
+                    let (mut stream, request) = request(&listener, &expected);
                     if mode == Mode::HostToGuest {
                         assert_eq!(request["cmd"], "machine.clipboard_set");
                         assert_eq!(request["args"]["text"], "host");
@@ -541,7 +542,6 @@ mod tests {
                 "agent answered earlier but does not now",
             ] {
                 let (mut stream, request) = request(&listener, error);
-                std::thread::sleep(Duration::from_millis(250));
                 writeln!(
                     stream,
                     "{}",
@@ -601,12 +601,14 @@ mod tests {
         lab.timeout = LAB_TIMEOUT;
         let server = std::thread::spawn(move || {
             for (expected, mut reply) in [
-                ("failed set", json!({"err":"no one is logged on to the desktop"})),
+                (
+                    "failed set",
+                    json!({"err":"no one is logged on to the desktop"}),
+                ),
                 ("successful set", json!({"ok":null})),
                 ("guest poll", json!({"ok":"host"})),
             ] {
                 let (mut stream, request) = request(&listener, expected);
-                std::thread::sleep(Duration::from_millis(250));
                 reply["type"] = json!("resp");
                 reply["id"] = request["id"].clone();
                 writeln!(stream, "{reply}").unwrap();
@@ -629,6 +631,7 @@ mod tests {
         assert_eq!(lab.id, 3, "a successful set must end the pass");
         bridge.tick(retry, &mut host, &mut lab).unwrap();
         server.join().unwrap();
+        assert_eq!(bridge.last_guest.as_deref(), Some("host"));
         assert!(temporary(&anyhow::Error::from(arboard::Error::Unknown {
             description: io::Error::from_raw_os_error(libc::EAGAIN).to_string()
         })));
