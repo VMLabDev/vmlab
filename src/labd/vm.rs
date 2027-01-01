@@ -936,7 +936,7 @@ impl VmInstance {
 
     /// Before anything starts, what [`Machine::check_first_boot`] checks again
     /// when the script runs.
-    fn check_pending_first_boot(&self) -> Result<()> {
+    pub(super) fn check_pending_first_boot(&self) -> Result<()> {
         match &self.template().first_boot {
             Some(script) if self.first_boot_pending() => {
                 Machine::check_first_boot(self, &script.source)

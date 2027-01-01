@@ -465,6 +465,12 @@ def a_script(h, members, attack) -> None:
     with attack.instead("template.wcl", script("mark-two")):
         attack.refused(refusal, "a changed script")
         attack.no_clone("a changed script")
+    # The daemon of the lab still runs, and has to read the template again.
+    with attack.instead("template.wcl", script("mark-three")):
+        attack.ben("template", "trust", reference, "--yes")
+        attack.runs()
+        want(ran("mark-three"), "the script did not run after an agreement to the changed one")
+        attack.ben("destroy", timeout=300)
     attack.runs()
     attack.ben("destroy", timeout=300)
 
