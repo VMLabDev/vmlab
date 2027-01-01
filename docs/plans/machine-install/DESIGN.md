@@ -300,7 +300,10 @@ Devices for USB and GPU passthrough keep the rules that they have today.
   with the new layout exists, so this rule comes with the first change of the script. On a
   machine with the new layout, and when started with `sudo` from an account, an older version
   is refused, and the text has the right command. *Test (6):* the new script with `--version
-  0.53.0-alpha` gives the same files as the old script.
+  0.53.0-alpha --insecure-skip-signature` gives the same files as the old script with the
+  same options. The option is needed because this version may have no signature. Without it
+  both scripts stop with the same text, which names the option. A build of our own is tested
+  with a throwaway key and `--release-key`.
 - **I2.** The script can be started with `sudo`, or without it, when it asks for it once. The
   work of root is one text inside the script, as the text for the helper is today. Root
   downloads into a folder that only root can write, and checks and installs from there. It
@@ -337,6 +340,13 @@ Devices for USB and GPU passthrough keep the rules that they have today.
 The upgrade works from **v0.51.0-alpha**. An older install is left as it is. The text says
 to install v0.53.0-alpha with the same script first (`--version 0.53.0-alpha`, per user as
 before), to start each lab once, and to run the upgrade after that.
+
+v0.53.0-alpha may have no signature. The script then stops and names the option
+`--insecure-skip-signature` itself, as it does today. The text for an older install says this
+before the user starts the step: with the option only the checksums are checked, and they do
+not prove who made the files. The script never adds the option by itself. *Test (7):* an
+install older than v0.51.0-alpha follows the printed steps to the end, with a version that has
+no signature.
 
 The installer never works in a home as root. It runs `vmlab account upgrade` as the
 account, which gets its new groups at once that way. Each other user of the machine runs the
