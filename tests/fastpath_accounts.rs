@@ -8,7 +8,7 @@
 
 use std::fs::{Permissions, set_permissions};
 use std::io::{BufRead as _, BufReader, Read as _};
-use std::os::fd::{AsRawFd as _, OwnedFd};
+use std::os::fd::{AsRawFd, OwnedFd};
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
@@ -202,7 +202,8 @@ fn exchange<T>(queue: &impl AsRawFd, what: nix::libc::c_ulong, value: &mut T) ->
     // SAFETY: the file is open, and each caller gives the type of its call.
     #[allow(unsafe_code)]
     let result = unsafe { nix::libc::ioctl(queue.as_raw_fd(), what, std::ptr::from_mut(value)) };
-    result == 0
+    // TUNSETTXFILTER answers with the number of its addresses.
+    result >= 0
 }
 
 /// Leaves a classic packet filter on a tap that drops every frame.
@@ -357,8 +358,8 @@ fn remove_kept_taps() {
 
 const FRAMES: usize = 16;
 
-/// Sends frames of different flows to a tap, as the kernel does for the
-/// segment, and counts the ones that arrive whole in its queues.
+/// Sends frames of different flows straight to a tap that is up, as the XDP
+/// program does for the segment, and counts the ones that arrive whole in its queues.
 fn frames_that_arrive(name: &str, queues: &[OwnedFd], wait: Duration) -> usize {
     use nix::libc;
     const TO: [u8; 6] = [2, 0, 0, 0, 0, 1];
@@ -381,6 +382,16 @@ fn frames_that_arrive(name: &str, queues: &[OwnedFd], wait: Duration) -> usize {
         let socket = libc::socket(libc::AF_PACKET, libc::SOCK_RAW | libc::SOCK_CLOEXEC, 0);
         assert!(socket >= 0, "{}", std::io::Error::last_os_error());
         let socket = OwnedFd::from_raw_fd(socket);
+        // Around the qdisc of the helper, which drops what the host sends.
+        let on = 1i32;
+        let done = libc::setsockopt(
+            socket.as_raw_fd(),
+            libc::SOL_PACKET,
+            libc::PACKET_QDISC_BYPASS,
+            std::ptr::from_ref(&on).cast(),
+            size_of_val(&on) as u32,
+        );
+        assert_eq!(done, 0, "{}", std::io::Error::last_os_error());
         let mut to: libc::sockaddr_ll = std::mem::zeroed();
         to.sll_family = libc::AF_PACKET as u16;
         to.sll_protocol = 0x0800u16.to_be();
@@ -553,7 +564,6 @@ fn no_queue_is_taken_while_a_tap_is_made(program: &Path) {
         assert_eq!(flags & IFF_PERSIST, 0, "{name} stays for ever");
         assert_eq!(queues.len(), 2);
         filtered += u32::from(had_a_filter(&queues[0]));
-        raise(name, true);
         let arrived = frames_that_arrive(name, &queues, Duration::from_secs(1));
         assert_eq!(arrived, FRAMES, "{name} loses frames");
         drop(queues);
