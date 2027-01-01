@@ -291,10 +291,7 @@ pub(super) fn backed_clones_reason(
     clones: &[(PathBuf, String)],
     doomed: &[PathBuf],
 ) -> Option<String> {
-    let doomed: HashSet<PathBuf> = doomed
-        .iter()
-        .map(|d| uses::real(d))
-        .collect();
+    let doomed: HashSet<PathBuf> = doomed.iter().map(|d| uses::real(d)).collect();
     // A machine reaches a doomed disk through several of its own disks, or
     // a base through its variant: name it once.
     let mut named = HashSet::new();
@@ -419,9 +416,9 @@ fn prune_plan(
         }
         // A version is held back while a clone leans on its base or on any
         // of its variants (§6.6).
-        let held = disks(store, &t).into_iter().any(|disk| {
-            in_use.contains(&uses::real(&disk))
-        });
+        let held = disks(store, &t)
+            .into_iter()
+            .any(|disk| in_use.contains(&uses::real(&disk)));
         if held {
             skipped.push(t);
         } else {
