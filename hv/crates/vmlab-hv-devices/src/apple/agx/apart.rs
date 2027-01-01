@@ -33,6 +33,8 @@
 
 use std::sync::Arc;
 
+use vmlab_hv_agx::translate::general::{General, forms};
+
 use super::draw::{self, Draw, Plan, Shader, Topology};
 
 /// The farthest place of a corner, in pixels from the origin, whose box is
@@ -52,8 +54,8 @@ const MAX_DRAWN: usize = 1024;
 /// of its own, which would take longer than the barriers. A probe measures in
 /// its submission, whatever the count.
 pub(super) const FEW_TRIANGLES: u32 = 8;
-/// The bytes of a triangle's positions: three times four floats.
-const TRIANGLE_BYTES: usize = 48;
+/// The bytes of a vertex's position: four floats.
+const POSITION_BYTES: usize = 16;
 
 /// The pixels from `x0` to `x1` and from `y0` to `y1`, without the ends.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -228,6 +230,8 @@ pub(super) struct Capture {
     pub draw: usize,
     pub at: u64,
     pub bytes: u64,
+    /// The bytes of a vertex, whose first are the position.
+    pub vertex: usize,
 }
 
 /// The draws of a render whose positions are captured.
@@ -243,7 +247,11 @@ pub(super) struct Measured {
     pub groups: Vec<Vec<(u32, PixelBox)>>,
     spirv: Arc<Vec<u32>>,
     uniforms: Vec<u8>,
+    general: Option<Arc<General>>,
     draw: Draw,
+    /// Card #3851: the vertices of the triangles, all that the general vertex
+    /// shader gave out; none for a translated one.
+    pub vertices: Vec<u8>,
 }
 
 impl Measured {
@@ -253,12 +261,17 @@ impl Measured {
         let (vs, of) = (&plan.shaders[d.vs], &self.draw);
         vs.spirv == self.spirv
             && vs.uniforms == self.uniforms
+            && records(&vs.general) == records(&self.general)
             && d.topology == of.topology
             && (d.count, d.instances, d.start) == (of.count, of.instances, of.start)
             && d.indices == of.indices
             && d.viewports == of.viewports
             && d.scissors == of.scissors
     }
+}
+
+fn records(general: &Option<Arc<General>>) -> Option<&[u32]> {
+    general.as_ref().map(|g| &g.records[..])
 }
 
 /// The measured draws of a job, by their number.
@@ -305,11 +318,16 @@ pub(super) fn captures(
         if !known || many == 0 || many > MAX_TRIANGLES.min(MAX_MEASURED - triangles) || !ready(n) {
             continue;
         }
-        let bytes = u64::from(many) * TRIANGLE_BYTES as u64;
+        let vertex = match plan.shaders[d.vs].general {
+            Some(_) => 4 * forms::VERTEX_FLOATS as usize,
+            None => POSITION_BYTES,
+        };
+        let bytes = u64::from(many) * 3 * vertex as u64;
         out.draws.push(Capture {
             draw: n,
             at: out.bytes,
             bytes,
+            vertex,
         });
         out.bytes += bytes;
         triangles += many;
@@ -330,13 +348,13 @@ impl Captures {
         for c in &self.draws {
             let d = &plan.draws[c.draw];
             let bytes = &positions[c.at as usize..(c.at + c.bytes) as usize];
-            let (triangles, _) = bytes.as_chunks::<TRIANGLE_BYTES>();
-            let boxes: Vec<PixelBox> = triangles
-                .iter()
+            let boxes: Vec<PixelBox> = bytes
+                .chunks_exact(3 * c.vertex)
                 .map(|t| {
                     let float =
                         |at: usize| f32::from_le_bytes([t[at], t[at + 1], t[at + 2], t[at + 3]]);
-                    let corners = [0, 1, 2].map(|v| [0, 1, 2, 3].map(|c| float(16 * v + 4 * c)));
+                    let corners =
+                        [0, 1, 2].map(|v| [0, 1, 2, 3].map(|n| float(c.vertex * v + 4 * n)));
                     let rectangle = d.topology == Topology::Rectangles;
                     box_of(corners, rectangle, &d.viewports[0], d.scissors[0])
                 })
@@ -345,7 +363,12 @@ impl Captures {
                 groups: groups(&boxes),
                 spirv: plan.shaders[d.vs].spirv.clone(),
                 uniforms: plan.shaders[d.vs].uniforms.clone(),
+                general: plan.shaders[d.vs].general.clone(),
                 draw: d.clone(),
+                vertices: match plan.shaders[d.vs].general {
+                    Some(_) => bytes.to_vec(),
+                    None => Vec::new(),
+                },
             }));
         }
         out
