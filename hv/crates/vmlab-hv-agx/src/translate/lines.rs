@@ -27,6 +27,10 @@
 //! position, the user varyings, the clip distances and the primitive ID
 //! pass through.
 //!
+//! [`general_lines`] (card #3864) is the one of a line that the host draws whole
+//! with the general shader ([`super::general`]): it passes the line through and
+//! gives the fragment module the inputs that the vertex shader does not write.
+//!
 //! GZ34d: the parts move by whole pixels where the width allows
 //! ([`LineParts::of`]), since a host that takes a line's ends on its own
 //! centre decides them on another fraction after a half-pixel move. A draw
@@ -38,6 +42,7 @@
 //! ([`LineStage::layer`]), taking that viewport's scale for the major
 //! axis, and writing `Layer` and the viewport of the part in that view.
 
+use super::general::forms;
 use crate::spirv::{Id, Module, Type, num, op};
 
 /// `Geometry` of SPIR-V's execution models.
@@ -346,6 +351,82 @@ pub fn wide_lines(stage: &LineStage, parts: &LineParts) -> Vec<u32> {
         &interface,
         &[
             vec![MODE_INVOCATIONS, parts.count()],
+            vec![MODE_INPUT_LINES],
+            vec![MODE_OUTPUT_VERTICES, 2],
+            vec![MODE_OUTPUT_LINE_STRIP],
+        ],
+    )
+}
+
+/// The geometry shader of a draw of lines with the general shader (card #3864),
+/// behind a vertex shader that writes the scalars at the places `varyings`.
+///
+/// The host weighs a varying of a line by its two ends, as it does without this
+/// shader for a translated module: a line has no plane ([`super::planes`]), so
+/// every plane here is 0, which the fragment module reads as one that does not
+/// hold. A place that the vertex shader does not write is 0.
+pub fn general_lines(varyings: &[(u32, u32)]) -> Vec<u32> {
+    let mut m = Module::new();
+    m.capability(num::CAP_SHADER);
+    m.capability(num::CAP_GEOMETRY);
+    let float = Type::Float;
+    let v4 = Type::Vector(Box::new(Type::Float), 4);
+    let mut interface = Vec::new();
+    let mut variable = |m: &mut Module, storage: u32, t: &Type, dec: &[(u32, u32)]| {
+        let v = m.variable(storage, t);
+        for &(d, value) in dec {
+            m.decorate(v, d, &[value]);
+        }
+        interface.push(v);
+        v
+    };
+    let two = |t: &Type| Type::Array(Box::new(t.clone()), 2);
+    let position = [(num::DEC_BUILTIN, BUILTIN_POSITION)];
+    let mut through = vec![(
+        variable(&mut m, num::SC_INPUT, &two(&v4), &position),
+        variable(&mut m, num::SC_OUTPUT, &v4, &position),
+        v4.clone(),
+    )];
+    let zero = m.constant_f32(0.0);
+    let none = m.constant_composite(&v4, &[zero; 4]);
+    let mut whole = Vec::new();
+    for n in 0..forms::INPUTS {
+        let (location, component) = (n / 4, n % 4);
+        let mut dec = vec![(num::DEC_LOCATION, location)];
+        if component != 0 {
+            dec.push((num::DEC_COMPONENT, component));
+        }
+        let out = variable(&mut m, num::SC_OUTPUT, &float, &dec);
+        if varyings.contains(&(location, component)) {
+            let from = variable(&mut m, num::SC_INPUT, &two(&float), &dec);
+            through.push((from, out, float.clone()));
+        } else {
+            whole.push((out, zero));
+        }
+    }
+    for n in 0..=forms::PLANES {
+        let dec = [(num::DEC_LOCATION, forms::PLANES_BASE + n)];
+        whole.push((variable(&mut m, num::SC_OUTPUT, &v4, &dec), none));
+    }
+    for end in 0..2 {
+        for (from, to, t) in &through {
+            let ptr = Type::Pointer(num::SC_INPUT, Box::new(t.clone()));
+            let at = m.constant_i32(end);
+            let p = m.emit(op::ACCESS_CHAIN, &ptr, &[*from, at]);
+            let value = m.emit(op::LOAD, t, &[p]);
+            m.emit_void(op::STORE, &[*to, value]);
+        }
+        for (to, value) in &whole {
+            m.emit_void(op::STORE, &[*to, *value]);
+        }
+        m.emit_void(OP_EMIT_VERTEX, &[]);
+    }
+    m.emit_void(OP_END_PRIMITIVE, &[]);
+    m.finish(
+        MODEL_GEOMETRY,
+        &interface,
+        &[
+            vec![MODE_INVOCATIONS, 1],
             vec![MODE_INPUT_LINES],
             vec![MODE_OUTPUT_VERTICES, 2],
             vec![MODE_OUTPUT_LINE_STRIP],
