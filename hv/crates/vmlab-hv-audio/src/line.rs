@@ -485,10 +485,12 @@ mod tests {
         let sound: Vec<Frame> = (0..9600)
             .map(|i| [((i * 7919) % 2000) as f32 / 2000.0 - 0.5, 0.25])
             .collect();
-        line.push(0, &sound[..544]);
+        // Enough to begin with the first part: the buffer, a part and the kernel.
+        let first = 480 + 64 + AFTER;
+        line.push(0, &sound[..first]);
         let mut all = Vec::new();
         let mut out = [[0.0; 2]; 64];
-        for piece in sound[544..].chunks_exact(64) {
+        for piece in sound[first..].chunks_exact(64) {
             line.pull(&mut out);
             // The loop would answer to the fill that the test sets.
             line.follow = Follow::default();
@@ -496,7 +498,7 @@ mod tests {
             line.push(0, piece);
         }
         let from = 96;
-        assert_eq!(all[from..8000], sound[from..8000]);
+        assert!(all[from..8000] == sound[from..8000]);
     }
 
     #[test]
