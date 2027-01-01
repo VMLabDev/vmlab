@@ -361,7 +361,9 @@ class Attack:
 
     def refused(self, said: str, what: str, *words: str) -> None:
         answer = self.ben(*(words or ("up",)), check=False, timeout=600)
-        want(answer.code != 0 and said in answer.text, f"{what}: {answer}")
+        # A report with a place in the lab file wraps its lines.
+        text = " ".join(answer.text.replace("\u2502", " ").split())
+        want(answer.code != 0 and said in text, f"{what}: {answer}")
 
     def no_clone(self, what: str) -> None:
         disks = list(self.clone.glob("*.qcow2"))
@@ -401,8 +403,10 @@ def a_link(h, members, attack) -> None:
     for name in ("OVMF_VARS.fd", "bootsplash.jpg"):
         path = attack.version / name
         attack.anna(f"ln -s {attack.secret} {path}")
-        attack.refused("is a link or behind one", name)
-        attack.anna(f"rm {path}")
+        try:
+            attack.refused("is a link or behind one", name)
+        finally:
+            attack.anna(f"rm {path}")
 
 
 def a_backing_file(h, members, attack) -> None:
@@ -436,7 +440,8 @@ def a_script(h, members, attack) -> None:
     before = record.read_text()
 
     def script(mark: str) -> str:
-        text = f'use vmlab\nfn main(lab: Lab) {{ lab.this_vm().expect("no machine").exec("touch", ["/{mark}"]) }}\n'
+        text = ('use vmlab\n\nfn main(lab: Lab) {\n    let vm = lab.this_vm().expect("no machine")\n'
+                f'    vm.exec("/bin/touch", ["/{mark}"]).expect("no mark")\n    lab.log("{mark}")\n}}\n')
         head, rest = before.split("{\n", 1)
         changed = pathlib.Path("/tmp/store-accounts.wcl")
         changed.write_text(f"{head}{{\n  first_boot_script = {json.dumps(text)}\n{rest}")

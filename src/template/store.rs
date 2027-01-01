@@ -731,6 +731,22 @@ impl TemplateStore {
         newest.ok_or_else(|| anyhow!("template {arch}/{name} not found in the store"))
     }
 
+    /// Why this account cannot use a version that the shared store has. Each
+    /// other member can change a version there, so "not found" would hide the
+    /// reason.
+    pub(crate) fn refusal(&self, arch: &str, name: &str, version: Option<&str>) -> Option<String> {
+        if !self.is_shared() {
+            return None;
+        }
+        let versions = self.versions_of(arch, name).ok()?;
+        let there = match version {
+            Some(pin) => resolve_version_pin(&versions, pin).is_some(),
+            None => !versions.is_empty(),
+        };
+        let found = self.resolve_clone_version(arch, name, version);
+        found.err().filter(|_| there).map(|e| format!("{e:#}"))
+    }
+
     /// Resolve `<arch>/<name>[@version]` to a store version. `version`
     /// of `None` selects the highest version by natural-sort order
     /// (PRD §6.2). A `version` that is a build-counter prefix (e.g. the

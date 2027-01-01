@@ -656,6 +656,8 @@ fn a_version_with_a_link_in_it_is_not_used() {
         fs::rename(&part, &away).unwrap();
         symlink(&away, &part).unwrap();
         let err = s.store.installed(ARCH, "t", "1").unwrap_err();
+        let why = s.store.refusal(ARCH, "t", None).unwrap();
+        assert!(why.contains("is a link or behind one"), "{why}");
         assert!(
             format!("{err:#}").contains("is a link or behind one"),
             "{}: {err:#}",
@@ -665,6 +667,8 @@ fn a_version_with_a_link_in_it_is_not_used() {
         fs::rename(&away, &part).unwrap();
     }
     s.store.installed(ARCH, "t", "1").unwrap().unwrap();
+    assert_eq!(s.store.refusal(ARCH, "t", None), None);
+    assert_eq!(s.store.refusal(ARCH, "t", Some("7")), None);
 
     // Also by a link of the private store that leads there (V3).
     let own = s.store.private_root().join("x86_64/t");
