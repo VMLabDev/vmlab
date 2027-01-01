@@ -28,6 +28,8 @@ page cmd_doctor {
     hypervisor and image tools, and config-weave with support for
     `--secret-var-file` (0.12.2 or later). On Windows, use WSL2.
     Doctor runs `vmlab-hv --probe` there to verify nested virtualization.
+    It names the [template store](guide_templates) in use and what chose it,
+    and says what to do when your account cannot open it.
     Outside a lab, allow at least 2 GiB of available RAM and 10 GiB of
     free space on the current filesystem.
   DOC

@@ -75,6 +75,7 @@ SCENARIOS = [
     "admin",
     "fastpath",
     "unsupported",
+    "store_accounts",
 ]
 
 

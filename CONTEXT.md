@@ -258,6 +258,8 @@ and `template.*` commands, so there is one implementation of each; the store's
 own file lock is what serialises them. Reads are lock-free, and a daemon that
 already holds the store open — a lab daemon binding a clone — still reads it
 directly. See ADR-0010.
+A **shared store** is one that the members of a group use together, and the
+**private store** is the account's own one beside it (ADR-0024).
 _Avoid_: cache, registry (a registry is remote)
 
 **OCI artifact**:

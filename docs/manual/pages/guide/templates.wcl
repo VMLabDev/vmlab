@@ -165,6 +165,18 @@ page guide_templates {
   DOC
 
   p <<DOC
+    The members of a group can share one store: `/var/lib/vmlab/templates`
+    where it exists, or the folder that `template_store` names in the
+    [host configuration](ref_host). vmlab gives each folder in it the mode
+    2770 and each file 0440, so every member can use and remove a template
+    of another one. Your own store stays in use beside it. `vmlab template
+    list` marks what is in there with `private`, and a template made from
+    your Apple files is only ever put there. `vmlab doctor` says which store
+    is in use and why. An account that is not in the group, or whose session
+    is older than its membership, gets an error that names the steps.
+  DOC
+
+  p <<DOC
     Since the supervisor became the store's owner, every `vmlab template`
     verb is a protocol client: the CLI reads its own surroundings, such as a
     relative path or the git remote of the current directory, and sends them
