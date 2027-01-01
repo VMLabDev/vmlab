@@ -245,6 +245,34 @@ impl fmt::Display for LabLabel {
 mod tests {
     use super::*;
 
+    /// V8: labs are found in worktrees and without a lab file, and no link leads
+    /// out of the folder.
+    #[test]
+    fn a_scan_finds_each_lab_below_a_folder() {
+        let tmp = tempfile::tempdir().unwrap();
+        let at = |path: &str| tmp.path().join("home").join(path);
+        for folder in [
+            "a/.vmlab/vms/one",
+            "a/.worktrees/b",
+            "deleted/.vmlab",
+            "src/.git/x",
+        ] {
+            std::fs::create_dir_all(at(folder)).unwrap();
+        }
+        for file in ["a/vmlab.wcl", "a/.worktrees/b/vmlab.wcl", "src/.git/x/vmlab.wcl"] {
+            std::fs::write(at(file), "").unwrap();
+        }
+        std::fs::create_dir(tmp.path().join("other")).unwrap();
+        std::fs::write(tmp.path().join("other/vmlab.wcl"), "").unwrap();
+        std::os::unix::fs::symlink(tmp.path().join("other"), at("link")).unwrap();
+        let (labs, unread) = labs_below(&at(""));
+        assert_eq!(labs, [at("a"), at("a/.worktrees/b"), at("deleted")]);
+        assert!(unread.is_empty());
+
+        let missing = at("missing");
+        assert_eq!(labs_below(&missing), (Vec::new(), vec![missing.clone()]));
+    }
+
     fn touch(p: &Path) -> PathBuf {
         std::fs::create_dir_all(p.parent().unwrap()).unwrap();
         std::fs::write(p, b"q").unwrap();
