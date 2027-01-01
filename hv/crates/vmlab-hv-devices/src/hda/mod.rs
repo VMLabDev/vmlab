@@ -610,6 +610,7 @@ impl BusDevice for Hda {
     fn write(&mut self, offset: u64, data: &[u8]) {
         let old_control = self.regs[8];
         let old_run = [self.regs[0x80], self.regs[0xa0]];
+        let old_format = [self.get16(0x92), self.get16(0xb2)];
 
         for (i, &byte) in data.iter().enumerate() {
             let Some(address) = offset.checked_add(i as u64).filter(|n| *n < REGS as u64) else {
@@ -709,10 +710,11 @@ impl BusDevice for Hda {
                 } else {
                     self.playback = None;
                 }
-            } else if old & 2 == 0
-                && self.regs[base] & 2 != 0
+            } else if self.regs[base] & 2 != 0
+                && (old & 2 == 0 || self.get16(base + 0x12) != old_format[index])
                 && self.open_stream(index, false).is_err()
             {
+                // A snapshot can precede the next DMA tick after a format write.
                 self.stream_error(index);
             }
         }
@@ -816,16 +818,12 @@ impl Snapshot for Hda {
         let paused = reader.take::<1>()?[0];
         let config: [u8; 256] = reader.take()?;
         let regs: [u8; REGS] = reader.take()?;
+        // SET_CONVERTER_FORMAT stores any u16, including zero on Linux close.
+        // Codec::connected silences mismatches. Only a running stream needs
+        // a format the host can open.
         let codec = Codec {
             bytes: reader.take()?,
         };
-        for node in [2, 4] {
-            Self::format(u16::from_le_bytes([
-                codec.bytes[node * 24 + 10],
-                codec.bytes[node * 24 + 11],
-            ]))
-            .map_err(|e| DeviceError::State(e.to_string()))?;
-        }
         let wall_ticks = u64::from_le_bytes(reader.take()?);
         let wall_fraction = u64::from_le_bytes(reader.take()?);
         let responses = u16::from_le_bytes(reader.take()?);
@@ -851,9 +849,6 @@ impl Snapshot for Hda {
             }
             let base = STREAM_BASE + index * 32;
             let raw = u16::from_le_bytes(regs[base + 0x12..base + 0x14].try_into().unwrap());
-            if raw != 0 {
-                Self::format(raw).map_err(|e| DeviceError::State(e.to_string()))?;
-            }
             if regs[base] & 2 != 0 {
                 Self::format(raw).map_err(|e| DeviceError::State(e.to_string()))?;
             }
