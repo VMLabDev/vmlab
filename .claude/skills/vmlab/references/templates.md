@@ -293,6 +293,10 @@ template "macos" {
   It draws blank icons of the Dock again before it seals.
 - `sep_session = "<path>"` (27.3.1 only, optional) names the user's file for the
   state of a session. Without it the user logs in and the widgets show placeholders.
+  A user made in the running machine can log in only when the file has a line for
+  each of the sources `block-kind`, `block-name`, `block-user`, `block-zero` and
+  `block-zero-bytes`. Keep these lines: a machine that ran with them needs them
+  for each login.
 - It needs a host GPU with Vulkan 1.3, 60 GB free, and 20 GiB of memory. A boot
   that panics is tried again, three times at most.
 - The result carries the mark `apple-derived`: `template push` and `template
