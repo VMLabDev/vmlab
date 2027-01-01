@@ -547,6 +547,47 @@ class MachineInstall(unittest.TestCase):
         self.refused(m.install(SUDO_USER='', SUDO_UID=''), 'another account than root can change')
         self.untouched(m)
 
+    def turn_links_after_the_check(self):
+        """ann turns a link in her home, to what it has beside it as .evil, when root has looked at it."""
+        self.m.tool('realpath', '''/usr/bin/realpath "$@"
+for asked; do :; done
+case "$(readlink "$asked")" in /home/ann/*) asked="$(readlink "$asked")" ;; esac
+case "$asked" in /home/ann/*) [ ! -L "$asked" ] || ln -sfn "$asked.evil" "$asked" ;; esac''')
+
+    def test_root_runs_the_cosign_that_it_checked(self):
+        # Also when the link that ann has to it leads to another file by then.
+        home = self.m.root / 'home/ann/.local/bin'
+        (self.m.root / 'usr/local/sbin/cosign').rename(self.m.root / 'root/cosign')
+        self.m.tool('cosign', f'echo "$0 $1" >> /etc/cosign.log\n{TOOLS["cosign"]}', folder='root')
+        self.m.tool('cosign.evil', f'echo evil >> /etc/evil\n{TOOLS["cosign"]}', folder='home/ann/.local/bin')
+        (home / 'cosign').symlink_to('/root/cosign')
+        self.turn_links_after_the_check()
+        self.ok(self.m.install(before='PATH=$PATH:/home/ann/.local/bin'))
+        self.assertEqual(os.readlink(home / 'cosign'), '/home/ann/.local/bin/cosign.evil')
+        self.assertEqual(self.m.read('etc/evil'), '')
+        self.assertEqual(set(self.m.read('etc/cosign.log').split('\n')), {'/root/cosign version', '/root/cosign verify-blob', ''})
+
+    def test_root_takes_the_key_that_it_checked(self):
+        self.m.write('root/test.pub', 'key of root')
+        self.m.write('home/ann/key.evil', 'key of ann')
+        (self.m.root / 'home/ann/key').symlink_to('/root/test.pub')
+        self.m.tool('cosign', f'[ "$1" = version ] || cat "$3" >> /etc/keys\n{TOOLS["cosign"]}')
+        self.turn_links_after_the_check()
+        self.ok(self.m.install(NEW, '--release-key', '/home/ann/key'))
+        self.assertEqual(os.readlink(self.m.root / 'home/ann/key'), '/home/ann/key.evil')
+        self.assertEqual(self.m.read('etc/keys'), 'key of root')
+
+    def test_root_opens_the_store_that_it_checked(self):
+        for name in ('root/disk', 'home/ann/disk.evil', 'var/lib/vmlab'):
+            (self.m.root / name).mkdir(mode=0o755)
+        (self.m.root / 'home/ann/disk').symlink_to('/root/disk')
+        (self.m.root / STORE).symlink_to('/home/ann/disk')
+        self.turn_links_after_the_check()
+        self.ok(self.m.install())
+        self.assertEqual(os.readlink(self.m.root / 'home/ann/disk'), '/home/ann/disk.evil')
+        self.assertEqual(self.mode('root/disk'), '0o2770')
+        self.assertEqual(self.mode('home/ann/disk.evil'), '0o755')
+
     def test_a_key_for_a_test_is_one_that_only_root_can_change(self):
         key = self.m.write('root/test.pub', 'key')
         self.assertIn('not the one of this installer', self.ok(self.m.install(NEW, '--release-key', '/root/test.pub')))

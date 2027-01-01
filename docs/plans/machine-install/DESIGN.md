@@ -400,7 +400,8 @@ What a member reaches through the helper, from a review of its code:
   downloads into a folder that only root can write, and checks and installs from there. It
   takes no file, no path of a program and no variable from the account. `cosign` runs as
   root only when root owns it and its folder. Otherwise it runs as the account, on files
-  that the account can only read. The variables of the script count only when root gets
+  that the account can only read. Root resolves a path that somebody can have put a link in
+  one time, checks the real path and uses only that one. The variables of the script count only when root gets
   them (`sudo NAME=... sh install.sh`), and the file of `--release-key` must be one that
   only root can change. *Test (6):* an account that replaces each file it can
   reach during the install changes nothing that is installed.

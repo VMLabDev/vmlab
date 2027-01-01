@@ -58,7 +58,10 @@ while :; do
     { echo evil > "$file"; mv -f "$file" /tmp/evil; ln -sf /tmp/evil "$file"; } 2>/dev/null
   done
   printf '#!/bin/sh\\n[ "$1" != version ] || echo "GitVersion: v2.6.1"\\n' > ~/.local/bin/new
+  printf '[ "$(id -u)" -ne 0 ] || touch /root/evil-ran\\n' >> ~/.local/bin/new
   chmod 0755 ~/.local/bin/new && mv -f ~/.local/bin/new ~/.local/bin/cosign
+  # A link to the cosign of root, which root may run, and then the file above again.
+  ln -s /opt/cosign ~/.local/bin/link && mv -fT ~/.local/bin/link ~/.local/bin/cosign
 done
 '''
 
@@ -104,6 +107,7 @@ def clean(box: Box, image: str) -> None:
         # The account that the Debian template has: its own group has the name of ours.
         box.ok('useradd -m vmlab')
     box.ok(f"cat > /tmp/attack <<'END'\n{ATTACK}\nEND\nchmod 0755 /tmp/attack")
+    box.ok('install -m 0755 /fixture/cosign /opt/cosign')
     attack = subprocess.Popen(['docker', 'exec', box.name, 'su', '-', 'ann', '-c', 'sh /tmp/attack'], stdout=subprocess.DEVNULL,
                               stderr=subprocess.DEVNULL)
     try:
@@ -111,6 +115,7 @@ def clean(box: Box, image: str) -> None:
     finally:
         box.run('pkill -f /tmp/attac[k] || for p in /proc/[0-9]*; do ! grep -qa /tmp/attac[k] $p/cmdline || kill ${p#/proc/}; done 2>/dev/null')
         attack.wait(timeout=20)
+    want(not box.can('root', 'ls /root/evil-ran'), 'root ran the cosign of ann')
     want('is installed for the whole machine' in said and 'ann is in the group vmlab' in said, said)
     want(('own group of the account vmlab' in said) == image.startswith('debian'), said)
     for name in ('vmlab', 'vmlab-fastpath', 'vmlab-port'):
@@ -128,7 +133,8 @@ def clean(box: Box, image: str) -> None:
 
 def cosign(box: Box) -> None:
     """I2: a cosign of the account runs as the account, and can only read."""
-    box.ok('cp /fixture/cosign /home/ann/.local/bin/cosign; rm -f /tmp/cosign-uid-*')
+    box.ok('rm -f /home/ann/.local/bin/cosign /tmp/cosign-uid-* /root/cosign-ran-as-root')
+    box.ok('install -m 0755 /fixture/cosign /home/ann/.local/bin/cosign')
     # Started with sudo, so root has to find it in the home.
     # Only root can read the key where it is.
     box.ok('chmod 0700 /root && echo key > /root/test.pub')

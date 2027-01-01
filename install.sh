@@ -521,25 +521,28 @@ as_account() {
 
 in_group() { id -nG -- "$account" | tr ' ' '\n' | grep -qxF -- "$1"; }
 
-# root_only <path>: whether only root can change this file and each folder
-# on the way to it.
+# root_only <path>: the real path, when only root can change it and each folder
+# on the way to it. Root uses this path and not the one that it asked about: a
+# link on the way can be of somebody else, who turns it after the check.
 root_only() {
-  at="$(realpath -e -- "$1" 2>/dev/null)" || return 1
+  real="$(realpath -e -- "$1" 2>/dev/null)" || return 1
+  at="$real"
   while :; do
     facts="$(stat -c '%u %g 0%a' -- "$at")" || return 1
     others=022
     case "$facts" in '0 0 '*) others=002 ;; '0 '*) ;; *) return 1 ;; esac
     [ $(( ${facts##* } & others )) -eq 0 ] || return 1
-    [ "$at" != / ] || return 0
+    [ "$at" != / ] || break
     at="$(dirname -- "$at")"
   done
+  printf '%s\n' "$real"
 }
 
-# cosign runs as root only when nobody else can change it. Otherwise it runs
-# as the account, which can only read what it checks.
+# cosign runs as root only when nobody else can change it (root_cosign, set one
+# time). Otherwise it runs as the account, which can only read what it checks.
 run_cosign() {
-  if root_only "$COSIGN"; then
-    "$COSIGN" "$@" </dev/null
+  if [ -n "$root_cosign" ]; then
+    "$root_cosign" "$@" </dev/null
   else
     as_account "$COSIGN" "$@"
   fi
@@ -914,12 +917,12 @@ install_store() {
   facts="$(stat -Lc '%u %g %a' -- "$STORE")" || { warn "$STORE leads to nothing. Each member gets an error until it is mended."; return 0; }
   [ "${facts#* }" != "$gid 2770" ] || return 0
   # A new disk that is mounted there, which only root can write so far.
-  if root_only "$STORE" && [ -z "$(ls -A -I lost+found -- "$STORE/")" ]; then
-    : > "$STORE/.lock"
-    chown "0:$gid" "$STORE/.lock"
-    chmod 0660 "$STORE/.lock"
-    chown "0:$gid" "$STORE/"
-    chmod 2770 "$STORE/"
+  if disk="$(root_only "$STORE")" && [ -z "$(ls -A -I lost+found -- "$disk/")" ]; then
+    : > "$disk/.lock"
+    chown "0:$gid" "$disk/.lock"
+    chmod 0660 "$disk/.lock"
+    chown "0:$gid" "$disk/"
+    chmod 2770 "$disk/"
     return 0
   fi
   warn "the template store $STORE has the wrong group or mode, and nobody can use it so. As root: chgrp $GROUP $STORE/ && chmod 2770 $STORE/"
@@ -985,12 +988,16 @@ install_machine() {
     warn_insecure
   else
     find_cosign
-    [ -z "$COSIGN" ] || [ -n "$account" ] || root_only "$COSIGN" \
+    root_cosign="$(root_only "$COSIGN")" || root_cosign=""
+    [ -z "$COSIGN" ] || [ -n "$account" ] || [ -n "$root_cosign" ] \
       || err "another account than root can change $COSIGN, so root does not run it. Nothing was changed. Install it for root: sudo install -m 0755 $COSIGN /usr/local/bin/cosign"
     need_cosign
   fi
-  [ -z "$RELEASE_KEY_FILE" ] || root_only "$RELEASE_KEY_FILE" \
-    || err "another account than root can change $RELEASE_KEY_FILE, or it is not there. Nothing was changed. Copy the key to a folder of root and name that: sudo install -m 0644 <key> /root/release.pub"
+  if [ -n "$RELEASE_KEY_FILE" ]; then
+    root_key="$(root_only "$RELEASE_KEY_FILE")" \
+      || err "another account than root can change $RELEASE_KEY_FILE, or it is not there. Nothing was changed. Copy the key to a folder of root and name that: sudo install -m 0644 <key> /root/release.pub"
+    RELEASE_KEY_FILE="$root_key"
+  fi
 
   sweep
   mkdir -p "$LIB"
