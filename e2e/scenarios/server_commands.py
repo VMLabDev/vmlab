@@ -520,10 +520,10 @@ def in_shell(a: Accounts, t: Terminal) -> None:
     finally:
         other.kill()
     t.type("exit 5\n")
-    # As on the server, where the code of the guest's shell is not passed on.
+    # Both the client and the CLI on the server return the guest shell's exit code.
     there = Terminal("shell", f"{NAME}/box", user="alice", cwd="/home/alice")
     there.type("exit 5\n")
-    want((codes := (t.code(), there.code())) == (0, 0), f"the shell ends with {codes}: {t.text!r}")
+    want((codes := (t.code(), there.code())) == (5, 5), f"the shell ends with {codes}: {t.text!r}")
     # Without a terminal it is refused with the same words.
     a.same("shell", "box", code=a.alice("shell", "box", check=False).code)
 
