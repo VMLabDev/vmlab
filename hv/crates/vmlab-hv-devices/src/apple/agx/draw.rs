@@ -3654,6 +3654,10 @@ fn build(
         Link::Vertex { general: true, .. } | Link::Fragment { general: true, .. } => {
             cache.general(&program, stage, &bindings)
         }
+        Link::Fragment { .. } => {
+            cache.of_another_kind(program.main.len());
+            None
+        }
         _ => None,
     };
     let (general, made) = general.map_or((None, None), |(g, made)| (Some(g), Some(made)));

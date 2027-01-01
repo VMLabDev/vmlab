@@ -282,6 +282,9 @@ pub struct ShaderCache {
     /// The general shader of the open device (card #3736): `None` without its
     /// switch.
     pub general: Option<Arc<general::Set>>,
+    /// The instructions of the long fragment programs that were refused for the
+    /// kind of their draw, each named once.
+    other_kinds: std::collections::BTreeSet<usize>,
     /// The pass whose draws are planned.
     pub pass: general::PassSize,
     /// The time of the job for the records of programs.
@@ -462,6 +465,17 @@ impl ShaderCache {
             },
         );
         Ok(made)
+    }
+
+    /// Name a long fragment program of `instructions` whose draw the general shader
+    /// has no geometry shader for: lines, points, and outlines of triangles.
+    pub fn of_another_kind(&mut self, instructions: usize) {
+        let long = (self.general.as_ref()).is_some_and(|set| set.is_long(instructions, false));
+        if long && self.other_kinds.insert(instructions) {
+            log::info!(
+                "apple/agx: the general shader does not run a program of {instructions} instructions: its draw is not of filled triangles or rectangles"
+            );
+        }
     }
 
     /// The program `program` of `stage` with `bindings` for the general shader, and
