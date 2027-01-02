@@ -147,8 +147,8 @@ MSG
   p <<DOC
     The usual causes, in order of likelihood: the template was built without
     the agent, or with an agent from an older vmlab; the guest is still
-    installing (a template build that has not finished); the guest is running
-    under TCG and has not reached userspace yet; or the guest booted but its
+    installing (a template build that has not finished); an emulated guest
+    has not reached userspace yet; or the guest booted but its
     agent service failed. Open the display with `vmlab console <machine>`
     and look. `vmlab machine capabilities <machine>` prints `agent -` when the
     agent has not answered at all, and a feature list when it has.
@@ -814,12 +814,8 @@ MSG
     The enlightenments are on by default for every Windows profile from Vista
     on (`windows-11`, `windows-10`, `windows-server`, `windows-legacy`), so
     check what turned them off. Look for `hyperv = false` on the VM or its
-    template, a `cpu_model`, which replaces the host CPU and the flags with
-    it, a profile of your own that does not set `hyperv = true`, and the TCG
-    warning above. To confirm, `ps -o args= -C qemu-system-x86_64` lists each
-    machine's `-cpu`; an enlightened one carries `hv-time`. Never add
-    `+invtsc` through `qemu_args` to go faster: QEMU then refuses to migrate
-    the guest, and every online snapshot is a migration.
+    template, a `cpu_model` that replaces the host CPU, or a profile of your
+    own that does not set `hyperv = true`.
   DOC
 
   h2 "A Windows guest is slow after its hypervisor starts"
@@ -894,11 +890,9 @@ MSG
   p <<DOC
     `vmlab up` prints this when a vm block sets `hyperv = true` itself and
     the launch cannot apply it. The machine still boots, with no `hv-*`
-    flags. The reason names one of three causes: the machine runs under TCG,
-    which does not implement the enlightenments; a `cpu_model` names the CPU,
-    and the flags are only ever added to the host CPU; or the guest is not
-    x86. Drop the `accel = "tcg"` or the `cpu_model` if the guest does not
-    need it, or drop `hyperv = true` to silence the line. A `hyperv` the VM
+    flags. The enlightenments require an x86 guest under KVM with the host
+    CPU. Drop the `cpu_model` if the guest does not need it, or drop
+    `hyperv = true` to silence the line. A `hyperv` the VM
     inherits from a profile or a template is not reported.
   DOC
 
@@ -922,19 +916,6 @@ MSG
     prints `Y` once it is on. `report_ignored_msrs=0` keeps the kernel log
     free of a line for every ignored read. See
     [Host configuration and WSL 2](guide_host).
-  DOC
-
-  h2 "A pinned TSC was not applied"
-  code text { source = "warning: vm \"{machine}\": tsc = \"host\" is not applied — it runs under TCG, and the frequency is read from KVM; it boots with QEMU's default TSC, which a macOS guest does not boot with (PRD §5.2)" }
-  p <<DOC
-    `vmlab up` prints this for a VM whose `tsc` resolves to `host` and that
-    runs under TCG. The warning appears whether the VM block set `tsc` or
-    inherited it, which for a macOS guest is usually from the `macos`
-    profile. vmlab reads the host's TSC frequency from KVM, so under TCG
-    there is nothing to pin: the VM boots with QEMU's default TSC and no
-    `+invtsc`, and macOS does not boot that way. The VM runs under TCG
-    because the guest architecture is not x86, which vmlab-hv emulates.
-    `tsc = "host"` is for an x86 guest.
   DOC
 
   h2 "A pinned TSC on a host whose TSC is not stable"

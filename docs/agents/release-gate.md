@@ -91,9 +91,23 @@ A trailer on a commit starts nothing. Build the version on helios in the
 After each merge into `main`, the factory runs `just docs-deploy` on helios
 from the merged checkout with `CLOUDFLARE_API_TOKEN` and
 `CLOUDFLARE_ACCOUNT_ID` in the environment. The recipe uses Cargo to install
-the pinned wcl, builds the site and manual, stages `install.sh` at the root
+the pinned wcl, builds the site and manual, stages `install.sh` and `install.ps1` at the root
 and uses npx to run pinned Wrangler for Cloudflare Pages project `vmlab`.
 Run `python3 scripts/test_docs_deploy.py` to build with a stand-in upload.
+
+Before each release, review the WSL MSI, Ubuntu WSL image and cosign pins
+in `install.ps1`. Check that each URL still works and the SHA-256 matches
+the publisher's file. Check the Microsoft signature on the MSI and that the
+Ubuntu image still receives security updates. Keep the cosign version and
+digest in sync with `scripts/install-cosign.sh`. Run `just ci::windows-install-test`
+and `just ci::release-dry-run` before cutting the version.
+
+The site can deploy before the release. Keep the Windows instructions
+conditional on both the system archive and Windows command appearing in the
+same release's `SHA256SUMS`. Until then point readers to `install.sh` inside
+WSL. After upload, check both names in the published list and try the manual's
+PowerShell line in a fresh Windows 11 VM with nested virtualisation. Keep
+`-Pre` until a full release has both files. Check `vmlab doctor` after setup.
 
 B1. Build. In a clean full checkout of the release commit, with the tags
 fetched, as the account that owns the checkout:
@@ -121,11 +135,12 @@ release directory `target/release-local/v<version>/` (or `--out DIR`):
 | `vmlab-<version>-linux-x86_64` | the CLI |
 | `vmlab-fastpath-<version>-linux-x86_64` | the fast-path helper |
 | `vmlab-port-<version>-linux-x86_64` | the port service of server mode (unfinished) |
+| `vmlab-windows-<version>-x86_64.exe` | Windows command for WSL 2. The cosign signature covers its checksum. There is no Authenticode signature. |
 | `vmlab-guest-<version>.tar.gz`, `.sha256` | the strict guest bundle |
 | `vmlab-hv-<version>-linux-x86_64.tar.gz`, `.sha256` | the hypervisor bundle |
 | `vmlab-system-<version>.tar.gz`, `.sha256` | The systemd user unit. Its presence in signed `SHA256SUMS` selects the machine install. |
 | `provenance.json` | SLSA v1 statement. The builder id names the host and the commit (`.../scripts/release-local.sh@<commit>#host=helios`). `startedOn` records UTC just before the image build. |
-| `SHA256SUMS` | the six assets and `provenance.json` |
+| `SHA256SUMS` | the seven assets and `provenance.json` |
 | `SHA256SUMS.key.bundle` | added by the overseer after the build, the signature of `SHA256SUMS`, made by cosign in the container |
 
 The command ends with a check: every asset is there and not empty,
@@ -202,6 +217,7 @@ gh release create v<version> --repo VMLabDev/vmlab --target <commit> \
   --title v<version> --generate-notes [--prerelease] \
   vmlab-<version>-linux-x86_64 vmlab-fastpath-<version>-linux-x86_64 \
   vmlab-port-<version>-linux-x86_64 \
+  vmlab-windows-<version>-x86_64.exe \
   vmlab-guest-<version>.tar.gz vmlab-guest-<version>.tar.gz.sha256 \
   vmlab-hv-<version>-linux-x86_64.tar.gz vmlab-hv-<version>-linux-x86_64.tar.gz.sha256 \
   vmlab-system-<version>.tar.gz vmlab-system-<version>.tar.gz.sha256 \

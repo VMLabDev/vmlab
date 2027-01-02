@@ -113,7 +113,7 @@ pub use kernel::{
     PUSH_GROUP_BASE, PUSH_RESUME, PUSH_SAVE, PUSH_STATUS, RECORD_HEADER_WORDS, RENDER_CHUNK_SHIFT,
     RENDER_REPORT_CHUNKS, SAVED, STATUS_SAVED, STEPS_PUSH_BYTES, UNCALLED,
 };
-pub use kernel::{LEVEL_STATUS_BLOCK, STATUS_LEVEL, STATUS_TEXTURE};
+pub use kernel::{LEVEL_STATUS_BLOCK, STATUS_LEVEL, STATUS_TEXTURE, host_group};
 pub use lines::{LineParts, LineStage, MAX_LINE_VIEWS, general_lines, wide_lines};
 pub use memory::DEVICE_SEQUENCE;
 pub use own_pixel::own_pixel;
@@ -1810,8 +1810,13 @@ impl<'a> Tx<'a> {
         }
     }
 
-    /// Axis `c` of the host's `GlobalInvocationId`.
+    /// Axis `c` of the host's `GlobalInvocationId`, or its value from the
+    /// group and the thread's place in it where the host has the group in
+    /// another shape ([`host_group`]).
     fn host_invocation(&mut self, c: u32) -> Id {
+        if self.stage == Stage::Kernel && self.in_one_row() {
+            return self.row_invocation(c);
+        }
         let v3 = Type::Vector(Box::new(u32_type()), 3);
         let var = match self.invocation {
             Some(v) => v,
@@ -2763,7 +2768,7 @@ impl<'a> Tx<'a> {
             ),
             Stage::Vertex => (num::MODEL_VERTEX, Vec::new()),
             Stage::Kernel => {
-                let [x, y, z] = self.bindings.local_size;
+                let [x, y, z] = host_group(self.bindings.local_size);
                 (
                     num::MODEL_GL_COMPUTE,
                     vec![vec![num::MODE_LOCAL_SIZE, x, y, z]],

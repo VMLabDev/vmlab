@@ -49,7 +49,7 @@ template "<name>" {
   apple_smc   = false
   input       = "ps2"
   tsc         = "host"
-  accel       = "tcg"
+  accel       = "kvm"
   firmware    = "ovmf"
   tpm         = false
   secure_boot = false
@@ -73,7 +73,7 @@ SRC
     rows:
       | "Field" | "Type" | "Default" | "Meaning" |
       | "`name`" | "utf8 (label)" | "required" | "Template name, for example `linux-modern`; the inline block label." |
-      | "`arch`" | "utf8" | "required" | "Architecture. Selects the QEMU system emulator." |
+      | "`arch`" | "utf8" | "required" | "Guest architecture. vmlab-hv runs x86 and x86_64 under KVM and emulates aarch64 and riscv64." |
       | "`version`" | "utf8" | "required" | "Version string, non-empty. Name, arch and version together are unique. On the `macos-m1` profile it is the macOS release, `13.5` or `27.3.1`." |
       | "`registry`" | "utf8" | "none" | "Full OCI repository to publish to and to version-bump against." |
       | "`profile`" | "utf8" | "none" | "Guest OS profile supplying hardware defaults for the build VM." |
@@ -82,11 +82,11 @@ SRC
       | "`disk`" | "ByteSize" | "from source" | "Working disk size for the build, for example `64GiB`. Required for a `scratch` source." |
       | "`display`" | "utf8" | "from profile" | "Display device for the build VM, recorded in the template: `std`, `qxl`, `virtio-vga`, `virtio-gpu`, `vmware`, or a QEMU display device by name with no properties (`VGA`, `cirrus-vga`, `qxl-vga`, `virtio-gpu-pci`, `vmware-svga`, `bochs-display`, `ramfb`, `ati-vga`). Any other string is refused." |
       | "`cpu_model`" | "utf8" | "from profile" | "QEMU `-cpu` model for the build VM, for example `pentium3`, replacing the accelerator default. Inherited by clones. Cannot be combined with `nested = true`." |
-      | "`hyperv`" | "bool" | "from profile" | "Hyper-V enlightenments for the build VM under KVM; the build VM resolves it like any VM, so a template on a shipped Windows profile builds with them. Recorded in the metadata and inherited by clones. Not applied under TCG or with a `cpu_model`." |
+      | "`hyperv`" | "bool" | "from profile" | "Hyper-V enlightenments for the build VM under KVM; the build VM resolves it like any VM, so a template on a shipped Windows profile builds with them. Recorded in the metadata and inherited by clones. Not applied on emulated guests or with a `cpu_model`." |
       | "`apple_smc`" | "bool" | "from profile" | "The Apple SMC and an SMBIOS type 2 table for the build VM, which a macOS installer needs. Recorded in the metadata and inherited by clones. x86 only." |
       | "`input`" | "utf8" | "from profile" | "Keyboard and pointer for the build VM: `ps2` or `usb` (a USB keyboard and tablet on their own xHCI, for a guest that reads no PS/2 keyboard). Recorded in the metadata and inherited by clones." |
       | "`tsc`" | "utf8" | "from profile" | "`host`: an invariant TSC pinned at the host's frequency for the build VM, under KVM only. Recorded in the metadata and inherited by clones; each clone pins its own frequency at its first start. x86 only." |
-      | "`accel`" | "utf8" | "from profile" | "Accelerator for the build VM: `kvm` or `tcg`. Inherited by clones. `tcg` cannot be combined with `nested = true`." |
+      | "`accel`" | "utf8" | "from profile" | "x86 and x86_64 require `kvm`. vmlab-hv always emulates aarch64 and riscv64, where `tcg` changes nothing and `kvm` is refused. Unset, the guest architecture decides. Inherited by clones. `tcg` cannot be combined with `nested = true`." |
       | "`board`" | "utf8" | "none" | "The single-board computer the build VM is: `pi4b`, `pi400`, `cm4`, `pi3b`, `pi3bplus`, `pi3aplus`, `cm3`, `cm3plus`, `zero2w`, `pi5`, `pi500` or `cm5`, or `j274`, the Mac mini of 2020 with the M1. Recorded in the metadata and inherited by clones; a variant keeps its base's. A board template is `aarch64`, starts from an `image`, `qcow2` or `template` source, and attaches no `media` or `disk`. See [Raspberry Pi templates](guide_templates) and [Apple M1 templates](guide_templates)." |
       | "`m1n1`" | "utf8" | "none" | "The m1n1 Mach-O with its payloads appended, relative to the template root, that boots a `board = \"j274\"` build VM. The build seals it beside the disk as `m1n1.macho`, and a clone that names no `m1n1` of its own boots it. Required on a `j274` template unless it layers on another `j274` template, whose stored Mach-O it then boots; refused on every other template. A `j274` template moves with `export` and `import`; `push` refuses it, because no layer of the registry image carries the Mach-O." |
       | "`sep_session`" | "utf8" | "none" | "macOS 27.3.1 on the `macos-m1` profile only: the file of the vm block's `sep_session`. The path may lead out of the template root, as that of the restore image may. The build keeps the fields beside the disk, for the owner only, and each clone gets them, so its VM needs no setting. See [Templates](guide_templates)." |

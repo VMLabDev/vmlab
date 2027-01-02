@@ -1527,6 +1527,12 @@ fn empty_words_of_a_usc_list_give_nothing() {
     assert!(why.contains("0x0108 at +0x8"), "{why}");
 }
 
+/// A `Constant` word: `value` in the two uniform halves from `start` on.
+pub(super) fn constant(start: u32, value: u32) -> Vec<u8> {
+    let head = u64::from(start) << 8 | 0x20 << 16 | u64::from(target::usc::CONSTANT);
+    (u64::from(value) << 24 | head).to_le_bytes().to_vec()
+}
+
 /// G2559 (card #3640), mark TR: the loader in front of the words of a kernel of
 /// 13.5 that takes its textures from an argument buffer, with two of the eight
 /// that the scene `bag_kernel` of #3630 has. The addresses are our own.
@@ -1535,10 +1541,6 @@ fn the_loader_of_a_usc_list_takes_its_textures_from_an_argument_buffer() {
     use super::target::{TextureWord, usc, usc_list};
     const DESCRIPTORS: u64 = 0x15_0040_0000;
     const ARGUMENTS: u64 = 0x15_0000_4900;
-    let constant = |start: u64, value: u64| {
-        let word = u64::from(usc::CONSTANT) | start << 8 | 0x20 << 16 | value << 24;
-        word.to_le_bytes().to_vec()
-    };
     // `ldimm r0` and `ldimm r1`, 32 bits each.
     let ldimm = |register: u8, value: u32| {
         let mut code = vec![0x62, 0x81 | register << 2];
@@ -1554,8 +1556,8 @@ fn the_loader_of_a_usc_list_takes_its_textures_from_an_argument_buffer() {
     };
     let end = [usc::SHADER, 0, 0x40, 0, 0, 0, usc::NO_PRESHADER, 0];
     let bytes = [
-        constant(0, DESCRIPTORS & 0xffff_ffff),
-        constant(2, DESCRIPTORS >> 32),
+        constant(0, DESCRIPTORS as u32),
+        constant(2, (DESCRIPTORS >> 32) as u32),
         ldimm(0, ARGUMENTS as u32),
         ldimm(1, (ARGUMENTS >> 32) as u32),
         texture(0, 2),
@@ -1587,11 +1589,65 @@ fn the_loader_of_a_usc_list_takes_its_textures_from_an_argument_buffer() {
             word(3, 1, DESCRIPTORS + 0x60),
         ]
     );
-    // Another instruction, and a constant behind the usual words.
+    // Another instruction.
     let stop = [constant(0, 1), vec![0x88, 0]].concat();
     let why = usc_list(&stop).unwrap_err();
     assert!(why.contains("in the loader of a word list"), "{why}");
-    let late = [end[..6].to_vec(), constant(0, 1)].concat();
-    let why = usc_list(&late).unwrap_err();
-    assert!(why.contains("of another form"), "{why}");
+}
+
+/// G2577 (card #3731), mark TR: a constant among the usual words is the
+/// program's. It is in the uniforms and in the halves. Where a uniform word fills
+/// the same half, in front or behind, that one counts, and of two constants the
+/// later one, as a real M1 did with our own kernel. The list is our own.
+#[test]
+fn a_constant_among_the_usual_words_is_in_the_uniforms_below_the_memory() {
+    use super::background;
+    use super::fuzzing::{Scene, TTBS, UVA, VM_SLOT, user_phys};
+    use super::target::{encode_uniform_word, usc, usc_list};
+    use super::uat::UserVm;
+    use vm_memory::{Bytes, GuestAddress};
+    let scene = Scene::new();
+    let at = UVA + 2 * super::uat::PAGE;
+    let memory: Vec<u8> = (1..=4u16).flat_map(u16::to_le_bytes).collect();
+    let place = GuestAddress(user_phys(at));
+    scene.memory.write_slice(&memory, place).unwrap();
+    let mut users = UserVm::new(scene.memory.clone(), TTBS);
+    users.bind(VM_SLOT).unwrap();
+    let shader = vec![usc::SHADER, 0, 0x40, 0, 0, 0];
+    let uniform = encode_uniform_word(4, 4, at).to_vec();
+    let late = constant(6, 0xbbbb_aaaa);
+    let mut run = |words: &[&Vec<u8>]| {
+        let words: Vec<u8> = words.iter().flat_map(|w| w.iter().copied()).collect();
+        let list = usc_list(&[&words[..], &[usc::NO_PRESHADER, 0]].concat()).unwrap();
+        assert!(list.loader.is_empty());
+        let buffer = background::uniforms(&mut users, VM_SLOT, &list, 16).unwrap();
+        let halves = background::uniform_halves(&mut users, VM_SLOT, &list).unwrap();
+        let all: Vec<u16> = buffer
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|b| u16::from_le_bytes(*b))
+            .collect();
+        for (half, value) in all.iter().enumerate() {
+            let filled = halves.get(&(half as u16)).copied();
+            assert_eq!(filled.unwrap_or(0), *value, "half {half}");
+        }
+        all[4..8].to_vec()
+    };
+    let high = constant(7, 0xdddd_cccc);
+    assert_eq!(run(&[&uniform, &shader, &late]), [1, 2, 3, 4]);
+    assert_eq!(run(&[&shader, &late, &uniform]), [1, 2, 3, 4]);
+    assert_eq!(run(&[&shader, &late]), [0, 0, 0xaaaa, 0xbbbb]);
+    assert_eq!(run(&[&shader, &late, &high]), [0, 0, 0xaaaa, 0xcccc]);
+    assert_eq!(run(&[&shader, &high, &late]), [0, 0, 0xaaaa, 0xbbbb]);
+    // At the start of a list with no loader behind it.
+    assert_eq!(run(&[&late, &uniform, &shader]), [1, 2, 3, 4]);
+    assert_eq!(run(&[&late, &shader]), [0, 0, 0xaaaa, 0xbbbb]);
+    // Another count of halves, and a value of more bits.
+    for (byte, value) in [(2, 0x10), (7, 1)] {
+        let mut other = late.clone();
+        other[byte] = value;
+        let why = usc_list(&[shader.clone(), other].concat()).unwrap_err();
+        assert!(why.contains("of another form"), "{why}");
+    }
 }

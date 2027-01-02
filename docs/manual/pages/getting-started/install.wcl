@@ -19,7 +19,7 @@ page gs_install {
 
   list {
     li "An x86_64 Linux host or Windows with WSL 2, and sudo access to install for the machine."
-    li "For x86 guests and lab containers, `/dev/kvm` present and writable by your user. On WSL 2 this needs the nested-virtualisation setting described at the end of this chapter."
+    li "For x86 guests and lab containers, `/dev/kvm` present and writable by your user. For Windows setup and nested virtualisation, see [Install on Windows](gs_install_windows)."
     li "A package manager for the tools your guests need. The package names below are Debian and Ubuntu names. Other distributions ship the same tools under different names."
     li "`curl` or `wget` for the installer, and a Rust toolchain only if you build from source."
     li "For release downloads, cosign v2.6.1 (exact version) to verify the release key signature and `sha256sum` to check the assets."
@@ -468,7 +468,9 @@ SRC
   h2 "On WSL 2"
 
   p <<DOC
-    Run the install command inside your Linux distribution. WSL 2 uses
+    See [Install on Windows](gs_install_windows) for the PowerShell installer
+    and the releases it supports. For a manual install, run the Linux
+    command above inside your distribution. WSL 2 uses
     userspace networking. Without systemd the daemon starts on demand.
     Save work in all distributions before restarting WSL to apply groups.
   DOC
