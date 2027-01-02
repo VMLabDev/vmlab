@@ -7073,6 +7073,47 @@ fn a_kernel_reads_the_constant_of_its_word_list() {
     }
 }
 
+/// Stop G3121 (card #3731), on a device: two groups of 1x1x320, which each device
+/// runs. Each thread stores its place in its group and its group.
+#[test]
+fn a_group_of_320_threads_in_z_runs_on_the_device() {
+    use super::cdm_tests::Stream;
+    let ldimm = |n: u8, v: u32| [&[0x62, 1 | (4 * n)][..], &v.to_le_bytes()].concat();
+    let code = |special: u8| {
+        [
+            &[0xf2, 0x19, 0x12, 0x04][..], // mov $r6, thread_in_grid_z
+            &ldimm(2, OUT_VA as u32),
+            &ldimm(3, (OUT_VA >> 32) as u32),
+            &[0xf2, 0x11, special, 0x00], // mov $r4, the register
+            &[0x45, 0x21, 0xc4, 0x04, 0x00, 0xc0, 0x12, 0x00], // store r4, dr2, r6.sx, i32, x
+            &[0x88, 0x00],                // stop
+        ]
+        .concat()
+    };
+    // thread_in_threadgroup_z and threadgroup_in_grid_z.
+    let kernels = [50, 2].map(|sr| (format!("register {sr}"), code(sr), 0));
+    let scene = Scene::with_memory(memfd_memory());
+    let lists = compute_code_into(&scene, &kernels);
+    let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+    if open(&mut renderer).is_none() {
+        return;
+    }
+    let mut users = UserVm::new(scene.memory.clone(), fuzzing::TTBS);
+    users.bind(fuzzing::VM_SLOT).unwrap();
+    for (list, want) in lists.into_iter().zip([|z: u32| z % 320, |z: u32| z / 320]) {
+        let mut s = Stream::new();
+        s.first_barrier();
+        let launch = s.words.len();
+        s.direct([1, 1, 640], [1, 1, 320]).barrier().terminate();
+        put_stream(&scene, s.words.clone(), &[(launch, list)]);
+        renderer.run(&compute_job(), &mut users).unwrap();
+        let out = out_words(&scene, 641);
+        let places: Vec<u32> = (0..640).map(want).collect();
+        assert_eq!(out[..640], places[..]);
+        assert_eq!(out[640], UNWRITTEN);
+    }
+}
+
 /// Card #3180, on a device: one job of three launches with a kernel each that
 /// the renderer has not built, all three built at the first launch, and each
 /// launch stores what its own kernel computes from the stores before it. The

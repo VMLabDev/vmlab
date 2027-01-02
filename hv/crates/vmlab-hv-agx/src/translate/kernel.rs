@@ -297,7 +297,62 @@ fn kernel_sr(code: u32) -> Result<Sr, String> {
     })
 }
 
+/// The deepest thread group that every Vulkan device runs
+/// (`maxComputeWorkGroupSize`): the promised sizes are 128, 128 and 64.
+const MOST_DEPTH: u32 = 64;
+
+/// The shape in which the host runs a thread group of `local` (stop G3121, card
+/// #3731): a deeper one than [`MOST_DEPTH`] as one row of its threads, in the
+/// order of their index. The M1 runs 1024 on each axis, and a compute job of
+/// 27.3.1 has groups of 1x1x320, which an NVIDIA card does not take. The module
+/// gives the kernel its places in the guest's shape. The groups of a launch are
+/// the same in number and place.
+pub fn host_group(local: [u32; 3]) -> [u32; 3] {
+    match local {
+        [x, y, z] if z > MOST_DEPTH => [x.saturating_mul(y).saturating_mul(z), 1, 1],
+        _ => local,
+    }
+}
+
 impl Tx<'_> {
+    /// Whether the host runs the group of the kernel as one row ([`host_group`]).
+    pub(super) fn in_one_row(&self) -> bool {
+        host_group(self.bindings.local_size) != self.bindings.local_size
+    }
+
+    /// Axis `c` of the thread's place in its group.
+    fn local_invocation(&mut self, c: u32) -> Id {
+        if !self.in_one_row() {
+            let var = self.uvec3_input(1, BUILTIN_LOCAL_INVOCATION_ID);
+            return self.uvec3_component(var, c);
+        }
+        let u = u32_type();
+        let [x, y, _] = self.bindings.local_size;
+        let index = self.host_index();
+        let (below, size) = [(1, Some(x)), (x, Some(y)), (x * y, None)][c as usize];
+        let below = self.m.constant_u32(below);
+        let place = self.m.emit(op::U_DIV, &u, &[index, below]);
+        match size {
+            Some(size) => {
+                let size = self.m.constant_u32(size);
+                self.m.emit(op::U_MOD, &u, &[place, size])
+            }
+            None => place,
+        }
+    }
+
+    /// Axis `c` of the thread's place in the host's dispatch, of a group that the
+    /// host runs as one row.
+    pub(super) fn row_invocation(&mut self, c: u32) -> Id {
+        let u = u32_type();
+        let var = self.uvec3_input(0, BUILTIN_WORKGROUP_ID);
+        let group = self.uvec3_component(var, c);
+        let local = self.m.constant_u32(self.bindings.local_size[c as usize]);
+        let first = self.m.emit(op::I_MUL, &u, &[group, local]);
+        let place = self.local_invocation(c);
+        self.m.emit(op::I_ADD, &u, &[first, place])
+    }
+
     /// A `uvec3` input built-in, made once.
     fn uvec3_input(&mut self, which: u8, builtin: u32) -> Id {
         let slot = match which {
@@ -332,10 +387,7 @@ impl Tx<'_> {
                 let base = self.group_base(c);
                 self.m.emit(op::I_ADD, &u32_type(), &[group, base])
             }
-            Sr::Local(c) => {
-                let var = self.uvec3_input(1, BUILTIN_LOCAL_INVOCATION_ID);
-                self.uvec3_component(var, c)
-            }
+            Sr::Local(c) => self.local_invocation(c),
             Sr::Index if self.bindings.tile_threads => self.tile_thread_index()?,
             Sr::Index => self.host_index(),
             Sr::Size(c) => self.m.constant_u32(self.bindings.local_size[c as usize]),
