@@ -457,6 +457,12 @@ impl<'a> Busy<'a> {
         fence(Ordering::SeqCst);
         Self(place)
     }
+
+    /// A quiet point, as `Cpu::pass_shared`: the CPU holds nothing that it
+    /// took before. The mark stays until the next one.
+    fn pass(&self, store: &SharedCode) {
+        self.0.passed.store(store.drops(), Ordering::SeqCst);
+    }
 }
 
 impl Drop for Busy<'_> {
@@ -538,11 +544,14 @@ fn a_lookup_never_sees_half_a_block() {
         for id in 3..6 {
             let (machine, done, found) = (&machine, &done, &found);
             threads.push(scope.spawn(move || {
-                let place = &machine.store.cpus[id];
+                // As a CPU does (`Member::enter`): parts are dropped.
+                let busy = Busy::new(&machine.store.cpus[id]);
                 let mut n = id as u64;
                 while !done.load(Ordering::SeqCst) {
-                    // As a CPU does (`Member::enter`): parts are dropped.
-                    let _busy = Busy::new(place);
+                    // A reader that is only idle between two lookups is almost
+                    // never seen so, and a CPU that needs a part waits for
+                    // that by chance, for longer than `until` does.
+                    busy.pass(&machine.store);
                     n = n.wrapping_mul(0x5851_f42d_4c95_7f2d).wrapping_add(1);
                     let at = (n >> 33) % BLOCKS;
                     let key = Key {
