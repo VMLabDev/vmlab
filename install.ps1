@@ -730,8 +730,11 @@ echo end=yes
         # D8: a vmlab in a distribution of the user.
         foreach ($one in $all) {
             if (-not $one.IsWsl2 -or -not $one.Installed -or $one.Name -match '^(docker-desktop|podman-|rancher-desktop)') { continue }
+            Say "Looking for a vmlab in your distribution $($one.Name)."
             $inside = Get-Inside $one
-            if ($inside.vmlab -and (Confirm-Upgrade $one $inside)) { return Use-Distribution $one $named $inside $true }
+            if (-not $inside.vmlab) { continue }
+            if (Confirm-Upgrade $one $inside) { return Use-Distribution $one $named $inside $true }
+            if (-not (Test-Terminal)) { Say "It has vmlab $($inside.version) at $($inside.vmlab). To upgrade that one, run this at a terminal. Nothing was changed in it." }
         }
         $new = New-Distribution
         return @{ At = $new; Inside = (Get-Inside $new); Own = $true; Fresh = $true }
@@ -772,7 +775,7 @@ echo end=yes
                 Stop-Install 1 "Nothing was changed. Left to do: the upgrade of the vmlab in $($one.Name)."
             }
         }
-        return @{ At = $one; Inside = $inside; Own = $own; Fresh = $false; Upgrade = $isFirst -and -not (Test-Current $inside) }
+        return @{ At = $one; Inside = $inside; Own = $own; Fresh = $false; First = $isFirst; Upgrade = $isFirst -and -not (Test-Current $inside) }
     }
 
     # Section 10 of the design of the machine install: the upgrade knows vmlab from
@@ -825,7 +828,7 @@ done
             if (-not (Ask "The lab $($lab.Name) in $($lab.Folder) runs. Stop it? Its machines shut down.")) { return "The lab $($lab.Name) still runs." }
         }
         if ($labs.Count -gt 0) {
-            Say 'Stopping the labs.'
+            Say 'Stopping the labs. Machines that shut down can take some minutes.'
             # As the user of the distribution, whose labs they are.
             $result = Invoke-Linux $target.At.Id '' "'$($target.Inside.vmlab)' daemon stop" -seconds 1260
             for ($i = 0; $i -lt 30; $i++) {
@@ -867,12 +870,33 @@ done
         return $folder
     }
 
+    # The newest copy that an earlier run made, when that run did not come to its
+    # end: its file, and the lines of the way back beside it.
+    function Get-EarlierCopy([string]$name) {
+        $files = @(Get-ChildItem -LiteralPath $env:USERPROFILE -Filter "$name-before-vmlab-*.tar" -ErrorAction SilentlyContinue | Where-Object { $_.Extension -eq '.tar' } | Sort-Object LastWriteTime -Descending)
+        foreach ($file in $files) {
+            if (Test-Path -LiteralPath "$($file.FullName).txt") {
+                return @{ Path = $file.FullName; Time = $file.LastWriteTime; WayBack = [IO.File]::ReadAllText("$($file.FullName).txt").Trim() -replace "`r", '' }
+            }
+        }
+        return $null
+    }
+
     # Before the first change in a distribution of the user.
     function Copy-Distribution($target) {
-        if (-not $target.Upgrade) { return }
+        if (-not $target.First) { return }
         $name = $target.At.Name
+        $earlier = Get-EarlierCopy $name
+        if (-not $target.Upgrade) {
+            if ($earlier) { $target.WayBack = $earlier.WayBack }
+            return
+        }
         $size = Get-DiskSize $target.At
         Step "A copy of the distribution $name"
+        if ($earlier -and (Ask "There is a copy of $name from $($earlier.Time.ToString('yyyy-MM-dd HH:mm')) already: $($earlier.Path)`nGo on with that one and make no new one? What changed in $name after that is not in it.")) {
+            $target.WayBack = $earlier.WayBack
+            return
+        }
         $why = 'No copy was made.'
         $minutes = [math]::Max(1, [math]::Ceiling($size / 1.5GB))
         $question = "Make a copy of $name first? It is the safe way back to the state of now.`n" +

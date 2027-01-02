@@ -395,6 +395,7 @@ says how to get around a policy. The script ends with exit code 3.
   it asks for each lab by name, and one no means no copy, and then the question of B1. The copy is
   taken before the first change. It has the name `<name>-before-vmlab-<version>-<time>.tar`, and
   `.part` behind it until it is whole. An export that fails leaves no file, and the script stops.
+  After a break the next run offers the copy that is there before it offers a new one.
 - **B3.** The way back: `wsl --import <name>-before <folder> <file>.tar` brings the copy back under
   a new name, beside the upgraded one, and no other distribution stops for it. The user looks at it,
   and only then removes the other one and sets the default with `wsl --set-default`. The default
