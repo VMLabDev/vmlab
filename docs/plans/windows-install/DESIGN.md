@@ -268,7 +268,9 @@ computer, 3010 Windows must restart first, as the MSI of Windows says it.
   <user>`, and `install.sh --user <user>`. Then `wsl --terminate vmlab`, which stops only this one
   and brings systemd, the default user and the groups into use. Without lingering vmlab cannot start
   when systemd needs more than 10 s, as on a slow computer: WSL then starts no session for the user
-  until the distribution starts again, and `/run/user/<uid>` is missing (seen in part 2). *Test
+  until the distribution starts again, and `/run/user/<uid>` is missing (seen in part 2). What apt
+  and `install.sh` say goes to `/var/log/vmlab-windows.log`, because `install.sh` tells the user to
+  restart the computer for the new group. Its warnings and errors stay on the screen. *Test
   (3):* clean VM.
 - **D4.** The user has the name of the Windows user in small letters, with only the letters that
   Linux allows, and `vmlab` when nothing is left or when Ubuntu has the name for itself, as
@@ -456,6 +458,31 @@ Turning WSL on (W2, I5 to I7):
 | A distribution before this restart | `HCS_E_SERVICE_NOT_AVAILABLE`, and it is not known yet if nested virtualization works |
 | The question for nested virtualization to Windows | As administrator: an answer. As a normal user: access denied |
 | The facts of the processor with WSL on | `VMMonitorModeExtensions` is `False` though WSL runs |
+
+The script itself (part 3), in the same Windows 11 VM, with a user without rights and the password of an
+administrator. The release was one of our own with its own key. Because the VM has no `/dev/kvm`, a
+copy of the script went on without it. `scripts/windows_install_copy.py` makes this copy, and
+another one that ends after a named step. The script that users get has neither.
+
+| | Tried | Result |
+|---|---|---|
+| I6, I7 | A clean Windows, the question of Windows for rights refused, then accepted | The text of X7 with exit code 3. Then WSL is installed, and 3010. The same line before the restart says so again |
+| I5 | WSL 2.6.3 | Without a terminal nothing changes. After a yes 3.0.5 is installed over it and the script goes on |
+| I4, X5 | The line after the restart, without the copy for tests | The distribution is made, `/dev/kvm` is missing, the distribution and its folder are gone again. Exit code 3 |
+| I11 | The same with the copy | 7 minutes. `vmlab doctor` through the command names only nested virtualization and `/dev/kvm`. `wsl -d vmlab` asks for no user. Nothing listens beyond the distribution |
+| I1, D6 | The script killed in the middle of the import | WSL removes what it began. The next run makes it again |
+| I1, D6 | The script killed after each of ten steps, the same line after each | Each run goes on with the same distribution, also after the import and before the mark |
+| D8 | A distribution of the user beside all of this | The same registry entry, still the default, the same content. WSL itself writes `hosts`, `hostname`, `resolv.conf` and `ld.so.cache` at each start |
+| D7 | `-Distribution` with root as the user and no systemd, and with a good one | Both are named, exit code 3. In the good one no package, no `wsl.conf` and no `sudoers` changes |
+| I10 | `nestedVirtualization=false` in a file in UTF-16 | One value changes, the copy is there, `wsl --shutdown` is a question of its own. Without a terminal nothing changes |
+| X3, X4, X5 | `ConstrainedLanguage`, `AllowWSL` = 0, `AllowNestedVirtualization` = 0 | Each its text, exit code 3 |
+| I6 | The system account, and another administrator on the desktop of the user | Refused, exit code 3 |
+| I4 | A logon without a desktop, as over SSH | Windows denies each question to WMI. So no answer counts as unknown, and the services of Windows decide whether WSL is on |
+| D6 | A distribution `vmlab` that the script did not make, also with the mark of another one | "This script did not make it", exit code 1, nothing written |
+| D8 | A `vmlab` in a distribution of the user | The upgrade there is offered first. Twice no changes nothing |
+| T2, T4 | An image with another SHA-256, and a command that changed on its way to Windows | Deleted, exit code 1 |
+| X6 | Smart App Control on | vmlab is installed, `vmlab.exe` does not start, the text is right, exit code 1. The line that it names works |
+| X2 | Arm | Not tried: no such computer |
 
 The 36 words of C2, each followed by the word `last`:
 
