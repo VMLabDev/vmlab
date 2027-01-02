@@ -266,13 +266,7 @@ impl Running {
 /// until nothing runs.
 pub(super) async fn stop(folders: &[PathBuf], running: &Running) -> Result<()> {
     println!("\nStopping the daemon of your account and its labs.");
-    for folder in folders {
-        let socket = folder.join("vmlabd.sock");
-        if let Ok(client) = SupClient::connect(&socket).await {
-            let _ = client.send(SupRequest::Shutdown {}).await;
-            crate::cli::daemon::wait_supervisor_gone(&socket).await;
-        }
-    }
+    end_supervisors(folders).await;
     // A supervisor that ended by itself left these.
     for lab in &running.labs {
         for folder in folders {
@@ -302,6 +296,18 @@ pub(super) async fn stop(folders: &[PathBuf], running: &Running) -> Result<()> {
             notice = Instant::now() + Duration::from_secs(60);
         }
         tokio::time::sleep(Duration::from_millis(200)).await;
+        // One that had only just started did not answer before.
+        end_supervisors(folders).await;
+    }
+}
+
+async fn end_supervisors(folders: &[PathBuf]) {
+    for folder in folders {
+        let socket = folder.join("vmlabd.sock");
+        if let Ok(client) = SupClient::connect(&socket).await {
+            let _ = client.send(SupRequest::Shutdown {}).await;
+            crate::cli::daemon::wait_supervisor_gone(&socket).await;
+        }
     }
 }
 
