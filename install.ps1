@@ -169,11 +169,20 @@ function Install-Vmlab {
         return "The download failed: $url`n$($failure.Exception.Message)`nA proxy or a firewall can be the reason. Then the one who runs the network can allow the address."
     }
 
+    # PowerShell 5.1 loses a connection at times. Without an answer of the other
+    # side it tries again.
+    function Invoke-Web([hashtable]$words) {
+        for ($i = 1; ; $i++) {
+            try { return Invoke-WebRequest @words -UseBasicParsing } catch {
+                if ($i -eq 3 -or (Get-Status $_) -ne 0) { throw }
+                Start-Sleep -Seconds 2
+            }
+        }
+    }
+
     # The text at an address, or nothing when there is none.
     function Get-Web([string]$url) {
-        try {
-            $answer = Invoke-WebRequest -Uri $url -UseBasicParsing
-        } catch {
+        try { $answer = Invoke-Web @{ Uri = $url } } catch {
             if ((Get-Status $_) -eq 404) { return $null }
             Stop-Install 3 (Get-BlockedText $url $_)
         }
@@ -191,7 +200,7 @@ function Install-Vmlab {
         if ((Test-Path -LiteralPath $path) -and (Get-Sha $path) -eq $sha) { return $path }
         Say "Downloading $url ($size)"
         try {
-            Invoke-WebRequest -Uri $url -OutFile "$path.part" -UseBasicParsing
+            Invoke-Web @{ Uri = $url; OutFile = "$path.part" } | Out-Null
         } catch {
             Remove-Item -LiteralPath "$path.part" -Force -ErrorAction SilentlyContinue
             Stop-Install 3 (Get-BlockedText $url $_)
@@ -206,6 +215,8 @@ function Install-Vmlab {
     }
 
     # -- The version (I2, T5) -----------------------------------------------
+    function Get-PreText { return "`nTo take the newest pre-release, add -Pre:`n`n    & ([scriptblock]::Create((irm $site/install.ps1))) -Pre" }
+
     function Get-Version {
         if ($Version) {
             $found = $Version -replace '^v', ''
@@ -214,9 +225,7 @@ function Install-Vmlab {
             $found = [string](@($list | ConvertFrom-Json | ForEach-Object { $_ })[0].tag_name) -replace '^v', ''
         } else {
             $list = Get-Web "https://api.github.com/repos/$repo/releases/latest"
-            if (-not $list) {
-                Stop-Install 1 "There is no full release of vmlab yet, only pre-releases. Nothing was changed.`nTo take the newest pre-release, add -Pre:`n`n    & ([scriptblock]::Create((irm $site/install.ps1))) -Pre"
-            }
+            if (-not $list) { Stop-Install 1 "There is no full release of vmlab yet. Nothing was changed.$(Get-PreText)" }
             $found = [string]($list | ConvertFrom-Json).tag_name -replace '^v', ''
         }
         if ($found -notmatch '^[0-9][0-9A-Za-z.-]*$') { Stop-Install 1 "This is no version of vmlab: '$found'. Nothing was changed." }
@@ -229,11 +238,14 @@ function Install-Vmlab {
         return ($names -contains "vmlab-system-$version.tar.gz") -and ($names -contains "vmlab-windows-$version-x86_64.exe")
     }
 
-    function Assert-Release([string]$version) {
-        $list = Get-Web "$releases/v$version/SHA256SUMS"
-        if (-not $list) { Stop-Install 1 "There is no release $version of vmlab. Nothing was changed. All of them: https://github.com/$repo/releases" }
-        if (-not (Test-List $list $version)) {
-            Stop-Install 1 "vmlab $version cannot be installed on Windows with this script yet. Nothing was changed.`nIn WSL you can install it with install.sh:`n`n    curl -fsSL $site/install.sh | sh -s -- --version $version"
+    function Assert-Release([string]$number) {
+        $list = Get-Web "$releases/v$number/SHA256SUMS"
+        if (-not $Version -and -not $Pre -and -not ($list -and (Test-List $list $number))) {
+            Stop-Install 1 "The newest full release is vmlab $number, and it cannot be installed on Windows with this script. Nothing was changed.$(Get-PreText)"
+        }
+        if (-not $list) { Stop-Install 1 "There is no release $number of vmlab. Nothing was changed. All of them: https://github.com/$repo/releases" }
+        if (-not (Test-List $list $number)) {
+            Stop-Install 1 "vmlab $number cannot be installed on Windows with this script yet. Nothing was changed.`nIn WSL you can install it with install.sh:`n`n    curl -fsSL $site/install.sh | sh -s -- --version $number"
         }
     }
 

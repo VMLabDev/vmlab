@@ -31,7 +31,7 @@ main:
 
 # Everything a change must pass before it can merge
 [group('ci')]
-check: path-check apple-assets shell-paths docs firmware-fetch-test ci-runner-test release-version release-dry-run guest-install-test guest-apk-test kvm-policy-test e2e-unit-test asahi-proxy-test fmt-check hv-fmt-check lint test tap-test guest-check guest-windows-check windows-command-check guest-macos-check guest-macos-cross-build ebpf-verify agent-conformance hv-desktop-test hv-lint (hv-test 'fast') win3d-check
+check: path-check apple-assets shell-paths docs firmware-fetch-test ci-runner-test release-version release-dry-run guest-install-test windows-install-test guest-apk-test kvm-policy-test e2e-unit-test asahi-proxy-test fmt-check hv-fmt-check lint test tap-test guest-check guest-windows-check windows-command-check guest-macos-check guest-macos-cross-build ebpf-verify agent-conformance hv-desktop-test hv-lint (hv-test 'fast') win3d-check
 	@python3 -c 'import pathlib, sys; root = pathlib.Path(sys.argv[1]); [print("Test results:", root / "test-results" / (name + ".json")) for name in sys.argv[2:]]' {{quote(test_result_root)}} main hv tap guest-cinit-proto guest-cinit guest-agent-proto guest-agent windows-command agent-conformance
 
 # Render the website and manual with the same wcl as publishing
@@ -117,6 +117,11 @@ release-dry-run: require-uv require-bwrap
 [group('ci')]
 guest-install-test:
 	python3 -m unittest discover -s scripts -p 'test_guest_install.py'
+
+# Check what of install.ps1 needs no Windows: its pins, packages and shape, the test copies, and with PowerShell its parts that decide
+[group('ci')]
+windows-install-test:
+	python3 -m unittest discover -s scripts -p 'test_windows_install.py'
 
 # Exercise pinned APK fetching, upstream detection, and repinning offline
 [group('ci')]
