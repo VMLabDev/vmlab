@@ -146,10 +146,10 @@ pub struct SnapshotRecord {
     pub machine_digest: Option<String>,
 }
 
-pub(crate) const DESCRIPTION_HINT: &str =
-    "When only the network fast path became active since then, set `fastpath = \"off\"` in the \
-     host configuration of your account. This setting applies to all labs in your account. \
-     Stop the labs with `vmlab daemon stop`, start the machine and retry the restore.";
+pub(crate) const DESCRIPTION_HINT: &str = "When only the network fast path became active since then, \
+    set `fastpath = \"off\"` in the host configuration of your account. This setting applies to all \
+    labs in your account. Stop the labs with `vmlab daemon stop`, start the machine and retry the \
+    restore.";
 
 impl SnapshotRecord {
     /// Why this snapshot cannot be restored on a machine that now runs on
