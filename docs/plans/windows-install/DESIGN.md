@@ -40,7 +40,8 @@ part that finds it changes the rule here and says why.
 | `C:\Program Files\WSL\` | WSL, a package of Microsoft, for all users |
 | `%LOCALAPPDATA%\Programs\vmlab\vmlab.exe` | The command. This folder is in the `PATH` of the user |
 | `%LOCALAPPDATA%\Programs\vmlab\distribution` | One line: the id of the distribution (C5) |
-| `%LOCALAPPDATA%\wsl\{id}\ext4.vhdx` | The disk of the distribution, at the place that WSL picks |
+| `%LOCALAPPDATA%\Programs\vmlab\unfinished` | One line, only while the distribution is not finished: the folder of its disk (D6) |
+| `%LOCALAPPDATA%\wsl\vmlab-<random id>\ext4.vhdx` | The disk of the distribution. The script picks the folder (D6) |
 | `/usr/local/lib/vmlab/` in WSL | vmlab, as in the machine install |
 | `/usr/local/lib/vmlab-setup/cosign` in WSL | The cosign of T3 |
 
@@ -99,10 +100,10 @@ ended, it stops the distribution, also with a systemd unit and lingering.
   `127.0.0.1` on. In the NAT mode a port that a Windows program has already gives no error. So for
   each port that a lab forwards on WSL, vmlab asks through Windows who answers, as the client
   program does (`src/client_ports/windows.rs`, WS7), and warns with the port and the lab. It warns
-  only, because the port can be meant for programs in WSL. A forward opens when its machine is ready,
-  and `up` returns before that. So `up` asks for the fixed ports of the lab file too. For a forward
-  that opens later the warning is in the log of the lab, as the event `forward.taken_on_windows`, and
-  in `vmlab status`. *Test (2):* a Windows program on the port.
+  only, because the port can be meant for programs in WSL. A forward opens when its machine is
+  ready, and `up` returns before that. So `up` asks for the fixed ports of the lab file too. For a
+  forward that opens later the warning is in the log of the lab, as the event
+  `forward.taken_on_windows`, and in `vmlab status`. *Test (2):* a Windows program on the port.
 
 A sign-out, a restart of Windows and `wsl --shutdown` end all machines. The manual says so (5).
 
@@ -146,9 +147,9 @@ What Windows does with an `.exe` that has no signature is in X6.
   removes `VMLAB_WINDOWS` from its environment after it has read it: with the folder and the words
   translated (F4) it starts itself again in its place, without the variable. So no supervisor,
   script or guest command gets it, and a vmlab that one of them starts takes its folder from Linux.
-  It takes its entry out of `WSLENV` too, and its own hidden programs, such as `vmlab __wsl-hold`, do
-  not read the variable: Windows gives the environment of the first `vmlab.exe` to a program that is
-  started from Linux while that command runs, and part 2 saw the hold end with exit code 2 by it.
+  It takes its entry out of `WSLENV` too, and its own hidden programs, such as `vmlab __wsl-hold`,
+  do not read the variable: Windows gives the environment of the first `vmlab.exe` to a program that
+  is started from Linux while that command runs, and part 2 saw the hold end with exit code 2 by it.
   *Test (2):* a network drive, a `subst` drive and a drive that is not mounted in WSL. No command
   runs. A test with a made-up `wslpath` for the variable, in `just ci::check`.
 - **F2.** Before that the command asks Windows for the real path of the folder
@@ -186,19 +187,26 @@ irm https://vmlab.io/install.ps1 | iex
 
 With options: `& ([scriptblock]::Create((irm https://vmlab.io/install.ps1))) -Pre`. The script is
 plain ASCII, one function that is called on its last line, so a download that was cut off does
-nothing. It never ends the window of the user.
+nothing. It never ends the window of the user. Its result is in `$LASTEXITCODE`, and it is the exit
+code when the script runs as a file: 0 good, 1 something is left to do, 3 vmlab cannot run on this
+computer, 3010 Windows must restart first, as the MSI of Windows says it.
 
-- **I1.** It keeps no file about its progress. Each step looks at Windows and WSL and is done only
-  when it is missing. So the same line goes on after a restart, a break or a fault. *Test (3):* kill
-  after each step, then the same line.
+- **I1.** Each step looks at Windows and WSL and is done only when it is missing. So the same line
+  goes on after a restart, a break or a fault. There is one file about the progress, `unfinished` of
+  D6, because nothing in WSL says who made a distribution before the script can write into it. *Test
+  (3):* kill after each step, then the same line.
 - **I2.** First it finds the version and reads the `SHA256SUMS` of this release. When
   `vmlab-system-<version>.tar.gz` or `vmlab-windows-<version>-x86_64.exe` is not in it, it stops:
   "vmlab <version> cannot be installed on Windows with this script yet. Nothing was changed. In WSL
   you can install it with install.sh: ...". This list is not checked yet, and decides only whether
-  to begin. *Test (3):* with v0.53.0-alpha nothing changes.
+  to begin. Without `-Pre` and `-Version` it takes the newest full release. While that one is too
+  old for Windows, or there is none, the text names the line with `-Pre`. *Test (3):* with
+  v0.53.0-alpha nothing changes.
 - **I3.** Then it checks, and changes nothing: the texts of section 9, 64-bit Windows 11, the
-  processor, 15 GB of free room for the distribution, and the room for a copy (B1). All that fails
-  is shown together. *Test (3):* each check as a function with made-up facts.
+  processor, 15 GB of free room for the distribution, and the room for a copy (B1). The room is
+  asked for when the user has no distribution, and again before one is made, because a run that uses
+  an existing one does not need it. All that fails is shown together. *Test (3):* each check as a
+  function with made-up facts.
 - **I4.** Nested virtualization is known for certain only when WSL runs. Before, the script stops
   only for a sure reason: Windows before build 22000, a processor that is not x86_64, a policy, or
   virtualization off in the firmware. `VMMonitorModeExtensions` and `VirtualizationFirmwareEnabled`
@@ -210,19 +218,24 @@ nothing. It never ends the window of the user.
 - **I5.** WSL comes as the MSI of Microsoft, version 3.0.5 or later, with a pinned SHA-256 and a
   check that its signature is valid and from Microsoft. The `wsl.exe` that Windows brings is not
   used for it: on Windows 11 24H2 it ends with 1 when it has no console, and older ones do not know
-  `--no-distribution`. An installed WSL of 2.7 or later stays as it is, and the script offers `wsl
-  --update` for an older one. 1618 of the MSI means that another installation runs: wait and try
-  again, for 10 minutes. *Test (3):* a clean VM, and one with WSL.
+  `--no-distribution`. An installed WSL of 2.7 or later stays as it is. For an older one the script
+  asks whether to install the same pinned MSI over it, and names the distributions that run and
+  would stop. It does not use `wsl --update`, which brings a version that is not pinned. Without a
+  yes the text leaves the update to the user. 1618 of the MSI means that another installation runs:
+  wait and try again, for 10 minutes. *Test (3):* a clean VM, and one with WSL.
 - **I6.** Administrator rights are asked for once, for the MSI and `wsl.exe --install
-  --no-distribution`, which turns on the Windows feature. All else runs as the user. When the script
-  itself runs as an administrator who is not the user at the screen, it stops, because WSL would
-  belong to the wrong account. *Test (3):* a user without rights, with the password of an
+  --no-distribution`, which turns on the Windows feature. All else runs as the user. The part with
+  the rights copies the MSI into a new folder that only administrators can write, and checks its
+  SHA-256 and its signature there, because a program of the user can change the first file. When the
+  script itself runs as an administrator who is not the user at the screen, it stops, because WSL
+  would belong to the wrong account. *Test (3):* a user without rights, with the password of an
   administrator.
 - **I7.** When Windows must restart, the script says so, names the one line to run after it, and
-  ends. It never restarts Windows itself. *Test (3):* clean VM.
+  ends with exit code 3010. It never restarts Windows itself. *Test (3):* clean VM.
 - **I8.** Each question has the answer no by default, and without a terminal no is the answer. Then
   there is no change of `.wslconfig`, no `wsl --shutdown` and no upgrade of a distribution of the
-  user. `-Yes` answers only for the new distribution. The end is a list of what is left. *Test (3):*
+  user. `-Yes` answers only the one question about all that is new: WSL, the distribution and the
+  command. The end is a list of what is left. *Test (3):*
   a run without a terminal.
 - **I9.** It calls `install.sh` with `--no-fastpath` and prints one line: "The eBPF fast path does
   not run on WSL 2. vmlab uses its own network, which needs no rights." *Test (3):* the line, and
@@ -249,25 +262,38 @@ nothing. It never ends the window of the user.
   script did not make (D6), it stops and names `-Distribution`.
 - **D3.** A root part then does, in this order: the packages that vmlab needs (`libpulse0` and
   `libpipewire-0.3-0t64`, without which vmlab-hv does not start, `libxkbcommon-x11-0`, without which
-  the window of `vmlab console` ends at once, and the tools that `install.sh` lists), the user,
-  `/etc/wsl.conf` with `systemd=true` and `default=<user>`, `loginctl enable-linger <user>`, and
-  `install.sh --user <user>`. Then `wsl --terminate vmlab`, which stops only this one and brings
-  systemd, the default user and the groups into use. Without lingering vmlab cannot start when systemd
-  needs more than 10 s, as on a slow computer: WSL then starts no session for the user until the
-  distribution starts again, and `/run/user/<uid>` is missing (seen in part 2). *Test (3):* clean VM.
+  the window of `vmlab console` ends at once, and the tools that `install.sh` lists, while the
+  services of samba are masked, because vmlab starts `smbd` itself and they would only open ports),
+  the user, `/etc/wsl.conf` with `systemd=true` and `default=<user>`, `loginctl enable-linger
+  <user>`, and `install.sh --user <user>`. Then `wsl --terminate vmlab`, which stops only this one
+  and brings systemd, the default user and the groups into use. Without lingering vmlab cannot start
+  when systemd needs more than 10 s, as on a slow computer: WSL then starts no session for the user
+  until the distribution starts again, and `/run/user/<uid>` is missing (seen in part 2). *Test
+  (3):* clean VM.
 - **D4.** The user has the name of the Windows user in small letters, with only the letters that
-  Linux allows, and `vmlab` when nothing is left. It is in the groups of G3 of the machine install.
-  It has no password and may use `sudo` without one. WSL gives root to the Windows user anyway (`wsl
-  -u root`), so a password would protect nothing.
+  Linux allows, and `vmlab` when nothing is left or when Ubuntu has the name for itself, as
+  `backup`. It is in the groups of G3 of the machine install. It has no password and may use `sudo`
+  without one. WSL gives root to the Windows user anyway (`wsl -u root`), so a password would
+  protect nothing.
 - **D5.** Canonical gives the security updates, and `unattended-upgrades`, which is on in the image,
   installs them. It works only while the distribution runs, so `vmlab doctor` on WSL says when the
-  last update is more than 30 days old, with the command. WSL itself and its kernel get updates from
-  Microsoft. *Test (3).*
-- **D6.** The script writes `/etc/vmlab-windows` in a distribution that it made, with the id of it.
-  Removal (R2) needs this file and the same id in Windows.
+  last update is more than 30 days old, with the command. It takes the newer one of
+  `/var/lib/apt/periodic/unattended-upgrades-stamp` and `/var/lib/dpkg/status`. WSL itself and its
+  kernel get updates from Microsoft. *Test (3).*
+- **D6.** The script writes `/etc/vmlab-windows` in a distribution that it made, with the id of it,
+  before anything else in there. Removal (R2) needs this file and the same id in Windows. Before WSL
+  makes the distribution, the script writes its folder, `%LOCALAPPDATA%\wsl\vmlab-<random id>`, to
+  the file `unfinished` (section 2), and gives it to WSL with `--location`. So after a break between
+  the two the distribution in this folder is its own, and the next run goes on with it. One whose
+  import did not end is removed and made again. The file goes away when the distribution is
+  finished. **The name `vmlab` alone never makes a distribution its own.** *Test (3):* a break
+  between the import and the mark, a break in the import, and a foreign distribution with the name
+  `vmlab`.
 - **D7.** `-Distribution <name>` uses an existing one. It must be WSL 2 on x86_64 with systemd on
   and a default user that is not root. When one of these is missing, the script names it with the
   lines to change, and changes nothing. There the script installs no package: it prints the command.
+  When its user is new in the group `vmlab`, it must start again, and the script asks before it
+  stops it. Without a yes this is in the list of what is left.
 - **D8.** Without the option the script looks in each WSL 2 distribution of the user for a vmlab, at
   `/usr/local/bin/vmlab` and `~/.local/bin/vmlab`. It starts them for this, and leaves out the ones
   of Docker and Podman. When it finds one, it offers the upgrade there first, and a new distribution
@@ -304,19 +330,19 @@ says how to get around a policy. The script ends with exit code 3.
 | | Found | Text |
 |---|---|---|
 | X1 | Windows before build 22000 | "vmlab needs Windows 11. WSL on Windows 10 has no nested virtualization, so no machine of vmlab can start there." |
-| X2 | `PROCESSOR_ARCHITECTURE` is ARM64, also for a 32-bit or x64 PowerShell on it | "vmlab runs only on x86_64 processors. This computer has an Arm processor." |
+| X2 | `PROCESSOR_ARCHITECTURE` of the computer in the registry is ARM64, or `Win32_Processor` says Arm. The variable of the process says AMD64 in an x64 PowerShell on Arm | "vmlab runs only on x86_64 processors. This computer has an Arm processor." |
 | X3 | PowerShell is in `ConstrainedLanguage` | "A policy of this computer limits PowerShell, and this script cannot run. Ask your administrator. What it needs: WSL 2, and the program vmlab.exe in your profile." |
 | X4 | `AllowWSL` = 0 in `HKLM\Software\Policies\WSL`, or WSL says `ERROR_ACCESS_DISABLED_BY_POLICY` | "WSL is turned off on this computer by a policy. Ask your administrator to allow it." |
 | X5 | No `/dev/kvm` in WSL | See below |
 | X6 | Windows does not start `vmlab.exe` | See below |
 | X7 | No administrator rights, or the question for them was refused | "WSL is not installed, and only an administrator can install it. An administrator can run: ..." with the two commands. The same line goes on after that |
-| X8 | A download is blocked | The address, the error, and that a proxy or a firewall can be the reason |
+| X8 | A download is blocked. Without an answer of the other side the script tries three times, because PowerShell 5.1 loses a connection at times | The address, the error, and that a proxy or a firewall can be the reason |
 
 - **X5** has four reasons, in this order: `nestedVirtualization=false` in `.wslconfig` (then I10,
-  because WSL gives no warning for it), the policy `AllowNestedVirtualization`, virtualization off in the
-  firmware, and else: "This processor, or the virtual machine that this Windows runs in, gives WSL
-  no nested virtualization. vmlab cannot run x86 machines or containers here." WSL itself writes
-  "Nested virtualization is not supported on this machine" in the last case.
+  because WSL gives no warning for it), the policy `AllowNestedVirtualization`, virtualization off
+  in the firmware, and else: "This processor, or the virtual machine that this Windows runs in,
+  gives WSL no nested virtualization. vmlab cannot run x86 machines or containers here." WSL itself
+  writes "Nested virtualization is not supported on this machine" in the last case.
 - **X6.** The `.exe` has no signature of a certificate. SmartScreen looks at files with the mark
   that they came from the internet, and this one has no mark (T4). Smart App Control, when it is on,
   blocks it all the same. So the script starts the new command once. When Windows refuses, it says:
