@@ -577,8 +577,9 @@ DOC
   p <<'DOC'
 An x86 or x86_64 guest runs on vmlab-hv under KVM only: on a host whose
 `/dev/kvm` cannot be opened it fails with an error saying KVM is required.
-vmlab-hv emulates aarch64 and riscv64 guests on every host. Give an emulated
-guest a couple of minutes to boot. Nested virtualisation inside a
+vmlab-hv emulates aarch64 and riscv64 guests on an x86_64 host, with or
+without KVM. Give an emulated guest a couple of minutes to boot.
+Nested virtualisation inside a
 guest is separate: a KVM guest on x86 sees VMX or SVM only when its VM sets
 `nested = true`, and only when the host's own `kvm_intel` or `kvm_amd` module
 has nested virtualisation on. `vmlab up` warns with the fix when it is off.

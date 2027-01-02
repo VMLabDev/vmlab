@@ -10,11 +10,11 @@ page intro {
   }
 
   p <<DOC
-    vmlab is a single-host lab orchestrator for QEMU/KVM. You declare a **lab**
+    vmlab is a single-host lab orchestrator. You declare a **lab**
     in one file, `vmlab.wcl`, and vmlab brings it up as a unit: the virtual
     machines, the containers, the networks between them, and the scripts that
     configure the guests once they boot. There is no libvirt in the path. vmlab
-    drives QEMU directly over QMP and talks to each guest over its own agent.
+    controls each machine through vmlab-hv and talks to the guest through its agent.
   DOC
 
   h2 "What a lab is made of"
@@ -24,7 +24,7 @@ page intro {
     [WCL](guide_lab_file), a typed configuration language. vmlab validates the
     whole file against a schema before it starts anything, so a mistyped field
     or a NIC on a segment that does not exist is reported before a single
-    QEMU process runs.
+    vmlab-hv process runs.
   DOC
 
   list {
@@ -37,8 +37,8 @@ page intro {
   }
 
   p <<DOC
-    Every guest is reached through exactly two doors. QMP carries power state,
-    devices and the screen. The **agent**, `vmlab-agent`, runs inside the guest
+    vmlab-hv handles power, devices and the screen. The **agent**,
+    `vmlab-agent`, runs inside the guest
     on a virtio-serial port and carries command execution, file transfer,
     interactive terminals, log tailing and readiness. The agent never touches
     the guest's network, so an air-gapped machine is as scriptable as one with
@@ -88,18 +88,19 @@ page intro {
   h2 "Platform requirements at a glance"
 
   p <<DOC
-    vmlab runs on Linux, or on Windows inside WSL 2. vmlab-hv runs x86 and
-    x86_64 guests under KVM, which needs a usable `/dev/kvm`. It emulates
-    aarch64 and riscv64 guests on every host. [Install](gs_install) lists the exact
-    packages. [Host configuration and WSL 2](guide_host) covers the WSL 2
-    setup, where nested virtualisation must be switched on for `/dev/kvm` to
-    appear.
+    vmlab runs on x86_64 hosts, on Linux or inside WSL 2 on Windows. vmlab-hv
+    runs x86 and x86_64 guests under KVM, which needs a usable `/dev/kvm`.
+    It emulates aarch64 and riscv64 guests with or without KVM.
+    [Install](gs_install) lists the exact packages.
+    [Host configuration and WSL 2](guide_host) explains how to enable
+    nested virtualisation so that `/dev/kvm` appears inside WSL 2.
   DOC
 
   table {
     rows:
       | "Tool" | "What vmlab uses it for" |
-      | "`qemu-system-<arch>`, `qemu-img`" | "Running guests and managing qcow2 disks" |
+      | "`vmlab-hv`" | "Running guests" |
+      | "`qemu-img`" | "Optional fallback for disk operations when `VMLAB_IMAGE_TOOL=qemu-img` is set" |
       | "SeaBIOS" | "BIOS guest firmware; UEFI firmware (OVMF, AAVMF) ships with vmlab" |
       | "`swtpm`" | "A TPM 2.0 device for guests that want one" |
       | "`passt`" | "Part of the userspace network fabric" |

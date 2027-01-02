@@ -13,7 +13,7 @@ in-guest agent.
 
 vmlab runs all VMs on vmlab-hv, without libvirt. x86 and x86_64 guests
 require KVM and a usable `/dev/kvm`. vmlab-hv emulates aarch64 and riscv64
-guests on every host.
+guests on an x86_64 host, with or without KVM.
 Hosts are Linux, with **WSL2 supported as a first-class host environment**.
 
 See [`docs/vmlab-prd.md`](docs/vmlab-prd.md) for the full product
@@ -62,15 +62,15 @@ Two-tier daemon system (PRD §3):
   lifecycle, the lab registry, global segments, template-store writes,
   host-level watchdogs, and an aggregated event stream.
 - **Lab daemon** — one per running lab, owning that lab's hypervisor processes,
-  QMP/agent channels, network fabric (a complete userspace switching / DHCP /
+  control, display and agent channels, network fabric (a complete userspace switching / DHCP /
   DNS / NAT / routing / filtering stack), snapshots, state, and the Jarrah
   runtime.
 
 The CLI is a client of both tiers. Jarrah scripts are written against a clean
 lab/VM API and are never aware of the daemons.
 
-There are exactly two doors into a running guest: **QMP** (power, devices,
-screen) and **vmlab-agent** (exec, files, terminals, readiness) — see
+**vmlab-hv** handles power, devices and the screen. **vmlab-agent** handles
+commands, files, terminals and readiness inside the guest. See
 [The guest agent](#the-guest-agent).
 
 ## Quick start
@@ -175,7 +175,7 @@ Worked examples under `examples/`, all built and run end-to-end:
 | `alpine-registry/` | The no-build-step path: a template referenced by OCI ref and pulled on first `up` (PRD §6.4) |
 | `winsrv-desktop/` | The smallest useful lab — console access and `gui = true` (PRD §11) |
 | `alpine-arm64/` | An emulated aarch64 guest on an x86 host, NAT + SSH forward |
-| `riscv64-ubuntu/` | An emulated riscv64 guest (needs `qemu-system-riscv64` ≥ 8.1 and riscv64 UEFI firmware) |
+| `riscv64-ubuntu/` | A riscv64 guest emulated by vmlab-hv using the bundled OpenSBI and EDK2 firmware |
 | `macos-m1/` | macOS on the emulated Apple M1 machine, with the `sinkhole` and `block` lines that keep it away from the servers of Apple |
 | `peer-a/` + `peer-b/` | Cross-instance L2 peering: a `global` segment with `connect {}` bridging two supervisors over a PSK-authenticated trunk (PRD §9.2) — `just peer-demo` |
 
@@ -264,7 +264,7 @@ on every machine install and update unless you pass `--no-fastpath`. If
 the capability probe fails it warns and continues. The `vmlab`
 binary never gets one.
 
-The AF_XDP tier supports QEMU and vmlab-hv VMs. The daemon creates TAP queues
+The AF_XDP tier supports vmlab-hv VMs. The daemon creates TAP queues
 and passes them to vmlab-hv over its paused-launch control socket. If
 `/dev/vhost-net` is available, it also passes one kernel backend per queue
 pair. Otherwise vmlab-hv drives the TAP queues in userspace. The hypervisor

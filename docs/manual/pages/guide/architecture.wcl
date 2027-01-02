@@ -25,7 +25,7 @@ page guide_architecture {
 
   list {
     li "**The supervisor, `vmlabd`.** One per user, started by the systemd user unit or on demand, in a session of its own: closing the terminal that started it takes neither it nor any lab down. It keeps the registry of running labs, owns the [global segments](guide_networking) that span labs, serialises every write to the [template store](guide_templates), runs host-level watchdogs such as `host.disk_low`, and aggregates the [event stream](guide_events) of every lab on the host."
-    li "**The lab daemon.** One per running lab, spawned by the supervisor on `vmlab up` and reaped on a full `down` (or `vmlab lab stop`) and on `destroy`, which releases the lab's name. It outlives a partial `down` or a `vm stop`, with machines stopped. When the lab file has changed in the meantime, the next `up` replaces such a daemon, or reloads the file into it machine by machine while a machine runs, so machines always boot from the file on disk (see [Editing the lab file between runs](cmd_up)). It owns everything lab-scoped: the QEMU processes, their QMP and agent channels, the lab's segments with their DHCP, DNS, NAT and rules, clones, snapshots, lab state, the Jarrah runtime, and the workspace syncer of any [dev machine](guide_dev)."
+    li "**The lab daemon.** One per running lab, spawned by the supervisor on `vmlab up` and reaped on a full `down` (or `vmlab lab stop`) and on `destroy`, which releases the lab's name. It outlives a partial `down` or a `vm stop`, with machines stopped. When the lab file has changed in the meantime, the next `up` replaces such a daemon, or reloads the file into it machine by machine while a machine runs, so machines always boot from the file on disk (see [Editing the lab file between runs](cmd_up)). It owns everything lab-scoped: the vmlab-hv processes, their control, display and agent channels, the lab's segments with their DHCP, DNS, NAT and rules, clones, snapshots, lab state, the Jarrah runtime, and the workspace syncer of any [dev machine](guide_dev)."
     li "**The CLI.** It connects to the supervisor for discovery and host-scoped verbs, then talks directly to the lab daemon's socket for anything lab-scoped. Nothing proxies the hot path."
   }
 
@@ -44,20 +44,20 @@ page guide_architecture {
   diagram {
     width = 560  height = 330
     layout = :layered  layer_gap = 34.0  node_gap = 46.0
-    desc = "The CLI discovers a lab through the supervisor, then talks to the lab daemon directly; each lab daemon owns its own QEMU processes."
+    desc = "The CLI discovers a lab through the supervisor, then talks to the lab daemon directly. Each lab daemon owns its own vmlab-hv processes."
     process "vmlab CLI"            { id = cli width = 150.0 }
     process "vmlabd (supervisor)"  { id = sup width = 170.0 }
     process "lab daemon (lab A)"   { id = labA width = 160.0 }
     process "lab daemon (lab B)"   { id = labB width = 160.0 }
-    process "QEMU per machine"     { id = qemuA width = 150.0 }
-    process "QEMU per machine"     { id = qemuB width = 150.0 }
+    process "vmlab-hv per machine" { id = hvA width = 190.0 }
+    process "vmlab-hv per machine" { id = hvB width = 190.0 }
     edges = [
       { source: "cli", destination: "sup",  kind: :flow, label: "discover" },
       { source: "sup", destination: "labA", kind: :flow, label: "spawn / reap" },
       { source: "sup", destination: "labB", kind: :flow, label: "spawn / reap" },
       { source: "cli", destination: "labA", kind: :flow, label: "lab ops" },
-      { source: "labA", destination: "qemuA", kind: :flow, label: "QMP" },
-      { source: "labB", destination: "qemuB", kind: :flow, label: "QMP" }
+      { source: "labA", destination: "hvA", kind: :flow, label: "control" },
+      { source: "labB", destination: "hvB", kind: :flow, label: "control" }
     ]
   }
 
@@ -212,7 +212,7 @@ SRC
       | "`~/.local/share/vmlab/oci/`" | "The digest-addressed cache of pulled container images." |
       | "`~/.local/state/vmlab/`" | "Daemon state, per-lab and per-machine logs as JSON lines, event history." |
       | "`~/.config/vmlab/`" | "The [host configuration](guide_host) file and user profile overrides." |
-      | "`$XDG_RUNTIME_DIR/vmlab/`" | "`vmlabd.sock`, and `labs/<lab>/` holding each lab daemon's `control.sock` and its per-machine QMP, agent, NIC and VNC sockets. A lab or machine name too long for a socket path to fit is replaced in the path by a short hash." |
+      | "`$XDG_RUNTIME_DIR/vmlab/`" | "`vmlabd.sock`, and `labs/<lab>/` holding each lab daemon's `control.sock` and its per-machine control, display, agent, NIC and VNC sockets. A lab or machine name too long for a socket path to fit is replaced in the path by a short hash." |
   }
 
   p <<DOC
@@ -289,7 +289,7 @@ SRC
     before it starts anything: the waves of machines `depends_on` implies, the
     provisioning order `depends_on_provision` implies,
     the [share plan](guide_shares), and the [forward plan](guide_networking).
-    It assembles the network fabric, creates the clones, launches one QEMU per
+    It assembles the network fabric, creates the clones, launches one vmlab-hv process per
     machine, waits for each agent, mounts shares, runs each machine's
     provision steps in declaration order, machines in parallel, and reports
     the lab up once every step has finished. Provision output streams live to

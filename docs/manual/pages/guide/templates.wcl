@@ -67,8 +67,8 @@ page guide_templates {
   p <<DOC
     Templates are keyed by **arch, name and version**, and a reference is
     written `<arch>/<name>[@<version>][#<variant>]`. The arch is mandatory
-    and never inferred from the host, because it selects which QEMU system
-    emulator boots the image. Omitting the version means the highest in the
+    and never inferred from the host. It tells vmlab-hv which guest architecture
+    to boot. Omitting the version means the highest in the
     store. `vmlab validate` rejects an archless reference. The `#<variant>`
     suffix is described in the next section.
 
