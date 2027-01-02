@@ -238,10 +238,11 @@ def update(h, accounts: Accounts) -> None:
 def uninstall(h, accounts: Accounts) -> None:
     """Without a yes nothing goes. With it the programs go, and the templates only after their own yes."""
     refused = accounts.installer("--uninstall", check=False)
-    want(refused.code != 0 and "mia" in refused.text and "noa" in refused.text, f"it goes on: {refused}")
+    # The refused `template list` of leo started a daemon too.
+    want(refused.code != 0 and all(user in refused.text for user in USERS), f"it goes on: {refused}")
     want((IMAGE_BIN / "vmlab").exists() and accounts.hypervisor("mia"), "something is gone without a yes")
-    for user in ("mia", "noa"):
-        accounts.run(user, "vmlab" if user == "noa" else str(old_program(h, user)), "daemon", "stop")
+    for user in USERS:
+        accounts.run(user, str(old_program(h, user)) if user == "mia" else "vmlab", "daemon", "stop")
     said = accounts.installer("--uninstall").text
     want(not (IMAGE_BIN / "vmlab").is_symlink() and not (LIB / "current").exists(), f"vmlab is still there: {said}")
     want((STORE / "x86_64/e2e-alpine/1.0.1/disk.qcow2").is_file(), "the shared templates are gone without a yes")
@@ -271,9 +272,13 @@ def tear_down(h) -> None:
         AWAY.rmdir()
 
 
+class Quiet(http.server.SimpleHTTPRequestHandler):
+    def log_message(self, *_):
+        pass
+
+
 def run(h):
-    handler = functools.partial(http.server.SimpleHTTPRequestHandler, directory=str(RELEASE))
-    handler.log_message = lambda *_: None
+    handler = functools.partial(Quiet, directory=str(RELEASE))
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     accounts = Accounts(h, server.server_port)

@@ -231,7 +231,7 @@ fn the_same_version_in_both_stores() {
 
 /// V7: the own store is a link. The plan names the real folder, the links go
 /// there, and a version that is not one of this account stays as it is.
-/// `store_accounts` of the e2e suite has the same with two real accounts.
+/// `machine_install` of the e2e suite has the same with two real accounts.
 #[test]
 fn a_store_that_is_a_link() {
     for f in [Some(one_file_system()), two_file_systems()] {
