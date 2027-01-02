@@ -33,7 +33,7 @@ const FIRST_BYTES: Duration = Duration::from_millis(500);
 const RAN: &str = "|curl";
 
 /// `curl` could not connect.
-const NOT_CONNECTED: i32 = 7;
+pub(crate) const NOT_CONNECTED: i32 = 7;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Reached {

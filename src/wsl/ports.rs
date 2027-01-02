@@ -95,6 +95,18 @@ pub(crate) async fn is_taken(port: u16) -> bool {
     answer.is_ok_and(|state| *state == State::Taken)
 }
 
+/// Whether a program of Windows has this port, which nothing in WSL has yet: a
+/// forward opens only when its machine is ready.
+pub(crate) async fn has_program(port: u16) -> bool {
+    let Some(curl) = windows::asker().await else {
+        return false;
+    };
+    let answer = windows::curl(curl, format!("http://127.0.0.1:{port}/")).await;
+    let is_answered = answer.is_some_and(|(code, _)| code != windows::NOT_CONNECTED);
+    // Windows passes the ports of WSL on, so that could be one that has opened meanwhile.
+    is_answered && TcpStream::connect(("127.0.0.1", port)).await.is_err()
+}
+
 pub(crate) fn warning(lab: &str, port: u16) -> String {
     format!(
         "a program of Windows has port {port} already, which lab \"{lab}\" forwards. Windows \

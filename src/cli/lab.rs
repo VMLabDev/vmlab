@@ -454,7 +454,7 @@ pub fn cmd_up(
             .await
             .map_err(remote)?;
         println!("lab \"{name}\" is up");
-        super::wsl_warnings::say_warnings(&daemon.client).await;
+        super::wsl_warnings::say_warnings(&daemon.client, Some(&file.lab)).await;
         if let Some(line) = super::record::finished_line(&record) {
             println!("{}", line.replace("recorded", "recording"));
         }
@@ -1632,7 +1632,7 @@ pub fn cmd_machine_power(
             println!("{}", line.replace("recorded", "recording"));
         }
         if op != PowerOp::Stop {
-            super::wsl_warnings::say_warnings(&client).await;
+            super::wsl_warnings::say_warnings(&client, None).await;
         }
         Ok(())
     })
@@ -2456,7 +2456,7 @@ pub fn cmd_run(script: &str, record: Vec<crate::record::RecordRequest>) -> Resul
         if let Some(line) = super::record::finished_line(&record) {
             println!("{line}");
         }
-        super::wsl_warnings::say_warnings(&client).await;
+        super::wsl_warnings::say_warnings(&client, None).await;
         Ok(())
     })
 }
@@ -2538,7 +2538,7 @@ pub fn cmd_restore(vm_ref: Option<String>, name: String, discard: bool) -> Resul
             }
         }
         say_backup_notice(&client, vm.as_deref()).await;
-        super::wsl_warnings::say_warnings(&client).await;
+        super::wsl_warnings::say_warnings(&client, None).await;
         Ok(())
     })
 }
