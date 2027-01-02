@@ -517,7 +517,7 @@ case "$*" in
     cat "$FIXTURES/$name" > "$3" ;;
 esac
 ''')
-        result = subprocess.run(['sh', str(ROOT / 'install.sh'), '--no-guest',
+        result = subprocess.run(['sh', str(self.installer), '--no-guest',
                                  '--no-fastpath', '--skip-checks'],
                                 env=self.env, capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -526,7 +526,7 @@ esac
     def test_noninteractive_default_never_grants_capabilities(self):
         self.tool('id', '#!/bin/sh\nset -eu\nprintf 1000\\n\n')
         self.tool('sudo', '#!/bin/sh\nset -eu\nexit 99\n')
-        result = subprocess.run(['sh', str(ROOT / 'install.sh'), '--version',
+        result = subprocess.run(['sh', str(self.installer), '--version',
                                  '1.2.3', '--no-guest', '--skip-checks'],
                                 env=self.env, capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
