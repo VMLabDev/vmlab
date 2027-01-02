@@ -210,6 +210,11 @@ pub struct MachineDescription {
     /// store fails. It needs [`Self::apple_sep_state`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub apple_sep_session: Option<PathBuf>,
+    /// Template stores that other accounts write into. Each file below one is
+    /// opened through no link, and a disk there has only the backing file
+    /// that a template may have, at the start and at each later open.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub template_stores: Vec<PathBuf>,
 }
 
 /// The value of [`MachineDescription::apple_dcp_interface`], a hexadecimal
@@ -492,6 +497,8 @@ impl MachineDescription {
         // snapshot holds no key bag.
         desc.apple_sep_state = None;
         desc.apple_sep_session = None;
+        // Nor does it matter which files of the host are checked.
+        desc.template_stores = Vec::new();
         let bytes = serde_json::to_vec(&desc).unwrap_or_default();
         Sha256::digest(&bytes).into()
     }

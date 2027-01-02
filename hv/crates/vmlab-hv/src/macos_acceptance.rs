@@ -446,10 +446,7 @@ fn macos_tahoe_p1_agent_display_keyboard_network_reset_snapshot_stop() {
     };
     let firmware = std::env::var_os("VMLAB_HV_FIRMWARE_DIR")
         .map(PathBuf::from)
-        .unwrap_or_else(|| {
-            PathBuf::from(std::env::var_os("HOME").unwrap())
-                .join(".local/share/vmlab/guest/firmware/x86_64")
-        });
+        .unwrap_or_else(|| vmlab_hv_tests::installed("guest/firmware/x86_64"));
     for file in ["OVMF_CODE_4M.fd", "OVMF_VARS_4M.fd"] {
         assert!(firmware.join(file).is_file(), "missing firmware {file}");
     }

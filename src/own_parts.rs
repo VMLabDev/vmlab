@@ -15,6 +15,9 @@ use std::time::Duration;
 use crate::config::host::HostConfig;
 use crate::labd::hypervisor::vmlab_hv;
 
+/// The folder of the versions of an install for the whole machine (L1).
+const MACHINE: &str = "/usr/local/lib/vmlab";
+
 /// The version of this vmlab, which a vmlab-hv of the same release has too.
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -40,6 +43,27 @@ impl OwnParts {
         let root = exe.parent().and_then(Path::parent);
         Self {
             root: root.map(Path::to_path_buf),
+        }
+    }
+
+    /// Whether `install.sh` put this vmlab there for the whole machine.
+    pub(crate) fn is_of_the_machine(&self) -> bool {
+        self.root.as_deref().and_then(Path::parent) == Some(Path::new(MACHINE))
+    }
+
+    /// What mends a vmlab-hv that is not there. An install for the whole
+    /// machine brings its own, unless `vmlab_hv` names another one.
+    pub(crate) fn missing_hypervisor(&self, host: &HostConfig) -> &'static str {
+        if self.is_of_the_machine() && host.vmlab_hv.is_none() {
+            concat!(
+                "This install for the whole machine is not complete. Install it again: \
+                 curl -fsSL https://vmlab.io/install.sh | sh -s -- --version ",
+                env!("CARGO_PKG_VERSION")
+            )
+        } else {
+            "Install vmlab-hv-<version>-linux-x86_64.tar.gz from the same vmlab \
+             GitHub release; keep its directories together and add bin/ to PATH, \
+             or set host.vmlab_hv in ~/.config/vmlab/config.wcl to bin/vmlab-hv."
         }
     }
 
@@ -138,6 +162,21 @@ mod tests {
         assert_eq!(own.hypervisor(&host), root.join("hv/bin/vmlab-hv"));
         host.vmlab_hv = Some("/opt/hv/bin/vmlab-hv".into());
         assert_eq!(own.hypervisor(&host), Path::new("/opt/hv/bin/vmlab-hv"));
+    }
+
+    #[test]
+    fn a_missing_hypervisor_of_the_machine_needs_the_installer_again() {
+        let mut host = HostConfig::default();
+        let machine = OwnParts::beside(Path::new("/usr/local/lib/vmlab/1.2.3-0123abcd/bin/vmlab"));
+        let again = format!("install.sh | sh -s -- --version {VERSION}");
+        assert!(machine.missing_hypervisor(&host).contains(&again));
+        for other in ["/usr/local/bin/vmlab", "/home/ann/.local/bin/vmlab"] {
+            let text = OwnParts::beside(Path::new(other)).missing_hypervisor(&host);
+            assert!(text.contains("add bin/ to PATH"), "{other}: {text}");
+        }
+        // The setting names a program that the installer does not bring.
+        host.vmlab_hv = Some("/opt/hv/bin/vmlab-hv".into());
+        assert!(machine.missing_hypervisor(&host).contains("vmlab_hv"));
     }
 
     #[test]

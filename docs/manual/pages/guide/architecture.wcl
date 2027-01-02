@@ -24,7 +24,7 @@ page guide_architecture {
   DOC
 
   list {
-    li "**The supervisor, `vmlabd`.** One per user, started automatically by the CLI the first time it is needed, in a session of its own: closing the terminal that started it takes neither it nor any lab down. It keeps the registry of running labs, owns the [global segments](guide_networking) that span labs, serialises every write to the [template store](guide_templates), runs host-level watchdogs such as `host.disk_low`, and aggregates the [event stream](guide_events) of every lab on the host."
+    li "**The supervisor, `vmlabd`.** One per user, started by the systemd user unit or on demand, in a session of its own: closing the terminal that started it takes neither it nor any lab down. It keeps the registry of running labs, owns the [global segments](guide_networking) that span labs, serialises every write to the [template store](guide_templates), runs host-level watchdogs such as `host.disk_low`, and aggregates the [event stream](guide_events) of every lab on the host."
     li "**The lab daemon.** One per running lab, spawned by the supervisor on `vmlab up` and reaped on a full `down` (or `vmlab lab stop`) and on `destroy`, which releases the lab's name. It outlives a partial `down` or a `vm stop`, with machines stopped. When the lab file has changed in the meantime, the next `up` replaces such a daemon, or reloads the file into it machine by machine while a machine runs, so machines always boot from the file on disk (see [Editing the lab file between runs](cmd_up)). It owns everything lab-scoped: the QEMU processes, their QMP and agent channels, the lab's segments with their DHCP, DNS, NAT and rules, clones, snapshots, lab state, the Jarrah runtime, and the workspace syncer of any [dev machine](guide_dev)."
     li "**The CLI.** It connects to the supervisor for discovery and host-scoped verbs, then talks directly to the lab daemon's socket for anything lab-scoped. Nothing proxies the hot path."
   }
@@ -208,7 +208,7 @@ SRC
       | "Path" | "What is there" |
       | "`<lab>/vmlab.wcl`" | "The lab definition. The CLI finds it by walking up from the current directory, the way git finds a repository." |
       | "`<lab>/.vmlab/`" | "Lab-local working data: linked-clone disks, snapshot data, built ISO and floppy images, TPM state, persisted lab state and the workspace sync ledger. Safe to delete when the lab is down. Gitignore it." |
-      | "`~/.local/share/vmlab/templates/`" | "The template store, laid out as `<arch>/<name>/<version>/`." |
+      | "`/var/lib/vmlab/templates/` (shared), `~/.local/share/vmlab/templates/` (private)" | "The template store, laid out as `<arch>/<name>/<version>/`." |
       | "`~/.local/share/vmlab/oci/`" | "The digest-addressed cache of pulled container images." |
       | "`~/.local/state/vmlab/`" | "Daemon state, per-lab and per-machine logs as JSON lines, event history." |
       | "`~/.config/vmlab/`" | "The [host configuration](guide_host) file and user profile overrides." |

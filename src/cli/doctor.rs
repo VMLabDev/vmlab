@@ -295,15 +295,74 @@ fn weave(report: &mut Report, version: &str) {
     );
 }
 
-fn binaries(report: &mut Report, hv: &str, tpm: bool, found: impl Fn(&str) -> bool) {
+fn binaries(report: &mut Report, hv: &str, hv_fix: &str, tpm: bool, found: impl Fn(&str) -> bool) {
     for bin in labd::machine::boot_binaries(hv.to_owned(), tpm) {
         let fix = match bin.as_str() {
             "swtpm" => "run sudo apt install swtpm",
             "qemu-img" => "run sudo apt install qemu-utils",
-            _ => "install the matching vmlab-hv bundle and add bin/ to PATH or set host.vmlab_hv",
+            _ => hv_fix,
         };
         report.check(found(&bin), &bin, fix);
     }
+}
+
+/// Start vmlab-hv once. What is wrong with it is often a shared library that
+/// the computer does not have, which the program itself cannot say.
+async fn starts(report: &mut Report, hv: &Path) {
+    let run = |trace: bool| {
+        let mut command = tokio::process::Command::new(hv);
+        command.arg("--version").kill_on_drop(true);
+        command.stdin(std::process::Stdio::null());
+        if trace {
+            // The loader lists the libraries and does not start the program.
+            command.env("LD_TRACE_LOADED_OBJECTS", "1");
+        }
+        async move {
+            tokio::time::timeout(Duration::from_secs(10), command.output())
+                .await
+                .map_err(|_| "no answer in 10 seconds".to_owned())?
+                .map_err(|error| error.to_string())
+        }
+    };
+    let name = format!("{} starts", hv.display());
+    let problem = match run(false).await {
+        // 2 is the answer of one from before it knew `--version`.
+        Ok(out) if matches!(out.status.code(), Some(0 | 2)) => {
+            return report.check(true, &name, "");
+        }
+        Ok(out) => {
+            let said = String::from_utf8_lossy(&out.stderr).into_owned();
+            format!("{}: {}", out.status, said.trim())
+        }
+        Err(problem) => problem,
+    };
+    let loaded = match run(true).await {
+        Ok(out) => String::from_utf8_lossy(&out.stdout).into_owned(),
+        Err(_) => String::new(),
+    };
+    let libraries = missing_libraries(&loaded);
+    let fix = if libraries.is_empty() {
+        format!("it ends with {problem}")
+    } else {
+        format!(
+            "these shared libraries are not on this computer: {}. On Debian and Ubuntu, \
+             libpulse.so.0 is in the package libpulse0, and libpipewire-0.3.so.0 in \
+             libpipewire-0.3-0t64 or libpipewire-0.3-0. To find another one: apt-file search <name>",
+            libraries.join(", ")
+        )
+    };
+    report.check(false, &name, &fix);
+}
+
+/// The libraries that the list of the loader has as not found.
+fn missing_libraries(loaded: &str) -> Vec<&str> {
+    let missing = loaded.lines().filter(|line| line.ends_with("=> not found"));
+    let mut names: Vec<_> = missing
+        .filter_map(|line| line.split_whitespace().next())
+        .collect();
+    names.sort_unstable();
+    names.dedup();
+    names
 }
 
 /// The template store in use, and what chose it (S5 of the design in
@@ -442,9 +501,14 @@ pub(super) fn run() -> ExitCode {
     binaries(
         &mut report,
         &hv.to_string_lossy(),
+        crate::own_parts::OwnParts::of_this_vmlab()
+            .missing_hypervisor(&ctx.as_ref().map(|c| c.host.clone()).unwrap_or_default()),
         needs.tpm,
         qemu::process::binary_on_path,
     );
+    if qemu::process::binary_on_path(&hv.to_string_lossy()) {
+        rt.block_on(starts(&mut report, &hv));
+    }
     if let Some(warning) = ctx
         .as_ref()
         .and_then(|c| rt.block_on(crate::own_parts::other_hypervisor(&c.host)))
@@ -462,6 +526,37 @@ pub(super) fn run() -> ExitCode {
 mod tests {
     use super::*;
     use crate::host_devices::Device;
+
+    /// A program of this computer, changed to need a library that is not there.
+    #[tokio::test]
+    async fn a_missing_library_is_named() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let tmp = tempfile::tempdir().unwrap();
+        let program = tmp.path().join("vmlab-hv");
+        let mut bytes = std::fs::read("/bin/true").unwrap();
+        let (real, absent) = (b"libc.so.6", b"libq.so.6");
+        let found: Vec<usize> = (0..bytes.len() - real.len())
+            .filter(|at| bytes[*at..].starts_with(real))
+            .collect();
+        for at in &found {
+            bytes[*at..at + absent.len()].copy_from_slice(absent);
+        }
+        assert!(!found.is_empty(), "/bin/true has no libc.so.6");
+        std::fs::write(&program, bytes).unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let mut report = Report::default();
+        starts(&mut report, &program).await;
+        assert!(report.failed);
+        assert!(
+            report.lines[0].contains("not on this computer: libq.so.6."),
+            "{:?}",
+            report.lines
+        );
+
+        let mut report = Report::default();
+        starts(&mut report, Path::new("/bin/true")).await;
+        assert!(!report.failed, "{:?}", report.lines);
+    }
 
     #[test]
     fn linux_wsl_and_kvm() {
@@ -586,10 +681,14 @@ mod tests {
             assert_eq!(!r.failed, ok);
         }
         let mut r = Report::default();
-        binaries(&mut r, "/custom/hv", false, |b| b != "swtpm");
+        binaries(&mut r, "/custom/hv", "fix", false, |b| b != "swtpm");
         assert!(!r.failed);
-        binaries(&mut r, "/custom/hv", true, |_| false);
-        assert!(r.lines.iter().any(|l| l.starts_with("missing: /custom/hv")));
+        binaries(&mut r, "/custom/hv", "install it", true, |_| false);
+        assert!(
+            r.lines
+                .iter()
+                .any(|l| l.starts_with("missing: /custom/hv") && l.contains("install it"))
+        );
         assert!(r.lines.iter().any(|l| l.starts_with("missing: swtpm")));
     }
 

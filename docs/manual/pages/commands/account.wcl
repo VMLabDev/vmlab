@@ -1,0 +1,108 @@
+page cmd_account {
+  title = "vmlab account"
+  chapter_header "vmlab account" {
+    kicker       = "Commands · reference"
+    reading_time = "4 min read"
+    updated      = "2027-01-02"
+    version      = "vmlab 0.54"
+  }
+
+  p <<DOC
+    `vmlab account` changes what your account has on this machine. Its one
+    command turns an account from a vmlab in its home to the vmlab that is
+    installed for the whole machine.
+    [Upgrade of an older install](gs_install) shows it from the start.
+  DOC
+
+  h2 "vmlab account upgrade"
+
+  code sh { source = "vmlab account upgrade [OPTIONS]" }
+
+  table {
+    rows:
+      | "Option" | "Meaning" |
+      | "`--old-bin-dir <DIR>`" | "The folder that `--bin-dir` of `install.sh` named. Needed only when the command does not find the older vmlab itself. Can be given more than once." |
+      | "`--old-guest-dir <DIR>`" | "The folder that `--guest-dir` of `install.sh` named. Can be given more than once." |
+      | "`-h`, `--help`" | "Print help." |
+  }
+
+  p <<DOC
+    `install.sh` runs this command for the account that installs. Each other
+    user of the machine runs it once, without `sudo`. It refuses to run as
+    root. You can run it again at any time.
+  DOC
+
+  p <<DOC
+    It looks for an older vmlab in `~/.local/bin`, in the `PATH` of a login
+    shell and at the program of the running supervisor, and for its guest
+    files in the data folder and in `VMLAB_GUEST_ASSET_DIR`. A program counts
+    only when its `--version` says so, and a folder only when it has the
+    layout of the guest files. A build from source is named and stays.
+  DOC
+
+  p <<DOC
+    An account that is not in the group `vmlab` cannot use the installed vmlab
+    yet. The command prints how to add it, and asks and changes nothing.
+  DOC
+
+  p "Then it asks. Each question is its own, and no to one changes nothing for the others."
+
+  list {
+    li "**Move the templates?** Each version moves into the shared store and leaves a link at its old place. Your labs, snapshots and frozen generations name the old place, so they go on working and none of their disks changes."
+    li "**Remove the older programs and guest files?** The command lists each of them first."
+    li "**Stop a running lab?** Only when something moves or goes, or when the daemon of the older vmlab runs. It asks for each lab by name. One no stops none of them, and then nothing is moved or removed."
+    li "**Delete the line `vmlab_hv` or `vmlab_hv_viewer` from your host configuration?** The installed vmlab has its own vmlab-hv. The command shows this line and nothing else of the file. Your machines can fail to start with a vmlab-hv of another version. A vmlab-hv that you unpacked yourself is named and stays."
+  }
+
+  p <<DOC
+    Without a terminal nobody is asked, and each answer is no. At the end the
+    command says which vmlab a new login shell runs, and lists everything that
+    is left with the command or the line that does it.
+  DOC
+
+  p <<DOC
+    A template stays in your own store when the shared store has the same
+    version with other content, when there is too little room for a copy, when
+    it was made from your Apple files, or when it belongs to another account.
+    Your labs go on using it there. An account that sets `XDG_DATA_HOME` or
+    `template_store` chose a place of its own, so its templates stay as well.
+  DOC
+
+  p <<DOC
+    vmlab does not know the labs that you stopped before the upgrade. So it
+    keeps each moved template from removal by other accounts, until
+    [vmlab template uses](cmd_template) with `--scan` has found your labs.
+  DOC
+
+  p <<DOC
+    If the computer stops in the middle of a move, no template is lost. The
+    next start of the daemon, or the next run of this command, ends the move
+    of that version and removes a partial copy. Run the command again for the
+    rest.
+  DOC
+
+  p <<DOC
+    The unit of `vmlab server` and the unit of the daemon in your home turn to
+    the installed program. Units that vmlab did not write are named and stay.
+  DOC
+
+  code sh { source = <<'SRC'
+$ vmlab account upgrade
+Found vmlab 0.53.0-alpha at /home/ann/.local/bin/vmlab.
+
+Your templates are in /home/ann/.local/share/vmlab/templates (1 version, 412.0M):
+  x86_64/alpine@0.3.1  412.0M
+The shared store is /var/lib/vmlab/templates. Each member of the group vmlab can read, change and delete what is there.
+Your labs and snapshots go on working: each version leaves a link at its old place.
+Move your templates into the shared store? [y/N] y
+SRC
+  }
+
+  p <<DOC
+    An older vmlab than 0.51.0-alpha is not upgraded. The command changes
+    nothing then, prints the steps for the version in between, and ends with
+    `failed` (1).
+  DOC
+
+  p "Exit status is 0 on success, also when something is left to do, and `failed` (1) when a version could not be moved, when a lab did not stop, when the account is not in the group, or when the older vmlab is too old."
+}

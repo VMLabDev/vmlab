@@ -58,6 +58,7 @@ NUMERIC = {
 }
 
 FIRMWARE_DIRS = (
+    Path("/usr/local/lib/vmlab/current/guest/firmware/aarch64"),
     Path.home() / ".local/share/vmlab/guest/firmware/aarch64",
     Path("/usr/share/AAVMF"),
 )

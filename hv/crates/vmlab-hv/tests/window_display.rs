@@ -186,10 +186,7 @@ fn with_machine(name: &str, devices: Value, body: impl FnOnce(&Path, &mut Client
     // directory that names the host's under those names.
     let firmware = std::env::var_os("VMLAB_HV_TEST_FIRMWARE_DIR")
         .map(PathBuf::from)
-        .unwrap_or_else(|| {
-            PathBuf::from(std::env::var_os("HOME").unwrap())
-                .join(".local/share/vmlab/guest/firmware/x86_64")
-        });
+        .unwrap_or_else(|| vmlab_hv_tests::installed("guest/firmware/x86_64"));
     let disk = path.join("disk.qcow2");
     vmlab_disk::ops::create_linked_clone(&PathBuf::from(template), &disk).unwrap();
     let vars = path.join("vars.fd");

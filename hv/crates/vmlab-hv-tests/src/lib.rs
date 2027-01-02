@@ -173,6 +173,29 @@ fn home_dir() -> Option<PathBuf> {
     std::env::var_os("HOME").map(PathBuf::from)
 }
 
+/// Locate an installed host fixture. Keep redirected test data isolated.
+/// A private template can coexist with a shared store after installation.
+pub fn installed(relative: &str) -> PathBuf {
+    let Some(home) = home_dir() else {
+        return Path::new("/var/lib/vmlab").join(relative);
+    };
+    let default = home.join(".local/share");
+    let data = std::env::var_os("XDG_DATA_HOME")
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| default.clone());
+    let private = data.join("vmlab").join(relative);
+    if relative.starts_with("guest/") {
+        let bundled = Path::new("/usr/local/lib/vmlab/current").join(relative);
+        if bundled.exists() {
+            return bundled;
+        }
+    } else if data == default && !private.exists() {
+        return Path::new("/var/lib/vmlab").join(relative);
+    }
+    private
+}
+
 /// The workspace target dir (honours `CARGO_TARGET_DIR`).
 pub fn target_dir() -> PathBuf {
     std::env::var_os("CARGO_TARGET_DIR")
@@ -497,6 +520,7 @@ pub fn launch(spec: &MachineSpec, assets: &Assets) -> Guest {
         apple_dcp_interface: None,
         apple_sep_state: None,
         apple_sep_session: None,
+        template_stores: Vec::new(),
         serial_log_port: Default::default(),
         hyperv: vec![],
         display: None,

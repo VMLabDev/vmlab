@@ -74,8 +74,7 @@ fn template() -> Option<PathBuf> {
     if let Some(path) = std::env::var_os("VMLAB_HV_UBUNTU_26_04") {
         return Some(path.into());
     }
-    let root = PathBuf::from(std::env::var_os("HOME")?)
-        .join(".local/share/vmlab/templates/x86_64/ubuntu-26.04");
+    let root = vmlab_hv_tests::installed("templates/x86_64/ubuntu-26.04");
     let mut disks: Vec<_> = std::fs::read_dir(root)
         .ok()?
         .filter_map(Result::ok)

@@ -10,7 +10,7 @@ just e2e::run --list                 # scenario names
 just e2e::run --hypervisor qemu      # explicit QEMU coverage
 ```
 
-The host needs Docker and a usable `/dev/kvm`. The container runs privileged, with a 24 GiB memory limit and no swap. If `~/.local/share/config-weave/bin` exists, the playbook scenario mounts it into the container. GPU rendering is skipped unless `VMLAB_E2E_RENDER_NODE` names a host render device designated for testing, such as `/dev/dri/renderD128`. The suite never selects a host GPU automatically.
+The host needs Docker and a usable `/dev/kvm`. The container runs privileged, with a 24 GiB memory limit and no swap. The playbook scenario mounts `VMLAB_CONFIG_WEAVE_DIR` when set, otherwise `/usr/local/lib/vmlab/current/config-weave` or the per-user `~/.local/share/config-weave/bin` if present. GPU rendering is skipped unless `VMLAB_E2E_RENDER_NODE` names a host render device designated for testing, such as `/dev/dri/renderD128`. The suite never selects a host GPU automatically.
 
 The image recipe first builds the release toolchain image from `build/Dockerfile`, using `VMLAB_BUILD_IMAGE` or `vmlab-build`. The firmware stage inherits those toolchains and `VMLAB_BUILD_ENV=1`. It copies only the firmware scripts, patches, regression check, Secure Boot manifest and lockfile, iPXE pins and configuration, SeaBIOS inputs, and OVMF bitmap. Docker reuses that stage when unrelated source files change. Verified downloads and Python dependencies use BuildKit caches. The iPXE checkout stays in the firmware layer so a changed pin gets a fresh checkout.
 
@@ -69,7 +69,7 @@ The `example_macos_lines` scenario takes the `sinkhole` and `block` lines out of
 
 ## Legacy PC gate
 
-The `store_accounts` scenario makes the group `vmlab`, its shared template store and four accounts inside the container. Two members pull, build, remove and break off at the same time, and a third account outside the group is refused. The fourth joins the group while its daemon runs. A fifth one is deleted while the store still has its mark. It runs last and removes the accounts, the group and the store at its end.
+The `store_accounts` scenario makes the group `vmlab`, its shared template store and four accounts inside the container. Two members pull, build, remove and break off at the same time, and a third account outside the group is refused. The fourth joins the group while its daemon runs. One member also puts links, a disk that names a private file and a first-boot script into a template that the other one uses. A fifth account is deleted while the store still has its mark. It runs last and removes the accounts, the group and the store at its end.
 
 The `legacy` scenario boots FreeDOS 1.3, Windows 98 SE, Windows 7 7600.0.1 and
 TempleOS sequentially. It checks agent readiness, exec, a disk write/read,

@@ -62,9 +62,18 @@ gpu_attr() { # gpu_attr ATTR: a string attribute of the host config's gpu "$HOST
 GPU_ADDR=$(gpu_attr address)
 [ -n "$GPU_ADDR" ] || { echo "no gpu \"$HOST_GPU\" with an address in $HOSTCFG" >&2; exit 2; }
 
-TDIR=$HOME/.local/share/vmlab/templates/x86_64/$TEMPLATE
-VER=$(ls "$TDIR" 2>/dev/null | sort -V | tail -1)
-[ -n "$VER" ] || { echo "no local template $TEMPLATE in $TDIR" >&2; exit 2; }
+DATA=${XDG_DATA_HOME:-$HOME/.local/share}
+stores=("$DATA/vmlab/templates/x86_64/$TEMPLATE")
+if [ "$DATA" = "$HOME/.local/share" ]; then
+    stores+=("/var/lib/vmlab/templates/x86_64/$TEMPLATE")
+fi
+VER=$(for store in "${stores[@]}"; do
+    for dir in "$store"/*; do
+        [ -f "$dir/disk.qcow2" ] || continue
+        printf '%s\n' "${dir##*/}"
+    done
+done | sort -V | tail -n 1)
+[ -n "$VER" ] || { echo "no local template $TEMPLATE in ${stores[*]}" >&2; exit 2; }
 SUFFIX=; [ "$HOST_GPU" = AMD1 ] || SUFFIX=-${HOST_GPU,,}
 [ -z "$VARIANT" ] || SUFFIX=$SUFFIX-$VARIANT
 TREF=x86_64/$TEMPLATE@$VER${VARIANT:+#$VARIANT}

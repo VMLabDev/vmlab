@@ -34,7 +34,7 @@ use crate::template::meta::TemplateMeta;
 use crate::template::store::uses;
 use crate::template::store_view::{
     ForgottenUses, InstalledVersion, NeededVersion, PrunePlan, PushStarted, RemoteStatus,
-    StoreEntry, StoredVersion, TemplateSummary, TemplateUse, VariantSummary,
+    ScannedUses, StoreEntry, StoredVersion, TemplateSummary, TemplateUse, VariantSummary,
 };
 
 /// Serialise a typed answer, which cannot realistically fail — every view in
@@ -291,21 +291,20 @@ pub(super) fn backed_clones_reason(
     clones: &[(PathBuf, String)],
     doomed: &[PathBuf],
 ) -> Option<String> {
-    let doomed: HashSet<PathBuf> = doomed
-        .iter()
-        .map(|d| d.canonicalize().unwrap_or_else(|_| d.clone()))
-        .collect();
+    let doomed: HashSet<PathBuf> = doomed.iter().map(|d| uses::real(d)).collect();
     // A machine reaches a doomed disk through several of its own disks, or
     // a base through its variant: name it once.
     let mut named = HashSet::new();
-    let users: Vec<&str> = clones
+    let mut users: Vec<&str> = clones
         .iter()
         .filter(|(backing, _)| doomed.contains(backing))
         .map(|(_, who)| who.as_str())
         .filter(|who| named.insert(*who))
         .collect();
+    let all = users.len();
+    users.retain(|who| *who != uses::UNKNOWN_LABS);
     match users.as_slice() {
-        [] => None,
+        [] => (all != 0).then(|| uses::UNKNOWN_LABS.to_owned()),
         [one] => Some(format!("the clone of machine {one} is backed by it")),
         many => Some(format!(
             "the clones of machines {} are backed by it",
@@ -419,10 +418,9 @@ fn prune_plan(
         }
         // A version is held back while a clone leans on its base or on any
         // of its variants (§6.6).
-        let held = disks(store, &t).into_iter().any(|disk| {
-            let canon = disk.canonicalize().unwrap_or(disk);
-            in_use.contains(&canon)
-        });
+        let held = disks(store, &t)
+            .into_iter()
+            .any(|disk| in_use.contains(&uses::real(&disk)));
         if held {
             skipped.push(t);
         } else {
@@ -575,13 +573,65 @@ pub(crate) fn in_use_check() -> crate::template::build::InUse {
 /// `store.uses`: the versions that the disks of this account need, once the
 /// list is in line with the disks.
 pub async fn uses() -> Result<Value, CommandError> {
-    let uses = on_store(|store| {
+    let (uses, moved) = on_store(|store| {
         store.correct_uses()?;
-        Ok(store.listed_uses()?.into_iter())
+        Ok((store.listed_uses()?, store.moved_versions()?))
     })
     .await?;
-    let rows: Vec<TemplateUse> = uses.map(|(entry, there)| view(entry, there)).collect();
-    answer(rows)
+    let uses = uses.into_iter().map(|(entry, there)| view(entry, there));
+    let moved = moved.into_iter().map(|moved| TemplateUse {
+        template: moved.version.to_string(),
+        lab: PathBuf::new(),
+        disk: PathBuf::new(),
+        there: true,
+        moved: true,
+    });
+    answer(uses.chain(moved).collect::<Vec<_>>())
+}
+
+/// `store.scan_uses`: record what the labs below `folder` need (V8).
+pub async fn scan_uses(folder: PathBuf) -> Result<Value, CommandError> {
+    let found = on_store(move |store| {
+        let folder = folder
+            .canonicalize()
+            .with_context(|| format!("reading {}", folder.display()))?;
+        let (labs, unread) = backing::labs_below(&folder);
+        let mut found = ScannedUses {
+            unread,
+            ..Default::default()
+        };
+        for root in labs {
+            let mut count = 0;
+            // The data can also be from before `VMLAB_WORK_DIR` was set.
+            let beside = root.join(crate::paths::LAB_DIR);
+            let mut places = vec![crate::paths::lab_local_dir(&root), beside];
+            places.dedup();
+            for data in places {
+                let disks: Vec<_> = backing::lab_disks(&data)
+                    .into_iter()
+                    .map(|disk| (disk.path.clone(), disk.path))
+                    .collect();
+                count += disks.len();
+                let lab = uses::Lab {
+                    root: &root,
+                    data: &data,
+                };
+                store.note_disks(lab, &disks)?;
+            }
+            found.labs.push((root, count));
+        }
+        let moved = store.moved_versions()?.into_iter();
+        found.moved = moved.map(|moved| moved.version).collect();
+        Ok(found)
+    })
+    .await?;
+    answer(found)
+}
+
+/// `store.forget_moved`: the caller says that the list has all labs now.
+pub async fn forget_moved() -> Result<Value, CommandError> {
+    let moved = on_store(|store| store.forget_moved()).await?;
+    answer(moved.into_iter().map(|m| m.version).collect::<Vec<_>>())
 }
 
 fn view(entry: uses::Use, there: bool) -> TemplateUse {
@@ -590,6 +640,7 @@ fn view(entry: uses::Use, there: bool) -> TemplateUse {
         lab: entry.lab,
         disk: entry.disk,
         there,
+        moved: false,
     }
 }
 
@@ -641,6 +692,19 @@ pub async fn export(reference: String, out: PathBuf) -> Result<Value, CommandErr
     .await
     .map_err(|e| e.to_string())??;
     Ok(Value::Null)
+}
+
+/// `store.trust`: show the scripts of one version that run on the host, and
+/// agree to those that the caller has read.
+pub async fn trust(reference: String, agree: Vec<String>) -> Result<Value, CommandError> {
+    let scripts = tokio::task::spawn_blocking(move || -> Result<_> {
+        let (arch, name, version) = parse_version_ref(&reference)?;
+        store()?.trust_scripts(&arch, &name, version.as_deref(), &agree)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(|e| format!("{e:#}"))?;
+    answer(scripts)
 }
 
 /// `store` as an install with `overwrite` must see it: refusing to replace

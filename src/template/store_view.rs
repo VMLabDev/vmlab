@@ -201,6 +201,30 @@ impl RemoteStatus {
     }
 }
 
+/// What `store.trust` answers: the scripts of one version that run on the
+/// host as the account that uses it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TemplateScripts {
+    /// `<arch>/<name>@<version>`.
+    pub template: String,
+    /// The version is in a store that members share. Only there does a
+    /// script need an agreement.
+    pub shared: bool,
+    pub scripts: Vec<TemplateScript>,
+}
+
+/// One script of a [`TemplateScripts`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TemplateScript {
+    /// The variant that has it, absent for the base.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub variant: Option<String>,
+    pub sha256: String,
+    /// As the template has it, control characters included.
+    pub text: String,
+    pub agreed: bool,
+}
+
 /// One row of `store.list`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct StoreEntry {
@@ -276,6 +300,21 @@ pub struct TemplateUse {
     /// Whether the disk is there. When it is not, the folder of the lab is
     /// missing or cannot be read.
     pub there: bool,
+    /// The account moved the version into the shared store, and labs from
+    /// before can need it. `lab` and `disk` are empty then.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub moved: bool,
+}
+
+/// What `store.scan_uses` found.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ScannedUses {
+    /// Each lab, with how many of its disks were looked at.
+    pub labs: Vec<(std::path::PathBuf, usize)>,
+    /// Folders that could not be read, so a lab can be in them.
+    pub unread: Vec<std::path::PathBuf>,
+    /// The versions that are held for labs which nobody knows of.
+    pub moved: Vec<StoredVersion>,
 }
 
 /// What `store.forget_uses` did.

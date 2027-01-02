@@ -612,7 +612,7 @@ impl Registry {
         base_config.variants.clear();
         let mut base_blob = TemplateConfig::from_meta(&base_config);
         if let Some(vars) = crate::template::store::template_vars(template_dir, &meta) {
-            let bytes = std::fs::read(&vars)
+            let bytes = vmlab_disk::shared::read(&vars)
                 .with_context(|| format!("reading the template's UEFI VARS {}", vars.display()))?;
             base_blob = base_blob.with_vars(&bytes)?;
         }
@@ -1018,7 +1018,9 @@ impl Registry {
                 );
                 // What the first pass staged is not needed again.
                 for dir in ["chunks", "staging"] {
-                    let _ = std::fs::remove_dir_all(work_dir.join(dir));
+                    if let Ok(dir) = crate::staging::Held::entry(&work_dir.join(dir)) {
+                        let _ = std::fs::remove_dir_all(dir);
+                    }
                 }
                 self.pull_once(arch, dest_store, work_dir, overwrite, want, progress)
                     .await
@@ -1389,6 +1391,8 @@ impl Registry {
     ) -> Result<Vec<(std::path::PathBuf, u64)>> {
         crate::staging::create_dir_all(dir)
             .with_context(|| format!("cannot create {}", dir.display()))?;
+        let folder = crate::staging::Held::folder(dir)
+            .with_context(|| format!("cannot open {}", dir.display()))?;
         let mut paths = Vec::with_capacity(chunks.layers.len());
         for (i, (layer, size)) in chunks.layers.iter().zip(&chunks.sizes).enumerate() {
             let chunk = download.chunk;
@@ -1396,8 +1400,9 @@ impl Registry {
                 layer.size <= MAX_BLOB_BODY as u64,
                 "chunk {chunk} exceeds {MAX_BLOB_BODY} bytes"
             );
-            let path = dir.join(format!("chunk-{i:04}.zst"));
-            let partial = tempfile::NamedTempFile::new_in(dir)?.into_temp_path();
+            let name = format!("chunk-{i:04}.zst");
+            let path = dir.join(&name);
+            let partial = tempfile::NamedTempFile::new_in(&*folder)?.into_temp_path();
             let received = self
                 .transport
                 .get_blob_to_file(repo, &layer.digest, &partial, Some(layer.size), &mut |_| {})
@@ -1410,7 +1415,7 @@ impl Registry {
                 layer.size
             );
             partial
-                .persist(&path)
+                .persist(folder.at(&name))
                 .with_context(|| format!("cannot write {}", path.display()))?;
             paths.push((path, *size));
             download.done(layer.size)?;

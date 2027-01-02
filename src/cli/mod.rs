@@ -2,6 +2,7 @@
 //! daemons via hidden subcommands, re-exec'd from the CLI as needed.
 
 mod accept;
+pub mod account;
 pub mod app;
 mod broken_pipe;
 pub mod console;
@@ -26,6 +27,7 @@ pub mod validate;
 pub mod worktree;
 
 pub(crate) use remote::{LabOf, Place, bad_reference, place};
+pub(crate) use server_setup::confirm;
 
 use anyhow::Result;
 use clap::{Parser, Subcommand, ValueEnum};
@@ -340,6 +342,11 @@ pub enum Command {
     },
     /// Show which network fast-path tier is active (and why others are not)
     Fastpath,
+    /// Your account on this machine
+    Account {
+        #[command(subcommand)]
+        cmd: account::AccountCmd,
+    },
     /// Unfinished, do not use yet: labs on a server (PRD §23)
     Server {
         #[command(subcommand)]
@@ -1077,6 +1084,7 @@ fn run_here(cli: Cli, person_facing: bool) -> ExitCode {
             output,
         } => lab::cmd_logs(target, follow, lines, output),
         Command::Fastpath => daemon::cmd_fastpath(),
+        Command::Account { cmd } => account::cmd_account(cmd),
         Command::Server { cmd } => server::cmd_server(cmd),
         Command::Daemon { cmd } => daemon::cmd_daemon(cmd),
         Command::Supervisord { by_unit, below_tmp } => {

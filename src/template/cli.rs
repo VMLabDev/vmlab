@@ -27,8 +27,8 @@ use crate::proto::{Event, SupRequest};
 use crate::template::catalog::CatalogSearch;
 use crate::template::registries::RegistryEntry;
 use crate::template::store_view::{
-    ForgottenUses, InstalledVersion, NeededVersion, PrunePlan, PushStarted, RunningOp, StoreEntry,
-    StoredVersion, TemplateUse,
+    ForgottenUses, InstalledVersion, NeededVersion, PrunePlan, PushStarted, RunningOp, ScannedUses,
+    StoreEntry, StoredVersion, TemplateScript, TemplateScripts, TemplateUse,
 };
 
 /// The two fields a build needs from `template.list`: which templates the
@@ -125,6 +125,13 @@ pub enum TemplateCmd {
         /// folder. Not for a folder that you moved
         #[arg(long, value_name = "LAB FOLDER", conflicts_with = "json")]
         forget: Option<PathBuf>,
+        /// Find the labs below this folder, and then ask whether to drop the
+        /// reason "moved", which a move to the shared store leaves
+        #[arg(long, value_name = "FOLDER", conflicts_with_all = ["json", "forget"])]
+        scan: Option<PathBuf>,
+        /// With `--scan`, drop it without a question
+        #[arg(long, requires = "scan")]
+        yes: bool,
     },
     /// Prune superseded builds, keeping the latest usable builds. Dry-run
     /// unless `--yes`; builds still backing a clone are skipped unless `--force`.
@@ -157,6 +164,15 @@ pub enum TemplateCmd {
         /// Accept embedded host-side scripts from this archive
         #[arg(long)]
         trust_scripts: bool,
+    },
+    /// Show the first-boot scripts of a template that another member put into
+    /// the shared store, and agree to run them on this computer as your account
+    Trust {
+        /// `<arch>/<name>[@<version>]`
+        reference: String,
+        /// Agree without a question
+        #[arg(long, short = 'y')]
+        yes: bool,
     },
     /// Push a template to an OCI registry
     Push {
@@ -284,10 +300,15 @@ pub fn cmd_template(cmd: TemplateCmd) -> Result<()> {
                 force,
                 used_by,
             } => rm(&sup, reference, force, used_by).await,
-            TemplateCmd::Uses { json, forget: None } => uses(&sup, json).await,
             TemplateCmd::Uses {
                 forget: Some(lab), ..
             } => forget_uses(&sup, lab).await,
+            TemplateCmd::Uses {
+                scan: Some(folder),
+                yes,
+                ..
+            } => scan_uses(&sup, folder, yes).await,
+            TemplateCmd::Uses { json, .. } => uses(&sup, json).await,
             TemplateCmd::Clean {
                 filter,
                 keep,
@@ -300,6 +321,7 @@ pub fn cmd_template(cmd: TemplateCmd) -> Result<()> {
                 overwrite,
                 trust_scripts,
             } => import(&sup, archive, overwrite, trust_scripts).await,
+            TemplateCmd::Trust { reference, yes } => trust(&sup, reference, yes).await,
             TemplateCmd::Push {
                 reference,
                 target,
@@ -990,6 +1012,10 @@ fn uses_table(rows: &[TemplateUse]) -> String {
     let lines: Vec<[String; 3]> = rows
         .iter()
         .map(|row| {
+            if row.moved {
+                let reason = "moved to the shared store, use not known (--scan finds the labs)";
+                return [row.template.clone(), "-".into(), reason.into()];
+            }
             let disk = row.disk.strip_prefix(&row.lab).unwrap_or(&row.disk);
             let reason = if row.there {
                 format!("disk {}", disk.display())
@@ -1034,6 +1060,38 @@ async fn forget_uses(sup: &SupClient, lab: PathBuf) -> Result<()> {
             lab.display()
         );
     }
+    Ok(())
+}
+
+/// `vmlab template uses --scan` (V8).
+async fn scan_uses(sup: &SupClient, folder: PathBuf, yes: bool) -> Result<()> {
+    let folder = abs_path(&folder)?;
+    let found: ScannedUses = ask(sup, SupRequest::StoreScanUses { folder }).await?;
+    for (lab, disks) in &found.labs {
+        println!("{}: {disks} disk(s)", lab.display());
+    }
+    println!("{} lab(s) found", found.labs.len());
+    for folder in &found.unread {
+        println!("not read: {}", folder.display());
+    }
+    if found.moved.is_empty() {
+        return Ok(());
+    }
+    println!("\nHeld because of their move alone, or for the labs above too:");
+    for version in &found.moved {
+        println!("  {version}");
+    }
+    let question = "Does your account have no other lab from before the move? With yes, only the \
+                    labs that vmlab knows hold these templates from now on.";
+    if !yes && !crate::cli::confirm(question)? {
+        println!("They stay held.");
+        return Ok(());
+    }
+    let dropped: Vec<StoredVersion> = ask(sup, SupRequest::StoreForgetMoved {}).await?;
+    println!(
+        "dropped the reason \"moved\" from {} version(s)",
+        dropped.len()
+    );
     Ok(())
 }
 
@@ -1103,6 +1161,58 @@ async fn export(sup: &SupClient, reference: String, out: PathBuf) -> Result<()> 
         crate::client_paths::shown(&out.display().to_string())
     );
     Ok(())
+}
+
+/// `vmlab template trust`. The agreement is to the texts shown here, so one
+/// that changes while it is read stays refused.
+async fn trust(sup: &SupClient, reference: String, yes: bool) -> Result<()> {
+    let request = |agree| SupRequest::StoreTrust {
+        reference: reference.clone(),
+        agree,
+    };
+    let found: TemplateScripts = ask(sup, request(Vec::new())).await?;
+    let template = &found.template;
+    if found.scripts.is_empty() {
+        println!("{template} has no script that runs on this computer");
+        return Ok(());
+    }
+    if !found.shared {
+        println!("{template} is from a store of your account alone, so its scripts run already");
+        return Ok(());
+    }
+    let new: Vec<_> = found.scripts.iter().filter(|s| !s.agreed).collect();
+    if new.is_empty() {
+        println!("you agreed to each script of {template} already");
+        return Ok(());
+    }
+    for script in &new {
+        print!("{}", script_report(template, script));
+    }
+    let question = "Run this on this computer as your account at the first start of a machine?";
+    if !yes && !crate::cli::confirm(question)? {
+        bail!("no agreement, so the scripts of {template} do not run");
+    }
+    let agree: Vec<String> = new.iter().map(|s| s.sha256.clone()).collect();
+    let now: TemplateScripts = ask(sup, request(agree)).await?;
+    if now.template != *template || now.scripts.iter().any(|s| !s.agreed) {
+        bail!("{template} changed while you read it. Run the command again");
+    }
+    println!("agreed to the scripts of {template}. A changed script asks again");
+    Ok(())
+}
+
+/// One script for reading. Each line has a mark that the script cannot
+/// remove, so no text of it looks like a message of vmlab.
+fn script_report(template: &str, script: &TemplateScript) -> String {
+    let of = match &script.variant {
+        Some(variant) => format!("{template}#{variant}"),
+        None => template.to_owned(),
+    };
+    let mut out = format!("first-boot script of {of}, SHA-256 {}:\n", script.sha256);
+    for line in crate::cli::text::report(&script.text).lines() {
+        out.push_str(&format!("  | {line}\n"));
+    }
+    out
 }
 
 async fn import(
@@ -1294,7 +1404,7 @@ async fn registry_command(sup: &SupClient, command: RegistryCmd) -> Result<()> {
 // ---------------------------------------------------------------------------
 
 /// Round a byte count to a short human string (`1.8G`, `456M`, `512B`).
-fn human_size(bytes: u64) -> String {
+pub(crate) fn human_size(bytes: u64) -> String {
     const UNITS: [&str; 5] = ["B", "K", "M", "G", "T"];
     if bytes == 0 {
         return "-".to_string();

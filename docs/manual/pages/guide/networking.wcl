@@ -474,8 +474,8 @@ SRC
     for every privileged step. Each daemon proves a tier works on its host,
     loading the programs and pushing frames through throwaway taps or
     sockets, before using it. Without the helper's capabilities, or on
-    WSL 2, a daemon degrades to userspace silently. The installer offers to
-    grant the helper both capabilities with `setcap` (see
+    WSL 2, a daemon degrades to userspace silently. Machine installs and updates grant
+    the helper both capabilities automatically unless given `--no-fastpath` (see
     [Installation](gs_install)). The gateway MAC and the
     service and trunk ports never enter the kernel forwarding tables, so DHCP,
     DNS, NAT, rules and forwards behave identically on every tier. Force a

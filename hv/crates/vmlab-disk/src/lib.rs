@@ -22,6 +22,7 @@ use std::sync::Arc;
 pub mod ops;
 pub mod qcow2;
 pub mod raw;
+pub mod shared;
 
 pub type Result<T> = std::result::Result<T, Error>;
 
@@ -52,6 +53,9 @@ pub enum Error {
     SnapshotNotFound(String),
     #[error("image is read-only")]
     ReadOnly,
+    /// An image of a shared template store breaks its rules ([`shared`]).
+    #[error("{0}")]
+    Refused(String),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

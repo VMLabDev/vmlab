@@ -794,6 +794,10 @@ pub fn build(
     factory: &dyn DeviceFactory,
     paused: bool,
 ) -> Result<Vm, VmmError> {
+    // Before the first file is opened.
+    for store in &desc.template_stores {
+        vmlab_disk::shared::protect(store);
+    }
     if matches!(desc.machine, Machine::Raspi(_)) {
         return crate::raspi::build(desc, paused);
     }
@@ -2494,6 +2498,7 @@ mod tests {
             apple_dcp_interface: None,
             apple_sep_state: None,
             apple_sep_session: None,
+            template_stores: Vec::new(),
             serial_log_port: Default::default(),
             hyperv: vec![],
             display: None,
@@ -3099,6 +3104,48 @@ mod tests {
         let err = err.to_string();
         assert!(err.contains("serial") && err.contains("COM1"), "{err}");
     }
+    /// T1 and T2 of `docs/plans/machine-install/DESIGN.md`: the stores that
+    /// the description names are protected before the first disk is opened.
+    #[test]
+    fn a_disk_in_a_template_store_of_the_description_has_its_rules() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = dir.path().join("store");
+        let version = store.join("x86_64/t/1");
+        std::fs::create_dir_all(&version).unwrap();
+        let secret = dir.path().join("secret");
+        std::fs::write(&secret, [7; 512]).unwrap();
+        let (base, clone) = (version.join("disk.qcow2"), dir.path().join("clone.qcow2"));
+        std::os::unix::fs::symlink(&secret, &base).unwrap();
+        vmlab_disk::ops::create_qcow2(&clone, 512, Some(&base), Some("raw")).unwrap();
+        let disk = Disk {
+            channel: None,
+            unit: None,
+            pci: None,
+            bus: Default::default(),
+            port: None,
+            cdrom: false,
+            id: "disk0".into(),
+            path: Some(clone),
+            format: DiskFormat::Qcow2,
+            read_only: false,
+            vmstate: false,
+            synced_by_maker: false,
+        };
+        crate::factory::open_image(&disk).unwrap();
+
+        let mut d = desc();
+        d.template_stores = vec![store];
+        d.boot = Boot::Kernel {
+            kernel: dir.path().join("none"),
+            initrd: None,
+            cmdline: String::new(),
+            dtb: None,
+        };
+        build(&d, &crate::factory::NoDevices, true).err().unwrap();
+        let why = crate::factory::open_image(&disk).err().unwrap();
+        assert!(why.to_string().contains("is a link"), "{why}");
+    }
+
     #[test]
     fn usb_and_tablet_must_share_one_controller() {
         let dir = tempfile::tempdir().unwrap();

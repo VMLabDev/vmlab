@@ -69,7 +69,7 @@ verdicts remain explicit in the result. The script changes no default.
 ## Workloads
 
 Per guest arch (aarch64, riscv64), per vCPU count (1 and 4), N repeats,
-from the local vmlab templates (`~/.local/share/vmlab/templates/<arch>/`;
+from the local vmlab templates (`/var/lib/vmlab/templates/<arch>/` and the private `~/.local/share/vmlab/templates/<arch>/`, or `VMLAB_BENCH_TEMPLATE_ROOT` alone;
 newest version dir; a fresh qcow2 overlay per repeat — the template is never
 written):
 

@@ -1,9 +1,9 @@
 # Machine install: the design
 
 > **Partly built.** This is the design for installing vmlab once for the whole machine.
-> Sections 3, 4 and 5, L3, L4, T6 and the release file of I1 are in the code. No installer
-> makes the shared store yet.
-> Until it is released, [the manual](../../manual/) describes the install that exists.
+> Sections 2 to 6, 9 and 10 are in the code. No release has the new layout yet, so
+> `install.sh` installs each released version per user, as before.
+> [The manual](../../manual/) describes both layouts and how the signed list selects one.
 
 vmlab is installed for the machine and not for one account. Each user still has an own
 daemon, own labs and an own configuration. Templates are shared by the members of the
@@ -20,7 +20,7 @@ that a rule is wrong, the part that finds it changes the rule here and says why.
 
 | Path | Owner, mode | Content |
 |---|---|---|
-| `/usr/local/lib/vmlab/<build>/` | `root:root` 0755 | One complete version: `bin/`, `hv/`, `guest/`, `config-weave/`, `share/` |
+| `/usr/local/lib/vmlab/<build>/` | `root:root` 0755 | One complete version: `bin/`, `hv/`, `guest/`, `config-weave/`, `share/`, and `system/` with the unit |
 | `/usr/local/lib/vmlab/<build>/bin/vmlab-fastpath` | `root:vmlab` 0750, two capabilities | The helper of the fast path |
 | `/usr/local/lib/vmlab/current` | `root:root` | Link to the version in use |
 | `/usr/local/bin/vmlab`, `vmlab-hv`, `vmlab-hv-viewer`, `config-weave` | `root:root` | Links through `current` |
@@ -44,8 +44,10 @@ where they are, private to the account.
   that run afterwards name one build.
 - **L2.** An install fills a new folder beside the others, checks it, sets the modes and
   the capabilities, and then renames a new link over `current`. Nothing in a folder
-  changes after that. *Test (6):* as L1, and a second install of the same build changes no
-  file.
+  changes after that. When a folder of the same build is damaged, or `--no-fastpath`
+  changes the rights of its helper, the repaired one is a new folder, `<build>-2`, and
+  the link turns to it. *Test (6):* as L1, and a second install of the same build changes
+  no file.
 - **L3.** vmlab finds its own parts from its own real path: `../guest`, `../hv/bin`,
   `../config-weave` and `vmlab-fastpath` beside it. `VMLAB_GUEST_ASSET_DIR` comes before
   that, and the places of today come after it. What somebody wrote for config-weave and
@@ -143,8 +145,11 @@ where they are, private to the account.
   file that is written in such a folder is never written through a link. The same holds for
   `.oci-pull`, `<arch>` and `<name>`: where one is a link, a pull, an install, a removal and
   the recovery of an interrupted swap do nothing behind it. Only the store folder itself may
-  be one (S6). *Test (2):* unit tests with a link in place of each of these folders, in a
-  staging folder and on the way to it, and with a swap after the folder was opened. Two
+  be one (S6). Each write, rename and removal goes to a name in a folder that is open
+  (`Held` in `src/staging.rs`), so the result is in the folder that was checked whatever has
+  its name by then. *Test (2):* unit tests with a link in place of each of these folders, in
+  a staging folder and on the way to it, and with a swap after the folder was opened, for
+  `<arch>`, `<name>` and the version and for a write, a rename and a removal. Two
   accounts: a link at `.oci-pull`.
 
 ## 5. Protection of templates in use (Q3)
@@ -212,28 +217,44 @@ enough for it. A shared store needs them when a template is used too:
 | Backing file of the base and of variants, external data file | Yes | No. Added by T2 |
 | Names in the metadata | Yes | Only the names that the user wrote. Added by T3 |
 | First-boot script | Trusted repository, or `--trust-scripts` | No. Added by T4 |
-| Firmware variables, boot logo, m1n1 and boot files | They exist | They exist. Added by T1 |
+| Firmware variables, boot logo, m1n1, boot files and the SEP's files of macOS | They exist | They exist. Added by T1 |
 
-- **T1.** In the shared store each file of a version is opened below the folder of the
-  version, and a link anywhere on the way is refused (`openat2` with
-  `RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS`). It must be a regular file. *Test (2):* a link
-  in place of each file in the table.
+- **T1.** In the shared store each file of a version is opened from the folder of the
+  store down, and a link anywhere on the way is refused (`openat2` with
+  `RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS`). It must be a regular file. The first design
+  said from the folder of the version down. That folder is itself found through `<arch>`
+  and `<name>`, which each member can replace, so the way starts where only root writes.
+  The code is `vmlab_disk::shared`. A process names the stores once, and each open there
+  asks it, so that no caller can forget the rule. A path that leads into the store
+  through a link outside of it (V3) gets the rules too. vmlab-hv gets the stores in the
+  machine description. The marks of section 5 and the chains that the private list follows
+  have the rules too. *Test (2):* a link in place of each file in the table and of each
+  folder above it, and two accounts.
 - **T2.** The base has no backing file, a variant has exactly `../../disk.qcow2`, and none
   has an external data file. The check belongs to the code that opens the chain
   (`vmlab-disk`, so also vmlab-hv), on the file that it has open, at each start and not
   only at the clone. A check before the start could be passed by a change after it.
   The fallback `qemu-img` opens files itself, so there the check comes before it, and the
   manual says that this is weaker. *Test (2):* a variant that names a private file, put
-  there before the clone, and after the clone before a second start.
-- **T3.** Architecture, name and version in the metadata are those of the folder. *Test
-  (2):* unit test.
+  there before the clone, and after the clone before a second start, with both image
+  tools.
+- **T3.** Architecture, name and version in the metadata are those of the folder. A list
+  leaves a version out that says something else. *Test (2):* unit test.
 - **T4.** A script of a template runs on the host with the rights of the user, and can read
   each file of the user. So a script from the shared store runs only when the account has
   agreed to exactly this text. An install by the account itself counts as this, after the
-  checks of today. For a template that another member installed, `up` stops and prints the
-  command `vmlab template trust <template>`, which shows the script and keeps its SHA-256
-  in the state of the account. vmlab reads the script once, and runs the text that it
-  checked. *Test (2):* two accounts: refused, agreed, and refused again after a change.
+  checks of today. A variant that it adds counts for the script of this variant alone,
+  because the base and the other variants can be from another member. An import takes the
+  metadata from the archive itself and writes none into its staging folder, where another
+  member could replace it before the agreement. For a template that
+  another member installed, `up` stops before it makes the clone and prints the command
+  `vmlab template trust <template>`, which shows the script and keeps its SHA-256 in
+  `trusted-scripts/` of the state of the account. vmlab reads the script once, and runs
+  the text that it checked. A build on such a template asks too, because it runs the
+  script of its source. Without a terminal the command needs `--yes`, so that a program
+  can agree only when somebody wrote this down. *Test (2):* two accounts: refused, agreed,
+  and refused again after a change. *Test (2):* an import while another member puts other
+  metadata into its staging folder.
 - **T5.** Other settings in the metadata (profile, CPUs, memory, firmware, display, logins)
   only describe the guest. A `login` in a template has its password in plain text, and
   each member can read it. So the manual says: no password in a shared template that is
@@ -276,7 +297,7 @@ enough for it. A shared store needs them when a template is used too:
   ```
   Your account is in the group vmlab now. To use it, restart the computer.
   Without a restart:
-    1. Stop your labs (vmlab down in the folder of each lab) and run: vmlab daemon stop
+    1. Run: vmlab daemon stop. It also stops your labs.
     2. Save your work and log out. The next step ends every program of your account.
     3. As another user or as root: sudo systemctl restart user@<uid>.service
     4. Log in again.
@@ -388,17 +409,18 @@ What a member reaches through the helper, from a review of its code:
   so a local build works too. `install.sh` is public after each merge, before a release
   with the new layout exists, so this rule comes with the first change of the script. On a
   machine with the new layout, and when started with `sudo` from an account, an older version
-  is refused, and the text has the right command. *Test (6):* the new script with `--version
-  0.53.0-alpha --insecure-skip-signature` gives the same files as the old script with the
-  same options. The option is needed because this version may have no signature. Without it
-  both scripts stop with the same text, which names the option. A build of our own is tested
+  is refused, and the text has the right command. *Test (6):* compare the files installed with `--version 0.53.0-alpha`
+  by the old and new scripts. This release is signed. A build of our own is tested
   with a throwaway key and `--release-key`.
 - **I2.** The script can be started with `sudo`, or without it, when it asks for it once. The
   work of root is one text inside the script, as the text for the helper is today. Root
   downloads into a folder that only root can write, and checks and installs from there. It
   takes no file, no path of a program and no variable from the account. `cosign` runs as
   root only when root owns it and its folder. Otherwise it runs as the account, on files
-  that the account can only read. *Test (6):* an account that replaces each file it can
+  that the account can only read. Root resolves a path that somebody can have put a link in
+  one time, checks the real path and uses only that one. The variables of the script count only when root gets
+  them (`sudo NAME=... sh install.sh`), and the file of `--release-key` must be one that
+  only root can change. *Test (6):* an account that replaces each file it can
   reach during the install changes nothing that is installed.
 - **I3.** It creates the group as a system group, and adds the account that called `sudo`, or
   the one of `--user <name>`: the groups of G3 and lingering. Started by root without
@@ -409,13 +431,17 @@ What a member reaches through the helper, from a review of its code:
   `setcap` gives a warning, and the install goes on. *Test (6):* an install on a `nosuid`
   mount ends with exit code 0 and the warning.
 - **I5.** An update stops no daemon and no lab. It names the accounts whose daemons still run
-  the old version, and what each has to do: stop the labs, `vmlab daemon stop`, and the next
-  command starts the new one. *Test (6):* as L5.
+  the old version, and what each has to do: `vmlab daemon stop`, which stops the labs, and the
+  next command starts the new one. The new `vmlab` refuses to manage the labs of an older
+  daemon, also with `vmlab down`, so the text names the program of the old folder for that. *Test (6):* as L5.
 - **I6.** `--uninstall` stops when daemons run, and names their accounts. With a yes for each
   account it stops them, which stops their labs. Then it removes the links, all version
   folders and the unit. It asks for each of these by itself: the shared templates, with the
   accounts that have marks. The group, only when the templates are gone, because its number
-  could go to another group. It never touches labs, private stores or configurations, and says
+  could go to another group. Root deletes nothing in the store: each owner of something in
+  it does, with the rights of that account (M7). While the port service of server mode is
+  installed it stops, because only `vmlab server uninstall` removes that. In a VM made by
+  vmlab the guest agent, a file beside the version folders, stays. It never touches labs, private stores or configurations, and says
   where they are. It names lingering and the groups `kvm` and `render`, which stay. *Test
   (6):* VM: removal with no to all, and with yes to all.
 - **I7.** Each question has the answer no by default, and without a terminal the answer is no.
@@ -430,25 +456,29 @@ The upgrade works from **v0.51.0-alpha**. An older install is left as it is. The
 to install v0.53.0-alpha with the same script first (`--version 0.53.0-alpha`, per user as
 before), to start each lab once, and to run the upgrade after that.
 
-v0.53.0-alpha may have no signature. The script then stops and names the option
-`--insecure-skip-signature` itself, as it does today. The text for an older install says this
-before the user starts the step: with the option only the checksums are checked, and they do
-not prove who made the files. The script never adds the option by itself. *Test (7):* an
-install older than v0.51.0-alpha follows the printed steps to the end, with a version that has
-no signature.
+v0.53.0-alpha is signed, so this step verifies it with the existing release key, as each
+install does. Versions v0.50 through v0.52 remain unsigned. The installer asks the new vmlab
+(`vmlab account upgrade --check`) before it changes anything, also before it adds a member.
+The step in between is allowed on a machine that has the new layout already. *Test (7):*
+start with an install older than v0.51.0-alpha and follow the printed steps to the end.
 
-The installer never works in a home as root. It runs `vmlab account upgrade` as the
-account, which gets its new groups at once that way. Each other user of the machine runs the
+The installer never works in a home as root. Its last step is `vmlab account upgrade` as the
+account, which gets its new groups at once that way. It hands over the terminal only when this
+account sits at it: with `--user` for another account nobody is asked. The variables come from
+a login shell of the account, because those of the installer are of root. Each other user of the machine runs the
 same command without root. The command does these steps, and can be run again at any time:
 
 - **V1. Find.** It looks for vmlab in `~/.local/bin`, in the `PATH` of a login shell, and at the
   program of the running supervisor. It looks for guest files in the data folder and in
   `VMLAB_GUEST_ASSET_DIR`. `--old-bin-dir` and `--old-guest-dir` name other places. A file
   counts as an old install only when it says so itself (`--version`, the layout of the guest
-  files). *Test (7):* installs with each option of the old script, with `HOME` of root.
+  files). An account that cannot open the shared store is asked nothing and keeps all,
+  because the new vmlab does not work for it yet. *Test (7):* installs with each option of the old script, with `HOME` of root.
 - **V2. Wait for labs.** Templates and programs are moved or removed only when no daemon and no
   machine of the account runs. Otherwise it asks, for each lab by name, whether to stop it.
-  Without a yes the new version is installed, and the rest is listed as left to do. *Test
+  Without a yes the new version is installed, and the rest is listed as left to do. Daemons can
+  be below `/run/user/<uid>` and below `/tmp` (A11), and a lab daemon can be there without a
+  supervisor. Both places are looked at. A supervisor without a lab stops without a question. *Test
   (7):* a running lab, with yes, with no, and without a terminal.
 - **V3. Move templates, one version at a time.** At the old place stays a link for each version,
   because disks of labs, snapshots and frozen generations name the old path. The links
@@ -460,13 +490,18 @@ same command without root. The command does these steps, and can be run again at
     into place, rename the old version to `.old-<version>`, put the link in its place,
     delete `.old-<version>`.
 
+  The account agreed to the scripts of its own templates when it installed them, so the
+  upgrade keeps this agreement (T4) for each version that it moves.
+
   One folder link for the whole store was not taken. It cannot be put in place while the
   folder is there, it fails as a whole, and it leaves no private store (S3). *Test (7):* a lab
   with a snapshot, a variant and a frozen generation starts before and after the move, on one
   file system and on two.
 - **V4. A break.** `.moved-<version>` without the version: when the shared store has the
-  version, the link goes into place, and otherwise it is deleted. `.old-<version>` without
+  version, the link goes into place, and otherwise it is deleted. When the shared store cannot
+  be read, or is not mounted, both links stay until it can. `.old-<version>` without
   the version goes back, which each older version of vmlab does too. With it, it is deleted.
+  A partial copy goes before the free space is measured.
   This runs at each start of the daemon and of the command. *Test (7):* kill after each step,
   then run again. No version is lost, and the lab starts.
 - **V5. The same version is there already.** When the disks have the same bytes and the metadata
@@ -474,7 +509,7 @@ same command without root. The command does these steps, and can be run again at
   in the private store and goes on being used by this account (S3). The text names it. *Test
   (7):* two users, equal and different.
 - **V6. Too little room.** On two file systems it prints the size and the free space before the
-  question. It moves a version only when it fits with 5 % to spare, and lists the rest. What
+  question. It moves a version only when the free space is its size and 5 % more, and lists the rest. What
   is left works from the private store. S6 is the way to a larger disk. *Test (7):* a small
   file system.
 - **V7. A store that is a link.** The command follows it and names the real folder in the

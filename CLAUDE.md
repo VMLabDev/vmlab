@@ -268,7 +268,7 @@ Module map under `src/`:
   hostile input and its target.
 - `own_parts.rs` — the parts of this vmlab's own install (§4): `guest/`,
   `hv/bin/` and `config-weave/` beside the `bin/` of its real path, which come
-  before the places outside of it, and the warning when `vmlab_hv` names a
+  before the places outside of it, the text for a vmlab-hv that is missing, and the warning when `vmlab_hv` names a
   vmlab-hv of another version. Every lookup of vmlab-hv goes through its
   `hypervisor`.
 - `instance.rs` — lab instances (ADR-0011's amendment, PRD §3.2): the
@@ -307,12 +307,15 @@ Module map under `src/`:
   session runs `vmlab-hv-viewer`.
   `cli/app.rs` is the `vmlab app` verb over it.
 - `template/` — store (`place.rs` decides which one: the shared one of a group with
-  the account's private one beside it, or the private one alone, ADR-0024), qemu-img, builds, artefact cache, registry catalog
+  the account's private one beside it, or the private one alone, ADR-0024;
+  `trust.rs` keeps which scripts of a shared one the account agreed to), qemu-img, builds, artefact cache, registry catalog
   search; `cli.rs` is the `vmlab template` surface, a pure protocol client
   since the supervisor took ownership of the store (ADR-0010);
   `store/uses.rs` is which versions the disks of this account need: the private
   list and the marks in a shared store (section 5 of the machine-install design),
-  which `labd/template_uses.rs` writes before each disk on a template.
+  which `labd/template_uses.rs` writes before each disk on a template;
+  `store/moving.rs` moves an account's own versions into the shared store, each
+  with a link at its old place, and ends a move that a break stopped.
 - `oci/image/` — standard container-image pull: docker/OCI manifests,
   layer flatten (whiteouts → squashfs via sqfstar), digest-addressed cache.
 - `guest_asset.rs` + `guest/` — the container micro-VM kernel/initramfs:
@@ -378,6 +381,11 @@ Module map under `src/`:
   starts the supervisor of each user (`docs/plans/machine-install/DESIGN.md`
   section 7; its text is `build/vmlab-daemon.service`), and whether it starts
   with the machine.
+  `cli/account.rs` is `vmlab account upgrade` (section 10 of the same design),
+  which `install.sh` runs last, as the account: what an older install.sh put into
+  the home (`account/find.rs`), the variables of a login shell (`shell.rs`), what
+  runs and its end after a yes (`daemons.rs`) and the `vmlab_hv` lines of the host
+  configuration (`hypervisor.rs`).
   `cli/server.rs` is `vmlab server`; `cli/server_setup.rs` its `install` and
   `uninstall` (section 10), the units of each account and the server half of
   `status`.
@@ -590,6 +598,13 @@ throughout the code and commit messages.
   feature past the phase vmlab-hv has delivered (its tag in `features.py`).
   QEMU runs no machine (§22.8), so `--hypervisor qemu` has nothing left to
   run.
+- `install.sh` has two layouts. The signed list of a release decides: with
+  `vmlab-system-<version>.tar.gz` in it, one install for the whole machine
+  (`docs/plans/machine-install/DESIGN.md`, section 9), else the install per user.
+  What root runs is one text in the script (`root_text`), which gets no file, path or
+  variable from the account. `scripts/test_machine_install.py` runs it in `bwrap`
+  in the merge bar, and `just ci::install-accounts-test` with real accounts on five
+  distributions, outside of it.
 - `just release::local` builds one version on the build host (helios) into a
   release directory — the six assets, `SHA256SUMS`, `provenance.json` and the
   signature of `scripts/release-sign.sh` — and `just release::publish` uploads

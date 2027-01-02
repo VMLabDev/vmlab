@@ -74,9 +74,9 @@ page cmd_console {
   p <<DOC
     The native binary comes from `host.vmlab_hv_viewer` when set. Otherwise
     vmlab looks for `vmlab-hv-viewer` beside the configured `host.vmlab_hv`,
+    then in `../hv/bin` relative to the real vmlab executable directory,
     then on `PATH`. A missing native viewer prints a one-line installation
-    notice and falls back to VNC. Install the viewer from
-    the vmlab-hv release bundle built from `hv/`; it is a separate binary. The optional
+    notice and falls back to VNC. The machine installer includes the viewer. The optional
     `host.viewer_release_chord` is passed as `--release-chord`, for example
     `ctrl_r+alt_r`. Without it, the viewer uses left Ctrl+Alt.
   DOC

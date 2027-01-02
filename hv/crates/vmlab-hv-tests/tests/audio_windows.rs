@@ -31,8 +31,7 @@ fn template() -> Option<PathBuf> {
         );
         return Some(path);
     }
-    let root = PathBuf::from(std::env::var_os("HOME")?)
-        .join(".local/share/vmlab/templates/x86_64/windows-11");
+    let root = vmlab_hv_tests::installed("templates/x86_64/windows-11");
     let mut disks: Vec<_> = std::fs::read_dir(root)
         .ok()?
         .filter_map(Result::ok)
@@ -156,10 +155,7 @@ fn windows_hda(quality: bool, load: bool, private_pipewire: bool) {
     }
     let firmware = std::env::var_os("VMLAB_HV_FIRMWARE_DIR")
         .map(PathBuf::from)
-        .unwrap_or_else(|| {
-            PathBuf::from(std::env::var_os("HOME").unwrap())
-                .join(".local/share/vmlab/guest/firmware/x86_64")
-        });
+        .unwrap_or_else(|| vmlab_hv_tests::installed("guest/firmware/x86_64"));
     let code = firmware.join("OVMF_CODE_4M.secboot.fd");
     let vars = firmware.join("OVMF_VARS_4M.ms.fd");
     for path in [&code, &vars] {

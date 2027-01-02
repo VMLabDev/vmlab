@@ -30,50 +30,36 @@ installer can verify the vmlab release signature.
 curl -fsSL https://vmlab.io/install.sh | sh -s -- --pre   # vmlab is pre-release only for now
 ```
 
-**To update vmlab and [config-weave][config-weave] together**, rerun the
-same command. It leaves matching config-weave binaries in place. Add
-`~/.local/bin` to your PATH and check with `vmlab --version` and
-`config-weave version`. The tools have separate version numbers.
+Run the installer again to update. The signed `SHA256SUMS` selects the
+layout. Releases with `vmlab-system-<version>.tar.gz` use sudo to install
+vmlab, the matching vmlab-hv and viewer, guest files and [config-weave][config-weave]
+together. The commands in `/usr/local/bin` point through
+`/usr/local/lib/vmlab/current`. Check with `vmlab --version` and `vmlab doctor`.
 
-The installer puts both commands in `~/.local/bin`. Under `$XDG_DATA_HOME`
-(default `~/.local/share`), it installs the kernel, initramfs and agents in
-`vmlab/guest` and the pinned Linux and Windows x86_64 playbook binaries in
-`config-weave/bin`. On WSL2, the Linux command runs inside your distro.
-vmlab copies the Windows executable to Windows guests. If you set
-`config_weave_bin_dir` or `VMLAB_CONFIG_WEAVE_DIR`, vmlab looks there instead.
+The installer adds your account to `vmlab` and available device groups
+(`kvm` and, where needed, `render`). Reboot to apply membership. Run labs
+without sudo. Each member has a systemd user service with lingering for
+boot startup. Without systemd, including on WSL 2 without systemd, the
+daemon starts on demand. Add a second account with `--user NAME` alone.
+Use `--uninstall` to remove the programs and unit. Shared templates and
+the group each require separate confirmation.
 
-`--no-guest` skips both guest assets and config-weave. `--guest-dir <dir>`
-relocates only the vmlab guest assets. See `--help` for other options or
-[Building](#building) to build from source.
+Members must trust each other with their guests. They can read, replace
+and delete templates under `/var/lib/vmlab/templates`. Never reuse a
+password from a shared template. Labs, settings and private templates
+under `~/.local/share/vmlab/templates` remain per user.
 
-New modern x86_64 KVM VMs use vmlab-hv. Install its bundle from the same
-release as the CLI. Set `VERSION` to that release's version without the `v`:
-
-```sh
-VERSION=0.9.0-alpha
-ASSET="vmlab-hv-$VERSION-linux-x86_64.tar.gz"
-curl -fLO "https://github.com/VMLabDev/vmlab/releases/download/v$VERSION/$ASSET"
-curl -fLO "https://github.com/VMLabDev/vmlab/releases/download/v$VERSION/$ASSET.sha256"
-sha256sum -c "$ASSET.sha256"
-mkdir -p "$HOME/.local/opt"
-tar -xzf "$ASSET" -C "$HOME/.local/opt"
-export PATH="$HOME/.local/opt/vmlab-hv-$VERSION-linux-x86_64/bin:$PATH"
-```
-
-Keep the extracted directory together: it includes the native console viewer,
-virglrenderer 1.3.0 and its patched Venus render server, with relative library paths.
-The Windows 3D driver lives under guest/win3d/ and has separate win3d-v* releases.
-Its `README` lists the host graphics and audio libraries still required.
-Alternatively, set `host { vmlab_hv = "/absolute/path/to/bin/vmlab-hv" }`
-in `~/.config/vmlab/config.wcl`, after `import <vmlab-host.wcl>`.
-The viewer is discovered beside that launcher. Download the hypervisor
-bundle separately on each update.
+Older releases through v0.53.0-alpha install into `~/.local/bin` with
+guest files in `~/.local/share/vmlab/guest` by default. Only those
+releases need a separate hypervisor download. See the
+[Install chapter](docs/manual/pages/getting-started/install.wcl) for
+both layouts and [Building](#building) for source builds.
 
 ## Architecture
 
 Two-tier daemon system (PRD §3):
 
-- **Supervisor (`vmlabd`)** — one per user, auto-started by the CLI. Owns lab
+- **Supervisor (`vmlabd`)** — one per user, started by systemd or on demand. Owns lab
   lifecycle, the lab registry, global segments, template-store writes,
   host-level watchdogs, and an aggregated event stream.
 - **Lab daemon** — one per running lab, owning that lab's hypervisor processes,
@@ -257,10 +243,10 @@ Full releases add `just ci::hv-gate` and the whole e2e suite. Outside full
 releases, run these full tests only by hand.
 
 Runtime tools expected on the host: `vmlab-hv` and `/dev/kvm` for x86 guests,
-`qemu-system-<arch>` for aarch64 and riscv64 guests, `qemu-img`, `swtpm`,
+vmlab-hv for emulated aarch64 and riscv64 guests, optional `qemu-img`, `swtpm`,
 `tesseract` (OCR), an ISO tool (`xorriso`/`genisoimage`), `mtools` +
 `mkfs.vfat` (floppy building), `sqfstar` from `squashfs-tools` (required for
-containers), and a VNC viewer (`remote-viewer` preferred) for `vmlab console`.
+containers), and a VNC viewer for fallback if the bundled viewer is unavailable.
 Shared folders use `virtiofsd` when host and guest both support it and fall
 back to a bundled unprivileged `smbd`, so having both covers every guest.
 
@@ -274,8 +260,9 @@ selected tier, and an unavailable fast path silently falls back to userspace.
 The fast path needs `CAP_BPF` and `CAP_NET_ADMIN`. Only its helper,
 `vmlab-fastpath`, installed beside `vmlab`, holds them: the daemons ask it to
 create taps and to load, attach and update vmlab's own BPF programs, and it
-refuses every other request. `install.sh` offers to grant the helper those
-capabilities with `sudo setcap` (`--fastpath` / `--no-fastpath`); the `vmlab`
+refuses every other request. `install.sh` sets both capabilities on the helper
+on every machine install and update unless you pass `--no-fastpath`. If
+the capability probe fails it warns and continues. The `vmlab`
 binary never gets one.
 
 The AF_XDP tier supports QEMU and vmlab-hv VMs. The daemon creates TAP queues
