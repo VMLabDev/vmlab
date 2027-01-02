@@ -4390,6 +4390,7 @@ dependencies = [
  "vmlab-link",
  "vmlab-port",
  "vmlab-tap",
+ "vmlab-vpx",
  "wcl_lang",
  "zstd",
 ]
@@ -4777,6 +4778,13 @@ name = "vmlab-tap"
 version = "0.1.0"
 dependencies = [
  "libc",
+]
+
+[[package]]
+name = "vmlab-vpx"
+version = "0.1.0"
+dependencies = [
+ "cc",
 ]
 
 [[package]]

@@ -2955,6 +2955,7 @@ dependencies = [
  "vmlab-hv-firmware",
  "vmlab-hv-proto",
  "vmlab-link",
+ "vmlab-vpx",
  "wcl_lang",
  "zstd",
 ]
@@ -3128,6 +3129,13 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "tokio-rustls",
+]
+
+[[package]]
+name = "vmlab-vpx"
+version = "0.1.0"
+dependencies = [
+ "cc",
 ]
 
 [[package]]

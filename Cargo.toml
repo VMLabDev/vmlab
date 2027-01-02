@@ -105,6 +105,9 @@ reqwest = { version = "0.13", default-features = false, features = ["rustls", "j
 # A crate of its own, because the port service (`server/port`) links it without
 # the rest of vmlab.
 vmlab-link = { path = "server/link" }
+# VP9 for an area of the console that changes all the time (§23.2): libvpx, built from
+# the source in `server/vpx/vendor`.
+vmlab-vpx = { path = "server/vpx" }
 # The files of a client as a mount on the server (§23.4). It changes its interface
 # in each version, so the version is fixed and only `client_mount/fuse.rs` uses it.
 fuser = "=0.23.0"
@@ -167,6 +170,10 @@ dbg_macro = "warn"
 # invocations per unroll_restart workgroup. Keep the test profile's debug
 # assertions and overflow checks while optimizing that interpreter.
 [profile.test.package.vmlab-hv-agx]
+opt-level = 2
+
+# The colours of each pixel of a video, in each picture.
+[profile.test.package.vmlab-vpx]
 opt-level = 2
 
 # The tests of the buffer for sound go through 30 minutes of it.

@@ -1,0 +1,20 @@
+[package]
+name = "vmlab-vpx"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+links = "vpx"
+description = "VP9 in 4:4:4 for the console of vmlab's server mode (unfinished)"
+
+# The source of libvpx is in vendor/libvpx (README.md says why and what to check).
+
+[build-dependencies]
+cc = "1"
+
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
+[lints.clippy]
+undocumented_unsafe_blocks = "warn"
