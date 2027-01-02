@@ -53,7 +53,13 @@ class WindowsInstall(unittest.TestCase):
             self.assertRegex(constant(f"{name}Sha"), r"^[0-9a-f]{64}$")
             self.assertTrue(constant(f"{name}Url").startswith(f"https://{maker}/"))
         self.assertIn(f"/{constant('wslVersion')}/wsl.{constant('wslVersion')}.", constant("wslUrl"))
-        self.assertNotIn("insecure-skip-signature", TEXT)
+
+    def test_t3_the_script_never_skips_the_signature(self):
+        # B4 only names the option, in the way back that it prints for a version without one.
+        way_back = re.search(r"^    function Get-WayBackInside\(.*?^    }$", TEXT, re.M | re.S)[0]
+        self.assertNotRegex(way_back, r"Invoke-")
+        self.assertEqual(way_back.count("insecure-skip-signature"), 1)
+        self.assertNotIn("insecure-skip-signature", TEXT.replace(way_back, ""))
 
     def test_d3_the_packages_have_what_install_sh_asks_for(self):
         listed = set("".join(re.findall(r"'([^']*)'", re.search(r"\$packages = (.*?)\n\n", TEXT, re.S)[1])).split())

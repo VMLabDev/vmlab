@@ -313,7 +313,7 @@ computer, 3010 Windows must restart first, as the MSI of Windows says it.
   `/usr/local/lib/vmlab-setup/`, owned by root (I2 of the machine install), and puts this folder in
   the `PATH` of `install.sh` only. It has 148 MB, and stays for the next update. In an existing
   distribution it is the same, beside a cosign that the user may have. The script never uses
-  `--insecure-skip-signature`. *Test (3):* the pins in both files are equal (`just ci::check`).
+  `--insecure-skip-signature`. It only names it in the way back of B4. *Test (3):* the pins in both files are equal (`just ci::check`).
 - **T4.** The command is a file of the release, `vmlab-windows-<version>-x86_64.exe`, in the signed
   `SHA256SUMS`. `install.sh --version <version> --fetch` downloads and checks it into a new folder
   that only root can write. Windows copies it from `\\wsl.localhost\...`, compares its SHA-256 with
@@ -517,9 +517,18 @@ snapshot from the old vmlab brings the old state back.
 |---|---|---|
 | U2 | The plain line and `-Distribution`, both without a terminal | Exit code 1. The SHA-256 of 9,288 files and links in the distribution is the same before and after |
 | U2, B1 | From v0.53.0-alpha with its lab running, yes to each question | The copy of 2.7 GB is made, the lab is stopped after its question, the templates move to the shared store and the old programs are gone. The lab works |
+| U2, B1 | From v0.51.0-alpha, with a yes to `.wslconfig` and to `wsl --shutdown` too | The question names the distributions that run. Then the same as above, and the lab works |
+| B3, B5 | The printed way back to v0.51.0-alpha | The old vmlab and the lab work in the copy. The lines name the copy of `.wslconfig` |
+| B4 | No copy: from v0.54.0-alpha, and from v0.51.0-alpha in the home | `install.sh --version` brings the older one back in place. For v0.51.0-alpha `--uninstall` comes first, its question about the templates gets a no, and the links to them stay |
 | B1 | A break after the copy, then the same line | The next run offers the copy that is there |
 | B3 | The printed way back to v0.53.0-alpha, each line as it stands | `wsl --import` makes only the last folder of its path, so the lines make the folder first. The copy has the default user, the old vmlab, the files and the lab, and the lab works |
 | R1, R2 | `-Uninstall` after an upgrade in a distribution of the user | The command and its entry in `PATH` are gone, and the running lab goes on. The text names the line that removes vmlab in the distribution |
+| U1, U5 | From one release to the next, with a lab that runs | vmlab comes first. No: the lab goes on, exit code 1, and the text names the lab and the command that is left. Yes: nothing is left, and the lab and its snapshot work. Also in PowerShell 7.7.1 |
+| U4 | The same while a `vmlab.exe` runs | It gets the name `vmlab.exe.old`, and at the next update the name `vmlab.exe.old2`. Both are gone at the next run after its end |
+| U2 | An update that is killed at five places: in `install.sh`, after it, after `vmlab account upgrade`, before the command and after it | Each time the old command runs the new vmlab, and the same line goes to the end in 40 to 77 s |
+| R2 | `-Uninstall` for the own distribution: without a terminal, and with its name in capitals | The distribution stays |
+| R2 | The script killed after the command is gone | The distribution is whole. The next `-Uninstall` finds it |
+| R2 | The name typed | The labs and templates were listed with their sizes, and the lab that ran. The distribution and its folder are gone, and the ones of the user are as before |
 | R1 | `-Uninstall` with nothing installed | Exit code 1, and nothing changes |
 | X5, I10 | Yes to the change of `.wslconfig`, no to `wsl --shutdown`, then the same line | It stops before it changes the distribution, and names the shutdown that is still to do |
 
