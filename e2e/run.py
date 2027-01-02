@@ -77,6 +77,7 @@ SCENARIOS = [
     "fastpath",
     "unsupported",
     "store_accounts",
+    "machine_install",
 ]
 
 
