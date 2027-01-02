@@ -64,7 +64,8 @@ pub mod usc {
     /// every texture that it reads from the other words.
     pub const EMPTY: u8 = 0x08;
     /// 32 bits for the uniforms (G2559, card #3640), mark TR: no public source
-    /// names it. The loader of a list of 13.5 starts with it ([`super::Load`]).
+    /// names it. The loader of a list of 13.5 starts with it ([`super::Load`]),
+    /// and a kernel of 27.3.1 has one among the usual words (G2577, card #3731).
     pub const CONSTANT: u8 = 0x5d;
     pub const SHADER: u8 = 0x0d;
     pub const UNIFORM: u8 = 0x1d;
@@ -183,6 +184,11 @@ pub struct UscList {
     /// the shader word's (GZ10d).
     pub samplers: Vec<TextureWord>,
     pub uniforms: Vec<UniformWord>,
+    /// The [`usc::CONSTANT`] words of the program (G2577, card #3731): the first
+    /// of two uniform halves, and their value. A real M1 with our own kernel in
+    /// each order of the words: a uniform word that fills the same half wins
+    /// wherever it is in the list, and of two constants the later one does.
+    pub constants: Vec<(u32, u32)>,
     /// The main program's code, relative to `usc_exec_base_isp`.
     pub shader: Option<u32>,
     /// The preamble's code, relative to the same base, when the list ends
@@ -296,8 +302,22 @@ pub fn usc_list(bytes: &[u8]) -> Result<UscList, String> {
                 bytes.len()
             ));
         };
-        loading &= !matches!(tag, usc::UNIFORM | usc::UNIFORM_HIGH | usc::TEXTURE)
-            && !matches!(tag, usc::SAMPLER | usc::SHADER | usc::SHARED);
+        if loading
+            && (matches!(tag, usc::UNIFORM | usc::UNIFORM_HIGH | usc::TEXTURE)
+                || matches!(tag, usc::SAMPLER | usc::SHADER | usc::SHARED))
+        {
+            loading = false;
+            // Constants with no instruction behind them are no loader: they
+            // are the program's (G2577).
+            let constant = |step: &Load| match *step {
+                Load::Uniform { start, value } => Some((start, value)),
+                _ => None,
+            };
+            if let Some(constants) = out.loader.iter().map(constant).collect() {
+                out.constants = constants;
+                out.loader.clear();
+            }
+        }
         if loading && tag != usc::CONSTANT {
             let ins = decode_one(bytes, at)
                 .map_err(|e| format!("the loader of the USC words: {e} (G2559)"))?;
@@ -340,15 +360,17 @@ pub fn usc_list(bytes: &[u8]) -> Result<UscList, String> {
                 // Two halves, their first one, and 32 bits: no other bit was
                 // seen set.
                 let start = (value >> 8) as u32 & 0xff;
-                if !loading || (value >> 16) & 0xff != 0x20 || value >> 56 != 0 {
+                if (value >> 16) & 0xff != 0x20 || value >> 56 != 0 {
                     return Err(format!(
                         "a constant USC word {value:#018x} at +{at:#x} of another form (G2559)"
                     ));
                 }
-                out.loader.push(Load::Uniform {
-                    start,
-                    value: (value >> 24) as u32,
-                });
+                let value = (value >> 24) as u32;
+                if loading {
+                    out.loader.push(Load::Uniform { start, value });
+                } else {
+                    out.constants.push((start, value));
+                }
             }
             usc::SHADER => out.shader = Some((value >> 16) as u32),
             usc::SHARED => {

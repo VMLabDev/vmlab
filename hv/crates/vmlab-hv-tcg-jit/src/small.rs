@@ -281,6 +281,63 @@ pub unsafe fn make_huge(at: *mut u8, len: usize) {
     }
 }
 
+/// A table of one vCPU that it reads at places all over it, on huge pages
+/// where the host gives them: at most one entry of the host's TLB for 2 MiB.
+pub struct Table<T> {
+    at: NonNull<T>,
+    len: usize,
+}
+
+// SAFETY: the table owns its items, as a `Box<[T]>` does.
+unsafe impl<T: Send> Send for Table<T> {}
+
+impl<T> Table<T> {
+    fn layout(len: usize) -> Layout {
+        let items = Layout::array::<T>(len).expect("the size of a table");
+        items.align_to(HUGE_PAGE).expect("the alignment of a table")
+    }
+
+    /// A table of `len` items, each made by `item`.
+    pub fn new(len: usize, item: impl Fn() -> T) -> Self {
+        let layout = Self::layout(len);
+        assert!(layout.size() > 0);
+        // SAFETY: the layout is not empty.
+        let bytes = unsafe { std::alloc::alloc(layout) };
+        let Some(at) = NonNull::new(bytes.cast::<T>()) else {
+            std::alloc::handle_alloc_error(layout);
+        };
+        if started() {
+            // SAFETY: the bytes are of this function alone.
+            unsafe { make_huge(bytes, layout.size()) };
+        }
+        for n in 0..len {
+            // SAFETY: inside of the bytes, which `layout` aligned for a `T`.
+            unsafe { at.add(n).write(item()) };
+        }
+        Self { at, len }
+    }
+}
+
+impl<T> std::ops::Deref for Table<T> {
+    type Target = [T];
+
+    #[inline(always)]
+    fn deref(&self) -> &[T] {
+        // SAFETY: `new` wrote so many items, and they live as long as this.
+        unsafe { std::slice::from_raw_parts(self.at.as_ptr(), self.len) }
+    }
+}
+
+impl<T> Drop for Table<T> {
+    fn drop(&mut self) {
+        // SAFETY: the items of `new`, and its memory with the same layout.
+        unsafe {
+            std::ptr::slice_from_raw_parts_mut(self.at.as_ptr(), self.len).drop_in_place();
+            std::alloc::dealloc(self.at.as_ptr().cast(), Self::layout(self.len));
+        }
+    }
+}
+
 impl Pool {
     /// `len` bytes of addresses, which have no memory yet.
     fn map(len: usize) -> Option<Self> {
@@ -418,6 +475,20 @@ mod tests {
             last = (n, bytes);
         }
         assert_eq!(last, (CLASSES - 1, MOST));
+    }
+
+    /// A table starts at a huge page, and its items end with it, each one time.
+    #[test]
+    fn a_table_starts_at_a_huge_page_and_ends_its_items() {
+        let item = std::sync::Arc::new(());
+        let table = Table::new(1000, || (Cell::new(7u64), item.clone()));
+        assert!((table.as_ptr() as usize).is_multiple_of(HUGE_PAGE));
+        assert!(table.len() == 1000 && table.iter().all(|(of, _)| of.get() == 7));
+        table[999].0.set(8);
+        assert_eq!((table[998].0.get(), table[999].0.get()), (7, 8));
+        assert_eq!(std::sync::Arc::strong_count(&item), 1001);
+        drop(table);
+        assert_eq!(std::sync::Arc::strong_count(&item), 1);
     }
 
     /// The pages are touched before an allocation has them, and the pool
