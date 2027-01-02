@@ -215,6 +215,34 @@ pub struct MachineDescription {
     /// that a template may have, at the start and at each later open.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub template_stores: Vec<PathBuf>,
+    /// Where the guest files of vmlab's install are, such as the firmware.
+    /// Absent, the default: the digest takes each path as it is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub guest_files: Option<GuestFiles>,
+}
+
+/// The folder of the guest files of vmlab's own install, and the name of it
+/// in [`MachineDescription::snapshot_digest`]. An install for the whole
+/// machine has its version in the path of that folder, and an update must
+/// not change which machine a snapshot is of.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GuestFiles {
+    pub folder: PathBuf,
+    /// The place that was the same for every version before: a snapshot
+    /// from then has it in its digest.
+    pub digest_as: PathBuf,
+}
+
+impl GuestFiles {
+    /// The description `json` with `digest_as` in each path below `folder`.
+    fn in_digest(&self, json: String) -> String {
+        let start = |path: &PathBuf| {
+            let text = serde_json::to_string(path).unwrap_or_default();
+            format!("{}/", text.trim_end_matches('"'))
+        };
+        json.replace(&start(&self.folder), &start(&self.digest_as))
+    }
 }
 
 /// The value of [`MachineDescription::apple_dcp_interface`], a hexadecimal
@@ -499,8 +527,12 @@ impl MachineDescription {
         desc.apple_sep_session = None;
         // Nor does it matter which files of the host are checked.
         desc.template_stores = Vec::new();
-        let bytes = serde_json::to_vec(&desc).unwrap_or_default();
-        Sha256::digest(&bytes).into()
+        let guest_files = desc.guest_files.take();
+        let mut json = serde_json::to_string(&desc).unwrap_or_default();
+        if let Some(files) = guest_files {
+            json = files.in_digest(json);
+        }
+        Sha256::digest(json.as_bytes()).into()
     }
 
     pub fn redacted(&self) -> Self {

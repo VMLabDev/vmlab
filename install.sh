@@ -1014,7 +1014,7 @@ say_hypervisor() {
   warn "vmlab-hv, which runs the machines, does not start: $(printf '%s\n' "$failed" | head -n 1)
 It needs libraries of the system. To install them:"
   if have apt-get; then
-    say "  sudo apt-get install -y libegl1 libgbm1 libepoxy0 libdrm2 libvulkan1 libpipewire-0.3-0 libpulse0 liblzma5" >&2
+    say "  sudo apt-get install -y libegl1 libopengl0 libgbm1 libepoxy0 libdrm2 libvulkan1 libpipewire-0.3-0 libpulse0 liblzma5" >&2
   elif have dnf; then
     say "  sudo dnf install -y libglvnd-egl mesa-libgbm libepoxy libdrm vulkan-loader pipewire-libs pulseaudio-libs xz-libs" >&2
   elif have pacman; then

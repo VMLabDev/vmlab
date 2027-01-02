@@ -86,6 +86,17 @@ fn no_job_sees_what_an_earlier_one_left_in_a_buffer() {
     assert!(picture(&mut b) == want);
 }
 
+/// A capture needs two buffers. When the host refuses the second, the first is
+/// given back.
+#[test]
+fn a_refused_capture_gives_its_status_buffer_back() {
+    let Some(mut b) = Bench::new() else { return };
+    let (_, descriptor, _) = textures().swap_remove(0);
+    b.texture(&descriptor);
+    Bench::picture(&b.scene, &b.driver, &mut b.kept);
+    assert_eq!(b.kept.waiting_after_a_refused_capture(), 1);
+}
+
 /// The same for the images, which a job takes from the undefined layout: each
 /// one that waits is cleared to values that no draw gives.
 #[test]
