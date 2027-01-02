@@ -37,8 +37,8 @@ use std::cell::{Cell, RefCell};
 /// The entries of one line of the host's cache.
 const WAYS: usize = 8;
 /// The lines, a power of two: 524,288 entries in 4 MiB, which are two huge
-/// pages. In a login of macOS they hold the block of 94 % of the misses of the
-/// jump cache, where 131,072 hold that of 80 % (the replay of a trace, card
+/// pages. In a login of macOS they hold the block of 92 % of the misses of the
+/// jump cache, where 131,072 hold that of 73 % (the replay of a trace, card
 /// #3866).
 const SET_BITS: u32 = 16;
 const SETS: usize = 1 << SET_BITS;
