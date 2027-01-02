@@ -1823,6 +1823,11 @@ const DP_AUDIO_NODE_REASON: &str = "the machine has no model of the SIO coproces
      controller the driver of the DisplayPort audio of macOS 27 waits for without end, holding \
      the registry busy (G1862). The nodes of the display coprocessors name it no more (MS6b)";
 
+/// The reason of the two rows of the JPEG decoder (G3101, card #3748).
+const JPEG_REASON: &str = "the machine has no model of the hardware JPEG decoder, whose driver \
+     starts on registers that answer 0, and a program of macOS 13.5 that gives it a picture then \
+     waits without end (G3101). Without the nodes the system decodes on the CPU";
+
 /// The reason of the row of the CPUs that the machine lacks (MS5f, card
 /// #2886, S36 of `MS5-REPORT.md`).
 const CPU_REASON: &str = "the machine has fewer vCPUs than the tree names CPUs, and starts \
@@ -1891,6 +1896,11 @@ const CPU_REASON: &str = "the machine has fewer vCPUs than the tree names CPUs, 
 /// and both nodes of the DisplayPort audio held it. Each node names a parent
 /// that the tree in memory does not have (`iommu-parent`), or whose driver
 /// this machine cannot start (`dma-parent`).
+///
+/// The rows of `jpeg0` and `jpeg1` are G3101 of card #3748: the two units of
+/// the hardware JPEG decoder have no model, and Preview of 13.5 waited for
+/// ever in their driver at each JPEG picture. Their two DARTs stay, as the
+/// other DARTs that have no master.
 ///
 /// The row of [`When::CpuBeyondVcpus`] is S36 of `MS5-REPORT.md` (MS5e,
 /// card #2883) and MS5f (card #2886): a machine of fewer vCPUs than the
@@ -2064,6 +2074,20 @@ pub const REMOVALS: &[Removal] = &[
         properties: &[],
         reason: DP_AUDIO_NODE_REASON,
         when: When::Monitored,
+    },
+    Removal {
+        parent: "/arm-io",
+        node: "jpeg0",
+        properties: &[],
+        reason: JPEG_REASON,
+        when: When::Always,
+    },
+    Removal {
+        parent: "/arm-io",
+        node: "jpeg1",
+        properties: &[],
+        reason: JPEG_REASON,
+        when: When::Always,
     },
     Removal {
         parent: "/cpus",
