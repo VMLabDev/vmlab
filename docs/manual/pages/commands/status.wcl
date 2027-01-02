@@ -118,18 +118,15 @@ SRC
   h3 "Machines"
 
   p <<DOC
-    A VM of another architecture than x86 using automatic QEMU fallback
-    prints `hypervisor=qemu fallback:`
-    and its reason below the machine row, even without `--verbose`.
     JSON status includes `hypervisor` and optional `hypervisor_fallback`.
     For a stopped machine awaiting migration, the hypervisor shown is the one
-    selected for the next start. An x86 machine can show vmlab-hv while its
+    selected for the next start. A machine can show vmlab-hv while its
     saved identity is still QEMU. The next start checks the hardware and
     either saves the switch or reports the refusal.
   DOC
 
   p <<DOC
-    QEMU runs no x86 guest, so no x86 machine reports QEMU. See
+    There is no fallback to QEMU. See
     [QEMU or vmlab-hv](guide_host). For a machine selected for vmlab-hv,
     `vmlab snapshot list` marks its online QEMU snapshots unrestorable by name.
   DOC

@@ -13,7 +13,7 @@ where it may allocate subnets from, which VNC viewer to launch, how big a
 chunk to push to a registry, where the config-weave binaries are, how large a
 file the workspace syncer carries, which UEFI firmware a VM boots. Those live in one optional host configuration
 file. This chapter explains that file, the directories vmlab uses, what changes
-when the host is WSL 2, and how vmlab picks between KVM and TCG. Every field is
+when the host is WSL 2, and which guests need KVM. Every field is
 in [Host configuration file](ref_host) and every path in
 [Files and directories](ref_paths).
 DOC
@@ -566,23 +566,20 @@ is `/dev/kvm`. Four things are specific to WSL 2.
 DOC
 
   list {
-    li "**Nested virtualisation must be enabled** in `.wslconfig` for `/dev/kvm` to exist inside the distribution. Without it no x86 guest runs, and an aarch64 or riscv64 guest runs under TCG."
+    li "**Nested virtualisation must be enabled** in `.wslconfig` for `/dev/kvm` to exist inside the distribution. Without it, x86 and x86_64 guests cannot start. vmlab-hv emulates aarch64 and riscv64 guests with or without KVM."
     li "**`XDG_RUNTIME_DIR` may be missing.** Some WSL setups do not set it; vmlab uses `/run/user/<uid>` when it is there, and else falls back to `/tmp/vmlab-<uid>`, created private and refused if owned by anyone else."
     li "**The viewer lives on the Windows side.** Run `vmlab console --tcp` to get a localhost address and point a Windows VNC client at it; WSL's localhost forwarding carries it across. Host access to guest services works the same way, through [port forwards](guide_networking) and localhost forwarding."
     li "**The disk-space watchdog matters more.** WSL 2's ext4 VHDX grows and does not shrink, and linked clones grow with use, so `disk_low_percent` and the `host.disk_low` event are worth handling."
   }
 
-  h2 "KVM or TCG"
+  h2 "KVM and emulation"
 
   p <<'DOC'
 An x86 or x86_64 guest runs on vmlab-hv under KVM only: on a host whose
 `/dev/kvm` cannot be opened it fails with an error saying KVM is required.
-QEMU picks the accelerator for the guests it runs: KVM when `/dev/kvm` can be
-opened and the guest architecture is the host's, TCG otherwise. TCG is full
-emulation, slow but functional, and vmlab warns loudly when it falls back,
-naming the machine and the architecture. An aarch64 or riscv64 template on an
-x86_64 host can only ever be emulated. Give an emulated guest a couple of
-minutes to boot. Nested virtualisation inside a
+vmlab-hv emulates aarch64 and riscv64 guests on an x86_64 host, with or
+without KVM. Give an emulated guest a couple of minutes to boot.
+Nested virtualisation inside a
 guest is separate: a KVM guest on x86 sees VMX or SVM only when its VM sets
 `nested = true`, and only when the host's own `kvm_intel` or `kvm_amd` module
 has nested virtualisation on. `vmlab up` warns with the fix when it is off.
@@ -714,9 +711,6 @@ DOC
   }
 
   p <<'DOC'
-A guest vmlab-hv does not run yet, such as macOS or a VM with
-`accel = "tcg"`, does not run on this release.
-
 An online snapshot taken under QEMU holds RAM and device state in QEMU's own
 format. Those snapshots stay on disk. `vmlab snapshot list` marks them
 unrestorable by name, and a restore of one is refused. To keep one, use an
@@ -726,11 +720,8 @@ DOC
 
   p <<'DOC'
 Every machine selects vmlab-hv, and what vmlab-hv refuses of it is an error:
-nothing falls back to QEMU. Containers require KVM and never fall back to
-TCG.
-vmlab-hv is vmlab's own
-hypervisor, built a phase at a time, on an x86_64 host with a usable
-`/dev/kvm`; it has no TCG fallback. It runs container micro-VMs, and modern
+nothing falls back to QEMU. Containers require KVM.
+On an x86_64 host with a usable `/dev/kvm`, vmlab-hv runs container micro-VMs and modern
 VMs on the q35 machine: SeaBIOS or OVMF with secure boot, a TPM and the
 Hyper-V enlightenments, std VGA or virtio-vga, virtio or SATA disks, CD-ROMs,
 virtio-net NICs and the USB tablet — the Linux profiles and the Windows 10, 11
@@ -742,17 +733,15 @@ for the kernel fast path, subject to the host's capabilities. A guest that reboo
 itself is reset in place, as on QEMU; the VM reads as not ready until its
 agent answers again. A machine can force `hypervisor = "vmlab"`, and `host {
 hypervisor { container = "vmlab" vm = "vmlab" } }` moves every machine of that
-kind that names none. For explicit vmlab settings, validation refuses what it cannot run yet,
-naming the machine, the reason and the phase that brings it: macOS, the i440fx
-machine and floppies, `accel = "tcg"`, `input = "usb"`, and
-`qemu_args` in every phase.
+kind that names none. Validation refuses unsupported hardware and settings
+such as `accel = "tcg"` on x86 and `qemu_args` on any VM.
 
 Legacy pc support is phase 4. Sub-phase 4a brings i440fx, IDE, std VGA, the
 agent on COM1 with its log on COM2, named CPUs and local-time RTCs. Sub-phase
 4b adds e1000 and PCnet; 4c adds the floppy and the PIIX3 UHCI tablet; 4d adds
 Cirrus; and 4e integrates vmlab and its legacy e2e lab. 4a to 4d are
-delivered, so a legacy pc VM selects vmlab-hv; a pc VM with a virtio-net NIC
-still falls back to QEMU, because vmlab-hv's pc presents e1000 and PCnet only.
+delivered. A legacy pc VM with a virtio-net NIC is refused because
+vmlab-hv's pc presents e1000 and PCnet only.
 FreeDOS 1.3, Windows 98 SE, Windows 7 7600.0.1 and TempleOS are the gate
 guests.
 
@@ -811,7 +800,7 @@ clock read becomes a trip out of the guest: on native KVM about 5.6 µs a read
 against about 20 ns, and nested under WSL 2 about 51 µs. Software that reads
 the clock often (.NET, games, build tools) runs visibly slower. Set
 `hyperv = false` on a VM to see that difference, or to rule the
-enlightenments out when you debug a guest. They are never applied under TCG or
+enlightenments out when you debug a guest. They apply only on x86 under KVM, never
 with a `cpu_model`. The enlightenments never add `+invtsc`, because QEMU
 refuses to migrate a guest that has it without a fixed frequency, and online
 snapshots are migrations.
@@ -860,9 +849,7 @@ it afresh would break restores: the host kernel recalibrates its TSC at each
 boot, and both hypervisors refuse to load an online snapshot taken at another
 guest frequency. On a different host, KVM must support the original pin.
 KVM runs a pinned frequency within its tolerance of the host's without
-scaling, so an old pin costs nothing. Under TCG there is no KVM to read the
-frequency from, and `up` warns that the VM boots without the pin; macOS does
-not boot that way. See [Troubleshooting](apx_troubleshooting).
+scaling, so an old pin costs nothing. See [Troubleshooting](apx_troubleshooting).
 DOC
 
   p <<'DOC'
@@ -889,6 +876,6 @@ DOC
 
   callout "A missing /dev/kvm is the first thing to check" {
     kind = :note
-    body = "If every VM is slow and `vmlab logs` shows the TCG fallback warning for x86_64 guests, the host lacks KVM: on WSL 2 enable nested virtualisation in `.wslconfig`, on a bare host check that your user can open `/dev/kvm`. See [Troubleshooting](apx_troubleshooting)."
+    body = "If an x86 guest fails to start with `KVM is required`, check that your user can open `/dev/kvm`. On WSL 2, enable nested virtualisation in `.wslconfig`. See [Troubleshooting](apx_troubleshooting)."
   }
 }

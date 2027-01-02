@@ -77,7 +77,7 @@ SH
   code sh { source = <<'SH'
 vmlab template pull ghcr.io/vmlabdev/vmlab-templates/alpine-3.23 --arch aarch64
 cd examples/alpine-arm64
-vmlab up                          # TCG: give it a minute or two
+vmlab up                          # emulated: give it a minute or two
 ssh vmlab@localhost -p 12222      # password: vmlab
 vmlab logs                        # the provision's uname -m line
 vmlab down

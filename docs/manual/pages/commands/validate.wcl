@@ -50,9 +50,9 @@ page cmd_validate {
 
   p <<DOC
     A valid lab can still earn warnings, printed to standard error before
-    the `ok:` line. An x86 machine that a setting puts on QEMU, or that
+    the `ok:` line. A machine that a setting puts on QEMU, or that
     declares `qemu_args`, is an error, and so is an x86 machine on a host
-    without usable KVM: [QEMU runs no x86 guest](guide_host) lists each one
+    without usable KVM: [QEMU runs no machine](guide_host) lists each one
     and its fix.
   DOC
 
