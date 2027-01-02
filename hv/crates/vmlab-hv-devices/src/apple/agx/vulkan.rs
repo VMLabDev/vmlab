@@ -974,6 +974,12 @@ impl VulkanRenderer {
         self.gpu.as_ref().map_or(0, |gpu| gpu.copied_marks.get())
     }
 
+    /// How many command buffers the compute jobs made.
+    #[cfg(test)]
+    pub(super) fn kernel_commands(&self) -> Option<usize> {
+        self.gpu.as_ref().map(|gpu| gpu.kernel_commands)
+    }
+
     /// How many descriptor pools the compute jobs made.
     #[cfg(test)]
     pub(super) fn set_pools(&self) -> Option<usize> {
@@ -4567,6 +4573,9 @@ pub struct Gpu {
     /// How many descriptor pools the compute jobs made.
     #[cfg(test)]
     set_pools: usize,
+    /// How many command buffers the compute jobs made.
+    #[cfg(test)]
+    kernel_commands: usize,
     /// How many save areas the jobs took, and whether each was zeros again at
     /// its job's end.
     #[cfg(test)]
@@ -5684,6 +5693,8 @@ impl Gpu {
                 copied_marks: std::cell::Cell::new(0),
                 #[cfg(test)]
                 set_pools: 0,
+                #[cfg(test)]
+                kernel_commands: 0,
                 #[cfg(test)]
                 save_areas: (0, true),
                 #[cfg(test)]

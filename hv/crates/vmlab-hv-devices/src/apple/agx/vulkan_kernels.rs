@@ -664,6 +664,9 @@ pub(super) struct Dispatches<'a> {
     save: Option<Allocation>,
     /// How many of its first bytes are zeros only after the device fills them.
     save_used: u64,
+    /// The command buffer whose submission has ended, for the next one: a new
+    /// one takes up to 0.8 ms of the host on the RTX 5090 (stop G3120).
+    ended: vk::CommandBuffer,
     /// The command buffer being recorded, and how many dispatches it holds.
     cb: vk::CommandBuffer,
     recorded: usize,
@@ -719,6 +722,7 @@ impl<'a> Dispatches<'a> {
             launches: Vec::new(),
             save: None,
             save_used: 0,
+            ended: vk::CommandBuffer::null(),
             cb: vk::CommandBuffer::null(),
             recorded: 0,
             submitted: false,
@@ -766,6 +770,12 @@ impl<'a> Dispatches<'a> {
         // SAFETY: handles of this device that no pending command uses.
         unsafe {
             self.drop_recorded();
+            if self.ended != vk::CommandBuffer::null() {
+                let buffers = [self.ended];
+                self.gpu
+                    .device
+                    .free_command_buffers(self.gpu.pool, &buffers);
+            }
             for pool in self.pools.drain(..) {
                 self.gpu.device.destroy_descriptor_pool(pool.pool, None);
             }
@@ -811,12 +821,7 @@ impl<'a> Dispatches<'a> {
         // SAFETY: the function's contract: handles of this device that no
         // pending command uses.
         unsafe {
-            if self.cb != vk::CommandBuffer::null() {
-                self.gpu
-                    .device
-                    .free_command_buffers(self.gpu.pool, &[self.cb]);
-                self.cb = vk::CommandBuffer::null();
-            }
+            self.end_commands();
             for (n, pool) in std::mem::take(&mut self.pools).into_iter().enumerate() {
                 let flags = vk::DescriptorPoolResetFlags::empty();
                 let d = &self.gpu.device;
@@ -841,6 +846,21 @@ impl<'a> Dispatches<'a> {
             self.launches.clear();
             self.probe_map = None;
             self.misses.clear();
+        }
+    }
+
+    /// Put the command buffer aside for the next submission of the job. Nothing
+    /// that is recorded in it runs again.
+    unsafe fn end_commands(&mut self) {
+        let cb = std::mem::take(&mut self.cb);
+        if cb == vk::CommandBuffer::null() {
+            return;
+        }
+        let before = std::mem::replace(&mut self.ended, cb);
+        if before != vk::CommandBuffer::null() {
+            let d = &self.gpu.device;
+            // SAFETY: the function's contract: no pending command uses it.
+            unsafe { d.free_command_buffers(self.gpu.pool, &[before]) };
         }
     }
 
@@ -1059,14 +1079,28 @@ impl<'a> Dispatches<'a> {
         // SAFETY: the function's contract: handles of this live device.
         unsafe {
             let d = &self.gpu.device;
-            let cb = d
-                .allocate_command_buffers(
-                    &vk::CommandBufferAllocateInfo::default()
+            let cb = match std::mem::take(&mut self.ended) {
+                cb if cb != vk::CommandBuffer::null() => {
+                    // Freed with the job when the reset fails.
+                    self.ended = cb;
+                    d.reset_command_buffer(cb, vk::CommandBufferResetFlags::empty())
+                        .map_err(vkerr("vkResetCommandBuffer"))?;
+                    self.ended = vk::CommandBuffer::null();
+                    cb
+                }
+                _ => {
+                    let info = vk::CommandBufferAllocateInfo::default()
                         .command_pool(self.gpu.pool)
                         .level(vk::CommandBufferLevel::PRIMARY)
-                        .command_buffer_count(1),
-                )
-                .map_err(vkerr("vkAllocateCommandBuffers"))?[0];
+                        .command_buffer_count(1);
+                    #[cfg(test)]
+                    {
+                        self.gpu.kernel_commands += 1;
+                    }
+                    d.allocate_command_buffers(&info)
+                        .map_err(vkerr("vkAllocateCommandBuffers"))?[0]
+                }
+            };
             self.cb = cb;
             d.begin_command_buffer(
                 cb,
@@ -2164,10 +2198,7 @@ impl<'a> Dispatches<'a> {
         // in the recording state, freed once its submission is waited for.
         unsafe {
             let waited = self.submit_and_wait(false);
-            self.gpu
-                .device
-                .free_command_buffers(self.gpu.pool, &[self.cb]);
-            self.cb = vk::CommandBuffer::null();
+            self.end_commands();
             self.recorded = 0;
             self.submitted = true;
             waited

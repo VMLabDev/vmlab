@@ -7223,6 +7223,33 @@ fn the_launches_of_a_job_share_their_descriptor_pools() {
     }
 }
 
+/// Stop G3120: the submissions of a job are recorded into one command buffer, one
+/// after the other, where the launches are waited for together and where a launch
+/// takes several submissions, as its threads save themselves.
+#[test]
+fn the_submissions_of_a_job_share_their_command_buffer() {
+    for program in ["single", "loop"] {
+        let (scene, mut renderer, mut users) = job_of_many_kernels(program, 1);
+        if open(&mut renderer).is_none() {
+            return;
+        }
+        renderer.set_step_budget(9);
+        for job in 1..=2 {
+            renderer.run(&compute_job(), &mut users).unwrap();
+            assert_eq!(renderer.kernel_commands(), Some(job), "{program}");
+            for (x, got) in (0..).zip(out_words(&scene, 112)) {
+                let want = match program {
+                    "loop" => (0..x & 15).map(|k| k ^ x).sum::<u32>(),
+                    _ => x,
+                };
+                assert_eq!(got, want, "{program}: thread {x}");
+            }
+        }
+        let resumed = renderer.resumed_submissions().unwrap();
+        assert_eq!(resumed > 0, program == "loop", "{resumed} resumed");
+    }
+}
+
 /// Card #3942: the time of such a job by part, with kernels that are new to the
 /// renderer and again with them built: `loop` has a loop, so its threads can save
 /// themselves, and `single` has none.
