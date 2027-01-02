@@ -246,6 +246,7 @@ pub(crate) fn place(command: &Command) -> Place {
         | Command::Linkd
         | Command::HandedOver
         | Command::Deliver { .. }
+        | Command::WslHold { .. }
         | Command::Clientd { .. } => Place::Client,
 
         Command::Debug(args) => {

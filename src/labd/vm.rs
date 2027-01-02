@@ -412,6 +412,8 @@ pub struct VmInstance {
     /// RAII, so clearing detaches them.
     nic_attachments: Mutex<Vec<NicAttachment>>,
     state: RwLock<PowerState>,
+    /// Keeps WSL running from the start of this machine to its end.
+    wsl: std::sync::Mutex<Option<crate::wsl::hold::Lease>>,
     snapshot_gate: Arc<Mutex<()>>,
     /// The guest agent answers `guest-ping`. Set by the readiness poller.
     agent_up: RwLock<bool>,
@@ -551,6 +553,7 @@ impl VmInstance {
             resets: Default::default(),
             nic_attachments: Mutex::new(Vec::new()),
             state: RwLock::new(PowerState::Stopped),
+            wsl: std::sync::Mutex::default(),
             snapshot_gate: Arc::default(),
             agent_up: RwLock::new(false),
             ready: RwLock::new(false),
@@ -1847,6 +1850,8 @@ impl VmInstance {
             }
             *st = PowerState::Starting;
         }
+        let lease = crate::wsl::hold::Lease::take().await;
+        *self.wsl.lock_recover() = lease;
         *self.stop_requested.write().await = false;
 
         // Snapshot the template parts for the whole start sequence (a deferred
@@ -2093,6 +2098,7 @@ impl VmInstance {
             Err(e) => {
                 self.teardown().await;
                 *self.state.write().await = PowerState::Stopped;
+                self.wsl.lock_recover().take();
                 return Err(e);
             }
         };
@@ -2132,6 +2138,7 @@ impl VmInstance {
             );
             me.teardown().await;
             *me.state.write().await = PowerState::Stopped;
+            me.wsl.lock_recover().take();
             *me.agent_up.write().await = false;
             *me.ready.write().await = false;
             on_exit(reason, status);

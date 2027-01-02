@@ -567,6 +567,7 @@ async fn build(
     if declared.is_empty() {
         bail!("no `template {{}}` blocks in {}", path.display());
     }
+    crate::wsl::words::say_if_on_windows_drive(&root).await;
     let targets: Vec<DeclaredTemplate> = declared
         .into_iter()
         .filter(|t| only.as_deref().is_none_or(|n| n == t.name))
@@ -1071,8 +1072,14 @@ async fn scan_uses(sup: &SupClient, folder: PathBuf, yes: bool) -> Result<()> {
         println!("{}: {disks} disk(s)", lab.display());
     }
     println!("{} lab(s) found", found.labs.len());
-    for folder in &found.unread {
-        println!("not read: {}", folder.display());
+    for path in &found.unread {
+        println!("not read: {}", path.display());
+    }
+    for disk in &found.unread_disks {
+        println!(
+            "could not read the full backing chain of {}",
+            disk.display()
+        );
     }
     if found.moved.is_empty() {
         return Ok(());
@@ -1080,6 +1087,10 @@ async fn scan_uses(sup: &SupClient, folder: PathBuf, yes: bool) -> Result<()> {
     println!("\nHeld because of their move alone, or for the labs above too:");
     for version in &found.moved {
         println!("  {version}");
+    }
+    if !found.can_forget_moved() {
+        println!("All moved versions stay held. Restore access to the disks and scan again.");
+        return Ok(());
     }
     let question = "Does your account have no other lab from before the move? With yes, only the \
                     labs that vmlab knows hold these templates from now on.";
