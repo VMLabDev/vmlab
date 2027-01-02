@@ -192,6 +192,9 @@ pub(super) struct Files {
     contents: Mutex<Contents>,
     /// By the name that they were opened with.
     spares: Mutex<HashMap<(u64, OsString), Spare>>,
+    /// Files that a program got before the client has opened them, by their turn.
+    /// The program can have closed one already.
+    late: Mutex<HashMap<u64, Arc<Handle>>>,
     behind: Arc<Semaphore>,
     /// The channel with the messages about changes.
     told: Turns,
@@ -246,6 +249,7 @@ impl Files {
             tree: Mutex::new(Tree::new()),
             contents: Mutex::default(),
             spares: Mutex::default(),
+            late: Mutex::default(),
             behind: Arc::new(Semaphore::new(BEHIND)),
             told: Turns::new(),
             renamed: Notify::new(),
@@ -704,19 +708,30 @@ impl Files {
     }
 
     /// The file loses this name now, so what opens it at this moment has to be
-    /// done with that first (D11).
+    /// done with that first (D11). So has what opens a file below it: the client
+    /// would find another file by that path later, and the name would lead there.
     async fn before_loss(&self, parent: u64, name: &OsStr) {
-        self.spares().remove(&(parent, name.to_owned()));
+        let late: Vec<_> = self.late().values().cloned().collect();
         let handles = {
             let mut tree = self.tree();
-            match tree.find(parent, name).0 {
+            let mut handles = match tree.find(parent, name).0 {
                 To::Node(node) => tree.node(node).map(|node| node.handles()),
                 To::Gone | To::Unknown => None,
             }
+            .unwrap_or_default();
+            let path = tree.path(parent).map(|parent| parent.join(name));
+            handles.extend(late.into_iter().filter(|handle| {
+                let own = tree.path(handle.node);
+                own.zip(path.as_ref())
+                    .is_none_or(|(own, path)| own.starts_with(path))
+            }));
+            handles
         };
-        for handle in handles.unwrap_or_default() {
+        for handle in handles {
             let _ = handle.file().await;
         }
+        // One of them can have left it.
+        self.spares().remove(&(parent, name.to_owned()));
     }
 
     pub async fn remove(
@@ -760,7 +775,7 @@ impl Files {
         to: (u64, &OsStr),
         replace: Replace,
     ) -> Result<()> {
-        let rename = {
+        let (rename, before) = {
             let mut tree = self.tree();
             let path = |(parent, name)| Some(tree.path(parent)?.join::<&OsStr>(name));
             let rename = Request::Rename {
@@ -769,12 +784,13 @@ impl Files {
                 replace,
             };
             tree.moving += 1;
-            rename
+            (rename, (tree.leads_to(from), tree.leads_to(to)))
         };
         let _moving = Moving(self);
         let reply = self.remote.ask(rename).await?;
         self.change(|tree| {
-            tree.renamed(from, to, replace == Replace::Exchange, reply.order);
+            let is_exchange = replace == Replace::Exchange;
+            tree.renamed(from, to, before, is_exchange, reply.order);
         });
         Ok(())
     }
@@ -861,12 +877,24 @@ impl Files {
                 std::future::pending::<()>().await;
             }
         };
-        tokio::select! {
+        let is_late = tokio::select! {
             biased;
-            () = known => {}
-            opened = &mut opening => opened.unwrap_or(Err(Errno::IO))?,
-        }
+            () = known => true,
+            opened = &mut opening => {
+                opened.unwrap_or(Err(Errno::IO))?;
+                false
+            }
+        };
         let handle = self.handle(node, how, must_confirm, file, turn, content);
+        if is_late {
+            self.late().insert(turn, handle.clone());
+            let files = self.clone();
+            tokio::spawn(async move {
+                let _ = opening.await;
+                let handle = files.late().remove(&turn);
+                handle.into_iter().for_each(|handle| files.release(handle));
+            });
+        }
         let can_keep = self.tree().open_version(node);
         if is_sure && handle.content.is_some() {
             self.read_ahead(node);
@@ -876,6 +904,10 @@ impl Files {
 
     fn spares(&self) -> MutexGuard<'_, HashMap<(u64, OsString), Spare>> {
         self.spares.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn late(&self) -> MutexGuard<'_, HashMap<u64, Arc<Handle>>> {
+        self.late.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     async fn open_at_client(

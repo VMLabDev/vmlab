@@ -20,7 +20,7 @@ use super::remote::Owner as _;
 use super::*;
 use crate::client_files::fuzzing::{WAIT, World};
 use crate::client_files::list;
-use crate::client_files::message::{How, Now};
+use crate::client_files::message::{How, Now, Replace};
 use crate::client_files::server::{self, FileServer};
 use crate::client_files::watch;
 
@@ -943,6 +943,36 @@ async fn f6_a_link_that_comes_and_goes_leads_no_program_to_the_server() {
     }
 }
 
+/// The number of what has this path at the client.
+async fn find(both: &Both, path: &Path) -> u64 {
+    // The kernel has it, so what is known of it stays.
+    let here = both.mount.root().join(path.strip_prefix("/").unwrap());
+    in_thread(move || drop(fs::symlink_metadata(here))).await;
+    let mut node = super::tree::ROOT;
+    for name in path.iter().skip(1) {
+        let found = both.mount.files.look_up(node, name).await;
+        node = found.unwrap().unwrap().number;
+    }
+    node
+}
+
+/// The numbers of these files, when a message will tell about each change of them.
+async fn known<const N: usize>(both: &Both, folder: &Path, names: [&str; N]) -> [u64; N] {
+    let files = &both.mount.files;
+    let number = find(both, folder).await;
+    let mut numbers = [0; N];
+    for (number, name) in numbers.iter_mut().zip(names) {
+        *number = find(both, &folder.join(name)).await;
+    }
+    let start = Instant::now();
+    while !files.change(|tree| numbers.iter().all(|number| tree.is_sure(*number))) {
+        assert!(start.elapsed() < Duration::from_secs(20), "nobody watches");
+        files.list(number).await.unwrap();
+        sleep(Duration::from_millis(5)).await;
+    }
+    numbers
+}
+
 /// A small file that is known is open for the program before the client has opened it.
 /// When its folder is gone by then, the client cannot open it, and that must have an
 /// end for all that waits for the file.
@@ -956,31 +986,12 @@ async fn f6_a_known_file_in_a_folder_that_is_gone_lets_nobody_wait() {
     for name in ["image", "kept"] {
         fs::write(folder.join(name), "content").unwrap();
     }
-    // The kernel has them, so what is known of them stays.
-    for name in ["image", "kept"] {
-        both.at(&format!("lab/src/one/{name}")).await;
-    }
+    let [image, kept] = known(&both, &folder, ["image", "kept"]).await;
     let files = &both.mount.files;
-    let find = async |path: &Path| {
-        let mut node = super::tree::ROOT;
-        for name in path.iter().skip(1) {
-            node = files.look_up(node, name).await.unwrap().unwrap().number;
-        }
-        node
-    };
-    let number = find(&folder).await;
-    let image = find(&folder.join("image")).await;
-    let kept = find(&folder.join("kept")).await;
     let how = How {
         read: true,
         ..How::default()
     };
-    let start = Instant::now();
-    while !files.change(|tree| tree.is_sure(image) && tree.is_sure(kept)) {
-        assert!(start.elapsed() < Duration::from_secs(20), "nobody watches");
-        files.list(number).await.unwrap();
-        sleep(Duration::from_millis(5)).await;
-    }
     let (before, _) = files.open(kept, how, false).await.unwrap();
     files.seek(&before, 0, false).await.unwrap();
     // Its content is here after this.
@@ -1004,6 +1015,54 @@ async fn f6_a_known_file_in_a_folder_that_is_gone_lets_nobody_wait() {
     // A file that was open before leads there still.
     let (after, _) = files.open(kept, how, false).await.unwrap();
     assert_eq!(files.seek(&after, 0, false).await, Ok(0));
+}
+
+/// A program reads a small file that is known and closes it before the client has
+/// opened it. Its name must not lead to another file until then, or the late open
+/// finds that one, and a removed file is there again or cannot be opened.
+#[tokio::test(flavor = "multi_thread")]
+async fn d11_a_name_is_not_lost_before_a_late_open_has_ended() {
+    let Some(both) = Both::new().await else {
+        return;
+    };
+    let src = both.world.path("lab/src");
+    for folder in ["beside", "above"].map(|name| src.join(name)) {
+        fs::create_dir(&folder).unwrap();
+        for name in ["image", "other"] {
+            fs::write(folder.join(name), "content").unwrap();
+        }
+    }
+    let files = &both.mount.files;
+    let how = How {
+        read: true,
+        ..How::default()
+    };
+    // The name itself, and the name of the folder above it.
+    for name in ["beside", "above"] {
+        let folder = src.join(name);
+        let [file] = known(&both, &folder, ["image"]).await;
+        let (from, to) = match name {
+            "beside" => (folder.join("other"), folder.join("image")),
+            _ => (folder, src.join("moved")),
+        };
+        let parent = find(&both, from.parent().unwrap()).await;
+        let [from, to] = [&from, &to].map(|path| (parent, path.file_name().unwrap()));
+        // Its content is here after this.
+        let (first, _) = files.open(file, how, false).await.unwrap();
+        files.read(&first, 0, 100).await.unwrap();
+        files.seek(&first, 0, false).await.unwrap();
+        files.release(first);
+
+        both.program.holds_opens.store(true, Ordering::SeqCst);
+        let (late, _) = files.open(file, how, false).await.unwrap();
+        assert_eq!(files.read(&late, 0, 100).await.unwrap(), b"content");
+        files.release(late);
+        let mut rename = std::pin::pin!(files.rename(from, to, Replace::Yes));
+        let early = tokio::time::timeout(Duration::from_secs(1), &mut rename).await;
+        both.program.holds_opens.store(false, Ordering::SeqCst);
+        assert!(early.is_err(), "{to:?} came before the open: {early:?}");
+        rename.await.unwrap();
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1925,14 +1984,11 @@ async fn w4_a_client_that_was_never_there_is_not_waited_for_without_an_end() {
     assert!(mount.unmount(true));
 }
 
-/// The client watches `below` and not the folder that it is in. So nobody says that
-/// the messages about it have another path now.
-#[test]
-fn f16_a_watched_folder_is_asked_for_again_when_one_above_it_was_moved() {
-    use crate::client_files::message::{Attributes, FileKind, Now, Time};
-    use tree::{ROOT, To, Tree};
+/// What the client says of a folder.
+fn a_folder(inode: u64) -> crate::client_files::message::Attributes {
+    use crate::client_files::message::{Attributes, FileKind, Time};
 
-    let folder = |inode| Attributes {
+    Attributes {
         kind: FileKind::Folder,
         mode: 0o755,
         links: 2,
@@ -1944,27 +2000,109 @@ fn f16_a_watched_folder_is_asked_for_again_when_one_above_it_was_moved() {
         modified: Time::default(),
         changed: Time::default(),
         created: Time::default(),
+    }
+}
+
+/// What the client says of the names can come before the answer to the rename: a
+/// message about the old name only, or a list that it read between the rename and the
+/// time of it, which is older then. What was moved has its new name after that.
+#[test]
+fn d10_news_of_the_names_before_the_answer_to_their_rename() {
+    use crate::client_files::message::Now;
+    use tree::{ROOT, To, Tree};
+
+    let now = tokio::time::Instant::now();
+    let (from, to) = ((ROOT, "from".as_ref()), (ROOT, "to".as_ref()));
+    let list = |tree: &mut Tree, names: &[(&str, u64)], order| {
+        let names = names.iter();
+        let names = names.map(|(name, inode)| (name.into(), a_folder(*inode)));
+        assert!(tree.listed(ROOT, names.collect(), 5, a_folder(1), order, now));
     };
+    for news in ["nothing", "message", "list", "exchange", "list of exchange"] {
+        let mut tree = Tree::new();
+        list(&mut tree, &[("from", 10), ("to", 11)], 1);
+        // The kernel has both.
+        tree.show(tree::number(&a_folder(10)), a_folder(10), from);
+        tree.show(tree::number(&a_folder(11)), a_folder(11), to);
+        let before = (tree.leads_to(from), tree.leads_to(to));
+        let (To::Node(moved), To::Node(_)) = before else {
+            panic!("{before:?}");
+        };
+        match news {
+            "message" => tree.told(4, Path::new("/"), from.1, Now::Gone),
+            "list" => list(&mut tree, &[("to", 10)], 2),
+            "list of exchange" => list(&mut tree, &[("from", 11), ("to", 10)], 2),
+            _ => {}
+        }
+        let is_exchange = news.ends_with("exchange");
+        tree.renamed(from, to, before, is_exchange, 3);
+        let left = if is_exchange { before.1 } else { To::Gone };
+        let present = (tree.leads_to(from), tree.leads_to(to));
+        assert_eq!(present, (left, before.0), "{news}");
+        assert_eq!(tree.path(moved), Some("/to".into()), "{news}");
+    }
+}
+
+/// A message names its folder by the path that it had then. When another one has the
+/// path by now, the message says nothing of what is in that one.
+#[test]
+fn d10_a_late_message_about_a_path_that_leads_to_another_folder_now() {
+    use crate::client_files::message::Now;
+    use tree::{ROOT, To, Tree};
+
+    let now = tokio::time::Instant::now();
+    let (sub, moved) = ((ROOT, "sub".as_ref()), (ROOT, "moved".as_ref()));
+    let mut tree = Tree::new();
+    let old = tree.learn(a_folder(10), 1, now);
+    tree.bind(ROOT, sub.1, To::Node(old), 1, Some(now), false);
+    tree.show(old, a_folder(10), sub);
+    let before = (To::Node(old), To::Unknown);
+    tree.renamed(sub, moved, before, false, 5);
+    let new = tree.made(a_folder(20), 6, now);
+    tree.bind(ROOT, sub.1, To::Node(new), 6, Some(now), true);
+    tree.show(new, a_folder(20), sub);
+
+    let (name, path) = ("a".as_ref(), Path::new("/sub"));
+    for late in [Now::There(a_folder(30)), Now::Gone] {
+        tree.told(4, path, name, late);
+        assert_eq!(tree.leads_to((new, name)), To::Unknown);
+    }
+    // A newer message that changes nothing does not make the others late.
+    tree.told(8, Path::new("/"), sub.1, Now::There(a_folder(20)));
+    tree.told(7, path, name, Now::There(a_folder(30)));
+    let below = tree::number(&a_folder(30));
+    assert_eq!(tree.leads_to((new, name)), To::Node(below));
+    assert_eq!(tree.path(below), Some("/sub/a".into()));
+}
+
+/// The client watches `below` and not the folder that it is in. So nobody says that
+/// the messages about it have another path now.
+#[test]
+fn f16_a_watched_folder_is_asked_for_again_when_one_above_it_was_moved() {
+    use crate::client_files::message::Now;
+    use tree::{ROOT, To, Tree};
+
     let now = tokio::time::Instant::now();
     let asked = Some(now);
     for is_own in [false, true] {
         let mut tree = Tree::new();
         tree.forget(5);
-        let above = tree.learn(folder(10), 1, now);
+        let above = tree.learn(a_folder(10), 1, now);
         tree.bind(ROOT, "above".as_ref(), To::Node(above), 1, asked, false);
-        let below = tree.learn(folder(11), 1, now);
+        let below = tree.learn(a_folder(11), 1, now);
         tree.bind(above, "below".as_ref(), To::Node(below), 1, asked, false);
-        assert!(tree.listed(below, Vec::new(), 5, folder(11), 2, now));
+        assert!(tree.listed(below, Vec::new(), 5, a_folder(11), 2, now));
         // A program works in it, so nothing of this is dropped.
-        tree.show(above, folder(10), (ROOT, "above".as_ref()));
-        tree.show(below, folder(11), (above, "below".as_ref()));
+        tree.show(above, a_folder(10), (ROOT, "above".as_ref()));
+        tree.show(below, a_folder(11), (above, "below".as_ref()));
         assert!(tree.open_folder(below));
         let (old, new) = ("above".as_ref(), "moved".as_ref());
         if is_own {
-            tree.renamed((ROOT, old), (ROOT, new), false, 3);
+            let before = (To::Node(above), To::Unknown);
+            tree.renamed((ROOT, old), (ROOT, new), before, false, 3);
         } else {
             tree.told(3, Path::new("/"), old, Now::Gone);
-            tree.told(4, Path::new("/"), new, Now::There(folder(10)));
+            tree.told(4, Path::new("/"), new, Now::There(a_folder(10)));
         }
         assert!(!tree.open_folder(below), "{is_own}");
         assert_eq!(tree.list(below), None, "{is_own}");

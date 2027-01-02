@@ -1627,6 +1627,107 @@ async fn f16_nothing_is_told_of_a_folder_that_has_left_the_lab() {
     assert_eq!(name, "new");
 }
 
+/// A file only grows while it is opened again and again. What an open or a new name
+/// says of it has all writes that have an older order.
+#[test]
+fn d10_an_open_beside_a_write_is_not_newer_than_it() {
+    let world = World::new();
+    let handle = world.open("lab/src/a.txt", CHANGE);
+    let is_over = AtomicBool::new(false);
+    let (file, name) = (world.path("lab/src/a.txt"), world.path("lab/src/name"));
+    let (writes, looks) = std::thread::scope(|scope| {
+        let looks = scope.spawn(|| {
+            let mut looks = Vec::new();
+            while !is_over.load(Ordering::SeqCst) {
+                let (path, to) = (file.clone(), name.clone());
+                let (from, how) = (path.clone(), READ);
+                let open = Request::Open { path, how, mode: 0 };
+                for request in [open, Request::AddName { from, to }] {
+                    let reply = world.all(request, b"").pop().unwrap();
+                    match reply.answer {
+                        Answer::Opened(handle, of) => {
+                            looks.push((reply.order, of.size));
+                            world.ask(Request::Close(handle));
+                        }
+                        Answer::Attributes(of) => looks.push((reply.order, of.size)),
+                        other => panic!("{other:?}"),
+                    }
+                }
+                world.ask(Request::Remove(name.clone()));
+            }
+            looks
+        });
+        let write = |_| {
+            let write = Request::Write {
+                handle,
+                offset: 0,
+                append: true,
+                length: 1,
+            };
+            let reply = world.all(write, b"x").pop().unwrap();
+            let Answer::Written { after, .. } = reply.answer else {
+                panic!("{:?}", reply.answer);
+            };
+            (reply.order, after.size)
+        };
+        let writes: Vec<_> = (0..20_000).map(write).collect();
+        is_over.store(true, Ordering::SeqCst);
+        (writes, looks.join().unwrap())
+    });
+    assert!(!looks.is_empty());
+    for (order, size) in looks {
+        let before = writes.partition_point(|(write, _)| *write < order);
+        let least = before.checked_sub(1).map_or(0, |last| writes[last].1);
+        assert!(size >= least, "{order}: {size} and not {least}");
+    }
+}
+
+/// The server moves a folder while the messages about the files in it are made. They
+/// are not gone.
+#[test]
+fn f16_no_file_is_gone_because_its_folder_was_moved() {
+    let world = World::new();
+    let files = &world.files;
+    let (_, inotify) = files.watcher.begin();
+    let inotify = inotify.unwrap();
+    let events = || {
+        let mut all = Vec::new();
+        while let Ok(more) = inotify.read_events() {
+            all.extend(more);
+        }
+        all
+    };
+    let [one, two] = ["lab/src/one", "lab/src/two"].map(|path| world.path(path));
+    fs::create_dir(&one).unwrap();
+    for (from, to) in [(&one, &two), (&two, &one)].repeat(3) {
+        watch::notes(files, events());
+        world.ask(Request::List(from.clone()));
+        for number in 0..500 {
+            fs::write(from.join(number.to_string()), "x").unwrap();
+        }
+        let events = events();
+        let start = files.clock.load(Ordering::SeqCst);
+        let notes = std::thread::scope(|scope| {
+            let notes = scope.spawn(|| watch::notes(files, events));
+            // Each message takes one step of the clock, so this is among them.
+            while files.clock.load(Ordering::SeqCst) < start + 10 && !notes.is_finished() {
+                std::hint::spin_loop();
+            }
+            world.ask(Request::Rename {
+                from: from.clone(),
+                to: to.clone(),
+                replace: Replace::No,
+            });
+            notes.join().unwrap().unwrap()
+        });
+        for note in notes {
+            let is_gone =
+                matches!(&note, Note::Changed { folder, now: Now::Gone, .. } if folder == from);
+            assert!(!is_gone, "{note:?}");
+        }
+    }
+}
+
 /// Of the room for watches the program takes one half, however many servers there are.
 #[test]
 fn f16_all_servers_together_watch_only_so_many_folders() {
