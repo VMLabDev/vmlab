@@ -62,8 +62,10 @@ SRC
     the installer can start distributions to look for vmlab and offer an
     upgrade first. To choose one, append `-Distribution Ubuntu` to the line,
     replacing `Ubuntu` with its name from `wsl -l -v`. It must use WSL 2,
-    x86_64, systemd and a non-root default user. Follow the prompts to
-    install missing packages and restart that distribution for new groups.
+    x86_64, systemd and a non-root default user. The script installs no
+    package in it: when some are missing, it prints the `apt-get` command
+    for you to run there. It asks before it restarts that distribution for
+    the new group.
   DOC
   p <<'DOC'
     Inside WSL, `install.sh` verifies the release signature and checksums
@@ -149,9 +151,9 @@ SRC
   }
   p <<DOC
     This removes the Windows command and its PATH entry. For a distribution
-    the installer created, review the listed labs and templates. **Typing
-    the distribution name deletes its entire disk**, including running labs
-    and unrelated files. Press Enter to keep it. For a distribution you
+    the installer created, review the listed labs and templates.
+    **Typing the distribution name deletes its entire disk**, including
+    running labs and unrelated files. Press Enter to keep it. For a distribution you
     supplied, follow the printed `install.sh --uninstall` instructions
     inside it. WSL, its Windows feature, `.wslconfig` and backups stay.
   DOC
