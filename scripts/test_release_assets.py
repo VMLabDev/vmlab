@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import subprocess
 import shutil
 import tempfile
@@ -58,7 +59,11 @@ class ReleaseDryRun(unittest.TestCase):
         self.weave = self.root / 'data/config-weave/bin'
         self.linux = 'config-weave-linux-x86_64'
         self.windows = 'config-weave-windows-x86_64.exe'
-        installer = INSTALL.read_text()
+        self.machine = self.root / 'machine'
+        installer, count = re.subn(r'(?m)^MACHINE=/usr/local/lib/vmlab$',
+                                   lambda _: f'MACHINE={shlex.quote(str(self.machine))}',
+                                   INSTALL.read_text())
+        self.assertEqual(count, 1, 'expected exactly one MACHINE assignment in install.sh')
         for platform, name in [('LINUX', self.linux), ('WINDOWS', self.windows)]:
             fixture = self.root / name
             fixture.write_text(name)
@@ -137,7 +142,7 @@ printf '%s\\n' "$2" >> "$COSIGN_LOG"
 
     def installer_with_key(self, key=KEY):
         """install.sh with another key in the switch: a throwaway one, or '' for the switch off."""
-        text, count = SWITCH.subn(lambda _: f"\nRELEASE_KEY='{key}'\n", INSTALL.read_text())
+        text, count = SWITCH.subn(lambda _: f"\nRELEASE_KEY='{key}'\n", self.installer.read_text())
         self.assertEqual(count, 1)
         script = self.root / 'install-with-key.sh'
         script.write_text(text)
@@ -192,6 +197,19 @@ printf '%s\\n' "$2" >> "$COSIGN_LOG"
         self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertFalse((self.root / 'executed').exists())
         self.assertFalse((self.root / 'installed/vmlab').exists())
+
+    def test_machine_install_refuses_per_user_release(self):
+        release = self.machine / 'release'
+        release.mkdir(parents=True)
+        current = self.machine / 'current'
+        current.symlink_to(release)
+        result = self.install()
+        self.refused(result)
+        self.assertIn('vmlab is installed for the whole machine here', result.stderr)
+        self.assertEqual(current.readlink(), release)
+        self.assertEqual(list(release.iterdir()), [])
+        for name in ('installed', 'data', 'guest'):
+            self.assertFalse((self.root / name).exists(), name)
 
     def test_prepare_refuses_an_asset_carrying_an_apple_file(self):
         # Made-up bytes with the IM4P header magic, never a real Apple file.
@@ -284,7 +302,7 @@ printf '%s\\n' "$2" >> "$COSIGN_LOG"
                     self.prepare()
                     result = subprocess.run(
                         ['sh', '-c', 'set -eu\ntrap "" XFSZ\nulimit -Sf 64\nexec sh "$@"',
-                         'sh', str(INSTALL), '--version', '1.2.3', '--bin-dir', str(installed),
+                         'sh', str(self.installer), '--version', '1.2.3', '--bin-dir', str(installed),
                          '--no-guest', '--no-fastpath', '--skip-checks'],
                         env=self.env, capture_output=True, text=True,
                     )
@@ -473,7 +491,7 @@ printf '%s\\n' "$2" >> "$COSIGN_LOG"
 
     def test_piped_help(self):
         result = subprocess.run(['sh', '-s', '--', '--help'],
-                                input=(ROOT / 'install.sh').read_text(),
+                                input=self.installer.read_text(),
                                 capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn('Usage: install.sh', result.stdout)
@@ -490,7 +508,7 @@ printf '%s\\n' "$2" >> "$COSIGN_LOG"
             with self.subTest(response=response):
                 self.tool('curl', f'#!/bin/sh\nset -eu\n{response}\n')
                 result = subprocess.run(['sh', '-s', '--', '--pre'],
-                                        input=INSTALL.read_text(), env=self.env,
+                                        input=self.installer.read_text(), env=self.env,
                                         capture_output=True, text=True)
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn(expected, result.stderr)
@@ -509,7 +527,7 @@ case "$*" in
     cat "$FIXTURES/$name" > "$3" ;;
 esac
 ''')
-        result = subprocess.run(['sh', str(ROOT / 'install.sh'), '--no-guest',
+        result = subprocess.run(['sh', str(self.installer), '--no-guest',
                                  '--no-fastpath', '--skip-checks'],
                                 env=self.env, capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -518,7 +536,7 @@ esac
     def test_noninteractive_default_never_grants_capabilities(self):
         self.tool('id', '#!/bin/sh\nset -eu\nprintf 1000\\n\n')
         self.tool('sudo', '#!/bin/sh\nset -eu\nexit 99\n')
-        result = subprocess.run(['sh', str(ROOT / 'install.sh'), '--version',
+        result = subprocess.run(['sh', str(self.installer), '--version',
                                  '1.2.3', '--no-guest', '--skip-checks'],
                                 env=self.env, capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -813,7 +831,7 @@ fi
         work.mkdir()
         script = self.root / 'manual-hv-install.sh'
         script.write_text(commands + '\n')
-        env = dict(self.env, HOME=str(home), INSTALL_SH=str(INSTALL))
+        env = dict(self.env, HOME=str(home), INSTALL_SH=str(self.installer))
         result = subprocess.run(['sh', str(script)], cwd=work, env=env,
                                 capture_output=True, text=True)
         return result, home / '.local/opt' / self.HV, self.root / 'executed.hv'
@@ -843,7 +861,7 @@ fi
     def fetch(self, name, *args):
         work = self.root / 'fetched'
         work.mkdir(exist_ok=True)
-        result = subprocess.run(['sh', str(INSTALL), '--version', '1.2.3', '--fetch', name, *args],
+        result = subprocess.run(['sh', str(self.installer), '--version', '1.2.3', '--fetch', name, *args],
                                 cwd=work, env=self.env, capture_output=True, text=True)
         return result, work
 
