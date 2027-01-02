@@ -50,7 +50,7 @@ page gs_first_template {
   p "A `template {}` block has four parts."
 
   list {
-    li "**Identity and hardware.** `arch` selects the QEMU emulator. `version` is the version prefix the build stamps. `profile = \"linux-modern\"` supplies the machine type, firmware and device models for the build VM, and `cpus`, `memory` and `disk` size it. The hardware is recorded in the template's metadata and becomes the inheritance layer every clone starts from."
+    li "**Identity and hardware.** `arch` sets the guest architecture. `version` is the version prefix the build stamps. `profile = \"linux-modern\"` supplies the machine type, firmware and device models for the build VM, and `cpus`, `memory` and `disk` size it. The hardware is recorded in the template's metadata and becomes the inheritance layer every clone starts from."
     li "**`source \"iso\"`.** What the build boots. A `url` with a `sha256` is downloaded into the artefact cache and verified before use. A local `path` works too. The other three source kinds are `qcow2`, an existing disk image; `template`, a layered build on top of a template already in the store; and `scratch`, a blank disk."
     li "**Attachments.** `media { kind = \"iso\" from = \"./cloudinit/\" label = \"CIDATA\" }` builds the folder into an ISO with that volume label at build time. `nic { nat = true }` gives the build VM egress so the installer can fetch packages."
     li "**`provision \"scripts/install.jrh\"`.** The Jarrah script that drives the build. It runs against a lab containing the single build VM, named `build`."

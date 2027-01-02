@@ -88,10 +88,9 @@ page intro {
   h2 "Platform requirements at a glance"
 
   p <<DOC
-    vmlab runs on Linux, or on Windows inside WSL 2. It needs `/dev/kvm` for
-    native acceleration. Guests may be x86_64, aarch64 or riscv64. A guest whose
-    architecture matches the host runs under KVM. Any other architecture is
-    emulated, which works but is slow. [Install](gs_install) lists the exact
+    vmlab runs on Linux, or on Windows inside WSL 2. vmlab-hv runs x86 and
+    x86_64 guests under KVM, which needs a usable `/dev/kvm`. It emulates
+    aarch64 and riscv64 guests on every host. [Install](gs_install) lists the exact
     packages. [Host configuration and WSL 2](guide_host) covers the WSL 2
     setup, where nested virtualisation must be switched on for `/dev/kvm` to
     appear.

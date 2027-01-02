@@ -10,7 +10,7 @@ page guide_architecture {
   p <<DOC
     vmlab is a single-host lab orchestrator. You declare a **lab** — machines
     and the virtual networks between them — in one file, and vmlab boots it
-    on QEMU/KVM, driven directly over QMP with no libvirt in between. This
+    on vmlab-hv without libvirt. This
     chapter explains the processes that do that work, where they keep their
     state, and how they talk to each other. It is the map the rest of the
     guide assumes.

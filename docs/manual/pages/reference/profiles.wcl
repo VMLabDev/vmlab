@@ -66,7 +66,7 @@ profile "<name>" {
   apple_smc       = false
   input           = "ps2"
   tsc             = "host"
-  accel           = "tcg"
+  accel           = "kvm"
   cpus            = 2
   memory          = 4GiB
   agent_transport = "virtio-serial"
@@ -94,12 +94,12 @@ SRC
       | "`disk_bus`" | "utf8" | "QEMU default" | "Primary disk bus: `virtio`, `ide` or `sata`." |
       | "`nic_model`" | "utf8" | "QEMU default" | "NIC device model, for example `virtio-net-pci`, `e1000`, `rtl8139` or `pcnet`." |
       | "`display`" | "utf8" | "QEMU default" | "Display device, for example `virtio-vga`, `qxl`, `std`, `cirrus-vga`, or `vmware` for VMware SVGA II (`vmware-svga`)." |
-      | "`cpu_model`" | "utf8" | "unset" | "QEMU `-cpu` model, for example `pentium3`, replacing `host` under KVM and `max` under TCG. Only `macos` sets one." |
+      | "`cpu_model`" | "utf8" | "unset" | "Guest CPU model, for example `pentium3` on a legacy pc VM. Only `macos` sets one." |
       | "`hyperv`" | "bool" | "unset" | "Hyper-V enlightenments (`hv-*` CPU flags) under KVM on x86, unless a `cpu_model` names the CPU. Unset is off. Set by `windows-11`, `windows-10`, `windows-server` and `windows-legacy`; a VM or template `hyperv` wins. See [Lab file: vm and its children](ref_vm)." |
       | "`apple_smc`" | "bool" | "unset" | "The Apple SMC device (`isa-applesmc` with Apple's OSK) and an SMBIOS type 2 table, which macOS refuses to boot without. Unset is off. x86 only. Set by `macos`." |
       | "`input`" | "utf8" | "unset (`ps2`)" | "Keyboard and pointer: `ps2` (PS/2 keyboard, USB tablet) or `usb` (USB keyboard and tablet on an xHCI of their own, unbound so QMP `send-key` reaches the keyboard). Set to `usb` by `macos`." |
       | "`tsc`" | "utf8" | "unset" | "`host`: an invariant TSC pinned at the host's frequency under KVM, read at a VM's first KVM start and kept. Unset is QEMU's default. x86 only. Set by `macos`." |
-      | "`accel`" | "utf8" | "unset" | "Accelerator: `kvm` or `tcg`. Unset, KVM when usable, else TCG with a warning. No shipped profile sets one." |
+      | "`accel`" | "utf8" | "unset" | "x86 and x86_64 require `kvm`. vmlab-hv always emulates aarch64 and riscv64, where `tcg` changes nothing and `kvm` is refused. Unset, the guest architecture decides. No shipped profile sets one." |
       | "`cpus`" | "i64" | "unset" | "Default vCPU count, at least 1." |
       | "`memory`" | "ByteSize" | "unset" | "Default RAM, for example `4GiB`." |
       | "`agent_transport`" | "utf8" | "`virtio-serial`" | "The guest agent channel's device: `virtio-serial`, `isa-serial` (a 16550 on COM1 for the legacy agent; the serial log moves to COM2), `board-uart` (the second UART of a `board` machine, which the board's device tree names in `/chosen/vmlab,agent-uart`; the console stays on the first), or `none` (no agent; never ready by handshake)." |

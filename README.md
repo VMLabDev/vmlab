@@ -11,10 +11,9 @@ state, snapshots, keystrokes and mouse input, screenshot capture with image
 matching and OCR, and command execution and file transfer over vmlab's own
 in-guest agent.
 
-vmlab runs VMs on vmlab-hv or QEMU, without libvirt. x86 and x86_64 guests
-run on vmlab-hv under KVM only, so a host for them needs a usable `/dev/kvm`;
-aarch64 and riscv64 guests run on QEMU, under KVM on a host of their own
-architecture and emulated (TCG) elsewhere.
+vmlab runs all VMs on vmlab-hv, without libvirt. x86 and x86_64 guests
+require KVM and a usable `/dev/kvm`. vmlab-hv emulates aarch64 and riscv64
+guests on every host.
 Hosts are Linux, with **WSL2 supported as a first-class host environment**.
 
 See [`docs/vmlab-prd.md`](docs/vmlab-prd.md) for the full product
