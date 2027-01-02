@@ -48,8 +48,7 @@ use std::sync::Mutex;
 use super::apfs::Source;
 use super::lzfse;
 
-// The paths are given because the fuzz target compiles this file by its
-// path, where a module's children are looked up beside the file.
+// The apple_udif fuzz target calls fuzzing::one through vmlab-hv-firmware.
 #[path = "udif/fuzzing.rs"]
 pub mod fuzzing;
 #[path = "udif/testing.rs"]
