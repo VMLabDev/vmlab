@@ -1493,7 +1493,8 @@ impl<'a> Dispatches<'a> {
     unsafe fn record(&mut self, users: &mut UserVm, dispatch: &Dispatch) -> VkResult<()> {
         let local = dispatch.grid.local;
         let limits = self.gpu.limits;
-        if (0..3).any(|d| local[d] > limits.size[d])
+        let host = vmlab_hv_agx::translate::host_group(local);
+        if (0..3).any(|d| host[d] > limits.size[d])
             || dispatch.grid.threads_per_group() > limits.invocations
         {
             return Err(format!(
