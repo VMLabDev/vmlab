@@ -11,7 +11,7 @@ use super::text::{data, json, report};
 use super::{As, yes_no};
 use crate::proto::client::{LabClient, SupClient};
 use crate::proto::{LabRequest, Region, SupRequest};
-use crate::status::{LabStatus, MachineDetail, MachineStatus};
+use crate::status::{AtWindows, LabStatus, MachineDetail, MachineStatus};
 
 /// Resolve the current lab (name + root) from cwd, like git.
 pub fn current_lab() -> Result<(String, std::path::PathBuf)> {
@@ -438,6 +438,7 @@ pub fn cmd_up(
         for warning in super::validate::gpu_warnings(&file, picked) {
             eprintln!("WARNING: {warning}");
         }
+        crate::wsl::words::say_if_on_windows_drive(&root).await;
         let daemon = ensure_current_daemon(&name, &root, &vms).await?;
         daemon.say_pending();
         daemon
@@ -453,6 +454,7 @@ pub fn cmd_up(
             .await
             .map_err(remote)?;
         println!("lab \"{name}\" is up");
+        super::wsl_warnings::say_warnings(&daemon.client).await;
         if let Some(line) = super::record::finished_line(&record) {
             println!("{}", line.replace("recorded", "recording"));
         }
@@ -1017,6 +1019,9 @@ fn render_status(status: &LabStatus, verbose: bool) -> String {
                     .why_not()
                     .map_or_else(|| client.name.clone(), |why| format!("- ({why})"));
                 let _ = write!(out, "{gap}{open}");
+            }
+            if f.windows == Some(AtWindows::Taken) {
+                let _ = write!(out, "  (a program of Windows has this port)");
             }
             let _ = writeln!(out);
         }
@@ -1625,6 +1630,9 @@ pub fn cmd_machine_power(
         }
         if let Some(line) = started {
             println!("{}", line.replace("recorded", "recording"));
+        }
+        if op != PowerOp::Stop {
+            super::wsl_warnings::say_warnings(&client).await;
         }
         Ok(())
     })
@@ -2448,6 +2456,7 @@ pub fn cmd_run(script: &str, record: Vec<crate::record::RecordRequest>) -> Resul
         if let Some(line) = super::record::finished_line(&record) {
             println!("{line}");
         }
+        super::wsl_warnings::say_warnings(&client).await;
         Ok(())
     })
 }
@@ -2529,6 +2538,7 @@ pub fn cmd_restore(vm_ref: Option<String>, name: String, discard: bool) -> Resul
             }
         }
         say_backup_notice(&client, vm.as_deref()).await;
+        super::wsl_warnings::say_warnings(&client).await;
         Ok(())
     })
 }
@@ -3137,6 +3147,7 @@ mod tests {
     fn the_status_table_lists_forwards_and_marks_auto_ports() {
         use crate::status::ForwardStatus;
         let fwd = |machine: &str, host_port, auto| ForwardStatus {
+            windows: None,
             machine: machine.into(),
             segment: "lan".into(),
             bind: None,
@@ -3170,6 +3181,7 @@ mod tests {
     fn the_status_table_says_on_which_client_a_forward_is_open() {
         use crate::status::{AtClient, ClientPortState, ForwardStatus};
         let fwd = |guest_port, host_port, state, reason: Option<&str>| ForwardStatus {
+            windows: None,
             machine: "web".into(),
             segment: "lan".into(),
             bind: Some("127.0.0.1".into()),
@@ -3212,6 +3224,7 @@ mod tests {
         use crate::status::ForwardStatus;
         let mut status = lab(vec![addressed("web", PowerState::Running, true, vm())]);
         status.forwards = vec![ForwardStatus {
+            windows: None,
             machine: "web".into(),
             segment: "lan".into(),
             bind: None,
@@ -3236,6 +3249,7 @@ mod tests {
     fn the_status_table_shows_a_forward_s_bind_address() {
         use crate::status::ForwardStatus;
         let fwd = |bind: Option<&str>, host_port, auto| ForwardStatus {
+            windows: None,
             machine: "web".into(),
             segment: "lan".into(),
             bind: bind.map(str::to_string),

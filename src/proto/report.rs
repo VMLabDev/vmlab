@@ -50,6 +50,7 @@ pub const SURFACES: &[Surface] = &[
         roots: &[
             ("src/labd", Some("LabRequest")),
             ("src/supervisor", Some("SupRequest")),
+            ("src/wsl", None),
         ],
         blurb: "one daemon calling another",
     },

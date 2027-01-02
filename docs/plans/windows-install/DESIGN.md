@@ -56,21 +56,25 @@ ended, it stops the distribution, also with a systemd unit and lingering.
   lab. It starts one process for this, and WSL counts the `wslg.exe` around it:
 
   ```sh
-  /init "<Program Files>/WSL/wslg.exe" wslg.exe -d "$WSL_DISTRO_NAME" -u "$USER" --cd / -- /usr/local/bin/vmlab __wsl-hold
+  /init "<Program Files>/WSL/wslg.exe" wslg.exe -d "$WSL_DISTRO_NAME" -u "$USER" --cd / -- /usr/local/bin/vmlab __wsl-hold <socket>
   ```
 
   It sets `WSL_INTEROP=/run/WSL/1_interop` for this process, the socket of the distribution. With
   the socket of the shell that started the lab, `/init` stays after the end, and the distribution
   never stops. When the process ends at once with an error, vmlab tries once more with the variable
   as it was, and then H3 counts. (The first way fails after the Windows logon that started WSL has
-  ended.) The rest is as WS1 of [t3-wsl.md](../server-mode/t3-wsl.md) says, with the code that
-  starts the client program today (`wsl_command` in `src/clientd.rs`), which becomes shared. *Test
-  (2):* unit test of the words and the variable. VM, from the desktop of the user and not through
-  the agent of the machine: all windows closed, the machines run 10 minutes later. After `vmlab
-  down` the distribution stops in 30 s, also after a console was open.
+  ended.) `<socket>` is the path of the socket of the supervisor in hexadecimal digits, because the
+  words pass through a command line of Windows and a shell. The rest is as WS1 of
+  [t3-wsl.md](../server-mode/t3-wsl.md) says. The client program starts by the same code
+  (`src/wsl.rs`), with both ways. *Test (2):* unit test of the words and the variable. VM, from the
+  desktop of the user and not through the agent of the machine: all windows closed, the machines run
+  10 minutes later. After `vmlab down` the distribution stops in 30 s, also after a console was
+  open.
 - **H2.** `vmlab __wsl-hold` connects to the socket of the supervisor and ends when this connection
   ends. So it cannot outlive a supervisor that was killed. The supervisor closes it when the last
-  machine has stopped. *Test (2):* kill the supervisor, and the process is gone.
+  machine has stopped. It knows that from the lab daemons: each has one connection to it for each
+  machine that runs, and opens it again at a new supervisor, because labs go on without one. *Test
+  (2):* kill the supervisor, and the process is gone.
 - **H3.** The hold begins before the command that started the machine returns, and a machine that
   starts counts as running. When it cannot begin (`wslg.exe` is missing, or `[interop]` is off in
   `/etc/wsl.conf`), the lab starts, and the command says one time: "WSL stops this lab about 15
@@ -117,8 +121,10 @@ A sign-out, a restart of Windows and `wsl --shutdown` end all machines. The manu
   the id is gone, the command says that the distribution was removed and names the installer. It
   never falls back to another one. *Test (2):* a renamed and a removed distribution.
 - **C6.** It hands one fact over beside the words, in the variable `VMLAB_WINDOWS` through `WSLENV`:
-  the number of this contract (1), a colon, and the current folder. *Test (2):* a folder with a
-  space, `ü` and Japanese letters.
+  the number of this contract (1), a colon, and the current folder. What the user has in `WSLENV`
+  stays, and the command adds its own entry `VMLAB_WINDOWS/u`. *Test (2):* a folder with a space,
+  `ü` and Japanese letters. A unit test for `WSLENV` without an entry, with others, and with an old
+  one of this name.
 
 What Windows does with an `.exe` that has no signature is in X6.
 
@@ -127,8 +133,12 @@ What Windows does with an `.exe` that has no signature is in X6.
 - **F1.** The command starts vmlab in `/`, and vmlab goes to the folder of `VMLAB_WINDOWS` itself,
   by `wslpath -u`. When this fails, vmlab stops with exit code 2 before it does anything else.
   `wsl.exe --cd` must not be used: for a folder that it cannot translate it prints one line, goes to
-  the home and **still runs the command**, and `vmlab destroy` would then act on another lab. *Test
-  (2):* a network drive, a `subst` drive and a drive that is not mounted in WSL. No command runs.
+  the home and **still runs the command**, and `vmlab destroy` would then act on another lab. vmlab
+  removes `VMLAB_WINDOWS` from its environment after it has read it: with the folder and the words
+  translated (F4) it starts itself again in its place, without the variable. So no supervisor,
+  script or guest command gets it, and a vmlab that one of them starts takes its folder from Linux.
+  *Test (2):* a network drive, a `subst` drive and a drive that is not mounted in WSL. No command
+  runs. A test with a made-up `wslpath` for the variable, in `just ci::check`.
 - **F2.** Before that the command asks Windows for the real path of the folder
   (`GetFinalPathNameByHandle`). So a `subst` drive, and the `Z:` that cmd makes at a `pushd` to
   `\\wsl.localhost\...`, become the real folder. `\\wsl.localhost\<name>\home\...` of the own

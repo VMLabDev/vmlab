@@ -51,6 +51,7 @@ to the one in `Cargo.toml`.
 | `vmlab-<version>-linux-x86_64` | `cargo build --release --bin vmlab`, named as CI names the release asset |
 | `vmlab-fastpath-<version>-linux-x86_64` | `cargo build --release --bin vmlab-fastpath`: the eBPF fast path's privileged helper, the only binary `install.sh` grants CAP_BPF and CAP_NET_ADMIN |
 | `vmlab-port-<version>-linux-x86_64` | `cargo build --release -p vmlab-port`: the port service of server mode (unfinished), which `vmlab server install` copies to where root owns it |
+| `vmlab-windows-<version>-x86_64.exe` | `just ci::windows-command-build`, from `windows/`: the command on Windows that runs vmlab in WSL (unfinished), with the toolchain of the Windows agents and without a signature. No release has it yet |
 | `vmlab-guest-<version>.tar.gz` and `.sha256` | `just guest-package`, which fails if any target is missing |
 | `vmlab-hv-<version>-linux-x86_64.tar.gz` and `.sha256` | `just ci::hv-package`, using the in-tree `hv/` crates and root `Cargo.lock` |
 | `vmlab-system-<version>.tar.gz` and `.sha256` | `build/dist.sh`, from `build/vmlab-daemon.service`: the systemd unit of the daemon, for an install for the whole machine |

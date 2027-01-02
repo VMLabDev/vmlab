@@ -25,6 +25,7 @@ pub mod tty_attach;
 pub mod usb;
 pub mod validate;
 pub mod worktree;
+mod wsl_warnings;
 
 pub(crate) use remote::{LabOf, Place, bad_reference, place};
 pub(crate) use server_setup::confirm;
@@ -405,6 +406,12 @@ pub enum Command {
     /// Internal: retry completed recordings for one client of the link daemon.
     #[command(name = "__deliver", hide = true)]
     Deliver { client: std::path::PathBuf },
+    /// Internal: keep WSL running as long as the supervisor at this socket wants
+    #[command(name = "__wsl-hold", hide = true)]
+    WslHold {
+        /// Its path in hexadecimal digits
+        socket: String,
+    },
     /// Internal: run the client program of server mode in the foreground
     #[command(name = "__clientd", hide = true)]
     Clientd {
@@ -844,6 +851,9 @@ pub struct As {
 }
 
 pub fn run() -> ExitCode {
+    if let Some(handed) = std::env::var_os(crate::wsl::words::VARIABLE) {
+        return crate::wsl::words::run(handed);
+    }
     run_parsed(Cli::parse())
 }
 
@@ -877,6 +887,7 @@ pub(crate) fn run_parsed(cli: Cli) -> ExitCode {
             | Command::Linkd
             | Command::Deliver { .. }
             | Command::Clientd { .. }
+            | Command::WslHold { .. }
             | Command::Vncbridge { .. }
             | Command::Appsession(_)
     );
@@ -1114,6 +1125,7 @@ fn run_here(cli: Cli, person_facing: bool) -> ExitCode {
                 Ok(())
             })
         }
+        Command::WslHold { socket } => crate::wsl::hold::run(&socket),
         Command::Clientd { environment } => {
             init_daemon_tracing();
             crate::clientd::run(environment)

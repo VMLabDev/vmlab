@@ -28,6 +28,7 @@ use crate::oci::image::model::{ImageConfig, ImageHealthcheck};
 use crate::oci::image::pull::PulledImage;
 use crate::qemu::container::ContainerVmPaths;
 use crate::qemu::{self, ResolvedContainer};
+use crate::sync::LockRecover as _;
 
 /// Scratch (overlay upper layer) qcow2 virtual size. Sparse — real usage is
 /// whatever the container writes.
@@ -425,6 +426,8 @@ pub struct ContainerInstance {
     snapshot_refusal: std::sync::Mutex<Option<String>>,
 
     state: RwLock<PowerState>,
+    /// Keeps WSL running from the start of this machine to its end.
+    wsl: std::sync::Mutex<Option<crate::wsl::hold::Lease>>,
     snapshot_gate: Arc<Mutex<()>>,
     /// The bundled vmlab-agent answers its handshake.
     agent_up: RwLock<bool>,
@@ -495,6 +498,7 @@ impl ContainerInstance {
             virtiofs_active: AtomicBool::new(false),
             snapshot_refusal: std::sync::Mutex::new(None),
             state: RwLock::new(PowerState::Stopped),
+            wsl: std::sync::Mutex::default(),
             snapshot_gate: Arc::default(),
             agent_up: RwLock::new(false),
             started: RwLock::new(false),
@@ -893,6 +897,8 @@ impl ContainerInstance {
     async fn start_attempt(self: Arc<Self>, cbs: Arc<Callbacks>, startup: Startup) -> Result<()> {
         *self.last_exit.write().await = None;
         *self.healthy.write().await = None;
+        let lease = crate::wsl::hold::Lease::take().await;
+        *self.wsl.lock_recover() = lease;
 
         // Snapshot the image parts for the whole start sequence; errors out
         // while the deferred pull is still pending.
@@ -900,6 +906,7 @@ impl ContainerInstance {
             Ok(p) => p,
             Err(e) => {
                 *self.state.write().await = PowerState::Stopped;
+                self.wsl.lock_recover().take();
                 return Err(e);
             }
         };
@@ -999,6 +1006,7 @@ impl ContainerInstance {
             Err(e) => {
                 self.teardown().await;
                 *self.state.write().await = PowerState::Stopped;
+                self.wsl.lock_recover().take();
                 return Err(e);
             }
         };
@@ -1161,6 +1169,7 @@ impl ContainerInstance {
             *me.ready.write().await = false;
             *me.healthy.write().await = None;
             *me.state.write().await = PowerState::Stopped;
+            me.wsl.lock_recover().take();
             (cbs.on_exit)(reason, exit_code);
         });
     }
