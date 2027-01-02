@@ -142,10 +142,57 @@ fn run_with(
     }
     let grid = Grid {
         groups,
-        local,
+        local: crate::translate::host_group(local),
         limit: None,
     };
     exec::dispatch(&t.spirv, &grid, &[], &push, memory).unwrap();
+}
+
+/// Stop G3121 (card #3731): a group deeper than 64 threads runs as one row on the
+/// host, and each special register has the value of the guest's shape. Each thread
+/// stores it at its index over all groups, in a launch whose first group is not
+/// group 0 and whose last group is not full.
+#[test]
+fn a_group_deeper_than_the_hosts_runs_as_one_row() {
+    use crate::translate::host_group;
+    assert_eq!(host_group([8, 8, 64]), [8, 8, 64]);
+    assert_eq!(host_group([1, 1, 320]), [320, 1, 1]);
+    let local = [2u32, 3, 80];
+    assert_eq!(host_group(local), [480, 1, 1]);
+    // `mov r0, thread_index_in_threadgroup`, the place of the store.
+    let code = |sr: u32| {
+        let mut code = kernel(sr, STORE, BASE_LO);
+        code[2..4].copy_from_slice(&[0x33, 0x00]);
+        code
+    };
+    let (base, global) = ([1u32, 0, 2], [4u32, 3, 230]);
+    for (axis, srs) in [[80, 0, 48, 4], [81, 1, 49, 5], [82, 2, 50, 6]]
+        .into_iter()
+        .enumerate()
+    {
+        for (kind, sr) in srs.into_iter().enumerate() {
+            let mut m = Memory::new(true);
+            run_part(&code(sr), local, [1; 3], global, base, &mut m);
+            for index in 0..480u32 {
+                let at = [index % 2, index / 2 % 3, index / 6];
+                let grid = [0, 1, 2].map(|c| base[c] * local[c] + at[c]);
+                let inside = (0..3).all(|c| grid[c] < global[c]);
+                let want = [grid[axis], base[axis], at[axis], local[axis]][kind];
+                let got = m.page[&(DEVICE_PAGE + 4 * u64::from(index))];
+                let want = if inside { want } else { 0 };
+                assert_eq!(got, want, "register {sr}, thread {index}");
+            }
+        }
+    }
+    // The groups of one dispatch, each at its place.
+    let mut m = Memory::new(true);
+    let mut by_place = kernel(82, STORE, BASE_LO);
+    by_place[2..4].copy_from_slice(&[0x12, 0x04]);
+    run(&by_place, [1, 1, 320], [1, 1, 3], [1, 1, 900], &mut m);
+    for z in 0..960u32 {
+        let want = if z < 900 { z } else { 0 };
+        assert_eq!(m.page[&(DEVICE_PAGE + 4 * u64::from(z))], want, "{z}");
+    }
 }
 
 #[test]

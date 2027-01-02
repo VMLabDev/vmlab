@@ -928,7 +928,7 @@ pub fn usc(users: &mut UserVm, slot: u32, va: u64, what: &str) -> Result<UscList
 
 /// The uniform buffer the uniform words of a list fill, for a translation
 /// that reads `halves` halves: each word's bytes from guest memory at its
-/// half, clipped to the buffer.
+/// half, over the constants of the list (G2577), clipped to the buffer.
 pub fn uniforms(
     users: &mut UserVm,
     slot: u32,
@@ -936,6 +936,16 @@ pub fn uniforms(
     halves: u32,
 ) -> Result<Vec<u8>, String> {
     let mut out = vec![0u8; (halves as usize * 2).next_multiple_of(16).max(16)];
+    let mut put = |start: u32, bytes: &[u8]| {
+        let at = start as usize * 2;
+        if at < out.len() {
+            let take = bytes.len().min(out.len() - at);
+            out[at..at + take].copy_from_slice(&bytes[..take]);
+        }
+    };
+    for (start, value) in &list.constants {
+        put(*start, &value.to_le_bytes());
+    }
     for word in &list.uniforms {
         let mut bytes = vec![0u8; word.size as usize * 2];
         users.read(slot, word.buffer, &mut bytes).map_err(|f| {
@@ -946,17 +956,13 @@ pub fn uniforms(
                 word.buffer
             )
         })?;
-        let at = word.start as usize * 2;
-        if at < out.len() {
-            let take = bytes.len().min(out.len() - at);
-            out[at..at + take].copy_from_slice(&bytes[..take]);
-        }
+        put(word.start, &bytes);
     }
     Ok(out)
 }
 
-/// The halves of the uniform file that the uniform words of a list fill,
-/// each with its value from guest memory: what an end-of-tile program may
+/// The halves of the uniform file that the constants (G2577) and the uniform
+/// words of a list fill, each with its value: what an end-of-tile program may
 /// move into a tile offset register (card #2867, GPU YC5, stop G15). A
 /// half no word fills is absent, not zero.
 pub fn uniform_halves(
@@ -965,6 +971,10 @@ pub fn uniform_halves(
     list: &UscList,
 ) -> Result<HashMap<u16, u16>, String> {
     let mut out = HashMap::new();
+    for &(start, value) in &list.constants {
+        out.insert(start as u16, value as u16);
+        out.insert(start as u16 + 1, (value >> 16) as u16);
+    }
     for word in &list.uniforms {
         let mut bytes = vec![0u8; word.size as usize * 2];
         users.read(slot, word.buffer, &mut bytes).map_err(|f| {
