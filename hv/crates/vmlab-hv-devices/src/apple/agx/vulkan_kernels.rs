@@ -86,7 +86,7 @@
 //! between buffers and images).
 
 use std::collections::{HashMap, HashSet};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use ash::vk;
@@ -97,6 +97,7 @@ use vmlab_hv_agx::translate::{
     WRITTEN_LAYERS, WRITTEN_SHIFT,
 };
 
+use super::super::build_line::{BuildLine, Place};
 use super::super::cdm;
 use super::super::compute::{self, Dispatch, ImageUse, KernelComputed};
 use super::super::draw::TextureUse;
@@ -542,6 +543,42 @@ pub const SLOW_BUILD: Duration = Duration::from_millis(250);
 pub const BUILD_THREADS: usize = 8;
 pub const BUILD_STACK: usize = 8 << 20;
 
+/// The same for the kernels of a compute job, which are built while its first
+/// launches run (stop G3120, card #3942): half of the host's CPUs, within these
+/// two. 112 kernels took 40 s of builds, so 8 threads alone needed the 5 s that
+/// the guest gives the job.
+const KERNEL_BUILD_THREADS: std::ops::RangeInclusive<usize> = BUILD_THREADS..=16;
+
+/// How long a launch waits for the build of its kernel before it looks whether
+/// the firmware stops the job.
+const BUILD_LOOK: Duration = Duration::from_millis(5);
+
+/// A kernel whose pipeline is built on another thread.
+pub(super) struct KernelBuild {
+    /// Where its first launch is, for the log.
+    at: u64,
+    spirv: Vec<u32>,
+    slots: Slots,
+    recipe: Arc<super::super::shader_list::Recipe>,
+}
+
+/// The kernels that are built beside the launches, and since when.
+#[derive(Default)]
+pub(super) struct KernelBuilds {
+    line: BuildLine<KernelBuild, KernelPipeline>,
+    /// The start of the builds, how many were done since, and the time that they
+    /// took one after the other.
+    since: Option<Instant>,
+    built: usize,
+    alone: Duration,
+    /// The most that were not built when a launch had its kernel.
+    #[cfg(test)]
+    pub(super) left: usize,
+    /// The time that each build takes longer.
+    #[cfg(test)]
+    pub(super) longer: Duration,
+}
+
 /// The most pages of a context that the fallback of GD4 copies for a compute
 /// job (GR8): 64 MiB.
 pub const MAX_COPY_PAGES: usize = 4096;
@@ -783,6 +820,10 @@ impl<'a> Dispatches<'a> {
             return Ok(*k);
         }
         // SAFETY: the function's contract.
+        if unsafe { self.gpu.wait_for_kernel(&dispatch.spirv)? } {
+            return Ok(self.gpu.kernels[&dispatch.spirv]);
+        }
+        // SAFETY: the function's contract.
         unsafe { self.make_room(users, 1)? };
         let started = Instant::now();
         let layout = slots_of(dispatch);
@@ -790,7 +831,7 @@ impl<'a> Dispatches<'a> {
         // SAFETY: the function's contract.
         let k = unsafe { self.gpu.kernel_pipeline(&dispatch.spirv, &layout)? };
         drop(waited);
-        slow_build(dispatch, started.elapsed());
+        slow_build(dispatch.at, dispatch.spirv.len(), started.elapsed());
         self.gpu
             .kernel_built(&dispatch.recipe, &dispatch.spirv, layout);
         self.gpu.kernels.insert(dispatch.spirv.clone(), k);
@@ -820,7 +861,7 @@ impl<'a> Dispatches<'a> {
         let started = Instant::now();
         // SAFETY: the function's contract.
         let k = unsafe { self.gpu.kernel_pipeline(spirv, &slots_of(dispatch))? };
-        slow_build(dispatch, started.elapsed());
+        slow_build(dispatch.at, dispatch.spirv.len(), started.elapsed());
         self.gpu.resuming.insert(spirv.to_vec(), k);
         Ok(k)
     }
@@ -830,7 +871,8 @@ impl<'a> Dispatches<'a> {
     /// GR8: a full cache is dropped (GD7), once no recorded dispatch uses it.
     unsafe fn make_room(&mut self, users: &mut UserVm, count: usize) -> VkResult<()> {
         use compute::Dispatcher;
-        if self.gpu.kernels.len() + count <= MAX_KERNEL_PIPELINES {
+        let made = self.gpu.kernels.len() + self.gpu.kernel_builds.line.len();
+        if made + count <= MAX_KERNEL_PIPELINES {
             return Ok(());
         }
         if self.recorded != 0 {
@@ -2253,7 +2295,9 @@ impl compute::Dispatcher for Dispatches<'_> {
     }
 
     fn lacks(&self, dispatch: &Dispatch) -> bool {
+        let is = |k: &KernelBuild| k.spirv == dispatch.spirv;
         !self.gpu.kernels.contains_key(&dispatch.spirv)
+            && self.gpu.kernel_builds.line.place(is) == Place::Nowhere
     }
 
     fn build(&mut self, users: &mut UserVm, kernels: &[Dispatch]) -> Result<(), String> {
@@ -2262,30 +2306,21 @@ impl compute::Dispatcher for Dispatches<'_> {
             .iter()
             .filter(|d| self.lacks(d) && seen.insert(&d.spirv))
             .collect();
-        new.truncate(MAX_KERNEL_PIPELINES);
+        let builds = self.gpu.kernel_builds.line.len();
+        new.truncate(MAX_KERNEL_PIPELINES.saturating_sub(builds));
         // One kernel is built by its launch.
         if new.len() < 2 {
             return Ok(());
         }
-        let started = Instant::now();
-        // SAFETY: see `record`; no thread outlives the call.
-        let built = unsafe {
-            self.make_room(users, new.len())?;
-            let _waited = self.gpu.waited();
-            self.gpu.builder().build_all(&new)
-        };
-        log::info!(
-            "apple/agx: {} kernels of one job built ahead in {} ms, one after the other {} ms",
-            built.len(),
-            started.elapsed().as_millis(),
-            built.iter().map(|b| b.2).sum::<Duration>().as_millis()
-        );
-        for (n, k, took) in built {
-            slow_build(new[n], took);
-            self.gpu
-                .kernel_built(&new[n].recipe, &new[n].spirv, slots_of(new[n]));
-            self.gpu.kernels.insert(new[n].spirv.clone(), k);
-        }
+        // SAFETY: see `record`.
+        unsafe { self.make_room(users, new.len())? };
+        let new = new.into_iter().map(|d| KernelBuild {
+            at: d.at,
+            spirv: d.spirv.clone(),
+            slots: slots_of(d),
+            recipe: d.recipe.clone(),
+        });
+        self.gpu.build_kernels(new.collect());
         Ok(())
     }
 
@@ -2519,41 +2554,6 @@ impl Builder<'_> {
             self.device.destroy_shader_module(k.module, None);
         }
     }
-
-    /// The pipelines of `kernels`, built on up to [`BUILD_THREADS`] threads,
-    /// each with the time it took, in no order.
-    unsafe fn build_all(self, kernels: &[&Dispatch]) -> Vec<(usize, KernelPipeline, Duration)> {
-        let next = AtomicUsize::new(0);
-        let cpus = std::thread::available_parallelism().map_or(1, usize::from);
-        let work = || {
-            let mut built = Vec::new();
-            loop {
-                let n = next.fetch_add(1, Ordering::Relaxed);
-                let Some(d) = kernels.get(n) else {
-                    return built;
-                };
-                let started = Instant::now();
-                // SAFETY: the function's contract.
-                match unsafe { self.build(&d.spirv, &slots_of(d)) } {
-                    Ok(k) => built.push((n, k, started.elapsed())),
-                    // The launch builds it again, and gives the refusal.
-                    Err(e) => log::debug!("apple/agx: a kernel is not built ahead: {e}"),
-                }
-            }
-        };
-        std::thread::scope(|s| {
-            let threads: Vec<_> = (0..kernels.len().min(BUILD_THREADS).min(cpus))
-                .filter_map(|_| {
-                    let named = std::thread::Builder::new().name("agx-build".into());
-                    named.stack_size(BUILD_STACK).spawn_scoped(s, work).ok()
-                })
-                .collect();
-            threads
-                .into_iter()
-                .flat_map(|t| t.join().unwrap_or_default())
-                .collect()
-        })
-    }
 }
 
 /// The bindings of the set of `dispatch`'s kernel beside its uniform buffer: its
@@ -2580,14 +2580,13 @@ fn slots_of(dispatch: &Dispatch) -> Slots {
     }
 }
 
-/// A line for a build that took longer than [`SLOW_BUILD`].
-fn slow_build(dispatch: &Dispatch, took: Duration) {
+/// A line for a build of `words` words, for the launch at `at`, that took longer
+/// than [`SLOW_BUILD`].
+fn slow_build(at: u64, words: usize, took: Duration) {
     if took > SLOW_BUILD {
         log::warn!(
-            "apple/agx: the host's pipeline of the kernel of the launch at {:#x} took {} ms: {} words of SPIR-V",
-            dispatch.at,
+            "apple/agx: the host's pipeline of the kernel of the launch at {at:#x} took {} ms: {words} words of SPIR-V",
             took.as_millis(),
-            dispatch.spirv.len()
         );
     }
 }
@@ -2793,6 +2792,111 @@ impl Gpu {
     unsafe fn kernel_pipeline(&self, spirv: &[u32], layout: &Slots) -> VkResult<KernelPipeline> {
         // SAFETY: the function's contract.
         unsafe { self.builder().build(spirv, layout) }
+    }
+
+    /// Build `kernels` on other threads, in their order.
+    fn build_kernels(&mut self, kernels: Vec<KernelBuild>) {
+        let cpus = std::thread::available_parallelism().map_or(1, usize::from);
+        let (least, most) = KERNEL_BUILD_THREADS.into_inner();
+        let threads = (cpus / 2).clamp(least, most).min(cpus);
+        let mut builds = std::mem::take(&mut self.kernel_builds);
+        #[cfg(test)]
+        let longer = builds.longer;
+        let make = || {
+            let waited = self.waited();
+            let device = self.device.clone();
+            let of = self.builder();
+            let (fused_fma, float_preserve) = (of.fused_fma, of.float_preserve);
+            let stage_samplers = of.stage_samplers;
+            move |k: &KernelBuild| {
+                let _waits = &waited;
+                #[cfg(test)]
+                std::thread::sleep(longer);
+                let builder = Builder {
+                    device: &device,
+                    fused_fma,
+                    float_preserve,
+                    stage_samplers,
+                };
+                // SAFETY: the device outlives the thread: its drop waits for the
+                // builds first.
+                unsafe { builder.build(&k.spirv, &k.slots) }
+            }
+        };
+        builds.since.get_or_insert_with(Instant::now);
+        builds.line.put(kernels, threads, BUILD_STACK, make);
+        self.kernel_builds = builds;
+    }
+
+    /// Keep the kernels that were built on other threads since the last call.
+    fn take_kernels(&mut self) {
+        for done in self.kernel_builds.line.take() {
+            let (k, builds) = (done.key, &mut self.kernel_builds);
+            builds.built += 1;
+            builds.alone += done.took;
+            slow_build(k.at, k.spirv.len(), done.took);
+            match done.made {
+                Ok(made) => {
+                    self.kernel_built(&k.recipe, &k.spirv, k.slots.clone());
+                    self.kernels.insert(k.spirv.clone(), made);
+                }
+                // The launch builds it again, and gives the refusal.
+                Err(e) => log::debug!("apple/agx: a kernel is not built ahead: {e}"),
+            }
+        }
+        if self.kernel_builds.line.len() == 0
+            && let Some(since) = self.kernel_builds.since.take()
+        {
+            let builds = &mut self.kernel_builds;
+            log::info!(
+                "apple/agx: {} kernels built beside the launches in {} ms, one after the other {} ms",
+                std::mem::take(&mut builds.built),
+                since.elapsed().as_millis(),
+                std::mem::take(&mut builds.alone).as_millis()
+            );
+        }
+    }
+
+    /// Wait for the kernel of `spirv` where another thread builds it: whether it
+    /// is there. `Err` when the firmware stops the job; the builds go on.
+    unsafe fn wait_for_kernel(&mut self, spirv: &[u32]) -> VkResult<bool> {
+        let is = |k: &KernelBuild| k.spirv == spirv;
+        loop {
+            self.take_kernels();
+            if self.kernels.contains_key(spirv) {
+                #[cfg(test)]
+                {
+                    let builds = &mut self.kernel_builds;
+                    builds.left = builds.left.max(builds.line.len());
+                }
+                return Ok(true);
+            }
+            let line = &self.kernel_builds.line;
+            match line.place(is) {
+                Place::Nowhere => return Ok(false),
+                // No thread started: the launch builds it.
+                Place::Waits if !line.works() => {
+                    line.withdraw(is);
+                    return Ok(false);
+                }
+                _ => line.wait(BUILD_LOOK),
+            }
+            self.stop_checked("the build of a launch's kernel")?;
+        }
+    }
+
+    /// Wait for the threads that build kernels, and destroy what they made.
+    ///
+    /// # Safety
+    ///
+    /// The device lives.
+    pub(super) unsafe fn end_kernel_builds(&mut self) {
+        for done in self.kernel_builds.line.end() {
+            if let Ok(made) = done.made {
+                // SAFETY: a handle of this device that no command uses.
+                unsafe { self.destroy_kernel(&made) };
+            }
+        }
     }
 
     fn builder(&self) -> Builder<'_> {

@@ -287,8 +287,9 @@ pub trait Dispatcher {
     fn lacks(&self, _dispatch: &Dispatch) -> bool {
         false
     }
-    /// Build the kernels of `kernels` that the device lacks, all at the same
-    /// time (card #3180). What fails is left to the kernel's own launch.
+    /// Start the builds of the kernels of `kernels` that the device lacks, in
+    /// their order (card #3180). A launch waits for its own kernel (G3120). What
+    /// fails is left to the kernel's own launch.
     fn build(&mut self, _: &mut UserVm, _kernels: &[Dispatch]) -> Result<(), String> {
         Ok(())
     }
@@ -1357,10 +1358,10 @@ fn hold(held: &mut Vec<WrittenImage>, images: impl IntoIterator<Item = WrittenIm
 /// from `cache` when it holds them (GZ19b).
 ///
 /// Card #3180: at the job's first launch with a kernel that the device has
-/// not built, the kernels of the launches after it are built with it, all at
-/// the same time. macOS 13.5 puts hundreds of launches with about 40 new
-/// kernels into one job, and one after the other they held the vCPU that
-/// rang the doorbell for seconds.
+/// not built, the builds of the kernels of the launches after it start with its
+/// own, and go on beside the launches (stop G3120, card #3942). macOS 13.5 puts
+/// hundreds of launches with about 40 new kernels into one job, and one after
+/// the other they held the vCPU that rang the doorbell for seconds.
 pub fn run(
     job: &Job,
     users: &mut UserVm,
@@ -1408,8 +1409,9 @@ pub fn run(
         let probe_form_us = before.elapsed().as_micros();
         if !built && device.lacks(&dispatch) {
             built = true;
-            let mut kernels = ahead(job, users, &launches[n + 1..], device, cache);
-            kernels.push(dispatch.clone());
+            // G3120: in the order of their launches, which do not wait for all.
+            let mut kernels = vec![dispatch.clone()];
+            kernels.extend(ahead(job, users, &launches[n + 1..], device, cache));
             device.build(users, &kernels)?;
         }
         translating += before.elapsed();

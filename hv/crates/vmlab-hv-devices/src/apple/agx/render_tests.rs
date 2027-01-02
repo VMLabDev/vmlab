@@ -7156,6 +7156,72 @@ fn the_new_kernels_of_one_job_store_what_they_compute() {
     }
 }
 
+/// Card #3942: one job with `launches` launches of each of 112 kernels, which are
+/// one program in 112 sizes of thread group. Returns the scene, the renderer and
+/// the translations.
+fn job_of_many_kernels(program: &str, launches: usize) -> (Scene, VulkanRenderer, UserVm) {
+    use super::cdm_tests::Stream;
+    let (scene, lists) = compute_scene(memfd_memory(), &[program]);
+    let renderer = VulkanRenderer::new(scene.memory.clone(), node());
+    let mut users = UserVm::new(scene.memory.clone(), fuzzing::TTBS);
+    users.bind(fuzzing::VM_SLOT).unwrap();
+    let mut s = Stream::new();
+    s.first_barrier();
+    let mut at = Vec::new();
+    for _ in 0..launches {
+        for local in 1..=112 {
+            at.push((s.words.len(), lists[0]));
+            s.direct([8000, 1, 1], [local, 1, 1]).barrier();
+        }
+    }
+    s.terminate();
+    assert!(s.words.len() as u64 <= CS_USC - CS_STREAM);
+    put_stream(&scene, s.words.clone(), &at);
+    (scene, renderer, users)
+}
+
+/// Stop G3120, on a device: the first launches of such a job run while the
+/// kernels of the others are not built yet, and every kernel is kept.
+#[test]
+fn the_launches_of_a_job_do_not_wait_for_all_of_its_kernels() {
+    let (scene, mut renderer, mut users) = job_of_many_kernels("single", 1);
+    if open(&mut renderer).is_none() {
+        return;
+    }
+    renderer.slow_kernels(std::time::Duration::from_millis(5));
+    renderer.run(&compute_job(), &mut users).unwrap();
+    assert!(renderer.kernels_left() > 0, "no launch ran before the rest");
+    assert_eq!(renderer.cached_kernels(), Some(112));
+    let first = out_words(&scene, 8000);
+    renderer.run(&compute_job(), &mut users).unwrap();
+    assert_eq!(out_words(&scene, 8000), first);
+    assert_eq!(renderer.cached_kernels(), Some(112));
+}
+
+/// Card #3942: the time of such a job by part, with kernels that are new to the
+/// renderer and again with them built: `loop` has a loop, so its threads can save
+/// themselves, and `single` has none.
+#[test]
+#[ignore = "a measurement, not a check"]
+fn time_of_a_job_of_many_kernels() {
+    for program in ["single", "loop"] {
+        let (_scene, mut renderer, mut users) = job_of_many_kernels(program, 4);
+        if open(&mut renderer).is_none() {
+            return;
+        }
+        for what in ["new kernels", "built", "built"] {
+            let spent = super::spent::Spent::now();
+            let started = std::time::Instant::now();
+            renderer.run(&compute_job(), &mut users).unwrap();
+            let (took, spent) = (started.elapsed(), spent.since());
+            eprintln!(
+                "{program}, {what}: {took:?}: {spent}; {}",
+                renderer.kernel_parts()
+            );
+        }
+    }
+}
+
 /// Card #3180: the time to translate and build kernels full of branches, the
 /// shape whose build took 16 s at 128 branches of the Metal compiler's. Each
 /// limit is a new module for the driver's cache on disk.

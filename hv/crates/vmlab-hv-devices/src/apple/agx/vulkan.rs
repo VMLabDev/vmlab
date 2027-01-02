@@ -962,6 +962,18 @@ impl VulkanRenderer {
         self.gpu.as_ref().map(|gpu| gpu.kernels.len())
     }
 
+    /// Each build of a kernel beside the launches takes `longer` from now on.
+    #[cfg(test)]
+    pub(super) fn slow_kernels(&mut self, longer: std::time::Duration) {
+        self.gpu.as_mut().unwrap().kernel_builds.longer = longer;
+    }
+
+    /// The most kernels that were not built when a launch had its own.
+    #[cfg(test)]
+    pub(super) fn kernels_left(&self) -> usize {
+        self.gpu.as_ref().map_or(0, |gpu| gpu.kernel_builds.left)
+    }
+
     /// How many draw pipelines are cached, once the device is open.
     pub fn cached_draws(&self) -> Option<usize> {
         self.gpu.as_ref().map(|gpu| gpu.draws.len())
@@ -4433,6 +4445,8 @@ pub struct Gpu {
     /// The pipelines of kernels, by their SPIR-V, which holds the local
     /// size (GZ14c, GD7: a cache).
     kernels: HashMap<Vec<u32>, kernels::KernelPipeline>,
+    /// G3120: the kernels that are built while the launches run.
+    kernel_builds: kernels::KernelBuilds,
     /// The pipelines of the modules that resume saved threads
     /// (`compute::Resuming`), by their SPIR-V (card #3221, GD7: a cache).
     resuming: HashMap<Vec<u32>, kernels::KernelPipeline>,
@@ -5579,6 +5593,7 @@ impl Gpu {
                 compiling: None,
                 general_times: Vec::new(),
                 kernels: HashMap::new(),
+                kernel_builds: kernels::KernelBuilds::default(),
                 resuming: HashMap::new(),
                 kept_images: kernels::KeptImages::default(),
                 kept_targets: KeptTargets::default(),
@@ -14633,6 +14648,7 @@ impl Drop for Gpu {
             drop(self.fill.take());
             drop(self.compiling.take());
             self.take_built(true);
+            self.end_kernel_builds();
             let _ = self.device.device_wait_idle();
             self.drop_kept_images();
             self.drop_kept_targets();

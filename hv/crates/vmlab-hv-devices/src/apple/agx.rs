@@ -136,6 +136,9 @@ pub mod background;
 pub(crate) mod builds;
 #[cfg(test)]
 mod builds_tests;
+mod build_line;
+#[cfg(test)]
+mod build_line_tests;
 pub mod cdm;
 #[cfg(test)]
 pub mod cdm_fuzzing;
