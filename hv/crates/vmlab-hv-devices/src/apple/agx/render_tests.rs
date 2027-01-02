@@ -7198,6 +7198,31 @@ fn the_launches_of_a_job_do_not_wait_for_all_of_its_kernels() {
     assert_eq!(renderer.cached_kernels(), Some(112));
 }
 
+/// Stop G3120: the 112 launches of a job share the pools of their descriptor
+/// sets, 32 in one, until the job waits, both where they run in one submission
+/// and where each has its own as its threads can save themselves. The next job
+/// stores the same.
+#[test]
+fn the_launches_of_a_job_share_their_descriptor_pools() {
+    for (program, threads) in [("single", 112), ("loop", 8000)] {
+        let (scene, mut renderer, mut users) = job_of_many_kernels(program, 1);
+        if open(&mut renderer).is_none() {
+            return;
+        }
+        for job in 1..=2 {
+            renderer.run(&compute_job(), &mut users).unwrap();
+            assert_eq!(renderer.set_pools(), Some(4 * job), "{program}");
+            for (x, got) in (0..).zip(out_words(&scene, threads)) {
+                let want = match program {
+                    "loop" => (0..x & 15).map(|k| k ^ x).sum::<u32>(),
+                    _ => x,
+                };
+                assert_eq!(got, want, "{program}: thread {x}");
+            }
+        }
+    }
+}
+
 /// Card #3942: the time of such a job by part, with kernels that are new to the
 /// renderer and again with them built: `loop` has a loop, so its threads can save
 /// themselves, and `single` has none.

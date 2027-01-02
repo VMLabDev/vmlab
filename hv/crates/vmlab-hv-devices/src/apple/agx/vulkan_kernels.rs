@@ -562,6 +562,55 @@ pub(super) struct KernelBuild {
     recipe: Arc<super::super::shader_list::Recipe>,
 }
 
+/// The descriptors that a pool of sets has, or a launch needs: of uniform
+/// buffers, storage images, sampled images and samplers.
+type Descriptors = [u32; 4];
+
+const DESCRIPTOR_TYPES: [vk::DescriptorType; 4] = [
+    vk::DescriptorType::UNIFORM_BUFFER,
+    vk::DescriptorType::STORAGE_IMAGE,
+    vk::DescriptorType::SAMPLED_IMAGE,
+    vk::DescriptorType::SAMPLER,
+];
+
+/// The sets of one descriptor pool, and its descriptors: room for the launches
+/// between two waits of most jobs. A launch that needs more has a pool of its own
+/// size.
+const POOL_SETS: u32 = 32;
+const POOL_DESCRIPTORS: Descriptors = [POOL_SETS, 64, 256, 256];
+
+/// A descriptor pool of the launches of a job, and what is left of it.
+struct SetPool {
+    pool: vk::DescriptorPool,
+    most: Descriptors,
+    sets: u32,
+    left: Descriptors,
+}
+
+impl SetPool {
+    fn of(pool: vk::DescriptorPool, most: Descriptors) -> Self {
+        Self {
+            pool,
+            most,
+            sets: POOL_SETS,
+            left: most,
+        }
+    }
+
+    /// Take the room of one set of `needs`: whether there was enough.
+    fn take(&mut self, needs: Descriptors) -> bool {
+        let fits = self.left.iter().zip(needs).all(|(left, n)| *left >= n);
+        if self.sets == 0 || !fits {
+            return false;
+        }
+        self.sets -= 1;
+        for (left, n) in self.left.iter_mut().zip(needs) {
+            *left -= n;
+        }
+        true
+    }
+}
+
 /// The kernels that are built beside the launches, and since when.
 #[derive(Default)]
 pub(super) struct KernelBuilds {
@@ -620,10 +669,11 @@ pub(super) struct Dispatches<'a> {
     submitted: bool,
     /// The submissions of this job so far, over its waits (GD32).
     job_submissions: u64,
-    /// The uniform buffers and descriptor pools of the recorded dispatches:
-    /// freed after the wait.
+    /// The uniform buffers of the recorded dispatches: freed after the wait.
     held: Vec<Allocation>,
-    pools: Vec<vk::DescriptorPool>,
+    /// The pools of their descriptor sets, the last with room for more. One is
+    /// kept over the waits of the job.
+    pools: Vec<SetPool>,
     /// The sampled images and samplers of the recorded dispatches (#1843):
     /// freed after the wait.
     textures: Vec<(vk::Image, vk::ImageView, vk::DeviceMemory)>,
@@ -711,6 +761,9 @@ impl<'a> Dispatches<'a> {
         // SAFETY: handles of this device that no pending command uses.
         unsafe {
             self.drop_recorded();
+            for pool in self.pools.drain(..) {
+                self.gpu.device.destroy_descriptor_pool(pool.pool, None);
+            }
             self.free_table();
             if let Some(zero) = self.zero.take() {
                 self.gpu.free(&zero);
@@ -758,8 +811,14 @@ impl<'a> Dispatches<'a> {
                     .free_command_buffers(self.gpu.pool, &[self.cb]);
                 self.cb = vk::CommandBuffer::null();
             }
-            for pool in self.pools.drain(..) {
-                self.gpu.device.destroy_descriptor_pool(pool, None);
+            for (n, pool) in std::mem::take(&mut self.pools).into_iter().enumerate() {
+                let flags = vk::DescriptorPoolResetFlags::empty();
+                let d = &self.gpu.device;
+                if n == 0 && d.reset_descriptor_pool(pool.pool, flags).is_ok() {
+                    self.pools.push(SetPool::of(pool.pool, pool.most));
+                } else {
+                    d.destroy_descriptor_pool(pool.pool, None);
+                }
             }
             for allocation in self.held.drain(..) {
                 self.gpu.free(&allocation);
@@ -777,6 +836,42 @@ impl<'a> Dispatches<'a> {
             self.probe_map = None;
             self.misses.clear();
         }
+    }
+
+    /// A descriptor set of `layout`, which has `needs`.
+    unsafe fn descriptor_set(
+        &mut self,
+        layout: vk::DescriptorSetLayout,
+        needs: Descriptors,
+    ) -> VkResult<vk::DescriptorSet> {
+        let d = &self.gpu.device;
+        if !self.pools.last_mut().is_some_and(|p| p.take(needs)) {
+            let most = std::array::from_fn(|n| POOL_DESCRIPTORS[n].max(needs[n]));
+            let size = |(ty, count)| vk::DescriptorPoolSize {
+                ty,
+                descriptor_count: count,
+            };
+            let sizes: Vec<_> = DESCRIPTOR_TYPES.into_iter().zip(most).map(size).collect();
+            let info = vk::DescriptorPoolCreateInfo::default()
+                .max_sets(POOL_SETS)
+                .pool_sizes(&sizes);
+            // SAFETY: the function's contract: a handle of this live device.
+            let pool = unsafe { d.create_descriptor_pool(&info, None) };
+            let mut pool = SetPool::of(pool.map_err(vkerr("vkCreateDescriptorPool"))?, most);
+            pool.take(needs);
+            self.pools.push(pool);
+            #[cfg(test)]
+            {
+                self.gpu.set_pools += 1;
+            }
+        }
+        let layouts = [layout];
+        let info = vk::DescriptorSetAllocateInfo::default()
+            .descriptor_pool(self.pools.last().expect("made above").pool)
+            .set_layouts(&layouts);
+        // SAFETY: the function's contract, and the pool has room for the set.
+        let sets = unsafe { d.allocate_descriptor_sets(&info) };
+        Ok(sets.map_err(vkerr("vkAllocateDescriptorSets"))?[0])
     }
 
     /// The address of `bytes` bytes of zeros where the threads of a launch save
@@ -1484,7 +1579,10 @@ impl<'a> Dispatches<'a> {
         // SAFETY: the function's contract: handles of this live device; the
         // command buffer is waited for before any object it uses is freed.
         unsafe {
-            let staging = self.gpu.host_buffer((host.len() as u64).max(16))?;
+            let size = (host.len() as u64).max(16);
+            let staging = self
+                .gpu
+                .taken_or_new(size, super::Reads::Device, host.len() as u64)?;
             std::ptr::copy_nonoverlapping(host.as_ptr(), staging.map, host.len());
             let buffer = staging.buffer;
             self.held.push(staging);
@@ -1715,51 +1813,15 @@ impl<'a> Dispatches<'a> {
             );
             let buffer = uniforms.buffer;
             self.held.push(uniforms);
-            let d = &self.gpu.device;
-            let mut sizes = vec![
-                vk::DescriptorPoolSize::default()
-                    .ty(vk::DescriptorType::UNIFORM_BUFFER)
-                    .descriptor_count(1),
+            let samplers_needed = samplers.len() + heap.len() + table_samplers.len();
+            let needs = [
+                1,
+                views.len() as u32,
+                (texture_views.len() + table_views.len()) as u32,
+                samplers_needed as u32,
             ];
-            if !views.is_empty() {
-                sizes.push(
-                    vk::DescriptorPoolSize::default()
-                        .ty(vk::DescriptorType::STORAGE_IMAGE)
-                        .descriptor_count(views.len() as u32),
-                );
-            }
-            if !texture_views.is_empty() || !table_views.is_empty() {
-                sizes.push(
-                    vk::DescriptorPoolSize::default()
-                        .ty(vk::DescriptorType::SAMPLED_IMAGE)
-                        .descriptor_count((texture_views.len() + table_views.len()) as u32),
-                );
-            }
-            let sampler_count = samplers.len() + heap.len() + table_samplers.len();
-            if sampler_count != 0 {
-                sizes.push(
-                    vk::DescriptorPoolSize::default()
-                        .ty(vk::DescriptorType::SAMPLER)
-                        .descriptor_count(sampler_count as u32),
-                );
-            }
-            let pool = d
-                .create_descriptor_pool(
-                    &vk::DescriptorPoolCreateInfo::default()
-                        .max_sets(1)
-                        .pool_sizes(&sizes),
-                    None,
-                )
-                .map_err(vkerr("vkCreateDescriptorPool"))?;
-            self.pools.push(pool);
-            let layouts = [k.set_layout];
-            let set = d
-                .allocate_descriptor_sets(
-                    &vk::DescriptorSetAllocateInfo::default()
-                        .descriptor_pool(pool)
-                        .set_layouts(&layouts),
-                )
-                .map_err(vkerr("vkAllocateDescriptorSets"))?[0];
+            let set = self.descriptor_set(k.set_layout, needs)?;
+            let d = &self.gpu.device;
             let info = [vk::DescriptorBufferInfo::default()
                 .buffer(buffer)
                 .offset(0)

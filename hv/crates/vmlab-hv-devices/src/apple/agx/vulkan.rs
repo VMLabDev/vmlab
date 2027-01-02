@@ -968,6 +968,12 @@ impl VulkanRenderer {
         self.gpu.as_mut().unwrap().kernel_builds.longer = longer;
     }
 
+    /// How many descriptor pools the compute jobs made.
+    #[cfg(test)]
+    pub(super) fn set_pools(&self) -> Option<usize> {
+        self.gpu.as_ref().map(|gpu| gpu.set_pools)
+    }
+
     /// How many save areas the jobs took, and whether each was zeros again at
     /// its job's end.
     #[cfg(test)]
@@ -4532,6 +4538,9 @@ pub struct Gpu {
     /// a test of a kernel with no loop.
     #[cfg(test)]
     save_always: bool,
+    /// How many descriptor pools the compute jobs made.
+    #[cfg(test)]
+    set_pools: usize,
     /// How many save areas the jobs took, and whether each was zeros again at
     /// its job's end.
     #[cfg(test)]
@@ -5645,6 +5654,8 @@ impl Gpu {
                 resumes: 0,
                 #[cfg(test)]
                 save_always: false,
+                #[cfg(test)]
+                set_pools: 0,
                 #[cfg(test)]
                 save_areas: (0, true),
                 #[cfg(test)]
