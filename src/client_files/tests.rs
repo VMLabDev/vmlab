@@ -1627,6 +1627,51 @@ async fn f16_nothing_is_told_of_a_folder_that_has_left_the_lab() {
     assert_eq!(name, "new");
 }
 
+/// The server moves a folder while the messages about the files in it are made. They
+/// are not gone.
+#[test]
+fn f16_no_file_is_gone_because_its_folder_was_moved() {
+    let world = World::new();
+    let files = &world.files;
+    let (_, inotify) = files.watcher.begin();
+    let inotify = inotify.unwrap();
+    let events = || {
+        let mut all = Vec::new();
+        while let Ok(more) = inotify.read_events() {
+            all.extend(more);
+        }
+        all
+    };
+    let [one, two] = ["lab/src/one", "lab/src/two"].map(|path| world.path(path));
+    fs::create_dir(&one).unwrap();
+    for (from, to) in [(&one, &two), (&two, &one)].repeat(3) {
+        watch::notes(files, events());
+        world.ask(Request::List(from.clone()));
+        for number in 0..500 {
+            fs::write(from.join(number.to_string()), "x").unwrap();
+        }
+        let events = events();
+        let start = files.clock.load(Ordering::SeqCst);
+        let notes = std::thread::scope(|scope| {
+            let notes = scope.spawn(|| watch::notes(files, events));
+            // Each message takes one step of the clock, so this is among them.
+            while files.clock.load(Ordering::SeqCst) < start + 10 && !notes.is_finished() {
+                std::hint::spin_loop();
+            }
+            world.ask(Request::Rename {
+                from: from.clone(),
+                to: to.clone(),
+                replace: Replace::No,
+            });
+            notes.join().unwrap().unwrap()
+        });
+        for note in notes {
+            let is_gone = matches!(&note, Note::Changed { folder, now: Now::Gone, .. } if folder == from);
+            assert!(!is_gone, "{note:?}");
+        }
+    }
+}
+
 /// Of the room for watches the program takes one half, however many servers there are.
 #[test]
 fn f16_all_servers_together_watch_only_so_many_folders() {

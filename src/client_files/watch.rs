@@ -325,7 +325,7 @@ async fn next(
     Ok(tokio::task::spawn_blocking(move || notes(&files, events)).await?)
 }
 
-fn notes(files: &FileServer, events: Vec<InotifyEvent>) -> Option<Vec<Note>> {
+pub(super) fn notes(files: &FileServer, events: Vec<InotifyEvent>) -> Option<Vec<Note>> {
     let gap = AddWatchFlags::IN_Q_OVERFLOW | AddWatchFlags::IN_UNMOUNT;
     let mut names: BTreeSet<(PathBuf, OsString)> = BTreeSet::new();
     let mut folders = HashMap::new();
@@ -364,16 +364,6 @@ fn notes(files: &FileServer, events: Vec<InotifyEvent>) -> Option<Vec<Note>> {
         }
     }
     let view = files.served.view();
-    // One can have another place since, because a folder above it was moved. The
-    // server must not learn what happens there.
-    folders.retain(|path, (watch, id)| {
-        let is_there = look(&view, path).is_ok_and(|of| (of.device, of.inode) == *id);
-        if !is_there {
-            notes.extend(files.watcher.moved(*watch, files));
-        }
-        !is_there
-    });
-    names.retain(|(folder, _)| !folders.contains_key(folder));
     for (folder, name) in names {
         let path = folder.join(&name);
         // The server must not learn that there is such a name.
@@ -381,6 +371,15 @@ fn notes(files: &FileServer, events: Vec<InotifyEvent>) -> Option<Vec<Note>> {
             continue;
         }
         let _all = files.order.write().unwrap_or_else(PoisonError::into_inner);
+        // It can have another place since, because it or a folder above it was moved.
+        // The server must not learn what happens there, or that the name is gone. No
+        // rename by the server comes between this and the look at the name.
+        if let Some((watch, id)) = folders.get(&folder)
+            && !look(&view, &folder).is_ok_and(|of| (of.device, of.inode) == *id)
+        {
+            notes.extend(files.watcher.moved(*watch, files));
+            continue;
+        }
         let order = files.tick();
         let now = match look(&view, &path) {
             Ok(attributes) => Now::There(attributes),
