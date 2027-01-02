@@ -968,6 +968,12 @@ impl VulkanRenderer {
         self.gpu.as_mut().unwrap().kernel_builds.longer = longer;
     }
 
+    /// How many submissions copied the marks of their stores for the CPU.
+    #[cfg(test)]
+    pub(super) fn copied_marks(&self) -> usize {
+        self.gpu.as_ref().map_or(0, |gpu| gpu.copied_marks.get())
+    }
+
     /// How many descriptor pools the compute jobs made.
     #[cfg(test)]
     pub(super) fn set_pools(&self) -> Option<usize> {
@@ -2666,6 +2672,9 @@ struct Table {
     /// The marks of the pages that the job's shaders store into by address
     /// (card #3215).
     marks: Option<Allocation>,
+    /// Where the device copies the marks for the CPU, when they are in the
+    /// memory of a card ([`MarksIn::Card`]).
+    marks_out: Option<Allocation>,
     /// The words of the table and the pages it was made of.
     words: Vec<u64>,
     pages: Vec<(u64, u64)>,
@@ -2734,6 +2743,20 @@ impl KeptTable {
     }
 }
 
+/// Where the marks of the pages that the shaders of a job store into are.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum MarksIn {
+    /// The job marks none.
+    Nowhere,
+    /// In memory that the CPU caches.
+    Host,
+    /// In the memory of a card that has its own, and copied for the CPU by
+    /// [`Gpu::copy_marks`] at the end of each submission (stop G3120). Each
+    /// thread that stores reads a mark first, and a read of the host's memory
+    /// goes over the bus.
+    Card,
+}
+
 impl Table {
     /// The guest physical address of each page that the shaders stored into,
     /// `None` where nothing marks them.
@@ -2742,7 +2765,7 @@ impl Table {
     ///
     /// The device wrote the marks and does no more.
     unsafe fn stored(&self) -> Option<Vec<u64>> {
-        let buffer = self.marks.as_ref()?;
+        let buffer = self.marks_out.as_ref().or(self.marks.as_ref())?;
         let (words, pages) = (&self.words, &self.pages);
         let count = (words.len() - TABLE_TOP - TABLE_HEAD) / 32;
         // SAFETY: the function's contract; the buffer maps a bit for each
@@ -4538,6 +4561,9 @@ pub struct Gpu {
     /// a test of a kernel with no loop.
     #[cfg(test)]
     save_always: bool,
+    /// How many submissions copied the marks of their stores for the CPU.
+    #[cfg(test)]
+    copied_marks: std::cell::Cell<usize>,
     /// How many descriptor pools the compute jobs made.
     #[cfg(test)]
     set_pools: usize,
@@ -5654,6 +5680,8 @@ impl Gpu {
                 resumes: 0,
                 #[cfg(test)]
                 save_always: false,
+                #[cfg(test)]
+                copied_marks: std::cell::Cell::new(0),
                 #[cfg(test)]
                 set_pools: 0,
                 #[cfg(test)]
@@ -6839,12 +6867,16 @@ impl Gpu {
     /// A [`Gpu::host_buffer`] that the threads of a shader read
     /// ([`Reads::Shaders`]).
     unsafe fn shader_buffer(&self, size: u64) -> VkResult<Allocation> {
-        let reads = match self.features.own_memory {
+        // SAFETY: the function's contract.
+        unsafe { self.mapped_buffer(size, self.shader_reads()) }
+    }
+
+    /// Who reads a buffer that the threads of a shader read.
+    fn shader_reads(&self) -> Reads {
+        match self.features.own_memory {
             true => Reads::Shaders,
             false => Reads::Device,
-        };
-        // SAFETY: the function's contract.
-        unsafe { self.mapped_buffer(size, reads) }
+        }
     }
 
     /// The buffer of an earlier job, filled with zeros, or a new one. On a
@@ -6947,7 +6979,7 @@ impl Gpu {
     /// Give the table of a job up: its words wait for a later job in the same
     /// address space. No command uses it.
     unsafe fn free_table(&mut self, table: Table) {
-        let parts = [table.copies, table.marks, table.zero];
+        let parts = [table.copies, table.marks, table.marks_out, table.zero];
         let mut gone: Vec<Allocation> = parts.into_iter().flatten().collect();
         match table.of {
             Some((base, tables)) => {
@@ -7285,15 +7317,15 @@ impl Maker {
 impl Gpu {
     /// The address table of the job's context, in a host-visible buffer:
     /// a page's device address is its imported RAM's, or, for a page of
-    /// RAM that is not imported and that the job names, its copy's. With
-    /// `stores` it has the marks of the pages that the job stores into.
+    /// RAM that is not imported and that the job names, its copy's. `stores`:
+    /// where the marks of the pages that the job stores into are.
     unsafe fn table(
         &mut self,
         users: &UserVm,
         slot: u32,
         copy: impl Fn(u64) -> bool,
         limit: usize,
-        stores: bool,
+        stores: MarksIn,
     ) -> VkResult<Table> {
         // SAFETY: the function's contract: handles of this live device and
         // structures that ash builds.
@@ -7302,7 +7334,7 @@ impl Gpu {
             let base = users.ttb0(slot).map_err(of_tables)?;
             if let Some(kept) = self.kept_table(users, base) {
                 let chunks = (kept.words.len() - TABLE_TOP - TABLE_HEAD) / TABLE_SECOND;
-                let marks = match self.marks(chunks, stores) {
+                let (marks, marks_out) = match self.marks(chunks, stores) {
                     Ok(marks) => marks,
                     Err(why) => {
                         self.free(&kept.table);
@@ -7314,6 +7346,7 @@ impl Gpu {
                     copies: None,
                     copied: Vec::new(),
                     marks,
+                    marks_out,
                     words: kept.words,
                     pages: kept.pages,
                     of: Some((base, kept.tables)),
@@ -7376,7 +7409,7 @@ impl Gpu {
                     .inspect_err(|_| self.free(&table))?;
                 Ok((table, marks))
             });
-            let (table, marks) = match made {
+            let (table, (marks, marks_out)) = match made {
                 Ok(made) => made,
                 Err(why) => {
                     if let Some(copies) = &copies {
@@ -7402,6 +7435,7 @@ impl Gpu {
                 copies,
                 copied,
                 marks,
+                marks_out,
                 words,
                 pages,
                 of: tables.filter(|_| whole).map(|tables| (base, tables)),
@@ -7410,18 +7444,61 @@ impl Gpu {
         }
     }
 
-    /// The buffer that the shaders of a job that `stores` mark their pages in,
-    /// a bit for each entry of the `chunks` second levels, all clear.
-    unsafe fn marks(&self, chunks: usize, stores: bool) -> VkResult<Option<Allocation>> {
+    /// The buffer that the shaders of a job mark their pages in, a bit for each
+    /// entry of the `chunks` second levels, all clear, and its copy for the CPU.
+    unsafe fn marks(
+        &self,
+        chunks: usize,
+        stores: MarksIn,
+    ) -> VkResult<(Option<Allocation>, Option<Allocation>)> {
         let bytes = (chunks * TABLE_SECOND / 8).max(16);
-        // SAFETY: the function's contract; the mapping holds the bytes.
+        // SAFETY: the function's contract; the mappings hold the bytes, and no
+        // command uses a buffer that was just made.
         unsafe {
-            let marks = stores.then(|| self.read_back_buffer(bytes as u64));
-            let marks = marks.transpose()?;
-            if let Some(marks) = &marks {
-                std::ptr::write_bytes(marks.map, 0, bytes);
+            if stores == MarksIn::Nowhere {
+                return Ok((None, None));
             }
-            Ok(marks)
+            let read = self.read_back_buffer(bytes as u64)?;
+            std::ptr::write_bytes(read.map, 0, bytes);
+            if stores == MarksIn::Host {
+                return Ok((Some(read), None));
+            }
+            let made = self.shader_buffer(bytes as u64);
+            let marks = made.inspect_err(|_| self.free(&read))?;
+            std::ptr::write_bytes(marks.map, 0, bytes);
+            Ok((Some(marks), Some(read)))
+        }
+    }
+
+    /// Record the copy of the marks of `table` for the CPU, where they are in
+    /// the memory of a card, behind the kernels in `cb`.
+    ///
+    /// # Safety
+    ///
+    /// `cb` is a command buffer of this device that records outside a
+    /// rendering, and the table lives until the device is done.
+    unsafe fn copy_marks(&self, cb: vk::CommandBuffer, table: &Table) {
+        use vk::{AccessFlags as A, PipelineStageFlags as S};
+        let (Some(marks), Some(out)) = (&table.marks, &table.marks_out) else {
+            return;
+        };
+        #[cfg(test)]
+        self.copied_marks.set(self.copied_marks.get() + 1);
+        let d = &self.device;
+        let none = vk::DependencyFlags::empty();
+        let barrier = |src, dst| {
+            vk::MemoryBarrier::default()
+                .src_access_mask(src)
+                .dst_access_mask(dst)
+        };
+        let copy = vk::BufferCopy::default().size(marks.bytes.min(out.bytes));
+        let wrote = barrier(A::SHADER_WRITE, A::TRANSFER_READ);
+        let read = barrier(A::TRANSFER_WRITE, A::HOST_READ);
+        // SAFETY: the function's contract; both buffers hold the bytes.
+        unsafe {
+            d.cmd_pipeline_barrier(cb, S::COMPUTE_SHADER, S::TRANSFER, none, &[wrote], &[], &[]);
+            d.cmd_copy_buffer(cb, marks.buffer, out.buffer, &[copy]);
+            d.cmd_pipeline_barrier(cb, S::TRANSFER, S::HOST, none, &[read], &[], &[]);
         }
     }
 
@@ -7771,7 +7848,13 @@ impl Gpu {
         unsafe {
             let tables = match program {
                 Program::Test { word } => {
-                    match self.table(users, slot, |va| va == word & !(uat::PAGE - 1), 1, false) {
+                    match self.table(
+                        users,
+                        slot,
+                        |va| va == word & !(uat::PAGE - 1),
+                        1,
+                        MarksIn::Nowhere,
+                    ) {
                         Ok(tables) => Some(tables),
                         Err(why) => {
                             return Err(why);
@@ -7797,6 +7880,10 @@ impl Gpu {
                         ));
                     }
                     let stores = bg.is_some_and(|b| b.push) || plan.is_some_and(|p| p.stores());
+                    let stores = match stores {
+                        true => MarksIn::Host,
+                        false => MarksIn::Nowhere,
+                    };
                     let made = self
                         .table(users, slot, |_| true, kernels::MAX_COPY_PAGES, stores)
                         // G3021: the barrier of a fragment shader is an atomic

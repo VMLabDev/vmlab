@@ -219,9 +219,16 @@ fn a_write_while_a_page_is_armed_is_seen() {
 
 /// A kernel stores by address, which no watch sees, in another address space
 /// that maps the target's memory: the pages that it marked are read again, and
-/// a target on another page is not (card #3215).
+/// a target on another page is not (card #3215). Stop G3120: the same where the
+/// marks are in the memory of the card.
 #[test]
 fn a_store_by_address_between_two_jobs_is_seen() {
+    for own in [false, true] {
+        a_store_between_two_jobs_is_seen(own);
+    }
+}
+
+fn a_store_between_two_jobs_is_seen(own: bool) {
     const OTHER: u32 = fuzzing::VM_SLOT + 1;
     let (scene, lists) = compute_scene(memfd_memory(), &["linear"]);
     let memory = scene.memory.clone();
@@ -248,6 +255,7 @@ fn a_store_by_address_between_two_jobs_is_seen() {
     if open(&mut renderer).is_none() {
         return;
     }
+    renderer.own_memory(own);
     let mut users = UserVm::new(memory.clone(), fuzzing::TTBS);
     let layout = Layout::Linear { stride: 64 };
     let target = Target::plain(0, Format::Rgba8Unorm, layout, 16, 16, OUT_VA);
@@ -296,6 +304,7 @@ fn a_store_by_address_between_two_jobs_is_seen() {
 
     let pages = renderer.stored_before_a_new_table(&compute_job(), &mut kernels);
     assert_eq!(pages, [out_phys(OUT_VA)]);
+    assert_eq!(renderer.copied_marks() > 0, own);
 }
 
 /// Two contexts draw into the same memory by turns: the write-back of each is

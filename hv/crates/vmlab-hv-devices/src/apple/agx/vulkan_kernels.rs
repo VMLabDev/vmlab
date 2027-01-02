@@ -108,7 +108,9 @@ use super::super::shader_list::Slots;
 use super::super::spent::Spent;
 use super::super::texture::Dimension;
 use super::super::uat::{self, UserVm};
-use super::{Allocation, Gpu, KERNEL_TIMESTAMPS, Table, VkResult, host_module, on_device, vkerr};
+use super::{
+    Allocation, Gpu, KERNEL_TIMESTAMPS, MarksIn, Table, VkResult, host_module, on_device, vkerr,
+};
 
 /// The most bytes the storage images of one job take on the host (GR8).
 pub const MAX_JOB_IMAGE_BYTES: usize = 512 << 20;
@@ -660,6 +662,8 @@ pub(super) struct Dispatches<'a> {
     /// The save area of the job's launches (#1912): zeros, but for what the
     /// threads of the launch that runs have saved.
     save: Option<Allocation>,
+    /// How many of its first bytes are zeros only after the device fills them.
+    save_used: u64,
     /// The command buffer being recorded, and how many dispatches it holds.
     cb: vk::CommandBuffer,
     recorded: usize,
@@ -714,6 +718,7 @@ impl<'a> Dispatches<'a> {
             status: None,
             launches: Vec::new(),
             save: None,
+            save_used: 0,
             cb: vk::CommandBuffer::null(),
             recorded: 0,
             submitted: false,
@@ -775,7 +780,8 @@ impl<'a> Dispatches<'a> {
                 #[cfg(test)]
                 {
                     let bytes = std::slice::from_raw_parts(save.map, save.bytes as usize);
-                    self.gpu.save_areas.1 &= bytes.iter().all(|b| *b == 0);
+                    let zeros = &bytes[self.save_used as usize..];
+                    self.gpu.save_areas.1 &= zeros.iter().all(|b| *b == 0);
                 }
                 self.gpu.free(&save);
             }
@@ -876,24 +882,48 @@ impl<'a> Dispatches<'a> {
 
     /// The address of `bytes` bytes of zeros where the threads of a launch save
     /// themselves (#1912). One area serves every launch of a job (stop G3120):
-    /// only a thread that saves itself writes there, and the launch fills it
-    /// with zeros again then. It was made and filled for each launch before,
-    /// and that of 58,368 threads is 36 MiB.
+    /// only a thread that saves itself writes there, and the next launch that
+    /// takes the area fills it with zeros again then. It was made and filled for
+    /// each launch before, and that of 58,368 threads is 36 MiB. The device
+    /// fills it, in its own memory where it has some.
     unsafe fn save_area(&mut self, bytes: u64) -> VkResult<u64> {
-        if let Some(area) = self.save.as_ref().filter(|a| a.bytes >= bytes) {
-            return Ok(area.address);
-        }
-        // SAFETY: the function's contract. What is recorded may still use the
-        // smaller area, which is freed after the wait; the mapping of the new
-        // one holds its bytes.
+        // SAFETY: the function's contract. What is recorded may still use a
+        // smaller area, which is freed after the wait. Nothing that is recorded
+        // or pending uses the bytes that are filled: a launch whose threads
+        // saved themselves was waited for.
         unsafe {
-            let size = bytes.next_power_of_two();
-            let area = self.gpu.overwritten_buffer(size, super::Reads::Device)?;
-            std::ptr::write_bytes(area.map, 0, area.bytes as usize);
-            self.held.extend(self.save.replace(area));
-            #[cfg(test)]
-            {
-                self.gpu.save_areas.0 += 1;
+            if self.save.as_ref().is_none_or(|a| a.bytes < bytes) {
+                let size = bytes.next_power_of_two();
+                let reads = self.gpu.shader_reads();
+                let area = self.gpu.overwritten_buffer(size, reads)?;
+                self.save_used = area.bytes;
+                self.held.extend(self.save.replace(area));
+                #[cfg(test)]
+                {
+                    self.gpu.save_areas.0 += 1;
+                }
+            }
+            let cb = match self.save_used {
+                0 => None,
+                _ => Some(self.begin()?),
+            };
+            let area = self.save.as_ref().expect("made above");
+            if let Some(cb) = cb {
+                let d = &self.gpu.device;
+                d.cmd_fill_buffer(cb, area.buffer, 0, self.save_used, 0);
+                let filled = vk::MemoryBarrier::default()
+                    .src_access_mask(vk::AccessFlags::TRANSFER_WRITE)
+                    .dst_access_mask(vk::AccessFlags::SHADER_READ | vk::AccessFlags::SHADER_WRITE);
+                d.cmd_pipeline_barrier(
+                    cb,
+                    vk::PipelineStageFlags::TRANSFER,
+                    vk::PipelineStageFlags::COMPUTE_SHADER,
+                    vk::DependencyFlags::empty(),
+                    &[filled],
+                    &[],
+                    &[],
+                );
+                self.save_used = 0;
             }
             Ok(area.address)
         }
@@ -905,9 +935,13 @@ impl<'a> Dispatches<'a> {
         // SAFETY: the function's contract: handles of this live device.
         unsafe {
             if self.table.is_none() {
+                let marks = match self.gpu.features.own_memory {
+                    true => MarksIn::Card,
+                    false => MarksIn::Host,
+                };
                 let table = self
                     .gpu
-                    .table(users, self.slot, |_| true, MAX_COPY_PAGES, true)?;
+                    .table(users, self.slot, |_| true, MAX_COPY_PAGES, marks)?;
                 if let Some(copies) = &table.copies {
                     let len = table.copied.len() * uat::PAGE as usize;
                     self.before = std::slice::from_raw_parts(copies.map, len).to_vec();
@@ -2046,9 +2080,7 @@ impl<'a> Dispatches<'a> {
                 if resumes != 0 {
                     // The records of another kernel have other places, so its
                     // threads would read these as their own.
-                    let area = self.save.as_ref().expect("the threads saved there");
-                    let bytes = save_bytes.unwrap_or(0) as usize;
-                    std::ptr::write_bytes(area.map, 0, bytes);
+                    self.save_used = self.save_used.max(save_bytes.unwrap_or(0));
                     log::debug!(
                         "apple/agx: the launch at {:#x}: a part of {} groups went on in {resumes} more submissions",
                         dispatch.at,
@@ -2212,6 +2244,9 @@ impl<'a> Dispatches<'a> {
                 &[],
             );
             self.gpu.time_to(cb, KERNEL_TIMESTAMPS);
+            if let Some(table) = &self.table {
+                self.gpu.copy_marks(cb, table);
+            }
             d.end_command_buffer(cb)
                 .map_err(vkerr("vkEndCommandBuffer"))?;
             let buffers = [cb];
