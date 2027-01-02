@@ -968,6 +968,13 @@ impl VulkanRenderer {
         self.gpu.as_mut().unwrap().kernel_builds.longer = longer;
     }
 
+    /// How many save areas the jobs took, and whether each was zeros again at
+    /// its job's end.
+    #[cfg(test)]
+    pub(super) fn save_areas(&self) -> Option<(usize, bool)> {
+        self.gpu.as_ref().map(|gpu| gpu.save_areas)
+    }
+
     /// The most kernels that were not built when a launch had its own.
     #[cfg(test)]
     pub(super) fn kernels_left(&self) -> usize {
@@ -4525,6 +4532,10 @@ pub struct Gpu {
     /// a test of a kernel with no loop.
     #[cfg(test)]
     save_always: bool,
+    /// How many save areas the jobs took, and whether each was zeros again at
+    /// its job's end.
+    #[cfg(test)]
+    save_areas: (usize, bool),
     /// G2676: the sets of probes that were copied for the CPU.
     #[cfg(test)]
     copied_sets: usize,
@@ -5634,6 +5645,8 @@ impl Gpu {
                 resumes: 0,
                 #[cfg(test)]
                 save_always: false,
+                #[cfg(test)]
+                save_areas: (0, true),
                 #[cfg(test)]
                 copied_sets: 0,
                 #[cfg(test)]

@@ -608,6 +608,9 @@ pub(super) struct Dispatches<'a> {
     /// The addresses of the launches recorded since the last submission,
     /// which a refusal names.
     launches: Vec<u64>,
+    /// The save area of the job's launches (#1912): zeros, but for what the
+    /// threads of the launch that runs have saved.
+    save: Option<Allocation>,
     /// The command buffer being recorded, and how many dispatches it holds.
     cb: vk::CommandBuffer,
     recorded: usize,
@@ -660,6 +663,7 @@ impl<'a> Dispatches<'a> {
             zero: None,
             status: None,
             launches: Vec::new(),
+            save: None,
             cb: vk::CommandBuffer::null(),
             recorded: 0,
             submitted: false,
@@ -714,6 +718,14 @@ impl<'a> Dispatches<'a> {
             if let Some(status) = self.status.take() {
                 self.gpu.free(&status);
             }
+            if let Some(save) = self.save.take() {
+                #[cfg(test)]
+                {
+                    let bytes = std::slice::from_raw_parts(save.map, save.bytes as usize);
+                    self.gpu.save_areas.1 &= bytes.iter().all(|b| *b == 0);
+                }
+                self.gpu.free(&save);
+            }
             self.leave_images();
         }
         self.parts
@@ -764,6 +776,31 @@ impl<'a> Dispatches<'a> {
             self.launches.clear();
             self.probe_map = None;
             self.misses.clear();
+        }
+    }
+
+    /// The address of `bytes` bytes of zeros where the threads of a launch save
+    /// themselves (#1912). One area serves every launch of a job (stop G3120):
+    /// only a thread that saves itself writes there, and the launch fills it
+    /// with zeros again then. It was made and filled for each launch before,
+    /// and that of 58,368 threads is 36 MiB.
+    unsafe fn save_area(&mut self, bytes: u64) -> VkResult<u64> {
+        if let Some(area) = self.save.as_ref().filter(|a| a.bytes >= bytes) {
+            return Ok(area.address);
+        }
+        // SAFETY: the function's contract. What is recorded may still use the
+        // smaller area, which is freed after the wait; the mapping of the new
+        // one holds its bytes.
+        unsafe {
+            let size = bytes.next_power_of_two();
+            let area = self.gpu.overwritten_buffer(size, super::Reads::Device)?;
+            std::ptr::write_bytes(area.map, 0, area.bytes as usize);
+            self.held.extend(self.save.replace(area));
+            #[cfg(test)]
+            {
+                self.gpu.save_areas.0 += 1;
+            }
+            Ok(area.address)
         }
     }
 
@@ -1872,7 +1909,7 @@ impl<'a> Dispatches<'a> {
             let status = self.status.as_ref().expect("made with the tables").address;
             push[48..56].copy_from_slice(&status.to_le_bytes());
             // #1912: the save area of a kernel whose threads save
-            // themselves past their budget, zeroed: no thread has saved.
+            // themselves past their budget, zeros: no thread has saved.
             #[cfg(test)]
             let resume_bytes = if self.gpu.save_always {
                 dispatch.resume_bytes.max(4)
@@ -1881,14 +1918,9 @@ impl<'a> Dispatches<'a> {
             };
             #[cfg(not(test))]
             let resume_bytes = dispatch.resume_bytes;
-            let save = match cdm::save_bytes(dispatch.grid.global, resume_bytes) {
-                Some(bytes) => {
-                    let area = self.gpu.host_buffer(bytes)?;
-                    std::ptr::write_bytes(area.map, 0, bytes as usize);
-                    let address = area.address;
-                    self.held.push(area);
-                    address
-                }
+            let save_bytes = cdm::save_bytes(dispatch.grid.global, resume_bytes);
+            let save = match save_bytes {
+                Some(bytes) => self.save_area(bytes)?,
                 None => 0,
             };
             push[56..64].copy_from_slice(&save.to_le_bytes());
@@ -1950,6 +1982,11 @@ impl<'a> Dispatches<'a> {
                     self.gpu.resumes += 1;
                 }
                 if resumes != 0 {
+                    // The records of another kernel have other places, so its
+                    // threads would read these as their own.
+                    let area = self.save.as_ref().expect("the threads saved there");
+                    let bytes = save_bytes.unwrap_or(0) as usize;
+                    std::ptr::write_bytes(area.map, 0, bytes);
                     log::debug!(
                         "apple/agx: the launch at {:#x}: a part of {} groups went on in {resumes} more submissions",
                         dispatch.at,

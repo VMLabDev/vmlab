@@ -7512,6 +7512,43 @@ fn a_loop_goes_on_in_the_next_submission(mode: ImportMode) {
     }
 }
 
+/// Stop G3120: the launches of a job whose threads can save themselves share one
+/// save area, which a larger launch alone makes anew, and a launch whose
+/// threads did save themselves leaves it zeros for the next.
+#[test]
+fn the_launches_of_a_job_share_their_save_area() {
+    use super::cdm_tests::Stream;
+    let (scene, lists) = compute_scene(memfd_memory(), &["loop"]);
+    let mut renderer = VulkanRenderer::new(scene.memory.clone(), node());
+    if open(&mut renderer).is_none() {
+        return;
+    }
+    let mut users = UserVm::new(scene.memory.clone(), fuzzing::TTBS);
+    users.bind(fuzzing::VM_SLOT).unwrap();
+    // The steps of a submission, and whether threads save themselves under them.
+    for (steps, saves) in [(1 << 20, false), (9, true)] {
+        renderer.set_step_budget(steps);
+        let before = renderer.save_areas().unwrap().0;
+        let resumed = renderer.resumed_submissions().unwrap();
+        let mut s = Stream::new();
+        s.first_barrier();
+        let mut at = Vec::new();
+        for threads in [50, 50, 33, 6400, 50] {
+            at.push((s.words.len(), lists[0]));
+            s.direct([threads, 1, 1], [16, 1, 1]).barrier();
+        }
+        s.terminate();
+        put_stream(&scene, s.words.clone(), &at);
+        renderer.run(&compute_job(), &mut users).unwrap();
+        assert_eq!(renderer.resumed_submissions().unwrap() > resumed, saves);
+        let (made, zeros) = renderer.save_areas().unwrap();
+        assert_eq!((made - before, zeros), (2, true), "{steps} steps");
+        for (x, got) in (0..).zip(out_words(&scene, 6400)) {
+            assert_eq!(got, (0..x & 15).map(|k| k ^ x).sum::<u32>(), "thread {x}");
+        }
+    }
+}
+
 /// The cache of kernel pipelines has a limit (GR8, GD7): one kernel of as
 /// many local sizes is as many pipelines, and past the limit the cache is
 /// dropped and the job still runs.
