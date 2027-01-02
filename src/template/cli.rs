@@ -1075,7 +1075,10 @@ async fn scan_uses(sup: &SupClient, folder: PathBuf, yes: bool) -> Result<()> {
         println!("not read: {}", path.display());
     }
     for disk in &found.unread_disks {
-        println!("could not read the full backing chain of {}", disk.display());
+        println!(
+            "could not read the full backing chain of {}",
+            disk.display()
+        );
     }
     if found.moved.is_empty() {
         return Ok(());
