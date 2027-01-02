@@ -193,6 +193,9 @@ pub(crate) struct FileServer {
     /// a later time is newer (D10).
     pub(super) clock: AtomicU64,
     pub(crate) watcher: Watcher,
+    /// While a test sets it, each open waits.
+    #[cfg(test)]
+    pub(crate) holds_opens: std::sync::atomic::AtomicBool,
     boot: Mark,
     wait: Duration,
 }
@@ -221,6 +224,8 @@ impl FileServer {
             order: RwLock::new(()),
             clock: AtomicU64::new(clock.map_or(1, |clock| clock.as_nanos() as u64)),
             watcher: Watcher::new(watches),
+            #[cfg(test)]
+            holds_opens: std::sync::atomic::AtomicBool::new(false),
             boot: boot(),
             wait,
         }
@@ -385,7 +390,13 @@ impl FileServer {
             }
             Request::ReadLink(path) => Answer::Link(read_link(view, &path)?),
             Request::Open { path, how, mode } => {
+                #[cfg(test)]
+                while self.holds_opens.load(Ordering::SeqCst) {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
                 let (path, file) = open(view, &path, how, mode)?;
+                // Before the attributes, or a write in between would seem older.
+                *order = Some(self.tick());
                 let attributes = attributes(&file)?;
                 Answer::Opened(self.keep(Open { file, path, how })?, attributes)
             }
@@ -461,6 +472,8 @@ impl FileServer {
                 let old = own_path(&from.node.0);
                 let follow = AtFlags::SYMLINK_FOLLOW;
                 rustix::fs::linkat(rustix::fs::CWD, &old, &new.folder, &new.name, follow)?;
+                // As for an open: another program can write to the file.
+                *order = Some(self.tick());
                 Answer::Attributes(new.look()?)
             }
             Request::Remove(path) => {
