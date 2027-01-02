@@ -361,7 +361,8 @@ says how to get around a policy. The script ends with exit code 3.
 ## 10. Update, way back, removal (Q7, Q14)
 
 - **U1.** The same line updates. It uses the distribution that the command names, without a question
-  about which one and without a copy (B1). *Test (4).*
+  about which one and without a copy (B1). That one also comes before a distribution that an earlier
+  run began and did not finish. *Test (4).*
 - **U2.** vmlab comes first, by `install.sh` and its rules for running labs, and then the command.
   So a break leaves a new vmlab with an old command. That works, because vmlab understands each
   number of the contract (C6) that was ever released. *Test (4):* a break between both.
@@ -395,7 +396,8 @@ says how to get around a policy. The script ends with exit code 3.
   it asks for each lab by name, and one no means no copy, and then the question of B1. The copy is
   taken before the first change. It has the name `<name>-before-vmlab-<version>-<time>.tar`, and
   `.part` behind it until it is whole. An export that fails leaves no file, and the script stops.
-  After a break the next run offers the copy that is there before it offers a new one.
+  After a break the next run offers the copy that is there before it offers a new one. It looks for
+  it only in the profile of the user, and not on another drive.
 - **B3.** The way back: `wsl --import <name>-before <folder> <file>.tar` brings the copy back under
   a new name, beside the upgraded one, and no other distribution stops for it. The user looks at it,
   and only then removes the other one and sets the default with `wsl --set-default`. The default
@@ -413,9 +415,11 @@ says how to get around a policy. The script ends with exit code 3.
 - **B5.** The old `.wslconfig` is in the copy of I10. The text names it, with the `wsl --shutdown`
   that its return needs.
 - **R1.** `-Uninstall` removes the command, its folder and its entry in `PATH`, without a question,
-  because the line of the installer brings them back. It needs no connection. It does not stop a lab.
+  because the line of the installer brings them back. They go also when a distribution stays, and
+  when one is there that is not finished. It needs no connection. It does not stop a lab.
   A command that runs cannot be deleted. It gets the name of U4, and the last text names the folder.
-- **R2.** The one question is about the distribution, only when D6 says that the script made it. It
+- **R2.** The one question is about the distribution, only when D6 says that the script made it, or
+  when an earlier run began it. When the command names another one, both are handled in one run. It
   lists the labs and templates in it, with their sizes, and the labs that run, and wants the name of
   the distribution typed. Then `wsl --unregister`, which deletes its disk. Without the name, and
   without a terminal, it stays, and a later `-Uninstall` finds it by its folder and its mark. In

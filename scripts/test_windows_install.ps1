@@ -129,6 +129,95 @@ function Old([string]$version) {
 Like (Old '0.50.0-alpha') '*too old*--version 0.53.0-alpha*' 'too old for the upgrade'
 foreach ($version in @('0.51.0-alpha', '0.100.0', '1.0.0', '')) { Same (Old $version) '' 'not too old' }
 
+# -- U1, R1, R2: a first install that broke, and after that the command of another distribution
+$localOfNow = $env:LOCALAPPDATA
+$profileOfNow = $env:USERPROFILE
+& {
+    $env:LOCALAPPDATA = Join-Path ([IO.Path]::GetTempPath()) "vmlab-test-$([guid]::NewGuid())"
+    $env:USERPROFILE = $env:LOCALAPPDATA
+    $mine = @{ Id = '{a}'; Name = 'Mine'; Folder = 'C:\d\Mine'; Installed = $true; IsWsl2 = $true }
+    $begun = @{ Id = '{b}'; Name = 'vmlab'; Folder = 'C:\d\wsl\vmlab-12345678-1234-1234-1234-123456789abc'; Installed = $true; IsWsl2 = $true }
+    $script:all = @()
+    $script:said = ''
+    $script:gone = ''
+    $script:typed = ''
+    $script:isTerminal = $true
+    $script:unregister = 0
+    function Say([string]$text = '') { $script:said += "$text`n" }
+    function Get-Distributions { return , $script:all }
+    function Step { }
+    function Get-Package { return @{ Path = 'wsl' } }
+    function Get-Inside($distribution) { return @{ end = 'yes'; processor = 'x86_64'; systemd = 'yes'; uid = '1000'; vmlab = '/usr/local/bin/vmlab'; version = '0.55.0-alpha'; mark = $(if ($distribution.Id -eq '{c}') { '{c}' }) } }
+    function Get-Contents { return '  the lab demo' }
+    function Get-Work { return , @() }
+    function Get-DiskSize { return 1GB }
+    function Test-Terminal { return $script:isTerminal }
+    function Read-Host { return $script:typed }
+    function Set-UserPath([scriptblock]$change) { $script:userPath = & $change $script:userPath }
+    function Stop-Install([int]$code, [string]$text) { throw $text }
+    function Invoke-Wsl([string[]]$words) {
+        if ($script:unregister -eq 0) {
+            $script:gone += $words[1]
+            $script:all = @($script:all | Where-Object { $_.Name -ne $words[1] })
+        }
+        return @{ Code = $script:unregister; Text = 'no' }
+    }
+    function Start-State([object[]]$all, [string]$command) {
+        $script:all = $all
+        $script:said = ''
+        $script:gone = ''
+        $state.Left = @()
+        $script:userPath = "a;$(Get-Folder)"
+        Write-Line 'distribution' $command
+        Write-Line 'unfinished' $begun.Folder
+        Set-Content -LiteralPath (Join-Path (Get-Folder) 'vmlab.exe') 'x'
+    }
+    function Get-Rest { if (Test-Path -LiteralPath (Get-Folder)) { return @(Get-ChildItem -LiteralPath (Get-Folder) | ForEach-Object { $_.Name }) -join ',' } return 'nothing' }
+    try {
+        Start-State @($begun, $mine) '{a}'
+        $target = Select-Distribution
+        Same "$($target.At.Name) $($target.Fresh)" 'Mine False' 'the one of the command, and not the one that is not finished'
+        $script:all = @($begun)
+        $target = Select-Distribution
+        Same "$($target.At.Name) $($target.Fresh)" 'vmlab True' 'the one that is not finished, when the one of the command is gone'
+
+        foreach ($isTerminal in @($true, $false)) {
+            Start-State @($begun, $mine) '{a}'
+            $script:isTerminal = $isTerminal
+            Invoke-Uninstall
+            Same "$script:userPath $(Get-Rest) $script:gone" 'a unfinished ' 'without the name the command goes and both distributions stay'
+            Like $script:said '*Mine was not made by this script*made the distribution vmlab*Removed: the command*What stays:*distribution Mine *distribution vmlab *' 'both are named'
+            Same $state.Left.Count 0 'the note of the unfinished one is not left over'
+            Same (Select-Distribution).Fresh 'True' 'the next run goes on with it'
+        }
+        $script:isTerminal = $true
+        $script:typed = 'vmlab'
+        $script:unregister = 1
+        Start-State @($begun, $mine) '{a}'
+        $said = ''
+        try { Invoke-Uninstall } catch { $said = $_.Exception.Message }
+        Like $said 'WSL did not remove*' 'WSL does not remove it'
+        Same "$script:userPath $(Get-Rest)" 'a unfinished' 'the note stays, so the next run knows it'
+        $script:unregister = 0
+        Invoke-Uninstall
+        Same "$(Get-Rest) $script:gone" 'nothing vmlab' 'with the name only ours goes'
+        Start-State @($mine) '{a}'
+        Invoke-Uninstall
+        Same "$(Get-Rest) $script:gone" 'nothing ' 'a note without its distribution goes too'
+
+        # A finished one of ours beside the one of the command.
+        $own = @{ Id = '{c}'; Name = 'vmlab'; Folder = $begun.Folder; Installed = $true; IsWsl2 = $true }
+        Start-State @($own, $mine) '{a}'
+        Remove-Item -LiteralPath (Join-Path (Get-Folder) 'unfinished')
+        Invoke-Uninstall
+        Same "$(Get-Rest) $script:gone" 'nothing vmlab' 'both are found in one run'
+    } finally {
+        if (Test-Path -LiteralPath $env:LOCALAPPDATA) { Remove-Item -LiteralPath $env:LOCALAPPDATA -Recurse -Force }
+        $env:LOCALAPPDATA = $localOfNow
+        $env:USERPROFILE = $profileOfNow
+    }
+}
+
 # -- I2: both files must be in the list
 $list = "aa  vmlab-system-1.2.3.tar.gz`nbb  vmlab-windows-1.2.3-x86_64.exe`n"
 Same (Test-List $list '1.2.3') 'True' 'a release that fits'

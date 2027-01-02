@@ -651,6 +651,8 @@ echo end=yes
         return @{ Folder = $folder; Distribution = $(if ($found.Count -gt 0) { $found[0] } else { $null }) }
     }
 
+    function Test-Unfinished($unfinished, $distribution) { return [bool]($unfinished -and $unfinished.Distribution -and $unfinished.Distribution.Id -eq $distribution.Id) }
+
     # Only for one that the script began and did not finish.
     function Remove-Unfinished($unfinished) {
         if ($unfinished.Distribution) {
@@ -703,9 +705,13 @@ echo end=yes
 
         if ($Distribution) {
             $found = @($all | Where-Object { $_.Name -eq $Distribution })
-            if (-not ($unfinished -and $unfinished.Distribution -and $unfinished.Distribution.Id -eq $found[0].Id)) {
+            if (-not (Test-Unfinished $unfinished $found[0])) {
                 return Use-Distribution $found[0] $named
             }
+        } else {
+            # U1: the one of the command comes before one that an earlier run began.
+            $found = @($all | Where-Object { $_.Id -eq $named -and -not (Test-Unfinished $unfinished $_) })
+            if ($found.Count -gt 0) { return Use-Distribution $found[0] $named }
         }
         if ($unfinished) {
             if ($unfinished.Distribution -and $unfinished.Distribution.Installed) {
@@ -1303,15 +1309,14 @@ rm -f install.sh
     }
 
     # -- The removal (R1 to R3) ---------------------------------------------
-    # The distribution of the command, or one that this script made and whose
-    # command is gone already: its folder has a name that only this script gives.
+    # The distribution of the command, one that is not finished, and one that this
+    # script made and whose command is gone already: its folder has a name that
+    # only this script gives.
     function Find-Installed($unfinished) {
-        if ($unfinished) { return $unfinished.Distribution }
         $named = Read-Line 'distribution'
         $all = Get-Distributions
-        $found = @($all | Where-Object { $_.Id -eq $named }) + @($all | Where-Object { $_.Folder -match '\\wsl\\vmlab-[0-9a-f-]{36}$' })
-        if ($found.Count -gt 0) { return $found[0] }
-        return $null
+        $own = @($all | Where-Object { $_.Id -ne $named -and ((Test-Unfinished $unfinished $_) -or $_.Folder -match '\\wsl\\vmlab-[0-9a-f-]{36}$') })
+        return , (@($all | Where-Object { $_.Id -eq $named }) + $own)
     }
 
     # What goes away with the distribution: the labs and templates with their
@@ -1377,49 +1382,55 @@ echo end
             # One that runs cannot be deleted, but renamed, so nobody starts it again.
             try { Remove-Item -LiteralPath $exe -Force } catch { Move-Item -LiteralPath $exe -Destination (Get-OldName $exe) }
         }
-        foreach ($name in @('distribution', 'distribution.new', 'unfinished', 'unfinished.new', 'vmlab.exe.new')) {
+        foreach ($name in @('distribution', 'distribution.new', 'unfinished.new', 'vmlab.exe.new')) {
             Remove-Item -LiteralPath (Join-Path $folder $name) -Force -ErrorAction SilentlyContinue
         }
         $rest = @(Get-ChildItem -LiteralPath $folder -Force)
         if ($rest.Count -eq 0) { Remove-Item -LiteralPath $folder -Force; return }
+        # It goes with its distribution.
+        $rest = @($rest | Where-Object { $_.Name -ne 'unfinished' })
+        if ($rest.Count -eq 0) { return }
         $state.Left += "$folder still has: $(@($rest | ForEach-Object { $_.Name }) -join ', '). A command that runs cannot be deleted. Close it and run this again, or delete the folder"
     }
 
     function Invoke-Uninstall {
         $package = Get-Package
-        $distribution = $null
-        $isLeaving = $false
+        $found = @()
         $unfinished = Get-Unfinished
         if ($package) {
             $state.Wsl = $package.Path
-            $distribution = Find-Installed $unfinished
+            $found = Find-Installed $unfinished
         }
-        if (-not $distribution -and -not (Test-Path -LiteralPath (Get-Folder))) {
+        if ($found.Count -eq 0 -and -not (Test-Path -LiteralPath (Get-Folder))) {
             Stop-Install 1 'vmlab is not installed on Windows for this user. Nothing was changed.'
         }
         Step 'Removing vmlab from Windows'
-        if ($distribution) { $isLeaving = Confirm-Unregister $distribution ([bool]$unfinished) }
-        $keepsUnfinished = $unfinished -and $distribution -and -not $isLeaving
-        if (-not $keepsUnfinished) {
-            Remove-Command
-            Say 'Removed: the command vmlab and its entry in your PATH.'
-        }
+        $leaving = @($found | Where-Object { Confirm-Unregister $_ (Test-Unfinished $unfinished $_) })
+        # R1: also when a distribution stays.
+        Remove-Command
+        Say 'Removed: the command vmlab and its entry in your PATH.'
         # step: removed
-        if ($isLeaving) {
-            $result = Invoke-Wsl @('--unregister', $distribution.Name) -seconds 600
-            if ($result.Code -ne 0) { Stop-Install 1 "WSL did not remove the distribution $($distribution.Name):`n$($result.Text)`nRun this again:`n`n    $(Get-Line)" }
-            # WSL leaves the folder. It has a random name of this script.
-            if ($distribution.Folder -match '\\wsl\\vmlab-[0-9a-f-]{36}$' -and (Test-Path -LiteralPath $distribution.Folder)) { Remove-Item -LiteralPath $distribution.Folder -Recurse -Force }
-            Say "Removed: the distribution $($distribution.Name) with everything in it."
+        # Without its distribution the note of an unfinished one says nothing.
+        if ($unfinished -and -not $unfinished.Distribution) { Remove-Unfinished $unfinished }
+        foreach ($one in $leaving) {
+            if (Test-Unfinished $unfinished $one) {
+                Remove-Unfinished $unfinished
+            } else {
+                $result = Invoke-Wsl @('--unregister', $one.Name) -seconds 600
+                if ($result.Code -ne 0) { Stop-Install 1 "WSL did not remove the distribution $($one.Name):`n$($result.Text)`nRun this again:`n`n    $(Get-Line)" }
+                # WSL leaves the folder. It has a random name of this script.
+                if ($one.Folder -match '\\wsl\\vmlab-[0-9a-f-]{36}$' -and (Test-Path -LiteralPath $one.Folder)) { Remove-Item -LiteralPath $one.Folder -Recurse -Force }
+            }
+            Say "Removed: the distribution $($one.Name) with everything in it."
         }
-        Show-Rest $distribution $isLeaving
+        Show-Rest @($found | Where-Object { $leaving -notcontains $_ })
     }
 
     # R3
-    function Show-Rest($distribution, [bool]$isGone) {
+    function Show-Rest($distributions) {
         Say
         Say 'What stays:'
-        if ($distribution -and -not $isGone) { Say "  the distribution $($distribution.Name) with all that is in it. Its labs that run go on" }
+        foreach ($one in $distributions) { Say "  the distribution $($one.Name) with all that is in it. Its labs that run go on" }
         Say '  WSL of Microsoft, and the Windows feature "Virtual Machine Platform"'
         foreach ($file in @(Get-ChildItem -LiteralPath $env:USERPROFILE -Force -File -ErrorAction SilentlyContinue)) {
             if ($file.Name -match '^\.wslconfig($|\.vmlab-)|-before-vmlab-.*\.tar(\.txt)?$') { Say "  $($file.FullName)" }
