@@ -10,7 +10,7 @@ use std::process::Command;
 use std::ptr::{null, null_mut};
 
 use vmlab_windows::{
-    Problem, VARIABLE, WSLENV, distribution, exit_code, handed, quote, words, wslenv,
+    Problem, VARIABLE, WSLENV, distribution, exit_code, handed, own_words, quote, words, wslenv,
 };
 use windows_sys::Win32::Foundation::{ERROR_SUCCESS, TRUE};
 use windows_sys::Win32::Storage::FileSystem::{
@@ -37,7 +37,8 @@ pub fn run() -> Result<i32, Problem> {
     for word in words(&id, []) {
         raw(&mut command, OsStr::new(word));
     }
-    for word in std::env::args_os().skip(1) {
+    let program = std::env::current_exe().unwrap_or_default();
+    for word in own_words(&program, std::env::args_os().skip(1)) {
         raw(&mut command, &word);
     }
     let own = std::env::var_os(WSLENV).map(|own| own.to_string_lossy().into_owned());

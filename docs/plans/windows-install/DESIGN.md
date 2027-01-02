@@ -99,8 +99,10 @@ ended, it stops the distribution, also with a systemd unit and lingering.
   `127.0.0.1` on. In the NAT mode a port that a Windows program has already gives no error. So for
   each port that a lab forwards on WSL, vmlab asks through Windows who answers, as the client
   program does (`src/client_ports/windows.rs`, WS7), and warns with the port and the lab. It warns
-  only, because the port can be meant for programs in WSL. *Test (2):* a Windows program on the
-  port.
+  only, because the port can be meant for programs in WSL. A forward opens when its machine is ready,
+  and `up` returns before that. So `up` asks for the fixed ports of the lab file too. For a forward
+  that opens later the warning is in the log of the lab, as the event `forward.taken_on_windows`, and
+  in `vmlab status`. *Test (2):* a Windows program on the port.
 
 A sign-out, a restart of Windows and `wsl --shutdown` end all machines. The manual says so (5).
 
@@ -112,9 +114,11 @@ A sign-out, a restart of Windows and `wsl --shutdown` end all machines. The manu
   never looks for a program by its name, and it never starts one from the current folder. *Test
   (2):* a `wsl.exe` in the current folder is not used.
 - **C2.** The words go over as they came, each quoted by the rules of Windows: `--distribution-id
-  <id> --cd / --exec /usr/local/bin/vmlab <words>`. `--exec` keeps the shell of WSL out. *Test (2):*
-  the 36 words of section 11, from the three shells, and the quoting alone as a unit test in `just
-  ci::check`.
+  <id> --cd / --exec /usr/local/bin/vmlab <words>`. `--exec` keeps the shell of WSL out. Only the
+  path of `vmlab.exe` itself as the first word is left out: PowerShell 5.1 puts it there at times,
+  when the present folder is in WSL and the distribution has to start first (seen in part 2).
+  *Test (2):* the 36 words of section 11, from the three shells, and the quoting alone as a unit
+  test in `just ci::check`.
 - **C3.** PowerShell 5.1 damages some words before a program starts: an empty word is gone, a `"`
   inside a word is lost, and a word with a space and a `\` at its end swallows the next one. No
   command can repair that. The manual names it, with `\"` and PowerShell 7 as the ways (5).
@@ -245,9 +249,12 @@ nothing. It never ends the window of the user.
   script did not make (D6), it stops and names `-Distribution`.
 - **D3.** A root part then does, in this order: the packages that vmlab needs (`libpulse0` and
   `libpipewire-0.3-0t64`, without which vmlab-hv does not start, `libxkbcommon-x11-0`, without which
-  the window of `vmlab console` ends at once, and the tools that `install.sh` lists), the user, `/etc/wsl.conf` with `systemd=true` and `default=<user>`,
-  and `install.sh --user <user>`. Then `wsl --terminate vmlab`, which stops only this one and brings
-  systemd, the default user and the groups into use. *Test (3):* clean VM.
+  the window of `vmlab console` ends at once, and the tools that `install.sh` lists), the user,
+  `/etc/wsl.conf` with `systemd=true` and `default=<user>`, `loginctl enable-linger <user>`, and
+  `install.sh --user <user>`. Then `wsl --terminate vmlab`, which stops only this one and brings
+  systemd, the default user and the groups into use. Without lingering vmlab cannot start when systemd
+  needs more than 10 s, as on a slow computer: WSL then starts no session for the user until the
+  distribution starts again, and `/run/user/<uid>` is missing (seen in part 2). *Test (3):* clean VM.
 - **D4.** The user has the name of the Windows user in small letters, with only the letters that
   Linux allows, and `vmlab` when nothing is left. It is in the groups of G3 of the machine install.
   It has no password and may use `sudo` without one. WSL gives root to the Windows user anyway (`wsl
@@ -390,6 +397,7 @@ command was a prototype in C of 19 KB. "From the source" means the published sou
 | Q4 | Nothing new | The numbers are from [s1-wsl.md](../server-mode/s1-wsl.md) |
 | Q5 | `vmlab console` from cmd in the session of the user | Exit code 0. The window is on the Windows desktop, also after the cmd window was closed |
 | Q5 | The same in the image without `libxkbcommon-x11-0` (part 2) | `vmlab console` ends with 0, but the viewer ends at once. `viewer.log` names the library. With the package the window stands |
+| Q8 | systemd needs more than 10 s, `vmlab daemon start` (part 2) | Without lingering: no `/run/user/<uid>`, exit code 1, 2 of 2. With lingering: vmlab starts, 2 of 2 |
 | Q5 | A forwarded port of the lab, from a Windows program | `127.0.0.1` reaches the SSH server of the machine |
 | Q6 | Nothing new | vmlab says `network fast path: userspace`, and the lab works |
 | Q7 | A new `.exe` over one that runs | To overwrite it fails. To rename it and put the new one there works, and both give the right exit code |

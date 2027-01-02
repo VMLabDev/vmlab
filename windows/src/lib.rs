@@ -76,6 +76,19 @@ pub fn words<'a>(distribution: &'a str, words: impl IntoIterator<Item = &'a str>
     first.into_iter().chain(words).collect()
 }
 
+/// The words of the caller, without the path of this program before them. Windows cannot
+/// start a program in a folder of WSL while WSL starts. Then PowerShell 5.1 looks for the
+/// program that opens `vmlab.exe`, which is itself, and starts that with the path as a word.
+pub fn own_words<T: AsRef<std::ffi::OsStr>>(
+    program: &std::path::Path,
+    words: impl IntoIterator<Item = T>,
+) -> impl Iterator<Item = T> {
+    let program = program.as_os_str().to_ascii_lowercase();
+    let mut words = words.into_iter().peekable();
+    words.next_if(|word| word.as_ref().to_ascii_lowercase() == program);
+    words
+}
+
 /// A word in the letters of Windows, which need not be valid text, so that a program
 /// reads it back from its command line. `None` when it is right as it is.
 pub fn quote(word: &[u16]) -> Option<Vec<u16>> {
@@ -222,6 +235,19 @@ mod tests {
         "a\\\"b",
         r#"a\\"b"#,
     ];
+
+    #[test]
+    fn c2_the_path_of_the_program_is_no_word() {
+        let program = std::path::Path::new(r"C:\Users\ann\vmlab\vmlab.exe");
+        let words = |words: &[&'static str]| -> Vec<&str> {
+            own_words(program, words.iter().copied()).collect()
+        };
+        assert_eq!(words(&["up"]), ["up"]);
+        assert_eq!(words(&[r"c:\users\ann\vmlab\VMLAB.exe", "up"]), ["up"]);
+        let later = ["cp", r"C:\Users\ann\vmlab\vmlab.exe", "win:"];
+        assert_eq!(words(&later), later);
+        assert_eq!(words(&[]), [""; 0]);
+    }
 
     #[test]
     fn c2_each_word_comes_back_as_it_was() {
