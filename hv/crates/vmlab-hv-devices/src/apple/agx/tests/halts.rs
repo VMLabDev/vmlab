@@ -41,21 +41,40 @@ impl Time {
     }
 }
 
+/// A job that started: its pipe, the time, and if the request had its answer.
+/// The test itself sees an answer only at its next look, when a job that started
+/// behind it can have moved the clock.
+#[derive(Clone, Copy)]
+struct Start {
+    pipe: u32,
+    at: u64,
+    answered: bool,
+}
+
+fn has_answer(scene: &Scene) -> bool {
+    scene.kread64(fuzzing::FW_STATUS + fw_status::HALT_COUNT) == 1
+}
+
 /// A renderer whose render waits for a pipeline that is never there, and whose
 /// compute job builds [`KERNELS`] kernels, each for [`BUILD`], and looks for the
 /// word to stop before the submission of each.
 struct SlowKernels {
     time: Time,
     stop: Stop,
-    /// The pipe of each job that started, and the time.
-    started: Arc<Mutex<Vec<(u32, u64)>>>,
+    /// The guest's memory, which holds the answer to the request.
+    scene: Arc<std::sync::OnceLock<Scene>>,
+    started: Arc<Mutex<Vec<Start>>>,
     /// When the compute job ended, and if it was stopped.
     computed: Arc<Mutex<Option<(u64, bool)>>>,
 }
 
 impl Renderer for SlowKernels {
     fn run(&mut self, job: &Job, _: &mut UserVm) -> Result<(), RenderError> {
-        let start = (job.pipe, self.time.now());
+        let start = Start {
+            pipe: job.pipe,
+            at: self.time.now(),
+            answered: self.scene.get().is_some_and(has_answer),
+        };
         self.started.lock().unwrap().push(start);
         match job.pipe {
             pipe::FRAGMENT => return Err(RenderError::Builds(Built::default())),
@@ -86,8 +105,8 @@ impl Renderer for SlowKernels {
 struct Outcome {
     /// The time of the answer.
     answered: u64,
-    /// The time of each start of a job on the queue of the other job.
-    started: Vec<u64>,
+    /// Each start of a job on the queue of the other job.
+    started: Vec<Start>,
     /// The end of the compute job before the answer, and if it was stopped.
     computed: Option<(u64, bool)>,
 }
@@ -96,15 +115,21 @@ struct Outcome {
 /// and the driver asks for a halt at `asked`.
 fn answer_of(pipe: u32, other: u64, asked: u64) -> Outcome {
     let time = Time::default();
-    let started = Arc::<Mutex<Vec<_>>>::default();
+    let started = Arc::<Mutex<Vec<Start>>>::default();
+    let memory = Arc::<std::sync::OnceLock<Scene>>::default();
     let computed = Arc::<Mutex<Option<_>>>::default();
     let renderer = SlowKernels {
         time: time.clone(),
         stop: Stop::default(),
+        scene: memory.clone(),
         started: started.clone(),
         computed: computed.clone(),
     };
     let (gpu, scene) = thread::gpu_on(Box::new(renderer), true);
+    let of_renderer = Scene {
+        memory: scene.memory.clone(),
+    };
+    assert!(memory.set(of_renderer).is_ok());
     let clock = time.clone();
     let clock = Arc::new(move || clock.now());
     gpu.lock().agx_function().unwrap().set_call_clock(clock);
@@ -138,7 +163,7 @@ fn answer_of(pipe: u32, other: u64, asked: u64) -> Outcome {
         }
         gpu.lock().poll_firmware();
         time.looks.fetch_add(1, Ordering::SeqCst);
-        if sent && scene.kread64(fuzzing::FW_STATUS + fw_status::HALT_COUNT) == 1 {
+        if sent && has_answer(&scene) {
             break now;
         }
         if gpu.lock().agx_function().unwrap().flying() {
@@ -151,13 +176,13 @@ fn answer_of(pipe: u32, other: u64, asked: u64) -> Outcome {
     time.over.store(true, Ordering::SeqCst);
     eventually("the other job runs after the answer", || {
         gpu.lock().poll_firmware();
-        started.lock().unwrap().iter().any(|(p, _)| *p == pipe)
+        started.lock().unwrap().iter().any(|s| s.pipe == pipe)
     });
     let started = started.lock().unwrap();
-    let started = started.iter().filter(|(p, _)| *p == pipe);
+    let started = started.iter().filter(|s| s.pipe == pipe);
     Outcome {
         answered,
-        started: started.map(|(_, at)| *at).collect(),
+        started: started.copied().collect(),
         computed,
     }
 }
@@ -177,7 +202,7 @@ fn a_compute_job_gets_not_in_front_of_the_answer_to_a_halt_request() {
     );
     assert_eq!(outcome.computed, None);
     assert_eq!(outcome.started.len(), 1);
-    assert!(outcome.started[0] >= outcome.answered);
+    assert!(outcome.started[0].answered);
 }
 
 /// A render that comes soon after the request starts, for it is mostly short.
@@ -186,10 +211,12 @@ fn a_compute_job_gets_not_in_front_of_the_answer_to_a_halt_request() {
 fn a_late_render_waits_for_the_answer_to_a_halt_request() {
     let asked = 5 * SECOND;
     let soon = asked + HALT_OTHERS_NS - STEP;
-    assert_eq!(answer_of(pipe::VERTEX, soon, asked).started, [soon]);
+    let early = answer_of(pipe::VERTEX, soon, asked);
+    assert_eq!(early.started.len(), 1);
+    assert_eq!(early.started[0].at, soon);
     let late = answer_of(pipe::VERTEX, soon + STEP, asked);
     assert_eq!(late.started.len(), 1);
-    assert!(late.started[0] >= asked + HALT_BUILDS_NS);
+    assert!(late.started[0].at >= asked + HALT_BUILDS_NS);
 }
 
 /// A render waits for its pipeline when the driver asks for the compute job that
