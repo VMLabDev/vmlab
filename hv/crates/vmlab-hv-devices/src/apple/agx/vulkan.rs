@@ -859,6 +859,20 @@ impl VulkanRenderer {
         (spares.entries().count(), spares.taken)
     }
 
+    /// The buffers that wait after the host refused the positions of a capture
+    /// whose draws count their steps.
+    #[cfg(test)]
+    pub(super) fn waiting_after_a_refused_capture(&mut self) -> usize {
+        let gpu = self.gpu.as_mut().expect("the device is open");
+        // SAFETY: no command uses a buffer that waits, and the refused call
+        // leaves no buffer with this function.
+        unsafe {
+            gpu.drop_spares();
+            assert!(gpu.captured_buffers(true, 1 << 60).is_err());
+        }
+        self.spare_buffers().0
+    }
+
     /// Fill each buffer that waits for a job with `byte`.
     #[cfg(test)]
     pub(super) fn fill_spare_buffers(&mut self, byte: u8) {
@@ -13288,16 +13302,10 @@ impl Gpu {
         // `captures.bytes`. The status buffer has its own size.
         unsafe {
             let counts = |c: &super::apart::Capture| plan.shaders[plan.draws[c.draw].vs].steps;
-            let status = match captures.draws.iter().any(counts) {
-                true => {
-                    let made = self.shader_buffer(STATUS_BYTES)?;
-                    std::ptr::write_bytes(made.map, 0, STATUS_BYTES as usize);
-                    set_steps_limit(made.map, self.render_steps);
-                    Some(made)
-                }
-                false => None,
-            };
-            let held = self.read_back_buffer(captures.bytes)?;
+            let Captured {
+                positions: held,
+                status,
+            } = self.captured_buffers(captures.draws.iter().any(counts), captures.bytes)?;
             // A position that is not written has a w of 0: it is not known.
             std::ptr::write_bytes(held.map, 0, captures.bytes as usize);
             let area = vk::Rect2D {
@@ -13378,6 +13386,31 @@ impl Gpu {
                 positions: held,
                 status,
             })
+        }
+    }
+
+    /// The buffers of [`Gpu::capture`]: `bytes` of positions, and the status of
+    /// the steps when a draw counts them. A refusal of the host keeps neither.
+    unsafe fn captured_buffers(&self, counts: bool, bytes: u64) -> VkResult<Captured> {
+        // SAFETY: handles of this live device; the mapping of the status holds
+        // its bytes, and no command uses the buffer that is given back.
+        unsafe {
+            let status = match counts {
+                true => {
+                    let made = self.shader_buffer(STATUS_BYTES)?;
+                    std::ptr::write_bytes(made.map, 0, STATUS_BYTES as usize);
+                    set_steps_limit(made.map, self.render_steps);
+                    Some(made)
+                }
+                false => None,
+            };
+            match self.read_back_buffer(bytes) {
+                Ok(positions) => Ok(Captured { positions, status }),
+                Err(why) => {
+                    status.iter().for_each(|status| self.free(status));
+                    Err(why)
+                }
+            }
         }
     }
 
