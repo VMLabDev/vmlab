@@ -2,7 +2,7 @@
 //! the NAT engine's active-open primitives. Works without privileges for
 //! any host port the daemon user may bind.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::net::{Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -17,6 +17,7 @@ use tracing::{debug, info, warn};
 use super::NatEngine;
 use crate::client_ports::{PEER_IDLE, carry_datagrams};
 use crate::net::accept::AcceptErrors;
+use crate::sync::LockRecover as _;
 
 async fn udp_receive(
     errors: &mut AcceptErrors,
@@ -65,6 +66,27 @@ impl Accept for TcpListener {
     async fn next(&self) -> std::io::Result<(TcpStream, Option<SocketAddr>)> {
         let (stream, peer) = self.accept().await?;
         Ok((stream, Some(peer)))
+    }
+}
+
+/// A listener, after connections that came before its forward took them.
+struct After {
+    early: std::sync::Mutex<VecDeque<TcpStream>>,
+    listener: TcpListener,
+}
+
+impl Accept for After {
+    type Stream = TcpStream;
+
+    async fn next(&self) -> std::io::Result<(TcpStream, Option<SocketAddr>)> {
+        let early = self.early.lock_recover().pop_front();
+        match early {
+            Some(stream) => {
+                let peer = stream.peer_addr().ok();
+                Ok((stream, peer))
+            }
+            None => self.listener.next().await,
+        }
     }
 }
 
@@ -142,7 +164,18 @@ impl PortForwarder {
     ) -> std::io::Result<(JoinHandle<()>, SocketAddr)> {
         let listener = TcpListener::from_std(bind_tcp(listen)?)?;
         let bound = listener.local_addr()?;
-        let handle = tokio::spawn(Self::serve_tcp(listener, engine, guest_ip, guest_port));
+        let question = crate::wsl::ports::question(bound);
+        let handle = tokio::spawn(async move {
+            let early = match question {
+                Some(question) => question.ask(&listener).await,
+                None => Vec::new(),
+            };
+            let listener = After {
+                early: early.into_iter().collect::<VecDeque<_>>().into(),
+                listener,
+            };
+            Self::serve_tcp(listener, engine, guest_ip, guest_port).await;
+        });
         Ok((handle, bound))
     }
 

@@ -21,6 +21,7 @@ use crate::qemu::resolve::{
 use crate::scripting::ScriptEntry;
 use crate::template::TemplateMeta;
 use crate::template::meta::Purpose;
+use crate::wsl::words::has_drive;
 
 /// Host facilities the validator consults. The CLI wires the real template
 /// store and Jarrah compiler; tests substitute fakes.
@@ -197,6 +198,25 @@ pub(crate) fn check_server_shares(
     Ok(())
 }
 
+/// Paths of Windows in a lab file, which WSL does not know in this form (F5 of
+/// `docs/plans/windows-install/DESIGN.md`).
+fn windows_paths(file: &LabFile) -> IssueList {
+    let mut issues = IssueList::new();
+    super::host_paths::each(&mut file.clone(), &mut |named| {
+        let Some(path) = named.path.to_str().filter(|path| has_drive(path)) else {
+            return;
+        };
+        let (drive, rest) = path.split_at(2);
+        let drive = drive[..1].to_ascii_lowercase();
+        issues.push(Issue::new(format!(
+            "{}: {path} is a path of Windows. In WSL it is /mnt/{drive}{}",
+            named.by,
+            rest.replace('\\', "/")
+        )));
+    });
+    issues
+}
+
 /// Validate a parsed lab file. Returns every problem found (never short-
 /// circuits — the goal is one complete report).
 pub fn validate(file: &LabFile, ctx: &dyn ValidationContext) -> IssueList {
@@ -210,6 +230,10 @@ pub fn validate(file: &LabFile, ctx: &dyn ValidationContext) -> IssueList {
             ctx.profile(&name)?.guest_os()
         };
         issues.extend(server_refusals(file, family));
+    }
+
+    if crate::wsl::is_wsl() {
+        issues.extend(windows_paths(file));
     }
 
     // -- segments -------------------------------------------------------
@@ -3365,6 +3389,35 @@ pub(crate) mod tests {
             .into_iter()
             .map(|i| i.message)
             .collect()
+    }
+
+    #[test]
+    fn f5_a_path_of_windows_names_its_form_in_wsl() {
+        let file = crate::config::load_lab_source(
+            r#"import <vmlab.wcl>
+lab "a" {
+    vm "web" {
+        template = "x86_64/debian@13"
+        cdrom = "C:\\iso\\a b.iso"
+        share "src" { host = "d:/src" guest = "/src" }
+        provision "setup" { script = "setup.jrh" }
+    }
+}
+"#,
+            "vmlab.wcl",
+            Path::new("/lab"),
+        )
+        .unwrap();
+        let issues = windows_paths(&file);
+        let texts: Vec<_> = issues.iter().map(|issue| issue.message.as_str()).collect();
+        assert_eq!(
+            texts,
+            [
+                "vm \"web\": cdrom: C:\\iso\\a b.iso is a path of Windows. In WSL it is /mnt/c/iso/a \
+                 b.iso",
+                "vm \"web\": share: d:/src is a path of Windows. In WSL it is /mnt/d/src",
+            ]
+        );
     }
 
     #[test]

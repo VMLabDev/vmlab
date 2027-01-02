@@ -1,0 +1,42 @@
+# `vmlab.exe`, the command on Windows that runs vmlab in WSL
+# (docs/plans/windows-install/DESIGN.md, section 4). `just ci::windows-command-build`
+# and build/dist.sh build it with the toolchain of the Windows agents. Not a member of
+# the host workspace: it is for Windows only, and it calls Windows without a wrapper.
+
+[package]
+name = "vmlab-windows"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = "The vmlab command on Windows, which runs vmlab in WSL"
+
+[lib]
+name = "vmlab_windows"
+path = "src/lib.rs"
+
+[[bin]]
+name = "vmlab"
+path = "src/main.rs"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Console",
+    "Win32_System_Registry",
+    "Win32_System_SystemInformation",
+] }
+
+[profile.release]
+opt-level = "z"
+lto = true
+strip = true
+panic = "abort"
+
+[lints.clippy]
+todo = "warn"
+dbg_macro = "warn"
+
+# Standalone: never built as part of the host crate.
+[workspace]

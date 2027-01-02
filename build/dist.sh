@@ -10,6 +10,9 @@
 #                                             granted CAP_BPF and CAP_NET_ADMIN
 #   vmlab-port-<version>-linux-x86_64         the port service of server mode
 #                                             (unfinished), a program of its own
+#   vmlab-windows-<version>-x86_64.exe        the command on Windows that runs
+#                                             vmlab in WSL, from windows/, without
+#                                             a signature
 #   vmlab-guest-<version>.tar.gz (+ .sha256)  the strict guest bundle, from
 #                                             `just guest-package`
 #   vmlab-hv-<version>-linux-x86_64.tar.gz    hypervisor, viewer, desktop icons,
@@ -137,6 +140,7 @@ main() {
   rm -rf "$OUT"
   mkdir -p "$OUT"
   build_binary "$version"
+  just ci::windows-command-build "$OUT/vmlab-windows-$version-x86_64.exe"
   build_bundle "$version"
   build_system "$version"
   # The bundle takes its virglrenderer from a build of this run, never from

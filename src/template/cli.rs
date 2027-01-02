@@ -567,6 +567,7 @@ async fn build(
     if declared.is_empty() {
         bail!("no `template {{}}` blocks in {}", path.display());
     }
+    crate::wsl::words::say_if_on_windows_drive(&root).await;
     let targets: Vec<DeclaredTemplate> = declared
         .into_iter()
         .filter(|t| only.as_deref().is_none_or(|n| n == t.name))

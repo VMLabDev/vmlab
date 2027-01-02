@@ -31,8 +31,8 @@ main:
 
 # Everything a change must pass before it can merge
 [group('ci')]
-check: path-check apple-assets shell-paths docs firmware-fetch-test ci-runner-test release-version release-dry-run guest-install-test guest-apk-test kvm-policy-test e2e-unit-test asahi-proxy-test fmt-check hv-fmt-check lint test tap-test guest-check guest-windows-check guest-macos-check guest-macos-cross-build ebpf-verify agent-conformance hv-desktop-test hv-lint (hv-test 'fast') win3d-check
-	@python3 -c 'import pathlib, sys; root = pathlib.Path(sys.argv[1]); [print("Test results:", root / "test-results" / (name + ".json")) for name in sys.argv[2:]]' {{quote(test_result_root)}} main hv tap guest-cinit-proto guest-cinit guest-agent-proto guest-agent agent-conformance
+check: path-check apple-assets shell-paths docs firmware-fetch-test ci-runner-test release-version release-dry-run guest-install-test guest-apk-test kvm-policy-test e2e-unit-test asahi-proxy-test fmt-check hv-fmt-check lint test tap-test guest-check guest-windows-check windows-command-check guest-macos-check guest-macos-cross-build ebpf-verify agent-conformance hv-desktop-test hv-lint (hv-test 'fast') win3d-check
+	@python3 -c 'import pathlib, sys; root = pathlib.Path(sys.argv[1]); [print("Test results:", root / "test-results" / (name + ".json")) for name in sys.argv[2:]]' {{quote(test_result_root)}} main hv tap guest-cinit-proto guest-cinit guest-agent-proto guest-agent windows-command agent-conformance
 
 # Render the website and manual with the same wcl as publishing
 [group('ci')]
@@ -188,6 +188,20 @@ guest-check: (guest-crate-check 'cinit-proto') (guest-crate-check 'cinit') (gues
 guest-windows-check: require-cargo (require-rust-target 'x86_64-pc-windows-gnu')
 	{{agent_target_env}}cargo clippy --target x86_64-pc-windows-gnu --manifest-path guest/agent/Cargo.toml -- -D warnings
 
+# Format check, lint and test `vmlab.exe`, the command on Windows (the tests need no Windows, and the Windows code type-checks without a linker)
+[group('ci')]
+windows-command-check: require-cargo (require-rust-target 'x86_64-pc-windows-gnu')
+	cargo fmt --check --manifest-path windows/Cargo.toml
+	{{windows_target_env}}cargo clippy --locked --all-targets --manifest-path windows/Cargo.toml -- -D warnings
+	{{windows_target_env}}cargo clippy --locked --target x86_64-pc-windows-gnu --manifest-path windows/Cargo.toml -- -D warnings
+	{{windows_target_env}}python3 scripts/ci_test.py windows-command --manifest-path windows/Cargo.toml
+
+# Build `vmlab.exe`, the command on Windows, to this path (needs mingw-w64, as the Windows agents do)
+[group('ci')]
+windows-command-build out='target/windows/vmlab.exe': require-cargo (require-rust-target 'x86_64-pc-windows-gnu')
+	CARGO_TARGET_DIR={{quote(windows_target)}} cargo build --release --locked --target x86_64-pc-windows-gnu --manifest-path windows/Cargo.toml
+	built={{quote(windows_target / 'x86_64-pc-windows-gnu/release/vmlab.exe')}} out={{quote(out)}}; [ -n "$built" ] && [ -n "$out" ] && install -D -m 0644 "$built" "$out"
+
 # Lint the agent's macOS code for Intel and Apple silicon (type-checks without zig or an Apple SDK)
 [group('ci')]
 guest-macos-check: require-cargo (require-rust-target 'x86_64-apple-darwin') (require-rust-target 'aarch64-apple-darwin')
@@ -314,6 +328,8 @@ hv_target_env := if _target_root == '' { '' } else { 'CARGO_TARGET_DIR=' + quote
 hv_gate_target_env := if _target_root == '' { '' } else { 'CARGO_TARGET_DIR=' + quote(_target_root / 'hv-gate') + ' ' }
 hv_gate_target := if _target_root == '' { justfile_directory() / 'target' } else { _target_root / 'hv-gate' }
 agent_target := if _target_root == '' { 'guest/agent/target' } else { _target_root / 'guest-agent' }
+windows_target := if _target_root == '' { 'windows/target' } else { _target_root / 'windows-command' }
+windows_target_env := 'CARGO_TARGET_DIR=' + quote(windows_target) + ' '
 agent_target_env := if _target_root == '' { '' } else { 'CARGO_TARGET_DIR=' + quote(agent_target) + ' ' }
 # Where guest-macos-cross-build puts the agent it builds: out of guest/dist,
 # which holds what a developer built, and out of the checkout under VMLAB_TARGET_ROOT.

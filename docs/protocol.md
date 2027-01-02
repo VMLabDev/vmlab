@@ -45,6 +45,9 @@ the code is the contract.
 | `global.forward_remove` | `name: String`, `lab: String`, `id: u64` | `daemon` | Close a host listener owned by this lab. |
 | `usb.list` | — | `cli`, `daemon` | Every USB device plugged into this host (PRD §5.2.1), hubs hidden, each with the `lab/vm` holding it, if one does. |
 | `gpu.keepawake` | `gpu: String`, `address: String` | `daemon` | Hold a host GPU out of runtime suspend until the supervisor stops (ADR-0018), starting its keep-awake helper unless one runs; answers with the helper's `pid`. `failed` when the helper cannot open the GPU. |
+| `wsl.lease` | — | `daemon` | A machine runs as long as this connection is open. On WSL the supervisor keeps the distribution running meanwhile (`docs/plans/windows-install/DESIGN.md`, H1). It answers when that works, or when it is known that it does not. |
+| `wsl.program` | — | `daemon` | The program that keeps the distribution running is here. The answer tells it to end. |
+| `wsl.warnings` | — | `cli` | What the user has to know about WSL after a command that starts machines, as sentences: that WSL will stop the lab, and the forwarded ports that a program of Windows has. Each is answered one time. |
 | `template.list` | `lab: String`, `root: std::path::PathBuf`, `file: Option<std::path::PathBuf>` | `cli` | The templates a file declares, with their store and build state. |
 | `template.build` | `lab: String`, `root: std::path::PathBuf`, `template: String`, `arch: Option<String>`, `version: Option<String>`, `file: Option<std::path::PathBuf>`, `variants: Option<Vec<String>>`, `attached: bool` | `cli` | Start building one declared template. |
 | `template.stop_build` | `lab: String`, `arch: String`, `template: String` | `cli` | Abort a running build. |
@@ -140,7 +143,7 @@ the code is the contract.
 ## Coverage
 
 - `cli` — the `vmlab` verb surface (`src/cli`, `src/template/cli.rs`, `src/appshare`)
-- `daemon` — one daemon calling another (`src/labd`, `src/supervisor`)
+- `daemon` — one daemon calling another (`src/labd`, `src/supervisor`, `src/wsl`)
 
 Asymmetry is not automatically wrong — some commands only make sense from one place.
 The lists below exist so that each one is a decision somebody made rather than a gap
@@ -192,6 +195,7 @@ Deliberate, with the reason recorded beside the declaration:
 - `host.devices` — What `vmlab doctor` asks: the daemon can have other groups than the shell, and it is the one that starts machines.
 - `lab.ensure` — Spawning-or-finding a lab daemon belongs in one place, and that place is the helper in `src/cli/daemon.rs` — the web layer calls it rather than asking the supervisor itself. One call site is the decision; the scan reports it as the CLI because that is where the helper lives.
 - `lab.release` — The other half of `lab.ensure`, and a shell's alone: a command finishes and gives the daemon back. The console does not finish, and leaves it up for the next request.
+- `wsl.warnings` — The commands that start machines print it.
 - `template.status` — It answers the person at the terminal which build is running and which machine reference reaches its VM; a script runs inside a lab and has no build of its own to look for.
 - `store.list` — The store is host-wide; every template command the console has is scoped to the lab it has open, and it has no view of the store as a whole to hang this on. Giving it one is a separate decision from putting the operations on the protocol, which is what this namespace does.
 - `store.remove` — Store management, for the reason on `store.list`.
@@ -263,4 +267,6 @@ Deliberate, with the reason recorded beside the declaration:
 - `global.forward_add` — Daemon-internal: bind a global segment forward.
 - `global.forward_remove` — Daemon-internal: close a global segment forward.
 - `gpu.keepawake` — Daemon-internal: a lab daemon asks before a `virgl`/`vulkan` VM starts on a GPU whose `keepawake` wants it, so there is nothing for a person to ask for; `vmlab status -v` shows the answer.
+- `wsl.lease` — Daemon-internal: a lab daemon says it for each machine that it starts.
+- `wsl.program` — Daemon-internal: `vmlab __wsl-hold` says it.
 
