@@ -295,7 +295,8 @@ impl Host {
                 let shared = u64::from(b.local_bytes).next_multiple_of(4)
                     + block
                     + u64::from(i.exchange_bytes);
-                let fits = (0..3).all(|d| b.local_size[d] <= limits.size[d])
+                let group = vmlab_hv_agx::translate::host_group(b.local_size);
+                let fits = (0..3).all(|d| group[d] <= limits.size[d])
                     && threads <= u64::from(limits.invocations)
                     && shared <= u64::from(limits.shared);
                 if !fits
