@@ -66,7 +66,7 @@ class WindowsInstall(unittest.TestCase):
         self.assertIn("libxkbcommon-x11-0", listed)
 
     def test_the_parts_for_linux_parse(self):
-        self.assertEqual(len(LINUX), 2)
+        self.assertEqual(len(LINUX), 4)
         for text in LINUX:
             subprocess.run(["sh", "-n"], input=f"main() {{\n{text}\n}}\nmain </dev/null\n", text=True, check=True)
 
