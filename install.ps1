@@ -925,7 +925,10 @@ done
     # so the command goes.
     function Get-WayBack($target, [string]$file) {
         $name = $target.At.Name
+        $names = @((Get-Distributions) | ForEach-Object { $_.Name })
         $before = "$name-before"
+        for ($i = 2; $names -contains $before; $i++) { $before = "$name-before$i" }
+        $default = if ((Get-Registry "HKCU:\$lxss" 'DefaultDistribution') -eq $target.At.Id) { "`n     wsl --set-default $before" } else { '' }
         $folder = Join-Path $env:LOCALAPPDATA "wsl\$before"
         $user = if ($target.Inside.default) { '' } else { "     wsl --manage $before --set-default-user $($target.Inside.user)`n" }
         return "The way back to $name as it was before vmlab $release. Run the lines in PowerShell:`n" +
@@ -935,8 +938,8 @@ done
             "     wsl -d $before`n" +
             "3. Remove the command vmlab from Windows. It belongs to the upgraded vmlab. The older one is used in a window of WSL:`n" +
             "     $(Get-UninstallLine)`n" +
-            "4. Only when all is right: delete the upgraded distribution with everything in it, and make the other one the default:`n" +
-            "     wsl --unregister $name`n     wsl --set-default $before" + (Get-ConfigWayBack 5)
+            "4. Only when all is right: delete the upgraded distribution with everything in it$(if ($default) { ', and make the other one the default' }):`n" +
+            "     wsl --unregister $name$default" + (Get-ConfigWayBack 5)
     }
 
     # B4

@@ -614,7 +614,8 @@ throughout the code and commit messages.
   distributions, outside of it.
 - `install.ps1` is the installer for Windows (`docs/plans/windows-install/DESIGN.md`, sections 6 to 9,
   unfinished): it turns WSL 2 on, makes the distribution `vmlab`, runs `install.sh` in it and puts
-  `vmlab.exe` on Windows. `just ci::windows-install-test` checks its pins and its form, and, where
+  `vmlab.exe` on Windows. The same line updates both, upgrades an older vmlab in a distribution of the user
+  after a copy of it, and `-Uninstall` removes them (section 10). `just ci::windows-install-test` checks its pins and its form, and, where
   `pwsh` is installed, the functions that decide (`scripts/test_windows_install.ps1`). The steps are
   tested in a Windows VM with a copy from `scripts/windows_install_copy.py`, which alone can go on
   without `/dev/kvm` or end after a step.

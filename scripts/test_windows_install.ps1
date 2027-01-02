@@ -90,8 +90,14 @@ try {
     $release = '9.9.9'
     $env:LOCALAPPDATA = "$env:USERPROFILE\Local"
     $work = @{ At = @{ Name = 'Work'; Id = '{a}' }; Inside = @{ version = '0.53.0-alpha'; user = 'ann'; default = 'yes'; vmlab = '/home/ann/.local/bin/vmlab' } }
+    function Get-Distributions { return , @(@{ Name = 'Work' }) }
+    function Get-Registry { return '{a}' }
     $text = Get-WayBack $work "D:\it's\a.tar"
     Like $text "*wsl --import Work-before '*Work-before' 'D:\it''s\a.tar'*wsl -d Work-before*-Uninstall*wsl --unregister Work`n*wsl --set-default Work-before" 'the way back'
+    function Get-Distributions { return , @(@{ Name = 'Work' }, @{ Name = 'work-before' }) }
+    function Get-Registry { return '{b}' }
+    Like (Get-WayBack $work 'D:\a.tar') '*wsl --import Work-before2 *wsl --unregister Work' 'the name is taken, and another one is the default'
+    function Get-Distributions { return , @() }
     $work.Inside.default = $null
     Like (Get-WayBack $work 'D:\a.tar') '*wsl --manage Work-before --set-default-user ann*' 'without a default user in the file'
     Like (Get-WayBackInside $work) '*--uninstall*--version 0.53.0-alpha*-Uninstall' 'without a copy, from the home'
