@@ -571,7 +571,7 @@ exit 0
     function Get-Inside($distribution) {
         $inside = @{}
         if (-not $distribution.IsWsl2) { return $inside }
-        $result = Invoke-Linux $distribution.Id '' @'
+        $result = Invoke-Linux $distribution.Id '' -seconds 300 -script @'
 echo "processor=$(uname -m)"
 echo "user=$(id -un)"
 echo "uid=$(id -u)"
@@ -603,7 +603,7 @@ echo end=yes
             "  - a distribution of its own with the name $ownName, Ubuntu 24.04. It takes about 4 GB. Yours stay as they are.`n" +
             "  - the command vmlab for PowerShell and cmd.`nGo on?")
         if (-not $state.Agreed) {
-            Stop-Install 1 "Nothing was changed. Left to do: WSL 2, the distribution $ownName and vmlab.`nRun this again and answer yes. Without a terminal, -Yes answers this question."
+            Stop-Install 1 "Nothing was changed. Left to do: what the question above lists.`nRun this again and answer yes. Without a terminal, -Yes answers this question."
         }
     }
 
@@ -694,7 +694,8 @@ echo end=yes
         if ($found.Count -gt 0) {
             $inside = Get-Inside $found[0]
             if (Test-Mark $found[0] $inside) { return @{ At = $found[0]; Inside = $inside; Own = $true; Fresh = $false } }
-            Stop-Install 1 "There is a distribution with the name $ownName already, and this script did not make it. Nothing was changed.`nTo use that one, run:`n`n    & ([scriptblock]::Create((irm $site/install.ps1))) $(if ($Pre) { '-Pre ' })-Distribution $ownName"
+            $Distribution = $ownName  # For Get-Line.
+            Stop-Install 1 "There is a distribution with the name $ownName already, and this script did not make it. Nothing was changed.`nTo use that one, run:`n`n    $(Get-Line)"
         }
 
         # D8: a vmlab in a distribution of the user.
@@ -752,6 +753,11 @@ export LC_ALL=C DEBIAN_FRONTEND=noninteractive
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 fail() { printf 'error: %s\n' "$1" >&2; exit 1; }
 SETUP=/usr/local/lib/vmlab-setup
+# What apt and install.sh say goes to a file. apt says "error" of the masked
+# services, and install.sh tells the user to restart the computer for the group,
+# which the restart of the distribution does here.
+LOG=/var/log/vmlab-windows.log
+failed() { tail -n 30 "$LOG" >&2; fail "$1 All of it is in $LOG."; }
 
 missing=""
 if command -v dpkg-query >/dev/null; then
@@ -766,10 +772,8 @@ if [ "$OWN" = yes ]; then
   if [ -n "$missing" ]; then
     echo "Installing the packages that vmlab needs. This takes some minutes."
     # vmlab starts smbd itself. The services of the package would only open ports.
-    systemctl mask --quiet smbd.service nmbd.service winbind.service samba-ad-dc.service
-    # What apt says goes to a file: of the masked services it says "error".
-    LOG=/var/log/vmlab-windows.log
-    failed() { tail -n 30 "$LOG" >&2; fail "$1 All of it is in $LOG."; }
+    systemctl mask smbd.service nmbd.service winbind.service samba-ad-dc.service >> "$LOG" 2>&1 ||
+      failed "systemctl did not mask the services of samba."
     # After a break in the middle.
     dpkg --configure -a >> "$LOG" 2>&1 || failed "dpkg could not finish an earlier installation."
     # The first start of Ubuntu updates its list too, and only one can.
@@ -834,9 +838,10 @@ get "$SITE/install.sh" install.sh
 export PATH="$SETUP:$PATH" VMLAB_RELEASE_BASE_URL="$RELEASES"
 set -- --user "$ACCOUNT"
 [ "$OWN" = no ] || set -- "$@" --skip-checks
-sh install.sh --version "$VERSION" --no-fastpath "$@"
+echo "Downloading and installing vmlab $VERSION. This takes some minutes."
+sh install.sh --version "$VERSION" --no-fastpath "$@" >> "$LOG" || failed "install.sh did not install vmlab."
 # step: vmlab
-sh install.sh --version "$VERSION" --fetch "$COMMAND"
+sh install.sh --version "$VERSION" --fetch "$COMMAND" >> "$LOG" || failed "install.sh did not fetch the command for Windows."
 rm -f install.sh
 '@
         $lines = @()
