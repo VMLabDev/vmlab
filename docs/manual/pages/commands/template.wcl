@@ -403,8 +403,8 @@ SRC
       | "Option" | "Meaning" |
       | "`--json`" | "Print a JSON array with `template`, `lab`, `disk` and `there` for each disk. `there` is false when the disk cannot be found." |
       | "`--forget <LAB FOLDER>`" | "Drop what the lab in this folder needs, after you deleted the folder. Not with `--json`." |
-      | "`--scan <FOLDER>`" | "Find the labs below this folder and record what their disks need. Then ask whether to drop the reason \"moved\". Not with `--json` or `--forget`." |
-      | "`--yes`" | "With `--scan`, drop that reason without a question." |
+      | "`--scan <FOLDER>`" | "Find the labs below this folder and record what their disks need. If all disk chains could be read, ask whether to drop the reason \"moved\". Not with `--json` or `--forget`." |
+      | "`--yes`" | "With `--scan`, drop that reason without a question only if all disk chains could be read." |
       | "`-h`, `--help`" | "Print help." |
   }
 
@@ -428,10 +428,18 @@ SRC
     [vmlab account upgrade](cmd_account) holds each template that it moves,
     because labs from before can need it and are in no list. Such a template
     has a line of its own here. `--scan` looks for labs below a folder, also
-    in worktrees, and prints each one and each folder that it could not read.
-    Say yes only when your account has no lab in another place. From then on
-    only the disks that vmlab knows hold the template. Without a terminal
-    the command needs `--yes`, and fails otherwise.
+    in worktrees. It prints each lab and the number of disks whose backing
+    chains it read to the end. It lists each disk with an incomplete chain.
+    Even one such disk keeps all moved templates held, also with `--yes`.
+    Restore access to the disk and its backing files, then scan again.
+  DOC
+
+  p <<DOC
+    The scan also lists each folder it could not read. These warnings still
+    allow you to answer the question or use `--yes`. Say yes only when your
+    account has no other lab from before the move, including in those folders.
+    From then on only the disks that vmlab knows hold the template. If the
+    command needs an answer and has no terminal, it fails without `--yes`.
   DOC
 
   code sh { source = <<'SRC'

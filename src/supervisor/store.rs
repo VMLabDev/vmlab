@@ -615,9 +615,9 @@ pub async fn scan_uses(folder: PathBuf) -> Result<Value, CommandError> {
                     root: &root,
                     data: &data,
                 };
-                let unread = store.scan_disks(lab, &disks)?;
-                count += disks.len() - unread.len();
-                found.unread.extend(unread);
+                let unread_disks = store.scan_disks(lab, &disks)?;
+                count += disks.len() - unread_disks.len();
+                found.unread_disks.extend(unread_disks);
             }
             found.labs.push((root, count));
         }

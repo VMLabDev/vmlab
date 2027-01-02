@@ -311,8 +311,10 @@ pub struct TemplateUse {
 pub struct ScannedUses {
     /// Each lab, with how many disk chains were read to the end.
     pub labs: Vec<(std::path::PathBuf, usize)>,
-    /// Folders that could not be read and disks with incomplete backing chains.
+    /// Folders that could not be read.
     pub unread: Vec<std::path::PathBuf>,
+    /// Disks whose backing chains could not be read to the end.
+    pub unread_disks: Vec<std::path::PathBuf>,
     /// The versions that are held for labs which nobody knows of.
     pub moved: Vec<StoredVersion>,
 }
@@ -320,7 +322,7 @@ pub struct ScannedUses {
 impl ScannedUses {
     /// An unknown backing file could be any of the moved versions.
     pub(crate) fn can_forget_moved(&self) -> bool {
-        self.unread.is_empty() && !self.moved.is_empty()
+        self.unread_disks.is_empty() && !self.moved.is_empty()
     }
 }
 

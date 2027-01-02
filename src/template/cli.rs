@@ -1074,6 +1074,9 @@ async fn scan_uses(sup: &SupClient, folder: PathBuf, yes: bool) -> Result<()> {
     for path in &found.unread {
         println!("not read: {}", path.display());
     }
+    for disk in &found.unread_disks {
+        println!("could not read the full backing chain of {}", disk.display());
+    }
     if found.moved.is_empty() {
         return Ok(());
     }
@@ -1082,7 +1085,7 @@ async fn scan_uses(sup: &SupClient, folder: PathBuf, yes: bool) -> Result<()> {
         println!("  {version}");
     }
     if !found.can_forget_moved() {
-        println!("Incomplete scan. All moved versions stay held. Fix the paths and scan again.");
+        println!("All moved versions stay held. Restore access to the disks and scan again.");
         return Ok(());
     }
     let question = "Does your account have no other lab from before the move? With yes, only the \

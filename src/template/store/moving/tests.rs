@@ -198,16 +198,18 @@ fn an_unread_backing_file_keeps_the_moved_versions_held() {
     let saved = root.join("saved");
     fs::rename(f.clone(), &saved).unwrap();
     let mut found = ScannedUses {
-        unread: f.store.scan_disks(lab, &disks).unwrap(),
+        unread_disks: f.store.scan_disks(lab, &disks).unwrap(),
         moved: vec![v("1")],
         ..Default::default()
     };
-    assert_eq!(found.unread, [disk]);
+    assert_eq!(found.unread_disks, [disk]);
     assert!(!found.can_forget_moved());
     assert!(f.store.is_marked(&v("1")));
 
     fs::rename(saved, f.clone()).unwrap();
-    found.unread = f.store.scan_disks(lab, &disks).unwrap();
+    found.unread_disks = f.store.scan_disks(lab, &disks).unwrap();
+    // A folder the scan could not enter still allows confirmation.
+    found.unread.push(root.join("private"));
     assert!(found.can_forget_moved());
     f.store.forget_moved().unwrap();
     assert!(f.store.is_marked(&v("1")));
