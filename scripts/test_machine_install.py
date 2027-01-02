@@ -93,6 +93,13 @@ esac
 '''.encode()
 
 
+def hypervisor(version: str) -> bytes:
+    return f'''#!/bin/sh
+[ ! -e /etc/no-libraries ] || {{ echo "libEGL.so.1: cannot open shared object file" >&2; exit 127; }}
+echo "vmlab-hv {version}"
+'''.encode()
+
+
 def make_release(folder: Path, version: str, system=True) -> None:
     hv = f'vmlab-hv-{version}-linux-x86_64'
     icon = 'share/icons/hicolor/16x16/apps/dev.vmlab.viewer.png'
@@ -103,7 +110,7 @@ def make_release(folder: Path, version: str, system=True) -> None:
         f'vmlab-port-{version}-linux-x86_64': Path(shutil.which('sleep')).resolve().read_bytes(),
         f'vmlab-guest-{version}.tar.gz': archive({'agent/BUILD': (version.encode(), 0o600),
                                                   'x86_64/vmlinuz': (b'kernel', 0o666)}),
-        f'{hv}.tar.gz': archive({f'{hv}/bin/vmlab-hv': (program(f'vmlab-hv {version}'), 0o755),
+        f'{hv}.tar.gz': archive({f'{hv}/bin/vmlab-hv': (hypervisor(version), 0o755),
                                  f'{hv}/bin/vmlab-hv-viewer': (program('viewer'), 0o755),
                                  f'{hv}/share/applications/dev.vmlab.viewer.desktop': (b'entry', 0o644),
                                  f'{hv}/{icon}': (version.encode(), 0o644)}),
@@ -326,6 +333,18 @@ class MachineInstall(unittest.TestCase):
         # /usr/share is not there, so the VGA ROMs are not.
         said = self.ok(self.m.run(f'sh /install.sh --version {NEW}', SUDO_USER='ann', SUDO_UID='1001'))
         self.assertIn('seavgabios ', said)
+
+    def test_it_names_the_libraries_of_the_hypervisor(self):
+        self.m.write('etc/no-libraries', '')
+        self.m.tool('apt-get', ':')
+        said = self.ok(self.m.install())
+        self.assertIn('libEGL.so.1: cannot open shared object file', said)
+        line = next(line for line in said.splitlines() if 'apt-get install -y libegl1' in line).split()
+        # libepoxy opens this one only when a machine has a GPU, and vmlab-hv ends without it.
+        self.assertIn('libopengl0', line)
+        readme = (ROOT / 'build/hv.py').read_text()
+        for package in line[line.index('libegl1'):]:
+            self.assertRegex(readme, rf'(?m)^  .*\b{re.escape(package)}\b')
 
     def test_root_without_a_home_can_install(self):
         self.ok(self.m.install(before='unset HOME'))

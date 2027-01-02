@@ -458,8 +458,8 @@ libdrm, EGL, GBM, libepoxy, Vulkan loader and the appropriate Mesa or vendor
 GPU drivers. Audio uses PipeWire and PulseAudio client libraries. The viewer
 also needs Wayland or X11, libxkbcommon and their client libraries. liblzma
 and audio client dependencies remain host-provided. On Ubuntu 24.04 install:
-  libegl1 libgbm1 libepoxy0 libdrm2 libvulkan1 libpipewire-0.3-0 libpulse0
-  libwayland-client0 libxkbcommon0 libxkbcommon-x11-0 libx11-6 libxcursor1
+  libegl1 libopengl0 libgbm1 libepoxy0 libdrm2 libvulkan1 libpipewire-0.3-0
+  libpulse0 libwayland-client0 libxkbcommon0 libxkbcommon-x11-0 libx11-6 libxcursor1
   libxrandr2 libxi6 libxfixes3 libxtst6 liblzma5 libstdc++6
 The GPU driver and a desktop/audio session are still needed for those features.
 glibc, Mesa and GPU drivers are not bundled. See ldd on the ELF files for
