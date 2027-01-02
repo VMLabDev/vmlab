@@ -440,6 +440,18 @@ impl LabExecutable {
     }
 }
 
+/// During account upgrade we know the runtime directory but may have no
+/// daemon left to tell us the lab names. Match the same launch options as
+/// the orphan sweep, across all labs in that directory.
+pub(crate) fn runs_in_labs(cmdline: &[u8], runtime: &Path) -> bool {
+    LabIdentity {
+        name: "vmlab:".into(),
+        runtime: format!("{}/", runtime.join("labs").display()),
+        smb: None,
+    }
+    .started(cmdline)
+}
+
 impl LabIdentity {
     fn new(lab: &str, root: Option<&Path>) -> Self {
         Self::in_runtime(lab, root, &crate::paths::runtime_dir())

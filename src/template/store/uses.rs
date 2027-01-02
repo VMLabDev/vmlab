@@ -413,12 +413,25 @@ impl TemplateStore {
     /// [`Self::hold_for`] for disks that are there already: nothing is made, so
     /// no lock is kept, and none is taken when all is recorded.
     pub fn note_disks(&self, lab: Lab<'_>, disks: &[(PathBuf, PathBuf)]) -> Result<()> {
+        if self.uses.is_some() {
+            self.scan_disks(lab, disks)?;
+        }
+        Ok(())
+    }
+
+    /// Record even partial chains, but tell the scan which disks may need more.
+    pub(crate) fn scan_disks(
+        &self,
+        lab: Lab<'_>,
+        disks: &[(PathBuf, PathBuf)],
+    ) -> Result<Vec<PathBuf>> {
+        let mut unread = Vec::new();
+        let needed = self.uses_of(lab, disks, &mut unread);
         let Some(list) = &self.uses else {
-            return Ok(());
+            return Ok(unread);
         };
-        let needed = self.uses_of(lab, disks);
         if needed.is_empty() {
-            return Ok(());
+            return Ok(unread);
         }
         let known = read_list(list)?.uses;
         let recorded = |new: &Use| {
@@ -430,7 +443,7 @@ impl TemplateStore {
         if !needed.iter().all(recorded) {
             self.hold_for(lab, disks)?;
         }
-        Ok(())
+        Ok(unread)
     }
 
     /// Record under a lock that the caller holds.
@@ -443,7 +456,7 @@ impl TemplateStore {
         let Some(list) = &self.uses else {
             return Ok(());
         };
-        let needed = self.uses_of(lab, disks);
+        let needed = self.uses_of(lab, disks, &mut Vec::new());
         if needed.is_empty() {
             return Ok(());
         }
@@ -497,10 +510,19 @@ impl TemplateStore {
     }
 
     /// The entries that `disks` of `lab` need.
-    fn uses_of(&self, lab: Lab<'_>, disks: &[(PathBuf, PathBuf)]) -> Vec<Use> {
+    fn uses_of(
+        &self,
+        lab: Lab<'_>,
+        disks: &[(PathBuf, PathBuf)],
+        unread: &mut Vec<PathBuf>,
+    ) -> Vec<Use> {
         let mut out = Vec::new();
         for (disk, image) in disks {
-            for image in Chain::of(image).images {
+            let chain = Chain::of(image);
+            if !chain.whole {
+                unread.push(disk.clone());
+            }
+            for image in chain.images {
                 let found = self
                     .halves()
                     .find_map(|half| Some((half.root.clone(), version_in(&half.root, &image)?)));
