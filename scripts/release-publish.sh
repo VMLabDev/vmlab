@@ -66,6 +66,7 @@ prerelease="$(printf '%s\n' "$info" | sed -n 's/^prerelease=//p')"
 
 files=("$dir/vmlab-$version-linux-x86_64" "$dir/vmlab-fastpath-$version-linux-x86_64"
        "$dir/vmlab-port-$version-linux-x86_64"
+       "$dir/vmlab-windows-$version-x86_64.exe"
        "$dir/vmlab-guest-$version.tar.gz" "$dir/vmlab-guest-$version.tar.gz.sha256"
        "$dir/vmlab-hv-$version-linux-x86_64.tar.gz" "$dir/vmlab-hv-$version-linux-x86_64.tar.gz.sha256"
        "$dir/vmlab-system-$version.tar.gz" "$dir/vmlab-system-$version.tar.gz.sha256"
