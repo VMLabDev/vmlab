@@ -29,6 +29,7 @@ use vmlab_hv_proto::control::{
 
 use super::super::{Balloon, Control, Debugger, Frames, Hotplug, Input, Media, Process, Snapshots};
 use super::display::HvDisplay;
+use crate::labd::state::DESCRIPTION_HINT;
 
 /// One running `vmlab-hv`, through its control socket.
 pub(crate) struct HvControl {
@@ -551,14 +552,23 @@ impl Snapshots for HvSnapshots {
     }
 
     async fn load(&self, name: &str, _vmstate: &str, _devices: &[&str]) -> Result<()> {
-        call(
-            &self.0,
-            Command::SnapshotLoad {
-                name: name.to_string(),
-            },
-        )
-        .await
-        .map(drop)
+        let command = Command::SnapshotLoad {
+            name: name.to_string(),
+        };
+        let what = command_name(&command);
+        let mut outcome = send(&self.0, command).await?;
+        // The wire code also covers other incompatibilities. Only the text
+        // of vmlab-hv's FormatError::DigestMismatch distinguishes this one.
+        if let Outcome::Error {
+            code: ErrorCode::SnapshotIncompatible,
+            message,
+        } = &mut outcome
+            && message.starts_with("machine description digest ")
+        {
+            message.push_str(". ");
+            message.push_str(DESCRIPTION_HINT);
+        }
+        refused(&what, outcome).map(drop)
     }
 
     async fn delete(&self, name: &str, _devices: &[&str]) -> Result<()> {
@@ -935,6 +945,37 @@ mod tests {
         assert!(err.contains("`resume`"), "{err}");
         assert!(err.contains("machine is not paused"), "{err}");
         assert!(err.contains("invalid_state"), "{err}");
+    }
+
+    async fn incompatible_load(message: &'static str) -> String {
+        let hv = fake_hv(vec![Capability::Snapshots], move |_| Outcome::Error {
+            code: ErrorCode::SnapshotIncompatible,
+            message: message.into(),
+        });
+        let control = HvControl::connect(&hv.socket).await.unwrap();
+        let snaps = control.snapshots().unwrap();
+        let err = snaps.load("s", "disk0", &["disk0"]).await.unwrap_err();
+        err.to_string()
+    }
+
+    #[tokio::test]
+    async fn restore_digest_mismatch_shows_the_list_hint() {
+        let reason = "machine description digest ab does not match this machine (cd)";
+        let err = incompatible_load(reason).await;
+        assert!(err.contains(reason), "{err}");
+        assert!(err.contains("snapshot_incompatible"), "{err}");
+        assert!(err.contains(DESCRIPTION_HINT), "{err}");
+        assert!(err.contains("fastpath = \"off\""), "{err}");
+        assert!(err.contains("all labs in your account"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn restore_keeps_other_incompatibilities_unchanged() {
+        let reason = "snapshot TSC frequency 100 kHz differs from destination 200 kHz";
+        assert_eq!(
+            incompatible_load(reason).await,
+            format!("vmlab-hv refused `snapshot_load`: {reason} (snapshot_incompatible)")
+        );
     }
 
     /// The capability is the handshake's word, not an assumption.
