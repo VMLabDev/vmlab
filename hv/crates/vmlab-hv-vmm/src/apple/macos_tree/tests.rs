@@ -736,6 +736,42 @@ fn the_type_c_pcie_and_the_dp_audio_go_only_under_the_monitors() {
     assert_eq!(gone(&inputs()), 0);
 }
 
+/// G3101 (card #3748): both units of the JPEG decoder go whole, for a kernel
+/// of 13.5 and of 27 and with and without `gpu`, and their DARTs stay. The
+/// property is made up.
+#[test]
+fn the_fill_takes_the_jpeg_decoder_out_and_keeps_its_darts() {
+    let mut tree = made_up_tree();
+    let arm_io = tree.root.at_mut("/arm-io").unwrap();
+    for name in ["jpeg0", "jpeg1", "dart-jpeg0", "dart-jpeg1"] {
+        arm_io.children.retain(|child| child.name() != Some(name));
+        *arm_io = arm_io.clone().with(Node::new(name).u32("made-up", 1));
+    }
+    let monitored = Inputs {
+        monitored: true,
+        ..inputs()
+    };
+    let headless = Inputs {
+        gpu: false,
+        ..inputs()
+    };
+    for machine in [inputs(), monitored, headless] {
+        let filled = fill(&tree, &machine).unwrap();
+        let removed: Vec<_> = filled
+            .removed
+            .iter()
+            .filter(|(_, reason)| reason.contains("G3101"))
+            .map(|(path, _)| path.as_str())
+            .collect();
+        assert_eq!(removed, ["/arm-io/jpeg0", "/arm-io/jpeg1"]);
+        for name in ["jpeg0", "jpeg1"] {
+            assert!(filled.tree.at(&format!("/arm-io/{name}")).is_none());
+            let dart = filled.tree.at(&format!("/arm-io/dart-{name}")).unwrap();
+            assert_eq!(dart.property("made-up"), Some(&1u32.to_le_bytes()[..]));
+        }
+    }
+}
+
 /// Card #2859: a row of [`REMOVALS`] may depend on the machine. A row of
 /// [`When::NoGpu`] applies to a machine that declares no `gpu` and not to
 /// one that does; a row of [`When::Always`] applies to both. The node and
