@@ -7,11 +7,17 @@ use std::process::Command;
 use super::find::{Places, Program};
 use super::*;
 
-/// A program of an older vmlab, which says its version.
+/// A program of an older vmlab, which says its version. Another process writes
+/// it: a child that a test beside this one just forked holds each file that this
+/// process has open for writing, and such a file cannot be started (ETXTBSY).
 fn program(path: &Path, says: &str) {
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-    std::fs::write(path, format!("#!/bin/sh\necho '{says}'\n")).unwrap();
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let done = Command::new("sh")
+        .args(["-c", "printf %s \"$1\" > \"$2\" && chmod 755 \"$2\"", "sh"])
+        .arg(format!("#!/bin/sh\necho '{says}'\n"))
+        .arg(path)
+        .status();
+    assert!(done.unwrap().success());
 }
 
 fn bundle(folder: &Path) {
