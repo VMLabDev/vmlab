@@ -10,7 +10,7 @@
 
 pub(crate) mod client;
 pub(crate) mod link;
-mod windows;
+pub(crate) mod windows;
 
 use std::io;
 use std::net::Ipv4Addr;

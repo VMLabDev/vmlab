@@ -3159,6 +3159,23 @@ impl LabRuntime {
         Err(last)
     }
 
+    /// Says it when a program of Windows has the port of a new forward.
+    pub(crate) fn tell_if_taken_on_windows(&self, runtime: &tokio::runtime::Handle, port: u16) {
+        use crate::wsl::ports;
+
+        if ports::state(port).is_none() {
+            return;
+        }
+        let events = self.events.clone();
+        let lab = self.config().lab.name.clone();
+        runtime.spawn(async move {
+            if ports::is_taken(port).await {
+                tracing::warn!("{}", ports::warning(&lab, port));
+                events.emit(ports::TAKEN, json!({"host_port": port}));
+            }
+        });
+    }
+
     async fn close_forward(&self, net: &LabNetwork, forward: &mut InstalledForward) {
         let Some(id) = forward.id else { return };
         if let Some(segment) = net.segments.get(&forward.key.segment) {
@@ -3832,6 +3849,11 @@ impl LabRuntime {
                                 "guest": format!("{}:{}", rule.guest_ip, rule.guest_port),
                             }),
                         );
+                        // The supervisor tells it of a global segment.
+                        if forward.supervisor.is_none() {
+                            let runtime = tokio::runtime::Handle::current();
+                            self.tell_if_taken_on_windows(&runtime, host_port);
+                        }
                         installed.push(forward);
                     }
                     Err(e) => {
@@ -4784,6 +4806,7 @@ impl LabRuntime {
                 auto: f.auto,
                 guest_port: f.key.guest_port,
                 declared_port: f.shifted_from().filter(|_| client.is_none()),
+                windows: crate::wsl::ports::state(host_port).filter(|_| client.is_none()),
                 client,
             })
             .collect()

@@ -4,6 +4,7 @@
 /ebpf/target
 /tap/target
 /guest/*/target
+/windows/target
 /.vmlab
 *.jrhi
 *.wscripti

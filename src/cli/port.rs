@@ -211,6 +211,7 @@ mod tests {
 
     fn forward(machine: &str, guest_port: u16, proto: &str, host_port: u16) -> ForwardStatus {
         ForwardStatus {
+            windows: None,
             machine: machine.into(),
             segment: "lan".into(),
             bind: None,

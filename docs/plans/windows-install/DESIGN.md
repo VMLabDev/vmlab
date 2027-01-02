@@ -56,29 +56,38 @@ ended, it stops the distribution, also with a systemd unit and lingering.
   lab. It starts one process for this, and WSL counts the `wslg.exe` around it:
 
   ```sh
-  /init "<Program Files>/WSL/wslg.exe" wslg.exe -d "$WSL_DISTRO_NAME" -u "$USER" --cd / -- /usr/local/bin/vmlab __wsl-hold
+  /init "<Program Files>/WSL/wslg.exe" wslg.exe -d "$WSL_DISTRO_NAME" -u "$USER" --cd / -- /usr/local/bin/vmlab __wsl-hold <socket>
   ```
 
   It sets `WSL_INTEROP=/run/WSL/1_interop` for this process, the socket of the distribution. With
   the socket of the shell that started the lab, `/init` stays after the end, and the distribution
   never stops. When the process ends at once with an error, vmlab tries once more with the variable
   as it was, and then H3 counts. (The first way fails after the Windows logon that started WSL has
-  ended.) The rest is as WS1 of [t3-wsl.md](../server-mode/t3-wsl.md) says, with the code that
-  starts the client program today (`wsl_command` in `src/clientd.rs`), which becomes shared. *Test
-  (2):* unit test of the words and the variable. VM, from the desktop of the user and not through
-  the agent of the machine: all windows closed, the machines run 10 minutes later. After `vmlab
-  down` the distribution stops in 30 s, also after a console was open.
+  ended.) `<socket>` is the path of the socket of the supervisor in hexadecimal digits, because the
+  words pass through a command line of Windows and a shell. The rest is as WS1 of
+  [t3-wsl.md](../server-mode/t3-wsl.md) says. The client program starts by the same code
+  (`src/wsl.rs`), with both ways. *Test (2):* unit test of the words and the variable. VM, from the
+  desktop of the user and not through the agent of the machine: all windows closed, the machines run
+  10 minutes later. After `vmlab down` the distribution stops in 30 s, also after a console was
+  open.
 - **H2.** `vmlab __wsl-hold` connects to the socket of the supervisor and ends when this connection
   ends. So it cannot outlive a supervisor that was killed. The supervisor closes it when the last
-  machine has stopped. *Test (2):* kill the supervisor, and the process is gone.
+  machine has stopped. It knows that from the lab daemons: each has one connection to it for each
+  machine that runs, and opens it again at a new supervisor, because labs go on without one. *Test
+  (2):* kill the supervisor, and the process is gone.
 - **H3.** The hold begins before the command that started the machine returns, and a machine that
   starts counts as running. When it cannot begin (`wslg.exe` is missing, or `[interop]` is off in
   `/etc/wsl.conf`), the lab starts, and the command says one time: "WSL stops this lab about 15
   seconds after the last window of WSL is closed", with the reason. *Test (2):* interop off.
 - **H4.** It is in the supervisor and not in the command of Windows, so a lab that was started from
   a shell in WSL lives as long. The unit of the machine install changes nothing: it starts the
-  supervisor with the distribution, and a supervisor without a machine holds nothing. The client
-  program of server mode keeps its own `wslg.exe`. *Test (2):* a lab started by each way.
+  supervisor with the distribution, and a supervisor without a machine holds nothing. A supervisor
+  that a command starts must not be a child of its shell: then `/init` of that shell stays as long
+  as the supervisor, Windows keeps a `wslhost.exe` for it, and the distribution never stops (seen in
+  part 2). So in WSL a command starts it with `systemd-run --user --wait -- vmlab daemon start`, and
+  it becomes a child of systemd as with the unit. Without systemd in the distribution this does not
+  work, and the distribution stays until `vmlab daemon stop`. The client program of server mode
+  keeps its own `wslg.exe`. *Test (2):* a lab started by each way.
 - **H5.** A unit gives its programs no `WSL_DISTRO_NAME`, and the unit can start the supervisor. So
   vmlab takes the name from the variable, and without it from `wslpath -w /`, which ends with it.
   *Test (2):* the supervisor of the unit holds.
@@ -90,8 +99,10 @@ ended, it stops the distribution, also with a systemd unit and lingering.
   `127.0.0.1` on. In the NAT mode a port that a Windows program has already gives no error. So for
   each port that a lab forwards on WSL, vmlab asks through Windows who answers, as the client
   program does (`src/client_ports/windows.rs`, WS7), and warns with the port and the lab. It warns
-  only, because the port can be meant for programs in WSL. *Test (2):* a Windows program on the
-  port.
+  only, because the port can be meant for programs in WSL. A forward opens when its machine is ready,
+  and `up` returns before that. So `up` asks for the fixed ports of the lab file too. For a forward
+  that opens later the warning is in the log of the lab, as the event `forward.taken_on_windows`, and
+  in `vmlab status`. *Test (2):* a Windows program on the port.
 
 A sign-out, a restart of Windows and `wsl --shutdown` end all machines. The manual says so (5).
 
@@ -103,9 +114,11 @@ A sign-out, a restart of Windows and `wsl --shutdown` end all machines. The manu
   never looks for a program by its name, and it never starts one from the current folder. *Test
   (2):* a `wsl.exe` in the current folder is not used.
 - **C2.** The words go over as they came, each quoted by the rules of Windows: `--distribution-id
-  <id> --cd / --exec /usr/local/bin/vmlab <words>`. `--exec` keeps the shell of WSL out. *Test (2):*
-  the 36 words of section 11, from the three shells, and the quoting alone as a unit test in `just
-  ci::check`.
+  <id> --cd / --exec /usr/local/bin/vmlab <words>`. `--exec` keeps the shell of WSL out. Only the
+  path of `vmlab.exe` itself as the first word is left out: PowerShell 5.1 puts it there at times,
+  when the present folder is in WSL and the distribution has to start first (seen in part 2).
+  *Test (2):* the 36 words of section 11, from the three shells, and the quoting alone as a unit
+  test in `just ci::check`.
 - **C3.** PowerShell 5.1 damages some words before a program starts: an empty word is gone, a `"`
   inside a word is lost, and a word with a space and a `\` at its end swallows the next one. No
   command can repair that. The manual names it, with `\"` and PowerShell 7 as the ways (5).
@@ -117,8 +130,10 @@ A sign-out, a restart of Windows and `wsl --shutdown` end all machines. The manu
   the id is gone, the command says that the distribution was removed and names the installer. It
   never falls back to another one. *Test (2):* a renamed and a removed distribution.
 - **C6.** It hands one fact over beside the words, in the variable `VMLAB_WINDOWS` through `WSLENV`:
-  the number of this contract (1), a colon, and the current folder. *Test (2):* a folder with a
-  space, `ü` and Japanese letters.
+  the number of this contract (1), a colon, and the current folder. What the user has in `WSLENV`
+  stays, and the command adds its own entry `VMLAB_WINDOWS/u`. *Test (2):* a folder with a space,
+  `ü` and Japanese letters. A unit test for `WSLENV` without an entry, with others, and with an old
+  one of this name.
 
 What Windows does with an `.exe` that has no signature is in X6.
 
@@ -127,8 +142,15 @@ What Windows does with an `.exe` that has no signature is in X6.
 - **F1.** The command starts vmlab in `/`, and vmlab goes to the folder of `VMLAB_WINDOWS` itself,
   by `wslpath -u`. When this fails, vmlab stops with exit code 2 before it does anything else.
   `wsl.exe --cd` must not be used: for a folder that it cannot translate it prints one line, goes to
-  the home and **still runs the command**, and `vmlab destroy` would then act on another lab. *Test
-  (2):* a network drive, a `subst` drive and a drive that is not mounted in WSL. No command runs.
+  the home and **still runs the command**, and `vmlab destroy` would then act on another lab. vmlab
+  removes `VMLAB_WINDOWS` from its environment after it has read it: with the folder and the words
+  translated (F4) it starts itself again in its place, without the variable. So no supervisor,
+  script or guest command gets it, and a vmlab that one of them starts takes its folder from Linux.
+  It takes its entry out of `WSLENV` too, and its own hidden programs, such as `vmlab __wsl-hold`, do
+  not read the variable: Windows gives the environment of the first `vmlab.exe` to a program that is
+  started from Linux while that command runs, and part 2 saw the hold end with exit code 2 by it.
+  *Test (2):* a network drive, a `subst` drive and a drive that is not mounted in WSL. No command
+  runs. A test with a made-up `wslpath` for the variable, in `just ci::check`.
 - **F2.** Before that the command asks Windows for the real path of the folder
   (`GetFinalPathNameByHandle`). So a `subst` drive, and the `Z:` that cmd makes at a `pushd` to
   `\\wsl.localhost\...`, become the real folder. `\\wsl.localhost\<name>\home\...` of the own
@@ -226,10 +248,13 @@ nothing. It never ends the window of the user.
   leaves the questions of Ubuntu about a user out. When a distribution `vmlab` exists that the
   script did not make (D6), it stops and names `-Distribution`.
 - **D3.** A root part then does, in this order: the packages that vmlab needs (`libpulse0` and
-  `libpipewire-0.3-0t64`, without which vmlab-hv does not start, and the tools that `install.sh`
-  lists, together 53 packages), the user, `/etc/wsl.conf` with `systemd=true` and `default=<user>`,
-  and `install.sh --user <user>`. Then `wsl --terminate vmlab`, which stops only this one and brings
-  systemd, the default user and the groups into use. *Test (3):* clean VM.
+  `libpipewire-0.3-0t64`, without which vmlab-hv does not start, `libxkbcommon-x11-0`, without which
+  the window of `vmlab console` ends at once, and the tools that `install.sh` lists), the user,
+  `/etc/wsl.conf` with `systemd=true` and `default=<user>`, `loginctl enable-linger <user>`, and
+  `install.sh --user <user>`. Then `wsl --terminate vmlab`, which stops only this one and brings
+  systemd, the default user and the groups into use. Without lingering vmlab cannot start when systemd
+  needs more than 10 s, as on a slow computer: WSL then starts no session for the user until the
+  distribution starts again, and `/run/user/<uid>` is missing (seen in part 2). *Test (3):* clean VM.
 - **D4.** The user has the name of the Windows user in small letters, with only the letters that
   Linux allows, and `vmlab` when nothing is left. It is in the groups of G3 of the machine install.
   It has no password and may use `sudo` without one. WSL gives root to the Windows user anyway (`wsl
@@ -371,6 +396,8 @@ command was a prototype in C of 19 KB. "From the source" means the published sou
 | Q3 | `wslpath -u` with the same folders | Exit code 1. Right for `C:\`, `C:/`, `\\?\C:\`, `\\wsl.localhost\` and `\\wsl$\` |
 | Q4 | Nothing new | The numbers are from [s1-wsl.md](../server-mode/s1-wsl.md) |
 | Q5 | `vmlab console` from cmd in the session of the user | Exit code 0. The window is on the Windows desktop, also after the cmd window was closed |
+| Q5 | The same in the image without `libxkbcommon-x11-0` (part 2) | `vmlab console` ends with 0, but the viewer ends at once. `viewer.log` names the library. With the package the window stands |
+| Q8 | systemd needs more than 10 s, `vmlab daemon start` (part 2) | Without lingering: no `/run/user/<uid>`, exit code 1, 2 of 2. With lingering: vmlab starts, 2 of 2 |
 | Q5 | A forwarded port of the lab, from a Windows program | `127.0.0.1` reaches the SSH server of the machine |
 | Q6 | Nothing new | vmlab says `network fast path: userspace`, and the lab works |
 | Q7 | A new `.exe` over one that runs | To overwrite it fails. To rename it and put the new one there works, and both give the right exit code |

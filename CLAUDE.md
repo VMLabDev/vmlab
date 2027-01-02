@@ -393,6 +393,13 @@ Module map under `src/`:
   unfinished), `vmlab __clientd`: one for each user, started by the first
   command that needs a server, with one connection to each server that comes
   back by itself (W2). The CLI reaches it at `client.sock`.
+- `wsl.rs` and `windows/` — vmlab in WSL 2 (`docs/plans/windows-install/DESIGN.md`,
+  unfinished). `windows/` is `vmlab.exe`, a crate of its own that hands words, folder and
+  handles over to vmlab in WSL. `wsl/hold.rs` keeps the distribution running while a machine
+  runs: each machine has a `Lease` at the supervisor, whose `Hold` runs `vmlab __wsl-hold`
+  through `wslg.exe`. `wsl/words.rs` translates the folder and the words that are paths, from
+  one table that a new argument with a path belongs in, and `wsl/ports.rs` asks whether a program
+  of Windows has a forwarded port. `clientd` starts itself by the same ways.
 - `client_files/` — the files of a client for a server (§23.4, unfinished; section 6
   of the design), inside of `clientd`: the list of allowed paths from the lab file
   (`list.rs`), the paths that the user accepted (`accepted.rs`, asked for by

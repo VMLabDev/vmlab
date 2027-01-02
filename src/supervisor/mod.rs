@@ -43,6 +43,8 @@ pub struct Supervisor {
     shutting_down: std::sync::atomic::AtomicBool,
     /// The helpers holding host GPUs out of runtime suspend (ADR-0018).
     keepers: keepawake::Keepers,
+    /// Keeps WSL running while a machine runs.
+    wsl: Arc<crate::wsl::hold::Hold>,
 }
 
 /// The least a release waits for a lab daemon's teardown before killing it
@@ -278,6 +280,7 @@ async fn run_async(started_by: StartedBy) -> Result<()> {
         template_ops: templates::TemplateOps::default(),
         shutting_down: std::sync::atomic::AtomicBool::new(false),
         keepers: keepawake::Keepers::default(),
+        wsl: crate::wsl::hold::Hold::here(),
     });
 
     // Long-lived background tasks register here so the `shutdown` command
@@ -1387,6 +1390,21 @@ impl Handler<SupRequest> for SupervisorHandler {
                     .globals
                     .add_forward(&name, &lab, mac, listen, guest, proto)
                     .await?;
+                tokio::spawn({
+                    let (sup, lab) = (sup.clone(), lab.clone());
+                    async move {
+                        if crate::wsl::ports::is_taken(port).await {
+                            let warning = crate::wsl::ports::warning(&lab, port);
+                            tracing::warn!("{warning}");
+                            sup.emit(Event::new(
+                                crate::wsl::ports::TAKEN,
+                                lab,
+                                json!({"host_port": port}),
+                            ));
+                            sup.wsl.warn(warning);
+                        }
+                    }
+                });
                 let disconnected = stream.disconnect_token();
                 let globals = Arc::downgrade(&sup.globals);
                 tokio::spawn(async move {
@@ -1409,6 +1427,15 @@ impl Handler<SupRequest> for SupervisorHandler {
                 let pid = sup.keepers.ensure(&gpu, &address).await?;
                 Ok(json!({"pid": pid}))
             }
+            SupRequest::WslLease {} => {
+                sup.wsl.lease(stream.disconnect_token()).await;
+                Ok(json!(true))
+            }
+            SupRequest::WslProgram {} => {
+                sup.wsl.program(stream.disconnect_token()).await;
+                Ok(json!(true))
+            }
+            SupRequest::WslWarnings {} => Ok(json!(sup.wsl.warnings().await)),
             // Template operations on a lab's declarations (PRD §6). All
             // take `lab` + `root` like `lab.ensure`, so the supervisor works
             // for labs it never started.
@@ -1563,6 +1590,7 @@ pub(crate) async fn serve_for_test(
         template_ops: templates::TemplateOps::default(),
         shutting_down: std::sync::atomic::AtomicBool::new(false),
         keepers: keepawake::Keepers::default(),
+        wsl: crate::wsl::hold::Hold::here(),
     });
     crate::proto::server::Server::<SupRequest>::bind(
         sock,
@@ -1707,6 +1735,7 @@ mod tests {
             template_ops: super::templates::TemplateOps::default(),
             shutting_down: std::sync::atomic::AtomicBool::new(false),
             keepers: super::keepawake::Keepers::default(),
+            wsl: crate::wsl::hold::Hold::here(),
         });
         if operation == "unlocked" {
             std::fs::create_dir_all(crate::paths::state_dir()).unwrap();
@@ -2110,6 +2139,7 @@ mod tests {
                 template_ops: super::templates::TemplateOps::default(),
                 shutting_down: std::sync::atomic::AtomicBool::new(false),
                 keepers: super::keepawake::Keepers::default(),
+                wsl: crate::wsl::hold::Hold::here(),
             });
             supervisor
                 .registry
@@ -2220,6 +2250,7 @@ mod tests {
                 template_ops: super::templates::TemplateOps::default(),
                 shutting_down: std::sync::atomic::AtomicBool::new(false),
                 keepers: super::keepawake::Keepers::default(),
+                wsl: crate::wsl::hold::Hold::here(),
             });
             let _build = supervisor
                 .template_ops
@@ -2407,6 +2438,7 @@ mod tests {
                 template_ops: super::templates::TemplateOps::default(),
                 shutting_down: std::sync::atomic::AtomicBool::new(false),
                 keepers: super::keepawake::Keepers::default(),
+                wsl: crate::wsl::hold::Hold::here(),
             });
             let me = std::process::id();
             supervisor
@@ -2547,6 +2579,7 @@ mod tests {
                 template_ops: super::templates::TemplateOps::default(),
                 shutting_down: std::sync::atomic::AtomicBool::new(false),
                 keepers: super::keepawake::Keepers::default(),
+                wsl: crate::wsl::hold::Hold::here(),
             });
             {
                 let mut reg = supervisor.registry.lock().await;
@@ -2747,6 +2780,7 @@ mod tests {
                 template_ops: super::templates::TemplateOps::default(),
                 shutting_down: std::sync::atomic::AtomicBool::new(false),
                 keepers: super::keepawake::Keepers::default(),
+                wsl: crate::wsl::hold::Hold::here(),
             });
             supervisor
                 .registry
@@ -2976,6 +3010,7 @@ mod tests {
                 template_ops: super::templates::TemplateOps::default(),
                 shutting_down: std::sync::atomic::AtomicBool::new(false),
                 keepers: super::keepawake::Keepers::default(),
+                wsl: crate::wsl::hold::Hold::here(),
             });
             supervisor
                 .registry
@@ -3209,6 +3244,7 @@ mod tests {
             template_ops: super::templates::TemplateOps::default(),
             shutting_down: std::sync::atomic::AtomicBool::new(false),
             keepers: super::keepawake::Keepers::default(),
+            wsl: crate::wsl::hold::Hold::here(),
         });
         let _successor = crate::proto::server::Server::<crate::proto::SupRequest>::bind(
             &sup_sock,
@@ -3383,6 +3419,7 @@ mod tests {
             template_ops: super::templates::TemplateOps::default(),
             shutting_down: std::sync::atomic::AtomicBool::new(false),
             keepers: super::keepawake::Keepers::default(),
+            wsl: crate::wsl::hold::Hold::here(),
         });
         (supervisor, events)
     }

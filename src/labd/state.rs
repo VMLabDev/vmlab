@@ -195,7 +195,9 @@ impl SnapshotRecord {
                  description than the one the machine was last started with, and vmlab-hv \
                  loads an online snapshot only into the machine it was taken on (PRD §7.3). \
                  Put the machine's configuration back as it was when the snapshot was taken \
-                 to restore it, or restore an offline snapshot"
+                 to restore it, or restore an offline snapshot. When only the network fast \
+                 path became active since then, `fastpath = \"off\"` in the host \
+                 configuration and a new start of the machine put it back"
             )
         })
     }

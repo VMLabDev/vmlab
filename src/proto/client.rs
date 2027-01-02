@@ -243,8 +243,9 @@ async fn read_loop(read_half: tokio::net::unix::OwnedReadHalf, routes: Arc<Route
             Message::Req { .. } => {}
         }
     }
-    // Connection died: fail everything pending.
+    // Connection died: fail everything pending, and end the subscription.
     routes.fail_pending("connection closed");
+    routes.events().take();
 }
 
 #[cfg(test)]
@@ -446,6 +447,29 @@ mod tests {
 
     const SHORT: std::time::Duration = std::time::Duration::from_millis(200);
     const LONG: std::time::Duration = std::time::Duration::from_secs(5);
+
+    /// Whoever follows the events learns that the daemon has ended.
+    #[tokio::test]
+    async fn events_end_with_the_connection() {
+        let (_dir, sock, listener) = bare_daemon().await;
+        let client = LabClient::connect(&sock).await.unwrap();
+        let (server, _) = listener.accept().await.unwrap();
+        let (read, mut write) = server.into_split();
+        let mut lines = BufReader::new(read).lines();
+        let daemon = async {
+            let line = lines.next_line().await.unwrap().unwrap();
+            let Message::Req { id, .. } = serde_json::from_str(&line).unwrap() else {
+                panic!("{line}");
+            };
+            let answer = format!("{{\"type\":\"resp\",\"id\":{id},\"ok\":true}}\n");
+            write.write_all(answer.as_bytes()).await.unwrap();
+        };
+        let (events, ()) = tokio::join!(client.subscribe(), daemon);
+        let mut events = events.unwrap();
+        drop((lines, write));
+        let end = tokio::time::timeout(LONG, events.recv()).await;
+        assert!(end.expect("the events go on").is_none());
+    }
 
     /// F10: dropping a clone leaves the connection usable; dropping the
     /// last one closes it, and the daemon reads EOF.

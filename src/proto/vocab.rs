@@ -1249,6 +1249,27 @@ vocabulary! {
             address: String,
         },
 
+        /// A machine runs as long as this connection is open. On WSL the
+        /// supervisor keeps the distribution running meanwhile
+        /// (`docs/plans/windows-install/DESIGN.md`, H1). It answers when that
+        /// works, or when it is known that it does not.
+        #[one_way(
+            "daemon",
+            "Daemon-internal: a lab daemon says it for each machine that it starts."
+        )]
+        WslLease = "wsl.lease" {},
+
+        /// The program that keeps the distribution running is here. The answer
+        /// tells it to end.
+        #[one_way("daemon", "Daemon-internal: `vmlab __wsl-hold` says it.")]
+        WslProgram = "wsl.program" {},
+
+        /// What the user has to know about WSL after a command that starts
+        /// machines, as sentences: that WSL will stop the lab, and the forwarded
+        /// ports that a program of Windows has. Each is answered one time.
+        #[one_way("cli", "The commands that start machines print it.")]
+        WslWarnings = "wsl.warnings" {},
+
         /// The templates a file declares, with their store and build state.
         TemplateList = "template.list" {
             lab: String,

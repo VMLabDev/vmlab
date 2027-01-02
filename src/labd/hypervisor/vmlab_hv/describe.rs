@@ -231,6 +231,7 @@ pub(crate) fn container(
         apple_sep_state: None,
         apple_sep_session: None,
         template_stores: Vec::new(),
+        guest_files: None,
     })
 }
 
@@ -929,6 +930,7 @@ pub(crate) fn vm(
         apple_sep_state: None,
         apple_sep_session: None,
         template_stores: Vec::new(),
+        guest_files: None,
     })
 }
 
@@ -1195,6 +1197,7 @@ fn virt(
         apple_sep_state: None,
         apple_sep_session: None,
         template_stores: Vec::new(),
+        guest_files: None,
     })
 }
 
@@ -1412,6 +1415,7 @@ fn riscv_virt(
         apple_sep_state: None,
         apple_sep_session: None,
         template_stores: Vec::new(),
+        guest_files: None,
     })
 }
 
@@ -1769,6 +1773,7 @@ fn board_machine(
         apple_sep_state,
         apple_sep_session,
         template_stores: Vec::new(),
+        guest_files: None,
     })
 }
 
