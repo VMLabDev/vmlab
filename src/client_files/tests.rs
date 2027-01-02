@@ -1666,7 +1666,8 @@ fn f16_no_file_is_gone_because_its_folder_was_moved() {
             notes.join().unwrap().unwrap()
         });
         for note in notes {
-            let is_gone = matches!(&note, Note::Changed { folder, now: Now::Gone, .. } if folder == from);
+            let is_gone =
+                matches!(&note, Note::Changed { folder, now: Now::Gone, .. } if folder == from);
             assert!(!is_gone, "{note:?}");
         }
     }
