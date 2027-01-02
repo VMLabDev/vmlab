@@ -2043,6 +2043,38 @@ fn d10_news_of_the_names_before_the_answer_to_their_rename() {
     }
 }
 
+/// A message names its folder by the path that it had then. When another one has the
+/// path by now, the message says nothing of what is in that one.
+#[test]
+fn d10_a_late_message_about_a_path_that_leads_to_another_folder_now() {
+    use crate::client_files::message::Now;
+    use tree::{ROOT, To, Tree};
+
+    let now = tokio::time::Instant::now();
+    let (sub, moved) = ((ROOT, "sub".as_ref()), (ROOT, "moved".as_ref()));
+    let mut tree = Tree::new();
+    let old = tree.learn(a_folder(10), 1, now);
+    tree.bind(ROOT, sub.1, To::Node(old), 1, Some(now), false);
+    tree.show(old, a_folder(10), sub);
+    let before = (To::Node(old), To::Unknown);
+    tree.renamed(sub, moved, before, false, 5);
+    let new = tree.made(a_folder(20), 6, now);
+    tree.bind(ROOT, sub.1, To::Node(new), 6, Some(now), true);
+    tree.show(new, a_folder(20), sub);
+
+    let (name, path) = ("a".as_ref(), Path::new("/sub"));
+    for late in [Now::There(a_folder(30)), Now::Gone] {
+        tree.told(4, path, name, late);
+        assert_eq!(tree.leads_to((new, name)), To::Unknown);
+    }
+    // A newer message that changes nothing does not make the others late.
+    tree.told(8, Path::new("/"), sub.1, Now::There(a_folder(20)));
+    tree.told(7, path, name, Now::There(a_folder(30)));
+    let below = tree::number(&a_folder(30));
+    assert_eq!(tree.leads_to((new, name)), To::Node(below));
+    assert_eq!(tree.path(below), Some("/sub/a".into()));
+}
+
 /// The client watches `below` and not the folder that it is in. So nobody says that
 /// the messages about it have another path now.
 #[test]

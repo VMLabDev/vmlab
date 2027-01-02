@@ -56,6 +56,8 @@ pub(super) enum To {
 struct Binding {
     to: To,
     order: u64,
+    /// The order from which on it leads there.
+    since: u64,
     /// When it was asked for. `None` when it has to be asked for again.
     asked: Option<Instant>,
     /// The kernel can know it.
@@ -270,15 +272,19 @@ impl Tree {
         Some(path)
     }
 
-    /// The folder with this path.
-    fn at(&self, path: &Path) -> Option<u64> {
-        path.components().try_fold(ROOT, |at, part| match part {
-            Component::RootDir => Some(at),
-            Component::Normal(name) => match self.nodes.get(&at)?.folder.names.get(name)?.to {
-                To::Node(number) => Some(number),
+    /// The folder with this path, and the order from which on the path leads there.
+    fn at(&self, path: &Path) -> Option<(u64, u64)> {
+        path.components().try_fold((ROOT, 0), |at, part| {
+            let name = match part {
+                Component::RootDir => return Some(at),
+                Component::Normal(name) => name,
+                _ => return None,
+            };
+            let binding = self.nodes.get(&at.0)?.folder.names.get(name)?;
+            match binding.to {
+                To::Node(number) => Some((number, at.1.max(binding.since))),
                 To::Gone | To::Unknown => None,
-            },
-            _ => None,
+            }
         })
     }
 
@@ -516,6 +522,7 @@ impl Tree {
                 let binding = Binding {
                     to: To::Unknown,
                     order: folder.floor,
+                    since: folder.floor,
                     asked: None,
                     is_shown: false,
                 };
@@ -530,9 +537,11 @@ impl Tree {
             None => (To::Unknown, false),
         };
         let has_changed = before != to;
+        let since = old.filter(|_| !has_changed).map_or(order, |old| old.since);
         let binding = Binding {
             to,
             order,
+            since,
             asked,
             is_shown: is_shown && !has_changed,
         };
@@ -725,18 +734,26 @@ impl Tree {
 
     /// A message about a name in the folder with this path.
     pub fn told(&mut self, order: u64, folder: &Path, name: &OsStr, now: Now) {
-        let Some(parent) = self.at(folder) else {
+        let Some((parent, since)) = self.at(folder) else {
             return;
         };
+        // Else another folder had the path then, and this one is asked.
+        let is_about_it = since <= order;
         let asked = Instant::now();
         match now {
             Now::There(attributes) => {
                 let number = self.learn(attributes, order, asked);
-                self.bind(parent, name, To::Node(number), order, Some(asked), false);
+                let (to, asked) = match is_about_it {
+                    true => (To::Node(number), Some(asked)),
+                    false => (To::Unknown, None),
+                };
+                self.bind(parent, name, to, order, asked, false);
                 self.tidy(number);
             }
-            Now::Gone => self.bind(parent, name, To::Gone, order, Some(asked), false),
-            Now::Unknown => {
+            Now::Gone if is_about_it => {
+                self.bind(parent, name, To::Gone, order, Some(asked), false);
+            }
+            Now::Gone | Now::Unknown => {
                 let names = &self.nodes[&parent].folder.names;
                 let old = names.get(name).map(|binding| binding.to);
                 self.bind(parent, name, To::Unknown, order, None, false);
@@ -993,6 +1010,7 @@ impl Tree {
         let binding = Binding {
             to: To::Gone,
             order: folder.floor,
+            since: folder.floor,
             asked: folder.listed,
             is_shown: true,
         };
