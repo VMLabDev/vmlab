@@ -909,6 +909,8 @@ pub struct SharedCounts {
     /// The misses of the jump cache that the CPU's own table answered, so that
     /// there was no lookup (`near`).
     pub near: u64,
+    /// The misses of the jump cache whose block was still in its place.
+    pub taken_back: u64,
     /// The blocks that this CPU put into the store, and those of them that
     /// took the place of a block of older code.
     pub published: u64,
@@ -978,6 +980,9 @@ pub(super) struct Member {
     /// that was asked for and there.
     near: Near,
     near_hits: Cell<u64>,
+    /// The misses of the jump cache whose block was still in its place
+    /// (`jit::Jit::take_back`).
+    taken_back: Cell<u64>,
     lookups: Cell<u64>,
     pub counts: SharedCounts,
     /// The region had no part for a block that went into no table.
@@ -1025,6 +1030,7 @@ impl Member {
             checks: RefCell::default(),
             near: Near::new(),
             near_hits: Cell::new(0),
+            taken_back: Cell::new(0),
             lookups: Cell::new(0),
             counts: SharedCounts::default(),
             full: false,
@@ -1653,6 +1659,7 @@ impl<M: Memory> Cpu<M> {
                 on: true,
                 lookups: member.lookups.get(),
                 near: member.near_hits.get(),
+                taken_back: member.taken_back.get(),
                 distinct: member.store.distinct.load(Ordering::Relaxed),
                 emptied: member.store.signals.generation.load(Ordering::Relaxed) - 1,
                 dropped: member.store.drops(),
@@ -1739,12 +1746,18 @@ pub(super) unsafe fn serve_shared<M: Memory>(
     // SAFETY: the caller's promise. Both are only read, but for their cells.
     let (member, jit) = unsafe { (&*lookup.shared, &*lookup.jit) };
     // A block that K3 has checks left of is reached through its record.
-    if lookup.check == 0
-        && let Some(code) = member.near.find(jit, phys, key)
-    {
-        member.near_hits.set(member.near_hits.get() + 1);
-        jit.fill_code(pc, key, span, code);
-        return code;
+    if lookup.check == 0 {
+        // The entry that the translation was taken from. What ends code drops
+        // it as it drops the entries of the own table.
+        if let Some(code) = jit.take_back(pc, key, span, phys) {
+            member.taken_back.set(member.taken_back.get() + 1);
+            return code;
+        }
+        if let Some(code) = member.near.find(jit, phys, key) {
+            member.near_hits.set(member.near_hits.get() + 1);
+            jit.fill_code(pc, key, span, phys, code);
+            return code;
+        }
     }
     let Some(block) = member.current(&*env.memory, phys, context) else {
         return 0;
@@ -1755,7 +1768,8 @@ pub(super) unsafe fn serve_shared<M: Memory>(
     // As in `Cpu::take_shared`.
     member.take(block);
     env.side.mark_code(phys);
-    if jit.fill_shared(pc, key, span, &code) {
+    if jit.current(&code) {
+        jit.fill_code(pc, key, span, phys, code.address);
         member.near.keep(jit, phys, key, code.address);
         code.address
     } else {
@@ -1802,7 +1816,8 @@ pub(super) unsafe fn execute_shared<M: Memory>(
     let Some(jit) = jit.as_mut() else {
         return stopped(host("a CPU that shares blocks has no JIT"));
     };
-    sync_jumps(jit, chaining, side);
+    let user = state.context.el == 0;
+    sync_jumps(jit, chaining, side, user);
     let mmu = side.mmu.changes();
     let entry = compiled.code.filter(|entry| jit.current(entry));
     let due = entry.is_some() && member.due(compiled, check);
@@ -1818,7 +1833,7 @@ pub(super) unsafe fn execute_shared<M: Memory>(
         #[cfg(test)]
         let pending = member.stale_pending(jit, pending);
         let pc = state.pc();
-        let span = fetch_span(&side.mmu, pc);
+        let span = fetch_span(&mut side.mmu, pc, user);
         make_link(jit, chaining, pending, compiled, (pc, span), epoch, mmu);
     }
     let mut alone = None;

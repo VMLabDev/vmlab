@@ -9,6 +9,8 @@ use std::sync::Barrier;
 use std::time::{Duration, Instant};
 use vmlab_hv_tcg::FlatMemory;
 
+mod jumps;
+
 const BASE: u64 = 0x4000_0000;
 const SIZE: usize = 0x4_0000;
 /// Pages for a function that changes, for data, and for tables.
