@@ -146,6 +146,11 @@ pub struct SnapshotRecord {
     pub machine_digest: Option<String>,
 }
 
+pub(crate) const DESCRIPTION_HINT: &str =
+    "When only the network fast path became active since then, set `fastpath = \"off\"` in the \
+     host configuration of your account. This setting applies to all labs in your account. \
+     Stop the labs with `vmlab daemon stop`, start the machine and retry the restore.";
+
 impl SnapshotRecord {
     /// Why this snapshot cannot be restored on a machine that now runs on
     /// `now` — `None` when it can (PRD §22, D31). Only an online one is
@@ -195,9 +200,7 @@ impl SnapshotRecord {
                  description than the one the machine was last started with, and vmlab-hv \
                  loads an online snapshot only into the machine it was taken on (PRD §7.3). \
                  Put the machine's configuration back as it was when the snapshot was taken \
-                 to restore it, or restore an offline snapshot. When only the network fast \
-                 path became active since then, `fastpath = \"off\"` in the host \
-                 configuration and a new start of the machine put it back"
+                 to restore it, or restore an offline snapshot. {DESCRIPTION_HINT}"
             )
         })
     }
@@ -339,6 +342,7 @@ mod tests {
             .expect("another description refuses");
         assert!(why.contains("\"m\"") && why.contains("\"s\""), "{why}");
         assert!(why.contains("another machine description"), "{why}");
+        assert!(why.contains(DESCRIPTION_HINT), "{why}");
         assert_eq!(
             record(true, Some(a)).description_refusal("m", "s", Some(a.to_uppercase().as_str())),
             None
