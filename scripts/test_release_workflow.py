@@ -17,6 +17,7 @@ def release_dir(tmp_path, version):
     dist.mkdir()
     for name in [f'vmlab-{version}-linux-x86_64', f'vmlab-fastpath-{version}-linux-x86_64',
                  f'vmlab-port-{version}-linux-x86_64',
+                 f'vmlab-windows-{version}-x86_64.exe',
                  f'vmlab-guest-{version}.tar.gz', f'vmlab-hv-{version}-linux-x86_64.tar.gz',
                  f'vmlab-system-{version}.tar.gz']:
         (dist / name).write_bytes(b'fixture ' + name.encode())
@@ -509,7 +510,7 @@ IMAGE_B = 'sha256:' + 'b' * 64
 # makes the image A and points the tag at it. With STUB_RETAG set, the first
 # `docker run` moves the tag to the image B: another checkout on the same host
 # ran `just buildbox::image` while the release built. Every `run` logs the
-# image that it names. The run of build/dist.sh leaves the six assets, and the
+# image that it names. The run of build/dist.sh leaves the seven assets, and the
 # cosign runs sign and verify by contract, as the stub of test_release_key.py.
 STUB_DOCKER_IMAGES = r"""#!/usr/bin/env python3
 import hashlib, json, os, sys
@@ -552,6 +553,7 @@ elif args[:1] == ['run']:
         cli.chmod(0o755)
         (dist / f'vmlab-fastpath-{version}-linux-x86_64').write_text('helper\n')
         (dist / f'vmlab-port-{version}-linux-x86_64').write_text('port service\n')
+        (dist / f'vmlab-windows-{version}-x86_64.exe').write_bytes(b'Windows command')
         for name in (f'vmlab-guest-{version}.tar.gz', f'vmlab-hv-{version}-linux-x86_64.tar.gz',
                      f'vmlab-system-{version}.tar.gz'):
             (dist / name).write_text(name)
@@ -607,6 +609,17 @@ def test_unsigned_build_previews_publish_without_a_bundle(tmp_path):
     assert 'vmlab-system-9.9.9.tar.gz ' in result.stdout
     assert '  vmlab-system-9.9.9.tar.gz\n' in (out / 'SHA256SUMS').read_text()
     assert not (out / 'SHA256SUMS.key.bundle').exists()
+
+
+def test_windows_command_in_signed_release(tmp_path):
+    result, _, out = local_release(tmp_path)
+    assert result.returncode == 0, result.stderr
+    name = 'vmlab-windows-9.9.9-x86_64.exe'
+    digest = hashlib.sha256(b'Windows command').hexdigest()
+    assert f'{digest}  {name}\n' in (out / 'SHA256SUMS').read_text()
+    assert {'name': name, 'digest': {'sha256': digest}} in json.loads((out / 'provenance.json').read_text())['subject']
+    preview = next(line for line in result.stdout.splitlines() if line.startswith('gh release create '))
+    assert name in preview and 'SHA256SUMS.key.bundle' in preview
 
 
 def test_provenance_starts_before_the_image_build(tmp_path):

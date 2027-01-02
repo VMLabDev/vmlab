@@ -152,7 +152,7 @@ page index { sites = [:vmlab]  title = "Declarative VM labs"  start = true
     id      = start
     eyebrow = "Getting started"
     title   = "Install it and boot your first lab."
-    lede    = "Needs `/dev/kvm` (on WSL 2 enable nested virtualisation). The manual's [Getting started](./manual/gs_install.html) part walks through each step."
+    lede    = "Needs `/dev/kvm`. See [Install on Linux](./manual/gs_install.html) or [Install on Windows](./manual/gs_install_windows.html) for WSL 2 and which releases include the Windows command."
 
     lp_step "Install the CLI"                { command = "curl -fsSL https://vmlab.io/install.sh | sh" }
     lp_step "Write a lab, then validate it"  { command = "vmlab validate" }
