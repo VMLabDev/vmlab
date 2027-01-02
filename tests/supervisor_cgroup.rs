@@ -3,6 +3,7 @@
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
+use std::time::{Duration, Instant};
 
 use vmlab::proto::{LabRequest, client::LabClient};
 
@@ -84,8 +85,9 @@ fn starter(root: &Path, manager: Option<&Path>) -> Starter {
     starter
 }
 
-/// The supervisors that run with this runtime folder.
-fn supervisors(runtime: &Path) -> usize {
+/// The supervisors that run with this runtime folder, also those that
+/// `systemd-run` has still to start.
+fn supervisors(runtime: &Path) -> Vec<String> {
     let variable = format!("XDG_RUNTIME_DIR={}", runtime.display());
     let has = |folder: &Path, file: &str, word: &str| {
         std::fs::read(folder.join(file)).is_ok_and(|text| {
@@ -98,7 +100,8 @@ fn supervisors(runtime: &Path) -> usize {
         .flatten()
         .map(|entry| entry.path())
         .filter(|path| has(path, "cmdline", "__supervisord") && has(path, "environ", &variable))
-        .count()
+        .map(|path| path.file_name().unwrap().to_str().unwrap().to_owned())
+        .collect()
 }
 
 /// A4 and A8 of docs/plans/machine-install/DESIGN.md.
@@ -121,7 +124,20 @@ fn twenty_first_commands(manager: Option<&Path>) {
     for command in commands {
         checked(command.wait_with_output().unwrap());
     }
-    assert_eq!(supervisors(&starter.runtime), 1);
+    // The commands have ended because one supervisor answers. Those that lost
+    // can still be on their way to its lock, and end there.
+    let lock = vmlab::paths::runtime_dir_in(Some(&starter.runtime)).join("vmlabd.sock.lock");
+    let winner = std::fs::read_to_string(lock).unwrap();
+    let last = Instant::now() + Duration::from_secs(60);
+    loop {
+        let left = supervisors(&starter.runtime);
+        assert!(left.contains(&winner), "{winner} has ended: {left:?}");
+        if left.len() == 1 {
+            break;
+        }
+        assert!(Instant::now() < last, "more than {winner}: {left:?}");
+        std::thread::sleep(Duration::from_millis(10));
+    }
     let status = checked(starter.vmlab().args(["daemon", "status"]).output().unwrap());
     assert!(status.contains("started by a command"), "{status}");
 }
