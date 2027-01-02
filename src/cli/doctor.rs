@@ -2,7 +2,7 @@
 
 use std::path::Path;
 use std::process::ExitCode;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use super::validate::HostContext;
 use crate::config::host::available_memory;
@@ -222,6 +222,30 @@ fn virtualization(report: &mut Report, host: Platform, nested: bool) {
             report.check(true, "Linux x86_64 on WSL2", "");
             report.check(nested, "WSL2 nested virtualization", "set nestedVirtualization=true under [wsl2] in %UserProfile%\\.wslconfig, run wsl --shutdown and retry vmlab-hv --probe");
         }
+    }
+}
+
+/// What apt writes when it has looked for updates by itself, and what each installed
+/// package changes. The newest one is the last update.
+const UPDATED: [&str; 2] = [
+    "var/lib/apt/periodic/unattended-upgrades-stamp",
+    "var/lib/dpkg/status",
+];
+
+/// Updates of a distribution in WSL come only while it runs, and nobody sees when they
+/// stay away (D5 of `docs/plans/windows-install/DESIGN.md`).
+fn updates(report: &mut Report, root: &Path, now: SystemTime) {
+    const LATE: u64 = 30;
+    let changed = |path: &&str| std::fs::metadata(root.join(path)).ok()?.modified().ok();
+    let Some(last) = UPDATED.iter().filter_map(changed).max() else {
+        return;
+    };
+    let days = now.duration_since(last).unwrap_or_default().as_secs() / (24 * 60 * 60);
+    if days > LATE {
+        report.note(&format!(
+            "the last update of this distribution is {days} days old. To update it: \
+             sudo apt-get update && sudo apt-get upgrade"
+        ));
     }
 }
 
@@ -471,7 +495,11 @@ pub(super) fn run() -> ExitCode {
             .ok()
             .and_then(|out| serde_json::from_slice::<vmlab_hv_proto::host::HostFacts>(&out).ok())
             .is_some_and(|facts| facts.kvm);
+    let is_wsl = host == Platform::Wsl2;
     virtualization(&mut report, host, nested);
+    if is_wsl {
+        updates(&mut report, Path::new("/"), SystemTime::now());
+    }
     let found = rt.block_on(devices(&mut report));
     device_rights(&mut report, &found);
     if needs.nested
@@ -580,6 +608,33 @@ mod tests {
             virtualization(&mut r, host, nested);
             assert_eq!(!r.failed, ok, "{:?}", r.lines);
         }
+    }
+
+    #[test]
+    fn a_distribution_without_updates_for_a_month_is_named() {
+        let tmp = tempfile::tempdir().unwrap();
+        let day = Duration::from_secs(24 * 60 * 60);
+        let now = SystemTime::now();
+        let lines = || {
+            let mut report = Report::default();
+            updates(&mut report, tmp.path(), now);
+            assert!(!report.failed);
+            report.lines
+        };
+        // Another distribution than one with apt.
+        assert!(lines().is_empty());
+        let touch = |path: &str, days: u32| {
+            let path = tmp.path().join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            let file = std::fs::File::create(path).unwrap();
+            file.set_modified(now - day * days).unwrap();
+        };
+        touch(UPDATED[1], 45);
+        assert!(lines()[0].contains("45 days old"), "{:?}", lines());
+        touch(UPDATED[0], 30);
+        assert!(lines().is_empty(), "{:?}", lines());
+        touch(UPDATED[0], 31);
+        assert!(lines()[0].contains("31 days old"), "{:?}", lines());
     }
 
     #[test]
