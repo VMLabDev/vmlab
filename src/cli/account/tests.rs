@@ -232,59 +232,76 @@ fn v10_the_first_program_in_the_path() {
     assert!(file.contains("fish") && line.starts_with("fish_add_path"));
 }
 
+/// A process with the words of a daemon: `sh` reads `command` as its script,
+/// and ends with its input.
+fn process_like(command: &str, words: &[&str], runtime: &Path) -> tokio::process::Child {
+    std::fs::write(runtime.join(command), "exec 2>&-\nread _\n").unwrap();
+    tokio::process::Command::new("/bin/sh")
+        .arg0("/home/a/.local/bin/vmlab")
+        .arg(command)
+        .args(words)
+        .current_dir(runtime)
+        .env("XDG_RUNTIME_DIR", runtime)
+        .stdin(std::process::Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap()
+}
+
+/// Answer at `listener` as the daemon `child`, until it is asked to end.
+async fn answer_until_shutdown(
+    listener: tokio::net::UnixListener,
+    mut child: tokio::process::Child,
+) {
+    use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
+
+    loop {
+        let (stream, _) = listener.accept().await.unwrap();
+        let (read, mut write) = stream.into_split();
+        let mut lines = BufReader::new(read).lines();
+        while let Ok(Some(line)) = lines.next_line().await {
+            let request: serde_json::Value = serde_json::from_str(&line).unwrap();
+            if request["cmd"] == "shutdown" {
+                let reply = serde_json::json!({
+                    "id": request["id"], "ok": true, "result": true, "data": true
+                });
+                write
+                    .write_all(format!("{reply}\n").as_bytes())
+                    .await
+                    .unwrap();
+                drop(child.stdin.take());
+                child.wait().await.unwrap();
+                return;
+            }
+        }
+    }
+}
+
+async fn look_until_it_runs(folders: &[PathBuf]) -> daemons::Running {
+    loop {
+        // The child may not have started its program yet.
+        let running = daemons::look(folders).await;
+        if !running.is_empty() {
+            return running;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+}
+
 /// A lab daemon that a shell without XDG_RUNTIME_DIR left, whose supervisor is
 /// gone, is found and stopped. The folder below /tmp is one of those.
 #[tokio::test]
 async fn a_lab_daemon_without_a_supervisor_is_stopped() {
-    use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
-
     assert!(daemons::folders().contains(&crate::paths::runtime_dir_in(None)));
     let tmp = tempfile::tempdir().unwrap();
     let folders = [crate::paths::runtime_dir_in(Some(tmp.path()))];
-    // `sh` reads this as its script, so the process has the words of a daemon.
-    std::fs::write(tmp.path().join("__labd"), "exec 2>&-\nread _\n").unwrap();
-    let mut child = tokio::process::Command::new("/bin/sh")
-        .arg0("/home/a/.local/bin/vmlab")
-        .args(["__labd", "--lab", "web", "--root", "/srv/web"])
-        .current_dir(tmp.path())
-        .env("XDG_RUNTIME_DIR", tmp.path())
-        .stdin(std::process::Stdio::piped())
-        .kill_on_drop(true)
-        .spawn()
-        .unwrap();
+    let words = ["--lab", "web", "--root", "/srv/web"];
+    let child = process_like("__labd", &words, tmp.path());
     let socket = crate::paths::lab_socket_in(&folders[0], "web");
     std::fs::create_dir_all(socket.parent().unwrap()).unwrap();
     let listener = tokio::net::UnixListener::bind(&socket).unwrap();
-    let server = tokio::spawn(async move {
-        loop {
-            let (stream, _) = listener.accept().await.unwrap();
-            let (read, mut write) = stream.into_split();
-            let mut lines = BufReader::new(read).lines();
-            while let Ok(Some(line)) = lines.next_line().await {
-                let request: serde_json::Value = serde_json::from_str(&line).unwrap();
-                if request["cmd"] == "shutdown" {
-                    let reply = serde_json::json!({
-                        "id": request["id"], "ok": true, "result": true, "data": true
-                    });
-                    write
-                        .write_all(format!("{reply}\n").as_bytes())
-                        .await
-                        .unwrap();
-                    drop(child.stdin.take());
-                    child.wait().await.unwrap();
-                    return;
-                }
-            }
-        }
-    });
-    let running = loop {
-        // The child may not have started its program yet.
-        let running = daemons::look(&folders).await;
-        if !running.is_empty() {
-            break running;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-    };
+    let server = tokio::spawn(answer_until_shutdown(listener, child));
+    let running = look_until_it_runs(&folders).await;
     assert_eq!(
         running.labs,
         [daemons::Lab {
@@ -296,5 +313,28 @@ async fn a_lab_daemon_without_a_supervisor_is_stopped() {
     assert!(running.in_words().contains("the lab \"web\" in /srv/web"));
     daemons::stop(&folders, &running).await.unwrap();
     assert!(daemons::look(&folders).await.is_empty());
+    server.await.unwrap();
+}
+
+/// The unit starts the supervisor at the login, and its socket comes after the
+/// process. A stop in between asks again and does not only wait.
+#[tokio::test]
+async fn a_supervisor_that_only_just_starts_is_stopped() {
+    let tmp = tempfile::tempdir().unwrap();
+    let folders = [crate::paths::runtime_dir_in(Some(tmp.path()))];
+    let child = process_like("__supervisord", &[], tmp.path());
+    let running = look_until_it_runs(&folders).await;
+    let folder = folders[0].clone();
+    let server = tokio::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        std::fs::create_dir_all(&folder).unwrap();
+        let listener = tokio::net::UnixListener::bind(folder.join("vmlabd.sock")).unwrap();
+        answer_until_shutdown(listener, child).await;
+    });
+    let stop = daemons::stop(&folders, &running);
+    tokio::time::timeout(std::time::Duration::from_secs(30), stop)
+        .await
+        .expect("it asks a supervisor that answers late")
+        .unwrap();
     server.await.unwrap();
 }

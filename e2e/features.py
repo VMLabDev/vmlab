@@ -179,6 +179,11 @@ FEATURES: dict[str, str] = {
     "daemon.unit.stop": "a stop and a restart of the unit leave the daemon and a running lab as they are",
     "daemon.unit.group": "a new member gets the daemon with the new group after the printed steps",
     "daemon.unit.takeover": "`vmlab server pair` replaces the units of an older vmlab with the unit of the machine, and keeps one that the user wrote",
+    # -- one install for the whole machine ----------------------------------
+    "machine.install": "install.sh as root with one command: a member starts an x86 VM on the fast path without root, and another account is refused",
+    "machine.upgrade.link": "`vmlab account upgrade` with a template folder that is a link to one of another account: it names the real folder, moves only the own template, and the lab starts",
+    "machine.update": "install.sh over an install with running labs of two accounts: both go on, and each changes with `vmlab daemon stop`",
+    "machine.uninstall": "`install.sh --uninstall` removes nothing without a yes while daemons run, and keeps templates and labs",
     # -- server mode (PRD §23, unfinished) ----------------------------------
     "server.install": "`vmlab server install` sets the port service up once, names what it makes and the firewall port",
     "server.status": "`vmlab status` against a server gives the server's output, for two commands at once and two accounts",
@@ -370,6 +375,7 @@ _GROUPS: dict[str, list[str]] = {
         "vm.hw.nested", "vm.scratch", "vm.media.iso", "agent.eventlog", "login.elevated", "console.viewer",
         "net.peer", "net.fastpath.kernel", "share.smb", "share.smb.windows",
         "daemon.unit.boot", "daemon.unit.race", "daemon.unit.stop", "daemon.unit.group", "daemon.unit.takeover",
+        "machine.install", "machine.upgrade.link", "machine.update", "machine.uninstall",
         "server.install", "server.status", "server.restart", "server.messages", "server.uninstall",
         "server.up", "server.template", "server.commands", "server.others", "server.shell", "server.cut", "server.away",
         "server.console", "server.console.native", "server.client", "server.client.cut", "server.client.second",
