@@ -8,13 +8,13 @@ passes, run the following steps on that same commit, in order.
 
 | Version | Required after `just ci::check` |
 | --- | --- |
-| Pre-release (`--pre-release`) | Only the small vmlab-hv e2e set (96 checks on 2026-12-31) |
+| Pre-release (`--pre-release`) | Only the small vmlab-hv e2e set (100 checks on 2027-01-02) |
 | Full release (`--release`) | [`just ci::hv-gate`](hv-gate.md), then the whole vmlab-hv e2e suite |
 
 For a pre-release, run
 
 ```sh
-just e2e::run --hypervisor vmlab --only template core guest network snapshots shares_windows
+just e2e::run --hypervisor vmlab --only template core guest network snapshots shares_windows machine_install
 ```
 
 For a full release, a failed hypervisor gate blocks e2e and publication.
@@ -66,7 +66,7 @@ branch. Attach the full log and expected scenario list for that version.
 
 A2. Read the linked reports with `terrarium test ls --card <release-card>`
 and `terrarium test show <run-id>`. Verify the recorded commit and tree for
-each R2 step. Check that a single run covered all six pre-release scenarios
+each R2 step. Check that a single run covered all seven pre-release scenarios
 or the entire suite for a full release. Never combine partial reruns.
 Check every result against R3, including any scenario waivers.
 

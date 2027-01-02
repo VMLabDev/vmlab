@@ -200,7 +200,7 @@ fn a_known_lab_keeps_the_version_and_its_link() {
     f.clone_works();
 }
 
-/// V7: the same content is there once, other content is there twice.
+/// V5: the same content is there once, other content is there twice.
 #[test]
 fn the_same_version_in_both_stores() {
     for f in [Some(one_file_system()), two_file_systems()] {
@@ -227,6 +227,46 @@ fn the_same_version_in_both_stores() {
     assert!(f.old().is_dir() && !f.old().is_symlink());
     assert_eq!(fs::read(&disk).unwrap(), bytes, "both are as they were");
     f.clone_works();
+}
+
+/// V7: the own store is a link. The plan names the real folder, the links go
+/// there, and a version that is not one of this account stays as it is.
+/// `machine_install` of the e2e suite has the same with two real accounts.
+#[test]
+fn a_store_that_is_a_link() {
+    for f in [Some(one_file_system()), two_file_systems()] {
+        let Some(f) = f else {
+            continue;
+        };
+        let (link, real) = (f.home.path().join("templates"), f.home.path().join("big"));
+        fs::create_dir(&real).unwrap();
+        symlink(&real, &link).unwrap();
+        let f = Fixture::ready(f);
+        // What a real lab has: the disk names the real folder.
+        let variant = uses::real(&f.old()).join(variant_disk_rel("a"));
+        let disk = f.home.path().join("disk.qcow2");
+        qimg::tool().create_linked_clone(&variant, &disk).unwrap();
+
+        let plan = f.store.move_plan().unwrap().unwrap();
+        assert_eq!(plan.from, uses::real(&real));
+        assert_eq!(plan.versions.len(), 1);
+        assert_eq!(f.store.move_version(&v("1")).unwrap(), Moved::Moved);
+
+        assert_eq!(
+            fs::read_link(&link).unwrap(),
+            real,
+            "the link of the user stays"
+        );
+        assert_eq!(
+            fs::read_link(real.join("x86_64/t/1")).unwrap(),
+            f.new_place()
+        );
+        let backing = qcow2_backing_file(&disk).unwrap().unwrap();
+        assert_eq!(Path::new(&backing), variant);
+        qimg::tool().image_info(&disk).unwrap();
+        fs::read(&backing).unwrap();
+        f.is_found_once();
+    }
 }
 
 /// What the shared store would refuse, or what is not for other accounts.

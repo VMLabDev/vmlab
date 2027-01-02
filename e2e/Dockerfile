@@ -102,7 +102,7 @@ RUN apt-get update \
       qemu-utils \
       swtpm swtpm-tools virtiofsd \
       samba xorriso mtools dosfstools squashfs-tools tesseract-ocr ffmpeg xz-utils \
-      python3 util-linux procps iproute2 curl ca-certificates git \
+      python3 util-linux libcap2-bin procps iproute2 curl ca-certificates git \
       xvfb x11-utils \
       mesa-vulkan-drivers libxkbcommon0 libxkbcommon-x11-0 libwayland-client0 \
       libx11-6 libxcursor1 libxrandr2 libxi6 libxfixes3 libxtst6 \
@@ -151,6 +151,8 @@ PY
 COPY --from=build /out/stale-agent /usr/share/vmlab/e2e/stale-agent
 # The unit that starts the daemon of each user, for the daemon_unit scenario.
 COPY build/vmlab-daemon.service /usr/share/vmlab/e2e/vmlab-daemon.service
+# The installer, which the machine_install scenario runs.
+COPY install.sh /e2e-install.sh
 COPY e2e /e2e
 COPY guest/agent-templeos/VmlabAgt.HC /guest/agent-templeos/VmlabAgt.HC
 # Catch missing runtime libraries before a suite waits for guests that cannot

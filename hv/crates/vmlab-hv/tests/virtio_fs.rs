@@ -319,6 +319,7 @@ fn machine(dir: &Dir, share: &Path, initrd: &Path) -> MachineDescription {
         apple_sep_state: None,
         apple_sep_session: None,
         template_stores: Vec::new(),
+        guest_files: None,
         serial_log_port: Default::default(),
         hyperv: vec![],
         display: None,
