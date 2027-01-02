@@ -933,6 +933,7 @@ done
         $user = if ($target.Inside.default) { '' } else { "     wsl --manage $before --set-default-user $($target.Inside.user)`n" }
         return "The way back to $name as it was before vmlab $release. Run the lines in PowerShell:`n" +
             "1. Bring the copy back beside $name, with the name $before. This stops nothing:`n" +
+            "     New-Item -ItemType Directory -Force -Path $(Get-Quoted $folder)`n" +
             "     wsl --import $before $(Get-Quoted $folder) $(Get-Quoted $file)`n$user" +
             "2. Look at it. It has the older vmlab ($($target.Inside.version)) and your labs of then:`n" +
             "     wsl -d $before`n" +

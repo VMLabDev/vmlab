@@ -27,6 +27,14 @@ ASSETS = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(ASSETS)
 
 
+def installer_text():
+    """install.sh, which does not see whether this host has vmlab for the whole machine."""
+    place = '\nMACHINE=/usr/local/lib/vmlab\n'
+    text = INSTALL.read_text()
+    assert text.count(place) == 1
+    return text.replace(place, '\nMACHINE=/nonexistent/vmlab\n')
+
+
 class ReleaseDryRun(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -58,7 +66,7 @@ class ReleaseDryRun(unittest.TestCase):
         self.weave = self.root / 'data/config-weave/bin'
         self.linux = 'config-weave-linux-x86_64'
         self.windows = 'config-weave-windows-x86_64.exe'
-        installer = INSTALL.read_text()
+        installer = installer_text()
         for platform, name in [('LINUX', self.linux), ('WINDOWS', self.windows)]:
             fixture = self.root / name
             fixture.write_text(name)
@@ -137,7 +145,7 @@ printf '%s\\n' "$2" >> "$COSIGN_LOG"
 
     def installer_with_key(self, key=KEY):
         """install.sh with another key in the switch: a throwaway one, or '' for the switch off."""
-        text, count = SWITCH.subn(lambda _: f"\nRELEASE_KEY='{key}'\n", INSTALL.read_text())
+        text, count = SWITCH.subn(lambda _: f"\nRELEASE_KEY='{key}'\n", installer_text())
         self.assertEqual(count, 1)
         script = self.root / 'install-with-key.sh'
         script.write_text(text)
@@ -284,7 +292,7 @@ printf '%s\\n' "$2" >> "$COSIGN_LOG"
                     self.prepare()
                     result = subprocess.run(
                         ['sh', '-c', 'set -eu\ntrap "" XFSZ\nulimit -Sf 64\nexec sh "$@"',
-                         'sh', str(INSTALL), '--version', '1.2.3', '--bin-dir', str(installed),
+                         'sh', str(self.installer), '--version', '1.2.3', '--bin-dir', str(installed),
                          '--no-guest', '--no-fastpath', '--skip-checks'],
                         env=self.env, capture_output=True, text=True,
                     )
@@ -490,7 +498,7 @@ printf '%s\\n' "$2" >> "$COSIGN_LOG"
             with self.subTest(response=response):
                 self.tool('curl', f'#!/bin/sh\nset -eu\n{response}\n')
                 result = subprocess.run(['sh', '-s', '--', '--pre'],
-                                        input=INSTALL.read_text(), env=self.env,
+                                        input=installer_text(), env=self.env,
                                         capture_output=True, text=True)
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn(expected, result.stderr)
