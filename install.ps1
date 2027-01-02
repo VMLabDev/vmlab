@@ -355,11 +355,13 @@ function Install-Vmlab {
         foreach ($name in $services) {
             if (-not (Test-Path -LiteralPath "HKLM:\SYSTEM\CurrentControlSet\Services\$name")) { return $false }
         }
-        return (Test-Switched)
+        return (Test-Switched) -ne $false
     }
 
+    # Whether the feature is on, and nothing when Windows does not say it: a user
+    # without a desktop, as over SSH, may not ask.
     function Test-Switched {
-        $feature = Get-CimInstance Win32_OptionalFeature -Filter "Name='VirtualMachinePlatform'" -ErrorAction SilentlyContinue
+        try { $feature = Get-CimInstance Win32_OptionalFeature -Filter "Name='VirtualMachinePlatform'" -ErrorAction Stop } catch { return $null }
         return [bool]($feature -and $feature.InstallState -eq 1)
     }
 
@@ -765,16 +767,20 @@ if [ "$OWN" = yes ]; then
     echo "Installing the packages that vmlab needs. This takes some minutes."
     # vmlab starts smbd itself. The services of the package would only open ports.
     systemctl mask --quiet smbd.service nmbd.service winbind.service samba-ad-dc.service
+    # What apt says goes to a file: of the masked services it says "error".
+    LOG=/var/log/vmlab-windows.log
+    failed() { tail -n 30 "$LOG" >&2; fail "$1 All of it is in $LOG."; }
     # After a break in the middle.
-    dpkg --configure -a
+    dpkg --configure -a >> "$LOG" 2>&1 || failed "dpkg could not finish an earlier installation."
     # The first start of Ubuntu updates its list too, and only one can.
     tries=0
-    until apt-get -q -o DPkg::Lock::Timeout=300 update; do
+    until apt-get -q -o DPkg::Lock::Timeout=300 update >> "$LOG" 2>&1; do
       tries=$((tries + 1))
-      [ "$tries" -lt 12 ] || fail "apt-get update does not work. Without a connection to archive.ubuntu.com the packages cannot be installed."
+      [ "$tries" -lt 12 ] || failed "apt-get update does not work. Without a connection to archive.ubuntu.com the packages cannot be installed."
       sleep 5
     done
-    apt-get -q -y -o DPkg::Lock::Timeout=300 install --no-install-recommends $missing
+    apt-get -q -y -o DPkg::Lock::Timeout=300 install --no-install-recommends $missing >> "$LOG" 2>&1 ||
+      failed "apt-get did not install the packages."
   fi
   # step: packages
 elif [ -n "$missing" ]; then

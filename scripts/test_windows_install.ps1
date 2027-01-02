@@ -124,6 +124,16 @@ if ($env:OS -eq 'Windows_NT') {
     Same (Add-ToPath '%VMLAB_TEST_FOLDER%\Programs\vmlab' $folder) '%VMLAB_TEST_FOLDER%\Programs\vmlab' 'there with a variable'
 }
 
+# -- The feature of Windows: on, off, and no answer, as over SSH, where the services decide
+function Test-Path { return $true }
+function Get-CimInstance { return @{ InstallState = 1 } }
+Same (Test-Feature 26100) $true 'the feature is on'
+function Get-CimInstance { return @{ InstallState = 2 } }
+Same (Test-Feature 26100) $false 'the feature is off'
+function Get-CimInstance { throw 'Access denied' }
+Same (Test-Feature 26100) $true 'no answer about the feature'
+Remove-Item function:Test-Path, function:Get-CimInstance
+
 # -- The line to run again has the same options
 Same (Get-Line) 'irm https://vmlab.io/install.ps1 | iex' 'without options'
 $Pre = $true; $Distribution = "My 'own'"
