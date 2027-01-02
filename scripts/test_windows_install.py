@@ -53,7 +53,13 @@ class WindowsInstall(unittest.TestCase):
             self.assertRegex(constant(f"{name}Sha"), r"^[0-9a-f]{64}$")
             self.assertTrue(constant(f"{name}Url").startswith(f"https://{maker}/"))
         self.assertIn(f"/{constant('wslVersion')}/wsl.{constant('wslVersion')}.", constant("wslUrl"))
-        self.assertNotIn("insecure-skip-signature", TEXT)
+
+    def test_t3_the_script_never_skips_the_signature(self):
+        # B4 only names the option, in the way back that it prints for a version without one.
+        way_back = re.search(r"^    function Get-WayBackInside\(.*?^    }$", TEXT, re.M | re.S)[0]
+        self.assertNotRegex(way_back, r"Invoke-")
+        self.assertEqual(way_back.count("insecure-skip-signature"), 1)
+        self.assertNotIn("insecure-skip-signature", TEXT.replace(way_back, ""))
 
     def test_d3_the_packages_have_what_install_sh_asks_for(self):
         listed = set("".join(re.findall(r"'([^']*)'", re.search(r"\$packages = (.*?)\n\n", TEXT, re.S)[1])).split())
@@ -66,7 +72,7 @@ class WindowsInstall(unittest.TestCase):
         self.assertIn("libxkbcommon-x11-0", listed)
 
     def test_the_parts_for_linux_parse(self):
-        self.assertEqual(len(LINUX), 2)
+        self.assertEqual(len(LINUX), 4)
         for text in LINUX:
             subprocess.run(["sh", "-n"], input=f"main() {{\n{text}\n}}\nmain </dev/null\n", text=True, check=True)
 
