@@ -101,6 +101,10 @@ try {
     $work.Inside.default = $null
     Like (Get-WayBack $work 'D:\a.tar') '*wsl --manage Work-before --set-default-user ann*' 'without a default user in the file'
     Like (Get-WayBackInside $work) '*--uninstall*--version 0.53.0-alpha*-Uninstall' 'without a copy, from the home'
+    Same ((Get-WayBackInside $work) -like '*--insecure-skip-signature*') 'False' 'without a copy, a version with a signature'
+    $work.Inside.version = '0.51.0-alpha'
+    Like (Get-WayBackInside $work) '*no key signature*--version 0.51.0-alpha --insecure-skip-signature*3. Remove*' 'without a copy, a version without a signature'
+    $work.Inside.version = '0.53.0-alpha'
     $work.Inside.vmlab = '/usr/local/bin/vmlab'
     Same ((Get-WayBackInside $work) -like '*--uninstall*') 'False' 'without a copy, for the machine'
     Set-Content -LiteralPath "$file.vmlab-20270101-000000" 'x'

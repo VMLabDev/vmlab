@@ -407,8 +407,9 @@ says how to get around a policy. The script ends with exit code 3.
   script prints these lines with the real names at the end of an upgrade and writes them into
   `<file>.txt`, right after the copy. *Test (4):* from both versions, with the lines as they are.
 - **B4.** Without a copy the way back is the one of `install.sh`: the old version with `--version`,
-  and the links of V3 of the machine install keep the templates in use. The text says that the copy
-  is the safe way.
+  and the links of V3 of the machine install keep the templates in use. For a version before 0.53.0
+  the line has `--insecure-skip-signature`, because `install.sh` stops without a key signature, and
+  the text says so. The question before it says that the copy is the safe way.
 - **B5.** The old `.wslconfig` is in the copy of I10. The text names it, with the `wsl --shutdown`
   that its return needs.
 - **R1.** `-Uninstall` removes the command, its folder and its entry in `PATH`, without a question,

@@ -967,16 +967,23 @@ done
             "     wsl --unregister $name$default" + (Get-ConfigWayBack 5)
     }
 
-    # B4
+    # B4. install.sh takes a version before 0.53.0 only with this option.
     function Get-WayBackInside($target) {
+        $version = $target.Inside.version
+        $text = "There is no copy. The way back is the older version again, in $($target.At.Name):`n"
         if ($target.Inside.vmlab -eq '/usr/local/bin/vmlab') {
-            return "There is no copy. The way back is the older version again, in $($target.At.Name):`n" +
-                "     curl -fsSL $site/install.sh | sh -s -- --version $($target.Inside.version)" + (Get-ConfigWayBack 2)
+            return $text + "1. Install it there:`n     curl -fsSL $site/install.sh | sh -s -- --version $version" + (Get-ConfigWayBack 2)
         }
-        return "There is no copy. The way back is the older version again, in $($target.At.Name). Say no when it asks about the templates, because your labs need them:`n" +
+        $note = ''
+        if ($version -match '^(\d+\.\d+\.\d+)' -and [version]$Matches[1] -lt [version]'0.53.0') {
+            $note = ". This version has no key signature, so only its checksums are checked"
+            $version += ' --insecure-skip-signature'
+        }
+        return $text + "1. Remove the new one there. Say no when it asks about the templates, because your labs need them:`n" +
             "     curl -fsSL $site/install.sh | sh -s -- --uninstall`n" +
-            "     curl -fsSL $site/install.sh | sh -s -- --version $($target.Inside.version)`n" +
-            "Then remove the command from Windows, in PowerShell:`n     $(Get-UninstallLine)" + (Get-ConfigWayBack 2)
+            "2. Install the older one there$note`:`n" +
+            "     curl -fsSL $site/install.sh | sh -s -- --version $version`n" +
+            "3. Remove the command from Windows, in PowerShell:`n     $(Get-UninstallLine)" + (Get-ConfigWayBack 4)
     }
 
     # D4: the letters that Linux allows.
