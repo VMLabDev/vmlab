@@ -571,4 +571,23 @@ systemd 255 to 262:
 - A disk with a snapshot on a variant reads the same data before and after V3. After a break
   between the two renames it does not open, and it does again when the link is in place.
 
-Not tested: the move of a store of real size, WSL, and a GPU without a seat.
+What was proven with the finished code, in virtual machines of a vmlab lab with Debian 13,
+Ubuntu 26.04, Fedora 44 and Arch, and in a container without systemd:
+
+- One command on a clean machine, a restart, and the daemon of the member runs without a login.
+  A member without root starts a container and an x86 VM on the fast path.
+- The upgrade of an install in a home of v0.51.0-alpha and of v0.53.0-alpha with a lab and a
+  snapshot, at a terminal and without one, and the same with a template folder that is a link to
+  the one of another account (V7).
+- Two members and an account outside of the group on one store, server mode, an update with the
+  running labs of two accounts, and the removal.
+- A daemon without a seat starts a VM with `gpu { mode = "virgl" }`: the group `render` is enough.
+
+An online snapshot holds the identity of its machine, and the path of the firmware was part of
+it. With the version in that path no online snapshot survived an update. The identity has the
+place of an install in a home now, so the snapshots from before restore too. The attachment of
+the NIC stays a part of it: after an upgrade that turns the fast path on, an online snapshot from
+before restores with `fastpath = "off"` in the host configuration. The e2e scenario
+`machine_install` takes a snapshot over an update.
+
+Not tested: the move of a store of real size, WSL, and the passthrough of a whole GPU.
