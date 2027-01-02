@@ -69,6 +69,7 @@ TARGETS=(
   cinit-proto:guest/cinit-proto/target
   agent:guest/agent/target
   agent-proto:guest/agent-proto/target
+  windows:windows/target
   ebpf:ebpf/target
 )
 

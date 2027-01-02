@@ -12,7 +12,7 @@ description = "Single-host virtual machine lab orchestrator"
 # bpf-linker, allows unsafe); only its committed objects under
 # src/net/fastpath/bpf/ are consumed here. tap/ is the TAP-ioctl helper
 # (allows unsafe), consumed as a path dependency behind the ebpf feature.
-exclude = ["/guest", "/ebpf", "/tap"]
+exclude = ["/guest", "/ebpf", "/tap", "/windows"]
 
 [lib]
 name = "vmlab"

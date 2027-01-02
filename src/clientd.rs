@@ -39,6 +39,7 @@ use crate::client_ports::client::{Ports, Way};
 use crate::known_servers::{Known, NoConnection, Servers};
 use crate::proto::server::SocketGuard;
 use crate::version::BUILD;
+use crate::wsl;
 
 /// A server is needed for this long after the last command, and the program
 /// lives for as long (section 1).
@@ -78,24 +79,6 @@ const MOST_STARTS: usize = 6;
 
 /// The pause after a channel for files that has ended while the connection is up.
 const FILES_AGAIN: Duration = Duration::from_secs(1);
-
-/// What the way through `wslg.exe` does not keep of the environment, and this
-/// program needs.
-const ENVIRONMENT: [&str; 6] = [
-    "HOME",
-    "XDG_RUNTIME_DIR",
-    "XDG_CONFIG_HOME",
-    "XDG_DATA_HOME",
-    "XDG_STATE_HOME",
-    "RUST_LOG",
-];
-
-/// Beside them the umask, in octal digits: files that the server makes get the
-/// rights that a command of this user would give them (F15).
-const UMASK: &str = "umask";
-
-/// Goes with them too: the file for the log.
-const LOG: &str = "log";
 
 // ---- The local socket ----------------------------------------------------
 
@@ -351,36 +334,26 @@ fn log_path() -> PathBuf {
     crate::paths::state_dir().join("clientd.log")
 }
 
-fn open_log(path: &Path) -> Result<std::fs::File> {
-    std::fs::File::options()
-        .create(true)
-        .append(true)
-        .open(path)
-        .with_context(|| format!("opening {}", path.display()))
-}
-
 /// Starts the program so that it outlives this command, its terminal and its
 /// session. `before` is how many tries there were.
 async fn start_program(before: usize) -> Result<Child> {
     let exe = crate::paths::vmlab_exe()?;
     crate::paths::ensure_dir(&crate::paths::state_dir())?;
-    let log = open_log(&log_path())?;
+    let log = wsl::open_log(&log_path())?;
     let mut ways = Vec::new();
-    if let Some(distribution) = wsl_distribution() {
-        match wsl_command(&exe, &distribution).await {
-            Some(command) => ways.push(command),
-            None if before == 0 => wsl_note(),
-            None => {}
+    if wsl::is_wsl() {
+        let environment = wsl::environment(&log_path()).unwrap_or_default();
+        let words = ["__clientd", "--environment", &environment];
+        ways = wsl::programs(&exe, &words).await.unwrap_or_default();
+        // The next one does not keep WSL.
+        if before == ways.len() {
+            wsl_note();
         }
     }
-    let has_wsl = !ways.is_empty();
     ways.push(scope_command(&exe));
     let mut plain = Command::new(&exe);
     plain.arg("__clientd");
     ways.push(plain);
-    if has_wsl && before == 1 {
-        wsl_note();
-    }
     let last = ways.len() - 1;
     for command in ways.iter_mut().skip(before.min(last)) {
         command
@@ -416,14 +389,6 @@ fn scope_command(exe: &Path) -> Command {
     command
 }
 
-/// The name of the distribution when this is WSL (WS3).
-pub(crate) fn wsl_distribution() -> Option<String> {
-    let system = std::fs::read_to_string("/proc/sys/kernel/osrelease").unwrap_or_default();
-    let name = std::env::var("WSL_DISTRO_NAME").ok()?;
-    let is_wsl = system.to_lowercase().contains("microsoft");
-    (is_wsl && !name.is_empty()).then_some(name)
-}
-
 fn wsl_note() {
     eprintln!(
         "vmlab cannot keep WSL running from here, so the connection to the server ends when the \
@@ -431,76 +396,12 @@ fn wsl_note() {
     );
 }
 
-/// Through `wslg.exe`, so that Windows counts the program and WSL does not stop
-/// while it runs (WS1). `None` when there is no such way here.
-async fn wsl_command(exe: &Path, distribution: &str) -> Option<Command> {
-    // The drive can be mounted at another place than /mnt/c.
-    let windows = r"C:\Program Files\WSL\wslg.exe";
-    let found = Command::new("wslpath").args(["-u", windows]).output();
-    let found = timeout(LOCAL, found).await.ok()?.ok()?;
-    let wslg = PathBuf::from(String::from_utf8(found.stdout).ok()?.trim_end());
-    let user = nix::unistd::User::from_uid(nix::unistd::geteuid()).ok()??;
-    let mut variables: HashMap<_, _> = ENVIRONMENT
-        .into_iter()
-        .filter_map(|name| Some((name, std::env::var(name).ok()?)))
-        .collect();
-    variables.extend(own_umask().map(|umask| (UMASK, umask)));
-    variables.insert(LOG, log_path().to_str()?.to_owned());
-    if !wslg.is_file() {
-        return None;
-    }
-    let words = wsl_words(exe, distribution, &user.name, &variables)?;
-    // Not the `.exe` itself: the entry for it can be gone from the kernel (L3).
-    let mut command = Command::new("/init");
-    command.arg(wslg).args(words);
-    Some(command)
-}
-
-/// As the kernel writes it. To ask in the usual way would change it.
-fn own_umask() -> Option<String> {
-    let status = std::fs::read_to_string("/proc/self/status").ok()?;
-    let umask = status.lines().find_map(|line| line.strip_prefix("Umask:"));
-    umask.map(|umask| umask.trim().to_owned())
-}
-
-/// What follows the path of `wslg.exe`. The words pass through a command line of
-/// Windows and a shell, so only plain characters go there, and the environment
-/// as hexadecimal digits.
-fn wsl_words(
-    exe: &Path,
-    distribution: &str,
-    user: &str,
-    variables: &HashMap<&str, String>,
-) -> Option<Vec<String>> {
-    let is_plain = |word: &&str| {
-        let good = |c: char| c.is_ascii_alphanumeric() || "/._-+".contains(c);
-        !word.is_empty() && word.chars().all(good)
-    };
-    let [exe, distribution, user] = [exe.to_str()?, distribution, user]
-        .map(|word| Some(word).filter(is_plain).map(str::to_owned));
-    let environment = hex::encode(serde_json::to_vec(variables).ok()?);
-    Some(vec![
-        "wslg.exe".into(),
-        "-d".into(),
-        distribution?,
-        "-u".into(),
-        user?,
-        "--cd".into(),
-        "/".into(),
-        "--".into(),
-        exe?,
-        "__clientd".into(),
-        "--environment".into(),
-        environment,
-    ])
-}
-
 // ---- The program ---------------------------------------------------------
 
 /// Runs in the foreground until nothing needs it.
 pub fn run(environment: Option<String>) -> Result<()> {
     if let Some(environment) = environment {
-        return Err(start_again(&environment)?).context("starting vmlab again");
+        return Err(wsl::start_again("__clientd", &environment)?).context("starting vmlab again");
     }
     crate::supervisor::start_session();
     raise_file_limit();
@@ -520,31 +421,6 @@ fn raise_file_limit() {
     if let Err(error) = setrlimit(Resource::Nofile, limit) {
         warn!("cannot raise the limit of open files: {error}");
     }
-}
-
-/// Puts the environment in place. A process cannot change its own one safely, so
-/// this program starts itself again in its place. It comes back only with an
-/// error.
-fn start_again(environment: &str) -> Result<io::Error> {
-    use std::os::unix::process::CommandExt as _;
-
-    let text = hex::decode(environment).context("the environment is no hexadecimal text")?;
-    let variables: HashMap<String, String> = serde_json::from_slice(&text)?;
-    if let Some(umask) = variables.get(UMASK) {
-        let umask = u32::from_str_radix(umask, 8).context("the umask is no octal number")?;
-        rustix::process::umask(rustix::fs::Mode::from_raw_mode(umask & 0o777));
-    }
-    let known = |(name, _): &(String, String)| ENVIRONMENT.contains(&name.as_str());
-    let mut command = std::process::Command::new(crate::paths::self_exe()?);
-    command.arg("__clientd");
-    if let Some(log) = variables.get(LOG) {
-        // What comes from `wslg.exe` is a pipe to the command that started this.
-        // It breaks when the terminal of that command is closed.
-        let log = open_log(Path::new(log))?;
-        command.stdout(log.try_clone()?).stderr(log);
-    }
-    command.envs(variables.into_iter().filter(known));
-    Ok(command.exec())
 }
 
 /// Serves the socket until nothing needs the program, or a vmlab of another
@@ -2533,16 +2409,6 @@ mod tests {
     }
 
     #[test]
-    fn f15_the_umask_of_the_command_is_known() {
-        use std::os::unix::fs::MetadataExt as _;
-
-        let folder = tempfile::tempdir().unwrap();
-        let file = std::fs::File::create(folder.path().join("new")).unwrap();
-        let umask = u32::from_str_radix(&own_umask().unwrap(), 8).unwrap();
-        assert_eq!(file.metadata().unwrap().mode() & 0o777, 0o666 & !umask);
-    }
-
-    #[test]
     fn a_new_loss_is_tried_quickly_and_an_old_one_seldom() {
         let mut count = 0;
         assert_eq!(pause(Duration::from_secs(29), &mut count), QUICK_PAUSE);
@@ -2550,34 +2416,6 @@ mod tests {
             let pause = pause(NEW_LOSS, &mut count).as_secs_f64() / f64::from(seconds);
             assert!((1.0..=1.25).contains(&pause), "{seconds}: {pause}");
         }
-    }
-
-    #[test]
-    fn the_way_through_windows_carries_only_plain_words() {
-        let variables = HashMap::from([("XDG_RUNTIME_DIR", "/run/user/1 $(x)".to_owned())]);
-        let words =
-            |exe: &str, user: &str| wsl_words(Path::new(exe), "Ubuntu-24.04", user, &variables);
-        let good = words("/home/ann/.local/bin/vmlab", "ann").unwrap();
-        assert_eq!(
-            good[..10],
-            [
-                "wslg.exe",
-                "-d",
-                "Ubuntu-24.04",
-                "-u",
-                "ann",
-                "--cd",
-                "/",
-                "--",
-                "/home/ann/.local/bin/vmlab",
-                "__clientd"
-            ]
-        );
-        let environment = hex::decode(&good[11]).unwrap();
-        let back: HashMap<String, String> = serde_json::from_slice(&environment).unwrap();
-        assert_eq!(back["XDG_RUNTIME_DIR"], "/run/user/1 $(x)");
-        assert_eq!(words("/home/ann b/vmlab", "ann"), None);
-        assert_eq!(words("/vmlab", "a;b"), None);
     }
 
     /// A lab daemon with forwards, whose guest gives back what it gets.

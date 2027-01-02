@@ -535,6 +535,7 @@ impl SegmentHandle {
             }
             Ok(bound_port)
         })?;
+        self.runtime.tell_if_taken_on_windows(&self.rt, bound_port);
         if let Some((locked, record, _)) = family {
             locked.save(&record).map_err(|e| format!("{e:#}"))?;
             if port != host_port {

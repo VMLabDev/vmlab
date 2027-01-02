@@ -29,11 +29,14 @@ const ANSWER: &str = "3";
 /// A connection that says nothing for so long is not the question.
 const FIRST_BYTES: Duration = Duration::from_millis(500);
 
+/// `curl` writes this at its end, also after an error.
+const RAN: &str = "|curl";
+
 /// `curl` could not connect.
-const NOT_CONNECTED: i32 = 7;
+pub(crate) const NOT_CONNECTED: i32 = 7;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Reached {
+pub(crate) enum Reached {
     /// This listener has answered.
     Here,
     /// A program of Windows has answered.
@@ -44,10 +47,12 @@ pub(super) enum Reached {
 
 /// `curl.exe`, when this is WSL in the NAT mode. In the mirrored mode a used port
 /// is an error already.
-pub(super) async fn asker() -> Option<&'static PathBuf> {
+pub(crate) async fn asker() -> Option<&'static PathBuf> {
     static CURL: OnceCell<Option<PathBuf>> = OnceCell::const_new();
     let find = async || {
-        crate::clientd::wsl_distribution()?;
+        if !crate::wsl::is_wsl() {
+            return None;
+        }
         let output = async |program: &str, words: &[&str]| {
             let output = Command::new(program).args(words).output();
             let output = timeout(QUESTION, output).await.ok()?.ok()?;
@@ -63,22 +68,28 @@ pub(super) async fn asker() -> Option<&'static PathBuf> {
 }
 
 /// Asks with this `curl.exe`. The exit code and what came.
-pub(super) async fn curl(program: &PathBuf, url: String) -> Option<(i32, Vec<u8>)> {
-    // Not the `.exe` itself: the entry for it can be gone from the kernel (L3).
-    let output = Command::new("/init")
-        .arg(program)
-        .args(["curl.exe", "-s", "-m", ANSWER, "--noproxy", "*", &url])
-        .current_dir("/")
-        .stdin(Stdio::null())
-        .kill_on_drop(true)
-        .output();
-    let output = timeout(QUESTION, output).await.ok()?.ok()?;
-    Some((output.status.code()?, output.stdout))
+pub(crate) async fn curl(program: &PathBuf, url: String) -> Option<(i32, Vec<u8>)> {
+    for mut init in crate::wsl::inits() {
+        let output = init
+            .arg(program)
+            .args(["curl.exe", "-s", "-m", ANSWER, "--noproxy", "*"])
+            .args(["-w", RAN, &url])
+            .current_dir("/")
+            .stdin(Stdio::null())
+            .kill_on_drop(true)
+            .output();
+        let output = timeout(QUESTION, output).await.ok()?.ok()?;
+        // Without the word the answer is one of `/init`, which did not start it.
+        if let Some(came) = output.stdout.strip_suffix(RAN.as_bytes()) {
+            return Some((output.status.code()?, came.to_owned()));
+        }
+    }
+    None
 }
 
 /// Asks who gets the connections of Windows to this port. Connections that come
 /// meanwhile are given back, so none is lost.
-pub(super) async fn who_answers<F: Future<Output = Option<(i32, Vec<u8>)>>>(
+pub(crate) async fn who_answers<F: Future<Output = Option<(i32, Vec<u8>)>>>(
     listener: &TcpListener,
     curl: impl Fn(String) -> F,
 ) -> io::Result<(Reached, Vec<TcpStream>)> {

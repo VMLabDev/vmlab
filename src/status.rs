@@ -635,6 +635,19 @@ pub struct ForwardStatus {
     /// or 0 while the client has not chosen a free one yet.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub client: Option<AtClient>,
+    /// On WSL, when Windows programs do not reach the forward, or nobody knows yet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub windows: Option<AtWindows>,
+}
+
+/// The port of a forward on WSL, as Windows programs see it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AtWindows {
+    /// vmlab asks Windows who answers there.
+    Asking,
+    /// A program of Windows answers there, and not the machine.
+    Taken,
 }
 
 /// A port forward at the client of a server.

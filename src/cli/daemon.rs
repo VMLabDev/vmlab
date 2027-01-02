@@ -58,7 +58,10 @@ async fn start_supervisor(sock: &Path) -> Result<SupClient> {
     let last = Instant::now() + EXISTING_WAIT;
     let mut scoped = true;
     let mut again = 0;
-    let mut child = Some(launch(&mut scoped)?);
+    let mut child = match start_through_systemd(last).await {
+        true => None,
+        false => Some(launch(&mut scoped)?),
+    };
     loop {
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
         if let Ok(client) = SupClient::connect(sock).await {
@@ -105,6 +108,60 @@ async fn start_supervisor(sock: &Path) -> Result<SupClient> {
         "supervisor did not come up — check {}",
         crate::paths::state_dir().join("vmlabd.log").display()
     )
+}
+
+/// In WSL the `/init` of a shell stays as long as a program that was started from
+/// the shell, and keeps the distribution running (H4 of
+/// `docs/plans/windows-install/DESIGN.md`). So there the systemd of the user runs
+/// `vmlab daemon start`, as the unit does. `false` where that is not needed, or did
+/// not work, as in a distribution without systemd.
+async fn start_through_systemd(last: Instant) -> bool {
+    let is_needed = crate::wsl::is_wsl()
+        && !super::daemon_unit::is_in_a_service()
+        && crate::paths::runtime_of_supervisor() != RuntimeOfSupervisor::BelowTmp;
+    let Ok(exe) = crate::paths::vmlab_exe() else {
+        return false;
+    };
+    if !is_needed {
+        return false;
+    }
+    let status = service_command(&exe, std::env::vars_os()).status();
+    let status = tokio::time::timeout_at(last, status).await;
+    let is_started = matches!(&status, Ok(Ok(status)) if status.success());
+    if !is_started {
+        tracing::debug!(?status, "systemd did not start vmlabd");
+    }
+    is_started
+}
+
+/// The program gets the environment of this one. Names and values that systemd
+/// does not take are left out.
+fn service_command(
+    exe: &Path,
+    variables: impl Iterator<Item = (std::ffi::OsString, std::ffi::OsString)>,
+) -> Command {
+    let is_name = |name: &str| {
+        let good = |c: char| c.is_ascii_alphanumeric() || c == '_';
+        !name.is_empty() && name.chars().all(good) && !name.starts_with(|c: char| c.is_numeric())
+    };
+    let mut command = Command::new("systemd-run");
+    command.args(["--user", "--quiet", "--collect", "--wait"]);
+    for (name, value) in variables {
+        if let (Some(name), Some(value)) = (name.to_str(), value.to_str())
+            && is_name(name)
+            && !value.contains(char::is_control)
+        {
+            // Without the value, which would be in the list of processes.
+            command.arg(format!("--setenv={name}"));
+        }
+    }
+    command.arg("--").arg(exe).args(["daemon", "start"]);
+    if let RuntimeOfSupervisor::Session(dir) = crate::paths::runtime_of_supervisor() {
+        command.env("XDG_RUNTIME_DIR", dir);
+    }
+    command.stdin(Stdio::null()).stdout(Stdio::null());
+    command.stderr(Stdio::null());
+    command
 }
 
 /// Spawn a supervisor in a scope of its own, or without one where there is no
@@ -895,6 +952,33 @@ mod tests {
         let pid: i32 = pid.trim_start_matches("PID=").parse().unwrap();
         assert_ne!(sid, ours, "the supervisor stayed in the spawner's session");
         assert_eq!(sid, pid, "the supervisor leads its own session");
+    }
+
+    #[test]
+    fn h4_systemd_gets_the_names_of_the_variables_and_never_a_value() {
+        let variables = [
+            ("XDG_STATE_HOME", "/home/ann/state"),
+            ("BASH_FUNC_x%%", "() { :; }"),
+            ("TWO_LINES", "a\nb"),
+            ("1ST", "a"),
+        ];
+        let variables = variables.map(|(name, value)| (name.into(), value.into()));
+        let command = service_command(Path::new("/usr/local/bin/vmlab"), variables.into_iter());
+        let words: Vec<_> = command.as_std().get_args().collect();
+        assert_eq!(
+            words,
+            [
+                "--user",
+                "--quiet",
+                "--collect",
+                "--wait",
+                "--setenv=XDG_STATE_HOME",
+                "--",
+                "/usr/local/bin/vmlab",
+                "daemon",
+                "start",
+            ]
+        );
     }
 
     const REGISTRATION_HELPER: &str = "VMLAB_TEST_REGISTRATION_HELPER";

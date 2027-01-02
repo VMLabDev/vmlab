@@ -25,6 +25,7 @@ case "$1" in
     : > "target/guest-package/vmlab-guest-$2.tar.gz"
     : > "target/guest-package/vmlab-guest-$2.tar.gz.sha256"
     ;;
+  ci::windows-command-build) : > "$2" ;;
   ci::hv-package | ebpf-build) ;;
   *) echo "just stub: unexpected recipe $1" >&2; exit 2 ;;
 esac
@@ -135,6 +136,7 @@ class DistLockedTest(unittest.TestCase):
         self.assertEqual(done.returncode, 0, done.stderr)
         for name in ("vmlab", "vmlab-fastpath", "vmlab-port"):
             self.assertTrue((self.root / f"target/dist/{name}-9.9.9-linux-x86_64").is_file())
+        self.assertTrue((self.root / "target/dist/vmlab-windows-9.9.9-x86_64.exe").is_file())
         port = self.must(str(self.root / "target/dist/vmlab-port-9.9.9-linux-x86_64"))
         self.assertIn("9.9.9", port.stdout)
         self.assertEqual(self.tracked(), before, "the stamp was not put back")
