@@ -84,8 +84,8 @@ use vmlab_hv_proto::control::{
     Capability, ClientMsg, Command, ErrorCode, Event, Outcome, RunState, ServerMsg, ShutdownReason,
 };
 use vmlab_hv_proto::machine::{
-    Accel, Arch, Audio, AudioDevice, Boot, Disk, DiskFormat, FsShare, GuestFiles, MachineDescription,
-    Nic, NicAttachment, PciAddress, SerialPort,
+    Accel, Arch, Audio, AudioDevice, Boot, Disk, DiskFormat, FsShare, GuestFiles,
+    MachineDescription, Nic, NicAttachment, PciAddress, SerialPort,
 };
 
 /// Assert that `value` serializes to exactly `json` and parses back.
