@@ -84,8 +84,8 @@ use vmlab_hv_proto::control::{
     Capability, ClientMsg, Command, ErrorCode, Event, Outcome, RunState, ServerMsg, ShutdownReason,
 };
 use vmlab_hv_proto::machine::{
-    Accel, Arch, Audio, AudioDevice, Boot, Disk, DiskFormat, FsShare, MachineDescription, Nic,
-    NicAttachment, PciAddress, SerialPort,
+    Accel, Arch, Audio, AudioDevice, Boot, Disk, DiskFormat, FsShare, GuestFiles, MachineDescription,
+    Nic, NicAttachment, PciAddress, SerialPort,
 };
 
 /// Assert that `value` serializes to exactly `json` and parses back.
@@ -311,6 +311,49 @@ fn the_files_of_the_sep_are_no_part_of_a_snapshot() {
     assert_eq!(machine.snapshot_digest(), digest);
 }
 
+/// An install for the whole machine has its version in the path of the
+/// firmware. A snapshot restores after an update, and one from an install
+/// in a home, which had one path for every version, does too.
+#[test]
+fn a_snapshot_survives_an_update_of_the_install() {
+    let with_firmware_in = |folder: &str| {
+        let mut machine = sample_machine();
+        machine.boot = Boot::Kernel {
+            kernel: format!("{folder}/x86_64/vmlinuz").into(),
+            initrd: Some(format!("{folder}/x86_64/initramfs").into()),
+            cmdline: "quiet".into(),
+            dtb: None,
+        };
+        machine.nics[0].rom = Some(format!("{folder}/firmware/virtio-net.rom").into());
+        machine
+    };
+    let home = "/home/ann/.local/share/vmlab/guest";
+    let installed = |folder: &str| {
+        let mut machine = with_firmware_in(folder);
+        machine.guest_files = Some(GuestFiles {
+            folder: folder.into(),
+            digest_as: home.into(),
+        });
+        machine
+    };
+    let first = installed("/usr/local/lib/vmlab/1.0.0-aaaaaaaa/guest");
+    let second = installed("/usr/local/lib/vmlab/1.1.0-bbbbbbbb/guest");
+    assert_eq!(first.snapshot_digest(), second.snapshot_digest());
+    let before = with_firmware_in(home);
+    assert_eq!(first.snapshot_digest(), before.snapshot_digest());
+
+    // A firmware of another place is another machine, as before.
+    let mut other = second.clone();
+    other.nics[0].rom = Some("/opt/virtio-net.rom".into());
+    assert_ne!(other.snapshot_digest(), second.snapshot_digest());
+
+    let json = serde_json::to_value(&before).unwrap();
+    assert!(json.get("guest_files").is_none());
+    let json = serde_json::to_value(&first).unwrap();
+    let parsed: MachineDescription = serde_json::from_value(json).unwrap();
+    assert_eq!(parsed, first);
+}
+
 /// The gate of that port on its USB 2.0 PHY (phase macos-m1 MC6q, card
 /// #2840): off the wire when false.
 #[test]
@@ -410,6 +453,7 @@ fn sample_machine() -> MachineDescription {
         apple_sep_state: None,
         apple_sep_session: None,
         template_stores: Vec::new(),
+        guest_files: None,
         serial_log_port: Default::default(),
         hyperv: vec![],
         display: None,

@@ -399,6 +399,13 @@ impl Hypervisor for VmlabHv {
         };
         description.ksm = spec.ksm;
         description.template_stores = vmlab_disk::shared::stores();
+        description.guest_files =
+            crate::own_parts::OwnParts::of_this_vmlab()
+                .guest()
+                .map(|folder| vmlab_hv_proto::machine::GuestFiles {
+                    folder,
+                    digest_as: crate::paths::data_dir().join("guest"),
+                });
         if let Some(warning) = description.ksm_warning() {
             tracing::warn!("{warning}");
         }
