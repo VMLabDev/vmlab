@@ -8,7 +8,7 @@ set -eu
 export -n CLOUDFLARE_API_TOKEN CLOUDFLARE_ACCOUNT_ID
 commit=$(git rev-parse HEAD)
 bash scripts/docs-build-pinned.sh
-cp install.sh docs/_site/
+cp install.sh install.ps1 docs/_site/
 
 # Wrangler errors can include the account URL.
 export CLOUDFLARE_API_TOKEN CLOUDFLARE_ACCOUNT_ID

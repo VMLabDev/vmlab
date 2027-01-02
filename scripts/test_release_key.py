@@ -128,6 +128,7 @@ class Machine:
         dist.mkdir()
         for name in [f'vmlab-{version}-linux-x86_64', f'vmlab-fastpath-{version}-linux-x86_64',
                      f'vmlab-port-{version}-linux-x86_64',
+                     f'vmlab-windows-{version}-x86_64.exe',
                      f'vmlab-guest-{version}.tar.gz', f'vmlab-hv-{version}-linux-x86_64.tar.gz',
                      f'vmlab-system-{version}.tar.gz']:
             (dist / name).write_bytes(name.encode())

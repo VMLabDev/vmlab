@@ -43,6 +43,8 @@ class ReleaseDryRun(unittest.TestCase):
         (self.dist / self.helper).write_text('#!/bin/sh\nexit 2\n')
         self.port = 'vmlab-port-1.2.3-linux-x86_64'
         (self.dist / self.port).write_text('#!/bin/sh\nexit 3\n')
+        self.proxy = 'vmlab-windows-1.2.3-x86_64.exe'
+        (self.dist / self.proxy).write_bytes(b'Windows command')
         self.system = 'vmlab-system-1.2.3.tar.gz'
         for name in ['vmlab-guest-1.2.3.tar.gz', 'vmlab-hv-1.2.3-linux-x86_64.tar.gz', self.system]:
             (self.dist / name).write_bytes(b'fixture')
@@ -873,6 +875,18 @@ fi
         self.assertFalse((self.root / 'installed').exists())
         self.assertFalse((self.root / 'guest').exists())
 
+    def test_fetch_checks_the_windows_command(self):
+        result, work = self.fetch(self.proxy)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.verified_with(), ['--key'])
+        self.assertEqual((work / self.proxy).read_bytes(), b'Windows command')
+        (work / self.proxy).unlink()
+        (self.dist / self.proxy).write_bytes(b'changed')
+        result, work = self.fetch(self.proxy)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('checksum mismatch', result.stderr)
+        self.assertEqual(list(work.iterdir()), [])
+
     def test_fetch_refuses_existing_destinations(self):
         name = f'{self.HV}.tar.gz'
         dest = self.root / 'fetched' / name
@@ -1009,7 +1023,7 @@ fi
 
     def test_provenance_and_checksums(self):
         data = json.loads((self.dist / 'provenance.json').read_text())
-        self.assertEqual(len(data['subject']), 6)
+        self.assertEqual(len(data['subject']), 7)
         self.assertEqual(data['predicateType'], 'https://slsa.dev/provenance/v1')
         # Built on a named host from a named commit, not by a GitHub workflow.
         builder = data['predicate']['runDetails']['builder']['id']
@@ -1027,7 +1041,7 @@ fi
             self.assertEqual(digest, hashlib.sha256((self.dist / name).read_bytes()).hexdigest())
 
     def test_missing_release_asset(self):
-        for name in [self.asset, self.helper]:
+        for name in [self.asset, self.helper, self.proxy]:
             (self.dist / name).rename(self.root / name)
             with self.assertRaises(ValueError):
                 ASSETS.prepare(self.dist, '1.2.3', COMMIT, 'helios')

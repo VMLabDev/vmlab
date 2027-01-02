@@ -30,7 +30,7 @@ GitHub builds no version any more: `just release::local --display rebuild` runs
 that rebuild before the build.
 
 A version for publishing is `just release::local`, which wraps `buildbox::dist`:
-it calculates the version, builds here, and puts the six assets with
+it calculates the version, builds here, and puts the seven assets with
 `SHA256SUMS`, `provenance.json` and the signature into a release directory.
 `just release::publish` uploads that directory. The image also holds the
 pinned cosign that signs and verifies a release (`scripts/install-cosign.sh`
@@ -51,7 +51,7 @@ to the one in `Cargo.toml`.
 | `vmlab-<version>-linux-x86_64` | `cargo build --release --bin vmlab`, named as CI names the release asset |
 | `vmlab-fastpath-<version>-linux-x86_64` | `cargo build --release --bin vmlab-fastpath`: the eBPF fast path's privileged helper, the only binary `install.sh` grants CAP_BPF and CAP_NET_ADMIN |
 | `vmlab-port-<version>-linux-x86_64` | `cargo build --release -p vmlab-port`: the port service of server mode (unfinished), which `vmlab server install` copies to where root owns it |
-| `vmlab-windows-<version>-x86_64.exe` | `just ci::windows-command-build`, from `windows/`: the command on Windows that runs vmlab in WSL (unfinished), with the toolchain of the Windows agents and without a signature. No release has it yet |
+| `vmlab-windows-<version>-x86_64.exe` | `just ci::windows-command-build` builds the WSL command in `windows/` with the Windows agent toolchain. The signed manifest covers it. It has no Authenticode signature. |
 | `vmlab-guest-<version>.tar.gz` and `.sha256` | `just guest-package`, which fails if any target is missing |
 | `vmlab-hv-<version>-linux-x86_64.tar.gz` and `.sha256` | `just ci::hv-package`, using the in-tree `hv/` crates and root `Cargo.lock` |
 | `vmlab-system-<version>.tar.gz` and `.sha256` | `build/dist.sh`, from `build/vmlab-daemon.service`: the systemd unit of the daemon, for an install for the whole machine |
