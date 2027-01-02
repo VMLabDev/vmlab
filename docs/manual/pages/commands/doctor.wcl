@@ -31,6 +31,8 @@ page cmd_doctor {
     When `vmlab_hv` in the [host configuration](ref_host) names a vmlab-hv of
     another version than vmlab, doctor warns and names the setting. Each
     start of a machine gives the same warning.
+    On WSL 2 a note says when the distribution had no update for more than 30
+    days, with the command. Updates come only while it runs.
     It names the [template store](guide_templates) in use and what chose it,
     and says what to do when your account cannot open it.
     Outside a lab, allow at least 2 GiB of available RAM and 10 GiB of
