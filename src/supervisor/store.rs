@@ -611,12 +611,13 @@ pub async fn scan_uses(folder: PathBuf) -> Result<Value, CommandError> {
                     .into_iter()
                     .map(|disk| (disk.path.clone(), disk.path))
                     .collect();
-                count += disks.len();
                 let lab = uses::Lab {
                     root: &root,
                     data: &data,
                 };
-                store.note_disks(lab, &disks)?;
+                let unread = store.scan_disks(lab, &disks)?;
+                count += disks.len() - unread.len();
+                found.unread.extend(unread);
             }
             found.labs.push((root, count));
         }

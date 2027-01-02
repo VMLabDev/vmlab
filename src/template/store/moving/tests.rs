@@ -184,6 +184,35 @@ fn a_version_moves_and_labs_find_it_at_the_old_place() {
     }
 }
 
+#[test]
+fn an_unread_backing_file_keeps_the_moved_versions_held() {
+    use crate::template::store_view::ScannedUses;
+
+    let f = Fixture::installed();
+    f.store.move_version(&v("1")).unwrap();
+    let root = f.home.path();
+    let lab = uses::Lab { root, data: root };
+    let disk = root.join("disk.qcow2");
+    qimg::tool().create_linked_clone(&f.clone(), &disk).unwrap();
+    let disks = [(disk.clone(), disk.clone())];
+    let saved = root.join("saved");
+    fs::rename(f.clone(), &saved).unwrap();
+    let mut found = ScannedUses {
+        unread: f.store.scan_disks(lab, &disks).unwrap(),
+        moved: vec![v("1")],
+        ..Default::default()
+    };
+    assert_eq!(found.unread, [disk]);
+    assert!(!found.can_forget_moved());
+    assert!(f.store.is_marked(&v("1")));
+
+    fs::rename(saved, f.clone()).unwrap();
+    found.unread = f.store.scan_disks(lab, &disks).unwrap();
+    assert!(found.can_forget_moved());
+    f.store.forget_moved().unwrap();
+    assert!(f.store.is_marked(&v("1")));
+}
+
 /// A link that a disk needs stays when the list has it.
 #[test]
 fn a_known_lab_keeps_the_version_and_its_link() {
@@ -300,6 +329,14 @@ fn the_process_that_ends() {
     let Some(home) = std::env::var_os(HOME) else {
         return;
     };
+    rustix::process::setrlimit(
+        rustix::process::Resource::Core,
+        rustix::process::Rlimit {
+            current: Some(0),
+            maximum: Some(0),
+        },
+    )
+    .unwrap();
     let shared = PathBuf::from(std::env::var_os(SHARED).unwrap());
     let last = std::env::var(STEP).unwrap();
     open(&shared, Path::new(&home))
@@ -353,6 +390,7 @@ fn a_break_at_each_step() {
                 .output()
                 .unwrap();
             use std::os::unix::process::ExitStatusExt as _;
+            assert!(!out.status.core_dumped());
             assert_eq!(
                 out.status.signal(),
                 Some(nix::libc::SIGABRT),

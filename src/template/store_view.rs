@@ -309,12 +309,19 @@ pub struct TemplateUse {
 /// What `store.scan_uses` found.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ScannedUses {
-    /// Each lab, with how many of its disks were looked at.
+    /// Each lab, with how many disk chains were read to the end.
     pub labs: Vec<(std::path::PathBuf, usize)>,
-    /// Folders that could not be read, so a lab can be in them.
+    /// Folders that could not be read and disks with incomplete backing chains.
     pub unread: Vec<std::path::PathBuf>,
     /// The versions that are held for labs which nobody knows of.
     pub moved: Vec<StoredVersion>,
+}
+
+impl ScannedUses {
+    /// An unknown backing file could be any of the moved versions.
+    pub(crate) fn can_forget_moved(&self) -> bool {
+        self.unread.is_empty() && !self.moved.is_empty()
+    }
 }
 
 /// What `store.forget_uses` did.

@@ -161,9 +161,13 @@ pub(super) async fn look(folders: &[PathBuf]) -> Running {
 }
 
 fn look_at_processes(folders: &[PathBuf]) -> Running {
+    classify(folders, processes())
+}
+
+fn classify(folders: &[PathBuf], processes: Vec<Process>) -> Running {
     let mine = crate::paths::self_exe().ok();
     let mut running = Running::default();
-    for process in processes() {
+    for process in processes {
         if process.is("__supervisord") && process.is_in(folders) {
             let is_mine = process.program() == mine;
             running.supervisors.push((process.pid, is_mine));
@@ -173,20 +177,20 @@ fn look_at_processes(folders: &[PathBuf]) -> Running {
                 name: word("--lab"),
                 root: word("--root").into(),
             });
-        } else if process.words.iter().any(|word| names_a_lab(word, folders)) {
+        } else {
+            let cmdline = process.words.join("\0");
+            if !folders
+                .iter()
+                .any(|dir| crate::qemu::process::runs_in_labs(cmdline.as_bytes(), dir))
+            {
+                continue;
+            }
             let program = process.words[0].rsplit('/').next().unwrap_or_default();
             running.others.push((process.pid, program.to_owned()));
         }
     }
     running.labs.sort_by(|a, b| a.name.cmp(&b.name));
     running
-}
-
-/// Whether a word has a path of the sockets of a machine in it.
-fn names_a_lab(word: &str, folders: &[PathBuf]) -> bool {
-    folders
-        .iter()
-        .any(|folder| word.contains(&format!("{}/labs/", folder.display())))
 }
 
 impl Running {
@@ -242,7 +246,9 @@ impl Running {
         }
         if self.labs.is_empty() {
             for (pid, program) in &self.others {
-                what.push(format!("{program} (process {pid})"));
+                what.push(format!(
+                    "{program} (process {pid}, still using a lab socket without a lab daemon)"
+                ));
             }
         }
         if what.is_empty() {
@@ -297,4 +303,30 @@ pub(super) async fn stop(folders: &[PathBuf], running: &Running) -> Result<()> {
         }
         tokio::time::sleep(Duration::from_millis(200)).await;
     }
+}
+
+#[test]
+fn only_machines_and_their_helpers_block_an_upgrade() {
+    let folders = [PathBuf::from("/run/vmlab")];
+    let process = |pid, words: &str| Process {
+        pid,
+        words: words.split_whitespace().map(String::from).collect(),
+        runtime: None,
+    };
+    let readers = vec![
+        process(1, "vmlab-viewer /run/vmlab/labs/a/vm/display.sock"),
+        process(2, "tail -f /run/vmlab/labs/a/vm/log"),
+    ];
+    assert!(classify(&folders, readers).is_empty());
+    let list = vec![
+        process(3, "vmlab-hv --control /run/vmlab/labs/a/vm/control.sock"),
+        process(4, "virtiofsd --socket-path /run/vmlab/labs/a/vm/fs.sock"),
+    ];
+    let running = classify(&folders, list);
+    assert!(!running.has_no_work());
+    assert_eq!(
+        running.others,
+        [(3, "vmlab-hv".into()), (4, "virtiofsd".into())]
+    );
+    assert!(running.in_words().contains("virtiofsd (process 4"));
 }

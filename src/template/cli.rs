@@ -1071,8 +1071,8 @@ async fn scan_uses(sup: &SupClient, folder: PathBuf, yes: bool) -> Result<()> {
         println!("{}: {disks} disk(s)", lab.display());
     }
     println!("{} lab(s) found", found.labs.len());
-    for folder in &found.unread {
-        println!("not read: {}", folder.display());
+    for path in &found.unread {
+        println!("not read: {}", path.display());
     }
     if found.moved.is_empty() {
         return Ok(());
@@ -1080,6 +1080,10 @@ async fn scan_uses(sup: &SupClient, folder: PathBuf, yes: bool) -> Result<()> {
     println!("\nHeld because of their move alone, or for the labs above too:");
     for version in &found.moved {
         println!("  {version}");
+    }
+    if !found.can_forget_moved() {
+        println!("Incomplete scan. All moved versions stay held. Fix the paths and scan again.");
+        return Ok(());
     }
     let question = "Does your account have no other lab from before the move? With yes, only the \
                     labs that vmlab knows hold these templates from now on.";
