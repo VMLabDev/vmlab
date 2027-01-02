@@ -341,12 +341,12 @@ const JUMP_GENERATION_LAST: u64 = JUMP_GENERATIONS;
 /// The sets of the jump cache, a power of two. With 4,096 places of one entry
 /// a boot of macOS found the code of another PC in the place in 60 % of its
 /// misses, and that of the same PC in another address space in 21 % (card
-/// #3048). With 16,384 it was 36 % in a login, and two entries for each place
-/// answer more than twice the places do (macos-m1 card #3866).
-pub const JUMP_SETS: usize = 16384;
+/// #3048), and with 16,384 in 36 % of those of a login. Two entries for each
+/// place answer more than twice the places do (macos-m1 card #3866).
+pub const JUMP_SETS: usize = 32768;
 /// The entries of a set.
 pub const JUMP_WAYS: usize = 2;
-/// The entries of the jump cache (1 MiB).
+/// The entries of the jump cache: 2 MiB, one huge page (`small::Table`).
 pub const JUMP_ENTRIES: usize = JUMP_SETS * JUMP_WAYS;
 /// The sets of the jump cache that the PCs of one 4 KiB page take
 /// (`jump_index` drops the low two bits).
@@ -394,7 +394,7 @@ fn jump_mapping(pc: u64, span: u64) -> (u64, u32) {
 
 /// The parts of the jump cache that `JumpFilter` tells apart, and the sets
 /// of one: those of the PCs of one page in one address space.
-const PARTS: usize = 16;
+const PARTS: usize = 32;
 const PART: usize = JUMP_SETS / PARTS;
 const _: () = assert!(PART >= PAGE_JUMPS);
 
@@ -410,8 +410,9 @@ const FILTER_PLACES: usize = 1 << 14;
 struct JumpFilter {
     /// For each place of a mapping, the generation that it counts (the bits
     /// `JUMP_GENERATIONS`; another one counts nothing), so that an emptying
-    /// writes none of them. Below it how many entries there are in the bits
-    /// 0 to 15, and in 16 to 31 the parts that got one since there was none.
+    /// writes none of them. Below it how many entries there are in the low
+    /// `COUNT_BITS`, and above them a bit for each part that got one since there
+    /// was none.
     counts: Box<[Cell<u64>]>,
     /// The generation of now.
     generation: Cell<u64>,
@@ -419,7 +420,10 @@ struct JumpFilter {
     sizes: Cell<u64>,
 }
 
-const _: () = assert!(JUMP_ENTRIES < 1 << 16 && PARTS == 16);
+/// The bits of a count of entries (`JumpFilter::counts`).
+const COUNT_BITS: u32 = 17;
+const _: () = assert!(JUMP_ENTRIES < 1 << COUNT_BITS && PARTS == 32);
+const _: () = assert!(1 << (COUNT_BITS as usize + PARTS) <= JUMP_GENERATION_STEP);
 
 impl JumpFilter {
     fn new() -> Self {
@@ -450,7 +454,7 @@ impl JumpFilter {
         let (number, within) = entry.mapping();
         self.sizes.set(self.sizes.get() | 1 << within);
         let (place, count) = self.count(number, within);
-        place.set((count + 1) | 1 << (16 + index / PART));
+        place.set((count + 1) | 1 << (COUNT_BITS as usize + index / PART));
     }
 
     /// `entry`, which `note` counted, leaves the jump cache. One of a
@@ -463,7 +467,8 @@ impl JumpFilter {
         let (number, within) = entry.mapping();
         let (place, count) = self.count(number, within);
         let left = count - 1;
-        place.set(if left & 0xffff == 0 { 0 } else { left });
+        let none = left & ((1 << COUNT_BITS) - 1) == 0;
+        place.set(if none { 0 } else { left });
     }
 
     /// The jump cache holds nothing, and starts `generation`. `again`: the
@@ -493,11 +498,11 @@ impl JumpFilter {
             let last = ((page & ((1 << within) - 1)) + count - 1) >> within;
             // A look at all entries costs less than that many counts.
             if last >= JUMP_ENTRIES as u64 / 8 {
-                return (1 << PARTS) - 1;
+                return u32::MAX;
             }
             for n in 0..=last {
                 let number = ((page >> within) + n) & (JUMP_PAGES >> within);
-                parts |= (self.count(number, within).1 >> 16) as u32 & 0xffff;
+                parts |= (self.count(number, within).1 >> COUNT_BITS) as u32;
             }
         }
         parts
@@ -520,6 +525,9 @@ pub struct JumpDrops {
 const SPACE_SETS: usize = 1 << 10;
 const SPACE_WAYS: usize = 4;
 
+/// The spaces of one set, each with its number.
+type SpaceSet = [Cell<(u64, u32)>; SPACE_WAYS];
+
 /// The numbers of the address spaces in the keys of the jump cache. A space
 /// that is dropped gets a new number, and its entries of before never hit
 /// again: no look at the entries (card #2990).
@@ -527,7 +535,7 @@ struct JumpSpaces {
     /// The number of each space that the owner named last, beside its name:
     /// 64 KiB. A space that lost its place gets a new number, as one that was
     /// dropped does. The number 0 is none.
-    numbers: Box<[[Cell<(u64, u32)>; SPACE_WAYS]]>,
+    numbers: Box<[SpaceSet]>,
     /// The next number that no entry has.
     next: Cell<u32>,
     /// The space of now, as the owner names it.
@@ -1004,7 +1012,7 @@ pub struct Jit {
     retired_part: usize,
     /// The jump cache. Compiled code reads it, and the thunk of a run fills
     /// it while the run holds the JIT shared (`fill_shared`).
-    jump: Box<[JumpSet]>,
+    jump: small::Table<JumpSet>,
     /// Cells, so that the thunk of a run that serves the last instruction
     /// of a block can change the translation (`clear_jumps_shared`,
     /// `set_jump_space_shared`, card T3-D2).
@@ -1182,9 +1190,9 @@ impl Jit {
             shared: None,
             retired: sets(),
             retired_part: parts,
-            jump: (0..JUMP_SETS)
-                .map(|_| JumpSet([const { Cell::new(JumpEntry::EMPTY) }; JUMP_WAYS]))
-                .collect(),
+            jump: small::Table::new(JUMP_SETS, || {
+                JumpSet([const { Cell::new(JumpEntry::EMPTY) }; JUMP_WAYS])
+            }),
             jump_generation: Cell::new(JUMP_GENERATION_STEP),
             jump_code: Cell::new(JUMP_GENERATION_STEP),
             jump_space: Cell::new(

@@ -2357,7 +2357,8 @@ fn an_entry_comes_back_for_its_physical_address_until_code_ends() {
     let mut block = Looping::new();
     let entry = block.compile(&mut jit, NextPc::Absolute(word(5)), 9);
     let (pc, phys) = (0x40_0000_0100u64, 0x8_0000_4100u64);
-    let hide: [(&str, fn(&mut Jit)); 4] = [
+    type Change = (&'static str, fn(&mut Jit));
+    let hide: [Change; 4] = [
         ("new controls", |jit| jit.hide_jumps()),
         ("a page", |jit| jit.drop_jump_pages(0x40_0000_0100 >> 12, 1)),
         ("a page twice", |jit| {
@@ -2388,7 +2389,7 @@ fn an_entry_comes_back_for_its_physical_address_until_code_ends() {
         jit.drop_jump_pages(pc >> 12, 1);
         assert_eq!(jit.jump_target(pc, 9), None, "{name}");
     }
-    let end: [(&str, fn(&mut Jit)); 4] = [
+    let end: [Change; 4] = [
         ("code ended", |jit| jit.clear_jumps()),
         ("code ended, then new controls", |jit| {
             jit.clear_jumps();
@@ -2436,7 +2437,7 @@ fn a_page_drop_of_the_jump_cache_drops_that_page_in_every_space_and_no_other() {
     let (first, last) = (0x4000_0000u64, 0x4000_0ffeu64);
     let (next, alias) = (0x4000_1000u64, first + 4 * JUMP_SETS as u64);
     assert_eq!(jump_index(first, 0), jump_index(alias, 0));
-    assert!(JUMP_WAYS == 2);
+    const { assert!(JUMP_WAYS == 2) };
     jit.set_jump_space(1);
     jit.fill(first, 9, 12, &entry);
     jit.fill(next, 9, 12, &entry);

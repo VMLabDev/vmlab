@@ -10361,25 +10361,28 @@ mod tests {
         }
     }
 
-    /// Card J10: three blocks `JUMP_SETS` instructions apart take the same
+    /// Card J10: three blocks a multiple of `JUMP_SETS` instructions apart take the same
     /// set of the jump cache, which has two entries, so that each exit misses
-    /// it. The thunk serves the miss with the code of the next block, and the run does not come
-    /// back to the loop for it. The registers are those of the interpreter,
-    /// and of a run that comes back for every miss.
+    /// it. The thunk serves the miss with the code of the next block, and the
+    /// run does not come back to the loop for it. The registers are those of the
+    /// interpreter, and of a run that comes back for every miss.
     #[test]
     fn a_miss_of_the_jump_cache_is_served_without_a_return_to_the_loop() {
         const APART: usize = 4 * jit::JUMP_SETS;
         const OTHER: u64 = BASE + APART as u64;
-        const THIRD: u64 = OTHER + APART as u64;
+        // Far enough for a place of its own in the cache of blocks.
+        const FAR: usize = 4 << 20;
+        const _: () = assert!(FAR.is_multiple_of(APART));
+        const THIRD: u64 = BASE + FAR as u64;
         const _: () = assert!(jit::JUMP_WAYS == 2);
         assert_eq!(jit::jump_index(BASE, 0), jit::jump_index(OTHER, 0));
         let make = |jit: bool, serve: bool| {
-            let mut data = vec![0u8; 2 * APART + 0x1000];
+            let mut data = vec![0u8; FAR + 0x1000];
             // add x0, x0, #1 ; br x2 / add x1, x1, #1 ; br x4 / the same ; br x3
             for (at, words) in [
                 (0usize, [0x9100_0400u32, 0xd61f_0040]),
                 (APART, [0x9100_0421, 0xd61f_0080]),
-                (2 * APART, [0x9100_0421, 0xd61f_0060]),
+                (FAR, [0x9100_0421, 0xd61f_0060]),
             ] {
                 for (n, word) in words.iter().enumerate() {
                     data[at + n * 4..at + n * 4 + 4].copy_from_slice(&word.to_le_bytes());
