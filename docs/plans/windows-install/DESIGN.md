@@ -507,6 +507,21 @@ another one that ends after a named step. The script that users get has neither.
 | X6 | Smart App Control on | vmlab is installed, `vmlab.exe` does not start, the text is right, exit code 1. The line that it names works |
 | X2 | Arm | Not tried: no such computer |
 
+The update, the upgrade and the removal (part 4), in a VM of the same kind and with the same copies of
+the script. Two distributions of the user had v0.51.0-alpha and v0.53.0-alpha, each with an aarch64
+lab and a snapshot of it. "The lab works" means: it starts with its state, takes a change, and the
+snapshot from the old vmlab brings the old state back.
+
+| | Tried | Result |
+|---|---|---|
+| U2 | The plain line and `-Distribution`, both without a terminal | Exit code 1. The SHA-256 of 9,288 files and links in the distribution is the same before and after |
+| U2, B1 | From v0.53.0-alpha with its lab running, yes to each question | The copy of 2.7 GB is made, the lab is stopped after its question, the templates move to the shared store and the old programs are gone. The lab works |
+| B1 | A break after the copy, then the same line | The next run offers the copy that is there |
+| B3 | The printed way back to v0.53.0-alpha, each line as it stands | `wsl --import` makes only the last folder of its path, so the lines make the folder first. The copy has the default user, the old vmlab, the files and the lab, and the lab works |
+| R1, R2 | `-Uninstall` after an upgrade in a distribution of the user | The command and its entry in `PATH` are gone, and the running lab goes on. The text names the line that removes vmlab in the distribution |
+| R1 | `-Uninstall` with nothing installed | Exit code 1, and nothing changes |
+| X5, I10 | Yes to the change of `.wslconfig`, no to `wsl --shutdown`, then the same line | It stops before it changes the distribution, and names the shutdown that is still to do |
+
 The 36 words of C2, each followed by the word `last`:
 
 ```text
