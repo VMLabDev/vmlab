@@ -313,7 +313,7 @@ computer, 3010 Windows must restart first, as the MSI of Windows says it.
   `/usr/local/lib/vmlab-setup/`, owned by root (I2 of the machine install), and puts this folder in
   the `PATH` of `install.sh` only. It has 148 MB, and stays for the next update. In an existing
   distribution it is the same, beside a cosign that the user may have. The script never uses
-  `--insecure-skip-signature`. *Test (3):* the pins in both files are equal (`just ci::check`).
+  `--insecure-skip-signature`. It only names it in the way back of B4. *Test (3):* the pins in both files are equal (`just ci::check`).
 - **T4.** The command is a file of the release, `vmlab-windows-<version>-x86_64.exe`, in the signed
   `SHA256SUMS`. `install.sh --version <version> --fetch` downloads and checks it into a new folder
   that only root can write. Windows copies it from `\\wsl.localhost\...`, compares its SHA-256 with
@@ -340,8 +340,10 @@ says how to get around a policy. The script ends with exit code 3.
 | X7 | No administrator rights, or the question for them was refused | "WSL is not installed, and only an administrator can install it. An administrator can run: ..." with the two commands. The same line goes on after that |
 | X8 | A download is blocked. Without an answer of the other side the script tries three times, because PowerShell 5.1 loses a connection at times | The address, the error, and that a proxy or a firewall can be the reason |
 
-- **X5** has four reasons, in this order: `nestedVirtualization=false` in `.wslconfig` (then I10,
-  because WSL gives no warning for it), the policy `AllowNestedVirtualization`, virtualization off
+- **X5** has five reasons, in this order: `nestedVirtualization=false` in `.wslconfig` (then I10,
+  because WSL gives no warning for it), a `.wslconfig` that was changed after WSL started, which the
+  uptime of WSL says (then the text names the `wsl --shutdown` that is still to do, with exit code 1,
+  and what was made stays for the next run), the policy `AllowNestedVirtualization`, virtualization off
   in the firmware, and else: "This processor, or the virtual machine that this Windows runs in,
   gives WSL no nested virtualization. vmlab cannot run x86 machines or containers here." WSL itself
   writes "Nested virtualization is not supported on this machine" in the last case.
@@ -359,44 +361,70 @@ says how to get around a policy. The script ends with exit code 3.
 ## 10. Update, way back, removal (Q7, Q14)
 
 - **U1.** The same line updates. It uses the distribution that the command names, without a question
-  about which one. *Test (4).*
+  about which one and without a copy (B1). That one also comes before a distribution that an earlier
+  run began and did not finish. *Test (4).*
 - **U2.** vmlab comes first, by `install.sh` and its rules for running labs, and then the command.
   So a break leaves a new vmlab with an old command. That works, because vmlab understands each
   number of the contract (C6) that was ever released. *Test (4):* a break between both.
 - **U3.** An older vmlab than the command, as after a change by hand, ignores `VMLAB_WINDOWS` and
   runs in `/`. There it finds no lab, says so and ends with 1. A vmlab that does not know the number
-  stops: "Update vmlab: run the line of the installer again". vmlab shows both versions in `vmlab
-  doctor`. *Test (4).*
+  stops: "Update vmlab: run the line of the installer again". The command has no version of its own
+  but this number, and nothing else can make the two not fit. So `vmlab doctor` shows no version of
+  the command. *Test (4).*
 - **U4.** Windows does not let a program that runs be overwritten, but it can be renamed. So the
   script renames the old one to `vmlab.exe.old`, puts the new one in place, and deletes the old one
-  at the next run. *Test (4):* an update while `vmlab shell` is open.
-- **B1.** Before the script changes a distribution of the user, it offers a copy: `wsl --export
+  at the next run. When that one still runs at the next update, the name is `vmlab.exe.old2`. *Test
+  (4):* an update while `vmlab shell` is open.
+- **U5.** `install.sh` has no terminal here, so its last step, `vmlab account upgrade`, asks nothing
+  and changes nothing. The script runs it again after that, at the terminal of the user, as
+  `install.sh` starts it: as the user, with the groups of now. It asks for each lab by name before it
+  stops it (V2 of the machine install), about the templates and about the old programs. What is not
+  done is in the list of what is left, with exit code 1: an older vmlab in the home, and the labs
+  that an older vmlab still runs. *Test (4):* a running lab, with yes, with no, and without a
+  terminal.
+- **B1.** Before the script upgrades a vmlab that was in a distribution of the user, it offers a
+  copy. It does not at a later update and not when it puts vmlab into a distribution that had none:
+  there `install.sh --uninstall` is the way back. A vmlab before 0.51.0 is refused before the copy,
+  with the steps of section 10 of the machine install. The copy is made with `wsl --export
   <name> <file>.tar`. The question says that this stops the distribution with everything in it, that
   nothing in it can be used until the copy is done, how large its disk is, how much room is free (as
   much as the disk is asked for), and about how long it takes: 1 minute for 1.5 GB. Without room it
   offers another drive. It does not go on without a yes to "upgrade without a copy". The `.vhdx`
   form is twice as fast and was not taken: it fails until **all** distributions have stopped. *Test
   (4).*
-- **B2.** It makes the copy only when no machine of vmlab runs there, as V2 of the machine install.
-  The copy is taken before the first change. An export that fails leaves no file, and the script
-  stops.
+- **B2.** It makes the copy only when no machine of vmlab runs there, as V2 of the machine install:
+  it asks for each lab by name, and one no means no copy, and then the question of B1. The copy is
+  taken before the first change. It has the name `<name>-before-vmlab-<version>-<time>.tar`, and
+  `.part` behind it until it is whole. An export that fails leaves no file, and the script stops.
+  After a break the next run offers the copy that is there before it offers a new one. It looks for
+  it only in the profile of the user, and not on another drive.
 - **B3.** The way back: `wsl --import <name>-before <folder> <file>.tar` brings the copy back under
   a new name, beside the upgraded one, and no other distribution stops for it. The user looks at it,
   and only then removes the other one and sets the default with `wsl --set-default`. The default
   user comes from `default=` in `/etc/wsl.conf`. Without that line it is root, and `wsl --manage
-  <name>-before --set-default-user <user>` repairs it. The script prints these lines with the real
-  names at the end of an upgrade and writes them into `<file>.txt`. *Test (4):* from both versions.
+  <name>-before --set-default-user <user>` repairs it. The command on Windows still names the
+  upgraded distribution after that. It cannot be turned to the other one: a vmlab before 0.54.0 is in
+  the home, where the command does not look, and does not know the folder that it hands over. So the
+  lines remove the command with `-Uninstall`, and the older vmlab is used in a window of WSL. The
+  script prints these lines with the real names at the end of an upgrade and writes them into
+  `<file>.txt`, right after the copy. *Test (4):* from both versions, with the lines as they are.
 - **B4.** Without a copy the way back is the one of `install.sh`: the old version with `--version`,
-  and the links of V3 of the machine install keep the templates in use. The text says that the copy
-  is the safe way.
+  and the links of V3 of the machine install keep the templates in use. For a version before 0.53.0
+  the line has `--insecure-skip-signature`, because `install.sh` stops without a key signature, and
+  the text says so. The question before it says that the copy is the safe way.
 - **B5.** The old `.wslconfig` is in the copy of I10. The text names it, with the `wsl --shutdown`
   that its return needs.
-- **R1.** `-Uninstall` removes the command, its folder and its entry in `PATH`. It does not stop a
-  lab.
-- **R2.** A second question is about the distribution, only when D6 says that the script made it. It
-  lists the labs and templates in it, with their sizes, and wants the name of the distribution
-  typed. Then `wsl --unregister`, which deletes its disk. In another distribution it prints the line
-  for `install.sh --uninstall` and does nothing. *Test (4):* an own and a foreign one.
+- **R1.** `-Uninstall` removes the command, its folder and its entry in `PATH`, without a question,
+  because the line of the installer brings them back. They go also when a distribution stays, and
+  when one is there that is not finished. It needs no connection. It does not stop a lab.
+  A command that runs cannot be deleted. It gets the name of U4, and the last text names the folder.
+- **R2.** The one question is about the distribution, only when D6 says that the script made it, or
+  when an earlier run began it. When the command names another one, both are handled in one run. It
+  lists the labs and templates in it, with their sizes, and the labs that run, and wants the name of
+  the distribution typed. Then `wsl --unregister`, which deletes its disk. Without the name, and
+  without a terminal, it stays, and a later `-Uninstall` finds it by its folder and its mark. In
+  another distribution it prints the line for `install.sh --uninstall` and does nothing. One that
+  does not start cannot show its mark, so it stays too. *Test (4):* an own and a foreign one.
 - **R3.** WSL, the Windows feature, `.wslconfig` and its copies stay, and the last text names them.
 
 ## 11. What was tried
@@ -483,6 +511,31 @@ another one that ends after a named step. The script that users get has neither.
 | T2, T4 | An image with another SHA-256, and a command that changed on its way to Windows | Deleted, exit code 1 |
 | X6 | Smart App Control on | vmlab is installed, `vmlab.exe` does not start, the text is right, exit code 1. The line that it names works |
 | X2 | Arm | Not tried: no such computer |
+
+The update, the upgrade and the removal (part 4), in a VM of the same kind and with the same copies of
+the script. Two distributions of the user had v0.51.0-alpha and v0.53.0-alpha, each with an aarch64
+lab and a snapshot of it. "The lab works" means: it starts with its state, takes a change, and the
+snapshot from the old vmlab brings the old state back.
+
+| | Tried | Result |
+|---|---|---|
+| U2 | The plain line and `-Distribution`, both without a terminal | Exit code 1. The SHA-256 of 9,288 files and links in the distribution is the same before and after |
+| U2, B1 | From v0.53.0-alpha with its lab running, yes to each question | The copy of 2.7 GB is made, the lab is stopped after its question, the templates move to the shared store and the old programs are gone. The lab works |
+| U2, B1 | From v0.51.0-alpha, with a yes to `.wslconfig` and to `wsl --shutdown` too | The question names the distributions that run. Then the same as above, and the lab works |
+| B3, B5 | The printed way back to v0.51.0-alpha | The old vmlab and the lab work in the copy. The lines name the copy of `.wslconfig` |
+| B4 | No copy: from v0.54.0-alpha, and from v0.51.0-alpha in the home | `install.sh --version` brings the older one back in place. For v0.51.0-alpha `--uninstall` comes first, its question about the templates gets a no, and the links to them stay |
+| B1 | A break after the copy, then the same line | The next run offers the copy that is there |
+| B3 | The printed way back to v0.53.0-alpha, each line as it stands | `wsl --import` makes only the last folder of its path, so the lines make the folder first. The copy has the default user, the old vmlab, the files and the lab, and the lab works |
+| R1, R2 | `-Uninstall` after an upgrade in a distribution of the user | The command and its entry in `PATH` are gone, and the running lab goes on. The text names the line that removes vmlab in the distribution |
+| U1, U5 | From one release to the next, with a lab that runs | vmlab comes first. No: the lab goes on, exit code 1, and the text names the lab and the command that is left. Yes: nothing is left, and the lab and its snapshot work. Also in PowerShell 7.7.1 |
+| U4 | The same while a `vmlab.exe` runs | It gets the name `vmlab.exe.old`, and at the next update the name `vmlab.exe.old2`. Both are gone at the next run after its end |
+| U2 | An update that is killed at five places: in `install.sh`, after it, after `vmlab account upgrade`, before the command and after it | Each time the old command runs the new vmlab, and the same line goes to the end in 40 to 77 s |
+| R2 | `-Uninstall` for the own distribution: without a terminal, and with its name in capitals | The distribution stays |
+| R2 | The script killed after the command is gone | The distribution is whole. The next `-Uninstall` finds it |
+| U1, R1, R2 | A first install killed after the import, then the command of another distribution | The plain line takes the one of the command. `-Uninstall` without a terminal removes the command and its entry in `PATH`, and both distributions stay. With the name typed only the unfinished one goes |
+| R2 | The name typed | The labs and templates were listed with their sizes, and the lab that ran. The distribution and its folder are gone, and the ones of the user are as before |
+| R1 | `-Uninstall` with nothing installed | Exit code 1, and nothing changes |
+| X5, I10 | Yes to the change of `.wslconfig`, no to `wsl --shutdown`, then the same line | It stops before it changes the distribution, and names the shutdown that is still to do |
 
 The 36 words of C2, each followed by the word `last`:
 

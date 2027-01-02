@@ -20,7 +20,7 @@ foreach ($one in $main.Body.EndBlock.Statements) {
     if ($one -is [Management.Automation.Language.TryStatementAst]) { break }
     . ([scriptblock]::Create($one.Extent.Text))
 }
-$Pre = $false; $Version = ''; $Distribution = ''; $Yes = $false
+$Pre = $false; $Version = ''; $Distribution = ''; $Yes = $false; $Uninstall = $false
 
 $script:count = 0
 function Same($found, $expected, [string]$what) {
@@ -68,6 +68,155 @@ Like (Get-KvmText (@{ AllowNested = 0; Hypervisor = $false; Firmware = $false })
 Like (Get-KvmText (@{ AllowNested = 0; Hypervisor = $false; Firmware = $false }) $false) '*policy*' 'then the policy'
 Like (Get-KvmText (@{ AllowNested = $null; Hypervisor = $false; Firmware = $false }) $false) '*firmware*' 'then the firmware'
 Like (Get-KvmText (@{ AllowNested = $null; Hypervisor = $true; Firmware = $false }) $false) 'This processor, or the virtual machine*' 'else'
+
+Like (Get-KvmText (@{ AllowNested = $null; Hypervisor = $true; Firmware = $false }) $true $true) '*(nestedVirtualization=false).' 'the file before the old start'
+function Get-RunningText { return 'These run now: Mine.' }
+Like (Get-KvmText (@{ AllowNested = 0; Hypervisor = $true; Firmware = $false }) $false $true) '*changed after WSL started*wsl --shutdown*Mine.*Run this again*' 'the shutdown that is still to do'
+
+# -- B1 of the card: WSL that runs since before the last change of .wslconfig
+$profileOfNow = $env:USERPROFILE
+$env:USERPROFILE = Join-Path ([IO.Path]::GetTempPath()) "vmlab-test-$([guid]::NewGuid())"
+New-Item -ItemType Directory -Path $env:USERPROFILE | Out-Null
+try {
+    Same (Test-ConfigOld '100') 'False' 'no file'
+    $file = Join-Path $env:USERPROFILE '.wslconfig'
+    Set-Content -LiteralPath $file 'x'
+    Same (Test-ConfigOld '100') 'True' 'WSL is older than the change'
+    Same (Test-ConfigOld '') 'False' 'no answer'
+    (Get-Item -LiteralPath $file -Force).LastWriteTime = (Get-Date).AddSeconds(-200)
+    Same (Test-ConfigOld '100') 'False' 'WSL started after the change'
+
+    # -- B3, B5: the way back, with the names of the user
+    $release = '9.9.9'
+    $env:LOCALAPPDATA = "$env:USERPROFILE\Local"
+    $work = @{ At = @{ Name = 'Work'; Id = '{a}' }; Inside = @{ version = '0.53.0-alpha'; user = 'ann'; default = 'yes'; vmlab = '/home/ann/.local/bin/vmlab' } }
+    function Get-Distributions { return , @(@{ Name = 'Work' }) }
+    function Get-Registry { return '{a}' }
+    $text = Get-WayBack $work "D:\it's\a.tar"
+    Like $text "*wsl --import Work-before '*Work-before' 'D:\it''s\a.tar'*wsl -d Work-before*-Uninstall*wsl --unregister Work`n*wsl --set-default Work-before" 'the way back'
+    function Get-Distributions { return , @(@{ Name = 'Work' }, @{ Name = 'work-before' }) }
+    function Get-Registry { return '{b}' }
+    Like (Get-WayBack $work 'D:\a.tar') '*wsl --import Work-before2 *wsl --unregister Work' 'the name is taken, and another one is the default'
+    function Get-Distributions { return , @() }
+    $work.Inside.default = $null
+    Like (Get-WayBack $work 'D:\a.tar') '*wsl --manage Work-before --set-default-user ann*' 'without a default user in the file'
+    Like (Get-WayBackInside $work) '*--uninstall*--version 0.53.0-alpha*-Uninstall' 'without a copy, from the home'
+    Same ((Get-WayBackInside $work) -like '*--insecure-skip-signature*') 'False' 'without a copy, a version with a signature'
+    $work.Inside.version = '0.51.0-alpha'
+    Like (Get-WayBackInside $work) '*no key signature*--version 0.51.0-alpha --insecure-skip-signature*3. Remove*' 'without a copy, a version without a signature'
+    $work.Inside.version = '0.53.0-alpha'
+    $work.Inside.vmlab = '/usr/local/bin/vmlab'
+    Same ((Get-WayBackInside $work) -like '*--uninstall*') 'False' 'without a copy, for the machine'
+    Set-Content -LiteralPath "$file.vmlab-20270101-000000" 'x'
+    Set-Content -LiteralPath "$file.vmlab-20270102-000000" 'x'
+    Like (Get-WayBack $work 'D:\a.tar') '*5. Your old .wslconfig*vmlab-20270102-000000*wsl --shutdown' 'the newest copy of .wslconfig'
+} finally {
+    Remove-Item -LiteralPath $env:USERPROFILE -Recurse -Force
+    $env:USERPROFILE = $profileOfNow
+}
+
+# -- D8, U1, section 10: which vmlab is there
+$release = '0.55.0-alpha'
+Same (Test-Current @{ vmlab = '/usr/local/bin/vmlab'; version = '0.55.0-alpha' }) 'True' 'the same version'
+Same (Test-Current @{ vmlab = '/home/ann/.local/bin/vmlab'; version = '0.55.0-alpha' }) 'False' 'in the home'
+Same (Test-Current @{ vmlab = '/usr/local/bin/vmlab'; version = '0.54.0-alpha' }) 'False' 'an older one'
+function Old([string]$version) {
+    $script:stopped = ''
+    function Stop-Install([int]$code, [string]$text) { $script:stopped = $text }
+    Assert-NotTooOld @{ Name = 'Work' } @{ version = $version; user = 'ann' }
+    return $script:stopped
+}
+Like (Old '0.50.0-alpha') '*too old*--version 0.53.0-alpha*' 'too old for the upgrade'
+foreach ($version in @('0.51.0-alpha', '0.100.0', '1.0.0', '')) { Same (Old $version) '' 'not too old' }
+
+# -- U1, R1, R2: a first install that broke, and after that the command of another distribution
+$localOfNow = $env:LOCALAPPDATA
+$profileOfNow = $env:USERPROFILE
+& {
+    $env:LOCALAPPDATA = Join-Path ([IO.Path]::GetTempPath()) "vmlab-test-$([guid]::NewGuid())"
+    $env:USERPROFILE = $env:LOCALAPPDATA
+    $mine = @{ Id = '{a}'; Name = 'Mine'; Folder = 'C:\d\Mine'; Installed = $true; IsWsl2 = $true }
+    $begun = @{ Id = '{b}'; Name = 'vmlab'; Folder = 'C:\d\wsl\vmlab-12345678-1234-1234-1234-123456789abc'; Installed = $true; IsWsl2 = $true }
+    $script:all = @()
+    $script:said = ''
+    $script:gone = ''
+    $script:typed = ''
+    $script:isTerminal = $true
+    $script:unregister = 0
+    function Say([string]$text = '') { $script:said += "$text`n" }
+    function Get-Distributions { return , $script:all }
+    function Step { }
+    function Get-Package { return @{ Path = 'wsl' } }
+    function Get-Inside($distribution) { return @{ end = 'yes'; processor = 'x86_64'; systemd = 'yes'; uid = '1000'; vmlab = '/usr/local/bin/vmlab'; version = '0.55.0-alpha'; mark = $(if ($distribution.Id -eq '{c}') { '{c}' }) } }
+    function Get-Contents { return '  the lab demo' }
+    function Get-Work { return , @() }
+    function Get-DiskSize { return 1GB }
+    function Test-Terminal { return $script:isTerminal }
+    function Read-Host { return $script:typed }
+    function Set-UserPath([scriptblock]$change) { $script:userPath = & $change $script:userPath }
+    function Stop-Install([int]$code, [string]$text) { throw $text }
+    function Invoke-Wsl([string[]]$words) {
+        if ($script:unregister -eq 0) {
+            $script:gone += $words[1]
+            $script:all = @($script:all | Where-Object { $_.Name -ne $words[1] })
+        }
+        return @{ Code = $script:unregister; Text = 'no' }
+    }
+    function Start-State([object[]]$all, [string]$command) {
+        $script:all = $all
+        $script:said = ''
+        $script:gone = ''
+        $state.Left = @()
+        $script:userPath = "a;$(Get-Folder)"
+        Write-Line 'distribution' $command
+        Write-Line 'unfinished' $begun.Folder
+        Set-Content -LiteralPath (Join-Path (Get-Folder) 'vmlab.exe') 'x'
+    }
+    function Get-Rest { if (Test-Path -LiteralPath (Get-Folder)) { return @(Get-ChildItem -LiteralPath (Get-Folder) | ForEach-Object { $_.Name }) -join ',' } return 'nothing' }
+    try {
+        Start-State @($begun, $mine) '{a}'
+        $target = Select-Distribution
+        Same "$($target.At.Name) $($target.Fresh)" 'Mine False' 'the one of the command, and not the one that is not finished'
+        $script:all = @($begun)
+        $target = Select-Distribution
+        Same "$($target.At.Name) $($target.Fresh)" 'vmlab True' 'the one that is not finished, when the one of the command is gone'
+
+        foreach ($isTerminal in @($true, $false)) {
+            Start-State @($begun, $mine) '{a}'
+            $script:isTerminal = $isTerminal
+            Invoke-Uninstall
+            Same "$script:userPath $(Get-Rest) $script:gone" 'a unfinished ' 'without the name the command goes and both distributions stay'
+            Like $script:said '*Mine was not made by this script*made the distribution vmlab*Removed: the command*What stays:*distribution Mine *distribution vmlab *' 'both are named'
+            Same $state.Left.Count 0 'the note of the unfinished one is not left over'
+            Same (Select-Distribution).Fresh 'True' 'the next run goes on with it'
+        }
+        $script:isTerminal = $true
+        $script:typed = 'vmlab'
+        $script:unregister = 1
+        Start-State @($begun, $mine) '{a}'
+        $said = ''
+        try { Invoke-Uninstall } catch { $said = $_.Exception.Message }
+        Like $said 'WSL did not remove*' 'WSL does not remove it'
+        Same "$script:userPath $(Get-Rest)" 'a unfinished' 'the note stays, so the next run knows it'
+        $script:unregister = 0
+        Invoke-Uninstall
+        Same "$(Get-Rest) $script:gone" 'nothing vmlab' 'with the name only ours goes'
+        Start-State @($mine) '{a}'
+        Invoke-Uninstall
+        Same "$(Get-Rest) $script:gone" 'nothing ' 'a note without its distribution goes too'
+
+        # A finished one of ours beside the one of the command.
+        $own = @{ Id = '{c}'; Name = 'vmlab'; Folder = $begun.Folder; Installed = $true; IsWsl2 = $true }
+        Start-State @($own, $mine) '{a}'
+        Remove-Item -LiteralPath (Join-Path (Get-Folder) 'unfinished')
+        Invoke-Uninstall
+        Same "$(Get-Rest) $script:gone" 'nothing vmlab' 'both are found in one run'
+    } finally {
+        if (Test-Path -LiteralPath $env:LOCALAPPDATA) { Remove-Item -LiteralPath $env:LOCALAPPDATA -Recurse -Force }
+        $env:LOCALAPPDATA = $localOfNow
+        $env:USERPROFILE = $profileOfNow
+    }
+}
 
 # -- I2: both files must be in the list
 $list = "aa  vmlab-system-1.2.3.tar.gz`nbb  vmlab-windows-1.2.3-x86_64.exe`n"
@@ -119,6 +268,10 @@ $folder = 'C:\Users\ann\AppData\Local\Programs\vmlab'
 Same (Add-ToPath '' $folder) $folder 'an empty one'
 Same (Add-ToPath '%JAVA_HOME%\bin;' $folder) "%JAVA_HOME%\bin;$folder" 'at the end'
 Same (Add-ToPath "a;$($folder.ToUpper())\;b" $folder) "a;$($folder.ToUpper())\;b" 'there already'
+Same (Remove-FromPath "%JAVA_HOME%\bin;$folder;b" $folder) '%JAVA_HOME%\bin;b' 'out of the middle'
+Same (Remove-FromPath "a;$($folder.ToUpper())\" $folder) 'a' 'out of the end'
+Same (Remove-FromPath 'a;;b;' $folder) 'a;;b;' 'not in it'
+Same (Remove-FromPath $folder $folder) '' 'alone'
 if ($env:OS -eq 'Windows_NT') {
     $env:VMLAB_TEST_FOLDER = 'C:\Users\ann\AppData\Local'
     Same (Add-ToPath '%VMLAB_TEST_FOLDER%\Programs\vmlab' $folder) '%VMLAB_TEST_FOLDER%\Programs\vmlab' 'there with a variable'
@@ -140,6 +293,9 @@ $Pre = $true; $Distribution = "My 'own'"
 Same (Get-Line) "& ([scriptblock]::Create((irm https://vmlab.io/install.ps1))) -Pre -Distribution 'My ''own'''" 'with options'
 
 # -- What Linux gets has no quote that ends a value
+$Uninstall = $true; $Pre = $false; $Distribution = ''
+Same (Get-Line) "& ([scriptblock]::Create((irm https://vmlab.io/install.ps1))) -Uninstall" 'the removal'
+$Uninstall = $false
 $values = @{ A = 'x y'; B = '{id}' }
 Like (Get-RootScript $values) "A='x y'`nB='{id}'`n*" 'the values'
 foreach ($bad in @("a'b", "a`nb", [string]$umlaut)) {

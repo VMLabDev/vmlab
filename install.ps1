@@ -8,7 +8,8 @@
 # The rules with their codes are in docs/plans/windows-install/DESIGN.md.
 #
 # The same line goes on after a restart of Windows, a break or a fault: each
-# step looks at Windows and WSL and is done only when it is missing.
+# step looks at Windows and WSL and is done only when it is missing. Later the
+# same line updates vmlab and the command.
 #
 # Options:
 #   -Pre                  take the newest pre-release. vmlab has only these for now
@@ -16,6 +17,8 @@
 #   -Distribution <name>  use this distribution of yours and make none
 #   -Yes                  make the new distribution without a question. It answers
 #                         no other question
+#   -Uninstall            remove the command from Windows, and the distribution that
+#                         this script made only when you type its name
 #
 # The result is in $LASTEXITCODE: 0 good, 1 something is left to do, 3 vmlab
 # cannot run on this computer, 3010 Windows must restart first.
@@ -27,11 +30,12 @@ param(
     [switch]$Pre,
     [string]$Version = '',
     [string]$Distribution = '',
-    [switch]$Yes
+    [switch]$Yes,
+    [switch]$Uninstall
 )
 
 function Install-Vmlab {
-    param([switch]$Pre, [string]$Version = '', [string]$Distribution = '', [switch]$Yes)
+    param([switch]$Pre, [string]$Version = '', [string]$Distribution = '', [switch]$Yes, [switch]$Uninstall)
 
     $site = 'https://vmlab.io'
     $repo = 'VMLabDev/vmlab'
@@ -57,7 +61,7 @@ function Install-Vmlab {
     $ownName = 'vmlab'
     $roomNeeded = 15GB
     $lxss = 'Software\Microsoft\Windows\CurrentVersion\Lxss'
-    $state = @{ Code = 0; Text = ''; Agreed = [bool]$Yes; Left = @(); Wsl = '' }
+    $state = @{ Code = 0; Text = ''; Agreed = [bool]$Yes; Left = @(); Wsl = ''; WayBack = '' }
 
     # -- Texts and questions ------------------------------------------------
     function Say([string]$text = '') { Write-Host $text }
@@ -82,12 +86,16 @@ function Install-Vmlab {
         return "$answer".Trim() -match '^(y|yes)$'
     }
 
+    # One word for PowerShell.
+    function Get-Quoted([string]$text) { return "'" + ($text -replace "'", "''") + "'" }
+
     # The line that the user runs again, with the same options.
     function Get-Line {
         $words = @()
+        if ($Uninstall) { $words += '-Uninstall' }
         if ($Pre) { $words += '-Pre' }
         if ($Version) { $words += "-Version $Version" }
-        if ($Distribution) { $words += "-Distribution '$($Distribution -replace "'", "''")'" }
+        if ($Distribution) { $words += "-Distribution $(Get-Quoted $Distribution)" }
         if ($Yes) { $words += '-Yes' }
         if ($words.Count -eq 0) { return "irm $site/install.ps1 | iex" }
         return "& ([scriptblock]::Create((irm $site/install.ps1))) $($words -join ' ')"
@@ -95,14 +103,16 @@ function Install-Vmlab {
 
     # -- Programs -----------------------------------------------------------
     # Runs a program by its full path and gives its exit code and its output.
-    # -Show leaves the output on the console. Windows PowerShell 5.1 damages
-    # words with a quote in them, so none of ours has one.
-    function Invoke-Program([string]$path, [string[]]$words, [string]$text = '', [switch]$Show, [int]$seconds = 120, [string]$folder = '') {
+    # -Show leaves the output on the console, and -Terminal the input too, for a
+    # program that asks the user. Windows PowerShell 5.1 damages words with a
+    # quote in them, so none of ours has one.
+    function Invoke-Program([string]$path, [string[]]$words, [string]$text = '', [switch]$Show, [switch]$Terminal, [int]$seconds = 120, [string]$folder = '') {
+        if ($Terminal) { $Show = $true }
         $start = New-Object Diagnostics.ProcessStartInfo
         $start.FileName = $path
         $start.Arguments = @($words | ForEach-Object { if ($_ -match '\s|^$') { '"' + $_ + '"' } else { $_ } }) -join ' '
         $start.UseShellExecute = $false
-        $start.RedirectStandardInput = $true
+        $start.RedirectStandardInput = -not $Terminal
         $start.EnvironmentVariables['WSL_UTF8'] = '1'
         if ($folder) { $start.WorkingDirectory = $folder }
         if (-not $Show) {
@@ -117,11 +127,13 @@ function Install-Vmlab {
                 $out = $process.StandardOutput.ReadToEndAsync()
                 $err = $process.StandardError.ReadToEndAsync()
             }
-            $bytes = [Text.Encoding]::ASCII.GetBytes($text)
-            try {
-                $process.StandardInput.BaseStream.Write($bytes, 0, $bytes.Length)
-                $process.StandardInput.BaseStream.Close()
-            } catch [IO.IOException] { }  # It has ended without reading.
+            if (-not $Terminal) {
+                $bytes = [Text.Encoding]::ASCII.GetBytes($text)
+                try {
+                    $process.StandardInput.BaseStream.Write($bytes, 0, $bytes.Length)
+                    $process.StandardInput.BaseStream.Close()
+                } catch [IO.IOException] { }  # It has ended without reading.
+            }
             if (-not $process.WaitForExit($seconds * 1000)) {
                 $process.Kill()
                 return @{ Code = -2; Text = "no answer in $seconds seconds"; Out = '' }
@@ -326,8 +338,9 @@ function Install-Vmlab {
     function Get-FirmwareText { return 'Virtualization is turned off in the firmware (BIOS or UEFI) of this computer. Turn it on there: it has a name such as Intel VT-x, AMD-V or SVM Mode.' }
 
     # X5: why WSL has no /dev/kvm.
-    function Get-KvmText($facts, [bool]$isOff) {
+    function Get-KvmText($facts, [bool]$isOff, [bool]$isOld = $false) {
         if ($isOff) { return 'The file .wslconfig in your profile turns nested virtualization off (nestedVirtualization=false).' }
+        if ($isOld) { return "The file .wslconfig in your profile was changed after WSL started, and WSL reads it only when it starts. Left to do:`n  1. Save your work in WSL and run: wsl --shutdown   (it stops all your distributions. $(Get-RunningText))`n  2. Run this again:`n`n    $(Get-Line)" }
         if ($facts.AllowNested -eq 0 -and $null -ne $facts.AllowNested) { return Get-NestedPolicyText }
         if (-not $facts.Hypervisor -and -not $facts.Firmware) { return Get-FirmwareText }
         return 'This processor, or the virtual machine that this Windows runs in, gives WSL no nested virtualization. vmlab cannot run x86 machines or containers here.'
@@ -530,9 +543,20 @@ exit 0
                 if (-not (Ask "WSL reads the file only after 'wsl --shutdown'. This stops all your distributions, with everything that runs in them. $(Get-RunningText)`nRun it now?")) {
                     Stop-Install 1 "The file is changed, and WSL does not use it yet. Left to do:`n  1. Save your work in WSL and run: wsl --shutdown`n  2. Run this again:`n`n    $(Get-Line)"
                 }
-                Invoke-Wsl @('--shutdown') | Out-Null
+                $result = Invoke-Wsl @('--shutdown')
+                if ($result.Code -ne 0) {
+                    Stop-Install 1 "The file is changed, but 'wsl --shutdown' did not work, so WSL does not use it yet. WSL said:`n$($result.Text)`nLeft to do: restart Windows, or run wsl --shutdown, and then run this again:`n`n    $(Get-Line)"
+                }
             }
         }
+    }
+
+    # Whether WSL runs since before the last change of .wslconfig, so that it does
+    # not know it. The uptime is the one of the machine of all distributions.
+    function Test-ConfigOld([string]$uptime) {
+        $path = Join-Path $env:USERPROFILE '.wslconfig'
+        if ($uptime -notmatch '^[0-9]+' -or -not (Test-Path -LiteralPath $path)) { return $false }
+        return (Get-Item -LiteralPath $path -Force).LastWriteTime -gt (Get-Date).AddSeconds(-[double]$Matches[0])
     }
 
     # -- Distributions (section 7) ------------------------------------------
@@ -575,13 +599,18 @@ exit 0
 echo "processor=$(uname -m)"
 echo "user=$(id -un)"
 echo "uid=$(id -u)"
+echo "gid=$(id -g)"
+echo "home=$HOME"
+echo "uptime=$(cut -d. -f1 /proc/uptime)"
 echo "groups= $(id -nG) "
+if grep -qE '^[[:space:]]*default[[:space:]]*=' /etc/wsl.conf 2>/dev/null; then echo default=yes; fi
 if [ -d /run/systemd/system ]; then echo systemd=yes; fi
 if [ -c /dev/kvm ]; then echo kvm=yes; fi
 if [ -r /etc/vmlab-windows ]; then echo "mark=$(head -n 1 /etc/vmlab-windows)"; fi
 for path in /usr/local/bin/vmlab "$HOME/.local/bin/vmlab"; do
-  if [ -x "$path" ]; then echo "vmlab=$path"; break; fi
+  if [ -x "$path" ]; then echo "vmlab=$path"; echo "version=$("$path" --version 2>/dev/null </dev/null | sed -n '1s/^vmlab \([^ ]*\).*/\1/p')"; break; fi
 done
+if [ -e "$HOME/.local/bin/vmlab" ]; then echo "old=$HOME/.local/bin/vmlab"; fi
 echo end=yes
 '@
         foreach ($line in $result.Out -split "`r?`n") {
@@ -621,6 +650,8 @@ echo end=yes
         }
         return @{ Folder = $folder; Distribution = $(if ($found.Count -gt 0) { $found[0] } else { $null }) }
     }
+
+    function Test-Unfinished($unfinished, $distribution) { return [bool]($unfinished -and $unfinished.Distribution -and $unfinished.Distribution.Id -eq $distribution.Id) }
 
     # Only for one that the script began and did not finish.
     function Remove-Unfinished($unfinished) {
@@ -674,9 +705,13 @@ echo end=yes
 
         if ($Distribution) {
             $found = @($all | Where-Object { $_.Name -eq $Distribution })
-            if (-not ($unfinished -and $unfinished.Distribution -and $unfinished.Distribution.Id -eq $found[0].Id)) {
+            if (-not (Test-Unfinished $unfinished $found[0])) {
                 return Use-Distribution $found[0] $named
             }
+        } else {
+            # U1: the one of the command comes before one that an earlier run began.
+            $found = @($all | Where-Object { $_.Id -eq $named -and -not (Test-Unfinished $unfinished $_) })
+            if ($found.Count -gt 0) { return Use-Distribution $found[0] $named }
         }
         if ($unfinished) {
             if ($unfinished.Distribution -and $unfinished.Distribution.Installed) {
@@ -701,21 +736,30 @@ echo end=yes
         # D8: a vmlab in a distribution of the user.
         foreach ($one in $all) {
             if (-not $one.IsWsl2 -or -not $one.Installed -or $one.Name -match '^(docker-desktop|podman-|rancher-desktop)') { continue }
+            Say "Looking for a vmlab in your distribution $($one.Name)."
             $inside = Get-Inside $one
-            if ($inside.vmlab -and (Confirm-Upgrade $one $inside)) { return Use-Distribution $one $one.Id $inside }
+            if (-not $inside.vmlab) { continue }
+            if (Confirm-Upgrade $one $inside) { return Use-Distribution $one $named $inside $true }
+            if (-not (Test-Terminal)) { Say "It has vmlab $($inside.version) at $($inside.vmlab). To upgrade that one, run this at a terminal. Nothing was changed in it." }
         }
         $new = New-Distribution
         return @{ At = $new; Inside = (Get-Inside $new); Own = $true; Fresh = $true }
     }
 
+    # Whether the vmlab in a distribution is the one that this run installs.
+    function Test-Current($inside) { return $inside.vmlab -eq '/usr/local/bin/vmlab' -and $inside.version -eq $release }
+
     function Confirm-Upgrade($one, $inside) {
-        return Ask ("Your distribution $($one.Name) has a vmlab already ($($inside.vmlab)). Upgrade that one to vmlab $($release)?`n" +
-            "This makes no copy of the distribution. For a copy, say no and run first: wsl --export `"$($one.Name)`" `"$env:USERPROFILE\$($one.Name).tar`"`n" +
-            'With no, the next question is about a new distribution.')
+        if (Test-Current $inside) {
+            return Ask "Your distribution $($one.Name) has vmlab $release already. Use that one for the command on Windows?`nWith no, nothing changes in it."
+        }
+        return Ask ("Your distribution $($one.Name) has a vmlab already ($($inside.version) at $($inside.vmlab)). Upgrade that one to vmlab $($release)?`n" +
+            "The distribution, its files, your labs and your templates stay. The next question is about a copy of it.`n" +
+            'With no, nothing changes in it.')
     }
 
     # D7: one that exists. What is missing in it is for the user to change.
-    function Use-Distribution($one, [string]$known, $inside = $null) {
+    function Use-Distribution($one, [string]$known, $inside = $null, [bool]$isAgreed = $false) {
         if (-not $inside) { $inside = Get-Inside $one }
         $lacks = @()
         if (-not $one.IsWsl2) { $lacks += "It is a distribution of WSL 1. Change it with: wsl --set-version `"$($one.Name)`" 2" }
@@ -730,10 +774,222 @@ echo end=yes
             Stop-Install 3 "vmlab cannot use the distribution $($one.Name) as it is. Nothing was changed.`n  - $($lacks -join "`n  - ")$after"
         }
         $own = Test-Mark $one $inside
-        if (-not $own -and $inside.vmlab -and $known -ne $one.Id -and -not (Confirm-Upgrade $one $inside)) {
-            Stop-Install 1 "Nothing was changed. Left to do: the upgrade of the vmlab in $($one.Name)."
+        $isFirst = -not $own -and $inside.vmlab -and $known -ne $one.Id
+        if ($isFirst) {
+            Assert-NotTooOld $one $inside
+            if (-not $isAgreed -and -not (Confirm-Upgrade $one $inside)) {
+                Stop-Install 1 "Nothing was changed. Left to do: the upgrade of the vmlab in $($one.Name)."
+            }
         }
-        return @{ At = $one; Inside = $inside; Own = $own; Fresh = $false }
+        return @{ At = $one; Inside = $inside; Own = $own; Fresh = $false; First = $isFirst; Upgrade = $isFirst -and -not (Test-Current $inside) }
+    }
+
+    # Section 10 of the design of the machine install: the upgrade knows vmlab from
+    # 0.51.0 on. install.sh says the same, but only after a copy was made.
+    function Assert-NotTooOld($one, $inside) {
+        if ($inside.version -notmatch '^(\d+\.\d+\.\d+)' -or [version]$Matches[1] -ge [version]'0.51.0') { return }
+        Stop-Install 1 ("The vmlab $($inside.version) in your distribution $($one.Name) is too old for this upgrade. Nothing was changed. In that distribution, as $($inside.user):`n" +
+            "  1. Install the version in between:`n     curl -fsSL $site/install.sh | sh -s -- --version 0.53.0-alpha`n" +
+            "  2. Start each of your labs one time with it: vmlab up, and then vmlab down`n  3. Run: vmlab daemon stop`nThen run this again:`n`n    $(Get-Line)")
+    }
+
+    # -- What runs in a distribution (V2 of the machine install) --------------
+    # Each lab with its folder and whether an older vmlab runs it. A machine
+    # without a lab daemon and a daemon without a lab have no folder.
+    function Get-Work([string]$id) {
+        $result = Invoke-Linux $id 'root' -seconds 300 -script @'
+now="$(readlink -f /usr/local/lib/vmlab/current 2>/dev/null)" || now=""
+for process in /proc/[0-9]*; do
+  program="$(readlink "$process/exe" 2>/dev/null)" || continue
+  age=older
+  if [ -n "$now" ]; then case "$program" in "$now"/*) age=new ;; esac; fi
+  tr '\000' '\n' < "$process/cmdline" 2>/dev/null | awk -v age="$age" '
+    NR == 1 {name = $0; sub(/.*\//, "", name)}
+    NR == 2 {kind = $0}
+    was == "--lab" {lab = $0}
+    was == "--root" {root = $0}
+    {was = $0}
+    END {
+      if (kind == "__labd") print "lab\t" age "\t" lab "\t" root
+      else if (kind == "__supervisord") print "daemon\t" age "\t\t"
+      else if (name == "vmlab-hv" || name ~ /^qemu-system-/) print "machine\t" age "\t" name "\t"
+    }'
+done
+'@
+        $work = @()
+        foreach ($line in $result.Out -split "`r?`n") {
+            $parts = $line -split "`t"
+            if ($parts.Count -eq 4) { $work += @{ Kind = $parts[0]; Age = $parts[1]; Name = $parts[2]; Folder = $parts[3] } }
+        }
+        return , $work
+    }
+
+    function Get-LabText($labs) { return (@($labs | ForEach-Object { "the lab $($_.Name) in $($_.Folder)" }) -join ', ') }
+
+    # Stops the labs after a yes for each, and gives why a machine still runs, or
+    # nothing. One no stops none.
+    function Stop-Labs($target) {
+        $labs = @((Get-Work $target.At.Id) | Where-Object { $_.Kind -eq 'lab' })
+        foreach ($lab in $labs) {
+            if (-not (Ask "The lab $($lab.Name) in $($lab.Folder) runs. Stop it? Its machines shut down.")) { return "The lab $($lab.Name) still runs." }
+        }
+        if ($labs.Count -gt 0) {
+            Say 'Stopping the labs. Machines that shut down can take some minutes.'
+            # As the user of the distribution, whose labs they are.
+            $result = Invoke-Linux $target.At.Id '' "'$($target.Inside.vmlab)' daemon stop" -seconds 1260
+            for ($i = 0; $i -lt 30; $i++) {
+                if (@((Get-Work $target.At.Id) | Where-Object { $_.Kind -ne 'daemon' }).Count -eq 0) { return '' }
+                Start-Sleep -Seconds 1
+            }
+        }
+        $left = @((Get-Work $target.At.Id) | Where-Object { $_.Kind -ne 'daemon' })
+        if ($left.Count -eq 0) { return '' }
+        $said = if ($labs.Count -gt 0) { "`nvmlab said: $($result.Text)" } else { '' }
+        return "These still run in it: $(@($left | ForEach-Object { "$($_.Kind) $($_.Name)" }) -join ', ').$said"
+    }
+
+    # -- The copy before an upgrade, and the way back (B1 to B5) --------------
+    function Get-Free([string]$folder) {
+        try { return (New-Object IO.DriveInfo ([IO.Path]::GetPathRoot($folder))).AvailableFreeSpace } catch { return [long]-1 }
+    }
+
+    function Get-Size([long]$bytes) { return "$([math]::Ceiling($bytes / 1GB * 10) / 10) GB" }
+
+    function Get-DiskSize($distribution) {
+        $disk = Join-Path $distribution.Folder 'ext4.vhdx'
+        if (Test-Path -LiteralPath $disk) { return (Get-Item -LiteralPath $disk).Length }
+        return [long]0
+    }
+
+    # Where the copy goes: the profile, or a folder that the user names when there
+    # is not enough room. Nothing when the user gives none.
+    function Select-CopyFolder([long]$size) {
+        $folder = $env:USERPROFILE
+        while ((Get-Free $folder) -lt $size) {
+            Say
+            Say "A copy needs $(Get-Size $size) of free room, and $folder does not have it ($(Get-Size ([math]::Max([long]0, (Get-Free $folder)))) free)."
+            $folder = "$(Read-Host 'A folder on another drive for the copy, such as D:\copies, or nothing for no copy')".Trim().Trim('"')
+            if (-not $folder) { return '' }
+            if ($folder -notmatch '^[A-Za-z]:\\') { Say 'This is no folder of a drive.'; $folder = $env:USERPROFILE; continue }
+            try { New-Item -ItemType Directory -Force -Path $folder | Out-Null } catch { Say "$($_.Exception.Message)"; $folder = $env:USERPROFILE }
+        }
+        return $folder
+    }
+
+    # The newest copy that an earlier run made, when that run did not come to its
+    # end: its file, and the lines of the way back beside it.
+    function Get-EarlierCopy([string]$name) {
+        $files = @(Get-ChildItem -LiteralPath $env:USERPROFILE -Filter "$name-before-vmlab-*.tar" -ErrorAction SilentlyContinue | Where-Object { $_.Extension -eq '.tar' } | Sort-Object LastWriteTime -Descending)
+        foreach ($file in $files) {
+            if (Test-Path -LiteralPath "$($file.FullName).txt") {
+                return @{ Path = $file.FullName; Time = $file.LastWriteTime; WayBack = [IO.File]::ReadAllText("$($file.FullName).txt").Trim() -replace "`r", '' }
+            }
+        }
+        return $null
+    }
+
+    # Before the first change in a distribution of the user.
+    function Copy-Distribution($target) {
+        if (-not $target.First) { return }
+        $name = $target.At.Name
+        $earlier = Get-EarlierCopy $name
+        if (-not $target.Upgrade) {
+            if ($earlier) { $target.WayBack = $earlier.WayBack }
+            return
+        }
+        $size = Get-DiskSize $target.At
+        Step "A copy of the distribution $name"
+        if ($earlier -and (Ask "There is a copy of $name from $($earlier.Time.ToString('yyyy-MM-dd HH:mm')) already: $($earlier.Path)`nGo on with that one and make no new one? What changed in $name after that is not in it.")) {
+            $target.WayBack = $earlier.WayBack
+            return
+        }
+        $why = 'No copy was made.'
+        $minutes = [math]::Max(1, [math]::Ceiling($size / 1.5GB))
+        $question = "Make a copy of $name first? It is the safe way back to the state of now.`n" +
+            "The copy stops the distribution with everything that runs in it, and nothing in it can be used until the copy is done: about $minutes minutes.`n" +
+            "The disk of $name has $(Get-Size $size), and the copy can be as large. Free in $($env:USERPROFILE): $(Get-Size ([math]::Max([long]0, (Get-Free $env:USERPROFILE))))."
+        if (Ask $question) {
+            $folder = Select-CopyFolder $size
+            if ($folder) {
+                $running = Stop-Labs $target
+                if (-not $running) { Export-Distribution $target $folder; return }
+                $why = "$running So no copy was made."
+            }
+        }
+        if (-not (Ask "$why`nUpgrade $name without a copy? Then the only way back is to install the older vmlab again in it.")) {
+            Stop-Install 1 "$why Nothing was upgraded. Run this again when it suits:`n`n    $(Get-Line)"
+        }
+        $target.WayBack = Get-WayBackInside $target
+    }
+
+    function Export-Distribution($target, [string]$folder) {
+        $name = $target.At.Name
+        # What a run that was ended has left.
+        Get-ChildItem -LiteralPath $folder -Filter "$name-before-vmlab-*.tar.part" -ErrorAction SilentlyContinue | Remove-Item -Force
+        $file = Join-Path $folder "$name-before-vmlab-$release-$((Get-Date).ToString('yyyyMMdd-HHmmss')).tar"
+        Say "Copying $name to $file"
+        $result = $null
+        try { $result = Invoke-Wsl @('--export', $name, "$file.part") -seconds 14400 } finally {
+            if (-not $result -or $result.Code -ne 0) { Remove-Item -LiteralPath "$file.part" -Force -ErrorAction SilentlyContinue }
+        }
+        if ($result.Code -ne 0) { Stop-Install 1 "WSL did not make the copy, so nothing was upgraded. WSL said:`n$($result.Text)" }
+        Move-Item -LiteralPath "$file.part" -Destination $file
+        $target.WayBack = Get-WayBack $target $file
+        [IO.File]::WriteAllText("$file.txt", ($target.WayBack -replace "`n", "`r`n") + "`r`n", (New-Object Text.UTF8Encoding $true))
+        Say "The copy is done ($(Get-Size (Get-Item -LiteralPath $file).Length))."
+        # step: copied
+    }
+
+    function Get-UninstallLine { return "& ([scriptblock]::Create((irm $site/install.ps1))) -Uninstall" }
+
+    # B5
+    function Get-ConfigWayBack([int]$number) {
+        $path = Join-Path $env:USERPROFILE '.wslconfig'
+        $copy = Get-ChildItem -LiteralPath $env:USERPROFILE -Filter '.wslconfig.vmlab-*' -Force -ErrorAction SilentlyContinue | Sort-Object Name | Select-Object -Last 1
+        if (-not $copy) { return '' }
+        return "`n$number. Your old .wslconfig, when you want it back. The second line stops all your distributions:`n" +
+            "     Copy-Item -LiteralPath $(Get-Quoted $copy.FullName) -Destination $(Get-Quoted $path)`n     wsl --shutdown"
+    }
+
+    # B3. An older vmlab is in the home and does not know the command of Windows,
+    # so the command goes.
+    function Get-WayBack($target, [string]$file) {
+        $name = $target.At.Name
+        $names = @((Get-Distributions) | ForEach-Object { $_.Name })
+        $before = "$name-before"
+        for ($i = 2; $names -contains $before; $i++) { $before = "$name-before$i" }
+        $default = if ((Get-Registry "HKCU:\$lxss" 'DefaultDistribution') -eq $target.At.Id) { "`n     wsl --set-default $before" } else { '' }
+        $folder = Join-Path $env:LOCALAPPDATA "wsl\$before"
+        $user = if ($target.Inside.default) { '' } else { "     wsl --manage $before --set-default-user $($target.Inside.user)`n" }
+        return "The way back to $name as it was before vmlab $release. Run the lines in PowerShell:`n" +
+            "1. Bring the copy back beside $name, with the name $before. This stops nothing:`n" +
+            "     New-Item -ItemType Directory -Force -Path $(Get-Quoted $folder)`n" +
+            "     wsl --import $before $(Get-Quoted $folder) $(Get-Quoted $file)`n$user" +
+            "2. Look at it. It has the older vmlab ($($target.Inside.version)) and your labs of then:`n" +
+            "     wsl -d $before`n" +
+            "3. Remove the command vmlab from Windows. It belongs to the upgraded vmlab. The older one is used in a window of WSL:`n" +
+            "     $(Get-UninstallLine)`n" +
+            "4. Only when all is right: delete the upgraded distribution with everything in it$(if ($default) { ', and make the other one the default' }):`n" +
+            "     wsl --unregister $name$default" + (Get-ConfigWayBack 5)
+    }
+
+    # B4. install.sh takes a version before 0.53.0 only with this option.
+    function Get-WayBackInside($target) {
+        $version = $target.Inside.version
+        $text = "There is no copy. The way back is the older version again, in $($target.At.Name):`n"
+        if ($target.Inside.vmlab -eq '/usr/local/bin/vmlab') {
+            return $text + "1. Install it there:`n     curl -fsSL $site/install.sh | sh -s -- --version $version" + (Get-ConfigWayBack 2)
+        }
+        $note = ''
+        if ($version -match '^(\d+\.\d+\.\d+)' -and [version]$Matches[1] -lt [version]'0.53.0') {
+            $note = ". This version has no key signature, so only its checksums are checked"
+            $version += ' --insecure-skip-signature'
+        }
+        return $text + "1. Remove the new one there. Say no when it asks about the templates, because your labs need them:`n" +
+            "     curl -fsSL $site/install.sh | sh -s -- --uninstall`n" +
+            "2. Install the older one there$note`:`n" +
+            "     curl -fsSL $site/install.sh | sh -s -- --version $version`n" +
+            "3. Remove the command from Windows, in PowerShell:`n     $(Get-UninstallLine)" + (Get-ConfigWayBack 4)
     }
 
     # D4: the letters that Linux allows.
@@ -871,14 +1127,21 @@ rm -f install.sh
         Say 'The eBPF fast path does not run on WSL 2. vmlab uses its own network, which needs no rights.'
         # step: inside
         $isMember = $target.Inside.groups -match ' vmlab '
+        if (-not $target.Fresh) { Update-Account $target }
+        # step: upgraded
         if ($target.Fresh) {
             # The user, its groups and systemd are in use after the next start.
             $result = Invoke-Wsl @('--terminate', $target.At.Name)
             if ($result.Code -ne 0) { Stop-Install 1 "WSL did not stop the distribution $($target.At.Name):`n$($result.Text)" }
         } elseif (-not $isMember) {
-            if (Ask "The user $account is new in the group vmlab. The distribution $($target.At.Name) must start again for that. It stops with everything that runs in it. Now?") {
-                Invoke-Wsl @('--terminate', $target.At.Name) | Out-Null
-            } else {
+            $labs = @((Get-Work $target.At.Id) | Where-Object { $_.Kind -eq 'lab' })
+            $runs = if ($labs.Count -gt 0) { " That is also $(Get-LabText $labs)." } else { '' }
+            $result = @{ Code = 1 }
+            if (Ask "The user $account is new in the group vmlab. The distribution $($target.At.Name) must start again for that. It stops with everything that runs in it.$runs Now?") {
+                $result = Invoke-Wsl @('--terminate', $target.At.Name)
+                if ($result.Code -ne 0) { Say "WSL did not stop it: $($result.Text)" }
+            }
+            if ($result.Code -ne 0) {
                 $state.Left += "Save your work in $($target.At.Name) and run: wsl --terminate `"$($target.At.Name)`"   (the group vmlab of $account works only after that)"
             }
         }
@@ -892,6 +1155,29 @@ rm -f install.sh
         # step: finished
     }
 
+    # The questions of section 10 of the machine install. install.sh had no
+    # terminal for them. This starts vmlab as that does: as the user, with the
+    # group that the user got a moment ago.
+    function Update-Account($target) {
+        $inside = $target.Inside
+        if (Test-Terminal) {
+            $words = @('--distribution-id', $target.At.Id, '--user', 'root', '--cd', '/', '--exec', '/usr/bin/setpriv',
+                '--reuid', $inside.uid, '--regid', $inside.gid, '--init-groups', '/usr/bin/env', '-i', "HOME=$($inside.home)", "USER=$($inside.user)",
+                "LOGNAME=$($inside.user)", 'PATH=/usr/local/bin:/usr/bin:/bin', 'LC_ALL=C.UTF-8', "XDG_RUNTIME_DIR=/run/user/$($inside.uid)",
+                '/usr/local/bin/vmlab', 'account', 'upgrade', '--from-installer')
+            $result = Invoke-Program $state.Wsl $words -Terminal -seconds 86400
+            if ($result.Code -ne 0) { $state.Left += "In $($target.At.Name), run: vmlab account upgrade   (it did not come to its end, and the reason is above)" }
+        }
+        $after = Get-Inside $target.At
+        if ($after.old) { $state.Left += "The older vmlab is still at $($after.old). To move your templates and remove it, run in $($target.At.Name): vmlab account upgrade" }
+        $older = @((Get-Work $target.At.Id) | Where-Object { $_.Age -eq 'older' -and $_.Kind -ne 'machine' })
+        if ($older.Count -gt 0) {
+            $labs = @($older | Where-Object { $_.Kind -eq 'lab' })
+            $what = if ($labs.Count -gt 0) { Get-LabText $labs } else { 'its daemon' }
+            $state.Left += "The older vmlab still runs in $($target.At.Name): $what. The new one cannot manage that. When it suits, run there: vmlab daemon stop   (it stops your labs, and the next command starts the new one)"
+        }
+    }
+
     # -- The command on Windows (T4, C5, U4) --------------------------------
     function Add-ToPath([string]$path, [string]$folder) {
         foreach ($one in $path -split ';') {
@@ -899,6 +1185,22 @@ rm -f install.sh
         }
         if (-not $path.Trim()) { return $folder }
         return $path.TrimEnd(';') + ';' + $folder
+    }
+
+    function Remove-FromPath([string]$path, [string]$folder) {
+        return @($path -split ';' | Where-Object { [Environment]::ExpandEnvironmentVariables($_).Trim().TrimEnd('\') -ne $folder }) -join ';'
+    }
+
+    # Commands that an update or a removal put aside while they ran. One that
+    # still runs stays.
+    function Remove-OldCommand {
+        Get-ChildItem -LiteralPath (Get-Folder) -Filter 'vmlab.exe.old*' -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
+    }
+
+    function Get-OldName([string]$exe) {
+        $old = "$exe.old"
+        for ($i = 2; Test-Path -LiteralPath $old; $i++) { $old = "$exe.old$i" }
+        return $old
     }
 
     function Install-Command($target) {
@@ -912,26 +1214,31 @@ rm -f install.sh
         $sha = $Matches[1]
         $from = "\\wsl.localhost\$($target.At.Name)" + $Matches[2].Replace('/', '\')
         New-Item -ItemType Directory -Force -Path $folder | Out-Null
-        # Of an update while a command ran.
-        Remove-Item -LiteralPath "$exe.old" -Force -ErrorAction SilentlyContinue
+        Remove-OldCommand
         if (-not (Test-Path -LiteralPath $exe) -or (Get-Sha $exe) -ne $sha) {
             Copy-Item -LiteralPath $from -Destination "$exe.new" -Force
             if ((Get-Sha "$exe.new") -ne $sha) {
                 Remove-Item -LiteralPath "$exe.new" -Force
                 Stop-Install 1 'The command changed on its way from WSL to Windows, so it was deleted.'
             }
-            if (Test-Path -LiteralPath $exe) { Move-Item -LiteralPath $exe -Destination "$exe.old" -Force }
+            if (Test-Path -LiteralPath $exe) { Move-Item -LiteralPath $exe -Destination (Get-OldName $exe) }
             Move-Item -LiteralPath "$exe.new" -Destination $exe
         }
         Write-Line 'distribution' $target.At.Id
         Invoke-Linux $target.At.Id 'root' 'rm -rf /usr/local/lib/vmlab-setup/command-??????' | Out-Null
         # step: command
 
-        # What the user has in it stays as it is, also names such as %JAVA_HOME%.
+        Set-UserPath { param($old) Add-ToPath $old $folder }
+        $env:Path = Add-ToPath $env:Path $folder
+        # step: path
+    }
+
+    # What the user has in it stays as it is, also names such as %JAVA_HOME%.
+    function Set-UserPath([scriptblock]$change) {
         $key = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey('Environment')
         try {
             $old = [string]$key.GetValue('Path', '', 'DoNotExpandEnvironmentNames')
-            $new = Add-ToPath $old $folder
+            $new = [string](& $change $old)
             if ($new -cne $old) {
                 $kind = if ($key.GetValueNames() -contains 'Path') { $key.GetValueKind('Path') } else { 'ExpandString' }
                 $key.SetValue('Path', $new, $kind)
@@ -939,8 +1246,6 @@ rm -f install.sh
                 [Environment]::SetEnvironmentVariable('VMLAB_INSTALL_DONE', $null, 'User')
             }
         } finally { $key.Close() }
-        $env:Path = Add-ToPath $env:Path $folder
-        # step: path
     }
 
     # X6: Windows itself says whether it starts the command.
@@ -958,12 +1263,17 @@ rm -f install.sh
     # -- /dev/kvm (I4, X5) --------------------------------------------------
     function Assert-Kvm($target, $facts) {
         if ($target.Inside.kvm) { return }
+        $isOff = Test-NestedOff
+        if (-not $isOff -and (Test-ConfigOld $target.Inside.uptime)) {
+            # An unfinished distribution of ours stays: the next run goes on with it.
+            Stop-Install 1 "There is no /dev/kvm in WSL yet, and vmlab cannot run machines without it.`n$(Get-KvmText $facts $false $true)"
+        }
         $after = 'Nothing was changed in the distribution.'
         if ($target.Fresh) {
             Remove-Unfinished (Get-Unfinished)
             $after = "The distribution $($target.At.Name) that this script made was removed again. WSL itself stays."
         }
-        Stop-Install 3 "There is no /dev/kvm in WSL, and vmlab cannot run machines without it.`n$(Get-KvmText $facts (Test-NestedOff))`n$after"
+        Stop-Install 3 "There is no /dev/kvm in WSL, and vmlab cannot run machines without it.`n$(Get-KvmText $facts $isOff)`n$after"
     }
 
     # -- The end check (I11) ------------------------------------------------
@@ -995,6 +1305,136 @@ rm -f install.sh
             Say 'The first command to try:  vmlab --help'
             Say 'A PowerShell or cmd window that was open before finds it after it is opened again.'
         }
+        if ($target.WayBack) { Say; Say $target.WayBack }
+    }
+
+    # -- The removal (R1 to R3) ---------------------------------------------
+    # The distribution of the command, one that is not finished, and one that this
+    # script made and whose command is gone already: its folder has a name that
+    # only this script gives.
+    function Find-Installed($unfinished) {
+        $named = Read-Line 'distribution'
+        $all = Get-Distributions
+        $own = @($all | Where-Object { $_.Id -ne $named -and ((Test-Unfinished $unfinished $_) -or $_.Folder -match '\\wsl\\vmlab-[0-9a-f-]{36}$') })
+        return , (@($all | Where-Object { $_.Id -eq $named }) + $own)
+    }
+
+    # What goes away with the distribution: the labs and templates with their
+    # sizes. Windows drives are other file systems, so labs there are not in it.
+    function Get-Contents($distribution) {
+        $result = Invoke-Linux $distribution.Id 'root' -seconds 1200 -script @'
+size() { du -shx -- "$1" 2>/dev/null | cut -f1; }
+find / -xdev \( -path /proc -o -path /sys -o -path /usr -o -path /var/lib/vmlab -o -name node_modules -o -name .git \) -prune -o \
+  \( -name vmlab.wcl -type f -o -name .vmlab -type d -prune \) -print 2>/dev/null | sed 's|/[^/]*$||' | sort -u | while read -r folder; do
+  name="$(sed -n 's/^[[:space:]]*lab[[:space:]]*"\([^"]*\)".*/\1/p' "$folder/vmlab.wcl" 2>/dev/null | head -n 1)"
+  printf '  the lab %s in %s (%s)\n' "${name:-without a lab file}" "$folder" "$(size "$folder")"
+done
+for store in /var/lib/vmlab/templates /root/.local/share/vmlab/templates /home/*/.local/share/vmlab/templates; do
+  [ -d "$store" ] || continue
+  find "$store/" -mindepth 3 -maxdepth 3 -type d ! -path '*/.*/*' ! -name '.*' 2>/dev/null | grep -v "^$store/[.]" | sort | while read -r version; do
+    printf '  the template %s (%s)\n' "${version#"$store/"}" "$(size "$version")"
+  done
+done
+echo end
+'@
+        $lines = @($result.Out -split "`r?`n" | Where-Object { $_ })
+        if ($lines.Count -eq 0 -or $lines[-1] -ne 'end') { return $null }
+        if ($lines.Count -eq 1) { return '  no labs and no templates' }
+        return $lines[0..($lines.Count - 2)] -join "`n"
+    }
+
+    # R2: whether the distribution goes too. It goes only when the script can
+    # prove that it made it, and the user types its name.
+    function Confirm-Unregister($distribution, [bool]$isUnfinished) {
+        $name = $distribution.Name
+        $inside = if ($distribution.Installed) { Get-Inside $distribution } else { @{} }
+        if (-not $isUnfinished -and -not $inside.end) {
+            $state.Left += "The distribution $name does not start, so this script cannot prove that it made it, and it stays. To delete it with everything in it: wsl --unregister $name"
+            return $false
+        }
+        if (-not $isUnfinished -and -not (Test-Mark $distribution $inside)) {
+            Say
+            Say "The distribution $name was not made by this script, so it stays as it is, with the vmlab in it."
+            Say "To remove vmlab there, run in it:`n`n    curl -fsSL $site/install.sh | sh -s -- --uninstall"
+            return $false
+        }
+        $content = if ($inside.end) { Get-Contents $distribution } else { '  an installation that did not come to its end' }
+        if (-not $content) { $content = '  its labs and templates, which could not be listed' }
+        $labs = @(if ($inside.end) { (Get-Work $distribution.Id) | Where-Object { $_.Kind -eq 'lab' } })
+        Say
+        Say "This script made the distribution $name. Its disk has $(Get-Size (Get-DiskSize $distribution)). In it are:"
+        Say $content
+        Say '  and all other files in it'
+        if ($labs.Count -gt 0) { Say "These run now: $(Get-LabText $labs)." }
+        if (-not (Test-Terminal)) { return $false }
+        $typed = Read-Host "`nTo delete all of it, type the name of the distribution. This cannot be undone. Without the name it stays"
+        return "$typed".Trim() -ceq $name
+    }
+
+    function Remove-Command {
+        $folder = Get-Folder
+        Set-UserPath { param($old) Remove-FromPath $old $folder }
+        $env:Path = Remove-FromPath $env:Path $folder
+        if (-not (Test-Path -LiteralPath $folder)) { return }
+        $exe = Join-Path $folder 'vmlab.exe'
+        Remove-OldCommand
+        if (Test-Path -LiteralPath $exe) {
+            # One that runs cannot be deleted, but renamed, so nobody starts it again.
+            try { Remove-Item -LiteralPath $exe -Force } catch { Move-Item -LiteralPath $exe -Destination (Get-OldName $exe) }
+        }
+        foreach ($name in @('distribution', 'distribution.new', 'unfinished.new', 'vmlab.exe.new')) {
+            Remove-Item -LiteralPath (Join-Path $folder $name) -Force -ErrorAction SilentlyContinue
+        }
+        $rest = @(Get-ChildItem -LiteralPath $folder -Force)
+        if ($rest.Count -eq 0) { Remove-Item -LiteralPath $folder -Force; return }
+        # It goes with its distribution.
+        $rest = @($rest | Where-Object { $_.Name -ne 'unfinished' })
+        if ($rest.Count -eq 0) { return }
+        $state.Left += "$folder still has: $(@($rest | ForEach-Object { $_.Name }) -join ', '). A command that runs cannot be deleted. Close it and run this again, or delete the folder"
+    }
+
+    function Invoke-Uninstall {
+        $package = Get-Package
+        $found = @()
+        $unfinished = Get-Unfinished
+        if ($package) {
+            $state.Wsl = $package.Path
+            $found = Find-Installed $unfinished
+        }
+        if ($found.Count -eq 0 -and -not (Test-Path -LiteralPath (Get-Folder))) {
+            Stop-Install 1 'vmlab is not installed on Windows for this user. Nothing was changed.'
+        }
+        Step 'Removing vmlab from Windows'
+        $leaving = @($found | Where-Object { Confirm-Unregister $_ (Test-Unfinished $unfinished $_) })
+        # R1: also when a distribution stays.
+        Remove-Command
+        Say 'Removed: the command vmlab and its entry in your PATH.'
+        # step: removed
+        # Without its distribution the note of an unfinished one says nothing.
+        if ($unfinished -and -not $unfinished.Distribution) { Remove-Unfinished $unfinished }
+        foreach ($one in $leaving) {
+            if (Test-Unfinished $unfinished $one) {
+                Remove-Unfinished $unfinished
+            } else {
+                $result = Invoke-Wsl @('--unregister', $one.Name) -seconds 600
+                if ($result.Code -ne 0) { Stop-Install 1 "WSL did not remove the distribution $($one.Name):`n$($result.Text)`nRun this again:`n`n    $(Get-Line)" }
+                # WSL leaves the folder. It has a random name of this script.
+                if ($one.Folder -match '\\wsl\\vmlab-[0-9a-f-]{36}$' -and (Test-Path -LiteralPath $one.Folder)) { Remove-Item -LiteralPath $one.Folder -Recurse -Force }
+            }
+            Say "Removed: the distribution $($one.Name) with everything in it."
+        }
+        Show-Rest @($found | Where-Object { $leaving -notcontains $_ })
+    }
+
+    # R3
+    function Show-Rest($distributions) {
+        Say
+        Say 'What stays:'
+        foreach ($one in $distributions) { Say "  the distribution $($one.Name) with all that is in it. Its labs that run go on" }
+        Say '  WSL of Microsoft, and the Windows feature "Virtual Machine Platform"'
+        foreach ($file in @(Get-ChildItem -LiteralPath $env:USERPROFILE -Force -File -ErrorAction SilentlyContinue)) {
+            if ($file.Name -match '^\.wslconfig($|\.vmlab-)|-before-vmlab-.*\.tar(\.txt)?$') { Say "  $($file.FullName)" }
+        }
     }
 
     # -- The order ----------------------------------------------------------
@@ -1015,6 +1455,8 @@ rm -f install.sh
         try { $isLocked = $lock.WaitOne(0) } catch [Threading.AbandonedMutexException] { $isLocked = $true }
         if (-not $isLocked) { Stop-Install 1 'This script runs already in another window. Wait for it.' }
 
+        if ($Uninstall) { Invoke-Uninstall; return }
+
         $release = Get-Version
         Assert-Release $release
         Say "vmlab $release for Windows"
@@ -1030,6 +1472,7 @@ rm -f install.sh
         Repair-WslConfig
         $target = Select-Distribution
         Assert-Kvm $target $facts
+        Copy-Distribution $target
         Install-Inside $target $release
         Install-Command $target
         $isStarted = Test-Command
@@ -1037,7 +1480,6 @@ rm -f install.sh
         Show-End $target $release $isStarted
         if (-not $isStarted) { $state.Code = 1; $state.Text = Get-BlockedCommandText $target.At.Name }
         elseif (-not $isGood) { $state.Code = 1; $state.Text = 'The last check found something that is missing. What is installed stays. The lines above say what to do.' }
-        if ($state.Left.Count -gt 0) { $state.Code = 1; $state.Text = "$($state.Text)`nLeft to do:`n  - $($state.Left -join "`n  - ")".Trim() }
     } catch {
         if ($_.Exception.Message -ne 'vmlab-stop') {
             $state.Code = 1
@@ -1046,14 +1488,18 @@ rm -f install.sh
     } finally {
         if ($isLocked) { $lock.ReleaseMutex() }
         if ($lock) { $lock.Dispose() }
+        if ($state.Left.Count -gt 0) {
+            if ($state.Code -eq 0) { $state.Code = 1 }
+            $state.Text = "$($state.Text)`nLeft to do:`n  - $($state.Left -join "`n  - ")".Trim()
+        }
+        if ($state.Text) {
+            Write-Host ''
+            Write-Host $state.Text -ForegroundColor Yellow
+        }
+        $global:LASTEXITCODE = $state.Code
     }
-    if ($state.Text) {
-        Write-Host ''
-        Write-Host $state.Text -ForegroundColor Yellow
-    }
-    $global:LASTEXITCODE = $state.Code
 }
 
 # As a file it gives its result to the caller, which 'exit' does only there: in
 # a line of PowerShell it would close the window.
-Install-Vmlab -Pre:$Pre -Version $Version -Distribution $Distribution -Yes:$Yes; if ($MyInvocation.MyCommand.Name -eq 'install.ps1') { exit $LASTEXITCODE }
+Install-Vmlab -Pre:$Pre -Version $Version -Distribution $Distribution -Yes:$Yes -Uninstall:$Uninstall; if ($MyInvocation.MyCommand.Name -eq 'install.ps1') { exit $LASTEXITCODE }
