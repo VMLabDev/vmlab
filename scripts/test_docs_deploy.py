@@ -22,6 +22,8 @@ test ! -e docs/_site/removed-page.html
 test -s docs/_site/index.html
 test -s docs/_site/manual/index.html
 cmp install.sh docs/_site/install.sh
+cmp install.ps1 docs/_site/install.ps1
+test -s docs/_site/manual/gs_install_windows.html
 touch "$0.called"
 """)
             upload.chmod(0o755)

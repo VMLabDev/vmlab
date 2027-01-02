@@ -13,6 +13,7 @@ import "./pages/intro.wcl"
 
 // Part I — Getting started.
 import "./pages/getting-started/install.wcl"
+import "./pages/getting-started/install-windows.wcl"
 import "./pages/getting-started/first-lab.wcl"
 import "./pages/getting-started/first-vm.wcl"
 import "./pages/getting-started/first-template.wcl"
@@ -125,6 +126,7 @@ site manual {
 
     chapter "Getting started" {
       chapter "Install"                              { page = gs_install }
+      chapter "Install on Windows"                   { page = gs_install_windows }
       chapter "Your first lab"                       { page = gs_first_lab }
       chapter "Your first VM"                        { page = gs_first_vm }
       chapter "Build a template from an ISO"         { page = gs_first_template }
