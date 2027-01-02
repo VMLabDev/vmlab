@@ -229,6 +229,7 @@ pub(crate) fn start_again(program: &str, environment: &str) -> anyhow::Result<st
         command.stdout(log.try_clone()?).stderr(log);
     }
     command.envs(variables.into_iter().filter(known));
+    words::without_variable(&mut command);
     Ok(command.exec())
 }
 

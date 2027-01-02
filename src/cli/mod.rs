@@ -851,7 +851,13 @@ pub struct As {
 }
 
 pub fn run() -> ExitCode {
-    if let Some(handed) = std::env::var_os(crate::wsl::words::VARIABLE) {
+    // The programs of vmlab itself come through Windows too, which can give them the
+    // variable of the command that was started first. No folder is meant for them.
+    let first = std::env::args_os().nth(1).unwrap_or_default();
+    let is_own = first.to_string_lossy().starts_with("__");
+    if let Some(handed) = std::env::var_os(crate::wsl::words::VARIABLE)
+        && !is_own
+    {
         return crate::wsl::words::run(handed);
     }
     run_parsed(Cli::parse())

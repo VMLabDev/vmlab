@@ -19,6 +19,10 @@ use clap::parser::ValueSource;
 /// The number of the contract, a colon, and the folder (C6).
 pub(crate) const VARIABLE: &str = "VMLAB_WINDOWS";
 
+/// Names the variables that pass between Windows and Linux. The command on Windows
+/// adds [`VARIABLE`] to it.
+const PASSED: &str = "WSLENV";
+
 /// The contracts that this vmlab knows: each one that was ever released (U2).
 const CONTRACT: &str = "1";
 
@@ -110,11 +114,33 @@ fn start(handed: &OsString) -> Result<std::io::Error> {
         });
         anyhow::Ok((linux, words.await?))
     })?;
-    Ok(std::process::Command::new(crate::paths::self_exe()?)
-        .args(words)
-        .current_dir(linux)
-        .env_remove(VARIABLE)
-        .exec())
+    let mut command = std::process::Command::new(crate::paths::self_exe()?);
+    command.args(words).current_dir(linux);
+    without_variable(&mut command);
+    Ok(command.exec())
+}
+
+/// Takes the variable from the environment of this program, and its name from the
+/// list of those that pass. Else a program of Windows that is started from Linux, and what that
+/// starts in Linux, get it again.
+pub(crate) fn without_variable(command: &mut std::process::Command) {
+    command.env_remove(VARIABLE);
+    match std::env::var(PASSED)
+        .ok()
+        .and_then(|passed| others(&passed))
+    {
+        Some(others) => command.env(PASSED, others),
+        None => command.env_remove(PASSED),
+    };
+}
+
+/// The list without [`VARIABLE`].
+fn others(passed: &str) -> Option<String> {
+    let others = passed
+        .split(':')
+        .filter(|entry| entry.split('/').next() != Some(VARIABLE));
+    let others = others.collect::<Vec<_>>().join(":");
+    (!others.is_empty()).then_some(others)
 }
 
 fn command() -> clap::Command {
@@ -504,6 +530,20 @@ mod tests {
             .into_iter()
             .map(|word| word.into_string().unwrap())
             .collect())
+    }
+
+    #[test]
+    fn f1_the_entry_of_the_variable_is_gone_and_the_others_stay() {
+        for (passed, left) in [
+            ("", None),
+            ("VMLAB_WINDOWS/u", None),
+            (
+                "FOO/p:VMLAB_WINDOWS/u:VMLAB_WINDOWS2",
+                Some("FOO/p:VMLAB_WINDOWS2"),
+            ),
+        ] {
+            assert_eq!(others(passed).as_deref(), left, "{passed}");
+        }
     }
 
     #[tokio::test]

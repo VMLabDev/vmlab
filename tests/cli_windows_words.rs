@@ -82,3 +82,17 @@ fn u2_a_newer_command_is_told_to_update_vmlab() {
             .stderr(contains("Update vmlab"));
     }
 }
+
+/// A program that vmlab starts through Windows can get what the first command of the
+/// distribution was given, also an empty one.
+#[test]
+fn h1_the_programs_of_vmlab_itself_do_not_read_the_variable() {
+    let drive = tempfile::tempdir().unwrap();
+    for handed in [r"1:E:\labs", ""] {
+        vmlab(drive.path(), handed)
+            .args(["__wsl-hold", "2f6e6f7468696e67"])
+            .assert()
+            .code(1)
+            .stderr(contains("No such file or directory"));
+    }
+}

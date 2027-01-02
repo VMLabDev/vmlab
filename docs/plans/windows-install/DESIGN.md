@@ -81,8 +81,13 @@ ended, it stops the distribution, also with a systemd unit and lingering.
   seconds after the last window of WSL is closed", with the reason. *Test (2):* interop off.
 - **H4.** It is in the supervisor and not in the command of Windows, so a lab that was started from
   a shell in WSL lives as long. The unit of the machine install changes nothing: it starts the
-  supervisor with the distribution, and a supervisor without a machine holds nothing. The client
-  program of server mode keeps its own `wslg.exe`. *Test (2):* a lab started by each way.
+  supervisor with the distribution, and a supervisor without a machine holds nothing. A supervisor
+  that a command starts must not be a child of its shell: then `/init` of that shell stays as long
+  as the supervisor, Windows keeps a `wslhost.exe` for it, and the distribution never stops (seen in
+  part 2). So in WSL a command starts it with `systemd-run --user --wait -- vmlab daemon start`, and
+  it becomes a child of systemd as with the unit. Without systemd in the distribution this does not
+  work, and the distribution stays until `vmlab daemon stop`. The client program of server mode
+  keeps its own `wslg.exe`. *Test (2):* a lab started by each way.
 - **H5.** A unit gives its programs no `WSL_DISTRO_NAME`, and the unit can start the supervisor. So
   vmlab takes the name from the variable, and without it from `wslpath -w /`, which ends with it.
   *Test (2):* the supervisor of the unit holds.
@@ -137,6 +142,9 @@ What Windows does with an `.exe` that has no signature is in X6.
   removes `VMLAB_WINDOWS` from its environment after it has read it: with the folder and the words
   translated (F4) it starts itself again in its place, without the variable. So no supervisor,
   script or guest command gets it, and a vmlab that one of them starts takes its folder from Linux.
+  It takes its entry out of `WSLENV` too, and its own hidden programs, such as `vmlab __wsl-hold`, do
+  not read the variable: Windows gives the environment of the first `vmlab.exe` to a program that is
+  started from Linux while that command runs, and part 2 saw the hold end with exit code 2 by it.
   *Test (2):* a network drive, a `subst` drive and a drive that is not mounted in WSL. No command
   runs. A test with a made-up `wslpath` for the variable, in `just ci::check`.
 - **F2.** Before that the command asks Windows for the real path of the folder
