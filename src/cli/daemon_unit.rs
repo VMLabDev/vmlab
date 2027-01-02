@@ -59,6 +59,17 @@ pub(super) fn runs_this_process() -> bool {
     std::fs::read_to_string("/proc/self/cgroup").is_ok_and(|groups| is_in_unit(&groups))
 }
 
+/// Whether systemd runs this process as a service of the user, and no shell does.
+pub(super) fn is_in_a_service() -> bool {
+    std::fs::read_to_string("/proc/self/cgroup").is_ok_and(|groups| is_in_service(&groups))
+}
+
+fn is_in_service(groups: &str) -> bool {
+    groups
+        .lines()
+        .any(|group| group.contains("/user@") && group.ends_with(".service"))
+}
+
 fn is_in_unit(groups: &str) -> bool {
     groups
         .lines()
@@ -441,6 +452,11 @@ WantedBy=default.target
         assert!(!is_in_unit(&format!("{of_user}run-p1-i2.scope\n")));
         assert!(!is_in_unit(&format!("{of_user}{UNIT}/other.scope\n")));
         assert!(!is_in_unit(""));
+        assert!(is_in_service(&format!("{of_user}run-p1-i2.service\n")));
+        assert!(!is_in_service(&format!("{of_user}run-p1-i2.scope\n")));
+        assert!(!is_in_service(
+            "0::/init.scope\n0::/system.slice/a.service\n"
+        ));
     }
 
     #[test]

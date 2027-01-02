@@ -236,8 +236,8 @@ nothing. It never ends the window of the user.
   leaves the questions of Ubuntu about a user out. When a distribution `vmlab` exists that the
   script did not make (D6), it stops and names `-Distribution`.
 - **D3.** A root part then does, in this order: the packages that vmlab needs (`libpulse0` and
-  `libpipewire-0.3-0t64`, without which vmlab-hv does not start, and the tools that `install.sh`
-  lists, together 53 packages), the user, `/etc/wsl.conf` with `systemd=true` and `default=<user>`,
+  `libpipewire-0.3-0t64`, without which vmlab-hv does not start, `libxkbcommon-x11-0`, without which
+  the window of `vmlab console` ends at once, and the tools that `install.sh` lists), the user, `/etc/wsl.conf` with `systemd=true` and `default=<user>`,
   and `install.sh --user <user>`. Then `wsl --terminate vmlab`, which stops only this one and brings
   systemd, the default user and the groups into use. *Test (3):* clean VM.
 - **D4.** The user has the name of the Windows user in small letters, with only the letters that
@@ -381,6 +381,7 @@ command was a prototype in C of 19 KB. "From the source" means the published sou
 | Q3 | `wslpath -u` with the same folders | Exit code 1. Right for `C:\`, `C:/`, `\\?\C:\`, `\\wsl.localhost\` and `\\wsl$\` |
 | Q4 | Nothing new | The numbers are from [s1-wsl.md](../server-mode/s1-wsl.md) |
 | Q5 | `vmlab console` from cmd in the session of the user | Exit code 0. The window is on the Windows desktop, also after the cmd window was closed |
+| Q5 | The same in the image without `libxkbcommon-x11-0` (part 2) | `vmlab console` ends with 0, but the viewer ends at once. `viewer.log` names the library. With the package the window stands |
 | Q5 | A forwarded port of the lab, from a Windows program | `127.0.0.1` reaches the SSH server of the machine |
 | Q6 | Nothing new | vmlab says `network fast path: userspace`, and the lab works |
 | Q7 | A new `.exe` over one that runs | To overwrite it fails. To rename it and put the new one there works, and both give the right exit code |

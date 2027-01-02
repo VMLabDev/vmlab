@@ -187,8 +187,8 @@ impl Hold {
     /// Starts the program, one way after the other.
     async fn start(&self) -> Result<Child, String> {
         let ways = self.ways.as_ref().ok_or("this is not WSL")?;
-        let mut last = "`wslg.exe` did not start".to_owned();
-        for mut way in ways().await? {
+        let mut last = String::new();
+        for (number, mut way) in ways().await?.into_iter().enumerate() {
             let child = way
                 .current_dir("/")
                 .stdin(Stdio::null())
@@ -204,14 +204,19 @@ impl Hold {
                 }
             };
             let mut programs = self.programs.subscribe();
+            last = format!(
+                "`wslg.exe` did not start vmlab in {} seconds",
+                START.as_secs()
+            );
             let is_connected = tokio::select! {
                 connected = timeout(START, programs.wait_for(|count| *count > 0)) => {
                     connected.is_ok()
                 }
                 status = child.wait() => {
-                    if let Ok(status) = status && !status.success() {
-                        last = format!("`wslg.exe` did not start ({status})");
-                    }
+                    last = match status {
+                        Ok(status) => format!("`wslg.exe` ended at once ({status})"),
+                        Err(error) => format!("`wslg.exe` is lost: {error}"),
+                    };
                     false
                 }
             };
@@ -219,6 +224,7 @@ impl Hold {
                 return Ok(child);
             }
             self.end(&mut child).await;
+            info!(way = number + 1, "WSL is not kept yet: {last}");
         }
         Err(last)
     }

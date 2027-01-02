@@ -20,7 +20,7 @@ fn vmlab(drive: &Path, handed: &str) -> Command {
     std::fs::write(&wslpath, script).unwrap();
     std::fs::set_permissions(&wslpath, std::fs::Permissions::from_mode(0o755)).unwrap();
     let path = std::env::var("PATH").unwrap();
-    let mut vmlab = Command::cargo_bin("vmlab").unwrap();
+    let mut vmlab = Command::new(env!("CARGO_BIN_EXE_vmlab"));
     vmlab
         .current_dir("/")
         .env("PATH", format!("{}:{path}", tools.display()))
