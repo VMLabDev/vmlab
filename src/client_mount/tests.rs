@@ -1984,14 +1984,11 @@ async fn w4_a_client_that_was_never_there_is_not_waited_for_without_an_end() {
     assert!(mount.unmount(true));
 }
 
-/// The client watches `below` and not the folder that it is in. So nobody says that
-/// the messages about it have another path now.
-#[test]
-fn f16_a_watched_folder_is_asked_for_again_when_one_above_it_was_moved() {
-    use crate::client_files::message::{Attributes, FileKind, Now, Time};
-    use tree::{ROOT, To, Tree};
+/// What the client says of a folder.
+fn a_folder(inode: u64) -> crate::client_files::message::Attributes {
+    use crate::client_files::message::{Attributes, FileKind, Time};
 
-    let folder = |inode| Attributes {
+    Attributes {
         kind: FileKind::Folder,
         mode: 0o755,
         links: 2,
@@ -2003,27 +2000,77 @@ fn f16_a_watched_folder_is_asked_for_again_when_one_above_it_was_moved() {
         modified: Time::default(),
         changed: Time::default(),
         created: Time::default(),
+    }
+}
+
+/// What the client says of the names can come before the answer to the rename: a
+/// message about the old name only, or a list that it read between the rename and the
+/// time of it, which is older then. What was moved has its new name after that.
+#[test]
+fn d10_news_of_the_names_before_the_answer_to_their_rename() {
+    use crate::client_files::message::Now;
+    use tree::{ROOT, To, Tree};
+
+    let now = tokio::time::Instant::now();
+    let (from, to) = ((ROOT, "from".as_ref()), (ROOT, "to".as_ref()));
+    let list = |tree: &mut Tree, names: &[(&str, u64)], order| {
+        let names = names.iter();
+        let names = names.map(|(name, inode)| (name.into(), a_folder(*inode)));
+        assert!(tree.listed(ROOT, names.collect(), 5, a_folder(1), order, now));
     };
+    for news in ["nothing", "message", "list", "exchange", "list of exchange"] {
+        let mut tree = Tree::new();
+        list(&mut tree, &[("from", 10), ("to", 11)], 1);
+        // The kernel has both.
+        tree.show(tree::number(&a_folder(10)), a_folder(10), from);
+        tree.show(tree::number(&a_folder(11)), a_folder(11), to);
+        let before = (tree.leads_to(from), tree.leads_to(to));
+        let (To::Node(moved), To::Node(_)) = before else {
+            panic!("{before:?}");
+        };
+        match news {
+            "message" => tree.told(4, Path::new("/"), from.1, Now::Gone),
+            "list" => list(&mut tree, &[("to", 10)], 2),
+            "list of exchange" => list(&mut tree, &[("from", 11), ("to", 10)], 2),
+            _ => {}
+        }
+        let is_exchange = news.ends_with("exchange");
+        tree.renamed(from, to, before, is_exchange, 3);
+        let left = if is_exchange { before.1 } else { To::Gone };
+        let present = (tree.leads_to(from), tree.leads_to(to));
+        assert_eq!(present, (left, before.0), "{news}");
+        assert_eq!(tree.path(moved), Some("/to".into()), "{news}");
+    }
+}
+
+/// The client watches `below` and not the folder that it is in. So nobody says that
+/// the messages about it have another path now.
+#[test]
+fn f16_a_watched_folder_is_asked_for_again_when_one_above_it_was_moved() {
+    use crate::client_files::message::Now;
+    use tree::{ROOT, To, Tree};
+
     let now = tokio::time::Instant::now();
     let asked = Some(now);
     for is_own in [false, true] {
         let mut tree = Tree::new();
         tree.forget(5);
-        let above = tree.learn(folder(10), 1, now);
+        let above = tree.learn(a_folder(10), 1, now);
         tree.bind(ROOT, "above".as_ref(), To::Node(above), 1, asked, false);
-        let below = tree.learn(folder(11), 1, now);
+        let below = tree.learn(a_folder(11), 1, now);
         tree.bind(above, "below".as_ref(), To::Node(below), 1, asked, false);
-        assert!(tree.listed(below, Vec::new(), 5, folder(11), 2, now));
+        assert!(tree.listed(below, Vec::new(), 5, a_folder(11), 2, now));
         // A program works in it, so nothing of this is dropped.
-        tree.show(above, folder(10), (ROOT, "above".as_ref()));
-        tree.show(below, folder(11), (above, "below".as_ref()));
+        tree.show(above, a_folder(10), (ROOT, "above".as_ref()));
+        tree.show(below, a_folder(11), (above, "below".as_ref()));
         assert!(tree.open_folder(below));
         let (old, new) = ("above".as_ref(), "moved".as_ref());
         if is_own {
-            tree.renamed((ROOT, old), (ROOT, new), false, 3);
+            let before = (To::Node(above), To::Unknown);
+            tree.renamed((ROOT, old), (ROOT, new), before, false, 3);
         } else {
             tree.told(3, Path::new("/"), old, Now::Gone);
-            tree.told(4, Path::new("/"), new, Now::There(folder(10)));
+            tree.told(4, Path::new("/"), new, Now::There(a_folder(10)));
         }
         assert!(!tree.open_folder(below), "{is_own}");
         assert_eq!(tree.list(below), None, "{is_own}");

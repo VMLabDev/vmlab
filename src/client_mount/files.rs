@@ -775,7 +775,7 @@ impl Files {
         to: (u64, &OsStr),
         replace: Replace,
     ) -> Result<()> {
-        let rename = {
+        let (rename, before) = {
             let mut tree = self.tree();
             let path = |(parent, name)| Some(tree.path(parent)?.join::<&OsStr>(name));
             let rename = Request::Rename {
@@ -784,12 +784,13 @@ impl Files {
                 replace,
             };
             tree.moving += 1;
-            rename
+            (rename, (tree.leads_to(from), tree.leads_to(to)))
         };
         let _moving = Moving(self);
         let reply = self.remote.ask(rename).await?;
         self.change(|tree| {
-            tree.renamed(from, to, replace == Replace::Exchange, reply.order);
+            let is_exchange = replace == Replace::Exchange;
+            tree.renamed(from, to, before, is_exchange, reply.order);
         });
         Ok(())
     }

@@ -820,29 +820,42 @@ impl Tree {
 
     // ---- Own changes of names --------------------------------------------
 
-    /// An own rename is done.
+    /// What this name leads to, as far as it was ever known.
+    pub fn leads_to(&self, (folder, name): (u64, &OsStr)) -> To {
+        let names = self.nodes.get(&folder).map(|of| &of.folder.names);
+        names
+            .and_then(|names| names.get(name))
+            .map_or(To::Unknown, |of| of.to)
+    }
+
+    /// An own rename is done. `before` is what both names led to when it was asked
+    /// for.
     pub fn renamed(
         &mut self,
         (from, name): (u64, &OsStr),
         (to, new_name): (u64, &OsStr),
+        before: (To, To),
         is_exchange: bool,
         order: u64,
     ) {
         let now = Some(Instant::now());
-        let present = |tree: &Self, folder: u64, name: &OsStr| {
-            let names = tree.nodes.get(&folder).map(|of| &of.folder.names);
-            names
-                .and_then(|names| names.get(name))
-                .map_or(To::Unknown, |of| of.to)
-        };
-        // A list or a message can have come before the answer, and then the names
-        // are right already. `bind` sees that by the order.
+        // A message or a list can have come before the answer, also about only one
+        // of the names. `bind` sees by the order which one is right already. What was
+        // moved is what was there before then, or it would have no name any more.
         let node = |to| match to {
             To::Node(_) => to,
             To::Gone | To::Unknown => To::Unknown,
         };
-        let moved = node(present(self, from, name));
-        let other = node(present(self, to, new_name));
+        let mut moved = node(self.leads_to((from, name)));
+        let mut other = node(self.leads_to((to, new_name)));
+        if is_exchange && (moved, other) == (before.1, before.0) {
+            (moved, other) = before;
+        } else if moved == To::Unknown {
+            moved = node(before.0);
+            if other == moved {
+                other = node(before.1);
+            }
+        }
         if moved == other {
             // Two names of one file: such a rename does nothing. Or only one of
             // the names is right already.
