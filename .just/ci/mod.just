@@ -200,7 +200,7 @@ windows-command-check: require-cargo (require-rust-target 'x86_64-pc-windows-gnu
 [group('ci')]
 windows-command-build out='target/windows/vmlab.exe': require-cargo (require-rust-target 'x86_64-pc-windows-gnu')
 	CARGO_TARGET_DIR={{quote(windows_target)}} cargo build --release --locked --target x86_64-pc-windows-gnu --manifest-path windows/Cargo.toml
-	install -D -m 0644 {{quote(windows_target / 'x86_64-pc-windows-gnu/release/vmlab.exe')}} {{quote(out)}}
+	built={{quote(windows_target / 'x86_64-pc-windows-gnu/release/vmlab.exe')}} out={{quote(out)}}; [ -n "$built" ] && [ -n "$out" ] && install -D -m 0644 "$built" "$out"
 
 # Lint the agent's macOS code for Intel and Apple silicon (type-checks without zig or an Apple SDK)
 [group('ci')]
