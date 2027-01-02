@@ -532,6 +532,7 @@ snapshot from the old vmlab brings the old state back.
 | U2 | An update that is killed at five places: in `install.sh`, after it, after `vmlab account upgrade`, before the command and after it | Each time the old command runs the new vmlab, and the same line goes to the end in 40 to 77 s |
 | R2 | `-Uninstall` for the own distribution: without a terminal, and with its name in capitals | The distribution stays |
 | R2 | The script killed after the command is gone | The distribution is whole. The next `-Uninstall` finds it |
+| U1, R1, R2 | A first install killed after the import, then the command of another distribution | The plain line takes the one of the command. `-Uninstall` without a terminal removes the command and its entry in `PATH`, and both distributions stay. With the name typed only the unfinished one goes |
 | R2 | The name typed | The labs and templates were listed with their sizes, and the lab that ran. The distribution and its folder are gone, and the ones of the user are as before |
 | R1 | `-Uninstall` with nothing installed | Exit code 1, and nothing changes |
 | X5, I10 | Yes to the change of `.wslconfig`, no to `wsl --shutdown`, then the same line | It stops before it changes the distribution, and names the shutdown that is still to do |
