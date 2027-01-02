@@ -404,6 +404,12 @@ const DIES_IN: &str = "VMLAB_TEST_SHADER_LIST_DIES_IN";
 #[test]
 fn the_process_that_dies() {
     if let Some(dir) = std::env::var_os(DIES_IN) {
+        let none = libc::rlimit {
+            rlim_cur: 0,
+            rlim_max: 0,
+        };
+        // SAFETY: none is a valid limit and lives through the call.
+        assert_eq!(unsafe { libc::setrlimit(libc::RLIMIT_CORE, &none) }, 0);
         let list = List::open(Path::new(&dir)).unwrap();
         let _mark = list.mark(&list.paths()[0]).unwrap();
         std::process::abort();
@@ -420,7 +426,9 @@ fn the_mark_of_a_process_outlives_it_without_its_lock() {
         .env(DIES_IN, &list.dir)
         .output()
         .unwrap();
-    assert!(!ended.status.success());
+    use std::os::unix::process::ExitStatusExt as _;
+    assert_eq!(ended.status.signal(), Some(libc::SIGABRT));
+    assert!(!ended.status.core_dumped());
     assert_eq!((files(&list).len(), path.exists()), (2, true));
     assert!(List::open(&list.dir).unwrap().paths().is_empty());
     assert!(files(&list).is_empty());
