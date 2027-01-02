@@ -1976,15 +1976,16 @@ fn the_shared_lookup_is_short() {
     asm.bind(exit);
     emit::lookup(&mut asm, exit, false, false);
     // Eleven instructions to the hit, then the exit code and its jump. Each
-    // block held thirteen, and has a constant and a jump in their place.
-    assert!(asm.len() <= 57, "{}", asm.len());
+    // block held thirteen, and has a constant and a jump in their place. The
+    // look at the second entry is apart.
+    assert!(asm.hot_len() <= 57, "{}", asm.hot_len());
     // The place that the code computes is `jump_index`, in bytes.
     for (pc, number) in [
         (0x4000_0100u64, 0u32),
         (u64::MAX - 7, 3),
         (0x1_0000_2f3e, 77),
     ] {
-        let mask = ((JUMP_ENTRIES - 1) << JUMP_SHIFT) as u64;
+        let mask = ((JUMP_SETS - 1) << JUMP_SHIFT) as u64;
         let place = ((pc << (JUMP_SHIFT - 2)) ^ jump_salt(number)) & mask;
         assert_eq!(
             place as usize,
@@ -2096,8 +2097,8 @@ fn an_entry_of_the_jump_cache_hits_only_in_its_address_space() {
     // An emptied cache misses in every space.
     jit.clear_jumps();
     assert_eq!(jit.jump_target(pc, 9), None);
-    // The largest space keeps the bits of the key and of the generation.
-    jit.set_jump_space((1 << 17) - 1);
+    // Any name of a space keeps the bits of the key and of the generation.
+    jit.set_jump_space(u64::MAX);
     jit.fill(pc, 9, 12, &entry);
     assert_eq!(jit.jump_target(pc, 9), Some(entry.address));
     assert_eq!(jit.jump_target(pc, 8), None);
@@ -2105,8 +2106,8 @@ fn an_entry_of_the_jump_cache_hits_only_in_its_address_space() {
 
 /// Card #3048: with the places spread, one PC keeps an entry in each of the
 /// spaces that ran it, compiled code looks at the place of its own space, and
-/// a drop of the space of now takes its entry alone. Without, the last fill
-/// is the one that stays.
+/// a drop of the space of now takes its entry alone. Without, the last fills
+/// stay, one for each way.
 #[test]
 fn one_pc_keeps_an_entry_in_each_address_space_where_the_places_are_spread() {
     for spread in [false, true] {
@@ -2118,12 +2119,12 @@ fn one_pc_keeps_an_entry_in_each_address_space_where_the_places_are_spread() {
         let entry = block.compile(&mut jit, NextPc::Absolute(word(5)), 9);
         let pc = 0x4000_0100u64;
         let mut slots = [0u128, u128::from(pc), u128::from(pc)];
-        let spaces = [1u32, 2, 3, 1 << 16 | 1];
+        let spaces = [1u64, 2, 3, 1 << 16 | 1];
         for space in spaces {
             jit.set_jump_space(space);
             jit.fill(pc, 9, 12, &entry);
         }
-        let mut hits = |jit: &mut Jit, space: u32| {
+        let mut hits = |jit: &mut Jit, space: u64| {
             jit.set_jump_space(space);
             let (code, context) = block.run(jit, &entry, &mut slots, 10);
             let hit = jit.jump_target(pc, 9).is_some();
@@ -2132,7 +2133,10 @@ fn one_pc_keeps_an_entry_in_each_address_space_where_the_places_are_spread() {
             hit
         };
         for space in spaces {
-            assert_eq!(hits(&mut jit, space), spread || space == spaces[3]);
+            assert_eq!(
+                hits(&mut jit, space),
+                spread || spaces[2..].contains(&space)
+            );
         }
         // The space of now, then one that does not run.
         jit.set_jump_space(2);
@@ -2209,7 +2213,7 @@ fn drops_take_what_they_name(spread: bool) {
     #[derive(Clone, Copy)]
     struct Filled {
         pc: u64,
-        space: u32,
+        space: u64,
         span: u8,
     }
     /// Whether the mapping of `span` that holds `pc` meets the `count` pages
@@ -2250,16 +2254,24 @@ fn drops_take_what_they_name(spread: bool) {
     ];
     let spans = [12, 12, 12, 14, 14, 16, 21, 25, 30, SPAN_UNKNOWN];
     let mut model: Vec<Option<Filled>> = vec![None; JUMP_ENTRIES];
-    let (mut gone, mut stayed) = (0u64, 0u64);
+    // The set, and the first of its entries in `model`.
+    let set = |jit: &Jit, pc: u64| JUMP_WAYS * jump_index(pc, jit.jump_salt.get());
+    let (mut gone, mut stayed, mut back) = (0u64, 0u64, 0u64);
+    let mut again = Vec::new();
+    let phys = |pc: u64| pc & 0xff_ffff_fffc | 1 << 40;
     for round in 0..3000 {
         for _ in 0..below(20) {
             let pc = bases[below(3) as usize] + (below(1 << 22) & !3);
             // A span that is not known, or wide, is dropped by nearly all.
             let span = spans[below(if round % 8 == 0 { 10 } else { 7 }) as usize];
-            let space = below(4) as u32 | (below(2) as u32) << 16;
+            let space = below(4) | below(2) << 16;
             jit.set_jump_space(space);
-            jit.fill(pc, 9, span, &entry);
-            model[jump_index(pc, jit.jump_salt.get())] = Some(Filled { pc, space, span });
+            jit.fill_code(pc, 9, span, phys(pc), entry.address);
+            let at = set(&jit, pc);
+            if model[at].is_some() {
+                model[at + 1] = model[at];
+            }
+            model[at] = Some(Filled { pc, space, span });
         }
         let base = bases[below(3) as usize];
         // Two drops of three name pages, with bits above the number set.
@@ -2267,7 +2279,7 @@ fn drops_take_what_they_name(spread: bool) {
             (base + below(1 << 22)) >> 12 | below(16) << 48,
             [1, 1, 2, 16, 512, 1 << 22][below(6) as usize],
         );
-        let space = below(4) as u32 | (below(2) as u32) << 16;
+        let space = below(4) | below(2) << 16;
         let pages = below(3) != 0;
         match (round % 97, pages) {
             (96, _) => jit.clear_jumps(),
@@ -2297,8 +2309,34 @@ fn drops_take_what_they_name(spread: bool) {
             } else {
                 stayed += 1;
             }
+            if drops && round % 3 == 0 {
+                again.push(filled);
+            }
+        }
+        // What was dropped for its translation comes back for the physical
+        // address that it was filled for, in the place that it has in the set
+        // of the space of now, and counts as an entry again.
+        for filled in again.drain(..) {
+            jit.set_jump_space(filled.space);
+            if jit.jump_target(filled.pc, 9).is_some() {
+                continue;
+            }
+            let at = set(&jit, filled.pc);
+            let way = (0..JUMP_WAYS).find(|way| {
+                let entry = jit.jump[at / JUMP_WAYS].0[*way].get();
+                entry.pc == filled.pc && jit.names_code(&entry)
+            });
+            let taken = jit.take_back(filled.pc, 9, filled.span, phys(filled.pc));
+            assert_eq!(taken.is_some(), way.is_some(), "round {round}");
+            assert!(way.is_none() || round % 97 != 96);
+            if let Some(way) = way {
+                assert!(jit.jump_target(filled.pc, 9).is_some());
+                model[at + way] = Some(filled);
+                back += 1;
+            }
         }
     }
+    assert!(back > 1000, "{back}");
     let drops = jit.jump_drops();
     assert!(gone > 1000 && stayed > 1000, "{gone} {stayed}");
     // Some drops named nothing that the cache holds, and looked at nothing.
@@ -2310,6 +2348,85 @@ fn drops_take_what_they_name(spread: bool) {
     assert!(counts.all(|count| count & JUMP_GENERATIONS != generation));
 }
 
+/// What the jump cache lost for a change of the translation it takes back when
+/// the PC, the context and the physical address are those of the entry, and
+/// for nothing that ended the code (macos-m1 card #3866).
+#[test]
+fn an_entry_comes_back_for_its_physical_address_until_code_ends() {
+    let mut jit = Jit::with_capacity(1 << 20).expect("a code region");
+    let mut block = Looping::new();
+    let entry = block.compile(&mut jit, NextPc::Absolute(word(5)), 9);
+    let (pc, phys) = (0x40_0000_0100u64, 0x8_0000_4100u64);
+    type Change = (&'static str, fn(&mut Jit));
+    let hide: [Change; 4] = [
+        ("new controls", |jit| jit.hide_jumps()),
+        ("a page", |jit| jit.drop_jump_pages(0x40_0000_0100 >> 12, 1)),
+        ("a page twice", |jit| {
+            jit.drop_jump_pages(0x40_0000_0100 >> 12, 1);
+            jit.drop_jump_pages(0x40_0000_0100 >> 12, 1);
+        }),
+        ("an address space", |jit| jit.drop_jump_space(0)),
+    ];
+    for (name, hide) in hide {
+        jit.fill_code(pc, 9, 14, phys, entry.address);
+        hide(&mut jit);
+        assert_eq!(jit.jump_target(pc, 9), None, "{name}");
+        for (pc, key, phys) in [
+            (pc + 4 * JUMP_SETS as u64, 9, phys),
+            (pc, 8, phys),
+            (pc, 9, phys + 0x4000),
+            (pc, 9, 0),
+        ] {
+            assert_eq!(jit.take_back(pc, key, 14, phys), None, "{name}");
+        }
+        assert_eq!(
+            jit.take_back(pc, 9, 14, phys),
+            Some(entry.address),
+            "{name}"
+        );
+        assert_eq!(jit.jump_target(pc, 9), Some(entry.address), "{name}");
+        // It is an entry like another again, which a page drops.
+        jit.drop_jump_pages(pc >> 12, 1);
+        assert_eq!(jit.jump_target(pc, 9), None, "{name}");
+    }
+    let end: [Change; 4] = [
+        ("code ended", |jit| jit.clear_jumps()),
+        ("code ended, then new controls", |jit| {
+            jit.clear_jumps();
+            jit.hide_jumps();
+        }),
+        ("new controls, then code ended", |jit| {
+            jit.hide_jumps();
+            jit.clear_jumps();
+        }),
+        ("every block is dropped", |jit| jit.unlink_all()),
+    ];
+    for (name, end) in end {
+        jit.fill_code(pc, 9, 14, phys, entry.address);
+        end(&mut jit);
+        assert_eq!(jit.take_back(pc, 9, 14, phys), None, "{name}");
+        assert_eq!(jit.jump_targets().count(), 0, "{name}");
+    }
+    // Without a physical address there is nothing to compare.
+    jit.fill(pc, 9, 14, &entry);
+    jit.hide_jumps();
+    assert_eq!(jit.take_back(pc, 9, 14, 0), None);
+    // The generations start again: no entry of before comes back, and a new
+    // one does.
+    jit.fill_code(pc, 9, 14, phys, entry.address);
+    jit.jump_generation.set(JUMP_GENERATION_LAST);
+    jit.clear_jumps();
+    assert_eq!(jit.jump_generation.get(), JUMP_GENERATION_STEP);
+    assert_eq!(jit.take_back(pc, 9, 14, phys), None);
+    jit.jump_code.set(JUMP_GENERATION_LAST);
+    jit.jump_generation.set(JUMP_GENERATION_LAST);
+    jit.hide_jumps();
+    assert_eq!(jit.take_back(pc, 9, 14, phys), None);
+    jit.fill_code(pc, 9, 14, phys, entry.address);
+    jit.hide_jumps();
+    assert_eq!(jit.take_back(pc, 9, 14, phys), Some(entry.address));
+}
+
 #[test]
 fn a_page_drop_of_the_jump_cache_drops_that_page_in_every_space_and_no_other() {
     let mut jit = Jit::with_capacity(1 << 20).expect("a code region");
@@ -2318,8 +2435,9 @@ fn a_page_drop_of_the_jump_cache_drops_that_page_in_every_space_and_no_other() {
     // Two PCs of the page, one of each space; the page after it; and a
     // page whose PCs share the places of the first page.
     let (first, last) = (0x4000_0000u64, 0x4000_0ffeu64);
-    let (next, alias) = (0x4000_1000u64, first + 4 * JUMP_ENTRIES as u64);
+    let (next, alias) = (0x4000_1000u64, first + 4 * JUMP_SETS as u64);
     assert_eq!(jump_index(first, 0), jump_index(alias, 0));
+    const { assert!(JUMP_WAYS == 2) };
     jit.set_jump_space(1);
     jit.fill(first, 9, 12, &entry);
     jit.fill(next, 9, 12, &entry);
@@ -2506,8 +2624,10 @@ fn the_jump_cache_serves_its_pc_and_its_key_and_is_dropped_with_the_region() {
     let (code, context) = block.run(&jit, &entry, &mut slots, 20);
     assert_eq!((code, context.hits), (BUDGET, 20));
     assert_eq!(slots[0], 21);
-    // An entry of another context is a miss.
+    // An entry of another context is a miss, whatever the other way has.
     jit.fill(pc, 8, 12, &entry);
+    assert_eq!(jit.jump_target(pc, 9), Some(entry.address));
+    jit.fill(pc, 7, 12, &entry);
     let (code, context) = block.run(&jit, &entry, &mut slots, 20);
     assert_eq!((code, context.hits), (LOOKUP, 0));
     // An entry from before the cache was emptied is a miss.

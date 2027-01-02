@@ -406,6 +406,23 @@ space of aarch64 places of its own. A new table base under the ASID of now, a
 range of any length, and a write of the permission registers of SPRR that moves
 no right to execute no longer clear it.
 
+macos-m1 card #3866 made it 32,768 sets of two entries, the one that was used
+last first, in one line of the host's cache (2 MiB on one huge page). The tag of an entry is the
+ASID, the guarded state and the rights to execute of SPRR, so that new rights
+no longer clear the cache. Code of the privileged level has no ASID in its tag
+as long as it comes from global mappings, as a global entry of the TLB has none;
+the first page that is not global puts the ASID back until the next clear. After
+a miss the entry of the PC in its set is taken again when it was made for the
+physical address that the PC has now and nothing ended code since.
+
+Behind it a vCPU has its own table of the blocks that it took last, named by the
+physical address and the context (card #3783). Since card #3866 an entry has
+eight bytes, so that a look reads one line of the host's cache: 65,536 lines of
+eight entries, 4 MiB. The address and the number of the context are mixed by a
+product that can be undone. The line is a part of the result and the entry holds
+the rest, so an entry never answers for another block, and a drop of a page finds
+the address again.
+
 ### H7. The softmmu fast path
 
 Today a load is: `Mmu::hit` (the architectural TLB with ASID and permissions),
