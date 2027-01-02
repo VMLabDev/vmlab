@@ -1627,6 +1627,61 @@ async fn f16_nothing_is_told_of_a_folder_that_has_left_the_lab() {
     assert_eq!(name, "new");
 }
 
+/// A file only grows while it is opened again and again. What an open or a new name
+/// says of it has all writes that have an older order.
+#[test]
+fn d10_an_open_beside_a_write_is_not_newer_than_it() {
+    let world = World::new();
+    let handle = world.open("lab/src/a.txt", CHANGE);
+    let is_over = AtomicBool::new(false);
+    let (file, name) = (world.path("lab/src/a.txt"), world.path("lab/src/name"));
+    let (writes, looks) = std::thread::scope(|scope| {
+        let looks = scope.spawn(|| {
+            let mut looks = Vec::new();
+            while !is_over.load(Ordering::SeqCst) {
+                let (path, to) = (file.clone(), name.clone());
+                let (from, how) = (path.clone(), READ);
+                let open = Request::Open { path, how, mode: 0 };
+                for request in [open, Request::AddName { from, to }] {
+                    let reply = world.all(request, b"").pop().unwrap();
+                    match reply.answer {
+                        Answer::Opened(handle, of) => {
+                            looks.push((reply.order, of.size));
+                            world.ask(Request::Close(handle));
+                        }
+                        Answer::Attributes(of) => looks.push((reply.order, of.size)),
+                        other => panic!("{other:?}"),
+                    }
+                }
+                world.ask(Request::Remove(name.clone()));
+            }
+            looks
+        });
+        let write = |_| {
+            let write = Request::Write {
+                handle,
+                offset: 0,
+                append: true,
+                length: 1,
+            };
+            let reply = world.all(write, b"x").pop().unwrap();
+            let Answer::Written { after, .. } = reply.answer else {
+                panic!("{:?}", reply.answer);
+            };
+            (reply.order, after.size)
+        };
+        let writes: Vec<_> = (0..20_000).map(write).collect();
+        is_over.store(true, Ordering::SeqCst);
+        (writes, looks.join().unwrap())
+    });
+    assert!(!looks.is_empty());
+    for (order, size) in looks {
+        let before = writes.partition_point(|(write, _)| *write < order);
+        let least = before.checked_sub(1).map_or(0, |last| writes[last].1);
+        assert!(size >= least, "{order}: {size} and not {least}");
+    }
+}
+
 /// The server moves a folder while the messages about the files in it are made. They
 /// are not gone.
 #[test]

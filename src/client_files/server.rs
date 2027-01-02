@@ -395,6 +395,8 @@ impl FileServer {
                     std::thread::sleep(Duration::from_millis(1));
                 }
                 let (path, file) = open(view, &path, how, mode)?;
+                // Before the attributes, or a write in between would seem older.
+                *order = Some(self.tick());
                 let attributes = attributes(&file)?;
                 Answer::Opened(self.keep(Open { file, path, how })?, attributes)
             }
@@ -470,6 +472,8 @@ impl FileServer {
                 let old = own_path(&from.node.0);
                 let follow = AtFlags::SYMLINK_FOLLOW;
                 rustix::fs::linkat(rustix::fs::CWD, &old, &new.folder, &new.name, follow)?;
+                // As for an open: another program can write to the file.
+                *order = Some(self.tick());
                 Answer::Attributes(new.look()?)
             }
             Request::Remove(path) => {
