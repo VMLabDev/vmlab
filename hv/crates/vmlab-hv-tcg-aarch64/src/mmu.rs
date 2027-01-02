@@ -1363,9 +1363,9 @@ impl Mmu {
     /// guarded state (`flip`), and an invalidation that `jump_drops` holds.
     /// The jump cache tags its entries with the ASID, the guarded state and
     /// the rights to execute (`jump_space`), so that a change of any of them
-    /// keeps the entries of the others, as the TLB keeps its own. A new base under the same ASID keeps
-    /// them too, as it does in the TLB: the guest invalidates what it
-    /// changes.
+    /// keeps the entries of the others, as the TLB keeps its own. A new base
+    /// under the same ASID keeps them too, as it does in the TLB: the guest
+    /// invalidates what it changes.
     #[inline]
     pub fn jump_changes(&self) -> u64 {
         self.changes - self.spaces - self.parts

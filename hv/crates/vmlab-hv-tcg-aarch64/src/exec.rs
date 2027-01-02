@@ -6148,8 +6148,8 @@ struct JitRun<'a> {
 /// Bring the jump cache up to date with the MMU, before a run of compiled
 /// code. It holds the translations of the MMU as they were, in the address
 /// space of each entry (`Mmu::jump_space`, for EL0 when `user`): a new table
-/// base, a new ASID or new rights keep it (cards J10, #3048 and #3866), and an invalidation that names pages or an ASID drops those
-/// entries (card #2990).
+/// base, a new ASID or new rights keep it (cards J10, #3048 and #3866), and an
+/// invalidation that names pages or an ASID drops those entries (card #2990).
 #[inline(always)]
 fn sync_jumps(jit: &mut jit::Jit, chaining: &mut Chaining, side: &mut Side, user: bool) {
     let jumps = side.mmu.jump_changes();
@@ -10361,11 +10361,12 @@ mod tests {
         }
     }
 
-    /// Card J10: three blocks a multiple of `JUMP_SETS` instructions apart take the same
-    /// set of the jump cache, which has two entries, so that each exit misses
-    /// it. The thunk serves the miss with the code of the next block, and the
-    /// run does not come back to the loop for it. The registers are those of the
-    /// interpreter, and of a run that comes back for every miss.
+    /// Card J10: three blocks a multiple of `JUMP_SETS` instructions apart
+    /// take the same set of the jump cache, which has two entries, so that each
+    /// exit misses it. The thunk serves the miss with the code of the next
+    /// block, and the run does not come back to the loop for it. The registers
+    /// are those of the interpreter, and of a run that comes back for every
+    /// miss.
     #[test]
     fn a_miss_of_the_jump_cache_is_served_without_a_return_to_the_loop() {
         const APART: usize = 4 * jit::JUMP_SETS;
