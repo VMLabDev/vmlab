@@ -20,7 +20,7 @@ use super::remote::Owner as _;
 use super::*;
 use crate::client_files::fuzzing::{WAIT, World};
 use crate::client_files::list;
-use crate::client_files::message::{How, Now};
+use crate::client_files::message::{How, Now, Replace};
 use crate::client_files::server::{self, FileServer};
 use crate::client_files::watch;
 
@@ -943,6 +943,36 @@ async fn f6_a_link_that_comes_and_goes_leads_no_program_to_the_server() {
     }
 }
 
+/// The number of what has this path at the client.
+async fn find(both: &Both, path: &Path) -> u64 {
+    // The kernel has it, so what is known of it stays.
+    let here = both.mount.root().join(path.strip_prefix("/").unwrap());
+    in_thread(move || drop(fs::symlink_metadata(here))).await;
+    let mut node = super::tree::ROOT;
+    for name in path.iter().skip(1) {
+        let found = both.mount.files.look_up(node, name).await;
+        node = found.unwrap().unwrap().number;
+    }
+    node
+}
+
+/// The numbers of these files, when a message will tell about each change of them.
+async fn known<const N: usize>(both: &Both, folder: &Path, names: [&str; N]) -> [u64; N] {
+    let files = &both.mount.files;
+    let number = find(both, folder).await;
+    let mut numbers = [0; N];
+    for (number, name) in numbers.iter_mut().zip(names) {
+        *number = find(both, &folder.join(name)).await;
+    }
+    let start = Instant::now();
+    while !files.change(|tree| numbers.iter().all(|number| tree.is_sure(*number))) {
+        assert!(start.elapsed() < Duration::from_secs(20), "nobody watches");
+        files.list(number).await.unwrap();
+        sleep(Duration::from_millis(5)).await;
+    }
+    numbers
+}
+
 /// A small file that is known is open for the program before the client has opened it.
 /// When its folder is gone by then, the client cannot open it, and that must have an
 /// end for all that waits for the file.
@@ -956,31 +986,12 @@ async fn f6_a_known_file_in_a_folder_that_is_gone_lets_nobody_wait() {
     for name in ["image", "kept"] {
         fs::write(folder.join(name), "content").unwrap();
     }
-    // The kernel has them, so what is known of them stays.
-    for name in ["image", "kept"] {
-        both.at(&format!("lab/src/one/{name}")).await;
-    }
+    let [image, kept] = known(&both, &folder, ["image", "kept"]).await;
     let files = &both.mount.files;
-    let find = async |path: &Path| {
-        let mut node = super::tree::ROOT;
-        for name in path.iter().skip(1) {
-            node = files.look_up(node, name).await.unwrap().unwrap().number;
-        }
-        node
-    };
-    let number = find(&folder).await;
-    let image = find(&folder.join("image")).await;
-    let kept = find(&folder.join("kept")).await;
     let how = How {
         read: true,
         ..How::default()
     };
-    let start = Instant::now();
-    while !files.change(|tree| tree.is_sure(image) && tree.is_sure(kept)) {
-        assert!(start.elapsed() < Duration::from_secs(20), "nobody watches");
-        files.list(number).await.unwrap();
-        sleep(Duration::from_millis(5)).await;
-    }
     let (before, _) = files.open(kept, how, false).await.unwrap();
     files.seek(&before, 0, false).await.unwrap();
     // Its content is here after this.
@@ -1004,6 +1015,54 @@ async fn f6_a_known_file_in_a_folder_that_is_gone_lets_nobody_wait() {
     // A file that was open before leads there still.
     let (after, _) = files.open(kept, how, false).await.unwrap();
     assert_eq!(files.seek(&after, 0, false).await, Ok(0));
+}
+
+/// A program reads a small file that is known and closes it before the client has
+/// opened it. Its name must not lead to another file until then, or the late open
+/// finds that one, and a removed file is there again or cannot be opened.
+#[tokio::test(flavor = "multi_thread")]
+async fn d11_a_name_is_not_lost_before_a_late_open_has_ended() {
+    let Some(both) = Both::new().await else {
+        return;
+    };
+    let src = both.world.path("lab/src");
+    for folder in ["beside", "above"].map(|name| src.join(name)) {
+        fs::create_dir(&folder).unwrap();
+        for name in ["image", "other"] {
+            fs::write(folder.join(name), "content").unwrap();
+        }
+    }
+    let files = &both.mount.files;
+    let how = How {
+        read: true,
+        ..How::default()
+    };
+    // The name itself, and the name of the folder above it.
+    for name in ["beside", "above"] {
+        let folder = src.join(name);
+        let [file] = known(&both, &folder, ["image"]).await;
+        let (from, to) = match name {
+            "beside" => (folder.join("other"), folder.join("image")),
+            _ => (folder, src.join("moved")),
+        };
+        let parent = find(&both, from.parent().unwrap()).await;
+        let [from, to] = [&from, &to].map(|path| (parent, path.file_name().unwrap()));
+        // Its content is here after this.
+        let (first, _) = files.open(file, how, false).await.unwrap();
+        files.read(&first, 0, 100).await.unwrap();
+        files.seek(&first, 0, false).await.unwrap();
+        files.release(first);
+
+        both.program.holds_opens.store(true, Ordering::SeqCst);
+        let (late, _) = files.open(file, how, false).await.unwrap();
+        assert_eq!(files.read(&late, 0, 100).await.unwrap(), b"content");
+        files.release(late);
+        let mut rename = std::pin::pin!(files.rename(from, to, Replace::Yes));
+        let early = tokio::time::timeout(Duration::from_secs(1), &mut rename).await;
+        both.program.holds_opens.store(false, Ordering::SeqCst);
+        assert!(early.is_err(), "{to:?} came before the open: {early:?}");
+        rename.await.unwrap();
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
