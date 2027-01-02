@@ -83,7 +83,7 @@ use crate::{
     BUDGET, CHAIN, CONTEXT_ACCESSES, CONTEXT_BLOCK, CONTEXT_BUDGET, CONTEXT_CHAINED, CONTEXT_ENV,
     CONTEXT_HITS, CONTEXT_JUMP, CONTEXT_JUMP_GENERATION, CONTEXT_JUMP_SALT, CONTEXT_READS,
     CONTEXT_REFUND, CONTEXT_THUNK, CONTEXT_USER_READS, CONTEXT_USER_WRITES, CONTEXT_WAITERS,
-    CONTEXT_WRITES, Features, HOT_PARTS, JUMP, JUMP_ENTRIES, JUMP_SHIFT, LOGGED, LOOKUP,
+    CONTEXT_WRITES, Features, HOT_PARTS, JUMP, JUMP_ENTRY, JUMP_SETS, JUMP_SHIFT, LOGGED, LOOKUP,
     LOWEST_CODE, MISS, SITES, TERMINAL, VERIFY, WAITED, WATCH_BITS, WATCHED,
 };
 use vmlab_hv_tcg_ir::block::{Code, FIRST_EFFECT, Generic, Kind as GenericKind, Op, Place, Slot};
@@ -1027,8 +1027,11 @@ pub fn lookup_index(serve: bool, counting: bool) -> usize {
 
 /// Look the PC in RAX up in the jump cache with the key in the low half of
 /// RSI (H6): on a hit RDX is its entry, and a miss goes to `miss`. It keeps
-/// RAX and the low half of RSI: a generation has no bit there.
+/// RAX and the low half of RSI: a generation has no bit there. RCX, RDI and R8
+/// hold nothing here. The second entry of the set changes places with the
+/// first when it is the one (macos-m1 card #3866).
 fn probe(asm: &mut Asm, miss: Label) {
+    let (other, hit) = (asm.label(), asm.label());
     // The place `jump_index` of the PC, in bytes: the bits 0 and 1 of a PC
     // are not of it.
     asm.mov(RDX, Rm::Reg(RAX));
@@ -1037,14 +1040,32 @@ fn probe(asm: &mut Asm, miss: Label) {
     asm.alu_imm32(
         Alu::And,
         Rm::Reg(RDX),
-        ((JUMP_ENTRIES - 1) << JUMP_SHIFT) as u32,
+        ((JUMP_SETS - 1) << JUMP_SHIFT) as u32,
     );
     asm.alu(Alu::Add, RDX, Rm::Mem(R13, CONTEXT_JUMP));
-    asm.alu(Alu::Cmp, RAX, Rm::Mem(RDX, 0));
-    asm.jcc(Cond::Ne, miss);
     asm.alu(Alu::Add, RSI, Rm::Mem(R13, CONTEXT_JUMP_GENERATION));
+    asm.alu(Alu::Cmp, RAX, Rm::Mem(RDX, 0));
+    asm.jcc(Cond::Ne, other);
     asm.alu(Alu::Cmp, RSI, Rm::Mem(RDX, 8));
+    asm.jcc(Cond::Ne, other);
+    asm.bind(hit);
+    asm.cold(true);
+    asm.bind(other);
+    asm.alu(Alu::Cmp, RAX, Rm::Mem(RDX, JUMP_ENTRY));
     asm.jcc(Cond::Ne, miss);
+    asm.alu(Alu::Cmp, RSI, Rm::Mem(RDX, JUMP_ENTRY + 8));
+    asm.jcc(Cond::Ne, miss);
+    // RAX and RSI are two words of the second entry already.
+    for (at, word) in [(0, RAX), (8, RSI), (16, RDI), (24, R8)] {
+        if at >= 16 {
+            asm.mov(word, Rm::Mem(RDX, JUMP_ENTRY + at));
+        }
+        asm.mov(RCX, Rm::Mem(RDX, at));
+        asm.store(Rm::Mem(RDX, at), word);
+        asm.store(Rm::Mem(RDX, JUMP_ENTRY + at), RCX);
+    }
+    asm.jmp(hit);
+    asm.cold(false);
 }
 
 /// The end of every block whose next PC no linked jump reaches (H6, card

@@ -4225,19 +4225,13 @@ unsafe fn serve_next<M: Memory>(
         // SAFETY: the caller's promise.
         let seen = unsafe { &mut *terminal.seen };
         if *seen != jumps {
-            jit.clear_jumps_shared();
+            jit.hide_jumps_shared();
             env.clears += 1;
             *seen = jumps;
-            env.side.mmu.forget_jump_drops();
+            env.side.mmu.forget_jumps();
         } else {
             drop_jumps(jit, &mut env.side.mmu);
         }
-        if jit.set_jump_space_shared(env.side.mmu.jump_space()) {
-            env.spaces += 1;
-        }
-        // SAFETY: the context of the run, which compiled code does not
-        // hold while it calls.
-        unsafe { jit.tag_context(env.context) };
         // The jump cache holds the translation of now: a miss can be
         // served again.
         if let Some(lookup) = &mut env.lookup {
@@ -4247,6 +4241,13 @@ unsafe fn serve_next<M: Memory>(
     let context = state.context;
     let user = context.el == 0;
     env.side.user = user;
+    let moved = jit.set_jump_space_shared(env.side.mmu.jump_space(user));
+    env.spaces += u64::from(moved);
+    if moved || changes != lookup.changes {
+        // SAFETY: the context of the run, which compiled code does not
+        // hold while it calls.
+        unsafe { jit.tag_context(env.context) };
+    }
     // The tables as `run_chained` sets them for a run that starts here:
     // those of the level now. One of the level that the run started at
     // would let EL0 store through EL1's entries after an `ERET`, and EL1
@@ -4270,6 +4271,10 @@ unsafe fn serve_next<M: Memory>(
     let Some((phys, span)) = fetch(env, pc, user) else {
         return 0;
     };
+    // `Mmu::note_code`: the loop takes the tag of now.
+    if env.side.mmu.changes() != changes {
+        return 0;
+    }
     // SAFETY: the caller's promise.
     unsafe { serve_from(env, lookup, (phys, context), pc, context_key(context), span) }
 }
@@ -4314,10 +4319,10 @@ fn drop_jumps(jit: &jit::Jit, mmu: &mut Mmu) {
     for drop in mmu.jump_drops() {
         match *drop {
             JumpDrop::Pages { page, count } => jit.drop_jump_pages(page, count),
-            // `Mmu::jump_space`: each guarded state has a space of its own.
             JumpDrop::Asid(asid) => {
-                jit.drop_jump_space(u32::from(asid));
-                jit.drop_jump_space(u32::from(asid) | 1 << 16);
+                for space in mmu.jump_spaces_of(asid) {
+                    jit.drop_jump_space(space);
+                }
             }
         }
     }
@@ -4327,13 +4332,14 @@ fn drop_jumps(jit: &jit::Jit, mmu: &mut Mmu) {
 /// log2 of the size of the mapping that the instruction at `pc` was just
 /// fetched through, for its entry of the jump cache. The entry of the TLB
 /// says it; without one, and for a PC with a tag, whose place in the TLB can
-/// hold the translation of a data address, it is not known.
+/// hold the translation of a data address, it is not known. `None`: no entry
+/// may be made (`Mmu::fetch_span`).
 #[inline]
-fn fetch_span(mmu: &Mmu, pc: u64) -> u8 {
+fn fetch_span(mmu: &mut Mmu, pc: u64, user: bool) -> Option<u8> {
     if !mmu::canonical(pc) {
-        return jit::SPAN_UNKNOWN;
+        return user.then_some(jit::SPAN_UNKNOWN);
     }
-    mmu.entry(pc).map_or(jit::SPAN_UNKNOWN, |entry| entry.span)
+    mmu.fetch_span(pc, user)
 }
 
 /// The physical address of the instruction at `pc`, canonical and a multiple of
@@ -4342,8 +4348,7 @@ fn fetch_span(mmu: &Mmu, pc: u64) -> u8 {
 /// cannot be fetched. Nothing changed then, and the loop takes the fault.
 #[inline(always)]
 fn fetch<M: Memory>(env: &mut Env<M>, pc: u64, user: bool) -> Option<(u64, u8)> {
-    let need = mmu::needed(Kind::Execute, user);
-    let hit = env.side.mmu.hit_fetch(pc, need);
+    let hit = env.side.mmu.hit_fetch(pc, user);
     if hit.is_some() || env.replay.is_some() {
         return hit;
     }
@@ -4355,7 +4360,7 @@ fn fetch<M: Memory>(env: &mut Env<M>, pc: u64, user: bool) -> Option<(u64, u8)> 
 fn fetch_walk<M: Memory>(env: &mut Env<M>, pc: u64, user: bool) -> Option<(u64, u8)> {
     let mmu = &mut env.side.mmu;
     mmu.translate(env.memory, pc, Kind::Execute, user).ok()?;
-    mmu.hit_fetch(pc, mmu::needed(Kind::Execute, user))
+    mmu.hit_fetch(pc, user)
 }
 
 /// Serve a miss of the jump cache from the thunk (`jit::JUMP`, card J10):
@@ -4394,6 +4399,10 @@ unsafe fn serve_jump<M: Memory>(env: &mut Env<M>, left: u64) -> u64 {
     let Some((phys, span)) = fetch(env, pc, context.el == 0) else {
         return 0;
     };
+    // `Mmu::note_code`: the loop takes the tag of now.
+    if env.side.mmu.changes() != lookup.changes {
+        return 0;
+    }
     // SAFETY: the caller's promise.
     let code = unsafe { serve_from(env, lookup, (phys, context), pc, key, span) };
     env.served += u64::from(code != 0);
@@ -6055,18 +6064,25 @@ pub struct JitCounts {
 /// Make the link that the run before left for `block`, whose code is
 /// current: when the block is the one that its exit reached, in the same
 /// context, the same epoch and the same translation (3e DESIGN.md H5, H6).
-/// `pc` comes with the span of its mapping (`fetch_span`).
+/// `pc` comes with the span of its mapping (`fetch_span`). `None`: no entry of
+/// the jump cache is made.
 fn make_link(
     jit: &mut jit::Jit,
     chaining: &mut Chaining,
     pending: Pending,
     block: &Compiled,
-    (pc, span): (u64, u8),
+    (pc, span): (u64, Option<u8>),
     epoch: u64,
     mmu: u64,
 ) {
     let Some(to) = block.code else {
         return;
+    };
+    // Only an entry of the jump cache has a span.
+    let span = match (span, &pending) {
+        (Some(span), _) => span,
+        (None, Pending::Lookup { .. }) => return,
+        (None, _) => jit::SPAN_UNKNOWN,
     };
     let key = context_key(block.context);
     let marks = (epoch, mmu);
@@ -6131,20 +6147,20 @@ struct JitRun<'a> {
 
 /// Bring the jump cache up to date with the MMU, before a run of compiled
 /// code. It holds the translations of the MMU as they were, in the address
-/// space of each entry: a new table base or a new ASID keeps it (cards J10
-/// and #3048), and an invalidation that names pages or an ASID drops those
+/// space of each entry (`Mmu::jump_space`, for EL0 when `user`): a new table
+/// base, a new ASID or new rights keep it (cards J10, #3048 and #3866), and an invalidation that names pages or an ASID drops those
 /// entries (card #2990).
 #[inline(always)]
-fn sync_jumps(jit: &mut jit::Jit, chaining: &mut Chaining, side: &mut Side) {
+fn sync_jumps(jit: &mut jit::Jit, chaining: &mut Chaining, side: &mut Side, user: bool) {
     let jumps = side.mmu.jump_changes();
     if chaining.seen != jumps {
-        jit.clear_jumps();
+        jit.hide_jumps();
         chaining.seen = jumps;
-        side.mmu.forget_jump_drops();
+        side.mmu.forget_jumps();
     } else {
         drop_jumps(jit, &mut side.mmu);
     }
-    jit.set_jump_space(side.mmu.jump_space());
+    jit.set_jump_space(side.mmu.jump_space(user));
 }
 
 /// Run `block` on its compiled code when the JIT is on and takes it, else
@@ -6190,7 +6206,8 @@ unsafe fn execute<M: Memory>(
             pending: None,
         };
     };
-    sync_jumps(jit, chaining, side);
+    let user = state.context.el == 0;
+    sync_jumps(jit, chaining, side, user);
     let mmu = side.mmu.changes();
     // Inline over the fast TLB, and with every hit kept while the CPU keeps
     // its accesses (H7, K1). A change drops the code of the region.
@@ -6244,7 +6261,7 @@ unsafe fn execute<M: Memory>(
             && compiled.code.is_some_and(|entry| jit.current(&entry))
         {
             let pc = state.pc();
-            let span = fetch_span(&side.mmu, pc);
+            let span = fetch_span(&mut side.mmu, pc, user);
             make_link(jit, chaining, pending, compiled, (pc, span), epoch, mmu);
         } else if !single && let Some(Pending::Verify { pc, key, code }) = pending {
             chaining.links.mismatches += 1;
@@ -10344,22 +10361,25 @@ mod tests {
         }
     }
 
-    /// Card J10: two blocks `JUMP_ENTRIES` instructions apart take the same
-    /// entry of the jump cache, so that each exit misses it. The thunk serves
-    /// the miss with the code of the other block, and the run does not come
+    /// Card J10: three blocks `JUMP_SETS` instructions apart take the same
+    /// set of the jump cache, which has two entries, so that each exit misses
+    /// it. The thunk serves the miss with the code of the next block, and the run does not come
     /// back to the loop for it. The registers are those of the interpreter,
     /// and of a run that comes back for every miss.
     #[test]
     fn a_miss_of_the_jump_cache_is_served_without_a_return_to_the_loop() {
-        const APART: usize = 4 * jit::JUMP_ENTRIES;
+        const APART: usize = 4 * jit::JUMP_SETS;
         const OTHER: u64 = BASE + APART as u64;
+        const THIRD: u64 = OTHER + APART as u64;
+        const _: () = assert!(jit::JUMP_WAYS == 2);
         assert_eq!(jit::jump_index(BASE, 0), jit::jump_index(OTHER, 0));
         let make = |jit: bool, serve: bool| {
-            let mut data = vec![0u8; APART + 0x1000];
-            // add x0, x0, #1 ; br x2 / add x1, x1, #1 ; br x3
+            let mut data = vec![0u8; 2 * APART + 0x1000];
+            // add x0, x0, #1 ; br x2 / add x1, x1, #1 ; br x4 / the same ; br x3
             for (at, words) in [
                 (0usize, [0x9100_0400u32, 0xd61f_0040]),
-                (APART, [0x9100_0421, 0xd61f_0060]),
+                (APART, [0x9100_0421, 0xd61f_0080]),
+                (2 * APART, [0x9100_0421, 0xd61f_0060]),
             ] {
                 for (n, word) in words.iter().enumerate() {
                     data[at + n * 4..at + n * 4 + 4].copy_from_slice(&word.to_le_bytes());
@@ -10368,6 +10388,7 @@ mod tests {
             let mut cpu = Cpu::new(FlatMemory::new(BASE, data), State::reset(BASE));
             cpu.state.set_x(2, OTHER);
             cpu.state.set_x(3, BASE);
+            cpu.state.set_x(4, THIRD);
             if jit {
                 cpu.set_jit(true).unwrap();
                 cpu.set_chaining(true).unwrap();

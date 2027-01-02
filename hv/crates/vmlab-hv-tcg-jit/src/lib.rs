@@ -41,7 +41,7 @@
 //! few links at a time, for an owner whose blocks stay whole until each is
 //! unlinked by itself (`drop_links`, card #2967). Every other
 //! exit looks its target up in the jump cache of the CPU (H6): an entry is
-//! the virtual PC, the key of the context and the code, direct-mapped by the
+//! the virtual PC, the key of the context and the code, in sets of two by the
 //! PC. A miss of a block whose `Chain::serve` is set first calls the thunk
 //! with `JUMP`: an owner that has the code of the target compiled returns
 //! its address, fills the entry (`fill_shared`), and the run goes on without
@@ -182,7 +182,7 @@ pub struct Context {
     /// as it leaves.
     pub block: *mut c_void,
     /// The jump cache of the JIT that runs the code.
-    pub jump: *const JumpEntry,
+    pub jump: *const JumpSet,
     /// Exits through a jump of `CHAIN`, linked or not, and hits of the jump
     /// cache. Compiled code counts them with `Jit::counting`.
     pub chained: u64,
@@ -270,10 +270,12 @@ pub struct JumpEntry {
     pub pc: u64,
     pub key: u64,
     pub code: u64,
-    /// log2 of the size of the guest mapping that `pc` was fetched through,
-    /// or `SPAN_UNKNOWN`: an invalidation of any page of it drops the entry
-    /// (`Jit::drop_jump_pages`).
-    span: u64,
+    /// The physical address that `pc` was fetched from in the bits from 8,
+    /// or 0 where the owner does not say (`Jit::take_back`). In the bits
+    /// below, log2 of the size of the guest mapping that it was fetched
+    /// through, or `SPAN_UNKNOWN`: an invalidation of any page of the mapping
+    /// drops the entry (`Jit::drop_jump_pages`).
+    from: u64,
 }
 
 impl JumpEntry {
@@ -281,41 +283,87 @@ impl JumpEntry {
         pc: u64::MAX,
         key: 0,
         code: 0,
-        span: 0,
+        from: 0,
     };
+
+    fn new(pc: u64, key: u64, span: u8, phys: u64, code: u64) -> Self {
+        debug_assert!(phys >> 56 == 0);
+        Self {
+            pc,
+            key,
+            code,
+            from: phys << 8 | u64::from(span),
+        }
+    }
+
+    /// The mapping that the PC was fetched through (`jump_mapping`).
+    #[inline]
+    fn mapping(&self) -> (u64, u32) {
+        jump_mapping(self.pc, self.from & 0xff)
+    }
+
+    /// The physical address that the PC was fetched from, or 0.
+    #[inline]
+    fn phys(&self) -> u64 {
+        self.from >> 8
+    }
+
+    /// The entry was filled in the generation `generation` and not dropped
+    /// since.
+    #[inline]
+    fn of_generation(&self, generation: u64) -> bool {
+        self.key & (JUMP_GENERATIONS | JUMP_DROPPED) == generation
+    }
 }
+
+/// The places of the jump cache for one `jump_index`, in one line of the
+/// host's cache: the entry that was used last is the first (`emit::probe`).
+#[repr(C, align(64))]
+pub struct JumpSet([Cell<JumpEntry>; JUMP_WAYS]);
 
 /// A step of the generation of the jump cache. A key of a context uses the
 /// bits below 32, and the address space the bits 32 to 48,
 /// so a generation never meets them.
 const JUMP_GENERATION_STEP: u64 = 1 << (JUMP_SPACE_SHIFT + JUMP_SPACE_BITS);
-/// The bits of an address space: an ASID of 16 bits and one more, which
-/// aarch64 gives to the guarded state of the Apple cores (card #2916).
+/// The bits of the number of an address space (`JumpSpaces`).
 const JUMP_SPACE_BITS: u32 = 17;
 /// Where the address space sits in the key of an entry.
 const JUMP_SPACE_SHIFT: u32 = 32;
 /// The bits of a key that hold the generation.
 const JUMP_GENERATIONS: u64 = (1 << 62) - JUMP_GENERATION_STEP;
+/// The bit of a key that says that an invalidation dropped the entry. The key
+/// of a context has it never, so the entry does not hit, and `Jit::take_back`
+/// still finds its block.
+const JUMP_DROPPED: u64 = 1 << 63;
 /// The generation after which the cache is emptied and starts again.
 const JUMP_GENERATION_LAST: u64 = JUMP_GENERATIONS;
 
-/// The entries of the jump cache, a power of two (512 KiB). With 4,096 a boot
-/// of macOS found the code of another PC in the place in 60 % of its
-/// misses, and that of the same PC in another address space in 21 %
-/// (card #3048).
-pub const JUMP_ENTRIES: usize = 16384;
-/// The places of the jump cache that the PCs of one 4 KiB page take
+/// The sets of the jump cache, a power of two. With 4,096 places of one entry
+/// a boot of macOS found the code of another PC in the place in 60 % of its
+/// misses, and that of the same PC in another address space in 21 % (card
+/// #3048). With 16,384 it was 36 % in a login, and two entries for each place
+/// answer more than twice the places do (macos-m1 card #3866).
+pub const JUMP_SETS: usize = 16384;
+/// The entries of a set.
+pub const JUMP_WAYS: usize = 2;
+/// The entries of the jump cache (1 MiB).
+pub const JUMP_ENTRIES: usize = JUMP_SETS * JUMP_WAYS;
+/// The sets of the jump cache that the PCs of one 4 KiB page take
 /// (`jump_index` drops the low two bits).
 const PAGE_JUMPS: usize = (1 << 12) >> 2;
-const _: () = assert!(PAGE_JUMPS <= JUMP_ENTRIES);
-/// log2 of the size of a `JumpEntry`.
-pub(crate) const JUMP_SHIFT: u8 = 5;
+const _: () = assert!(PAGE_JUMPS <= JUMP_SETS);
+/// log2 of the size of a `JumpSet`.
+pub(crate) const JUMP_SHIFT: u8 = 6;
+/// The size of a `JumpEntry`.
+pub(crate) const JUMP_ENTRY: i32 = 32;
+const _: () = assert!(size_of::<JumpSet>() == 1 << JUMP_SHIFT);
+const _: () = assert!(size_of::<JumpEntry>() == JUMP_ENTRY as usize);
 
-/// The entry of the jump cache for `pc` under the salt `salt`
+/// The set of the jump cache for `pc` under the salt `salt`
 /// (`Context::jump_salt`).
 #[inline]
 pub fn jump_index(pc: u64, salt: u64) -> usize {
-    ((pc >> 2) ^ (salt >> JUMP_SHIFT)) as usize & (JUMP_ENTRIES - 1)
+    ((pc >> 2) ^ (salt >> JUMP_SHIFT)) as usize & (JUMP_SETS - 1)
 }
 
 /// The salt of the address space with the number `number`: spread over all
@@ -323,7 +371,7 @@ pub fn jump_index(pc: u64, salt: u64) -> usize {
 /// is in bytes of the jump cache, as compiled code computes the place.
 #[inline]
 fn jump_salt(number: u32) -> u64 {
-    let place = number.wrapping_mul(0x9e37_79b1) >> (u32::BITS - JUMP_ENTRIES.trailing_zeros());
+    let place = number.wrapping_mul(0x9e37_79b1) >> (u32::BITS - JUMP_SETS.trailing_zeros());
     u64::from(place) << JUMP_SHIFT
 }
 
@@ -344,10 +392,10 @@ fn jump_mapping(pc: u64, span: u64) -> (u64, u32) {
     ((pc >> 12 & JUMP_PAGES) >> within, within)
 }
 
-/// The parts of the jump cache that `JumpFilter` tells apart, and the places
+/// The parts of the jump cache that `JumpFilter` tells apart, and the sets
 /// of one: those of the PCs of one page in one address space.
 const PARTS: usize = 16;
-const PART: usize = JUMP_ENTRIES / PARTS;
+const PART: usize = JUMP_SETS / PARTS;
 const _: () = assert!(PART >= PAGE_JUMPS);
 
 /// The counts of `JumpFilter`, a power of two.
@@ -396,23 +444,23 @@ impl JumpFilter {
         }
     }
 
-    /// The place `index` of the jump cache gets `entry`.
+    /// The set `index` of the jump cache gets `entry`.
     #[inline]
     fn note(&self, index: usize, entry: &JumpEntry) {
-        let (number, within) = jump_mapping(entry.pc, entry.span);
+        let (number, within) = entry.mapping();
         self.sizes.set(self.sizes.get() | 1 << within);
         let (place, count) = self.count(number, within);
         place.set((count + 1) | 1 << (16 + index / PART));
     }
 
     /// `entry`, which `note` counted, leaves the jump cache. One of a
-    /// generation before is not counted.
+    /// generation before, or one that was dropped, is not counted.
     #[inline]
     fn forget(&self, entry: &JumpEntry) {
-        if entry.key & JUMP_GENERATIONS != self.generation.get() {
+        if !entry.of_generation(self.generation.get()) {
             return;
         }
-        let (number, within) = jump_mapping(entry.pc, entry.span);
+        let (number, within) = entry.mapping();
         let (place, count) = self.count(number, within);
         let left = count - 1;
         place.set(if left & 0xffff == 0 { 0 } else { left });
@@ -468,24 +516,29 @@ pub struct JumpDrops {
     pub spaces: u64,
 }
 
+/// The sets and the ways of `JumpSpaces::numbers`.
+const SPACE_SETS: usize = 1 << 10;
+const SPACE_WAYS: usize = 4;
+
 /// The numbers of the address spaces in the keys of the jump cache. A space
 /// that is dropped gets a new number, and its entries of before never hit
 /// again: no look at the entries (card #2990).
 struct JumpSpaces {
-    /// The number of each space of the owner, 0 for none: 2^17 of 4 bytes,
-    /// 512 KiB for each JIT, whatever its guest architecture.
-    numbers: Box<[Cell<u32>]>,
+    /// The number of each space that the owner named last, beside its name:
+    /// 64 KiB. A space that lost its place gets a new number, as one that was
+    /// dropped does. The number 0 is none.
+    numbers: Box<[[Cell<(u64, u32)>; SPACE_WAYS]]>,
     /// The next number that no entry has.
     next: Cell<u32>,
     /// The space of now, as the owner names it.
-    now: Cell<u32>,
+    now: Cell<u64>,
 }
 
 impl JumpSpaces {
     fn new() -> Self {
         let spaces = Self {
-            numbers: (0..1usize << JUMP_SPACE_BITS)
-                .map(|_| Cell::new(0))
+            numbers: (0..SPACE_SETS)
+                .map(|_| [const { Cell::new((0, 0)) }; SPACE_WAYS])
                 .collect(),
             next: Cell::new(1),
             now: Cell::new(0),
@@ -494,20 +547,53 @@ impl JumpSpaces {
         spaces
     }
 
+    /// The places that the number of `space` can be in.
+    #[inline]
+    fn places(&self, space: u64) -> &[Cell<(u64, u32)>; SPACE_WAYS] {
+        let mixed = space.wrapping_mul(0x9e37_79b9_7f4a_7c15);
+        &self.numbers[(mixed >> (u64::BITS - SPACE_SETS.trailing_zeros())) as usize]
+    }
+
     /// The number of `space`, a new one when it has none. `None`: no number
     /// is left.
     #[inline]
-    fn number(&self, space: u32) -> Option<u32> {
-        let place = &self.numbers[space as usize];
-        if place.get() == 0 {
-            let next = self.next.get();
-            if next >> JUMP_SPACE_BITS != 0 {
-                return None;
-            }
-            self.next.set(next + 1);
-            place.set(next);
+    fn number(&self, space: u64) -> Option<u32> {
+        let places = self.places(space);
+        let found = places
+            .iter()
+            .map(Cell::get)
+            .find(|at| *at == (space, at.1) && at.1 != 0);
+        if let Some((_, number)) = found {
+            return Some(number);
         }
-        Some(place.get())
+        let next = self.next.get();
+        if next >> JUMP_SPACE_BITS != 0 {
+            return None;
+        }
+        self.next.set(next + 1);
+        // The one that came first goes.
+        for way in (1..SPACE_WAYS).rev() {
+            places[way].set(places[way - 1].get());
+        }
+        places[0].set((space, next));
+        Some(next)
+    }
+
+    /// `space` has no number from now on.
+    fn forget(&self, space: u64) {
+        for place in self.places(space) {
+            if place.get().0 == space {
+                place.set((0, 0));
+            }
+        }
+    }
+
+    /// No space has a number, and all are free.
+    fn restart(&self) {
+        for place in self.numbers.iter().flatten() {
+            place.set((0, 0));
+        }
+        self.next.set(1);
     }
 }
 
@@ -918,11 +1004,14 @@ pub struct Jit {
     retired_part: usize,
     /// The jump cache. Compiled code reads it, and the thunk of a run fills
     /// it while the run holds the JIT shared (`fill_shared`).
-    jump: Box<[Cell<JumpEntry>]>,
+    jump: Box<[JumpSet]>,
     /// Cells, so that the thunk of a run that serves the last instruction
     /// of a block can change the translation (`clear_jumps_shared`,
     /// `set_jump_space_shared`, card T3-D2).
     jump_generation: Cell<u64>,
+    /// The first generation whose entries still name code that holds: the one
+    /// that `clear_jumps` began last.
+    jump_code: Cell<u64>,
     /// The address space of the entries that are filled and hit from now
     /// on, in its place in the key.
     jump_space: Cell<u64>,
@@ -1093,11 +1182,14 @@ impl Jit {
             shared: None,
             retired: sets(),
             retired_part: parts,
-            jump: (0..JUMP_ENTRIES)
-                .map(|_| Cell::new(JumpEntry::EMPTY))
+            jump: (0..JUMP_SETS)
+                .map(|_| JumpSet([const { Cell::new(JumpEntry::EMPTY) }; JUMP_WAYS]))
                 .collect(),
             jump_generation: Cell::new(JUMP_GENERATION_STEP),
-            jump_space: Cell::new(u64::from(jump_spaces.numbers[0].get()) << JUMP_SPACE_SHIFT),
+            jump_code: Cell::new(JUMP_GENERATION_STEP),
+            jump_space: Cell::new(
+                u64::from(jump_spaces.number(0).expect("a number is free")) << JUMP_SPACE_SHIFT,
+            ),
             jump_spaces,
             jump_salt: Cell::new(0),
             spread: false,
@@ -1153,7 +1245,7 @@ impl Jit {
             env,
             block: std::ptr::null_mut(),
             // `Cell<JumpEntry>` has the layout of `JumpEntry`.
-            jump: self.jump.as_ptr().cast(),
+            jump: self.jump.as_ptr(),
             chained: 0,
             hits: 0,
             jump_generation: self.jump_tag(),
@@ -1270,7 +1362,7 @@ impl Jit {
     /// block is gone or holds other code now.
     pub fn unlink_to(&mut self, address: u64) {
         self.cut_links(address);
-        for entry in self.jump.iter() {
+        for entry in self.jump_entries() {
             if entry.get().code == address {
                 entry.set(JumpEntry::EMPTY);
             }
@@ -1350,13 +1442,20 @@ impl Jit {
             .map(|link| link.target)
     }
 
+    /// Every place of the jump cache.
+    fn jump_entries(&self) -> impl Iterator<Item = &Cell<JumpEntry>> {
+        self.jump.iter().flat_map(|set| &set.0)
+    }
+
     /// The code that each entry of the jump cache names which can hit, in
-    /// any address space, for the tests of an owner.
+    /// any address space, or that `take_back` can give, for the tests of an
+    /// owner.
     pub fn jump_targets(&self) -> impl Iterator<Item = u64> {
-        self.jump
-            .iter()
+        self.jump_entries()
             .map(Cell::get)
-            .filter(|entry| entry.key & JUMP_GENERATIONS == self.jump_generation.get())
+            .filter(|entry| {
+                entry.of_generation(self.jump_generation.get()) || self.names_code(entry)
+            })
             .map(|entry| entry.code)
     }
 
@@ -1365,10 +1464,10 @@ impl Jit {
         self.link_targets().count()
     }
 
-    /// Empty the jump cache: the translation of virtual addresses changed.
-    /// A new generation, so that it costs no write of its entries: it runs
-    /// at every write of a table base, twice for each system call of a
-    /// kernel without hardware PAN.
+    /// Empty the jump cache: code that its entries name may be gone, or the
+    /// translation of virtual addresses changed. A new generation, so that it
+    /// costs no write of its entries: it runs at every write of a table base,
+    /// twice for each system call of a kernel without hardware PAN.
     pub fn clear_jumps(&mut self) {
         self.clear_jumps_shared();
         self.stats.clears += 1;
@@ -1379,11 +1478,29 @@ impl Jit {
     /// the context of the run (`tag_context`).
     #[inline]
     pub fn clear_jumps_shared(&self) {
+        self.hide_jumps_shared();
+        self.jump_code.set(self.jump_generation.get());
+    }
+
+    /// Empty the jump cache because the translation of virtual addresses
+    /// changed, and nothing else: the code that its entries name holds as
+    /// before. No entry hits after it, and `take_back` gives the code of one
+    /// again when its PC still leads to the same physical address (macos-m1
+    /// card #3866).
+    pub fn hide_jumps(&mut self) {
+        self.hide_jumps_shared();
+        self.stats.clears += 1;
+    }
+
+    /// `hide_jumps` from the thunk of a run, as `clear_jumps_shared`.
+    #[inline]
+    pub fn hide_jumps_shared(&self) {
         let again = self.jump_generation.get() >= JUMP_GENERATION_LAST;
         let generation = if again {
-            for entry in self.jump.iter() {
+            for entry in self.jump_entries() {
                 entry.set(JumpEntry::EMPTY);
             }
+            self.jump_code.set(JUMP_GENERATION_STEP);
             JUMP_GENERATION_STEP
         } else {
             self.jump_generation.get() + JUMP_GENERATION_STEP
@@ -1395,19 +1512,20 @@ impl Jit {
     /// Drop the entries of the jump cache whose virtual PC is in the 4 KiB
     /// page of `va`, of every address space and context: an invalidation
     /// of the owner named that page, and only that page (riscv64 3c card
-    /// C3). The entries of a page sit at `JUMP_ENTRIES / 4` places next to
-    /// each other, so this looks at those places and at no other.
+    /// C3). The entries of a page sit in `PAGE_JUMPS` sets next to each
+    /// other, so this looks at those and at no other.
     pub fn drop_jump_page(&mut self, va: u64) {
         debug_assert!(!self.spread, "the entries of a page have many places");
         let page = va & !0xfff;
         let first = jump_index(page, 0);
         let mut dropped = 0;
         for at in 0..PAGE_JUMPS {
-            let entry = &self.jump[(first + at) & (JUMP_ENTRIES - 1)];
-            let pc = entry.get().pc;
-            if pc != JumpEntry::EMPTY.pc && pc & !0xfff == page {
-                self.jump_filter.forget(&entry.replace(JumpEntry::EMPTY));
-                dropped += 1;
+            for entry in &self.jump[(first + at) & (JUMP_SETS - 1)].0 {
+                let pc = entry.get().pc;
+                if pc != JumpEntry::EMPTY.pc && pc & !0xfff == page {
+                    self.jump_filter.forget(&entry.replace(JumpEntry::EMPTY));
+                    dropped += 1;
+                }
             }
         }
         self.stats.page_drops += 1;
@@ -1422,7 +1540,7 @@ impl Jit {
     pub fn drop_jump_pages(&self, page: u64, count: u64) {
         let page = page & JUMP_PAGES;
         let gone = |entry: &JumpEntry| {
-            let (number, within) = jump_mapping(entry.pc, entry.span);
+            let (number, within) = entry.mapping();
             let first = number << within;
             // The mapping starts inside the pages, or they start inside it.
             first.wrapping_sub(page) & JUMP_PAGES < count
@@ -1436,11 +1554,14 @@ impl Jit {
         while parts != 0 {
             let first = parts.trailing_zeros() as usize * PART;
             parts &= parts - 1;
-            for place in &self.jump[first..first + PART] {
+            for place in self.jump[first..first + PART].iter().flat_map(|set| &set.0) {
                 let entry = place.get();
-                if entry.key & JUMP_GENERATIONS == generation && gone(&entry) {
-                    place.set(JumpEntry::EMPTY);
+                if entry.of_generation(generation) && gone(&entry) {
                     self.jump_filter.forget(&entry);
+                    place.set(JumpEntry {
+                        key: entry.key | JUMP_DROPPED,
+                        ..entry
+                    });
                     drops.dropped += 1;
                 }
             }
@@ -1451,8 +1572,8 @@ impl Jit {
     /// Drop the entries of the jump cache that were filled in the address
     /// space `space` (`set_jump_space`). A run of compiled code may hold the
     /// JIT, from its thunk, which then tags its context (`tag_context`).
-    pub fn drop_jump_space(&self, space: u32) {
-        self.jump_spaces.numbers[space as usize].set(0);
+    pub fn drop_jump_space(&self, space: u64) {
+        self.jump_spaces.forget(space);
         if space == self.jump_spaces.now.get() {
             self.enter_jump_space(space);
         }
@@ -1463,13 +1584,10 @@ impl Jit {
 
     /// Fill and hit in the space `space` from now on. When the numbers are
     /// used up the cache is emptied, and they start again.
-    fn enter_jump_space(&self, space: u32) {
+    fn enter_jump_space(&self, space: u64) {
         let number = self.jump_spaces.number(space).unwrap_or_else(|| {
-            self.clear_jumps_shared();
-            for number in &self.jump_spaces.numbers {
-                number.set(0);
-            }
-            self.jump_spaces.next.set(1);
+            self.hide_jumps_shared();
+            self.jump_spaces.restart();
             self.jump_spaces.number(space).expect("a number is free")
         });
         self.jump_spaces.now.set(space);
@@ -1495,10 +1613,12 @@ impl Jit {
     /// entry hits only in the space that it was filled in. The owner names
     /// the ASID here and keeps the cache across a change of the tables that
     /// comes with a new ASID, as its TLB keeps its entries, instead of
-    /// emptying it. A space is at most `JUMP_SPACE_BITS` bits. The context of a run takes
-    /// the space of when it was made (`context`).
+    /// emptying it. The owner says what else a space stands for: entries that
+    /// hold in no address space but one, or under no rights but those of now,
+    /// have a name of their own. The context of a run takes the space of when
+    /// it was made (`context`).
     #[inline]
-    pub fn set_jump_space(&mut self, space: u32) {
+    pub fn set_jump_space(&mut self, space: u64) {
         if self.set_jump_space_shared(space) {
             self.stats.spaces += 1;
         }
@@ -1508,8 +1628,7 @@ impl Jit {
     /// its thunk (card T3-D2). `true`: the space changed, and the caller
     /// counts it (`count_shared`) and tags the context (`tag_context`).
     #[inline]
-    pub fn set_jump_space_shared(&self, space: u32) -> bool {
-        debug_assert!(space >> JUMP_SPACE_BITS == 0);
+    pub fn set_jump_space_shared(&self, space: u64) -> bool {
         if space != self.jump_spaces.now.get() {
             self.enter_jump_space(space);
             true
@@ -1542,30 +1661,80 @@ impl Jit {
         if key == 0 || !self.current(to) {
             return false;
         }
-        self.fill_code(pc, key, span, to.address);
+        self.fill_code(pc, key, span, 0, to.address);
         true
     }
 
     /// `fill_shared` for the code at `code`, which the caller knows to be
-    /// current. `key` is not 0.
+    /// current. `key` is not 0. `phys`: the physical address that `pc` is
+    /// fetched from, for `take_back`, or 0.
     #[inline]
-    pub fn fill_code(&self, pc: u64, key: u64, span: u8, code: u64) {
-        let entry = JumpEntry {
-            pc,
-            key: key + self.jump_tag(),
-            code,
-            span: u64::from(span),
-        };
+    pub fn fill_code(&self, pc: u64, key: u64, span: u8, phys: u64, code: u64) {
+        let entry = JumpEntry::new(pc, key + self.jump_tag(), span, phys, code);
         let index = jump_index(pc, self.jump_salt.get());
-        self.jump_filter.forget(&self.jump[index].replace(entry));
+        let [first, second] = &self.jump[index].0;
+        let before = first.replace(entry);
+        // The entry that was used last moves on, and the other one goes. One
+        // that cannot hit leaves the place alone.
+        let gone = if before.of_generation(self.jump_generation.get()) {
+            second.replace(before)
+        } else {
+            before
+        };
+        self.jump_filter.forget(&gone);
         self.jump_filter.note(index, &entry);
+    }
+
+    /// The code that `entry` names holds: nothing that ends code happened
+    /// since it was filled (`clear_jumps`), and it says where its PC was
+    /// fetched from.
+    #[inline]
+    fn names_code(&self, entry: &JumpEntry) -> bool {
+        entry.phys() != 0 && entry.key & JUMP_GENERATIONS >= self.jump_code.get()
+    }
+
+    /// A miss of the jump cache for `pc` in the context of `key`, which the
+    /// owner just translated to the physical address `phys`, through a mapping
+    /// of the span `span` (`fill_code`), and may execute: the code of the
+    /// entry of this PC in its set, when it was filled for the same address. It was hidden (`hide_jumps`), or an
+    /// invalidation named its page or its address space. It hits again from
+    /// now on. This reads the line of the host's cache that the miss just
+    /// read, where the tables behind the jump cache are cold (macos-m1 card
+    /// #3866).
+    #[inline]
+    pub fn take_back(&self, pc: u64, key: u64, span: u8, phys: u64) -> Option<u64> {
+        let index = jump_index(pc, self.jump_salt.get());
+        for place in &self.jump[index].0 {
+            let entry = place.get();
+            let same = entry.pc == pc
+                && entry.key as u32 == key as u32
+                && entry.phys() == phys
+                && self.names_code(&entry);
+            if same {
+                let back = JumpEntry::new(pc, key + self.jump_tag(), span, phys, entry.code);
+                // It hits as it is: the thunk that ran the last instruction of a
+                // block comes here without a look.
+                if entry == back {
+                    return Some(entry.code);
+                }
+                place.set(back);
+                self.jump_filter.forget(&entry);
+                self.jump_filter.note(index, &back);
+                return Some(entry.code);
+            }
+        }
+        None
     }
 
     /// The code that the jump cache gives for `pc` in the context of `key`.
     #[inline]
     pub fn jump_target(&self, pc: u64, key: u64) -> Option<u64> {
-        let entry = self.jump[jump_index(pc, self.jump_salt.get())].get();
-        (entry.pc == pc && entry.key == key.wrapping_add(self.jump_tag())).then_some(entry.code)
+        let set = &self.jump[jump_index(pc, self.jump_salt.get())].0;
+        let key = key.wrapping_add(self.jump_tag());
+        let mut entries = set.iter().map(Cell::get);
+        entries
+            .find(|entry| entry.pc == pc && entry.key == key)
+            .map(|entry| entry.code)
     }
 
     /// Put `defect` into every block compiled from now on. For the tests
