@@ -216,6 +216,9 @@ def update(h, accounts: Accounts) -> None:
     accounts.lab("mia", "vm", "stop", "second")
     old = (LIB / "current").resolve()
     machines = {user: accounts.hypervisor(user) for user in ("mia", "noa")}
+    accounts.lab("noa", "exec", "guest", "--", "touch", "/root/in-the-snapshot")
+    accounts.lab("noa", "snapshot", "create", "before", "--vm", "guest", timeout=120)
+    accounts.lab("noa", "exec", "guest", "--", "rm", "/root/in-the-snapshot")
     folder = RELEASE / f"v{accounts.version}"
     (folder / "provenance.json").write_text("second")
     write_sums(folder)
@@ -233,6 +236,10 @@ def update(h, accounts: Accounts) -> None:
     accounts.ready("noa")
     program = pathlib.Path(f"/proc/{accounts.hypervisor('noa')}/exe").resolve()
     want(program.is_relative_to(now), f"the machine of noa runs {program}")
+    # The firmware has another path now, and the machine is the same one.
+    accounts.lab("noa", "snapshot", "restore", "before", "--vm", "guest", timeout=120)
+    accounts.ready("noa")
+    accounts.lab("noa", "exec", "guest", "--", "test", "-e", "/root/in-the-snapshot")
 
 
 def uninstall(h, accounts: Accounts) -> None:
@@ -294,7 +301,7 @@ def run(h):
                 "one command, and a member starts an x86 VM on the fast path without root")
         h.check("machine.upgrade.link", lambda: upgrade_link(h, accounts),
                 "the template of the account moves, the one of the other stays, and the lab starts")
-        h.check("machine.update", lambda: update(h, accounts), "two running labs go on over an update")
+        h.check("machine.update", lambda: update(h, accounts), "two running labs go on over an update, and an online snapshot restores after it")
         h.check("machine.uninstall", lambda: uninstall(h, accounts), "the programs go, and templates and labs stay")
     finally:
         server.shutdown()
