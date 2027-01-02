@@ -1439,11 +1439,24 @@ fn the_new_kernels_of_a_job_are_built_at_its_first_launch() {
         builds: true,
         ..Recorder::default()
     };
-    compute::run(&job, &mut users, &mut r, &mut Default::default()).unwrap_err();
+    let mut cache = compute::KernelCache::default();
+    compute::run(&job, &mut users, &mut r, &mut cache).unwrap_err();
     let built = "build [[1, 1, 1], [2, 1, 1], [4, 1, 1], [8, 1, 1], [8, 1, 1]]";
     assert_eq!(r.events[0], built);
     let after: Vec<_> = r.events[1..].iter().map(|e| &e[..8]).collect();
     assert_eq!(after, ["dispatch"; 4]);
+    // G3120: the three sizes after the first were translated at the same time,
+    // to the modules that each launch on its own gets.
+    let counts = cache.counts();
+    assert_eq!((counts.misses, counts.beside), (4, 3));
+    let mut alone = (Recorder::default(), compute::KernelCache::default());
+    compute::run(&job, &mut users, &mut alone.0, &mut alone.1).unwrap_err();
+    assert_eq!(alone.1.counts().beside, 0);
+    let modules = |r: &Recorder| -> Vec<_> {
+        let of = r.dispatches.iter();
+        of.map(|d| (d.grid.local, d.spirv.clone())).collect()
+    };
+    assert_eq!(modules(&r), modules(&alone.0));
 }
 
 /// GZ19b (F3 of `GZ19-REPORT.md`): a kernel translated once is taken from
@@ -1519,6 +1532,7 @@ fn a_translated_kernel_is_taken_from_the_cache_only_for_the_same_code_and_bindin
     let counts = |hits, misses, decoded| KernelCounts {
         hits,
         misses,
+        beside: 0,
         decoded,
     };
 

@@ -374,6 +374,8 @@ pub struct KernelCounts {
     /// Kernels translated, because none of the same code and bindings was
     /// kept.
     pub misses: u64,
+    /// Those of `misses` that were translated at the same time as others.
+    pub beside: u64,
     /// Programs decoded, because the bytes at their addresses were not
     /// those of a program decoded before.
     pub decoded: u64,
@@ -412,7 +414,18 @@ pub struct KernelCache {
     by_code: HashMap<CodeAddress, Vec<CachedKernel>>,
     len: usize,
     counts: KernelCounts,
+    /// While [`ahead`] looks what a job lacks: the translations that are not
+    /// kept, which are made at the same time afterwards.
+    lacks: Option<Vec<Lack>>,
 }
+
+/// A translation to make: the addresses of its code, its program and bindings.
+type Lack = (CodeAddress, Arc<Prepared>, Bindings);
+
+/// The translations of [`KernelCache::make_lacks`] run on half of the host's
+/// CPUs, up to this many threads, each with a stack of these bytes.
+const TRANSLATE_THREADS: usize = 16;
+const TRANSLATE_STACK: usize = 8 << 20;
 
 /// A translation, the module that resumes its threads, and what it was made of.
 type Kept = (Translation, Option<Arc<Resuming>>, Arc<Recipe>);
@@ -505,8 +518,31 @@ impl KernelCache {
             self.counts.hits += 1;
             return Ok((c.translation.clone(), c.resuming.clone(), c.recipe.clone()));
         }
+        if let Some(lacks) = &mut self.lacks {
+            let is = |l: &Lack| l.0 == code && l.2 == *bindings && Arc::ptr_eq(&l.1, program);
+            if !lacks.iter().any(is) {
+                lacks.push((code, Arc::clone(program), bindings.clone()));
+            }
+            return Err(translate::TranslateError {
+                part: "main",
+                offset: 0,
+                op: "",
+                why: "it is translated with the others of its job".into(),
+            });
+        }
         self.counts.misses += 1;
         let t = translate::translate(program, Stage::Kernel, bindings)?;
+        Ok(self.keep(code, program, bindings, t))
+    }
+
+    /// Keep `t`, the translation of `program` with `bindings`.
+    fn keep(
+        &mut self,
+        code: CodeAddress,
+        program: &Arc<Prepared>,
+        bindings: &Bindings,
+        t: Translation,
+    ) -> Kept {
         let record = t.interface.resume_bytes;
         let resuming = (record != 0).then(|| Arc::new(Resuming::new(program, bindings, record)));
         if self.len >= MAX_CACHED_KERNELS {
@@ -524,7 +560,48 @@ impl KernelCache {
             resuming: resuming.clone(),
         });
         self.len += 1;
-        Ok((t, resuming, recipe))
+        (t, resuming, recipe)
+    }
+
+    /// Make the translations that were asked for since `lacks` was set, on
+    /// several threads, and keep them. A refused one is asked for again by its
+    /// launch.
+    fn make_lacks(&mut self) {
+        let lacks = self.lacks.take().unwrap_or_default();
+        let cpus = std::thread::available_parallelism().map_or(1, usize::from);
+        let threads = (cpus / 2).clamp(1, TRANSLATE_THREADS).min(lacks.len());
+        // One is made by its launch, or by the walk after this.
+        if threads < 2 {
+            return;
+        }
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        let work = || {
+            let mut made = Vec::new();
+            while let Some((code, program, bindings)) =
+                lacks.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
+            {
+                let t = translate::translate(program, Stage::Kernel, bindings);
+                made.push((code, program, bindings, t));
+            }
+            made
+        };
+        let made: Vec<_> = std::thread::scope(|s| {
+            let started = (0..threads).filter_map(|_| {
+                let named = std::thread::Builder::new().name("agx-translate".into());
+                named.stack_size(TRANSLATE_STACK).spawn_scoped(s, work).ok()
+            });
+            // All of them, before the first is waited for.
+            let started: Vec<_> = started.collect();
+            let ended = started.into_iter().map(|t| t.join().unwrap_or_default());
+            ended.flatten().collect()
+        });
+        for (code, program, bindings, t) in made {
+            if let Ok(t) = t {
+                self.counts.misses += 1;
+                self.counts.beside += 1;
+                self.keep(*code, program, bindings, t);
+            }
+        }
     }
 
     /// How many translations are kept.
@@ -1411,6 +1488,10 @@ pub fn run(
             built = true;
             // G3120: in the order of their launches, which do not wait for all.
             let mut kernels = vec![dispatch.clone()];
+            // The first walk only says what is not translated yet.
+            cache.lacks = Some(Vec::new());
+            ahead(job, users, &launches[n + 1..], device, cache);
+            cache.make_lacks();
             kernels.extend(ahead(job, users, &launches[n + 1..], device, cache));
             device.build(users, &kernels)?;
         }
