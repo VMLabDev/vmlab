@@ -1028,6 +1028,62 @@ pub enum JumpDrop {
     Asid(u16),
 }
 
+/// What `Mmu::jump_space` has above the ASID: the guarded state, then the
+/// entries that every ASID shares, then the number of the rights to execute
+/// (`JumpRights`).
+const SPACE_GUARDED: u64 = 1 << 16;
+const SPACE_SHARED: u64 = 1 << 17;
+const SPACE_RIGHTS: u32 = 18;
+
+/// The rights to execute of SPRR that the jump cache keeps entries of.
+const JUMP_RIGHTS: usize = 8;
+
+/// The numbers of the rights to execute that the permission registers of SPRR
+/// gave last, those of now first (`gxf::Sprr::executable`, `None` while SPRR is
+/// off). macOS changes them more than once in a million instructions, and has a
+/// few values of them (macos-m1 card #3866). A number is given once, so that
+/// rights that lost their place never find the entries of before.
+struct JumpRights {
+    kept: [(Option<[u8; 16]>, u64); JUMP_RIGHTS],
+    /// How many of `kept` have a number.
+    count: usize,
+    next: u64,
+}
+
+impl JumpRights {
+    fn new(rights: Option<[u8; 16]>) -> Self {
+        Self {
+            kept: [(rights, 0); JUMP_RIGHTS],
+            count: 1,
+            next: 1,
+        }
+    }
+
+    /// The rights of now are `rights`.
+    fn set(&mut self, rights: Option<[u8; 16]>) {
+        let kept = &self.kept[..self.count];
+        if kept[0].0 == rights {
+            return;
+        }
+        let (at, number) = match kept.iter().position(|kept| kept.0 == rights) {
+            Some(at) => (at, kept[at].1),
+            None => {
+                self.count = (self.count + 1).min(JUMP_RIGHTS);
+                self.next += 1;
+                (self.count - 1, self.next - 1)
+            }
+        };
+        self.kept.copy_within(..at, 1);
+        self.kept[0] = (rights, number);
+    }
+
+    /// The number of the rights of now.
+    #[inline(always)]
+    fn now(&self) -> u64 {
+        self.kept[0].1
+    }
+}
+
 /// The most `JumpDrop`s that wait for the jump cache. One more empties it.
 const JUMP_DROPS: usize = 64;
 
@@ -1126,6 +1182,11 @@ pub struct Mmu {
     /// What the jump cache still has to drop (card #2990), and the changes
     /// of `changes` that were put there.
     jump_drops: Vec<JumpDrop>,
+    /// The rights to execute that the jump cache has entries of.
+    jump_rights: JumpRights,
+    /// The privileged level ran code of a page that is not global since the
+    /// jump cache was emptied last: its entries get the ASID (`jump_space`).
+    jump_local: bool,
     parts: u64,
     /// The flushes of every entry of the TLB (`flush`), for the measurement
     /// of MR5 (phase macos-m1, card MC6).
@@ -1166,6 +1227,8 @@ impl Mmu {
             changes: 0,
             spaces: 0,
             jump_drops: Vec::with_capacity(JUMP_DROPS),
+            jump_rights: JumpRights::new(controls.sprr.map(|sprr| sprr.executable())),
+            jump_local: false,
             parts: 0,
             flushes: 0,
             mapping: None,
@@ -1298,11 +1361,11 @@ impl Mmu {
     /// a new table base or a new ASID, a write of the permission registers
     /// of SPRR that moves no right to execute (card #3048), a change of the
     /// guarded state (`flip`), and an invalidation that `jump_drops` holds.
-    /// The jump cache tags its entries with the ASID and the guarded state
-    /// (`jump_space`), so that a change of either keeps the entries of the
-    /// others, as the TLB keeps its own. A new base under the same ASID keeps
-    /// them too, as it does in the TLB: the guest invalidates what it
-    /// changes.
+    /// The jump cache tags its entries with the ASID, the guarded state and
+    /// the rights to execute (`jump_space`), so that a change of any of them
+    /// keeps the entries of the others, as the TLB keeps its own. A new base
+    /// under the same ASID keeps them too, as it does in the TLB: the guest
+    /// invalidates what it changes.
     #[inline]
     pub fn jump_changes(&self) -> u64 {
         self.changes - self.spaces - self.parts
@@ -1314,6 +1377,14 @@ impl Mmu {
     #[inline(always)]
     pub fn jump_drops(&self) -> &[JumpDrop] {
         &self.jump_drops
+    }
+
+    /// The jump cache was emptied for what `jump_changes` counts, and with
+    /// it for what `jump_drops` holds.
+    #[inline]
+    pub fn forget_jumps(&mut self) {
+        self.jump_drops.clear();
+        self.jump_local = false;
     }
 
     /// The jump cache dropped what `jump_drops` holds.
@@ -1343,11 +1414,50 @@ impl Mmu {
         self.asid
     }
 
-    /// The tag of the entries of the jump cache that hold now: the ASID, and
-    /// the guarded state above it in bit 16.
+    /// The tag of the entries of the jump cache that hold now for code of EL0
+    /// (`user`) or of the privileged level: the ASID, the guarded state and the
+    /// rights to execute. The code of a kernel is mapped global, so the
+    /// privileged level has one tag for every ASID (macos-m1 card #3866), as a
+    /// global entry of the TLB goes for every ASID. `note_code` watches that
+    /// it is.
     #[inline]
-    pub fn jump_space(&self) -> u32 {
-        u32::from(self.asid) | u32::from(self.controls.guarded()) << 16
+    pub fn jump_space(&self, user: bool) -> u64 {
+        let whose = if user || self.jump_local {
+            self.asid.into()
+        } else {
+            SPACE_SHARED
+        };
+        whose
+            | if self.controls.guarded() {
+                SPACE_GUARDED
+            } else {
+                0
+            }
+            | self.jump_rights.now() << SPACE_RIGHTS
+    }
+
+    /// Every tag that `jump_space` gives for the entries of `asid`.
+    pub fn jump_spaces_of(&self, asid: u16) -> impl Iterator<Item = u64> {
+        self.jump_rights.kept[..self.jump_rights.count]
+            .iter()
+            .map(move |kept| kept.1 << SPACE_RIGHTS | u64::from(asid))
+            .flat_map(|space| [space, space | SPACE_GUARDED])
+    }
+
+    /// Code is fetched from a mapping, which is `global` or not, and goes into
+    /// the jump cache. The first one of the privileged level that is not
+    /// global ends the tag that all ASIDs share: `changes` moves, and the
+    /// caller puts nothing into the cache before it took the tag of now.
+    /// `false` then.
+    #[inline(always)]
+    fn note_code(&mut self, user: bool, global: bool) -> bool {
+        if user || global || self.jump_local {
+            return true;
+        }
+        self.jump_local = true;
+        self.changes += 1;
+        self.spaces += 1;
+        false
     }
 
     pub fn controls(&self) -> &Controls {
@@ -1438,7 +1548,8 @@ impl Mmu {
     /// of now (`sync`). An entry of the jump cache says where the code of a
     /// PC is, and that it may be executed. New tables leave it as they leave
     /// an entry of the TLB, and so do new rights of SPRR to read and to write
-    /// (card #3048), which the entries of the TLB hold and go for.
+    /// (card #3048), which the entries of the TLB hold and go for. New rights to
+    /// execute have entries of their own (`jump_space`).
     fn take(&mut self, new: Controls) {
         self.changes += 1;
         let tables_only = Controls {
@@ -1450,10 +1561,13 @@ impl Mmu {
             sprr: new.sprr,
             ..self.controls
         } == new
-            && self.controls.sprr.map(|sprr| sprr.executable())
-                == new.sprr.map(|sprr| sprr.executable());
+            && self.controls.sprr.is_some() == new.sprr.is_some();
         if keeps_jumps {
             self.spaces += 1;
+        }
+        if self.controls.sprr != new.sprr {
+            let rights = new.sprr.map(|sprr| sprr.executable());
+            self.jump_rights.set(rights);
         }
         let rights = Self::rights_changed(&self.controls, &new);
         let new_base = self.controls.ttbr != new.ttbr;
@@ -1514,6 +1628,7 @@ impl Mmu {
             self.tlbs[0].flush();
         }
         self.controls = new;
+        self.jump_rights.set(new.sprr.map(|sprr| sprr.executable()));
         self.asid = self.controls.asid();
         self.changes += 1;
         if let Some(fast) = &mut self.fast {
@@ -1559,9 +1674,26 @@ impl Mmu {
     /// of 4, when the TLB holds its page with one of the bits `need`, and
     /// log2 of the size of the mapping of the page.
     #[inline(always)]
-    pub fn hit_fetch(&self, pc: u64, need: u8) -> Option<(u64, u8)> {
+    pub fn hit_fetch(&mut self, pc: u64, user: bool) -> Option<(u64, u8)> {
         let entry = self.tlbs[0].lookup(pc >> PAGE_BITS, self.asid)?;
-        allows(entry.flags as u8, need).then_some((entry.phys | (pc & 0xfff), entry.span))
+        let found = (entry.phys | (pc & 0xfff), entry.span);
+        let global = entry.global;
+        allows(entry.flags as u8, needed(Kind::Execute, user)).then(|| {
+            self.note_code(user, global);
+            found
+        })
+    }
+
+    /// log2 of the size of the mapping that the instruction at `pc`, a
+    /// canonical address, was just fetched through by EL0 (`user`) or the
+    /// privileged level, for an entry of the jump cache. `None`: no entry may
+    /// be made, because nothing says any more whether the mapping is global, or
+    /// it is the first one that is not (`note_code`).
+    pub fn fetch_span(&mut self, pc: u64, user: bool) -> Option<u8> {
+        let Some(entry) = self.entry(pc) else {
+            return (user || self.jump_local).then_some(vmlab_hv_tcg_jit::SPAN_UNKNOWN);
+        };
+        self.note_code(user, entry.global).then_some(entry.span)
     }
 
     /// The entry of the TLB of the regime of now for the page of `va` under
@@ -2934,19 +3066,19 @@ mod tests {
         let rights = |mmu: &Mmu| mmu.entry(va).map(|entry| entry.flags as u8 & 7);
         mmu.page(&mut memory, va, Kind::Read).unwrap();
         assert_eq!(rights(&mmu), Some(normal));
-        let (flushes, jumps, space) = (mmu.flushes(), mmu.jump_changes(), mmu.jump_space());
+        let (flushes, jumps, space) = (mmu.flushes(), mmu.jump_changes(), mmu.jump_space(true));
         let changes = mmu.changes();
         state.gxf.guarded = true;
         mmu.sync(&state);
         assert_eq!(rights(&mmu), None);
         mmu.page(&mut memory, va, Kind::Read).unwrap();
         assert_eq!(rights(&mmu), Some(guarded));
-        assert_eq!(mmu.jump_space(), space | 1 << 16);
+        assert_eq!(mmu.jump_space(true), space | 1 << 16);
         for _ in 0..3 {
             state.gxf.guarded = false;
             mmu.sync(&state);
             assert_eq!(rights(&mmu), Some(normal));
-            assert_eq!(mmu.jump_space(), space);
+            assert_eq!(mmu.jump_space(true), space);
             state.gxf.guarded = true;
             mmu.sync(&state);
             assert_eq!(rights(&mmu), Some(guarded));
@@ -2956,12 +3088,13 @@ mod tests {
         assert_eq!(mmu.changes(), changes + 7);
         assert_eq!((mmu.flushes(), mmu.jump_changes()), (flushes, jumps));
         // Another value of the permission register, without the right to
-        // execute, drops both. The entry of the other state waits for the
-        // way back.
+        // execute, drops the entry, and the jump cache has another tag for it.
+        // The entry of the other state waits for the way back.
         state.gxf.perm[crate::gxf::perm::EL1] = 0x2;
         mmu.sync(&state);
         assert_eq!((rights(&mmu), mmu.entries()), (None, 1));
-        assert!(mmu.jump_changes() > jumps);
+        assert_eq!(mmu.jump_changes(), jumps);
+        assert_ne!(mmu.jump_space(true), space | 1 << 16);
         // One that changes with the guarded state in one step does too.
         mmu.page(&mut memory, va, Kind::Read).unwrap();
         state.gxf.perm[crate::gxf::perm::EL1] = 0x9;
@@ -3082,16 +3215,17 @@ mod tests {
     }
 
     /// Card #3048: a write of a permission register of SPRR drops the TLB,
-    /// and the jump cache only when a right to execute moves: at EL0, at the
-    /// privileged level, or at the guarded one, which may not be the state of
-    /// now but whose entries the jump cache holds too.
+    /// and the jump cache gets another tag only when a right to execute moves: at
+    /// EL0, at the privileged level, or at the guarded one, which may not be the
+    /// state of now but whose entries the jump cache holds too. The rights of
+    /// before have their tag again when they come back (card #3866).
     #[test]
-    fn new_rights_empty_the_jump_cache_when_one_to_execute_moves() {
+    fn new_rights_change_the_tag_of_the_jump_cache_when_one_to_execute_moves() {
         use crate::gxf::{config, perm};
         let va = 0x7f_0000_3000u64;
         for guarded in [false, true] {
             // The field of the leaf's index: `EL_RIGHTS` and `GL_RIGHTS`.
-            for (register, before, after, empties) in [
+            for (register, before, after, moves) in [
                 // EL1 r-x to --x, GL1 rw- to r--.
                 (perm::EL1, 0xdu64, 0x9u64, false),
                 // EL1 r-- to rw-, GL1 none.
@@ -3110,6 +3244,8 @@ mod tests {
                 let mut mmu = Mmu::new(&state);
                 let was = mmu.page(&mut memory, va, Kind::Read).unwrap();
                 let (changes, jumps) = (mmu.changes(), mmu.jump_changes());
+                let tags = |mmu: &Mmu| [mmu.jump_space(false), mmu.jump_space(true)];
+                let before_tags = tags(&mmu);
                 state.gxf.perm[register] = after;
                 mmu.sync(&state);
                 let case = format!("{register} {before:#x} {after:#x} guarded {guarded}");
@@ -3118,7 +3254,12 @@ mod tests {
                 let same = is.unwrap().flags == was.flags;
                 assert_eq!(mmu.entries(), usize::from(same), "{case}");
                 assert_eq!(mmu.changes(), changes + 1, "{case}");
-                assert_eq!(mmu.jump_changes(), jumps + u64::from(empties), "{case}");
+                assert_eq!(mmu.jump_changes(), jumps, "{case}");
+                let differ = std::iter::zip(tags(&mmu), before_tags).map(|(is, was)| is != was);
+                assert_eq!(differ.collect::<Vec<_>>(), [moves; 2], "{case}");
+                state.gxf.perm[register] = before;
+                mmu.sync(&state);
+                assert_eq!(tags(&mmu), before_tags, "{case}");
             }
         }
         // SPRR off: the rights come from the fixed function.
@@ -3128,6 +3269,107 @@ mod tests {
         state.gxf.sprr_config &= !config::EN;
         mmu.sync(&state);
         assert_eq!(mmu.jump_changes(), jumps + 1);
+    }
+
+    /// Card #3866: more rights to execute than the jump cache keeps. Those that
+    /// went have another tag when they come back, and an ASID has the tags of
+    /// those that are kept, and no other.
+    #[test]
+    fn rights_that_lost_their_place_get_a_new_tag() {
+        let (_, mut state) = mapped_sprr(0x7f_0000_3000);
+        let mut mmu = Mmu::new(&state);
+        // The fields of two indexes, each with the right or without it.
+        let mut tag = |mmu: &mut Mmu, n: u64| {
+            let fields = (0..4).map(|bit| (n >> bit & 1) << (4 * bit));
+            state.gxf.perm[crate::gxf::perm::EL1] = fields.sum();
+            mmu.sync(&state);
+            mmu.jump_space(true)
+        };
+        let first: Vec<u64> = (0..JUMP_RIGHTS as u64).map(|n| tag(&mut mmu, n)).collect();
+        for (n, was) in first.iter().enumerate() {
+            assert_eq!(tag(&mut mmu, n as u64), *was);
+        }
+        assert_eq!(tag(&mut mmu, 0), first[0]);
+        // One more: 1 was used the longest ago.
+        let new = tag(&mut mmu, 8);
+        assert!(!first.contains(&new));
+        assert_eq!(tag(&mut mmu, 0), first[0]);
+        let asid = mmu.asid();
+        let kept: Vec<u64> = mmu.jump_spaces_of(asid).collect();
+        assert_eq!(kept.len(), 2 * JUMP_RIGHTS);
+        for (n, was) in first.iter().enumerate() {
+            assert_eq!(kept.contains(was), n != 1, "{n}");
+            assert_eq!(kept.contains(&(was | SPACE_GUARDED)), n != 1, "{n}");
+        }
+        assert!(kept.contains(&new));
+        // Each that comes now is one that went before.
+        let mut seen: Vec<u64> = first.iter().copied().chain([new]).collect();
+        for n in (1..=9).cycle().take(40) {
+            let again = tag(&mut mmu, n);
+            assert!(!seen.contains(&again), "{n}");
+            seen.push(again);
+        }
+    }
+
+    /// Card #3866: code of the privileged level has one tag for every ASID until
+    /// it runs from a page that is not global, and has it again when the jump
+    /// cache was emptied. Code of EL0 always has the ASID.
+    #[test]
+    fn a_kernel_page_that_is_not_global_ends_the_tag_of_every_asid() {
+        let (_, mut state) = mapped_sprr(0x7f_0000_3000);
+        let mut mmu = Mmu::new(&state);
+        let mut tags = |mmu: &mut Mmu, asid: u64| {
+            let base = state.system.regs[reg::TTBR0_EL1] & ((1 << 48) - 1);
+            state.system.regs[reg::TTBR0_EL1] = base | asid << 48;
+            mmu.sync(&state);
+            [mmu.jump_space(false), mmu.jump_space(true)]
+        };
+        let [one, two] = [1, 2].map(|asid| tags(&mut mmu, asid));
+        assert!(one[0] == two[0] && one[1] != two[1]);
+        assert!(one[0] != one[1] && two[0] != two[1]);
+        let changes = (mmu.changes(), mmu.jump_changes());
+        for (user, global) in [(true, true), (true, false), (false, true)] {
+            assert!(mmu.note_code(user, global));
+        }
+        assert_eq!((mmu.changes(), mmu.jump_changes()), changes);
+        assert!(!mmu.note_code(false, false));
+        assert_eq!(
+            (mmu.changes(), mmu.jump_changes()),
+            (changes.0 + 1, changes.1)
+        );
+        assert!(mmu.note_code(false, false));
+        for (asid, was) in [(1, one), (2, two)] {
+            assert_eq!(tags(&mut mmu, asid), [was[1]; 2]);
+            assert!(mmu.jump_spaces_of(asid as u16).any(|space| space == was[1]));
+        }
+        mmu.forget_jumps();
+        assert_eq!(tags(&mut mmu, 1), one);
+    }
+
+    /// Card #3866: no entry of the jump cache is made for code of the privileged
+    /// level when nothing says that its page is global, and none under the tag
+    /// of every ASID for the first page that is not.
+    #[test]
+    fn the_span_of_kernel_code_is_given_only_when_its_page_is_known() {
+        let va = 0x7f_0000_3000u64;
+        let (mut memory, state) = mapped_sprr(va);
+        let mut mmu = Mmu::new(&state);
+        assert_eq!(mmu.fetch_span(va, false), None);
+        assert_eq!(
+            mmu.fetch_span(va, true),
+            Some(vmlab_hv_tcg_jit::SPAN_UNKNOWN)
+        );
+        mmu.page(&mut memory, va, Kind::Read).unwrap();
+        let entry = mmu.entry(va).unwrap();
+        assert!(!entry.global);
+        assert_eq!(mmu.fetch_span(va, true), Some(entry.span));
+        assert_eq!(mmu.fetch_span(va, false), None);
+        // The tag has the ASID from now on.
+        assert_eq!(mmu.fetch_span(va, false), Some(entry.span));
+        assert_eq!(
+            mmu.fetch_span(va + 0x1_0000, false),
+            Some(vmlab_hv_tcg_jit::SPAN_UNKNOWN)
+        );
     }
 
     /// MR5 (card #2916): every invalidation reaches the entries of the
