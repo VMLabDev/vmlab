@@ -620,7 +620,7 @@ throughout the code and commit messages.
   (`scripts/test_windows_install.ps1`). The steps are tested in a Windows VM with a copy from
   `scripts/windows_install_copy.py`, which alone can go on without `/dev/kvm` or end after a step.
 - `just release::local` builds one version on the build host (helios) into a
-  release directory — the six assets, `SHA256SUMS`, `provenance.json` and the
+  release directory — the seven assets, `SHA256SUMS`, `provenance.json` and the
   signature of `scripts/release-sign.sh` — and `just release::publish` uploads
   it with `gh release create`. GitHub Actions builds and publishes no version
   (`docs/agents/release-gate.md`). cosign runs in the `vmlab-build` image

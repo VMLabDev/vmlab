@@ -1,0 +1,175 @@
+page gs_install_windows {
+  title = "Install on Windows"
+  chapter_header "Install on Windows" {
+    kicker       = "Getting started · tutorial"
+    reading_time = "5 min read"
+    updated      = "2027-01-02"
+    version      = "Development"
+  }
+
+  p <<DOC
+    vmlab runs in Linux under WSL 2. A small Windows program lets you run
+    `vmlab` from PowerShell or cmd in the folder where you keep your lab.
+  DOC
+
+  h2 "Check the release first"
+  p <<DOC
+    Use the PowerShell installer only when the [release](https://github.com/VMLabDev/vmlab/releases)
+    lists both `vmlab-system-<version>.tar.gz` and `vmlab-windows-<version>-x86_64.exe`
+    in `SHA256SUMS`. **Through v0.54.0-alpha, install inside WSL** using the
+    Linux instructions in [Install](gs_install). Those releases lack the
+    Windows command. If either file is missing, the script stops before
+    changing anything and gives the Linux command.
+  DOC
+
+  h2 "What you need"
+  list {
+    li "Windows 11 (build 22000 or later) on an x86_64 processor. The installer cannot use Windows 10 because its WSL lacks nested virtualisation. Arm processors are unsupported."
+    li "Virtualisation enabled in the firmware. If Windows runs in a VM, its host must expose nested virtualisation. WSL needs it to provide `/dev/kvm` for x86 machines and containers."
+    li "Internet access, 15 GB free on your profile drive for a new distribution, and room for your labs and templates."
+    li "64-bit Windows PowerShell 5.1 or PowerShell 7. Open it as the Windows user who will run the labs. Only installing or enabling WSL needs Windows administrator rights."
+  }
+
+  h2 "Install or resume"
+  p <<DOC
+    For the newest release including pre-releases, run this line in PowerShell.
+    Keep `-Pre` while only pre-releases include the Windows command. Without
+    it the installer looks for a full release. To choose a particular release,
+    replace it with `-Version <version>`.
+  DOC
+  code powershell { source = <<'SRC'
+& ([scriptblock]::Create((irm https://vmlab.io/install.ps1))) -Pre
+SRC
+  }
+
+  p <<DOC
+    Accept the administrator prompt if WSL needs setup. If Windows needs
+    a restart, save your work, restart Windows yourself and run the same
+    line again. You can also repeat it after an interruption.
+  DOC
+  p <<'DOC'
+    The file `%USERPROFILE%\.wslconfig` affects all your distributions.
+    If `nestedVirtualization=false` is set under `[wsl2]`, the script asks
+    before changing it and saves `.wslconfig.vmlab-<date>` beside it.
+    Save work in **every** distribution before agreeing to a WSL update or
+    to the separate `wsl --shutdown` prompt. Both stop all distributions.
+  DOC
+
+  p <<DOC
+    By default the installer creates an Ubuntu 24.04 LTS distribution
+    called `vmlab` with systemd and a regular user in the `vmlab` group.
+    That user can use sudo without a password. If you already use WSL,
+    the installer can start distributions to look for vmlab and offer an
+    upgrade first. To choose one, append `-Distribution Ubuntu` to the line,
+    replacing `Ubuntu` with its name from `wsl -l -v`. It must use WSL 2,
+    x86_64, systemd and a non-root default user. Follow the prompts to
+    install missing packages and restart that distribution for new groups.
+  DOC
+  p <<'DOC'
+    Inside WSL, `install.sh` verifies the release signature and checksums
+    for vmlab and the matching Windows command. Windows checks the copy
+    again and adds `%LOCALAPPDATA%\Programs\vmlab` to your user `PATH`.
+    Networking runs in userspace because the eBPF fast path cannot run
+    here. The installer checks that your user can open `/dev/kvm` and runs
+    `vmlab doctor`. Reopen any old terminal and try `vmlab --help`.
+  DOC
+
+  h2 "Run a lab"
+  p <<'DOC'
+    Open the folder printed at the end in Explorer or your editor, for
+    example `\\wsl.localhost\vmlab\home\alex`. Make a folder there for
+    [Your first lab](gs_first_lab). A lab on `C:` works, but its machine
+    disks are slower there and file watchers can miss changes.
+  DOC
+  code powershell { source = <<'SRC'
+Set-Location '\\wsl.localhost\vmlab\home\alex\my-lab'
+vmlab up
+vmlab status
+SRC
+  }
+  p <<'DOC'
+    Substitute your own distribution, user and lab folder. The command
+    translates your current folder and host path arguments. Network folders
+    and folders in another distribution cannot be used. Guest paths and
+    words after `--` pass through unchanged. In the lab file use Linux
+    paths such as `/mnt/c/images` for `C:\images`.
+  DOC
+
+  h2 "Pass arguments from PowerShell"
+  p <<DOC
+    Windows PowerShell 5.1 changes some arguments before vmlab sees them.
+    Use PowerShell 7.3 or later with its standard native argument handling
+    to pass these literally.
+  DOC
+  table {
+    rows:
+      | "Argument" | "What 5.1 does" | "What to type" |
+      | "An empty string" | "Drops the argument" | "Use `''` in PowerShell 7.3 or later." |
+      | "A double quote inside a word" | "Loses the quote" | "In 5.1 write `'a\\\"b'` for `a\"b`." |
+      | "A path with spaces ending in a backslash" | "Can join it to the next argument" | "Leave off the final backslash, as in `'C:\\My Labs'`." |
+  }
+
+  h2 "Console and ports"
+  p <<DOC
+    `vmlab console <machine>` opens a window through WSLg. For a Windows
+    VNC viewer use `vmlab console --tcp <machine>` and the printed address
+    and password. Reach a forwarded port at `127.0.0.1` on Windows. If a
+    Windows program already owns that port, `vmlab up` or `vmlab status`
+    warns you. Choose another host port to reach the guest from Windows.
+  DOC
+  p <<DOC
+    Closing the terminal leaves running machines alive. Signing out,
+    restarting Windows or shutting down WSL ends them. Run `vmlab down`
+    in each lab first.
+  DOC
+
+  h2 "Update or go back"
+  p <<DOC
+    Repeat the installation line to update the selected distribution,
+    then the Windows command. Review the questions about stopping running
+    labs and moving templates. Ubuntu security updates run only while WSL
+    runs. Follow the advice from `vmlab doctor` if updates are overdue.
+  DOC
+  p <<'DOC'
+    Before the first upgrade of an existing vmlab, take the offered
+    export. It stops that distribution and needs up to the size of its
+    disk. Regular updates skip this offer. Keep the file
+    `%USERPROFILE%\<name>-before-vmlab-<version>-<time>.tar` and its
+    `.tar.txt` instructions. They explain how to import the copy under
+    another name, check it and use the older vmlab inside WSL.
+    If you chose a folder on another drive, look there yourself after an
+    interruption. The next run cannot offer that copy again and removal
+    will not list it. Delete the files by hand when you no longer need them.
+  DOC
+
+  h2 "Remove vmlab"
+  code powershell { source = <<'SRC'
+& ([scriptblock]::Create((irm https://vmlab.io/install.ps1))) -Uninstall
+SRC
+  }
+  p <<DOC
+    This removes the Windows command and its PATH entry. For a distribution
+    the installer created, review the listed labs and templates. **Typing
+    the distribution name deletes its entire disk**, including running labs
+    and unrelated files. Press Enter to keep it. For a distribution you
+    supplied, follow the printed `install.sh --uninstall` instructions
+    inside it. WSL, its Windows feature, `.wslconfig` and backups stay.
+  DOC
+
+  h2 "If setup stops"
+  p <<DOC
+    If `/dev/kvm` is missing, check the firmware, the WSL configuration
+    and any outer VM. WSL itself stays installed if the nested virtualisation
+    check fails. If policy restricts PowerShell, WSL or nested virtualisation,
+    ask your administrator. For a blocked download, give them the URL and
+    error printed by the installer.
+  DOC
+  p <<DOC
+    The release signature covers the checksum list. The executable has
+    no Windows code-signing certificate, so Smart App Control or company
+    policy can block it. If vmlab installed inside WSL, try the following
+    command with your distribution name. Use Linux paths and check your
+    working folder inside WSL because this skips the proxy's translations.
+  DOC
+  code powershell { source = "wsl -d vmlab --exec vmlab doctor" }
+}
