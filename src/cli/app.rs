@@ -253,22 +253,13 @@ fn window_device_declared(vm: &crate::config::model::Vm, profile: Option<&str>) 
 /// Re-execute this binary as the hidden helper, in its own session with
 /// null stdio, the way the VNC bridge detaches (`viewer::spawn_detached_bridge`).
 fn spawn_helper(args: &RunArgs) -> Result<PathBuf> {
-    use std::process::{Command, Stdio};
+    use std::process::Stdio;
 
     let exe = std::env::current_exe().context("locating vmlab binary")?;
     let dir = crate::paths::runtime_dir();
     crate::paths::ensure_private_dir(&dir)?;
     let log = dir.join(format!("app-{:016x}.log", rand::random::<u64>()));
-    // `setsid` puts the helper in its own session so closing the terminal
-    // doesn't SIGHUP it; fall back to a plain spawn if it isn't installed.
-    let mut cmd = match which_setsid() {
-        Some(setsid) => {
-            let mut c = Command::new(setsid);
-            c.arg(&exe);
-            c
-        }
-        None => Command::new(&exe),
-    };
+    let mut cmd = crate::viewer::detached(exe.as_os_str());
     // The password goes down a pipe the helper reads to its end; with none,
     // stdin is null as it always was.
     let secret = args.helper_stdin();
@@ -296,13 +287,6 @@ fn spawn_helper(args: &RunArgs) -> Result<PathBuf> {
             .context("handing the password to the background app session")?;
     }
     Ok(log)
-}
-
-fn which_setsid() -> Option<std::path::PathBuf> {
-    let paths = std::env::var_os("PATH")?;
-    std::env::split_paths(&paths)
-        .map(|dir| dir.join("setsid"))
-        .find(|p| p.is_file())
 }
 
 #[cfg(test)]

@@ -13,6 +13,8 @@
 //! vmlab-hv machines prefer the native viewer via [`detect_for`]. It connects
 //! to `display.sock` and gets the lab control socket only with `--clipboard`.
 
+use std::ffi::OsStr;
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -70,16 +72,14 @@ impl NativeViewer {
     /// The viewer waits for its socket and reconnects itself after a reboot.
     pub fn launch(&self, lab: &str, vm: &str) -> Result<()> {
         let viewer = self.command(lab, vm);
-        Command::new("setsid")
-            .arg("--")
-            .arg(viewer.get_program())
+        detached(viewer.get_program())
             .args(viewer.get_args())
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .envs(native_log(&format!("{lab}/{vm}")))
             .spawn()
-            .with_context(|| format!("launching `{}` via setsid", self.binary.display()))?;
+            .with_context(|| format!("launching `{}`", self.binary.display()))?;
         println!("launched {} for {lab}/{vm}", self.binary.display());
         Ok(())
     }
@@ -214,6 +214,28 @@ pub enum Transport {
 pub struct Viewer {
     pub cmd: String,
     pub transport: Transport,
+}
+
+/// A command that outlives the terminal it is started from. `setsid` gives it a session of
+/// its own; without that program it runs directly.
+pub(crate) fn detached(program: &OsStr) -> Command {
+    detached_by(on_path("setsid").then(|| Path::new("setsid")), program)
+}
+
+/// The process group of its own is there before the program starts. Without it a terminal
+/// that closes as soon as vmlab ends hangs up `setsid` before that has made the session.
+/// `vmlab.exe` closes its terminal so.
+fn detached_by(setsid: Option<&Path>, program: &OsStr) -> Command {
+    let mut command = match setsid {
+        Some(setsid) => {
+            let mut command = Command::new(setsid);
+            command.arg("--").arg(program);
+            command
+        }
+        None => Command::new(program),
+    };
+    command.process_group(0);
+    command
 }
 
 /// Whether `bin` is an executable on `PATH`.
@@ -401,16 +423,7 @@ pub fn spawn_detached_native(
 
 fn spawn_helper(args: &[&str], password: Option<&str>) -> Result<()> {
     let exe = std::env::current_exe().context("locating vmlab binary")?;
-    let exe = exe.to_string_lossy().into_owned();
-    // `setsid` puts the helper in its own session so closing the terminal
-    // doesn't SIGHUP it; fall back to a plain spawn if it isn't installed.
-    let mut cmd = if on_path("setsid") {
-        let mut c = Command::new("setsid");
-        c.arg(&exe);
-        c
-    } else {
-        Command::new(&exe)
-    };
+    let mut cmd = detached(exe.as_os_str());
     cmd.arg("__vncbridge").args(args);
     if let Some(password) = password {
         cmd.env(BRIDGE_PASSWORD_ENV, password);
@@ -456,7 +469,23 @@ pub fn open_for(lab: &str, vm: &str, hypervisor: HypervisorKind) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::ffi::OsStr;
+
+    /// A terminal that closes hangs up its foreground process group. `env` stands for a
+    /// `setsid` that has not made its session yet.
+    #[test]
+    fn a_detached_command_leaves_the_process_group_of_the_terminal_at_once() {
+        for setsid in [None, Some(Path::new("env"))] {
+            let mut child = detached_by(setsid, OsStr::new("sleep"))
+                .arg("60")
+                .spawn()
+                .unwrap();
+            let pid = nix::unistd::Pid::from_raw(child.id() as i32);
+            let group = nix::unistd::getpgid(Some(pid));
+            child.kill().unwrap();
+            child.wait().unwrap();
+            assert_eq!(group, Ok(pid), "setsid: {setsid:?}");
+        }
+    }
 
     #[test]
     fn a_build_gui_finds_a_viewer_when_remote_viewer_is_installed() {
